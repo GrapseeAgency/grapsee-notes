@@ -1,0 +1,217 @@
+import Foundation
+import SwiftUI
+
+@main
+struct GrapseeNotesApp: App {
+    var body: some Scene {
+        WindowGroup { NotesList() }
+    }
+}
+
+@MainActor
+private final class NotesState: ObservableObject {
+    @Published private(set) var book: NotesBook?
+
+    func reload() {
+        if book == nil, let folder = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask).first {
+            let file = folder.appendingPathComponent("GrapseeNotes", isDirectory: true)
+                .appendingPathComponent("notes-v1.json")
+            book = NotesBook(store: FileNotesStore(url: file))
+        }
+        guard var current = book else { return }
+        // reload() clears the snapshot and marks it unavailable before a failed read.
+        try? current.reload()
+        book = current
+    }
+
+    func save(id: UUID?, title: String, body: String) throws {
+        guard var current = book else { throw NotesError.unreadable }
+        defer { book = current }
+        try current.save(id: id, title: title, body: body)
+    }
+
+    func delete(id: UUID) throws {
+        guard var current = book else { throw NotesError.unreadable }
+        defer { book = current }
+        try current.delete(id: id)
+    }
+}
+
+private struct EditRoute: Identifiable {
+    let id = UUID()
+    let note: Note?
+}
+
+@MainActor
+private struct NotesList: View {
+    @StateObject private var state = NotesState()
+    @State private var query = ""
+    @State private var route: EditRoute?
+    @State private var started = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if !started {
+                    ProgressView("Loading notes")
+                } else if let book = state.book, book.isReadable {
+                    let visible = book.visible(query)
+                    List {
+                        if visible.isEmpty {
+                            Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                 ? "No notes yet." : "No matching notes.")
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(visible) { note in
+                            Button {
+                                route = EditRoute(note: note)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(note.displayTitle)
+                                        .font(.headline)
+                                    if !note.body.isEmpty {
+                                        Text(note.body)
+                                            .lineLimit(2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                    .searchable(text: $query, prompt: "Search notes")
+                } else {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Notes unavailable").font(.headline)
+                        Text("The notes file couldn’t be opened. No notes were replaced.")
+                        Button("Retry loading notes") { state.reload() }
+                    }
+                    .padding()
+                }
+            }
+            .navigationTitle("Grapsee Notes")
+            .toolbar {
+                if state.book?.isReadable == true {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { route = EditRoute(note: nil) } label: {
+                            Label("New note", systemImage: "square.and.pencil")
+                        }
+                        .accessibilityIdentifier("new-note")
+                    }
+                }
+            }
+        }
+        .task {
+            guard !started else { return }
+            state.reload()
+            started = true
+        }
+        .sheet(item: $route) { route in
+            NoteEditor(note: route.note, save: state.save, delete: state.delete)
+        }
+    }
+}
+
+@MainActor
+private struct NoteEditor: View {
+    private enum Confirmation: Equatable {
+        case discard
+        case delete
+    }
+
+    let note: Note?
+    let save: (UUID?, String, String) throws -> Void
+    let delete: (UUID) throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var title: String
+    @State private var text: String
+    @State private var confirmation: Confirmation?
+    @State private var showError = false
+
+    init(note: Note?, save: @escaping (UUID?, String, String) throws -> Void,
+         delete: @escaping (UUID) throws -> Void) {
+        self.note = note
+        self.save = save
+        self.delete = delete
+        _title = State(initialValue: note?.title ?? "")
+        _text = State(initialValue: note?.body ?? "")
+    }
+
+    private var changed: Bool { title != (note?.title ?? "") || text != (note?.body ?? "") }
+    private var valid: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Title") {
+                    TextField("Note title", text: $title)
+                        .accessibilityLabel("Note title")
+                        .accessibilityIdentifier("note-title")
+                }
+                Section("Body") {
+                    TextEditor(text: $text)
+                        .frame(minHeight: 160)
+                        .accessibilityLabel("Note body")
+                        .accessibilityIdentifier("note-body")
+                }
+                if note != nil {
+                    Section {
+                        Button("Delete note", role: .destructive) { confirmation = .delete }
+                    }
+                }
+            }
+            .navigationTitle(note == nil ? "New note" : "Edit note")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        if changed { confirmation = .discard } else { dismiss() }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        finish { try save(note?.id, title, text) }
+                    }
+                    .disabled(!valid || !changed)
+                }
+            }
+            .confirmationDialog(
+                confirmation == .delete ? "Delete this note?" : "Discard changes?",
+                isPresented: Binding(get: { confirmation != nil },
+                                     set: { if !$0 { confirmation = nil } }),
+                titleVisibility: .visible, presenting: confirmation
+            ) { choice in
+                if choice == .delete, let note {
+                    Button("Delete note", role: .destructive) {
+                        finish { try delete(note.id) }
+                    }
+                } else {
+                    Button("Discard changes", role: .destructive) { dismiss() }
+                }
+                Button("Keep editing", role: .cancel) {}
+            }
+            .alert("Couldn’t update notes", isPresented: $showError) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Your draft is still here. Copy any changes you want to keep before closing this editor and retrying.")
+            }
+        }
+        .interactiveDismissDisabled(changed)
+    }
+
+    private func finish(_ action: () throws -> Void) {
+        do {
+            try action()
+            dismiss()
+        } catch {
+            showError = true
+        }
+    }
+}

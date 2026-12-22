@@ -1,0 +1,58 @@
+name: Native checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      save_debug_apk:
+        description: "Save one debug APK as a workflow artifact for one day (uses Actions artifact storage)."
+        required: false
+        default: false
+        type: boolean
+permissions:
+  contents: read
+concurrency:
+  group: notes-native-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  android:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Use preinstalled JDK 17 and Android SDK
+        shell: bash
+        run: |
+          test -x "$JAVA_HOME_17_X64/bin/java"
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+      - name: Test core and build debug packages
+        working-directory: android
+        run: bash gradlew --no-daemon -Pandroid.builder.sdkDownload=false :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Save debug app only when explicitly requested
+        if: github.event_name == 'workflow_dispatch' && inputs.save_debug_apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-notes-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 1
+  ios:
+    if: github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test Notes storage and search
+        working-directory: ios
+        run: swift test
+      - name: Build unsigned iPhone simulator app
+        working-directory: ios
+        run: xcodebuild -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

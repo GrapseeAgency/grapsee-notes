@@ -1,0 +1,27 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+  A10000000000000000000001 = {isa = PBXProject; attributes = {LastUpgradeCheck = 1600;}; buildConfigurationList = A1000000000000000000000C; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = A10000000000000000000003; productRefGroup = A10000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (A10000000000000000000002,);};
+  A10000000000000000000002 = {isa = PBXNativeTarget; buildConfigurationList = A1000000000000000000000D; buildPhases = (A10000000000000000000009, A1000000000000000000000A, A1000000000000000000000B,); buildRules = (); dependencies = (); name = GrapseeNotes; productName = GrapseeNotes; productReference = A10000000000000000000007; productType = "com.apple.product-type.application";};
+  A10000000000000000000003 = {isa = PBXGroup; children = (A10000000000000000000005, A10000000000000000000006, A10000000000000000000004,); sourceTree = "<group>";};
+  A10000000000000000000004 = {isa = PBXGroup; children = (A10000000000000000000007,); name = Products; sourceTree = "<group>";};
+  A10000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NotesApp.swift; path = App/NotesApp.swift; sourceTree = "<group>";};
+  A10000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Notes.swift; path = Sources/NotesCore/Notes.swift; sourceTree = "<group>";};
+  A10000000000000000000007 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GrapseeNotes.app; sourceTree = BUILT_PRODUCTS_DIR;};
+  A10000000000000000000008 = {isa = PBXBuildFile; fileRef = A10000000000000000000005;};
+  A10000000000000000000009 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000008, A10000000000000000000012,); runOnlyForDeploymentPostprocessing = 0;};
+  A1000000000000000000000A = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+  A1000000000000000000000B = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+  A1000000000000000000000C = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000000E, A1000000000000000000000F,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+  A1000000000000000000000D = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000010, A10000000000000000000011,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+  A1000000000000000000000E = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = "16.0"; SWIFT_VERSION = "5.0"; CLANG_ENABLE_MODULES = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; DEBUG_INFORMATION_FORMAT = dwarf;}; name = Debug;};
+  A1000000000000000000000F = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = "16.0"; SWIFT_VERSION = "5.0"; CLANG_ENABLE_MODULES = YES; SWIFT_OPTIMIZATION_LEVEL = "-O";}; name = Release;};
+  A10000000000000000000010 = {isa = XCBuildConfiguration; buildSettings = {PRODUCT_NAME = GrapseeNotes; PRODUCT_BUNDLE_IDENTIFIER = com.grapsee.notes; TARGETED_DEVICE_FAMILY = "1,2"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = "0.1.0"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_CFBundleDisplayName = "Grapsee Notes"; INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; CODE_SIGN_STYLE = Automatic;}; name = Debug;};
+  A10000000000000000000011 = {isa = XCBuildConfiguration; buildSettings = {PRODUCT_NAME = GrapseeNotes; PRODUCT_BUNDLE_IDENTIFIER = com.grapsee.notes; TARGETED_DEVICE_FAMILY = "1,2"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = "0.1.0"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_CFBundleDisplayName = "Grapsee Notes"; INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; CODE_SIGN_STYLE = Automatic;}; name = Release;};
+  A10000000000000000000012 = {isa = PBXBuildFile; fileRef = A10000000000000000000006;};
+ };
+ rootObject = A10000000000000000000001;
+}

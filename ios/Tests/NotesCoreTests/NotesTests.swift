@@ -1,0 +1,110 @@
+import Foundation
+import XCTest
+@testable import NotesCore
+
+final class NotesTests: XCTestCase {
+    private var folder: URL!
+    private var file: URL!
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        file = folder.appendingPathComponent("notes-v1.json")
+    }
+
+    override func tearDownWithError() throws {
+        if let folder { try FileManager.default.removeItem(at: folder) }
+    }
+
+    private func loaded() throws -> NotesBook {
+        var book = NotesBook(store: FileNotesStore(url: file))
+        try book.reload()
+        return book
+    }
+
+    func testFirstOpenDoesNotCreateAFileAndRejectsBlankNote() throws {
+        var book = try loaded()
+        XCTAssertTrue(book.isReadable)
+        XCTAssertTrue(book.visible("").isEmpty)
+        XCTAssertThrowsError(try book.save(id: nil, title: " ", body: "\n")) {
+            XCTAssertEqual($0 as? NotesError, .emptyNote)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testCreateEditDeleteThroughBookAndReopen() throws {
+        var book = try loaded()
+        let first = try book.save(id: nil, title: "Market", body: "", now: Date(timeIntervalSince1970: 1))
+        let second = try book.save(id: nil, title: "", body: "মেঘ ☁️", now: Date(timeIntervalSince1970: 2))
+        XCTAssertEqual(second.displayTitle, "Untitled note")
+        XCTAssertEqual(book.visible("").map(\.id), [second.id, first.id])
+
+        var reopened = try loaded()
+        let edited = try reopened.save(id: first.id, title: "Market", body: "Milk",
+                                       now: Date(timeIntervalSince1970: 3))
+        XCTAssertEqual(first.id, edited.id)
+        XCTAssertEqual(try loaded().visible(""), [edited, second])
+        try reopened.delete(id: first.id)
+        XCTAssertEqual(try loaded().visible(""), [second])
+        try reopened.delete(id: second.id)
+        XCTAssertTrue(try loaded().visible("").isEmpty)
+    }
+
+    func testUnicodeSearchReadsTitleAndBodyAfterReopen() throws {
+        var book = try loaded()
+        let note = try book.save(id: nil, title: "Cafe\u{301}", body: "বসন্তের মেঘ ☁️")
+        let reopened = try loaded()
+        XCTAssertEqual(reopened.visible("  CAFÉ  "), [note])
+        XCTAssertEqual(reopened.visible("বসন্ত"), [note])
+        XCTAssertEqual(reopened.visible("☁️"), [note])
+        XCTAssertTrue(reopened.visible("বসনত").isEmpty)
+    }
+
+    func testCorruptOrUnsupportedFilesNeverGetReplaced() throws {
+        for invalid in [
+            "not JSON", #"{"version":2,"notes":[]}"#,
+            #"{"version":"1","notes":[]}"#, #"{"notes":[]}"#,
+        ] {
+            let bytes = Data(invalid.utf8)
+            try bytes.write(to: file)
+            var book = NotesBook(store: FileNotesStore(url: file))
+            XCTAssertThrowsError(try book.reload())
+            XCTAssertFalse(book.isReadable)
+            XCTAssertThrowsError(try book.save(id: nil, title: "Do not write", body: ""))
+            XCTAssertThrowsError(try book.delete(id: UUID()))
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
+        }
+    }
+
+    func testExistingBrokenLinkIsNotTreatedAsAFirstLaunch() throws {
+        let missing = folder.appendingPathComponent("absent")
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: missing)
+        var book = NotesBook(store: FileNotesStore(url: file))
+        XCTAssertThrowsError(try book.reload())
+        XCTAssertFalse(book.isReadable)
+        XCTAssertThrowsError(try book.save(id: nil, title: "Do not replace", body: ""))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: file.path), missing.path)
+    }
+
+    func testCorruptionAfterReadRejectsEditAndKeepsDiskBytes() throws {
+        var book = try loaded()
+        let note = try book.save(id: nil, title: "Before", body: "")
+        let corrupt = Data("corrupt".utf8)
+        try corrupt.write(to: file)
+        XCTAssertThrowsError(try book.save(id: note.id, title: "After", body: ""))
+        XCTAssertFalse(book.isReadable)
+        XCTAssertEqual(book.notes, [note])
+        XCTAssertEqual(try Data(contentsOf: file), corrupt)
+    }
+
+    func testStaleSnapshotDoesNotReplaceAnotherCommit() throws {
+        var first = try loaded()
+        var stale = try loaded()
+        let saved = try first.save(id: nil, title: "New disk value", body: "")
+        XCTAssertThrowsError(try stale.save(id: nil, title: "Stale write", body: "")) {
+            XCTAssertEqual($0 as? NotesError, .changedOnDisk)
+        }
+        XCTAssertEqual(try loaded().visible(""), [saved])
+    }
+}
