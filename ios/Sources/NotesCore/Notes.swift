@@ -90,12 +90,15 @@ struct NotesBook {
 
     func visible(_ query: String) -> [Note] {
         guard isReadable else { return [] }
-        func key(_ text: String) -> String {
-            text.precomposedStringWithCanonicalMapping.lowercased()
+        func key(_ text: String) -> Data {
+            Data(text.lowercased().precomposedStringWithCanonicalMapping.utf8)
         }
         let term = key(query.trimmingCharacters(in: .whitespacesAndNewlines))
         return notes.filter {
-            term.isEmpty || key($0.title).contains(term) || key($0.body).contains(term)
+            // Match normalized scalars even when the query ends within a displayed grapheme.
+            // A valid UTF-8 needle cannot begin at a continuation byte.
+            term.isEmpty || key($0.title).range(of: term) != nil ||
+                key($0.body).range(of: term) != nil
         }.sorted {
             if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
             return $0.id.uuidString < $1.id.uuidString

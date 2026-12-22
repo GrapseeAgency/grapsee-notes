@@ -61,6 +61,19 @@ final class NotesTests: XCTestCase {
         XCTAssertTrue(reopened.visible("বসনত").isEmpty)
     }
 
+    func testUnicodeMatchingKeepsAccentsAndDistinctScriptsAndEmoji() throws {
+        var book = try loaded()
+        let accented = try book.save(id: nil, title: "Élan", body: "শান্তির মেঘ 🌧️")
+        let plain = try book.save(id: nil, title: "Elan", body: "নীল আকাশ ☀️")
+        let reopened = try loaded()
+        XCTAssertEqual(reopened.visible("élan"), [accented])
+        XCTAssertEqual(reopened.visible("ELAN"), [plain])
+        XCTAssertEqual(reopened.visible("শান্ত"), [accented])
+        XCTAssertEqual(reopened.visible("🌧️"), [accented])
+        XCTAssertTrue(reopened.visible("শানত").isEmpty)
+        XCTAssertTrue(reopened.visible("🚀").isEmpty)
+    }
+
     func testCorruptOrUnsupportedFilesNeverGetReplaced() throws {
         for invalid in [
             "not JSON", #"{"version":2,"notes":[]}"#,
