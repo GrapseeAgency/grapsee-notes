@@ -74,6 +74,21 @@ final class NotesTests: XCTestCase {
         XCTAssertTrue(reopened.visible("🚀").isEmpty)
     }
 
+    func testDuplicateTitleSearchEditsOnlyMatchingIdentityAndKeepsFilter() throws {
+        var book = try loaded()
+        let first = try book.save(id: nil, title: "Shared title", body: "বসন্তের মেঘ ☁️")
+        let other = try book.save(id: nil, title: "Shared title", body: "Keep this version")
+        let query = "বসন্ত"
+        XCTAssertEqual(book.visible(query).map(\.id), [first.id])
+        // Returning without saving must not rewrite the book.
+        XCTAssertEqual(try loaded().visible(query).map(\.id), [first.id])
+        _ = try book.save(id: first.id, title: first.title, body: "Edited body")
+        XCTAssertTrue(book.visible(query).isEmpty)
+        let reopened = try loaded()
+        XCTAssertEqual(reopened.notes.first(where: { $0.id == other.id }), other)
+        XCTAssertEqual(reopened.notes.first(where: { $0.id == first.id })?.body, "Edited body")
+    }
+
     func testCorruptOrUnsupportedFilesNeverGetReplaced() throws {
         for invalid in [
             "not JSON", #"{"version":2,"notes":[]}"#,

@@ -12,8 +12,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -56,6 +55,7 @@ class NotesModel(app: Application) : AndroidViewModel(app) {
     var draft by mutableStateOf<Draft?>(null); private set
     var conflict by mutableStateOf(false); private set
     var query by mutableStateOf("")
+    var listOpen by mutableStateOf(false)
 
     init { reload() }
 
@@ -103,7 +103,7 @@ class NotesModel(app: Application) : AndroidViewModel(app) {
         val id = if (conflict) null else d.original?.id
         perform {
             notes = withContext(Dispatchers.IO) { book.save(snapshot, id, d.title, d.body) }
-            draft = null; conflict = false; query = ""
+            draft = null; conflict = false
         }
     }
 
@@ -128,45 +128,16 @@ private fun Notice(text: String) {
 private fun NotesScreen(m: NotesModel) {
     var confirmation by rememberSaveable { mutableStateOf("") }
     val d = m.draft
+    val homeScroll = rememberScrollState()
+    val resultScroll = rememberLazyListState()
     val close = { if (d?.changed == true) confirmation = "discard" else m.close() }
     BackHandler(enabled = d != null) { if (!m.busy) close() }
     Surface(Modifier.fillMaxSize()) {
         if (d == null) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()
-                .padding(horizontal = 20.dp, vertical = 12.dp)) {
-                Text("Grapsee Notes", style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.semantics { heading() })
-                Spacer(Modifier.height(12.dp))
-                if (!m.readable) {
-                    if (m.busy) Notice("Opening notebook…")
-                    else {
-                        Notice(m.error ?: "Notes unavailable.")
-                        TextButton(onClick = m::reload) { Text("Retry loading notes") }
-                    }
-                } else {
-                    Button(onClick = { m.open(null) }) { Text("New note") }
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = m.query, onValueChange = { m.query = it },
-                        label = { Text("Search notes") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(8.dp))
-                    val visible = remember(m.notes, m.query) { searchNotes(m.notes, m.query) }
-                    if (visible.isEmpty()) {
-                        Notice(if (m.query.isBlank()) "No notes yet. Write your first note." else "No matching notes.")
-                    }
-                    LazyColumn {
-                        items(visible, key = { it.id }) { note ->
-                            Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { m.open(note) }
-                                .padding(vertical = 14.dp)) {
-                                Text(note.displayTitle, style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                if (note.body.isNotBlank()) Text(note.body, maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            HorizontalDivider()
-                        }
-                    }
-                }
-            }
+            NotesHome(m, homeScroll, resultScroll, onOpen = m::open, onDelete = { note ->
+                m.open(note)
+                if (m.draft?.original?.id == note.id) confirmation = "delete"
+            })
         } else {
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

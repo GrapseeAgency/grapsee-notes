@@ -121,4 +121,15 @@ class NotebookTest {
             assertEquals(1, won.get()); assertEquals(1, rejected.get()); assertEquals(1, book().read().size)
         } finally { go.countDown(); pool.shutdownNow() }
     }
+    @Test fun bengaliPrefixResolvesSameTitleByIdentityAcrossNewReader() {
+        val original = book().save(emptyList(), null, "Same", "বসন্তের মেঘ ☁️")
+        val paired = book(two, 2000).save(original, null, "Same", "Different")
+        val match = searchNotes(book().read(), "বসন্ত").single()
+        assertEquals(one, match.id)
+        val edited = book(clock = 3000).save(paired, match.id, match.title, "Edited")
+        assertTrue(searchNotes(book().read(), "বসন্ত").isEmpty())
+        assertEquals(edited, book().read())
+        assertEquals("Different", book().read().single { it.id == two }.body)
+        assertEquals("Edited", book().read().single { it.id == one }.body)
+    }
 }

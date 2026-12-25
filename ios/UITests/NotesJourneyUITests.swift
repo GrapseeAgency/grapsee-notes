@@ -1,0 +1,90 @@
+import XCTest
+
+// Run on a fresh disposable simulator. All note content is created through the
+// real editor; no launch argument, fixture flag, fake account or production seed.
+final class NotesJourneyUITests: XCTestCase {
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    private func create(_ app: XCUIApplication, title: String, body: String) {
+        let add = app.buttons["new-note"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        add.tap()
+        let titleField = app.textFields["note-title"]
+        XCTAssertTrue(titleField.waitForExistence(timeout: 5))
+        titleField.tap()
+        titleField.typeText(title)
+        let bodyField = app.textViews["note-body"]
+        XCTAssertTrue(bodyField.exists)
+        bodyField.tap()
+        bodyField.typeText(body)
+        app.buttons["Save"].tap()
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+    }
+
+    private func capture(_ app: XCUIApplication, name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testHomeReferenceLayout() throws {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout: 10))
+        // A new simulator is required so the empty capture can never imply a
+        // user notebook was altered or populated as part of the production UI.
+        XCTAssertTrue(app.staticTexts["No notes yet"].exists)
+        capture(app, name: "notes-home-empty")
+        create(app, title: "Ideas & Experiments", body: "A space for raw ideas and early concepts.")
+        create(app, title: "Meeting Notes", body: "Key takeaways and action items.")
+        create(app, title: "Product Roadmap", body: "Next milestones, priorities and key tasks.")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "note-")).count == 3)
+        capture(app, name: "notes-home-populated")
+    }
+
+    func testSearchAndDirtyEditorReturn() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let marker = "filter-" + String(UUID().uuidString.prefix(8))
+        create(app, title: "Duplicate title", body: String(marker))
+        create(app, title: "Duplicate title", body: "Other distinct note")
+        app.buttons["search-notes"].tap()
+        let field = app.searchFields.firstMatch
+        if !field.isHittable { app.swipeDown() }
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(String(marker))
+        let matchingRows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "list-note-"))
+        XCTAssertTrue(matchingRows.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(matchingRows.count, 1)
+        let identity = matchingRows.firstMatch.identifier
+        matchingRows.firstMatch.tap()
+        XCTAssertTrue(app.textViews["note-body"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons[identity].waitForExistence(timeout: 5))
+        app.buttons[identity].tap()
+        let body = app.textViews["note-body"]
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        body.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.08)).tap()
+        body.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: marker.count))
+        body.typeText("Edited distinct body")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["Keep editing"].waitForExistence(timeout: 5))
+        app.buttons["Keep editing"].tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.staticTexts["No matching notes."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons[identity].exists)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["view-all-notes"].waitForExistence(timeout: 5))
+        app.buttons["view-all-notes"].tap()
+        XCTAssertTrue(app.buttons[identity].waitForExistence(timeout: 5))
+        app.buttons[identity].tap()
+        XCTAssertTrue(app.textViews["note-body"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.textViews["note-body"].value as? String, "Edited distinct body")
+    }
+}

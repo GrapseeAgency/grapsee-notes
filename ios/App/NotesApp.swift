@@ -49,6 +49,9 @@ private struct NotesList: View {
     @State private var query = ""
     @State private var route: EditRoute?
     @State private var started = false
+    @State private var showAll = false
+    @State private var deleteTarget: Note?
+    @State private var showDeleteError = false
 
     var body: some View {
         NavigationStack {
@@ -56,53 +59,38 @@ private struct NotesList: View {
                 if !started {
                     ProgressView("Loading notes")
                 } else if let book = state.book, book.isReadable {
-                    let visible = book.visible(query)
-                    List {
-                        if visible.isEmpty {
-                            Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                 ? "No notes yet." : "No matching notes.")
-                                .foregroundStyle(.secondary)
-                        }
-                        ForEach(visible) { note in
-                            Button {
-                                route = EditRoute(note: note)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(note.displayTitle)
-                                        .font(.headline)
-                                    if !note.body.isEmpty {
-                                        Text(note.body)
-                                            .lineLimit(2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityElement(children: .combine)
-                        }
-                    }
-                    .searchable(text: $query, prompt: "Search notes")
+                    NotesHome(notes: book.visible(""), newNote: {
+                        route = EditRoute(note: nil)
+                    }, open: { note in
+                        route = EditRoute(note: note)
+                    }, search: {
+                        showAll = true
+                    }, viewAll: {
+                        query = ""
+                        showAll = true
+                    }, delete: { note in
+                        deleteTarget = note
+                    })
                 } else {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Notes unavailable").font(.headline)
-                        Text("The notes file couldn’t be opened. No notes were replaced.")
-                        Button("Retry loading notes") { state.reload() }
-                    }
-                    .padding()
+                    unavailable
                 }
             }
-            .navigationTitle("Grapsee Notes")
-            .toolbar {
-                if state.book?.isReadable == true {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button { route = EditRoute(note: nil) } label: {
-                            Label("New note", systemImage: "square.and.pencil")
+            .navigationBarHidden(true)
+            .navigationDestination(isPresented: $showAll) {
+                allNotes
+                    .navigationTitle("All Notes")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .navigationBarHidden(false)
+                    .toolbar {
+                        if state.book?.isReadable == true {
+                            ToolbarItem(placement: .primaryAction) {
+                                Button { route = EditRoute(note: nil) } label: {
+                                    Label("New note", systemImage: "square.and.pencil")
+                                }
+                                .accessibilityIdentifier("list-new-note")
+                            }
                         }
-                        .accessibilityIdentifier("new-note")
                     }
-                }
             }
         }
         .task {
@@ -112,6 +100,66 @@ private struct NotesList: View {
         }
         .sheet(item: $route) { route in
             NoteEditor(note: route.note, save: state.save, delete: state.delete)
+        }
+        .confirmationDialog("Delete this note?", isPresented: Binding(
+            get: { deleteTarget != nil },
+            set: { if !$0 { deleteTarget = nil } }
+        ), titleVisibility: .visible, presenting: deleteTarget) { note in
+            Button("Delete note", role: .destructive) {
+                do { try state.delete(id: note.id) }
+                catch { showDeleteError = true }
+                deleteTarget = nil
+            }
+            Button("Cancel", role: .cancel) { deleteTarget = nil }
+        }
+        .alert("Couldn’t delete note", isPresented: $showDeleteError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Reload the notebook before trying again. No deletion has been confirmed.")
+        }
+    }
+
+    private var unavailable: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Notes unavailable").font(.headline)
+            Text("The notes file couldn’t be opened. No notes were replaced.")
+            Button("Retry loading notes") { state.reload() }
+        }
+        .padding()
+    }
+
+    private var allNotes: some View {
+        Group {
+            if let book = state.book, book.isReadable {
+                let visible = book.visible(query)
+                List {
+                    if visible.isEmpty {
+                        Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                             ? "No notes yet." : "No matching notes.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(visible) { note in
+                        Button {
+                            route = EditRoute(note: note)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(note.displayTitle).font(.headline)
+                                if !note.body.isEmpty {
+                                    Text(note.body).lineLimit(2).foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("list-note-" + note.id.uuidString)
+                    }
+                }
+                .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search notes")
+            } else {
+                unavailable
+            }
         }
     }
 }
