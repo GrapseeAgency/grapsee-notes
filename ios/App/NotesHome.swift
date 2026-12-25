@@ -139,32 +139,38 @@ private struct IllustratedHomeScene: View {
     }
 }
 
-/// Measured reference anchors with surplus assigned to whitespace rather than
-/// stretching the native cards, labels or icons. Intrinsic heights still win
-/// when Dynamic Type needs room; the resulting full canvas remains scrollable.
-private struct HomeReferenceLayout: Layout {
+/// Content-driven native vertical flow. The hero retains its width-based
+/// reference anchor, but after that each section follows the measured preceding
+/// section. Only the actual arch bodies flex into the remaining scene; there
+/// is never a reserved block for notes which do not exist.
+private struct HomeFlowLayout: Layout {
     let width: CGFloat
     let targetHeight: CGFloat
+    let minimumLastHeight: CGFloat
     let dark: Bool
 
-    private var anchors: [CGFloat] {
-        dark ? [0, 325, 520, 584, 978, 1044] : [0, 341, 550, 621, 995, 1053]
+    private struct Placement {
+        let y: CGFloat
+        let height: CGFloat?
     }
-    private let surplusShares: [CGFloat] = [0, 0.10, 0.18, 0.24, 0.53, 0.61]
 
-    private func plan(_ subviews: Subviews) -> (positions: [CGFloat], height: CGFloat) {
+    private func plan(_ subviews: Subviews) -> (placements: [Placement], height: CGFloat) {
         let scale = width / 934
-        let surplus = max(0, targetHeight - 1455 * scale)
-        var positions: [CGFloat] = []
+        // Heading has a real 44pt native action; tiny external gaps keep its
+        // visible title compact without sacrificing that action's hit area.
+        let gaps: [CGFloat] = [0, 18, 8, 2, 29, 14]
+        var placements: [Placement] = []
         var bottom: CGFloat = 0
         for (index, child) in subviews.enumerated() {
-            let desired = index < anchors.count ? anchors[index] * scale + surplus * surplusShares[index] : bottom
-            let y = max(bottom, desired)
-            positions.append(y)
-            let measured = child.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            var y = bottom + (index < gaps.count ? gaps[index] * scale : 0)
+            if index == 1 { y = max(y, (dark ? 325 : 341) * scale) }
+            let isLast = index == subviews.count - 1
+            let height: CGFloat? = isLast ? max(minimumLastHeight, targetHeight - y) : nil
+            let measured = child.sizeThatFits(ProposedViewSize(width: width, height: height))
+            placements.append(Placement(y: y, height: height))
             bottom = y + measured.height
         }
-        return (positions, max(targetHeight, bottom))
+        return (placements, max(targetHeight, bottom))
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -174,8 +180,9 @@ private struct HomeReferenceLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let layout = plan(subviews)
         for (index, child) in subviews.enumerated() {
-            child.place(at: CGPoint(x: bounds.minX, y: bounds.minY + layout.positions[index]),
-                        anchor: .topLeading, proposal: ProposedViewSize(width: width, height: nil))
+            let item = layout.placements[index]
+            child.place(at: CGPoint(x: bounds.minX, y: bounds.minY + item.y),
+                        anchor: .topLeading, proposal: ProposedViewSize(width: width, height: item.height))
         }
     }
 }
@@ -204,20 +211,33 @@ struct NotesHome: View {
                 palette.background.ignoresSafeArea()
                 VStack(spacing: 0) {
                     GeometryReader { viewport in
-                        let target = max(viewport.size.height, 1455 * scale)
-                        let surplus = max(0, target - 1455 * scale)
-                        let archStart = (palette.dark ? 1044 : 1053) * scale + surplus * 0.61
+                        let target = viewport.size.height
+                        let minimumLastHeight = dynamicType.isAccessibilitySize
+                            ? (2 * 335 * textScale + 142) * scale : 410 * scale
                         ScrollView {
-                            HomeReferenceLayout(width: width, targetHeight: target, dark: palette.dark) {
+                            HomeFlowLayout(width: width, targetHeight: target,
+                                           minimumLastHeight: minimumLastHeight, dark: palette.dark) {
                                 header(scale, topInset)
                                 composer(scale)
                                 recentHeading(scale)
                                 recentRows(scale)
                                 quickHeading(scale)
-                                quickCards(scale, max(0, target - archStart))
+                                quickCards(scale, minimumLastHeight)
                             }
                             .background {
-                                IllustratedHomeScene(asset: palette.prefix + "scene_main")
+                                ZStack {
+                                    LinearGradient(colors: palette.dark
+                                        ? [Color(red: 0.053, green: 0.088, blue: 0.135),
+                                           Color(red: 0.061, green: 0.102, blue: 0.151),
+                                           Color(red: 0.095, green: 0.143, blue: 0.195)]
+                                        : [Color(red: 0.965, green: 0.918, blue: 0.878),
+                                           Color(red: 0.973, green: 0.937, blue: 0.901),
+                                           Color(red: 0.949, green: 0.902, blue: 0.844)],
+                                        startPoint: .top, endPoint: .bottom)
+                                    IllustratedHomeScene(asset: palette.prefix + "scene_main")
+                                }
+                                .accessibilityHidden(true)
+                                .allowsHitTesting(false)
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -247,10 +267,11 @@ struct NotesHome: View {
 
     private func header(_ scale: CGFloat, _ topInset: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 14 * scale) {
-            HStack(alignment: .top, spacing: 15 * scale) {
+            HStack(alignment: .top, spacing: (palette.dark ? 22 : 15) * scale) {
                 Image(palette.prefix + "leaf")
                     .resizable().scaledToFit()
-                    .frame(width: 83 * scale, height: 111 * scale)
+                    .frame(width: (palette.dark ? 67 : 83) * scale,
+                           height: (palette.dark ? 94 : 111) * scale)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: -7 * scale) {
                     Text("Grapsee")
@@ -274,7 +295,8 @@ struct NotesHome: View {
                 .frame(width: 62 * scale, height: 4 * scale)
                 .accessibilityHidden(true)
         }
-        .padding(.horizontal, 94 * scale)
+        .padding(.leading, 94 * scale)
+        .padding(.trailing, 61 * scale)
         .padding(.top, max(topInset + 10 * scale, (palette.dark ? 95 : 105) * scale))
         .padding(.bottom, 8 * scale)
         .foregroundStyle(palette.title)
@@ -369,6 +391,8 @@ struct NotesHome: View {
                                  startPoint: .topLeading, endPoint: .bottomTrailing)
         return shape
             .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay(shape.fill(RadialGradient(colors: [Color.white.opacity(palette.dark ? 0.20 : 0.16), .clear],
+                                               center: .topTrailing, startRadius: 0, endRadius: 105 * scale)))
             .overlay(shape.fill(RadialGradient(colors: [reflection, .clear],
                                                center: palette.dark ? .bottomTrailing : .topLeading,
                                                startRadius: 0, endRadius: (bright ? 125 : 100) * scale)))
@@ -448,8 +472,14 @@ struct NotesHome: View {
                         startPoint: .topLeading, endPoint: .bottomTrailing))
             }
             .overlay(RoundedRectangle(cornerRadius: 35 * scale)
-                .stroke(palette.dark ? palette.outline : .white, lineWidth: 0.9))
-            .shadow(color: .black.opacity(palette.dark ? 0.24 : 0.14), radius: 8 * scale, y: 7 * scale)
+                .stroke(LinearGradient(colors: [palette.dark ? .white.opacity(0.30) : .white,
+                                                palette.outline.opacity(0.60), palette.dark ? palette.gold.opacity(0.32) : .white],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.9))
+            .overlay(RoundedRectangle(cornerRadius: 35 * scale)
+                .inset(by: 3 * scale)
+                .stroke(LinearGradient(colors: [.white.opacity(palette.dark ? 0.10 : 0.45), .clear],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.6))
+            .shadow(color: .black.opacity(palette.dark ? 0.25 : 0.16), radius: 8 * scale, y: 7 * scale)
             .opacity(0.94)
         }
         .disabled(true)
@@ -463,7 +493,8 @@ struct NotesHome: View {
                 .font(.system(size: 35 * scale, weight: .medium))
                 .accessibilityHidden(true)
             Text("Recent Notes")
-                .font(font(37, scale, serif: true, weight: .semibold))
+                .font(font(37, scale, serif: true, weight: palette.dark ? .medium : .semibold))
+                .tracking(0)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 6)
             Button(action: viewAll) {
@@ -480,15 +511,12 @@ struct NotesHome: View {
     }
 
     private func timeline(_ scale: CGFloat) -> some View {
-        ZStack {
-            Rectangle().fill(palette.gold.opacity(0.70)).frame(width: 0.7, height: 110 * scale)
-            RoundedRectangle(cornerRadius: 1)
-                .fill(palette.gold)
-                .overlay(RoundedRectangle(cornerRadius: 1).stroke(palette.title.opacity(0.7), lineWidth: 0.5))
-                .rotationEffect(.degrees(45))
-                .frame(width: 11 * scale, height: 11 * scale)
-        }
-        .frame(width: 27 * scale)
+        RoundedRectangle(cornerRadius: 1)
+            .fill(palette.gold)
+            .overlay(RoundedRectangle(cornerRadius: 1).stroke(palette.title.opacity(0.7), lineWidth: 0.5))
+            .rotationEffect(.degrees(45))
+            .frame(width: 11 * scale, height: 11 * scale)
+            .frame(width: 27 * scale, height: 110 * scale)
         .accessibilityHidden(true)
     }
 
@@ -510,9 +538,17 @@ struct NotesHome: View {
         }
         .padding(.leading, 12 * scale)
         .padding(.horizontal, 77 * scale)
-        // Preserve the real three-row layout's reservation on Home; a notebook
-        // with no saved content gets only one truthful creation affordance.
-        .frame(minHeight: (palette.dark ? 365 : 348) * scale, alignment: .top)
+        .background(alignment: .leading) {
+            Rectangle()
+                .fill(LinearGradient(colors: [palette.gold.opacity(0.77), palette.gold.opacity(0.48)],
+                                     startPoint: .top, endPoint: .bottom))
+                .frame(width: 0.7)
+                .offset(x: 102.5 * scale)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+        }
+        // No slots are fabricated or reserved for absent notes. Quick Access
+        // immediately follows the actual zero/one/two/three-row content.
     }
 
     private func emptyRow(_ scale: CGFloat) -> some View {
@@ -571,14 +607,18 @@ struct NotesHome: View {
                         .frame(width: 157 * scale, height: 98 * scale)
                         .clipShape(RoundedRectangle(cornerRadius: 23 * scale))
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4 * scale) {
+                    VStack(alignment: .leading, spacing: 3 * scale) {
                         Text(note.displayTitle)
                             .font(font(25, scale, serif: !palette.dark, weight: .bold))
+                            .tracking(0)
+                            .lineSpacing(0)
                             .foregroundStyle(palette.ink)
                             .lineLimit(dynamicType.isAccessibilitySize ? 3 : 1)
                         if !note.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text(note.body)
                                 .font(font(19, scale))
+                                .tracking(0)
+                                .lineSpacing(0)
                                 .foregroundStyle(palette.ink)
                                 .lineLimit(dynamicType.isAccessibilitySize ? 3 : 1)
                         }
@@ -588,6 +628,8 @@ struct NotesHome: View {
                             Text(timestamp(note.updatedAt))
                         }
                         .font(font(18, scale))
+                        .tracking(0)
+                        .lineSpacing(0)
                         .foregroundStyle(palette.ink.opacity(0.91))
                         .lineLimit(dynamicType.isAccessibilitySize ? 2 : 1)
                     }
@@ -595,7 +637,7 @@ struct NotesHome: View {
                 }
                 .contentShape(Rectangle())
             }
-            .padding(.vertical, 6 * scale)
+            .padding(.vertical, 5 * scale)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("note-" + note.id.uuidString)
 
@@ -646,34 +688,39 @@ struct NotesHome: View {
 
     private func quickCards(_ scale: CGFloat, _ minimumHeight: CGFloat) -> some View {
         let columnCount = dynamicType.isAccessibilitySize ? 2 : 4
+        let rowCount = 4 / columnCount
         let cellWidth = (934 - 2 * 78 - CGFloat(columnCount - 1) * 17) * scale / CGFloat(columnCount)
         let columns = Array(repeating: GridItem(.fixed(cellWidth), spacing: 17 * scale), count: columnCount)
-        return VStack(spacing: 0) {
-            LazyVGrid(columns: columns, spacing: 12 * scale) {
-                accessCard("folder", "Folders", 1, scale, cellWidth)
-                accessCard("tag", "Tags", 2, scale, cellWidth)
-                accessCard("square.stack", "Collections", 3, scale, cellWidth)
-                accessCard("archivebox", "Archive", 4, scale, cellWidth)
+        return GeometryReader { space in
+            let minimumCardHeight = 335 * scale * (dynamicType.isAccessibilitySize ? textScale : 1)
+            // Preserve the illustrated desk foreground. With fewer notes the
+            // real arches grow downward into the available area, not a blank
+            // Recent Notes placeholder, and the panorama stays low in them.
+            let archHeight = max(minimumCardHeight,
+                                 (space.size.height - 152 * scale - CGFloat(rowCount - 1) * 12 * scale) / CGFloat(rowCount))
+            ZStack(alignment: .bottomTrailing) {
+                LazyVGrid(columns: columns, spacing: 12 * scale) {
+                    accessCard("folder", "Folders", 1, scale, cellWidth, archHeight)
+                    accessCard("tag", "Tags", 2, scale, cellWidth, archHeight)
+                    accessCard("square.stack", "Collections", 3, scale, cellWidth, archHeight)
+                    accessCard("archivebox", "Archive", 4, scale, cellWidth, archHeight)
+                }
+                .padding(.horizontal, 78 * scale)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                floatingNewNote(scale)
+                    .padding(.trailing, 64 * scale)
+                    .padding(.bottom, 48 * scale)
             }
-            .padding(.horizontal, 78 * scale)
-            // The plus is a real independent action on the single illustrated
-            // desk. Space is reserved only when accessibility needs additional rows.
-            Spacer(minLength: dynamicType.isAccessibilitySize ? 150 * scale : 0)
         }
-        .frame(minHeight: minimumHeight, alignment: .top)
-        .overlay(alignment: .bottomTrailing) {
-            floatingNewNote(scale)
-                .padding(.trailing, 64 * scale)
-                .padding(.bottom, 48 * scale)
-        }
+        .frame(minHeight: minimumHeight)
     }
 
-    private func accessCard(_ icon: String, _ label: String, _ index: Int, _ scale: CGFloat, _ cellWidth: CGFloat) -> some View {
+    private func accessCard(_ icon: String, _ label: String, _ index: Int, _ scale: CGFloat, _ cellWidth: CGFloat, _ archHeight: CGFloat) -> some View {
         Button(action: {}) {
             ZStack(alignment: .top) {
                 ArchFrame().fill(LinearGradient(colors: palette.dark
-                    ? [palette.surface.opacity(0.50), Color(red: 0.16, green: 0.22, blue: 0.30).opacity(0.65), .clear]
-                    : [Color.white.opacity(0.62), palette.surface.opacity(0.57), .clear],
+                    ? [palette.surface.opacity(0.83), Color(red: 0.16, green: 0.22, blue: 0.30).opacity(0.66), .clear]
+                    : [Color.white.opacity(0.74), palette.surface.opacity(0.55), .clear],
                     startPoint: .top, endPoint: .bottom))
                 VStack {
                     Spacer(minLength: 0)
@@ -684,6 +731,7 @@ struct NotesHome: View {
                         .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white, location: 0.22),
                                                      .init(color: .white, location: 0.65), .init(color: .clear, location: 1)],
                                              startPoint: .top, endPoint: .bottom))
+                        .padding(.bottom, 52 * scale)
                         .accessibilityHidden(true)
                 }
                 VStack(spacing: 8 * scale) {
@@ -716,8 +764,7 @@ struct NotesHome: View {
                     .padding(6 * scale)
                     .mask(LinearGradient(stops: [.init(color: .white, location: 0), .init(color: .white, location: 0.70), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
             }
-            .frame(width: cellWidth)
-            .frame(minHeight: 335 * scale * (dynamicType.isAccessibilitySize ? textScale : 1))
+            .frame(width: cellWidth, height: archHeight)
             .clipShape(ArchFrame())
             .opacity(0.95)
         }

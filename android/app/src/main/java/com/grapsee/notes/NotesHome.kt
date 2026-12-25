@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
@@ -43,6 +44,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -52,6 +54,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.platform.LocalDensity
 import java.text.DateFormat
 import java.util.Calendar
@@ -77,11 +80,21 @@ private fun homePalette(dark: Boolean) = if (dark) HomePalette(
  * but accessible text and touch targets retain platform minimums. */
 private class HomeMeasure(val width: Dp, val canvasHeight: Dp = width * (1455f / 934f)) {
     fun d(px: Int) = width * (px / 934f)
-    val surplus = (canvasHeight - d(1455)).coerceAtLeast(0.dp)
-    fun anchor(px:Int,section:Int) = d(px) + surplus * listOf(0f,.10f,.18f,.24f,.53f,.61f)[section]
-    fun lastHeight(px:Int) = canvasHeight-anchor(px,5)
     fun type(px: Int) = (width.value * (px / 934f)).sp
 }
+@Composable
+private fun HomeText(
+    text:String,color:Color,fontSize:TextUnit,modifier:Modifier=Modifier,
+    fontFamily:FontFamily?=null,fontWeight:FontWeight?=null,
+    lineHeight:TextUnit=(fontSize.value*1.16f).sp,textAlign:TextAlign?=null,
+    maxLines:Int=Int.MAX_VALUE,overflow:TextOverflow=TextOverflow.Clip
+) {
+    Text(text=text,modifier=modifier,color=color,fontSize=fontSize,fontFamily=fontFamily,
+        fontWeight=fontWeight,lineHeight=lineHeight,letterSpacing=0.sp,
+        textAlign=textAlign,maxLines=maxLines,overflow=overflow,
+        style=TextStyle(background=Color.Transparent,letterSpacing=0.sp,lineHeight=lineHeight))
+}
+
 private enum class HomeGlyph { Search, Bell, Check, Scan, Draw, Book, Folder, Tag, Collection, Archive, Home, More, Add, Arrow, Note, Dots, Diamond, Bloom, Back }
 
 @Composable
@@ -98,10 +111,10 @@ private fun Glyph(glyph: HomeGlyph, color: Color, modifier: Modifier = Modifier)
             fun square(x:Float,y:Float,w:Float,h:Float,r:Float=4f) =
                 drawRoundRect(color, Offset(x,y), Size(w,h),CornerRadius(r),style=stroke)
             when(glyph) {
-                HomeGlyph.Search -> { drawCircle(color,12.4f,Offset(20f,20f),style=stroke);line(29f,29f,42f,42f) }
+                HomeGlyph.Search -> { drawCircle(color,12.4f,Offset(20f,20f),style=Stroke(4.1f,cap=StrokeCap.Round));drawLine(color,Offset(29f,29f),Offset(42f,42f),4.1f,StrokeCap.Round) }
                 HomeGlyph.Bell -> {
                     val p=Path().apply { moveTo(8f,34f); cubicTo(13f,27f,13f,23f,13f,17f); cubicTo(13f,3f,35f,3f,35f,17f); cubicTo(35f,25f,35f,28f,40f,34f);close() }
-                    drawPath(p,color,style=stroke);drawArc(color,0f,180f,false,Offset(20f,33f),Size(8f,9f),style=stroke)
+                    drawPath(p,color,style=Stroke(3.8f,cap=StrokeCap.Round,join=StrokeJoin.Round));drawArc(color,0f,180f,false,Offset(20f,33f),Size(8f,9f),style=Stroke(3.8f,cap=StrokeCap.Round))
                 }
                 HomeGlyph.Check -> {square(4f,4f,40f,40f,7f);polygon(13f to 23f,21f to 31f,35f to 15f)}
                 HomeGlyph.Scan -> {polygon(4f to 15f,4f to 4f,15f to 4f);polygon(33f to 4f,44f to 4f,44f to 15f);polygon(4f to 33f,4f to 44f,15f to 44f);polygon(33f to 44f,44f to 44f,44f to 33f);line(12f,24f,36f,24f)}
@@ -162,6 +175,10 @@ private fun SceneBackdrop(p:HomePalette, modifier:Modifier) {
         val w=size.width.roundToInt()
         val h=size.height.roundToInt()
         if(w>0 && h>0) {
+            drawRect(Brush.verticalGradient(if(p.dark) listOf(Color(0xff0b1522),Color(0xff0d1b2a),Color(0xff122535),Color(0xff293b4b))
+                else listOf(Color(0xfff6e9df),Color(0xfffcf3eb),Color(0xfff9eee3),Color(0xffeadcc7))))
+            drawRect(Brush.radialGradient(listOf((if(p.dark)Color(0xff36516e) else Color(0xffffffff)).copy(alpha=.19f),Color.Transparent),
+                center=Offset(size.width*.24f,size.height*.73f),radius=size.width*.88f))
             val bands=homeSceneBands(w,h)
             val src=intArrayOf(0,520,1210,1455)
             val dst=intArrayOf(0,bands[0],bands[1],h)
@@ -175,19 +192,21 @@ private fun SceneBackdrop(p:HomePalette, modifier:Modifier) {
     }
 }
 
-/** Positions independent native sections using the measured reference vertical anchors.
- * On compact or large-text layouts their intrinsic height wins and the whole page
- * remains scrollable. On tall phones the desk lands immediately above the fixed rail. */
+/** Content-driven reference gaps. Intrinsic note row count and native text sizes
+ * determine Quick Access position; only the ornamental deck consumes surplus.
+ * On compact or large-type layouts the whole canvas scrolls naturally. */
 @Composable
 private fun ReferenceColumn(z:HomeMeasure,p:HomePalette,content:@Composable ()->Unit) {
-    val anchors=if(p.dark) intArrayOf(0,325,520,584,978,1044) else intArrayOf(0,341,550,621,995,1053)
     Layout(content=content) { children,constraints ->
         val width=constraints.maxWidth
         val target=z.canvasHeight.roundToPx()
-        val sizes=children.map { it.measure(Constraints(minWidth=width,maxWidth=width)) }
-        val plan=homeSectionPlan(width,target,anchors,sizes.map { it.height }.toIntArray())
-        layout(width,plan.height) {
-            sizes.forEachIndexed { i,child -> child.placeRelative(0,plan.positions[i]) }
+        require(children.size==6)
+        val body=children.take(5).map { it.measure(Constraints(minWidth=width,maxWidth=width)) }
+        val plan=homeSectionPlan(width,target,p.dark,body.map { it.height }.toIntArray())
+        val deck=children[5].measure(Constraints(minWidth=width,maxWidth=width,minHeight=plan.deckHeight))
+        layout(width,maxOf(plan.height,plan.positions[5]+deck.height)) {
+            body.forEachIndexed { index,child->child.placeRelative(0,plan.positions[index]) }
+            deck.placeRelative(0,plan.positions[5])
         }
     }
 }
@@ -212,29 +231,42 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                         Box(Modifier.fillMaxWidth().verticalScroll(homeScroll)) {
                             SceneBackdrop(p,Modifier.matchParentSize())
                             ReferenceColumn(z,p) {
-                                Box(Modifier.fillMaxWidth().heightIn(min=z.anchor(if(p.dark)325 else 341,1))) {
+                                Box(Modifier.fillMaxWidth()) {
+                                    val accessible=LocalDensity.current.fontScale>1.40f
                                     Column(Modifier.fillMaxWidth().statusBarsPadding().padding(start=z.d(94),end=z.d(61))) {
                                         Spacer(Modifier.height(z.d(if(p.dark)23 else 31)))
-                                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top) {
+                                        Row(Modifier.fillMaxWidth().padding(end=if(accessible)0.dp else z.d(if(p.dark)245 else 265)),
+                                            verticalAlignment=Alignment.Top) {
                                             Artwork(p,"leaf",Modifier.width(z.d(83)).height(z.d(110)),scale=ContentScale.Fit)
                                             Spacer(Modifier.width(z.d(15)))
                                             Column(Modifier.weight(1f)) {
-                                                Text("Grapsee",color=p.ink,fontSize=z.type(33),
+                                                HomeText("Grapsee",color=p.ink,fontSize=z.type(33),
                                                     lineHeight=z.type(36),fontFamily=if(p.dark)FontFamily.Serif else FontFamily.SansSerif)
-                                                Text("Notes",color=p.ink,fontFamily=FontFamily.Serif,fontSize=z.type(72),
+                                                HomeText("Notes",color=p.ink,fontFamily=FontFamily.Serif,fontSize=z.type(72),
                                                     lineHeight=z.type(73),fontWeight=if(p.dark)FontWeight.Normal else FontWeight.Medium,
                                                     modifier=Modifier.semantics { heading() })
                                             }
+                                        }
+                                        if(accessible) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
                                             RoundAction(p,z,HomeGlyph.Search,"Search notes",true,showList)
                                             RoundAction(p,z,HomeGlyph.Bell,"Notifications",false,{})
                                         }
                                         Spacer(Modifier.height(z.d(14)))
-                                        Text("Capture ideas, organise your thoughts,\nget things done.",fontSize=z.type(21),
+                                        HomeText("Capture ideas, organise your thoughts,\nget things done.",fontSize=z.type(21),
                                             lineHeight=z.type(25),color=p.secondary)
                                         Spacer(Modifier.height(z.d(20)))
                                         Box(Modifier.width(z.d(62)).height(z.d(4)).background(
                                             Brush.horizontalGradient(listOf(p.goldEdge,p.gold)),RoundedCornerShape(4.dp)))
                                         Spacer(Modifier.height(z.d(8)))
+                                    }
+                                    if(!accessible) {
+                                        val hit=z.d(85).coerceAtLeast(48.dp)
+                                        val safeTop=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                                        val y=(z.d(if(p.dark)115 else 135)-hit/2).coerceAtLeast(safeTop)
+                                        RoundAction(p,z,HomeGlyph.Search,"Search notes",true,showList,
+                                            Modifier.offset(x=z.d(if(p.dark)761 else 717)-hit/2,y=y))
+                                        RoundAction(p,z,HomeGlyph.Bell,"Notifications",false,{},
+                                            Modifier.offset(x=z.d(if(p.dark)838 else 820)-hit/2,y=y))
                                     }
                                 }
                                 Row(Modifier.fillMaxWidth().padding(horizontal=z.d(91)),
@@ -246,20 +278,19 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                 }
                                 SectionTitle(p,z,HomeGlyph.Book,"Recent Notes",true,viewAll)
                                 if(!m.readable) {
-                                    Column(Modifier.fillMaxWidth().heightIn(min=z.d(350)).padding(horizontal=z.d(94))) {
-                                        Text(if(m.busy) "Opening notebook…" else m.error ?: "Notes unavailable.",color=p.ink)
+                                    Column(Modifier.fillMaxWidth().padding(horizontal=z.d(94))) {
+                                        HomeText(if(m.busy) "Opening notebook…" else m.error ?: "Notes unavailable.",color=p.ink,fontSize=z.type(21))
                                         if(!m.busy) TextButton(onClick=m::reload) { Text("Retry loading notes",color=p.gold) }
                                     }
                                 } else {
                                     val recent=remember(m.notes){ searchNotes(m.notes,"").take(3) }
                                     if(recent.isEmpty()) {
                                         // A real empty notebook has one live entry point, never three fabricated notes.
-                                        Column(Modifier.fillMaxWidth().heightIn(min=z.d(if(p.dark)348 else 341))
-                                            .padding(start=z.d(90),end=z.d(66))) {
+                                        Column(Modifier.fillMaxWidth().padding(start=z.d(90),end=z.d(66))) {
                                             EmptyRecentRow(p,z,!m.busy) {onOpen(null)}
                                         }
                                     } else {
-                                        Column(Modifier.fillMaxWidth().heightIn(min=z.d(if(p.dark)348 else 341)).padding(start=z.d(90),end=z.d(66))
+                                        Column(Modifier.fillMaxWidth().padding(start=z.d(90),end=z.d(66))
                                             .drawBehind {
                                                 val x=z.d(9).toPx()
                                                 val actualHeight=minOf(size.height,z.d(110*recent.size+9*(recent.size-1)).toPx())
@@ -270,19 +301,22 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                     }
                                 }
                                 SectionTitle(p,z,HomeGlyph.Bloom,"Quick Access",false,{})
-                                Box(Modifier.fillMaxWidth().heightIn(min=z.lastHeight(if(p.dark)1044 else 1053))) {
+                                BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min=z.d(392))) {
+                                    val deckHeight=minHeight.coerceAtLeast(z.d(392))
+                                    val archHeight=(deckHeight-z.d(138)).coerceAtLeast(z.d(300))
                                     Row(Modifier.fillMaxWidth().padding(horizontal=z.d(80)),
                                         horizontalArrangement=Arrangement.spacedBy(z.d(17))) {
                                         listOf("Folders" to HomeGlyph.Folder,"Tags" to HomeGlyph.Tag,
                                             "Collections" to HomeGlyph.Collection,"Archive" to HomeGlyph.Archive).forEachIndexed { ix,(label,glyph) ->
-                                            QuickArch(p,z,label,glyph,ix+1,Modifier.weight(1f))
+                                            QuickArch(p,z,label,glyph,ix+1,archHeight,Modifier.weight(1f))
                                         }
                                     }
                                     Box(Modifier.align(Alignment.BottomEnd).padding(end=z.d(63),bottom=z.d(48))) {
                                         Box(Modifier.size(z.d(128).coerceAtLeast(48.dp)).shadow(6.dp,CircleShape)
-                                            .clip(CircleShape).materialPlate(p,z.d(64),Plate.Floating)
+                                            .clip(CircleShape)
                                             .homeAction(m.readable && !m.busy,"Create note"){onOpen(null)},
                                             contentAlignment=Alignment.Center) {
+                                            PlateBackground(p,z.d(64),Plate.Floating,Modifier.matchParentSize())
                                             Glyph(HomeGlyph.Add,if(p.dark)p.ink else p.selectedInk,Modifier.size(z.d(49)))
                                         }
                                     }
@@ -298,63 +332,99 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
 }
 
 private enum class Plate { Primary, Floating, Selected, Glass, Rail, Round }
-/** Native layered material, with color-ramped metal and inner reflected highlights.
- * No screenshot/card raster is used. */
-private fun Modifier.materialPlate(p:HomePalette,radius:Dp,kind:Plate):Modifier = drawBehind {
+@Composable
+private fun PlateBackground(p:HomePalette,radius:Dp,kind:Plate,modifier:Modifier) {
+    Canvas(modifier) { paintPlate(p,radius,kind) }
+}
+
+/** Sculpted native material: metallic outer bevel, inner reflected rim,
+ * reference-sampled base and soft opposing highlights. No card/image controls. */
+private fun DrawScope.paintPlate(p:HomePalette,radius:Dp,kind:Plate) {
     val r=radius.toPx()
-    val cr=CornerRadius(r)
     val dark=p.dark
+    val accent=kind==Plate.Primary||kind==Plate.Floating
+    val rail=kind==Plate.Rail
+    val selected=kind==Plate.Selected
+    val metal=if(dark) listOf(Color(0xff78532e),Color(0xffffe8b9),Color(0xff956239),Color(0xff4a321f),Color(0xffffd49a),Color(0xfffff2d4))
+        else listOf(Color(0xffa36a0d),Color(0xfffff6c4),Color(0xffeeb84a),Color(0xff956010),Color(0xffffe69c),Color(0xfff0ae2e))
+    fun rect(brush:Brush,inset:Float=0f) {
+        if(size.width>inset*2&&size.height>inset*2)
+            drawRoundRect(brush,topLeft=Offset(inset,inset),size=Size(size.width-inset*2,size.height-inset*2),
+                cornerRadius=CornerRadius((r-inset).coerceAtLeast(0f)))
+    }
+    fun rim(brush:Brush,inset:Float,w:Float) {
+        val d=inset+w/2
+        if(size.width>d*2&&size.height>d*2)
+            drawRoundRect(brush,topLeft=Offset(d,d),size=Size(size.width-2*d,size.height-2*d),
+                cornerRadius=CornerRadius((r-d).coerceAtLeast(0f)),style=Stroke(w))
+    }
+    val diagonal=Brush.linearGradient(metal,start=Offset.Zero,end=Offset(size.width,size.height))
+    val baseInset=if(accent)3.2.dp.toPx() else 0f
+    if(accent) {
+        // Filled, multistop metal bevel plus fine inner highlight; no heavy brown outline.
+        rect(diagonal)
+        rect(Brush.linearGradient(listOf(Color(0xfffbe7ac),Color(0xff81552b),Color(0xfffff3c9),Color(0xffbe8339)),
+            start=Offset(0f,size.height),end=Offset(size.width,0f)),1.4.dp.toPx())
+    }
     val stops=when(kind) {
-        Plate.Primary -> if(dark) listOf(Color(0xffc7b6ab),Color(0xff9f928c),Color(0xffc7ac95),Color(0xffe8cba9),Color(0xffffe8c4))
-            else listOf(Color(0xffd4c287),Color(0xffa3a06c),Color(0xff777740),Color(0xff555e2d))
-        Plate.Floating -> if(dark) listOf(Color(0xff92714e),Color(0xff3d3430),Color(0xff24282b),Color(0xff5f4834))
-            else listOf(Color(0xffd5c17c),Color(0xff8b8c42),Color(0xff535d2b),Color(0xff37421c))
-        Plate.Selected -> if(dark) listOf(Color(0xff3c3530),Color(0xff292b2f),Color(0xff20252d),Color(0xff443728))
-            else listOf(Color(0xffd6ce92),Color(0xffa8a56a),Color(0xff888c49),Color(0xff747c36))
-        Plate.Rail -> if(dark)listOf(Color(0xff2d2928).copy(alpha=.94f),Color(0xff111d29).copy(alpha=.94f),Color(0xff121b26).copy(alpha=.95f))
-            else listOf(Color(0xfffffaf3).copy(alpha=.97f),Color(0xfff5e7d9).copy(alpha=.96f),Color(0xfffff7ed).copy(alpha=.95f))
-        Plate.Round -> if(dark)listOf(Color(0xff303e4b),Color(0xff182330),Color(0xff212b35))
-            else listOf(Color(0xfffff6e9),Color(0xfff2dfca))
-        Plate.Glass -> if(dark)listOf(Color(0xff253241).copy(alpha=.78f),Color(0xff152330).copy(alpha=.87f),Color(0xff202b39).copy(alpha=.92f))
-            else listOf(Color(0xfffffbf6).copy(alpha=.93f),Color(0xfff5e7d9).copy(alpha=.84f),Color(0xfffff7ef).copy(alpha=.9f))
+        Plate.Primary -> if(dark) listOf(Color(0xffc7bcb8),Color(0xffa79a93),Color(0xffbda48d),Color(0xffe0c6a5),Color(0xffffedcb))
+            else listOf(Color(0xffd4c184),Color(0xffa5a26c),Color(0xff85854e),Color(0xff666b33),Color(0xff575e2b))
+        Plate.Floating -> if(dark) listOf(Color(0xffb28c60),Color(0xff66544a),Color(0xff38343a),Color(0xff6a4a32))
+            else listOf(Color(0xffc9b875),Color(0xff9b9850),Color(0xff5e6b31),Color(0xff3e4a22))
+        Plate.Selected -> if(dark) listOf(Color(0xff403934),Color(0xff292a2c),Color(0xff20262b),Color(0xff403329))
+            else listOf(Color(0xffd4cc90),Color(0xffa8a767),Color(0xff848a46),Color(0xff747a36))
+        Plate.Rail -> if(dark)listOf(Color(0xff29292b),Color(0xff17212d),Color(0xff131b26))
+            else listOf(Color(0xfffff9f0),Color(0xfff7ebdc),Color(0xfffff8ef))
+        Plate.Round -> if(dark)listOf(Color(0xff303c46),Color(0xff202936),Color(0xff27323d))
+            else listOf(Color(0xfffff9ef),Color(0xfff3e2ce),Color(0xfff8eddc))
+        Plate.Glass -> if(dark)listOf(Color(0xff273443),Color(0xff192735),Color(0xff14202e),Color(0xff212b38))
+            else listOf(Color(0xfffffaf5),Color(0xfff5e8dc),Color(0xfff9eee3),Color(0xfff7ebdf))
     }
-    drawRoundRect(if(kind==Plate.Primary && dark)Brush.verticalGradient(stops)
-        else Brush.linearGradient(stops,start=Offset.Zero,end=Offset(size.width,size.height)),cornerRadius=cr)
-    if(kind==Plate.Primary || kind==Plate.Floating || kind==Plate.Selected) {
-        val highlight=if(dark && kind!=Plate.Primary)Color(0xffffce8b) else if(!dark)Color(0xffffe6a6) else Color(0xfffff4db)
-        drawRoundRect(Brush.radialGradient(listOf(highlight.copy(alpha=when(kind){Plate.Primary->if(dark).36f else .46f;Plate.Floating->.68f;else->.24f}),Color.Transparent),
-            center=Offset(size.width*0.12f,size.height*0.02f),radius=size.width*.77f),cornerRadius=cr)
-        drawRoundRect(Brush.radialGradient(listOf(Color(0xffffc277).copy(alpha=when(kind){Plate.Primary->if(dark).63f else .27f;Plate.Floating->.71f;Plate.Selected->if(dark).69f else .25f;else->.25f}),Color.Transparent),
-            center=Offset(size.width*.89f,size.height*.98f),radius=size.width*.55f),cornerRadius=cr)
+    rect(if(kind==Plate.Primary&&dark)Brush.verticalGradient(stops)
+        else Brush.linearGradient(stops,start=Offset.Zero,end=Offset(size.width,size.height)),baseInset)
+    val highlight=when {
+        dark&&kind==Plate.Primary -> Color(0xfffff5df)
+        dark -> Color(0xffffcb8b)
+        kind==Plate.Primary||kind==Plate.Floating||selected -> Color(0xfffff1b5)
+        else -> Color.White
+    }
+    rect(Brush.radialGradient(listOf(highlight.copy(alpha=when(kind){
+        Plate.Primary->if(dark).42f else .56f;Plate.Floating->.57f;Plate.Selected->.19f;Plate.Glass->.12f;else->.24f
+    }),Color.Transparent),center=Offset(size.width*.09f,size.height*.03f),radius=size.width*.63f),baseInset)
+    if(accent||selected) {
+        rect(Brush.radialGradient(listOf(Color(0xffffe1ad).copy(alpha=if(dark).88f else .39f),Color.Transparent),
+            center=Offset(size.width*.88f,size.height*.99f),radius=size.width*.51f),baseInset)
+        rect(Brush.radialGradient(listOf((if(dark)Color(0xff594540) else Color(0xff303a14)).copy(alpha=.24f),Color.Transparent),
+            center=Offset(size.width*.86f,size.height*.13f),radius=size.width*.62f),baseInset)
+    }
+    if(accent){
+        rim(diagonal,.32.dp.toPx(),1.2.dp.toPx())
+        rim(Brush.linearGradient(listOf(Color(0xfffff6dd),Color(0xffc59c5e),Color(0xffffe0a8)),start=Offset.Zero,end=Offset(size.width,size.height)),
+            baseInset+(.55.dp.toPx()),.85.dp.toPx())
+        // Local white-gold glint along the lower bevel, not a uniform outline.
+        rim(Brush.radialGradient(listOf(Color(0xfffffff1),Color(0xffffc975).copy(alpha=.7f),Color.Transparent),
+            center=Offset(size.width*.86f,size.height*.98f),radius=size.width*.48f),baseInset*.43f,1.2.dp.toPx())
+    } else if(rail) {
+        rim(diagonal,.1.dp.toPx(),1.05.dp.toPx())
+        rim(Brush.linearGradient(listOf(Color(0xfff8d39b).copy(alpha=.78f),Color(0xff87663c).copy(alpha=.36f),Color(0xffd5ac70).copy(alpha=.75f))),
+            2.6.dp.toPx(),.65.dp.toPx())
+    } else if(selected) {
+        rim(Brush.linearGradient(if(dark)listOf(Color(0xff9a7650).copy(alpha=.62f),Color(0xff4c4033).copy(alpha=.18f),Color(0xffffc779))
+            else listOf(Color(0xfffff7d4),Color(0xff918955),Color(0xffe4d38e))),0f,.85.dp.toPx())
     } else {
-        drawRoundRect(Brush.radialGradient(listOf((if(dark)Color(0xffffdab0) else Color.White).copy(alpha=.12f),Color.Transparent),
-            center=Offset(size.width*.08f,size.height*.03f),radius=size.width*.65f),cornerRadius=cr)
-    }
-    val accent=kind==Plate.Primary||kind==Plate.Floating||kind==Plate.Selected||kind==Plate.Rail
-    val strokeWidth=when(kind){Plate.Primary,Plate.Floating->2.5.dp.toPx();Plate.Rail->1.25.dp.toPx();Plate.Selected->.7.dp.toPx();else->.65.dp.toPx()}
-    val rim=if(dark)listOf(Color(0xff936d3d),Color(0xffffe6b1),Color(0xff8b6944),Color(0xff4b3828),Color(0xffffce85))
-        else listOf(Color(0xffc48a20),Color(0xfffffbea),Color(0xffe4ab36),Color(0xffa26a13),Color(0xfff9df8e))
-    drawRoundRect(Brush.linearGradient(if(accent)rim else if(dark)listOf(Color(0xff927b5a),Color(0xff494c53),Color(0xff8b7251))
-        else listOf(Color.White,Color(0xffebd8c5),Color.White),start=Offset.Zero,end=Offset(size.width,size.height)),
-        topLeft=Offset(strokeWidth/2,strokeWidth/2),size=Size(size.width-strokeWidth,size.height-strokeWidth),
-        cornerRadius=CornerRadius((r-strokeWidth/2).coerceAtLeast(0f)),style=Stroke(strokeWidth))
-    if(accent && kind!=Plate.Selected) {
-        val inset=if(kind==Plate.Rail)2.5.dp.toPx() else 4.dp.toPx()
-        if(size.width>inset*2&&size.height>inset*2)drawRoundRect(
-            Brush.linearGradient(listOf(Color(0xfffff7df).copy(alpha=.94f),Color(0xffc18e47).copy(alpha=.38f),Color(0xffffdc9f).copy(alpha=.82f)),
-                start=Offset.Zero,end=Offset(size.width,size.height)),topLeft=Offset(inset,inset),
-            size=Size(size.width-inset*2,size.height-inset*2),cornerRadius=CornerRadius((r-inset).coerceAtLeast(0f)),
-            style=Stroke(if(kind==Plate.Primary)1.15.dp.toPx() else .75.dp.toPx()))
+        rim(Brush.linearGradient(if(dark)listOf(Color(0xff92785b).copy(alpha=.85f),Color(0xff444754),Color(0xff66523c))
+            else listOf(Color.White,Color(0xffebd8c5),Color.White)),0f,.9.dp.toPx())
     }
 }
 
 @Composable
-private fun RoundAction(p:HomePalette,z:HomeMeasure,glyph:HomeGlyph,label:String,enabled:Boolean,action:()->Unit) {
-    Box(Modifier.size(z.d(85).coerceAtLeast(48.dp)).homeAction(enabled,label,action),
+private fun RoundAction(p:HomePalette,z:HomeMeasure,glyph:HomeGlyph,label:String,enabled:Boolean,action:()->Unit,modifier:Modifier=Modifier) {
+    Box(modifier.size(z.d(85).coerceAtLeast(48.dp)).homeAction(enabled,label,action),
         contentAlignment=Alignment.Center) {
         Box(Modifier.size(z.d(if(p.dark)66 else 76)).shadow(if(p.dark)1.dp else 4.dp,CircleShape)
-            .clip(CircleShape).materialPlate(p,z.d(38),Plate.Round),contentAlignment=Alignment.Center) {
-            Glyph(glyph,p.ink,Modifier.size(z.d(37)))
+            .clip(CircleShape),contentAlignment=Alignment.Center) {
+            PlateBackground(p,z.d(38),Plate.Round,Modifier.matchParentSize())
+            Glyph(glyph,p.ink,Modifier.size(z.d(42)))
         }
     }
 }
@@ -362,38 +432,43 @@ private fun RoundAction(p:HomePalette,z:HomeMeasure,glyph:HomeGlyph,label:String
 @Composable
 private fun ActionCard(p:HomePalette,z:HomeMeasure,label:String,glyph:HomeGlyph?,enabled:Boolean,modifier:Modifier,action:()->Unit) {
     val primary=glyph==null
-    val radius=z.d(if(primary)59 else 43)
+    val radius=z.d(if(primary)58 else 43)
     val shape=RoundedCornerShape(radius)
     val ink=if(primary)p.selectedInk else p.ink
-    Box(modifier.heightIn(min=z.d(if(primary)if(p.dark)171 else 178 else if(p.dark)134 else 151))) {
-        Column(Modifier.fillMaxWidth().heightIn(min=z.d(if(primary)if(p.dark)171 else 178 else if(p.dark)134 else 151))
-            .shadow(if(primary)if(p.dark)10.dp else 8.dp else if(p.dark)3.dp else 5.dp,shape,clip=false)
-            .clip(shape).materialPlate(p,radius,if(primary)Plate.Primary else Plate.Glass)
-            .homeAction(enabled,label,action).padding(horizontal=2.dp,vertical=z.d(12)),
-            horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-            if(primary) Artwork(p,"compose_leaf",Modifier.width(z.d(69)).height(z.d(77)),scale=ContentScale.Fit)
-            else Glyph(glyph!!,p.gold,Modifier.size(z.d(47)))
-            Spacer(Modifier.height(z.d(if(primary)8 else 11)))
-            Text(label,color=ink,fontSize=z.type(if(primary)29 else 23),
-                fontFamily=if(p.dark||primary)FontFamily.Serif else FontFamily.SansSerif,
-                textAlign=TextAlign.Center,fontWeight=if(primary)FontWeight.Medium else FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
+    val minHeight=z.d(if(primary)if(p.dark)171 else 178 else if(p.dark)134 else 151)
+    Box(modifier.heightIn(min=minHeight)) {
+        Box(Modifier.fillMaxWidth().heightIn(min=minHeight)
+            .shadow(if(primary)if(p.dark)11.dp else 8.dp else if(p.dark)3.dp else 5.dp,shape,clip=false,
+                ambientColor=if(primary&&p.dark)Color(0xffdfad68) else Color.Black,
+                spotColor=if(primary&&p.dark)Color(0xffe8b675) else Color.Black)
+            .clip(shape).homeAction(enabled,label,action)) {
+            PlateBackground(p,radius,if(primary)Plate.Primary else Plate.Glass,Modifier.matchParentSize())
+            Column(Modifier.fillMaxWidth().heightIn(min=minHeight).padding(horizontal=2.dp,vertical=z.d(11)),
+                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                if(primary)Artwork(p,"compose_leaf",Modifier.width(z.d(72)).height(z.d(80)),scale=ContentScale.Fit)
+                else Glyph(glyph!!,p.gold,Modifier.size(z.d(49)))
+                Spacer(Modifier.height(z.d(if(primary)8 else 11)))
+                HomeText(label,color=ink,fontSize=z.type(if(primary)29 else 23),
+                    fontFamily=if(p.dark||primary)FontFamily.Serif else FontFamily.SansSerif,
+                    textAlign=TextAlign.Center,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
+            }
         }
-        if(primary) Artwork(p,"blossom",Modifier.size(z.d(83)).align(if(p.dark)Alignment.TopStart else Alignment.TopEnd)
+        if(primary)Artwork(p,"blossom",Modifier.size(z.d(83)).align(if(p.dark)Alignment.TopStart else Alignment.TopEnd)
             .offset(x=z.d(if(p.dark)-14 else 12),y=-z.d(23)),scale=ContentScale.Fit)
     }
 }
 
 @Composable
 private fun SectionTitle(p:HomePalette,z:HomeMeasure,glyph:HomeGlyph,label:String,viewAll:Boolean,action:()->Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min=z.d(45)).padding(horizontal=z.d(80)),verticalAlignment=Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min=z.d(49)).padding(horizontal=z.d(80)),verticalAlignment=Alignment.CenterVertically) {
         Glyph(glyph,p.gold,Modifier.size(z.d(43)))
         Spacer(Modifier.width(z.d(17)))
-        Text(label,color=p.ink,fontFamily=FontFamily.Serif,fontSize=z.type(35),
+        HomeText(label,color=p.ink,fontFamily=FontFamily.Serif,fontSize=z.type(35),
             fontWeight=FontWeight.SemiBold,modifier=Modifier.semantics { heading() })
         if(viewAll) {
             Spacer(Modifier.weight(1f))
-            Row(Modifier.heightIn(min=48.dp).clickable(onClick=action).padding(start=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text("View All",color=p.ink,fontSize=z.type(22),fontFamily=if(p.dark)FontFamily.Serif else FontFamily.SansSerif)
+            Row(Modifier.heightIn(min=32.dp).clickable(onClick=action).padding(start=8.dp),verticalAlignment=Alignment.CenterVertically) {
+            HomeText("View All",color=p.ink,fontSize=z.type(22),fontFamily=if(p.dark)FontFamily.Serif else FontFamily.SansSerif)
             Spacer(Modifier.width(z.d(12)));Glyph(HomeGlyph.Arrow,p.ink,Modifier.size(z.d(25)))
             }
         } else {
@@ -419,28 +494,27 @@ private fun updatedLabel(stamp:Long):String {
 private fun EmptyRecentRow(p:HomePalette,z:HomeMeasure,enabled:Boolean,create:()->Unit) {
     val shape=RoundedCornerShape(z.d(29))
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-        Box(Modifier.width(z.d(38)).height(z.d(111)),contentAlignment=Alignment.CenterStart) {
+        Box(Modifier.width(z.d(38)).height(z.d(110)),contentAlignment=Alignment.CenterStart) {
             Box(Modifier.padding(start=z.d(9)).width(1.dp).fillMaxHeight().background(
                 Brush.verticalGradient(listOf(Color.Transparent,p.goldEdge,Color.Transparent))))
-            Glyph(HomeGlyph.Diamond,p.goldEdge,Modifier.size(z.d(20)))
+            Glyph(HomeGlyph.Diamond,p.goldEdge,Modifier.size(z.d(18)))
         }
-        Row(Modifier.weight(1f).heightIn(min=z.d(110)).shadow(if(p.dark)1.dp else 4.dp,shape)
-            .clip(shape).materialPlate(p,z.d(29),Plate.Glass)
-            .homeAction(enabled,"Create your first note",create)
-            .padding(z.d(9)),verticalAlignment=Alignment.CenterVertically) {
-            val thumbShape=RoundedCornerShape(z.d(22))
-            Box(Modifier.width(z.d(158)).height(z.d(97)).clip(thumbShape)
-                .background(Brush.linearGradient(if(p.dark)
-                    listOf(Color(0xff253b4a),Color(0xff13212e)) else listOf(Color(0xfff0e0ca),Color(0xfff9f1e3)))),
-                contentAlignment=Alignment.Center) {
-                Glyph(HomeGlyph.Book,p.gold,Modifier.size(z.d(46)))
+        Box(Modifier.weight(1f).heightIn(min=z.d(110)).shadow(if(p.dark)1.dp else 3.dp,shape)
+            .clip(shape).homeAction(enabled,"Create your first note",create)) {
+            PlateBackground(p,z.d(29),Plate.Glass,Modifier.matchParentSize())
+            Row(Modifier.fillMaxWidth().heightIn(min=z.d(110)).padding(z.d(7)),verticalAlignment=Alignment.CenterVertically) {
+                val thumbShape=RoundedCornerShape(z.d(22))
+                Box(Modifier.width(z.d(158)).height(z.d(97)).clip(thumbShape),contentAlignment=Alignment.Center) {
+                    PlateBackground(p,z.d(22),Plate.Round,Modifier.matchParentSize())
+                    Glyph(HomeGlyph.Book,p.gold,Modifier.size(z.d(46)))
+                }
+                Column(Modifier.weight(1f).padding(start=z.d(if(p.dark)32 else 22),end=z.d(6))) {
+                    HomeText("No notes yet",color=p.ink,fontFamily=if(p.dark)FontFamily.SansSerif else FontFamily.Serif,
+                        fontSize=z.type(27),fontWeight=FontWeight.SemiBold,lineHeight=z.type(31))
+                    HomeText("Write your first note.",color=p.secondary,fontSize=z.type(21),lineHeight=z.type(24))
+                }
+                Glyph(HomeGlyph.Add,p.gold,Modifier.size(z.d(35)).padding(z.d(4)))
             }
-            Column(Modifier.weight(1f).padding(start=z.d(17),end=z.d(6))) {
-                Text("No notes yet",color=p.ink,fontFamily=if(p.dark)FontFamily.SansSerif else FontFamily.Serif,
-                    fontSize=z.type(26),fontWeight=FontWeight.SemiBold)
-                Text("Write your first note.",color=p.secondary,fontSize=z.type(20))
-            }
-            Glyph(HomeGlyph.Add,p.gold,Modifier.size(z.d(35)).padding(z.d(4)))
         }
     }
 }
@@ -451,35 +525,39 @@ private fun NoteRow(n:Note,p:HomePalette,z:HomeMeasure,onOpen:()->Unit,onDelete:
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
         if(timeline) {
-            Box(Modifier.width(z.d(38)).height(z.d(111)),contentAlignment=Alignment.CenterStart) {
+            Box(Modifier.width(z.d(38)).height(z.d(110)),contentAlignment=Alignment.CenterStart) {
                 Box(Modifier.padding(start=z.d(9)).width(1.dp).fillMaxHeight().background(p.goldEdge))
-                Glyph(HomeGlyph.Diamond,p.goldEdge,Modifier.size(z.d(20)).background(p.base))
+                Glyph(HomeGlyph.Diamond,p.goldEdge,Modifier.size(z.d(18)))
             }
         }
-        Row(Modifier.weight(1f).heightIn(min=z.d(110)).shadow(if(p.dark)1.dp else 5.dp,shape)
-            .clip(shape).materialPlate(p,z.d(29),Plate.Glass),verticalAlignment=Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).clickable(role=Role.Button,onClick=onOpen)
-                .padding(z.d(7)),verticalAlignment=Alignment.CenterVertically) {
-                Artwork(p,"thumb",Modifier.width(z.d(158)).height(z.d(97)).clip(RoundedCornerShape(z.d(23))),
-                    index=artIndex,scale=ContentScale.Crop)
-                Column(Modifier.weight(1f).padding(start=z.d(18),end=z.d(4))) {
-                    Text(n.displayTitle,color=p.ink,fontFamily=if(p.dark)FontFamily.SansSerif else FontFamily.Serif,fontWeight=FontWeight.SemiBold,
-                        fontSize=z.type(26),maxLines=1,overflow=TextOverflow.Ellipsis)
-                    if(n.body.isNotBlank()) Text(n.body,color=p.secondary,fontSize=z.type(20),maxLines=1,overflow=TextOverflow.Ellipsis)
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        Glyph(HomeGlyph.Note,p.secondary,Modifier.size(z.d(19)))
-                        Spacer(Modifier.width(z.d(12)))
-                        Text(updatedLabel(n.updated),color=p.secondary,fontSize=z.type(19),maxLines=1,overflow=TextOverflow.Ellipsis)
+        Box(Modifier.weight(1f).heightIn(min=z.d(110)).shadow(if(p.dark)1.dp else 3.dp,shape).clip(shape)) {
+            PlateBackground(p,z.d(29),Plate.Glass,Modifier.matchParentSize())
+            Row(Modifier.fillMaxWidth().heightIn(min=z.d(110)),verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).clickable(role=Role.Button,onClick=onOpen)
+                    .padding(z.d(7)),verticalAlignment=Alignment.CenterVertically) {
+                    Artwork(p,"thumb",Modifier.width(z.d(158)).height(z.d(97)).clip(RoundedCornerShape(z.d(23))),
+                        index=artIndex,scale=ContentScale.Crop)
+                    Column(Modifier.weight(1f).padding(start=z.d(if(p.dark)32 else 22),end=z.d(4))) {
+                        HomeText(n.displayTitle,color=p.ink,fontFamily=if(p.dark)FontFamily.SansSerif else FontFamily.Serif,fontWeight=FontWeight.SemiBold,
+                            fontSize=z.type(27),lineHeight=z.type(30),maxLines=1,overflow=TextOverflow.Ellipsis)
+                        if(n.body.isNotBlank()) HomeText(n.body,color=p.secondary,fontSize=z.type(21),lineHeight=z.type(24),
+                            maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Glyph(HomeGlyph.Note,p.secondary,Modifier.size(z.d(20)))
+                            Spacer(Modifier.width(z.d(8)))
+                            HomeText(updatedLabel(n.updated),color=p.secondary,fontSize=z.type(20),lineHeight=z.type(23),
+                                maxLines=1,overflow=TextOverflow.Ellipsis)
+                        }
                     }
                 }
-            }
-            Box {
-                IconButton(onClick={menu=true},modifier=Modifier.size(48.dp)) {
-                    Glyph(HomeGlyph.Dots,p.ink,Modifier.size(z.d(29)).semantics { contentDescription="Actions for ${n.displayTitle}" })
-                }
-                DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
-                    DropdownMenuItem(text={Text("Edit note")},onClick={menu=false;onOpen()})
-                    DropdownMenuItem(text={Text("Delete note")},onClick={menu=false;onDelete()})
+                Box {
+                    IconButton(onClick={menu=true},modifier=Modifier.size(48.dp)) {
+                        Glyph(HomeGlyph.Dots,p.ink,Modifier.size(z.d(29)).semantics { contentDescription="Actions for ${n.displayTitle}" })
+                    }
+                    DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                        DropdownMenuItem(text={Text("Edit note")},onClick={menu=false;onOpen()})
+                        DropdownMenuItem(text={Text("Delete note")},onClick={menu=false;onDelete()})
+                    }
                 }
             }
         }
@@ -487,13 +565,13 @@ private fun NoteRow(n:Note,p:HomePalette,z:HomeMeasure,onOpen:()->Unit,onDelete:
 }
 
 @Composable
-private fun QuickArch(p:HomePalette,z:HomeMeasure,label:String,glyph:HomeGlyph,index:Int,modifier:Modifier) {
+private fun QuickArch(p:HomePalette,z:HomeMeasure,label:String,glyph:HomeGlyph,index:Int,archHeight:Dp,modifier:Modifier) {
     val shape=RoundedCornerShape(topStartPercent=50,topEndPercent=50,bottomStartPercent=0,bottomEndPercent=0)
-    Box(modifier.height(z.d(335)).clip(shape)
-        .background(Brush.verticalGradient(if(p.dark)listOf(Color(0xff172736),Color(0xff2c3946),Color(0xff263744),Color.Transparent)
-        else listOf(Color(0xfffff9f0),Color(0xfff2e4d2),Color(0xffead8bf),Color.Transparent)))
+    Box(modifier.height(archHeight).clip(shape)
+        .background(Brush.verticalGradient(*(if(p.dark)arrayOf(0f to Color(0xff1a2939).copy(alpha=.90f),.43f to Color(0xff273744).copy(alpha=.73f),.78f to Color(0xff304151).copy(alpha=.38f),1f to Color.Transparent)
+        else arrayOf(0f to Color(0xfffffaf0).copy(alpha=.88f),.43f to Color(0xfff1e5d5).copy(alpha=.74f),.78f to Color(0xffeadcc4).copy(alpha=.36f),1f to Color.Transparent))))
         .semantics { role=Role.Button;disabled();contentDescription=label;stateDescription="Not available yet" }) {
-        Artwork(p,"landscape",Modifier.fillMaxWidth().height(z.d(116)).align(Alignment.TopCenter).offset(y=z.d(158)),index,ContentScale.Crop)
+        Artwork(p,"landscape",Modifier.fillMaxWidth().height(z.d(121)).align(Alignment.BottomCenter).offset(y=-z.d(20)),index,ContentScale.Fit)
         Canvas(Modifier.matchParentSize()) {
             for(inset in listOf(1.dp.toPx(),4.dp.toPx())) {
                 val half=(size.width-inset*2)/2
@@ -503,15 +581,15 @@ private fun QuickArch(p:HomePalette,z:HomeMeasure,label:String,glyph:HomeGlyph,i
                     arcTo(Rect(inset,inset,size.width-inset,2*half+inset),180f,180f,false)
                     lineTo(size.width-inset,size.height)
                 }
-                drawPath(path,Brush.verticalGradient(listOf(p.goldEdge,p.goldEdge.copy(alpha=.72f),Color.Transparent)),style=Stroke(if(inset>1.dp.toPx()) .65.dp.toPx() else 1.dp.toPx()))
+                drawPath(path,Brush.verticalGradient(0f to p.goldEdge,.52f to p.goldEdge.copy(alpha=.76f),.88f to p.goldEdge.copy(alpha=.28f),1f to Color.Transparent),style=Stroke(if(inset>1.dp.toPx()) .65.dp.toPx() else 1.dp.toPx()))
             }
         }
         Column(Modifier.fillMaxWidth().padding(top=z.d(42),start=1.dp,end=1.dp),horizontalAlignment=Alignment.CenterHorizontally) {
             Glyph(glyph,p.gold,Modifier.size(z.d(46)))
             Spacer(Modifier.height(z.d(10)))
-            Text(label,color=p.ink,fontFamily=FontFamily.Serif,fontSize=z.type(24),fontWeight=FontWeight.SemiBold,
+            HomeText(label,color=p.ink,fontFamily=FontFamily.Serif,fontSize=z.type(24),lineHeight=z.type(28),fontWeight=FontWeight.SemiBold,
                 maxLines=2,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center)
-            Text("—",color=p.secondary,fontSize=z.type(22))
+            HomeText("—",color=p.secondary,fontSize=z.type(22),lineHeight=z.type(25))
         }
     }
 }
@@ -520,27 +598,31 @@ private fun BottomRail(p:HomePalette,z:HomeMeasure) {
     val shape=RoundedCornerShape(50)
     Box(Modifier.fillMaxWidth()) {
         Artwork(p,"scene_footer",Modifier.matchParentSize())
-    Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal=z.d(58),vertical=z.d(4))
-        .shadow(if(p.dark)4.dp else 8.dp,shape).clip(shape)
-        .materialPlate(p,z.d(75),Plate.Rail).padding(horizontal=z.d(36),vertical=z.d(14)),
-        horizontalArrangement=Arrangement.spacedBy(z.d(12))) {
-        listOf("Notes" to HomeGlyph.Home,"Folders" to HomeGlyph.Folder,"Tags" to HomeGlyph.Tag,"More" to HomeGlyph.More)
-            .forEachIndexed { index,(title,glyph)->
-                val selected=index==0
-                val item=RoundedCornerShape(z.d(45))
-                val ink=if(selected && !p.dark)p.selectedInk else p.ink
-                Column(Modifier.weight(1f).heightIn(min=z.d(103)).clip(item)
-                    .then(if(selected)Modifier.materialPlate(p,z.d(45),Plate.Selected) else Modifier)
-                    .semantics { role=Role.Tab;this.selected=selected;contentDescription=title
-                        if(!selected){disabled();stateDescription="Not available yet"} }.padding(z.d(5)),
-                    horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                    Glyph(glyph,if(selected && p.dark)p.gold else ink,Modifier.size(z.d(43)))
-                    Spacer(Modifier.height(z.d(8)))
-                    Text(title,color=ink,fontSize=z.type(23),fontWeight=if(selected)FontWeight.Medium else FontWeight.Normal,
-                        fontFamily=if(p.dark)FontFamily.Serif else FontFamily.SansSerif,maxLines=1)
-                }
+        Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal=z.d(58),vertical=z.d(4))
+            .shadow(if(p.dark)4.dp else 8.dp,shape).clip(shape)) {
+            PlateBackground(p,z.d(75),Plate.Rail,Modifier.matchParentSize())
+            Row(Modifier.fillMaxWidth().padding(horizontal=z.d(36),vertical=z.d(14)),horizontalArrangement=Arrangement.spacedBy(z.d(12))) {
+                listOf("Notes" to HomeGlyph.Home,"Folders" to HomeGlyph.Folder,"Tags" to HomeGlyph.Tag,"More" to HomeGlyph.More)
+                    .forEachIndexed { index,(title,glyph)->
+                        val selected=index==0
+                        val item=RoundedCornerShape(z.d(45))
+                        val ink=if(selected && !p.dark)p.selectedInk else p.ink
+                        Box(Modifier.weight(1f).heightIn(min=z.d(103)).clip(item)
+                            .semantics { role=Role.Tab;this.selected=selected;contentDescription=title
+                                if(!selected){disabled();stateDescription="Not available yet"} }) {
+                            if(selected)PlateBackground(p,z.d(45),Plate.Selected,Modifier.matchParentSize())
+                            Column(Modifier.fillMaxWidth().heightIn(min=z.d(103)).padding(z.d(5)),
+                                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                                Glyph(glyph,if(selected && p.dark)p.gold else ink,Modifier.size(z.d(43)))
+                                Spacer(Modifier.height(z.d(8)))
+                                HomeText(title,color=ink,fontSize=z.type(23),lineHeight=z.type(27),
+                                    fontWeight=if(selected)FontWeight.Medium else FontWeight.Normal,
+                                    fontFamily=if(p.dark)FontFamily.Serif else FontFamily.SansSerif,maxLines=1)
+                            }
+                        }
+                    }
             }
-    }
+        }
     }
 }
 

@@ -2,40 +2,27 @@ package com.grapsee.notes
 
 import kotlin.math.roundToInt
 
-/**
- * Native section sizes derive from reference width. Tall-device surplus goes
- * into spacing rather than stretching buttons, notes, or icons vertically.
- * Measured intrinsic height always wins for accessible/compact configurations.
- */
-internal data class HomeSectionPlan(val positions: IntArray, val height: Int)
+/** Reference gaps, not reserved sample rows. The five native sections are
+ * measured from actual content; only the decorative final deck fills surplus. */
+internal data class HomeSectionPlan(val positions: IntArray, val height: Int, val deckHeight: Int)
 
-private val SURPLUS_SHARES = doubleArrayOf(0.0, 0.10, 0.18, 0.24, 0.53, 0.61)
-
-internal fun homeSectionAnchor(width: Int, target: Int, anchor: Int, section: Int): Int {
-    require(width > 0 && target >= 0 && anchor in 0..1455 && section in SURPLUS_SHARES.indices)
-    val scale = width / 934.0
-    val surplus = (target - 1455 * scale).coerceAtLeast(0.0)
-    return (anchor * scale + surplus * SURPLUS_SHARES[section]).roundToInt()
+internal fun homeSectionPlan(width: Int, target: Int, dark: Boolean, childHeights: IntArray): HomeSectionPlan {
+    require(width > 0 && target >= 0 && childHeights.size == 5 && childHeights.all { it >= 0 })
+    val scale=width/934.0
+    fun d(v:Int)=(v*scale).roundToInt()
+    val natural=1455*scale
+    val surplus=(target-natural).coerceAtLeast(0.0)
+    val positions=IntArray(6)
+    // Real status-bar/header intrinsic height always wins.
+    positions[1]=maxOf(childHeights[0], ((if(dark)325 else 341)*scale + surplus*.10).roundToInt())
+    val gaps=intArrayOf(35,13,35,18)
+    for(i in 2..5) positions[i]=Math.addExact(Math.addExact(positions[i-1],childHeights[i-1]),d(gaps[i-2]))
+    val deckHeight=maxOf(d(392),target-positions[5])
+    return HomeSectionPlan(positions,Math.addExact(positions[5],deckHeight),deckHeight)
 }
 
-internal fun homeSectionPlan(width: Int, target: Int, anchors: IntArray, childHeights: IntArray): HomeSectionPlan {
-    require(target >= 0 && anchors.size == childHeights.size && anchors.size == SURPLUS_SHARES.size && childHeights.all { it >= 0 })
-    require(anchors.all { it in 0..1455 } && anchors.indices.drop(1).all { anchors[it-1] <= anchors[it] })
-    val positions = IntArray(anchors.size)
-    var bottom = 0
-    anchors.forEachIndexed { i, anchor ->
-        val desired = homeSectionAnchor(width, target, anchor, i)
-        // Final decorative section includes the floating add button. It always
-        // reaches the viewport boundary unless preceding intrinsic heights make
-        // the naturally scrollable canvas longer.
-        positions[i] = maxOf(bottom, desired, if(i == anchors.lastIndex) target - childHeights[i] else 0)
-        bottom = Math.addExact(positions[i], childHeights[i])
-    }
-    return HomeSectionPlan(positions, maxOf(target, bottom))
-}
-
-/** Continuous source artwork, with un-stretched top and desk regions and a
- * flexible middle. All adjacent bands share the same source boundary pixel. */
+/** Continuous ornament-only source shares exact adjacent source rows. Window
+ * and desk keep width-derived proportions; only the blank central field flexes. */
 internal fun homeSceneBands(width: Int, height: Int): IntArray {
     require(width > 0 && height > 0)
     val top = (520.0 * width / 934).roundToInt()

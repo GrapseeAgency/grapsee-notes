@@ -62,7 +62,10 @@ class NotesJourneyTest {
         screen.onNodeWithText("বসন্ত").assertExists()
         screen.onNode(hasText(same) and hasClickAction() and !hasSetTextAction()).performClick()
         screen.onNodeWithText("Body").performTextReplacement("Updated fictional content")
+        screen.onNodeWithText("Updated fictional content").assertExists()
+        screen.waitForIdle()
         screen.activityRule.scenario.onActivity{it.onBackPressedDispatcher.onBackPressed()}
+        waitText("Keep editing")
         screen.onNodeWithText("Keep editing").performClick()
         screen.onNodeWithText("Updated fictional content").assertExists()
         screen.onNodeWithText("Save").performClick()
@@ -88,7 +91,12 @@ class NotesJourneyTest {
         val folder=java.io.File(requireNotNull(runner.targetContext.getExternalFilesDir(null)), "notes-evidence")
         check(folder.exists() || folder.mkdirs())
         fun capture(name:String) {
+            // Wait for the normal Home route, Compose idle AND a presented native
+            // window. The rejected baseline caught an editor frame mid-save.
+            screen.onNodeWithContentDescription("New Note").assertIsDisplayed()
+            screen.onNodeWithText("Recent Notes").assertIsDisplayed()
             screen.waitForIdle()
+            runner.uiAutomation.waitForIdle(300,5000)
             val bitmap=requireNotNull(runner.uiAutomation.takeScreenshot())
             java.io.File(folder,name+".png").outputStream().use {
                 check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
@@ -110,11 +118,19 @@ class NotesJourneyTest {
             screen.onNodeWithText("Title").performTextInput(title)
             screen.onNodeWithText("Body").performTextInput(body)
             screen.onNodeWithText("Save").performClick()
-            screen.waitUntil(10_000){screen.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty()}
+            val realRow=hasText(title) and hasClickAction() and !hasSetTextAction()
+            screen.waitUntil(10_000){
+                screen.onAllNodesWithContentDescription("New Note").fetchSemanticsNodes().isNotEmpty() &&
+                    screen.onAllNodes(realRow).fetchSemanticsNodes().isNotEmpty()
+            }
+            screen.onNode(realRow).assertIsDisplayed()
         }
         add("Ideas & Experiments","A space for raw ideas and early concepts.")
         add("Meeting Notes","Key takeaways and action items.")
         add("Product Roadmap","Next milestones, priorities and key tasks.")
+        listOf("Product Roadmap","Meeting Notes","Ideas & Experiments").forEach { title ->
+            screen.onNode(hasText(title) and hasClickAction() and !hasSetTextAction()).assertIsDisplayed()
+        }
         capture("notes-home-populated")
     }
 }

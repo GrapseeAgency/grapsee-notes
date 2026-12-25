@@ -132,7 +132,9 @@ private fun NotesScreen(m: NotesModel) {
     val d = m.draft
     val homeScroll = rememberScrollState()
     val resultScroll = rememberLazyListState()
-    val close = { if (d?.changed == true) confirmation = "discard" else m.close() }
+    // Read current model state at the actual Back/Cancel event. A just-edited
+    // draft must never be discarded by a callback captured before recomposition.
+    val close = { if (m.draft?.changed == true) confirmation = "discard" else m.close() }
     BackHandler(enabled = d != null) { if (!m.busy) close() }
     Surface(Modifier.fillMaxSize()) {
         if (d == null) {
