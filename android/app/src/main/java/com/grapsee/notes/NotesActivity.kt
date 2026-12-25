@@ -32,6 +32,8 @@ class NotesActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Preserve real Android navigation controls while the Home backdrop extends behind them.
+        if (android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         val model = ViewModelProvider(this)[NotesModel::class.java]
         setContent {
             val palette = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xffa1cfbb))

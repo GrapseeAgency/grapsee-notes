@@ -222,12 +222,14 @@ private struct NoteEditor: View {
                     Button("Cancel") {
                         if changed { confirmation = .discard } else { dismiss() }
                     }
+                    .accessibilityIdentifier("editor-cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         finish { try save(note?.id, title, text) }
                     }
                     .disabled(!valid || !changed)
+                    .accessibilityIdentifier("editor-save")
                 }
             }
             .confirmationDialog(

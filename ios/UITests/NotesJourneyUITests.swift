@@ -19,7 +19,7 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue(bodyField.exists)
         bodyField.tap()
         bodyField.typeText(body)
-        app.buttons["Save"].tap()
+        app.buttons["editor-save"].tap()
         XCTAssertTrue(add.waitForExistence(timeout: 5))
     }
 
@@ -63,7 +63,7 @@ final class NotesJourneyUITests: XCTestCase {
         let identity = matchingRows.firstMatch.identifier
         matchingRows.firstMatch.tap()
         XCTAssertTrue(app.textViews["note-body"].waitForExistence(timeout: 5))
-        app.buttons["Cancel"].tap()
+        app.buttons["editor-cancel"].tap()
         XCTAssertTrue(app.buttons[identity].waitForExistence(timeout: 5))
         app.buttons[identity].tap()
         let body = app.textViews["note-body"]
@@ -71,11 +71,11 @@ final class NotesJourneyUITests: XCTestCase {
         body.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.08)).tap()
         body.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: marker.count))
         body.typeText("Edited distinct body")
-        app.buttons["Cancel"].tap()
+        app.buttons["editor-cancel"].tap()
         XCTAssertTrue(app.buttons["Keep editing"].waitForExistence(timeout: 5))
         app.buttons["Keep editing"].tap()
         XCTAssertTrue(body.waitForExistence(timeout: 5))
-        app.buttons["Save"].tap()
+        app.buttons["editor-save"].tap()
         XCTAssertTrue(app.staticTexts["No matching notes."].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons[identity].exists)
         app.terminate()
