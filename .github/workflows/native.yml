@@ -23,7 +23,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: notes-native-${{ github.ref }}
+  group: notes-native-${{ github.ref }}${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-android-evidence-only]') && '-android-evidence-only' || '' }}
   cancel-in-progress: true
 jobs:
   android:
@@ -75,9 +75,25 @@ jobs:
             sudo -n chmod a+rw /dev/kvm || skip "runner-local KVM access unavailable"
           fi
           if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then skip "runner-local KVM access remains unavailable"; fi
-          command -v emulator >/dev/null || skip "official preinstalled emulator binary missing"
           command -v avdmanager >/dev/null || skip "official avdmanager missing"
           command -v adb >/dev/null || skip "official adb missing"
+          if ! command -v emulator >/dev/null; then
+            if [ "$ALLOW_EVIDENCE_SDK_INSTALL" != true ]; then skip "official emulator binary missing without explicit opt-in"; fi
+            command -v sdkmanager >/dev/null || skip "official SDK manager unavailable to install emulator"
+            # Resolve the official stable emulator revision once for this runner, then verify that
+            # exact revision installed. No outside package source or new SDK license acceptance.
+            timeout 45 sdkmanager --list --channel=0 </dev/null > "$EVIDENCE/emulator-package-list.txt" 2>&1 || skip "official stable SDK package listing unavailable"
+            EMULATOR_REVISION="$(awk -F'|' '/Available Packages:/{avail=1;next}/Available Updates:/{avail=0} avail && $1 ~ /^[[:space:]]*emulator[[:space:]]*$/ {v=$2;gsub(/^[[:space:]]+|[[:space:]]+$/, "", v);print v;exit}' "$EVIDENCE/emulator-package-list.txt")"
+            [ -n "$EMULATOR_REVISION" ] || skip "official stable emulator revision could not be resolved"
+            printf 'official_emulator_revision=%s\n' "$EMULATOR_REVISION" >> "$EVIDENCE/preflight.txt"
+            timeout 180 sdkmanager --install --channel=0 emulator </dev/null > "$EVIDENCE/emulator-install.txt" 2>&1 || skip "bounded official emulator install failed or preaccepted licenses unavailable"
+            hash -r
+            command -v emulator >/dev/null || skip "official emulator remains unavailable after installation"
+            if [ ! -s "$ANDROID_HOME/emulator/source.properties" ]; then skip "installed emulator provenance metadata missing"; fi
+            INSTALLED_EMULATOR_REVISION="$(sed -n 's/^Pkg.Revision=//p' "$ANDROID_HOME/emulator/source.properties" | head -1 | tr -d '\r')"
+            [ "$INSTALLED_EMULATOR_REVISION" = "$EMULATOR_REVISION" ] || skip "installed official emulator revision differs from resolved stable version"
+          fi
+          emulator -version >> "$EVIDENCE/preflight.txt" 2>&1 || skip "official emulator cannot report its version"
           emulator -accel-check >> "$EVIDENCE/preflight.txt" 2>&1 || skip "official emulator reports hardware acceleration unusable"
           if [ ! -s "$IMAGE_DIR/source.properties" ]; then
             if [ "$ALLOW_EVIDENCE_SDK_INSTALL" != true ]; then skip "official API 35 Google APIs x86_64 image is not preinstalled"; fi
@@ -151,7 +167,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
   ios:
-    if: github.event.repository.private == false
+    if: github.event.repository.private == false && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-android-evidence-only]'))
     runs-on: macos-15
     timeout-minutes: 20
     steps:
