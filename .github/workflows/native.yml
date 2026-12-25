@@ -93,7 +93,27 @@ jobs:
             INSTALLED_EMULATOR_REVISION="$(sed -n 's/^Pkg.Revision=//p' "$ANDROID_HOME/emulator/source.properties" | head -1 | tr -d '\r')"
             [ "$INSTALLED_EMULATOR_REVISION" = "$EMULATOR_REVISION" ] || skip "installed official emulator revision differs from resolved stable version"
           fi
-          emulator -version >> "$EVIDENCE/preflight.txt" 2>&1 || skip "official emulator cannot report its version"
+          if ! emulator -version > "$EVIDENCE/emulator-version-before.txt" 2>&1; then
+            if [ "$ALLOW_EVIDENCE_SDK_INSTALL" != true ]; then skip "official emulator cannot report its version without explicit dependency opt-in"; fi
+            # Observed exact failure on f8e74f3: the official emulator's qemu binary
+            # requires Ubuntu's libpulse.so.0 even with -no-audio. Repair only this
+            # specific missing host library, once, on the disposable runner.
+            grep -F 'libpulse.so.0: cannot open shared object file' "$EVIDENCE/emulator-version-before.txt" >/dev/null || skip "official emulator cannot report its version (different host error)"
+            QEMU="$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+            [ -x "$QEMU" ] || skip "official emulator qemu binary unavailable"
+            command -v ldd >/dev/null || skip "host shared-library inspection unavailable"
+            ldd "$QEMU" > "$EVIDENCE/qemu-libraries-before.txt" 2>&1 || true
+            grep -E 'libpulse[.]so[.]0[[:space:]]+=>[[:space:]]+not found' "$EVIDENCE/qemu-libraries-before.txt" >/dev/null || skip "confirmed missing libpulse dependency not reproduced by host inspection"
+            command -v apt-get >/dev/null || skip "official Ubuntu package manager unavailable"
+            timeout 75 sudo -n apt-get update > "$EVIDENCE/libpulse-package-index.txt" 2>&1 || skip "bounded official Ubuntu package index refresh failed"
+            timeout 90 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libpulse0 > "$EVIDENCE/libpulse-install.txt" 2>&1 || skip "bounded official Ubuntu libpulse0 install failed"
+            ldd "$QEMU" > "$EVIDENCE/qemu-libraries-after.txt" 2>&1 || true
+            if grep -E 'libpulse[.]so[.]0[[:space:]]+=>[[:space:]]+not found' "$EVIDENCE/qemu-libraries-after.txt" >/dev/null; then skip "official Ubuntu libpulse0 remains unresolved"; fi
+            dpkg-query -W -f='libpulse0=${Version}\n' libpulse0 >> "$EVIDENCE/preflight.txt" || skip "official libpulse0 package provenance unavailable"
+            emulator -version >> "$EVIDENCE/preflight.txt" 2>&1 || skip "official emulator still cannot report its version after one host-library repair"
+          else
+            cat "$EVIDENCE/emulator-version-before.txt" >> "$EVIDENCE/preflight.txt"
+          fi
           emulator -accel-check >> "$EVIDENCE/preflight.txt" 2>&1 || skip "official emulator reports hardware acceleration unusable"
           if [ ! -s "$IMAGE_DIR/source.properties" ]; then
             if [ "$ALLOW_EVIDENCE_SDK_INSTALL" != true ]; then skip "official API 35 Google APIs x86_64 image is not preinstalled"; fi
