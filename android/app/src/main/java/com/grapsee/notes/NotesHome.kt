@@ -67,11 +67,11 @@ private data class HomePalette(
     val selectedStart: Color, val selectedEnd: Color, val selectedInk: Color
 )
 private fun homePalette(dark: Boolean) = if (dark) HomePalette(
-    true, Color(0xff101c29), Color(0xfffdf1dc), Color(0xffe9e1d7),
+    true, Color(0xff111e2b), Color(0xfffdf1dc), Color(0xffe9e1d7),
     Color(0xffffce83), Color(0xff977447), Color(0xff192532), Color(0xff64625d),
     Color(0xfff5ddb3), Color(0xffa98462), Color(0xff18140c)
 ) else HomePalette(
-    false, Color(0xfff8eee4), Color(0xff201d15), Color(0xff262622),
+    false, Color(0xfff8eee5), Color(0xff201d15), Color(0xff262622),
     Color(0xff74520e), Color(0xffd99825), Color(0xfffff7ef), Color(0xfffffcf7),
     Color(0xffaaa777), Color(0xff51592c), Color(0xfffff9df)
 )
@@ -164,10 +164,9 @@ private fun Modifier.homeAction(enabled:Boolean, label:String, click:()->Unit):M
     if(enabled) this.semantics { contentDescription=label;role=Role.Button }.clickable(role=Role.Button,onClick=click)
     else this.semantics { contentDescription=label; role=Role.Button;disabled();stateDescription="Not available yet" }
 
-/** Single illustration-only source: no UI or sample content in the bitmap.
- * Keep window and desk art in the original width-derived aspect, stretch only
- * the unobstructed central decorative field. Adjacent source rows are joined
- * exactly, rather than overlapping or fading separately processed crops. */
+/** The background contains no composited card shapes or replacement image
+ * bands. Native feather ground is continuous; artwork is clipped to two
+ * independent, width-proportional ornamental plates. */
 @Composable
 private fun SceneBackdrop(p:HomePalette, modifier:Modifier) {
     val scene=ImageBitmap.imageResource(art(p.dark,"scene_main"))
@@ -175,19 +174,20 @@ private fun SceneBackdrop(p:HomePalette, modifier:Modifier) {
         val w=size.width.roundToInt()
         val h=size.height.roundToInt()
         if(w>0 && h>0) {
-            drawRect(Brush.verticalGradient(if(p.dark) listOf(Color(0xff0b1522),Color(0xff0d1b2a),Color(0xff122535),Color(0xff293b4b))
-                else listOf(Color(0xfff6e9df),Color(0xfffcf3eb),Color(0xfff9eee3),Color(0xffeadcc7))))
-            // Artwork carries its own unaltered highlights. No extra radial
-            // glow, frosting or source-band blur is laid over the scene.
+            val upper=if(p.dark)Color(0xff0b1420) else Color(0xfff9efe7)
+            val lower=if(p.dark)Color(0xff1d2e3c) else Color(0xffefe1d2)
+            drawRect(Brush.verticalGradient(0f to upper,.24f to p.base,.84f to p.base,1f to lower))
             val bands=homeSceneBands(w,h)
-            val src=intArrayOf(0,520,1000,1455)
-            val dst=intArrayOf(0,bands[0],bands[1],h)
-            for(i in 0..2) {
-                val dh=dst[i+1]-dst[i]
-                if(dh>0) drawImage(scene,srcOffset=IntOffset(0,src[i]),
-                    srcSize=IntSize(scene.width,src[i+1]-src[i]),dstOffset=IntOffset(0,dst[i]),
-                    dstSize=IntSize(w,dh),filterQuality=FilterQuality.Medium)
-            }
+            val head=bands[0]
+            val tail=h-bands[1]
+            // Deliberately no middle image draw: no source UI silhouette,
+            // patched rectangle or ornamental blur can sit behind native rows.
+            if(head>0) drawImage(scene,srcOffset=IntOffset(0,0),
+                srcSize=IntSize(scene.width,550),dstOffset=IntOffset(0,0),
+                dstSize=IntSize(w,head),filterQuality=FilterQuality.Medium)
+            if(tail>0) drawImage(scene,srcOffset=IntOffset(0,1150),
+                srcSize=IntSize(scene.width,305),dstOffset=IntOffset(0,bands[1]),
+                dstSize=IntSize(w,tail),filterQuality=FilterQuality.Medium)
         }
     }
 }
@@ -571,11 +571,11 @@ private fun NoteRow(n:Note,p:HomePalette,z:HomeMeasure,onOpen:()->Unit,onDelete:
 private fun QuickArch(p:HomePalette,z:HomeMeasure,label:String,glyph:HomeGlyph,index:Int,archHeight:Dp,modifier:Modifier) {
     val shape=RoundedCornerShape(topStartPercent=50,topEndPercent=50,bottomStartPercent=0,bottomEndPercent=0)
     Box(modifier.heightIn(min=archHeight).clip(shape)
-        .background(Brush.verticalGradient(*(if(p.dark)arrayOf(0f to Color(0xff1a2939).copy(alpha=.86f),.54f to Color(0xff273744).copy(alpha=.50f),1f to Color.Transparent)
-        else arrayOf(0f to Color(0xfffffaf0).copy(alpha=.82f),.54f to Color(0xfff1e5d5).copy(alpha=.45f),1f to Color.Transparent))))
+        .background(Brush.verticalGradient(*(if(p.dark)arrayOf(0f to Color(0xff192633),.54f to Color(0xff192a39),1f to p.base)
+        else arrayOf(0f to Color(0xfffffaf1),.54f to Color(0xfff5e9db),1f to p.base))))
         .semantics { role=Role.Button;disabled();contentDescription=label;stateDescription="Not available yet" }) {
-        // The landscape is a genuine reference crop. Keep its native aspect,
-        // move it directly under the labels and do not add a fog/mask to it.
+        // The landscape is an isolated ornament strip, not a card background.
+        // The painted card itself is entirely opaque, even over the shelf.
         // On larger accessibility type, leave the artwork out rather than
         // covering or clipping a scaled-up label.
         if(LocalDensity.current.fontScale<=1.15f) {

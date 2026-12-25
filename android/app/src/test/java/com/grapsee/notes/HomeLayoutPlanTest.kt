@@ -12,7 +12,7 @@ class HomeLayoutPlanTest {
         val one=homeSectionPlan(width,target,true,intArrayOf(250,card,56,row,48))
         val two=homeSectionPlan(width,target,true,intArrayOf(250,card,56,2*row+gap,48))
         val three=homeSectionPlan(width,target,true,intArrayOf(250,card,56,3*row+2*gap,48))
-        assertEquals(d(35),one.positions[4]-(one.positions[3]+row))
+        assertEquals(d(35)+((target-d(1455))*.18).roundToInt(),one.positions[4]-(one.positions[3]+row))
         assertEquals(row+gap,two.positions[4]-one.positions[4])
         assertEquals(row+gap,three.positions[4]-two.positions[4])
         assertEquals(target,one.height)
@@ -41,12 +41,14 @@ class HomeLayoutPlanTest {
         assertEquals(result.height,result.positions[5]+result.deckHeight)
     }
 
-    @Test fun tallViewportDoesNotShiftActionsAwayFromArtwork() {
+    @Test fun tallViewportDistributesExcessWithoutStretchingCards() {
         val heights=intArrayOf(230,132,56,269,48)
         val standard=homeSectionPlan(720,1122,false,heights)
         val tall=homeSectionPlan(720,1406,false,heights)
         assertEquals(263,standard.positions[1])
-        assertArrayEquals(standard.positions,tall.positions)
+        assertTrue(tall.positions[1]>standard.positions[1])
+        assertTrue(tall.positions[5]>standard.positions[5])
+        assertTrue(tall.positions[5]-standard.positions[5]<284)
         assertTrue(tall.deckHeight>standard.deckHeight)
     }
 
@@ -62,10 +64,11 @@ class HomeLayoutPlanTest {
         assertEquals(315,homeQuickArchHeight(934,false))
     }
 
-    @Test fun continuousSceneKeepsWindowAndDeskAspectAndExactBandEdges() {
-        assertArrayEquals(intArrayOf(520,1000),homeSceneBands(934,1455))
-        assertArrayEquals(intArrayOf(401,1055),homeSceneBands(720,1406))
+    @Test fun isolatedDecorationsLeaveCleanMiddleGround() {
+        assertArrayEquals(intArrayOf(550,1150),homeSceneBands(934,1455))
+        assertArrayEquals(intArrayOf(424,1171),homeSceneBands(720,1406))
         val compact=homeSceneBands(720,400)
-        assertTrue(compact[0] in 1 until compact[1] && compact[1]<400)
+        assertEquals(compact[0],compact[1])
+        assertTrue(compact[0] in 1 until 400)
     }
 }

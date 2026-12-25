@@ -11,12 +11,14 @@ internal fun homeSectionPlan(width: Int, target: Int, dark: Boolean, childHeight
     val scale=width/934.0
     fun d(v:Int)=(v*scale).roundToInt()
     val positions=IntArray(6)
-    // Keep the action row aligned to the original window/branch artwork.
-    // Only an actual safe-area or large-text header may move it downward;
-    // a taller viewport must not reveal the removed reference control area.
-    positions[1]=maxOf(childHeights[0],d(if(dark)325 else 341))
-    val gaps=intArrayOf(35,13,35,18)
-    for(i in 2..5) positions[i]=Math.addExact(Math.addExact(positions[i-1],childHeights[i-1]),d(gaps[i-2]))
+    // A 20:9 handset must not place all its extra height after Quick Access.
+    // Distribute a bounded proportion into real section gaps, retaining width-
+    // derived cards and the same intrinsic spacing for every real note count.
+    val surplus=(target-d(1455)).coerceAtLeast(0)
+    fun flex(f:Double)=(surplus*f).roundToInt()
+    positions[1]=maxOf(childHeights[0],d(if(dark)325 else 341)+flex(.12))
+    val gaps=intArrayOf(d(35)+flex(.10),d(13)+flex(.025),d(35)+flex(.18),d(18)+flex(.035))
+    for(i in 2..5) positions[i]=Math.addExact(Math.addExact(positions[i-1],childHeights[i-1]),gaps[i-2])
     val deckHeight=maxOf(d(392),target-positions[5])
     return HomeSectionPlan(positions,Math.addExact(positions[5],deckHeight),deckHeight)
 }
@@ -28,16 +30,15 @@ internal fun homeQuickArchHeight(width:Int,dark:Boolean):Int {
     return ((if(dark)325 else 315)*width/934.0).roundToInt()
 }
 
-/** Continuous ornament-only source shares exact adjacent source rows. Top
- * window/branch and the complete lower landscape/flowers/desk keep uniform
- * width-derived proportions. Only the quiet central field may flex. */
+/** Two isolated width-proportional decorative plates. Their middle region is
+ * never drawn from a bitmap: it is the clean, native theme ground. */
 internal fun homeSceneBands(width: Int, height: Int): IntArray {
     require(width > 0 && height > 0)
-    val top = (520.0 * width / 934).roundToInt()
-    val bottom = (455.0 * width / 934).roundToInt()
-    if (top + bottom >= height) return intArrayOf(
-        (520.0 * height / 1455).roundToInt(),
-        (1000.0 * height / 1455).roundToInt()
-    )
+    val top = (550.0 * width / 934).roundToInt()
+    val bottom = (305.0 * width / 934).roundToInt()
+    if (top + bottom >= height) {
+        val split=(550.0 * height / 855).roundToInt()
+        return intArrayOf(split, split)
+    }
     return intArrayOf(top, height-bottom)
 }

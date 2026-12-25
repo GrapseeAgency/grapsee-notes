@@ -6,6 +6,7 @@ private struct NotesPalette {
     let dark: Bool
     var prefix: String { dark ? "dark_" : "light_" }
     var background: Color { dark ? Color(red: 0.045, green: 0.075, blue: 0.12) : Color(red: 0.98, green: 0.94, blue: 0.90) }
+    var ground: Color { dark ? Color(red: 17.0/255, green: 30.0/255, blue: 43.0/255) : Color(red: 248.0/255, green: 238.0/255, blue: 229.0/255) }
     var surface: Color { dark ? Color(red: 0.07, green: 0.11, blue: 0.16) : Color(red: 0.99, green: 0.95, blue: 0.90) }
     var title: Color { dark ? Color(red: 1, green: 0.94, blue: 0.84) : Color(red: 0.20, green: 0.15, blue: 0.08) }
     var ink: Color { dark ? Color(red: 0.99, green: 0.96, blue: 0.91) : Color(red: 0.08, green: 0.08, blue: 0.07) }
@@ -91,15 +92,12 @@ private struct NotesPress: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.975 : 1)
-            .opacity(configuration.isPressed ? 0.84 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isPressed)
     }
 }
 
-/// The only scene raster is clean ornamental artwork. Adjacent source bands
-/// are sampled from one image with shared edges; only the undecorated middle
-/// flexes on taller devices, while the window and full lower panorama/desk
-/// retain their proportions.
+/// Two isolated, width-proportional ornamental plates. The native feather
+/// ground is the entire middle region, never an old screenshot or a matte.
 private struct IllustratedHomeScene: View {
     let asset: String
     @Environment(\.displayScale) private var displayScale
@@ -109,29 +107,16 @@ private struct IllustratedHomeScene: View {
             guard size.width > 0, size.height > 0 else { return }
             let artwork = context.resolve(Image(asset))
             let scale = size.width / 934
-            // Align the two joins to a physical pixel; antialiased clipping
-            // cannot create a hairline between adjacent source bands.
-            let topHeight = (520 * scale * displayScale).rounded() / displayScale
-            let bottomHeight = (455 * scale * displayScale).rounded() / displayScale
-            let middleHeight = size.height - topHeight - bottomHeight
-            guard middleHeight > 0 else {
-                // Exceptionally small proposals preserve original proportions
-                // as well; never independently stretch the scene.
-                let fit = min(size.width / 934, size.height / 1455)
-                let fitted = CGSize(width: 934 * fit, height: 1455 * fit)
-                context.draw(artwork, in: CGRect(x: (size.width - fitted.width) / 2,
-                                                 y: (size.height - fitted.height) / 2,
-                                                 width: fitted.width, height: fitted.height))
-                return
-            }
+            let fit = min(scale, size.height / 855)
+            let topHeight = (550 * fit * displayScale).rounded() / displayScale
+            let bottomHeight = (305 * fit * displayScale).rounded() / displayScale
             let bands: [(sourceY: CGFloat, sourceHeight: CGFloat, y: CGFloat, height: CGFloat)] = [
-                (0, 520, 0, topHeight),
-                (520, 480, topHeight, middleHeight),
-                (1000, 455, topHeight + middleHeight, bottomHeight)
+                (0, 550, 0, topHeight),
+                (1150, 305, size.height - bottomHeight, bottomHeight)
             ]
-            for band in bands {
-                // Clip each draw to exact neighboring destination edges, not
-                // independent faded images or separately scaled illustrations.
+            // No middle draw at all. Clean controls never sit on a stretched
+            // strip of artwork, old card silhouettes, or inpainted pixels.
+            for band in bands where band.height > 0 {
                 var layer = context
                 layer.clip(to: Path(CGRect(x: 0, y: band.y,
                                           width: size.width, height: band.height)),
@@ -166,12 +151,14 @@ private struct HomeFlowLayout: Layout {
         let scale = width / 934
         // Heading has a real 44pt native action; tiny external gaps keep its
         // visible title compact without sacrificing that action's hit area.
+        let surplus = max(0, targetHeight - 1455 * scale)
         let gaps: [CGFloat] = [0, 18, 8, 2, 29, 14]
+        let flex: [CGFloat] = [0, 0, 0.10, 0.025, 0.18, 0.035]
         var placements: [Placement] = []
         var bottom: CGFloat = 0
         for (index, child) in subviews.enumerated() {
-            var y = bottom + (index < gaps.count ? gaps[index] * scale : 0)
-            if index == 1 { y = max(y, (dark ? 325 : 341) * scale) }
+            var y = bottom + (index < gaps.count ? gaps[index] * scale + surplus * flex[index] : 0)
+            if index == 1 { y = max(y, (dark ? 325 : 341) * scale + surplus * 0.12) }
             let isLast = index == subviews.count - 1
             let height: CGFloat? = isLast ? max(minimumLastHeight, targetHeight - y) : nil
             let measured = child.sizeThatFits(ProposedViewSize(width: width, height: height))
@@ -235,16 +222,12 @@ struct NotesHome: View {
                             }
                             .background {
                                 ZStack {
-                                    LinearGradient(colors: palette.dark
-                                        ? [Color(red: 11.0/255, green: 21.0/255, blue: 34.0/255),
-                                           Color(red: 13.0/255, green: 27.0/255, blue: 42.0/255),
-                                           Color(red: 18.0/255, green: 37.0/255, blue: 53.0/255),
-                                           Color(red: 41.0/255, green: 59.0/255, blue: 75.0/255)]
-                                        : [Color(red: 246.0/255, green: 233.0/255, blue: 223.0/255),
-                                           Color(red: 252.0/255, green: 243.0/255, blue: 235.0/255),
-                                           Color(red: 249.0/255, green: 238.0/255, blue: 227.0/255),
-                                           Color(red: 234.0/255, green: 220.0/255, blue: 199.0/255)],
-                                        startPoint: .top, endPoint: .bottom)
+                                    LinearGradient(stops: [
+                                        .init(color: palette.dark ? Color(red: 11.0/255, green: 20.0/255, blue: 32.0/255) : Color(red: 249.0/255, green: 239.0/255, blue: 231.0/255), location: 0),
+                                        .init(color: palette.ground, location: 0.24),
+                                        .init(color: palette.ground, location: 0.84),
+                                        .init(color: palette.dark ? Color(red: 29.0/255, green: 46.0/255, blue: 60.0/255) : Color(red: 239.0/255, green: 225.0/255, blue: 210.0/255), location: 1)
+                                    ], startPoint: .top, endPoint: .bottom)
                                     IllustratedHomeScene(asset: palette.prefix + "scene_main")
                                 }
                                 .accessibilityHidden(true)
@@ -331,8 +314,8 @@ struct NotesHome: View {
             .frame(width: diameter, height: diameter)
             .background {
                 Circle().fill(LinearGradient(colors: palette.dark
-                    ? [Color.white.opacity(0.13), palette.surface.opacity(0.70)]
-                    : [Color.white.opacity(0.95), palette.surface],
+                    ? [Color(red: 0.17, green: 0.22, blue: 0.28), palette.surface]
+                    : [Color.white, palette.surface],
                     startPoint: .topLeading, endPoint: .bottomTrailing))
             }
             .overlay(Circle().stroke(palette.dark ? palette.outline : .white, lineWidth: 0.8))
@@ -342,7 +325,7 @@ struct NotesHome: View {
     }
 
     private func unavailableRound(_ icon: String, _ label: String, _ scale: CGFloat) -> some View {
-        Button(action: {}) { roundIcon(icon, scale).opacity(0.77) }
+        Button(action: {}) { roundIcon(icon, scale) }
             .disabled(true)
             .accessibilityLabel(label + ", unavailable")
             .accessibilityHint("Not available in this version")
@@ -478,8 +461,8 @@ struct NotesHome: View {
             .background {
                 RoundedRectangle(cornerRadius: 35 * scale)
                     .fill(LinearGradient(colors: palette.dark
-                        ? [Color.white.opacity(0.08), palette.surface.opacity(0.78), palette.surface]
-                        : [Color.white.opacity(0.95), palette.surface.opacity(0.90), Color(red: 0.94, green: 0.88, blue: 0.81)],
+                        ? [Color(red: 0.14, green: 0.19, blue: 0.25), palette.surface, palette.surface]
+                        : [Color.white, palette.surface, Color(red: 0.94, green: 0.88, blue: 0.81)],
                         startPoint: .topLeading, endPoint: .bottomTrailing))
             }
             .overlay(RoundedRectangle(cornerRadius: 35 * scale)
@@ -491,7 +474,6 @@ struct NotesHome: View {
                 .stroke(LinearGradient(colors: [.white.opacity(palette.dark ? 0.10 : 0.45), .clear],
                                        startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.6))
             .shadow(color: .black.opacity(palette.dark ? 0.25 : 0.16), radius: 8 * scale, y: 7 * scale)
-            .opacity(0.94)
         }
         .disabled(true)
         .accessibilityLabel(label + ", unavailable")
@@ -600,8 +582,8 @@ struct NotesHome: View {
     private func rowMaterial(_ scale: CGFloat) -> some View {
         RoundedRectangle(cornerRadius: 29 * scale)
             .fill(LinearGradient(colors: palette.dark
-                ? [Color.white.opacity(0.07), palette.surface.opacity(0.83), palette.surface.opacity(0.91)]
-                : [Color.white.opacity(0.91), palette.surface.opacity(0.85)],
+                ? [Color(red: 0.14, green: 0.18, blue: 0.23), palette.surface, palette.surface]
+                : [Color.white, palette.surface],
                 startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay(RoundedRectangle(cornerRadius: 29 * scale).stroke(palette.rowBorder, lineWidth: 0.8))
             .shadow(color: .black.opacity(palette.dark ? 0.11 : 0.13), radius: 7 * scale, y: 4 * scale)
@@ -730,8 +712,8 @@ struct NotesHome: View {
                 // This is the native card surface, drawn *behind* the
                 // authentic artwork. No blur/filter/alpha fog is painted over it.
                 ArchFrame().fill(LinearGradient(colors: palette.dark
-                    ? [palette.surface.opacity(0.63), palette.surface.opacity(0.40), palette.surface.opacity(0.08)]
-                    : [Color.white.opacity(0.56), palette.surface.opacity(0.37), palette.surface.opacity(0.09)],
+                    ? [Color(red: 0.098, green: 0.149, blue: 0.20), Color(red: 0.098, green: 0.165, blue: 0.224), palette.ground]
+                    : [Color(red: 1, green: 0.98, blue: 0.945), Color(red: 0.961, green: 0.914, blue: 0.859), palette.ground],
                     startPoint: .top, endPoint: .bottom))
                 if !dynamicType.isAccessibilitySize && textScale <= 1.15 {
                     Image(palette.prefix + "landscape" + String(index))
@@ -814,8 +796,8 @@ struct NotesHome: View {
         .frame(minHeight: 131 * scale)
         .background {
             Capsule().fill(LinearGradient(colors: palette.dark
-                ? [Color(red: 0.19, green: 0.17, blue: 0.14).opacity(0.87), palette.surface.opacity(0.94), palette.background.opacity(0.92)]
-                : [Color.white.opacity(0.95), palette.surface.opacity(0.93), Color(red: 0.95, green: 0.89, blue: 0.81).opacity(0.94)],
+                ? [Color(red: 0.19, green: 0.17, blue: 0.14), palette.surface, palette.background]
+                : [Color.white, palette.surface, Color(red: 0.95, green: 0.89, blue: 0.81)],
                 startPoint: .topLeading, endPoint: .bottomTrailing))
         }
         .overlay(Capsule().stroke(LinearGradient(colors: [Color.white.opacity(0.85), palette.gold, palette.outline, palette.gold],
