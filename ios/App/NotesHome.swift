@@ -98,7 +98,8 @@ private struct NotesPress: ButtonStyle {
 
 /// The only scene raster is clean ornamental artwork. Adjacent source bands
 /// are sampled from one image with shared edges; only the undecorated middle
-/// flexes on taller devices, while the window and desk retain their proportions.
+/// flexes on taller devices, while the window and full lower panorama/desk
+/// retain their proportions.
 private struct IllustratedHomeScene: View {
     let asset: String
     @Environment(\.displayScale) private var displayScale
@@ -111,16 +112,22 @@ private struct IllustratedHomeScene: View {
             // Align the two joins to a physical pixel; antialiased clipping
             // cannot create a hairline between adjacent source bands.
             let topHeight = (520 * scale * displayScale).rounded() / displayScale
-            let bottomHeight = (245 * scale * displayScale).rounded() / displayScale
+            let bottomHeight = (455 * scale * displayScale).rounded() / displayScale
             let middleHeight = size.height - topHeight - bottomHeight
             guard middleHeight > 0 else {
-                context.draw(artwork, in: CGRect(origin: .zero, size: size))
+                // Exceptionally small proposals preserve original proportions
+                // as well; never independently stretch the scene.
+                let fit = min(size.width / 934, size.height / 1455)
+                let fitted = CGSize(width: 934 * fit, height: 1455 * fit)
+                context.draw(artwork, in: CGRect(x: (size.width - fitted.width) / 2,
+                                                 y: (size.height - fitted.height) / 2,
+                                                 width: fitted.width, height: fitted.height))
                 return
             }
             let bands: [(sourceY: CGFloat, sourceHeight: CGFloat, y: CGFloat, height: CGFloat)] = [
                 (0, 520, 0, topHeight),
-                (520, 690, topHeight, middleHeight),
-                (1210, 245, topHeight + middleHeight, bottomHeight)
+                (520, 480, topHeight, middleHeight),
+                (1000, 455, topHeight + middleHeight, bottomHeight)
             ]
             for band in bands {
                 // Clip each draw to exact neighboring destination edges, not
@@ -141,8 +148,9 @@ private struct IllustratedHomeScene: View {
 
 /// Content-driven native vertical flow. The hero retains its width-based
 /// reference anchor, but after that each section follows the measured preceding
-/// section. Only the actual arch bodies flex into the remaining scene; there
-/// is never a reserved block for notes which do not exist.
+/// section. The arch bodies keep their width-derived reference proportions;
+/// any surplus height belongs to the unframed illustration before the anchored
+/// desk, never to a reserved block for notes which do not exist.
 private struct HomeFlowLayout: Layout {
     let width: CGFloat
     let targetHeight: CGFloat
@@ -212,8 +220,9 @@ struct NotesHome: View {
                 VStack(spacing: 0) {
                     GeometryReader { viewport in
                         let target = viewport.size.height
+                        let archUnits: CGFloat = palette.dark ? 325 : 315
                         let minimumLastHeight = dynamicType.isAccessibilitySize
-                            ? (2 * 335 * textScale + 142) * scale : 410 * scale
+                            ? (2 * archUnits * textScale + 142) * scale : 392 * scale
                         ScrollView {
                             HomeFlowLayout(width: width, targetHeight: target,
                                            minimumLastHeight: minimumLastHeight, dark: palette.dark) {
@@ -227,12 +236,14 @@ struct NotesHome: View {
                             .background {
                                 ZStack {
                                     LinearGradient(colors: palette.dark
-                                        ? [Color(red: 0.053, green: 0.088, blue: 0.135),
-                                           Color(red: 0.061, green: 0.102, blue: 0.151),
-                                           Color(red: 0.095, green: 0.143, blue: 0.195)]
-                                        : [Color(red: 0.965, green: 0.918, blue: 0.878),
-                                           Color(red: 0.973, green: 0.937, blue: 0.901),
-                                           Color(red: 0.949, green: 0.902, blue: 0.844)],
+                                        ? [Color(red: 11.0/255, green: 21.0/255, blue: 34.0/255),
+                                           Color(red: 13.0/255, green: 27.0/255, blue: 42.0/255),
+                                           Color(red: 18.0/255, green: 37.0/255, blue: 53.0/255),
+                                           Color(red: 41.0/255, green: 59.0/255, blue: 75.0/255)]
+                                        : [Color(red: 246.0/255, green: 233.0/255, blue: 223.0/255),
+                                           Color(red: 252.0/255, green: 243.0/255, blue: 235.0/255),
+                                           Color(red: 249.0/255, green: 238.0/255, blue: 227.0/255),
+                                           Color(red: 234.0/255, green: 220.0/255, blue: 199.0/255)],
                                         startPoint: .top, endPoint: .bottom)
                                     IllustratedHomeScene(asset: palette.prefix + "scene_main")
                                 }
@@ -688,16 +699,14 @@ struct NotesHome: View {
 
     private func quickCards(_ scale: CGFloat, _ minimumHeight: CGFloat) -> some View {
         let columnCount = dynamicType.isAccessibilitySize ? 2 : 4
-        let rowCount = 4 / columnCount
         let cellWidth = (934 - 2 * 78 - CGFloat(columnCount - 1) * 17) * scale / CGFloat(columnCount)
         let columns = Array(repeating: GridItem(.fixed(cellWidth), spacing: 17 * scale), count: columnCount)
-        return GeometryReader { space in
-            let minimumCardHeight = 335 * scale * (dynamicType.isAccessibilitySize ? textScale : 1)
-            // Preserve the illustrated desk foreground. With fewer notes the
-            // real arches grow downward into the available area, not a blank
-            // Recent Notes placeholder, and the panorama stays low in them.
-            let archHeight = max(minimumCardHeight,
-                                 (space.size.height - 152 * scale - CGFloat(rowCount - 1) * 12 * scale) / CGFloat(rowCount))
+        let archUnits: CGFloat = palette.dark ? 325 : 315
+        // A tall viewport must not elongate these four native controls.
+        // Accessibility may enlarge the text's own two-column card layout;
+        // normal portrait geometry is identical regardless of how many notes exist.
+        let archHeight = archUnits * scale * (dynamicType.isAccessibilitySize ? textScale : 1)
+        return GeometryReader { _ in
             ZStack(alignment: .bottomTrailing) {
                 LazyVGrid(columns: columns, spacing: 12 * scale) {
                     accessCard("folder", "Folders", 1, scale, cellWidth, archHeight)
@@ -718,20 +727,21 @@ struct NotesHome: View {
     private func accessCard(_ icon: String, _ label: String, _ index: Int, _ scale: CGFloat, _ cellWidth: CGFloat, _ archHeight: CGFloat) -> some View {
         Button(action: {}) {
             ZStack(alignment: .top) {
+                // This is the native card surface, drawn *behind* the
+                // authentic artwork. No blur/filter/alpha fog is painted over it.
                 ArchFrame().fill(LinearGradient(colors: palette.dark
-                    ? [palette.surface.opacity(0.83), Color(red: 0.16, green: 0.22, blue: 0.30).opacity(0.66), .clear]
-                    : [Color.white.opacity(0.74), palette.surface.opacity(0.55), .clear],
+                    ? [palette.surface.opacity(0.63), palette.surface.opacity(0.40), palette.surface.opacity(0.08)]
+                    : [Color.white.opacity(0.56), palette.surface.opacity(0.37), palette.surface.opacity(0.09)],
                     startPoint: .top, endPoint: .bottom))
-                VStack {
-                    Spacer(minLength: 0)
+                if !dynamicType.isAccessibilitySize && textScale <= 1.15 {
                     Image(palette.prefix + "landscape" + String(index))
-                        .resizable().scaledToFill()
-                        .frame(width: cellWidth, height: 115 * scale)
-                        .clipped()
-                        .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white, location: 0.22),
-                                                     .init(color: .white, location: 0.65), .init(color: .clear, location: 1)],
-                                             startPoint: .top, endPoint: .bottom))
-                        .padding(.bottom, 52 * scale)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: max(1, cellWidth - 16 * scale))
+                        .fixedSize(horizontal: false, vertical: true)
+                        // Four source-aligned crop canvases share one skyline.
+                        // Native scale and clip preserve natural artwork alpha.
+                        .padding(.top, (palette.dark ? 143 : 151) * scale)
                         .accessibilityHidden(true)
                 }
                 VStack(spacing: 8 * scale) {
@@ -758,15 +768,23 @@ struct NotesHome: View {
                 .foregroundStyle(palette.ink)
                 .padding(.top, 40 * scale)
                 .padding(.horizontal, 3 * scale)
-                ArchFrame().stroke(palette.outline, lineWidth: 1)
-                    .mask(LinearGradient(stops: [.init(color: .white, location: 0), .init(color: .white, location: 0.72), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
-                ArchFrame().stroke(palette.outline.opacity(0.48), lineWidth: 0.8)
+                // Fade only the native frame's metallic stroke toward the
+                // desk, never the illustration image beneath it.
+                ArchFrame().stroke(LinearGradient(stops: [
+                    .init(color: palette.outline, location: 0),
+                    .init(color: palette.outline, location: 0.72),
+                    .init(color: palette.outline.opacity(0.18), location: 0.92),
+                    .init(color: .clear, location: 1)
+                ], startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                ArchFrame().stroke(LinearGradient(stops: [
+                    .init(color: palette.outline.opacity(0.48), location: 0),
+                    .init(color: palette.outline.opacity(0.48), location: 0.70),
+                    .init(color: .clear, location: 1)
+                ], startPoint: .top, endPoint: .bottom), lineWidth: 0.8)
                     .padding(6 * scale)
-                    .mask(LinearGradient(stops: [.init(color: .white, location: 0), .init(color: .white, location: 0.70), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
             }
             .frame(width: cellWidth, height: archHeight)
             .clipShape(ArchFrame())
-            .opacity(0.95)
         }
         .disabled(true)
         .accessibilityLabel(label + ", unavailable")

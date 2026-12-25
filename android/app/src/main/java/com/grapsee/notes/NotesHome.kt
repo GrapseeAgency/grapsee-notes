@@ -177,10 +177,10 @@ private fun SceneBackdrop(p:HomePalette, modifier:Modifier) {
         if(w>0 && h>0) {
             drawRect(Brush.verticalGradient(if(p.dark) listOf(Color(0xff0b1522),Color(0xff0d1b2a),Color(0xff122535),Color(0xff293b4b))
                 else listOf(Color(0xfff6e9df),Color(0xfffcf3eb),Color(0xfff9eee3),Color(0xffeadcc7))))
-            drawRect(Brush.radialGradient(listOf((if(p.dark)Color(0xff36516e) else Color(0xffffffff)).copy(alpha=.19f),Color.Transparent),
-                center=Offset(size.width*.24f,size.height*.73f),radius=size.width*.88f))
+            // Artwork carries its own unaltered highlights. No extra radial
+            // glow, frosting or source-band blur is laid over the scene.
             val bands=homeSceneBands(w,h)
-            val src=intArrayOf(0,520,1210,1455)
+            val src=intArrayOf(0,520,1000,1455)
             val dst=intArrayOf(0,bands[0],bands[1],h)
             for(i in 0..2) {
                 val dh=dst[i+1]-dst[i]
@@ -302,8 +302,11 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                 }
                                 SectionTitle(p,z,HomeGlyph.Bloom,"Quick Access",false,{})
                                 BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min=z.d(392))) {
-                                    val deckHeight=minHeight.coerceAtLeast(z.d(392))
-                                    val archHeight=(deckHeight-z.d(138)).coerceAtLeast(z.d(300))
+                                    // A tall/empty viewport must never turn these native
+                                    // short arches into elongated placeholder columns.
+                                    val archHeight=with(LocalDensity.current) {
+                                        homeQuickArchHeight(z.width.roundToPx(),p.dark).toDp()
+                                    }
                                     Row(Modifier.fillMaxWidth().padding(horizontal=z.d(80)),
                                         horizontalArrangement=Arrangement.spacedBy(z.d(17))) {
                                         listOf("Folders" to HomeGlyph.Folder,"Tags" to HomeGlyph.Tag,
@@ -567,11 +570,24 @@ private fun NoteRow(n:Note,p:HomePalette,z:HomeMeasure,onOpen:()->Unit,onDelete:
 @Composable
 private fun QuickArch(p:HomePalette,z:HomeMeasure,label:String,glyph:HomeGlyph,index:Int,archHeight:Dp,modifier:Modifier) {
     val shape=RoundedCornerShape(topStartPercent=50,topEndPercent=50,bottomStartPercent=0,bottomEndPercent=0)
-    Box(modifier.height(archHeight).clip(shape)
-        .background(Brush.verticalGradient(*(if(p.dark)arrayOf(0f to Color(0xff1a2939).copy(alpha=.90f),.43f to Color(0xff273744).copy(alpha=.73f),.78f to Color(0xff304151).copy(alpha=.38f),1f to Color.Transparent)
-        else arrayOf(0f to Color(0xfffffaf0).copy(alpha=.88f),.43f to Color(0xfff1e5d5).copy(alpha=.74f),.78f to Color(0xffeadcc4).copy(alpha=.36f),1f to Color.Transparent))))
+    Box(modifier.heightIn(min=archHeight).clip(shape)
+        .background(Brush.verticalGradient(*(if(p.dark)arrayOf(0f to Color(0xff1a2939).copy(alpha=.86f),.54f to Color(0xff273744).copy(alpha=.50f),1f to Color.Transparent)
+        else arrayOf(0f to Color(0xfffffaf0).copy(alpha=.82f),.54f to Color(0xfff1e5d5).copy(alpha=.45f),1f to Color.Transparent))))
         .semantics { role=Role.Button;disabled();contentDescription=label;stateDescription="Not available yet" }) {
-        Artwork(p,"landscape",Modifier.fillMaxWidth().height(z.d(121)).align(Alignment.BottomCenter).offset(y=-z.d(20)),index,ContentScale.Fit)
+        // The landscape is a genuine reference crop. Keep its native aspect,
+        // move it directly under the labels and do not add a fog/mask to it.
+        // On larger accessibility type, leave the artwork out rather than
+        // covering or clipping a scaled-up label.
+        if(LocalDensity.current.fontScale<=1.15f) {
+            val landscape=painterResource(art(p.dark,"landscape",index))
+            val sz=landscape.intrinsicSize
+            val ratio=if(sz.width>0f && sz.height>0f) sz.width/sz.height else 1.5f
+            // All four identical-size crop canvases share the original
+            // skyline y; don't align shorter occluded scenes independently.
+            Image(landscape,null,Modifier.fillMaxWidth().align(Alignment.TopCenter)
+                .padding(start=z.d(8),end=z.d(8),top=z.d(if(p.dark)143 else 151))
+                .aspectRatio(ratio),contentScale=ContentScale.Fit)
+        }
         Canvas(Modifier.matchParentSize()) {
             for(inset in listOf(1.dp.toPx(),4.dp.toPx())) {
                 val half=(size.width-inset*2)/2

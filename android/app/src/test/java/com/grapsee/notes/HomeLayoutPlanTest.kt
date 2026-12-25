@@ -41,9 +41,30 @@ class HomeLayoutPlanTest {
         assertEquals(result.height,result.positions[5]+result.deckHeight)
     }
 
+    @Test fun tallViewportDoesNotShiftActionsAwayFromArtwork() {
+        val heights=intArrayOf(230,132,56,269,48)
+        val standard=homeSectionPlan(720,1122,false,heights)
+        val tall=homeSectionPlan(720,1406,false,heights)
+        assertEquals(263,standard.positions[1])
+        assertArrayEquals(standard.positions,tall.positions)
+        assertTrue(tall.deckHeight>standard.deckHeight)
+    }
+
+    @Test fun archRemainsReferenceSizedWhenTheLastDeckFillsViewport() {
+        val width=720
+        assertEquals(251,homeQuickArchHeight(width,true))
+        assertEquals(243,homeQuickArchHeight(width,false))
+        val sparse=homeSectionPlan(width,1406,true,intArrayOf(250,132,56,85,48))
+        val full=homeSectionPlan(width,1406,true,intArrayOf(250,132,56,269,48))
+        assertTrue(sparse.deckHeight>full.deckHeight)
+        assertTrue(homeQuickArchHeight(width,true)<full.deckHeight)
+        assertEquals(325,homeQuickArchHeight(934,true))
+        assertEquals(315,homeQuickArchHeight(934,false))
+    }
+
     @Test fun continuousSceneKeepsWindowAndDeskAspectAndExactBandEdges() {
-        assertArrayEquals(intArrayOf(520,1210),homeSceneBands(934,1455))
-        assertArrayEquals(intArrayOf(401,1217),homeSceneBands(720,1406))
+        assertArrayEquals(intArrayOf(520,1000),homeSceneBands(934,1455))
+        assertArrayEquals(intArrayOf(401,1055),homeSceneBands(720,1406))
         val compact=homeSceneBands(720,400)
         assertTrue(compact[0] in 1 until compact[1] && compact[1]<400)
     }
