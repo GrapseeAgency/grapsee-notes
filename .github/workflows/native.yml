@@ -149,6 +149,35 @@ jobs:
             grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-$theme.txt"
             mkdir -p "$EVIDENCE/$theme"
             adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/. "$EVIDENCE/$theme/"
+            # The tested notes are now persisted. Relaunch the actual normal
+            # launcher process, then verify the *platform* accessibility tree.
+            # Capture only after the editor is absent and every real row is
+            # visible; the Compose idling resource alone does not wait for
+            # emulator SurfaceFlinger to present the final Home frame.
+            adb shell am force-stop com.grapsee.notes
+            timeout 20 adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.grapsee.notes/.NotesActivity | tee "$EVIDENCE/$theme/launch.txt"
+            ready=false
+            for attempt in $(seq 1 6); do
+              if timeout 12 adb shell uiautomator dump /sdcard/notes-home-window.xml >/dev/null 2>&1 &&
+                 adb exec-out cat /sdcard/notes-home-window.xml > "$EVIDENCE/$theme/home-window.xml" &&
+                 python3 - "$EVIDENCE/$theme/home-window.xml" <<'PY_HOME_WINDOW'
+          import sys, xml.etree.ElementTree as ET
+          root=ET.parse(sys.argv[1]).getroot()
+          own=[x.attrib for x in root.iter("node") if x.get("package")=="com.grapsee.notes"]
+          assert own, "normal Notes launcher absent"
+          labels="\n".join(x.get("text","")+" "+x.get("content-desc","") for x in own)
+          assert all(x in labels for x in ("Recent Notes","Product Roadmap","Meeting Notes","Ideas & Experiments")), labels
+          assert not any(x.get("class")=="android.widget.EditText" for x in own), "editor present"
+          PY_HOME_WINDOW
+              then ready=true; break; fi
+              sleep 1
+            done
+            test "$ready" = true
+            # Real display frame from ADB, after a completed cold launch and
+            # stable OS-visible Home hierarchy. Keep native PNG bytes unedited.
+            sleep 2
+            adb exec-out screencap -p > "$EVIDENCE/$theme/notes-home-populated.png"
+            adb shell rm -f /sdcard/notes-home-window.xml
           done
           # Persist an exact receipt for the four original native screenshot bytes before the separate journey.
           python3 - <<'PY_RECEIPT'
@@ -159,7 +188,7 @@ jobs:
                     "run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],
                     "package":"com.grapsee.notes", "sdk":35,
                     "system_image":"system-images;android-35;google_apis;x86_64",
-                    "fixture":"fresh emulator; test-only notes created through normal native editor",
+                    "fixture":"fresh emulator; test-only notes created through normal native editor; populated frame captured by ADB after verified cold normal-launcher relaunch",
                     "apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(), "screens":[]}
           for theme in ("light","dark"):
               for state in ("empty","populated"):

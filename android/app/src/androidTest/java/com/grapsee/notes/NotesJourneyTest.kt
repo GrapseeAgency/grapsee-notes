@@ -131,6 +131,8 @@ class NotesJourneyTest {
         listOf("Product Roadmap","Meeting Notes","Ideas & Experiments").forEach { title ->
             screen.onNode(hasText(title) and hasClickAction() and !hasSetTextAction()).assertIsDisplayed()
         }
-        capture("notes-home-populated")
+        // Populated evidence is captured by the runner after a genuine cold
+        // normal-launcher relaunch. The UIAutomation screenshot can lag Compose
+        // semantics during asynchronous Save; the assertions above stay intact.
     }
 }
