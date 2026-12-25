@@ -96,6 +96,14 @@ class NotesJourneyTest {
             bitmap.recycle()
         }
         screen.waitUntil(10_000){screen.onAllNodesWithText("No notes yet").fetchSemanticsNodes().isNotEmpty()}
+        screen.onNodeWithText("Product Roadmap").assertDoesNotExist()
+        screen.onNodeWithText("Meeting Notes").assertDoesNotExist()
+        screen.onNodeWithText("Ideas & Experiments").assertDoesNotExist()
+        // The compact empty row is an actual create operation, not a decorative fake note.
+        screen.onNodeWithContentDescription("Create your first note").performClick()
+        screen.onNodeWithText("Title").assertExists()
+        screen.onNodeWithText("Cancel").performScrollTo().performClick()
+        screen.waitUntil(10_000){screen.onAllNodesWithText("No notes yet").fetchSemanticsNodes().isNotEmpty()}
         capture("notes-home-empty")
         fun add(title:String,body:String) {
             screen.onNodeWithContentDescription("New Note").performClick()

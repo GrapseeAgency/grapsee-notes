@@ -96,6 +96,90 @@ private struct NotesPress: ButtonStyle {
     }
 }
 
+/// The only scene raster is clean ornamental artwork. Adjacent source bands
+/// are sampled from one image with shared edges; only the undecorated middle
+/// flexes on taller devices, while the window and desk retain their proportions.
+private struct IllustratedHomeScene: View {
+    let asset: String
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        Canvas { context, size in
+            guard size.width > 0, size.height > 0 else { return }
+            let artwork = context.resolve(Image(asset))
+            let scale = size.width / 934
+            // Align the two joins to a physical pixel; antialiased clipping
+            // cannot create a hairline between adjacent source bands.
+            let topHeight = (520 * scale * displayScale).rounded() / displayScale
+            let bottomHeight = (245 * scale * displayScale).rounded() / displayScale
+            let middleHeight = size.height - topHeight - bottomHeight
+            guard middleHeight > 0 else {
+                context.draw(artwork, in: CGRect(origin: .zero, size: size))
+                return
+            }
+            let bands: [(sourceY: CGFloat, sourceHeight: CGFloat, y: CGFloat, height: CGFloat)] = [
+                (0, 520, 0, topHeight),
+                (520, 690, topHeight, middleHeight),
+                (1210, 245, topHeight + middleHeight, bottomHeight)
+            ]
+            for band in bands {
+                // Clip each draw to exact neighboring destination edges, not
+                // independent faded images or separately scaled illustrations.
+                var layer = context
+                layer.clip(to: Path(CGRect(x: 0, y: band.y,
+                                          width: size.width, height: band.height)),
+                           style: FillStyle(antialiased: false))
+                let sy = band.height / band.sourceHeight
+                layer.draw(artwork, in: CGRect(x: 0, y: band.y - band.sourceY * sy,
+                                               width: size.width, height: 1455 * sy))
+            }
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Measured reference anchors with surplus assigned to whitespace rather than
+/// stretching the native cards, labels or icons. Intrinsic heights still win
+/// when Dynamic Type needs room; the resulting full canvas remains scrollable.
+private struct HomeReferenceLayout: Layout {
+    let width: CGFloat
+    let targetHeight: CGFloat
+    let dark: Bool
+
+    private var anchors: [CGFloat] {
+        dark ? [0, 325, 520, 584, 978, 1044] : [0, 341, 550, 621, 995, 1053]
+    }
+    private let surplusShares: [CGFloat] = [0, 0.10, 0.18, 0.24, 0.53, 0.61]
+
+    private func plan(_ subviews: Subviews) -> (positions: [CGFloat], height: CGFloat) {
+        let scale = width / 934
+        let surplus = max(0, targetHeight - 1455 * scale)
+        var positions: [CGFloat] = []
+        var bottom: CGFloat = 0
+        for (index, child) in subviews.enumerated() {
+            let desired = index < anchors.count ? anchors[index] * scale + surplus * surplusShares[index] : bottom
+            let y = max(bottom, desired)
+            positions.append(y)
+            let measured = child.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            bottom = y + measured.height
+        }
+        return (positions, max(targetHeight, bottom))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: width, height: plan(subviews).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = plan(subviews)
+        for (index, child) in subviews.enumerated() {
+            child.place(at: CGPoint(x: bounds.minX, y: bounds.minY + layout.positions[index]),
+                        anchor: .topLeading, proposal: ProposedViewSize(width: width, height: nil))
+        }
+    }
+}
+
 struct NotesHome: View {
     let notes: [Note]
     let newNote: () -> Void
@@ -114,45 +198,26 @@ struct NotesHome: View {
         GeometryReader { geometry in
             let width = min(geometry.size.width, 520)
             let scale = width / 934
+            let topInset = geometry.safeAreaInsets.top
+            let bottomInset = geometry.safeAreaInsets.bottom
             ZStack {
                 palette.background.ignoresSafeArea()
-                Image(palette.prefix + "header")
-                    .resizable().aspectRatio(contentMode: .fill)
-                    .frame(width: width, height: 330 * scale)
-                    .clipped()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .ignoresSafeArea(.container, edges: .top)
-                    .accessibilityHidden(true)
-                    .allowsHitTesting(false)
                 VStack(spacing: 0) {
                     GeometryReader { viewport in
-                        let surplus = dynamicType.isAccessibilitySize ? 0 :
-                            max(0, viewport.size.height - 1360 * scale)
+                        let target = max(viewport.size.height, 1455 * scale)
+                        let surplus = max(0, target - 1455 * scale)
+                        let archStart = (palette.dark ? 1044 : 1053) * scale + surplus * 0.61
                         ScrollView {
-                            VStack(alignment: .leading, spacing: 0) {
-                                header(scale, geometry.safeAreaInsets.top)
+                            HomeReferenceLayout(width: width, targetHeight: target, dark: palette.dark) {
+                                header(scale, topInset)
                                 composer(scale)
-                                    .padding(.top, 12 * scale + surplus * 0.05)
-                                recent(scale, surplus)
-                                    .padding(.top, 23 * scale + surplus * 0.08)
-                                quickAccess(scale, surplus)
-                                    .padding(.top, 26 * scale + surplus * 0.08)
-                                Spacer(minLength: 0)
-                                desk(scale)
-                                    .padding(.top, -68 * scale)
+                                recentHeading(scale)
+                                recentRows(scale)
+                                quickHeading(scale)
+                                quickCards(scale, max(0, target - archStart))
                             }
-                            .frame(width: width)
-                            .frame(minHeight: viewport.size.height, alignment: .top)
-                            .background(alignment: .top) {
-                                GeometryReader { content in
-                                    Image(palette.prefix + "middle")
-                                        .resizable()
-                                        .frame(width: width,
-                                               height: max(1, content.size.height - 340 * scale))
-                                        .offset(y: 202 * scale)
-                                        .accessibilityHidden(true)
-                                        .allowsHitTesting(false)
-                                }
+                            .background {
+                                IllustratedHomeScene(asset: palette.prefix + "scene_main")
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -160,9 +225,16 @@ struct NotesHome: View {
                     }
                     bottomBar(scale)
                         .padding(.top, 3 * scale)
-                        .padding(.bottom, 6 * scale)
+                        .padding(.bottom, max(bottomInset + 6 * scale, 50 * scale))
                         .frame(width: width)
+                        .background {
+                            Image(palette.prefix + "scene_footer")
+                                .resizable()
+                                .accessibilityHidden(true)
+                                .allowsHitTesting(false)
+                        }
                 }
+                .ignoresSafeArea(.container, edges: .vertical)
                 .buttonStyle(NotesPress())
             }
         }
@@ -203,19 +275,10 @@ struct NotesHome: View {
                 .accessibilityHidden(true)
         }
         .padding(.horizontal, 94 * scale)
-        .padding(.top, 10 * scale)
+        .padding(.top, max(topInset + 10 * scale, (palette.dark ? 95 : 105) * scale))
+        .padding(.bottom, 8 * scale)
         .foregroundStyle(palette.title)
-        .frame(maxWidth: .infinity, minHeight: 220 * scale, alignment: .topLeading)
-        .background(alignment: .topLeading) {
-            Image(palette.prefix + "header")
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: 934 * scale, height: 330 * scale)
-                .clipped()
-                .offset(y: -topInset)
-                .accessibilityHidden(true)
-                .allowsHitTesting(false)
-        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private func headerControls(_ scale: CGFloat) -> some View {
@@ -262,9 +325,9 @@ struct NotesHome: View {
                     unavailableComposer("signature", "Draw", scale)
                 }
             } else {
-                HStack(alignment: .center, spacing: 18 * scale) {
+                HStack(alignment: .center, spacing: (palette.dark ? 24 : 19) * scale) {
                     newCard(scale)
-                        .frame(width: 222 * scale)
+                        .frame(width: (palette.dark ? 216 : 226) * scale)
                     unavailableComposer("checkmark.square", "Checklist", scale)
                     unavailableComposer("viewfinder", "Scan", scale)
                     unavailableComposer("signature", "Draw", scale)
@@ -278,19 +341,28 @@ struct NotesHome: View {
         let colors: [Color]
         let reflection: Color
         if palette.dark {
+            // Direct sampled reference tones: silver-bronze top/mid, warmer
+            // right shoulder and an illuminated cream lower edge.
             colors = bright
-                ? [Color(red: 0.51, green: 0.43, blue: 0.36),
-                   Color(red: 0.83, green: 0.72, blue: 0.59),
-                   Color(red: 0.97, green: 0.89, blue: 0.77)]
-                : [Color(red: 0.17, green: 0.16, blue: 0.16),
-                   Color(red: 0.30, green: 0.23, blue: 0.19),
+                ? [Color(red: 0.682, green: 0.635, blue: 0.604), // #aea29a
+                   Color(red: 0.647, green: 0.596, blue: 0.569), // #a59891
+                   Color(red: 0.812, green: 0.694, blue: 0.596), // #cfb198
+                   Color(red: 1, green: 0.953, blue: 0.839)]   // #fff3d6
+                : [Color(red: 0.39, green: 0.30, blue: 0.22),
+                   Color(red: 0.23, green: 0.19, blue: 0.16),
                    Color(red: 0.62, green: 0.41, blue: 0.22)]
-            reflection = bright ? Color.white.opacity(0.78) : Color(red: 1, green: 0.74, blue: 0.38).opacity(0.68)
+            reflection = bright
+                ? Color(red: 1, green: 0.953, blue: 0.839).opacity(0.76)
+                : Color(red: 1, green: 0.74, blue: 0.38).opacity(0.72)
         } else {
-            colors = [Color(red: 0.85, green: 0.85, blue: 0.51),
-                      Color(red: 0.55, green: 0.59, blue: 0.27),
-                      Color(red: 0.31, green: 0.36, blue: 0.13)]
-            reflection = Color(red: 0.98, green: 0.97, blue: 0.72).opacity(0.72)
+            colors = bright
+                ? [Color(red: 0.831, green: 0.757, blue: 0.518), // #d4c184
+                   Color(red: 0.416, green: 0.408, blue: 0.20),  // #6a6833
+                   Color(red: 0.541, green: 0.486, blue: 0.149)] // #8a7c26
+                : [Color(red: 0.73, green: 0.66, blue: 0.34),
+                   Color(red: 0.34, green: 0.38, blue: 0.15),
+                   Color(red: 0.22, green: 0.25, blue: 0.10)]
+            reflection = Color(red: 1, green: 0.96, blue: 0.73).opacity(bright ? 0.37 : 0.48)
         }
         let rim = LinearGradient(colors: [Color.white.opacity(0.95), palette.gold,
                                          palette.outline, palette.gold, Color.white.opacity(0.95)],
@@ -299,12 +371,14 @@ struct NotesHome: View {
             .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay(shape.fill(RadialGradient(colors: [reflection, .clear],
                                                center: palette.dark ? .bottomTrailing : .topLeading,
-                                               startRadius: 0, endRadius: 155 * scale)))
-            .overlay(shape.strokeBorder(rim, lineWidth: max(1, 5 * scale)))
-            .overlay(shape.inset(by: 7 * scale)
-                .strokeBorder(Color.white.opacity(0.76), lineWidth: max(0.6, 2 * scale)))
-            .overlay(shape.inset(by: 11 * scale)
-                .strokeBorder(palette.outline.opacity(0.44), lineWidth: max(0.5, 1 * scale)))
+                                               startRadius: 0, endRadius: (bright ? 125 : 100) * scale)))
+            .overlay(shape.strokeBorder(rim, lineWidth: max(0.9, 4.4 * scale)))
+            .overlay(shape.inset(by: 6 * scale)
+                .strokeBorder(LinearGradient(colors: [Color.white.opacity(0.95), palette.outline.opacity(0.45), Color.white.opacity(0.78)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing),
+                              lineWidth: max(0.6, 1.5 * scale)))
+            .overlay(shape.inset(by: 10 * scale)
+                .strokeBorder(palette.outline.opacity(0.32), lineWidth: max(0.5, 0.8 * scale)))
             .shadow(color: palette.gold.opacity(palette.dark ? 0.51 : 0.29),
                     radius: 12 * scale, y: 5 * scale)
             .shadow(color: .black.opacity(palette.dark ? 0.32 : 0.17),
@@ -322,7 +396,7 @@ struct NotesHome: View {
                     .font(font(28, scale, serif: true, weight: .semibold))
                     .foregroundStyle(palette.dark ? Color(red: 0.15, green: 0.09, blue: 0.04) : .white)
             }
-            .frame(maxWidth: .infinity, minHeight: 167 * scale)
+            .frame(maxWidth: .infinity, minHeight: (palette.dark ? 171 : 178) * scale)
             .background {
                 gildedMaterial(RoundedRectangle(cornerRadius: 53 * scale), scale, bright: true)
             }
@@ -365,7 +439,7 @@ struct NotesHome: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .frame(maxWidth: .infinity, minHeight: max(44, 135 * scale))
+            .frame(maxWidth: .infinity, minHeight: max(44, (palette.dark ? 134 : 151) * scale))
             .background {
                 RoundedRectangle(cornerRadius: 35 * scale)
                     .fill(LinearGradient(colors: palette.dark
@@ -382,75 +456,108 @@ struct NotesHome: View {
         .accessibilityLabel(label + ", unavailable")
     }
 
-    private func recent(_ scale: CGFloat, _ surplus: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 8 * scale) {
-            HStack(spacing: 13 * scale) {
-                Image(systemName: "book")
-                    .foregroundStyle(palette.gold)
-                    .font(.system(size: 35 * scale, weight: .medium))
-                    .accessibilityHidden(true)
-                Text("Recent Notes")
-                    .font(font(37, scale, serif: true, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 6)
-                Button(action: viewAll) {
-                    HStack(spacing: 10 * scale) {
-                        Text("View All").font(font(21, scale, serif: palette.dark))
-                        Image(systemName: "arrow.right").font(.system(size: 23 * scale))
-                    }
-                    .frame(minHeight: 44)
+    private func recentHeading(_ scale: CGFloat) -> some View {
+        HStack(spacing: 13 * scale) {
+            Image(systemName: "book")
+                .foregroundStyle(palette.gold)
+                .font(.system(size: 35 * scale, weight: .medium))
+                .accessibilityHidden(true)
+            Text("Recent Notes")
+                .font(font(37, scale, serif: true, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 6)
+            Button(action: viewAll) {
+                HStack(spacing: 10 * scale) {
+                    Text("View All").font(font(21, scale, serif: palette.dark))
+                    Image(systemName: "arrow.right").font(.system(size: 23 * scale))
                 }
-                .accessibilityIdentifier("view-all-notes")
+                .frame(minHeight: 44)
             }
-            .foregroundStyle(palette.title)
+            .accessibilityIdentifier("view-all-notes")
+        }
+        .foregroundStyle(palette.title)
+        .padding(.horizontal, 77 * scale)
+    }
+
+    private func timeline(_ scale: CGFloat) -> some View {
+        ZStack {
+            Rectangle().fill(palette.gold.opacity(0.70)).frame(width: 0.7, height: 110 * scale)
+            RoundedRectangle(cornerRadius: 1)
+                .fill(palette.gold)
+                .overlay(RoundedRectangle(cornerRadius: 1).stroke(palette.title.opacity(0.7), lineWidth: 0.5))
+                .rotationEffect(.degrees(45))
+                .frame(width: 11 * scale, height: 11 * scale)
+        }
+        .frame(width: 27 * scale)
+        .accessibilityHidden(true)
+    }
+
+    private func recentRows(_ scale: CGFloat) -> some View {
+        VStack(spacing: 10 * scale) {
             if notes.isEmpty {
-                VStack(spacing: 11 * scale) {
-                    Image(systemName: "doc.text")
-                        .font(.system(size: 37 * scale))
-                        .foregroundStyle(palette.gold)
-                    Text("No notes yet")
-                        .font(font(28, scale, serif: true, weight: .semibold))
-                    Text("Write your first note.")
-                        .font(font(20, scale))
-                    Button("New Note", action: newNote)
-                        .font(font(23, scale, weight: .semibold))
-                        .frame(minHeight: 44)
-                        .foregroundStyle(palette.gold)
+                HStack(spacing: 24 * scale) {
+                    timeline(scale)
+                    emptyRow(scale)
                 }
-                .foregroundStyle(palette.ink)
-                .frame(maxWidth: .infinity, minHeight: 335 * scale + surplus * 0.22)
-                .background {
-                    RoundedRectangle(cornerRadius: 32 * scale)
-                        .fill(LinearGradient(colors: [palette.surface.opacity(0.62), palette.surface.opacity(0.91)],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing))
-                }
-                .overlay(RoundedRectangle(cornerRadius: 32 * scale).stroke(palette.rowBorder, lineWidth: 1))
-                .shadow(color: .black.opacity(palette.dark ? 0.15 : 0.10), radius: 9 * scale, y: 5 * scale)
-                .padding(.leading, 52 * scale)
             } else {
-                VStack(spacing: 10 * scale) {
-                    ForEach(Array(notes.prefix(3))) { note in
-                        HStack(spacing: 24 * scale) {
-                            ZStack {
-                                Rectangle().fill(palette.gold.opacity(0.75))
-                                    .frame(width: 0.75)
-                                RoundedRectangle(cornerRadius: 1)
-                                    .fill(palette.gold)
-                                    .overlay(RoundedRectangle(cornerRadius: 1).stroke(palette.title.opacity(0.7), lineWidth: 0.5))
-                                    .rotationEffect(.degrees(45))
-                                    .frame(width: 11 * scale, height: 11 * scale)
-                            }
-                            .frame(width: 27 * scale)
-                            .accessibilityHidden(true)
-                            noteRow(note, (notes.firstIndex(where: { $0.id == note.id }) ?? 0) + 1, scale)
-                        }
+                ForEach(Array(notes.prefix(3))) { note in
+                    HStack(spacing: 24 * scale) {
+                        timeline(scale)
+                        noteRow(note, (notes.firstIndex(where: { $0.id == note.id }) ?? 0) + 1, scale)
                     }
                 }
-                .padding(.leading, 12 * scale)
-                .frame(minHeight: 335 * scale + surplus * 0.22, alignment: .top)
             }
         }
+        .padding(.leading, 12 * scale)
         .padding(.horizontal, 77 * scale)
+        // Preserve the real three-row layout's reservation on Home; a notebook
+        // with no saved content gets only one truthful creation affordance.
+        .frame(minHeight: (palette.dark ? 365 : 348) * scale, alignment: .top)
+    }
+
+    private func emptyRow(_ scale: CGFloat) -> some View {
+        HStack(spacing: 20 * scale) {
+            RoundedRectangle(cornerRadius: 23 * scale)
+                .fill(LinearGradient(colors: [palette.gold.opacity(0.13), palette.surface],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay {
+                    Image(systemName: "book")
+                        .font(.system(size: 36 * scale, weight: .medium))
+                        .foregroundStyle(palette.gold)
+                }
+                .frame(width: 157 * scale, height: 98 * scale)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 6 * scale) {
+                Text("No notes yet")
+                    .font(font(25, scale, serif: !palette.dark, weight: .bold))
+                    .foregroundStyle(palette.ink)
+                Text("Write your first note.")
+                    .font(font(19, scale))
+                    .foregroundStyle(palette.ink.opacity(0.90))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: newNote) {
+                Image(systemName: "plus")
+                    .font(.system(size: 27 * scale, weight: .medium))
+                    .foregroundStyle(palette.gold)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Create your first note")
+            .accessibilityIdentifier("empty-notes-create")
+        }
+        .padding(7 * scale)
+        .frame(minHeight: 110 * scale)
+        .background { rowMaterial(scale) }
+    }
+
+    private func rowMaterial(_ scale: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: 29 * scale)
+            .fill(LinearGradient(colors: palette.dark
+                ? [Color.white.opacity(0.07), palette.surface.opacity(0.83), palette.surface.opacity(0.91)]
+                : [Color.white.opacity(0.91), palette.surface.opacity(0.85)],
+                startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay(RoundedRectangle(cornerRadius: 29 * scale).stroke(palette.rowBorder, lineWidth: 0.8))
+            .shadow(color: .black.opacity(palette.dark ? 0.11 : 0.13), radius: 7 * scale, y: 4 * scale)
     }
 
     private func noteRow(_ note: Note, _ slot: Int, _ scale: CGFloat) -> some View {
@@ -504,13 +611,7 @@ struct NotesHome: View {
             .accessibilityLabel("Actions for " + note.displayTitle)
         }
         .padding(.horizontal, 7 * scale)
-        .background {
-            RoundedRectangle(cornerRadius: 29 * scale)
-                .fill(LinearGradient(colors: [palette.surface.opacity(0.85), palette.surface.opacity(0.96)],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-        }
-        .overlay(RoundedRectangle(cornerRadius: 29 * scale).stroke(palette.rowBorder, lineWidth: 1))
-        .shadow(color: .black.opacity(palette.dark ? 0.07 : 0.12), radius: 6 * scale, y: 4 * scale)
+        .background { rowMaterial(scale) }
     }
 
     private func timestamp(_ date: Date) -> String {
@@ -523,52 +624,66 @@ struct NotesHome: View {
         return date.formatted(date: .abbreviated, time: .shortened)
     }
 
-    private func quickAccess(_ scale: CGFloat, _ surplus: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 16 * scale) {
-            HStack(spacing: 13 * scale) {
-                HomeGlyph(kind: .bloom)
-                    .fill(LinearGradient(colors: [palette.gold, palette.outline],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 36 * scale, height: 36 * scale)
-                    .accessibilityHidden(true)
-                Text("Quick Access")
-                    .font(font(37, scale, serif: true, weight: .semibold))
-                    .foregroundStyle(palette.title)
-                    .accessibilityAddTraits(.isHeader)
-                Rectangle()
-                    .fill(LinearGradient(colors: [palette.gold.opacity(0.8), .clear],
-                                         startPoint: .leading, endPoint: .trailing))
-                    .frame(height: 0.8)
-                    .accessibilityHidden(true)
-            }
-            let columnCount = dynamicType.isAccessibilitySize ? 2 : 4
-            let cellWidth = (934 - 2 * 78 - CGFloat(columnCount - 1) * 17) * scale / CGFloat(columnCount)
-            let columns = Array(repeating: GridItem(.fixed(cellWidth), spacing: 17 * scale),
-                                count: columnCount)
-            LazyVGrid(columns: columns, spacing: 12 * scale) {
-                accessCard("folder", "Folders", 1, scale, surplus, cellWidth)
-                accessCard("tag", "Tags", 2, scale, surplus, cellWidth)
-                accessCard("square.stack", "Collections", 3, scale, surplus, cellWidth)
-                accessCard("archivebox", "Archive", 4, scale, surplus, cellWidth)
-            }
+    private func quickHeading(_ scale: CGFloat) -> some View {
+        HStack(spacing: 13 * scale) {
+            HomeGlyph(kind: .bloom)
+                .fill(LinearGradient(colors: [palette.gold, palette.outline],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: 36 * scale, height: 36 * scale)
+                .accessibilityHidden(true)
+            Text("Quick Access")
+                .font(font(37, scale, serif: true, weight: .semibold))
+                .foregroundStyle(palette.title)
+                .accessibilityAddTraits(.isHeader)
+            Rectangle()
+                .fill(LinearGradient(colors: [palette.gold.opacity(0.8), .clear],
+                                     startPoint: .leading, endPoint: .trailing))
+                .frame(height: 0.8)
+                .accessibilityHidden(true)
         }
         .padding(.horizontal, 78 * scale)
     }
 
-    private func accessCard(_ icon: String, _ label: String, _ index: Int, _ scale: CGFloat, _ surplus: CGFloat, _ cellWidth: CGFloat) -> some View {
+    private func quickCards(_ scale: CGFloat, _ minimumHeight: CGFloat) -> some View {
+        let columnCount = dynamicType.isAccessibilitySize ? 2 : 4
+        let cellWidth = (934 - 2 * 78 - CGFloat(columnCount - 1) * 17) * scale / CGFloat(columnCount)
+        let columns = Array(repeating: GridItem(.fixed(cellWidth), spacing: 17 * scale), count: columnCount)
+        return VStack(spacing: 0) {
+            LazyVGrid(columns: columns, spacing: 12 * scale) {
+                accessCard("folder", "Folders", 1, scale, cellWidth)
+                accessCard("tag", "Tags", 2, scale, cellWidth)
+                accessCard("square.stack", "Collections", 3, scale, cellWidth)
+                accessCard("archivebox", "Archive", 4, scale, cellWidth)
+            }
+            .padding(.horizontal, 78 * scale)
+            // The plus is a real independent action on the single illustrated
+            // desk. Space is reserved only when accessibility needs additional rows.
+            Spacer(minLength: dynamicType.isAccessibilitySize ? 150 * scale : 0)
+        }
+        .frame(minHeight: minimumHeight, alignment: .top)
+        .overlay(alignment: .bottomTrailing) {
+            floatingNewNote(scale)
+                .padding(.trailing, 64 * scale)
+                .padding(.bottom, 48 * scale)
+        }
+    }
+
+    private func accessCard(_ icon: String, _ label: String, _ index: Int, _ scale: CGFloat, _ cellWidth: CGFloat) -> some View {
         Button(action: {}) {
             ZStack(alignment: .top) {
                 ArchFrame().fill(LinearGradient(colors: palette.dark
-                    ? [palette.surface.opacity(0.45), Color(red: 0.16, green: 0.22, blue: 0.30).opacity(0.8)]
-                    : [Color.white.opacity(0.5), palette.surface.opacity(0.70)],
+                    ? [palette.surface.opacity(0.50), Color(red: 0.16, green: 0.22, blue: 0.30).opacity(0.65), .clear]
+                    : [Color.white.opacity(0.62), palette.surface.opacity(0.57), .clear],
                     startPoint: .top, endPoint: .bottom))
                 VStack {
                     Spacer(minLength: 0)
                     Image(palette.prefix + "landscape" + String(index))
                         .resizable().scaledToFill()
-                        .frame(width: cellWidth, height: 145 * scale + surplus * 0.30)
+                        .frame(width: cellWidth, height: 115 * scale)
                         .clipped()
-                        .mask(LinearGradient(colors: [.clear, .white, .white], startPoint: .top, endPoint: .bottom))
+                        .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white, location: 0.22),
+                                                     .init(color: .white, location: 0.65), .init(color: .clear, location: 1)],
+                                             startPoint: .top, endPoint: .bottom))
                         .accessibilityHidden(true)
                 }
                 VStack(spacing: 8 * scale) {
@@ -596,11 +711,13 @@ struct NotesHome: View {
                 .padding(.top, 40 * scale)
                 .padding(.horizontal, 3 * scale)
                 ArchFrame().stroke(palette.outline, lineWidth: 1)
-                ArchFrame().stroke(palette.outline.opacity(0.37), lineWidth: 1)
+                    .mask(LinearGradient(stops: [.init(color: .white, location: 0), .init(color: .white, location: 0.72), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+                ArchFrame().stroke(palette.outline.opacity(0.48), lineWidth: 0.8)
                     .padding(6 * scale)
+                    .mask(LinearGradient(stops: [.init(color: .white, location: 0), .init(color: .white, location: 0.70), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
             }
             .frame(width: cellWidth)
-            .frame(minHeight: 283 * scale * (dynamicType.isAccessibilitySize ? textScale : 1) + surplus * 0.57)
+            .frame(minHeight: 335 * scale * (dynamicType.isAccessibilitySize ? textScale : 1))
             .clipShape(ArchFrame())
             .opacity(0.95)
         }
@@ -608,32 +725,21 @@ struct NotesHome: View {
         .accessibilityLabel(label + ", unavailable")
     }
 
-    private func desk(_ scale: CGFloat) -> some View {
-        ZStack(alignment: .trailing) {
-            Image(palette.prefix + "desk")
-                .resizable()
-                .scaledToFill()
-                .frame(width: 934 * scale, height: 205 * scale)
-                .clipped()
-                .accessibilityHidden(true)
-            Button(action: newNote) {
-                Image(systemName: "plus")
-                    .font(.system(size: 50 * scale, weight: .light))
-                    .foregroundStyle(palette.dark ? palette.title : .white)
-                    .frame(width: max(44, 126 * scale), height: max(44, 126 * scale))
-                    .background { gildedMaterial(Circle(), scale, bright: false) }
-            }
-            .padding(.trailing, 64 * scale)
-            .padding(.bottom, 48 * scale)
-            .accessibilityLabel("Create a new note")
-            .accessibilityIdentifier("floating-new-note")
+    private func floatingNewNote(_ scale: CGFloat) -> some View {
+        Button(action: newNote) {
+            Image(systemName: "plus")
+                .font(.system(size: 50 * scale, weight: .light))
+                .foregroundStyle(palette.dark ? palette.title : .white)
+                .frame(width: max(44, 126 * scale), height: max(44, 126 * scale))
+                .background { gildedMaterial(Circle(), scale, bright: false) }
         }
-        .frame(height: 205 * scale)
+        .accessibilityLabel("Create a new note")
+        .accessibilityIdentifier("floating-new-note")
     }
 
     private func bottomBar(_ scale: CGFloat) -> some View {
         HStack(spacing: 0) {
-            tabLabel("house.fill", "Notes", selected: true, scale)
+            tabLabel(palette.dark ? "house" : "house.fill", "Notes", selected: true, scale)
                 .accessibilityAddTraits(.isSelected)
             unavailableTab("folder", "Folders", scale)
             unavailableTab("tag", "Tags", scale)
@@ -643,8 +749,8 @@ struct NotesHome: View {
         .frame(minHeight: 131 * scale)
         .background {
             Capsule().fill(LinearGradient(colors: palette.dark
-                ? [Color(red: 0.18, green: 0.17, blue: 0.16), palette.surface, palette.background]
-                : [Color.white.opacity(0.97), palette.surface, Color(red: 0.95, green: 0.89, blue: 0.81)],
+                ? [Color(red: 0.19, green: 0.17, blue: 0.14).opacity(0.87), palette.surface.opacity(0.94), palette.background.opacity(0.92)]
+                : [Color.white.opacity(0.95), palette.surface.opacity(0.93), Color(red: 0.95, green: 0.89, blue: 0.81).opacity(0.94)],
                 startPoint: .topLeading, endPoint: .bottomTrailing))
         }
         .overlay(Capsule().stroke(LinearGradient(colors: [Color.white.opacity(0.85), palette.gold, palette.outline, palette.gold],
@@ -667,7 +773,19 @@ struct NotesHome: View {
         .foregroundStyle(selected ? (palette.dark ? palette.title : .white) : palette.ink)
         .background {
             if selected {
-                gildedMaterial(RoundedRectangle(cornerRadius: 46 * scale), scale, bright: false)
+                RoundedRectangle(cornerRadius: 46 * scale)
+                    .fill(LinearGradient(colors: palette.dark
+                        ? [Color(red: 0.21, green: 0.20, blue: 0.17), Color(red: 0.11, green: 0.10, blue: 0.09)]
+                        : [Color(red: 0.73, green: 0.73, blue: 0.46), Color(red: 0.55, green: 0.56, blue: 0.27)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .overlay(RoundedRectangle(cornerRadius: 46 * scale)
+                        .fill(RadialGradient(colors: [(palette.dark ? Color(red: 1, green: 0.66, blue: 0.26) : Color.white).opacity(0.73), .clear],
+                                             center: palette.dark ? .bottomTrailing : .topLeading,
+                                             startRadius: 0, endRadius: 105 * scale)))
+                    .overlay(RoundedRectangle(cornerRadius: 46 * scale)
+                        .stroke(LinearGradient(colors: [.white.opacity(0.72), palette.outline.opacity(0.20), palette.gold.opacity(0.85)],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8))
+                    .shadow(color: palette.gold.opacity(palette.dark ? 0.27 : 0.18), radius: 5 * scale, y: 2 * scale)
             }
         }
     }
