@@ -15,6 +15,11 @@ on:
         required: false
         default: false
         type: boolean
+      allow_android_evidence_sdk_install:
+        description: "Opt in to one bounded official API 35 system-image installation on the existing disposable Ubuntu runner for Home evidence."
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: read
 concurrency:
@@ -49,41 +54,91 @@ jobs:
           retention-days: 1
       - name: Optional native Android Home evidence
         if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens)
-        timeout-minutes: 12
+        timeout-minutes: 15
         shell: bash
+        env:
+          ALLOW_EVIDENCE_SDK_INSTALL: ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-android-emulator]')) || (github.event_name == 'workflow_dispatch' && inputs.allow_android_evidence_sdk_install) }}
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          mkdir -p "$RUNNER_TEMP/notes-android-evidence"
-          if [ ! -c /dev/kvm ] || [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ] ||
-             [ ! -d "$ANDROID_HOME/system-images/android-35/google_apis/x86_64" ] ||
-             ! command -v emulator >/dev/null || ! command -v avdmanager >/dev/null; then
-            echo "SKIPPED: hosted runner has no usable preinstalled Android emulator image or KVM; no Android screenshots captured." | tee "$RUNNER_TEMP/notes-android-evidence/skip.txt"
-            exit 0
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/notes-avd"
+          export ANDROID_SERIAL=emulator-5556
+          EVIDENCE="$RUNNER_TEMP/notes-android-evidence"
+          mkdir -p "$EVIDENCE" "$ANDROID_AVD_HOME"
+          IMAGE="system-images;android-35;google_apis;x86_64"
+          IMAGE_DIR="$ANDROID_HOME/system-images/android-35/google_apis/x86_64"
+          skip() { printf 'SKIPPED: %s; no Android native screenshots captured.\n' "$1" | tee "$EVIDENCE/skip.txt"; exit 0; }
+          printf 'run=%s attempt=%s sha=%s opt_in=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$ALLOW_EVIDENCE_SDK_INSTALL" > "$EVIDENCE/preflight.txt"
+          if [ ! -c /dev/kvm ]; then skip "hosted runner has no /dev/kvm (software emulation deliberately not attempted)"; fi
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            if [ "$ALLOW_EVIDENCE_SDK_INSTALL" != true ]; then skip "runner KVM inaccessible without explicit opt-in"; fi
+            sudo -n chmod a+rw /dev/kvm || skip "runner-local KVM access unavailable"
           fi
-          printf 'no\n' | avdmanager create avd --name notes-evidence --package "system-images;android-35;google_apis;x86_64" --device "pixel_7" --force
-          emulator -avd notes-evidence -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on >"$RUNNER_TEMP/notes-emulator.log" 2>&1 &
-          trap 'adb emu kill || true' EXIT
-          adb wait-for-device
-          for attempt in $(seq 1 150); do
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then skip "runner-local KVM access remains unavailable"; fi
+          command -v emulator >/dev/null || skip "official preinstalled emulator binary missing"
+          command -v avdmanager >/dev/null || skip "official avdmanager missing"
+          command -v adb >/dev/null || skip "official adb missing"
+          emulator -accel-check >> "$EVIDENCE/preflight.txt" 2>&1 || skip "official emulator reports hardware acceleration unusable"
+          if [ ! -s "$IMAGE_DIR/source.properties" ]; then
+            if [ "$ALLOW_EVIDENCE_SDK_INSTALL" != true ]; then skip "official API 35 Google APIs x86_64 image is not preinstalled"; fi
+            command -v sdkmanager >/dev/null || skip "official SDK manager unavailable"
+            # Only reuse runner-accepted Android SDK licenses. Never accept new terms here.
+            timeout 180 sdkmanager --install "$IMAGE" </dev/null > "$EVIDENCE/sdk-install.txt" 2>&1 || skip "bounded official SDK image install failed or licenses unavailable"
+          fi
+          test -s "$IMAGE_DIR/source.properties" || skip "official API 35 system image still unavailable"
+          cp "$IMAGE_DIR/source.properties" "$EVIDENCE/image-source.properties"
+          printf 'no\n' | avdmanager create avd --name "notes-evidence" --package "$IMAGE" --device "pixel_7" --force
+          emulator -avd notes-evidence -port 5556 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -wipe-data -accel on >"$RUNNER_TEMP/notes-emulator.log" 2>&1 &
+          trap 'adb emu kill || true; cp "$RUNNER_TEMP/notes-emulator.log" "$EVIDENCE/emulator.log" || true' EXIT
+          timeout 75 adb wait-for-device
+          for attempt in $(seq 1 120); do
             if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; then break; fi
-            sleep 2
+            sleep 1
           done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "35"
           adb shell input keyevent 82
+          # Match the supplied Android capture aspect and comparable logical width on this disposable AVD.
+          adb shell wm size 720x1604
+          adb shell wm density 280
+          adb shell wm size > "$EVIDENCE/viewport.txt"
+          adb shell wm density >> "$EVIDENCE/viewport.txt"
           adb install -r android/app/build/outputs/apk/debug/app-debug.apk
           adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           for theme in light dark; do
             adb shell am force-stop com.grapsee.notes
             adb shell pm clear com.grapsee.notes
             if [ "$theme" = dark ]; then adb shell cmd uimode night yes; else adb shell cmd uimode night no; fi
-            adb shell am instrument -w -e class 'com.grapsee.notes.NotesJourneyTest#testHomeReferenceLayout' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-$theme.txt"
+            timeout 120 adb shell am instrument -w -e class 'com.grapsee.notes.NotesJourneyTest#testHomeReferenceLayout' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-$theme.txt"
             grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-$theme.txt"
-            mkdir -p "$RUNNER_TEMP/notes-android-evidence/$theme"
-            adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/ "$RUNNER_TEMP/notes-android-evidence/$theme/"
+            mkdir -p "$EVIDENCE/$theme"
+            adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/. "$EVIDENCE/$theme/"
           done
+          # Persist an exact receipt for the four original native screenshot bytes before the separate journey.
+          python3 - <<'PY_RECEIPT'
+          import hashlib, json, os, pathlib, struct
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "notes-android-evidence"
+          apk = pathlib.Path("android/app/build/outputs/apk/debug/app-debug.apk")
+          result = {"commit":os.environ["GITHUB_SHA"], "run_id":os.environ["GITHUB_RUN_ID"],
+                    "run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],
+                    "package":"com.grapsee.notes", "sdk":35,
+                    "system_image":"system-images;android-35;google_apis;x86_64",
+                    "fixture":"fresh emulator; test-only notes created through normal native editor",
+                    "apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(), "screens":[]}
+          for theme in ("light","dark"):
+              for state in ("empty","populated"):
+                  matches = list((root/theme).rglob("notes-home-"+state+".png"))
+                  assert len(matches)==1, (theme,state,matches)
+                  f=matches[0]; b=f.read_bytes(); assert b[:8]==b"\x89PNG\r\n\x1a\n"
+                  width,height=struct.unpack(">II",b[16:24])
+                  assert (width,height)==(720,1604), (theme,state,width,height)
+                  result["screens"].append({"theme":theme,"state":state,
+                      "path":str(f.relative_to(root)), "width":width,"height":height,
+                      "bytes":len(b),"sha256":hashlib.sha256(b).hexdigest()})
+          (root/"capture-receipt.json").write_text(json.dumps(result,indent=2)+"\n")
+          PY_RECEIPT
           adb shell pm clear com.grapsee.notes
-          adb shell am instrument -w -e class 'com.grapsee.notes.NotesJourneyTest#duplicateTitleSearchKeepsQueryAndProtectsMatchingDraft' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-journey.txt"
+          timeout 180 adb shell am instrument -w -e class 'com.grapsee.notes.NotesJourneyTest#duplicateTitleSearchKeepsQueryAndProtectsMatchingDraft' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-journey.txt"
           grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-journey.txt"
       - name: Export Android reference evidence
         if: always() && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens))
