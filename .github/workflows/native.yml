@@ -10,6 +10,11 @@ on:
         required: false
         default: false
         type: boolean
+      capture_home_screens:
+        description: "Optional fresh-simulator Home screenshot evidence and navigation tests (synthetic data only)."
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: read
 concurrency:
@@ -35,12 +40,60 @@ jobs:
         working-directory: android
         run: bash gradlew --no-daemon -Pandroid.builder.sdkDownload=false :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Save debug app only when explicitly requested
-        if: github.event_name == 'workflow_dispatch' && inputs.save_debug_apk
+        if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-debug-apk]')) || (github.event_name == 'workflow_dispatch' && inputs.save_debug_apk)
         uses: actions/upload-artifact@v4
         with:
           name: grapsee-notes-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 1
+      - name: Optional native Android Home evidence
+        if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens)
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          mkdir -p "$RUNNER_TEMP/notes-android-evidence"
+          if [ ! -c /dev/kvm ] || [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ] ||
+             [ ! -d "$ANDROID_HOME/system-images/android-35/google_apis/x86_64" ] ||
+             ! command -v emulator >/dev/null || ! command -v avdmanager >/dev/null; then
+            echo "SKIPPED: hosted runner has no usable preinstalled Android emulator image or KVM; no Android screenshots captured." | tee "$RUNNER_TEMP/notes-android-evidence/skip.txt"
+            exit 0
+          fi
+          printf 'no\n' | avdmanager create avd --name notes-evidence --package "system-images;android-35;google_apis;x86_64" --device "pixel_7" --force
+          emulator -avd notes-evidence -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on >"$RUNNER_TEMP/notes-emulator.log" 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          adb wait-for-device
+          for attempt in $(seq 1 150); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+          adb shell input keyevent 82
+          adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+          adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          for theme in light dark; do
+            adb shell am force-stop com.grapsee.notes
+            adb shell pm clear com.grapsee.notes
+            if [ "$theme" = dark ]; then adb shell cmd uimode night yes; else adb shell cmd uimode night no; fi
+            adb shell am instrument -w -e class 'com.grapsee.notes.NotesJourneyTest#testHomeReferenceLayout' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-$theme.txt"
+            grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-$theme.txt"
+            mkdir -p "$RUNNER_TEMP/notes-android-evidence/$theme"
+            adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/ "$RUNNER_TEMP/notes-android-evidence/$theme/"
+          done
+          adb shell pm clear com.grapsee.notes
+          adb shell am instrument -w -e class 'com.grapsee.notes.NotesJourneyTest#duplicateTitleSearchKeepsQueryAndProtectsMatchingDraft' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-journey.txt"
+          grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-journey.txt"
+      - name: Export Android reference evidence
+        if: always() && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens))
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-notes-android-home-evidence
+          path: |
+            ${{ runner.temp }}/notes-android-evidence/
+            ${{ runner.temp }}/notes-android-*.txt
+          if-no-files-found: warn
           retention-days: 1
   ios:
     if: github.event.repository.private == false
@@ -56,3 +109,35 @@ jobs:
       - name: Build unsigned iPhone simulator app
         working-directory: ios
         run: xcodebuild -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+      - name: Optional native iPhone Home evidence
+        if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens)
+        timeout-minutes: 15
+        working-directory: ios
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEVICE_TYPE="$(xcrun simctl list devicetypes --json | python3 -c 'import json,sys; a=json.load(sys.stdin)["devicetypes"]; print(next(x["identifier"] for x in reversed(a) if x["name"].startswith("iPhone 16") or x["name"].startswith("iPhone 15")))')"
+          RUNTIME="$(xcrun simctl list runtimes --json | python3 -c 'import json,sys; a=json.load(sys.stdin)["runtimes"]; print(next(x["identifier"] for x in reversed(a) if x["isAvailable"] and x["name"].startswith("iOS")))')"
+          for theme in light dark; do
+            UDID="$(xcrun simctl create "Notes disposable $theme" "$DEVICE_TYPE" "$RUNTIME")"
+            trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
+            xcrun simctl boot "$UDID"
+            xcrun simctl bootstatus "$UDID" -b
+            xcrun simctl ui "$UDID" appearance "$theme"
+            xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testHomeReferenceLayout -resultBundlePath "$RUNNER_TEMP/notes-$theme.xcresult" CODE_SIGNING_ALLOWED=NO
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/notes-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/$theme"
+            if [ "$theme" = dark ]; then
+              xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSearchAndDirtyEditorReturn -resultBundlePath "$RUNNER_TEMP/notes-journey.xcresult" CODE_SIGNING_ALLOWED=NO
+            fi
+            xcrun simctl shutdown "$UDID"
+            xcrun simctl delete "$UDID"
+            trap - EXIT
+          done
+      - name: Export iPhone reference evidence
+        if: always() && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens))
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-notes-iphone-home-evidence
+          path: ${{ runner.temp }}/notes-ios-evidence/
+          if-no-files-found: warn
+          retention-days: 1
