@@ -95,7 +95,7 @@ private fun HomeText(
         style=TextStyle(background=Color.Transparent,letterSpacing=0.sp,lineHeight=lineHeight))
 }
 
-private enum class HomeGlyph { Search, Bell, Check, Scan, Draw, Book, Folder, Tag, Collection, Archive, Home, More, Add, Arrow, Note, Dots, Diamond, Bloom, Back }
+private enum class HomeGlyph { Search, Bell, Check, Scan, Draw, Book, Folder, Tag, Collection, Archive, Home, HomeFilled, More, Add, Arrow, Note, Dots, Diamond, Bloom, Back }
 
 @Composable
 private fun Glyph(glyph: HomeGlyph, color: Color, modifier: Modifier = Modifier) {
@@ -125,6 +125,10 @@ private fun Glyph(glyph: HomeGlyph, color: Color, modifier: Modifier = Modifier)
                 HomeGlyph.Collection -> {polygon(4f to 18f,24f to 6f,44f to 18f,24f to 31f,close=true);polygon(4f to 30f,24f to 43f,44f to 30f)}
                 HomeGlyph.Archive -> {square(5f,5f,38f,10f,2f);square(9f,15f,30f,28f,3f);line(19f,24f,29f,24f)}
                 HomeGlyph.Home -> {polygon(4f to 21f,24f to 4f,44f to 21f,44f to 43f,31f to 43f,31f to 29f,17f to 29f,17f to 43f,4f to 43f,close=true)}
+                HomeGlyph.HomeFilled -> {
+                    val p=Path().apply { moveTo(4f,20f);lineTo(24f,3f);lineTo(44f,20f);lineTo(44f,43f);lineTo(31f,43f);lineTo(31f,29f);lineTo(17f,29f);lineTo(17f,43f);lineTo(4f,43f);close() }
+                    drawPath(p,color)
+                }
                 HomeGlyph.More -> for(y in listOf(5f,27f)) for(x in listOf(5f,27f)) square(x,y,16f,16f,4f)
                 HomeGlyph.Add -> {drawLine(color,Offset(24f,4f),Offset(24f,44f),4.4f,StrokeCap.Round);drawLine(color,Offset(4f,24f),Offset(44f,24f),4.4f,StrokeCap.Round)}
                 HomeGlyph.Arrow -> {line(4f,24f,43f,24f);polygon(31f to 12f,43f to 24f,31f to 36f)}
@@ -310,11 +314,10 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                         }
                                     }
                                     Box(Modifier.align(Alignment.BottomEnd).padding(end=z.d(63),bottom=z.d(48))) {
-                                        Box(Modifier.size(z.d(128).coerceAtLeast(48.dp)).shadow(6.dp,CircleShape)
-                                            .clip(CircleShape)
+                                        Box(Modifier.size(z.d(128).coerceAtLeast(48.dp))
+                                            .homePlate(p,z.d(64),Plate.Floating,6.dp)
                                             .homeAction(m.readable && !m.busy,"Create note"){onOpen(null)},
                                             contentAlignment=Alignment.Center) {
-                                            PlateBackground(p,z.d(64),Plate.Floating,Modifier.matchParentSize())
                                             Glyph(HomeGlyph.Add,if(p.dark)p.ink else p.selectedInk,Modifier.size(z.d(49)))
                                         }
                                     }
@@ -347,7 +350,7 @@ private fun Modifier.homePlate(p:HomePalette,radius:Dp,kind:Plate,shadow:Dp) =
             for(step in 8 downTo 1) {
                 val spread=depth*step/8f
                 drawRoundRect(
-                    color=Color.Black.copy(alpha=if(p.dark).018f else .013f),
+                    color=(if(kind==Plate.Primary || kind==Plate.Floating) { if(p.dark) Color(0xffffbb67) else Color(0xffa77619) } else Color.Black).copy(alpha=if(kind==Plate.Primary || kind==Plate.Floating) .027f else if(p.dark).018f else .013f),
                     topLeft=Offset(-spread,depth*.42f-spread),
                     size=Size(size.width+spread*2,size.height+spread*2),
                     cornerRadius=CornerRadius(r+spread)
@@ -409,10 +412,10 @@ private fun DrawScope.paintPlate(p:HomePalette,radius:Dp,kind:Plate) {
         else -> Color.White
     }
     rect(Brush.radialGradient(listOf(highlight.copy(alpha=when(kind){
-        Plate.Primary->if(dark).42f else .56f;Plate.Floating->.57f;Plate.Selected->.19f;Plate.Glass->.12f;else->.24f
+        Plate.Primary->if(dark).52f else .62f;Plate.Floating->if(dark).85f else .67f;Plate.Selected->.19f;Plate.Glass->.12f;else->.24f
     }),Color.Transparent),center=Offset(size.width*.09f,size.height*.03f),radius=size.width*.63f),baseInset)
     if(accent||selected) {
-        rect(Brush.radialGradient(listOf(Color(0xffffe1ad).copy(alpha=if(dark).88f else .39f),Color.Transparent),
+        rect(Brush.radialGradient(listOf(Color(0xffffe1ad).copy(alpha=if(dark).94f else .48f),Color.Transparent),
             center=Offset(size.width*.88f,size.height*.99f),radius=size.width*.51f),baseInset)
         rect(Brush.radialGradient(listOf((if(dark)Color(0xff594540) else Color(0xff303a14)).copy(alpha=.24f),Color.Transparent),
             center=Offset(size.width*.86f,size.height*.13f),radius=size.width*.62f),baseInset)
@@ -432,8 +435,8 @@ private fun DrawScope.paintPlate(p:HomePalette,radius:Dp,kind:Plate) {
         rim(Brush.linearGradient(if(dark)listOf(Color(0xff9a7650).copy(alpha=.62f),Color(0xff4c4033).copy(alpha=.18f),Color(0xffffc779))
             else listOf(Color(0xfffff7d4),Color(0xff918955),Color(0xffe4d38e))),0f,.85.dp.toPx())
     } else {
-        rim(Brush.linearGradient(if(dark)listOf(Color(0xff92785b).copy(alpha=.85f),Color(0xff444754),Color(0xff66523c))
-            else listOf(Color.White,Color(0xffebd8c5),Color.White)),0f,.9.dp.toPx())
+        rim(Brush.linearGradient(if(dark)listOf(Color(0xff9b855f).copy(alpha=.55f),Color(0xff58606a).copy(alpha=.61f),Color(0xff78654e).copy(alpha=.50f))
+            else listOf(Color.White,Color(0xffebd8c5),Color.White)),0f,(if(dark) .65.dp else .9.dp).toPx())
     }
 }
 
@@ -551,7 +554,7 @@ private fun NoteRow(n:Note,p:HomePalette,z:HomeMeasure,onOpen:()->Unit,onDelete:
                     Artwork(p,"thumb",Modifier.width(z.d(158)).height(z.d(97)).clip(RoundedCornerShape(z.d(23))),
                         index=artIndex,scale=ContentScale.Crop)
                     Column(Modifier.weight(1f).padding(start=z.d(if(p.dark)32 else 22),end=z.d(4))) {
-                        HomeText(n.displayTitle,color=p.ink,fontFamily=if(p.dark)FontFamily.SansSerif else FontFamily.Serif,fontWeight=FontWeight.SemiBold,
+                        HomeText(n.displayTitle,color=p.ink,fontFamily=FontFamily.SansSerif,fontWeight=FontWeight.SemiBold,
                             fontSize=z.type(25),lineHeight=z.type(29),maxLines=1,overflow=TextOverflow.Ellipsis)
                         if(n.body.isNotBlank()) HomeText(n.body,color=p.secondary,fontSize=z.type(21),lineHeight=z.type(24),
                             maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -608,25 +611,23 @@ private fun QuickArch(p:HomePalette,z:HomeMeasure,label:String,glyph:HomeGlyph,a
 }
 @Composable
 private fun BottomRail(p:HomePalette,z:HomeMeasure) {
-    val shape=RoundedCornerShape(50)
     Box(Modifier.fillMaxWidth()) {
         Artwork(p,"scene_footer",Modifier.matchParentSize())
-        Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal=z.d(58),vertical=z.d(4))
-            .shadow(if(p.dark)4.dp else 8.dp,shape).clip(shape)) {
-            PlateBackground(p,z.d(75),Plate.Rail,Modifier.matchParentSize())
-            Row(Modifier.fillMaxWidth().padding(horizontal=z.d(36),vertical=z.d(14)),horizontalArrangement=Arrangement.spacedBy(z.d(12))) {
+        Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(start=z.d(58),end=z.d(58),top=z.d(4),bottom=z.d(24))
+            .homePlate(p,z.d(75),Plate.Rail,if(p.dark)4.dp else 8.dp)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal=z.d(36),vertical=z.d(16)),horizontalArrangement=Arrangement.spacedBy(z.d(12))) {
                 listOf("Notes" to HomeGlyph.Home,"Folders" to HomeGlyph.Folder,"Tags" to HomeGlyph.Tag,"More" to HomeGlyph.More)
                     .forEachIndexed { index,(title,glyph)->
                         val selected=index==0
                         val item=RoundedCornerShape(z.d(45))
                         val ink=if(selected && !p.dark)p.selectedInk else p.ink
-                        Box(Modifier.weight(1f).heightIn(min=z.d(103)).clip(item)
+                        Box(Modifier.weight(1f).heightIn(min=z.d(110)).clip(item)
                             .semantics { role=Role.Tab;this.selected=selected;contentDescription=title
                                 if(!selected){disabled();stateDescription="Not available yet"} }) {
                             if(selected)PlateBackground(p,z.d(45),Plate.Selected,Modifier.matchParentSize())
-                            Column(Modifier.fillMaxWidth().heightIn(min=z.d(103)).padding(z.d(5)),
+                            Column(Modifier.fillMaxWidth().heightIn(min=z.d(110)).padding(z.d(5)),
                                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                                Glyph(glyph,if(selected && p.dark)p.gold else ink,Modifier.size(z.d(43)))
+                                Glyph(if(selected && !p.dark)HomeGlyph.HomeFilled else glyph,if(selected && p.dark)p.gold else ink,Modifier.size(z.d(43)))
                                 Spacer(Modifier.height(z.d(8)))
                                 HomeText(title,color=ink,fontSize=z.type(23),lineHeight=z.type(27),
                                     fontWeight=if(selected)FontWeight.Medium else FontWeight.Normal,

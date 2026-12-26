@@ -16,8 +16,8 @@ internal fun homeSectionPlan(width: Int, target: Int, dark: Boolean, childHeight
     // derived cards and the same intrinsic spacing for every real note count.
     val surplus=(target-d(1455)).coerceAtLeast(0)
     fun flex(f:Double)=(surplus*f).roundToInt()
-    positions[1]=maxOf(childHeights[0],d(if(dark)325 else 341)+flex(.12))
-    val gaps=intArrayOf(d(16)+flex(.10),d(8)+flex(.025),d(14)+flex(.18),d(10)+flex(.035))
+    positions[1]=maxOf(childHeights[0],d(if(dark)325 else 341)+flex(.16))
+    val gaps=intArrayOf(d(16)+flex(.16),d(8)+flex(.07),d(14)+flex(.32),d(10)+flex(.07))
     for(i in 2..5) positions[i]=Math.addExact(Math.addExact(positions[i-1],childHeights[i-1]),gaps[i-2])
     val deckHeight=maxOf(d(392),target-positions[5])
     return HomeSectionPlan(positions,Math.addExact(positions[5],deckHeight),deckHeight)
@@ -32,8 +32,8 @@ internal fun homeQuickArchHeight(width:Int,dark:Boolean):Int {
 
 /** A single uninterrupted illustration, sampled in adjoining horizontal
  * bands without any replacement color, masks, or panels. The window and desk
- * remain width-proportional. Taller displays distribute extra height into
- * the continuous wall and lower landscape, keeping the skyline in the arches. */
+ * remain width-proportional. Taller displays put extra height into the continuous wall while retaining
+ * a natural width-derived skyline and desk height. */
 internal fun homeSceneBands(width: Int, height: Int): IntArray {
     require(width > 0 && height > 0)
     val scale=width/934.0
@@ -43,10 +43,9 @@ internal fun homeSceneBands(width: Int, height: Int): IntArray {
         (1190.0*height/1455).roundToInt(),
         (1300.0*height/1455).roundToInt()
     )
-    val extra=height-original
     return intArrayOf(
         (520*scale).roundToInt(),
-        (1190*scale).roundToInt()+(extra*.56).roundToInt(),
+        height-(265*scale).roundToInt(),
         height-(155*scale).roundToInt()
     )
 }

@@ -12,7 +12,7 @@ class HomeLayoutPlanTest {
         val one=homeSectionPlan(width,target,true,intArrayOf(250,card,56,row,48))
         val two=homeSectionPlan(width,target,true,intArrayOf(250,card,56,2*row+gap,48))
         val three=homeSectionPlan(width,target,true,intArrayOf(250,card,56,3*row+2*gap,48))
-        assertEquals(d(14)+((target-d(1455))*.18).roundToInt(),one.positions[4]-(one.positions[3]+row))
+        assertEquals(d(14)+((target-d(1455))*.32).roundToInt(),one.positions[4]-(one.positions[3]+row))
         assertEquals(row+gap,two.positions[4]-one.positions[4])
         assertEquals(row+gap,three.positions[4]-two.positions[4])
         assertEquals(target,one.height)
@@ -70,6 +70,7 @@ class HomeLayoutPlanTest {
         val bands=homeSceneBands(w,h)
         assertEquals((520.0*w/934).roundToInt(),bands[0])
         assertEquals(h-(155.0*w/934).roundToInt(),bands[2])
+        assertEquals(h-(265.0*w/934).roundToInt(),bands[1])
         assertTrue(bands[0]<bands[1] && bands[1]<bands[2] && bands[2]<h)
         // No uncovered pixel or overlay of any other ground between art bands.
         val all=intArrayOf(0,bands[0],bands[1],bands[2],h)
