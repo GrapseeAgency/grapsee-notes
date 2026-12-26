@@ -51,47 +51,116 @@ final class NotesJourneyUITests: XCTestCase {
         capture(app, name: "notes-home-populated")
     }
 
+    private func element(_ app:XCUIApplication,_ id:String)->XCUIElement {
+        app.descendants(matching:.any).matching(identifier:id).firstMatch
+    }
+    private func tap(_ app:XCUIApplication,_ id:String) {
+        let target=element(app,id)
+        XCTAssertTrue(target.waitForExistence(timeout:15),"Missing native control "+id)
+        for _ in 0..<3 where !target.isHittable {app.swipeUp()}
+        XCTAssertTrue(target.isHittable,"Unreachable native control "+id)
+        target.tap()
+    }
+    private func type(_ app:XCUIApplication,_ id:String,_ value:String) {
+        let target=element(app,id)
+        XCTAssertTrue(target.waitForExistence(timeout:10))
+        for _ in 0..<3 where !target.isHittable {app.swipeUp()}
+        target.tap();target.typeText(value)
+    }
+    private func tapRow(_ app:XCUIApplication,_ value:String) {
+        let row=app.buttons.matching(NSPredicate(format:"label CONTAINS %@",value)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:10),"Missing row called "+value)
+        for _ in 0..<3 where !row.isHittable {app.swipeUp()}
+        XCTAssertTrue(row.isHittable);row.tap()
+    }
+    private func expandedCapture(_ app:XCUIApplication,_ route:String,_ terms:[String]) {
+        let heading=element(app,"expanded-"+route)
+        XCTAssertTrue(heading.waitForExistence(timeout:15))
+        XCTAssertTrue(heading.isHittable)
+        let frame=heading.frame
+        let description=app.debugDescription
+        for term in terms {XCTAssertTrue(description.localizedCaseInsensitiveContains(term),"Missing "+term+" on "+route)}
+        let info=XCTAttachment(string:"route="+route+"\n"+description)
+        info.name="notes-expanded-"+route+"-hierarchy";info.lifetime = .keepAlways;add(info)
+        capture(app,name:"notes-expanded-"+route)
+        XCTAssertEqual(frame,heading.frame)
+    }
     func testSearchAndDirtyEditorReturn() throws {
-        let app = XCUIApplication()
-        app.launch()
-        let marker = "filter-" + String(UUID().uuidString.prefix(8))
-        create(app, title: "Duplicate title", body: String(marker))
-        create(app, title: "Duplicate title", body: "Other distinct note")
-        app.buttons["search-notes"].tap()
-        let field = app.searchFields.firstMatch
-        if !field.isHittable { app.swipeDown() }
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText(String(marker))
-        let matchingRows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "list-note-"))
-        XCTAssertTrue(matchingRows.firstMatch.waitForExistence(timeout: 5))
-        XCTAssertEqual(matchingRows.count, 1)
-        let identity = matchingRows.firstMatch.identifier
-        matchingRows.firstMatch.tap()
-        XCTAssertTrue(app.textViews["note-body"].waitForExistence(timeout: 5))
-        app.buttons["editor-cancel"].tap()
-        XCTAssertTrue(app.buttons[identity].waitForExistence(timeout: 5))
-        app.buttons[identity].tap()
-        let body = app.textViews["note-body"]
-        XCTAssertTrue(body.waitForExistence(timeout: 5))
-        body.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.08)).tap()
-        body.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: marker.count))
+        let app=XCUIApplication();app.launch()
+        let marker="filter-"+String(UUID().uuidString.prefix(8))
+        create(app,title:"Duplicate title",body:marker)
+        create(app,title:"Duplicate title",body:"Other distinct note")
+        tap(app,"search-notes")
+        type(app,"search-input",marker)
+        tap(app,"search-submit")
+        let matching=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "expanded-note-"))
+        XCTAssertTrue(matching.firstMatch.waitForExistence(timeout:10))
+        XCTAssertEqual(matching.count,1)
+        let identity=matching.firstMatch.identifier
+        tap(app,identity);tap(app,"detail-edit")
+        XCTAssertTrue(app.textViews["note-body"].waitForExistence(timeout:10))
+        tap(app,"editor-cancel")
+        tap(app,"expanded-back")
+        tap(app,identity);tap(app,"detail-edit")
+        let body=app.textViews["note-body"]
+        XCTAssertTrue(body.waitForExistence(timeout:10))
+        body.coordinate(withNormalizedOffset:CGVector(dx:0.95,dy:0.08)).tap()
+        body.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:marker.count))
         body.typeText("Edited distinct body")
-        app.buttons["editor-cancel"].tap()
-        XCTAssertTrue(app.buttons["Keep editing"].waitForExistence(timeout: 5))
+        tap(app,"editor-cancel")
+        XCTAssertTrue(app.buttons["Keep editing"].waitForExistence(timeout:10))
         app.buttons["Keep editing"].tap()
-        XCTAssertTrue(body.waitForExistence(timeout: 5))
-        app.buttons["editor-save"].tap()
-        XCTAssertTrue(app.staticTexts["No matching notes."].waitForExistence(timeout: 5))
+        XCTAssertTrue(body.waitForExistence(timeout:5))
+        tap(app,"editor-save");tap(app,"expanded-back")
+        XCTAssertTrue(app.staticTexts["No matching results."].waitForExistence(timeout:10))
         XCTAssertFalse(app.buttons[identity].exists)
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(app.buttons["view-all-notes"].waitForExistence(timeout: 5))
-        app.buttons["view-all-notes"].tap()
-        XCTAssertTrue(app.buttons[identity].waitForExistence(timeout: 5))
-        app.buttons[identity].tap()
-        XCTAssertTrue(app.textViews["note-body"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.textViews["note-body"].value as? String, "Edited distinct body")
+        app.terminate();app.launch()
+        tap(app,"view-all-notes")
+        let field=element(app,"search-input")
+        XCTAssertTrue(field.waitForExistence(timeout:10))
+        field.tap()
+        let current=field.value as? String ?? ""
+        if current != "Search your notes…" {field.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:current.count))}
+        field.typeText("Edited distinct body");tap(app,"search-submit")
+        tap(app,identity);tap(app,"detail-edit")
+        XCTAssertTrue(app.textViews["note-body"].waitForExistence(timeout:10))
+        XCTAssertEqual(app.textViews["note-body"].value as? String,"Edited distinct body")
+    }
+    func testSixExpandedReferenceRoutes() throws {
+        let app=XCUIApplication();app.launch()
+        let title="Translation Engine Research"
+        create(app,title:title,body:"## Overview\nA test note about translation.\n## Key Focus\n- Inspect resources\n## Current Progress\n- [x] Prepare sample\n- [ ] Verify output\n> Next: review the results.")
+        create(app,title:"Reading List",body:"Books to read this year")
+        tap(app,"folders-tab")
+        XCTAssertTrue(app.buttons["Create folder"].waitForExistence(timeout:10))
+        app.buttons["Create folder"].tap()
+        expandedCapture(app,"create-folder",["Create Folder","Folder Name","Folder Colour"])
+        type(app,"create-folder-name","Archive research")
+        tap(app,"save-folder")
+        XCTAssertTrue(app.buttons["Folder Archive research, 0 notes"].waitForExistence(timeout:10))
+        app.buttons["Notes"].tap()
+        tap(app,"search-notes");type(app,"search-input","Translation");tap(app,"search-submit")
+        expandedCapture(app,"search",["Search","Results",title])
+        tapRow(app,title)
+        tap(app,"detail-favorite");tap(app,"detail-pin")
+        expandedCapture(app,"detail",[title,"Attachments"])
+        tap(app,"tab-tags");tap(app,"add-tag");type(app,"tag-name","Research");tap(app,"save-tag")
+        expandedCapture(app,"tags",["Tags & Smart Collections","Research","Today","Favorites"])
+        tap(app,"tab-notes");tap(app,"search-notes")
+        let search=element(app,"search-input")
+        XCTAssertTrue(search.waitForExistence(timeout:10))
+        search.tap()
+        let existing=search.value as? String ?? ""
+        if existing != "Search your notes…" {search.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:existing.count))}
+        search.typeText("Translation");tap(app,"search-submit")
+        tapRow(app,title)
+        tap(app,"detail-tags");tap(app,"note-tag-Research");tap(app,"save-note-tags")
+        tap(app,"tab-tags");tap(app,"add-collection");type(app,"collection-name","Research Desk")
+        tap(app,"collection-tag-Research");tap(app,"save-collection")
+        tapRow(app,"Research Desk")
+        expandedCapture(app,"collection",["Research Desk","Notes in this Collection",title])
+        tap(app,"tab-tags");tap(app,"collection-favorites")
+        expandedCapture(app,"favorites",["Pinned & Favorite Notes",title])
     }
     func testFoldersReferenceAndPersistence() throws {
         let app = XCUIApplication()

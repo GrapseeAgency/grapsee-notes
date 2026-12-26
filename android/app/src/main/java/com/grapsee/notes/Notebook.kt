@@ -16,12 +16,71 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Note(val id: String, val title: String, val body: String, val updated: Long, val folderId: String? = null) {
+data class Note(val id: String, val title: String, val body: String, val updated: Long, val folderId: String? = null,
+    val pinned:Boolean=false, val favorite:Boolean=false, val archived:Boolean=false,
+    val tags:List<String> = emptyList(), val attachments:List<NoteAttachment> = emptyList()) {
     val displayTitle get() = title.trim().ifEmpty { "Untitled note" }
 }
 
-data class NoteFolder(val id: String, val name: String, val art: Int)
-data class NotebookSnapshot(val notes: List<Note>, val folders: List<NoteFolder>)
+data class NoteFolder(val id: String, val name: String, val art: Int,
+    val color:Int=0, val icon:Int=0, val description:String="", val cover:Int=-1)
+data class NoteAttachment(val id:String,val name:String,val mime:String,val size:Long,val uri:String)
+data class NoteTag(val id:String,val name:String,val color:Int=0)
+data class NoteCollection(val id:String,val name:String,val description:String="",val tagIds:List<String> = emptyList(),val requireAll:Boolean=false)
+data class NotebookSnapshot(val notes: List<Note>, val folders: List<NoteFolder>,
+    val tags:List<NoteTag> = emptyList(), val collections:List<NoteCollection> = emptyList(),
+    val recentSearches:List<String> = emptyList())
+data class NotebookSearchResult(val notes:List<Note>, val folders:List<NoteFolder>, val tags:List<NoteTag>, val collections:List<NoteCollection>)
+
+private fun key(s:String)=Normalizer.normalize(s.trim(),Normalizer.Form.NFC).lowercase(Locale.ROOT)
+val smartCollections=listOf(
+    NoteCollection("today","Today","Notes created or updated today"),
+    NoteCollection("favorites","Favorites","Your favorite and starred notes"),
+    NoteCollection("recent","Recent","Recently viewed and updated notes"),
+    NoteCollection("archived","Archived","Your archived notes and collections")
+)
+fun collectionNotes(snapshot:NotebookSnapshot,id:String,now:Long=System.currentTimeMillis()):List<Note> {
+    val active=snapshot.notes.filterNot { it.archived }
+    val result=when(id) {
+        "today" -> { val today=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            active.filter {java.time.Instant.ofEpochMilli(it.updated).atZone(java.time.ZoneId.systemDefault()).toLocalDate()==today} }
+        "favorites" -> active.filter { it.favorite }
+        "recent" -> active.sortedByDescending {it.updated}
+        "archived" -> snapshot.notes.filter {it.archived}
+        else -> snapshot.collections.firstOrNull {it.id==id}?.let { c ->
+            active.filter {n -> if (c.tagIds.isEmpty()) true else if(c.requireAll) c.tagIds.all {it in n.tags} else c.tagIds.any {it in n.tags} }
+        } ?: emptyList()
+    }
+    return result.sortedWith(compareByDescending<Note>{it.updated}.thenBy {it.id})
+}
+fun searchNotebook(snapshot:NotebookSnapshot,query:String):NotebookSearchResult {
+    val term=key(query); fun match(s:String)=key(s).contains(term)
+    val tagIds=snapshot.tags.filter {match(it.name)}.map {it.id}.toSet()
+    val notes=snapshot.notes.filter { match(it.title)||match(it.body)||it.tags.any {id->id in tagIds} }
+        .sortedWith(compareByDescending<Note>{it.updated}.thenBy {it.id})
+    return NotebookSearchResult(notes,snapshot.folders.filter {match(it.name)||match(it.description)},
+        snapshot.tags.filter {match(it.name)},(smartCollections+snapshot.collections).filter {match(it.name)||match(it.description)})
+}
+private fun JSONObject.string(k:String)=get(k) as? String ?: throw InvalidNotebook()
+private fun JSONObject.integer(k:String)=get(k) as? Int ?: throw InvalidNotebook()
+private fun JSONObject.boolean(k:String)=get(k) as? Boolean ?: throw InvalidNotebook()
+private fun JSONObject.long(k:String):Long=when(val v=get(k)){is Long->v;is Int->v.toLong();else->throw InvalidNotebook()}
+private fun JSONObject.objects(k:String):List<JSONObject> = (get(k) as? JSONArray ?: throw InvalidNotebook()).let { a -> List(a.length()){a.get(it) as? JSONObject ?: throw InvalidNotebook()} }
+private fun JSONObject.strings(k:String):List<String> = (get(k) as? JSONArray ?: throw InvalidNotebook()).let {a->List(a.length()){a.get(it) as? String ?: throw InvalidNotebook()} }
+private fun validName(s:String)=s.isNotBlank()&&s.length<=120
+private fun validTags(ids:List<String>,all:List<NoteTag>)=ids.distinct().size==ids.size&&ids.all {id->all.any {it.id==id}}
+private fun validAttachments(a:List<NoteAttachment>)=a.map{it.id}.distinct().size==a.size&&a.all {
+    it.id.isNotBlank()&&it.name.isNotBlank()&&it.mime.isNotBlank()&&it.size>=0&&it.uri.startsWith("content://")
+}
+private fun validFolder(f:NoteFolder)=f.id.isNotBlank()&&validName(f.name)&&f.art in 0..5&&f.color in 0..31&&f.icon in 0..31&&f.description.length<=1000&&f.cover in -1..15
+private fun validCatalog(snapshot:NotebookSnapshot):Boolean {
+    val t=snapshot.tags; val c=snapshot.collections
+    return snapshot.folders.all(::validFolder)&&snapshot.folders.map{it.id}.distinct().size==snapshot.folders.size&&snapshot.folders.map{key(it.name)}.distinct().size==snapshot.folders.size&&
+        t.map{it.id}.distinct().size==t.size&&t.map{key(it.name)}.distinct().size==t.size&&t.all {it.id.isNotBlank()&&validName(it.name)&&it.color in 0..31}&&
+        c.map{it.id}.distinct().size==c.size&&c.map{key(it.name)}.distinct().size==c.size&&c.all {it.id.isNotBlank()&&smartCollections.none {s->s.id==it.id}&&validName(it.name)&&it.description.length<=1000&&validTags(it.tagIds,t)}&&
+        snapshot.notes.all {validTags(it.tags,t)&&validAttachments(it.attachments)}&&
+        snapshot.recentSearches.size<=20&&snapshot.recentSearches.all {it.isNotBlank()&&it.length<=200}&&snapshot.recentSearches.map(::key).distinct().size==snapshot.recentSearches.size
+}
 val starterFolders = listOf("Personal", "Work", "Study", "Projects", "Ideas", "Reading")
     .mapIndexed { index, name -> NoteFolder(name.lowercase(Locale.ROOT), name, index) }
 
@@ -54,7 +113,7 @@ class Notebook(
         val reader = org.json.JSONTokener(json)
         val root = reader.nextValue() as? JSONObject ?: throw InvalidNotebook()
         val version = root.get("version")
-        if (reader.nextClean() != '\u0000' || (version != 1 && version != 2)) throw InvalidNotebook()
+        if (reader.nextClean() != '\u0000' || (version != 1 && version != 2 && version != 3)) throw InvalidNotebook()
         val folders = if (version == 1) starterFolders else {
             val entries = root.get("folders") as? JSONArray ?: throw InvalidNotebook()
             List(entries.length()) { index ->
@@ -63,7 +122,7 @@ class Notebook(
                 val name = row.get("name") as? String ?: throw InvalidNotebook()
                 val art = row.get("art") as? Int ?: throw InvalidNotebook()
                 if (id.isBlank() || name.isBlank() || name.length > 120 || art !in 0..5) throw InvalidNotebook()
-                NoteFolder(id, name, art)
+                if(version==3) NoteFolder(id,name,art,row.integer("color"),row.integer("icon"),row.string("description"),row.integer("cover")) else NoteFolder(id, name, art)
             }.also { list ->
                 if (list.map { it.id }.toSet().size != list.size ||
                     list.map { it.name.lowercase(Locale.ROOT) }.toSet().size != list.size) throw InvalidNotebook()
@@ -83,13 +142,21 @@ class Notebook(
             val folder = if (version == 1 || row.isNull("folderId")) null else
                 row.get("folderId") as? String ?: throw InvalidNotebook()
             if (folder != null && folders.none { it.id == folder }) throw InvalidNotebook()
-            Note(id, title, body, time, folder)
+            if(version==3) Note(id,title,body,time,folder,row.boolean("pinned"),row.boolean("favorite"),row.boolean("archived"),row.strings("tags"),
+                row.objects("attachments").map {a-> NoteAttachment(a.string("id"),a.string("name"),a.string("mime"),a.long("size"),a.string("uri")) })
+            else Note(id, title, body, time, folder)
         }
-        return NotebookSnapshot(notes, folders)
+        val snapshot=if(version==3) NotebookSnapshot(notes,folders,
+            root.objects("tags").map{NoteTag(it.string("id"),it.string("name"),it.integer("color"))},
+            root.objects("collections").map{NoteCollection(it.string("id"),it.string("name"),it.string("description"),it.strings("tagIds"),it.boolean("requireAll"))},
+            root.strings("recentSearches")) else NotebookSnapshot(notes,folders)
+        if(!validCatalog(snapshot)) throw InvalidNotebook()
+        return snapshot
     }
 
     fun save(expected: List<Note>, id: String?, title: String, body: String,
-             folderId: String? = expected.firstOrNull { it.id == id }?.folderId): List<Note> =
+             folderId: String? = expected.firstOrNull { it.id == id }?.folderId,
+             newTags:List<String> = emptyList(), newFavorite:Boolean=false, newArchived:Boolean=false): List<Note> =
         synchronized(writerLock) {
             require(title.isNotBlank() || body.isNotBlank()) { "Empty note" }
             val document = readLocked()
@@ -100,12 +167,12 @@ class Notebook(
             if (id == null) {
                 val key = newId()
                 require(UUID.fromString(key).toString() == key && before.none { it.id == key })
-                next = before + Note(key, title, body, now(), folderId)
+                next = before + Note(key, title, body, now(), folderId, favorite=newFavorite,archived=newArchived,tags=newTags.toList())
             } else {
                 if (before.none { it.id == id }) throw NotebookChanged()
-                next = before.map { if (it.id == id) Note(id, title, body, now(), folderId) else it }
+                next = before.map { if (it.id == id) it.copy(title=title,body=body,updated=now(),folderId=folderId) else it }
             }
-            writeLocked(next, document.folders)
+            writeLocked(document.copy(notes=next))
             next
         }
 
@@ -113,28 +180,69 @@ class Notebook(
         val document = readLocked()
         val before = document.notes
         if (before != expected || before.none { it.id == id }) throw NotebookChanged()
-        before.filterNot { it.id == id }.also { writeLocked(it, document.folders) }
+        before.filterNot { it.id == id }.also { writeLocked(document.copy(notes=it)) }
     }
 
-    fun createFolder(expected: NotebookSnapshot, name: String): NotebookSnapshot = synchronized(writerLock) {
-        val current = readLocked()
-        if (current != expected) throw NotebookChanged()
-        val clean = name.trim()
-        require(clean.isNotEmpty() && clean.length <= 120 &&
-            current.folders.none { it.name.equals(clean, ignoreCase = true) })
-        val folder = NoteFolder(UUID.randomUUID().toString(), clean, current.folders.size % 6)
-        val next = current.copy(folders = current.folders + folder)
-        writeLocked(next.notes, next.folders)
+    private fun mutate(expected:NotebookSnapshot,transform:(NotebookSnapshot)->NotebookSnapshot):NotebookSnapshot = synchronized(writerLock) {
+        val current=readLocked()
+        if(current!=expected) throw NotebookChanged()
+        val next=transform(current)
+        require(validCatalog(next))
+        writeLocked(next)
         next
     }
 
-    private fun writeLocked(notes: List<Note>, folders: List<NoteFolder>) {
+    fun createFolder(expected: NotebookSnapshot, name: String, color:Int=0, icon:Int=0, description:String="", cover:Int=-1): NotebookSnapshot = mutate(expected) {current->
+        val clean=name.trim()
+        require(validName(clean)&&current.folders.none {key(it.name)==key(clean)})
+        current.copy(folders=current.folders+NoteFolder(UUID.randomUUID().toString(),clean,current.folders.size%6,color,icon,description,cover))
+    }
+    fun updateNoteMetadata(expected:NotebookSnapshot,id:String,pinned:Boolean?=null,favorite:Boolean?=null,archived:Boolean?=null,
+        tags:List<String>?=null,attachments:List<NoteAttachment>?=null):NotebookSnapshot=mutate(expected){current->
+        if(current.notes.none{it.id==id}) throw NotebookChanged()
+        current.copy(notes=current.notes.map{n-> if(n.id!=id)n else n.copy(pinned=pinned?:n.pinned,favorite=favorite?:n.favorite,
+            archived=archived?:n.archived,tags=tags?.toList()?:n.tags,attachments=attachments?.toList()?:n.attachments)})
+    }
+    fun createTag(expected:NotebookSnapshot,name:String,color:Int=0):NotebookSnapshot=mutate(expected){current->
+        val clean=name.trim()
+        require(validName(clean)&&current.tags.none{key(it.name)==key(clean)})
+        current.copy(tags=current.tags+NoteTag(UUID.randomUUID().toString(),clean,color))
+    }
+    fun saveCollection(expected:NotebookSnapshot,id:String?=null,name:String,description:String="",tagIds:List<String> = emptyList(),requireAll:Boolean=false):NotebookSnapshot=mutate(expected){current->
+        val clean=name.trim()
+        require(validName(clean)&&current.collections.none{it.id!=id&&key(it.name)==key(clean)}&&smartCollections.none{key(it.name)==key(clean)})
+        if(id!=null&&current.collections.none{it.id==id}) throw NotebookChanged()
+        val value=NoteCollection(id?:UUID.randomUUID().toString(),clean,description,tagIds.toList(),requireAll)
+        current.copy(collections=if(id==null)current.collections+value else current.collections.map{if(it.id==id)value else it})
+    }
+    fun recordSearch(expected:NotebookSnapshot,query:String):NotebookSnapshot=mutate(expected){current->
+        val clean=query.trim().take(200)
+        if(clean.isBlank())current else current.copy(recentSearches=(listOf(clean)+current.recentSearches.filterNot{key(it)==key(clean)}).take(20))
+    }
+    fun clearSearches(expected:NotebookSnapshot):NotebookSnapshot=mutate(expected){it.copy(recentSearches=emptyList())}
+
+    private fun writeLocked(snapshot:NotebookSnapshot) {
+        require(validCatalog(snapshot))
         val array = JSONArray()
-        notes.forEach { n -> array.put(JSONObject().put("id", n.id).put("title", n.title)
-            .put("body", n.body).put("updatedAt", n.updated).put("folderId", n.folderId ?: JSONObject.NULL)) }
+        snapshot.notes.forEach { n ->
+            val attachments=JSONArray()
+            n.attachments.forEach{a->attachments.put(JSONObject().put("id",a.id).put("name",a.name).put("mime",a.mime).put("size",a.size).put("uri",a.uri))}
+            array.put(JSONObject().put("id", n.id).put("title", n.title)
+                .put("body", n.body).put("updatedAt", n.updated).put("folderId", n.folderId ?: JSONObject.NULL)
+                .put("pinned",n.pinned).put("favorite",n.favorite).put("archived",n.archived)
+                .put("tags",JSONArray(n.tags)).put("attachments",attachments))
+        }
         val folderRows = JSONArray()
-        folders.forEach { f -> folderRows.put(JSONObject().put("id", f.id).put("name", f.name).put("art", f.art)) }
-        val data = JSONObject().put("version", 2).put("notes", array).put("folders", folderRows).toString().toByteArray(Charsets.UTF_8)
+        snapshot.folders.forEach { f -> folderRows.put(JSONObject().put("id", f.id).put("name", f.name).put("art", f.art)
+            .put("color",f.color).put("icon",f.icon).put("description",f.description).put("cover",f.cover)) }
+        val tagRows=JSONArray()
+        snapshot.tags.forEach{tagRows.put(JSONObject().put("id",it.id).put("name",it.name).put("color",it.color))}
+        val collectionRows=JSONArray()
+        snapshot.collections.forEach{collectionRows.put(JSONObject().put("id",it.id).put("name",it.name).put("description",it.description)
+            .put("tagIds",JSONArray(it.tagIds)).put("requireAll",it.requireAll))}
+        val data = JSONObject().put("version", 3).put("notes", array).put("folders", folderRows)
+            .put("tags",tagRows).put("collections",collectionRows).put("recentSearches",JSONArray(snapshot.recentSearches))
+            .toString().toByteArray(Charsets.UTF_8)
         val dir = file.toAbsolutePath().parent
         Files.createDirectories(dir)
         val tmp = Files.createTempFile(dir, ".notes-", ".tmp")

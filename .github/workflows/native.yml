@@ -216,6 +216,15 @@ jobs:
             fi
             adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-folders-reference.png "$EVIDENCE/$theme/notes-folders-reference.png"
             adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-folders-reference.txt "$EVIDENCE/$theme/notes-folders-reference.txt"
+            # Real expanded pages from the normal launcher and persistent native controls.
+            # Use a separate disposable empty notebook for the six-route journey.
+            adb shell pm clear com.grapsee.notes
+            timeout 240 adb shell am instrument -w -e class 'com.grapsee.notes.ExpandedNotesJourneyTest#sixRealExpandedReferenceRoutes' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$EVIDENCE/$theme/notes-expanded-journey.txt"
+            grep -F 'OK (1 test)' "$EVIDENCE/$theme/notes-expanded-journey.txt"
+            for page in create-folder search tags collection favorites detail; do
+              adb pull "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-expanded-$page.png" "$EVIDENCE/$theme/notes-expanded-$page.png"
+              adb pull "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-expanded-$page.txt" "$EVIDENCE/$theme/notes-expanded-$page.txt"
+            done
             adb shell wm size 720x1604
             adb shell wm density 280
             # Validate the actual owner's taller viewport and both tap routes.
@@ -242,13 +251,14 @@ jobs:
                     "fixture":"fresh emulator; test-only notes created through normal native editor; populated frame captured by ADB after verified cold normal-launcher relaunch",
                     "apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(), "screens":[]}
           for theme in ("light","dark"):
-              for state in ("empty","populated","reference-populated","folders-reference","folders-tall"):
-                  file_name = "notes-"+state+".png" if state.startswith("folders-") else "notes-home-"+state+".png"
+              for state in ("empty","populated","reference-populated","folders-reference","folders-tall",
+                            "expanded-create-folder","expanded-search","expanded-tags","expanded-collection","expanded-favorites","expanded-detail"):
+                  file_name = "notes-"+state+".png" if state.startswith(("folders-","expanded-")) else "notes-home-"+state+".png"
                   matches = list((root/theme).rglob(file_name))
                   assert len(matches)==1, (theme,state,matches)
                   f=matches[0]; b=f.read_bytes(); assert b[:8]==b"\x89PNG\r\n\x1a\n"
                   width,height=struct.unpack(">II",b[16:24])
-                  assert (width,height)==((934,1684) if state in ("reference-populated","folders-reference") else (720,1604)), (theme,state,width,height)
+                  assert (width,height)==((934,1684) if state in ("reference-populated","folders-reference") or state.startswith("expanded-") else (720,1604)), (theme,state,width,height)
                   result["screens"].append({"theme":theme,"state":state,
                       "path":str(f.relative_to(root)), "width":width,"height":height,
                       "bytes":len(b),"sha256":hashlib.sha256(b).hexdigest()})
@@ -299,11 +309,28 @@ jobs:
             status=0
             xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testFoldersReferenceAndPersistence -resultBundlePath "$RUNNER_TEMP/notes-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/notes-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/$theme"
+            test "$status" -eq 0
+            # The expanded journey starts without records left from the Folders test.
+            xcrun simctl uninstall "$UDID" com.grapsee.notes || true
+            status=0
+            xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSixExpandedReferenceRoutes -resultBundlePath "$RUNNER_TEMP/expanded-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/expanded-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/$theme/expanded"
             xcrun simctl shutdown "$UDID"
             xcrun simctl delete "$UDID"
             trap - EXIT
             test "$status" -eq 0
           done
+          python3 - <<'PY_IOS_RECEIPT'
+          import hashlib, json, os, pathlib
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"notes-ios-evidence"
+          result={"commit":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"files":[]}
+          for theme in ("light","dark"):
+              pages=list((root/theme/"expanded").rglob("*.png"))
+              assert len(pages)>=6,(theme,len(pages))
+              for path in sorted((root/theme).rglob("*")):
+                  if path.is_file(): result["files"].append({"theme":theme,"path":str(path.relative_to(root)),"sha256":hashlib.sha256(path.read_bytes()).hexdigest()})
+          (root/"expanded-capture-receipt.json").write_text(json.dumps(result,indent=2)+"\n")
+          PY_IOS_RECEIPT
       - name: Export iPhone reference evidence
         if: always() && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens))
         uses: actions/upload-artifact@v4

@@ -205,6 +205,13 @@ struct NotesHome: View {
     let delete: (Note) -> Void
     let folders: () -> Void
     let folderCount: Int
+    let tagCount: Int
+    let collectionCount: Int
+    let archiveCount: Int
+    let tags: () -> Void
+    let collections: () -> Void
+    let archive: () -> Void
+    let more: () -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -715,7 +722,7 @@ struct NotesHome: View {
     }
 
     private func accessCard(_ icon: String, _ label: String, _ index: Int, _ scale: CGFloat, _ cellWidth: CGFloat, _ archHeight: CGFloat) -> some View {
-        Button(action: { if index == 1 { folders() } }) {
+        Button(action: { switch index { case 1: folders(); case 2: tags(); case 3: collections(); default: archive() } }) {
             ZStack(alignment: .top) {
                 // Only the real native icons, labels and thin outline on top
                 // of the continuous scene. The panorama is never another card.
@@ -737,7 +744,7 @@ struct NotesHome: View {
                         .font(font(23, scale, serif: palette.dark, weight: .medium))
                         .minimumScaleFactor(0.72)
                         .lineLimit(1)
-                    Text(index == 1 ? String(folderCount) : "—")
+                    Text(String([folderCount, tagCount, collectionCount, archiveCount][index-1]))
                         .font(font(20, scale))
                 }
                 .foregroundStyle(palette.ink)
@@ -761,8 +768,8 @@ struct NotesHome: View {
             .frame(width: cellWidth, height: archHeight)
             .clipShape(ArchFrame())
         }
-        .disabled(index != 1)
-        .accessibilityLabel(index == 1 ? label : label + ", unavailable")
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("quick-" + label.lowercased())
     }
 
     private func floatingNewNote(_ scale: CGFloat) -> some View {
@@ -788,8 +795,8 @@ struct NotesHome: View {
             .accessibilityLabel("Folders")
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("folders-tab")
-            unavailableTab("tag", "Tags", scale)
-            unavailableTab("square.grid.2x2", "More", scale)
+            Button(action: tags) { tabLabel("tag", "Tags", selected: false, scale) }.accessibilityLabel("Tags").accessibilityIdentifier("tags-tab")
+            Button(action: more) { tabLabel("square.grid.2x2", "More", selected: false, scale) }.accessibilityLabel("More").accessibilityIdentifier("more-tab")
         }
         .padding(12 * scale)
         .frame(minHeight: 131 * scale)
@@ -911,18 +918,17 @@ struct NotesFoldersView: View {
     let goHome: () -> Void
     let open: (Note) -> Void
     let newNote: (String) -> Void
-    let createFolder: (String) throws -> Void
+    let createFolder: () -> Void
+    let tags: () -> Void
+    let more: () -> Void
+    @Binding var active: String?
     @Environment(\.colorScheme) private var scheme
     @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1
     @State private var filter = "all"
-    @State private var active: String?
     @State private var search = false
     @State private var query = ""
     @State private var sorted = false
     @State private var options = false
-    @State private var creating = false
-    @State private var name = ""
-    @State private var error = false
 
     private var p: NotesPalette { NotesPalette(dark: scheme == .dark) }
     private var current: NoteFolder? { folders.first { $0.id == active } }
@@ -932,8 +938,7 @@ struct NotesFoldersView: View {
         return sorted ? rows.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending } : rows
     }
     private func back() {
-        if creating { creating = false }
-        else if active != nil { active = nil; query = ""; search = false }
+        if active != nil { active = nil; query = ""; search = false }
         else if search { query = ""; search = false }
         else { goHome() }
     }
@@ -969,7 +974,7 @@ struct NotesFoldersView: View {
                                 HStack {
                                     Button(sorted ? "Original order" : "Sort by name") { sorted.toggle(); options=false }
                                     Spacer()
-                                    Button("New folder") {name="";error=false;creating=true;options=false}
+                                    Button("New folder") { options=false; createFolder() }
                                 }.font(font(24,s)).padding(.horizontal,65*s)
                             }
                             if search {
@@ -986,7 +991,7 @@ struct NotesFoldersView: View {
                     HStack {
                         Spacer(minLength:0)
                         Button {
-                            if let current {newNote(current.id)} else {name="";creating=true;error=false}
+                            if let current {newNote(current.id)} else {createFolder()}
                         } label: {
                             ornament(.add).frame(width:132*s,height:132*s)
                                 .shadow(color:(p.dark ? p.gold : .black).opacity(0.24),radius:6*s,y:5*s)
@@ -994,10 +999,6 @@ struct NotesFoldersView: View {
                         }.accessibilityLabel(current == nil ? "Create folder" : "Create note")
                     }.padding(.trailing,69*s).padding(.bottom,max(326*s,railBottom+railHeight+36*s))
                     rail(s,railHeight).padding(.bottom,railBottom)
-                    if creating {
-                        Color.black.opacity(0.40).ignoresSafeArea().onTapGesture {creating=false}
-                        creation(s).padding(.bottom,safe.safeAreaInsets.bottom)
-                    }
                 }.frame(width:width,height:g.size.height).frame(maxWidth:.infinity)
             }.ignoresSafeArea(.container,edges:.vertical)
         }.foregroundStyle(p.ink).buttonStyle(.plain)
@@ -1076,14 +1077,34 @@ struct NotesFoldersView: View {
         }.accessibilityLabel(label).accessibilityAddTraits(chosen ? .isSelected : [])
     }
 
+    @ViewBuilder private func folderArt(_ folder:NoteFolder,_ s:CGFloat)->some View {
+        if NoteFolder.starters.contains(where: { $0.id == folder.id }) {
+            Image(p.prefix+"folder_"+String(folder.art)).resizable().scaledToFit()
+                .frame(width:132*s,height:98*s).offset(x:(p.dark ? 1 : 3)*s,y:(p.dark ? 5 : 0)*s).accessibilityHidden(true)
+        } else {
+            let colors: [UInt32] = [0x7a854b,0xb8bca4,0x89a4a7,0xc9977b,0xd4aa62,0xb2a2bd,0xd1a0a1]
+            let symbols = ["folder","book","leaf","laptopcomputer","square.3.layers.3d","leaf.arrow.circlepath","lightbulb","star","mountain.2","photo","graduationcap","briefcase","heart","ellipsis"]
+            let value=colors[min(max(0,folder.color),colors.count-1)]
+            let tone=Color(red:Double((value>>16)&255)/255,green:Double((value>>8)&255)/255,blue:Double(value&255)/255)
+            ZStack {
+                Image(systemName:"folder.fill").resizable().scaledToFit().foregroundStyle(tone).frame(width:130*s,height:93*s)
+                if (0..<4).contains(folder.cover) {
+                    Image(p.prefix+"expand_cover_"+String(folder.cover)).resizable().scaledToFill()
+                        .frame(width:78*s,height:55*s).clipShape(RoundedRectangle(cornerRadius:8*s))
+                }
+                Image(systemName:symbols[min(max(0,folder.icon),symbols.count-1)])
+                    .font(.system(size:34*s,weight:.medium))
+                    .foregroundStyle(Color.white).shadow(color:.black.opacity(0.65),radius:2)
+            }.frame(width:132*s,height:98*s).offset(x:(p.dark ? 1 : 3)*s,y:(p.dark ? 5 : 0)*s).accessibilityHidden(true)
+        }
+    }
     private func folderRow(_ folder:NoteFolder,_ s:CGFloat)->some View {
         let count=notes.filter {$0.folderId==folder.id}.count
         let noteCount=String(count)+(count==1 ? " note" : " notes")
         return VStack(spacing:0) {
             Button {active=folder.id;query="";search=false} label: {
                 HStack(spacing:0) {
-                    Image(p.prefix+"folder_"+String(folder.art)).resizable().scaledToFit()
-                        .frame(width:132*s,height:98*s).offset(x:(p.dark ? 1 : 3)*s,y:(p.dark ? 5 : 0)*s).accessibilityHidden(true)
+                    folderArt(folder,s)
                     VStack(alignment:.leading,spacing:4*s) {
                         Text(folder.name).font(font(36,s,serif:true)).lineLimit(2)
                         HStack(spacing:13*s) {
@@ -1130,8 +1151,8 @@ struct NotesFoldersView: View {
         HStack(spacing:0) {
             railItem("house","Notes",false,s,goHome)
             railItem("folder.fill","Folders",true,s,{active=nil;query="";search=false})
-            railItem("tag","Tags",false,s,{}).disabled(true).accessibilityLabel("Tags, unavailable")
-            railItem("square.grid.2x2","More",false,s,{}).disabled(true).accessibilityLabel("More, unavailable")
+            railItem("tag","Tags",false,s,tags).accessibilityIdentifier("tags-tab")
+            railItem("square.grid.2x2","More",false,s,more).accessibilityIdentifier("more-tab")
         }.padding(.horizontal,20*s).padding(.vertical,12*s).frame(height:height)
             .background {ornament(.rail).shadow(color:.black.opacity(0.18),radius:6*s,y:4*s)}
             .padding(.horizontal,58*s)
@@ -1149,22 +1170,4 @@ struct NotesFoldersView: View {
         }.accessibilityLabel(label).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func creation(_ s:CGFloat) -> some View {
-        let clean=name.trimmingCharacters(in:.whitespacesAndNewlines)
-        let valid = !clean.isEmpty && clean.utf16.count <= 120 && !folders.contains { $0.name.lowercased()==clean.lowercased() }
-        return VStack(alignment:.leading,spacing:12) {
-            Text("New folder").font(.title2)
-            TextField("Folder name",text:$name).textFieldStyle(.roundedBorder)
-            if !clean.isEmpty && !valid { Text("Choose a unique name up to 120 characters.").font(.footnote) }
-            if error { Text("Couldn’t create the folder. Reload and try again.").font(.footnote) }
-            HStack {
-                Button("Cancel") { creating=false }
-                Spacer()
-                Button("Create") {
-                    do { try createFolder(clean); creating=false;filter="all";query="" }
-                    catch { self.error=true }
-                }.disabled(!valid)
-            }
-        }.padding(22).background(p.surface,in:RoundedRectangle(cornerRadius:24)).padding(16)
-    }
 }

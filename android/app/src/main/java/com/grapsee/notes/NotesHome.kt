@@ -217,8 +217,8 @@ private fun ReferenceColumn(z:HomeMeasure,p:HomePalette,content:@Composable ()->
 @Composable
 fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListState, onOpen: (Note?) -> Unit, onDelete: (Note) -> Unit) {
     val p = homePalette(isSystemInDarkTheme())
-    val showList = { m.listOpen = true }
-    val viewAll = { m.query = ""; m.listOpen = true }
+    val showList = { m.query="";m.showExpanded(ExpandedDestination.Search) }
+    val viewAll = { m.query = ""; m.showExpanded(ExpandedDestination.Search) }
     BackHandler(enabled=m.listOpen) { m.listOpen=false; m.query="" }
     Box(Modifier.fillMaxSize().background(
         Brush.verticalGradient(if(p.dark)listOf(Color(0xff0b1522),Color(0xff152333),Color(0xff102030),Color(0xff1f2b38))
@@ -286,7 +286,7 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                         if(!m.busy) TextButton(onClick=m::reload) { Text("Retry loading notes",color=p.gold) }
                                     }
                                 } else {
-                                    val recent=remember(m.notes){ searchNotes(m.notes,"").take(3) }
+                                    val recent=remember(m.notes){ searchNotes(m.notes.filterNot {it.archived},"").take(3) }
                                     if(recent.isEmpty()) {
                                         // A real empty notebook has one live entry point, never three fabricated notes.
                                         Column(Modifier.fillMaxWidth().padding(start=z.d(90),end=z.d(66))) {
@@ -299,7 +299,7 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                                 val actualHeight=minOf(size.height,z.d(110*recent.size+9*(recent.size-1)).toPx())
                                                 drawLine(p.goldEdge,Offset(x,0f),Offset(x,actualHeight),1.dp.toPx())
                                             }, verticalArrangement=Arrangement.spacedBy(z.d(9))) {
-                                            recent.forEachIndexed { slot,n -> NoteRow(n,p,z,{onOpen(n)},{onDelete(n)},timeline=true,artIndex=slot+1) }
+                                            recent.forEachIndexed { slot,n -> NoteRow(n,p,z,{onOpen(n)},{onDelete(n)},timeline=true,artIndex=slot+1,onEdit={m.open(n)}) }
                                         }
                                     }
                                 }
@@ -316,7 +316,9 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                             "Collections" to HomeGlyph.Collection,"Archive" to HomeGlyph.Archive).forEach { (label,glyph) ->
                                             QuickArch(p,z,label,glyph,archHeight,Modifier.weight(1f).then(
                                                 if(label=="Folders") Modifier.testTag("quick-folder-access") else Modifier),
-                                                if(label=="Folders") m.folders.size else null) { m.showFolders() }
+                                                when(label){"Folders"->m.folders.size;"Tags"->m.tags.size;"Collections"->m.collections.size+smartCollections.size;else->m.notes.count{it.archived}}) {
+                                                    when(label){"Folders"->m.showFolders();"Archive"->m.showExpanded(ExpandedDestination.Collection("archived"));else->m.showExpanded(ExpandedDestination.Tags)}
+                                                }
                                         }
                                     }
                                     Box(Modifier.align(Alignment.BottomEnd).padding(end=z.d(63),bottom=z.d(48))) {
@@ -331,7 +333,7 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                             }
                         }
                     }
-                    BottomRail(p,HomeMeasure(width),false,{ m.showFolders() })
+                    BottomRail(p,HomeMeasure(width),false,m::root)
                 }
             }
         }
@@ -543,7 +545,7 @@ private fun EmptyRecentRow(p:HomePalette,z:HomeMeasure,enabled:Boolean,create:()
 }
 
 @Composable
-private fun NoteRow(n:Note,p:HomePalette,z:HomeMeasure,onOpen:()->Unit,onDelete:()->Unit,timeline:Boolean,artIndex:Int=1+Math.floorMod(n.id.hashCode(),3)) {
+private fun NoteRow(n:Note,p:HomePalette,z:HomeMeasure,onOpen:()->Unit,onDelete:()->Unit,timeline:Boolean,artIndex:Int=1+Math.floorMod(n.id.hashCode(),3),onEdit:()->Unit=onOpen) {
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
         if(timeline) {
@@ -577,7 +579,7 @@ private fun NoteRow(n:Note,p:HomePalette,z:HomeMeasure,onOpen:()->Unit,onDelete:
                         Glyph(HomeGlyph.Dots,p.ink,Modifier.size(z.d(29)).semantics { contentDescription="Actions for ${n.displayTitle}" })
                     }
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
-                        DropdownMenuItem(text={Text("Edit note")},onClick={menu=false;onOpen()})
+                        DropdownMenuItem(text={Text("Edit note")},onClick={menu=false;onEdit()})
                         DropdownMenuItem(text={Text("Delete note")},onClick={menu=false;onDelete()})
                     }
                 }
@@ -616,7 +618,7 @@ private fun QuickArch(p:HomePalette,z:HomeMeasure,label:String,glyph:HomeGlyph,a
     }
 }
 @Composable
-private fun BottomRail(p:HomePalette,z:HomeMeasure,folders:Boolean,openFolders:()->Unit,drawArt:Boolean=true) {
+private fun BottomRail(p:HomePalette,z:HomeMeasure,folders:Boolean,onRoot:(String)->Unit,drawArt:Boolean=true) {
     Box(Modifier.fillMaxWidth()) {
         if(drawArt) Artwork(p,"scene_footer",Modifier.matchParentSize())
         Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(start=z.d(58),end=z.d(58),top=z.d(4),bottom=z.d(24))
@@ -629,8 +631,8 @@ private fun BottomRail(p:HomePalette,z:HomeMeasure,folders:Boolean,openFolders:(
                         val ink=if(selected && !p.dark)p.selectedInk else p.ink
                         Box(Modifier.weight(1f).heightIn(min=z.d(110)).clip(item).testTag("tab-${title.lowercase()}")
                             .semantics { role=Role.Tab;this.selected=selected;contentDescription=title
-                                if(index>1){disabled();stateDescription="Not available yet"} }
-                            .then(if(index==1 && !selected) Modifier.clickable(role=Role.Tab,onClick=openFolders) else Modifier)) {
+                                }
+                            .then(if(!selected) Modifier.clickable(role=Role.Tab,onClick={onRoot(title.lowercase())}) else Modifier)) {
                             if(selected)PlateBackground(p,z.d(45),Plate.Selected,Modifier.matchParentSize())
                             Column(Modifier.fillMaxWidth().heightIn(min=z.d(110)).padding(z.d(5)),
                                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
@@ -727,7 +729,7 @@ private fun FolderScene(p:HomePalette,modifier:Modifier) {
 }
 
 @Composable
-private fun FolderRail(p:HomePalette,z:HomeMeasure,home:()->Unit,folders:()->Unit,modifier:Modifier=Modifier) {
+private fun FolderRail(p:HomePalette,z:HomeMeasure,home:()->Unit,folders:()->Unit,onRoot:(String)->Unit,modifier:Modifier=Modifier) {
     val ink=if(p.dark)Color(0xffffd69d) else Color(0xff302d1a)
     Row(modifier.fillMaxWidth().height(z.d(137)).folderChrome(p,z,FolderSurface.Rail).padding(horizontal=z.d(20),vertical=z.d(12)),
         verticalAlignment=Alignment.CenterVertically) {
@@ -736,8 +738,8 @@ private fun FolderRail(p:HomePalette,z:HomeMeasure,home:()->Unit,folders:()->Uni
             val selected=i==1
             Box(Modifier.weight(1f).fillMaxHeight().testTag("tab-${label.lowercase()}")
                 .then(if(selected)Modifier.folderChrome(p,z,FolderSurface.RailSelected)else Modifier)
-                .semantics { role=Role.Tab;this.selected=selected;contentDescription=label;if(i>1)disabled() }
-                .then(if(i<2)Modifier.clickable(role=Role.Tab,onClick=if(i==0)home else folders)else Modifier),
+                .semantics { role=Role.Tab;this.selected=selected;contentDescription=label }
+                .then(Modifier.clickable(role=Role.Tab,onClick={when(i){0->home();1->folders();else->onRoot(label.lowercase())}})),
                 contentAlignment=Alignment.Center) {
                 Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(z.d(8))) {
                     Glyph(glyph,if(selected)Color(0xffffdf9d) else ink,Modifier.size(z.d(43)))
@@ -757,12 +759,9 @@ fun NotesFolders(m:NotesModel) {
     var query by rememberSaveable { mutableStateOf("") }
     var alphabetical by rememberSaveable { mutableStateOf(false) }
     var options by rememberSaveable { mutableStateOf(false) }
-    var creating by rememberSaveable { mutableStateOf(false) }
-    var name by rememberSaveable { mutableStateOf("") }
     val back = {
         if(m.foldersOpen && m.draft==null) {
             when {
-                creating -> creating=false
                 options -> options=false
                 m.activeFolder!=null -> { m.backFromFolders();search=false;query="" }
                 search -> { search=false;query="" }
@@ -819,7 +818,7 @@ fun NotesFolders(m:NotesModel) {
                         }
                         if(options && detail==null) Row(Modifier.fillMaxWidth().padding(horizontal=z.d(65)),verticalAlignment=Alignment.CenterVertically) {
                             TextButton(onClick={alphabetical=!alphabetical;options=false}) { Text(if(alphabetical)"Original order" else "Sort by name",color=p.ink) }
-                            TextButton(onClick={options=false;creating=true}) { Text("New folder",color=p.ink) }
+                            TextButton(onClick={options=false;m.showExpanded(ExpandedDestination.CreateFolder)}) { Text("New folder",color=p.ink) }
                         }
                         if(search) OutlinedTextField(query,{query=it},singleLine=true,label={Text(if(detail==null)"Find a folder" else "Search notes")},
                             modifier=Modifier.fillMaxWidth().padding(horizontal=z.d(66)))
@@ -827,11 +826,11 @@ fun NotesFolders(m:NotesModel) {
                             Text(m.error ?: "Opening notebook…",Modifier.padding(24.dp),color=p.ink)
                             if(!m.busy) TextButton(onClick=m::reload){Text("Retry")}
                         } else if(detail!=null) {
-                            val entries=searchNotes(m.notes.filter { it.folderId==detail.id },query)
+                            val entries=searchNotes(m.notes.filter { it.folderId==detail.id && !it.archived },query)
                             if(entries.isEmpty()) Text("No notes in this folder yet.",Modifier.padding(24.dp),color=p.ink)
                             entries.forEach { note ->
                                 Column(Modifier.fillMaxWidth().padding(horizontal=z.d(65),vertical=8.dp)
-                                    .homeAction(true,note.displayTitle){ m.open(note) }.padding(8.dp)) {
+                                    .homeAction(true,note.displayTitle){ m.showExpanded(ExpandedDestination.Detail(note.id)) }.padding(8.dp)) {
                                     HomeText(note.displayTitle,p.ink,z.type(36),fontFamily=FontFamily.Serif)
                                     HomeText(note.body,p.secondary,z.type(24),maxLines=2,overflow=TextOverflow.Ellipsis)
                                 }
@@ -864,15 +863,40 @@ fun NotesFolders(m:NotesModel) {
                             val rows=if(alphabetical)visible.sortedBy { it.name.lowercase() } else visible
                             if(rows.isEmpty()) Text("No matching folders.",Modifier.padding(24.dp),color=p.ink)
                             rows.forEach { folder ->
-                                val count=m.notes.count { it.folderId==folder.id }
+                                val count=m.notes.count { it.folderId==folder.id && !it.archived }
                                 val shape=RoundedCornerShape(z.d(28))
                                 Column(Modifier.fillMaxWidth().padding(horizontal=z.d(63))) {
                                     Row(Modifier.fillMaxWidth().heightIn(min=z.d(if(p.dark)117 else 126)).then(if(p.dark)
                                         Modifier.clip(shape).background(Brush.verticalGradient(listOf(Color(0xff111c27).copy(alpha=.78f),Color(0xff172330).copy(alpha=.69f)))).border(z.d(1),Color(0xff343f49),shape)
                                         else Modifier).homeAction(true,"Folder ${folder.name}, $count "+if(count==1)"note" else "notes"){m.showFolder(folder.id);query="";search=false},
                                         verticalAlignment=Alignment.CenterVertically) {
-                                        Image(painterResource(folderArt(p.dark,folder.art)),null,Modifier.offset(x=z.d(if(p.dark)1 else 3),y=z.d(if(p.dark)5 else 0)).padding(start=z.d(35))
-                                            .width(z.d(132)).height(z.d(98)),contentScale=ContentScale.Fit)
+                                        val artworkModifier=Modifier.offset(x=z.d(if(p.dark)1 else 3),y=z.d(if(p.dark)5 else 0)).padding(start=z.d(35)).width(z.d(132)).height(z.d(98))
+                                        if(starterFolders.any{it.id==folder.id}) {
+                                            Image(painterResource(folderArt(p.dark,folder.art)),null,artworkModifier,contentScale=ContentScale.Fit)
+                                        } else {
+                                            val tint=listOf(Color(0xff777844),Color(0xff9eaa91),Color(0xff8ca5ac),Color(0xffc28e72),Color(0xffd4aa6a),Color(0xffa49aaf),Color(0xffd7a59b))[folder.color.coerceIn(0,6)]
+                                            val symbols=listOf(HomeGlyph.Folder,HomeGlyph.Book,HomeGlyph.Draw,HomeGlyph.Note,HomeGlyph.Collection,HomeGlyph.Bloom,HomeGlyph.Person,HomeGlyph.Diamond,HomeGlyph.Scan,HomeGlyph.Note,HomeGlyph.Book,HomeGlyph.Briefcase,HomeGlyph.Tag,HomeGlyph.Dots)
+                                            val covers=if(p.dark) listOf(R.drawable.dark_expand_cover_0,R.drawable.dark_expand_cover_1,R.drawable.dark_expand_cover_2,R.drawable.dark_expand_cover_3)
+                                                else listOf(R.drawable.light_expand_cover_0,R.drawable.light_expand_cover_1,R.drawable.light_expand_cover_2,R.drawable.light_expand_cover_3)
+                                            Box(artworkModifier,contentAlignment=Alignment.Center) {
+                                                Canvas(Modifier.fillMaxSize()){
+                                                    val w=size.width;val h=size.height
+                                                    val outline=Path().apply{
+                                                        moveTo(w*.06f,h*.18f);quadraticBezierTo(w*.06f,h*.07f,w*.14f,h*.07f)
+                                                        lineTo(w*.37f,h*.07f);lineTo(w*.47f,h*.23f);lineTo(w*.91f,h*.23f)
+                                                        quadraticBezierTo(w*.97f,h*.23f,w*.97f,h*.33f)
+                                                        lineTo(w*.97f,h*.89f);quadraticBezierTo(w*.97f,h*.97f,w*.88f,h*.97f)
+                                                        lineTo(w*.13f,h*.97f);quadraticBezierTo(w*.06f,h*.97f,w*.06f,h*.87f);close()
+                                                    }
+                                                    drawPath(outline,Brush.verticalGradient(listOf(tint.copy(alpha=.72f),tint)))
+                                                    drawPath(outline,p.goldEdge,style=Stroke(z.d(2).toPx()))
+                                                }
+                                                if(folder.cover in covers.indices)Image(painterResource(covers[folder.cover]),null,Modifier.align(Alignment.BottomCenter).padding(bottom=z.d(8)).size(z.d(110),z.d(59)).clip(RoundedCornerShape(z.d(8))),contentScale=ContentScale.Crop)
+                                                Box(Modifier.align(if(folder.cover>=0)Alignment.BottomEnd else Alignment.Center).padding(end=if(folder.cover>=0)z.d(8) else 0.dp,bottom=if(folder.cover>=0)z.d(8) else 0.dp).size(z.d(38)).then(if(folder.cover>=0)Modifier.clip(CircleShape).background(tint) else Modifier),contentAlignment=Alignment.Center){
+                                                    Glyph(symbols[folder.icon.coerceIn(0,symbols.lastIndex)],Color(0xfffff5de),Modifier.size(z.d(29)))
+                                                }
+                                            }
+                                        }
                                         Spacer(Modifier.width(z.d(35)))
                                         Column(Modifier.weight(1f).padding(vertical=z.d(10))) {
                                             HomeText(folder.name,if(p.dark)Color(0xfffff4e4)else Color(0xff111512),z.type(36),fontFamily=FontFamily.Serif,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
@@ -896,26 +920,12 @@ fun NotesFolders(m:NotesModel) {
                     if(m.readable && !m.busy) Box(Modifier.align(Alignment.BottomEnd)
                         .padding(end=z.d(69),bottom=z.d(326)).size(z.d(132))
                         .folderChrome(p,z,FolderSurface.Floating)
-                        .homeAction(true,if(detail==null)"Create folder" else "Create note") { if(detail==null) {name="";creating=true} else m.open(null,detail.id) },
+                        .homeAction(true,if(detail==null)"Create folder" else "Create note") { if(detail==null) {m.showExpanded(ExpandedDestination.CreateFolder)} else m.open(null,detail.id) },
                         contentAlignment=Alignment.Center) {
                         // The isolated floating ornament includes its illustrated plus.
                     }
                 }
-                FolderRail(p,z,m::showNotes,{ m.showFolders();query="";search=false },Modifier.align(Alignment.BottomCenter).padding(start=z.d(58),end=z.d(58),bottom=maxOf(z.d(72),WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()+z.d(12))))
-            }
-            if(creating) Box(Modifier.matchParentSize(),contentAlignment=Alignment.BottomCenter) {
-                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha=.40f)).clickable { creating=false })
-                val valid=name.trim().isNotEmpty() && name.trim().length<=120 && m.folders.none { it.name.equals(name.trim(),true) }
-                Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(16.dp)
-                    .clip(RoundedCornerShape(24.dp)).background(p.surface).padding(20.dp)) {
-                    HomeText("New folder",p.ink,24.sp,fontFamily=FontFamily.Serif)
-                    OutlinedTextField(name,{name=it},label={Text("Folder name")},singleLine=true,modifier=Modifier.fillMaxWidth())
-                    if(name.isNotBlank() && !valid) Text("Choose a unique name up to 120 characters.",color=p.ink)
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
-                        TextButton(onClick={creating=false}) { Text("Cancel") }
-                        Button(enabled=valid && !m.busy,onClick={m.createFolder(name); creating=false; filter="all";query=""}) { Text("Create") }
-                    }
-                }
+                FolderRail(p,z,m::showNotes,{ m.showFolders();query="";search=false },m::root,Modifier.align(Alignment.BottomCenter).padding(start=z.d(58),end=z.d(58),bottom=maxOf(z.d(72),WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()+z.d(12))))
             }
         }
     }

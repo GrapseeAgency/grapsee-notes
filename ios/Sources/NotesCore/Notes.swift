@@ -1,11 +1,61 @@
 import Foundation
 
+struct NoteAttachment: Codable, Equatable, Identifiable {
+    var id: String = UUID().uuidString
+    let name: String
+    let data: Data
+    var byteCount: Int { data.count }
+}
+struct NoteTag: Codable, Equatable, Identifiable {
+    let id: String
+    let name: String
+}
+struct NoteCollection: Codable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let tagIDs: [String]
+    static let builtins = [
+        NoteCollection(id: "today", name: "Today", tagIDs: []),
+        NoteCollection(id: "favorites", name: "Favorites", tagIDs: []),
+        NoteCollection(id: "recent", name: "Recent", tagIDs: []),
+        NoteCollection(id: "archived", name: "Archived", tagIDs: [])
+    ]
+}
+private func cleaned(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
+private func validName(_ s: String) -> Bool { !cleaned(s).isEmpty && s.utf16.count <= 120 }
+private func uniqueNames<T>(_ values: [T], name: (T) -> String) -> Bool {
+    Set(values.map { cleaned(name($0)).lowercased() }).count == values.count
+}
+
 struct Note: Codable, Equatable, Identifiable {
     let id: UUID
     var title: String
     var body: String
     var updatedAt: Date
     var folderId: String? = nil
+    private var storedPinned: Bool? = nil
+    private var storedFavorite: Bool? = nil
+    private var storedArchived: Bool? = nil
+    private var storedTags: [String]? = nil
+    private var storedAttachments: [NoteAttachment]? = nil
+
+    var pinned: Bool { get { storedPinned ?? false } set { storedPinned = newValue ? true : nil } }
+    var favorite: Bool { get { storedFavorite ?? false } set { storedFavorite = newValue ? true : nil } }
+    var archived: Bool { get { storedArchived ?? false } set { storedArchived = newValue ? true : nil } }
+    var tags: [String] { get { storedTags ?? [] } set { storedTags = newValue.isEmpty ? nil : newValue } }
+    var attachments: [NoteAttachment] { get { storedAttachments ?? [] } set { storedAttachments = newValue.isEmpty ? nil : newValue } }
+
+    init(id: UUID, title: String, body: String, updatedAt: Date, folderId: String? = nil,
+         pinned: Bool = false, favorite: Bool = false, archived: Bool = false,
+         tags: [String] = [], attachments: [NoteAttachment] = []) {
+        self.id = id; self.title = title; self.body = body; self.updatedAt = updatedAt; self.folderId = folderId
+        self.pinned = pinned; self.favorite = favorite; self.archived = archived; self.tags = tags; self.attachments = attachments
+    }
+    private enum CodingKeys: String, CodingKey {
+        case id, title, body, updatedAt, folderId
+        case storedPinned = "pinned", storedFavorite = "favorite", storedArchived = "archived"
+        case storedTags = "tags", storedAttachments = "attachments"
+    }
 
     var hasContent: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
@@ -22,6 +72,24 @@ struct NoteFolder: Codable, Equatable, Identifiable {
     let id: String
     let name: String
     let art: Int
+    private var storedColor: Int? = nil
+    private var storedIcon: Int? = nil
+    private var storedDescription: String? = nil
+    private var storedCover: Int? = nil
+    var color: Int { storedColor ?? 0 }
+    var icon: Int { storedIcon ?? 0 }
+    var description: String { storedDescription ?? "" }
+    var cover: Int { storedCover ?? -1 }
+    init(id: String, name: String, art: Int, color: Int = 0, icon: Int = 0, description: String = "", cover: Int = -1) {
+        self.id = id; self.name = name; self.art = art
+        storedColor = color == 0 ? nil : color; storedIcon = icon == 0 ? nil : icon
+        storedDescription = description.isEmpty ? nil : description
+        storedCover = cover == -1 ? nil : cover
+    }
+    private enum CodingKeys: String, CodingKey {
+        case id, name, art
+        case storedColor = "color", storedIcon = "icon", storedDescription = "description", storedCover = "cover"
+    }
 
     static let starters: [NoteFolder] = ["Personal", "Work", "Study", "Projects", "Ideas", "Reading"]
         .enumerated().map { NoteFolder(id: $0.element.lowercased(), name: $0.element, art: $0.offset) }
@@ -30,6 +98,9 @@ struct NoteFolder: Codable, Equatable, Identifiable {
 struct NotesSnapshot: Equatable {
     var notes: [Note]
     var folders: [NoteFolder]
+    var tags: [NoteTag] = []
+    var collections: [NoteCollection] = []
+    var recentSearches: [String] = []
 }
 
 enum NotesError: Error, Equatable {
@@ -40,6 +111,7 @@ enum NotesError: Error, Equatable {
     case missingNote
     case duplicateNote
     case invalidFolder
+    case invalidMetadata
 }
 
 struct FileNotesStore {
@@ -53,6 +125,9 @@ struct FileNotesStore {
         let version: Int
         let notes: [Note]
         let folders: [NoteFolder]?
+        let tags: [NoteTag]?
+        let collections: [NoteCollection]?
+        let recentSearches: [String]?
     }
 
     func read() throws -> [Note] { try snapshot().notes }
@@ -70,7 +145,7 @@ struct FileNotesStore {
         }
         let decoder = JSONDecoder()
         let version = try decoder.decode(Header.self, from: data).version
-        guard version == 1 || version == 2 else {
+        guard version == 1 || version == 2 || version == 3 else {
             throw NotesError.invalidDocument
         }
         let document = try decoder.decode(Document.self, from: data)
@@ -92,14 +167,35 @@ struct FileNotesStore {
               document.notes.allSatisfy({ note in note.folderId == nil || folders.contains { $0.id == note.folderId } }) else {
             throw NotesError.invalidDocument
         }
-        return NotesSnapshot(notes: document.notes, folders: folders)
+        if version == 3 && (document.tags == nil || document.collections == nil || document.recentSearches == nil) {
+            throw NotesError.invalidDocument
+        }
+        let tags = document.tags ?? []
+        let collections = document.collections ?? []
+        let recent = document.recentSearches ?? []
+        let tagIDs = Set(tags.map(\.id))
+        let collectionIDs = Set(collections.map(\.id))
+        let builtinIDs = Set(NoteCollection.builtins.map(\.id))
+        guard tagIDs.count == tags.count, tags.allSatisfy({ !$0.id.isEmpty && validName($0.name) }),
+              uniqueNames(tags, name: { $0.name }), collectionIDs.count == collections.count,
+              collectionIDs.isDisjoint(with: builtinIDs),
+              uniqueNames(collections + NoteCollection.builtins, name: { $0.name }),
+              collections.allSatisfy({ !$0.id.isEmpty && validName($0.name) && Set($0.tagIDs).count == $0.tagIDs.count && Set($0.tagIDs).isSubset(of: tagIDs) }),
+              folders.allSatisfy({ (0...7).contains($0.color) && (0...15).contains($0.icon) && $0.description.utf16.count <= 160 && (-1...5).contains($0.cover) }),
+              recent.count <= 12, uniqueNames(recent, name: { $0 }), recent.allSatisfy({ !$0.isEmpty && $0.utf16.count <= 240 }),
+              document.notes.allSatisfy({ note in
+                  Set(note.tags).count == note.tags.count && Set(note.tags).isSubset(of: tagIDs)
+                  && Set(note.attachments.map(\.id)).count == note.attachments.count
+                  && note.attachments.allSatisfy { !$0.id.isEmpty && validName($0.name) && !$0.data.isEmpty && $0.byteCount <= 10*1024*1024 }
+              }) else { throw NotesError.invalidDocument }
+        return NotesSnapshot(notes: document.notes, folders: folders, tags: tags, collections: collections, recentSearches: recent)
     }
 
     fileprivate func replace(_ next: NotesSnapshot, expected: NotesSnapshot) throws {
         // Never replace an unreadable or independently changed book from stale memory.
         let disk = try snapshot()
         guard disk == expected else { throw NotesError.changedOnDisk }
-        let data = try JSONEncoder().encode(Document(version: 2, notes: next.notes, folders: next.folders))
+        let data = try JSONEncoder().encode(Document(version: 3, notes: next.notes, folders: next.folders, tags: next.tags, collections: next.collections, recentSearches: next.recentSearches))
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         #if os(iOS)
@@ -114,15 +210,21 @@ struct NotesBook {
     let store: FileNotesStore
     private(set) var notes: [Note] = []
     private(set) var folders: [NoteFolder] = []
+    private(set) var tags: [NoteTag] = []
+    private(set) var collections: [NoteCollection] = []
+    private(set) var recentSearches: [String] = []
     private(set) var isReadable = false
+    var allCollections: [NoteCollection] { NoteCollection.builtins + collections }
 
     mutating func reload() throws {
         isReadable = false
         notes = []
         folders = []
+        tags = []; collections = []; recentSearches = []
         let snapshot = try store.snapshot()
         notes = snapshot.notes
         folders = snapshot.folders
+        tags = snapshot.tags; collections = snapshot.collections; recentSearches = snapshot.recentSearches
         isReadable = true
     }
 
@@ -135,8 +237,8 @@ struct NotesBook {
         return notes.filter {
             // Match normalized scalars even when the query ends within a displayed grapheme.
             // A valid UTF-8 needle cannot begin at a continuation byte.
-            term.isEmpty || key($0.title).range(of: term) != nil ||
-                key($0.body).range(of: term) != nil
+            !$0.archived && (term.isEmpty || key($0.title).range(of: term) != nil ||
+                key($0.body).range(of: term) != nil)
         }.sorted {
             if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
             return $0.id.uuidString < $1.id.uuidString
@@ -145,12 +247,31 @@ struct NotesBook {
 
     @discardableResult
     mutating func save(id: UUID?, title: String, body: String, now: Date = Date(),
-                       newID: UUID = UUID(), folderId: String? = nil, assignFolder: Bool = false) throws -> Note {
+                       newID: UUID = UUID(), folderId: String? = nil, assignFolder: Bool = false, initialCollectionID: String? = nil) throws -> Note {
         guard isReadable else { throw NotesError.unreadable }
         var next = notes
         let targetFolder = assignFolder ? folderId : notes.first(where: { $0.id == id })?.folderId
         guard targetFolder == nil || folders.contains(where: { $0.id == targetFolder }) else { throw NotesError.invalidFolder }
-        let value = Note(id: id ?? newID, title: title, body: body, updatedAt: now, folderId: targetFolder)
+        var value = notes.first(where: { $0.id == id }) ?? Note(id: id ?? newID, title: title, body: body, updatedAt: now, folderId: targetFolder)
+        value.title = title; value.body = body; value.updatedAt = now; value.folderId = targetFolder
+        // Collection-origin metadata belongs to the initial atomic save. Editing
+        // an existing note must not implicitly modify its labels or archive status.
+        if id == nil, let collectionID = initialCollectionID {
+            switch collectionID {
+            case "favorites": value.favorite = true
+            case "archived": value.archived = true
+            case "today", "recent": break
+            default:
+                if collectionID.hasPrefix("tag:") {
+                    let tag = String(collectionID.dropFirst(4))
+                    guard tags.contains(where: { $0.id == tag }) else { throw NotesError.invalidMetadata }
+                    value.tags = [tag]
+                } else {
+                    guard let collection = collections.first(where: { $0.id == collectionID }) else { throw NotesError.invalidMetadata }
+                    value.tags = collection.tagIDs
+                }
+            }
+        }
         guard value.hasContent else { throw NotesError.emptyNote }
         if let id {
             guard let index = next.firstIndex(where: { $0.id == id }) else {
@@ -171,26 +292,109 @@ struct NotesBook {
         try commit(notes.filter { $0.id != id })
     }
 
-    mutating func createFolder(name: String) throws {
+    mutating func createFolder(name: String, color: Int = 0, icon: Int = 0, description: String = "", cover: Int = -1) throws {
         guard isReadable else { throw NotesError.unreadable }
-        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, clean.utf16.count <= 120,
-              !folders.contains(where: { $0.name.lowercased() == clean.lowercased() }) else { throw NotesError.invalidFolder }
-        let next = folders + [NoteFolder(id: UUID().uuidString, name: clean, art: folders.count % 6)]
+        let clean = cleaned(name)
+        guard validName(clean), !folders.contains(where: { $0.name.lowercased() == clean.lowercased() }),
+              (0...7).contains(color), (0...15).contains(icon),
+              description.utf16.count <= 160, (-1...5).contains(cover) else { throw NotesError.invalidFolder }
+        let next = folders + [NoteFolder(id: UUID().uuidString, name: clean, art: cover >= 0 ? cover : folders.count % 6,
+                                         color: color, icon: icon, description: description, cover: cover)]
         try commit(notes, nextFolders: next)
     }
 
-    private mutating func commit(_ next: [Note], nextFolders: [NoteFolder]? = nil) throws {
-        let newFolders = nextFolders ?? folders
-        do {
-            try store.replace(NotesSnapshot(notes: next, folders: newFolders), expected: NotesSnapshot(notes: notes, folders: folders))
-        } catch {
-            // If preflight or the write fails, don't publish edits or allow further writes
-            // until the user explicitly reloads the actual file.
-            isReadable = false
-            throw error
+    @discardableResult
+    mutating func createTag(name: String) throws -> NoteTag {
+        guard isReadable else { throw NotesError.unreadable }
+        let name = cleaned(name)
+        guard validName(name), !tags.contains(where: { $0.name.lowercased() == name.lowercased() }) else { throw NotesError.invalidMetadata }
+        let tag = NoteTag(id: UUID().uuidString, name: name)
+        try commit(notes, nextTags: tags + [tag])
+        return tag
+    }
+
+    @discardableResult
+    mutating func createCollection(name: String, tagIDs: [String] = []) throws -> NoteCollection {
+        guard isReadable else { throw NotesError.unreadable }
+        let n = cleaned(name)
+        guard validName(n), !allCollections.contains(where: { $0.name.lowercased() == n.lowercased() }),
+              Set(tagIDs).count == tagIDs.count, Set(tagIDs).isSubset(of: Set(tags.map(\.id))) else { throw NotesError.invalidMetadata }
+        let value = NoteCollection(id: UUID().uuidString, name: n, tagIDs: tagIDs)
+        try commit(notes, nextCollections: collections + [value])
+        return value
+    }
+
+    mutating func updateCollection(id: String, name: String, tagIDs: [String]) throws {
+        guard isReadable else { throw NotesError.unreadable }
+        let n = cleaned(name)
+        guard validName(n), collections.contains(where: { $0.id == id }),
+              !allCollections.contains(where: { $0.id != id && $0.name.lowercased() == n.lowercased() }),
+              Set(tagIDs).count == tagIDs.count, Set(tagIDs).isSubset(of: Set(tags.map(\.id))) else { throw NotesError.invalidMetadata }
+        try commit(notes, nextCollections: collections.map { $0.id == id ? NoteCollection(id: id, name: n, tagIDs: tagIDs) : $0 })
+    }
+
+    func collectionNotes(id: String, now: Date = Date(), calendar: Calendar = .current) -> [Note] {
+        guard isReadable else { return [] }
+        switch id {
+        case "today": return visible("").filter { calendar.isDate($0.updatedAt, inSameDayAs: now) }
+        case "favorites": return visible("").filter { $0.favorite || $0.pinned }
+        case "recent":
+            guard let beginning = calendar.date(byAdding: .day, value: -7, to: now) else { return [] }
+            return visible("").filter { $0.updatedAt >= beginning && $0.updatedAt <= now }
+        case "archived": return notes.filter(\.archived).sorted { $0.updatedAt > $1.updatedAt }
+        default:
+            guard let collection = collections.first(where: { $0.id == id }) else { return [] }
+            return visible("").filter { collection.tagIDs.isEmpty || !Set(collection.tagIDs).isDisjoint(with: $0.tags) }
         }
-        notes = next
-        folders = newFolders
+    }
+
+    mutating func setNoteMetadata(id: UUID, pinned: Bool? = nil, favorite: Bool? = nil, archived: Bool? = nil, tags: [String]? = nil) throws {
+        guard isReadable else { throw NotesError.unreadable }
+        guard var note = notes.first(where: { $0.id == id }) else { throw NotesError.missingNote }
+        if let tags {
+            guard Set(tags).count == tags.count, Set(tags).isSubset(of: Set(self.tags.map(\.id))) else { throw NotesError.invalidMetadata }
+            note.tags = tags
+        }
+        if let pinned { note.pinned = pinned }
+        if let favorite { note.favorite = favorite }
+        if let archived { note.archived = archived }
+        try commit(notes.map { $0.id == id ? note : $0 })
+    }
+
+    mutating func addAttachment(id: UUID, name: String, data: Data) throws {
+        guard isReadable else { throw NotesError.unreadable }
+        guard var note = notes.first(where: { $0.id == id }) else { throw NotesError.missingNote }
+        let clean = cleaned(name)
+        guard validName(clean), !data.isEmpty, data.count <= 10*1024*1024 else { throw NotesError.invalidMetadata }
+        note.attachments.append(NoteAttachment(name: clean, data: data))
+        try commit(notes.map { $0.id == id ? note : $0 })
+    }
+    mutating func removeAttachment(id: UUID, attachmentID: String) throws {
+        guard isReadable else { throw NotesError.unreadable }
+        guard var note = notes.first(where: { $0.id == id }) else { throw NotesError.missingNote }
+        note.attachments.removeAll { $0.id == attachmentID }
+        try commit(notes.map { $0.id == id ? note : $0 })
+    }
+
+    mutating func rememberSearch(_ query: String) throws {
+        guard isReadable else { throw NotesError.unreadable }
+        let clean = cleaned(query)
+        guard !clean.isEmpty, clean.utf16.count <= 240 else { return }
+        let history = Array(([clean] + recentSearches.filter { $0.lowercased() != clean.lowercased() }).prefix(12))
+        if history != recentSearches { try commit(notes, nextSearches: history) }
+    }
+    mutating func clearRecentSearches() throws {
+        guard isReadable else { throw NotesError.unreadable }
+        if !recentSearches.isEmpty { try commit(notes, nextSearches: []) }
+    }
+
+    private mutating func commit(_ next: [Note], nextFolders: [NoteFolder]? = nil, nextTags: [NoteTag]? = nil,
+                                 nextCollections: [NoteCollection]? = nil, nextSearches: [String]? = nil) throws {
+        let before = NotesSnapshot(notes: notes, folders: folders, tags: tags, collections: collections, recentSearches: recentSearches)
+        let after = NotesSnapshot(notes: next, folders: nextFolders ?? folders, tags: nextTags ?? tags,
+                                  collections: nextCollections ?? collections, recentSearches: nextSearches ?? recentSearches)
+        do { try store.replace(after, expected: before) }
+        catch { isReadable = false; throw error }
+        notes = after.notes; folders = after.folders; tags = after.tags; collections = after.collections; recentSearches = after.recentSearches
     }
 }

@@ -12,6 +12,19 @@ import java.util.UUID
 class NotesJourneyTest {
     @get:Rule val screen = createAndroidComposeRule<NotesActivity>()
 
+    private fun editResult(title:String) {
+        val note=hasText(title) and hasClickAction() and !hasSetTextAction()
+        screen.waitUntil(10_000){screen.onAllNodes(note).fetchSemanticsNodes().size==1}
+        screen.onNode(note).performClick()
+        screen.waitUntil(10_000){screen.onAllNodesWithTag("detail-edit").fetchSemanticsNodes().size==1}
+        screen.onNodeWithTag("detail-edit").performClick()
+        screen.onNodeWithText("Body").assertExists()
+    }
+    private fun returnToSearchFromDetail() {
+        screen.waitUntil(10_000){screen.onAllNodesWithTag("expanded-back").fetchSemanticsNodes().size==1}
+        screen.onNodeWithTag("expanded-back").performClick()
+        screen.waitUntil(10_000){screen.onAllNodesWithTag("search-input").fetchSemanticsNodes().size==1}
+    }
     @Test fun createFindEditDiscardAndDeleteSyntheticNote() {
         val title = "Garden list ${UUID.randomUUID()}"
         fun waitText(text: String) = screen.waitUntil(10_000) {
@@ -24,18 +37,19 @@ class NotesJourneyTest {
         screen.onNodeWithText("Save").performScrollTo().performClick()
         waitText(title)
         screen.onNodeWithContentDescription("Search notes").performClick()
-        screen.onNodeWithText("Search notes").performTextInput(title)
-        screen.onNode(hasText(title) and hasClickAction() and !hasSetTextAction()).performClick()
+        screen.onNodeWithTag("search-input").performTextInput(title)
+        editResult(title)
         screen.onNodeWithText("Body").performTextReplacement("Discard this change")
         screen.onNodeWithText("Cancel").performScrollTo().performClick()
         screen.onNodeWithText("Discard").performClick()
-        screen.onNode(hasText(title) and hasClickAction() and !hasSetTextAction()).performClick()
+        returnToSearchFromDetail()
+        editResult(title)
         screen.onNodeWithText("Fictional seed packet").assertExists()
         screen.onNodeWithText("Delete note").performScrollTo().performClick()
         screen.onNodeWithText("Keep editing").performClick()
         screen.onNodeWithText("Delete note").performScrollTo().performClick()
         screen.onNodeWithText("Delete").performClick()
-        waitText("No matching notes.")
+        waitText("No matching results.")
     }
     @Test fun duplicateTitleSearchKeepsQueryAndProtectsMatchingDraft() {
         val same = "Duplicate title ${UUID.randomUUID()}"
@@ -55,12 +69,13 @@ class NotesJourneyTest {
         add(bengali)
         add(other)
         screen.onNodeWithContentDescription("Search notes").performClick()
-        screen.onNodeWithText("Search notes").performTextInput("বসন্ত")
-        screen.onNode(hasText(same) and hasClickAction() and !hasSetTextAction()).performClick()
+        screen.onNodeWithTag("search-input").performTextInput("বসন্ত")
+        editResult(same)
         screen.onNodeWithText(bengali).assertExists()
         screen.activityRule.scenario.onActivity{it.onBackPressedDispatcher.onBackPressed()}
-        screen.onNodeWithText("বসন্ত").assertExists()
-        screen.onNode(hasText(same) and hasClickAction() and !hasSetTextAction()).performClick()
+        returnToSearchFromDetail()
+        screen.onNodeWithTag("search-input").assertTextContains("বসন্ত")
+        editResult(same)
         screen.onNodeWithText("Body").performTextReplacement("Updated fictional content")
         screen.onNodeWithText("Updated fictional content").assertExists()
         screen.waitForIdle()
@@ -69,19 +84,20 @@ class NotesJourneyTest {
         screen.onNodeWithText("Keep editing").performClick()
         screen.onNodeWithText("Updated fictional content").assertExists()
         screen.onNodeWithText("Save").performScrollTo().performClick()
-        waitText("No matching notes.")
-        screen.onNodeWithText("বসন্ত").assertExists()
-        screen.onNodeWithText("Search notes").performTextReplacement(other)
-        screen.onNode(hasText(same) and hasClickAction() and !hasSetTextAction()).performClick()
+        returnToSearchFromDetail()
+        waitText("No matching results.")
+        screen.onNodeWithTag("search-input").assertTextContains("বসন্ত")
+        screen.onNodeWithTag("search-input").performTextReplacement(other)
+        editResult(same)
         screen.onNodeWithText(other).assertExists()
         screen.onNodeWithText("Delete note").performScrollTo().performClick()
         screen.onNodeWithText("Delete").performClick()
-        waitText("No matching notes.")
-        screen.onNodeWithText("Search notes").performTextReplacement("Updated fictional content")
-        screen.onNode(hasText(same) and hasClickAction() and !hasSetTextAction()).performClick()
+        waitText("No matching results.")
+        screen.onNodeWithTag("search-input").performTextReplacement("Updated fictional content")
+        editResult(same)
         screen.onNodeWithText("Delete note").performScrollTo().performClick()
         screen.onNodeWithText("Delete").performClick()
-        waitText("No matching notes.")
+        waitText("No matching results.")
     }
     /** Screenshot only on a fresh disposable emulator. No seeded production mode. */
     @Test fun testHomeReferenceLayout() {
@@ -365,8 +381,8 @@ class NotesJourneyTest {
             screen.onNodeWithContentDescription("Back").performClick()
             screen.onNodeWithContentDescription("Folder Personal, 1 note").assertExists()
             screen.onNodeWithContentDescription("Create folder").performClick()
-            screen.onNodeWithText("Folder name").performTextInput("Research")
-            screen.onNodeWithText("Create").performClick()
+            screen.onNodeWithTag("create-folder-name").performTextInput("Research")
+            screen.onNodeWithTag("save-folder").performScrollTo().performClick()
             screen.waitUntil(10_000){screen.onAllNodesWithContentDescription("Folder Research, 0 notes").fetchSemanticsNodes().isNotEmpty()}
         } catch (failure:Throwable) {
             // Preserve the original assertion failure, even if diagnostics fail.
