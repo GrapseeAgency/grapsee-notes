@@ -238,9 +238,9 @@ jobs:
             await_boot || return 1
             timeout 10 adb shell input keyevent 82 >/dev/null 2>&1 || return 1
             install_exact_apks || return 1
-            configure_viewport 934x1684 || return 1
+            configure_viewport 934x1684 360 || return 1
           }
-          configure_viewport 720x1604
+          configure_viewport 720x1604 280
           adb shell wm size > "$EVIDENCE/viewport.txt"
           adb shell wm density >> "$EVIDENCE/viewport.txt"
           install_exact_apks
@@ -252,7 +252,7 @@ jobs:
               printf 'NOT RUN: ADB offline after bounded recovery\n' > "$log"
               return 1
             fi
-            if ! configure_viewport 934x1684 || ! configure_night "$night" ||
+            if ! configure_viewport 934x1684 360 || ! configure_night "$night" ||
                ! timeout 20 adb shell pm clear com.grapsee.notes ||
                ! timeout 10 adb shell rm -f "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.png" "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.txt" "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page-failure.png" "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page-failure.txt"; then
               printf 'NOT RUN: fresh-route setup failed\n' > "$log"
