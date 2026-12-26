@@ -1075,7 +1075,7 @@ struct NotesFoldersView: View {
                 Spacer()
                 Button("Create") {
                     do { try createFolder(clean); creating=false;filter="all";query="" }
-                    catch { error=true }
+                    catch { self.error=true }
                 }.disabled(!valid)
             }
         }.padding(22).background(p.surface,in:RoundedRectangle(cornerRadius:24)).padding(16)

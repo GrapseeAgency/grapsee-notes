@@ -33,7 +33,7 @@ class NotebookTest {
     }
     @Test fun legacyVersionOneNoteIsPreservedWhenAddingFolder() {
         Files.createDirectories(path.parent)
-        Files.writeString(path, """{"version":1,"notes":[{"id":"$one","title":"Legacy","body":"Keep me","updatedAt":12}]}""")
+        Files.write(path, """{"version":1,"notes":[{"id":"$one","title":"Legacy","body":"Keep me","updatedAt":12}]}""".toByteArray(Charsets.UTF_8))
         val initial = book().snapshot()
         assertEquals(null, initial.notes.single().folderId)
         val updated = book().createFolder(initial, "Research")
