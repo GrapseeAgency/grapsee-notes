@@ -12,7 +12,7 @@ class HomeLayoutPlanTest {
         val one=homeSectionPlan(width,target,true,intArrayOf(250,card,56,row,48))
         val two=homeSectionPlan(width,target,true,intArrayOf(250,card,56,2*row+gap,48))
         val three=homeSectionPlan(width,target,true,intArrayOf(250,card,56,3*row+2*gap,48))
-        assertEquals(d(35)+((target-d(1455))*.18).roundToInt(),one.positions[4]-(one.positions[3]+row))
+        assertEquals(d(14)+((target-d(1455))*.18).roundToInt(),one.positions[4]-(one.positions[3]+row))
         assertEquals(row+gap,two.positions[4]-one.positions[4])
         assertEquals(row+gap,three.positions[4]-two.positions[4])
         assertEquals(target,one.height)
@@ -26,7 +26,7 @@ class HomeLayoutPlanTest {
         val width=934;val target=1455
         val empty=homeSectionPlan(width,target,false,intArrayOf(341,178,48,110,45))
         val populated=homeSectionPlan(width,target,false,intArrayOf(341,178,48,350,45))
-        assertEquals(35,empty.positions[4]-(empty.positions[3]+110))
+        assertEquals(14,empty.positions[4]-(empty.positions[3]+110))
         assertEquals(240,populated.positions[4]-empty.positions[4])
         assertEquals(target,empty.height)
         assertEquals(target,populated.height)

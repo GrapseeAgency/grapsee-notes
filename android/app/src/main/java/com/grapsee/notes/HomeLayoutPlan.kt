@@ -17,7 +17,7 @@ internal fun homeSectionPlan(width: Int, target: Int, dark: Boolean, childHeight
     val surplus=(target-d(1455)).coerceAtLeast(0)
     fun flex(f:Double)=(surplus*f).roundToInt()
     positions[1]=maxOf(childHeights[0],d(if(dark)325 else 341)+flex(.12))
-    val gaps=intArrayOf(d(35)+flex(.10),d(13)+flex(.025),d(35)+flex(.18),d(18)+flex(.035))
+    val gaps=intArrayOf(d(16)+flex(.10),d(8)+flex(.025),d(14)+flex(.18),d(10)+flex(.035))
     for(i in 2..5) positions[i]=Math.addExact(Math.addExact(positions[i-1],childHeights[i-1]),gaps[i-2])
     val deckHeight=maxOf(d(392),target-positions[5])
     return HomeSectionPlan(positions,Math.addExact(positions[5],deckHeight),deckHeight)
