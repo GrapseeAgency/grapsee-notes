@@ -44,3 +44,24 @@ internal fun NotesDestination.navigate(event:NotesNavigation):NotesDestination =
             NotesDestination.Folder(event.id)
         else this
 }
+
+
+/** Tab roots never toggle or silently fall through to Home. A folder selected
+ * from Search is a nested route; Back returns to the originating results. */
+internal data class NotesRootSelection(val base:NotesDestination,val stack:List<ExpandedDestination>)
+internal fun selectNotesRoot(root:String,base:NotesDestination,stack:List<ExpandedDestination>,folderIds:Set<String>):NotesRootSelection? = when {
+    root=="notes" -> NotesRootSelection(NotesDestination.Home,emptyList())
+    root=="folders" -> NotesRootSelection(NotesDestination.Folders,emptyList())
+    root=="tags" -> NotesRootSelection(NotesDestination.Home,listOf(ExpandedDestination.Tags))
+    root=="more" -> NotesRootSelection(NotesDestination.Home,listOf(ExpandedDestination.More))
+    root.startsWith("folder:") -> {
+        val id=root.substringAfter(':')
+        if(id !in folderIds)null
+        else if(stack.isEmpty())NotesRootSelection(NotesDestination.Folder(id),emptyList())
+        else {
+            val next=ExpandedDestination.Folder(id)
+            NotesRootSelection(base,if(stack.lastOrNull()==next)stack else stack+next)
+        }
+    }
+    else -> null
+}

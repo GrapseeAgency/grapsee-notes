@@ -1,5 +1,38 @@
 import Foundation
 
+// Navigation ownership is one value, not an independently mutable selected-tab
+// flag plus a pushed screen. Tab selection cannot momentarily become Home.
+enum NotesRootDestination: String, Equatable {
+    case notes, folders, tags, more
+}
+enum ExpandedDestination: Hashable {
+    case createFolder, search, tags, collection(String), favorites, detail(UUID), more
+}
+enum AppRoute: Hashable {
+    case expanded(ExpandedDestination)
+    case folder(String)
+}
+struct NotesNavigationState: Equatable {
+    var root: NotesRootDestination = .notes
+    var activeFolder: String? = nil
+    var path: [AppRoute] = []
+
+    mutating func select(_ root: NotesRootDestination) {
+        guard self.root != root || !path.isEmpty || activeFolder != nil else { return }
+        self = NotesNavigationState(root: root)
+    }
+
+    mutating func push(_ route: AppRoute) {
+        if path.last != route { path.append(route) }
+    }
+
+    mutating func back() {
+        if !path.isEmpty { path.removeLast() }
+        else if root == .folders && activeFolder != nil { activeFolder = nil }
+        else { select(.notes) }
+    }
+}
+
 struct NoteAttachment: Codable, Equatable, Identifiable {
     var id: String = UUID().uuidString
     let name: String
@@ -158,6 +191,10 @@ struct FileNotesStore {
     func read() throws -> [Note] { try snapshot().notes }
 
     func snapshot() throws -> NotesSnapshot {
+        // Both working and dangling symbolic links are untrusted notebook entries.
+        if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
+            throw NotesError.unreadable
+        }
         let data: Data
         do {
             data = try Data(contentsOf: url)
@@ -272,8 +309,11 @@ struct NotesBook {
 
     @discardableResult
     mutating func save(id: UUID?, title: String, body: String, now: Date = Date(),
-                       newID: UUID = UUID(), folderId: String? = nil, assignFolder: Bool = false, initialCollectionID: String? = nil) throws -> Note {
+                       newID: UUID = UUID(), folderId: String? = nil, assignFolder: Bool = false, initialCollectionID: String? = nil, expectedNote: Note? = nil) throws -> Note {
         guard isReadable else { throw NotesError.unreadable }
+        if let id, let expectedNote, notes.first(where: { $0.id == id }) != expectedNote {
+            throw NotesError.changedOnDisk
+        }
         var next = notes
         let targetFolder = assignFolder ? folderId : notes.first(where: { $0.id == id })?.folderId
         guard targetFolder == nil || folders.contains(where: { $0.id == targetFolder }) else { throw NotesError.invalidFolder }
@@ -284,6 +324,7 @@ struct NotesBook {
         if id == nil, let collectionID = initialCollectionID {
             switch collectionID {
             case "favorites": value.favorite = true
+            case "pinned": value.pinned = true
             case "archived": value.archived = true
             case "today", "recent": break
             default:
@@ -311,8 +352,11 @@ struct NotesBook {
         return value
     }
 
-    mutating func delete(id: UUID) throws {
+    mutating func delete(id: UUID, expectedNote: Note? = nil) throws {
         guard isReadable else { throw NotesError.unreadable }
+        if let expectedNote, notes.first(where: { $0.id == id }) != expectedNote {
+            throw NotesError.changedOnDisk
+        }
         guard notes.contains(where: { $0.id == id }) else { throw NotesError.missingNote }
         try commit(notes.filter { $0.id != id })
     }

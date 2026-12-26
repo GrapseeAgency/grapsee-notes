@@ -17,6 +17,11 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -58,10 +63,10 @@ class NotesActivity : ComponentActivity() {
                             if(j>=0&&!c.isNull(j))size=c.getLong(j).coerceAtLeast(0)
                         }
                     }
-                    val note=model.notes.firstOrNull {it.id==noteId}
-                    if(note!=null) model.setNoteMetadata(noteId,attachments=note.attachments+NoteAttachment(
-                        UUID.randomUUID().toString(),name,contentResolver.getType(uri)?:"application/octet-stream",size,uri.toString()))
+                    model.addAttachment(noteId,NoteAttachment(
+                        UUID.randomUUID().toString(),name.ifBlank{"Attachment"},contentResolver.getType(uri)?.ifBlank{"application/octet-stream"}?:"application/octet-stream",size,uri.toString()))
                 } catch (_:Exception) {
+                    model.discardUnusedGrant(uri.toString())
                     Toast.makeText(this,"Couldn't keep this attachment.",Toast.LENGTH_SHORT).show()
                 }
             }
@@ -70,7 +75,8 @@ class NotesActivity : ComponentActivity() {
             val palette = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xffa1cfbb))
                           else lightColorScheme(primary = Color(0xff285f4d))
             MaterialTheme(colorScheme = palette) { NotesScreen(model,
-                onPickAttachment={ id->
+                onPickAttachment=pick@{ id->
+                    if(model.pendingAttachment!=null||model.busy||!model.readable||model.notes.none{it.id==id})return@pick
                     model.pendingAttachment=id
                     try { picker.launch(arrayOf("*/*")) } catch(_:Exception) {
                         model.pendingAttachment=null
@@ -93,13 +99,35 @@ sealed interface ExpandedDestination {
     data object Tags:ExpandedDestination
     data class Collection(val id:String):ExpandedDestination
     data object Favorites:ExpandedDestination
+    data object More:ExpandedDestination
+    data class Folder(val id:String):ExpandedDestination
     data class Detail(val id:String):ExpandedDestination
+    fun saveValue():String=when(this){
+        CreateFolder->"createFolder";Search->"search";Tags->"tags";Favorites->"favorites";More->"more"
+        is Collection->"collection:"+id
+        is Detail->"detail:"+id
+        is Folder->"folder:"+id
+    }
+    companion object {
+        fun restoreValue(value:String):ExpandedDestination?=when {
+            value=="createFolder"->CreateFolder
+            value=="search"->Search
+            value=="tags"->Tags
+            value=="favorites"->Favorites
+            value=="more"->More
+            value.startsWith("collection:")&&value.length>11->Collection(value.substringAfter(':'))
+            value.startsWith("detail:")&&value.length>7->Detail(value.substringAfter(':'))
+            value.startsWith("folder:")&&value.length>7->Folder(value.substringAfter(':'))
+            else->null
+        }
+    }
 }
 
 data class Draft(val original: Note?, val title: String, val body: String, val folderId: String? = original?.folderId,
-    val newTags:List<String> = emptyList(), val newFavorite:Boolean=false,val newArchived:Boolean=false,val needsAttachment:Boolean=false) {
-    val changed get() = title != original?.title.orEmpty() || body != original?.body.orEmpty() || folderId != original?.folderId
-    val valid get() = title.isNotBlank() || body.isNotBlank()
+    val newTags:List<String> = emptyList(), val newFavorite:Boolean=false,val newArchived:Boolean=false,val needsAttachment:Boolean=false,val newPinned:Boolean=false,val checklist:Boolean=false) {
+    private val initialBody get()=original?.body ?: if(checklist) "- [ ] " else ""
+    val changed get() = title != original?.title.orEmpty() || body != initialBody || folderId != original?.folderId
+    val valid get() = title.isNotBlank() || (body.isNotBlank()&&(!checklist||body.trim()!="- [ ]"))
 }
 
 class NotesModel(app: Application, private val savedState:SavedStateHandle) : AndroidViewModel(app) {
@@ -111,32 +139,30 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     var recentSearches by mutableStateOf<List<String>>(emptyList()); private set
     fun snapshot()=NotebookSnapshot(notes,folders,tags,collections,recentSearches)
     private fun publish(s:NotebookSnapshot) {
+        val removedUris=unreferencedAttachmentUris(notes,s.notes)
         notes=s.notes; folders=s.folders; tags=s.tags; collections=s.collections; recentSearches=s.recentSearches
+        removedUris.forEach { releaseIfUnused(it) }
+    }
+    private fun releaseIfUnused(uri:String){
+        if(notes.any{n->n.attachments.any{it.uri==uri}}||pendingAttachments.any{it.second.uri==uri})return
+        try{getApplication<Application>().contentResolver.releasePersistableUriPermission(Uri.parse(uri),Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+        catch(_:Exception){/* Grant already missing or revoked; never delete provider data. */}
+    }
+    fun discardUnusedGrant(uri:String){if(readable)releaseIfUnused(uri)}
+    fun addAttachment(noteId:String,attachment:NoteAttachment){
+        if(!attachment.uri.startsWith("content://")||attachment.name.isBlank()||attachment.mime.isBlank()||attachment.size<0) {
+            discardUnusedGrant(attachment.uri);error="This attachment is not available.";return
+        }
+        pendingAttachments.add(noteId to attachment)
+        flushPending()
     }
     var pendingAttachment:String?
         get()=savedState["notes.pendingAttachment"]
         set(value){savedState["notes.pendingAttachment"]=value}
-    private fun encode(d:ExpandedDestination):String=when(d){
-        ExpandedDestination.CreateFolder->"createFolder"
-        ExpandedDestination.Search->"search"
-        ExpandedDestination.Tags->"tags"
-        ExpandedDestination.Favorites->"favorites"
-        is ExpandedDestination.Collection->"collection:"+d.id
-        is ExpandedDestination.Detail->"detail:"+d.id
-    }
-    private fun decode(s:String):ExpandedDestination?=when {
-        s=="createFolder"->ExpandedDestination.CreateFolder
-        s=="search"->ExpandedDestination.Search
-        s=="tags"->ExpandedDestination.Tags
-        s=="favorites"->ExpandedDestination.Favorites
-        s.startsWith("collection:")->ExpandedDestination.Collection(s.substringAfter(':'))
-        s.startsWith("detail:")->ExpandedDestination.Detail(s.substringAfter(':'))
-        else->null
-    }
-    private var expandedStack by mutableStateOf(savedState.get<ArrayList<String>>("notes.expanded")?.mapNotNull(::decode)?:emptyList())
+    private var expandedStack by mutableStateOf(savedState.get<ArrayList<String>>("notes.expanded")?.mapNotNull { ExpandedDestination.restoreValue(it) }?:emptyList())
     val expandedDestination get()=expandedStack.lastOrNull()
     private fun setExpanded(stack:List<ExpandedDestination>){
-        expandedStack=stack; savedState["notes.expanded"]=ArrayList(stack.map(::encode))
+        expandedStack=stack; savedState["notes.expanded"]=ArrayList(stack.map { it.saveValue() })
         if(pendingEdit!=null && (stack.lastOrNull() as? ExpandedDestination.Detail)?.id!=pendingEdit)pendingEdit=null
     }
     fun showExpanded(d:ExpandedDestination){
@@ -148,20 +174,21 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         }
     }
     fun expandedBack(){if(expandedStack.isNotEmpty())setExpanded(expandedStack.dropLast(1))}
+    // One idempotent selection replaces the root and stack together. Nested
+    // search results use a pushed destination, not a root-tab reset.
     fun root(root:String){
         if(draft!=null)return
-        setExpanded(emptyList())
-        when {
-            root=="notes"->{showNotes();listOpen=false;query=""}
-            root=="folders"->showFolders()
-            root=="tags"->{showNotes();showExpanded(ExpandedDestination.Tags)}
-            root=="more"->{showNotes();showExpanded(ExpandedDestination.Favorites)}
-            root.startsWith("folder:")->{showFolders();showFolder(root.substringAfter(':'))}
+        val selected=selectNotesRoot(root,destination,expandedStack,folders.map { it.id }.toSet())?:return
+        if(selected.base!=destination){
+            destination=selected.base
+            savedState["notes.destination"]=destination.savedValue()
         }
+        if(selected.stack!=expandedStack)setExpanded(selected.stack)
+        listOpen=false
     }
     private var destination by mutableStateOf(NotesDestination.restore(savedState.get<String>("notes.destination")))
-    val foldersOpen get() = destination != NotesDestination.Home
-    val activeFolder get() = (destination as? NotesDestination.Folder)?.id
+    val foldersOpen get() = destination != NotesDestination.Home || expandedDestination is ExpandedDestination.Folder
+    val activeFolder get() = (expandedDestination as? ExpandedDestination.Folder)?.id ?: (destination as? NotesDestination.Folder)?.id
     private fun navigate(event:NotesNavigation) {
         val next=destination.navigate(event)
         if(next!=destination) {
@@ -169,20 +196,15 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             destination=next
         }
     }
-    fun showFolders() {
-        if(draft!=null) return
-        listOpen=false
-        query=""
-        navigate(NotesNavigation.FoldersTab)
-    }
-    fun showNotes() {
-        if(draft==null && foldersOpen) navigate(NotesNavigation.NotesTab)
-    }
+    fun showFolders() { root("folders") }
+    fun showNotes() { root("notes") }
     fun showFolder(id:String) {
-        if(draft==null && readable && folders.any { it.id==id }) navigate(NotesNavigation.OpenFolder(id))
+        if(draft==null && readable && folders.any { it.id==id } && expandedDestination==null)navigate(NotesNavigation.OpenFolder(id))
     }
     fun backFromFolders() {
-        if(draft==null && foldersOpen) navigate(NotesNavigation.Back)
+        if(draft!=null)return
+        if(expandedDestination is ExpandedDestination.Folder)expandedBack()
+        else if(expandedDestination==null&&foldersOpen)navigate(NotesNavigation.Back)
     }
     var busy by mutableStateOf(false); private set
     var readable by mutableStateOf(false); private set
@@ -201,10 +223,27 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         (expandedDestination as? ExpandedDestination.Detail)?.id?.let { add(it) }
     }
     private var pendingEdit:String?=null
+    private val pendingAttachments=mutableListOf<Pair<String,NoteAttachment>>()
     init { reload() }
 
     private fun flushPending(){
         if(busy||!readable||draft!=null)return
+        // A picker may return while a search/view write is in progress.
+        // Commit its URI metadata against the latest complete notebook.
+        while(pendingAttachments.isNotEmpty()){
+            val item=pendingAttachments.first()
+            val note=notes.firstOrNull{it.id==item.first}
+            if(note==null){
+                pendingAttachments.removeAt(0); releaseIfUnused(item.second.uri);continue
+            }
+            val expected=snapshot()
+            perform {
+                val next=withContext(Dispatchers.IO){book.updateNoteMetadata(expected,note.id,attachments=note.attachments+item.second)}
+                pendingAttachments.removeAt(0)
+                publish(next)
+            }
+            return
+        }
         while(pendingViewed.isNotEmpty()){
             val id=pendingViewed.first()
             if(notes.none{it.id==id}){pendingViewed.remove(id);continue}
@@ -251,15 +290,16 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         publish(fresh)
         // A restored folder might have been removed in a newer notebook.
         // Recover to the real folder list, never an unexpected Home redirect.
-        if(activeFolder?.let { id -> fresh.folders.none { it.id==id } } == true) {
-            navigate(NotesNavigation.FoldersTab)
-        }
+        val nested=expandedDestination as? ExpandedDestination.Folder
+        if(nested!=null && fresh.folders.none{it.id==nested.id}) expandedBack()
+        val baseFolder=destination as? NotesDestination.Folder
+        if(baseFolder!=null&&fresh.folders.none{it.id==baseFolder.id})navigate(NotesNavigation.FoldersTab)
         val original = draft?.original
         conflict = original != null && fresh.notes.firstOrNull { it.id == original.id } != original
         readable = true
     }
 
-    fun open(note: Note?, newFolder: String? = activeFolder) {
+    fun open(note: Note?, newFolder: String? = if(expandedDestination==null||expandedDestination is ExpandedDestination.Folder)activeFolder else null) {
         if(!readable)return
         if(busy){
             // Preserve a real Edit tap while a history or viewed stamp write
@@ -267,18 +307,27 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             if(note!=null&&(expandedDestination as? ExpandedDestination.Detail)?.id==note.id)pendingEdit=note.id
             return
         }
-        draft = Draft(note, note?.title.orEmpty(), note?.body.orEmpty(), if (note == null) newFolder else note.folderId)
+        val latest=if(note==null)null else (notes.firstOrNull{it.id==note.id}?:return)
+        val assigned=if(latest==null)newFolder?.takeIf { id->folders.any { it.id==id } } else latest.folderId
+        draft = Draft(latest, latest?.title.orEmpty(), latest?.body.orEmpty(), assigned)
         conflict = false; error = null
+    }
+    fun openChecklist(){
+        if(busy||!readable||draft!=null)return
+        draft=Draft(null,"","- [ ] ",null,checklist=true)
+        conflict=false;error=null
     }
     fun openInCollection(id:String) {
         if(busy||!readable)return
         val custom=collections.firstOrNull{it.id==id}
+        val known=id=="pinned"||smartCollections.any{it.id==id}||custom!=null||tags.any{"tag:"+it.id==id}
+        if(!known)return
         val assigned=when {
             id.startsWith("tag:")->tags.filter{"tag:"+it.id==id}.map{it.id}
             custom!=null->if(custom.requireAll)custom.tagIds else custom.tagIds.take(1)
             else->emptyList()
         }
-        draft=Draft(null,"","",null,assigned,id=="favorites",id=="archived",custom?.hasAttachments==true)
+        draft=Draft(null,"","",null,assigned,id=="favorites",id=="archived",custom?.hasAttachments==true,id=="pinned")
         conflict=false;error=null
     }
     fun changeTitle(s: String) { if (!busy) draft = draft?.copy(title = s) }
@@ -344,11 +393,11 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(!readable||busy||notes.none{it.id==id})return
         val expected=notes
         perform{
-            notes=withContext(Dispatchers.IO){book.remove(expected,id)}
+            publish(snapshot().copy(notes=withContext(Dispatchers.IO){book.remove(expected,id)}))
             if(expandedDestination==ExpandedDestination.Detail(id))expandedBack()
         }
     }
-    fun close() { if (!busy) { draft = null; conflict = false; if (readable) error = null } }
+    fun close() { if (!busy) { draft = null; conflict = false; if (readable) error = null; flushPending() } }
 
     fun save() {
         val d = draft ?: return
@@ -356,8 +405,8 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val snapshot = notes
         val id = if (conflict) null else d.original?.id
         perform {
-            val next = withContext(Dispatchers.IO) { book.save(snapshot, id, d.title, d.body, d.folderId, d.newTags, d.newFavorite, d.newArchived) }
-            notes=next
+            val next = withContext(Dispatchers.IO) { book.save(snapshot, id, d.title, d.body, d.folderId, d.newTags, d.newFavorite, d.newArchived, d.newPinned) }
+            publish(this@NotesModel.snapshot().copy(notes=next))
             draft = null; conflict = false
             // An attachment-required collection cannot match a file-free note.
             // Open the newly saved real note so its user can attach a file.
@@ -373,7 +422,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if (!readable || conflict) return
         val snapshot = notes
         perform {
-            notes = withContext(Dispatchers.IO) { book.remove(snapshot, id) }
+            publish(this@NotesModel.snapshot().copy(notes=withContext(Dispatchers.IO) { book.remove(snapshot, id) }))
             draft = null
             if(expandedDestination==ExpandedDestination.Detail(id))expandedBack()
         }
@@ -389,7 +438,15 @@ private fun Notice(text: String) {
 @Composable
 private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onOpenAttachment:(NoteAttachment)->Unit) {
     var confirmation by rememberSaveable { mutableStateOf("") }
+    var directDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
     val d = m.draft
+    val dark=isSystemInDarkTheme()
+    val editorBackground=if(dark)Color(0xff101d2b)else Color(0xfff8eee3)
+    val editorSurface=if(dark)Color(0xff1b2936)else Color(0xfffff9f1)
+    val editorInk=if(dark)Color(0xfff2e5ce)else Color(0xff413727)
+    val editorAccent=if(dark)Color(0xffd7ad62)else Color(0xff777943)
+    val editorOnAccent=if(dark)Color(0xff172131)else Color.White
+    val editorScheme=if(dark)darkColorScheme(primary=editorAccent,onPrimary=editorOnAccent,background=editorBackground,surface=editorSurface,onSurface=editorInk,onSurfaceVariant=editorInk,outline=Color(0xff706044))else lightColorScheme(primary=editorAccent,onPrimary=editorOnAccent,background=editorBackground,surface=editorSurface,onSurface=editorInk,onSurfaceVariant=editorInk,outline=Color(0xffbcaa87))
     val homeScroll = rememberScrollState()
     val resultScroll = rememberLazyListState()
     // Read current model state at the actual Back/Cancel event. A just-edited
@@ -400,22 +457,29 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onOpenAtta
     Surface(Modifier.fillMaxSize()) {
         if (d == null) {
             val expanded=m.expandedDestination
-            if(expanded!=null) ExpandedNotesPage(m,expanded,m::expandedBack,m::showExpanded,m::root,onPickAttachment,onOpenAttachment)
+            if(expanded is ExpandedDestination.Folder) NotesFolders(m)
+            else if(expanded!=null) ExpandedNotesPage(m,expanded,
+                {if(m.expandedDestination==expanded)m.expandedBack()},
+                {if(m.expandedDestination==expanded)m.showExpanded(it)},
+                {if(m.expandedDestination==expanded)m.root(it)},
+                {if(m.expandedDestination==expanded)onPickAttachment(it)},
+                {if(m.expandedDestination==expanded)onOpenAttachment(it)})
             else if (m.foldersOpen) NotesFolders(m) else NotesHome(m, homeScroll, resultScroll, onOpen = {
                 if(it==null)m.open(null) else m.showExpanded(ExpandedDestination.Detail(it.id))
             }, onDelete = { note ->
-                m.open(note)
-                if (m.draft?.original?.id == note.id) confirmation = "delete"
+                if(m.readable&&!m.busy&&m.notes.any{it.id==note.id})directDeleteId=note.id
             })
         } else {
-            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState())
+            MaterialTheme(colorScheme=editorScheme) {
+            Column(Modifier.fillMaxSize().background(editorBackground).safeDrawingPadding().imePadding().verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (d.original == null) "New note" else "Edit note", style = MaterialTheme.typography.headlineMedium,
+                Text(if (d.original == null) "New note" else "Edit note", fontFamily=FontFamily.Serif,fontSize=34.sp,fontWeight=FontWeight.Bold,color=editorInk,
                     modifier = Modifier.semantics { heading() })
+                if(d.checklist)Text("Enter checklist items after [ ]. Add a new line with - [ ] for another item.",color=editorInk)
                 OutlinedTextField(d.title, m::changeTitle, enabled = !m.busy, label = { Text("Title") },
-                    modifier = Modifier.fillMaxWidth(), maxLines = 3)
+                    modifier = Modifier.fillMaxWidth(), maxLines = 3,shape=RoundedCornerShape(15.dp),colors=OutlinedTextFieldDefaults.colors(focusedContainerColor=editorSurface,unfocusedContainerColor=editorSurface))
                 OutlinedTextField(d.body, m::changeBody, enabled = !m.busy, label = { Text("Body") },
-                    modifier = Modifier.fillMaxWidth(), minLines = 5)
+                    modifier = Modifier.fillMaxWidth(), minLines = 5,shape=RoundedCornerShape(15.dp),colors=OutlinedTextFieldDefaults.colors(focusedContainerColor=editorSurface,unfocusedContainerColor=editorSurface))
                 var chooseFolder by remember { mutableStateOf(false) }
                 Box {
                     OutlinedButton(onClick = { chooseFolder = true }, enabled = m.readable && !m.busy) {
@@ -431,18 +495,29 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onOpenAtta
                 m.error?.let { Notice(it) }
                 if (!m.readable && !m.busy) TextButton(onClick = m::reload) { Text("Reload notebook") }
                 if (m.conflict) Notice("The saved note changed. Save this draft as a new note to keep both versions.")
-                Button(onClick = m::save, enabled = m.readable && !m.busy && d.valid && (d.changed || m.conflict)) {
+                Button(onClick = m::save, modifier=Modifier.fillMaxWidth().heightIn(min=52.dp),shape=RoundedCornerShape(26.dp),enabled = m.readable && !m.busy && d.valid && (d.changed || m.conflict)) {
                     Text(if (m.conflict) "Save as new note" else "Save")
                 }
                 TextButton(onClick = close, enabled = !m.busy) { Text("Cancel") }
                 if (d.original != null) TextButton(onClick = { confirmation = "delete" },
                     enabled = m.readable && !m.busy && !m.conflict) { Text("Delete note", color = MaterialTheme.colorScheme.error) }
             }
+            }
+        }
+    }
+    directDeleteId?.let { id->
+        val note=m.notes.firstOrNull{it.id==id}
+        if(note!=null) MaterialTheme(colorScheme=editorScheme) {
+            AlertDialog(onDismissRequest={directDeleteId=null},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
+                title={Text("Delete this note?",fontFamily=FontFamily.Serif)},text={Text("Remove “"+note.displayTitle+"” from your notebook?")},
+                confirmButton={TextButton(enabled=m.readable&&!m.busy,onClick={m.removeNote(id);directDeleteId=null}){Text("Delete")}},
+                dismissButton={TextButton(onClick={directDeleteId=null}){Text("Cancel")}})
         }
     }
     if (confirmation.isNotEmpty() && d != null) {
+        MaterialTheme(colorScheme=editorScheme){
         val deleting = confirmation == "delete"
-        AlertDialog(onDismissRequest = { confirmation = "" },
+        AlertDialog(onDismissRequest = { confirmation = "" },containerColor=editorSurface,shape=RoundedCornerShape(22.dp),
             title = { Text(if (deleting) "Delete this note?" else "Discard changes?") },
             text = { Text(if (deleting) "This removes this note from your notebook." else "Your edits haven't been saved.") },
             confirmButton = { TextButton(onClick = {
@@ -450,5 +525,6 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onOpenAtta
                 if (deleting) m.delete() else m.close()
             }) { Text(if (deleting) "Delete" else "Discard") } },
             dismissButton = { TextButton(onClick = { confirmation = "" }) { Text("Keep editing") } })
+        }
     }
 }

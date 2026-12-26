@@ -92,7 +92,7 @@ class ExpandedNotesJourneyTest {
         }
         return out.joinToString("\n")
     }
-    private fun capture(name:String,vararg distinctive:String) {
+    private fun capture(name:String,vararg distinctive:String,prefix:String="notes-expanded") {
         waitTag(pagePrefix+name)
         val geometry=referenceGeometry(name)
         val instr=InstrumentationRegistry.getInstrumentation()
@@ -134,10 +134,10 @@ class ExpandedNotesJourneyTest {
                 val pixels=signature(bmp)
                 val after=hierarchy()
                 if(previous==pixels && after==before) {
-                    File(dir,"notes-expanded-$name.png").outputStream().use {
+                    File(dir,"$prefix-$name.png").outputStream().use {
                         check(bmp.compress(Bitmap.CompressFormat.PNG,100,it))
                     }
-                    File(dir,"notes-expanded-$name.txt").writeText("route=$name\nframes=2\n$geometry\n$after")
+                    File(dir,"$prefix-$name.txt").writeText("route=$name\nframes=2\n$geometry\n$after")
                     return
                 }
                 previous=if(after==before)pixels else null
@@ -302,6 +302,92 @@ class ExpandedNotesJourneyTest {
         tap("manage-tags");tap("delete-tag-"+study);tap("confirm-delete-tag")
         awaitPersisted {snap->snap.tags.none{it.id==study} && snap.notes.none{study in it.tags} &&
             snap.collections.none{study in it.tagIds} && snap.notes.any{it.title==title}}
+    }
+
+    /** CI invokes this method once per route on a fresh disposable notebook.
+     * A failure on one route cannot prevent the other reference entry captures. */
+    @Test fun independentReferenceEntry() {
+        val route=InstrumentationRegistry.getArguments().getString("notesRoute") ?: "search"
+        val fixture="Reference entry note"
+        when(route) {
+            "create-folder" -> {
+                tap("tab-folders")
+                screen.onNodeWithContentDescription("Create folder").performTouchInput {click()}
+                capture(route,"Create Folder","Folder Name","Cover Artwork",prefix="notes-entry")
+            }
+            "search" -> {
+                addNote(fixture,"Actual searchable text")
+                screen.onNodeWithContentDescription("Search notes").performTouchInput {click()}
+                text("search-input",fixture);tap("search-submit")
+                capture(route,"Search","Results",fixture,prefix="notes-entry")
+                screen.onNodeWithTag("search-input").performTextReplacement("Personal")
+                tap("search-submit");tap("search-filter-folders")
+                tap("search-folder-personal")
+                screen.onNodeWithTag("folders-heading").assertTextContains("Personal")
+                screen.onNodeWithContentDescription("Back").performTouchInput {click()}
+                waitTag("expanded-search")
+                screen.onNodeWithTag("search-input").assertTextContains("Personal")
+            }
+            "tags" -> {
+                tap("tab-tags")
+                createTag("Research",0)
+                capture(route,"Tags & Smart Collections","My Tags","Today","Favorites",prefix="notes-entry")
+            }
+            "collection" -> {
+                addNote(fixture,"A collection entry created by the real editor.")
+                tap("tab-tags");tap("collection-today")
+                capture(route,"Today","Matching Rules","Notes in this Collection",fixture,prefix="notes-entry")
+            }
+            "favorites" -> {
+                addNote(fixture,"A real pinned and favorite note.")
+                tapText(fixture)
+                awaitPersisted {it.notes.any{n->n.title==fixture&&(n.viewed?:0L)>0L}}
+                tap("detail-favorite");awaitPersisted {it.notes.any{n->n.title==fixture&&n.favorite}}
+                tap("detail-options");tap("detail-pin")
+                awaitPersisted {it.notes.any{n->n.title==fixture&&n.pinned}}
+                tap("tab-more");tap("more-favorites")
+                capture(route,"Pinned & Favorite Notes",fixture,prefix="notes-entry")
+            }
+            "detail" -> {
+                addNote(fixture,"## Overview\nAn actual note.\n## Key Focus\n- Review resources\n## Current Progress\n- [x] Complete sample\n- [ ] Verify next step\n> Next: continue.")
+                tapText(fixture);awaitPersisted {it.notes.any{n->n.title==fixture&&(n.viewed?:0L)>0L}}
+                capture(route,fixture,"Attachments","Current Progress",prefix="notes-entry")
+            }
+            "more" -> {
+                tap("tab-more")
+                waitTag("expanded-more")
+                screen.onNodeWithTag("tab-more").assertIsSelected()
+                SystemClock.sleep(900)
+                waitTag("expanded-more")
+                screen.activityRule.scenario.recreate()
+                waitTag("expanded-more")
+                screen.onNodeWithTag("tab-more").assertIsSelected()
+                tap("tab-more")
+                waitTag("expanded-more")
+                capture(route,"More","Your notebook","Pinned & Favorite Notes",prefix="notes-entry")
+                tap("more-favorites");waitTag("expanded-favorites")
+                tap("expanded-back");waitTag("expanded-more")
+                tap("more-search");waitTag("expanded-search")
+                tap("expanded-back");waitTag("expanded-more")
+                tap("more-new-note");fillEditor("More note","Created using More, not redirected to Notes.")
+                waitTag("expanded-more")
+                tap("tab-tags");waitTag("expanded-tags");screen.onNodeWithTag("tab-tags").assertIsSelected()
+                tap("tab-folders");screen.onNodeWithTag("tab-folders").assertIsSelected()
+                screen.onNodeWithContentDescription("Folder Personal, 0 notes").performTouchInput {click()}
+                screen.onNodeWithContentDescription("Create note").performTouchInput {click()}
+                fillEditor("Personal route note","Created using the actual folder context.")
+                awaitPersisted {snap->snap.notes.any{n->n.title=="Personal route note"&&n.folderId=="personal"}}
+                tap("tab-notes")
+                tap("home-checklist")
+                screen.waitUntil(10_000){screen.onAllNodesWithText("Body").fetchSemanticsNodes().isNotEmpty()}
+                screen.onNodeWithText("- [ ] ").assertExists()
+                screen.onNodeWithText("Title").performTextInput("Checklist route note")
+                screen.onNodeWithText("Body").performTextReplacement("- [ ] Real checklist task")
+                screen.onNodeWithText("Save").performScrollTo().performClick()
+                awaitPersisted {it.notes.any{n->n.title=="Checklist route note"&&n.body=="- [ ] Real checklist task"}}
+            }
+            else -> error("Unknown independently requested test route $route")
+        }
     }
 
     @Test fun nativeAttachmentSelectionAndUnlink() {

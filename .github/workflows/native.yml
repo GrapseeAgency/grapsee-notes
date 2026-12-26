@@ -29,7 +29,7 @@ jobs:
   android:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,7 +54,7 @@ jobs:
           retention-days: 1
       - name: Optional native Android Home evidence
         if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens)
-        timeout-minutes: 15
+        timeout-minutes: 28
         shell: bash
         env:
           ALLOW_EVIDENCE_SDK_INSTALL: ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-android-emulator]')) || (github.event_name == 'workflow_dispatch' && inputs.allow_android_evidence_sdk_install) }}
@@ -141,6 +141,44 @@ jobs:
           adb shell wm density >> "$EVIDENCE/viewport.txt"
           adb install -r android/app/build/outputs/apk/debug/app-debug.apk
           adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          # Every actual reference route gets its own fresh notebook/test invocation.
+          # Capture both themes independently before mutation tests can fail.
+          entry_failed=0
+          adb shell wm size 934x1684
+          adb shell wm density 360
+          for theme in light dark; do
+            mkdir -p "$EVIDENCE/$theme/entry"
+            if [ "$theme" = dark ]; then adb shell cmd uimode night yes; else adb shell cmd uimode night no; fi
+            for page in search tags collection favorites detail create-folder more; do
+              adb shell pm clear com.grapsee.notes
+              adb shell rm -f "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.png" "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.txt"
+              status=0
+              timeout 110 adb shell am instrument -w -e notesRoute "$page" -e class 'com.grapsee.notes.ExpandedNotesJourneyTest#independentReferenceEntry' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$EVIDENCE/$theme/entry/$page-test.txt" || status=$?
+              if [ "$status" -ne 0 ] || ! grep -F 'OK (1 test)' "$EVIDENCE/$theme/entry/$page-test.txt"; then entry_failed=1; fi
+              adb pull "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.png" "$EVIDENCE/$theme/entry/$page.png" || entry_failed=1
+              adb pull "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.txt" "$EVIDENCE/$theme/entry/$page.txt" || entry_failed=1
+            done
+          done
+          python3 - <<'PY_ANDROID_ENTRY_RECEIPT'
+          import hashlib,json,os,pathlib,struct
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"notes-android-evidence"
+          apk=pathlib.Path("android/app/build/outputs/apk/debug/app-debug.apk")
+          result={"commit":os.environ["GITHUB_SHA"],"run":os.environ["GITHUB_RUN_ID"],"apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(),"routes":[]}
+          for theme in ("light","dark"):
+              for page in ("search","tags","collection","favorites","detail","create-folder","more"):
+                  folder=root/theme/"entry"
+                  png=folder/(page+".png"); txt=folder/(page+".txt"); log=folder/(page+"-test.txt")
+                  passed=log.exists() and "OK (1 test)" in log.read_text()
+                  row={"theme":theme,"route":page,"test_passed":passed,"captured":False}
+                  if png.exists() and txt.exists():
+                      b=png.read_bytes()
+                      if b[:8]==b"\x89PNG\r\n\x1a\n" and struct.unpack(">II",b[16:24])==(934,1684):
+                          row.update(captured=True,sha256=hashlib.sha256(b).hexdigest(),hierarchy_sha256=hashlib.sha256(txt.read_bytes()).hexdigest())
+                  result["routes"].append(row)
+          (root/"entry-capture-receipt.json").write_text(json.dumps(result,indent=2)+"\n")
+          PY_ANDROID_ENTRY_RECEIPT
+          adb shell wm size 720x1604
+          adb shell wm density 280
           for theme in light dark; do
             adb shell am force-stop com.grapsee.notes
             adb shell pm clear com.grapsee.notes
@@ -270,6 +308,10 @@ jobs:
           adb shell pm clear com.grapsee.notes
           timeout 180 adb shell am instrument -w -e class 'com.grapsee.notes.ExpandedNotesJourneyTest#nativeAttachmentSelectionAndUnlink' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-attachment-journey.txt"
           grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-attachment-journey.txt"
+          adb shell pm clear com.grapsee.notes
+          timeout 180 adb shell am instrument -w -e class 'com.grapsee.notes.NotesJourneyTest#createFindEditDiscardAndDeleteSyntheticNote' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-editor-journey.txt"
+          grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-editor-journey.txt"
+          test "$entry_failed" -eq 0
       - name: Export Android reference evidence
         if: always() && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens))
         uses: actions/upload-artifact@v4
@@ -283,7 +325,7 @@ jobs:
   ios:
     if: github.event.repository.private == false && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-android-evidence-only]'))
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -296,13 +338,45 @@ jobs:
         run: xcodebuild -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
       - name: Optional native iPhone Home evidence
         if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens)
-        timeout-minutes: 15
+        timeout-minutes: 28
         working-directory: ios
         shell: bash
         run: |
           set -euo pipefail
           DEVICE_TYPE="$(xcrun simctl list devicetypes --json | python3 -c 'import json,sys; a=json.load(sys.stdin)["devicetypes"]; print(next(x["identifier"] for x in reversed(a) if x["name"].startswith("iPhone 16") or x["name"].startswith("iPhone 15")))')"
           RUNTIME="$(xcrun simctl list runtimes --json | python3 -c 'import json,sys; a=json.load(sys.stdin)["runtimes"]; print(next(x["identifier"] for x in reversed(a) if x["isAvailable"] and x["name"].startswith("iOS")))')"
+          entry_failed=0
+          # Independent XCUITest cases run before the longer mutation journeys;
+          # later cases still run when one earlier reference route fails.
+          for theme in light dark; do
+            UDID="$(xcrun simctl create "Notes independent $theme" "$DEVICE_TYPE" "$RUNTIME")"
+            trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
+            xcrun simctl boot "$UDID"
+            xcrun simctl bootstatus "$UDID" -b
+            xcrun simctl ui "$UDID" appearance "$theme"
+            args=()
+            for method in testEntry01Search testEntry02Tags testEntry03Collection testEntry04Favorites testEntry05Detail testEntry06CreateFolder testEntry07More; do
+              args+=("-only-testing:GrapseeNotesUITests/NotesJourneyUITests/$method")
+            done
+            mkdir -p "$RUNNER_TEMP/notes-ios-evidence/entry/$theme"
+            status=0
+            xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO "${args[@]}" -resultBundlePath "$RUNNER_TEMP/entry-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/entry-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/entry/$theme" || entry_failed=1
+            if [ "$status" -ne 0 ]; then entry_failed=1; fi
+            printf '%s\n' "$status" > "$RUNNER_TEMP/notes-ios-evidence/entry/$theme/status.txt"
+            xcrun simctl shutdown "$UDID"
+            xcrun simctl delete "$UDID"
+            trap - EXIT
+          done
+          python3 - <<'PY_IOS_ENTRY_RECEIPT'
+          import hashlib,json,os,pathlib
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"notes-ios-evidence"
+          result={"commit":os.environ["GITHUB_SHA"],"run":os.environ["GITHUB_RUN_ID"],"files":[]}
+          for theme in ("light","dark"):
+              for f in sorted((root/"entry"/theme).rglob("*")):
+                  if f.is_file():result["files"].append({"theme":theme,"path":str(f.relative_to(root)),"sha256":hashlib.sha256(f.read_bytes()).hexdigest()})
+          (root/"entry-capture-receipt.json").write_text(json.dumps(result,indent=2)+"\n")
+          PY_IOS_ENTRY_RECEIPT
           for theme in light dark; do
             UDID="$(xcrun simctl create "Notes disposable $theme" "$DEVICE_TYPE" "$RUNTIME")"
             trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
@@ -316,7 +390,7 @@ jobs:
             # The expanded journey starts without records left from the Folders test.
             xcrun simctl uninstall "$UDID" com.grapsee.notes || true
             status=0
-            xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSixExpandedReferenceRoutes -resultBundlePath "$RUNNER_TEMP/expanded-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
+            xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSixExpandedReferenceRoutes -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSearchAndDirtyEditorReturn -resultBundlePath "$RUNNER_TEMP/expanded-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/expanded-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/$theme/expanded"
             xcrun simctl shutdown "$UDID"
             xcrun simctl delete "$UDID"
@@ -334,6 +408,7 @@ jobs:
                   if path.is_file(): result["files"].append({"theme":theme,"path":str(path.relative_to(root)),"sha256":hashlib.sha256(path.read_bytes()).hexdigest()})
           (root/"expanded-capture-receipt.json").write_text(json.dumps(result,indent=2)+"\n")
           PY_IOS_RECEIPT
+          test "$entry_failed" -eq 0
       - name: Export iPhone reference evidence
         if: always() && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens))
         uses: actions/upload-artifact@v4

@@ -51,11 +51,13 @@ private struct ExpandedFinish: View {
 struct ExpandedNotesPage: View {
     let book: NotesBook
     let destination: ExpandedDestination
+    @Binding var query: String
     let onBack: () -> Void
     let onNavigate: (ExpandedDestination) -> Void
     let onRoot: (String) -> Void
     let onOpen: (Note) -> Void
     let onNew: (String?) -> Void
+    let onNewFavoriteContext: (String) -> Void
     let onCreateFolder: (String,Int,Int,String,Int) throws -> Void
     let onCreateTag: (String,Int) throws -> Void
     let onEditTag: (String,String,Int) throws -> Void
@@ -78,9 +80,11 @@ struct ExpandedNotesPage: View {
     @State private var color = 0
     @State private var icon = 0
     @State private var cover = 0
-    @SceneStorage("grapsee-expanded-search") private var query = ""
     @FocusState private var searchFocused: Bool
+    private enum CreateField: Hashable {case name, description}
+    @FocusState private var createField: CreateField?
     @State private var category = 0
+    @State private var pendingFavoriteContext: String? = nil
     @State private var order = 0
     @State private var grid = false
     @State private var sheet: String? = nil
@@ -115,6 +119,7 @@ struct ExpandedNotesPage: View {
     private var fill: Color { dark ? rgb(0x1b242c).opacity(0.9) : rgb(0xfff8ec).opacity(0.85) }
     private func rgb(_ v: Int) -> Color { Color(red: Double((v >> 16)&255)/255, green: Double((v >> 8)&255)/255, blue: Double(v&255)/255) }
     private var create: Bool { if case .createFolder = destination { return true }; return false }
+    private var morePage: Bool { if case .more=destination {return true};return false }
     private var favoritesPage: Bool { if case .favorites=destination {return true};return false }
     private var tagsPage: Bool { switch destination {case .tags,.collection: return true; default:return false} }
     private var pageIdentifier: String {
@@ -125,6 +130,7 @@ struct ExpandedNotesPage: View {
         case .collection: return "expanded-collection"
         case .favorites: return "expanded-favorites"
         case .detail: return "expanded-detail"
+        case .more: return "expanded-more"
         }
     }
     private var scene: String {
@@ -135,6 +141,7 @@ struct ExpandedNotesPage: View {
         case .collection: return "expanded_collection_scene"
         case .favorites: return "expanded_favorites_scene"
         case .detail: return "expanded_detail_scene"
+        case .more: return "expanded_tags_scene"
         }
     }
     var body: some View {
@@ -152,16 +159,28 @@ struct ExpandedNotesPage: View {
                         .padding(.top, 12*unit)
                         .padding(.bottom, create ? 12*unit : 176*unit)
                         .frame(maxWidth: 520)
-                    }.scrollIndicators(.hidden)
-                    if favoritesPage { HStack {Spacer();Button {onNew(nil)} label:{ExpandedFinish(asset:prefix+"folder_finishes",rect:CGRect(x:614,y:142,width:132,height:132)).frame(width:118*unit,height:118*unit)}.buttonStyle(.plain).accessibilityLabel("New note").accessibilityIdentifier("favorite-add")}.padding(.trailing,65*unit).padding(.bottom,12*unit) }
+                    }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
+                    if favoritesPage { HStack {Spacer();Button {addFavoriteNote()} label:{ExpandedFinish(asset:prefix+"folder_finishes",rect:CGRect(x:614,y:142,width:132,height:132)).frame(width:118*unit,height:118*unit)}.buttonStyle(.plain).accessibilityLabel("New note").accessibilityIdentifier("favorite-add")}.padding(.trailing,65*unit).padding(.bottom,12*unit) }
                     if create { saveFolder(unit).padding(.horizontal,94*unit).padding(.bottom,9*unit) } else { rail(unit).padding(.horizontal,56*unit).padding(.bottom,12*unit) }
                 }
             }
             .foregroundStyle(ink)
         }
+        .toolbar {
+            if create {
+                ToolbarItemGroup(placement:.keyboard) {
+                    Spacer()
+                    Button("Done"){createField=nil}.accessibilityIdentifier("create-folder-done")
+                }
+            }
+        }
         .alert("Create Folder", isPresented: $showHelp) { Button("OK",role:.cancel) {} } message: { Text("Name your folder and choose its color, icon and artwork. A description is optional.") }
         .alert("Unable to save", isPresented: $showError) { Button("OK", role: .cancel) {} } message: { Text(error) }
-        .sheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } })) { editSheet }
+        .sheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } }),onDismiss: {
+            if let context=pendingFavoriteContext {pendingFavoriteContext=nil;onNewFavoriteContext(context)}
+        }) {
+            if sheet=="favoriteContext" { favoriteContextSheet } else { editSheet }
+        }
         .alert("Remove attachment?",isPresented:$showAttachmentDelete){Button("Remove",role:.destructive){if let id=pendingAttachmentNote,let file=pendingAttachment{run{try onRemoveAttachment(id,file)}}};Button("Cancel",role:.cancel){}} message:{Text("The attached copy will be removed from this note.")}
         .onChange(of: scene) { _ in category = 0; order = 0; grid = false }
         .onChange(of: sheet) { _ in sheetError = "" }
@@ -190,6 +209,7 @@ struct ExpandedNotesPage: View {
         case .collection(let id): collection(id,u)
         case .favorites: favorites(u)
         case .detail(let id): detail(id,u)
+        case .more: moreContent(u)
         }
     }
     private func text(_ value: String, _ size: CGFloat, _ u: CGFloat, serif: Bool = false, bold: Bool = false) -> Text {
@@ -214,14 +234,17 @@ struct ExpandedNotesPage: View {
                 Image(prefix + "leaf").resizable().scaledToFit().frame(width:49*u,height:63*u).accessibilityHidden(true)
                 text("Grapsee Notes",30,u,serif:true)
                 Spacer()
-                if let trailing = trailing, let action = action { circle(trailing,u,trailing=="pencil" ? "Edit note" : "Page options",action:action).accessibilityIdentifier(trailing=="pencil" ? "detail-edit" : "expanded-options") }
+                if let trailing = trailing, let action = action { circle(trailing,u,trailing=="magnifyingglass" ? "Search" : trailing=="pencil" ? "Edit note" : trailing=="questionmark.circle" ? "Create folder help" : "Search sort",action:action).accessibilityIdentifier(trailing=="pencil" ? "detail-edit" : "expanded-options") }
+                if tagsPage || favoritesPage {
+                    circle("bell",u,"Notifications, unavailable"){}.disabled(true).accessibilityHint("Not available in this version").accessibilityIdentifier("expanded-notifications")
+                }
             }
             HStack(spacing:10*u) {
                 if let leading = leading { symbol(leading,u,39).foregroundColor(gold) }
                 text(title,title.count > 22 ? 46 : (create ? 62 : 55),u,serif:true,bold:true).lineLimit(2).minimumScaleFactor(0.84).fixedSize(horizontal:false,vertical:true).accessibilityAddTraits(.isHeader).accessibilityIdentifier(pageIdentifier)
-            }.frame(maxWidth:(pageIdentifier == "expanded-detail" || pageIdentifier == "expanded-collection") ? 570*u : .infinity,alignment:.leading)
-            if !subtitle.isEmpty { text(subtitle,23,u).foregroundColor(muted).frame(maxWidth:pageIdentifier=="expanded-collection" ? 530*u : .infinity,alignment:.leading) }
-            HStack(spacing:0){Rectangle().fill(gold).frame(width:38*u,height:max(1,2*u)); Image(systemName:"diamond.fill").font(.system(size:7*u)).foregroundColor(gold); Rectangle().fill(gold.opacity(0.65)).frame(width:55*u,height:max(1,2*u))}.padding(.top,4*u)
+            }.frame(maxWidth:(pageIdentifier == "expanded-detail" || pageIdentifier == "expanded-collection") ? 570*u : .infinity,alignment:.leading).padding(.leading,create ? 85*u : 0)
+            if !subtitle.isEmpty { text(subtitle,23,u).foregroundColor(muted).frame(maxWidth:pageIdentifier=="expanded-collection" ? 530*u : .infinity,alignment:.leading).padding(.leading,create ? 85*u : 0) }
+            HStack(spacing:0){Rectangle().fill(gold).frame(width:38*u,height:max(1,2*u)); Image(systemName:"diamond.fill").font(.system(size:7*u)).foregroundColor(gold); Rectangle().fill(gold.opacity(0.65)).frame(width:55*u,height:max(1,2*u))}.padding(.top,4*u).padding(.leading,create ? 85*u : 0)
         }
     }
     private func section(_ label: String, _ glyph: String, _ u: CGFloat, trailing: String? = nil, action: (() -> Void)? = nil) -> some View {
@@ -237,14 +260,14 @@ struct ExpandedNotesPage: View {
             HStack(spacing:7*u) { if !glyph.isEmpty { symbol(glyph,u,24) }; text(label,23,u).lineLimit(1).minimumScaleFactor(0.75) }
                 .padding(.horizontal,12*u).frame(maxWidth:.infinity).frame(minHeight:65*u).foregroundColor(active ? (dark ? rgb(0xffe0a1) : .white) : ink)
                 .background { ExpandedFinish(asset:prefix+"folder_finishes",rect:active ? CGRect(x:200,y:142,width:216,height:76) : CGRect(x:420,y:142,width:190,height:74)) }
-        }.buttonStyle(.plain)
+        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
     }
     private func rail(_ u: CGFloat) -> some View {
         HStack(spacing:0) {
-            railButton("Notes","house",u,!tagsPage)
+            railButton("Notes","house",u,!tagsPage && !morePage)
             railButton("Folders","folder",u,false)
             railButton("Tags","tag",u,tagsPage)
-            railButton("More","square.grid.2x2",u,false)
+            railButton("More","square.grid.2x2",u,morePage)
         }.padding(.horizontal,22*u).padding(.vertical,11*u).frame(height:138*u).background { ExpandedFinish(asset:prefix+"folder_finishes",rect:CGRect(x:0,y:0,width:820,height:138)) }
     }
     private func railButton(_ title:String,_ glyph:String,_ u:CGFloat,_ selected:Bool) -> some View {
@@ -253,7 +276,24 @@ struct ExpandedNotesPage: View {
                 .frame(maxWidth:.infinity).frame(height:106*u)
                 .foregroundColor(selected ? (dark ? rgb(0xffdfa5) : .white) : ink)
                 .background { if selected { ExpandedFinish(asset:prefix+"folder_finishes",rect:CGRect(x:0,y:142,width:196,height:112)) } }
-        }.buttonStyle(.plain).accessibilityIdentifier("tab-"+title.lowercased())
+        }.buttonStyle(.plain).accessibilityIdentifier("tab-"+title.lowercased()).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+    private func moreContent(_ u:CGFloat)->some View {
+        VStack(alignment:.leading,spacing:20*u) {
+            header("More","Explore your notes and collections.",u,trailing:"magnifyingglass"){onNavigate(.search)}
+            simpleRow("Pinned & Favorite Notes","Your pinned and starred notes","star",u){onNavigate(.favorites)}
+                .accessibilityIdentifier("more-favorites")
+            simpleRow("Search","Find notes, folders and tags","magnifyingglass",u){onNavigate(.search)}
+                .accessibilityIdentifier("more-search")
+            simpleRow("Tags & Smart Collections","Organise your notes by tag or rule","tag",u){onRoot("tags")}
+                .accessibilityIdentifier("more-tags")
+            simpleRow("Archive","Your archived notes","archivebox",u){onNavigate(.collection("archived"))}
+                .accessibilityIdentifier("more-archive")
+            simpleRow("Folders","Browse your folders","folder",u){onRoot("folders")}
+                .accessibilityIdentifier("more-folders")
+            simpleRow("New Note","Create a note","square.and.pencil",u){onNew(nil)}
+                .accessibilityIdentifier("more-new-note")
+        }
     }
     private func run(_ work: () throws -> Void) {
         do { try work() } catch { self.error = error.localizedDescription; if sheet != nil {sheetError=error.localizedDescription} else {showError=true} }
@@ -262,8 +302,9 @@ struct ExpandedNotesPage: View {
         Image(prefix + "expand_thumb_" + String(index % 8)).resizable().scaledToFill()
             .frame(width: 176*u,height: 104*u).clipShape(RoundedRectangle(cornerRadius: 18*u)).accessibilityHidden(true)
     }
-    private func noteCard(_ note:Note,_ u:CGFloat,_ index:Int) -> some View {
-        HStack(spacing:14*u) {
+    private func noteCard(_ note:Note,_ u:CGFloat,_ index:Int,context:String?=nil) -> some View {
+        let pinControl=context=="pinned" || (context==nil && note.pinned)
+        return HStack(spacing:14*u) {
             Button { if case .search=destination,!query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {run {try onRememberSearch(query)}}; onNavigate(.detail(note.id)) } label: {
                 HStack(spacing:14*u) {
                     illustration(index,u)
@@ -276,7 +317,7 @@ struct ExpandedNotesPage: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("expanded-note-"+note.id.uuidString)
             VStack(spacing:12*u) {
-                Button { run { if note.pinned { try onMetadata(note.id,false,nil,nil,nil) } else { try onMetadata(note.id,nil,!note.favorite,nil,nil) } } } label: {symbol(note.pinned ? "pin.fill" : note.favorite ? "star.fill" : "star",u,28).foregroundColor(gold)}.accessibilityLabel(note.pinned ? "Unpin" : note.favorite ? "Remove favorite" : "Favorite")
+                Button { run { if pinControl { try onMetadata(note.id,!note.pinned,nil,nil,nil) } else { try onMetadata(note.id,nil,!note.favorite,nil,nil) } } } label: {symbol(pinControl ? (note.pinned ? "pin.fill" : "pin") : note.favorite ? "star.fill" : "star",u,28).foregroundColor(gold)}.accessibilityLabel(pinControl ? (note.pinned ? "Unpin" : "Pin") : note.favorite ? "Remove favorite" : "Favorite")
                 Menu {
                     Button(note.favorite ? "Remove favorite" : "Favorite") { run { try onMetadata(note.id,nil,!note.favorite,nil,nil) } }
                     Button(note.pinned ? "Unpin" : "Pin") {run{try onMetadata(note.id,!note.pinned,nil,nil,nil)}}
@@ -291,18 +332,21 @@ struct ExpandedNotesPage: View {
         VStack(alignment:.leading,spacing:13*u) {
             header("Create Folder","Set up a new folder to organize your notes.",u,trailing:"questionmark.circle"){showHelp=true}
             ZStack {
-                Circle().stroke(gold.opacity(0.35),lineWidth:1).frame(width:222*u,height:195*u)
-                Image(prefix+"expand_create_hero").resizable().scaledToFit().frame(width:360*u,height:195*u)
-                if color != 0 { Image(systemName:"folder.fill").resizable().scaledToFit().foregroundColor(rgb(palette[color])).frame(width:178*u,height:126*u).offset(y:20*u) }
-                if cover>=0 {Image(prefix+"expand_cover_"+String(cover)).resizable().scaledToFill().frame(width:132*u,height:81*u).clipShape(RoundedRectangle(cornerRadius:12*u)).offset(y:20*u)}
-                if icon != 0 || color != 0 { symbol(icons[icon],u,60).foregroundColor(rgb(palette[color])).offset(y:20*u) }
+                if color==0 && icon==0 && cover==0 {
+                    Image(prefix+"expand_create_hero").resizable().scaledToFit().frame(width:360*u,height:195*u)
+                } else {
+                    Circle().stroke(gold.opacity(0.35),lineWidth:1).frame(width:222*u,height:195*u)
+                    Image(systemName:"folder.fill").resizable().scaledToFit().foregroundColor(rgb(palette[color])).frame(width:184*u,height:136*u)
+                    if cover>=0 {Image(prefix+"expand_cover_"+String(cover)).resizable().scaledToFill().frame(width:132*u,height:81*u).clipShape(RoundedRectangle(cornerRadius:12*u)).offset(y:15*u)}
+                    if icon != 0 || cover < 0 {symbol(icons[icon],u,51).foregroundColor(.white).shadow(color:.black.opacity(0.5),radius:2).offset(y:14*u)}
+                }
             }.frame(maxWidth:.infinity).accessibilityHidden(true)
             section("Folder Name *","folder",u)
-            TextField("e.g. Reading, Projects, Ideas…",text:$name).font(.system(size: max(12,25*u))).padding(.horizontal,19*u).frame(height:64*u).background(plate(14*u)).accessibilityIdentifier("create-folder-name")
+            TextField("e.g. Reading, Projects, Ideas…",text:$name).focused($createField,equals:.name).submitLabel(.done).onSubmit {createField=nil}.font(.system(size: max(12,25*u))).padding(.horizontal,19*u).frame(height:64*u).background(plate(14*u)).accessibilityIdentifier("create-folder-name")
             section("Folder Colour","paintpalette",u)
             HStack(spacing:14*u) {
                 ForEach(palette.indices,id:\.self) { i in
-                    Button { color=i } label: {
+                    Button { createField=nil; color=i } label: {
                         RoundedRectangle(cornerRadius:18*u).fill(rgb(palette[i])).frame(maxWidth:.infinity).frame(height:71*u)
                             .overlay { if i == color { Image(systemName:"checkmark").foregroundColor(.white) } }
                             .overlay(RoundedRectangle(cornerRadius:18*u).stroke(color == i ? gold : .clear,lineWidth:2))
@@ -312,22 +356,27 @@ struct ExpandedNotesPage: View {
             section("Folder Icon","square.3.layers.3d",u)
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10*u),count:7),spacing:12*u) {
                 ForEach(icons.indices,id:\.self) { i in
-                    Button { icon=i } label: {symbol(icons[i],u,32).frame(maxWidth:.infinity).frame(height:66*u).background(plate(15*u,i==icon))}
+                    Button { createField=nil; icon=i } label: {symbol(icons[i],u,32).frame(maxWidth:.infinity).frame(height:66*u).background(plate(15*u,i==icon))}
                         .buttonStyle(.plain).accessibilityLabel(icons[i]).accessibilityIdentifier("folder-icon-"+String(i))
                 }
             }
             section("Description (Optional)","doc.text",u)
-            TextEditor(text:$description).font(.system(size:max(12,23*u))).scrollContentBackground(.hidden).frame(height:82*u).padding(8*u).background(plate(15*u)).accessibilityIdentifier("create-folder-description")
-            HStack { Spacer(); text(String(description.utf16.count)+"/160",18,u).foregroundColor(muted) }.padding(.top,-11*u)
+            TextEditor(text:$description).focused($createField,equals:.description).font(.system(size:max(12,23*u))).scrollContentBackground(.hidden).frame(height:82*u).padding(8*u).background(plate(15*u)).accessibilityIdentifier("create-folder-description")
+            HStack {
+                if createField != nil {Button("Done"){createField=nil}.font(.system(size:max(12,24*u),weight:.semibold)).buttonStyle(.plain).foregroundColor(gold).accessibilityIdentifier("create-folder-keyboard-done")}
+                Spacer(); text(String(description.utf16.count)+"/160",18,u).foregroundColor(muted)
+            }.padding(.top,-11*u)
             section("Cover Artwork (Optional)","photo",u)
             HStack(spacing:9*u) {
                 ForEach(-1..<4,id:\.self) { i in
-                    Button { cover=i } label: {
+                    Button { createField=nil; cover=i } label: {
                         ZStack(alignment:.topTrailing) {
-                            if i < 0 { VStack {symbol("photo",u);text("None",20,u)}.frame(maxWidth:.infinity).frame(height:117*u).background(plate(13*u)) }
-                            else { Image(prefix+"expand_cover_"+String(i)).resizable().scaledToFill().frame(width:136*u,height:117*u).clipped().cornerRadius(13*u) }
+                            if i < 0 { VStack(spacing:6*u) {symbol("photo",u);text("None",20,u)}.frame(maxWidth:.infinity).frame(height:117*u).background(plate(13*u)) }
+                            else {
+                                Color.clear.overlay {Image(prefix+"expand_cover_"+String(i)).resizable().scaledToFill()}.clipped().frame(height:117*u).clipShape(RoundedRectangle(cornerRadius:13*u))
+                            }
                             if cover==i { Image(systemName:"checkmark.circle.fill").foregroundColor(gold).padding(4) }
-                        }.overlay(RoundedRectangle(cornerRadius:13*u).stroke(cover==i ? gold : .clear,lineWidth:2))
+                        }.frame(width:155*u,height:117*u).contentShape(Rectangle()).overlay(RoundedRectangle(cornerRadius:13*u).stroke(cover==i ? gold : .clear,lineWidth:2))
                     }.buttonStyle(.plain).accessibilityLabel(i == -1 ? "No cover" : "Cover "+String(i+1)).accessibilityIdentifier("folder-cover-"+String(i))
                 }
             }
@@ -336,6 +385,7 @@ struct ExpandedNotesPage: View {
     }
     private func saveFolder(_ u:CGFloat) -> some View {
         Button {
+            createField=nil
             run { try onCreateFolder(name,color,icon,description,cover); onBack() }
         } label: {
             HStack {
@@ -358,9 +408,9 @@ struct ExpandedNotesPage: View {
     private func searchPage(_ u: CGFloat) -> some View {
         let q = query.trimmingCharacters(in:.whitespacesAndNewlines)
         let notes = book.visible(q)
-        let folders = book.folders.filter { !$0.name.isEmpty && !q.isEmpty && $0.name.localizedCaseInsensitiveContains(q) }
-        let tags = book.tags.filter { !q.isEmpty && $0.name.localizedCaseInsensitiveContains(q) }
-        let collections = book.allCollections.filter { !q.isEmpty && $0.name.localizedCaseInsensitiveContains(q) }
+        let folders = book.folders.filter { !$0.name.isEmpty && (q.isEmpty ? category==2 : $0.name.localizedCaseInsensitiveContains(q)) }
+        let tags = book.tags.filter { q.isEmpty ? category==3 : $0.name.localizedCaseInsensitiveContains(q) }
+        let collections = book.allCollections.filter { q.isEmpty ? category==4 : $0.name.localizedCaseInsensitiveContains(q) }
         let count = (category==0 || category==1 ? notes.count : 0) + (category==0 || category==2 ? folders.count : 0) + (category==0 || category==3 ? tags.count : 0) + (category==0 || category==4 ? collections.count : 0)
         return VStack(alignment:.leading,spacing:24*u) {
             header("Search","Find notes, folders, tags and more.",u,trailing:order==0 ? "slider.horizontal.3" : "arrow.up.arrow.down") { order=(order+1)%2 }
@@ -382,9 +432,9 @@ struct ExpandedNotesPage: View {
             section("Results ("+String(count)+")","doc.text",u)
             if count == 0 { text("No matching results.",24,u).foregroundColor(muted) }
             if category==0 || category==1 { ForEach(Array((order==0 ? notes : Array(notes.reversed())).enumerated()),id:\.element.id) { item in noteCard(item.element,u,item.offset) } }
-            if category==0 || category==2 { ForEach(folders) { folder in simpleRow(folder.name,"Folder","folder",u) {run {try onRememberSearch(q)};onOpenFolder(folder.id)} } }
-            if category==0 || category==3 { ForEach(tags) { tag in simpleRow(tag.name,"Tag","tag",u) {run {try onRememberSearch(q)};onNavigate(.collection("tag:"+tag.id))} } }
-            if category==0 || category==4 { ForEach(collections) { item in simpleRow(item.name,"Collection","square.3.layers.3d",u) {run {try onRememberSearch(q)};onNavigate(item.id=="favorites" ? .favorites : .collection(item.id))} } }
+            if category==0 || category==2 { ForEach(folders) { folder in simpleRow(folder.name,"Folder","folder",u) {if !q.isEmpty {run {try onRememberSearch(q)}};onOpenFolder(folder.id)}.accessibilityIdentifier("search-folder-"+folder.id) } }
+            if category==0 || category==3 { ForEach(tags) { tag in simpleRow(tag.name,"Tag","tag",u) {if !q.isEmpty {run {try onRememberSearch(q)}};onNavigate(.collection("tag:"+tag.id))} } }
+            if category==0 || category==4 { ForEach(collections) { item in simpleRow(item.name,"Collection","square.3.layers.3d",u) {if !q.isEmpty {run {try onRememberSearch(q)}};onNavigate(item.id=="favorites" ? .favorites : .collection(item.id))} } }
         }
     }
     private func simpleRow(_ title:String,_ subtitle:String,_ glyph:String,_ u:CGFloat, action:@escaping()->Void) -> some View {
@@ -494,20 +544,45 @@ struct ExpandedNotesPage: View {
             text(String(count)+" Notes",22,u)
         }
     }
+    private func addFavoriteNote() {
+        // The initial highlighted Pinned tab shows both reference sections;
+        // explicitly choosing All requires an actual destination choice.
+        switch category {
+        case 2: onNewFavoriteContext("favorites")
+        case 3: sheet="favoriteContext"
+        default: onNewFavoriteContext("pinned")
+        }
+    }
+    private var favoriteContextSheet: some View {
+        VStack(alignment:.leading,spacing:16) {
+            Text("Create Note").font(.system(.title2,design:.serif))
+            Text("Choose where your new note belongs.").font(.subheadline).foregroundColor(muted)
+            favoriteContextChoice("Pinned Note","pin.fill","pinned","favorite-add-pinned")
+            favoriteContextChoice("Favorite Note","star.fill","favorites","favorite-add-starred")
+            Button("Cancel"){pendingFavoriteContext=nil;sheet=nil}.frame(maxWidth:.infinity)
+        }.padding(24).foregroundStyle(ink).presentationDetents([.medium])
+            .modifier(ExpandedSheetSurface(color:dark ? rgb(0x17222c) : rgb(0xf8efe2)))
+    }
+    private func favoriteContextChoice(_ label:String,_ glyph:String,_ context:String,_ id:String)->some View {
+        Button {pendingFavoriteContext=context;sheet=nil} label:{
+            HStack(spacing:12) {Image(systemName:glyph).foregroundColor(gold);Text(label);Spacer();Image(systemName:"chevron.right").foregroundColor(gold)}
+                .padding(14).background(plate(15))
+        }.buttonStyle(.plain).accessibilityIdentifier(id)
+    }
     private func favorites(_ u:CGFloat) -> some View {
         let pinned=book.notes.filter {$0.pinned && !$0.archived}
         let favorite=book.notes.filter {$0.favorite && !$0.archived}
         return VStack(alignment:.leading,spacing:20*u) {
             header("Pinned & Favorite Notes","Your most important and loved notes, in one place.",u,leading:"star",trailing:"magnifyingglass"){onNavigate(.search)}
-            HStack {chip("Pinned","pin",u,active:category==0 || category==1){category=1};chip("Favorites","star",u,active:category==2){category=2};chip("All","square.grid.2x2",u,active:category==3){category=3};chip("Sort","arrow.up.arrow.down",u){order=(order+1)%2}}
+            HStack {chip("Pinned","pin",u,active:category==0 || category==1){category=1}.accessibilityIdentifier("favorites-filter-pinned");chip("Favorites","star",u,active:category==2){category=2}.accessibilityIdentifier("favorites-filter-favorites");chip("All","square.grid.2x2",u,active:category==3){category=3}.accessibilityIdentifier("favorites-filter-all");chip("Sort","arrow.up.arrow.down",u){order=(order+1)%2}}
             if category != 2 {
                 countHeading("Pinned Notes","pin.fill",pinned.count,u)
-                ForEach(Array((order==0 ? pinned : Array(pinned.reversed())).enumerated()),id:\.element.id){item in noteCard(item.element,u,item.offset)}
+                ForEach(Array((order==0 ? pinned : Array(pinned.reversed())).enumerated()),id:\.element.id){item in noteCard(item.element,u,item.offset,context:"pinned")}
                 if pinned.isEmpty {text("No pinned notes",24,u).foregroundColor(muted)}
             }
             if category != 1 {
                 countHeading("Favorite Notes","star",favorite.count,u)
-                ForEach(Array((order==0 ? favorite : Array(favorite.reversed())).enumerated()),id:\.element.id){item in noteCard(item.element,u,item.offset)}
+                ForEach(Array((order==0 ? favorite : Array(favorite.reversed())).enumerated()),id:\.element.id){item in noteCard(item.element,u,item.offset,context:"favorites")}
                 if favorite.isEmpty {text("No favorite notes",24,u).foregroundColor(muted)}
             }
         }
@@ -522,8 +597,8 @@ struct ExpandedNotesPage: View {
                 circle("pencil",u,"Edit note"){onOpen(note)}.accessibilityIdentifier("detail-edit")
                 ShareLink(item:note.displayTitle+"\n\n"+note.body) {symbol("square.and.arrow.up",u,28).frame(width:61*u,height:61*u).background(Circle().fill(fill))}.buttonStyle(.plain).accessibilityLabel("Share note").accessibilityIdentifier("detail-share")
                 circle(note.favorite ? "star.fill" : "star",u,note.favorite ? "Remove favorite" : "Favorite"){run{try onMetadata(note.id,nil,!note.favorite,nil,nil)}}.foregroundColor(gold).accessibilityIdentifier("detail-favorite").accessibilityAddTraits(note.favorite ? .isSelected : [])
-                circle(note.pinned ? "pin.fill":"pin",u,note.pinned ? "Unpin":"Pin"){run{try onMetadata(note.id,!note.pinned,nil,nil,nil)}}.accessibilityIdentifier("detail-pin")
                 Menu {
+                    Button(note.pinned ? "Unpin":"Pin"){run{try onMetadata(note.id,!note.pinned,nil,nil,nil)}}.accessibilityIdentifier("detail-pin")
                     Button(note.archived ? "Restore note" : "Archive note"){run{try onMetadata(note.id,nil,nil,!note.archived,nil)}}
                     Button("Manage tags"){tagNote=note.id;chosenTags=Set(note.tags);sheet="noteTags"}
                 } label:{symbol("ellipsis",u,29).frame(width:64*u,height:64*u).background(Circle().fill(fill))}.buttonStyle(.plain).accessibilityIdentifier("detail-more").accessibilityLabel("More options")

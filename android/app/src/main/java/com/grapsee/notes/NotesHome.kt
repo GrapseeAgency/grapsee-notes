@@ -217,6 +217,15 @@ private fun ReferenceColumn(z:HomeMeasure,p:HomePalette,content:@Composable ()->
 @Composable
 fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListState, onOpen: (Note?) -> Unit, onDelete: (Note) -> Unit) {
     val p = homePalette(isSystemInDarkTheme())
+    var availability by rememberSaveable{mutableStateOf<String?>(null)}
+    availability?.let{feature ->
+        AlertDialog(containerColor=p.surface,titleContentColor=p.ink,textContentColor=p.secondary,shape=RoundedCornerShape(24.dp),onDismissRequest={availability=null},
+            title={Text(feature)},text={Text(when(feature){
+                "Notifications"->"Notes notifications are not available in this version. No reminders have been scheduled."
+                "Scan"->"Document scanning is not available in this version. You can attach existing files to a saved note."
+                else->"Drawing tools are not available in this version. You can write or attach files to your notes."
+            })},confirmButton={TextButton(onClick={availability=null}){Text("OK",color=p.gold)}})
+    }
     val showList = { m.query="";m.showExpanded(ExpandedDestination.Search) }
     val viewAll = { m.query = ""; m.showExpanded(ExpandedDestination.Search) }
     BackHandler(enabled=m.listOpen) { m.listOpen=false; m.query="" }
@@ -252,7 +261,7 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                         }
                                         if(accessible) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
                                             RoundAction(p,z,HomeGlyph.Search,"Search notes",true,showList)
-                                            RoundAction(p,z,HomeGlyph.Bell,"Notifications",false,{})
+                                            RoundAction(p,z,HomeGlyph.Bell,"Notifications",true,{availability="Notifications"})
                                         }
                                         Spacer(Modifier.height(z.d(14)))
                                         HomeText("Capture ideas, organise your thoughts,\nget things done.",fontSize=z.type(21),
@@ -268,16 +277,16 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                         val y=(z.d(if(p.dark)115 else 135)-hit/2).coerceAtLeast(safeTop)
                                         RoundAction(p,z,HomeGlyph.Search,"Search notes",true,showList,
                                             Modifier.offset(x=z.d(if(p.dark)761 else 717)-hit/2,y=y))
-                                        RoundAction(p,z,HomeGlyph.Bell,"Notifications",false,{},
+                                        RoundAction(p,z,HomeGlyph.Bell,"Notifications",true,{availability="Notifications"},
                                             Modifier.offset(x=z.d(if(p.dark)838 else 820)-hit/2,y=y))
                                     }
                                 }
                                 Row(Modifier.fillMaxWidth().padding(horizontal=z.d(91)),
                                     horizontalArrangement=Arrangement.spacedBy(z.d(if(p.dark)26 else 19)),verticalAlignment=Alignment.CenterVertically) {
                                     ActionCard(p,z,"New Note",null,m.readable && !m.busy,Modifier.weight(1.42f)){ onOpen(null) }
-                                    ActionCard(p,z,"Checklist",HomeGlyph.Check,false,Modifier.weight(1f)){}
-                                    ActionCard(p,z,"Scan",HomeGlyph.Scan,false,Modifier.weight(1f)){}
-                                    ActionCard(p,z,"Draw",HomeGlyph.Draw,false,Modifier.weight(1f)){}
+                                    ActionCard(p,z,"Checklist",HomeGlyph.Check,m.readable&&!m.busy,Modifier.weight(1f).testTag("home-checklist")){m.openChecklist()}
+                                    ActionCard(p,z,"Scan",HomeGlyph.Scan,true,Modifier.weight(1f).testTag("home-scan").semantics{stateDescription="Feature availability"}){availability="Scan"}
+                                    ActionCard(p,z,"Draw",HomeGlyph.Draw,true,Modifier.weight(1f).testTag("home-draw").semantics{stateDescription="Feature availability"}){availability="Draw"}
                                 }
                                 SectionTitle(p,z,HomeGlyph.Book,"Recent Notes",true,viewAll)
                                 if(!m.readable) {
@@ -758,13 +767,14 @@ fun NotesFolders(m:NotesModel) {
     var search by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var alphabetical by rememberSaveable { mutableStateOf(false) }
+    var noteAlphabetical by rememberSaveable { mutableStateOf(false) }
     var options by rememberSaveable { mutableStateOf(false) }
     val back = {
         if(m.foldersOpen && m.draft==null) {
             when {
                 options -> options=false
-                m.activeFolder!=null -> { m.backFromFolders();search=false;query="" }
                 search -> { search=false;query="" }
+                m.activeFolder!=null -> { m.backFromFolders();search=false;query="" }
                 else -> m.backFromFolders()
             }
         }
@@ -778,7 +788,7 @@ fun NotesFolders(m:NotesModel) {
             Box(Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxSize()) {
                     val detail=m.folders.firstOrNull { it.id==m.activeFolder }
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
                         .padding(bottom=z.d(452))) {
                         if(!large) {
                             Box(Modifier.fillMaxWidth().height(z.d(if(p.dark)333 else 335))) {
@@ -786,7 +796,7 @@ fun NotesFolders(m:NotesModel) {
                                     Modifier.offset(x=z.d(60),y=z.d(if(p.dark)86 else 95)))
                                 FolderRound(p,z,HomeGlyph.Search,if(detail==null)"Search folders" else "Search notes",true,{search=!search;query=""},
                                     Modifier.offset(x=z.d(718),y=z.d(if(p.dark)84 else 80)))
-                                FolderRound(p,z,HomeGlyph.Dots,"Folder options",detail==null,{options=!options},
+                                FolderRound(p,z,HomeGlyph.Dots,"Folder options",true,{options=!options},
                                     Modifier.offset(x=z.d(805),y=z.d(if(p.dark)85 else 80)))
                                 Artwork(p,"leaf",Modifier.offset(x=z.d(159),y=z.d(99)).size(z.d(57)),scale=ContentScale.Fit)
                                 HomeText("Grapsee Notes",if(p.dark)Color(0xffffe6bc)else Color(0xff373919),z.type(33),
@@ -808,17 +818,22 @@ fun NotesFolders(m:NotesModel) {
                             Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=z.d(62),vertical=12.dp)) {
                                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                                     FolderRound(p,z,HomeGlyph.Back,"Back",true,back)
-                                    FolderRound(p,z,HomeGlyph.Search,"Search folders",true,{search=!search;query=""})
-                                    FolderRound(p,z,HomeGlyph.Dots,"Folder options",detail==null,{options=!options})
+                                    FolderRound(p,z,HomeGlyph.Search,if(detail==null)"Search folders" else "Search notes",true,{search=!search;query=""})
+                                    FolderRound(p,z,HomeGlyph.Dots,"Folder options",true,{options=!options})
                                 }
                                 HomeText("Grapsee Notes",p.ink,z.type(33),fontFamily=FontFamily.Serif)
                                 HomeText(detail?.name ?: "Folders",p.ink,z.type(61),Modifier.testTag("folders-heading").semantics{heading()},fontFamily=FontFamily.Serif)
                                 HomeText(if(detail==null)"Organise your notes into meaningful spaces." else "Notes in this folder.",p.secondary,z.type(25))
                             }
                         }
-                        if(options && detail==null) Row(Modifier.fillMaxWidth().padding(horizontal=z.d(65)),verticalAlignment=Alignment.CenterVertically) {
-                            TextButton(onClick={alphabetical=!alphabetical;options=false}) { Text(if(alphabetical)"Original order" else "Sort by name",color=p.ink) }
-                            TextButton(onClick={options=false;m.showExpanded(ExpandedDestination.CreateFolder)}) { Text("New folder",color=p.ink) }
+                        if(options) Row(Modifier.fillMaxWidth().padding(horizontal=z.d(65)),verticalAlignment=Alignment.CenterVertically) {
+                            if(detail==null){
+                                TextButton(onClick={alphabetical=!alphabetical;options=false}) { Text(if(alphabetical)"Original order" else "Sort by name",color=p.ink) }
+                                TextButton(enabled=m.readable&&!m.busy,onClick={options=false;m.showExpanded(ExpandedDestination.CreateFolder)}) { Text("New folder",color=p.ink) }
+                            }else{
+                                TextButton(onClick={noteAlphabetical=!noteAlphabetical;options=false},modifier=Modifier.testTag("folder-sort-notes")) { Text(if(noteAlphabetical)"Recently updated" else "Sort by title",color=p.ink) }
+                                TextButton(enabled=m.readable&&!m.busy,onClick={options=false;m.open(null,detail.id)},modifier=Modifier.testTag("folder-create-note")) { Text("New note",color=p.ink) }
+                            }
                         }
                         if(search) OutlinedTextField(query,{query=it},singleLine=true,label={Text(if(detail==null)"Find a folder" else "Search notes")},
                             modifier=Modifier.fillMaxWidth().padding(horizontal=z.d(66)))
@@ -826,7 +841,7 @@ fun NotesFolders(m:NotesModel) {
                             Text(m.error ?: "Opening notebook…",Modifier.padding(24.dp),color=p.ink)
                             if(!m.busy) TextButton(onClick=m::reload){Text("Retry")}
                         } else if(detail!=null) {
-                            val entries=searchNotes(m.notes.filter { it.folderId==detail.id && !it.archived },query)
+                            val entries=searchNotes(m.notes.filter { it.folderId==detail.id && !it.archived },query).let{if(noteAlphabetical)it.sortedBy{n->n.displayTitle.lowercase()}else it}
                             if(entries.isEmpty()) Text("No notes in this folder yet.",Modifier.padding(24.dp),color=p.ink)
                             entries.forEach { note ->
                                 Column(Modifier.fillMaxWidth().padding(horizontal=z.d(65),vertical=8.dp)

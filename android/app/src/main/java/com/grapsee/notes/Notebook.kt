@@ -56,11 +56,15 @@ fun collectionNotes(snapshot:NotebookSnapshot,id:String,now:Long=System.currentT
 fun searchNotebook(snapshot:NotebookSnapshot,query:String):NotebookSearchResult {
     val term=key(query); fun match(s:String)=key(s).contains(term)
     val tagIds=snapshot.tags.filter {match(it.name)}.map {it.id}.toSet()
-    val notes=snapshot.notes.filter { match(it.title)||match(it.body)||it.tags.any {id->id in tagIds} }
+    val notes=snapshot.notes.filter { !it.archived && (match(it.title)||match(it.body)||it.tags.any {id->id in tagIds}) }
         .sortedWith(compareByDescending<Note>{it.updated}.thenBy {it.id})
     return NotebookSearchResult(notes,snapshot.folders.filter {match(it.name)||match(it.description)},
         snapshot.tags.filter {match(it.name)},(smartCollections+snapshot.collections).filter {match(it.name)||match(it.description)})
 }
+/** Release only grants removed from the app's own persisted reference graph. */
+fun unreferencedAttachmentUris(before:List<Note>,after:List<Note>):Set<String> =
+    before.flatMap {it.attachments}.map {it.uri}.toSet() -
+        after.flatMap {it.attachments}.map {it.uri}.toSet()
 private fun JSONObject.string(k:String)=get(k) as? String ?: throw InvalidNotebook()
 private fun JSONObject.integer(k:String)=get(k) as? Int ?: throw InvalidNotebook()
 private fun JSONObject.boolean(k:String)=get(k) as? Boolean ?: throw InvalidNotebook()
@@ -157,7 +161,7 @@ class Notebook(
 
     fun save(expected: List<Note>, id: String?, title: String, body: String,
              folderId: String? = expected.firstOrNull { it.id == id }?.folderId,
-             newTags:List<String> = emptyList(), newFavorite:Boolean=false, newArchived:Boolean=false): List<Note> =
+             newTags:List<String> = emptyList(), newFavorite:Boolean=false, newArchived:Boolean=false,newPinned:Boolean=false): List<Note> =
         synchronized(writerLock) {
             require(title.isNotBlank() || body.isNotBlank()) { "Empty note" }
             val document = readLocked()
@@ -168,7 +172,7 @@ class Notebook(
             if (id == null) {
                 val key = newId()
                 require(UUID.fromString(key).toString() == key && before.none { it.id == key })
-                next = before + Note(key, title, body, now(), folderId, favorite=newFavorite,archived=newArchived,tags=newTags.toList())
+                next = before + Note(key, title, body, now(), folderId, pinned=newPinned,favorite=newFavorite,archived=newArchived,tags=newTags.toList())
             } else {
                 if (before.none { it.id == id }) throw NotebookChanged()
                 next = before.map { if (it.id == id) it.copy(title=title,body=body,updated=now(),folderId=folderId) else it }

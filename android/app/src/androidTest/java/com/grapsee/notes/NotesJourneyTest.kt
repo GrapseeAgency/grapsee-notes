@@ -382,7 +382,7 @@ class NotesJourneyTest {
             screen.onNodeWithContentDescription("Folder Personal, 1 note").assertExists()
             screen.onNodeWithContentDescription("Create folder").performClick()
             screen.onNodeWithTag("create-folder-name").performTextInput("Research")
-            screen.onNodeWithTag("save-folder").performScrollTo().performClick()
+            screen.onNodeWithTag("save-folder").assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
             screen.waitUntil(10_000){screen.onAllNodesWithContentDescription("Folder Research, 0 notes").fetchSemanticsNodes().isNotEmpty()}
         } catch (failure:Throwable) {
             // Preserve the original assertion failure, even if diagnostics fail.

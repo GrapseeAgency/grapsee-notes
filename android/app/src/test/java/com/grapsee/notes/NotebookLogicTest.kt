@@ -80,6 +80,44 @@ class NotebookLogicTest {
         assertThrows(NotebookChanged::class.java){n.toggleChecklist(before,a,1)}
     }
 
+    @Test fun contextualPinnedCreationIsPersistedWithoutForcingFavorite() {
+        val n=book()
+        val created=n.save(emptyList(),null,"Pinned","Real note",newPinned=true).single()
+        assertTrue(created.pinned)
+        assertFalse(created.favorite)
+        assertEquals(created,n.snapshot().notes.single())
+        assertEquals(listOf(created),collectionNotes(n.snapshot(),"favorites"))
+    }
+
+    @Test fun regularSearchHidesArchivedButArchiveRetainsActualNote() {
+        val n=book()
+        n.save(emptyList(),null,"Archived query","Keep")
+        val archive=n.updateNoteMetadata(n.snapshot(),a,archived=true)
+        assertTrue(searchNotebook(archive,"Archived query").notes.isEmpty())
+        assertEquals(listOf(a),collectionNotes(archive,"archived").map{it.id})
+        val restored=n.updateNoteMetadata(archive,a,archived=false)
+        assertEquals(listOf(a),searchNotebook(restored,"Archived query").notes.map {it.id})
+    }
+
+    @Test fun permissionCleanupReleasesOnlyFinalReference() {
+        val shared=NoteAttachment("a1","Shared","text/plain",1,"content://provider/shared")
+        val lone=NoteAttachment("a2","Only","text/plain",1,"content://provider/only")
+        val first=Note(a,"First","Keep",100,attachments=listOf(shared,lone))
+        val second=Note(b,"Second","Keep too",100,attachments=listOf(shared.copy(id="b1")))
+        assertEquals(setOf(lone.uri),unreferencedAttachmentUris(listOf(first,second),listOf(second)))
+        assertEquals(setOf(shared.uri,lone.uri),unreferencedAttachmentUris(listOf(first,second),emptyList()))
+        assertTrue(unreferencedAttachmentUris(listOf(first,second),listOf(first,second)).isEmpty())
+    }
+
+    @Test fun starterChecklistDoesNotSaveOrDiscardAnUntouchedPlaceholder() {
+        val draft=Draft(null,"","- [ ] ",null,checklist=true)
+        assertFalse(draft.changed)
+        assertFalse(draft.valid)
+        val edited=draft.copy(body="- [ ] Buy milk")
+        assertTrue(edited.changed)
+        assertTrue(edited.valid)
+    }
+
     @Test fun existingV3WithoutNewOptionalFieldsLoadsAndUpgrades(){
         val n=book()
         n.save(emptyList(),null,"Original","Body")

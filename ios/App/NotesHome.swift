@@ -199,6 +199,7 @@ private struct HomeFlowLayout: Layout {
 struct NotesHome: View {
     let notes: [Note]
     let newNote: () -> Void
+    let checklist: () -> Void
     let open: (Note) -> Void
     let search: () -> Void
     let viewAll: () -> Void
@@ -351,17 +352,17 @@ struct NotesHome: View {
             if dynamicType.isAccessibilitySize {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     newCard(scale)
-                    unavailableComposer("checkmark.square", "Checklist", scale)
-                    unavailableComposer("viewfinder", "Scan", scale)
-                    unavailableComposer("signature", "Draw", scale)
+                    composerAction("checkmark.square", "Checklist", scale, action:checklist)
+                    composerAction("viewfinder", "Scan", scale)
+                    composerAction("signature", "Draw", scale)
                 }
             } else {
                 HStack(alignment: .center, spacing: (palette.dark ? 24 : 19) * scale) {
                     newCard(scale)
                         .frame(width: (palette.dark ? 216 : 226) * scale)
-                    unavailableComposer("checkmark.square", "Checklist", scale)
-                    unavailableComposer("viewfinder", "Scan", scale)
-                    unavailableComposer("signature", "Draw", scale)
+                    composerAction("checkmark.square", "Checklist", scale, action:checklist)
+                    composerAction("viewfinder", "Scan", scale)
+                    composerAction("signature", "Draw", scale)
                 }
             }
         }
@@ -462,8 +463,8 @@ struct NotesHome: View {
         .accessibilityHidden(true)
     }
 
-    private func unavailableComposer(_ icon: String, _ label: String, _ scale: CGFloat) -> some View {
-        Button(action: {}) {
+    private func composerAction(_ icon: String, _ label: String, _ scale: CGFloat, action: (() -> Void)? = nil) -> some View {
+        Button(action: {action?()}) {
             VStack(spacing: 13 * scale) {
                 composerIcon(icon, scale)
                 Text(label)
@@ -490,8 +491,10 @@ struct NotesHome: View {
                                        startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.6))
             .shadow(color: .black.opacity(palette.dark ? 0.25 : 0.16), radius: 8 * scale, y: 7 * scale)
         }
-        .disabled(true)
-        .accessibilityLabel(label + ", unavailable")
+        .disabled(action == nil)
+        .accessibilityLabel(action == nil ? label + ", unavailable" : label)
+        .accessibilityHint(action == nil ? "Not available in this version" : "Create a checklist note")
+        .accessibilityIdentifier("home-"+label.lowercased())
     }
 
     private func recentHeading(_ scale: CGFloat) -> some View {
@@ -916,6 +919,9 @@ struct NotesFoldersView: View {
     let folders: [NoteFolder]
     let notes: [Note]
     let goHome: () -> Void
+    let goNotesRoot: () -> Void
+    let goFoldersRoot: () -> Void
+    let detailBackToCaller: Bool
     let open: (Note) -> Void
     let newNote: (String) -> Void
     let createFolder: () -> Void
@@ -928,6 +934,8 @@ struct NotesFoldersView: View {
     @State private var search = false
     @State private var query = ""
     @State private var sorted = false
+    @State private var detailSorted = false
+    @FocusState private var folderSearchFocused: Bool
     @State private var options = false
 
     private var p: NotesPalette { NotesPalette(dark: scheme == .dark) }
@@ -938,9 +946,13 @@ struct NotesFoldersView: View {
         return sorted ? rows.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending } : rows
     }
     private func back() {
-        if active != nil { active = nil; query = ""; search = false }
-        else if search { query = ""; search = false }
-        else { goHome() }
+        if search {folderSearchFocused=false;query="";search=false}
+        else if options {options=false}
+        else if active != nil {
+            if detailBackToCaller {goHome()}
+            else {active=nil;query="";search=false;detailSorted=false}
+        }
+        else {goHome()}
     }
     private func font(_ value: CGFloat, _ s: CGFloat, serif: Bool = false) -> Font {
         serif ? Font.custom("Georgia", fixedSize:value*s*textScale) : Font.system(size:value*s*textScale)
@@ -970,16 +982,22 @@ struct NotesFoldersView: View {
                     ScrollView {
                         VStack(spacing:0) {
                             header(s)
-                            if options && current == nil {
+                            if options {
                                 HStack {
-                                    Button(sorted ? "Original order" : "Sort by name") { sorted.toggle(); options=false }
-                                    Spacer()
-                                    Button("New folder") { options=false; createFolder() }
+                                    if let folder=current {
+                                        Button(detailSorted ? "Most recent" : "Sort by title"){detailSorted.toggle();options=false}
+                                        Spacer()
+                                        Button("New note"){options=false;newNote(folder.id)}
+                                    } else {
+                                        Button(sorted ? "Original order" : "Sort by name") {sorted.toggle();options=false}
+                                        Spacer()
+                                        Button("New folder"){options=false;createFolder()}
+                                    }
                                 }.font(font(24,s)).padding(.horizontal,65*s)
                             }
                             if search {
                                 TextField(current == nil ? "Find a folder" : "Search notes",text:$query)
-                                    .textFieldStyle(.roundedBorder).padding(.horizontal,65*s)
+                                    .focused($folderSearchFocused).submitLabel(.search).onSubmit{folderSearchFocused=false}.textFieldStyle(.roundedBorder).padding(.horizontal,65*s).accessibilityIdentifier(current==nil ? "folder-search-input":"folder-note-search-input")
                             }
                             if let current { detailRows(current,s) } else {
                                 chips(s).padding(.bottom,(p.dark ? 36 : 34)*s)
@@ -987,11 +1005,11 @@ struct NotesFoldersView: View {
                                 if visible.isEmpty { Text("No matching folders.").padding() }
                             }
                         }.padding(.top,top).padding(.bottom,max(420*s,railHeight+railBottom+62))
-                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                    }.scrollDismissesKeyboard(.interactively).frame(maxWidth:.infinity,maxHeight:.infinity)
                     HStack {
                         Spacer(minLength:0)
                         Button {
-                            if let current {newNote(current.id)} else {createFolder()}
+                            folderSearchFocused=false;if let current {newNote(current.id)} else {createFolder()}
                         } label: {
                             ornament(.add).frame(width:132*s,height:132*s)
                                 .shadow(color:(p.dark ? p.gold : .black).opacity(0.24),radius:6*s,y:5*s)
@@ -1045,10 +1063,10 @@ struct NotesFoldersView: View {
         }
     }
     private func searchControl(_ s:CGFloat)->some View {
-        round(.search,current == nil ? "Search folders" : "Search notes",s) {search.toggle();query=""}
+        round(.search,current == nil ? "Search folders" : "Search notes",s) {search.toggle();query="";folderSearchFocused=search}
     }
     private func optionsControl(_ s:CGFloat)->some View {
-        round(.options,"Folder options",s) {options.toggle()}.disabled(current != nil)
+        round(.options,current == nil ? "Folder options" : "Note options",s) {folderSearchFocused=false;options.toggle()}
     }
 
     private func chips(_ s:CGFloat)->some View {
@@ -1102,7 +1120,7 @@ struct NotesFoldersView: View {
         let count=notes.filter {$0.folderId==folder.id}.count
         let noteCount=String(count)+(count==1 ? " note" : " notes")
         return VStack(spacing:0) {
-            Button {active=folder.id;query="";search=false} label: {
+            Button {folderSearchFocused=false;active=folder.id;query="";search=false;options=false;detailSorted=false} label: {
                 HStack(spacing:0) {
                     folderArt(folder,s)
                     VStack(alignment:.leading,spacing:4*s) {
@@ -1131,13 +1149,13 @@ struct NotesFoldersView: View {
     }
 
     private func detailRows(_ folder:NoteFolder,_ s:CGFloat) -> some View {
-        let rows=notes.filter { $0.folderId==folder.id &&
+        let matching=notes.filter { $0.folderId==folder.id &&
             (query.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(query) || $0.body.localizedCaseInsensitiveContains(query)) }
-            .sorted { $0.updatedAt > $1.updatedAt }
+        let rows=detailSorted ? matching.sorted {$0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending} : matching.sorted {$0.updatedAt > $1.updatedAt}
         return VStack(alignment:.leading,spacing:12) {
-            if rows.isEmpty { Text("No notes in this folder yet.").font(font(26,s)) }
+            if rows.isEmpty { Text(query.isEmpty ? "No notes in this folder yet." : "No matching notes.").font(font(26,s)) }
             ForEach(rows) { note in
-                Button { open(note) } label: {
+                Button {folderSearchFocused=false;open(note)} label: {
                     VStack(alignment:.leading) {
                         Text(note.displayTitle).font(font(34,s,serif:true))
                         Text(note.body).font(font(24,s)).lineLimit(2)
@@ -1149,8 +1167,8 @@ struct NotesFoldersView: View {
 
     private func rail(_ s:CGFloat,_ height:CGFloat)->some View {
         HStack(spacing:0) {
-            railItem("house","Notes",false,s,goHome)
-            railItem("folder.fill","Folders",true,s,{active=nil;query="";search=false})
+            railItem("house","Notes",false,s,goNotesRoot)
+            railItem("folder.fill","Folders",true,s,{folderSearchFocused=false; if detailBackToCaller {goFoldersRoot()} else {active=nil;query="";search=false;options=false;detailSorted=false}})
             railItem("tag","Tags",false,s,tags).accessibilityIdentifier("tags-tab")
             railItem("square.grid.2x2","More",false,s,more).accessibilityIdentifier("more-tab")
         }.padding(.horizontal,20*s).padding(.vertical,12*s).frame(height:height)

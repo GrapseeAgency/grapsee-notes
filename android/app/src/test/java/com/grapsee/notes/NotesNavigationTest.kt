@@ -33,6 +33,32 @@ class NotesNavigationTest {
         assertEquals(NotesDestination.Folders,NotesDestination.Folders.navigate(NotesNavigation.OpenFolder("")))
     }
 
+    @Test fun moreAndTagsAreIndependentStableRoots() {
+        val more=selectNotesRoot("more",NotesDestination.Folder("personal"),listOf(ExpandedDestination.Detail("a")),setOf("personal"))!!
+        assertEquals(NotesDestination.Home,more.base)
+        assertEquals(listOf(ExpandedDestination.More),more.stack)
+        assertEquals(more,selectNotesRoot("more",more.base,more.stack,setOf("personal")))
+        assertEquals(ExpandedDestination.More,ExpandedDestination.restoreValue(ExpandedDestination.More.saveValue()))
+        val tags=selectNotesRoot("tags",more.base,more.stack,setOf("personal"))!!
+        assertEquals(listOf(ExpandedDestination.Tags),tags.stack)
+        assertEquals(tags,selectNotesRoot("tags",tags.base,tags.stack,setOf("personal")))
+        assertNull(selectNotesRoot("invalid",more.base,more.stack,setOf("personal")))
+    }
+
+    @Test fun searchFolderPushKeepsSearchAndBackContext() {
+        val search=listOf(ExpandedDestination.More,ExpandedDestination.Search)
+        val opened=selectNotesRoot("folder:work",NotesDestination.Home,search,setOf("work"))!!
+        assertEquals(NotesDestination.Home,opened.base)
+        assertEquals(search+ExpandedDestination.Folder("work"),opened.stack)
+        assertEquals(search,opened.stack.dropLast(1))
+        assertEquals(opened.stack,opened.stack.mapNotNull {ExpandedDestination.restoreValue(it.saveValue())})
+        assertEquals(opened,selectNotesRoot("folder:work",opened.base,opened.stack,setOf("work")))
+        assertNull(selectNotesRoot("folder:missing",opened.base,opened.stack,setOf("work")))
+        val direct=selectNotesRoot("folder:work",NotesDestination.Folders,emptyList(),setOf("work"))!!
+        assertEquals(NotesDestination.Folder("work"),direct.base)
+        assertTrue(direct.stack.isEmpty())
+    }
+
     @Test fun referenceArtworkKeepsExactRegistration() {
         assertArrayEquals(intArrayOf(0,330,1180,1480,1684),folderSceneBands(934,1684))
     }
