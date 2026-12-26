@@ -41,9 +41,10 @@ jobs:
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
-      - name: Test core and build debug packages
+      - name: Test core and assemble production debug APK
+        id: app_build
         working-directory: android
-        run: bash gradlew --no-daemon -Pandroid.builder.sdkDownload=false :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+        run: bash gradlew --no-daemon -Pandroid.builder.sdkDownload=false :app:testDebugUnitTest :app:assembleDebug
       - name: Save debug app only when explicitly requested
         if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-debug-apk]')) || (github.event_name == 'workflow_dispatch' && inputs.save_debug_apk)
         uses: actions/upload-artifact@v4
@@ -52,6 +53,10 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 1
+      - name: Compile native Android instrumentation tests
+        if: ${{ !cancelled() && steps.app_build.outcome == 'success' }}
+        working-directory: android
+        run: bash gradlew --no-daemon -Pandroid.builder.sdkDownload=false :app:assembleDebugAndroidTest
       - name: Optional native Android Home evidence
         if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens)
         timeout-minutes: 38

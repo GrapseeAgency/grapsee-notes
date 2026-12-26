@@ -390,6 +390,7 @@ class ExpandedNotesJourneyTest {
     }
     /** CI invokes this method once per route on a fresh disposable notebook.
      * A failure on one route cannot prevent the other reference entry captures. */
+    @OptIn(ExperimentalTestApi::class)
     @Test fun independentReferenceEntry() {
         val route=InstrumentationRegistry.getArguments().getString("notesRoute") ?: "search"
         val fixture="Reference entry note"
