@@ -169,10 +169,15 @@ class NotebookLogicTest {
         val delayed=book(clock=999)
         val first=delayed.markViewed(n.snapshot(),a,500)
         val second=delayed.markViewed(first,b,400)
-        assertEquals(listOf(a,b),collectionNotes(second,"recent").map{it.id})
+        // The test's entire timeline is synthetic epoch milliseconds. Evaluate
+        // the seven-day Recent window at its own delayed write clock, not 2026.
+        assertEquals(500L,second.notes.first{it.id==a}.viewed!!)
+        assertEquals(400L,second.notes.first{it.id==b}.viewed!!)
+        assertEquals(listOf(a,b),collectionNotes(second,"recent",now=999L).map{it.id})
         val delayedReplay=delayed.markViewed(second,a,300)
         assertEquals(500L,delayedReplay.notes.first{it.id==a}.viewed!!)
         assertEquals(100L,delayedReplay.notes.first{it.id==a}.updated)
+        assertEquals(listOf(a,b),collectionNotes(delayedReplay,"recent",now=999L).map{it.id})
     }
 
     @Test fun savedPickerQueueRoundTripsMetadataWithoutCopyingFiles() {
