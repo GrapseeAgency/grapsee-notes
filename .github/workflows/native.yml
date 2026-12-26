@@ -34,6 +34,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Verify shared native writing command effects
+        run: python3 tools/check-writing-command-parity.py --self-test --require-callout
       - name: Use preinstalled JDK 17 and Android SDK
         shell: bash
         run: |
@@ -199,8 +201,9 @@ jobs:
             timeout 60 adb install -r android/app/build/outputs/apk/debug/app-debug.apk || return 1
             timeout 60 adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk || return 1
           }
-          # fda02f2's platform window proved a System UI ANR, not an app
-          # hierarchy. Keep raw failure evidence separate from valid captures.
+          # fda02f2 proved a System UI ANR; 4659703 proved the runner's
+          # Pixel Launcher ANR. Keep raw platform evidence separate from
+          # actual app captures; never interpret an app ANR as runner failure.
           diagnostic_window() {
             local diagnostic="$1"
             timeout 8 adb shell rm -f /sdcard/notes-ci-health.xml >/dev/null 2>&1 || true
@@ -211,24 +214,35 @@ jobs:
             timeout 10 adb shell rm -f /sdcard/notes-ci-health.xml >/dev/null 2>&1 || true
             for suffix in window.xml screen.png lastanr.txt; do [ -s "$diagnostic-$suffix" ] || rm -f "$diagnostic-$suffix"; done
           }
-          is_system_ui_anr() {
-            local xml="$1"
+          is_runner_system_anr() {
+            local xml="$1" lastanr="$2"
             [ -s "$xml" ] || return 1
-            python3 - "$xml" <<'PY_SYSTEM_UI_ANR'
-          import sys, xml.etree.ElementTree as ET
+            python3 - "$xml" "$lastanr" <<'PY_RUNNER_SYSTEM_ANR'
+          import re, sys, xml.etree.ElementTree as ET
           try:
               tree=ET.parse(sys.argv[1])
-              assert any(n.get("package")=="android" and n.get("resource-id")=="android:id/alertTitle" and n.get("text")=="System UI isn't responding" for n in tree.iter("node"))
-          except (OSError, ET.ParseError, AssertionError): sys.exit(1)
-          PY_SYSTEM_UI_ANR
+              titles={n.get("text") for n in tree.iter("node") if n.get("package")=="android" and n.get("resource-id")=="android:id/alertTitle"}
+              if titles=={"System UI isn't responding"}:
+                  sys.exit(0)
+              if titles!={"Pixel Launcher isn't responding"}:
+                  sys.exit(1)
+              with open(sys.argv[2], encoding="utf-8") as evidence:
+                  anr=evidence.read()
+              # A launcher title alone is not enough: require the actual
+              # recorded ANR reason and a home task belonging to Pixel Launcher.
+              reason=re.search(r"^  Reason: Input dispatching timed out \(Application does not have a focused window\)\.$", anr, re.M)
+              task=re.search(r"^  \* Task\{[^\n]* type=home I=com\.google\.android\.apps\.nexuslauncher/\.NexusLauncherActivity(?: |\})", anr, re.M)
+              assert reason and task
+          except (OSError, UnicodeError, ET.ParseError, AssertionError): sys.exit(1)
+          PY_RUNNER_SYSTEM_ANR
           }
           system_restarts=0
-          restart_after_system_ui_anr() {
+          restart_after_runner_system_anr() {
             # Only the explicitly created disposable test AVD may be reset.
             # Never rerun a product assertion merely because it failed.
             [ "$system_restarts" -eq 0 ] || return 1
             system_restarts=1
-            printf '%s exact System UI ANR confirmed, one clean disposable AVD restart; prior route evidence retained\n' "$(date -u +%FT%TZ)" >> "$EVIDENCE/transport-events.txt"
+            printf '%s exact runner OS ANR confirmed, one clean disposable AVD restart; prior route evidence retained\n' "$(date -u +%FT%TZ)" >> "$EVIDENCE/transport-events.txt"
             timeout 20 adb emu kill >> "$EVIDENCE/transport-events.txt" 2>&1 || true
             if kill -0 "$EMU_PID" 2>/dev/null; then kill "$EMU_PID" 2>/dev/null || true; fi
             for retry in $(seq 1 10); do kill -0 "$EMU_PID" 2>/dev/null || break; sleep 1; done
@@ -270,33 +284,83 @@ jobs:
               [ -s "$prefix-native-test.$suffix" ] || rm -f "$prefix-native-test.$suffix"
             done
           }
-          entry_failed=0
-          for theme in light dark; do
-            mkdir -p "$EVIDENCE/$theme/entry"
-            if [ "$theme" = dark ]; then night=yes; else night=no; fi
-            for page in editor checklist search tags collection favorites detail create-folder more; do
-              folder="$EVIDENCE/$theme/entry"
-              log="$folder/$page-test.txt"
-              passed=false
-              if run_entry_route "$page" "$night" "$log"; then passed=true
-              else
-                save_failed_route "$page" "$folder/$page-failed-first"
-                if grep -Eq 'No stable actual .* page with the expected accessibility content|NOT RUN:|device offline|device not found' "$log" &&
-                   is_system_ui_anr "$folder/$page-failed-first-window.xml" && [ "$system_restarts" -eq 0 ]; then
-                  cp "$log" "$folder/$page-system-ui-first-attempt.txt"
-                  if restart_after_system_ui_anr && run_entry_route "$page" "$night" "$log"; then passed=true
-                  else save_failed_route "$page" "$folder/$page-failed-recovery"; fi
-                fi
+          capture_reference_route() {
+            local theme="$1" night="$2" page="$3"
+            local folder="$EVIDENCE/$theme/entry"
+            mkdir -p "$folder"
+            local log="$folder/$page-test.txt" passed=false
+            if run_entry_route "$page" "$night" "$log"; then passed=true
+            else
+              save_failed_route "$page" "$folder/$page-failed-first"
+              if grep -Eq 'No stable actual .* page with the expected accessibility content|NOT RUN:|device offline|device not found' "$log" &&
+                 is_runner_system_anr "$folder/$page-failed-first-window.xml" "$folder/$page-failed-first-lastanr.txt" && [ "$system_restarts" -eq 0 ]; then
+                cp "$log" "$folder/$page-runner-system-first-attempt.txt"
+                if restart_after_runner_system_anr && run_entry_route "$page" "$night" "$log"; then passed=true
+                else save_failed_route "$page" "$folder/$page-failed-recovery"; fi
               fi
-              if [ "$passed" != true ]; then entry_failed=1; fi
-              for suffix in png txt; do
-                source="/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.$suffix"
-                target="$folder/$page.$suffix"
-                if ! timeout 20 adb pull "$source" "$target"; then
-                  rm -f "$target"
-                  if ! ensure_device || ! timeout 20 adb pull "$source" "$target"; then rm -f "$target"; entry_failed=1; fi
+            fi
+            if [ "$passed" != true ]; then entry_failed=1; fi
+            local suffix source target
+            for suffix in png txt; do
+              source="/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.$suffix"
+              target="$folder/$page.$suffix"
+              if ! timeout 20 adb pull "$source" "$target"; then
+                rm -f "$target"
+                if ! ensure_device || ! timeout 20 adb pull "$source" "$target"; then rm -f "$target"; entry_failed=1; fi
+              fi
+            done
+          }
+          run_native_editor_audits() {
+            local theme="$1" night="$2" method status log
+            local folder="$EVIDENCE/$theme/editor-audit"
+            mkdir -p "$folder"
+            for method in nativeRepeatedTextSelectionAndWritingViewport nativeChecklistIntroductionBlankTaskRemovalAndFocusContinuation nativeStructuralSlashUndoAndRealListCalloutContinuation nativeLinkPromptIndentAndCodeBlockPersistActualFormatting nativeCaretHeightContractsExpandsAndRepeats; do
+              log="$folder/$method.txt"
+              if ! ensure_device || ! configure_viewport 720x1604 280 || ! configure_night "$night" ||
+                 ! timeout 20 adb shell pm clear com.grapsee.notes; then
+                printf 'NOT RUN: fresh native audit setup failed\n' > "$log"; entry_failed=1; continue
+              fi
+              if [ "$method" = nativeCaretHeightContractsExpandsAndRepeats ]; then
+                # Explicit motion-enabled disposable emulator; actual Reduce Motion
+                # behavior is separate from this rendered-height evidence gate.
+                if ! timeout 10 adb shell settings put global animator_duration_scale 1; then
+                  printf 'NOT RUN: motion-enabled simulator setting unavailable\n' > "$log"; entry_failed=1; continue
                 fi
-              done
+                timeout 10 adb shell settings get global animator_duration_scale > "$folder/animator-duration-scale.txt" || entry_failed=1
+              fi
+              status=0
+              timeout 180 adb shell am instrument -w -e class "com.grapsee.notes.ExpandedNotesJourneyTest#$method" com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$log" || status=$?
+              if [ "$status" -ne 0 ] || ! grep -F 'OK (1 test)' "$log"; then
+                entry_failed=1
+                diagnostic_window "$folder/$method-failed"
+              fi
+              if [ "$method" = nativeStructuralSlashUndoAndRealListCalloutContinuation ]; then
+                timeout 20 adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/native-callout-writing.png "$folder/native-callout-writing.png" || entry_failed=1
+              fi
+              if [ "$method" = nativeCaretHeightContractsExpandsAndRepeats ]; then
+                mkdir -p "$folder/motion"
+                timeout 35 adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/. "$folder/motion/" || entry_failed=1
+                # Actual field-crop frames and measured pixel heights are kept
+                # separate from full reference screenshots. They test sampled
+                # contraction/expansion, not physical FPS or tactile feel.
+                if ! grep -Fxq 'passed=true' "$folder/motion/caret-motion-samples.txt"; then entry_failed=1; fi
+              fi
+            done
+          }
+          entry_failed=0
+          # The owner prioritizes writing and checklist: preserve both themes'
+          # actual entry captures and native selection/caret evidence before
+          # the longer existing-route mutation tests consume the time budget.
+          for theme in light dark; do
+            if [ "$theme" = dark ]; then night=yes; else night=no; fi
+            capture_reference_route "$theme" "$night" editor
+            capture_reference_route "$theme" "$night" checklist
+            run_native_editor_audits "$theme" "$night"
+          done
+          for theme in light dark; do
+            if [ "$theme" = dark ]; then night=yes; else night=no; fi
+            for page in search tags collection favorites detail create-folder more; do
+              capture_reference_route "$theme" "$night" "$page"
             done
           done
           python3 - <<'PY_ANDROID_ENTRY_RECEIPT'
@@ -310,7 +374,7 @@ jobs:
                   png=folder/(page+".png"); txt=folder/(page+".txt"); log=folder/(page+"-test.txt")
                   passed=log.exists() and "OK (1 test)" in log.read_text()
                   row={"theme":theme,"route":page,"test_passed":passed,"captured":False}
-                  if (folder/(page+"-system-ui-first-attempt.txt")).exists(): row["system_ui_anr_recovery_attempted"]=True
+                  if (folder/(page+"-runner-system-first-attempt.txt")).exists(): row["runner_system_anr_recovery_attempted"]=True
                   if png.exists() and txt.exists():
                       b=png.read_bytes()
                       if b[:8]==b"\x89PNG\r\n\x1a\n" and struct.unpack(">II",b[16:24])==(934,1684):
@@ -318,6 +382,39 @@ jobs:
                   result["routes"].append(row)
           (root/"entry-capture-receipt.json").write_text(json.dumps(result,indent=2)+"\n")
           PY_ANDROID_ENTRY_RECEIPT
+          python3 - <<'PY_ANDROID_EDITOR_AUDIT' || entry_failed=1
+          import hashlib,json,os,pathlib,struct,sys
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"notes-android-evidence"
+          apk=pathlib.Path("android/app/build/outputs/apk/debug/app-debug.apk")
+          result={"commit":os.environ["GITHUB_SHA"],"run":os.environ["GITHUB_RUN_ID"],"apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(),"audits":[]}
+          for theme in ("light","dark"):
+              folder=root/theme/"editor-audit"
+              for method in ("nativeRepeatedTextSelectionAndWritingViewport","nativeChecklistIntroductionBlankTaskRemovalAndFocusContinuation","nativeStructuralSlashUndoAndRealListCalloutContinuation","nativeLinkPromptIndentAndCodeBlockPersistActualFormatting","nativeCaretHeightContractsExpandsAndRepeats"):
+                  log=folder/(method+".txt")
+                  row={"theme":theme,"test":method,"test_passed":log.exists() and "OK (1 test)" in log.read_text()}
+                  if method=="nativeStructuralSlashUndoAndRealListCalloutContinuation":
+                      frame=folder/"native-callout-writing.png"
+                      if frame.exists():
+                          b=frame.read_bytes()
+                          if b[:8]==b"\x89PNG\r\n\x1a\n" and len(b)>=24:
+                              w,h=struct.unpack(">II",b[16:24])
+                              if w>0 and h>0:row["callout_frame"]={"path":str(frame.relative_to(root)),"sha256":hashlib.sha256(b).hexdigest(),"width":w,"height":h}
+                  if method=="nativeCaretHeightContractsExpandsAndRepeats":
+                      samples=folder/"motion"/"caret-motion-samples.txt"
+                      row["sampled_rendered_height_passed"]=samples.exists() and "passed=true" in samples.read_text().splitlines()
+                      row["sample_count"]=sum(line.startswith("sample=") for line in samples.read_text().splitlines()) if samples.exists() else 0
+                      if samples.exists():row["measurements_sha256"]=hashlib.sha256(samples.read_bytes()).hexdigest()
+                      frames=[]
+                      for frame in sorted((folder/"motion").glob("caret-motion-frame-*.png")):
+                          data=frame.read_bytes()
+                          if data[:8]==b"\x89PNG\r\n\x1a\n" and len(data)>=24:
+                              width,height=struct.unpack(">II",data[16:24])
+                              if width>0 and height>0:frames.append({"path":str(frame.relative_to(root)),"sha256":hashlib.sha256(data).hexdigest(),"width":width,"height":height})
+                      row["actual_field_crops"]=frames
+                  result["audits"].append(row)
+          (root/"native-editor-audit-receipt.json").write_text(json.dumps(result,indent=2)+"\n")
+          sys.exit(0 if all(x["test_passed"] and (x.get("sampled_rendered_height_passed",True)) and (len(x.get("actual_field_crops",[None]*5))>=5) and (x["test"]!="nativeStructuralSlashUndoAndRealListCalloutContinuation" or "callout_frame" in x) for x in result["audits"]) else 1)
+          PY_ANDROID_EDITOR_AUDIT
           ensure_device || { echo 'Native evidence incomplete: ADB transport unavailable'; exit 1; }
           adb shell wm size 720x1604
           adb shell wm density 280
@@ -513,7 +610,7 @@ jobs:
             fi
             # Each route starts with an empty app sandbox, not records left
             # by another XCTest case. Keep separate named route receipts.
-            for entry in editor:testEntry08Editor checklist:testEntry09Checklist search:testEntry01Search tags:testEntry02Tags collection:testEntry03Collection favorites:testEntry04Favorites detail:testEntry05Detail create-folder:testEntry06CreateFolder more:testEntry07More; do
+            for entry in editor:testEntry08Editor checklist:testEntry09Checklist checklist-description:testChecklistContextualDescriptionAndSlash live-checklist:testLiveChecklistEntrySurvivesDirectSaveDraftAndHandoff link-block:testNativeLinkPromptIndentAndCodeBlockPersistActualFormatting callout:testNativeCalloutContinuationAndSafeExit search:testEntry01Search tags:testEntry02Tags collection:testEntry03Collection favorites:testEntry04Favorites detail:testEntry05Detail create-folder:testEntry06CreateFolder more:testEntry07More; do
               page="${entry%%:*}"
               method="${entry#*:}"
               xcrun simctl uninstall "$UDID" com.grapsee.notes || true
@@ -532,7 +629,7 @@ jobs:
           python3 - <<'PY_IOS_ENTRY_RECEIPT' || entry_failed=1
           import hashlib,json,os,pathlib,struct,sys
           root=pathlib.Path(os.environ["RUNNER_TEMP"])/"notes-ios-evidence"
-          result={"commit":os.environ["GITHUB_SHA"],"run":os.environ["GITHUB_RUN_ID"],"routes":[],"files":[]}
+          result={"commit":os.environ["GITHUB_SHA"],"run":os.environ["GITHUB_RUN_ID"],"routes":[],"editor_audits":[],"files":[]}
           for theme in ("light","dark"):
               theme_folder=root/"entry"/theme
               for page in ("editor","checklist","search","tags","collection","favorites","detail","create-folder","more"):
@@ -551,11 +648,30 @@ jobs:
                       if data[:8]==b"\x89PNG\r\n\x1a\n" and "route="+page in labels:
                           w,h=struct.unpack(">II",data[16:24])
                           row.update(captured=True,width=w,height=h,path=str(png.relative_to(root)),sha256=hashlib.sha256(data).hexdigest(),hierarchy_sha256=hashlib.sha256(txt.read_bytes()).hexdigest())
+                  if page=="editor":
+                      measured=artifact("notes-caret-body-measured-native-motion",".txt")
+                      row["sampled_rendered_height_passed"]=bool(measured and "RESULT=PASS" in measured.read_text().splitlines())
+                      if measured:
+                          row["motion_measurements_sha256"]=hashlib.sha256(measured.read_bytes()).hexdigest()
+                      row["motion_frame_count"]=sum(1 for a in attachments if a.get("suggestedHumanReadableName","").startswith("notes-caret-body-frame-") and (folder/a["exportedFileName"]).is_file())
                   result["routes"].append(row)
+              for route,method in (("checklist-description","testChecklistContextualDescriptionAndSlash"),("live-checklist","testLiveChecklistEntrySurvivesDirectSaveDraftAndHandoff"),("link-block","testNativeLinkPromptIndentAndCodeBlockPersistActualFormatting"),("callout","testNativeCalloutContinuationAndSafeExit")):
+                  audit_folder=theme_folder/route
+                  status=audit_folder/"status.txt"
+                  entry={"theme":theme,"test":method,"test_passed":status.exists() and status.read_text().strip()=="0"}
+                  if route in ("callout","live-checklist"):
+                      audit_manifest=audit_folder/"manifest.json"
+                      exported=[a for group in (json.loads(audit_manifest.read_text()) if audit_manifest.exists() else []) for a in group.get("attachments",[])]
+                      base="notes-entry-"+route
+                      for name,suffix,key in ((base,".png","frame"),(base+"-hierarchy",".txt","hierarchy")):
+                          matches=[audit_folder/a["exportedFileName"] for a in exported if a.get("suggestedHumanReadableName","").startswith(name+"_") and a.get("exportedFileName","").endswith(suffix)]
+                          if len(matches)==1 and matches[0].is_file():
+                              entry[key+"_sha256"]=hashlib.sha256(matches[0].read_bytes()).hexdigest()
+                  result["editor_audits"].append(entry)
               for f in sorted(theme_folder.rglob("*")):
                   if f.is_file():result["files"].append({"theme":theme,"path":str(f.relative_to(root)),"sha256":hashlib.sha256(f.read_bytes()).hexdigest()})
           (root/"entry-capture-receipt.json").write_text(json.dumps(result,indent=2)+"\n")
-          sys.exit(0 if all(row["captured"] and row["test_passed"] for row in result["routes"]) else 1)
+          sys.exit(0 if all(row["captured"] and row["test_passed"] and row.get("sampled_rendered_height_passed",True) and row.get("motion_frame_count",24)>=24 for row in result["routes"]) and all(row["test_passed"] and (row["test"] not in ("testNativeCalloutContinuationAndSafeExit","testLiveChecklistEntrySurvivesDirectSaveDraftAndHandoff") or ("frame_sha256" in row and "hierarchy_sha256" in row)) for row in result["editor_audits"]) else 1)
           PY_IOS_ENTRY_RECEIPT
           for theme in light dark; do
             UDID="$(xcrun simctl create "Notes disposable $theme" "$DEVICE_TYPE" "$RUNTIME")"

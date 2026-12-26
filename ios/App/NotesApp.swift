@@ -39,6 +39,10 @@ private final class NotesState: ObservableObject {
         book.map { EditorDraftStore(url: $0.store.url.deletingLastPathComponent().appendingPathComponent("editor-draft.json")) }
     }
 
+    var mediaCheckpointStore:EditorMediaCheckpointStore? {
+        book.map { EditorMediaCheckpointStore(url:$0.store.url.deletingLastPathComponent().appendingPathComponent("editor-handoff.json")) }
+    }
+
     func saveEditor(_ draft: EditorDraft) throws -> Note {
         guard var current = book, current.isReadable else { throw NotesError.unreadable }
         defer { book = current }
@@ -119,6 +123,7 @@ private struct EditRoute: Identifiable {
     var initialText: String = ""
     var draft: EditorDraft? = nil
     var previousSavedDraft: EditorDraft? = nil
+    var previousMediaCheckpoint: EditorMediaCheckpoint? = nil
 }
 
 @MainActor
@@ -127,6 +132,8 @@ private struct NotesList: View {
     @State private var route: EditRoute?
     @State private var requestedEditor: EditRoute?
     @State private var recoveredDraft: EditorDraft?
+    @State private var recoveredMediaCheckpoint:EditorMediaCheckpoint?
+    @State private var editorCleanupNotice:String?
     @State private var draftRecoveryError: String?
     @State private var pendingEditorExit: EditorExit?
     @State private var started = false
@@ -194,20 +201,18 @@ private struct NotesList: View {
             guard !started else { return }
             reloadNotebook()
             started = true
+            if let store=state.mediaCheckpointStore {
+                do { recoveredMediaCheckpoint=try store.read() }
+                catch { draftRecoveryError="An interrupted media recovery copy could not be read. It has not been replaced." }
+            }
         }
         .sheet(item: $route, onDismiss: finishEditorExit) { route in
             if let draft = route.draft {
-                EditorHost(initial: draft, previousSavedDraft: route.previousSavedDraft,
+                EditorHost(initial: draft, previousSavedDraft: route.previousSavedDraft,previousMediaCheckpoint:route.previousMediaCheckpoint,
                     folders: state.book?.folders ?? [], tags: state.book?.tags ?? [],
                     onReload: reloadNotebook,
                     onCommit: { edited in
                         let note = try state.saveEditor(edited)
-                        if let store = state.draftStore {
-                            // A cleanup interruption cannot duplicate a committed note.
-                            if let stored = try? store.read(), stored.id == edited.id {
-                                try? store.discard(expected: stored)
-                            }
-                        }
                         if edited.original == nil, let origin = edited.origin,
                            state.book?.collections.first(where: { $0.id == origin })?.requireAttachment == true,
                            edited.attachments.isEmpty {
@@ -222,12 +227,18 @@ private struct NotesList: View {
                         guard let store = state.draftStore else { throw NotesError.unreadable }
                         try store.discard(expected: expected)
                     },
+                    onCheckpoint: { checkpoint,expected in
+                        guard let store=state.mediaCheckpointStore else{throw NotesError.unreadable}
+                        try store.save(checkpoint,expected:expected)
+                    },
+                    onClearCheckpoint: { expected in
+                        guard let store=state.mediaCheckpointStore else{throw NotesError.unreadable}
+                        try store.discard(expected:expected)
+                    },
+                    onCleanupWarning: { notice in editorCleanupNotice=(editorCleanupNotice.map{$0+"\n"} ?? "")+notice },
                     onDelete: { edited in
                         guard let original = edited.original else { throw NotesError.missingNote }
                         try state.delete(id: original.id, expected: original)
-                        if let store = state.draftStore, let stored = try? store.read(), stored.id == original.id {
-                            try? store.discard(expected: stored)
-                        }
                         pendingEditorExit = .removedDetail(original.id)
                     })
             }
@@ -237,7 +248,33 @@ private struct NotesList: View {
         }
         .quickLookPreview(previewBinding)
         .overlay {
-            if let draft = recoveredDraft, let requested = requestedEditor {
+            if let checkpoint=recoveredMediaCheckpoint {
+                NotesDecisionCard(title:"Recover unsaved note",
+                    message:"An external file or document scan was interrupted. Your text and previously staged files were preserved. The interrupted item must be selected again.",
+                    confirm:"Resume",cancel:"Later",alternative:"Discard recovery copy",
+                    alternativeAction:{
+                        let requested=requestedEditor
+                        do {
+                            guard let store=state.mediaCheckpointStore else{throw NotesError.unreadable}
+                            try store.discard(expected:checkpoint)
+                            recoveredMediaCheckpoint=nil;requestedEditor=nil
+                            if let requested {openEditor(requested)}
+                        } catch {
+                            recoveredMediaCheckpoint=nil;requestedEditor=nil
+                            draftRecoveryError="The interrupted media recovery copy could not be discarded safely."
+                        }
+                    },
+                    action:{
+                        recoveredMediaCheckpoint=nil;requestedEditor=nil
+                        let draft=checkpoint.draft
+                        route=EditRoute(note:draft.original,folderId:draft.folderId,initialCollectionID:draft.origin,
+                                        draft:draft,previousSavedDraft:checkpoint.previousSavedDraft,
+                                        previousMediaCheckpoint:checkpoint)
+                    },dismiss:{recoveredMediaCheckpoint=nil;requestedEditor=nil})
+            } else if let editorCleanupNotice {
+                NotesDecisionCard(title:"Saved with recovery copy",message:editorCleanupNotice,confirm:"OK",
+                    action:{self.editorCleanupNotice=nil},dismiss:{self.editorCleanupNotice=nil})
+            } else if let draft = recoveredDraft, let requested = requestedEditor {
                 NotesDecisionCard(title: "Saved draft", message: "A private draft is waiting. Resume it, or discard it and open your requested editor.",
                     confirm: "Resume draft", cancel: "Cancel", alternative: "Discard draft and continue",
                     alternativeAction: {
@@ -292,9 +329,13 @@ private struct NotesList: View {
     }
 
     private func openEditor(_ request: EditRoute) {
-        guard route == nil, recoveredDraft == nil else { return }
+        guard route==nil,recoveredDraft==nil,recoveredMediaCheckpoint==nil else{return}
         do {
-            guard let store=state.draftStore, let book=state.book, book.isReadable else { throw NotesError.unreadable }
+            guard let mediaStore=state.mediaCheckpointStore,let store=state.draftStore,
+                  let book=state.book,book.isReadable else{throw NotesError.unreadable}
+            if let checkpoint=try mediaStore.read() {
+                requestedEditor=request;recoveredMediaCheckpoint=checkpoint;return
+            }
             if let saved=try store.read() {
                 if let committed=book.notes.first(where: { $0.id == saved.id }), saved.matchesCommitted(committed) {
                     try store.discard(expected: saved)
@@ -303,7 +344,7 @@ private struct NotesList: View {
                     requestedEditor=request; recoveredDraft=saved
                 }
             } else { beginEditor(request) }
-        } catch { requestedEditor=request;draftRecoveryError="The saved draft could not be read. It has not been replaced. You can open an editor without recovering it; saving a note will not overwrite the damaged draft." }
+        } catch { requestedEditor=request;draftRecoveryError="The saved draft or interrupted-media recovery copy could not be read. It has not been replaced. You can open an editor without recovering it; saving a note will not replace the damaged copy." }
     }
 
     private func beginEditor(_ request: EditRoute) {

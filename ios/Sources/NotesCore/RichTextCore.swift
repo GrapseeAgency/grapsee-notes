@@ -9,6 +9,13 @@ struct RichRun: Codable, Equatable, Hashable {
     let key: String
     let value: String
     var range: NSRange { NSRange(location: start, length: end-start) }
+    static func == (lhs:RichRun,rhs:RichRun)->Bool {
+        lhs.start==rhs.start && lhs.end==rhs.end && lhs.key==rhs.key && Array(lhs.value.utf16)==Array(rhs.value.utf16)
+    }
+    func hash(into hasher:inout Hasher) {
+        hasher.combine(start);hasher.combine(end);hasher.combine(key)
+        for unit in value.utf16 {hasher.combine(unit)}
+    }
 }
 
 struct RichCommand: Equatable, Identifiable {
@@ -38,6 +45,10 @@ let richCommands: [RichCommand] = {
     add("bullet","Bullet list","Paragraph","list","bullet")
     add("numbered","Numbered list","Paragraph","list","numbered")
     add("quote","Quote","Paragraph","quote","true")
+    for level in 1...4 {add("indent-"+String(level),"Indent level "+String(level),"Paragraph","indent",String(level))}
+    add("indent-reset","Reset indentation","Paragraph","indent","")
+    add("code-block","Code block","Paragraph","code-block","true")
+    add("callout","Callout","Paragraph","callout","true")
     add("clear-formatting","Clear formatting","Text style","clear","")
     let shades = [
         ("Slate","e2e8f0 cbd5e1 94a3b8 64748b 475569 334155 1e293b 0f172a"),
@@ -65,9 +76,17 @@ let richCommands: [RichCommand] = {
     return commands
 }()
 
+struct RichTaskLine: Equatable {
+    let checked: Bool
+    let text: String
+    let prefixLength: Int
+    let textRange: NSRange
+    let checkboxRange: NSRange
+}
+
 enum RichTextCore {
-    static let paragraphKeys: Set<String> = ["heading","align","list","quote"]
-    static let booleanKeys: Set<String> = ["bold","italic","underline","strike","quote","code"]
+    static let paragraphKeys: Set<String> = ["heading","align","list","quote","indent","code-block","callout"]
+    static let booleanKeys: Set<String> = ["bold","italic","underline","strike","quote","code","code-block","callout"]
     static let allKeys: Set<String> = booleanKeys.union(paragraphKeys).union(["font","size","color","highlight","link"])
     static let toggleKeys: Set<String> = booleanKeys.union(["heading","list"])
 
@@ -81,16 +100,20 @@ enum RichTextCore {
             guard let n=Int(value), (12...40).contains(n), String(n)==value else { return nil }
             return value
         case "heading": return ["1","2","3","4","5","6"].contains(value) ? value : nil
+        case "indent": return ["1","2","3","4"].contains(value) ? value : nil
         case "align": return ["left","center","right","justify"].contains(value) ? value : nil
         case "list": return value == "ordered" ? "numbered" : (["bullet","numbered"].contains(value) ? value : nil)
         case "color","highlight":
             guard value.range(of: #"^#[0-9A-Fa-f]{6}$"#, options:.regularExpression) != nil else { return nil }
             return value.uppercased()
         case "link":
-            guard value.utf16.count<=2048, let components=URLComponents(string:value),
+            guard value.utf16.count<=2048,
+                  !value.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0) || CharacterSet.whitespacesAndNewlines.contains($0)}),
+                  let components=URLComponents(string:value),
                   let scheme=components.scheme?.lowercased(), ["https","http"].contains(scheme),
                   let host=components.host, !host.isEmpty, components.url != nil,
-                  components.user==nil, components.password==nil else { return nil }
+                  components.user==nil, components.password==nil,
+                  components.port.map({(0...65535).contains($0)}) ?? true else { return nil }
             return value
         default: return nil
         }
@@ -173,7 +196,10 @@ enum RichTextCore {
         return false
     }
     static func styles(at position:Int,body:String,runs:[RichRun])->[String:String] {
-        let point=position>0 ? min(position-1,max(0,body.utf16.count-1)) : 0
+        let source=body as NSString
+        let caret=min(max(0,position),source.length)
+        let startsParagraph=caret>0 && caret<source.length && (source.character(at:caret-1)==10 || source.character(at:caret-1)==13)
+        let point=startsParagraph ? caret : (caret>0 ? min(caret-1,max(0,source.length-1)) : 0)
         var values:[String:String]=[:]
         for run in runs where run.start<=point && point<run.end { values[run.key]=run.value }
         return values
@@ -183,7 +209,32 @@ enum RichTextCore {
     /// Retain untouched spans on both sides; apply actual pending typing styles
     /// to inserted characters. Swift's Character segmentation prevents cutting
     /// a Bengali combining sequence or an emoji surrogate pair.
-    static func replacement(old:String,new:String)->(start:Int,oldEnd:Int,newEnd:Int) {
+    static func replacement(old:String,new:String,preferred:NSRange?=nil)->(start:Int,oldEnd:Int,newEnd:Int) {
+        let rawOld=Array(old.utf16),rawNew=Array(new.utf16)
+        // UIKit's actual selected/replacement range is authoritative when the
+        // unchanged prefix and suffix prove it. This disambiguates repeated
+        // letters that a maximal string-prefix diff cannot identify.
+        func exact(_ range:NSRange)->(Int,Int,Int)? {
+            guard range.location>=0,range.length>=0,range.location<=rawOld.count,
+                  range.length<=rawOld.count-range.location,Range(range,in:old) != nil else{return nil}
+            let inserted=rawNew.count-rawOld.count+range.length
+            guard inserted>=0,range.location<=rawNew.count,inserted<=rawNew.count-range.location,
+                  Range(NSRange(location:range.location,length:inserted),in:new) != nil else{return nil}
+            let end=NSMaxRange(range),newEnd=range.location+inserted
+            guard rawOld.prefix(range.location).elementsEqual(rawNew.prefix(range.location)),
+                  rawOld.dropFirst(end).elementsEqual(rawNew.dropFirst(newEnd)) else{return nil}
+            return(range.location,end,newEnd)
+        }
+        if let preferred {
+            if let found=exact(preferred){return found}
+            if preferred.length==0,rawOld.count>rawNew.count {
+                let removed=rawOld.count-rawNew.count
+                if preferred.location>=removed,
+                   let found=exact(NSRange(location:preferred.location-removed,length:removed)){return found}
+                if preferred.location<=rawOld.count,removed<=rawOld.count-preferred.location,
+                   let found=exact(NSRange(location:preferred.location,length:removed)){return found}
+            }
+        }
         let left=Array(old),right=Array(new)
         var prefix=0
         while prefix<min(left.count,right.count),left[prefix]==right[prefix] {
@@ -205,6 +256,29 @@ enum RichTextCore {
         let change=replacement(old:old,new:new)
         return replaceRange(old:old,new:new,runs:runs,start:change.start,oldEnd:change.oldEnd,newEnd:change.newEnd,typing:typing,inherit:inherit)
     }
+    static func canonicalizeParagraphs(body:String,runs:[RichRun])->[RichRun] {
+        let source=body as NSString
+        guard source.length>0 else{return []}
+        let blockRuns=runs.filter{paragraphKeys.contains($0.key)}
+        guard !blockRuns.isEmpty else{return normalized(runs)}
+        var result=runs.filter{!paragraphKeys.contains($0.key)}
+        var position=0
+        while position<source.length {
+            let paragraph=source.lineRange(for:NSRange(location:position,length:0))
+            let end=NSMaxRange(paragraph)
+            guard end>position else{break}
+            for key in paragraphKeys {
+                let matches=blockRuns.filter{$0.key==key && $0.start<end && $0.end>paragraph.location}
+                    .sorted{$0.start<$1.start}
+                if let chosen=matches.first {
+                    result.append(RichRun(start:paragraph.location,end:end,key:key,value:chosen.value))
+                }
+            }
+            position=end
+        }
+        return normalized(result)
+    }
+
     static func replaceRange(old:String,new:String,runs:[RichRun],start:Int,oldEnd:Int,newEnd:Int,
                              typing:[String:String]=[:],inherit:Bool=true)->[RichRun] {
         let delta=newEnd-oldEnd
@@ -232,10 +306,10 @@ enum RichTextCore {
             let range=clamped(run.range,in:new)
             aligned=apply(aligned,key:run.key,value:run.value,range:range)
         }
-        return aligned
+        return canonicalizeParagraphs(body:new,runs:aligned)
     }
 
-    static func reassembleLines(old:String,runs:[RichRun],rows:[(Int?,String)],typing:[String:String]=[:])->(String,[RichRun]) {
+    static func reassembleLines(old:String,runs:[RichRun],rows:[(Int?,String)],typing:[String:String]=[:],preferred:[Int:NSRange]=[:])->(String,[RichRun]) {
         let originals=old.components(separatedBy:"\n")
         var offsets:[Int]=[];var offset=0
         for line in originals {offsets.append(offset);offset+=line.utf16.count+1}
@@ -251,7 +325,10 @@ enum RichTextCore {
                     let a=max(run.start,oldStart),b=min(run.end,oldEnd)
                     return a<b ? RichRun(start:a-oldStart,end:b-oldStart,key:run.key,value:run.value) : nil
                 }
-                let mapped=remap(old:oldLine,new:newLine,runs:local,typing:typing)
+                let change=replacement(old:oldLine,new:newLine,preferred:preferred[oldIndex])
+                let mapped=Array(oldLine.utf16)==Array(newLine.utf16) ? local :
+                    replaceRange(old:oldLine,new:newLine,runs:local,start:change.start,oldEnd:change.oldEnd,
+                                 newEnd:change.newEnd,typing:typing)
                 next += mapped.map{RichRun(start:start+$0.start,end:start+$0.end,key:$0.key,value:$0.value)}
             } else if !newLine.isEmpty {
                 for (key,value) in typing where !value.isEmpty {
@@ -262,7 +339,7 @@ enum RichTextCore {
             }
             output+=newLine
         }
-        return(output,normalized(next))
+        return(output,canonicalizeParagraphs(body:output,runs:next))
     }
 
     /// Restore previous style runs onto reordered line identities without
@@ -284,11 +361,18 @@ enum RichTextCore {
             newOffset+=lines[oldIndex].utf16.count+1
         }
         let text=order.map{lines[$0]}.joined(separator:"\n")
-        return(text,normalized(result))
+        return(text,canonicalizeParagraphs(body:text,runs:result))
     }
 
-    private static let taskMarker = try! NSRegularExpression(pattern:#"^[ \t]*[-*+] \[[ xX]\](?:[ \t]|$)"#)
-    static func isTaskLine(_ line:String)->Bool {taskMarker.firstMatch(in:line,range:NSRange(location:0,length:line.utf16.count)) != nil}
+    private static let taskMarker=try! NSRegularExpression(pattern:#"^([ \t]*[-*+] \[)([ xX])(\][ \t]?)(.*)$"#)
+    static func parseTaskLine(_ line:String)->RichTaskLine? {
+        let ns=line as NSString
+        guard let match=taskMarker.firstMatch(in:line,range:NSRange(location:0,length:ns.length)) else{return nil}
+        let textRange=match.range(at:4),box=match.range(at:2)
+        return RichTaskLine(checked:ns.substring(with:box) != " ",text:ns.substring(with:textRange),
+                            prefixLength:textRange.location,textRange:textRange,checkboxRange:box)
+    }
+    static func isTaskLine(_ line:String)->Bool {parseTaskLine(line) != nil}
     static func looksLikeLiteralTask(_ line:String)->Bool {
         let withoutEscapes=String(line.drop(while:{$0=="\\"}))
         return isTaskLine(withoutEscapes)
@@ -307,7 +391,6 @@ enum RichTextCore {
     /// Legacy notes are projected for editing only. The original Note remains
     /// byte-for-byte in EditorDraft.original for CAS and no-op saves.
     static func importLegacy(_ body:String,kind:NoteKind)->(body:String,runs:[RichRun],kind:NoteKind) {
-        let task = try! NSRegularExpression(pattern:#"^[ \t]*[-*+] \[[ xX]\](?:[ \t]|$)"#)
         let lines=body.components(separatedBy:"\n")
         let projectedKind:NoteKind = kind == .checklist || lines.contains(where:isTaskLine) ? .checklist : .note
         var result=""
@@ -316,10 +399,10 @@ enum RichTextCore {
             var line=sourceLine
             var block:[String:String]=[:]
             var taskPrefix=""
-            if let match=task.firstMatch(in:line,range:NSRange(location:0,length:line.utf16.count)) {
+            if let parsed=parseTaskLine(line) {
                 let ns=line as NSString
-                taskPrefix=ns.substring(with:match.range)
-                line=ns.substring(from:NSMaxRange(match.range))
+                taskPrefix=ns.substring(to:parsed.prefixLength)
+                line=parsed.text
             } else {
                 if let re=try? NSRegularExpression(pattern:#"^(#{1,6})[ \t]+"#),
                    let match=re.firstMatch(in:line,range:NSRange(location:0,length:line.utf16.count)) {

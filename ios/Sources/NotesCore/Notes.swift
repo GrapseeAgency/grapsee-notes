@@ -175,6 +175,30 @@ struct Note: Codable, Equatable, Identifiable {
     }
 }
 
+
+/// Plain offline projection; only stored, validated URL attributes are
+/// included, never inferred URLs, remote previews or the legacy raw source.
+private func visibleNoteBody(_ note:Note)->String {
+    note.richVersion==1 && note.kind == .checklist ? RichTextCore.checklistVisibleBody(note.body) : note.body
+}
+private func noteLinkTargets(_ note:Note)->[String] {
+    guard note.richVersion==1 else{return []}
+    var seen=Set<Data>()
+    return note.richRuns.compactMap { run in
+        guard run.key=="link",RichTextCore.canonicalValue(key:"link",value:run.value)==run.value,
+              seen.insert(Data(run.value.utf8)).inserted else{return nil}
+        return run.value
+    }
+}
+func searchableNoteText(_ note:Note)->String {
+    ([visibleNoteBody(note)]+noteLinkTargets(note)).joined(separator:"\n")
+}
+func plainShareNoteBody(_ note:Note)->String {
+    let body=visibleNoteBody(note), visible=Data(body.utf8)
+    let additional=noteLinkTargets(note).filter{visible.range(of:Data($0.utf8))==nil}
+    return additional.isEmpty ? body : body+"\n\nLinks:\n"+additional.joined(separator:"\n")
+}
+
 struct NoteFolder: Codable, Equatable, Identifiable {
     let id: String
     let name: String
@@ -373,7 +397,7 @@ struct NotesBook {
         let matchedTags = tags.filter { matches($0.name) }
         let tagIDs = Set(matchedTags.map(\.id))
         let matchedNotes = notes.filter { note in
-            !note.archived && (term.isEmpty || matches(note.title) || matches(note.richVersion==1 && note.kind == .checklist ? RichTextCore.checklistVisibleBody(note.body) : note.body) ||
+            !note.archived && (term.isEmpty || matches(note.title) || matches(searchableNoteText(note)) ||
                                !tagIDs.isDisjoint(with: note.tags))
         }.sorted {
             if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
@@ -590,12 +614,9 @@ struct NotesBook {
         guard var note = notes.first(where: { $0.id == id }) else { throw NotesError.missingNote }
         var lines = note.body.components(separatedBy: "\n")
         guard lines.indices.contains(line) else { throw NotesError.invalidMetadata }
-        let marker = try NSRegularExpression(pattern: #"^[ \t]*[-*+] \[([ xX])\]"#)
         let text = lines[line] as NSString
-        guard let match = marker.firstMatch(in: lines[line], range: NSRange(location: 0, length: text.length)) else {
-            throw NotesError.invalidMetadata
-        }
-        let range = match.range(at: 1)
+        guard let parsed=RichTextCore.parseTaskLine(lines[line]) else {throw NotesError.invalidMetadata}
+        let range=parsed.checkboxRange
         lines[line] = text.replacingCharacters(in: range, with: text.substring(with: range) == " " ? "x" : " ")
         note.body = lines.joined(separator: "\n"); note.updatedAt = now
         try commit(notes.map { $0.id == id ? note : $0 })

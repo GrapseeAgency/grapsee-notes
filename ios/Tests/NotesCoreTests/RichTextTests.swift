@@ -4,11 +4,11 @@ import XCTest
 
 final class RichTextTests: XCTestCase {
     func testCommonCommandRegistryContainsActualDistinctStyles() {
-        XCTAssertEqual(richCommands.count,260)
-        XCTAssertEqual(Set(richCommands.map(\.id)).count,260)
+        XCTAssertEqual(richCommands.count,267)
+        XCTAssertEqual(Set(richCommands.map(\.id)).count,267)
         XCTAssertEqual(richCommands.filter{$0.key=="color"}.count,104)
         XCTAssertEqual(richCommands.filter{$0.key=="highlight"}.count,104)
-        for command in richCommands where command.key != "clear" {
+        for command in richCommands where !command.value.isEmpty {
             XCTAssertEqual(RichTextCore.canonicalValue(key:command.key,value:command.value),command.value)
         }
         XCTAssertEqual(richCommands.first(where:{$0.id=="color-e2e8f0"})?.label,"Slate 200")

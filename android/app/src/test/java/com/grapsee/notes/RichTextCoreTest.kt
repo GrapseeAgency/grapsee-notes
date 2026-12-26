@@ -12,22 +12,26 @@ class RichTextCoreTest {
     private fun book()=Notebook(temp.root.toPath().resolve("notes.json"))
 
     @Test fun eachCatalogCommandProducesRealStyleOrClearsIt(){
-        assertTrue(richCommands.size>=200)
+        assertEquals(267,richCommands.size)
         assertEquals(richCommands.size,richCommands.map{it.id}.distinct().size)
         richCommands.forEach{command->
             val old="Literal ** text"
-            val initial=if(command.key=="clear")listOf(RichRun(0,old.length,"bold","true"))else emptyList()
+            val initial=when(command.id){
+                "clear-formatting"->listOf(RichRun(0,old.length,"bold","true"))
+                "indent-reset"->listOf(RichRun(0,old.length,"indent","3"))
+                else->emptyList()
+            }
             val result=applyRichCommandCore(old,initial,emptyMap(),command.id,0,old.length)!!
             assertEquals(command.id,old,result.text)
             assertTrue(command.id,validRichRuns(result.text,result.runs))
-            if(command.key=="clear")assertTrue(result.runs.isEmpty())
+            if(command.key=="clear"||command.id=="indent-reset")assertTrue(result.runs.isEmpty())
             else assertTrue(command.id,result.runs.any{it.key==command.key&&it.value==command.value})
         }
     }
 
     @Test fun slashCommitIsOneActualPlainTextChangeAndTypingStyle(){
         val phrase="Hello /bold"
-        val result=applyRichCommandCore(phrase,emptyList(),emptyMap(),"bold",phrase.length,phrase.length,6,phrase.length)!!
+        val result=applyRichCommandCore(phrase,emptyList(),emptyMap(),"bold",phrase.length,phrase.length,6,phrase.length,"/bold")!!
         assertEquals("Hello ",result.text)
         assertEquals(6,result.selectionStart)
         assertEquals("true",result.pending["bold"])
@@ -35,7 +39,116 @@ class RichTextCoreTest {
         assertEquals("Hello বাংলা",insertion.text)
         assertEquals(listOf(RichRun(6,insertion.text.length,"bold","true")),insertion.runs)
         // Slash remains literal unless command is selected.
-        assertNull(applyRichCommandCore(phrase,emptyList(),emptyMap(),"unknown",0,0,6,phrase.length))
+        assertNull(applyRichCommandCore(phrase,emptyList(),emptyMap(),"unknown",0,0,6,phrase.length,"/bold"))
+    }
+
+    @Test fun exactNativeReplacementDisambiguatesRepeatedCharacters(){
+        val old="aaaa";val styled=listOf(RichRun(2,4,"bold","true"))
+        val insert=replaceRichText(old,"aaaaa",styled,editStart=1,editEnd=1)
+        assertEquals(listOf(RichRun(3,5,"bold","true")),insert.runs)
+        val remove=replaceRichText(old,"aaa",styled,editStart=0,editEnd=1)
+        assertEquals(listOf(RichRun(1,3,"bold","true")),remove.runs)
+        val replace=replaceRichText("aabb","aacc",listOf(RichRun(2,4,"italic","true")),editStart=2,editEnd=4)
+        assertEquals(listOf(RichRun(2,4,"italic","true")),replace.runs)
+        val unproven=replaceRichText("abcd","abXcd",listOf(RichRun(2,4,"italic","true")),editStart=0,editEnd=0)
+        assertEquals(listOf(RichRun(3,5,"italic","true")),unproven.runs)
+    }
+
+    @Test fun slashCommandsCannotConsumeMissingOrStaleTokens(){
+        val text="A /italic rest"
+        val a=2;val b=9
+        assertNull(applyRichCommandCore(text,emptyList(),emptyMap(),"bold",b,b,a,b,"/bold"))
+        assertNull(applyRichCommandCore(text,emptyList(),emptyMap(),"bold",b,b,a,b))
+        assertNull(consumeRichSlashCore(text,emptyList(),a,b,"/bold"))
+        assertNull(consumeRichSlashCore(text,emptyList(),a,b+1,"/italic"))
+        val consumed=consumeRichSlashCore(text,emptyList(),a,b,"/italic")!!
+        assertEquals("A  rest",consumed.text)
+        assertEquals(a,consumed.selectionStart)
+        val formatted=applyRichCommandCore(text,emptyList(),emptyMap(),"italic",b,b,a,b,"/italic")!!
+        assertEquals(consumed.text,formatted.text)
+        assertEquals("true",formatted.pending["italic"])
+    }
+
+    @Test fun paragraphStyleCommandsKeepDistinctKeysAndClearOnlySelectedBlock(){
+        val body="First\nSecond"
+        val list=applyRichCommandCore(body,emptyList(),emptyMap(),"numbered",0,5)!!
+        val quote=applyRichCommandCore(body,list.runs,emptyMap(),"quote",2,2)!!
+        assertTrue(quote.runs.contains(RichRun(0,6,"list","numbered")))
+        assertTrue(quote.runs.contains(RichRun(0,6,"quote","true")))
+        val second=applyRichCommandCore(body,quote.runs,emptyMap(),"align-center",6,12)!!
+        val clear=applyRichCommandCore(body,second.runs,emptyMap(),"clear-formatting",1,4)!!
+        assertEquals(listOf(RichRun(6,12,"align","center")),clear.runs)
+    }
+
+    @Test fun parameterizedLinksAreSafeActualPayloadsAndPersistWithoutMarkup(){
+        val url="https://example.org/path?q=notes#reading"
+        assertTrue(validRichLink(url));assertTrue(validRichLink("HTTP://example.org:8080"))
+        val rejected=listOf("javascript:alert(1)","file:///tmp/a","https://","https://user:pass@example.org",
+            "https://example.org:65536","https://example.org/a b","https://example.org/\n","https://example.org/"+ "x".repeat(2048))
+        rejected.forEach{assertFalse(it.take(100),validRichLink(it))}
+        val before="Selected text"
+        val linked=applyRichLinkCore(before,emptyList(),emptyMap(),url,0,8)!!
+        assertEquals(before,linked.text)
+        assertEquals(listOf(RichRun(0,8,"link",url)),linked.runs)
+        assertNull(applyRichLinkCore(before,emptyList(),emptyMap(),"javascript:alert(1)",0,8))
+        val n=book()
+        val saved=n.commitDraft(n.snapshot(),Draft(null,"Link",linked.text,runs=linked.runs))
+        val reopened=n.snapshot().notes.single()
+        assertEquals(linked.runs,reopened.runs)
+        assertEquals(before,visibleNoteBody(reopened))
+        val removed=applyRichLinkCore(reopened.body,reopened.runs,emptyMap(),null,4,4)!!
+        assertEquals(before,removed.text);assertTrue(removed.runs.isEmpty())
+        val clear=applyRichCommandCore(before,saved.notes.single().runs,emptyMap(),"clear-formatting",0,before.length)!!
+        assertTrue(clear.runs.isEmpty())
+    }
+
+    @Test fun linkedTargetsAreSearchableAndDeliberateSharingPreservesOnlyHiddenTargets(){
+        val n=book()
+        val first="https://example.org"
+        val second="https://second.example/path"
+        val body="Open and More "+second
+        val runs=listOf(RichRun(0,4,"link",first),RichRun(9,13,"link",first),
+            RichRun(body.indexOf(second),body.length,"link",second))
+        val saved=n.commitDraft(n.snapshot(),Draft(null,"Links",body,runs=runs))
+        val note=saved.notes.single()
+        assertEquals(body,visibleNoteBody(note))
+        assertEquals(body+"\n\nLinks:\n"+first,plainShareNoteBody(note))
+        assertEquals(body+"\n"+first+"\n"+second,searchableNoteText(note))
+        assertEquals(listOf(note),searchNotebook(saved,"example.org").notes)
+        assertEquals(listOf(note),searchNotes(saved.notes,"example.org"))
+    }
+
+    @Test fun slashLinkInsertsVisibleURLAtomicallyAndDoesNotExtendNextTyping(){
+        val url="https://example.org"
+        val body="See /link"
+        assertNull(applyRichLinkCore(body,emptyList(),emptyMap(),url,body.length,body.length,4,body.length,"/other"))
+        val link=applyRichLinkCore(body,emptyList(),emptyMap(),url,body.length,body.length,4,body.length,"/link")!!
+        assertEquals("See "+url,link.text)
+        assertEquals(listOf(RichRun(4,link.text.length,"link",url)),link.runs)
+        assertEquals(link.text.length,link.selectionStart)
+        val next=replaceRichText(link.text,link.text+" after",link.runs,link.pending,editStart=link.text.length,editEnd=link.text.length)
+        assertEquals(listOf(RichRun(4,link.text.length,"link",url)),next.runs)
+        val unlinked=applyRichLinkCore(link.text,link.runs,emptyMap(),null,link.text.length,link.text.length)!!
+        assertEquals(link.text,unlinked.text);assertTrue(unlinked.runs.isEmpty())
+    }
+
+    @Test fun paragraphIndentAndCodeBlockAreIndependentDurableStylesWithRealReset(){
+        val body="Code paragraph\nOther"
+        val end=body.indexOf('\n')+1
+        val indented=applyRichCommandCore(body,emptyList(),emptyMap(),"indent-3",2,2)!!
+        assertEquals(listOf(RichRun(0,end,"indent","3")),indented.runs)
+        val block=applyRichCommandCore(body,indented.runs,emptyMap(),"code-block",0,4)!!
+        assertTrue(block.runs.contains(RichRun(0,end,"code-block","true")))
+        assertTrue(block.runs.contains(RichRun(0,end,"indent","3")))
+        val n=book();n.commitDraft(n.snapshot(),Draft(null,"Code",body,runs=block.runs))
+        assertEquals(block.runs,n.snapshot().notes.single().runs)
+        val reset=applyRichCommandCore(body,block.runs,emptyMap(),"indent-reset",2,3)!!
+        assertEquals(listOf(RichRun(0,end,"code-block","true")),reset.runs)
+        val toggled=applyRichCommandCore(body,reset.runs,emptyMap(),"code-block",1,1)!!
+        assertTrue(toggled.runs.isEmpty())
+        assertFalse(validRichRuns(body,listOf(RichRun(0,end,"indent","0"))))
+        assertFalse(validRichRuns(body,listOf(RichRun(0,end,"indent","05"))))
+        assertFalse(validRichRuns(body,listOf(RichRun(0,end,"code-block","false"))))
     }
 
     @Test fun overlappingStylesAndEditsPreserveUnicodeBoundaries(){
@@ -268,6 +381,290 @@ class RichTextCoreTest {
         assertEquals(literal,draftChecklistIntro(changed.text))
         assertEquals(listOf("Real"),draftChecklistLines(changed.text).map{it.second.text})
         assertEquals(1,checklistProseOffset(changed.text.substringBefore('\n')))
+    }
+
+    @Test fun mixedChecklistProseAndTaskWhitespaceSurviveEditingAndToggle(){
+        val body="Intro\n- [ ]   One\nMiddle\n- [x] Two"
+        assertEquals("  One",checklistTask("- [ ]   One")!!.text)
+        assertEquals(6,checklistTaskTextOffset("- [ ]   One"))
+        val start=body.indexOf("One")
+        val styled=listOf(RichRun(start,start+3,"bold","true"))
+        val changed=changeRichChecklistIntro(body,styled,"Intro\nChanged",emptyMap(),editStart=6,editEnd=12)
+        assertEquals("Intro\n- [ ]   One\nChanged\n- [x] Two",changed.text)
+        assertEquals("Intro\nChanged",draftChecklistIntro(changed.text))
+        assertTrue(changed.runs.contains(RichRun(changed.text.indexOf("One"),changed.text.indexOf("One")+3,"bold","true")))
+        val newline=changeRichChecklistIntro(changed.text,changed.runs,"Intro\nChanged\n",emptyMap())
+        assertEquals("Intro\nChanged\n",draftChecklistIntro(newline.text))
+        assertEquals(listOf("  One","Two"),draftChecklistLines(newline.text).map{it.second.text})
+        val n=book();val d=Draft(null,"Checklist",newline.text,checklist=true,runs=newline.runs)
+        val saved=n.commitDraft(n.snapshot(),d)
+        val checked=n.toggleChecklist(saved,d.draftId,1).notes.single()
+        assertEquals("  One",draftChecklistLines(checked.body).first().second.text)
+        assertTrue(draftChecklistLines(checked.body).first().second.checked)
+    }
+
+    @Test fun migratedUnsavedV1DraftPreservesItsRawSourceAcrossRecoveryAndSave(){
+        val n=book();val path=temp.root.toPath().resolve("draft.json");val store=DraftFileStore(path)
+        val raw="## ambiguous heading?\n**literal or bold?**"
+        val legacy=Draft(null,"Recovered",raw,richVersion=null)
+        store.write(legacy)
+        val file=JSONObject(String(Files.readAllBytes(path))).put("version",1)
+        listOf("richVersion","runs","initialRichBody","initialRuns").forEach{file.remove(it)}
+        Files.write(path,file.toString().toByteArray())
+        val projected=richEditorDraft(store.load()!!)
+        assertEquals(raw,projected.legacyTextSource)
+        assertEquals("ambiguous heading?\nliteral or bold?",projected.body)
+        store.write(projected)
+        assertEquals(raw,store.load()!!.legacyTextSource)
+        val saved=n.commitDraft(n.snapshot(),store.load()!!)
+        assertEquals(raw,saved.notes.single().legacyTextSource)
+        assertEquals(raw,n.snapshot().notes.single().legacyTextSource)
+    }
+
+    @Test fun nativeMediaHandoffKeepsExactUnsavedDraftAndRejectsStaleResults(){
+        val n=book()
+        val path=temp.root.toPath().resolve("handoff-editor-draft.json")
+        val handoff=DraftFileStore(path)
+        val explicit=DraftFileStore(temp.root.toPath().resolve("saved-editor-draft.json"))
+        val body="Title paragraph\n- [ ] A task"
+        val original=Draft(null,"Unsaved",body,checklist=true,runs=listOf(RichRun(0,5,"bold","true")),favorite=true,artIndex=8)
+        val token=MediaHandoffTicket(java.util.UUID.randomUUID().toString(),original.draftId,"picker",3,5)
+        handoff.write(original,token)
+        assertEquals(token,MediaHandoffTicket.decode(token.encode()))
+        assertEquals(MediaHandoffRecord(original,token),handoff.loadHandoff())
+        assertNull(explicit.load());assertTrue(n.snapshot().notes.isEmpty())
+        val stale=token.copy(token=java.util.UUID.randomUUID().toString())
+        val actual=NoteAttachment("media-id","Real.pdf","application/pdf",100,"content://real/document/1")
+        assertNull(mergeHandoffAttachment(handoff.loadHandoff()!!,stale,actual))
+        assertNull(mergeHandoffAttachment(handoff.loadHandoff()!!,token.copy(kind="scan"),actual))
+        handoff.removeHandoff(stale)
+        assertEquals(original,handoff.loadHandoff()!!.draft)
+        val merged=mergeHandoffAttachment(handoff.loadHandoff()!!,token,actual)!!
+        assertEquals(original.copy(attachments=listOf(actual)),merged)
+        handoff.write(merged,token)
+        assertEquals(merged,handoff.loadHandoff()!!.draft)
+        assertEquals(merged,mergeHandoffAttachment(handoff.loadHandoff()!!,token,actual))
+        // Explicit Save Draft remains independent; cleanup cannot remove it.
+        explicit.write(merged)
+        handoff.removeHandoff(token)
+        assertNull(handoff.loadHandoff());assertEquals(merged,explicit.load())
+        assertTrue(n.snapshot().notes.isEmpty())
+    }
+
+    @Test fun nativeMediaCancelRestoresDraftWithoutCreatingNoteOrExplicitCheckpoint(){
+        val n=book();val path=temp.root.toPath().resolve("handoff-editor-draft.json")
+        val handoff=DraftFileStore(path)
+        val draft=Draft(null,"Writing","বাংলা 🌙",runs=listOf(RichRun(0,5,"italic","true")))
+        val token=MediaHandoffTicket(java.util.UUID.randomUUID().toString(),draft.draftId,"scan")
+        // A complete grapheme-safe style run from real text.
+        val legal=richSelectionBounds(draft.body,0,5)
+        val valid=draft.copy(runs=listOf(RichRun(legal.first,legal.second,"italic","true")))
+        handoff.write(valid,token)
+        assertEquals(valid,mergeHandoffAttachment(handoff.loadHandoff()!!,token,null))
+        handoff.removeHandoff(token)
+        assertNull(handoff.loadHandoff())
+        assertTrue(n.snapshot().notes.isEmpty())
+    }
+
+    @Test fun malformedDraftBytesAndCoercedFieldsFailClosedInsteadOfChangingUserText(){
+        val path=temp.root.toPath().resolve("draft.json");val store=DraftFileStore(path)
+        store.write(Draft(null,"Title","body"))
+        val good=Files.readAllBytes(path)
+        val bodyOffset=String(good,Charsets.UTF_8).indexOf("\"body\"")
+        assertTrue(bodyOffset>=0)
+        // Corrupt known ASCII JSON key without changing the surrounding JSON
+        // structure. A replacement decoder would accept the invalid bytes.
+        val bad=good.copyOf();bad[bodyOffset+1]=0xC0.toByte()
+        Files.write(path,bad)
+        assertThrows(java.nio.charset.CharacterCodingException::class.java){store.load()}
+        assertArrayEquals(bad,Files.readAllBytes(path))
+        val trailing=good+" trailing".toByteArray()
+        Files.write(path,trailing)
+        assertThrows(InvalidNotebook::class.java){store.load()}
+        assertArrayEquals(trailing,Files.readAllBytes(path))
+        val coerced=JSONObject(String(good,Charsets.UTF_8)).put("body",123).toString().toByteArray()
+        Files.write(path,coerced)
+        assertThrows(InvalidNotebook::class.java){store.load()}
+        assertArrayEquals(coerced,Files.readAllBytes(path))
+    }
+
+    @Test fun exactSavedDraftCasProtectsSameIdentityDifferentNewerContent(){
+        val path=temp.root.toPath().resolve("draft.json")
+        val a=DraftFileStore(path);val b=DraftFileStore(path)
+        val initial=Draft(null,"Title","Original")
+        a.writeExpected(null,initial)
+        val digest=a.explicitFingerprint(initial)
+        val newer=initial.copy(body="Newer text",modified=initial.modified+1)
+        b.writeExpected(initial,newer)
+        val bytes=Files.readAllBytes(path)
+        assertNotEquals(digest,b.explicitFingerprint(newer))
+        assertThrows(DraftCheckpointChanged::class.java){a.explicitFingerprint(initial)}
+        assertThrows(DraftCheckpointChanged::class.java){a.writeExpected(initial,initial.copy(body="Stale text"))}
+        assertThrows(DraftCheckpointChanged::class.java){a.removeExpected(initial)}
+        assertThrows(DraftCheckpointChanged::class.java){a.discardUnreadableExpected()}
+        assertArrayEquals(bytes,Files.readAllBytes(path))
+        assertEquals(newer,b.load())
+        b.removeExpected(newer)
+        assertNull(a.load())
+    }
+
+    @Test fun sameTicketHandoffCasAndDurableGrantCheckProtectNewerAttachment(){
+        val path=temp.root.toPath().resolve("handoff.json")
+        val a=DraftFileStore(path);val b=DraftFileStore(path)
+        val explicit=DraftFileStore(temp.root.toPath().resolve("explicit.json"))
+        val draft=Draft(null,"Draft","Body")
+        val ticket=MediaHandoffTicket(java.util.UUID.randomUUID().toString(),draft.draftId,"picker")
+        val record=MediaHandoffRecord(draft,ticket)
+        a.writeHandoffExpected(null,record)
+        val attachment=NoteAttachment("media","Real.pdf","application/pdf",10,"content://real/doc")
+        val current=record.copy(draft=draft.copy(attachments=listOf(attachment)))
+        b.writeHandoffExpected(record,current)
+        val bytes=Files.readAllBytes(path)
+        assertThrows(DraftCheckpointChanged::class.java){a.writeHandoffExpected(record,record)}
+        assertThrows(DraftCheckpointChanged::class.java){a.removeHandoffExpected(record)}
+        assertArrayEquals(bytes,Files.readAllBytes(path))
+        var released=false
+        assertFalse(explicit.releaseIfUnreferenced(b,attachment.uri){released=true})
+        assertFalse(released)
+        explicit.writeExpected(null,current.draft)
+        b.removeHandoffExpected(current)
+        assertFalse(explicit.releaseIfUnreferenced(b,attachment.uri){released=true})
+        assertFalse(released)
+        explicit.removeExpected(current.draft)
+        assertTrue(explicit.releaseIfUnreferenced(b,attachment.uri){released=true})
+        assertTrue(released)
+    }
+
+    @Test fun sameDraftIdWithDifferentTextIsNotAnIdempotentCommit(){
+        val n=book()
+        val initial=n.snapshot()
+        val old=Draft(null,"Title","First text")
+        val committed=n.commitDraft(initial,old)
+        assertTrue(committedDraftMatches(committed.notes.single(),old))
+        val newer=old.copy(body="Newer unsaved text")
+        assertFalse(committedDraftMatches(committed.notes.single(),newer))
+        assertThrows(NotebookChanged::class.java){n.commitDraft(committed,newer)}
+        assertEquals(committed,n.snapshot())
+        assertEquals(committed,n.commitDraft(initial,old))
+    }
+
+    @Test fun liveMediaReferenceGuardProtectsNewlyClaimedAndOtherActiveOwners(){
+        val guard=LiveAttachmentReferenceGuard()
+        val first=Any();val second=Any();val uri="content://documents/shared"
+        var claims=0;var releases=0
+        guard.claim(first,uri){claims++}
+        assertEquals(1,claims)
+        assertFalse(guard.releaseIfUnreferenced(uri){releases++})
+        guard.publish(second,setOf(uri))
+        guard.publish(first,emptySet())
+        assertFalse(guard.releaseIfUnreferenced(uri){releases++})
+        guard.forget(second)
+        assertTrue(guard.releaseIfUnreferenced(uri){releases++})
+        assertEquals(1,releases)
+        guard.claim(first,uri){claims++}
+        assertFalse(guard.releaseIfUnreferenced(uri){releases++})
+        guard.forget(first)
+        assertTrue(guard.releaseIfUnreferenced(uri){releases++})
+        assertEquals(2,releases)
+    }
+
+    @Test fun liveExistingNoteAttachmentAndUndoHistoryProtectAfterOtherWindowUnlinks(){
+        val n=book()
+        val attachment=NoteAttachment("attached","File.pdf","application/pdf",20,"content://documents/existing")
+        val saved=n.commitDraft(n.snapshot(),Draft(null,"Note","Text",attachments=listOf(attachment)))
+        val note=saved.notes.single()
+        // This is an existing persisted attachment, not a new picker claim.
+        val active=Draft(note,note.title,note.body)
+        val guard=LiveAttachmentReferenceGuard();val editor=Any()
+        guard.publish(editor,liveEditorAttachmentUris(active,emptyList(),emptyList()))
+        val changed=n.removeAttachment(saved,note.id,attachment.id)
+        assertTrue(changed.notes.single().attachments.isEmpty())
+        var released=false
+        assertFalse(guard.releaseIfUnreferenced(attachment.uri){released=true})
+        val unlinked=active.copy(attachments=emptyList())
+        guard.publish(editor,liveEditorAttachmentUris(unlinked,listOf(active),emptyList()))
+        assertFalse(guard.releaseIfUnreferenced(attachment.uri){released=true})
+        guard.publish(editor,liveEditorAttachmentUris(unlinked,emptyList(),listOf(active)))
+        assertFalse(guard.releaseIfUnreferenced(attachment.uri){released=true})
+        assertFalse(released)
+        guard.publish(editor,liveEditorAttachmentUris(null,emptyList(),emptyList()))
+        assertTrue(guard.releaseIfUnreferenced(attachment.uri){released=true})
+        assertTrue(released)
+    }
+
+    @Test fun sharedCalloutIsAnActualPersistedIndependentParagraphStyle(){
+        val body="A useful callout\nOther"
+        val end=body.indexOf('\n')+1
+        val callout=applyRichCommandCore(body,emptyList(),emptyMap(),"callout",2,2)!!
+        assertEquals(body,callout.text)
+        assertEquals(listOf(RichRun(0,end,"callout","true")),callout.runs)
+        val n=book()
+        n.commitDraft(n.snapshot(),Draft(null,"Callout",body,runs=callout.runs))
+        assertEquals(callout.runs,n.snapshot().notes.single().runs)
+        val toggled=applyRichCommandCore(body,callout.runs,emptyMap(),"callout",0,3)!!
+        assertTrue(toggled.runs.isEmpty())
+        val cleared=applyRichCommandCore(body,callout.runs,emptyMap(),"clear-formatting",0,3)!!
+        assertTrue(cleared.runs.isEmpty())
+        assertFalse(validRichRuns(body,listOf(RichRun(0,end,"callout","false"))))
+    }
+
+    @Test fun exactNativeEnterContinuesAndEmptyListOrQuoteExitsDurably(){
+        val body="Item"
+        val runs=listOf(RichRun(0,4,"list","bullet"),RichRun(0,4,"quote","true"))
+        val continued=replaceRichWritingText(body,"Item\n",runs,emptyMap(),4,4,5,5)
+        assertFalse(continued.intercepted)
+        assertEquals("Item\n",continued.text)
+        assertEquals("bullet",continued.pending["list"])
+        assertEquals("true",continued.pending["quote"])
+        val exit=replaceRichWritingText(continued.text,"Item\n\n",continued.runs,continued.pending,5,5,6,6)
+        assertTrue(exit.intercepted);assertEquals("Item\n",exit.text)
+        assertEquals(5,exit.selectionStart)
+        assertEquals("",exit.pending["list"]);assertEquals("",exit.pending["quote"])
+        assertTrue(exit.runs.all{it.end==4})
+        // Opening a saved note resets pending typing state. The plain new
+        // paragraph must remain plain rather than inherit previous marker.
+        val reopened=replaceRichWritingText(exit.text,"Item\nPlain",exit.runs,emptyMap(),5,5,10,10)
+        assertEquals("Item\nPlain",reopened.text)
+        assertTrue(reopened.runs.all{it.end==4})
+        val backspace=replaceRichWritingText(continued.text,"Item",continued.runs,continued.pending,4,5,4,4)
+        assertTrue(backspace.intercepted);assertEquals("Item\n",backspace.text)
+        assertEquals(5,backspace.selectionStart)
+        val pasted=replaceRichWritingText(body,"Item\n\n",runs,emptyMap(),4,4,6,6)
+        assertFalse(pasted.intercepted);assertEquals("Item\n\n",pasted.text)
+        val unproven=replaceRichWritingText(continued.text,"Item\n\n",continued.runs,continued.pending)
+        assertFalse(unproven.intercepted)
+    }
+
+    @Test fun structuralSlashActionsRemoveExactTokenAndKeepActualTaskAndProse(){
+        val original="Intro /checklist"
+        assertNull(convertRichWritingToChecklist(original,emptyList(),6,original.length,"/other"))
+        val converted=convertRichWritingToChecklist(original,emptyList(),6,original.length,"/checklist")!!
+        assertEquals("Intro \n- [ ] ",converted.text)
+        assertEquals("Intro ",draftChecklistIntro(converted.text))
+        assertEquals(1,draftChecklistLines(converted.text).size)
+        val body="- [ ] First /paragraph\n- [x] Second"
+        val slash=body.indexOf('/')
+        val slashEnd=body.indexOf('\n')
+        assertNull(insertRichChecklistParagraphAfter(body,emptyList(),1,slash,slashEnd,"/paragraph"))
+        val added=insertRichChecklistParagraphAfter(body,emptyList(),0,slash,slashEnd,"/paragraph")!!
+        assertEquals("- [ ] First \n\n- [x] Second",added.text)
+        assertEquals(listOf("First ","Second"),draftChecklistLines(added.text).map{it.second.text})
+        assertEquals(added.text.indexOf("\n\n")+1,added.selectionStart)
+        assertNull(insertRichChecklistParagraphAfter(body,emptyList(),0,slash,slashEnd,"/stale"))
+    }
+
+    @Test fun slashParagraphOnNewEmptyTaskCreatesProseWithoutPhantomTask(){
+        val body="- [ ] /insert-paragraph"
+        val result=insertRichChecklistParagraphAfter(body,emptyList(),0,6,body.length,"/insert-paragraph")!!
+        assertEquals("",result.text);assertEquals(0,result.selectionStart)
+        assertTrue(draftChecklistLines(result.text).isEmpty())
+        val mixed="Intro\n- [ ] /insert-paragraph\n- [ ] Real"
+        val start=mixed.indexOf('/')
+        val end=mixed.indexOf('\n',start)
+        val next=insertRichChecklistParagraphAfter(mixed,emptyList(),1,start,end,"/insert-paragraph")!!
+        assertEquals("Intro\n\n- [ ] Real",next.text)
+        assertEquals(6,next.selectionStart)
+        assertEquals(listOf("Real"),draftChecklistLines(next.text).map{it.second.text})
     }
 
     @Test fun invalidRunsRejectedWithoutReplacingNotebook(){

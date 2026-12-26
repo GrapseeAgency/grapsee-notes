@@ -3,6 +3,7 @@ package com.grapsee.notes
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import java.net.URI
 import java.util.regex.Pattern
 
 /** Ranges are UTF-16, half-open, relative to the stored plain body. */
@@ -10,16 +11,29 @@ data class RichRun(val start:Int,val end:Int,val key:String,val value:String)
 data class RichCommand(val id:String,val label:String,val category:String,val key:String,val value:String)
 data class RichText(val text:String,val runs:List<RichRun>)
 data class RichCommandResult(val text:String,val runs:List<RichRun>,val pending:Map<String,String>,val selectionStart:Int,val selectionEnd:Int)
+data class RichWritingChange(val text:String,val runs:List<RichRun>,val pending:Map<String,String>,val selectionStart:Int,val selectionEnd:Int,val intercepted:Boolean=false)
 
 private val inlineToggles=setOf("bold","italic","underline","strike","code")
-val richParagraphKeys=setOf("heading","align","list","quote")
-private val allKeys=inlineToggles+richParagraphKeys+setOf("font","size","color","highlight")
+val richParagraphKeys=setOf("heading","align","list","quote","indent","code-block","callout")
+private val allKeys=inlineToggles+richParagraphKeys+setOf("font","size","color","highlight","link")
 private val colorPattern=Regex("^#[0-9A-Fa-f]{6}$")
+/** User-entered HTTP(S) links only. Validation is purely local: no DNS,
+ * fetch, preview, credentials, or automatic URL opening. */
+fun validRichLink(url:String):Boolean{
+    if(url.length !in 1..2048||url.any{Character.isISOControl(it)||it.isWhitespace()||Character.isSpaceChar(it)})return false
+    return runCatching{
+        val uri=URI(url)
+        (uri.scheme.equals("http",true)||uri.scheme.equals("https",true))&&!uri.isOpaque&&
+            !uri.host.isNullOrBlank()&&uri.rawUserInfo==null&&uri.port in -1..65535
+    }.getOrDefault(false)
+}
 private fun validStyle(key:String,value:String):Boolean=when(key){
-    in inlineToggles,"quote"->value=="true"
+    in inlineToggles,"quote","code-block","callout"->value=="true"
     "font"->value in setOf("sans","serif","mono","cursive")
     "size"->value.toIntOrNull()?.let{it in 12..40&&it.toString()==value}==true
     "heading"->value.toIntOrNull()?.let{it in 1..6&&it.toString()==value}==true
+    "indent"->value.toIntOrNull()?.let{it in 1..4&&it.toString()==value}==true
+    "link"->validRichLink(value)
     "align"->value in setOf("left","center","right","justify")
     "list"->value in setOf("bullet","numbered")
     "color","highlight"->colorPattern.matches(value)
@@ -53,6 +67,10 @@ val richCommands:List<RichCommand> = buildList {
     add(RichCommand("bullet","Bullet list","Paragraph","list","bullet"))
     add(RichCommand("numbered","Numbered list","Paragraph","list","numbered"))
     add(RichCommand("quote","Quote","Paragraph","quote","true"))
+    (1..4).forEach{add(RichCommand("indent-"+it,"Indent level "+it,"Paragraph","indent",it.toString()))}
+    add(RichCommand("indent-reset","Reset indentation","Paragraph","indent",""))
+    add(RichCommand("code-block","Code block","Paragraph","code-block","true"))
+    add(RichCommand("callout","Callout","Paragraph","callout","true"))
     add(RichCommand("clear-formatting","Clear formatting","Text style","clear",""))
     shades.forEach{(hue,values)->values.split(' ').forEachIndexed{i,hex->
         val value="#"+hex.uppercase(Locale.ROOT)
@@ -159,6 +177,11 @@ private fun paragraphBounds(text:String,start:Int,end:Int):Pair<Int,Int>{
     val stop=text.indexOf('\n',last).let{if(it<0)text.length else it+1}
     return first to stop
 }
+private fun paragraphStylesAt(text:String,runs:List<RichRun>,caret:Int):Map<String,String>{
+    val (left,right)=paragraphBounds(text,caret,caret)
+    return if(left==right)richStylesAt(text,runs,caret).filterKeys{it in richParagraphKeys}
+        else runs.filter{it.key in richParagraphKeys&&it.start<right&&it.end>left}.associate{it.key to it.value}
+}
 private fun whollyStyled(runs:List<RichRun>,a:Int,b:Int,key:String,value:String):Boolean{
     var cursor=a
     runs.filter{it.key==key&&it.value==value&&it.end>a&&it.start<b}.sortedBy{it.start}.forEach{r->
@@ -167,18 +190,34 @@ private fun whollyStyled(runs:List<RichRun>,a:Int,b:Int,key:String,value:String)
     return cursor>=b
 }
 
-/** Remap a real text replacement. Unchanged prefix/suffix runs survive;
- * inserted content inherits caret style plus explicitly selected typing marks. */
-fun replaceRichText(old:String,new:String,runs:List<RichRun>,pending:Map<String,String> = emptyMap()):RichText{
+/** Exact native replacement range where it can be proven from both old
+ * and new text, otherwise a safe common-prefix/suffix fallback. */
+internal data class RichReplacement(val oldStart:Int,val oldEnd:Int,val newEnd:Int)
+internal fun resolveRichReplacement(old:String,new:String,editStart:Int?=null,editEnd:Int?=null):RichReplacement{
+    if(editStart!=null&&editEnd!=null&&editStart in 0..old.length&&editEnd in editStart..old.length){
+        val newEnd=new.length-(old.length-editEnd)
+        if(newEnd>=editStart&&new.regionMatches(0,old,0,editStart)&&
+            new.regionMatches(newEnd,old,editEnd,old.length-editEnd))
+            return RichReplacement(editStart,editEnd,newEnd)
+    }
+    var start=0;val bound=minOf(old.length,new.length)
+    while(start<bound&&old[start]==new[start])start++
+    var suffix=0
+    while(suffix<old.length-start&&suffix<new.length-start&&old[old.length-1-suffix]==new[new.length-1-suffix])suffix++
+    return RichReplacement(start,old.length-suffix,new.length-suffix)
+}
+
+/** Remap a real text replacement. Actual native offsets disambiguate edits
+ * within repeated text; common prefix/suffix is used only if unprovable. */
+fun replaceRichText(old:String,new:String,runs:List<RichRun>,pending:Map<String,String> = emptyMap(),
+    editStart:Int?=null,editEnd:Int?=null):RichText{
     if(old==new)return RichText(old,runs)
     val oldBoundaries=GraphemeBoundaries(old);val newBoundaries=GraphemeBoundaries(new)
-    var prefix=0
-    val min=minOf(old.length,new.length)
-    while(prefix<min&&old[prefix]==new[prefix])prefix++
+    val edit=resolveRichReplacement(old,new,editStart,editEnd)
+    var prefix=edit.oldStart
     val rawPrefix=prefix
     while(prefix>0&&(!oldBoundaries.contains(prefix)||!newBoundaries.contains(prefix)))prefix--
-    var suffix=0
-    while(suffix<old.length-prefix&&suffix<new.length-prefix&&old[old.length-1-suffix]==new[new.length-1-suffix])suffix++
+    var suffix=old.length-edit.oldEnd
     while(suffix>0&&(!oldBoundaries.contains(old.length-suffix)||!newBoundaries.contains(new.length-suffix)))suffix--
     val oldEnd=old.length-suffix;val newEnd=new.length-suffix;val delta=newEnd-oldEnd
     var remapped=normalize(runs.flatMap{r->
@@ -188,28 +227,88 @@ fun replaceRichText(old:String,new:String,runs:List<RichRun>,pending:Map<String,
         }
     })
     if(newEnd>prefix){
-        val inherited=richStylesAt(old,runs,rawPrefix)+pending
+        val anchor=if(edit.oldEnd>rawPrefix&&rawPrefix==prefix)(rawPrefix+1).coerceAtMost(old.length)else rawPrefix
+        val inherited=richStylesAt(old,runs,anchor).filterKeys{it !in richParagraphKeys}+
+            paragraphStylesAt(old,runs,rawPrefix)+pending
         inherited.forEach{(key,value)->if(value.isNotEmpty()&&validStyle(key,value))remapped=overlay(remapped,prefix,newEnd,key,value)}
     }
     return RichText(new,remapped)
 }
 
-/** Apply true style changes without ever inserting visible markup. An optional
- * slash token is removed as part of this same transaction. */
-fun applyRichCommandCore(text:String,runs:List<RichRun>,pending:Map<String,String>,id:String,start:Int,end:Int,
-    slashStart:Int?=null,slashEnd:Int?=null):RichCommandResult?{
-    val command=commandsById[id]?:return null
+/** Ordinary rich writer block behavior, only for an exact native single-LF
+ * insertion or backspace. Never apply to checklist storage, paste or an
+ * unproven replacement. Empty list/quote exits preserve the existing text. */
+fun replaceRichWritingText(old:String,new:String,runs:List<RichRun>,pending:Map<String,String>,
+    editStart:Int?=null,editEnd:Int?=null,newSelectionStart:Int?=null,newSelectionEnd:Int?=null):RichWritingChange{
+    val edit=resolveRichReplacement(old,new,editStart,editEnd)
+    val proven=editStart!=null&&editEnd!=null&&edit.oldStart==editStart&&edit.oldEnd==editEnd
+    val enter=proven&&edit.oldStart==edit.oldEnd&&new.substring(edit.oldStart,edit.newEnd)=="\n"
+    val backspace=proven&&edit.oldEnd==edit.oldStart+1&&edit.newEnd==edit.oldStart&&old[edit.oldStart]=='\n'
+    val keys=listOf("list","quote")
+    if(enter||backspace){
+        val caret=if(enter)edit.oldStart else edit.oldEnd
+        val (left,right)=paragraphBounds(old,caret,caret)
+        val block=old.substring(left,right).trimEnd('\n','\r')
+        val active=keys.mapNotNull{key->
+            val explicit=pending[key]
+            val stored=paragraphStylesAt(old,runs,caret)[key]
+            val v=explicit?:stored
+            if(v.isNullOrEmpty())null else key to v
+        }.toMap()
+        if(active.isNotEmpty()&&block.isEmpty()&&(enter||backspace&&caret==left)){
+            var styles=runs
+            active.keys.forEach{key->
+                styles=overlay(styles,left,right,key,null)
+                // A final empty paragraph has no character to hold a run.
+                // Clear only the preceding newline's block style so exit
+                // remains plain after save/reopen, not just during typing.
+                if(left==right&&left>0&&old[left-1]=='\n'){
+                    val (a,b)=richSelectionBounds(old,left-1,left)
+                    styles=overlay(styles,a,b,key,null)
+                }
+            }
+            val typing=pending+keys.associateWith{""}
+            val safe=richSelectionBounds(old,caret,caret).first
+            return RichWritingChange(old,styles,typing,safe,safe,true)
+        }
+        if(enter&&active.isNotEmpty()){
+            val typing=pending+active
+            val changed=replaceRichText(old,new,runs,typing,editStart,editEnd)
+            val (a,b)=richSelectionBounds(new,newSelectionStart?:edit.newEnd,newSelectionEnd?:edit.newEnd)
+            return RichWritingChange(changed.text,changed.runs,typing,a,b)
+        }
+    }
+    val changed=replaceRichText(old,new,runs,pending,editStart,editEnd)
+    val (a,b)=richSelectionBounds(new,newSelectionStart?:edit.newEnd,newSelectionEnd?:edit.newEnd)
+    return RichWritingChange(changed.text,changed.runs,pending,a,b)
+}
+
+private data class RichCommandTarget(val text:String,val runs:List<RichRun>,val start:Int,val end:Int)
+private fun richCommandTarget(text:String,runs:List<RichRun>,start:Int,end:Int,
+    slashStart:Int?,slashEnd:Int?,expectedSlash:String?):RichCommandTarget?{
     var body=text;var styles=runs
     val initial=richSelectionBounds(body,start,end)
     var a=initial.first;var b=initial.second
-    if(slashStart!=null&&slashEnd!=null){
+    if(slashStart!=null||slashEnd!=null||expectedSlash!=null){
+        if(slashStart==null||slashEnd==null||expectedSlash==null)return null
         val (x,y)=richSelectionBounds(body,slashStart,slashEnd)
-        if(x==y||body[x]!='/')return null
-        val updated=replaceRichText(body,body.removeRange(x,y),styles)
+        if(x!=slashStart||y!=slashEnd||x==y||body[x]!='/'||body.substring(x,y)!=expectedSlash)return null
+        val updated=replaceRichText(body,body.removeRange(x,y),styles,editStart=x,editEnd=y)
         fun map(index:Int)=when{index<=x->index;index>=y->index-(y-x);else->x}
         val normalized=richSelectionBounds(updated.text,map(a),map(b))
         a=normalized.first;b=normalized.second;body=updated.text;styles=updated.runs
     }
+    return RichCommandTarget(body,styles,a,b)
+}
+
+/** Apply true style changes without ever inserting visible markup. An optional
+ * slash token is removed as part of this same transaction. */
+fun applyRichCommandCore(text:String,runs:List<RichRun>,pending:Map<String,String>,id:String,start:Int,end:Int,
+    slashStart:Int?=null,slashEnd:Int?=null,expectedSlash:String?=null):RichCommandResult?{
+    val command=commandsById[id]?:return null
+    val target=richCommandTarget(text,runs,start,end,slashStart,slashEnd,expectedSlash)?:return null
+    val body=target.text;var styles=target.runs
+    val a=target.start;val b=target.end
     val commandKey=command.key
     var typing=pending.toMutableMap()
     if(commandKey=="clear"){
@@ -225,7 +324,7 @@ fun applyRichCommandCore(text:String,runs:List<RichRun>,pending:Map<String,Strin
     }
     val paragraph=commandKey in richParagraphKeys
     val (l,r)=if(paragraph)paragraphBounds(body,a,b)else a to b
-    val toggle=commandKey in inlineToggles||commandKey in setOf("quote","heading","list")
+    val toggle=commandKey in inlineToggles||commandKey in setOf("quote","heading","list","code-block","callout")
     if(l==r){
         val current=typing[commandKey]?:richStylesAt(body,styles,a)[commandKey]
         typing[commandKey]=if(toggle&&current==command.value)"" else command.value
@@ -236,12 +335,82 @@ fun applyRichCommandCore(text:String,runs:List<RichRun>,pending:Map<String,Strin
     }
     return RichCommandResult(body,styles,typing,a,b)
 }
-fun consumeRichSlashCore(text:String,runs:List<RichRun>,start:Int,end:Int):RichCommandResult?{
+/** A real parameterized link. Selected content stays literal; at a caret
+ * insert the validated URL as visible linked text in the same transaction.
+ * Removal never deletes text. Slash execution is exact-token atomic. */
+fun applyRichLinkCore(text:String,runs:List<RichRun>,pending:Map<String,String>,url:String?,start:Int,end:Int,
+    slashStart:Int?=null,slashEnd:Int?=null,expectedSlash:String?=null):RichCommandResult?{
+    if(url!=null&&!validRichLink(url))return null
+    val target=richCommandTarget(text,runs,start,end,slashStart,slashEnd,expectedSlash)?:return null
+    val a=target.start;val b=target.end
+    var styles=target.runs
+    val typing=pending.toMutableMap()
+    if(url==null){
+        if(a!=b)styles=overlay(styles,a,b,"link",null)
+        else {
+            val active=styles.firstOrNull{it.key=="link"&&a>=it.start&&a<it.end}
+                ?:styles.firstOrNull{it.key=="link"&&a==it.end}
+            if(active!=null)styles=overlay(styles,active.start,active.end,"link",null)
+        }
+        typing["link"]=""
+        return RichCommandResult(target.text,styles,typing,a,b)
+    }
+    if(a!=b){
+        styles=overlay(styles,a,b,"link",url)
+        typing.remove("link")
+        return RichCommandResult(target.text,styles,typing,a,b)
+    }
+    val inserted=target.text.substring(0,a)+url+target.text.substring(a)
+    val changed=replaceRichText(target.text,inserted,styles,typing,editStart=a,editEnd=a)
+    val (left,right)=richSelectionBounds(inserted,a,a+url.length)
+    styles=overlay(changed.runs,left,right,"link",url)
+    typing["link"]="" // Further typing does not silently extend the URL.
+    val caret=richSelectionBounds(inserted,a+url.length,a+url.length).first
+    return RichCommandResult(inserted,styles,typing,caret,caret)
+}
+fun consumeRichSlashCore(text:String,runs:List<RichRun>,start:Int,end:Int,expectedSlash:String?=null):RichCommandResult?{
     val (a,b)=richSelectionBounds(text,start,end)
-    if(a==b||text[a]!='/')return null
-    val update=replaceRichText(text,text.removeRange(a,b),runs)
+    if(expectedSlash==null||a!=start||b!=end||a==b||text[a]!='/'||text.substring(a,b)!=expectedSlash)return null
+    val update=replaceRichText(text,text.removeRange(a,b),runs,editStart=a,editEnd=b)
     val caret=richSelectionBounds(update.text,a,a).first
     return RichCommandResult(update.text,update.runs,emptyMap(),caret,caret)
+}
+
+internal fun convertRichWritingToChecklist(text:String,runs:List<RichRun>,slashStart:Int?=null,slashEnd:Int?=null,expectedSlash:String?=null):RichText?{
+    val target=richCommandTarget(text,runs,0,0,slashStart,slashEnd,expectedSlash)?:return null
+    if(expectedSlash?.contains('\n')==true)return null
+    val prose=encodeRichChecklistProse(target.text,target.runs)
+    val body=listOf(prose.text,"- [ ] ").filter{it.isNotEmpty()}.joinToString("\n")
+    return RichText(body,normalizeForText(body,prose.runs))
+}
+internal fun insertRichChecklistParagraphAfter(body:String,runs:List<RichRun>,taskLine:Int,
+    slashStart:Int?=null,slashEnd:Int?=null,expectedSlash:String?=null):RichCommandResult?{
+    if(expectedSlash?.contains('\n')==true)return null
+    val beforeRows=body.split('\n')
+    if(taskLine !in beforeRows.indices||checklistTask(beforeRows[taskLine])==null)return null
+    if(slashStart!=null||slashEnd!=null){
+        val rowStart=beforeRows.take(taskLine).sumOf{it.length+1}
+        val rowEnd=rowStart+beforeRows[taskLine].length
+        if(slashStart==null||slashEnd==null||slashStart !in rowStart until rowEnd||slashEnd !in slashStart+1..rowEnd)return null
+    }
+    val target=richCommandTarget(body,runs,0,0,slashStart,slashEnd,expectedSlash)?:return null
+    val rows=target.text.split('\n')
+    if(taskLine !in rows.indices||checklistTask(rows[taskLine])==null)return null
+    val start=rows.take(taskLine).sumOf{it.length+1}
+    val end=start+rows[taskLine].length
+    val task=checklistTask(rows[taskLine])!!
+    if(expectedSlash!=null&&!task.checked&&task.text.isBlank()){
+        // A slash typed into a freshly materialized empty task is the user's
+        // paragraph action, not a reason to retain a phantom task marker.
+        val prose=target.text.removeRange(start,end)
+        val changed=replaceRichText(target.text,prose,target.runs,allKeys.associateWith{""},editStart=start,editEnd=end)
+        return RichCommandResult(changed.text,changed.runs,emptyMap(),start,start)
+    }
+    val at=if(end<target.text.length)end+1 else end
+    val inserted=target.text.substring(0,at)+"\n"+target.text.substring(at)
+    val changed=replaceRichText(target.text,inserted,target.runs,allKeys.associateWith{""},editStart=at,editEnd=at)
+    val caret=if(end<target.text.length)at else at+1
+    return RichCommandResult(changed.text,changed.runs,emptyMap(),caret,caret)
 }
 
 /** Legacy import occurs only inside an actual edit session. New rich text is
@@ -284,8 +453,8 @@ fun importLegacyRich(source:String,checklist:Boolean=false):RichText{
             }
         }
         if(task){
-            val prefix=Regex("""^\s*(?:[-*+] |\d+[.)] )\[[ xX]\]\s*""").find(remaining)
-            if(prefix!=null){output.append(prefix.value);inline(remaining.substring(prefix.range.last+1))}
+            val prefix=checklistTaskTextOffset(remaining)
+            if(prefix!=null){output.append(remaining.substring(0,prefix));inline(remaining.substring(prefix))}
             else inline(remaining)
         }else {
             if(checklist&&checklistLiteralNeedsEscape(remaining))output.append('\\')
@@ -369,32 +538,69 @@ internal fun encodeRichChecklistProse(text:String,runs:List<RichRun>):RichText{
 
 /** The editor exposes a combined introduction field. Preserve both its
  * unchanged style spans and all independent task spans when it is replaced. */
-internal fun changeRichChecklistIntro(body:String,runs:List<RichRun>,intro:String,pending:Map<String,String>):RichText{
+internal fun changeRichChecklistIntro(body:String,runs:List<RichRun>,intro:String,pending:Map<String,String>,
+    editStart:Int?=null,editEnd:Int?=null):RichText{
     val lines=body.split('\n')
     val prose=StringBuilder();val proseRuns=mutableListOf<RichRun>()
-    val tasks=mutableListOf<Pair<String,List<RichRun>>>()
-    var source=0;var proseCount=0
+    val tasks=mutableMapOf<Int,Pair<String,List<RichRun>>>()
+    val slots=mutableListOf<Int>();val oldProse=mutableListOf<String>()
+    var source=0
     lines.forEachIndexed{i,line->
         val end=source+line.length
         val task=checklistTask(line)!=null
         val offset=if(task)0 else checklistProseOffset(line)
         val local=runs.mapNotNull{r->val a=maxOf(source+offset,r.start);val b=minOf(end,r.end)
             if(a<b)r.copy(start=a-source-offset,end=b-source-offset)else null}
-        if(task)tasks.add(line to local)
+        if(task)tasks[i]=line to local
         else {
-            if(proseCount++>0)prose.append('\n')
-            val base=prose.length;prose.append(checklistProseText(line))
+            val visible=checklistProseText(line)
+            if(slots.isNotEmpty())prose.append('\n')
+            slots.add(i);oldProse.add(visible)
+            val base=prose.length;prose.append(visible)
             local.forEach{proseRuns.add(it.copy(start=it.start+base,end=it.end+base))}
         }
         source=end+if(i<lines.lastIndex)1 else 0
     }
-    val changed=replaceRichText(prose.toString(),intro.trimEnd('\n'),normalizeForText(prose.toString(),proseRuns),pending)
-    val escaped=encodeRichChecklistProse(changed.text,changed.runs)
-    val text=StringBuilder(escaped.text);val result=escaped.runs.toMutableList()
-    tasks.forEach{(line,local)->
-        if(text.isNotEmpty())text.append('\n')
-        val base=text.length;text.append(line)
+    if(prose.toString()==intro)return RichText(body,runs)
+    val changed=replaceRichText(prose.toString(),intro,normalizeForText(prose.toString(),proseRuns),pending,editStart,editEnd)
+    val newLines=if(changed.text.isEmpty())emptyList()else changed.text.split('\n')
+    val newRows=mutableListOf<Pair<String,List<RichRun>>>()
+    var p=0
+    newLines.forEachIndexed{i,line->
+        val end=p+line.length
+        val escaped=encodeRichChecklistProse(line,changed.runs.mapNotNull{r->
+            val a=maxOf(p,r.start);val b=minOf(end,r.end)
+            if(a<b)r.copy(start=a-p,end=b-p)else null})
+        newRows.add(escaped.text to escaped.runs)
+        p=end+if(i<newLines.lastIndex)1 else 0
+    }
+    // Preserve existing mixed task/prose positions. Match unchanged outer
+    // prose rows, retain their original slots, and distribute changed rows
+    // across the affected slots. Extra rows stay beside the edited prose.
+    val assigned=mutableMapOf<Int,MutableList<Pair<String,List<RichRun>>>>()
+    fun add(slot:Int,row:Pair<String,List<RichRun>>){assigned.getOrPut(slot){mutableListOf()}.add(row)}
+    var prefix=0
+    while(prefix<minOf(oldProse.size,newLines.size)&&oldProse[prefix]==newLines[prefix])prefix++
+    var suffix=0
+    while(suffix<oldProse.size-prefix&&suffix<newLines.size-prefix&&
+        oldProse[oldProse.lastIndex-suffix]==newLines[newLines.lastIndex-suffix])suffix++
+    for(i in 0 until prefix)add(slots[i],newRows[i])
+    val oldMiddle=oldProse.size-prefix-suffix
+    val newMiddle=newRows.size-prefix-suffix
+    for(i in 0 until newMiddle){
+        val slot=if(oldMiddle>0)slots[prefix+minOf(i,oldMiddle-1)]
+            else if(prefix<slots.size)slots[prefix]else slots.lastOrNull()?:-1
+        add(slot,newRows[prefix+i])
+    }
+    for(i in 0 until suffix)add(slots[oldProse.size-suffix+i],newRows[newRows.size-suffix+i])
+    val ordered=mutableListOf<Pair<String,List<RichRun>>>()
+    ordered.addAll(assigned[-1].orEmpty())
+    lines.indices.forEach{i->tasks[i]?.let{ordered.add(it)};ordered.addAll(assigned[i].orEmpty())}
+    val out=StringBuilder();val result=mutableListOf<RichRun>()
+    ordered.forEachIndexed{i,(line,local)->
+        if(i>0)out.append('\n')
+        val base=out.length;out.append(line)
         local.forEach{result.add(it.copy(start=it.start+base,end=it.end+base))}
     }
-    return text.toString().let{RichText(it,normalizeForText(it,result))}
+    return out.toString().let{RichText(it,normalizeForText(it,result))}
 }

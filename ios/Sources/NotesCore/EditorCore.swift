@@ -58,13 +58,48 @@ struct EditorDraft: Codable, Equatable {
         selectionLocation=min(selectionLocation,body.utf16.count);selectionLength=0
     }
 
-    mutating func replaceText(_ value:String) {
+    mutating func replaceText(_ value:String,replacing explicitRange:NSRange?=nil) {
         guard Array(value.utf16) != Array(body.utf16) else{return}
-        let change=RichTextCore.replacement(old:body,new:value)
-        richRuns=RichTextCore.remap(old:body,new:value,runs:richRuns,typing:typingStyles)
+        let change=RichTextCore.replacement(old:body,new:value,preferred:explicitRange ?? selection)
+        richRuns=RichTextCore.replaceRange(old:body,new:value,runs:richRuns,start:change.start,oldEnd:change.oldEnd,
+                                          newEnd:change.newEnd,typing:typingStyles)
         body=value;richVersion=1
         selectionLocation=change.newEnd;selectionLength=0
     }
+    /// Native Return/Backspace preflight for an empty structured paragraph.
+    /// Return on text stays normal insertion/continuation; Backspace on text
+    /// stays actual deletion. Never consume a selected text deletion or an IME
+    /// composition, and never alter checklist row structure.
+    @discardableResult
+    mutating func handleBlockInput(range:NSRange,replacement:String)->Bool {
+        guard kind == .note else{return false}
+        let source=body as NSString
+        guard range.location>=0,range.location<=source.length,
+              range.length>=0,range.length<=source.length-range.location else{return false}
+        let caret:Int
+        if replacement=="\n",range.length==0 {caret=range.location}
+        else if replacement.isEmpty,range.length==1,
+                source.character(at:range.location)==10 {caret=NSMaxRange(range)}
+        else{return false}
+        guard caret==0 || source.character(at:caret-1)==10 else{return false}
+        let paragraph=source.lineRange(for:NSRange(location:caret,length:0))
+        let text=source.substring(with:paragraph).trimmingCharacters(in:.newlines)
+        guard text.isEmpty else{return false}
+        let styles=RichTextCore.styles(at:caret,body:body,runs:richRuns)
+        let keys=["list","quote","callout","code-block","indent"]
+        let active=keys.filter {key in
+            guard let value=typingStyles[key] ?? styles[key] else{return false}
+            return !value.isEmpty
+        }
+        guard !active.isEmpty else{return false}
+        for key in active {
+            if paragraph.length>0 {richRuns=RichTextCore.apply(richRuns,key:key,value:nil,range:paragraph)}
+            typingStyles[key]=""
+        }
+        richVersion=1;selectionLocation=caret;selectionLength=0
+        return true
+    }
+
     private mutating func replaceCanonicalRange(_ range:NSRange,with value:String,inherit:Bool=true) {
         let source=body as NSString
         let old=body
@@ -85,12 +120,13 @@ struct EditorDraft: Codable, Equatable {
         guard valid else{return false}
         if let slashRange {
             let source=body as NSString
-            guard slashRange.location>=0,slashRange.length>0,slashRange.length<=97,
+            guard slashRange.location>=0,slashRange.length>0,slashRange.length<=45,
                   slashRange.location<=source.length,slashRange.length<=source.length-slashRange.location,
                   selection.length==0,selection.location==NSMaxRange(slashRange),Range(slashRange,in:body) != nil else{return false}
             let token=source.substring(with:slashRange)
-            guard token.hasPrefix("/"),!token.dropFirst().contains("/"),
-                  !token.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)}) else{return false}
+            let query=token.dropFirst()
+            guard token.hasPrefix("/"),query.first != " ",
+                  query.unicodeScalars.allSatisfy({CharacterSet.alphanumerics.contains($0) || $0.value==45 || $0.value==32}) else{return false}
             if slashRange.location>0 {
                 let prior=source.substring(with:source.rangeOfComposedCharacterSequence(at:slashRange.location-1))
                 guard prior.unicodeScalars.allSatisfy({CharacterSet.whitespacesAndNewlines.contains($0)}) else{return false}
@@ -120,8 +156,28 @@ struct EditorDraft: Codable, Equatable {
         let value=rawValue.isEmpty ? nil : RichTextCore.canonicalValue(key:key,value:rawValue)
         guard rawValue.isEmpty || value != nil else{return}
         if rawValue.isEmpty, !RichTextCore.booleanKeys.contains(key),
-           !["font","size","color","highlight","heading","align","list","link"].contains(key){return}
+           !RichTextCore.allKeys.contains(key){return}
         let selected=RichTextCore.clamped(selection,in:body)
+        if key=="link",selected.length==0 {
+            if let value {
+                // An explicit URL command at a caret creates visible linked
+                // text, not an invisible pending hyperlink.
+                replaceCanonicalRange(selected,with:value)
+                richRuns=RichTextCore.apply(richRuns,key:key,value:value,
+                    range:NSRange(location:selected.location,length:value.utf16.count))
+                typingStyles[key]=""
+            } else {
+                let point=selected.location
+                if let run=richRuns.first(where:{$0.key=="link" && $0.start<=point && point<$0.end}) ??
+                    richRuns.first(where:{$0.key=="link" && $0.end==point}) {
+                    richRuns=RichTextCore.apply(richRuns,key:key,value:nil,
+                        range:NSRange(location:run.start,length:run.end-run.start))
+                }
+                typingStyles[key]=""
+            }
+            richVersion=1
+            return
+        }
         let range=RichTextCore.paragraphKeys.contains(key) ? RichTextCore.paragraphRange(selected,in:body) : selected
         richVersion=1
         if range.length==0 {
@@ -158,6 +214,13 @@ struct EditorDraft: Codable, Equatable {
         attachments.allSatisfy { !$0.id.isEmpty && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             $0.name.utf16.count <= 120 && !$0.data.isEmpty && $0.byteCount <= 10*1024*1024 }
     }
+    static func == (lhs:EditorDraft,rhs:EditorDraft)->Bool {
+        lhs.id==rhs.id && lhs.original==rhs.original && lhs.origin==rhs.origin &&
+        lhs.updatedAt==rhs.updatedAt && lhs.selectionLocation==rhs.selectionLocation &&
+        lhs.selectionLength==rhs.selectionLength && lhs.typingStyles==rhs.typingStyles &&
+        lhs.sameContent(rhs)
+    }
+
     var effectiveLegacySource: String? {
         if let legacyTextSource {return legacyTextSource}
         if let original,original.richVersion==nil,
@@ -181,86 +244,106 @@ struct EditorDraft: Codable, Equatable {
         legacyTextSource.map({Array($0.utf16)})==other.legacyTextSource.map({Array($0.utf16)})
     }
 
-    private static let taskPattern = try! NSRegularExpression(pattern: #"^([ \t]*[-*+] \[)([ xX])(\][ \t]*)(.*)$"#)
-    private func taskMatch(_ line: String) -> NSTextCheckingResult? {
-        Self.taskPattern.firstMatch(in: line, range: NSRange(location: 0, length: line.utf16.count))
-    }
-    var tasks: [EditorTask] {
-        body.components(separatedBy: "\n").enumerated().compactMap { index,line in
-            guard let match = taskMatch(line) else { return nil }
-            let source = line as NSString
-            return EditorTask(id: index, text: source.substring(with: match.range(at: 4)), checked: source.substring(with: match.range(at: 2)) != " ")
+    private func taskMatch(_ line:String)->RichTaskLine? {RichTextCore.parseTaskLine(line)}
+    var tasks:[EditorTask] {
+        body.components(separatedBy:"\n").enumerated().compactMap { index,line in
+            guard let parsed=taskMatch(line) else{return nil}
+            return EditorTask(id:index,text:parsed.text,checked:parsed.checked)
         }
     }
-    func taskTextRange(id: Int) -> NSRange? {
-        let lines = body.components(separatedBy: "\n")
-        guard lines.indices.contains(id), let match = taskMatch(lines[id]) else { return nil }
-        let offset = lines.prefix(id).reduce(0) { $0 + $1.utf16.count + 1 }
-        let range = match.range(at: 4)
-        return NSRange(location: offset + range.location, length: range.length)
+    func taskTextRange(id:Int)->NSRange? {
+        let lines=body.components(separatedBy:"\n")
+        guard lines.indices.contains(id),let parsed=taskMatch(lines[id]) else{return nil}
+        let offset=lines.prefix(id).reduce(0){$0+$1.utf16.count+1}
+        return NSRange(location:offset+parsed.textRange.location,length:parsed.textRange.length)
     }
 
-    func canonicalRangeForIntroSelection(_ selected: NSRange) -> NSRange? {
-        let lines = body.components(separatedBy: "\n")
-        var bodyOffset = 0
-        var introOffset = 0
-        var positions: [Int] = []
-        var previousProseEnd: Int? = nil
-        for line in lines {
-            let length = line.utf16.count
-            if taskMatch(line) == nil {
-                if let previousProseEnd {
-                    positions.append(previousProseEnd == bodyOffset-1 ? previousProseEnd : -1)
-                    introOffset += 1
-                }
-                let escape=richVersion==1 && kind == .checklist ? RichTextCore.checklistProseOffset(line) : 0
-                for i in escape..<length { positions.append(bodyOffset+i) }
-                introOffset += length-escape
-                previousProseEnd=bodyOffset+length
-            }
-            bodyOffset += length + 1
-        }
-        guard selected.location >= 0, selected.length >= 0,
-              selected.location <= introOffset, selected.length <= introOffset-selected.location else { return nil }
-        if selected.length == 0 {
-            let start = selected.location < positions.count ? positions[selected.location] : (previousProseEnd ?? 0)
-            guard start >= 0 else { return nil }
-            return NSRange(location:start,length:0)
-        }
-        let span = Array(positions[selected.location..<(selected.location+selected.length)])
-        guard let first=span.first, first>=0, span.enumerated().allSatisfy({ $0.element == first + $0.offset }) else { return nil }
-        return NSRange(location:first,length:span.count)
+    private struct ProseSegment {
+        let line:Int
+        let introStart:Int
+        let introEnd:Int
+        let bodyStart:Int
+        let bodyEnd:Int
+        let lineStart:Int
     }
-    var intro: String {
-        get { body.components(separatedBy: "\n").filter { taskMatch($0) == nil }.map {
-            richVersion==1 && kind == .checklist ? RichTextCore.checklistProseText($0) : $0
-        }.joined(separator: "\n") }
-        set {
-            let replacement=RichTextCore.replacement(old:intro,new:newValue)
-            var prose = newValue.components(separatedBy: "\n").map{
-                kind == .checklist ? RichTextCore.encodeProseLine($0) : $0
+    private var proseSegments:[ProseSegment] {
+        var result:[ProseSegment]=[]
+        var bodyOffset=0,introOffset=0
+        for (index,line) in body.components(separatedBy:"\n").enumerated() {
+            let length=line.utf16.count
+            if taskMatch(line)==nil {
+                if !result.isEmpty {introOffset+=1}
+                let escape=richVersion==1 && kind == .checklist ? RichTextCore.checklistProseOffset(line) : 0
+                let visible=length-escape
+                result.append(ProseSegment(line:index,introStart:introOffset,introEnd:introOffset+visible,
+                                           bodyStart:bodyOffset+escape,bodyEnd:bodyOffset+length,lineStart:bodyOffset))
+                introOffset+=visible
             }
-            if newValue.isEmpty { prose = [] }
-            let oldLines = body.isEmpty ? [] : body.components(separatedBy: "\n")
-            var next: [(Int?,String)] = []
-            var index = 0
-            for (lineIndex,line) in oldLines.enumerated() {
-                if taskMatch(line) != nil { next.append((lineIndex,line)) }
-                else if index < prose.count { next.append((lineIndex,prose[index])); index += 1 }
-            }
-            if index < prose.count {
-                let firstTask = next.firstIndex { taskMatch($0.1) != nil } ?? next.count
-                next.insert(contentsOf: prose[index...].map{(nil,$0)}, at: firstTask)
-            }
-            let updated=RichTextCore.reassembleLines(old:body,runs:richRuns,rows:next,typing:typingStyles)
-            body=updated.0;richRuns=updated.1;richVersion=1
-            selectionLocation=canonicalRangeForIntroSelection(NSRange(location:replacement.newEnd,length:0))?.location ?? min(selectionLocation,body.utf16.count)
-            selectionLength=0
+            bodyOffset+=length+1
         }
+        return result
+    }
+    func canonicalRangeForIntroSelection(_ selected:NSRange)->NSRange? {
+        guard selected.location>=0,selected.length>=0,selected.location<=intro.utf16.count,
+              selected.length<=intro.utf16.count-selected.location,Range(selected,in:intro) != nil else{return nil}
+        if selected.length==0 && proseSegments.isEmpty{return NSRange(location:0,length:0)}
+        let end=NSMaxRange(selected)
+        guard let first=proseSegments.first(where:{$0.introStart<=selected.location && selected.location<=$0.introEnd}),
+              let last=proseSegments.first(where:{$0.introStart<=end && end<=$0.introEnd}) else{return nil}
+        let a=first.bodyStart+selected.location-first.introStart
+        let b=last.bodyStart+end-last.introStart
+        guard b>=a,b-a==selected.length else{return nil}
+        return NSRange(location:a,length:b-a)
+    }
+    func introSelection(forCanonical selected:NSRange)->NSRange? {
+        guard selected.location>=0,selected.length>=0,selected.location<=body.utf16.count,
+              selected.length<=body.utf16.count-selected.location,Range(selected,in:body) != nil else{return nil}
+        if selected.length==0 && selected.location==0 && proseSegments.isEmpty {return NSRange(location:0,length:0)}
+        let end=NSMaxRange(selected)
+        guard let first=proseSegments.first(where:{$0.bodyStart<=selected.location && selected.location<=$0.bodyEnd}),
+              let last=proseSegments.first(where:{$0.bodyStart<=end && end<=$0.bodyEnd}) else{return nil}
+        let a=first.introStart+selected.location-first.bodyStart
+        let b=last.introStart+end-last.bodyStart
+        guard b>=a,b-a==selected.length else{return nil}
+        return NSRange(location:a,length:b-a)
+    }
+
+    var intro:String {
+        get {body.components(separatedBy:"\n").filter{taskMatch($0)==nil}.map{
+            richVersion==1 && kind == .checklist ? RichTextCore.checklistProseText($0) : $0
+        }.joined(separator:"\n")}
+        set {replaceIntro(newValue)}
+    }
+    mutating func replaceIntro(_ value:String,replacing explicitRange:NSRange?=nil) {
+        let previous=intro
+        let preferred=explicitRange ?? introSelection(forCanonical:selection)
+        let replacement=RichTextCore.replacement(old:previous,new:value,preferred:preferred)
+        var preferredByLine:[Int:NSRange]=[:]
+        let visibleRange=NSRange(location:replacement.start,length:replacement.oldEnd-replacement.start)
+        if let canonical=canonicalRangeForIntroSelection(visibleRange),
+           let segment=proseSegments.first(where:{$0.bodyStart<=canonical.location && NSMaxRange(canonical)<=$0.bodyEnd}) {
+            preferredByLine[segment.line]=NSRange(location:canonical.location-segment.lineStart,length:canonical.length)
+        }
+        var prose=value.components(separatedBy:"\n").map{kind == .checklist ? RichTextCore.encodeProseLine($0) : $0}
+        if value.isEmpty{prose=[]}
+        let oldLines=body.isEmpty ? [] : body.components(separatedBy:"\n")
+        var next:[(Int?,String)]=[];var index=0
+        for (lineIndex,line) in oldLines.enumerated() {
+            if taskMatch(line) != nil {next.append((lineIndex,line))}
+            else if index<prose.count {next.append((lineIndex,prose[index]));index+=1}
+        }
+        if index<prose.count {
+            let firstTask=next.firstIndex{taskMatch($0.1) != nil} ?? next.count
+            next.insert(contentsOf:prose[index...].map{(nil,$0)},at:firstTask)
+        }
+        let updated=RichTextCore.reassembleLines(old:body,runs:richRuns,rows:next,typing:typingStyles,preferred:preferredByLine)
+        body=updated.0;richRuns=updated.1;richVersion=1
+        selectionLocation=canonicalRangeForIntroSelection(NSRange(location:replacement.newEnd,length:0))?.location ?? min(selectionLocation,body.utf16.count)
+        selectionLength=0
     }
     mutating func addTask(_ text: String) {
-        let value = text.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
+        let value=text.components(separatedBy:.newlines).joined(separator:" ")
+        guard !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
         kind = .checklist
         let prefix = !body.isEmpty && !body.hasSuffix("\n") ? "\n" : ""
         replaceCanonicalRange(NSRange(location:body.utf16.count,length:0),with:prefix+"- [ ] "+value,inherit:false)
@@ -269,25 +352,52 @@ struct EditorDraft: Codable, Equatable {
         var lines = body.components(separatedBy: "\n")
         guard lines.indices.contains(index), let match = taskMatch(lines[index]) else { return }
         let source = lines[index] as NSString
-        let range = match.range(at: 2)
+        let range=match.checkboxRange
         lines[index] = source.replacingCharacters(in: range, with: source.substring(with: range) == " " ? "x" : " ")
         body = lines.joined(separator: "\n")
     }
-    mutating func editTask(_ index: Int, text:String) {
+    mutating func editTask(_ index:Int,text:String,replacing explicitRange:NSRange?=nil) {
         guard let target=taskTextRange(id:index) else{return}
         let value=text.components(separatedBy:.newlines).joined(separator:" ")
         let previous=(body as NSString).substring(with:target)
-        let local=RichTextCore.replacement(old:previous,new:value)
+        let selected=selection
+        let preferred=explicitRange ?? (selected.location>=target.location && NSMaxRange(selected)<=NSMaxRange(target)
+            ? NSRange(location:selected.location-target.location,length:selected.length) : nil)
+        let local=RichTextCore.replacement(old:previous,new:value,preferred:preferred)
         let inserted=(value as NSString).substring(with:NSRange(location:local.start,length:local.newEnd-local.start))
         replaceCanonicalRange(NSRange(location:target.location+local.start,length:local.oldEnd-local.start),
                               with:inserted,inherit:true)
     }
+    private func selectionAfterLineOrder(_ order:[Int],oldLines:[String])->NSRange {
+        let selected=selection
+        var offsets:[Int]=[];var offset=0
+        for line in oldLines {offsets.append(offset);offset+=line.utf16.count+1}
+        var newOffsets:[Int:Int]=[:];offset=0
+        for index in order {newOffsets[index]=offset;offset+=oldLines[index].utf16.count+1}
+        func oldLine(at position:Int)->Int? {
+            oldLines.indices.first(where:{offsets[$0]<=position && position<=offsets[$0]+oldLines[$0].utf16.count})
+        }
+        guard let line=oldLine(at:selected.location) else{return NSRange(location:0,length:0)}
+        guard let mapped=newOffsets[line] else {
+            if let following=order.first(where:{$0>line}),let start=newOffsets[following] {return NSRange(location:start,length:0)}
+            if let previous=order.last,let start=newOffsets[previous] {return NSRange(location:start+oldLines[previous].utf16.count,length:0)}
+            return NSRange(location:0,length:0)
+        }
+        let start=mapped+selected.location-offsets[line]
+        if let last=oldLine(at:NSMaxRange(selected)),last==line {
+            return NSRange(location:start,length:selected.length)
+        }
+        return NSRange(location:start,length:0)
+    }
     mutating func deleteTask(_ index:Int) {
         let lines=body.components(separatedBy:"\n")
         guard lines.indices.contains(index),taskMatch(lines[index]) != nil else{return}
-        let rows=lines.enumerated().filter{$0.offset != index}.map{(Optional($0.offset),$0.element)}
+        let order=lines.indices.filter{$0 != index}
+        let mapped=selectionAfterLineOrder(order,oldLines:lines)
+        let rows=order.map{(Optional($0),lines[$0])}
         let next=RichTextCore.reassembleLines(old:body,runs:richRuns,rows:rows)
-        body=next.0;richRuns=next.1;selectionLocation=min(selectionLocation,body.utf16.count);selectionLength=0
+        body=next.0;richRuns=next.1
+        let safe=RichTextCore.clamped(mapped,in:body);selectionLocation=safe.location;selectionLength=safe.length
     }
     mutating func moveTask(_ from:Int,_ to:Int) {
         let lines=body.components(separatedBy:"\n")
@@ -297,8 +407,10 @@ struct EditorDraft: Codable, Equatable {
         let moved=taskOrder.remove(at:origin);taskOrder.insert(moved,at:destination)
         var order=Array(lines.indices)
         for (i,slot) in slots.enumerated(){order[slot]=taskOrder[i]}
+        let mapped=selectionAfterLineOrder(order,oldLines:lines)
         if let next=RichTextCore.reorderingLines(in:body,runs:richRuns,order:order){
-            body=next.0;richRuns=next.1;selectionLocation=min(selectionLocation,body.utf16.count);selectionLength=0
+            body=next.0;richRuns=next.1
+            let safe=RichTextCore.clamped(mapped,in:body);selectionLocation=safe.location;selectionLength=safe.length
         }
     }
     mutating func format(_ action: EditorFormat) {
@@ -360,12 +472,9 @@ struct EditorHistory {
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
     mutating func replace(_ draft: EditorDraft) {
-        var draft=draft
-        if Array(draft.body.utf16) != Array(current.body.utf16),draft.richRuns==current.richRuns,
-           draft.kind==current.kind {
-            var remapped=current;remapped.replaceText(draft.body)
-            draft.richRuns=remapped.richRuns;draft.richVersion=1
-        }
+        // Every editor mutation supplies its already mapped, authoritative
+        // spans. Re-diffing equal span arrays would retarget repeated-character
+        // edits when UIKit's actual replacement range is newer than selection.
         if !current.sameContent(draft) || current.typingStyles != draft.typingStyles {
             undoStack.append(current)
             if undoStack.count > 100 { undoStack.removeFirst() }
@@ -409,5 +518,53 @@ struct EditorDraftStore {
     func discard(expected: EditorDraft?) throws {
         guard try read() == expected else { throw NotesError.changedOnDisk }
         if expected != nil { try FileManager.default.removeItem(at: url) }
+    }
+}
+
+/// Recovery is scoped to an explicitly requested external media handoff.
+/// It is not an autosave or committed note, and does not assert a recovered
+/// attachment: the system callback may be lost when iOS terminates the app.
+enum EditorMediaHandoff: String, Codable, Equatable { case file, image, scan }
+struct EditorMediaCheckpoint: Codable, Equatable, Identifiable {
+    let id: UUID
+    let kind: EditorMediaHandoff
+    let draft: EditorDraft
+    let previousSavedDraft: EditorDraft?
+    init(id:UUID=UUID(),kind:EditorMediaHandoff,draft:EditorDraft,previousSavedDraft:EditorDraft?) {
+        self.id=id;self.kind=kind;self.draft=draft;self.previousSavedDraft=previousSavedDraft
+    }
+    var isValid:Bool {draft.validStructure && (previousSavedDraft?.validStructure ?? true)}
+}
+
+struct EditorMediaCheckpointStore {
+    let url:URL
+    private struct Document:Codable {let version:Int;let checkpoint:EditorMediaCheckpoint}
+    private func decode(_ bytes:Data)throws->EditorMediaCheckpoint {
+        let document=try JSONDecoder().decode(Document.self,from:bytes)
+        guard document.version==1,document.checkpoint.isValid else{throw NotesError.invalidDocument}
+        return document.checkpoint
+    }
+    func read()throws->EditorMediaCheckpoint? {
+        if (try? FileManager.default.destinationOfSymbolicLink(atPath:url.path)) != nil {throw NotesError.unreadable}
+        let bytes:Data
+        do {bytes=try Data(contentsOf:url)}
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile {return nil}
+        return try decode(bytes)
+    }
+    func save(_ checkpoint:EditorMediaCheckpoint,expected:EditorMediaCheckpoint?)throws {
+        guard checkpoint.isValid else{throw NotesError.invalidMetadata}
+        guard try read()==expected else{throw NotesError.changedOnDisk}
+        let bytes=try JSONEncoder().encode(Document(version:1,checkpoint:checkpoint))
+        guard try decode(bytes)==checkpoint else{throw NotesError.invalidDocument}
+        try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
+        #if os(iOS)
+        try bytes.write(to:url,options:[.atomic,.completeFileProtection])
+        #else
+        try bytes.write(to:url,options:[.atomic])
+        #endif
+    }
+    func discard(expected:EditorMediaCheckpoint)throws {
+        guard try read()==expected else{throw NotesError.changedOnDisk}
+        try FileManager.default.removeItem(at:url)
     }
 }

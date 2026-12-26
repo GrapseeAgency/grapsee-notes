@@ -394,13 +394,7 @@ struct ExpandedNotesPage: View {
                 return RichTextCore.importLegacy(line,kind:.note).body
             }.joined(separator:" ")
     }
-    private func noteShareBody(_ note:Note)->String {
-        guard note.richVersion==1,note.kind == .checklist else{return note.body}
-        return note.body.components(separatedBy:"\n").map { line in
-            if let task=expandedTask(line){return (task.checked ? "☑ ":"☐ ")+task.text}
-            return RichTextCore.checklistProseText(line)
-        }.joined(separator:"\n")
-    }
+    private func noteShareBody(_ note:Note)->String {plainShareNoteBody(note)}
     private func noteWordCount(_ note:Note)->Int {
         let body=note.richVersion == 1 && note.kind == .checklist ? note.body.components(separatedBy:"\n").map{expandedTask($0)?.text ?? RichTextCore.checklistProseText($0)}.joined(separator:" "):note.body
         return body.split(whereSeparator:{$0.isWhitespace}).count
@@ -679,8 +673,7 @@ struct ExpandedNotesPage: View {
         let needle=Data(collectionFilterText.trimmingCharacters(in:.whitespacesAndNewlines).lowercased().precomposedStringWithCanonicalMapping.utf8)
         if needle.isEmpty { return true }
         let tags=book.tags.filter{note.tags.contains($0.id)}.map(\.name)
-        let visible=note.richVersion==1&&note.kind == .checklist ? RichTextCore.checklistVisibleBody(note.body):note.body
-        return ([note.title,visible]+tags).contains { Data($0.lowercased().precomposedStringWithCanonicalMapping.utf8).range(of:needle) != nil }
+        return ([note.title,searchableNoteText(note)]+tags).contains { Data($0.lowercased().precomposedStringWithCanonicalMapping.utf8).range(of:needle) != nil }
     }
     private func collectionSortControl(_ u: CGFloat) -> some View {
         Menu {
@@ -948,32 +941,45 @@ struct ExpandedNotesPage: View {
     /// Render canonical rich text directly. Prefixes are hidden only for actual
     /// persisted checklist records, never for a literal '- [ ]' in a note.
     @ViewBuilder private func richDocumentLine(_ note:Note,_ line:ExpandedRichLine,_ u:CGFloat)->some View {
-        if line.text.isEmpty {
+        if line.text.isEmpty && !line.callout {
             Spacer(minLength:9)
         } else {
             let task=note.kind == .checklist ? expandedTask(line.text):nil
             let visible=task?.text ?? (note.kind == .checklist ? RichTextCore.checklistProseText(line.text):line.text)
             let origin=line.start+(task?.prefixUTF16 ?? (note.kind == .checklist ? RichTextCore.checklistProseOffset(line.text):0))
             let range=NSRange(location:origin,length:visible.utf16.count)
-            let runs=NotesRichDisplay.project(note.richRuns,onto:range).filter{$0.key != "list"&&$0.key != "quote"}
+            let runs=NotesRichDisplay.project(note.richRuns,onto:range).filter{$0.key != "list" && $0.key != "quote" && $0.key != "indent"}
             let font=UIFont(name:"Georgia",size:16*typeMultiplier) ?? .systemFont(ofSize:16*typeMultiplier)
-            let styled=NotesRichDisplay.attributed(visible,runs:runs,font:font,ink:UIColor(ink),struck:task?.checked==true)
+            let styled=NotesRichDisplay.attributed(visible,runs:runs,font:font,ink:UIColor(task?.checked==true ? muted:ink),struck:task?.checked==true)
             HStack(alignment:.top,spacing:8) {
                 if let task {
                     Button {run{try onToggleChecklist(note.id,line.id)}} label:{Image(systemName:task.checked ? "checkmark.square.fill":"square").font(.system(size:21)).foregroundColor(gold).frame(width:44,height:44)}
                         .buttonStyle(.plain).accessibilityLabel(task.checked ? "Mark incomplete":"Mark complete")
                         .accessibilityAddTraits(task.checked ? .isSelected:[]).accessibilityIdentifier("detail-check-"+String(line.id))
-                } else if line.list == "bullet" {
+                }
+                if line.quoted {Rectangle().fill(gold).frame(width:3,height:24).accessibilityHidden(true)}
+                if line.list == "bullet" {
                     Text("•").font(.system(size:19)).foregroundColor(gold).accessibilityHidden(true)
                 } else if line.number>0 {
                     Text(String(line.number)+".").font(.system(size:16)).foregroundColor(gold).accessibilityHidden(true)
-                } else if line.quoted {
-                    Rectangle().fill(gold).frame(width:3,height:24).accessibilityHidden(true)
                 }
-                ExpandedNativeRichText(attributed:styled,identifier:"detail-rich-line-"+String(line.id))
-                    .frame(maxWidth:.infinity,alignment:.leading)
-            }.padding(.vertical,line.heading ? 5:0).padding(line.quoted ? 8:0)
-                .background(line.quoted ? gold.opacity(0.10):Color.clear,in:RoundedRectangle(cornerRadius:8))
+                if line.callout && visible.isEmpty {
+                    // The stored paragraph can be empty: preserve its real
+                    // block material without inventing placeholder characters.
+                    HStack {
+                        Image(systemName:"lightbulb").foregroundColor(gold)
+                        Spacer(minLength:12)
+                    }.padding(8).frame(minHeight:36)
+                        .background(Color(red:181/255.0,green:152/255.0,blue:92/255.0).opacity(0.12),in:RoundedRectangle(cornerRadius:5))
+                        .overlay(RoundedRectangle(cornerRadius:5).strokeBorder(gold.opacity(0.52),lineWidth:1))
+                        .accessibilityLabel("Empty callout").accessibilityIdentifier("detail-callout-"+String(line.id))
+                } else {
+                    ExpandedNativeRichText(attributed:styled,identifier:"detail-rich-line-"+String(line.id),linkTint:NotesRichDisplay.linkInk(UIColor(ink)))
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                }
+            }.padding(.leading,CGFloat(line.indent)/4*min(72*typeMultiplier,120*u))
+                .padding(.vertical,line.heading ? 5:0).padding(line.quoted && !line.codeBlock && !line.callout ? 8:0)
+                .background(line.quoted && !line.codeBlock && !line.callout ? gold.opacity(0.10):Color.clear,in:RoundedRectangle(cornerRadius:8))
         }
     }
     @ViewBuilder private func markdownLine(_ value:String,_ u:CGFloat,_ noteID:UUID,_ lineIndex:Int) -> some View {
@@ -1092,27 +1098,33 @@ private struct ExpandedRichLine: Identifiable {
     let text:String
     let list:String?
     let number:Int
+    let indent:Int
     let heading:Bool
     let quoted:Bool
+    let codeBlock:Bool
+    let callout:Bool
 }
 private func expandedRichLines(_ note:Note)->[ExpandedRichLine] {
-    var offset=0,number=0
+    var offset=0
+    var numbers=NotesWritingListCounter()
+    let documentLength=note.body.utf16.count
     return note.body.components(separatedBy:"\n").enumerated().map { index,line in
         let end=offset+line.utf16.count
-        let block=note.richRuns.filter{$0.start < min(end+1,note.body.utf16.count) && $0.end>offset}
+        let block=note.richRuns.filter{$0.start < min(end+1,documentLength) && $0.end>offset}
         let list=block.first(where:{$0.key=="list"})?.value
-        number=(list=="numbered"||list=="ordered") ? number+1:0
-        let result=ExpandedRichLine(id:index,start:offset,text:line,list:list,number:number,heading:block.contains{$0.key=="heading"},quoted:block.contains{$0.key=="quote"&&$0.value=="true"})
+        let indent=min(4,max(0,Int(block.first(where:{$0.key=="indent"})?.value ?? "0") ?? 0))
+        let quoted=block.contains{$0.key=="quote"&&$0.value=="true"}
+        let number=numbers.next(kind:(list=="numbered"||list=="ordered") ? "numbered":nil,level:indent)
+        let result=ExpandedRichLine(id:index,start:offset,text:line,list:list,number:number,indent:indent,heading:block.contains{$0.key=="heading"},quoted:quoted,codeBlock:block.contains{$0.key=="code-block"&&$0.value=="true"},callout:block.contains{$0.key=="callout"&&$0.value=="true"})
         offset=end+1
         return result
     }
 }
-private let expandedTaskPattern=try! NSRegularExpression(pattern:#"^([ \t]*[-*+] \[)([ xX])(\][ \t]*)(.*)$"#)
+/// Use the exact same persisted task grammar as the editor, search,
+/// share and checklist mutations; never trim user-authored leading spaces.
 private func expandedTask(_ line:String)->(text:String,checked:Bool,prefixUTF16:Int)? {
-    let value=line.hasSuffix("\r") ? String(line.dropLast()):line
-    let ns=value as NSString
-    guard let match=expandedTaskPattern.firstMatch(in:value,range:NSRange(location:0,length:ns.length)) else{return nil}
-    return (ns.substring(with:match.range(at:4)),ns.substring(with:match.range(at:2)) != " ",match.range(at:4).location)
+    guard let task=RichTextCore.parseTaskLine(line) else{return nil}
+    return (task.text,task.checked,task.prefixLength)
 }
 /// UIKit's native attributed read-only text is selectable, supports explicit
 /// selected URL links, and lays out with real dynamic width and height. No
@@ -1120,8 +1132,13 @@ private func expandedTask(_ line:String)->(text:String,checked:Bool,prefixUTF16:
 private struct ExpandedNativeRichText:UIViewRepresentable {
     let attributed:NSAttributedString
     let identifier:String
+    var linkTint:UIColor?=nil
     func makeUIView(context:Context)->UITextView {
-        let text=UITextView();text.isEditable=false;text.isSelectable=true;text.isScrollEnabled=false
+        // Use the editor's actual TextKit paragraph layout for code blocks and
+        // inline formatting; links are selectable only in this read-only view.
+        let storage=NSTextStorage(),layout=NotesWritingLayout(),container=NSTextContainer(size:.zero)
+        storage.addLayoutManager(layout);layout.addTextContainer(container)
+        let text=UITextView(frame:.zero,textContainer:container);text.isEditable=false;text.isSelectable=true;text.isScrollEnabled=false
         text.backgroundColor = .clear;text.textContainerInset = .zero;text.textContainer.lineFragmentPadding=0
         text.adjustsFontForContentSizeCategory=true;text.dataDetectorTypes=[]
         text.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
@@ -1130,6 +1147,7 @@ private struct ExpandedNativeRichText:UIViewRepresentable {
     }
     func updateUIView(_ text:UITextView,context:Context) {
         if text.attributedText?.isEqual(to:attributed) != true {text.attributedText=attributed}
+        if let linkTint {text.linkTextAttributes=[.foregroundColor:linkTint,.underlineStyle:NSUnderlineStyle.single.rawValue]}
         text.accessibilityIdentifier=identifier
     }
     func sizeThatFits(_ proposal:ProposedViewSize,uiView:UITextView,context:Context)->CGSize? {

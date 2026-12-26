@@ -1,6 +1,7 @@
 package com.grapsee.notes
 
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
@@ -8,6 +9,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RichWritingProjectionTest {
+    @Test fun repeatedTextNativeInsertionUsesActualCaretRatherThanLastEqualCharacter(){
+        val old=TextFieldValue("aaaa",TextRange(1))
+        val new=TextFieldValue("aaaaa",TextRange(2))
+        assertEquals(NativeWriterEdit(1,1),nativeWriterEdit(old,new))
+        val deleting=TextFieldValue("aaa",TextRange(0))
+        assertEquals(NativeWriterEdit(0,1),nativeWriterEdit(old,deleting))
+        assertEquals(NativeWriterEdit(1,2),nativeWriterEdit(old,deleting.copy(selection=TextRange(1))))
+    }
+    @Test fun actualSelectionAndImeMarkedRangeArePreservedWhenStringsAreAmbiguous(){
+        val replacing=TextFieldValue("aaaa",TextRange(1,3))
+        assertEquals(NativeWriterEdit(1,3),nativeWriterEdit(replacing,TextFieldValue("aaa",TextRange(2))))
+        val marked=TextFieldValue("aaaa",TextRange(3),composition=TextRange(1,3))
+        assertEquals(NativeWriterEdit(1,3),nativeWriterEdit(marked,TextFieldValue("aaaaa",TextRange(4),composition=TextRange(1,4))))
+        val unrelated=TextFieldValue("other",TextRange(2))
+        assertNull(nativeWriterEdit(TextFieldValue("word",TextRange(0)),unrelated))
+    }
     @Test fun literalPunctuationAndComposedCharactersRemainEditable(){
         val body="**literal** · বাংলা 👋🏽"
         val a=body.indexOf("বাংলা");val b=body.length
@@ -48,6 +65,95 @@ class RichWritingProjectionTest {
         val code=RichRun(0,4,"code","true")
         assertNotEquals(background(listOf(code)),background(listOf(RichRun(0,4,"font","mono"))))
         assertEquals(writerSpanColor("#FDE68A"),background(listOf(code,RichRun(0,4,"highlight","#FDE68A"))))
+    }
+    @Test fun linksAreRealStyledRangesButOnlyReadOnlyDetailMakesThemInteractive(){
+        val body="Read this"
+        val marks=listOf(RichRun(5,9,"link","https://example.com/docs"))
+        val edit=styledWriting(body,0,marks,16.sp)
+        assertEquals(body,edit.value.text)
+        assertTrue(edit.value.spanStyles.single().item.textDecoration!!.contains(androidx.compose.ui.text.style.TextDecoration.Underline))
+        assertTrue(edit.value.getLinkAnnotations(0,body.length).isEmpty())
+        val links=styledWriting(body,0,marks,16.sp,interactiveLinks=true).value.getLinkAnnotations(0,body.length)
+        assertEquals("https://example.com/docs",(links.single().item as androidx.compose.ui.text.LinkAnnotation.Url).url)
+        assertEquals(5,links.single().start);assertEquals(9,links.single().end)
+        assertTrue(styledWriting(body,0,listOf(RichRun(0,4,"link","javascript:alert(1)")),16.sp,interactiveLinks=true).value.getLinkAnnotations(0,body.length).isEmpty())
+    }
+    @Test fun trueCodeBlocksGroupWrappedParagraphsAndIndentBothFirstAndRestLines(){
+        val body="first\nsecond\nthird"
+        val runs=listOf(RichRun(0,13,"code-block","true"),RichRun(0,13,"indent","2"))
+        val styled=styledWriting(body,0,runs,16.sp)
+        assertEquals(body,styled.value.text)
+        assertEquals(listOf(WriterBlock(0,13,2)),styled.blocks)
+        assertEquals(androidx.compose.ui.text.font.FontFamily.Monospace,styled.value.spanStyles.single().item.fontFamily)
+        assertTrue(styled.value.paragraphStyles.all{p->p.item.textIndent?.firstLine==46.sp&&p.item.textIndent?.restLine==46.sp})
+        assertTrue(styledWriting(body,0,listOf(RichRun(0,5,"code","true")),16.sp).blocks.isEmpty())
+    }
+    @Test fun quoteAndNestedNumberingBothRemainVisibleAndFitCompactLargeText(){
+        val body="First\nNested\nThird"
+        val marks=listOf(RichRun(0,body.length,"list","numbered"),RichRun(0,body.length,"quote","true"),
+            RichRun(6,13,"indent","4"),RichRun(6,13,"code-block","true"))
+        val styled=styledWriting(body,0,marks,24.sp,availableWidthSp=120f)
+        assertEquals(6,styled.gutters.size)
+        assertEquals(listOf(1,1,2),styled.gutters.filter{it.kind=="numbered"}.map{it.ordinal})
+        assertTrue(styled.gutters.filter{it.kind=="quote"}.all{it.slot==0})
+        assertTrue(styled.gutters.filter{it.kind=="numbered"}.all{it.slot==1})
+        assertTrue(styled.value.paragraphStyles.all{it.item.textIndent!!.firstLine.value<=120f*.52f+.01f})
+        assertTrue(styled.blocks.single().indentSp<72f)
+    }
+    @Test fun numberedListRestoresParentCounterAfterNestedRowsAndResetsAfterProse(){
+        val counter=WriterListCounter()
+        assertEquals(listOf(1,1,2,1,2,1,0,1),listOf(0,1,1,2,0,1,-1,0).map{level->counter.next(if(level<0)null else "numbered",level)})
+    }
+    @Test fun introductoryFieldKeepsItsIdentityAcrossFirstCharacterAndDeletion(){
+        val before=checklistWriterEntries("- [ ] ",true)
+        val after=checklistWriterEntries("A\n- [ ] ",true)
+        val cleared=checklistWriterEntries("\n- [ ] ",true)
+        assertEquals("checklist-intro",before.first().id)
+        assertEquals(before.first(),after.first())
+        assertEquals(after.first(),cleared.first())
+        assertEquals(listOf("checklist-intro","checklist-task-1"),after.map{it.id})
+    }
+    @Test fun realBlankAndCheckedTasksNeverBecomeUnremovableAdderRows(){
+        val body="- [ ] first\n- [ ] \n- [x] \nPlain paragraph"
+        val rows=taskAnchors(body)
+        assertTrue(rows.last().virtual)
+        assertTrue(checklistAdder(rows.last(),rows))
+        assertEquals(listOf(0,1,2),checklistRealRows(rows).map{it.line})
+        assertTrue(rows[2].task.checked)
+        val trailing=taskAnchors("- [x] ")
+        assertEquals(listOf(0),checklistRealRows(trailing).map{it.line})
+        assertTrue(trailing.last().virtual)
+        val safeBlank=taskAnchors("- [ ] real\n- [ ] ")
+        assertFalse(safeBlank.last().virtual)
+        assertTrue(checklistAdder(safeBlank.last(),safeBlank))
+        assertEquals(listOf(0),checklistRealRows(safeBlank).map{it.line})
+    }
+    @Test fun unlinkAppearsOnlyForActualOverlappingOrSurvivingLink(){
+        val links=listOf(RichRun(0,4,"link","https://example.com"))
+        assertTrue(canRemoveWriterLink(links,2,2))
+        assertTrue(canRemoveWriterLink(links,4,4))
+        assertFalse(canRemoveWriterLink(links,5,5))
+        assertFalse(canRemoveWriterLink(links,4,6))
+        assertTrue(canRemoveWriterLink(links,3,7))
+        assertTrue(canRemoveWriterLink(links,12,12,4,12))
+        val tokenOnly=listOf(RichRun(4,12,"link","https://example.com"))
+        assertFalse(canRemoveWriterLink(tokenOnly,12,12,4,12))
+    }
+    @Test fun calloutIsRealContinuousMaterialAndDoesNotSuppressCodeQuoteOrNestedList(){
+        val body="First\nNested\nThird"
+        val marks=listOf(RichRun(0,body.length,"callout","true"),RichRun(0,body.length,"list","numbered"),RichRun(0,body.length,"quote","true"),
+            RichRun(6,13,"indent","4"),RichRun(6,13,"code-block","true"))
+        val style=styledWriting(body,0,marks,24.sp,availableWidthSp=120f)
+        assertEquals(body,style.value.text)
+        assertEquals(9,style.gutters.size)
+        assertEquals(listOf(1,1,2),style.gutters.filter{it.kind=="numbered"}.map{it.ordinal})
+        assertTrue(style.gutters.filter{it.kind=="callout"}.all{it.slot==0})
+        assertTrue(style.gutters.filter{it.kind=="quote"}.all{it.slot==1})
+        assertTrue(style.gutters.filter{it.kind=="numbered"}.all{it.slot==2})
+        assertTrue(style.blocks.any{it.kind=="callout"&&it.start==0})
+        assertTrue(style.blocks.any{it.kind=="code"&&it.start==6&&it.end==13})
+        assertTrue(style.value.spanStyles.any{it.start==6&&it.end==13&&it.item.fontFamily==androidx.compose.ui.text.font.FontFamily.Monospace})
+        assertTrue(style.value.paragraphStyles.all{it.item.textIndent!!.firstLine.value<=120f*.52f+.01f})
     }
     @Test fun slashIsLocalAndNeverRewritesTypedText(){
         val good="আগে /heading 2"

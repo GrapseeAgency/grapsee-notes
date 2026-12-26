@@ -53,6 +53,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -64,13 +66,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
 import kotlin.math.roundToInt
 
-internal enum class ExpandedGlyph { Search, Bell, Check, Scan, Draw, Book, Folder, FolderFilled, Person, Briefcase, Tag, Collection, Archive, Home, HomeFilled, More, Add, Arrow, Note, Dots, Diamond, Bloom, Back, Star, Pin, Clock, Share, Help, Filter, Sort, Monitor, Heart, ImageIcon, Location, Mountain, Cap, Phone, FolderPlus, Tick, ImageOff, StarFilled, PinFilled, TagFilled, Adjust, Palette, Feather, Pencil, ListGlyph, CalendarCheck, Paperclip, GridTable }
+internal enum class ExpandedGlyph { Search, Bell, Check, Scan, Draw, Book, Folder, FolderFilled, Person, Briefcase, Tag, Collection, Archive, Home, HomeFilled, More, Add, Arrow, Note, Dots, Diamond, Bloom, Back, Star, Pin, Clock, Share, Help, Filter, Sort, Monitor, Heart, ImageIcon, Location, Mountain, Cap, Phone, FolderPlus, Tick, ImageOff, StarFilled, PinFilled, TagFilled, Adjust, Palette, Feather, Pencil, ListGlyph, CalendarCheck, Paperclip, GridTable, Callout }
 
 @Composable
 internal fun ExpandedIcon(glyph: ExpandedGlyph, color: Color, modifier: Modifier = Modifier) {
@@ -130,6 +134,17 @@ internal fun ExpandedIcon(glyph: ExpandedGlyph, color: Color, modifier: Modifier
                 ExpandedGlyph.ListGlyph -> {line(8f,12f,40f,12f);line(8f,24f,40f,24f);line(8f,36f,40f,36f)}
                 ExpandedGlyph.CalendarCheck -> {square(4f,8f,40f,36f,5f);line(4f,19f,44f,19f);line(13f,4f,13f,13f);line(35f,4f,35f,13f);polygon(13f to 30f,21f to 36f,35f to 23f)}
                 ExpandedGlyph.Paperclip -> {val p=Path().apply{moveTo(24f,14f);lineTo(12f,29f);cubicTo(6f,38f,16f,44f,23f,36f);lineTo(39f,15f);cubicTo(47f,4f,32f,-1f,24f,9f);lineTo(6f,34f);cubicTo(-3f,46f,12f,54f,22f,43f)};drawPath(p,color,style=stroke)}
+                ExpandedGlyph.Callout -> {
+                    val bulb=Path().apply{
+                        moveTo(18f,34f);lineTo(18f,29f)
+                        cubicTo(12f,25f,10f,21f,10f,16f)
+                        cubicTo(10f,8f,16f,3f,24f,3f)
+                        cubicTo(32f,3f,38f,8f,38f,16f)
+                        cubicTo(38f,21f,36f,25f,30f,29f)
+                        lineTo(30f,34f);close()
+                    }
+                    drawPath(bulb,color,style=stroke);line(18f,40f,30f,40f);line(21f,45f,27f,45f)
+                }
                 ExpandedGlyph.GridTable -> {square(4f,5f,40f,38f,3f);line(4f,17f,44f,17f);line(4f,30f,44f,30f);line(17f,5f,17f,43f);line(30f,5f,30f,43f)}
                 ExpandedGlyph.Clock -> {drawCircle(color,19f,Offset(24f,24f),style=stroke);line(24f,11f,24f,24f);line(24f,24f,32f,30f)}
                 ExpandedGlyph.Share -> {polygon(16f to 18f,8f to 18f,8f to 43f,40f to 43f,40f to 18f,32f to 18f);line(24f,29f,24f,4f);polygon(15f to 13f,24f to 4f,33f to 13f)}
@@ -606,7 +621,7 @@ private fun ExpCollection(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:
     if(filter)ExpField(s,query,{query=it},"Filter collection...",Modifier.testTag("collection-filter-input"))
     Spacer(Modifier.height(s.d(15)))
     Row(Modifier.fillMaxWidth().padding(vertical=s.d(18)),verticalAlignment=Alignment.CenterVertically){ExpText(s,"Notes in this Collection",32,true,bold=true,modifier=Modifier.weight(1f));Row(horizontalArrangement=Arrangement.spacedBy(s.d(5))){Box(Modifier.size(s.d(72),s.d(47)).expChrome(s,if(!grid)ExpFinish.Selected else ExpFinish.Chip).clickable{grid=false}.testTag("collection-list").semantics{contentDescription="List view";selected=!grid},contentAlignment=Alignment.Center){ExpandedIcon(ExpandedGlyph.ListGlyph,if(!grid)s.selectedText else s.ink,Modifier.size(s.d(28)))};Box(Modifier.size(s.d(55),s.d(47)).testTag("collection-grid").expChrome(s,if(grid)ExpFinish.Selected else ExpFinish.Chip).clickable{grid=true}.semantics{contentDescription="Grid view";selected=grid},contentAlignment=Alignment.Center){ExpandedIcon(ExpandedGlyph.More,if(grid)s.selectedText else s.ink,Modifier.size(s.d(25)))}}}
-    val visible=notes.filter{query.isBlank()||it.displayTitle.contains(query,true)||visibleNoteBody(it).contains(query,true)}.let{when(sortMode){1->it.sortedByDescending{n->n.updated};2->it.sortedBy{n->n.displayTitle.lowercase()};else->it}}
+    val visible=notes.filter{query.isBlank()||it.displayTitle.contains(query,true)||searchableNoteText(it).contains(query,true)}.let{when(sortMode){1->it.sortedByDescending{n->n.updated};2->it.sortedBy{n->n.displayTitle.lowercase()};else->it}}
     if(grid)visible.chunked(2).forEachIndexed{r,list->Row(horizontalArrangement=Arrangement.spacedBy(s.d(8))){list.forEachIndexed{i,n->Column(Modifier.weight(1f).expPlate(s,false,20).clickable{onNavigate(ExpandedDestination.Detail(n.id))}.padding(s.d(12))){ExpArt(s,"expand_thumb_"+noteArtworkIndex(n),Modifier.fillMaxWidth().height(s.d(105)),ContentScale.Crop);ExpText(s,n.displayTitle,27,true,max=2);ExpText(s,expandedNoteExcerpt(n),22,max=2)}};if(list.size==1)Spacer(Modifier.weight(1f))}}else visible.forEachIndexed{i,n->ExpNoteRow(s,n,snap,m,{onNavigate(ExpandedDestination.Detail(n.id))},i,collectionStyle=true)}
     if(visible.isEmpty())ExpText(s,"No notes in this collection yet.",24,color=s.muted)
     if(edit)ExpCollectionDialog(s,m,snap,custom){edit=false}
@@ -683,15 +698,17 @@ private fun ExpDetail(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:Stri
     }
     Column(Modifier.fillMaxWidth().testTag("detail-body").expPlate(s,false,26).padding(s.d(24))){
         var headingIndex=0
-        if(note.body.isBlank())ExpText(s,"This note has no body.",27,color=s.muted)
+        if(note.body.isBlank()&&!(note.richVersion==1&&note.runs.any{it.key=="callout"&&it.value=="true"}))ExpText(s,"This note has no body.",27,color=s.muted)
         else if(note.richVersion == 1) {
             var offset=0
-            var orderedNumber=0
+            val numbers=WriterListCounter()
             note.body.split("\n").forEachIndexed { lineIndex,line ->
                 val from=offset
                 val to=from+line.length
                 val block=richLineStyles(note.runs,from,(to+1).coerceAtMost(note.body.length))
-                orderedNumber=if(block["list"] in listOf("numbered","ordered")) orderedNumber+1 else 0
+                val level=block["indent"]?.toIntOrNull()?.coerceIn(0,4)?:0
+                val kind=block["list"]
+                val orderedNumber=numbers.next(if(kind=="numbered"||kind=="ordered")"numbered" else null,level)
                 ExpRichDocumentLine(s,note,line,lineIndex,from,block,orderedNumber,m)
                 offset=to+1
             }
@@ -809,33 +826,69 @@ private fun expandedNoteWordCount(note:Note):Int=(if(note.richVersion==1&&note.c
 
 private fun richLineStyles(runs:List<RichRun>,start:Int,end:Int):Map<String,String> =
     runs.filter { it.start<end&&it.end>start }.associate { it.key to it.value }
-@Composable
-private fun ExpRichDocumentLine(s:ExpandedStyle,note:Note,line:String,index:Int,sourceStart:Int,block:Map<String,String>,number:Int,m:NotesModel){
-    if(line.isEmpty()){Spacer(Modifier.height(10.dp));return}
+/** Exact visible rich projection, shared by the read-only native task row
+ * and source-level regression checks. An actual completed task is struck in
+ * Detail just as in the editor, while explicit underline and other marks remain. */
+internal data class ExpandedRichLineContent(val task:DraftTask?,val text:AnnotatedString,val baseDecoration:TextDecoration?,val callout:Boolean)
+internal fun expandedRichLineContent(note:Note,line:String,sourceStart:Int,linkColor:Color=Color(0xff8c6d36),openLink:((String)->Unit)?=null):ExpandedRichLineContent {
     val task=if(note.checklist)checklistTask(line)else null
     val visible=task?.text?:if(note.checklist)checklistProseText(line)else line
     val hiddenPrefix=if(task!=null)line.length-(if(line.endsWith('\r'))1 else 0)-visible.length else if(note.checklist)checklistProseOffset(line)else 0
+    val decoration=if(task?.checked==true)TextDecoration.LineThrough else null
+    val callout=richLineStyles(note.runs,sourceStart,(sourceStart+line.length+1).coerceAtMost(note.body.length))["callout"]=="true"
+    // Detail owns a single outer callout panel/glyph; don't draw a second
+    // paragraph gutter within the actual selectable text.
+    val styled=styledWriting(visible,sourceStart+hiddenPrefix,note.runs.filter{it.key!="list"&&it.key!="quote"&&it.key!="indent"&&it.key!="callout"},16.sp,decoration,
+        linkColor=linkColor,interactiveLinks=openLink!=null,openLink=openLink)
+    return ExpandedRichLineContent(task,styled.value,decoration,callout)
+}
+@Composable
+private fun ExpRichDocumentLine(s:ExpandedStyle,note:Note,line:String,index:Int,sourceStart:Int,block:Map<String,String>,number:Int,m:NotesModel){
+    if(line.isEmpty()&&block["callout"]!="true"){Spacer(Modifier.height(10.dp));return}
+    val uriHandler=LocalUriHandler.current
+    val context=LocalContext.current
+    val content=expandedRichLineContent(note,line,sourceStart,if(s.dark)Color(0xffccae68)else Color(0xff8c6d36)){url->
+        // Real explicit read-only link tap, never a preview fetch or automatic launch.
+        if(validRichLink(url))try{uriHandler.openUri(url)}catch(_:Exception){
+            android.widget.Toast.makeText(context,"No app can open this link.",android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    val task=content.task
     val heading=block["heading"]?.toIntOrNull()?.coerceIn(1,6)
     val size=if(heading!=null)(28-(heading-1)*2).coerceAtLeast(18)else 16
     val align=when(block["align"]){"center"->TextAlign.Center;"right"->TextAlign.Right;"justify"->TextAlign.Justify;else->TextAlign.Start}
     val quoted=block["quote"]=="true"
-    val indent=block["indent"]?.toIntOrNull()?.coerceIn(0,8)?:0
-    Row(Modifier.fillMaxWidth().padding(start=(indent*10).dp,top=if(heading!=null)8.dp else 2.dp,bottom=3.dp)
-        .then(if(quoted)Modifier.clip(RoundedCornerShape(8.dp)).background(s.gold.copy(alpha=.10f)).padding(8.dp)else Modifier),
-        verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        when {
-            task!=null -> Box(Modifier.size(48.dp).testTag("detail-check-"+index)
+    val codeBlock=block["code-block"]=="true"
+    val callout=content.callout
+    val indent=block["indent"]?.toIntOrNull()?.coerceIn(0,4)?:0
+    val nominalIndent=with(LocalDensity.current){72.sp.toDp()}
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Scale every level proportionally in a compact/large-type card,
+        // rather than collapsing several deeper levels to one indentation.
+        val indentSpace=minOf(nominalIndent,maxWidth*.25f)*(indent/4f)
+        Row(Modifier.fillMaxWidth().padding(start=indentSpace,top=if(heading!=null)8.dp else 2.dp,bottom=3.dp)
+            .then(when{
+                callout->Modifier.testTag("detail-callout-"+index).semantics{stateDescription="Callout"}.clip(RoundedCornerShape(8.dp))
+                    .background(writerCalloutColor).border(1.dp,s.gold.copy(alpha=.52f),RoundedCornerShape(8.dp)).padding(8.dp)
+                codeBlock->Modifier.clip(RoundedCornerShape(8.dp)).background(writerCodeBlockColor).padding(vertical=6.dp)
+                quoted->Modifier.clip(RoundedCornerShape(8.dp)).background(s.gold.copy(alpha=.10f)).padding(8.dp);else->Modifier}),
+            verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            if(callout)ExpandedIcon(ExpandedGlyph.Callout,s.gold,Modifier.size(20.dp).padding(top=2.dp))
+            if(task!=null)Box(Modifier.size(48.dp).testTag("detail-check-"+index)
                 .toggleable(value=task.checked,enabled=!m.busy,role=Role.Checkbox,onValueChange={m.toggleChecklist(note.id,index)}),contentAlignment=Alignment.Center){
                 Box(Modifier.size(27.dp).clip(RoundedCornerShape(5.dp)).background(if(task.checked)s.selected else Color.Transparent)
                     .border(1.dp,s.edge,RoundedCornerShape(5.dp)),contentAlignment=Alignment.Center){if(task.checked)ExpandedIcon(ExpandedGlyph.Tick,s.selectedText,Modifier.size(20.dp))}
             }
-            block["list"]=="bullet" -> Text("•",color=s.gold,fontSize=18.sp)
-            number>0 -> Text("$number.",color=s.gold,fontSize=16.sp)
-            quoted -> Box(Modifier.width(3.dp).height(24.dp).background(s.gold))
-        }
-        SelectionContainer(Modifier.weight(1f)) {
-            Text(styledWriting(visible,sourceStart+hiddenPrefix,note.runs.filter{it.key!="list"&&it.key!="quote"},16.sp).value,Modifier.fillMaxWidth(),
-                color=s.ink,fontSize=size.sp,fontFamily=FontFamily.Serif,textAlign=align)
+            // Distinct valid paragraph styles may coexist on any real row.
+            // A quote never silently suppresses a user's actual list marker.
+            if(quoted)Box(Modifier.width(3.dp).height(24.dp).background(s.gold))
+            if(block["list"]=="bullet")Text("•",color=s.gold,fontSize=18.sp)
+            else if(number>0)Text("$number.",color=s.gold,fontSize=16.sp)
+            SelectionContainer(Modifier.weight(1f).then(if(callout&&codeBlock)
+                Modifier.clip(RoundedCornerShape(5.dp)).background(writerCodeBlockColor).padding(vertical=3.dp) else Modifier)) {
+                Text(content.text,Modifier.fillMaxWidth().then(if(callout&&content.text.text.isEmpty())Modifier.heightIn(min=18.dp)else Modifier),color=if(task?.checked==true)s.muted else s.ink,
+                    fontSize=size.sp,fontFamily=FontFamily.Serif,textAlign=align,textDecoration=content.baseDecoration)
+            }
         }
     }
 }

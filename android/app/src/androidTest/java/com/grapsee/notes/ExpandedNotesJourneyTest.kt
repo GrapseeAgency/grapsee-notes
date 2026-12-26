@@ -3,6 +3,9 @@ package com.grapsee.notes
 import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.compose.ui.test.*
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -703,6 +706,285 @@ class ExpandedNotesJourneyTest {
                 awaitPersisted {it.notes.any{n->n.title=="Checklist route note"&&n.checklist&&n.body.contains("- [ ] Real checklist task")}}
             }
             else -> error("Unknown independently requested test route $route")
+        }
+    }
+
+    /** The model-only tests prove the math; this native journey exercises the
+     * real selection, rich insertion, keyboard-space and displayed span. */
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun nativeRepeatedTextSelectionAndWritingViewport(){
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("note-editor")
+        text("editor-title","Native selection audit")
+        val body=screen.onNodeWithTag("editor-body")
+        body.performTextInput("aaaa")
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(1,2))
+        tap("editor-format-bold")
+        awaitDraft{it.runs.any{r->r.key=="bold"&&r.start==1&&r.end==2}}
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(2))
+        // Choose active bold again at a caret to turn it off for newly typed text.
+        command("bold")
+        body.performTextInput("a")
+        awaitDraft{it.body=="aaaaa"&&it.runs.singleOrNull{r->r.key=="bold"}?.let{r->r.start==1&&r.end==2}==true}
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(0))
+        command("italic")
+        body.performTextInput("a")
+        awaitDraft{it.body=="aaaaaa"&&it.runs.any{r->r.key=="italic"&&r.start==0&&r.end==1}
+            &&it.runs.any{r->r.key=="bold"&&r.start==2&&r.end==3}}
+        body.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult){get->
+            val layout=mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            check(get(layout)&&layout.first().layoutInput.text.let{anno->
+                anno.text=="aaaaaa"&&anno.spanStyles.any{it.start==0&&it.end==1&&it.item.fontStyle==androidx.compose.ui.text.font.FontStyle.Italic}
+            })
+        }
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(6))
+        body.performTextInput(" /underline")
+        waitTag("editor-command-menu")
+        val viewport=screen.onNodeWithTag("editor-writing-viewport").fetchSemanticsNode().boundsInRoot
+        val picker=screen.onNodeWithTag("editor-command-menu").fetchSemanticsNode().boundsInRoot
+        check(viewport.bottom<=picker.top+1f){"Slash menu covered writing area: $viewport and $picker"}
+        tap("editor-command-underline")
+        body.performTextInput("done")
+        awaitDraft{it.body=="aaaaaa done"&&it.runs.any{r->r.key=="underline"&&r.start==7&&r.end==11}}
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun nativeLinkPromptIndentAndCodeBlockPersistActualFormatting(){
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("note-editor")
+        text("editor-title","Rich block audit")
+        val body=screen.onNodeWithTag("editor-body")
+        val plain="A link\nCode one\nCode two"
+        body.performTextInput(plain)
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(0,6))
+        command("link")
+        text("editor-link-url","javascript:alert(1)")
+        screen.onNodeWithTag("editor-link-apply").assertIsNotEnabled()
+        tap("editor-link-cancel")
+        awaitDraft{it.body==plain&&it.runs.none{r->r.key=="link"}}
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(0,6))
+        command("link")
+        text("editor-link-url","https://example.com/docs")
+        tap("editor-link-apply")
+        awaitDraft{it.body==plain&&it.runs.any{r->r.key=="link"&&r.start==0&&r.end==6&&r.value=="https://example.com/docs"}}
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(7,plain.length))
+        command("code-block")
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(7,plain.length))
+        command("indent-2")
+        awaitDraft{it.body==plain&&it.runs.any{r->r.key=="code-block"&&r.start==7&&r.end==plain.length}
+            &&it.runs.any{r->r.key=="indent"&&r.value=="2"}}
+        body.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult){get->
+            val layouts=mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            check(get(layouts)&&layouts.first().layoutInput.text.let{anno->
+                anno.text==plain&&anno.spanStyles.any{it.item.fontFamily==androidx.compose.ui.text.font.FontFamily.Monospace}
+                    &&anno.getStringAnnotations("rich-link",0,6).singleOrNull()?.item=="https://example.com/docs"
+                    &&anno.paragraphStyles.any{it.item.textIndent?.firstLine==46.sp&&it.item.textIndent?.restLine==46.sp}
+            })
+        }
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(7,plain.length))
+        command("indent-reset")
+        awaitDraft{it.runs.none{r->r.key=="indent"}&&it.runs.any{r->r.key=="code-block"}}
+        tap("editor-save")
+        awaitPersisted{it.notes.any{n->n.title=="Rich block audit"&&n.body==plain&&n.runs.any{r->r.key=="code-block"}&&n.runs.any{r->r.key=="link"}}}
+        tapText("Rich block audit");tap("detail-edit")
+        awaitDraft{it.body==plain&&it.runs.any{r->r.key=="code-block"}&&it.runs.any{r->r.key=="link"}}
+        // No browser launch/network is necessary to prove durable style payload.
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun nativeChecklistIntroductionBlankTaskRemovalAndFocusContinuation(){
+        tap("home-checklist")
+        waitTag("checklist-editor")
+        text("editor-title","Editable blank tasks")
+        if(screen.onAllNodesWithTag("checklist-intro").fetchSemanticsNodes().isEmpty()){
+            tap("editor-more");tap("checklist-edit-intro")
+        }
+        val intro=screen.onNodeWithTag("checklist-intro")
+        intro.performTextInput("A")
+        awaitDraft{it.body.startsWith("A\n")}
+        intro.assertIsFocused()
+        intro.performTextInput("BC")
+        awaitDraft{it.body.startsWith("ABC\n")}
+        intro.assertIsFocused()
+        val next=screen.onNodeWithContentDescription("New checklist item")
+        next.performTextInput("First\n\nThird")
+        awaitDraft{it.body.contains("- [ ] First\n- [ ] \n- [ ] Third")}
+        val blank=taskIndex("First")+1
+        tap("checklist-reorder-"+blank)
+        screen.onNodeWithTag("checklist-remove").assertIsEnabled()
+        tap("checklist-remove")
+        awaitDraft{it.body.contains("- [ ] First\n- [ ] Third")}
+        val checked=taskIndex("Third")
+        tap("checklist-toggle-"+checked)
+        screen.onNodeWithTag("checklist-task-"+checked).performTextReplacement("")
+        awaitDraft{draftChecklistLines(it.body).any{(_,task)->task.checked&&task.text.isEmpty()}}
+        screen.onNodeWithTag("checklist-toggle-"+checked).assertIsSelected()
+        screen.onNodeWithTag("checklist-add").assertExists()
+        tap("checklist-reorder-"+checked);tap("checklist-remove")
+        awaitDraft{draftChecklistLines(it.body).none{(_,task)->task.checked&&task.text.isEmpty()}}
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun nativeStructuralSlashUndoAndRealListCalloutContinuation(){
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("note-editor")
+        text("editor-title","Block continuation audit")
+        val body=screen.onNodeWithTag("editor-body")
+        body.performTextInput("Before /checklist")
+        tap("editor-command-insert-checklist")
+        waitTag("checklist-editor")
+        awaitDraft{it.checklist&&it.body.startsWith("Before ")&&!it.body.contains("/checklist")}
+        screen.onNodeWithContentDescription("New checklist item").assertIsFocused()
+        tap("editor-undo")
+        waitTag("note-editor")
+        awaitDraft{!it.checklist&&it.body=="Before /checklist"}
+        body.assertIsFocused()
+        screen.waitUntil(5_000){
+            body.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.TextSelectionRange]==androidx.compose.ui.text.TextRange("Before /checklist".length)
+        }
+        body.performTextReplacement("First")
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(5))
+        command("numbered")
+        body.performTextInput("\n")
+        body.performTextInput("Second")
+        awaitDraft{it.body=="First\nSecond"&&it.runs.any{r->r.key=="list"&&r.start==0&&r.end>=12}}
+        body.performTextInput("\n")
+        awaitDraft{it.body=="First\nSecond\n"}
+        body.performTextInput("\n")
+        awaitDraft{it.body=="First\nSecond\n"}
+        body.performTextInput("plain")
+        awaitDraft{it.body=="First\nSecond\nplain"&&it.runs.none{r->r.key=="list"&&r.end>13}}
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(13,18))
+        command("callout")
+        awaitDraft{it.runs.any{r->r.key=="callout"&&r.start==13&&r.end==18}}
+        body.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult){get->
+            val layouts=mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            check(get(layouts)&&layouts.first().layoutInput.text.let{anno->
+                anno.text=="First\nSecond\nplain"&&anno.paragraphStyles.any{r->r.start==13&&r.item.textIndent!=null}
+            })
+        }
+        dismissNativeKeyboardIfShown()
+        val instr=InstrumentationRegistry.getInstrumentation()
+        val dir=File(requireNotNull(instr.targetContext.getExternalFilesDir(null)),"notes-evidence")
+        check(dir.exists()||dir.mkdirs())
+        File(dir,"native-callout-writing.png").outputStream().use{out->
+            check(body.captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG,100,out))
+        }
+        tap("editor-save")
+        awaitPersisted{it.notes.any{n->n.title=="Block continuation audit"&&n.body=="First\nSecond\nplain"&&n.runs.any{r->r.key=="callout"}}}
+    }
+
+    /** Real rendered pixels over two expansion cycles, not a check that an
+     * animation constant exists. Run this separately on a motion-enabled
+     * emulator/device. Disabled system animations explicitly block this gate. */
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun nativeCaretHeightContractsExpandsAndRepeats(){
+        check(android.animation.ValueAnimator.areAnimatorsEnabled()){
+            "Native caret motion gate requires system animator duration scale enabled"
+        }
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("note-editor")
+        val field=screen.onNodeWithTag("editor-body")
+        val words="Caret sample "
+        val instr=InstrumentationRegistry.getInstrumentation()
+        val dir=File(requireNotNull(instr.targetContext.getExternalFilesDir(null)),"notes-evidence")
+        check(dir.exists()||dir.mkdirs())
+        val receipts=mutableListOf("clock=Compose test clock; actual rendered field crops, not FPS evidence","text=$words")
+        var passed=false
+        screen.mainClock.autoAdvance=false
+        try{
+            field.performTextInput(words)
+            screen.mainClock.advanceTimeBy(32)
+            screen.waitForIdle()
+            val layouts=mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            field.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult){get->check(get(layouts))}
+            val cursor=layouts.first().getCursorRect(words.length)
+            val dark=(InstrumentationRegistry.getInstrumentation().targetContext.resources.configuration.uiMode and
+                    android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES
+            val gold=androidx.compose.ui.graphics.Color(if(dark)0xffccae68 else 0xff8c6d36)
+            val anchor=field.fetchSemanticsNode().boundsInRoot
+            receipts.add("native editor bounds=$anchor; actual text cursor=$cursor")
+            data class Stem(val height:Int,val left:Int,val right:Int,val colorError:Float){
+                val width get()=if(left<0)0 else right-left+1
+                val center get()=if(left<0)-1f else (left+right)/2f
+            }
+            fun height(frame:Int,selected:Boolean=false):Stem{
+                screen.waitForIdle()
+                val node=field.fetchSemanticsNode()
+                check(node.config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text==words)
+                if(!selected){
+                    check(node.config[androidx.compose.ui.semantics.SemanticsProperties.TextSelectionRange]==androidx.compose.ui.text.TextRange(words.length))
+                    val bounds=node.boundsInRoot
+                    check(kotlin.math.abs(bounds.left-anchor.left)<=1f&&kotlin.math.abs(bounds.top-anchor.top)<=1f&&
+                        kotlin.math.abs(bounds.width-anchor.width)<=1f&&kotlin.math.abs(bounds.height-anchor.height)<=1f){
+                        "Caret animation changed the native document layout: $anchor to $bounds"
+                    }
+                }
+                val actual=field.captureToImage()
+                val pixels=actual.toPixelMap()
+                val x=cursor.left.toInt().coerceIn(0,pixels.width-1)
+                val middle=((cursor.top+cursor.bottom)/2).toInt().coerceIn(0,pixels.height-1)
+                val lo=(cursor.top-cursor.height*.3f).toInt().coerceIn(0,pixels.height-1)
+                val hi=(cursor.bottom+cursor.height*.3f).toInt().coerceIn(lo,pixels.height-1)
+                fun error(c:androidx.compose.ui.graphics.Color)=maxOf(
+                    kotlin.math.abs(c.red-gold.red),kotlin.math.abs(c.green-gold.green),kotlin.math.abs(c.blue-gold.blue))
+                fun colored(c:androidx.compose.ui.graphics.Color)=error(c)<.06f
+                val columns=(x-5).coerceAtLeast(0)..(x+5).coerceAtMost(pixels.width-1)
+                val measured=columns.maxOf{col->
+                    var longest=0;var run=0
+                    for(y in lo..hi){
+                        if(colored(pixels[col,y])){run++;longest=maxOf(longest,run)}else run=0
+                    }
+                    longest
+                }
+                val centerPixels=((middle-1).coerceAtLeast(0)..(middle+1).coerceAtMost(pixels.height-1))
+                    .map{y->columns.filter{col->colored(pixels[col,y])}}.maxByOrNull{it.size}.orEmpty()
+                val matchError=columns.minOf{col->error(pixels[col,middle])}
+                val stem=Stem(measured,centerPixels.firstOrNull()?:-1,centerPixels.lastOrNull()?:-1,matchError)
+                receipts.add("sample=$frame virtualMs=${screen.mainClock.currentTime} actualUptimeMs=${SystemClock.uptimeMillis()} heightPx=${stem.height} widthPx=${stem.width} centerX=${stem.center} rgbDistance=${stem.colorError}")
+                if(frame%3==0)File(dir,"caret-motion-frame-$frame.png").outputStream().use {out->
+                    check(actual.asAndroidBitmap().compress(Bitmap.CompressFormat.PNG,100,out))
+                }
+                return stem
+            }
+            // During active typing the stem is taller than the standard line's
+            // caret; after the idle delay, its Y dimension oscillates smoothly.
+            screen.mainClock.advanceTimeBy(32)
+            val tall=height(0)
+            screen.mainClock.advanceTimeBy(460)
+            val samples=ArrayList<Stem>()
+            repeat(48){screen.mainClock.advanceTimeBy(76);samples+=height(it+1)}
+            val heights=samples.map{it.height}
+            val low=heights.minOrNull()?:0
+            val high=heights.maxOrNull()?:0
+            val ratio=if(high>0)low.toFloat()/high else 0f
+            val widths=samples.map{it.width}
+            val centers=samples.map{it.center}
+            check(tall.height>0&&high>=tall.height*.75f&&high>=cursor.height*1.05f&&ratio in 0.14f..0.30f&&heights.distinct().size>=5){
+                "No actual taller, smooth expanding caret: full=${tall.height} line=${cursor.height} ratio=$ratio sampled=$heights"
+            }
+            check(widths.minOrNull()!!>0&&widths.maxOrNull()!!-widths.minOrNull()!!<=1&&
+                centers.maxOrNull()!!-centers.minOrNull()!!<=1f&&samples.all{it.colorError<.06f}){
+                "Caret drifted sideways, changed width or flickered in color: widths=$widths centers=$centers"
+            }
+            // At least two genuine contractions and subsequent rises.
+            val transitions=heights.zipWithNext().map{(a,b)->b-a}.filter{it!=0}
+            check(transitions.zipWithNext().count{(a,b)->a<0&&b>0}>=2){
+                "Caret animation did not repeat: $heights"
+            }
+            field.performTextInputSelection(androidx.compose.ui.text.TextRange(2,5))
+            screen.mainClock.advanceTimeBy(32)
+            screen.waitForIdle()
+            check(field.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.TextSelectionRange]==androidx.compose.ui.text.TextRange(2,5)){
+                "Native selection is not available"
+            }
+            val duringSelection=height(51,selected=true).height
+            receipts.add("native selection=2..5, height at prior collapsed position=$duringSelection")
+            check(duringSelection<high*.4f){"Collapsed custom caret remained at its old position during selection"}
+            passed=true
+        }finally{
+            File(dir,"caret-motion-samples.txt").writeText("passed=$passed\n"+receipts.joinToString("\n"))
+            screen.mainClock.autoAdvance=true
         }
     }
 

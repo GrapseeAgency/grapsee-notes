@@ -54,8 +54,12 @@ class NotesActivity : ComponentActivity() {
     private var voiceModel:NotesModel?=null
     private fun mediaFile(extension:String):File=File(File(filesDir,"editor-media").apply{mkdirs()},UUID.randomUUID().toString()+"."+extension)
     private fun mediaUri(file:File):Uri=FileProvider.getUriForFile(this,packageName+".editorfiles",file)
-    private fun pickedAttachment(uri:Uri):NoteAttachment {
-        contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    private fun pickedAttachment(uri:Uri,model:NotesModel):NoteAttachment {
+        // Claim before acquiring the real app-wide grant. Another live
+        // editor cannot release this URI between acquisition and association.
+        model.claimPickerUri(uri.toString()){
+            contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
         var name=uri.lastPathSegment?:"Attachment"
         var size=0L
         contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE),null,null,null)?.use{c->
@@ -114,20 +118,22 @@ class NotesActivity : ComponentActivity() {
             model.pendingAttachment=null
             if(uri!=null && noteId!=null) {
                 try {
-                    model.addAttachment(noteId,pickedAttachment(uri))
+                    model.addAttachment(noteId,pickedAttachment(uri,model))
                 } catch (_:Exception) {
                     model.discardUnusedGrant(uri.toString())
                     Toast.makeText(this,"Couldn't keep this attachment.",Toast.LENGTH_SHORT).show()
-                }
+                }finally{model.finishPickerClaim(uri.toString())}
             }
         }
         val draftPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-            val id=model.pendingDraftPickerId
-            model.pendingDraftPickerId=null
-            if(uri!=null&&id!=null){
-                try{model.addDraftAttachment(id,pickedAttachment(uri))}
-                catch(_:Exception){model.discardUnusedGrant(uri.toString());Toast.makeText(this,"Couldn't keep this attachment.",Toast.LENGTH_SHORT).show()}
-            }
+            val id=model.pendingDraftPickerId;val token=model.pendingDraftPickerToken
+            model.pendingDraftPickerId=null;model.pendingDraftPickerToken=null
+            try{
+                val attachment=if(uri!=null&&id!=null)try{pickedAttachment(uri,model)}catch(_:Exception){
+                    Toast.makeText(this,"Couldn't keep this attachment.",Toast.LENGTH_SHORT).show();null
+                }else null
+                if(id!=null)model.finishMediaHandoff("picker",id,token,attachment)
+            }finally{if(uri!=null&&id!=null)model.finishPickerClaim(uri.toString())}
         }
         val scanContract=object:ActivityResultContracts.TakePicture(){
             override fun createIntent(context:android.content.Context,input:Uri):Intent =
@@ -135,13 +141,14 @@ class NotesActivity : ComponentActivity() {
                     .apply{clipData=android.content.ClipData.newRawUri("Document photo",input)}
         }
         val scan=registerForActivityResult(scanContract){success->
-            val path=model.pendingScanPath;val id=model.pendingScanDraftId
-            model.pendingScanPath=null;model.pendingScanDraftId=null
+            val path=model.pendingScanPath;val id=model.pendingScanDraftId;val token=model.pendingScanToken
+            model.pendingScanPath=null;model.pendingScanDraftId=null;model.pendingScanToken=null
             val file=path?.let{File(it)}
             if(success&&file!=null&&id!=null&&file.isFile&&file.length()>0){
-                try{model.addDraftAttachment(id,NoteAttachment(UUID.randomUUID().toString(),"Document photo.jpg","image/jpeg",file.length(),mediaUri(file).toString()))}
-                catch(_:Exception){file.delete();Toast.makeText(this,"Couldn't keep the document photo.",Toast.LENGTH_SHORT).show()}
-            }else file?.delete()
+                val attachment=try{NoteAttachment(UUID.randomUUID().toString(),"Document photo.jpg","image/jpeg",file.length(),mediaUri(file).toString())}
+                catch(_:Exception){file.delete();Toast.makeText(this,"Couldn't keep the document photo.",Toast.LENGTH_SHORT).show();null}
+                model.finishMediaHandoff("scan",id,token,attachment)
+            }else {file?.delete();if(id!=null)model.finishMediaHandoff("scan",id,token,null)}
         }
         val microphone=registerForActivityResult(ActivityResultContracts.RequestPermission()){granted->
             val id=model.pendingVoiceDraftId;model.pendingVoiceDraftId=null
@@ -163,17 +170,27 @@ class NotesActivity : ComponentActivity() {
                 onPickDraftAttachment=pickDraft@{images->
                     val id=model.draft?.draftId?:return@pickDraft
                     if(model.busy||model.isRecordingVoice||model.pendingDraftPickerId!=null)return@pickDraft
-                    model.pendingDraftPickerId=id
-                    try{draftPicker.launch(arrayOf(if(images)"image/*" else "*/*"))}
-                    catch(_:Exception){model.pendingDraftPickerId=null;Toast.makeText(this,"No document picker is available.",Toast.LENGTH_SHORT).show()}
+                    model.prepareMediaHandoff("picker",id){token->
+                        model.pendingDraftPickerId=id;model.pendingDraftPickerToken=token
+                        try{draftPicker.launch(arrayOf(if(images)"image/*" else "*/*"))}
+                        catch(_:Exception){model.pendingDraftPickerId=null;model.pendingDraftPickerToken=null;model.finishMediaHandoff("picker",id,token,null);Toast.makeText(this,"No document picker is available.",Toast.LENGTH_SHORT).show()}
+                    }
                 },
                 onScan=scanDraft@{
                     val id=model.draft?.draftId?:return@scanDraft
                     if(model.busy||model.isRecordingVoice||model.pendingScanPath!=null)return@scanDraft
-                    val file=mediaFile("jpg")
-                    model.pendingScanPath=file.absolutePath;model.pendingScanDraftId=id
-                    try{scan.launch(mediaUri(file))}
-                    catch(_:Exception){model.pendingScanPath=null;model.pendingScanDraftId=null;file.delete();Toast.makeText(this,"No camera is available for a document photo.",Toast.LENGTH_SHORT).show()}
+                    model.prepareMediaHandoff("scan",id){token->
+                        var file:File?=null
+                        try{
+                            val target=mediaFile("jpg");file=target
+                            model.pendingScanPath=target.absolutePath;model.pendingScanDraftId=id;model.pendingScanToken=token
+                            scan.launch(mediaUri(target))
+                        }catch(_:Exception){
+                            model.pendingScanPath=null;model.pendingScanDraftId=null;model.pendingScanToken=null;file?.delete()
+                            model.finishMediaHandoff("scan",id,token,null)
+                            Toast.makeText(this,"No camera is available for a document photo.",Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 },
                 onVoice=voice@{
                     if(recorder!=null){stopVoice();return@voice}
@@ -231,11 +248,59 @@ data class NotesMutationReceipt(val sequence:Long,val operation:String,val targe
 class NotesModel(app: Application, private val savedState:SavedStateHandle) : AndroidViewModel(app) {
     private val book = Notebook(app.filesDir.toPath().resolve("notes-v1.json"))
     private val draftStore=DraftFileStore(app.filesDir.toPath().resolve("saved-editor-draft.json"))
+    // Deliberately distinct from the user's explicit Save Draft checkpoint.
+    private val handoffStore=DraftFileStore(app.filesDir.toPath().resolve("handoff-editor-draft.json"))
+    private var handoffRecord by mutableStateOf<MediaHandoffRecord?>(null)
+    private var handoffBroken by mutableStateOf(false)
+    private var savedCheckpointConflict=false
+    private var handoffCheckpointConflict=false
+    private val checkpointConflictMessage="Another editor changed the draft checkpoint. Your active text is kept; the newer recovery draft will not be overwritten."
+    private var pendingMediaTicket=MediaHandoffTicket.decode(savedState.get<ArrayList<String>>("editor.mediaHandoff"))
+    private data class PendingMediaResult(val ticket:MediaHandoffTicket,val attachment:NoteAttachment?)
+    private var pendingMediaResult:PendingMediaResult?=savedState.get<ArrayList<String>>("editor.mediaHandoffResult")?.let{fields->
+        val ticketSize=if(fields.size==6||fields.size==12)6 else 5
+        val ticket=MediaHandoffTicket.decode(fields.take(ticketSize))
+        if(ticket!=null&&(fields.size==ticketSize||fields.size==ticketSize+6)){
+            val attached=decodePendingAttachments(fields.drop(ticketSize)).singleOrNull()
+            if(fields.size==ticketSize||attached?.first==ticket.draftId)PendingMediaResult(ticket,attached?.second)else null
+        }else null
+    }
+    private val deferredUnusedMediaUris=linkedSetOf<String>()
+    private val liveAttachmentOwner=Any()
+    private val pickerClaimUris=linkedSetOf<String>()
+    private fun refreshLiveAttachmentReferences(){
+        val visible=stagedGrantUris+liveEditorAttachmentUris(draft,undoStack,redoStack)+
+            pickerClaimUris+pendingAttachments.map{it.second.uri}+listOfNotNull(pendingMediaResult?.attachment?.uri)
+        liveAttachmentReferences.publish(liveAttachmentOwner,visible.toSet())
+    }
+    internal fun <T> claimPickerUri(uri:String,acquire:()->T):T{
+        pickerClaimUris.add(uri)
+        return liveAttachmentReferences.claim(liveAttachmentOwner,uri,acquire)
+    }
+    internal fun finishPickerClaim(uri:String){
+        pickerClaimUris.remove(uri);refreshLiveAttachmentReferences()
+        if(readable)releaseIfUnused(uri)else deferredUnusedMediaUris.add(uri)
+    }
+    override fun onCleared(){
+        liveAttachmentReferences.forget(liveAttachmentOwner)
+        super.onCleared()
+    }
+    private fun setPendingMedia(ticket:MediaHandoffTicket?){
+        pendingMediaTicket=ticket;savedState["editor.mediaHandoff"]=ticket?.encode()
+    }
+    private fun setPendingMediaResult(result:PendingMediaResult?){
+        pendingMediaResult=result
+        savedState["editor.mediaHandoffResult"]=result?.let{
+            ArrayList(it.ticket.encode()+if(it.attachment==null)emptyList()else encodePendingAttachments(listOf(it.ticket.draftId to it.attachment)))
+        }
+        refreshLiveAttachmentReferences()
+    }
     private var savedDraft by mutableStateOf<Draft?>(null)
     private var savedDraftBroken by mutableStateOf(false)
     var showRecoveryPrompt by mutableStateOf(false);private set
-    val recoverableDraft get()=savedDraft!=null||savedDraftBroken
-    val canResumeSavedDraft get()=savedDraft!=null&&!savedDraftBroken
+    private val recoverableHandoff get()=handoffRecord?.takeUnless{record->notes.any{committedDraftMatches(it,record.draft)}}
+    val recoverableDraft get()=savedDraft!=null||savedDraftBroken||handoffBroken||recoverableHandoff!=null
+    val canResumeSavedDraft get()=savedDraft!=null&&!savedDraftBroken||recoverableHandoff!=null
     var isRecordingVoice by mutableStateOf(false);internal set
     private var undoStack by mutableStateOf<List<Draft>>(emptyList())
     private var redoStack by mutableStateOf<List<Draft>>(emptyList())
@@ -250,40 +315,45 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         pendingRichStyles=emptyMap();richSelectionStart=-1;richSelectionEnd=-1
     }
     fun richSelectionMoved(start:Int,end:Int){
-        if(start!=richSelectionStart||end!=richSelectionEnd){
-            pendingRichStyles=emptyMap();richSelectionStart=start;richSelectionEnd=end
+        val (a,b)=draft?.let{richSelectionBounds(it.body,start,end)}?: (start to end)
+        if(a!=richSelectionStart||b!=richSelectionEnd){
+            pendingRichStyles=emptyMap();richSelectionStart=a;richSelectionEnd=b
         }
     }
     private fun beginDraft(value:Draft){
         draft=richEditorDraft(value);undoStack=emptyList();redoStack=emptyList();resetRichTyping()
+        savedCheckpointConflict=false;handoffCheckpointConflict=false
         stagedGrantUris.clear();stagedGrantUris.addAll(value.attachments.map{it.uri})
+        refreshLiveAttachmentReferences()
         error=null
     }
-    private fun editDraft(change:(Draft)->Draft){
-        if(busy||draft==null)return
-        val old=draft?:return
+    private fun editDraft(change:(Draft)->Draft):Boolean{
+        if(busy||draft==null)return false
+        val old=draft?:return false
         val next=change(old)
-        if(next==old)return
+        if(next==old)return true
         if(next.rich&&!validRichRuns(next.body,next.runs)){
-            error="The requested formatting could not be applied. Your draft is unchanged.";return
+            error="The requested formatting could not be applied. Your draft is unchanged.";return false
         }
         undoStack=(undoStack+old).takeLast(60);redoStack=emptyList()
         stagedGrantUris.addAll(old.attachments.map{it.uri});stagedGrantUris.addAll(next.attachments.map{it.uri})
         draft=next.copy(modified=System.currentTimeMillis())
+        refreshLiveAttachmentReferences()
+        return true
     }
     fun undoDraft(){
         if(!canUndo)return
         val current=draft?:return
         val previous=undoStack.last()
         undoStack=undoStack.dropLast(1);redoStack=redoStack+current
-        draft=previous.copy(modified=System.currentTimeMillis());resetRichTyping()
+        draft=previous.copy(modified=System.currentTimeMillis());resetRichTyping();refreshLiveAttachmentReferences()
     }
     fun redoDraft(){
         if(!canRedo)return
         val current=draft?:return
         val next=redoStack.last()
         redoStack=redoStack.dropLast(1);undoStack=undoStack+current
-        draft=next.copy(modified=System.currentTimeMillis());resetRichTyping()
+        draft=next.copy(modified=System.currentTimeMillis());resetRichTyping();refreshLiveAttachmentReferences()
     }
     private fun offerRecovery():Boolean{
         if(!recoverableDraft)return false
@@ -292,36 +362,61 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     fun dismissRecoveryPrompt(){showRecoveryPrompt=false}
     fun resumeSavedDraft(){
         if(busy||!readable||draft!=null)return
-        val recovered=savedDraft?:return
+        val recovered=savedDraft?:recoverableHandoff?.draft?:return
         val folder=recovered.folderId?.takeIf{id->folders.any{it.id==id}}
         val retained=recovered.tags.filter{id->tags.any{it.id==id}}
         beginDraft(recovered.copy(folderId=folder,tags=retained))
+        val media=recoverableHandoff
+        if(savedDraft!=null&&media!=null&&media.draft!=recovered)handoffCheckpointConflict=true
+        if(media?.draft==recovered){
+            richSelectionStart=media.ticket.selectionStart;richSelectionEnd=media.ticket.selectionEnd
+        }
         val old=recovered.original
-        conflict=old!=null&&notes.firstOrNull{it.id==old.id}?.let{it.copy(viewed=old.viewed)}!=old
+        conflict=(old!=null&&notes.firstOrNull{it.id==old.id}?.let{it.copy(viewed=old.viewed)}!=old)||
+            notes.any{it.committedDraftId==recovered.draftId&&!committedDraftMatches(it,recovered)}
         showRecoveryPrompt=false
     }
     fun discardSavedDraft(){
-        if(busy)return
+        if(busy||draft!=null)return
+        savedCheckpointConflict=false;handoffCheckpointConflict=false
         val previous=savedDraft
-        perform("discard-draft",previous?.draftId){
-            withContext(Dispatchers.IO){if(previous!=null)draftStore.remove(previous.draftId)else draftStore.discardUnreadable()}
-            savedDraft=null;savedDraftBroken=false;showRecoveryPrompt=false
-            previous?.attachments?.forEach{releaseIfUnused(it.uri)}
+        val media=handoffRecord
+        perform("discard-draft",previous?.draftId?:media?.draft?.draftId){
+            if(previous!=null||savedDraftBroken){
+                withContext(Dispatchers.IO){if(previous!=null)draftStore.removeExpected(previous)else draftStore.discardUnreadableExpected()}
+                // Discard only the selected explicit checkpoint. A distinct
+                // same-ID media snapshot may contain newer unsaved text.
+                if(previous!=null&&media?.draft==previous)clearMediaHandoffFor(previous.draftId)
+                savedDraft=null;savedDraftBroken=false
+                previous?.attachments?.forEach{releaseIfUnused(it.uri)}
+            }else if(media!=null){
+                clearMediaHandoffFor(media.draft.draftId)
+                media.draft.attachments.forEach{releaseIfUnused(it.uri)}
+            }else if(handoffBroken){
+                withContext(Dispatchers.IO){handoffStore.discardUnreadableExpected()}
+                handoffBroken=false;setPendingMedia(null);setPendingMediaResult(null)
+            }
+            showRecoveryPrompt=false
         }
     }
     fun saveDraft(){
         val current=draft?:return
         if(busy||isRecordingVoice)return
+        if(savedCheckpointConflict){error=checkpointConflictMessage;return}
+        val expected=savedDraft
         perform("save-draft",current.draftId){
-            withContext(Dispatchers.IO){draftStore.write(current)}
+            withContext(Dispatchers.IO){draftStore.writeExpected(expected,current)}
             savedDraft=current;savedDraftBroken=false
+            clearMediaHandoffFor(current.draftId)
             draft=null;conflict=false;showRecoveryPrompt=false
+            savedCheckpointConflict=false;handoffCheckpointConflict=false
             clearEditorHistory()
         }
     }
     private fun clearEditorHistory(){
         undoStack=emptyList();redoStack=emptyList();resetRichTyping()
         val uris=stagedGrantUris.toList();stagedGrantUris.clear()
+        refreshLiveAttachmentReferences()
         uris.forEach{releaseIfUnused(it)}
     }
     var notes by mutableStateOf<List<Note>>(emptyList()); private set
@@ -338,20 +433,29 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     private fun releaseIfUnused(uri:String){
         if(notes.any{n->n.attachments.any{it.uri==uri}}||pendingAttachments.any{it.second.uri==uri}||
             draft?.attachments?.any{it.uri==uri}==true||savedDraft?.attachments?.any{it.uri==uri}==true||
+            handoffRecord?.draft?.attachments?.any{it.uri==uri}==true||pendingMediaResult?.attachment?.uri==uri||
             undoStack.any{d->d.attachments.any{it.uri==uri}}||redoStack.any{d->d.attachments.any{it.uri==uri}})return
         val app=getApplication<Application>()
-        val parsed=Uri.parse(uri)
-        if(parsed.authority==app.packageName+".editorfiles"&&parsed.pathSegments.firstOrNull()=="editor_media"){
-            val name=parsed.lastPathSegment.orEmpty()
-            if(name.matches(Regex("[0-9a-f-]{36}\\.(jpg|m4a)"))){
-                val privateDir=File(app.filesDir,"editor-media")
-                val file=File(privateDir,name)
-                runCatching{if(file.canonicalFile.parentFile==privateDir.canonicalFile)file.delete()}
+        viewModelScope.launch(Dispatchers.IO){
+            draftStore.releaseIfUnreferenced(handoffStore,uri){
+                // Another Activity may have committed a note since this VM
+                // last loaded. Unknown/corrupt persisted state fails closed.
+                val durableRef=runCatching{book.snapshot().notes.any{n->n.attachments.any{it.uri==uri}}}.getOrDefault(true)
+                if(durableRef)return@releaseIfUnreferenced
+                liveAttachmentReferences.releaseIfUnreferenced(uri){
+                val parsed=Uri.parse(uri)
+                if(parsed.authority==app.packageName+".editorfiles"&&parsed.pathSegments.firstOrNull()=="editor_media"){
+                    val name=parsed.lastPathSegment.orEmpty()
+                    if(name.matches(Regex("[0-9a-f-]{36}\\.(jpg|m4a)"))){
+                        val privateDir=File(app.filesDir,"editor-media")
+                        val file=File(privateDir,name)
+                        runCatching{if(file.canonicalFile.parentFile==privateDir.canonicalFile)file.delete()}
+                    }
+                }else try{app.contentResolver.releasePersistableUriPermission(parsed,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+                catch(_:Exception){/* Grant already missing or revoked; never delete provider data. */}
+                }
             }
-            return
         }
-        try{app.contentResolver.releasePersistableUriPermission(parsed,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
-        catch(_:Exception){/* Grant already missing or revoked; never delete provider data. */}
     }
     fun discardUnusedGrant(uri:String){if(readable)releaseIfUnused(uri)}
     fun addAttachment(noteId:String,attachment:NoteAttachment){
@@ -362,9 +466,103 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         persistPendingAttachments()
         flushPending()
     }
+    /** Checkpoint exactly once before launching an external Activity. There
+     * is no background autosave and the explicit saved draft is untouched. */
+    fun prepareMediaHandoff(kind:String,draftId:String,launch:(String)->Unit){
+        val current=draft?:return
+        if(busy||!readable||pendingMediaTicket!=null||current.draftId!=draftId)return
+        if(handoffBroken||handoffCheckpointConflict||savedCheckpointConflict||handoffRecord?.draft?.draftId?.let{it!=draftId}==true){
+            error="A previous media draft needs recovery before another file can be opened.";return
+        }
+        val selection=if(richSelectionStart<0||richSelectionEnd<0)(-1 to -1)
+            else richSelectionBounds(current.body,richSelectionStart,richSelectionEnd)
+        val expected=handoffRecord;val expectedSaved=savedDraft
+        perform("prepare-editor-media",draftId){
+            val digest=withContext(Dispatchers.IO){draftStore.explicitFingerprint(expectedSaved)}
+            val ticket=MediaHandoffTicket(UUID.randomUUID().toString(),draftId,kind,selection.first,selection.second,digest)
+            val next=MediaHandoffRecord(current,ticket)
+            withContext(Dispatchers.IO){handoffStore.writeHandoffExpected(expected,next)}
+            handoffRecord=next
+            setPendingMedia(ticket)
+            launch(ticket.token)
+        }
+    }
+    fun finishMediaHandoff(kind:String,draftId:String,token:String?,attachment:NoteAttachment?){
+        val ticket=pendingMediaTicket
+        if(ticket==null||ticket.token!=token||ticket.draftId!=draftId||ticket.kind!=kind){
+            // Never import a delayed result into a different editor.
+            if(attachment!=null){
+                if(readable)releaseIfUnused(attachment.uri)else deferredUnusedMediaUris.add(attachment.uri)
+            }
+            return
+        }
+        setPendingMediaResult(PendingMediaResult(ticket,attachment))
+        flushPending()
+    }
+    private fun restoreMediaDraft(record:MediaHandoffRecord){
+        beginDraft(record.draft)
+        richSelectionStart=record.ticket.selectionStart
+        richSelectionEnd=record.ticket.selectionEnd
+        showRecoveryPrompt=false
+    }
+    private suspend fun clearMediaHandoffFor(id:String){
+        val record=handoffRecord?:return
+        if(record.draft.draftId!=id||handoffCheckpointConflict)return
+        withContext(Dispatchers.IO){handoffStore.removeHandoffExpected(record)}
+        handoffRecord=null
+        if(pendingMediaTicket?.draftId==id)setPendingMedia(null)
+        if(pendingMediaResult?.ticket?.draftId==id){
+            val uri=pendingMediaResult?.attachment?.uri;setPendingMediaResult(null)
+            uri?.let{releaseIfUnused(it)}
+        }
+    }
+    private fun drainMediaHandoff():Boolean{
+        val result=pendingMediaResult?:return false
+        val record=handoffRecord
+        val current=draft
+        if(handoffCheckpointConflict||record==null||record.ticket!=result.ticket||current==null||current.draftId!=result.ticket.draftId){
+            setPendingMediaResult(null)
+            if(pendingMediaTicket==result.ticket)setPendingMedia(null)
+            result.attachment?.let{releaseIfUnused(it.uri)}
+            error="The media result did not match an open draft.";return true
+        }
+        val merged=try{mergeHandoffAttachment(MediaHandoffRecord(current,record.ticket),result.ticket,result.attachment)}
+            catch(_:IllegalArgumentException){null}
+        if(merged==null){
+            setPendingMediaResult(null);setPendingMedia(null)
+            result.attachment?.let{releaseIfUnused(it.uri)}
+            error="This attachment is not available.";return true
+        }
+        perform("finish-editor-media",result.ticket.draftId){
+            if(result.attachment==null){
+                clearMediaHandoffFor(result.ticket.draftId)
+            }else{
+                val updated=if(merged!=current)merged.copy(modified=System.currentTimeMillis())else current
+                // Persist the selected attachment before publishing it to the
+                // active draft. Keep this snapshot until explicit save/discard.
+                val next=MediaHandoffRecord(updated,result.ticket)
+                withContext(Dispatchers.IO){handoffStore.writeHandoffExpected(record,next)}
+                handoffRecord=next
+                if(updated!=current){
+                    undoStack=(undoStack+current).takeLast(60);redoStack=emptyList()
+                    stagedGrantUris.addAll(updated.attachments.map{it.uri})
+                    draft=updated
+                    refreshLiveAttachmentReferences()
+                }
+                setPendingMediaResult(null);setPendingMedia(null)
+            }
+        }
+        return true
+    }
     var pendingDraftPickerId:String?
         get()=savedState["editor.pendingPicker"]
         set(value){savedState["editor.pendingPicker"]=value}
+    var pendingDraftPickerToken:String?
+        get()=savedState["editor.pendingPickerToken"]
+        set(value){savedState["editor.pendingPickerToken"]=value}
+    var pendingScanToken:String?
+        get()=savedState["editor.pendingScanToken"]
+        set(value){savedState["editor.pendingScanToken"]=value}
     var pendingScanPath:String?
         get()=savedState["editor.pendingScanPath"]
         set(value){savedState["editor.pendingScanPath"]=value}
@@ -480,11 +678,14 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     private val pendingAttachments=decodePendingAttachments(savedState.get<ArrayList<String>>("notes.pendingAttachments"))
     private fun persistPendingAttachments(){
         savedState["notes.pendingAttachments"]=encodePendingAttachments(pendingAttachments)
+        refreshLiveAttachmentReferences()
     }
-    init { reload() }
+    init { refreshLiveAttachmentReferences();reload() }
 
     private fun flushPending(){
-        if(busy||!readable||draft!=null)return
+        if(busy||!readable)return
+        if(drainMediaHandoff())return
+        if(draft!=null)return
         // A picker may return while a search/view write is in progress.
         // Commit its URI metadata against the latest complete notebook.
         while(pendingAttachments.isNotEmpty()){
@@ -548,6 +749,22 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         }
     }
 
+    private suspend fun refreshCheckpointConflict(){
+        val previous=savedDraft;val previousMedia=handoffRecord
+        try{
+            val actual=withContext(Dispatchers.IO){draftStore.load()}
+            if(draft!=null&&actual!=null&&actual!=previous)savedCheckpointConflict=true
+            savedDraft=actual;savedDraftBroken=false
+        }catch(_:Exception){savedDraftBroken=true;savedCheckpointConflict=true}
+        try{
+            val actual=withContext(Dispatchers.IO){handoffStore.loadHandoff()}
+            if(draft!=null&&actual!=null&&actual!=previousMedia)handoffCheckpointConflict=true
+            handoffRecord=actual;handoffBroken=false
+        }catch(_:Exception){handoffBroken=true;handoffCheckpointConflict=true}
+        if(draft==null&&recoverableDraft)showRecoveryPrompt=true
+        error=checkpointConflictMessage
+    }
+
     private fun perform(operation:String?=null,target:String?=null,action: suspend () -> Unit) {
         if (busy) return
         busy = true
@@ -558,6 +775,9 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             var success=false
             try { action();success=true }
             catch (e: CancellationException) { throw e }
+            catch (_: DraftCheckpointChanged) {
+                refreshCheckpointConflict()
+            }
             catch (_: NotebookChanged) {
                 readable = false
                 error = "The notebook changed on disk. Reload it, then retry the requested change. Your unsaved draft is kept."
@@ -586,13 +806,34 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(draft==null){
             try{
                 val recovered=withContext(Dispatchers.IO){draftStore.load()}
-                if(recovered!=null&&fresh.notes.any{it.committedDraftId==recovered.draftId}){
-                    runCatching{withContext(Dispatchers.IO){draftStore.remove(recovered.draftId)}}
-                    savedDraft=null
+                if(recovered!=null&&fresh.notes.any{committedDraftMatches(it,recovered)}){
+                    savedDraft=recovered
+                    try{withContext(Dispatchers.IO){draftStore.removeExpected(recovered)};savedDraft=null}
+                    catch(_:DraftCheckpointChanged){refreshCheckpointConflict()}
                 }else savedDraft=recovered
                 savedDraftBroken=false
             }catch(_:Exception){savedDraftBroken=true;savedDraft=null}
-            if(recoverableDraft)showRecoveryPrompt=true
+            try{
+                val record=withContext(Dispatchers.IO){handoffStore.loadHandoff()}
+                handoffRecord=record;handoffBroken=false
+                if(record!=null){
+                    val committed=fresh.notes.any{committedDraftMatches(it,record.draft)}
+                    val explicit=savedDraft
+                    val sameExplicit=pendingMediaTicket!=record.ticket&&explicit==record.draft
+                    if(committed||sameExplicit){
+                        try{clearMediaHandoffFor(record.draft.draftId)}catch(_:DraftCheckpointChanged){refreshCheckpointConflict()}
+                    }else if(!savedDraftBroken&&(explicit==null||explicit.draftId==record.draft.draftId)){
+                        val unchanged=try{withContext(Dispatchers.IO){draftStore.explicitFingerprint(explicit)}==record.ticket.expectedSavedFingerprint}
+                            catch(_:DraftCheckpointChanged){refreshCheckpointConflict();false}
+                        // Active picker restoration is useful even when the
+                        // other window saved a newer explicit checkpoint;
+                        // keep that newer file protected from subsequent Save.
+                        restoreMediaDraft(record)
+                        if(!unchanged&&savedDraft!=null){savedCheckpointConflict=true;error=checkpointConflictMessage}
+                    }
+                }else if(pendingMediaResult==null)setPendingMedia(null)
+            }catch(_:Exception){handoffBroken=true;handoffRecord=null}
+            if(draft==null&&recoverableDraft)showRecoveryPrompt=true
         }
         // A restored folder might have been removed in a newer notebook.
         // Recover to the real folder list, never an unexpected Home redirect.
@@ -601,7 +842,8 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val baseFolder=destination as? NotesDestination.Folder
         if(baseFolder!=null&&fresh.folders.none{it.id==baseFolder.id})navigate(NotesNavigation.FoldersTab)
         val original = draft?.original
-        conflict = original != null && fresh.notes.firstOrNull { it.id == original.id }?.let{it.copy(viewed=original.viewed)} != original
+        conflict = (original != null && fresh.notes.firstOrNull { it.id == original.id }?.let{it.copy(viewed=original.viewed)} != original)||
+            draft?.let{d->fresh.notes.any{it.committedDraftId==d.draftId&&!committedDraftMatches(it,d)}}==true
         draft=draft?.let {edit->
             val folder=edit.folderId?.takeIf{id->fresh.folders.any{it.id==id}}
             val retained=edit.tags.filter{id->fresh.tags.any{it.id==id}}
@@ -610,6 +852,8 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             edit.copy(folderId=folder,tags=retained,newTags=edit.newTags.filter{id->fresh.tags.any{it.id==id}})
         }
         readable = true
+        val unused=deferredUnusedMediaUris.toList();deferredUnusedMediaUris.clear()
+        unused.forEach{releaseIfUnused(it)}
     }
 
     fun open(note: Note?, newFolder: String? = if(expandedDestination==null||expandedDestination is ExpandedDestination.Folder)activeFolder else null) {
@@ -649,39 +893,51 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     }
     fun changeTitle(s:String){editDraft{it.copy(title=s)}}
     fun changeBody(s:String){changeRichBody(s)}
-    fun changeRichBody(text:String){
-        val old=draft?:return
-        if(busy||old.body==text)return
-        val changed=replaceRichText(old.body,text,old.runs,pendingRichStyles)
-        var prefix=0;val bound=minOf(old.body.length,text.length)
-        while(prefix<bound&&old.body[prefix]==text[prefix])prefix++
-        var suffix=0
-        while(suffix<old.body.length-prefix&&suffix<text.length-prefix&&old.body[old.body.length-1-suffix]==text[text.length-1-suffix])suffix++
-        val caret=(text.length-suffix).coerceIn(0,text.length)
-        richSelectionStart=caret;richSelectionEnd=caret
-        editDraft{it.copy(body=changed.text,runs=changed.runs,richVersion=1)}
+    fun changeRichBody(text:String,editStart:Int?=null,editEnd:Int?=null,newSelectionStart:Int?=null,newSelectionEnd:Int?=null):RichWritingChange?{
+        val old=draft?:return null
+        if(busy||old.body==text)return null
+        val result=if(!old.checklist)replaceRichWritingText(old.body,text,old.runs,pendingRichStyles,editStart,editEnd,newSelectionStart,newSelectionEnd)
+            else {
+                val changed=replaceRichText(old.body,text,old.runs,pendingRichStyles,editStart,editEnd)
+                val caret=resolveRichReplacement(old.body,text,editStart,editEnd).newEnd
+                val selection=richSelectionBounds(text,newSelectionStart?:caret,newSelectionEnd?:caret)
+                RichWritingChange(changed.text,changed.runs,pendingRichStyles,selection.first,selection.second)
+            }
+        if(!editDraft{it.copy(body=result.text,runs=result.runs,richVersion=1)})return null
+        pendingRichStyles=result.pending
+        richSelectionStart=result.selectionStart;richSelectionEnd=result.selectionEnd
+        return result
     }
     fun changeFolder(id:String?){if(id==null||folders.any{it.id==id})editDraft{it.copy(folderId=id)}}
     fun changeArtwork(index:Int?){if(index==null||index in 0..9)editDraft{it.copy(artIndex=index)}}
     fun changeDraftTags(ids:List<String>){if(ids.all{id->tags.any{it.id==id}})editDraft{it.copy(tags=ids.distinct())}}
     fun toggleDraftFavorite(){editDraft{it.copy(favorite=!it.favorite)}}
     fun toggleDraftPinned(){editDraft{it.copy(pinned=!it.pinned)}}
-    fun applyRichCommand(commandId:String,start:Int,end:Int,slashStart:Int?=null,slashEnd:Int?=null):IntRange?{
+    fun applyRichCommand(commandId:String,start:Int,end:Int,slashStart:Int?=null,slashEnd:Int?=null,expectedSlash:String?=null):IntRange?{
         val current=draft?:return null
         if(busy)return null
-        val result=applyRichCommandCore(current.body,current.runs,pendingRichStyles,commandId,start,end,slashStart,slashEnd)?:return null
+        val result=applyRichCommandCore(current.body,current.runs,pendingRichStyles,commandId,start,end,slashStart,slashEnd,expectedSlash)?:return null
+        if(!editDraft{it.copy(body=result.text,runs=result.runs,richVersion=1)})return null
         pendingRichStyles=result.pending
         richSelectionStart=result.selectionStart;richSelectionEnd=result.selectionEnd
-        editDraft{it.copy(body=result.text,runs=result.runs,richVersion=1)}
         return result.selectionStart..result.selectionEnd
     }
-    fun consumeRichSlash(start:Int,end:Int):IntRange?{
+    fun applyRichLink(url:String?,start:Int,end:Int,slashStart:Int?=null,slashEnd:Int?=null,expectedSlash:String?=null):IntRange?{
         val current=draft?:return null
         if(busy)return null
-        val result=consumeRichSlashCore(current.body,current.runs,start,end)?:return null
+        val result=applyRichLinkCore(current.body,current.runs,pendingRichStyles,url,start,end,slashStart,slashEnd,expectedSlash)?:return null
+        if(!editDraft{it.copy(body=result.text,runs=result.runs,richVersion=1)})return null
+        pendingRichStyles=result.pending
+        richSelectionStart=result.selectionStart;richSelectionEnd=result.selectionEnd
+        return result.selectionStart..result.selectionEnd
+    }
+    fun consumeRichSlash(start:Int,end:Int,expectedSlash:String?=null):IntRange?{
+        val current=draft?:return null
+        if(busy)return null
+        val result=consumeRichSlashCore(current.body,current.runs,start,end,expectedSlash)?:return null
+        if(!editDraft{it.copy(body=result.text,runs=result.runs,richVersion=1)})return null
         resetRichTyping()
         richSelectionStart=result.selectionStart;richSelectionEnd=result.selectionEnd
-        editDraft{it.copy(body=result.text,runs=result.runs,richVersion=1)}
         return result.selectionStart..result.selectionEnd
     }
     fun formatSelection(start:Int,end:Int,kind:String):IntRange?{
@@ -689,26 +945,40 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val id=when(kind){"heading"->"heading-2";"strikethrough"->"strike";else->kind}
         return applyRichCommand(id,start,end)
     }
-    private fun remapDraftBody(d:Draft,text:String):Draft{
-        val remapped=replaceRichText(d.body,text,d.runs,pendingRichStyles)
+    private fun remapDraftBody(d:Draft,text:String,typing:Boolean=false):Draft{
+        val remapped=replaceRichText(d.body,text,d.runs,if(typing)pendingRichStyles else emptyMap())
         return d.copy(body=remapped.text,runs=remapped.runs,richVersion=1)
     }
-    fun convertDraftToChecklist(){editDraft{d->
-        if(d.checklist)d else {
-            val prose=encodeRichChecklistProse(d.body,d.runs)
-            val text=listOf(prose.text.trimEnd('\n'),"- [ ] ").filter{it.isNotEmpty()}.joinToString("\n")
-            val projected=replaceRichText(prose.text,text,prose.runs)
-            d.copy(body=projected.text,runs=projected.runs,checklist=true,richVersion=1)
+    /** A structural slash command and the resulting actual checklist are
+     * one undo snapshot, never two partial mutations. */
+    fun convertDraftToChecklist(slashStart:Int?=null,slashEnd:Int?=null,expectedSlash:String?=null):Boolean{
+        val current=draft?:return false
+        if(current.checklist||busy)return false
+        val projected=convertRichWritingToChecklist(current.body,current.runs,slashStart,slashEnd,expectedSlash)?:return false
+        if(!editDraft{it.copy(body=projected.text,runs=projected.runs,checklist=true,richVersion=1)})return false
+        resetRichTyping();return true
+    }
+    fun insertChecklistParagraphAfter(taskLine:Int,slashStart:Int?=null,slashEnd:Int?=null,expectedSlash:String?=null):Int?{
+        val current=draft?:return null
+        if(!current.checklist||busy)return null
+        val changed=insertRichChecklistParagraphAfter(current.body,current.runs,taskLine,slashStart,slashEnd,expectedSlash)?:return null
+        if(!editDraft{it.copy(body=changed.text,runs=changed.runs,richVersion=1)})return null
+        resetRichTyping();richSelectionStart=changed.selectionStart;richSelectionEnd=changed.selectionEnd
+        return changed.selectionStart
+    }
+    fun changeDraftChecklistIntro(text:String,editStart:Int?=null,editEnd:Int?=null,newSelectionStart:Int?=null,newSelectionEnd:Int?=null){
+        val before=draft?:return
+        if(!before.checklist)return
+        val changed=changeRichChecklistIntro(before.body,before.runs,text,pendingRichStyles,editStart,editEnd)
+        if(editDraft{it.copy(body=changed.text,runs=changed.runs)}&&newSelectionStart!=null&&newSelectionEnd!=null){
+            val selection=richSelectionBounds(text,newSelectionStart,newSelectionEnd)
+            richSelectionStart=selection.first;richSelectionEnd=selection.second
         }
-    }}
-    fun changeDraftChecklistIntro(text:String){editDraft{d->
-        val changed=changeRichChecklistIntro(d.body,d.runs,text,pendingRichStyles)
-        d.copy(body=changed.text,runs=changed.runs)
-    }}
+    }
     fun toggleDraftChecklist(lineIndex:Int){editDraft{d->remapDraftBody(d,changeChecklistLine(d.body,lineIndex){task->task.copy(checked=!task.checked)})}}
     fun addDraftChecklist(text:String){
-        val clean=text.trim().replace("\n"," ").replace("\r"," ")
-        if(clean.isEmpty())return
+        val clean=text.replace("\n"," ").replace("\r"," ")
+        if(clean.isBlank())return
         editDraft{d->
             val placeholder=draftChecklistLines(d.body).firstOrNull{!it.second.checked&&it.second.text.isBlank()}
             val body=if(placeholder!=null)changeChecklistLine(d.body,placeholder.first){it.copy(text=clean)}
@@ -716,7 +986,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             remapDraftBody(d,body)
         }
     }
-    fun editDraftChecklist(lineIndex:Int,text:String){editDraft{d->remapDraftBody(d,changeChecklistLine(d.body,lineIndex){task->task.copy(text=text)})}}
+    fun editDraftChecklist(lineIndex:Int,text:String){editDraft{d->remapDraftBody(d,changeChecklistLine(d.body,lineIndex){task->task.copy(text=text)},typing=true)}}
     fun moveDraftChecklist(lineIndex:Int,direction:Int){editDraft{d->
         val moved=moveRichChecklistLine(d.body,d.runs,lineIndex,direction);d.copy(body=moved.text,runs=moved.runs)
     }}
@@ -728,7 +998,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     fun addDraftAttachment(draftId:String,attachment:NoteAttachment){
         if(draft?.draftId!=draftId){releaseIfUnused(attachment.uri);return}
         if(draft?.attachments?.any{it.id==attachment.id}==true)return
-        editDraft{it.copy(attachments=it.attachments+attachment)}
+        if(!editDraft{it.copy(attachments=it.attachments+attachment)})releaseIfUnused(attachment.uri)
     }
     private fun mutate(kind:String,target:String?=null,operation:(NotebookSnapshot)->NotebookSnapshot){
         if(!readable||busy)return
@@ -774,7 +1044,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     fun shareNote(id:String) {
         val note=notes.firstOrNull{it.id==id}?:return
         val context=getApplication<Application>()
-        val shareBody=visibleNoteBody(note,includeTaskState=true)
+        val shareBody=plainShareNoteBody(note)
         val send=Intent(Intent.ACTION_SEND).setType("text/plain")
             .putExtra(Intent.EXTRA_SUBJECT,note.displayTitle)
             .putExtra(Intent.EXTRA_TEXT,listOf(note.title,shareBody).filter{it.isNotBlank()}.joinToString("\n\n"))
@@ -807,10 +1077,17 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     fun close(){
         if(busy||isRecordingVoice)return
         val d=draft?:return
-        if(savedDraft?.draftId==d.draftId){
+        if(savedDraft?.draftId==d.draftId||handoffRecord?.draft?.draftId==d.draftId||savedCheckpointConflict||handoffCheckpointConflict){
             perform("discard-draft",d.draftId){
-                withContext(Dispatchers.IO){draftStore.remove(d.draftId)}
-                savedDraft=null;draft=null;conflict=false;clearEditorHistory()
+                val checkpoint=savedDraft
+                if(checkpoint?.draftId==d.draftId&&!savedCheckpointConflict){
+                    withContext(Dispatchers.IO){draftStore.removeExpected(checkpoint)}
+                    savedDraft=null
+                }
+                if(!handoffCheckpointConflict)clearMediaHandoffFor(d.draftId)
+                draft=null;conflict=false;clearEditorHistory()
+                savedCheckpointConflict=false;handoffCheckpointConflict=false
+                if(recoverableDraft)showRecoveryPrompt=true
             }
         }else{
             draft=null;conflict=false
@@ -820,19 +1097,40 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     }
 
     fun save(){
-        val d=draft?:return
-        if(busy||isRecordingVoice||!readable||!d.valid||!d.changed&&!conflict)return
+        val active=draft?:return
+        if(busy||isRecordingVoice||!readable||!active.valid||!active.changed&&!conflict)return
+        if(savedCheckpointConflict){error=checkpointConflictMessage;return}
         val expected=snapshot();val copyAsNew=conflict
-        val id=if(copyAsNew)null else d.original?.id
+        val id=if(copyAsNew)null else active.original?.id
+        val d=if(copyAsNew&&notes.any{it.id==active.draftId||it.committedDraftId==active.draftId})
+            active.copy(draftId=UUID.randomUUID().toString())else active
+        val expectedCheckpoint=savedDraft
         perform(if(id==null)"create-note" else "save-note",id?:d.draftId){
-            // Checkpoint the exact commit identity before writing the notebook.
-            // If the process dies after commit, restore detects committedDraftId.
-            withContext(Dispatchers.IO){draftStore.write(d)}
+            // Exact checkpoint CAS before publishing a real note. A newer
+            // draft from another Activity is never replaced or removed.
+            withContext(Dispatchers.IO){draftStore.writeExpected(expectedCheckpoint,d)}
             savedDraft=d
+            if(d.draftId!=active.draftId){
+                draft=d
+                clearMediaHandoffFor(active.draftId)
+            }
             val next=withContext(Dispatchers.IO){book.commitDraft(expected,d,copyAsNew)}
             publish(next)
-            runCatching{withContext(Dispatchers.IO){draftStore.remove(d.draftId)}}
-            savedDraft=null;draft=null;conflict=false;showRecoveryPrompt=false
+            try{
+                withContext(Dispatchers.IO){draftStore.removeExpected(d)}
+                savedDraft=null
+                clearMediaHandoffFor(d.draftId)
+            }catch(_:DraftCheckpointChanged){
+                // Notebook commit succeeded, but a newer recovery snapshot
+                // must remain. Refresh it without misreporting note failure.
+                draft=null;refreshCheckpointConflict()
+            }catch(_:Exception){
+                // Exact note is already durable; preserve an unreadable
+                // checkpoint for explicit recovery instead of deleting it.
+                draft=null;refreshCheckpointConflict()
+            }
+            draft=null;conflict=false;showRecoveryPrompt=recoverableDraft
+            savedCheckpointConflict=false;handoffCheckpointConflict=false
             clearEditorHistory()
             if(id==null&&d.needsAttachment&&d.attachments.isEmpty()){
                 next.notes.firstOrNull{it.committedDraftId==d.draftId}?.let{showExpanded(ExpandedDestination.Detail(it.id))}
@@ -847,8 +1145,15 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         perform("delete-note",id) {
             publish(withContext(Dispatchers.IO){book.removeSnapshot(expected,id)})
             val oldDraft=draft
-            if(oldDraft!=null&&savedDraft?.draftId==oldDraft.draftId){runCatching{withContext(Dispatchers.IO){draftStore.remove(oldDraft.draftId)}};savedDraft=null}
+            val checkpoint=savedDraft
+            if(oldDraft!=null&&checkpoint?.draftId==oldDraft.draftId&&!savedCheckpointConflict){
+                try{withContext(Dispatchers.IO){draftStore.removeExpected(checkpoint)};savedDraft=null}
+                catch(_:Exception){refreshCheckpointConflict()}
+            }
+            if(oldDraft!=null&&!handoffCheckpointConflict)try{clearMediaHandoffFor(oldDraft.draftId)}catch(_:Exception){refreshCheckpointConflict()}
             draft = null;clearEditorHistory()
+            savedCheckpointConflict=false;handoffCheckpointConflict=false
+            if(recoverableDraft)showRecoveryPrompt=true
             if(expandedDestination==ExpandedDestination.Detail(id))expandedBack()
         }
     }

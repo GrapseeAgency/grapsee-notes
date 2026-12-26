@@ -33,6 +33,20 @@ fun visibleNoteBody(note:Note,includeTaskState:Boolean=false):String =
         }?:checklistProseText(line)
     }else note.body
 
+/** Hidden hyperlink targets are real user metadata, not display markup.
+ * Search includes them and deliberate plain-text sharing preserves them. */
+private fun noteLinkTargets(note:Note):List<String> = if(!note.rich)emptyList()else note.runs
+    .asSequence().filter{it.key=="link"&&validRichLink(it.value)}
+    .sortedWith(compareBy<RichRun>{it.start}.thenBy{it.end})
+    .map{it.value}.distinct().toList()
+fun searchableNoteText(note:Note):String =
+    (listOf(visibleNoteBody(note))+noteLinkTargets(note)).joinToString("\n")
+fun plainShareNoteBody(note:Note):String{
+    val visible=visibleNoteBody(note,includeTaskState=true)
+    val hidden=noteLinkTargets(note).filterNot{visible.contains(it)}
+    return if(hidden.isEmpty())visible else listOf(visible,"Links:\n"+hidden.joinToString("\n")).filter{it.isNotEmpty()}.joinToString("\n\n")
+}
+
 /** Automatic preserves existing UUID-based thumbnails; explicit choices 0..9. */
 fun noteArtworkIndex(note:Note):Int=note.artIndex?:Math.floorMod(note.id.hashCode(),8)
 
@@ -74,11 +88,53 @@ fun collectionNotes(snapshot:NotebookSnapshot,id:String,now:Long=System.currentT
 fun searchNotebook(snapshot:NotebookSnapshot,query:String):NotebookSearchResult {
     val term=key(query); fun match(s:String)=key(s).contains(term)
     val tagIds=snapshot.tags.filter {match(it.name)}.map {it.id}.toSet()
-    val notes=snapshot.notes.filter { !it.archived && (match(it.title)||match(visibleNoteBody(it))||it.tags.any {id->id in tagIds}) }
+    val notes=snapshot.notes.filter { !it.archived && (match(it.title)||match(searchableNoteText(it))||it.tags.any {id->id in tagIds}) }
         .sortedWith(compareByDescending<Note>{it.updated}.thenBy {it.id})
     return NotebookSearchResult(notes,snapshot.folders.filter {match(it.name)||match(it.description)},
         snapshot.tags.filter {match(it.name)},(smartCollections+snapshot.collections).filter {match(it.name)||match(it.description)})
 }
+private fun draftLegacySource(draft:Draft):String? = draft.legacyTextSource?:draft.original?.let{old->
+    old.legacyTextSource?:if(!old.rich&&draft.rich){
+        val projected=richEditorDraft(Draft(old,old.title,old.body))
+        old.body.takeIf{projected.body!=it||projected.checklist!=old.checklist}
+    }else null
+}
+/** A replay is idempotent only when the same identity represents the exact
+ * same user content. Two editors can hold different text under one draft ID. */
+fun committedDraftMatches(note:Note,draft:Draft):Boolean =
+    note.committedDraftId==draft.draftId&&
+        (note.id==draft.draftId||note.id==draft.original?.id)&&
+        note.title==draft.title&&note.body==draft.body&&note.folderId==draft.folderId&&
+        note.pinned==draft.pinned&&note.favorite==draft.favorite&&note.archived==(draft.original?.archived?:draft.newArchived)&&
+        note.tags==draft.tags&&note.attachments==draft.attachments&&note.artIndex==draft.artIndex&&
+        note.checklist==draft.checklist&&note.richVersion==draft.richVersion&&note.runs==draft.runs&&
+        note.legacyTextSource==draftLegacySource(draft)
+
+/** Current editor and every undo/redo snapshot may still own an actual
+ * URI even when another Activity has unlinked its persisted note. */
+internal fun liveEditorAttachmentUris(active:Draft?,undo:List<Draft>,redo:List<Draft>):Set<String> =
+    (listOfNotNull(active)+undo+redo).flatMap{it.attachments}.map{it.uri}.toSet()
+
+/** Protect only actual live, unsaved media references across Activity
+ * instances. Durable notebook/draft references are checked separately on IO.
+ * The lock covers the final grant acquire/release, not disk parsing. */
+internal class LiveAttachmentReferenceGuard {
+    private val owners=java.util.IdentityHashMap<Any,Set<String>>()
+    @Synchronized fun publish(owner:Any,uris:Set<String>){
+        if(uris.isEmpty())owners.remove(owner)else owners[owner]=uris.toSet()
+    }
+    @Synchronized fun <T> claim(owner:Any,uri:String,acquire:()->T):T{
+        owners[owner]=owners[owner].orEmpty()+uri
+        return acquire()
+    }
+    @Synchronized fun forget(owner:Any){owners.remove(owner)}
+    @Synchronized fun releaseIfUnreferenced(uri:String,release:()->Unit):Boolean{
+        if(owners.values.any{uri in it})return false
+        release();return true
+    }
+}
+internal val liveAttachmentReferences=LiveAttachmentReferenceGuard()
+
 /** Release only grants removed from the app's own persisted reference graph. */
 fun unreferencedAttachmentUris(before:List<Note>,after:List<Note>):Set<String> =
     before.flatMap {it.attachments}.map {it.uri}.toSet() -
@@ -119,7 +175,7 @@ val starterFolders = listOf("Personal", "Work", "Study", "Projects", "Ideas", "R
 fun searchNotes(notes: List<Note>, query: String): List<Note> {
     fun key(s: String) = Normalizer.normalize(s, Normalizer.Form.NFC).lowercase(Locale.ROOT)
     val term = key(query.trim())
-    return notes.filter { term.isEmpty() || key(it.title).contains(term) || key(visibleNoteBody(it)).contains(term) }
+    return notes.filter { term.isEmpty() || key(it.title).contains(term) || key(searchableNoteText(it)).contains(term) }
         .sortedWith(compareByDescending<Note> { it.updated }.thenBy { it.id })
 }
 
@@ -236,7 +292,10 @@ class Notebook(
 
     fun commitDraft(expected:NotebookSnapshot,draft:Draft,copyAsNew:Boolean=false):NotebookSnapshot=synchronized(writerLock) {
         val current=readLocked()
-        if(current.notes.any{it.committedDraftId==draft.draftId})return@synchronized current
+        current.notes.firstOrNull{it.committedDraftId==draft.draftId}?.let{saved->
+            if(committedDraftMatches(saved,draft))return@synchronized current
+            throw NotebookChanged()
+        }
         if(current!=expected)throw NotebookChanged()
         require(draft.valid)
         require(draft.folderId==null||current.folders.any{it.id==draft.folderId})
@@ -244,14 +303,7 @@ class Notebook(
         if(original!=null&&current.notes.firstOrNull{it.id==original.id}?.let{it.copy(viewed=original.viewed)}!=original)throw NotebookChanged()
         val target=original?.id?:draft.draftId
         if(original==null&&current.notes.any{it.id==target})throw NotebookChanged()
-        // Preserve the source once, based on the original projection, not the
-        // user's subsequent edits. Copies also preserve their source.
-        val source=draft.original?.let { old ->
-            old.legacyTextSource ?: if(!old.rich&&draft.rich){
-                val projected=richEditorDraft(Draft(old,old.title,old.body))
-                old.body.takeIf{projected.body!=it||projected.checklist!=old.checklist}
-            }else null
-        }
+        val source=draftLegacySource(draft)
         val saved=Note(target,draft.title,draft.body,now(),draft.folderId,
             pinned=draft.pinned,favorite=draft.favorite,archived=draft.original?.archived?:draft.newArchived,
             tags=draft.tags.toList(),attachments=draft.attachments.toList(),viewed=if(original!=null)current.notes.firstOrNull{it.id==target}?.viewed else null,

@@ -489,7 +489,9 @@ final class NotesJourneyUITests: XCTestCase {
         type(app,"note-title","Durable editor audit")
         let body=app.textViews["note-body"]
         XCTAssertTrue(body.waitForExistence(timeout:10));body.tap();body.typeText("selected")
+        captureCaretSequence(app,field:"body")
         body.coordinate(withNormalizedOffset:CGVector(dx:0.10,dy:0.025)).doubleTap()
+        capture(app,name:"notes-caret-body-native-selection")
         command(app,"Bold","bold")
         let formatted="selected"
         XCTAssertEqual(body.value as? String,formatted,"Formatting must not insert Markdown tokens")
@@ -501,6 +503,31 @@ final class NotesJourneyUITests: XCTestCase {
         command(app,"Redo","editor-redo")
         body.coordinate(withNormalizedOffset:CGVector(dx:0.10,dy:0.025)).doubleTap()
         assertStyle(app,"Bold","bold",selected:true)
+        command(app,"Indent level 2","indent-2")
+        assertStyle(app,"Indent level 2","indent-2",selected:true)
+        command(app,"Code block","code-block")
+        assertStyle(app,"Code block","code-block",selected:true)
+        command(app,"Numbered list","numbered")
+        command(app,"Quote","quote")
+        assertStyle(app,"Numbered list","numbered",selected:true)
+        assertStyle(app,"Quote","quote",selected:true)
+        capture(app,name:"notes-editor-native-code-indent-number-quote")
+        command(app,"Quote","quote")
+        command(app,"Numbered list","numbered")
+        command(app,"Reset indentation","indent-reset")
+        assertStyle(app,"Indent level 2","indent-2",selected:false)
+        XCTAssertEqual(body.value as? String,formatted,"Block formatting must preserve literal text")
+        command(app,"Insert link","format-link")
+        let link=app.textFields["editor-link-url"]
+        XCTAssertTrue(link.waitForExistence(timeout:10));link.tap()
+        let invalid="https://user:pass@example.com"
+        link.typeText(invalid)
+        XCTAssertFalse(element(app,"editor-link-apply").isEnabled,"Credentials in a URL must not be accepted")
+        link.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:invalid.count))
+        link.typeText("https://example.com")
+        XCTAssertTrue(element(app,"editor-link-apply").isEnabled)
+        tap(app,"editor-link-apply")
+        XCTAssertEqual(body.value as? String,formatted,"Selected linked text must remain literal")
         tap(app,"editor-favorite")
         // Open/cancel the actual native Files picker from the unsaved editor.
         command(app,"Attach file","editor-attach")
@@ -526,6 +553,166 @@ final class NotesJourneyUITests: XCTestCase {
         assertStyle(app,"Bold","bold",selected:true)
         tap(app,"editor-cancel")
         XCTAssertTrue(element(app,"expanded-detail").waitForExistence(timeout:10))
+    }
+    private struct CaretSampleImage {
+        let pixels:[UInt8],width:Int,height:Int,originX:Int,originY:Int
+        let scaleX:Double,scaleY:Double
+        static func read(_ image:UIImage,screen:CGRect,field:CGRect)->CaretSampleImage?{
+            guard image.imageOrientation == .up,let source=image.cgImage,screen.width>0,screen.height>0 else{return nil}
+            let sx=Double(source.width)/Double(screen.width),sy=Double(source.height)/Double(screen.height)
+            guard sx>0,sy>0,abs(sx-sy)<=0.05 else{return nil}
+            // Exact test scenario: the literal word "selected" is on the
+            // leading first line. Crop only that native field, never header
+            // artwork, keyboard, or buttons that also use the golden tint.
+            let roi=CGRect(x:field.minX,y:field.minY,width:min(field.width,200),height:min(field.height,65))
+            let x0=max(0,Int(floor(Double(roi.minX-screen.minX)*sx)))
+            let y0=max(0,Int(floor(Double(roi.minY-screen.minY)*sy)))
+            let x1=min(source.width,Int(ceil(Double(roi.maxX-screen.minX)*sx)))
+            let y1=min(source.height,Int(ceil(Double(roi.maxY-screen.minY)*sy)))
+            let w=x1-x0,h=y1-y0
+            guard w>0,h>0,let cropped=source.cropping(to:CGRect(x:CGFloat(x0),y:CGFloat(y0),width:CGFloat(w),height:CGFloat(h))),
+                let colorSpace=CGColorSpace(name:CGColorSpace.sRGB) else{return nil}
+            var data=Array(repeating:UInt8(0),count:w*h*4)
+            let rendered=data.withUnsafeMutableBytes {buffer -> Bool in
+                let bitmap=CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                guard let context=CGContext(data:buffer.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:colorSpace,bitmapInfo:bitmap) else{return false}
+                context.translateBy(x:0,y:CGFloat(h));context.scaleBy(x:1,y:-1)
+                context.interpolationQuality = .none
+                context.draw(cropped,in:CGRect(x:0,y:0,width:CGFloat(w),height:CGFloat(h)))
+                return true
+            }
+            guard rendered else{return nil}
+            return CaretSampleImage(pixels:data,width:w,height:h,originX:x0,originY:y0,scaleX:sx,scaleY:sy)
+        }
+        struct Component{
+            let x:Int,y:Int,width:Int,height:Int,area:Int,r:Int,g:Int,b:Int,target:Int
+            var centerY:Double{Double(y)+Double(height-1)/2}
+        }
+        // Pixel values are composited sRGB. Measure actual visible color,
+        // not the view's declared opacity or an inaccessible CA state.
+        private static let accents=[(140,109,54),(204,174,104)]
+        func components(target index:Int)->[Component]{
+            let accent=Self.accents[index],n=width*height
+            var mask=Array(repeating:UInt8(0),count:n)
+            for i in 0..<n{
+                let p=i*4,dr=abs(Int(pixels[p])-accent.0),dg=abs(Int(pixels[p+1])-accent.1),db=abs(Int(pixels[p+2])-accent.2)
+                if dr<=22 && dg<=22 && db<=22 && dr+dg+db<=42{mask[i]=1}
+            }
+            var found:[Component]=[]
+            let minWidth=max(1,Int(floor(scaleX*0.75))),maxWidth=max(2,Int(ceil(scaleX*3.5)))
+            let minHeight=max(2,Int(floor(scaleY*1.25))),maxHeight=max(3,Int(ceil(scaleY*50)))
+            for seed in 0..<n where mask[seed]==1{
+                var queue=[seed],head=0
+                mask[seed]=0
+                var left=seed%width,right=left,top=seed/width,bottom=top
+                var bestDistance=Int.max,best=(0,0,0)
+                while head<queue.count{
+                    let p=queue[head];head+=1
+                    let x=p%width,y=p/width,offset=p*4
+                    left=min(left,x);right=max(right,x);top=min(top,y);bottom=max(bottom,y)
+                    let rgb=(Int(pixels[offset]),Int(pixels[offset+1]),Int(pixels[offset+2]))
+                    let distance=abs(rgb.0-accent.0)+abs(rgb.1-accent.1)+abs(rgb.2-accent.2)
+                    if distance<bestDistance{bestDistance=distance;best=rgb}
+                    if x>0 && mask[p-1]==1{mask[p-1]=0;queue.append(p-1)}
+                    if x+1<width && mask[p+1]==1{mask[p+1]=0;queue.append(p+1)}
+                    if y>0 && mask[p-width]==1{mask[p-width]=0;queue.append(p-width)}
+                    if y+1<height && mask[p+width]==1{mask[p+width]=0;queue.append(p+width)}
+                }
+                let w=right-left+1,h=bottom-top+1
+                if w>=minWidth && w<=maxWidth && h>=minHeight && h<=maxHeight && Double(queue.count)>=Double(w*h)*0.65{
+                    found.append(Component(x:left,y:top,width:w,height:h,area:queue.count,r:best.0,g:best.1,b:best.2,target:index))
+                }
+            }
+            return found
+        }
+        func changedFraction(from baseline:CaretSampleImage,excluding box:CGRect)->Double?{
+            guard width==baseline.width,height==baseline.height,originX==baseline.originX,originY==baseline.originY else{return nil}
+            var count=0,changed=0
+            for y in 0..<height{for x in 0..<width{
+                if box.contains(CGPoint(x:CGFloat(x),y:CGFloat(y))){continue}
+                let p=(y*width+x)*4
+                count+=1
+                if (0..<3).contains(where:{abs(Int(pixels[p+$0])-Int(baseline.pixels[p+$0]))>12}){changed+=1}
+            }}
+            return count>0 ? Double(changed)/Double(count):nil
+        }
+    }
+    private func captureCaretSequence(_ app:XCUIApplication,field:String){
+        // Real screenshots + monotonic acquisition windows. The exact test
+        // keeps a single literal word and selection still for two+ cycles.
+        // Never infer FPS, layer opacity, or physical handset behavior from
+        // these simulator samples.
+        let start=ProcessInfo.processInfo.systemUptime
+        let body=app.textViews["note-body"],area=body.frame,screen=app.frame,text=body.value as? String
+        var timing:[String]=[],images:[CaretSampleImage?]=[],windows:[(Double,Double)]=[]
+        for index in 0..<24{
+            if index==1{Thread.sleep(forTimeInterval:0.55)}
+            else if index>1{Thread.sleep(forTimeInterval:0.14)}
+            let before=ProcessInfo.processInfo.systemUptime-start
+            let screenshot=app.screenshot(),frame=XCTAttachment(screenshot:screenshot)
+            let after=ProcessInfo.processInfo.systemUptime-start
+            let stem="notes-caret-"+field+"-frame-"+String(index)+"-ms-"+String(Int(before*1000))+"-"+String(Int(after*1000))
+            frame.name=stem;frame.lifetime = .keepAlways;add(frame)
+            let image=screenshot.image
+            timing.append(stem+" pixels="+String(image.cgImage?.width ?? 0)+"x"+String(image.cgImage?.height ?? 0))
+            windows.append((before,after));images.append(CaretSampleImage.read(image,screen:screen,field:area))
+        }
+        let receipt=XCTAttachment(string:"field-frame-points="+String(describing:area)+"\napp-frame-points="+String(describing:screen)+"\ncaret-accent=light:#8C6D36 dark:#CCAE68\n"+timing.joined(separator:"\n"))
+        receipt.name="notes-caret-"+field+"-sample-timestamps-and-geometry";receipt.lifetime = .keepAlways;add(receipt)
+        let endFrame=body.frame
+        let frameStable=abs(endFrame.minX-area.minX)<=0.5 && abs(endFrame.minY-area.minY)<=0.5 && abs(endFrame.width-area.width)<=0.5 && abs(endFrame.height-area.height)<=0.5
+        var problems:[String]=[],lines:[String]=[]
+        func require(_ result:Bool,_ reason:String){if !result{problems.append(reason)}}
+        require(frameStable,"Native writing field frame changed during idle sampling")
+        require(text=="selected" && (body.value as? String)==text,"The actual literal text changed during idle sampling")
+        require((windows.last?.1 ?? 0)-(windows.first?.0 ?? 0)>=3.0,"Actual capture window did not cover two 1.5-second cycles")
+        let initial=images.first.flatMap{$0}
+        let seed=initial.flatMap{ image in
+            (image.components(target:0)+image.components(target:1)).max(by:{$0.area<$1.area})
+        }
+        var measured:[CaretSampleImage.Component]=[]
+        if let seed{
+            for (index,image) in images.enumerated(){
+                guard let image else{problems.append("Frame "+String(index)+" could not be decoded in the real writing crop");continue}
+                let matching=image.components(target:seed.target).filter{
+                    abs($0.x-seed.x)<=2 && abs($0.centerY-seed.centerY)<=2 && abs($0.width-seed.width)<=2
+                }.max(by:{$0.area<$1.area})
+                guard let c=matching else{problems.append("Frame "+String(index)+" lacked a visible golden stem at the original native position");continue}
+                measured.append(c)
+                let w=windows[index]
+                lines.append("frame="+String(index)+" t_start_ms="+String(Int(w.0*1000))+" t_end_ms="+String(Int(w.1*1000))+" x_px="+String(image.originX+c.x)+" width_px="+String(c.width)+" y_crop_px="+String(c.y)+" center_y_crop_px="+String(c.centerY)+" height_px="+String(c.height)+" rgb="+String(c.r)+","+String(c.g)+","+String(c.b))
+            }
+        }else{problems.append("No isolatable golden native caret component in the first writing-field frame")}
+        if measured.count==images.count,let seed,let baseline=initial,
+           let maximum=measured.map(\.height).max(),let minimum=measured.map(\.height).min(),maximum>0{
+            let ratio=Double(minimum)/Double(maximum)
+            let widthSpread=(measured.map(\.width).max() ?? 0)-(measured.map(\.width).min() ?? 0)
+            let xSpread=(measured.map(\.x).max() ?? 0)-(measured.map(\.x).min() ?? 0)
+            let centerSpread=(measured.map(\.centerY).max() ?? 0)-(measured.map(\.centerY).min() ?? 0)
+            let colorSpread=measured.map{max(abs($0.r-seed.r),abs($0.g-seed.g),abs($0.b-seed.b))}.max() ?? 0
+            var last:Int?=nil,contractions=0,expansions=0
+            for c in measured{
+                let value=Double(c.height)/Double(maximum),state:Int?=value>=0.82 ? 1:value<=0.34 ? 0:nil
+                guard let state else{continue}
+                if let previous=last,previous != state{if state==0{contractions+=1}else{expansions+=1}}
+                last=state
+            }
+            let x0=(measured.map(\.x).min() ?? 0)-3,x1=(measured.map{$0.x+$0.width}.max() ?? 0)+3
+            let y0=(measured.map(\.y).min() ?? 0)-3,y1=(measured.map{$0.y+$0.height}.max() ?? 0)+3
+            let exclusion=CGRect(x:CGFloat(x0),y:CGFloat(y0),width:CGFloat(x1-x0),height:CGFloat(y1-y0))
+            let fractions=images.compactMap{$0?.changedFraction(from:baseline,excluding:exclusion)}
+            let outside=fractions.max() ?? 1
+            lines.append("summary samples="+String(measured.count)+" full_height_px="+String(maximum)+" trough_px="+String(minimum)+" ratio="+String(ratio)+" width_spread_px="+String(widthSpread)+" x_spread_px="+String(xSpread)+" center_y_spread_px="+String(centerSpread)+" rendered_rgb_channel_spread="+String(colorSpread)+" contractions="+String(contractions)+" expansions="+String(expansions)+" outside_caret_changed_fraction="+String(outside))
+            require((0.14...0.30).contains(ratio),"Observed trough/full height ratio is outside .22±.08")
+            require(widthSpread<=1 && xSpread<=1,"The vertical stem changed rendered width or horizontal position")
+            require(centerSpread<=1.5,"Vertical center moved while expanding/contracting")
+            require(colorSpread<=12,"Rendered core accent changed between idle frames (opacity cannot be separately inferred from composited pixels)")
+            require(contractions>=2 && expansions>=2,"Actual samples did not demonstrate two complete vertical contraction/expansion cycles")
+            require(fractions.count==images.count && outside<=0.005,"Pixels outside the caret region were not stable")
+        }else{problems.append("Insufficient visible native stem samples; cannot establish pixel motion")}
+        let evidence=XCTAttachment(string:"Actual cropped sRGB measurements; simulator only. No FPS or physical-device claim. Source schedules idle 450ms; screenshots do not independently time the final UIKit edit event.\n"+lines.joined(separator:"\n")+"\nRESULT="+(problems.isEmpty ? "PASS":"NOT VERIFIED")+"\n"+problems.joined(separator:"\n"))
+        evidence.name="notes-caret-"+field+"-measured-native-motion";evidence.lifetime = .keepAlways;add(evidence)
+        XCTAssertTrue(problems.isEmpty,problems.joined(separator:"; "))
     }
     private func command(_ app:XCUIApplication,_ query:String,_ id:String){
         tap(app,"editor-commands")
@@ -570,6 +757,124 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertFalse(element(app,"editor-command-search").exists,"Moving selection must dismiss the stale slash range")
         XCTAssertEqual(literal.value as? String,"/usr/bin /bold")
         tap(app,"editor-save")
+    }
+    func testNativeLinkPromptIndentAndCodeBlockPersistActualFormatting(){
+        let app=XCUIApplication();entryHome(app)
+        tap(app,"new-note");type(app,"note-title","Native link and paragraph audit")
+        let body=app.textViews["note-body"]
+        XCTAssertTrue(body.waitForExistence(timeout:10));body.tap();body.typeText("linked text")
+        body.coordinate(withNormalizedOffset:CGVector(dx:0.10,dy:0.025)).doubleTap()
+        command(app,"Insert link","format-link")
+        let url=app.textFields["editor-link-url"]
+        XCTAssertTrue(url.waitForExistence(timeout:10));url.tap();url.typeText("https://user:pass@example.com")
+        XCTAssertFalse(element(app,"editor-link-apply").isEnabled)
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertEqual(body.value as? String,"linked text","Cancelled invalid link must not edit the document")
+        assertStyle(app,"Insert link","format-link",selected:false)
+        command(app,"Insert link","format-link")
+        type(app,"editor-link-url","https://example.com");tap(app,"editor-link-apply")
+        XCTAssertEqual(body.value as? String,"linked text")
+        assertStyle(app,"Insert link","format-link",selected:true)
+        // Collapse to the literal end of the first paragraph. In this case a
+        // valid URL is actually inserted; the title and earlier text remain.
+        body.coordinate(withNormalizedOffset:CGVector(dx:0.94,dy:0.20)).tap()
+        body.typeText("\n")
+        command(app,"Insert link","format-link")
+        type(app,"editor-link-url","https://example.org/path");tap(app,"editor-link-apply")
+        let expected="linked text\nhttps://example.org/path"
+        XCTAssertEqual(body.value as? String,expected)
+        command(app,"Indent level 3","indent-3")
+        command(app,"Code block","code-block")
+        assertStyle(app,"Indent level 3","indent-3",selected:true)
+        assertStyle(app,"Code block","code-block",selected:true)
+        command(app,"Reset indentation","indent-reset")
+        assertStyle(app,"Indent level 3","indent-3",selected:false)
+        XCTAssertEqual(body.value as? String,expected)
+        dismissNativeKeyboardIfShown(app)
+        let hierarchy=XCTAttachment(string:app.debugDescription)
+        hierarchy.name="notes-entry-link-block-hierarchy";hierarchy.lifetime = .keepAlways;add(hierarchy)
+        capture(app,name:"notes-entry-link-block")
+        tap(app,"editor-save")
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:10))
+        tapRow(app,"Native link and paragraph audit");tap(app,"detail-edit")
+        let reopened=app.textViews["note-body"]
+        XCTAssertTrue(reopened.waitForExistence(timeout:10));XCTAssertEqual(reopened.value as? String,expected)
+        reopened.coordinate(withNormalizedOffset:CGVector(dx:0.10,dy:0.025)).doubleTap()
+        assertStyle(app,"Insert link","format-link",selected:true)
+        reopened.coordinate(withNormalizedOffset:CGVector(dx:0.94,dy:0.20)).tap()
+        assertStyle(app,"Code block","code-block",selected:true)
+        assertStyle(app,"Indent level 3","indent-3",selected:false)
+        reopened.coordinate(withNormalizedOffset:CGVector(dx:0.10,dy:0.025)).doubleTap()
+        command(app,"Remove link","editor-remove-link")
+        assertStyle(app,"Insert link","format-link",selected:false)
+        XCTAssertEqual(reopened.value as? String,expected,"Removing the first link must preserve document text")
+        tap(app,"editor-save")
+        XCTAssertTrue(element(app,"expanded-detail").waitForExistence(timeout:10))
+        tap(app,"detail-edit")
+        let restored=app.textViews["note-body"]
+        XCTAssertTrue(restored.waitForExistence(timeout:10));XCTAssertEqual(restored.value as? String,expected)
+        restored.coordinate(withNormalizedOffset:CGVector(dx:0.10,dy:0.025)).doubleTap()
+        assertStyle(app,"Insert link","format-link",selected:false)
+        restored.coordinate(withNormalizedOffset:CGVector(dx:0.94,dy:0.20)).tap()
+        assertStyle(app,"Insert link","format-link",selected:true)
+        tap(app,"editor-cancel")
+    }
+    func testNativeCalloutContinuationAndSafeExit(){
+        let app=XCUIApplication();entryHome(app)
+        tap(app,"new-note");type(app,"note-title","Native callout continuation audit")
+        let body=app.textViews["note-body"]
+        XCTAssertTrue(body.waitForExistence(timeout:10));body.tap();body.typeText("First callout")
+        command(app,"Callout","callout")
+        assertStyle(app,"Callout","callout",selected:true)
+        body.typeText("\nSecond callout")
+        XCTAssertEqual(body.value as? String,"First callout\nSecond callout")
+        assertStyle(app,"Callout","callout",selected:true)
+        // First Return starts a real empty continuation; the next Return
+        // exits the callout at that exact collapsed caret with no extra line.
+        body.typeText("\n")
+        assertStyle(app,"Callout","callout",selected:true)
+        body.typeText("\n")
+        XCTAssertEqual(body.value as? String,"First callout\nSecond callout\n")
+        assertStyle(app,"Callout","callout",selected:false)
+        body.typeText("Plain after")
+        let expected="First callout\nSecond callout\nPlain after"
+        XCTAssertEqual(body.value as? String,expected)
+        dismissNativeKeyboardIfShown(app)
+        let hierarchy=XCTAttachment(string:app.debugDescription)
+        hierarchy.name="notes-entry-callout-hierarchy";hierarchy.lifetime = .keepAlways;add(hierarchy)
+        capture(app,name:"notes-entry-callout")
+        tap(app,"editor-save");XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:10))
+        tapRow(app,"Native callout continuation audit");tap(app,"detail-edit")
+        let reopened=app.textViews["note-body"]
+        XCTAssertTrue(reopened.waitForExistence(timeout:10));XCTAssertEqual(reopened.value as? String,expected)
+        reopened.coordinate(withNormalizedOffset:CGVector(dx:0.26,dy:0.025)).tap()
+        assertStyle(app,"Callout","callout",selected:true)
+        reopened.coordinate(withNormalizedOffset:CGVector(dx:0.93,dy:0.25)).tap()
+        assertStyle(app,"Callout","callout",selected:false)
+        tap(app,"editor-cancel")
+    }
+    func testChecklistContextualDescriptionAndSlash(){
+        let app=XCUIApplication();entryHome(app)
+        tap(app,"home-checklist");type(app,"note-title","Checklist description audit")
+        command(app,"Description","checklist-description")
+        let intro=app.textViews["checklist-intro"]
+        XCTAssertTrue(intro.waitForExistence(timeout:10),"Both themes must expose real editable checklist prose")
+        reveal(app,intro);XCTAssertTrue(intro.isHittable);intro.tap();intro.typeText("Study /italic")
+        XCTAssertTrue(element(app,"italic").waitForExistence(timeout:10))
+        tap(app,"italic");intro.typeText("today")
+        XCTAssertEqual(intro.value as? String,"Study today","Slash formatting must be applied to actual prose without markup")
+        type(app,"checklist-task-input","Independent task");tap(app,"checklist-add")
+        XCTAssertTrue(checklistTask(app,"Independent task").exists)
+        dismissNativeKeyboardIfShown(app)
+        let hierarchy=XCTAttachment(string:app.debugDescription)
+        hierarchy.name="notes-entry-checklist-description-hierarchy";hierarchy.lifetime = .keepAlways;add(hierarchy)
+        capture(app,name:"notes-entry-checklist-description")
+        tap(app,"editor-save")
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
+        tapRow(app,"Checklist description audit");tap(app,"detail-edit")
+        XCTAssertEqual(app.textViews["checklist-intro"].value as? String,"Study today")
+        XCTAssertTrue(checklistTask(app,"Independent task").exists)
+        tap(app,"editor-cancel")
     }
     private func createRichResearch(_ app:XCUIApplication,title:String){
         tap(app,"new-note");type(app,"note-title",title)
@@ -634,6 +939,57 @@ final class NotesJourneyUITests: XCTestCase {
         let ident=checklistTask(app,value).identifier
         XCTAssertTrue(ident.hasPrefix("checklist-task-"))
         return String(ident.dropFirst("checklist-task-".count))
+    }
+    func testLiveChecklistEntrySurvivesDirectSaveDraftAndHandoff(){
+        let app=XCUIApplication();entryHome(app)
+        tap(app,"home-checklist")
+        let task="  literal task with spaces  "
+        type(app,"checklist-task-input",task)
+        // No title, no Add/Return. A real task must already exist in the
+        // active draft so Save is enabled while the entry remains focused.
+        XCTAssertTrue(element(app,"editor-save").isEnabled)
+        tap(app,"editor-save")
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
+        tapRow(app,"Untitled note");tap(app,"detail-edit")
+        XCTAssertEqual(checklistTask(app,task).value as? String,task)
+        XCTAssertEqual(app.textViews.matching(NSPredicate(format:"identifier BEGINSWITH %@","checklist-task-")).count,1)
+        tap(app,"editor-cancel");tap(app,"tab-notes")
+
+        tap(app,"home-checklist");type(app,"note-title","Live checklist draft audit")
+        let pending="  recover this exact task  "
+        type(app,"checklist-task-input",pending)
+        // Closing the live entry is a real dirty draft operation, not a
+        // silent dismissal because the user forgot the + button.
+        tap(app,"editor-cancel")
+        XCTAssertTrue(app.buttons["Keep editing"].waitForExistence(timeout:10))
+        app.buttons["Keep editing"].tap()
+        XCTAssertEqual(checklistTask(app,pending).value as? String,pending)
+        let draftOnly="  also save this without Add  "
+        type(app,"checklist-task-input",draftOnly)
+        tap(app,"editor-more");tapRow(app,"Save Draft")
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
+        app.terminate();app.launch();tap(app,"new-note")
+        XCTAssertTrue(app.buttons["Resume draft"].waitForExistence(timeout:10));app.buttons["Resume draft"].tap()
+        XCTAssertEqual(checklistTask(app,pending).value as? String,pending)
+        XCTAssertEqual(checklistTask(app,draftOnly).value as? String,draftOnly)
+        XCTAssertEqual(app.textViews.matching(NSPredicate(format:"identifier BEGINSWITH %@","checklist-task-")).count,2)
+
+        let pickerTask="  keep during native picker  "
+        type(app,"checklist-task-input",pickerTask)
+        command(app,"Attach file","editor-attach")
+        let cancel=app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout:15));cancel.tap()
+        XCTAssertEqual(checklistTask(app,pickerTask).value as? String,pickerTask)
+        dismissNativeKeyboardIfShown(app)
+        let info=XCTAttachment(string:app.debugDescription)
+        info.name="notes-entry-live-checklist-hierarchy";info.lifetime = .keepAlways;add(info)
+        capture(app,name:"notes-entry-live-checklist")
+        tap(app,"editor-save")
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
+        tapRow(app,"Live checklist draft audit");tap(app,"detail-edit")
+        for expected in [pending,draftOnly,pickerTask]{XCTAssertEqual(checklistTask(app,expected).value as? String,expected)}
+        XCTAssertEqual(app.textViews.matching(NSPredicate(format:"identifier BEGINSWITH %@","checklist-task-")).count,3)
+        tap(app,"editor-cancel")
     }
     func testEntry09Checklist() {
         let app=XCUIApplication();entryHome(app)

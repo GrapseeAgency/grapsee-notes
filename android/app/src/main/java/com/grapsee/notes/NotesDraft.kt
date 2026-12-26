@@ -1,5 +1,6 @@
 package com.grapsee.notes
 
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
@@ -9,6 +10,7 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.WRITE
 import java.util.UUID
+import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -21,7 +23,7 @@ data class Draft(val original:Note?, val title:String, val body:String, val fold
     val draftId:String=UUID.randomUUID().toString(), val created:Long=original?.created?:System.currentTimeMillis(),
     val modified:Long=original?.updated?:created,val initialChecklist:Boolean=checklist,
     val richVersion:Int?=if(original==null)1 else original.richVersion,val runs:List<RichRun> = original?.runs?:emptyList(),
-    val initialRichBody:String?=null,val initialRuns:List<RichRun> = original?.runs?:emptyList()) {
+    val initialRichBody:String?=null,val initialRuns:List<RichRun> = original?.runs?:emptyList(),val legacyTextSource:String?=original?.legacyTextSource) {
     val rich get()=richVersion==1
     private val initialBody get()=initialRichBody ?: original?.body ?: if(initialChecklist) "- [ ] " else ""
     val changed get() = title!=original?.title.orEmpty() || body!=initialBody || folderId!=initialFolderId ||
@@ -41,19 +43,27 @@ internal fun richEditorDraft(d:Draft):Draft {
     val checklist=d.checklist||d.body.lineSequence().any{checklistTask(it)!=null}
     val initial=if(original?.rich==true)RichText(original.body,original.runs)else importLegacyRich(originalBody,originalChecklist)
     val projected=importLegacyRich(d.body,checklist)
+    // A recovered v1 draft may have no original note. Its ambiguous raw
+    // body is still user text, and must survive an explicit migration.
+    val source=d.legacyTextSource?:original?.legacyTextSource?:
+        original?.body?.takeIf{!original.rich&&(initial.text!=it||originalChecklist!=original.checklist)}?:
+        d.body.takeIf{projected.text!=it||checklist!=d.checklist}
     return d.copy(body=projected.text,runs=projected.runs,richVersion=1,checklist=checklist,
-        initialChecklist=originalChecklist,initialRichBody=initial.text,initialRuns=initial.runs)
+        initialChecklist=originalChecklist,initialRichBody=initial.text,initialRuns=initial.runs,legacyTextSource=source)
 }
 data class DraftTask(val checked:Boolean,val text:String)
-private val taskPattern=Regex("""^(\s*(?:[-*+] |\d+[.)] )\[)([ xX])(\]\s*)(.*)$""")
+// Exactly one structural separator belongs to a marker. Additional user
+// spaces after it are text and must survive display/edit/share.
+private val taskPattern=Regex("""^(\s*(?:[-*+] |\d+[.)] )\[)([ xX])(\][ \t]?)(.*)$""")
 fun checklistTask(line:String):DraftTask?=taskPattern.matchEntire(line.trimEnd('\r'))?.let{DraftTask(it.groupValues[2]!=" ",it.groupValues[4])}
+fun checklistTaskTextOffset(line:String):Int?=taskPattern.matchEntire(line.trimEnd('\r'))?.let{it.groupValues[1].length+it.groupValues[2].length+it.groupValues[3].length}
 fun draftChecklistLines(body:String):List<Pair<Int,DraftTask>> = body.split('\n').mapIndexedNotNull {i,line->checklistTask(line)?.let{i to it}}
 internal fun checklistLiteralNeedsEscape(line:String):Boolean=checklistTask(line.dropWhile{it=='\\'})!=null
 internal fun encodeChecklistProse(line:String):String=if(checklistLiteralNeedsEscape(line))"\\"+line else line
 /** Map a checklist prose line to visible text, not a structural task marker. */
 fun checklistProseOffset(line:String):Int=if(line.startsWith("\\")&&checklistLiteralNeedsEscape(line))1 else 0
 fun checklistProseText(line:String):String=line.drop(checklistProseOffset(line))
-fun draftChecklistIntro(body:String):String=body.split('\n').filter{checklistTask(it)==null}.joinToString("\n"){checklistProseText(it)}.trimEnd('\n')
+fun draftChecklistIntro(body:String):String=body.split('\n').filter{checklistTask(it)==null}.joinToString("\n"){checklistProseText(it)}
 internal fun changeChecklistIntro(body:String,intro:String):String {
     val tasks=body.split('\n').filter{checklistTask(it)!=null}
     return listOf(intro.trimEnd('\n')).filter{it.isNotEmpty()}.plus(tasks).joinToString("\n")
@@ -77,13 +87,93 @@ internal fun moveChecklistLine(body:String,index:Int,direction:Int):String {
     val old=rows[index];rows[index]=rows[other];rows[other]=old
     return rows.joinToString("\n")
 }
+/** One transient native picker/camera request. The opaque UUID plus draft
+ * identity prevents a delayed result from attaching to another editor. */
+internal data class MediaHandoffTicket(val token:String,val draftId:String,val kind:String,val selectionStart:Int=-1,val selectionEnd:Int=-1,val expectedSavedFingerprint:String?=null){
+    init{
+        require(UUID.fromString(token).toString()==token&&UUID.fromString(draftId).toString()==draftId)
+        require(kind=="picker"||kind=="scan")
+        require(selectionStart>=-1&&selectionEnd>=-1)
+        require(expectedSavedFingerprint==null||expectedSavedFingerprint.matches(Regex("[0-9a-f]{64}")))
+    }
+    fun encode():ArrayList<String> = arrayListOf(token,draftId,kind,selectionStart.toString(),selectionEnd.toString(),expectedSavedFingerprint.orEmpty())
+    companion object {
+        fun decode(fields:List<String>?):MediaHandoffTicket?=runCatching{
+            require(fields?.size==5||fields?.size==6);val values=fields!!
+            MediaHandoffTicket(values[0],values[1],values[2],values[3].toInt(),values[4].toInt(),values.getOrNull(5)?.takeIf{it.isNotEmpty()})
+        }.getOrNull()
+    }
+}
+internal data class MediaHandoffRecord(val draft:Draft,val ticket:MediaHandoffTicket)
+
+/** Merge only the exact recorded result; never redirect an old callback to
+ * the current note and never append the same result twice. */
+internal fun mergeHandoffAttachment(record:MediaHandoffRecord,ticket:MediaHandoffTicket,attachment:NoteAttachment?):Draft? {
+    if(record.ticket!=ticket||record.draft.draftId!=ticket.draftId)return null
+    val d=record.draft
+    if(attachment==null||d.attachments.any{it.id==attachment.id})return d
+    require(attachment.id.isNotBlank()&&attachment.uri.startsWith("content://")&&attachment.name.isNotBlank()&&attachment.mime.isNotBlank()&&attachment.size>=0)
+    return d.copy(attachments=d.attachments+attachment)
+}
+
+private fun JSONObject.draftString(key:String):String=get(key) as? String?:throw InvalidNotebook()
+private fun JSONObject.draftInt(key:String):Int=get(key) as? Int?:throw InvalidNotebook()
+private fun JSONObject.draftBool(key:String):Boolean=get(key) as? Boolean?:throw InvalidNotebook()
+private fun JSONObject.draftLong(key:String):Long=when(val v=get(key)){is Int->v.toLong();is Long->v;else->throw InvalidNotebook()}
+private fun JSONArray.draftString(index:Int):String=get(index) as? String?:throw InvalidNotebook()
+
 /** Explicit Save Draft checkpoint, private and atomic. Original Note retains
  * conflict comparison, and draftId makes final commit idempotent. */
+internal class DraftCheckpointChanged : IOException("Draft checkpoint changed on disk")
 internal class DraftFileStore(private val path:Path){
-    fun load():Draft?{
+    // Same app process may have multiple Activity/ViewModel instances.
+    private companion object { val writerLock=Any() }
+    private fun loadExplicitLocked():Draft?=loadRecord()?.let{(draft,ticket)->
+        if(ticket!=null)throw InvalidNotebook()
+        draft
+    }
+    private fun loadHandoffLocked():MediaHandoffRecord?=loadRecord()?.let{(draft,ticket)->
+        MediaHandoffRecord(draft,ticket?:throw InvalidNotebook())
+    }
+    fun load():Draft?=synchronized(writerLock){loadExplicitLocked()}
+    fun loadHandoff():MediaHandoffRecord?=synchronized(writerLock){loadHandoffLocked()}
+    fun explicitFingerprint(expected:Draft?):String?=synchronized(writerLock){
+        if(loadExplicitLocked()!=expected)throw DraftCheckpointChanged()
+        if(expected==null)null else MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path))
+            .joinToString(""){(it.toInt() and 0xff).toString(16).padStart(2,'0')}
+    }
+    fun writeExpected(expected:Draft?,next:Draft)=synchronized(writerLock){
+        if(loadExplicitLocked()!=expected)throw DraftCheckpointChanged()
+        writeLocked(next)
+    }
+    fun removeExpected(expected:Draft)=synchronized(writerLock){
+        if(loadExplicitLocked()!=expected)throw DraftCheckpointChanged()
+        Files.deleteIfExists(path)
+    }
+    fun writeHandoffExpected(expected:MediaHandoffRecord?,next:MediaHandoffRecord)=synchronized(writerLock){
+        if(loadHandoffLocked()!=expected)throw DraftCheckpointChanged()
+        writeLocked(next.draft,next.ticket)
+    }
+    fun removeHandoffExpected(expected:MediaHandoffRecord)=synchronized(writerLock){
+        if(loadHandoffLocked()!=expected)throw DraftCheckpointChanged()
+        Files.deleteIfExists(path)
+    }
+    /** A confirmed discard of a corrupt checkpoint cannot delete a valid
+     * replacement made after the confirmation was displayed. */
+    fun discardUnreadableExpected()=synchronized(writerLock){
+        val unreadable=try{loadRecord();false}catch(_:Exception){true}
+        if(!unreadable){if(Files.exists(path))throw DraftCheckpointChanged() else return@synchronized false}
+        Files.deleteIfExists(path)
+    }
+    private fun loadRecord():Pair<Draft,MediaHandoffTicket?>?{
         if(Files.isSymbolicLink(path))throw InvalidNotebook()
         val bytes=try{Files.readAllBytes(path)}catch(_:NoSuchFileException){return null}
-        val o=JSONObject(bytes.toString(Charsets.UTF_8))
+        // Unlike String(bytes), a decoder in REPORT mode rejects malformed
+        // UTF-8 instead of silently replacing saved user characters.
+        val json=Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        val reader=org.json.JSONTokener(json)
+        val o=reader.nextValue() as? JSONObject?:throw InvalidNotebook()
+        if(reader.nextClean()!='\u0000')throw InvalidNotebook()
         val version=o.get("version")
         require(version==1||version==2)
         fun requiresRichFields(value:JSONObject,editor:Boolean){
@@ -92,36 +182,46 @@ internal class DraftFileStore(private val path:Path){
             else require(keys.none{value.has(it)}&&!value.has("legacyTextSource"))
         }
         requiresRichFields(o,true)
-        val savedId=o.getString("draftId")
+        val savedId=o.draftString("draftId")
         require(UUID.fromString(savedId).toString()==savedId)
-        fun str(name:String):String?=if(o.isNull(name))null else o.getString(name)
-        fun list(name:String)=o.getJSONArray(name).let{a->List(a.length()){a.getString(it)}}
-        fun readAttachments(a:JSONArray)=List(a.length()){i->a.getJSONObject(i).let{NoteAttachment(it.getString("id"),it.getString("name"),it.getString("mime"),it.getLong("size"),it.getString("uri"))}}
+        fun str(name:String):String?=if(o.isNull(name))null else o.draftString(name)
+        fun list(name:String)=o.getJSONArray(name).let{a->List(a.length()){a.draftString(it)}}
+        fun readAttachments(a:JSONArray)=List(a.length()){i->a.getJSONObject(i).let{NoteAttachment(it.draftString("id"),it.draftString("name"),it.draftString("mime"),it.draftLong("size"),it.draftString("uri"))}}
         val original=if(o.isNull("original"))null else o.getJSONObject("original").let{v->
             requiresRichFields(v,false)
             val t=v.getJSONArray("tags")
-            Note(v.getString("id"),v.getString("title"),v.getString("body"),v.getLong("updated"),if(v.isNull("folder"))null else v.getString("folder"),
-                v.getBoolean("pinned"),v.getBoolean("favorite"),v.getBoolean("archived"),List(t.length()){t.getString(it)},readAttachments(v.getJSONArray("attachments")),
-                if(v.isNull("viewed"))null else v.getLong("viewed"),if(v.isNull("art"))null else v.getInt("art"),v.getLong("created"),v.getBoolean("checklist"),
-                if(v.isNull("commit"))null else v.getString("commit"),
-                if(v.isNull("richVersion"))null else v.getInt("richVersion"),richRunsFromJson(v),
-                if(v.isNull("legacyTextSource"))null else v.getString("legacyTextSource"))
+            Note(v.draftString("id"),v.draftString("title"),v.draftString("body"),v.draftLong("updated"),if(v.isNull("folder"))null else v.draftString("folder"),
+                v.draftBool("pinned"),v.draftBool("favorite"),v.draftBool("archived"),List(t.length()){t.draftString(it)},readAttachments(v.getJSONArray("attachments")),
+                if(v.isNull("viewed"))null else v.draftLong("viewed"),if(v.isNull("art"))null else v.draftInt("art"),v.draftLong("created"),v.draftBool("checklist"),
+                if(v.isNull("commit"))null else v.draftString("commit"),
+                if(v.isNull("richVersion"))null else (v.get("richVersion") as? Int?:throw InvalidNotebook()),richRunsFromJson(v),
+                if(v.isNull("legacyTextSource"))null else v.draftString("legacyTextSource"))
         }
-        val draft=Draft(original,o.getString("title"),o.getString("body"),str("folder"),list("newTags"),
-            o.getBoolean("newFavorite"),o.getBoolean("newArchived"),o.getBoolean("needsAttachment"),o.getBoolean("newPinned"),
-            o.getBoolean("checklist"),str("initialFolder"),list("tags"),o.getBoolean("favorite"),o.getBoolean("pinned"),
-            readAttachments(o.getJSONArray("attachments")),if(o.isNull("art"))null else o.getInt("art"),savedId,o.getLong("created"),o.getLong("modified"),o.getBoolean("initialChecklist"),
-            if(o.isNull("richVersion"))null else o.getInt("richVersion"),richRunsFromJson(o),str("initialRichBody"),
-            if(o.has("initialRuns"))richRunsFromJson(o,"initialRuns")else original?.runs?:emptyList())
+        val draft=Draft(original,o.draftString("title"),o.draftString("body"),str("folder"),list("newTags"),
+            o.draftBool("newFavorite"),o.draftBool("newArchived"),o.draftBool("needsAttachment"),o.draftBool("newPinned"),
+            o.draftBool("checklist"),str("initialFolder"),list("tags"),o.draftBool("favorite"),o.draftBool("pinned"),
+            readAttachments(o.getJSONArray("attachments")),if(o.isNull("art"))null else o.draftInt("art"),savedId,o.draftLong("created"),o.draftLong("modified"),o.draftBool("initialChecklist"),
+            if(o.isNull("richVersion"))null else (o.get("richVersion") as? Int?:throw InvalidNotebook()),richRunsFromJson(o),str("initialRichBody"),
+            if(o.has("initialRuns"))richRunsFromJson(o,"initialRuns")else original?.runs?:emptyList(),str("legacyTextSource"))
         require(draft.artIndex==null||draft.artIndex in 0..9)
-        require((draft.richVersion==null&&draft.runs.isEmpty())||(draft.richVersion==1&&validRichRuns(draft.body,draft.runs)))
+        require((draft.richVersion==null&&draft.runs.isEmpty()&&draft.legacyTextSource==null)||(draft.richVersion==1&&validRichRuns(draft.body,draft.runs)))
         require(validRichRuns(draft.initialRichBody?:draft.original?.body?:if(draft.initialChecklist)"- [ ] " else "",draft.initialRuns))
-        if(original!=null) require((original.richVersion==null&&original.runs.isEmpty())||(original.richVersion==1&&validRichRuns(original.body,original.runs)))
+        if(original!=null) require((original.richVersion==null&&original.runs.isEmpty()&&original.legacyTextSource==null)||(original.richVersion==1&&validRichRuns(original.body,original.runs)))
         require(draft.attachments.all{it.uri.startsWith("content://")&&it.size>=0})
-        return draft
+        val ticket=if(o.isNull("mediaHandoff"))null else o.getJSONArray("mediaHandoff").let{a->
+            MediaHandoffTicket.decode(List(a.length()){a.draftString(it)})?:throw InvalidNotebook()
+        }
+        require(ticket==null||version==2&&ticket.draftId==draft.draftId&&validHandoffSelection(ticket,draft.body))
+        return draft to ticket
     }
-    fun write(d:Draft){
-        require((d.richVersion==null&&d.runs.isEmpty())||(d.richVersion==1&&validRichRuns(d.body,d.runs)))
+    private fun validHandoffSelection(ticket:MediaHandoffTicket,text:String):Boolean =
+        (ticket.selectionStart==-1&&ticket.selectionEnd==-1)||
+            (ticket.selectionStart in 0..text.length&&ticket.selectionEnd in ticket.selectionStart..text.length)
+    // Compatibility fixture helper. Actual editor writes use exact CAS above.
+    fun write(d:Draft,handoff:MediaHandoffTicket?=null)=synchronized(writerLock){writeLocked(d,handoff)}
+    private fun writeLocked(d:Draft,handoff:MediaHandoffTicket?=null){
+        require(handoff==null||handoff.draftId==d.draftId&&validHandoffSelection(handoff,d.body))
+        require((d.richVersion==null&&d.runs.isEmpty()&&d.legacyTextSource==null)||(d.richVersion==1&&validRichRuns(d.body,d.runs)))
         require(validRichRuns(d.initialRichBody?:d.original?.body?:if(d.initialChecklist)"- [ ] " else "",d.initialRuns))
         fun attachments(items:List<NoteAttachment>)=JSONArray().apply{items.forEach{put(JSONObject().put("id",it.id).put("name",it.name).put("mime",it.mime).put("size",it.size).put("uri",it.uri))}}
         val original=d.original?.let {n->JSONObject().put("id",n.id).put("title",n.title).put("body",n.body).put("updated",n.updated)
@@ -138,6 +238,8 @@ internal class DraftFileStore(private val path:Path){
             .put("favorite",d.favorite).put("pinned",d.pinned).put("attachments",attachments(d.attachments)).put("art",d.artIndex?:JSONObject.NULL)
             .put("created",d.created).put("modified",d.modified).put("richVersion",d.richVersion?:JSONObject.NULL)
             .put("runs",richRunsJson(d.runs)).put("initialRichBody",d.initialRichBody?:JSONObject.NULL).put("initialRuns",richRunsJson(d.initialRuns))
+            .apply{d.legacyTextSource?.let{put("legacyTextSource",it)}
+                handoff?.let{put("mediaHandoff",JSONArray(it.encode()))}}
         val bytes=o.toString().toByteArray(Charsets.UTF_8)
         Files.createDirectories(path.parent)
         val tmp=Files.createTempFile(path.parent,".draft-",".tmp")
@@ -146,6 +248,19 @@ internal class DraftFileStore(private val path:Path){
             Files.move(tmp,path,REPLACE_EXISTING,ATOMIC_MOVE)
         }finally{Files.deleteIfExists(tmp)}
     }
-    fun remove(id:String){val existing=load();if(existing?.draftId==id)Files.deleteIfExists(path)}
-    fun discardUnreadable(){Files.deleteIfExists(path)}
+    fun remove(id:String)=synchronized(writerLock){val existing=loadExplicitLocked();if(existing?.draftId==id)Files.deleteIfExists(path)else false}
+    fun removeHandoff(ticket:MediaHandoffTicket)=synchronized(writerLock){
+        val existing=loadHandoffLocked()
+        if(existing?.ticket==ticket&&existing.draft.draftId==ticket.draftId)Files.deleteIfExists(path)else false
+    }
+    /** Keep the check and known-grant release in the same critical section
+     * as checkpoint writes. If either store is corrupt/unreadable, fail shut. */
+    fun releaseIfUnreferenced(other:DraftFileStore,uri:String,release:()->Unit):Boolean=synchronized(writerLock){
+        val clear=try{
+            val here=loadRecord()?.first;val there=other.loadRecord()?.first
+            here?.attachments?.none{it.uri==uri}!=false&&there?.attachments?.none{it.uri==uri}!=false
+        }catch(_:Exception){false}
+        if(clear)release()
+        clear
+    }
 }

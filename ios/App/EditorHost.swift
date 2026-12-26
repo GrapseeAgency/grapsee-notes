@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import UIKit
 import UniformTypeIdentifiers
 import VisionKit
@@ -31,6 +32,11 @@ private final class EditorVoiceRecorder: NSObject, ObservableObject, AVAudioReco
                 self.preparing=false;self.start()
             }
         }
+    }
+
+    func stopForInterruption() {
+        if recording,!stopping {stopping=true;recorder?.stop()}
+        else if preparing {cancel()}
     }
 
     private func start() {
@@ -132,6 +138,7 @@ private enum EditorMedia {
 private struct EditorFileRequest: Identifiable {
     let id = UUID()
     let imageOnly: Bool
+    let checkpointID: UUID
 }
 private struct EditorFilePicker: UIViewControllerRepresentable {
     let request: EditorFileRequest
@@ -192,15 +199,20 @@ private struct EditorDocumentScanner: UIViewControllerRepresentable {
 struct EditorHost: View {
     let initial: EditorDraft
     let previousSavedDraft: EditorDraft?
+    let previousMediaCheckpoint:EditorMediaCheckpoint?
     let folders: [NoteFolder]
     let tags: [NoteTag]
     let onReload: () -> Void
     let onCommit: (EditorDraft) throws -> Void
     let onSaveDraft: (EditorDraft,EditorDraft?) throws -> Void
     let onDiscardDraft: (EditorDraft?) throws -> Void
+    let onCheckpoint:(EditorMediaCheckpoint,EditorMediaCheckpoint?) throws -> Void
+    let onClearCheckpoint:(EditorMediaCheckpoint) throws -> Void
+    let onCleanupWarning:(String)->Void
     let onDelete: (EditorDraft) throws -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scenePhase
     @State private var history: EditorHistory
     @StateObject private var voice = EditorVoiceRecorder()
     @State private var finishing = false
@@ -208,34 +220,43 @@ struct EditorHost: View {
     @State private var errorText = ""
     @State private var fileRequest: EditorFileRequest?
     @State private var activeFileID: UUID?
+    @State private var filePresentationPending=false
+    @State private var activeFileCheckpointID:UUID?
+    @State private var activeScannerID:UUID?
+    @State private var scannerResultHandled=false
     @State private var readingFile = false
     @State private var showScanner = false
     @State private var previewURL: URL?
     @State private var previewDirectory: URL?
     @State private var active = true
+    @State private var mediaCheckpoint:EditorMediaCheckpoint?
     private enum Confirmation { case discard, delete, error, mediaError }
 
-    init(initial: EditorDraft, previousSavedDraft: EditorDraft?, folders: [NoteFolder], tags: [NoteTag],
+    init(initial: EditorDraft, previousSavedDraft: EditorDraft?, previousMediaCheckpoint:EditorMediaCheckpoint?, folders: [NoteFolder], tags: [NoteTag],
          onReload: @escaping () -> Void, onCommit: @escaping (EditorDraft)throws->Void,
          onSaveDraft: @escaping (EditorDraft,EditorDraft?)throws->Void, onDiscardDraft: @escaping (EditorDraft?)throws->Void,
+         onCheckpoint:@escaping (EditorMediaCheckpoint,EditorMediaCheckpoint?)throws->Void,
+         onClearCheckpoint:@escaping (EditorMediaCheckpoint)throws->Void,onCleanupWarning:@escaping (String)->Void,
          onDelete: @escaping (EditorDraft)throws->Void) {
         var working=initial;working.promoteLegacy()
-        self.initial=working;self.previousSavedDraft=previousSavedDraft;self.folders=folders;self.tags=tags
+        self.initial=working;self.previousSavedDraft=previousSavedDraft;self.previousMediaCheckpoint=previousMediaCheckpoint;self.folders=folders;self.tags=tags
         self.onReload=onReload;self.onCommit=onCommit;self.onSaveDraft=onSaveDraft;self.onDiscardDraft=onDiscardDraft;self.onDelete=onDelete
+        self.onCheckpoint=onCheckpoint;self.onClearCheckpoint=onClearCheckpoint;self.onCleanupWarning=onCleanupWarning
         _history=State(initialValue:EditorHistory(working))
+        _mediaCheckpoint=State(initialValue:previousMediaCheckpoint)
     }
     private var draft: Binding<EditorDraft> {
         Binding(get: { history.current }, set: { history.replace($0) })
     }
     private var dirty: Bool { !history.current.sameContent(initial) }
-    private var mediaBusy: Bool { readingFile || voice.recording || voice.preparing || showScanner || activeFileID != nil }
+    private var mediaBusy: Bool { readingFile || voice.recording || voice.preparing || showScanner || activeScannerID != nil || activeFileID != nil || filePresentationPending }
     private var p: NotesEditorPalette { NotesEditorPalette(dark:scheme == .dark) }
 
     var body: some View {
         ReferenceNoteEditor(draft: draft, folders: folders, tags: tags,
             onSave: save, onSaveDraft: saveDraft, onCancel: cancel, onDelete: { confirmation = .delete },
             onAttach: { openFiles(imageOnly:false) }, onImage: { openFiles(imageOnly:true) },
-            onScan: scan, onVoice: record, recording: voice.recording,
+            onScan: scan, onVoice: record, recording: voice.recording, mediaBusy:mediaBusy,
             onRemoveAttachment: { id in change { $0.attachments.removeAll { $0.id == id } } },
             onViewAttachment: preview, onUndo: { history.undo() }, onRedo: { history.redo() },
             canUndo: history.canUndo, canRedo: history.canRedo,
@@ -263,7 +284,7 @@ struct EditorHost: View {
                 case .delete:
                     NotesDecisionCard(title:"Delete this note?",message:"Only the saved local note and its app-private copies will be removed.",
                         confirm:"Delete note",cancel:"Keep editing",destructive:true,
-                        action: { finish { try onDelete(history.current) } },dismiss:{ confirmation=nil })
+                        action: { finish { try onDelete(history.current);clearExplicitDraftAfterCommit() } },dismiss:{ confirmation=nil })
                 case .error:
                     NotesDecisionCard(title:"Editor unavailable",message:errorText,confirm:"Reload notebook",cancel:"Keep editing",
                         alternative:history.current.isExisting && history.current.validContent ? "Save text as new note" : nil,
@@ -278,21 +299,40 @@ struct EditorHost: View {
                     }
                 }
             }
-            .sheet(item:$fileRequest,onDismiss:{ if fileRequest == nil && !readingFile { activeFileID=nil } }) { request in
+            .sheet(item:$fileRequest,onDismiss:{
+                filePresentationPending=false
+                if fileRequest==nil,!readingFile,let id=activeFileCheckpointID {
+                    activeFileID=nil;activeFileCheckpointID=nil;finishMediaHandoff(expectedID:id)
+                }
+            }) { request in
                 EditorFilePicker(request:request) { selected in picked(request,selected) }
             }
-            .fullScreenCover(isPresented:$showScanner) {
+            .fullScreenCover(isPresented:$showScanner,onDismiss:{
+                if let id=activeScannerID {
+                    activeScannerID=nil;scannerResultHandled=false;finishMediaHandoff(expectedID:id)
+                }
+            }) {
+                let presentedID=activeScannerID
                 EditorDocumentScanner { result in
-                    showScanner=false
+                    guard let presentedID,activeScannerID==presentedID,!scannerResultHandled else{return}
+                    scannerResultHandled=true;showScanner=false
                     switch result {
                     case .success(let attachment): if let attachment { stage(attachment) }
                     case .failure(let error): failMedia(error)
                     }
+                    finishMediaHandoff(expectedID:presentedID)
                 }.ignoresSafeArea()
             }
             .quickLookPreview($previewURL)
             .onChange(of:previewURL) { url in if url == nil { clearPreview() } }
-            .interactiveDismissDisabled(dirty || previousSavedDraft != nil || finishing || mediaBusy)
+            .interactiveDismissDisabled(dirty || previousSavedDraft != nil || mediaCheckpoint != nil || finishing || mediaBusy)
+            .onChange(of:scenePhase) { phase in
+                if phase == .background {voice.stopForInterruption()}
+            }
+            .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { notice in
+                if let type=notice.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                   type==AVAudioSession.InterruptionType.began.rawValue {voice.stopForInterruption()}
+            }
             .onAppear { active=true }
             .onDisappear {
                 // A full-screen native scanner/preview is a child presentation,
@@ -319,14 +359,14 @@ struct EditorHost: View {
         guard !finishing else { return }
         guard !mediaBusy else { failMedia(EditorMediaError.unavailable); return }
         finishing=true
-        do { try action();confirmation=nil;dismiss() }
+        do { try action();clearCheckpointAfterSuccess();confirmation=nil;dismiss() }
         catch { finishing=false;fail(error) }
     }
     private func save() {
         guard history.current.validContent else { return }
         finish {
             try onCommit(history.current)
-            if let previousSavedDraft { try? onDiscardDraft(previousSavedDraft) }
+            clearExplicitDraftAfterCommit()
         }
     }
     private func saveDraft() { finish { try onSaveDraft(history.current,previousSavedDraft) } }
@@ -335,33 +375,74 @@ struct EditorHost: View {
         var copy=EditorDraft(note:nil,folderId:history.current.folderId,kind:history.current.kind)
         let current=history.current
         copy.title=current.title;copy.body=current.body;copy.artworkIndex=current.artworkIndex
-        copy.richVersion=current.richVersion;copy.richRuns=current.richRuns;copy.typingStyles=current.typingStyles;copy.legacyTextSource=current.legacyTextSource
+        copy.richVersion=current.richVersion;copy.richRuns=current.richRuns;copy.typingStyles=current.typingStyles;copy.legacyTextSource=current.effectiveLegacySource
         copy.tags=current.tags;copy.pinned=current.pinned;copy.favorite=current.favorite;copy.archived=current.archived;copy.attachments=current.attachments
         history=EditorHistory(copy);save()
     }
     private func cancel() {
         guard !finishing else { return }
         if mediaBusy { confirmation = .discard }
-        else if dirty || previousSavedDraft != nil { confirmation = .discard }
+        else if dirty || previousSavedDraft != nil || mediaCheckpoint != nil { confirmation = .discard }
         else { dismiss() }
     }
     private func discard() {
-        voice.cancel(); activeFileID=nil; readingFile=false; fileRequest=nil; showScanner=false
-        finish { if let previousSavedDraft { try onDiscardDraft(previousSavedDraft) } }
+        voice.cancel(); activeFileID=nil;activeFileCheckpointID=nil;filePresentationPending=false
+        readingFile=false;fileRequest=nil;activeScannerID=nil;scannerResultHandled=false;showScanner=false
+        finish {
+            try clearCheckpointStrict()
+            if let previousSavedDraft {try onDiscardDraft(previousSavedDraft)}
+        }
     }
+    private func beginMediaHandoff(_ kind:EditorMediaHandoff)->Bool {
+        let checkpoint=EditorMediaCheckpoint(kind:kind,draft:history.current,previousSavedDraft:previousSavedDraft)
+        do {
+            try onCheckpoint(checkpoint,mediaCheckpoint)
+            mediaCheckpoint=checkpoint
+            return true
+        } catch {
+            errorText="The unsaved note could not be protected for the external media picker. No picker was opened."
+            confirmation = .mediaError
+            return false
+        }
+    }
+    private func clearCheckpointStrict()throws {
+        guard let checkpoint=mediaCheckpoint else{return}
+        try onClearCheckpoint(checkpoint)
+        mediaCheckpoint=nil
+    }
+    private func finishMediaHandoff(expectedID:UUID) {
+        guard mediaCheckpoint?.id==expectedID else{return}
+        do {try clearCheckpointStrict()}
+        catch {
+            errorText="The media handoff ended, but its private recovery copy could not be cleared. Your current editor remains unchanged."
+            confirmation = .mediaError
+        }
+    }
+    private func clearCheckpointAfterSuccess() {
+        do {try clearCheckpointStrict()}
+        catch {onCleanupWarning("Your requested change succeeded, but an interrupted-media recovery copy remains. It has not overwritten your saved content.")}
+    }
+    private func clearExplicitDraftAfterCommit() {
+        guard let previousSavedDraft else{return}
+        do {try onDiscardDraft(previousSavedDraft)}
+        catch {onCleanupWarning("Your requested change succeeded, but a saved draft could not be cleared safely. A newer draft has not been deleted.")}
+    }
+
     private func stage(_ attachment:NoteAttachment) {
         guard active,!finishing else{return}
         change { $0.attachments.append(attachment) }
     }
     private func openFiles(imageOnly:Bool) {
         guard !mediaBusy, !finishing else{return}
-        let request=EditorFileRequest(imageOnly:imageOnly)
-        activeFileID=request.id;fileRequest=request
+        guard beginMediaHandoff(imageOnly ? .image : .file) else{return}
+        guard let checkpointID=mediaCheckpoint?.id else{return}
+        let request=EditorFileRequest(imageOnly:imageOnly,checkpointID:checkpointID)
+        activeFileID=request.id;activeFileCheckpointID=checkpointID;filePresentationPending=true;fileRequest=request
     }
     private func picked(_ request:EditorFileRequest,_ url:URL?) {
-        guard activeFileID==request.id else{return}
+        guard activeFileID==request.id,fileRequest?.id==request.id else{return}
         fileRequest=nil
-        guard let url else{activeFileID=nil;return}
+        guard let url else{finishMediaHandoff(expectedID:request.checkpointID);return}
         readingFile=true
         Task {
             do {
@@ -369,13 +450,17 @@ struct EditorHost: View {
                 guard activeFileID==request.id,active else{return}
                 stage(attachment)
             } catch { if activeFileID==request.id,active {failMedia(error)} }
-            if activeFileID==request.id { activeFileID=nil;readingFile=false }
+            if activeFileID==request.id {
+                activeFileID=nil;readingFile=false;finishMediaHandoff(expectedID:request.checkpointID)
+                if !filePresentationPending {activeFileCheckpointID=nil}
+            }
         }
     }
     private func scan() {
         guard !mediaBusy,!finishing else{return}
         guard VNDocumentCameraViewController.isSupported else{failMedia(EditorMediaError.cameraUnsupported);return}
-        showScanner=true
+        guard beginMediaHandoff(.scan) else{return}
+        activeScannerID=mediaCheckpoint?.id;scannerResultHandled=false;showScanner=true
     }
     private func record() {
         guard !finishing, !readingFile,activeFileID==nil,!showScanner else{return}
