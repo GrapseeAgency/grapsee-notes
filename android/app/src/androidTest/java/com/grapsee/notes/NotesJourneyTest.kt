@@ -140,21 +140,108 @@ class NotesJourneyTest {
         // normal-launcher relaunch. The UIAutomation screenshot can lag Compose
         // semantics during asynchronous Save; the assertions above stay intact.
     }
-    @Test fun testFoldersReferenceAndPersistence() {
+    /**
+     * Compose semantics can commit before the compositor presents a new window.
+     * Identify the live page through Android's accessibility service, then match
+     * actual rendered folder art in the captured pixels. Never save a Home frame
+     * just because the intended route was correct in memory.
+     */
+    private fun captureFolders() {
         val instr=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        val ui=instr.uiAutomation
+        val names=listOf("Personal","Work","Study","Projects","Ideas","Reading")
+        val labels=names.map { "Folder $it, 0 notes" }
+        val dark=instr.targetContext.resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val art=if(dark) listOf(R.drawable.dark_folder_0,R.drawable.dark_folder_1,R.drawable.dark_folder_2,
+            R.drawable.dark_folder_3,R.drawable.dark_folder_4,R.drawable.dark_folder_5) else listOf(
+            R.drawable.light_folder_0,R.drawable.light_folder_1,R.drawable.light_folder_2,
+            R.drawable.light_folder_3,R.drawable.light_folder_4,R.drawable.light_folder_5)
+        val templates=art.map { android.graphics.BitmapFactory.decodeResource(instr.targetContext.resources,it) }
+        fun bounds():List<android.graphics.Rect>? {
+            val root=ui.rootInActiveWindow ?: return null
+            if(root.packageName?.toString()!=instr.targetContext.packageName) return null
+            val found=mutableMapOf<String,android.graphics.Rect>()
+            var title=false;var home=false
+            fun visit(node:android.view.accessibility.AccessibilityNodeInfo) {
+                val words=listOfNotNull(node.text?.toString(),node.contentDescription?.toString())
+                if(node.isVisibleToUser) {
+                    if("Folders" in words) title=true
+                    if(words.any { it in listOf("New Note","Quick Access","Recent Notes","No notes yet") }) home=true
+                    labels.firstOrNull { label->words.any { it.contains(label) } }?.let { label->
+                        found[label]=android.graphics.Rect().also(node::getBoundsInScreen)
+                    }
+                }
+                for(i in 0 until node.childCount) node.getChild(i)?.let(::visit)
+            }
+            visit(root)
+            if(!title || home || !labels.all { found[it]?.isEmpty==false }) return null
+            return labels.map {found.getValue(it)}
+        }
+        fun maxArtError(frame:android.graphics.Bitmap,rows:List<android.graphics.Rect>):Int {
+            val scale=frame.width/934f
+            return templates.mapIndexed { i,img->
+                val row=rows[i];var minimum=255
+                for(dy in -2..2) for(dx in -2..2) {
+                    var error=0;var channels=0
+                    for(y in 8 until img.height-5 step 8) for(x in 8 until img.width-5 step 8) {
+                        val target=img.getPixel(x,y)
+                        if(android.graphics.Color.alpha(target)<248) continue
+                        val xx=(row.left+((if(dark)36 else 38)+x+0.5f)*scale).toInt()+dx
+                        val yy=(row.exactCenterY()+(y-img.height/2f+0.5f+(if(dark)5 else 0))*scale).toInt()+dy
+                        if(xx !in 0 until frame.width || yy !in 0 until frame.height) continue
+                        val actual=frame.getPixel(xx,yy)
+                        for(shift in listOf(0,8,16)) {
+                            error+=kotlin.math.abs(((actual ushr shift) and 255)-((target ushr shift) and 255));channels++
+                        }
+                    }
+                    if(channels>=60) minimum=minOf(minimum,error/channels)
+                }
+                minimum
+            }.maxOrNull() ?: 255
+        }
+        try {
+            val dir=java.io.File(requireNotNull(instr.targetContext.getExternalFilesDir(null)),"notes-evidence")
+            check(dir.exists()||dir.mkdirs())
+            val deadline=android.os.SystemClock.uptimeMillis()+18_000
+            var stable=0;var last:List<android.graphics.Rect>?=null;var artError=255
+            while(android.os.SystemClock.uptimeMillis()<deadline) {
+                screen.waitForIdle()
+                android.os.SystemClock.sleep(180)
+                val before=bounds() ?: continue
+                val raw=ui.takeScreenshot() ?: continue
+                val bmp=if(raw.config==android.graphics.Bitmap.Config.HARDWARE) {
+                    requireNotNull(raw.copy(android.graphics.Bitmap.Config.ARGB_8888,false)).also {raw.recycle()}
+                } else raw
+                try {
+                    artError=maxArtError(bmp,before)
+                    val after=bounds()
+                    if(artError<=22 && before==after) {
+                        stable=if(last==before) stable+1 else 1
+                        last=before
+                        if(stable>=2) {
+                            java.io.File(dir,"notes-folders-reference.png").outputStream().use {
+                                check(bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
+                            }
+                            java.io.File(dir,"notes-folders-reference.txt").writeText(
+                                "theme="+(if(dark)"dark" else "light")+"\npage=Folders\n"+
+                                "no_home=true\nconfirmed_frames=$stable\nworst_icon_channel_mae=$artError\n"+
+                                labels.zip(before).joinToString("\n") { (label,b)->"$label | ${b.flattenToString()}" })
+                            return
+                        }
+                    } else { stable=0;last=null }
+                } finally {bmp.recycle()}
+            }
+            error("No stable rendered Folders window with all six actual folder illustrations; worst icon error=$artError")
+        } finally {templates.forEach {it.recycle()} }
+    }
+
+    @Test fun testFoldersReferenceAndPersistence() {
         screen.waitUntil(10_000){screen.onAllNodesWithContentDescription("New Note").fetchSemanticsNodes().isNotEmpty()}
         screen.onNodeWithTag("tab-folders").performClick()
         screen.onNodeWithContentDescription("Folder Personal, 0 notes").assertExists()
         screen.onNodeWithContentDescription("Folder Reading, 0 notes").assertExists()
-        screen.waitForIdle()
-        instr.uiAutomation.waitForIdle(300,5000)
-        val dir=java.io.File(requireNotNull(instr.targetContext.getExternalFilesDir(null)), "notes-evidence")
-        check(dir.exists() || dir.mkdirs())
-        val bmp=requireNotNull(instr.uiAutomation.takeScreenshot())
-        java.io.File(dir,"notes-folders-reference.png").outputStream().use {
-            check(bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
-        }
-        bmp.recycle()
+        captureFolders()
         screen.onNodeWithContentDescription("Folder Personal, 0 notes").performScrollTo().performClick()
         screen.onNodeWithContentDescription("Create note").performClick()
         screen.onNodeWithText("Title").performTextInput("Synthetic folder note")

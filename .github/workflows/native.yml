@@ -209,6 +209,7 @@ jobs:
             timeout 150 adb shell am instrument -w -e class 'com.grapsee.notes.NotesJourneyTest#testFoldersReferenceAndPersistence' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-folders-$theme.txt"
             grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-folders-$theme.txt"
             adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-folders-reference.png "$EVIDENCE/$theme/notes-folders-reference.png"
+            adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-folders-reference.txt "$EVIDENCE/$theme/notes-folders-reference.txt"
             adb shell wm size 720x1604
             adb shell wm density 280
           done
@@ -224,12 +225,13 @@ jobs:
                     "fixture":"fresh emulator; test-only notes created through normal native editor; populated frame captured by ADB after verified cold normal-launcher relaunch",
                     "apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(), "screens":[]}
           for theme in ("light","dark"):
-              for state in ("empty","populated","reference-populated"):
-                  matches = list((root/theme).rglob("notes-home-"+state+".png"))
+              for state in ("empty","populated","reference-populated","folders-reference"):
+                  file_name = "notes-folders-reference.png" if state=="folders-reference" else "notes-home-"+state+".png"
+                  matches = list((root/theme).rglob(file_name))
                   assert len(matches)==1, (theme,state,matches)
                   f=matches[0]; b=f.read_bytes(); assert b[:8]==b"\x89PNG\r\n\x1a\n"
                   width,height=struct.unpack(">II",b[16:24])
-                  assert (width,height)==((934,1684) if state=="reference-populated" else (720,1604)), (theme,state,width,height)
+                  assert (width,height)==((934,1684) if state in ("reference-populated","folders-reference") else (720,1604)), (theme,state,width,height)
                   result["screens"].append({"theme":theme,"state":state,
                       "path":str(f.relative_to(root)), "width":width,"height":height,
                       "bytes":len(b),"sha256":hashlib.sha256(b).hexdigest()})
@@ -277,11 +279,13 @@ jobs:
             xcrun simctl boot "$UDID"
             xcrun simctl bootstatus "$UDID" -b
             xcrun simctl ui "$UDID" appearance "$theme"
-            xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testFoldersReferenceAndPersistence -resultBundlePath "$RUNNER_TEMP/notes-$theme.xcresult" CODE_SIGNING_ALLOWED=NO
+            status=0
+            xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testFoldersReferenceAndPersistence -resultBundlePath "$RUNNER_TEMP/notes-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/notes-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/$theme"
             xcrun simctl shutdown "$UDID"
             xcrun simctl delete "$UDID"
             trap - EXIT
+            test "$status" -eq 0
           done
       - name: Export iPhone reference evidence
         if: always() && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens))

@@ -260,7 +260,7 @@ struct NotesHome: View {
                 .buttonStyle(NotesPress())
             }
         }
-        .accessibilityIdentifier("notes-home")
+        // Do not apply a root identifier: SwiftUI may propagate it to native child buttons.
     }
 
     private func font(_ size: CGFloat, _ scale: CGFloat, serif: Bool = false, weight: Font.Weight = .regular) -> Font {
@@ -781,7 +781,13 @@ struct NotesHome: View {
         HStack(spacing: 0) {
             tabLabel(palette.dark ? "house" : "house.fill", "Notes", selected: true, scale)
                 .accessibilityAddTraits(.isSelected)
-            Button(action: folders) { tabLabel("folder", "Folders", selected: false, scale) }.accessibilityLabel("Folders").accessibilityIdentifier("folders-tab")
+            Button(action: folders) {
+                tabLabel("folder", "Folders", selected: false, scale).contentShape(Rectangle())
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Folders")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier("folders-tab")
             unavailableTab("tag", "Tags", scale)
             unavailableTab("square.grid.2x2", "More", scale)
         }
@@ -837,6 +843,61 @@ struct NotesHome: View {
     }
 }
 
+// Text-free ornament cells. The original soft bevels and gold highlights are
+// carried by the skin, not by flattening a screen underneath invisible buttons.
+private enum FolderFinish {
+    case rail, activeTab, activeChip, chip, add, back, search, options
+    var tile: CGRect {
+        switch self {
+        case .rail: return CGRect(x:0,y:0,width:820,height:138)
+        case .activeTab: return CGRect(x:0,y:142,width:196,height:112)
+        case .activeChip: return CGRect(x:200,y:142,width:216,height:76)
+        case .chip: return CGRect(x:420,y:142,width:190,height:74)
+        case .add: return CGRect(x:614,y:142,width:132,height:132)
+        case .back: return CGRect(x:0,y:278,width:70,height:70)
+        case .search: return CGRect(x:74,y:278,width:70,height:70)
+        case .options: return CGRect(x:148,y:278,width:70,height:70)
+        }
+    }
+}
+
+private struct FolderOrnament: View {
+    let asset: String
+    let finish: FolderFinish
+    var body: some View {
+        Canvas { context, size in
+            let r=finish.tile
+            let sx=size.width/r.width, sy=size.height/r.height
+            var layer=context
+            layer.clip(to: Path(CGRect(origin:.zero,size:size)),style:FillStyle(antialiased:false))
+            layer.draw(context.resolve(Image(asset)),in:CGRect(x:-r.minX*sx,y:-r.minY*sy,width:824*sx,height:366*sy))
+        }.accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
+
+private struct FolderScene: View {
+    let asset: String
+    @Environment(\.displayScale) private var pixels
+    var body: some View {
+        Canvas { context, size in
+            guard size.width > 0, size.height > 0 else { return }
+            let art=context.resolve(Image(asset))
+            let fit=min(size.width/934,size.height/1684)
+            func pixel(_ y:CGFloat)->CGFloat { (y*pixels).rounded()/pixels }
+            let src:[CGFloat]=[0,330,1180,1684]
+            let dst:[CGFloat]=[0,pixel(330*fit),pixel(size.height-504*fit),size.height]
+            for i in 0..<3 {
+                let h=dst[i+1]-dst[i]
+                guard h>0 else { continue }
+                var layer=context
+                layer.clip(to:Path(CGRect(x:0,y:dst[i],width:size.width,height:h)),style:FillStyle(antialiased:false))
+                let sy=h/(src[i+1]-src[i])
+                layer.draw(art,in:CGRect(x:0,y:dst[i]-src[i]*sy,width:size.width,height:1684*sy))
+            }
+        }.accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
+
 /// Reference Folders artwork is UI-free; all text, controls, filters and rows
 /// are native and derived from the local notebook.
 struct NotesFoldersView: View {
@@ -872,155 +933,175 @@ struct NotesFoldersView: View {
         else { goHome() }
     }
     private func font(_ value: CGFloat, _ s: CGFloat, serif: Bool = false) -> Font {
-        .system(size: value * s * textScale, weight: .regular, design: serif ? .serif : .default)
+        serif ? Font.custom("Georgia", fixedSize:value*s*textScale) : Font.system(size:value*s*textScale)
     }
 
-    var body: some View {
-        GeometryReader { g in
-            let width = min(g.size.width, 520)
-            let s = width / 934
-            ZStack(alignment: .bottom) {
-                Image(p.prefix + "folders_scene").resizable().frame(width: width, height: g.size.height + g.safeAreaInsets.top + g.safeAreaInsets.bottom)
-                    .offset(y: g.safeAreaInsets.bottom).ignoresSafeArea().accessibilityHidden(true)
-                VStack(spacing: 0) {
-                    ZStack(alignment: .bottomTrailing) {
-                        ScrollView {
-                            VStack(spacing: 0) {
-                                header(s)
-                                if options && current == nil {
-                                    HStack {
-                                        Button(sorted ? "Original order" : "Sort by name") { sorted.toggle(); options = false }
-                                        Spacer()
-                                        Button("New folder") { name = ""; creating = true; options = false }
-                                    }.font(font(24,s)).padding(.horizontal, 65*s)
-                                }
-                                if search {
-                                    TextField(current == nil ? "Find a folder" : "Search notes", text: $query)
-                                        .textFieldStyle(.roundedBorder).padding(.horizontal, 65*s)
-                                }
-                                if let current {
-                                    detailRows(current, s)
-                                } else {
-                                    chips(s).padding(.bottom, 35*s)
-                                    ForEach(visible) { folder in folderRow(folder,s) }
-                                    if visible.isEmpty { Text("No matching folders.").padding() }
-                                }
-                            }
-                            .padding(.bottom, 245*s)
-                        }
-                        Button {
-                            if let current { newNote(current.id) } else { name = ""; creating = true; error = false }
-                        } label: {
-                            Image(systemName: "plus").font(.system(size: 49*s, weight: .light))
-                                .foregroundStyle(p.dark ? p.title : .white)
-                                .frame(width: max(44,132*s),height: max(44,132*s))
-                                .background { selectedPlate(Circle(),s) }
-                        }
-                        .accessibilityLabel(current == nil ? "Create folder" : "Create note")
-                        .padding(.trailing,67*s).padding(.bottom,107*s)
-                    }
-                    rail(s)
-                        .padding(.bottom, 20*s)
-                }
-                .frame(width: width)
-                if creating {
-                    Color.black.opacity(0.40).ignoresSafeArea()
-                    creation(s)
-                }
-            }
-            .frame(maxWidth: .infinity,maxHeight: .infinity)
-        }
-        .foregroundStyle(p.ink)
-        .buttonStyle(.plain)
+    private var ampleText: Bool { textScale > 1.20 }
+    private func ornament(_ finish:FolderFinish) -> some View {
+        FolderOrnament(asset:p.prefix+"folder_finishes",finish:finish)
     }
-
-    private func header(_ s: CGFloat) -> some View {
-        ZStack(alignment: .topLeading) {
-            VStack(alignment: .leading, spacing: 2*s) {
-                HStack(spacing: 8*s) {
-                    Image(p.prefix + "leaf").resizable().scaledToFit().frame(width:61*s,height:61*s).accessibilityHidden(true)
-                    Text("Grapsee Notes").font(font(33,s,serif:true))
-                }.padding(.leading,74*s)
-                Text(current?.name ?? "Folders").font(font(71,s,serif:true))
-                    .foregroundStyle(p.title).padding(.leading,74*s).accessibilityAddTraits(.isHeader)
-                Text(current == nil ? "Organise your notes into meaningful spaces." : "Notes in this folder.")
-                    .font(font(25,s))
-                Capsule().fill(LinearGradient(colors: [p.outline,p.gold,.clear],startPoint:.leading,endPoint:.trailing))
-                    .frame(width:110*s,height:5*s).padding(.top,15*s)
-            }
-            .padding(.leading,86*s).padding(.trailing,65*s).padding(.top,32*s)
-            HStack {
-                round("arrow.left","Back",s,back)
-                Spacer()
-                round("magnifyingglass",current == nil ? "Search folders" : "Search notes",s) { search.toggle();query="" }
-                round("ellipsis","Folder options",s) { options.toggle() }.disabled(current != nil)
-            }.padding(.horizontal,58*s).padding(.top,22*s)
-        }
-        .frame(minHeight: 285*s, alignment:.topLeading)
-    }
-
-    private func round(_ image: String,_ label: String,_ s: CGFloat,_ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName:image).font(.system(size:33*s,weight:.medium))
-                .frame(width:max(44,70*s),height:max(44,70*s))
-                .foregroundStyle(p.dark ? p.gold : p.title)
-                .background(Circle().fill(p.surface.opacity(0.87)))
-                .overlay(Circle().stroke(p.dark ? p.outline : .white,lineWidth:1))
-                .shadow(color:.black.opacity(p.dark ? 0.12 : 0.17),radius:3,y:3)
+    private func round(_ finish:FolderFinish, _ label:String, _ s:CGFloat,_ action:@escaping ()->Void)->some View {
+        Button(action:action) {
+            ornament(finish).frame(width:69*s,height:69*s)
+                .shadow(color:.black.opacity(p.dark ? 0.08 : 0.14),radius:4*s,y:4*s)
+                .frame(width:85*s,height:max(44,82*s)).contentShape(Rectangle())
         }.accessibilityLabel(label)
     }
-
-    private func selectedPlate<S:Shape>(_ shape:S,_ s:CGFloat) -> some View {
-        shape.fill(LinearGradient(colors:p.dark ? [Color(red:0.38,green:0.28,blue:0.16),Color(red:0.10,green:0.12,blue:0.14)] :
-            [Color(red:0.67,green:0.65,blue:0.32),Color(red:0.28,green:0.33,blue:0.13)],startPoint:.topLeading,endPoint:.bottomTrailing))
-            .overlay(shape.stroke(LinearGradient(colors:[.white,p.gold,p.outline,p.gold],startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:1.4))
-            .shadow(color:p.gold.opacity(0.32),radius:6*s,y:3*s)
+    var body: some View {
+        GeometryReader { safe in
+            GeometryReader { g in
+                let width=min(g.size.width,520)
+                let s=width/934
+                let top=max(0,safe.safeAreaInsets.top-110*s)
+                let railBottom=max(72*s,safe.safeAreaInsets.bottom+5*s)
+                let railHeight=ampleText ? max(137*s,84*textScale) : 137*s
+                ZStack(alignment:.bottom) {
+                    FolderScene(asset:p.prefix+"folders_scene")
+                    ScrollView {
+                        VStack(spacing:0) {
+                            header(s)
+                            if options && current == nil {
+                                HStack {
+                                    Button(sorted ? "Original order" : "Sort by name") { sorted.toggle(); options=false }
+                                    Spacer()
+                                    Button("New folder") {name="";error=false;creating=true;options=false}
+                                }.font(font(24,s)).padding(.horizontal,65*s)
+                            }
+                            if search {
+                                TextField(current == nil ? "Find a folder" : "Search notes",text:$query)
+                                    .textFieldStyle(.roundedBorder).padding(.horizontal,65*s)
+                            }
+                            if let current { detailRows(current,s) } else {
+                                chips(s).padding(.bottom,(p.dark ? 36 : 34)*s)
+                                ForEach(visible) { folder in folderRow(folder,s) }
+                                if visible.isEmpty { Text("No matching folders.").padding() }
+                            }
+                        }.padding(.top,top).padding(.bottom,max(420*s,railHeight+railBottom+62))
+                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                    HStack {
+                        Spacer(minLength:0)
+                        Button {
+                            if let current {newNote(current.id)} else {name="";creating=true;error=false}
+                        } label: {
+                            ornament(.add).frame(width:132*s,height:132*s)
+                                .shadow(color:(p.dark ? p.gold : .black).opacity(0.24),radius:6*s,y:5*s)
+                                .contentShape(Circle())
+                        }.accessibilityLabel(current == nil ? "Create folder" : "Create note")
+                    }.padding(.trailing,69*s).padding(.bottom,max(326*s,railBottom+railHeight+36*s))
+                    rail(s,railHeight).padding(.bottom,railBottom)
+                    if creating {
+                        Color.black.opacity(0.40).ignoresSafeArea().onTapGesture {creating=false}
+                        creation(s).padding(.bottom,safe.safeAreaInsets.bottom)
+                    }
+                }.frame(width:width,height:g.size.height).frame(maxWidth:.infinity)
+            }.ignoresSafeArea(.container,edges:.vertical)
+        }.foregroundStyle(p.ink).buttonStyle(.plain)
     }
 
-    private func chips(_ s: CGFloat) -> some View {
-        HStack(spacing:15*s) {
-            chip("all","All Folders","folder",s)
-            chip("personal","Personal","person",s)
-            chip("work","Work","briefcase",s)
-            chip("study","Study","book",s)
-        }.padding(.horizontal,63*s)
+    private func title(_ s:CGFloat)->some View {
+        Text(current?.name ?? "Folders").font(font(71,s,serif:true))
+            .foregroundStyle(p.dark ? Color(red:0.97,green:0.90,blue:0.81) : Color(red:0.20,green:0.21,blue:0.08))
+            .lineLimit(ampleText ? nil : 1).accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("folder-page-title")
     }
-    private func chip(_ id:String,_ label:String,_ icon:String,_ s:CGFloat) -> some View {
-        Button { filter=id } label: {
-            HStack(spacing:9*s) {
-                Image(systemName:icon).font(.system(size:32*s))
-                Text(label).font(font(24,s,serif:p.dark)).lineLimit(2).minimumScaleFactor(0.7)
-            }.foregroundStyle(filter == id && !p.dark ? .white : p.ink)
-                .frame(maxWidth:.infinity,minHeight:max(44,71*s))
-                .background { if filter==id { selectedPlate(Capsule(),s) } else { Capsule().stroke(p.outline,lineWidth:1.0) } }
-        }.accessibilityAddTraits(filter == id ? .isSelected : [])
+    private func brand(_ s:CGFloat)->some View {
+        HStack(spacing:5*s) {
+            Image(p.prefix+"leaf").resizable().scaledToFit()
+                .frame(width:57*s,height:57*s).accessibilityHidden(true)
+            Text("Grapsee Notes").font(font(33,s,serif:true))
+        }
+    }
+    private var subtitle:String {current == nil ? "Organise your notes into meaningful spaces." : "Notes in this folder."}
+    @ViewBuilder private func header(_ s:CGFloat)->some View {
+        if ampleText {
+            VStack(alignment:.leading,spacing:8) {
+                HStack {
+                    round(.back,"Back",s,back); Spacer()
+                    searchControl(s); optionsControl(s)
+                }
+                brand(s); title(s); Text(subtitle).font(font(24,s))
+            }.padding(.horizontal,60*s).padding(.top,100*s).padding(.bottom,20*s)
+        } else {
+            ZStack(alignment:.topLeading) {
+                Color.clear
+                round(.back,"Back",s,back).position(x:94*s,y:(p.dark ? 120 : 130)*s)
+                searchControl(s).position(x:752*s,y:(p.dark ? 119 : 115)*s)
+                optionsControl(s).position(x:839*s,y:(p.dark ? 119 : 115)*s)
+                brand(s).offset(x:159*s,y:91*s)
+                title(s).frame(width:530*s,alignment:.leading).offset(x:158*s,y:143*s)
+                Text(subtitle).font(font(24,s)).offset(x:86*s,y:231*s)
+                HStack(spacing:0) {
+                    Rectangle().fill(p.gold)
+                    Rectangle().fill(p.gold).frame(width:8*s,height:8*s).rotationEffect(.degrees(45))
+                    Rectangle().fill(LinearGradient(colors:[p.gold,.clear],startPoint:.leading,endPoint:.trailing)).frame(width:36*s)
+                }.frame(width:110*s,height:3*s).offset(x:86*s,y:281*s).accessibilityHidden(true)
+            }.frame(height:(p.dark ? 333 : 335)*s)
+        }
+    }
+    private func searchControl(_ s:CGFloat)->some View {
+        round(.search,current == nil ? "Search folders" : "Search notes",s) {search.toggle();query=""}
+    }
+    private func optionsControl(_ s:CGFloat)->some View {
+        round(.options,"Folder options",s) {options.toggle()}.disabled(current != nil)
     }
 
-    private func folderRow(_ folder:NoteFolder,_ s:CGFloat) -> some View {
-        let count=notes.filter { $0.folderId==folder.id }.count
+    private func chips(_ s:CGFloat)->some View {
+        let all=chip("all","All Folders","folder",214,s), personal=chip("personal","Personal","person",189,s)
+        let work=chip("work","Work","briefcase",173,s), study=chip("study","Study","book",178,s)
+        return Group {
+            if ampleText {
+                VStack(spacing:8) { HStack {all;personal}; HStack {work;study} }
+            } else {
+                HStack(spacing:17*s) {all;personal;work;study}
+            }
+        }.padding(.horizontal,60*s)
+    }
+    private func chip(_ id:String,_ label:String,_ icon:String,_ units:CGFloat,_ s:CGFloat)->some View {
+        let chosen=filter==id
+        return Button {filter=id} label: {
+            HStack(spacing:8*s) {
+                Image(systemName:icon).font(.system(size:32*s,weight:.regular))
+                    .foregroundStyle(chosen && !p.dark ? Color.white : (p.dark ? p.gold : p.title))
+                Text(label).font(font(24,s,serif:p.dark))
+                    .foregroundStyle(chosen && !p.dark ? Color.white : p.ink).lineLimit(ampleText ? nil : 1)
+            }.frame(width:ampleText ? nil : units*s)
+                .frame(maxWidth:ampleText ? .infinity : nil,minHeight:ampleText ? 48*textScale : (p.dark ? 76 : 71)*s)
+                .background {ornament(chosen ? .activeChip : .chip)}
+                .contentShape(Capsule())
+        }.accessibilityLabel(label).accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private func folderRow(_ folder:NoteFolder,_ s:CGFloat)->some View {
+        let count=notes.filter {$0.folderId==folder.id}.count
+        let noteCount=String(count)+(count==1 ? " note" : " notes")
         return VStack(spacing:0) {
-            Button {
-                active=folder.id;query="";search=false
-            } label: {
-                HStack(spacing:35*s) {
+            Button {active=folder.id;query="";search=false} label: {
+                HStack(spacing:0) {
                     Image(p.prefix+"folder_"+String(folder.art)).resizable().scaledToFit()
-                        .frame(width:132*s,height:98*s).accessibilityHidden(true)
-                    VStack(alignment:.leading,spacing:8*s) {
+                        .frame(width:132*s,height:98*s).offset(x:(p.dark ? 1 : 3)*s,y:(p.dark ? 5 : 0)*s).accessibilityHidden(true)
+                    VStack(alignment:.leading,spacing:4*s) {
                         Text(folder.name).font(font(36,s,serif:true)).lineLimit(2)
                         HStack(spacing:13*s) {
-                            Image(systemName:"doc.text").font(.system(size:25*s)).foregroundStyle(p.dark ? p.title : p.gold)
-                            Text(String(count)+(count==1 ? " note" : " notes")).font(font(25,s))
+                            Image(systemName:"doc.text").font(.system(size:25*s)).foregroundStyle(p.title)
+                            Text(noteCount).font(font(25,s))
                         }
-                    }
-                    Spacer(minLength:0)
-                    Image(systemName:"chevron.right").font(.system(size:25*s,weight:.medium)).foregroundStyle(p.dark ? p.gold : p.title)
-                }.padding(.leading,35*s).padding(.trailing,30*s).padding(.vertical,10*s)
-                    .frame(minHeight:118*s)
-                    .background { if p.dark { RoundedRectangle(cornerRadius:28*s).fill(p.surface.opacity(0.70))
-                        .overlay(RoundedRectangle(cornerRadius:28*s).stroke(.white.opacity(0.15),lineWidth:0.8)) } }
-            }.accessibilityLabel("Folder "+folder.name+", "+String(count)+(count==1 ? " note" : " notes"))
-            if !p.dark { Rectangle().fill(p.outline.opacity(0.22)).frame(height:0.5) }
-        }.padding(.horizontal,63*s).padding(.bottom,9*s)
+                    }.padding(.leading,35*s)
+                    Spacer(minLength:2*s)
+                    Image(systemName:"chevron.right").font(.system(size:24*s,weight:.medium))
+                        .foregroundStyle(p.dark ? p.gold : p.title)
+                }.padding(.leading,35*s).padding(.trailing,29*s)
+                    .frame(maxWidth:.infinity,minHeight:(p.dark ? 117 : 126)*s,alignment:.leading)
+                    .background {
+                        if p.dark {
+                            RoundedRectangle(cornerRadius:28*s)
+                                .fill(LinearGradient(colors:[Color(red:0.067,green:0.11,blue:0.15).opacity(0.82),
+                                    Color(red:0.09,green:0.14,blue:0.19).opacity(0.72)],startPoint:.top,endPoint:.bottom))
+                                .overlay(RoundedRectangle(cornerRadius:28*s).strokeBorder(Color.white.opacity(0.14),lineWidth:s))
+                        }
+                    }.contentShape(Rectangle())
+            }.accessibilityLabel("Folder "+folder.name+", "+noteCount)
+            if !p.dark {Rectangle().fill(p.outline.opacity(0.25)).frame(height:s)}
+        }.padding(.horizontal,63*s).padding(.bottom,(p.dark ? 10 : 2)*s)
     }
 
     private func detailRows(_ folder:NoteFolder,_ s:CGFloat) -> some View {
@@ -1040,26 +1121,27 @@ struct NotesFoldersView: View {
         }.padding(.horizontal,65*s)
     }
 
-    private func rail(_ s:CGFloat) -> some View {
+    private func rail(_ s:CGFloat,_ height:CGFloat)->some View {
         HStack(spacing:0) {
             railItem("house","Notes",false,s,goHome)
-            railItem("folder.fill","Folders",true,s,{ active=nil;query="";search=false })
+            railItem("folder.fill","Folders",true,s,{active=nil;query="";search=false})
             railItem("tag","Tags",false,s,{}).disabled(true).accessibilityLabel("Tags, unavailable")
             railItem("square.grid.2x2","More",false,s,{}).disabled(true).accessibilityLabel("More, unavailable")
-        }.padding(12*s).frame(minHeight:131*s)
-            .background(Capsule().fill(p.surface.opacity(0.92)))
-            .overlay(Capsule().stroke(LinearGradient(colors:[.white,p.gold,p.outline,p.gold],startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:1.5))
+        }.padding(.horizontal,20*s).padding(.vertical,12*s).frame(height:height)
+            .background {ornament(.rail).shadow(color:.black.opacity(0.18),radius:6*s,y:4*s)}
             .padding(.horizontal,58*s)
     }
-    private func railItem(_ icon:String,_ label:String,_ selected:Bool,_ s:CGFloat,_ action:@escaping () -> Void) -> some View {
+    private func railItem(_ icon:String,_ label:String,_ selected:Bool,_ s:CGFloat,_ action:@escaping ()->Void)->some View {
         Button(action:action) {
             VStack(spacing:8*s) {
-                Image(systemName:icon).font(.system(size:39*s))
-                Text(label).font(font(23,s,serif:p.dark))
-            }.frame(maxWidth:.infinity,minHeight:max(44,108*s))
-                .foregroundStyle(selected ? (p.dark ? p.title : .white) : p.ink)
-                .background { if selected { selectedPlate(Capsule(),s) } }
-        }.accessibilityAddTraits(selected ? .isSelected : [])
+                Image(systemName:icon).font(.system(size:39*s,weight:.regular))
+                    .foregroundStyle((selected || p.dark) ? Color(red:1,green:0.85,blue:0.62) : p.title)
+                Text(label).font(font(23,s,serif:p.dark)).lineLimit(2)
+                    .foregroundStyle(selected && !p.dark ? .white : p.ink)
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                .background {if selected {ornament(.activeTab)}}
+                .contentShape(Capsule())
+        }.accessibilityLabel(label).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func creation(_ s:CGFloat) -> some View {

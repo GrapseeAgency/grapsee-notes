@@ -96,13 +96,34 @@ final class NotesJourneyUITests: XCTestCase {
     func testFoldersReferenceAndPersistence() throws {
         let app = XCUIApplication()
         app.launch()
-        let tab = app.buttons["folders-tab"]
-        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        func recordHierarchy(_ name:String) {
+            let info=XCTAttachment(string:app.debugDescription);info.name=name
+            info.lifetime = .keepAlways;add(info)
+        }
+        let home=app.buttons["new-note"]
+        guard home.waitForExistence(timeout:15) else {
+            recordHierarchy("failed-to-load-home");capture(app,name:"failed-to-load-home")
+            XCTFail("The real Home page did not load");return
+        }
+        let tab=app.buttons["folders-tab"]
+        guard tab.waitForExistence(timeout:10),tab.isHittable else {
+            recordHierarchy("missing-home-folders-button");capture(app,name:"missing-home-folders-button")
+            XCTFail("Home did not expose a hittable Folders navigation button");return
+        }
         tab.tap()
-        let personal = app.buttons["Folder Personal, 0 notes"]
-        XCTAssertTrue(personal.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["Folder Reading, 0 notes"].exists)
-        capture(app, name: "notes-folders-reference")
+        let heading=app.staticTexts["folder-page-title"]
+        XCTAssertTrue(heading.waitForExistence(timeout:10))
+        XCTAssertEqual(heading.label,"Folders")
+        XCTAssertFalse(home.exists)
+        let labels=["Personal","Work","Study","Projects","Ideas","Reading"].map {"Folder "+$0+", 0 notes"}
+        let rows=labels.map {app.buttons[$0]}
+        for row in rows { XCTAssertTrue(row.exists && row.isHittable) }
+        let frames=rows.map { $0.frame }
+        capture(app,name:"notes-folders-reference")
+        XCTAssertEqual(frames,rows.map { $0.frame })
+        XCTAssertFalse(app.staticTexts["Quick Access"].exists)
+        recordHierarchy("verified-folders-window")
+        let personal=rows[0]
         personal.tap()
         app.buttons["Create note"].tap()
         let title = app.textFields["note-title"]
