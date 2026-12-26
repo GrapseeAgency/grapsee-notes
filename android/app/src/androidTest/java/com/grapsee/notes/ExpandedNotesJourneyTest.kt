@@ -60,7 +60,20 @@ class ExpandedNotesJourneyTest {
         // Header, form bounds, fixed rail, and all five filter chips must be
         // present and fit the viewport. Permit OS status area/font raster differences.
         val title=rect("expanded-heading")
-        check(title.top in 110f..245f && title.right<=925f) {"$page header displaced: $title"}
+        check(title.top in 130f..220f && title.right<=925f) {"$page header displaced: $title"}
+        // The artboards intentionally lead with different text indents, not
+        // a generic universal heading origin. Bounds are native line boxes,
+        // with tolerance for glyph metrics and status/OS chrome.
+        val expectedLeft=when(page){
+            "create-folder"->115f..180f
+            "search"->68f..128f
+            "tags"->40f..110f
+            "collection"->115f..185f
+            "favorites"->85f..155f
+            "detail"->30f..90f
+            else->35f..140f
+        }
+        check(title.left in expectedLeft) {"$page title indentation differs from reference: $title"}
         if(page!="create-folder") {
             val rail=rect("expanded-rail")
             check(rail.width>=780f && rail.height>=100f && rail.bottom<=normalizedHeight)
@@ -94,7 +107,9 @@ class ExpandedNotesJourneyTest {
     }
     private fun capture(name:String,vararg distinctive:String,prefix:String="notes-expanded") {
         waitTag(pagePrefix+name)
-        val geometry=referenceGeometry(name)
+        // Keep actual route evidence even if a geometry assertion fails. The
+        // assertion still fails the test after saving the unedited frame.
+        val geometry=runCatching { referenceGeometry(name) }
         val instr=InstrumentationRegistry.getInstrumentation()
         val ui=instr.uiAutomation
         val dir=File(requireNotNull(instr.targetContext.getExternalFilesDir(null)),"notes-evidence")
@@ -137,7 +152,9 @@ class ExpandedNotesJourneyTest {
                     File(dir,"$prefix-$name.png").outputStream().use {
                         check(bmp.compress(Bitmap.CompressFormat.PNG,100,it))
                     }
-                    File(dir,"$prefix-$name.txt").writeText("route=$name\nframes=2\n$geometry\n$after")
+                    val geometryEvidence=geometry.fold({it},{"geometry_failure="+it.message})
+                    File(dir,"$prefix-$name.txt").writeText("route=$name\nframes=2\n$geometryEvidence\n$after")
+                    geometry.getOrThrow()
                     return
                 }
                 previous=if(after==before)pixels else null
@@ -316,10 +333,21 @@ class ExpandedNotesJourneyTest {
                 capture(route,"Create Folder","Folder Name","Cover Artwork",prefix="notes-entry")
             }
             "search" -> {
-                addNote(fixture,"Actual searchable text")
+                // Populate the real three-card reference layout through the
+                // normal editor and record all four actual history searches.
+                addNote("Ideas & Experiments","A space for raw ideas and early concepts.")
+                addNote("Meeting Notes","Key takeaways and action items.")
+                addNote("Product Roadmap","Next milestones, priorities and key tasks.")
                 screen.onNodeWithContentDescription("Search notes").performTouchInput {click()}
-                text("search-input",fixture);tap("search-submit")
-                capture(route,"Search","Results",fixture,prefix="notes-entry")
+                waitTag("search-input")
+                for(term in listOf("project","ideas","meeting","roadmap")) {
+                    screen.onNodeWithTag("search-input").performTextReplacement(term)
+                    tap("search-submit")
+                    awaitPersisted {it.recentSearches.firstOrNull()==term}
+                }
+                screen.onNodeWithTag("search-input").performTextReplacement("")
+                tap("search-submit")
+                capture(route,"Search","Results (3)","roadmap","meeting","ideas","project","Product Roadmap","Meeting Notes","Ideas & Experiments",prefix="notes-entry")
                 screen.onNodeWithTag("search-input").performTextReplacement("Personal")
                 tap("search-submit");tap("search-filter-folders")
                 tap("search-folder-personal")
@@ -327,31 +355,100 @@ class ExpandedNotesJourneyTest {
                 screen.onNodeWithContentDescription("Back").performTouchInput {click()}
                 waitTag("expanded-search")
                 screen.onNodeWithTag("search-input").assertTextContains("Personal")
+                screen.onNodeWithTag("search-filter-folders").assertIsSelected()
+                tap("search-clear-history")
+                awaitPersisted {it.recentSearches.isEmpty()}
+                screen.onNodeWithTag("search-input").assertTextContains("Personal")
             }
             "tags" -> {
                 tap("tab-tags")
-                createTag("Research",0)
-                capture(route,"Tags & Smart Collections","My Tags","Today","Favorites",prefix="notes-entry")
+                for((index,name) in listOf("Work","Study","Project","Idea","Research","Meeting","Personal").withIndex())createTag(name,index)
+                capture(route,"Tags & Smart Collections","My Tags","Research","Personal","Today","Favorites",prefix="notes-entry")
             }
             "collection" -> {
-                addNote(fixture,"A collection entry created by the real editor.")
-                tap("tab-tags");tap("collection-today")
-                capture(route,"Today","Matching Rules","Notes in this Collection",fixture,prefix="notes-entry")
+                // Real custom collection, its actual description and tag
+                // rule, with notes created through the collection's own Plus.
+                tap("tab-tags")
+                createTag("Research",0);createTag("Reference",1)
+                tap("add-collection")
+                text("collection-name","Research Desk")
+                text("collection-description","A focused collection for your research notes, references and materials.")
+                tap("collection-tag-Research");tap("collection-tag-Reference")
+                tap("save-collection")
+                awaitPersisted {it.collections.any {c->c.name=="Research Desk"&&c.tagIds.size==2&&!c.requireAll}}
+                tapText("Research Desk")
+                for((name,body) in listOf(
+                    "Evaluation Plan" to "Metrics, test sets and comparison results.",
+                    "Dataset & Sources" to "Curated list of datasets, dictionaries and open resources.",
+                    "Bengali Morphology Notes" to "Morphological patterns, inflections and examples.",
+                    "Translation Engine Research" to "Notes on rule-based approaches, resources and evaluation methods."
+                )) {
+                    tap("collection-add-note");fillEditor(name,body)
+                    awaitPersisted {snap->collectionNotes(snap,snap.collections.single{it.name=="Research Desk"}.id).any{it.title==name}}
+                }
+                capture(route,"Research Desk","Matching Rules","Notes in this Collection","Translation Engine Research","Bengali Morphology Notes","Dataset & Sources","Evaluation Plan",prefix="notes-entry")
             }
             "favorites" -> {
-                addNote(fixture,"A real pinned and favorite note.")
-                tapText(fixture)
-                awaitPersisted {it.notes.any{n->n.title==fixture&&(n.viewed?:0L)>0L}}
-                tap("detail-favorite");awaitPersisted {it.notes.any{n->n.title==fixture&&n.favorite}}
-                tap("detail-options");tap("detail-pin")
-                awaitPersisted {it.notes.any{n->n.title==fixture&&n.pinned}}
+                val marks=listOf(
+                    Triple("Ideas & Experiments","A space for raw ideas and early concepts.",false),
+                    Triple("Reading List","Books I want to read this year.",false),
+                    Triple("Travel Ideas","Places to visit, routes and things to experience.",false),
+                    Triple("Learning Plan","Study goals, practice schedule and progress notes.",true),
+                    Triple("Research References","Collected sources, papers and key readings.",true),
+                    Triple("Product Roadmap","Next milestones, priorities and key tasks.",true))
+                for((name,body,pin) in marks){
+                    addNote(name,body);tapText(name)
+                    awaitPersisted {it.notes.any{n->n.title==name&&(n.viewed?:0L)>0L}}
+                    if(pin){tap("detail-options");tap("detail-pin")}else tap("detail-favorite")
+                    awaitPersisted {it.notes.any{n->n.title==name&&(if(pin)n.pinned else n.favorite)}}
+                    tap("tab-notes")
+                }
                 tap("tab-more");tap("more-favorites")
-                capture(route,"Pinned & Favorite Notes",fixture,prefix="notes-entry")
+                capture(route,"Pinned & Favorite Notes","Pinned Notes","Favorite Notes","Product Roadmap","Research References","Learning Plan","Travel Ideas","Reading List","Ideas & Experiments",prefix="notes-entry")
+                tap("favorites-filter-pinned")
+                screen.onNodeWithTag("favorites-filter-pinned").assertIsSelected()
+                screen.onNodeWithText("Product Roadmap").assertExists()
+                screen.onNodeWithText("Travel Ideas").assertExists()
+                tap("favorites-filter-favorites")
+                screen.onNodeWithTag("favorites-filter-favorites").assertIsSelected()
+                screen.onNodeWithText("Product Roadmap").assertDoesNotExist()
+                screen.onNodeWithText("Travel Ideas").assertExists()
+                tap("favorites-filter-all")
+                screen.onNodeWithTag("favorites-filter-all").assertIsSelected()
+                screen.onNodeWithText("Product Roadmap").assertExists()
+                screen.onNodeWithText("Travel Ideas").assertExists()
             }
             "detail" -> {
-                addNote(fixture,"## Overview\nAn actual note.\n## Key Focus\n- Review resources\n## Current Progress\n- [x] Complete sample\n- [ ] Verify next step\n> Next: continue.")
-                tapText(fixture);awaitPersisted {it.notes.any{n->n.title==fixture&&(n.viewed?:0L)>0L}}
-                capture(route,fixture,"Attachments","Current Progress",prefix="notes-entry")
+                val referenceTitle="Translation Engine Research"
+                tap("tab-tags")
+                createTag("Research",0);createTag("Translation",1)
+                tap("tab-notes")
+                addNote(referenceTitle,listOf(
+                    "## Overview",
+                    "A detailed study of rule-based translation approaches, open resources and evaluation methods.",
+                    "## Key Focus",
+                    "- Analyse existing rule-based and hybrid translation systems.",
+                    "- Curate high-quality bilingual resources and dictionaries.",
+                    "- Design an efficient, offline-first translation pipeline.",
+                    "- Define evaluation metrics and test sets for accuracy and coverage.",
+                    "## Current Progress",
+                    "- [x] Resource collection and initial cleaning.",
+                    "- [x] Bilingual dictionary integration.",
+                    "- [ ] Translation pipeline refinement.",
+                    "- [ ] Evaluation on representative test sets.",
+                    "> Next: run a controlled evaluation and compare results."
+                ).joinToString("\n"))
+                tapText(referenceTitle);awaitPersisted {it.notes.any{n->n.title==referenceTitle&&(n.viewed?:0L)>0L}}
+                tap("detail-tags");tap("note-tag-Research");tap("note-tag-Translation");tap("save-note-tags")
+                awaitPersisted {snap->snap.notes.any{n->n.title==referenceTitle&&n.tags.size==2}}
+                tap("detail-favorite");awaitPersisted {it.notes.any{n->n.title==referenceTitle&&n.favorite}}
+                capture(route,referenceTitle,"Research","Translation","Overview","Key Focus","Current Progress",prefix="notes-entry")
+                // Native checkbox targets must remain accessible below the
+                // fold on compact phones and actually persist their change.
+                tap("detail-check-10")
+                awaitPersisted {it.notes.any{n->n.title==referenceTitle && n.body.contains("- [x] Translation pipeline refinement.")}}
+                tap("detail-check-10")
+                awaitPersisted {it.notes.any{n->n.title==referenceTitle && n.body.contains("- [ ] Translation pipeline refinement.")}}
             }
             "more" -> {
                 tap("tab-more")
@@ -369,6 +466,20 @@ class ExpandedNotesJourneyTest {
                 tap("expanded-back");waitTag("expanded-more")
                 tap("more-search");waitTag("expanded-search")
                 tap("expanded-back");waitTag("expanded-more")
+                tap("more-create-folder");waitTag("expanded-create-folder")
+                tap("expanded-back");waitTag("expanded-more")
+                tap("more-tags");waitTag("expanded-tags")
+                tap("expanded-back");waitTag("expanded-more")
+                tap("more-archive");waitTag("expanded-collection")
+                tap("expanded-back");waitTag("expanded-more")
+                tap("more-folders")
+                screen.onNodeWithTag("folders-heading").assertTextContains("Folders")
+                screen.onNodeWithContentDescription("Folder Personal, 0 notes").performTouchInput {click()}
+                screen.onNodeWithTag("folders-heading").assertTextContains("Personal")
+                screen.onNodeWithContentDescription("Back").performTouchInput {click()}
+                screen.onNodeWithTag("folders-heading").assertTextContains("Folders")
+                screen.onNodeWithContentDescription("Back").performTouchInput {click()}
+                waitTag("expanded-more")
                 tap("more-new-note");fillEditor("More note","Created using More, not redirected to Notes.")
                 waitTag("expanded-more")
                 tap("tab-tags");waitTag("expanded-tags");screen.onNodeWithTag("tab-tags").assertIsSelected()
@@ -388,6 +499,37 @@ class ExpandedNotesJourneyTest {
             }
             else -> error("Unknown independently requested test route $route")
         }
+    }
+
+    @Test fun nativeArchiveRestoreAndDeleteFromDetail() {
+        val original="Detail lifecycle audit"
+        addNote(original,"Real note created through the editor.")
+        tapText(original)
+        waitTag("expanded-detail")
+        var identity=""
+        awaitPersisted {snap->snap.notes.any {n->if(n.title==original && (n.viewed?:0L)>0L){identity=n.id;true}else false}}
+        tap("detail-options");tap("detail-archive")
+        awaitPersisted {it.notes.any{n->n.id==identity&&n.archived}}
+        waitTag("expanded-detail")
+        tap("tab-notes")
+        screen.onNodeWithText(original).assertDoesNotExist()
+        tap("tab-more");tap("more-archive");tapText(original)
+        waitTag("expanded-detail")
+        tap("detail-options");tap("detail-restore")
+        awaitPersisted {it.notes.any{n->n.id==identity&&!n.archived}}
+        waitTag("expanded-detail")
+        tap("expanded-back")
+        waitTag("expanded-collection")
+        screen.onNodeWithText(original).assertDoesNotExist()
+        tap("tab-notes");tapText(original)
+        tap("detail-options");tap("detail-delete")
+        screen.onNodeWithText("Cancel").performTouchInput {click()}
+        waitTag("expanded-detail")
+        awaitPersisted {it.notes.any{n->n.id==identity}}
+        tap("detail-options");tap("detail-delete");tap("confirm-delete-note")
+        awaitPersisted {it.notes.none{n->n.id==identity}}
+        screen.waitUntil(10_000){screen.onAllNodesWithTag("expanded-detail").fetchSemanticsNodes().isEmpty()}
+        screen.onNodeWithText(original).assertDoesNotExist()
     }
 
     @Test fun nativeAttachmentSelectionAndUnlink() {
@@ -450,6 +592,8 @@ class ExpandedNotesJourneyTest {
             // Verify the actual persisted document grant leads to the exact selected bytes.
             val loaded=requireNotNull(resolver.openInputStream(android.net.Uri.parse(attachment.uri))).use{it.bufferedReader().readText()}
             check(loaded==contents)
+            screen.onNodeWithTag("expanded-heading").performScrollTo()
+            capture("detail",noteTitle,fileName,prefix="notes-attachment")
             tap("detail-attachment-remove-"+attachment.id)
             tap("confirm-remove-attachment")
             awaitPersisted {it.notes.any{n->n.title==noteTitle&&n.attachments.isEmpty()}}

@@ -65,3 +65,35 @@ internal fun selectNotesRoot(root:String,base:NotesDestination,stack:List<Expand
     }
     else -> null
 }
+
+
+// Identify a pushed page by its complete route prefix, not just its type.
+// Search → Collection → Search has two independent Search screen states.
+internal fun expandedPageStateKeys(base:NotesDestination,stack:List<ExpandedDestination>):List<String> {
+    var prefix="base:"+base.savedValue().length+":"+base.savedValue()
+    return stack.map { route ->
+        val value=route.saveValue()
+        prefix+="|"+value.length+":"+value
+        prefix
+    }
+}
+
+
+/** Rebase surviving nested routes only on external base-folder recovery.
+ * Preserve independent Search query values without resurrecting popped pages. */
+internal fun rebaseSearchQueries(oldKeys:List<String>,newKeys:List<String>,queries:Map<String,String>):Map<String,String> =
+    oldKeys.zip(newKeys).mapNotNull{(old,new)->queries[old]?.let{new to it}}.toMap()
+
+internal sealed interface SearchHistoryWrite {
+    data class Record(val query:String):SearchHistoryWrite
+    data object Clear:SearchHistoryWrite
+}
+/** Clear explicitly supersedes pending, not-yet-started history additions.
+ * Searches the user performs after Clear still run after it. */
+internal fun enqueueSearchHistory(queue:List<SearchHistoryWrite>,write:SearchHistoryWrite):List<SearchHistoryWrite> = when(write){
+    SearchHistoryWrite.Clear->listOf(SearchHistoryWrite.Clear)
+    is SearchHistoryWrite.Record->{
+        val last=queue.lastOrNull() as? SearchHistoryWrite.Record
+        if(last?.query.equals(write.query,true))queue else queue+write
+    }
+}

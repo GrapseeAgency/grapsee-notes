@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 import QuickLook
+import UIKit
 
 @main
 struct GrapseeNotesApp: App {
@@ -53,6 +54,53 @@ private final class NotesState: ObservableObject {
     }
 }
 
+private struct AttachmentPickerRequest: Identifiable {
+    let id = UUID()
+    let noteID: UUID
+}
+private struct PickedAttachment: Sendable {
+    let name: String
+    let data: Data
+}
+private struct AttachmentPreview: Identifiable {
+    let id = UUID()
+    let directory: URL
+    let url: URL
+}
+
+/// The immutable request lives in the presented sheet. UIKit delivers an
+/// explicit cancellation as well as selection, unlike an orphaned mutable
+/// target assigned before SwiftUI's file-importer presentation.
+private struct NotesAttachmentPicker: UIViewControllerRepresentable {
+    let completion: (URL?) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(completion: completion) }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: false)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        private let completion: (URL?) -> Void
+        private var completed = false
+        init(completion: @escaping (URL?) -> Void) { self.completion = completion }
+        private func finish(_ url: URL?) {
+            guard !completed else { return }
+            completed = true
+            completion(url)
+        }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { finish(urls.first) }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(nil) }
+    }
+}
+
+private enum EditorExit {
+    case openDetail(UUID)
+    case removedDetail(UUID)
+}
+
 private struct EditRoute: Identifiable {
     let id = UUID()
     let note: Note?
@@ -65,14 +113,14 @@ private struct EditRoute: Identifiable {
 private struct NotesList: View {
     @StateObject private var state = NotesState()
     @State private var route: EditRoute?
+    @State private var pendingEditorExit: EditorExit?
     @State private var started = false
     @State private var navigation = NotesNavigationState()
-    @State private var searchQuery = ""
-    @State private var attachmentTarget: UUID?
-    @State private var importingAttachment = false
-    @State private var previewURL: URL?
-    @State private var previewDirectory: URL?
-    @State private var attachmentError = false
+    @State private var attachmentRequest: AttachmentPickerRequest?
+    @State private var activeAttachmentRequest: AttachmentPickerRequest?
+    @State private var readingAttachment: AttachmentPickerRequest?
+    @State private var preview: AttachmentPreview?
+    @State private var attachmentError: String?
     @State private var metadataError = false
     @State private var deleteTarget: Note?
     @State private var showDeleteError = false
@@ -119,37 +167,37 @@ private struct NotesList: View {
                         StackedFolderPage(folderID: id) { binding in
                             folderPage(book, active: binding, goHome: pop, detailBackToCaller: true)
                         }.navigationBarHidden(true)
+                    case .folderLibrary:
+                        StackedFolderPage(folderID: nil) { binding in
+                            folderPage(book, active: binding, goHome: pop)
+                        }.navigationBarHidden(true)
                     }
                 } else { unavailable }
             }
         }
         .task {
             guard !started else { return }
-            state.reload()
+            reloadNotebook()
             started = true
         }
-        .sheet(item: $route) { route in
+        .sheet(item: $route, onDismiss: finishEditorExit) { route in
             NoteEditor(note: route.note, folders: state.book?.folders ?? [], folderId: route.folderId, initialText: route.initialText,
-                reload: state.reload, save: { id, title, body, folderID in
+                reload: reloadNotebook, save: { id, title, body, folderID in
                 let note = try state.save(id: id, title: title, body: body, folderId: folderID, initialCollectionID: route.initialCollectionID,
                                           expected: id == nil ? nil : route.note)
                 if id == nil, let origin = route.initialCollectionID,
                    state.book?.collections.first(where: { $0.id == origin })?.requireAttachment == true {
-                    navigate(.detail(note.id))
+                    pendingEditorExit = .openDetail(note.id)
                 }
             }, delete: { id in
                 try state.delete(id: id, expected: route.note)
-                if navigation.path.last == .expanded(.detail(id)) { pop() }
+                pendingEditorExit = .removedDetail(id)
             })
         }
-        .fileImporter(isPresented: $importingAttachment, allowedContentTypes: [.data], allowsMultipleSelection: false, onCompletion: importAttachment)
-        .quickLookPreview($previewURL)
-        .onChange(of: previewURL) { value in
-            if value == nil, let directory = previewDirectory {
-                try? FileManager.default.removeItem(at: directory)
-                previewDirectory = nil
-            }
+        .sheet(item: $attachmentRequest, onDismiss: finishAttachmentPickerDismissal) { request in
+            NotesAttachmentPicker { selection in completeAttachmentPicker(request, selection: selection) }
         }
+        .quickLookPreview(previewBinding)
         .overlay {
             if let note = deleteTarget {
                 NotesDecisionCard(title: "Delete this note?", message: "Only this local note and its attached copies will be removed.",
@@ -161,25 +209,54 @@ private struct NotesList: View {
                     }, dismiss: { deleteTarget = nil })
             } else if showDeleteError {
                 NotesDecisionCard(title: "Couldn’t delete note", message: "The notebook changed or could not be written. No deletion was confirmed.",
-                    confirm: "Reload notebook", cancel: "Close", action: { state.reload(); showDeleteError=false },
+                    confirm: "Reload notebook", cancel: "Close", action: { reloadNotebook(); showDeleteError=false },
                     dismiss: { showDeleteError=false })
             } else if metadataError {
                 NotesDecisionCard(title: "Couldn’t update notebook", message: "Reload the notebook before trying again.",
-                    confirm: "Reload notebook", cancel: "Close", action: { state.reload(); metadataError=false },
+                    confirm: "Reload notebook", cancel: "Close", action: { reloadNotebook(); metadataError=false },
                     dismiss: { metadataError=false })
-            } else if attachmentError {
-                NotesDecisionCard(title: "Attachment unavailable", message: "Choose a readable file up to 10 MB.",
-                    confirm: "OK", action: { attachmentError=false }, dismiss: { attachmentError=false })
+            } else if let attachmentError {
+                NotesDecisionCard(title: "Attachment unavailable", message: attachmentError,
+                    confirm: "OK", action: { self.attachmentError=nil }, dismiss: { self.attachmentError=nil })
+            } else if readingAttachment != nil {
+                VStack {
+                    ProgressView("Importing attachment…").padding(14)
+                        .background(.regularMaterial, in: Capsule())
+                        .accessibilityIdentifier("attachment-import-progress")
+                    Spacer()
+                }.padding(.top, 16).allowsHitTesting(false)
             }
+        }
+    }
+
+    private func finishEditorExit() {
+        let outcome = pendingEditorExit
+        pendingEditorExit = nil
+        switch outcome {
+        case .openDetail(let id):
+            // Saved atomically with its initial view. Do not perform a second
+            // write or change the stack before the editor has dismissed.
+            if state.book?.isReadable == true, state.book?.notes.contains(where: { $0.id == id }) == true {
+                navigation.push(.expanded(.detail(id)))
+            }
+        case .removedDetail(let id):
+            if navigation.path.last == .expanded(.detail(id)) { pop() }
+        case nil: break
+        }
+    }
+
+    private func reloadNotebook() {
+        state.reload()
+        if let book=state.book,book.isReadable {
+            navigation.reconcile(notes: book.notes, folders: book.folders, tags: book.tags, collections: book.collections)
         }
     }
 
     private func navigate(_ page: ExpandedDestination) {
         let next = AppRoute.expanded(page)
         guard navigation.path.last != next else { return }
-        // New Search from Home or any other surface starts blank. Back to the
-        // existing Search route retains the same typed query and results.
-        if page == .search {searchQuery=""}
+        // Each pushed Search owns its native query state, so an independently
+        // opened Search cannot overwrite an earlier Search when returning.
         if case .detail(let id) = page {
             do { try state.mutate { try $0.markViewed(id: id) } }
             catch { metadataError = true; return }
@@ -204,7 +281,7 @@ private struct NotesList: View {
     }
 
     private func expandedPage(_ book: NotesBook, _ page: ExpandedDestination) -> some View {
-        ExpandedNotesPage(book: book, destination: page, query: $searchQuery, onBack: pop,
+        ExpandedNotesPage(book: book, destination: page, onBack: pop,
             onNavigate: navigate, onRoot: goRoot,
             onOpen: { route = EditRoute(note: $0, folderId: $0.folderId) },
             onNew: { folderID in
@@ -235,56 +312,131 @@ private struct NotesList: View {
             onDeleteCollection: { id in try state.mutate { try $0.deleteCollection(id: id) } },
             onToggleChecklist: { id, line in try state.mutate { try $0.toggleChecklist(id: id, line: line) } },
             onRemoveAttachment: { id, attachmentID in try state.mutate { try $0.removeAttachment(id: id, attachmentID: attachmentID) } },
+            onDeleteNote: { id in
+                guard let expected = book.notes.first(where: { $0.id == id }) else { throw NotesError.missingNote }
+                try state.delete(id: id, expected: expected)
+            },
             onMetadata: { id, pinned, favorite, archived, tags in
                 try state.mutate { try $0.setNoteMetadata(id: id, pinned: pinned, favorite: favorite, archived: archived, tags: tags) }
             },
             onRememberSearch: { query in try state.mutate { try $0.rememberSearch(query) } },
             onClearSearch: { try state.mutate { try $0.clearRecentSearches() } },
-            onPickAttachment: { attachmentTarget = $0; importingAttachment = true },
+            onPickAttachment: pickAttachment,
             onViewAttachment: previewAttachment,
-            onOpenFolder: { navigation.push(.folder($0)) })
+            onOpenFolder: { navigation.push(.folder($0)) },
+            onOpenFolderLibrary: { navigation.push(.folderLibrary) })
     }
 
-    private func importAttachment(_ selection: Result<[URL], Error>) {
-        defer { attachmentTarget = nil }
-        guard let target = attachmentTarget else { return }
-        do {
-            guard let url = try selection.get().first else { return }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let resource = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-            let bound = 10 * 1024 * 1024
-            guard resource.isRegularFile == true, let size = resource.fileSize, size > 0, size <= bound else {
-                throw NotesError.invalidMetadata
+    private func pickAttachment(_ noteID: UUID) {
+        guard attachmentRequest == nil, activeAttachmentRequest == nil, route == nil, preview == nil else { return }
+        guard readingAttachment == nil else {
+            attachmentError = "A selected file is still being imported. Wait for it to finish before selecting another."
+            return
+        }
+        guard state.book?.notes.contains(where: { $0.id == noteID }) == true else {
+            attachmentError = "This note no longer exists."
+            return
+        }
+        let request = AttachmentPickerRequest(noteID: noteID)
+        activeAttachmentRequest = request
+        attachmentRequest = request
+    }
+
+    private func finishAttachmentPickerDismissal() {
+        // Interactive dismissal may not call the UIKit delegate. Keep the
+        // request until dismissal completes, then discard any unselected target.
+        if attachmentRequest == nil { activeAttachmentRequest = nil }
+    }
+
+    private func completeAttachmentPicker(_ request: AttachmentPickerRequest, selection: URL?) {
+        guard activeAttachmentRequest?.id == request.id else { return }
+        activeAttachmentRequest = nil
+        attachmentRequest = nil
+        guard let selection else { return }
+        readingAttachment = request
+        Task {
+            do {
+                let picked = try await Task.detached(priority: .userInitiated) {
+                    try Self.readPickedAttachment(selection)
+                }.value
+                guard readingAttachment?.id == request.id else { return }
+                do {
+                    try state.mutate { try $0.addAttachment(id: request.noteID, name: picked.name, data: picked.data) }
+                } catch NotesError.missingNote {
+                    attachmentError = "The note was deleted before this file could be attached."
+                } catch NotesError.invalidMetadata {
+                    attachmentError = "This file name or content cannot be stored in the notebook."
+                } catch {
+                    attachmentError = "The file was read, but the notebook could not save it. Reload and try again."
+                }
+            } catch {
+                if readingAttachment?.id == request.id {
+                    attachmentError = "Choose a readable, nonempty file up to 10 MB."
+                }
             }
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            var bytes = Data()
-            while bytes.count <= bound {
-                let remaining = min(64 * 1024, bound + 1 - bytes.count)
-                guard let chunk = try handle.read(upToCount: remaining), !chunk.isEmpty else { break }
-                bytes.append(chunk)
+            if readingAttachment?.id == request.id { readingAttachment = nil }
+        }
+    }
+
+    nonisolated private static func readPickedAttachment(_ url: URL) throws -> PickedAttachment {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        var coordinationError: NSError?
+        var outcome: Result<PickedAttachment, Error>?
+        coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { readableURL in
+            outcome = Result {
+                let resource = try readableURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                let bound = 10 * 1024 * 1024
+                guard resource.isRegularFile == true, let size = resource.fileSize, size > 0, size <= bound else {
+                    throw NotesError.invalidMetadata
+                }
+                let handle = try FileHandle(forReadingFrom: readableURL)
+                defer { try? handle.close() }
+                var bytes = Data()
+                while bytes.count <= bound {
+                    let remaining = min(64 * 1024, bound + 1 - bytes.count)
+                    guard let chunk = try handle.read(upToCount: remaining), !chunk.isEmpty else { break }
+                    bytes.append(chunk)
+                }
+                guard !bytes.isEmpty, bytes.count <= bound, bytes.count == size else { throw NotesError.invalidMetadata }
+                return PickedAttachment(name: url.lastPathComponent, data: bytes)
             }
-            guard !bytes.isEmpty, bytes.count <= bound, bytes.count == size else { throw NotesError.invalidMetadata }
-            try state.mutate { try $0.addAttachment(id: target, name: url.lastPathComponent, data: bytes) }
-        } catch let error as CocoaError where error.code == .userCancelled { }
-        catch { attachmentError = true }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let outcome else { throw NotesError.unreadable }
+        return try outcome.get()
+    }
+
+    private var previewBinding: Binding<URL?> {
+        let presentedID = preview?.id
+        return Binding(get: { preview?.url }, set: { value in
+            guard value == nil, let current = preview, current.id == presentedID else { return }
+            preview = nil
+            try? FileManager.default.removeItem(at: current.directory)
+        })
     }
 
     private func previewAttachment(_ attachment: NoteAttachment) {
+        guard preview == nil, route == nil, attachmentRequest == nil else { return }
+        guard state.book?.notes.contains(where: { $0.attachments.contains(attachment) }) == true else {
+            attachmentError = "This attachment was removed."
+            return
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-            previewDirectory = directory
             let safeName = attachment.name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "\\", with: "_")
-            guard !safeName.isEmpty, safeName != ".", safeName != ".." else { throw NotesError.invalidMetadata }
+            guard !safeName.isEmpty, safeName != ".", safeName != "..",
+                  !safeName.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+                throw NotesError.invalidMetadata
+            }
             let url = directory.appendingPathComponent(safeName)
             try attachment.data.write(to: url, options: [.atomic, .completeFileProtection])
-            previewURL = url
+            preview = AttachmentPreview(directory: directory, url: url)
         } catch {
-            if let directory = previewDirectory { try? FileManager.default.removeItem(at: directory) }
-            previewDirectory = nil
-            attachmentError = true
+            try? FileManager.default.removeItem(at: directory)
+            attachmentError = "This local attachment could not be previewed."
         }
     }
 
@@ -292,7 +444,7 @@ private struct NotesList: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Notes unavailable").font(.headline)
             Text("The notes file couldn’t be opened. No notes were replaced.")
-            Button("Retry loading notes") { state.reload() }
+            Button("Retry loading notes") { reloadNotebook() }
         }
         .padding()
     }
@@ -302,7 +454,7 @@ private struct NotesList: View {
 private struct StackedFolderPage<Content: View>: View {
     @State private var active: String?
     let content: (Binding<String?>) -> Content
-    init(folderID: String, content: @escaping (Binding<String?>) -> Content) {
+    init(folderID: String?, content: @escaping (Binding<String?>) -> Content) {
         _active = State(initialValue: folderID)
         self.content = content
     }
@@ -376,6 +528,7 @@ private struct NoteEditor: View {
     @State private var text: String
     @State private var folderId: String?
     @State private var confirmation: Confirmation?
+    @State private var finishing = false
 
     init(note: Note?, folders: [NoteFolder], folderId: String?, initialText: String = "", reload: @escaping () -> Void,
          save: @escaping (UUID?, String, String, String?) throws -> Void,
@@ -447,11 +600,11 @@ private struct NoteEditor: View {
                     Button("Cancel") {
                         focus=nil
                         if changed { confirmation = .discard } else { dismiss() }
-                    }.foregroundStyle(p.secondary).accessibilityIdentifier("editor-cancel")
+                    }.foregroundStyle(p.secondary).disabled(finishing).accessibilityIdentifier("editor-cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { focus=nil; finish { try save(note?.id, title, text, folderId) } }
-                        .foregroundStyle(p.accent).disabled(!valid || !changed).accessibilityIdentifier("editor-save")
+                        .foregroundStyle(p.accent).disabled(!valid || !changed || finishing).accessibilityIdentifier("editor-save")
                 }
             }
             .accessibilityHidden(confirmation != nil)
@@ -466,17 +619,19 @@ private struct NoteEditor: View {
                 case .error:
                     NotesDecisionCard(title: "Couldn’t update notes", message: "Your draft is still here. Reload before retrying. If the original changed, save the text as a separate note rather than replacing it.", confirm: "Reload notebook", cancel: "Keep editing",
                         alternative: note != nil && valid ? "Save text as new note" : nil,
-                        alternativeAction: { reload(); finish { try save(nil, title, text, folderId) } },
+                        alternativeAction: { finish { reload(); try save(nil, title, text, folderId) } },
                         action: { reload(); confirmation=nil }, dismiss: { confirmation=nil })
                 case nil: EmptyView()
                 }
             }
         }
-        .interactiveDismissDisabled(changed || confirmation != nil)
+        .interactiveDismissDisabled(changed || confirmation != nil || finishing)
     }
 
     private func finish(_ action: () throws -> Void) {
+        guard !finishing else { return }
+        finishing = true
         do { try action(); confirmation=nil; dismiss() }
-        catch { confirmation = .error }
+        catch { finishing=false; confirmation = .error }
     }
 }

@@ -774,7 +774,7 @@ fun NotesFolders(m:NotesModel) {
             when {
                 options -> options=false
                 search -> { search=false;query="" }
-                m.activeFolder!=null -> { m.backFromFolders();search=false;query="" }
+                m.activeFolder!=null -> m.backFromFolders()
                 else -> m.backFromFolders()
             }
         }
@@ -788,7 +788,10 @@ fun NotesFolders(m:NotesModel) {
             Box(Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxSize()) {
                     val detail=m.folders.firstOrNull { it.id==m.activeFolder }
-                    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
+                    val libraryScroll=rememberScrollState()
+                    val detailScroll=key(detail?.id){rememberScrollState()}
+                    val folderScroll=if(detail==null)libraryScroll else detailScroll
+                    Column(Modifier.fillMaxSize().imePadding().verticalScroll(folderScroll)
                         .padding(bottom=z.d(452))) {
                         if(!large) {
                             Box(Modifier.fillMaxWidth().height(z.d(if(p.dark)333 else 335))) {
@@ -804,9 +807,9 @@ fun NotesFolders(m:NotesModel) {
                                 HomeText(detail?.name ?: "Folders",if(p.dark)Color(0xfff5e5d2)else Color(0xff323615),z.type(71),
                                     Modifier.offset(x=z.d(158),y=z.d(149)).width(z.d(521)).testTag("folders-heading").semantics { heading() },
                                     fontFamily=FontFamily.Serif,fontWeight=FontWeight.Medium,lineHeight=z.type(80),maxLines=1,overflow=TextOverflow.Ellipsis)
-                                HomeText(if(detail==null)"Organise your notes into meaningful spaces." else "Notes in this folder.",
+                                HomeText(if(detail==null)"Organise your notes into meaningful spaces." else detail.description.ifBlank{"Notes in this folder."},
                                     if(p.dark)Color(0xfffff2e6)else Color(0xff27241e),z.type(24),
-                                    Modifier.offset(x=z.d(87),y=z.d(234)).width(z.d(605)),lineHeight=z.type(29))
+                                    Modifier.offset(x=z.d(87),y=z.d(234)).width(z.d(605)),lineHeight=z.type(29),maxLines=1,overflow=TextOverflow.Ellipsis)
                                 Canvas(Modifier.offset(x=z.d(87),y=z.d(280)).size(z.d(110),z.d(8))) {
                                     drawLine(Brush.horizontalGradient(listOf(Color(0xff966019),Color(0xffffcf72),Color.Transparent)),Offset(0f,size.height/2),Offset(size.width,size.height/2),z.d(4).toPx(),StrokeCap.Round)
                                     val x=size.width*.62f;val y=size.height/2
@@ -823,7 +826,7 @@ fun NotesFolders(m:NotesModel) {
                                 }
                                 HomeText("Grapsee Notes",p.ink,z.type(33),fontFamily=FontFamily.Serif)
                                 HomeText(detail?.name ?: "Folders",p.ink,z.type(61),Modifier.testTag("folders-heading").semantics{heading()},fontFamily=FontFamily.Serif)
-                                HomeText(if(detail==null)"Organise your notes into meaningful spaces." else "Notes in this folder.",p.secondary,z.type(25))
+                                HomeText(if(detail==null)"Organise your notes into meaningful spaces." else detail.description.ifBlank{"Notes in this folder."},p.secondary,z.type(25))
                             }
                         }
                         if(options) Row(Modifier.fillMaxWidth().padding(horizontal=z.d(65)),verticalAlignment=Alignment.CenterVertically) {
@@ -883,7 +886,7 @@ fun NotesFolders(m:NotesModel) {
                                 Column(Modifier.fillMaxWidth().padding(horizontal=z.d(63))) {
                                     Row(Modifier.fillMaxWidth().heightIn(min=z.d(if(p.dark)117 else 126)).then(if(p.dark)
                                         Modifier.clip(shape).background(Brush.verticalGradient(listOf(Color(0xff111c27).copy(alpha=.78f),Color(0xff172330).copy(alpha=.69f)))).border(z.d(1),Color(0xff343f49),shape)
-                                        else Modifier).homeAction(true,"Folder ${folder.name}, $count "+if(count==1)"note" else "notes"){m.showFolder(folder.id);query="";search=false},
+                                        else Modifier).homeAction(true,"Folder ${folder.name}, $count "+if(count==1)"note" else "notes"){m.showFolder(folder.id)},
                                         verticalAlignment=Alignment.CenterVertically) {
                                         val artworkModifier=Modifier.offset(x=z.d(if(p.dark)1 else 3),y=z.d(if(p.dark)5 else 0)).padding(start=z.d(35)).width(z.d(132)).height(z.d(98))
                                         if(starterFolders.any{it.id==folder.id}) {

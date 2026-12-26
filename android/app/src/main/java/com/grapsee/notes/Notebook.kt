@@ -45,7 +45,11 @@ fun collectionNotes(snapshot:NotebookSnapshot,id:String,now:Long=System.currentT
         "today" -> { val today=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
             active.filter {java.time.Instant.ofEpochMilli(it.updated).atZone(java.time.ZoneId.systemDefault()).toLocalDate()==today} }
         "favorites" -> active.filter { it.favorite || it.pinned }
-        "recent" -> active.sortedByDescending {it.updated}
+        "recent" -> {
+            val beginning=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault())
+                .minusDays(7).toInstant().toEpochMilli()
+            active.filter { maxOf(it.updated,it.viewed?:it.updated) in beginning..now }
+        }
         "archived" -> snapshot.notes.filter {it.archived}
         else -> snapshot.collections.firstOrNull {it.id==id}?.let { c ->
             active.filter {n -> (!c.hasAttachments||n.attachments.isNotEmpty()) && (if (c.tagIds.isEmpty()) true else if(c.requireAll) c.tagIds.all {it in n.tags} else c.tagIds.any {it in n.tags}) }
@@ -65,6 +69,16 @@ fun searchNotebook(snapshot:NotebookSnapshot,query:String):NotebookSearchResult 
 fun unreferencedAttachmentUris(before:List<Note>,after:List<Note>):Set<String> =
     before.flatMap {it.attachments}.map {it.uri}.toSet() -
         after.flatMap {it.attachments}.map {it.uri}.toSet()
+/** Small metadata-only queue used by SavedStateHandle, not file bytes. A
+ * picker-result replay after a committed write is identified by attachment ID. */
+internal fun encodePendingAttachments(items:List<Pair<String,NoteAttachment>>):ArrayList<String> =
+    ArrayList(items.flatMap{(note,a)->listOf(note,a.id,a.name,a.mime,a.size.toString(),a.uri)})
+internal fun decodePendingAttachments(fields:List<String>?):MutableList<Pair<String,NoteAttachment>> =
+    fields.orEmpty().chunked(6).mapNotNull{row->
+        if(row.size!=6||row[0].isBlank()||row[1].isBlank()||row[2].isBlank()||row[3].isBlank()||!row[5].startsWith("content://")) null
+        else row[4].toLongOrNull()?.takeIf{it>=0}?.let{row[0] to NoteAttachment(row[1],row[2],row[3],it,row[5])}
+    }.distinctBy{it.second.id}.toMutableList()
+
 private fun JSONObject.string(k:String)=get(k) as? String ?: throw InvalidNotebook()
 private fun JSONObject.integer(k:String)=get(k) as? Int ?: throw InvalidNotebook()
 private fun JSONObject.boolean(k:String)=get(k) as? Boolean ?: throw InvalidNotebook()
@@ -159,33 +173,51 @@ class Notebook(
         return snapshot
     }
 
+    private fun editedNotes(document:NotebookSnapshot,id:String?,title:String,body:String,folderId:String?,
+        newTags:List<String>,newFavorite:Boolean,newArchived:Boolean,newPinned:Boolean,
+        newAttachments:List<NoteAttachment> = emptyList()):List<Note> {
+        require(title.isNotBlank()||body.isNotBlank()){"Empty note"}
+        require(folderId==null||document.folders.any{it.id==folderId})
+        val before=document.notes
+        if(id==null){
+            val key=newId()
+            require(UUID.fromString(key).toString()==key&&before.none{it.id==key})
+            return before+Note(key,title,body,now(),folderId,pinned=newPinned,favorite=newFavorite,
+                archived=newArchived,tags=newTags.toList(),attachments=newAttachments.toList())
+        }
+        if(before.none{it.id==id})throw NotebookChanged()
+        return before.map{if(it.id==id)it.copy(title=title,body=body,updated=now(),folderId=folderId)else it}
+    }
+
+    // Compatibility API; existing callers compare the note list as before.
     fun save(expected: List<Note>, id: String?, title: String, body: String,
              folderId: String? = expected.firstOrNull { it.id == id }?.folderId,
              newTags:List<String> = emptyList(), newFavorite:Boolean=false, newArchived:Boolean=false,newPinned:Boolean=false): List<Note> =
         synchronized(writerLock) {
-            require(title.isNotBlank() || body.isNotBlank()) { "Empty note" }
-            val document = readLocked()
-            val before = document.notes
-            require(folderId == null || document.folders.any { it.id == folderId })
-            if (before != expected) throw NotebookChanged()
-            val next: List<Note>
-            if (id == null) {
-                val key = newId()
-                require(UUID.fromString(key).toString() == key && before.none { it.id == key })
-                next = before + Note(key, title, body, now(), folderId, pinned=newPinned,favorite=newFavorite,archived=newArchived,tags=newTags.toList())
-            } else {
-                if (before.none { it.id == id }) throw NotebookChanged()
-                next = before.map { if (it.id == id) it.copy(title=title,body=body,updated=now(),folderId=folderId) else it }
-            }
+            val document=readLocked()
+            if(document.notes!=expected)throw NotebookChanged()
+            val next=editedNotes(document,id,title,body,folderId,newTags,newFavorite,newArchived,newPinned)
             writeLocked(document.copy(notes=next))
             next
         }
+
+    // The real editor compares the entire saved catalog, so concurrent folder,
+    // tag or collection changes cannot leave it publishing a stale catalog.
+    fun saveSnapshot(expected:NotebookSnapshot,id:String?,title:String,body:String,
+        folderId:String?=expected.notes.firstOrNull{it.id==id}?.folderId,
+        newTags:List<String> = emptyList(),newFavorite:Boolean=false,newArchived:Boolean=false,
+        newPinned:Boolean=false,newAttachments:List<NoteAttachment> = emptyList()):NotebookSnapshot =
+        mutate(expected){current->current.copy(notes=editedNotes(current,id,title,body,folderId,newTags,newFavorite,newArchived,newPinned,newAttachments))}
 
     fun remove(expected: List<Note>, id: String): List<Note> = synchronized(writerLock) {
         val document = readLocked()
         val before = document.notes
         if (before != expected || before.none { it.id == id }) throw NotebookChanged()
         before.filterNot { it.id == id }.also { writeLocked(document.copy(notes=it)) }
+    }
+    fun removeSnapshot(expected:NotebookSnapshot,id:String):NotebookSnapshot=mutate(expected){current->
+        if(current.notes.none{it.id==id})throw NotebookChanged()
+        current.copy(notes=current.notes.filterNot{it.id==id})
     }
 
     private fun mutate(expected:NotebookSnapshot,transform:(NotebookSnapshot)->NotebookSnapshot):NotebookSnapshot = synchronized(writerLock) {
@@ -236,9 +268,9 @@ class Notebook(
         if(current.collections.none{it.id==id})throw NotebookChanged()
         current.copy(collections=current.collections.filterNot{it.id==id})
     }
-    fun markViewed(expected:NotebookSnapshot,id:String):NotebookSnapshot=mutate(expected){current->
+    fun markViewed(expected:NotebookSnapshot,id:String,observedAt:Long=now()):NotebookSnapshot=mutate(expected){current->
         if(current.notes.none{it.id==id})throw NotebookChanged()
-        current.copy(notes=current.notes.map{n->if(n.id==id)n.copy(viewed=maxOf(now(),n.viewed?:Long.MIN_VALUE)) else n})
+        current.copy(notes=current.notes.map{n->if(n.id==id)n.copy(viewed=maxOf(observedAt,n.viewed?:Long.MIN_VALUE)) else n})
     }
     fun toggleChecklist(expected:NotebookSnapshot,id:String,lineIndex:Int):NotebookSnapshot=mutate(expected){current->
         val note=current.notes.firstOrNull{it.id==id}?:throw NotebookChanged()

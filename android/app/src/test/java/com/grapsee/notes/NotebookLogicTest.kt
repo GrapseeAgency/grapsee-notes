@@ -54,8 +54,12 @@ class NotebookLogicTest {
         val visited=book(clock=300).markViewed(rule,a)
         assertEquals(100L,visited.notes.first{it.id==a}.updated)
         assertEquals(300L,visited.notes.first{it.id==a}.viewed!!)
-        assertEquals(listOf(a,b),collectionNotes(visited,"recent").map{it.id})
-        val removed=n.removeAttachment(visited,a,attach.id)
+        assertEquals(listOf(a,b),collectionNotes(visited,"recent",now=300L).map{it.id})
+        val later=300L+8L*24L*60L*60L*1000L
+        assertTrue(collectionNotes(visited,"recent",now=later).isEmpty())
+        val revisited=book(clock=later).markViewed(visited,a)
+        assertEquals(listOf(a),collectionNotes(revisited,"recent",now=later).map{it.id})
+        val removed=n.removeAttachment(revisited,a,attach.id)
         assertTrue(collectionNotes(removed,c.id).isEmpty())
         assertEquals(2,removed.notes.size)
         assertEquals(removed,n.snapshot())
@@ -116,6 +120,68 @@ class NotebookLogicTest {
         val edited=draft.copy(body="- [ ] Buy milk")
         assertTrue(edited.changed)
         assertTrue(edited.valid)
+    }
+
+    @Test fun editorRejectsStaleCatalogEvenWhenNotesHaveNotChanged() {
+        val n=book()
+        n.save(emptyList(),null,"Before","Keep")
+        val original=n.snapshot()
+        val changed=n.createTag(original,"External tag")
+        // The note-list-only equality check cannot detect a stale catalog.
+        assertEquals(original.notes,changed.notes)
+        val bytes=Files.readAllBytes(path)
+        assertThrows(NotebookChanged::class.java){n.saveSnapshot(original,a,"Edited","Text")}
+        assertThrows(NotebookChanged::class.java){n.removeSnapshot(original,a)}
+        assertArrayEquals(bytes,Files.readAllBytes(path))
+        val recovered=n.saveSnapshot(n.snapshot(),a,"Edited","Text")
+        assertEquals("Edited",recovered.notes.single().title)
+        assertEquals(changed.tags,recovered.tags)
+        assertEquals(recovered,n.snapshot())
+    }
+
+    @Test fun conflictCopyCanRetainLiveMetadataAndOriginalNote() {
+        val n=book()
+        val t=n.createTag(n.snapshot(),"Tag")
+        val attachment=NoteAttachment("ref","file.txt","text/plain",4,"content://provider/file")
+        val first=n.saveSnapshot(t,null,"Original","Keep",newTags=listOf(t.tags.single().id),
+            newPinned=true,newAttachments=listOf(attachment))
+        val copied=book(b,200).saveSnapshot(first,null,"Recovered","Draft",
+            newTags=first.notes.single().tags,newPinned=true,newAttachments=listOf(attachment))
+        assertEquals(listOf(a,b),copied.notes.map{it.id})
+        assertEquals(first.notes.single(),copied.notes.first())
+        assertTrue(copied.notes.last().pinned)
+        assertEquals(listOf(attachment),copied.notes.last().attachments)
+        assertEquals(copied,n.snapshot())
+    }
+
+    @Test fun unopenedContextualFolderDraftIsNotDirty() {
+        val blank=Draft(null,"","",folderId="personal")
+        assertFalse(blank.changed)
+        assertFalse(blank.valid)
+        assertTrue(blank.copy(folderId="work").changed)
+        assertTrue(blank.copy(title="New note").valid)
+    }
+
+    @Test fun viewedOrderUsesActualObservedTimestampNotDelayedWriteClock() {
+        val n=book()
+        n.save(emptyList(),null,"A","Body")
+        book(b,110).save(n.snapshot().notes,null,"B","Body")
+        val delayed=book(clock=999)
+        val first=delayed.markViewed(n.snapshot(),a,500)
+        val second=delayed.markViewed(first,b,400)
+        assertEquals(listOf(a,b),collectionNotes(second,"recent").map{it.id})
+        val delayedReplay=delayed.markViewed(second,a,300)
+        assertEquals(500L,delayedReplay.notes.first{it.id==a}.viewed!!)
+        assertEquals(100L,delayedReplay.notes.first{it.id==a}.updated)
+    }
+
+    @Test fun savedPickerQueueRoundTripsMetadataWithoutCopyingFiles() {
+        val item=a to NoteAttachment("id","বই / sample.txt","text/plain",123,"content://provider/doc%3A1")
+        val encoded=encodePendingAttachments(listOf(item))
+        assertEquals(listOf(item),decodePendingAttachments(encoded))
+        assertEquals(listOf(item),decodePendingAttachments(encoded+encoded))
+        assertTrue(decodePendingAttachments(listOf(a,"bad","file","text/plain","-1","content://provider/x")).isEmpty())
+        assertTrue(decodePendingAttachments(listOf(a,"bad","file","text/plain","1","file:///private")).isEmpty())
     }
 
     @Test fun existingV3WithoutNewOptionalFieldsLoadsAndUpgrades(){

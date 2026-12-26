@@ -103,6 +103,24 @@ for theme,ids in spec.items():
     # eliminates the source wall rectangle without altering the central artwork.
     hero=shaped_hero(crop(images['create'],(256,278,669,526)),dark)
     write(theme+'_expand_create_hero',hero)
+    # The Save Folder pair are independent gold botanical ornaments. Estimate
+    # the local olive/navy matte from the two plain crop edges per scanline,
+    # recover the foreground color and alpha, and keep the art independent
+    # of any button border, text, icon, hit target or background.
+    for side,box in [('left',(149,1521,218,1585)),('right',(714,1521,783,1585))]:
+        tile_rgb=np.asarray(crop(images['create'],box).convert('RGB'),dtype=np.float32)
+        hh,ww,_=tile_rgb.shape
+        frac=np.linspace(0,1,ww,dtype=np.float32)[None,:,None]
+        bg_l=np.median(tile_rgb[:,:5,:],axis=1)[:,None,:]
+        bg_r=np.median(tile_rgb[:,-5:,:],axis=1)[:,None,:]
+        matte=bg_l*(1-frac)+bg_r*frac
+        positive=np.maximum(tile_rgb-matte,0)
+        bright=0.45*positive[:,:,0]+0.5*positive[:,:,1]+0.05*positive[:,:,2]
+        alpha=smooth((bright-4)/(47 if dark else 36))
+        # Undo the old matte on fractional edge pixels to avoid a halo.
+        rgb=np.clip((tile_rgb-matte*(1-alpha[:,:,None]))/np.maximum(alpha[:,:,None],0.03),0,255)
+        out=Image.fromarray(np.uint8(np.dstack((rgb,alpha*255))))
+        write(theme+'_expand_save_sprig_'+side,out)
     # Swatches use interior art only; selected checkmark is outside the crop.
     c=images['create']
     coverrect=[(278,1343,352,1423),(440,1311,547,1423),(590,1311,695,1423),(738,1311,842,1423)] if not dark else [(275,1343,350,1422),(437,1312,548,1424),(590,1312,694,1424),(737,1312,844,1424)]
@@ -115,6 +133,12 @@ for theme,ids in spec.items():
         cuts=[('collection',(55,750,229,854)),('collection',(55,902,230,1001)),('collection',(55,1042,230,1142)),('collection',(55,1181,230,1284)),
               ('favorites',(60,766,239,856)),('favorites',(60,981,239,1075)),('favorites',(60,1108,239,1200)),('tags',(83,670,254,770))]
     for i,(key,box) in enumerate(cuts):write(theme+f'_expand_thumb_{i}',tile(images[key],box))
+    # Smart Collections use their own reference illustrations; they are not
+    # arbitrary note-cover thumbnails. Crop strictly inside each rounded
+    # picture so the independent native card draws the border and corners.
+    smart_y=(673,804,933,1064) if dark else (678,807,936,1065)
+    for kind,y in zip(('today','favorites','recent','archived'),smart_y):
+        write(theme+'_expand_smart_'+kind,tile(images['tags'],(94,y,247,y+82)))
     for page,img in images.items():
         # Place approved artwork and untouched atmospheric gradients in a
         # fresh blank scene; no screenshot is copied into an interactive area.
@@ -129,8 +153,22 @@ for theme,ids in spec.items():
                 # full-width upper band; remove the patch-edge discontinuity.
                 top=crop(wall,(0,0,934,440));blend_strip(bg,top,0,0,top=0,bottom=110)
             else:
-                branch=foliage_patch(crop(img,(606,144,934,351)),dark)
-                blend_strip(bg,branch,606,144,top=10,bottom=22,left=24)
+                # Create Folder is calm ivory paper with fine upright frame
+                # lines, not the Home curtain's broad diagonal sunbeams.
+                # Use only the clear middle wall of the accepted Folders art.
+                bg=resize(crop(wall,(0,594,934,1092)),(934,1684))
+                # The original botanical branch reaches the top of the page.
+                # Retain its upper stem; exclude the top OS symbols and the
+                # entire circular help action explicitly before blending.
+                branch=foliage_patch(crop(img,(608,22,934,354)),dark)
+                excluded=Image.new('L',branch.size,255)
+                m=ImageDraw.Draw(excluded)
+                m.rectangle((100,0,325,38),fill=0)
+                m.rectangle((188,36,280,137),fill=0)
+                # Avoid the subtitle's terminal glyph near x608.
+                m.rectangle((0,208,15,245),fill=0)
+                branch.putalpha(Image.fromarray(np.minimum(np.array(branch.getchannel('A')),np.array(excluded.filter(ImageFilter.GaussianBlur(4))))))
+                blend_strip(bg,branch,608,22,top=10,bottom=22,left=18)
             # Only true foliage; color mask rejects the original surrounding
             # paper/night wall, preventing visible rectangular corner patches.
             edge=foliage_patch(crop(img,(0,1415,80,1684)),dark)

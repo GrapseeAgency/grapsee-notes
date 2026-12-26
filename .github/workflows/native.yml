@@ -29,7 +29,7 @@ jobs:
   android:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,7 +54,7 @@ jobs:
           retention-days: 1
       - name: Optional native Android Home evidence
         if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens)
-        timeout-minutes: 28
+        timeout-minutes: 38
         shell: bash
         env:
           ALLOW_EVIDENCE_SDK_INSTALL: ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-android-emulator]')) || (github.event_name == 'workflow_dispatch' && inputs.allow_android_evidence_sdk_install) }}
@@ -153,7 +153,7 @@ jobs:
               adb shell pm clear com.grapsee.notes
               adb shell rm -f "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.png" "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.txt"
               status=0
-              timeout 110 adb shell am instrument -w -e notesRoute "$page" -e class 'com.grapsee.notes.ExpandedNotesJourneyTest#independentReferenceEntry' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$EVIDENCE/$theme/entry/$page-test.txt" || status=$?
+              timeout 220 adb shell am instrument -w -e notesRoute "$page" -e class 'com.grapsee.notes.ExpandedNotesJourneyTest#independentReferenceEntry' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$EVIDENCE/$theme/entry/$page-test.txt" || status=$?
               if [ "$status" -ne 0 ] || ! grep -F 'OK (1 test)' "$EVIDENCE/$theme/entry/$page-test.txt"; then entry_failed=1; fi
               adb pull "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.png" "$EVIDENCE/$theme/entry/$page.png" || entry_failed=1
               adb pull "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.txt" "$EVIDENCE/$theme/entry/$page.txt" || entry_failed=1
@@ -276,6 +276,14 @@ jobs:
             fi
             adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-folders-tall.png "$EVIDENCE/$theme/notes-folders-tall.png"
             adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-folders-tall.txt "$EVIDENCE/$theme/notes-folders-tall.txt"
+            # Real file picker + persisted grant + original-file survival, with
+            # a separate stable attachment-populated frame in each theme.
+            adb shell pm clear com.grapsee.notes
+            test_status=0
+            timeout 180 adb shell am instrument -w -e class 'com.grapsee.notes.ExpandedNotesJourneyTest#nativeAttachmentSelectionAndUnlink' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$EVIDENCE/$theme/notes-attachment-journey.txt" || test_status=$?
+            if [ "$test_status" -ne 0 ] || ! grep -F 'OK (1 test)' "$EVIDENCE/$theme/notes-attachment-journey.txt"; then entry_failed=1; fi
+            adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-attachment-detail.png "$EVIDENCE/$theme/notes-attachment-detail.png" || entry_failed=1
+            adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-attachment-detail.txt "$EVIDENCE/$theme/notes-attachment-detail.txt" || entry_failed=1
           done
           # Persist an exact receipt for the native Home and Folders screenshot bytes before the separate journey.
           python3 - <<'PY_RECEIPT'
@@ -290,8 +298,8 @@ jobs:
                     "apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(), "screens":[]}
           for theme in ("light","dark"):
               for state in ("empty","populated","reference-populated","folders-reference","folders-tall",
-                            "expanded-create-folder","expanded-search","expanded-tags","expanded-collection","expanded-favorites","expanded-detail"):
-                  file_name = "notes-"+state+".png" if state.startswith(("folders-","expanded-")) else "notes-home-"+state+".png"
+                            "expanded-create-folder","expanded-search","expanded-tags","expanded-collection","expanded-favorites","expanded-detail","attachment-detail"):
+                  file_name = "notes-"+state+".png" if state.startswith(("folders-","expanded-","attachment-")) else "notes-home-"+state+".png"
                   matches = list((root/theme).rglob(file_name))
                   assert len(matches)==1, (theme,state,matches)
                   f=matches[0]; b=f.read_bytes(); assert b[:8]==b"\x89PNG\r\n\x1a\n"
@@ -306,8 +314,8 @@ jobs:
           timeout 180 adb shell am instrument -w -e class 'com.grapsee.notes.NotesJourneyTest#duplicateTitleSearchKeepsQueryAndProtectsMatchingDraft' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-journey.txt"
           grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-journey.txt"
           adb shell pm clear com.grapsee.notes
-          timeout 180 adb shell am instrument -w -e class 'com.grapsee.notes.ExpandedNotesJourneyTest#nativeAttachmentSelectionAndUnlink' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-attachment-journey.txt"
-          grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-attachment-journey.txt"
+          timeout 180 adb shell am instrument -w -e class 'com.grapsee.notes.ExpandedNotesJourneyTest#nativeArchiveRestoreAndDeleteFromDetail' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-detail-lifecycle.txt"
+          grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-detail-lifecycle.txt"
           adb shell pm clear com.grapsee.notes
           timeout 180 adb shell am instrument -w -e class 'com.grapsee.notes.NotesJourneyTest#createFindEditDiscardAndDeleteSyntheticNote' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-editor-journey.txt"
           grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-editor-journey.txt"
@@ -325,7 +333,7 @@ jobs:
   ios:
     if: github.event.repository.private == false && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-android-evidence-only]'))
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -338,7 +346,7 @@ jobs:
         run: xcodebuild -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
       - name: Optional native iPhone Home evidence
         if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens)
-        timeout-minutes: 28
+        timeout-minutes: 38
         working-directory: ios
         shell: bash
         run: |
@@ -354,28 +362,51 @@ jobs:
             xcrun simctl boot "$UDID"
             xcrun simctl bootstatus "$UDID" -b
             xcrun simctl ui "$UDID" appearance "$theme"
-            args=()
-            for method in testEntry01Search testEntry02Tags testEntry03Collection testEntry04Favorites testEntry05Detail testEntry06CreateFolder testEntry07More; do
-              args+=("-only-testing:GrapseeNotesUITests/NotesJourneyUITests/$method")
+            # Each route starts with an empty app sandbox, not records left
+            # by another XCTest case. Keep separate named route receipts.
+            for entry in search:testEntry01Search tags:testEntry02Tags collection:testEntry03Collection favorites:testEntry04Favorites detail:testEntry05Detail create-folder:testEntry06CreateFolder more:testEntry07More; do
+              page="${entry%%:*}"
+              method="${entry#*:}"
+              xcrun simctl uninstall "$UDID" com.grapsee.notes || true
+              folder="$RUNNER_TEMP/notes-ios-evidence/entry/$theme/$page"
+              mkdir -p "$folder"
+              status=0
+              xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/NotesJourneyUITests/$method" -resultBundlePath "$RUNNER_TEMP/entry-$theme-$page.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
+              xcrun xcresulttool export attachments --path "$RUNNER_TEMP/entry-$theme-$page.xcresult" --output-path "$folder" || entry_failed=1
+              if [ "$status" -ne 0 ]; then entry_failed=1; fi
+              printf '%s\n' "$status" > "$folder/status.txt"
             done
-            mkdir -p "$RUNNER_TEMP/notes-ios-evidence/entry/$theme"
-            status=0
-            xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO "${args[@]}" -resultBundlePath "$RUNNER_TEMP/entry-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
-            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/entry-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/entry/$theme" || entry_failed=1
-            if [ "$status" -ne 0 ]; then entry_failed=1; fi
-            printf '%s\n' "$status" > "$RUNNER_TEMP/notes-ios-evidence/entry/$theme/status.txt"
             xcrun simctl shutdown "$UDID"
             xcrun simctl delete "$UDID"
             trap - EXIT
           done
-          python3 - <<'PY_IOS_ENTRY_RECEIPT'
-          import hashlib,json,os,pathlib
+          python3 - <<'PY_IOS_ENTRY_RECEIPT' || entry_failed=1
+          import hashlib,json,os,pathlib,struct,sys
           root=pathlib.Path(os.environ["RUNNER_TEMP"])/"notes-ios-evidence"
-          result={"commit":os.environ["GITHUB_SHA"],"run":os.environ["GITHUB_RUN_ID"],"files":[]}
+          result={"commit":os.environ["GITHUB_SHA"],"run":os.environ["GITHUB_RUN_ID"],"routes":[],"files":[]}
           for theme in ("light","dark"):
-              for f in sorted((root/"entry"/theme).rglob("*")):
+              theme_folder=root/"entry"/theme
+              for page in ("search","tags","collection","favorites","detail","create-folder","more"):
+                  folder=theme_folder/page
+                  manifest=folder/"manifest.json"
+                  attachments=[a for group in (json.loads(manifest.read_text()) if manifest.exists() else []) for a in group.get("attachments",[])]
+                  status=folder/"status.txt"
+                  row={"theme":theme,"route":page,"test_passed":status.exists() and status.read_text().strip()=="0","captured":False}
+                  base="notes-entry-"+page
+                  def artifact(name,suffix):
+                      matches=[folder/a["exportedFileName"] for a in attachments if a.get("suggestedHumanReadableName","").startswith(name+"_") and a.get("exportedFileName","").endswith(suffix)]
+                      return matches[0] if len(matches)==1 and matches[0].is_file() else None
+                  png=artifact(base,".png");txt=artifact(base+"-hierarchy",".txt")
+                  if png and txt:
+                      data=png.read_bytes(); labels=txt.read_text()
+                      if data[:8]==b"\x89PNG\r\n\x1a\n" and "route="+page in labels:
+                          w,h=struct.unpack(">II",data[16:24])
+                          row.update(captured=True,width=w,height=h,path=str(png.relative_to(root)),sha256=hashlib.sha256(data).hexdigest(),hierarchy_sha256=hashlib.sha256(txt.read_bytes()).hexdigest())
+                  result["routes"].append(row)
+              for f in sorted(theme_folder.rglob("*")):
                   if f.is_file():result["files"].append({"theme":theme,"path":str(f.relative_to(root)),"sha256":hashlib.sha256(f.read_bytes()).hexdigest()})
           (root/"entry-capture-receipt.json").write_text(json.dumps(result,indent=2)+"\n")
+          sys.exit(0 if all(row["captured"] and row["test_passed"] for row in result["routes"]) else 1)
           PY_IOS_ENTRY_RECEIPT
           for theme in light dark; do
             UDID="$(xcrun simctl create "Notes disposable $theme" "$DEVICE_TYPE" "$RUNTIME")"
@@ -383,19 +414,26 @@ jobs:
             xcrun simctl boot "$UDID"
             xcrun simctl bootstatus "$UDID" -b
             xcrun simctl ui "$UDID" appearance "$theme"
+            # Verify the accepted Home appearance without interfering with the
+            # fresh empty-library test or the expanded-route fixtures.
+            status=0
+            xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testHomeReferenceLayout -resultBundlePath "$RUNNER_TEMP/home-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/home-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/$theme/home" || entry_failed=1
+            if [ "$status" -ne 0 ]; then entry_failed=1; fi
+            xcrun simctl uninstall "$UDID" com.grapsee.notes || true
             status=0
             xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testFoldersReferenceAndPersistence -resultBundlePath "$RUNNER_TEMP/notes-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
-            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/notes-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/$theme"
-            test "$status" -eq 0
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/notes-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/$theme/folders" || entry_failed=1
+            if [ "$status" -ne 0 ]; then entry_failed=1; fi
             # The expanded journey starts without records left from the Folders test.
             xcrun simctl uninstall "$UDID" com.grapsee.notes || true
             status=0
-            xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSixExpandedReferenceRoutes -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSearchAndDirtyEditorReturn -resultBundlePath "$RUNNER_TEMP/expanded-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
-            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/expanded-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/$theme/expanded"
+            xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSixExpandedReferenceRoutes -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSearchAndDirtyEditorReturn -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testDetailArchiveRestoreAndDelete -resultBundlePath "$RUNNER_TEMP/expanded-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/expanded-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/$theme/expanded" || entry_failed=1
             xcrun simctl shutdown "$UDID"
             xcrun simctl delete "$UDID"
             trap - EXIT
-            test "$status" -eq 0
+            if [ "$status" -ne 0 ]; then entry_failed=1; fi
           done
           python3 - <<'PY_IOS_RECEIPT'
           import hashlib, json, os, pathlib

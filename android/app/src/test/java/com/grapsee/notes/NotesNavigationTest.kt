@@ -59,6 +59,16 @@ class NotesNavigationTest {
         assertTrue(direct.stack.isEmpty())
     }
 
+    @Test fun nestedFolderLibraryRestoresAndReturnsToMore() {
+        val stack=listOf(ExpandedDestination.More,ExpandedDestination.FolderLibrary,ExpandedDestination.Folder("work"))
+        assertEquals(stack,stack.mapNotNull{ExpandedDestination.restoreValue(it.saveValue())})
+        assertEquals(ExpandedDestination.FolderLibrary,stack.dropLast(1).last())
+        assertEquals(ExpandedDestination.More,stack.dropLast(2).last())
+        val root=selectNotesRoot("folders",NotesDestination.Home,stack,setOf("work"))!!
+        assertEquals(NotesDestination.Folders,root.base)
+        assertTrue(root.stack.isEmpty())
+    }
+
     @Test fun referenceArtworkKeepsExactRegistration() {
         assertArrayEquals(intArrayOf(0,330,1180,1480,1684),folderSceneBands(934,1684))
     }
@@ -75,4 +85,32 @@ class NotesNavigationTest {
         val compact=folderSceneBands(720,400)
         assertTrue((0..3).all {compact[it]<=compact[it+1]})
     }
+
+    @Test fun repeatedSearchAndFolderRoutesHaveIndependentSavedPageState() {
+        val stack=listOf(ExpandedDestination.Search,ExpandedDestination.Collection("today"),
+            ExpandedDestination.Search,ExpandedDestination.Folder("personal"))
+        val keys=expandedPageStateKeys(NotesDestination.Home,stack)
+        assertEquals(4,keys.toSet().size)
+        assertEquals(keys.take(2),expandedPageStateKeys(NotesDestination.Home,stack.take(2)))
+        assertNotEquals(keys.first(),expandedPageStateKeys(NotesDestination.Folders,stack.take(1)).single())
+    }
+    @Test fun queuedSearchThenClearAndNewSearchRetainsUserOrdering() {
+        var queue=enqueueSearchHistory(emptyList(),SearchHistoryWrite.Record("First"))
+        queue=enqueueSearchHistory(queue,SearchHistoryWrite.Record("FIRST"))
+        assertEquals(listOf(SearchHistoryWrite.Record("First")),queue)
+        queue=enqueueSearchHistory(queue,SearchHistoryWrite.Record("Second"))
+        assertEquals(2,queue.size)
+        queue=enqueueSearchHistory(queue,SearchHistoryWrite.Clear)
+        queue=enqueueSearchHistory(queue,SearchHistoryWrite.Record("Third"))
+        assertEquals(listOf(SearchHistoryWrite.Clear,SearchHistoryWrite.Record("Third")),queue)
+    }
+
+    @Test fun externalBaseFolderRecoveryRetainsIndependentSearchQueries() {
+        val stack=listOf(ExpandedDestination.Search,ExpandedDestination.Collection("today"),ExpandedDestination.Search)
+        val oldKeys=expandedPageStateKeys(NotesDestination.Folder("removed"),stack)
+        val newKeys=expandedPageStateKeys(NotesDestination.Folders,stack)
+        val old=mapOf(oldKeys[0] to "outer",oldKeys[2] to "inner","popped" to "discard")
+        assertEquals(mapOf(newKeys[0] to "outer",newKeys[2] to "inner"),rebaseSearchQueries(oldKeys,newKeys,old))
+    }
+
 }
