@@ -226,6 +226,7 @@ struct NotesHome: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1.0
     @State private var recentVisibleStack = 0
+    @SceneStorage("notes.home.showAllRecent") private var recentExpanded=false
 
     private var palette: NotesPalette { NotesPalette(dark: scheme == .dark) }
 
@@ -243,13 +244,14 @@ struct NotesHome: View {
                         let archUnits: CGFloat = palette.dark ? 325 : 315
                         let minimumLastHeight = dynamicType.isAccessibilitySize
                             ? (2 * archUnits * textScale + 142) * scale : 392 * scale
+                        ScrollViewReader{homeReader in
                         ScrollView {
                             HomeFlowLayout(width: width, targetHeight: target,
                                            minimumLastHeight: minimumLastHeight, dark: palette.dark) {
                                 header(scale, topInset)
                                 composer(scale)
                                 recentHeading(scale)
-                                recentRows(scale)
+                                recentRows(scale,homeReader:homeReader).id("home-recent-anchor")
                                 quickHeading(scale)
                                 quickCards(scale, minimumLastHeight)
                             }
@@ -261,6 +263,7 @@ struct NotesHome: View {
                             .frame(maxWidth: .infinity)
                         }
                         .scrollIndicators(.hidden)
+                        }
                     }
                     bottomBar(scale)
                         .padding(.top, 3 * scale)
@@ -540,17 +543,58 @@ struct NotesHome: View {
         .accessibilityHidden(true)
     }
 
-    @ViewBuilder private func recentRows(_ scale: CGFloat) -> some View {
+    @ViewBuilder private func recentRows(_ scale: CGFloat,homeReader:ScrollViewProxy) -> some View {
         let recent=Array(notes.prefix(8))
         if recent.count<=3{recentPage(recent,offset:0,scale:scale)}
-        else{
-            recentStrip(recent,scale:scale)
+        else if recentExpanded{
+            VStack(spacing:6*scale){
+                HStack{
+                    Text("All \(recent.count) recent notes")
+                        .font(.system(size:max(13,24*scale),weight:.medium)).foregroundStyle(palette.title).accessibilityIdentifier("home-recent-all-count")
+                    Spacer(minLength:4)
+                    recentModeButton(expanded:true,count:recent.count,id:"home-recent-collapse-top"){
+                        changeRecentMode(false,reader:homeReader)
+                    }
+                }.padding(.leading,89*scale).padding(.trailing,77*scale)
+                recentPage(recent,offset:0,scale:scale)
+                recentModeButton(expanded:true,count:recent.count,id:"home-recent-collapse-bottom"){
+                    changeRecentMode(false,reader:homeReader)
+                }
+            }
+        }else{
+            recentStrip(recent,scale:scale,homeReader:homeReader)
         }
+    }
+
+    private func changeRecentMode(_ expanded:Bool,reader:ScrollViewProxy){
+        recentVisibleStack=0
+        recentExpanded=expanded
+        // The same Home vertical viewport brings the section start back
+        // into view even when the user collapses from the eighth real card.
+        DispatchQueue.main.async{
+            withAnimation(reduceMotion ? nil:.easeInOut(duration:0.24)){
+                reader.scrollTo("home-recent-anchor",anchor:.top)
+            }
+        }
+    }
+
+    private func recentModeButton(expanded:Bool,count:Int,id:String,action:@escaping ()->Void)->some View{
+        Button(action:action){
+            HStack(spacing:5){
+                Image(systemName:expanded ? "arrow.left.and.right":"list.bullet").font(.system(size:15,weight:.medium))
+                Text(expanded ? "Collapse":"Show all \(count) notes").font(.system(size:13,weight:.medium))
+                    .fixedSize(horizontal:false,vertical:true)
+            }.foregroundStyle(palette.title)
+                .padding(.horizontal,9).padding(.vertical,5)
+                .background(Capsule().fill(palette.surface.opacity(0.88)))
+                .overlay(Capsule().stroke(palette.outline,lineWidth:0.8))
+                .frame(minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(expanded ? "Collapse to swipe view":"Show all \(count) notes").accessibilityIdentifier(id)
     }
 
     // Actual continuous scrolling and next-card peek. No page-snap or
     // unmarked gesture hides the rest of the owner's recent notes.
-    private func recentStrip(_ recent:[Note],scale:CGFloat)->some View{
+    private func recentStrip(_ recent:[Note],scale:CGFloat,homeReader:ScrollViewProxy)->some View{
         let stacks=(recent.count+2)/3
         let current=min(max(0,recentVisibleStack),stacks-1)
         return ScrollViewReader{reader in
@@ -602,7 +646,9 @@ struct NotesHome: View {
                         Text("\(current*3+1)–\(min(recent.count,current*3+3)) of \(recent.count)")
                             .font(.system(size:max(13,22*scale),weight:.medium))
                             .accessibilityIdentifier("home-recent-range")
-                        Text("Swipe to browse notes").font(.system(size:max(11,18*scale)))
+                        recentModeButton(expanded:false,count:recent.count,id:"home-recent-show-all"){
+                            changeRecentMode(true,reader:homeReader)
+                        }
                     }.foregroundStyle(palette.title).multilineTextAlignment(.center)
                     Spacer(minLength:4)
                     recentScrollArrow(next:true,enabled:current<stacks-1,identifier:"home-recent-next"){
@@ -1242,16 +1288,26 @@ struct NotesFoldersView: View {
     }
 
     private func detailRows(_ folder:NoteFolder,_ s:CGFloat) -> some View {
-        let matching=notes.filter { $0.folderId==folder.id &&
-            (query.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(query) || $0.body.localizedCaseInsensitiveContains(query)) }
-        let rows=detailSorted ? matching.sorted {$0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending} : matching.sorted {$0.updatedAt > $1.updatedAt}
+        let term=Data(query.trimmingCharacters(in:.whitespacesAndNewlines).lowercased().precomposedStringWithCanonicalMapping.utf8)
+        func matches(_ value:String)->Bool{term.isEmpty||Data(value.lowercased().precomposedStringWithCanonicalMapping.utf8).range(of:term) != nil}
+        let matching=notes.filter { $0.folderId==folder.id && !$0.archived && (matches($0.displayTitle)||matches(searchableNoteText($0))) }
+        let rows=detailSorted ? matching.sorted{
+            let order=$0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle)
+            return order == .orderedSame ? $0.id.uuidString<$1.id.uuidString : order == .orderedAscending
+        } : matching.sorted{$0.updatedAt==$1.updatedAt ? $0.id.uuidString<$1.id.uuidString : $0.updatedAt>$1.updatedAt}
         return VStack(alignment:.leading,spacing:12) {
             if rows.isEmpty { Text(query.isEmpty ? "No notes in this folder yet." : "No matching notes.").font(font(26,s)) }
             ForEach(rows) { note in
                 Button {folderSearchFocused=false;open(note)} label: {
-                    VStack(alignment:.leading) {
-                        Text(note.displayTitle).font(font(34,s,serif:true))
-                        Text(note.body).font(font(24,s)).lineLimit(2)
+                    HStack(alignment:.center,spacing:10){
+                        if note.customCover != nil || note.artworkIndex != nil{
+                            NotesCoverArtwork(custom:note.customCover,asset:p.prefix+"expand_thumb_"+String(note.artworkIndex ?? 0))
+                                .frame(width:158*s,height:97*s).clipShape(RoundedRectangle(cornerRadius:15*s)).accessibilityHidden(true)
+                        }
+                        VStack(alignment:.leading){
+                            Text(note.displayTitle).font(font(34,s,serif:true))
+                            Text(visibleNoteBody(note)).font(font(24,s)).lineLimit(2)
+                        }.frame(maxWidth:.infinity,alignment:.leading)
                     }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
                 }
             }

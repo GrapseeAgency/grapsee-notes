@@ -84,4 +84,37 @@ class NoteChooserCompletenessJourneyTest {
         tap("editor-template-use")
         draftMatches{it.title==selected.noteTitle&&it.body==selected.body&&it.checklist==selected.checklist&&it.runs==selected.runs}
     }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun nativeManualRgbColorMixerChangesActualDraftAndSecondaryIconsWork(){
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("note-editor")
+        tap("editor-more");tap("editor-theme");waitTag("note-theme-chooser")
+        screen.onNodeWithTag("chooser-action-icon-editor-theme-cancel",useUnmergedTree=true).assertIsDisplayed()
+        choose("editor-paper-adjust-color")
+        fun channel(tag:String,value:Float){
+            reveal(tag)
+            screen.onNodeWithTag(tag).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress){set->
+                check(set(value)){"Native slider rejected accessible progress"}
+            }
+        }
+        channel("editor-paper-rgb-red",42f)
+        channel("editor-paper-rgb-green",128f)
+        channel("editor-paper-rgb-blue",200f)
+        reveal("editor-paper-hex")
+        screen.onNodeWithTag("editor-paper-hex").assertTextContains("#2A80C8")
+        choose("editor-pen-adjust-color")
+        channel("editor-pen-rgb-red",15f)
+        channel("editor-pen-rgb-green",30f)
+        channel("editor-pen-rgb-blue",45f)
+        reveal("editor-pen-hex")
+        screen.onNodeWithTag("editor-pen-hex").assertTextContains("#0F1E2D")
+        tap("editor-theme-apply")
+        draftMatches{it.paperColor=="#2A80C8"&&it.penColor=="#0F1E2D"}
+        tap("editor-more");tap("editor-theme");waitTag("note-theme-chooser")
+        reveal("editor-paper-hex")
+        screen.onNodeWithTag("editor-paper-hex").assertTextContains("#2A80C8")
+        tap("editor-theme-cancel")
+        draftMatches{it.paperColor=="#2A80C8"&&it.penColor=="#0F1E2D"}
+    }
 }

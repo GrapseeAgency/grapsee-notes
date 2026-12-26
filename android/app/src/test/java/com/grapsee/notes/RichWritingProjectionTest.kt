@@ -9,6 +9,39 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RichWritingProjectionTest {
+    @Test fun actualChecklistActionTargetCannotRetargetAfterARealStructuralEdit(){
+        val original="- [ ] First\n- [ ] Second"
+        val target=ChecklistActionTarget(original,1)
+        assertTrue(target.stillMatches(original))
+        assertFalse(target.stillMatches("- [ ] First\n- [ ] New task\n- [ ] Second"))
+        assertFalse(target.stillMatches("- [ ] First\n- [ ] Changed"))
+        assertFalse(ChecklistActionTarget("- [ ] ",0).stillMatches("- [ ] "))
+    }
+    @Test fun adaptiveSaveFaceKeepsWideShortArtAndAnIndependentRealHitArea(){
+        val normal=editorSaveGeometry(411f,34f,18f)
+        assertEquals(411f*214f/934f,normal.width,.01f)
+        assertEquals(411f*74f/934f,normal.height,.01f)
+        assertTrue(normal.showLabel)
+        assertTrue(normal.hitHeight>=48f&&normal.hitHeight>normal.height)
+        val enlarged=editorSaveGeometry(330f,70f,35f)
+        assertTrue(enlarged.showLabel)
+        assertTrue(enlarged.width>=70f+18f+5f+14f)
+        assertTrue(enlarged.width/enlarged.height>=2.199f)
+        val giant=editorSaveGeometry(250f,180f,65f)
+        assertFalse(giant.showLabel)
+        assertTrue(giant.hitHeight>=48f)
+        assertTrue(giant.width/giant.height>=2.2f)
+    }
+    @Test fun selectionMarkCoverageDistinguishesRealAppliedMixedAndUnstyledRanges(){
+        val marks=listOf(RichRun(0,3,"bold","true"),RichRun(3,5,"bold","true"),RichRun(7,9,"bold","true"),RichRun(0,9,"italic","true"))
+        assertEquals(WriterMarkCoverage.All,writerMarkCoverage(marks,5,0,"bold"))
+        assertEquals(WriterMarkCoverage.Mixed,writerMarkCoverage(marks,0,9,"bold"))
+        assertEquals(WriterMarkCoverage.None,writerMarkCoverage(marks,5,7,"bold"))
+        assertEquals(WriterMarkCoverage.All,writerMarkCoverage(marks,0,9,"italic"))
+        assertEquals(WriterMarkCoverage.None,writerMarkCoverage(marks,4,4,"bold"))
+        assertEquals(WriterMarkCoverage.None,writerMarkCoverage(marks,0,9,"underline"))
+    }
+
     @Test fun structuralNativeTurnAcceptsOneReturnAndRejectsOldFieldReplays(){
         val first=NativeStructuralInputGate()
         assertFalse(first.claim(false)) // closed input connection

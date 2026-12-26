@@ -147,3 +147,95 @@ gate requiring a real supplied synthetic image in Files; open/cancel and
 all-sixty catalog native tests do not imply successful file selection.
 No native correction runtime, fresh screenshots, physical-device performance,
 public publication or new APK is claimed until actually verified separately.
+
+## Final-warning development and independent acceptance gate
+
+After the source-only publication of tree
+`a4e58768d98d0b62ec055f7436fb5244dc8c5beb`, the five specialist
+workstreams reviewed the entire requested interaction set again. This
+pass is real implementation work, not a new package or a pixel-perfect
+claim.
+
+* **Save and primary actions.** The actual native Save target keeps a
+  short, wider visual plate and an independent native hit area. The
+  editor measures the label and gives it breathing room; at extreme
+  accessible type sizes an icon-only fallback retains the accessible
+  Save label. The blank validation explicitly offers title focus,
+  a genuine custom photograph, or Save Draft. Only an actual imported
+  valid image is itself note content; an automatic or preset cover
+  alone cannot create a fabricated blank note. Undo/Redo clears obsolete
+  validation, and a rejected title edit cannot become phantom local
+  text. Folder/Tag/Collection submissions now freeze their exact
+  displayed payload and editor controls until confirmed local storage,
+  retain the form on failure, and do not report success for a mismatched
+  or stale result. Primary and destructive dialog controls use
+  recognizable icons, compact faces and accessible targets.
+* **Visible real recent notes.** When more than three actual recent
+  notes exist, Home offers an explicit Show all eight notes mode in
+  addition to its continuous horizontal strip, next-card hint, count
+  and arrow. Expand to an ordinary vertically scrollable list of the
+  exact latest up-to-eight real notes, then collapse to the existing
+  approved Home shape. Back from a selected note restores the mode
+  and scroll anchor. Native tests create nine notes, genuinely swipe,
+  expand and touch actual fifth, sixth and eighth note rows, then
+  collapse. Neither fixture labels nor duplicate records are injected
+  into production data.
+* **Manual personalization and all twenty choices.** The existing exact
+  twenty cover artwork pairs, twenty note theme palettes and twenty
+  separate editable templates remain. Actual manual color mixing has
+  independent RGB sliders and live hex/swatch previews, with deliberate
+  Apply/Cancel and low-contrast guidance. Staged cover mode and tiny
+  monotonic successful-import revision survive recreation without
+  saving raw image bytes in platform saved-state. Preset selection
+  cannot be overwritten by a stale imported image. A truly chosen
+  photograph can become an Untitled Note; the copied private image
+  survives removing the external fixture. Folder rows, alongside Home,
+  Search, Collection, Favorites, editor and Detail, now display actual
+  saved preset/custom covers. Default folder presentation is preserved.
+  Folder search uses displayed note writing rather than storage syntax,
+  with truthful empty results and normalized literal matching.
+* **Recognizable interactive overlays and writing.** More/add,
+  cover/theme/template and manual color actions, existing management
+  and confirmation dialogs have meaningful actual native glyphs and
+  selected state; compact adaptive buttons retain accessible hit areas.
+  Text selection reports actual applied/mixed/unapplied inline spans.
+  Checklist move/remove gestures capture the displayed body and row,
+  rejecting stale targets instead of modifying another task. Metadata
+  controls are actual selected folder and tag controls. iPhone commits
+  marked text before deliberate Save/More; full template preview shows
+  actual editable starter content adjacent to Apply. The 268 shared
+  formatting entries, actual custom text colors, optional enlarged
+  Unicode opening word, contextual URL/media actions and approved
+  caret remain.
+* **Responsiveness and data integrity.** iPhone startup, reload,
+  mark-viewed, delete, attachment/checkpoint and expanded metadata
+  transactions now use the existing serialized off-main store,
+  preventing synchronous notebook JSON writes in button actions.
+  Expanded actions freeze the exact displayed Note, task body, tag,
+  collection or attachment, merge only unrelated metadata, expose
+  busy/failure, and navigate after a successful transaction. The
+  cached immutable validated PNG avoids decoding base64 and scanning
+  actual bytes repeatedly on every edit/render. A host-only comparison
+  of thirty Apply validations of the same real 784,661-byte PNG
+  measured 1445.95 ms before and 0.002936 ms after caching (initial
+  validation about 15.96 ms). This is not a physical-device latency or
+  frame-rate measurement.
+
+The exact final Android subtree is independently being source-compiled
+in both Debug and Release, with JVM regressions and all 28 native test
+methods compiled. The preceding identical-scope source gate passed
+149/149 Debug and 149/149 Release tests. Swift core on the final core
+and test trees passed 67/67; all Swift application/UI test source parsed
+locally. Catalog and command parity checks reject tampered values and
+confirm original assets/official SVG preserved. The receipt validator
+was upgraded to require the actual expanded recent view, selected/mixed
+format panel, manual RGB mixer and iPhone reachable Save/More/full
+template preview evidence when a new native run is authorized.
+
+Actual fresh native interactions, full Apple SDK type-check, and
+physical-device performance are still unverified. Native release
+instrumentation requires expressly authorized execution of the
+previously prepared optimized non-debuggable runner-only test mode.
+No new release or debug APK was packaged, signed, published or hosted
+during this source-only pass. The final warning remains an acceptance
+gate, not a claim that visual or logical accuracy is 100%.

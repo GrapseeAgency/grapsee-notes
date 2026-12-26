@@ -43,6 +43,11 @@ AUDITS_V4 = AUDITS_V3 + (
     "nativeCustomCoverSelectionCancelApplyPersist",
     "nativeAllTwentyCoversThemesAndTemplateIconsAreReachable",
 )
+AUDITS_V5=AUDITS_V4+(
+    "nativeSelectionToolbarReportsActualAppliedMixedAndUnstyledText",
+    "nativeUndoRestoresActualTitleAndClearsObsoleteBlankSaveFeedback",
+    "nativeManualRgbColorMixerChangesActualDraftAndSecondaryIconsWork",
+)
 PERSONALIZATION_FRAMES={
     "nativeCoverThemeCustomPenOpeningLeadAndReopen":("native-personalized-writing","native-personalized-detail"),
     "nativeTemplatesAreEditableAndReplacementRequiresExplicitConfirmation":("native-template-checklist",),
@@ -54,6 +59,9 @@ PERSONALIZATION_FRAMES_V4={**PERSONALIZATION_FRAMES,
     "nativeChecklistSaveUsesSameWideHitTargetAndActualBlankValidation":("native-save-blank-checklist",),
     "nativeMoreAndInsertExposeRealPersonalizationIconsAndRoutes":("native-editor-more-icons","native-add-personalization-icons"),
     "nativeCustomCoverSelectionCancelApplyPersist":("native-custom-cover-preview","native-custom-cover-home","native-custom-cover-detail"),
+}
+PERSONALIZATION_FRAMES_V5={**PERSONALIZATION_FRAMES_V4,
+    "nativeEightRecentNotesAndActualHorizontalReturn":PERSONALIZATION_FRAMES_V4["nativeEightRecentNotesAndActualHorizontalReturn"]+("native-recent-all-expanded","native-recent-all-bottom"),
 }
 
 def frame_times(path):
@@ -111,7 +119,7 @@ def audit_receipts(root,commit=None):
         identity["build_variant"]=variant
         if variant not in ("debug","release") or editor.get("build_variant")!=variant:errors.append("Invalid or mismatched actual APK build variant")
         if variant=="release" and not (root/"release-binary-verification.txt").is_file():errors.append("Missing optimized native release signature/manifest proof")
-    frame_contract=PERSONALIZATION_FRAMES_V4 if version>=4 else PERSONALIZATION_FRAMES
+    frame_contract=PERSONALIZATION_FRAMES_V5 if version>=5 else PERSONALIZATION_FRAMES_V4 if version>=4 else PERSONALIZATION_FRAMES
     for key,length in (("commit",40),("apk_sha256",64)):
         if not re.fullmatch(f"[0-9a-f]{{{length}}}",str(identity[key])):errors.append("Invalid "+key)
     if not identity["run"]:errors.append("Missing run ID")
@@ -161,7 +169,7 @@ def audit_receipts(root,commit=None):
         if missing:errors.append(f"Missing {kind} receipts: {sorted(missing)}")
         return {"total":len(items),"failed":sorted(failures),"passed":sum(x.get("test_passed") is True for x in items)}
     route_result=review(routes["routes"],"route",ROUTES,ROUTES)
-    audit_names=AUDITS_V4 if version>=4 else AUDITS_V3 if version>=3 else AUDITS_V2 if version>=2 else AUDITS
+    audit_names=AUDITS_V5 if version>=5 else AUDITS_V4 if version>=4 else AUDITS_V3 if version>=3 else AUDITS_V2 if version>=2 else AUDITS
     editor_result=review(editor["audits"],"test",audit_names,audit_names)
     anr=[]
     for path in sorted(root.glob("**/*lastanr.txt")):

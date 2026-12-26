@@ -252,8 +252,9 @@ class Notebook(
             val body = row.get("body") as? String ?: throw InvalidNotebook()
             val stamp = row.get("updatedAt")
             val time = when (stamp) { is Long -> stamp; is Int -> stamp.toLong(); else -> throw InvalidNotebook() }
+            val cover=readCustomCover(row)
             if (UUID.fromString(id).toString() != id || !seen.add(id) ||
-                (title.isBlank() && body.isBlank() && (!hasCatalog || row.objects("attachments").isEmpty()))) throw InvalidNotebook()
+                (title.isBlank() && body.isBlank() && (!hasCatalog || row.objects("attachments").isEmpty()) && cover==null)) throw InvalidNotebook()
             val folder = if (version == 1 || row.isNull("folderId")) null else
                 row.get("folderId") as? String ?: throw InvalidNotebook()
             if (folder != null && folders.none { it.id == folder }) throw InvalidNotebook()
@@ -268,7 +269,7 @@ class Notebook(
                 if(row.isNull("legacyTextSource"))null else row.string("legacyTextSource"),
                 if(row.isNull("themeIndex"))null else row.integer("themeIndex"),
                 if(row.isNull("paperColor"))null else row.string("paperColor"),
-                if(row.isNull("penColor"))null else row.string("penColor"),readCustomCover(row))
+                if(row.isNull("penColor"))null else row.string("penColor"),cover)
             else Note(id, title, body, time, folder)
         }
         val snapshot=if(hasCatalog) NotebookSnapshot(notes,folders,

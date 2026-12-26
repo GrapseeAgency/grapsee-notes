@@ -2,6 +2,7 @@ package com.grapsee.notes
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -18,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -320,6 +322,30 @@ private fun ExpOverlayAction(s:ExpandedStyle,label:String,glyph:ExpandedGlyph,mo
     }
 }
 @Composable
+private fun ExpDropdown(s:ExpandedStyle,expanded:Boolean,onDismiss:()->Unit,content:@Composable ColumnScope.()->Unit){
+    DropdownMenu(expanded,onDismiss,shape=RoundedCornerShape(18.dp),containerColor=s.bg,
+        tonalElevation=0.dp,shadowElevation=8.dp,border=BorderStroke(1.dp,s.edge),content=content)
+}
+@Composable
+private fun ExpMenuAction(s:ExpandedStyle,label:String,glyph:ExpandedGlyph,modifier:Modifier=Modifier,
+    enabled:Boolean=true,selected:Boolean?=null,destructive:Boolean=false,action:()->Unit){
+    val color=if(destructive)MaterialTheme.colorScheme.error else s.gold
+    DropdownMenuItem(text={Text(label,color=s.ink.copy(alpha=if(enabled)1f else .46f))},onClick=action,
+        modifier=modifier.then(if(selected!=null)Modifier.semantics{this.selected=selected}else Modifier),enabled=enabled,
+        leadingIcon={ExpandedIcon(glyph,color.copy(alpha=if(enabled)1f else .46f),Modifier.size(22.dp))},
+        trailingIcon=if(selected==true){{ExpandedIcon(ExpandedGlyph.Tick,s.gold,Modifier.size(18.dp))}}else null)
+}
+@Composable
+private fun ExpManagementRow(s:ExpandedStyle,label:String,glyph:ExpandedGlyph,iconColor:Color=s.gold,actions:@Composable RowScope.()->Unit){
+    Column(Modifier.fillMaxWidth().padding(vertical=4.dp).expPlate(s,r=18).padding(10.dp)){
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            ExpandedIcon(glyph,iconColor,Modifier.size(22.dp))
+            Text(label,color=s.ink,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically,content=actions)
+    }
+}
+@Composable
 private fun ExpCircle(s:ExpandedStyle,label:String,icon:ExpandedGlyph,tag:String="",enabled:Boolean=true,active:Boolean?=null,action:()->Unit){
     val finish=if(s.personalizedPaper)null else when(icon){ExpandedGlyph.Back->ExpFinish.Back;ExpandedGlyph.Search->ExpFinish.Search;ExpandedGlyph.Dots->ExpFinish.Options;else->null}
     val face=if(s.personalizedPaper)Modifier.clip(RoundedCornerShape(50)).background(s.panel).border(s.d(2),s.edge,RoundedCornerShape(50))
@@ -383,13 +409,13 @@ private fun ExpSection(s:ExpandedStyle,title:String,icon:ExpandedGlyph,action:St
     }
 }
 @Composable
-private fun ExpField(s:ExpandedStyle,value:String,onValue:(String)->Unit,hint:String,modifier:Modifier=Modifier,single:Boolean=true,counter:String?=null,sprig:Boolean=false) {
+private fun ExpField(s:ExpandedStyle,value:String,onValue:(String)->Unit,hint:String,modifier:Modifier=Modifier,single:Boolean=true,counter:String?=null,sprig:Boolean=false,enabled:Boolean=true) {
     val shape=RoundedCornerShape(s.d(14))
     val focus=androidx.compose.ui.platform.LocalFocusManager.current
     val keyboard=androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     Box(Modifier.fillMaxWidth().heightIn(min=if(s.compact)maxOf(s.d(if(single)68 else 100),if(single)48.dp else 72.dp)else s.d(if(single)68 else 100)).clip(shape).background(s.panel).border(s.d(1),s.edge,shape).padding(horizontal=s.d(21),vertical=s.d(8)),contentAlignment=if(single)Alignment.CenterStart else Alignment.TopStart){
         if(sprig)ExpArt(s,"expand_description_sprig",Modifier.align(Alignment.BottomEnd).offset(x=s.d(15),y=s.d(4)).size(s.d(76),s.d(83)),ContentScale.Fit)
-        BasicTextField(value,onValue,modifier=modifier.fillMaxWidth().heightIn(min=s.d(if(single)48 else 72)).padding(end=if(sprig)s.d(76)else 0.dp,bottom=if(counter!=null)s.d(22)else 0.dp),singleLine=single,textStyle=TextStyle(fontSize=s.t(25),color=s.ink,lineHeight=s.t(31)),cursorBrush=SolidColor(s.gold),keyboardOptions=KeyboardOptions(imeAction=if(single)ImeAction.Done else ImeAction.Default),keyboardActions=KeyboardActions(onDone={focus.clearFocus();keyboard?.hide()}),decorationBox={inner->
+        BasicTextField(value,{if(enabled)onValue(it)},enabled=enabled,modifier=modifier.fillMaxWidth().heightIn(min=s.d(if(single)48 else 72)).padding(end=if(sprig)s.d(76)else 0.dp,bottom=if(counter!=null)s.d(22)else 0.dp),singleLine=single,textStyle=TextStyle(fontSize=s.t(25),color=s.ink,lineHeight=s.t(31)),cursorBrush=SolidColor(s.gold),keyboardOptions=KeyboardOptions(imeAction=if(single)ImeAction.Done else ImeAction.Default),keyboardActions=KeyboardActions(onDone={focus.clearFocus();keyboard?.hide()}),decorationBox={inner->
             Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterStart){if(value.isEmpty())ExpText(s,hint,23,color=s.muted);inner()}
         })
         if(counter!=null)ExpText(s,counter,18,color=s.muted,modifier=Modifier.align(Alignment.BottomEnd).padding(end=if(sprig)s.d(76)else 0.dp))
@@ -403,14 +429,18 @@ internal fun ExpandedFolderChoiceIcon(index:Int,color:Color,modifier:Modifier=Mo
 }
 @Composable
 private fun ExpCreate(s:ExpandedStyle,m:NotesModel,onBack:()->Unit,modifier:Modifier=Modifier){
-    var name by rememberSaveable{mutableStateOf("")};var color by rememberSaveable{mutableIntStateOf(0)};var icon by rememberSaveable{mutableIntStateOf(0)};var description by rememberSaveable{mutableStateOf("")};var cover by rememberSaveable{mutableIntStateOf(0)};var pending by rememberSaveable{mutableStateOf<String?>(null)}
+    var name by rememberSaveable{mutableStateOf("")};var color by rememberSaveable{mutableIntStateOf(0)};var icon by rememberSaveable{mutableIntStateOf(0)};var description by rememberSaveable{mutableStateOf("")};var cover by rememberSaveable{mutableIntStateOf(0)};var pending by rememberSaveable{mutableStateOf<ArrayList<String>?>(null)}
     var validation by rememberSaveable{mutableStateOf<String?>(null)}
     val nameFocus=remember{FocusRequester()}
-    LaunchedEffect(m.busy,m.folders,pending){if(!m.busy&&pending!=null){
-        if(m.folders.any{it.name.equals(pending,true)})onBack()
-        else validation=m.error?:"Folder was not saved. Try again."
-        pending=null
-    }}
+    LaunchedEffect(m.busy,m.folders,pending,m.lastMutation){val request=pending
+        if(!m.busy&&request!=null){
+            val failed=m.lastMutation?.let{it.sequence.toString()==request.getOrNull(5)&&it.state==NotesMutationState.FAILED}==true
+            val matches=m.folders.any{f->f.name==request[0]&&f.color.toString()==request[1]&&f.icon.toString()==request[2]&&f.description==request[3]&&f.cover.toString()==request[4]}
+            if(matches&&!failed)onBack()
+            else validation=m.error?:"Folder was not saved. Your choices are still here."
+            pending=null
+        }
+    }
     var help by remember{mutableStateOf(false)}
     val valid=name.trim().isNotEmpty()&&m.snapshot().folders.none{it.name.equals(name.trim(),true)}
     val focus=androidx.compose.ui.platform.LocalFocusManager.current
@@ -436,13 +466,13 @@ private fun ExpCreate(s:ExpandedStyle,m:NotesModel,onBack:()->Unit,modifier:Modi
     }
     Column(Modifier.padding(horizontal=s.d(20))) {
     ExpSection(s,"Folder Name *",ExpandedGlyph.Folder)
-    Box(Modifier.padding(start=s.d(55))){ExpField(s,name,{name=it.take(120);validation=null},"e.g. Reading, Projects, Ideas...",Modifier.focusRequester(nameFocus).testTag("create-folder-name"))}
+    Box(Modifier.padding(start=s.d(55))){ExpField(s,name,{if(pending==null){name=it.take(120);validation=null}},"e.g. Reading, Projects, Ideas...",Modifier.focusRequester(nameFocus).testTag("create-folder-name"),enabled=pending==null)}
     Spacer(Modifier.height(s.d(18)))
     ExpSection(s,"Folder Colour",ExpandedGlyph.Palette)
     val colourColumns=if(s.compact)4 else 7
     expColors.indices.toList().chunked(colourColumns).forEach{indices->
         Row(Modifier.fillMaxWidth().padding(start=if(s.compact)0.dp else s.d(55),bottom=if(s.compact)6.dp else 0.dp),horizontalArrangement=Arrangement.SpaceBetween){
-            indices.forEach{i->val c=expColors[i];Box(Modifier.size(s.target(78)).testTag("folder-color-"+i).clip(RoundedCornerShape(s.d(16))).background(c).then(if(i==color)Modifier.border(s.d(4),s.gold,RoundedCornerShape(s.d(16)))else Modifier).clickable{color=i;clearIme()}.semantics{contentDescription="Folder colour "+i;selected=i==color},contentAlignment=Alignment.Center){
+            indices.forEach{i->val c=expColors[i];Box(Modifier.size(s.target(78)).testTag("folder-color-"+i).clip(RoundedCornerShape(s.d(16))).background(c).then(if(i==color)Modifier.border(s.d(4),s.gold,RoundedCornerShape(s.d(16)))else Modifier).clickable(enabled=pending==null,role=Role.Button){if(pending==null){color=i;clearIme()}}.semantics{contentDescription="Folder colour "+i;selected=i==color},contentAlignment=Alignment.Center){
                 if(i==color)ExpandedIcon(ExpandedGlyph.Tick,Color.White,Modifier.size(s.d(35)))
             }}
             if(s.compact)repeat(colourColumns-indices.size){Spacer(Modifier.size(s.target(78)))}
@@ -453,20 +483,20 @@ private fun ExpCreate(s:ExpandedStyle,m:NotesModel,onBack:()->Unit,modifier:Modi
     val iconColumns=if(s.compact)4 else 7
     expIcons.indices.toList().chunked(iconColumns).forEach{indices->
         Row(Modifier.fillMaxWidth().padding(start=if(s.compact)0.dp else s.d(55),bottom=s.d(8)),horizontalArrangement=Arrangement.SpaceBetween){
-            indices.forEach{index->val g=expIcons[index];Box(Modifier.size(s.target(86),s.target(78)).testTag("folder-icon-"+index).expPlate(s,index==icon,20).clickable{icon=index;clearIme()}.semantics{contentDescription="Folder icon "+g.name;selected=index==icon},contentAlignment=Alignment.Center){ExpandedIcon(g,if(icon==index)s.selectedText else s.ink,Modifier.size(s.d(37))) }}
+            indices.forEach{index->val g=expIcons[index];Box(Modifier.size(s.target(86),s.target(78)).testTag("folder-icon-"+index).expPlate(s,index==icon,20).clickable(enabled=pending==null,role=Role.Button){if(pending==null){icon=index;clearIme()}}.semantics{contentDescription="Folder icon "+g.name;selected=index==icon},contentAlignment=Alignment.Center){ExpandedIcon(g,if(icon==index)s.selectedText else s.ink,Modifier.size(s.d(37))) }}
             if(s.compact)repeat(iconColumns-indices.size){Spacer(Modifier.size(s.target(86),s.target(78)))}
         }
     }
     Spacer(Modifier.height(s.d(22)))
     ExpSection(s,"Description (Optional)",ExpandedGlyph.Note)
-    Box(Modifier.padding(start=s.d(55))){ExpField(s,description,{description=it.take(160)},"Add a short description for this folder...",Modifier.testTag("create-folder-description"),single=false,counter="${description.length} / 160",sprig=true)}
+    Box(Modifier.padding(start=s.d(55))){ExpField(s,description,{if(pending==null)description=it.take(160)},"Add a short description for this folder...",Modifier.testTag("create-folder-description"),single=false,counter="${description.length} / 160",sprig=true,enabled=pending==null)}
     Spacer(Modifier.height(s.d(24)))
     ExpSection(s,"Cover Artwork (Optional)",ExpandedGlyph.ImageIcon)
     val coverColumns=if(s.compact)3 else 5
     Column(Modifier.fillMaxWidth().padding(start=if(s.compact)0.dp else s.d(44)).testTag("create-folder-cover"),verticalArrangement=Arrangement.spacedBy(if(s.compact)6.dp else 0.dp)){
         (-1..3).toList().chunked(coverColumns).forEach{choices->
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(s.d(11))){
-                choices.forEach{i->Box(Modifier.weight(1f).height(s.target(135)).testTag("folder-cover-"+i).expPlate(s,cover==i,16).clickable{cover=i;clearIme()}.semantics{contentDescription=if(i==-1)"No cover artwork" else "Cover artwork "+(i+1);selected=cover==i},contentAlignment=Alignment.Center){
+                choices.forEach{i->Box(Modifier.weight(1f).height(s.target(135)).testTag("folder-cover-"+i).expPlate(s,cover==i,16).clickable(enabled=pending==null,role=Role.Button){if(pending==null){cover=i;clearIme()}}.semantics{contentDescription=if(i==-1)"No cover artwork" else "Cover artwork "+(i+1);selected=cover==i},contentAlignment=Alignment.Center){
                     if(i==-1)Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(s.d(7))){ExpandedIcon(ExpandedGlyph.ImageOff,if(cover<0)s.selectedText else s.gold,Modifier.size(s.d(33)));ExpText(s,"None",24,color=if(cover<0)s.selectedText else s.ink)}
                     else{ExpArt(s,"expand_cover_"+i,Modifier.fillMaxSize(),ContentScale.Crop);if(cover==i)Box(Modifier.align(Alignment.TopEnd).padding(s.d(5)).size(s.d(32)).clip(CircleShape).background(s.selected).border(s.d(1),s.gold,CircleShape),contentAlignment=Alignment.Center){ExpandedIcon(ExpandedGlyph.Tick,s.selectedText,Modifier.size(s.d(19)))}}
                 }}
@@ -492,7 +522,13 @@ private fun ExpCreate(s:ExpandedStyle,m:NotesModel,onBack:()->Unit,modifier:Modi
                     !valid->{validation="Choose a unique folder name.";nameFocus.requestFocus();keyboard?.show()}
                     !m.readable->{validation=m.error?:"Notebook unavailable. Try again."}
                     m.busy->{validation="Please wait for the notebook to finish, then tap Save again."}
-                    else->{validation=null;clearIme();pending=name.trim();m.createFolder(name.trim(),color,icon,description.trim(),cover)}
+                    else->{
+                        validation=null;clearIme()
+                        val request=arrayListOf(name.trim(),color.toString(),icon.toString(),description.trim(),cover.toString())
+                        pending=request
+                        m.createFolder(request[0],request[1].toInt(),request[2].toInt(),request[3],request[4].toInt())
+                        pending=ArrayList(request).apply{add(m.lastMutation?.sequence?.toString().orEmpty())}
+                    }
                 }
             },contentAlignment=Alignment.Center){
             Row(Modifier.fillMaxWidth().heightIn(min=s.saveFaceHeight).testTag("save-folder-face")
@@ -542,11 +578,11 @@ private fun ExpNoteRow(base:ExpandedStyle,n:Note,snap:NotebookSnapshot,m:NotesMo
             if(!collectionStyle&&(!searchStyle||n.pinned||n.favorite))ExpandedIcon(if(controlsPin){if(checked)ExpandedGlyph.PinFilled else ExpandedGlyph.Pin}else{if(checked)ExpandedGlyph.StarFilled else ExpandedGlyph.Star},if(checked)s.gold else s.muted,Modifier.size(s.d(34)).clickable(enabled=m.readable&&!m.busy){if(controlsPin)m.setNoteMetadata(n.id,pinned=!n.pinned)else m.setNoteMetadata(n.id,favorite=!n.favorite)}.semantics{selected=checked;contentDescription=if(controlsPin){if(checked)"Unpin" else "Pin"}else{if(checked)"Remove favorite" else "Add favorite"}})
             Box{
                 ExpandedIcon(ExpandedGlyph.Dots,s.ink,Modifier.size(s.d(36)).clickable{menu=true}.semantics{contentDescription="Note options"})
-                DropdownMenu(menu,{menu=false}){
-                    DropdownMenuItem(enabled=!m.busy,leadingIcon={ExpandedIcon(if(n.pinned)ExpandedGlyph.PinFilled else ExpandedGlyph.Pin,s.gold,Modifier.size(22.dp))},text={Text(if(n.pinned)"Unpin" else "Pin")},onClick={m.setNoteMetadata(n.id,pinned=!n.pinned);menu=false})
-                    DropdownMenuItem(enabled=!m.busy,leadingIcon={ExpandedIcon(if(n.favorite)ExpandedGlyph.StarFilled else ExpandedGlyph.Star,s.gold,Modifier.size(22.dp))},text={Text(if(n.favorite)"Remove favorite" else "Favorite")},onClick={m.setNoteMetadata(n.id,favorite=!n.favorite);menu=false})
-                    DropdownMenuItem(enabled=!m.busy,leadingIcon={ExpandedIcon(ExpandedGlyph.Archive,s.gold,Modifier.size(22.dp))},text={Text(if(n.archived)"Restore from archive" else "Archive")},onClick={m.setNoteMetadata(n.id,archived=!n.archived);menu=false})
-                    DropdownMenuItem(leadingIcon={ExpandedIcon(ExpandedGlyph.Pencil,s.gold,Modifier.size(22.dp))},text={Text("Edit note")},onClick={menu=false;m.open(n)})
+                ExpDropdown(s,menu,{menu=false}){
+                    ExpMenuAction(s,if(n.pinned)"Unpin" else "Pin",if(n.pinned)ExpandedGlyph.PinFilled else ExpandedGlyph.Pin,enabled=!m.busy){m.setNoteMetadata(n.id,pinned=!n.pinned);menu=false}
+                    ExpMenuAction(s,if(n.favorite)"Remove favorite" else "Favorite",if(n.favorite)ExpandedGlyph.StarFilled else ExpandedGlyph.Star,enabled=!m.busy){m.setNoteMetadata(n.id,favorite=!n.favorite);menu=false}
+                    ExpMenuAction(s,if(n.archived)"Restore from archive" else "Archive",ExpandedGlyph.Archive,enabled=!m.busy){m.setNoteMetadata(n.id,archived=!n.archived);menu=false}
+                    ExpMenuAction(s,"Edit note",ExpandedGlyph.Pencil){menu=false;m.open(n)}
                 }
             }
         }
@@ -689,7 +725,16 @@ private fun ExpSearch(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:
         if(result!=null&&notes.isEmpty()&&folders.isEmpty()&&tags.isEmpty()&&collections.isEmpty())item("search-empty"){ExpText(s,"No matching results.",26,color=s.muted)}
         item("search-tail"){Spacer(Modifier.height(s.d(166)))}
     }
-    if(searchOptions)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={searchOptions=false},title={ExpOverlayHeading(s,"Search options",ExpandedGlyph.Filter)},text={Column{listOf("All","Notes","Folders","Tags","Collections").forEachIndexed{i,label->Row(Modifier.fillMaxWidth().clickable{filter=i},verticalAlignment=Alignment.CenterVertically){RadioButton(filter==i,{filter=i});Text(label)}};Row(Modifier.fillMaxWidth().clickable{titleSort=!titleSort},verticalAlignment=Alignment.CenterVertically){Checkbox(titleSort,{titleSort=it});Text("Sort notes by title")}}},confirmButton={ExpOverlayAction(s,"Done",ExpandedGlyph.Tick){searchOptions=false}})}
+    if(searchOptions)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={searchOptions=false},title={ExpOverlayHeading(s,"Search options",ExpandedGlyph.Filter)},text={Column{
+        listOf("All" to ExpandedGlyph.Search,"Notes" to ExpandedGlyph.Note,"Folders" to ExpandedGlyph.Folder,"Tags" to ExpandedGlyph.Tag,"Collections" to ExpandedGlyph.Collection).forEachIndexed{i,(label,glyph)->
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).selectable(filter==i,role=Role.RadioButton,onClick={filter=i}),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                RadioButton(filter==i,onClick=null);ExpandedIcon(glyph,s.gold,Modifier.size(22.dp));Text(label,color=s.ink)
+            }
+        }
+        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(titleSort,role=Role.Checkbox,onValueChange={titleSort=it}),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            Checkbox(titleSort,onCheckedChange=null);ExpandedIcon(ExpandedGlyph.Sort,s.gold,Modifier.size(22.dp));Text("Sort notes by title",color=s.ink)
+        }
+    }},confirmButton={ExpOverlayAction(s,"Done",ExpandedGlyph.Tick){searchOptions=false}})}
 @Composable
 private fun ExpSimpleRow(s:ExpandedStyle,title:String,subtitle:String,icon:ExpandedGlyph,thumb:Int=0,tag:String="",enabled:Boolean=true,onClick:()->Unit){
     Row(Modifier.fillMaxWidth().padding(bottom=s.d(12)).expPlate(s,false,24).then(if(tag.isBlank())Modifier else Modifier.testTag(tag)).clickable(enabled=enabled,role=Role.Button,onClick=onClick).padding(s.d(14)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(18))){
@@ -748,46 +793,135 @@ private fun ExpTags(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()
     if(adding)ExpTagDialog(s,m,snap,editingTag){adding=false;editingTag=null}
     if(editing)ExpCollectionDialog(s,m,snap,selectedCollection){editing=false;selectedCollection=null}
     if(manageTags)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={manageTags=false},title={ExpOverlayHeading(s,"Manage Tags",ExpandedGlyph.Tag)},text={Column(Modifier.verticalScroll(rememberScrollState())){
-        snap.tags.forEach{t->Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Box(Modifier.size(18.dp).background(expColors[t.color.coerceIn(0,6)],CircleShape));Text(t.name,Modifier.padding(start=8.dp).weight(1f));ExpOverlayAction(s,"Edit",ExpandedGlyph.Pencil,Modifier.testTag("edit-tag-"+t.id),primary=false){editingTag=t;manageTags=false;adding=true};ExpOverlayAction(s,"Delete",ExpandedGlyph.Trash,Modifier.testTag("delete-tag-"+t.id),primary=false,destructive=true){removingTag=t}}}
+        snap.tags.forEach{t->ExpManagementRow(s,t.name,ExpandedGlyph.Tag,expColors[t.color.coerceIn(0,6)]){
+            ExpOverlayAction(s,"Edit",ExpandedGlyph.Pencil,Modifier.testTag("edit-tag-"+t.id),primary=false){editingTag=t;manageTags=false;adding=true}
+            ExpOverlayAction(s,"Delete",ExpandedGlyph.Trash,Modifier.testTag("delete-tag-"+t.id),primary=false,destructive=true){removingTag=t}
+        }}
         ExpOverlayAction(s,"Add Tag",ExpandedGlyph.Add){editingTag=null;manageTags=false;adding=true}
     }},confirmButton={ExpOverlayAction(s,"Done",ExpandedGlyph.Tick){manageTags=false}})
     if(manageCollections)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={manageCollections=false},title={ExpOverlayHeading(s,"Manage Collections",ExpandedGlyph.Collection)},text={Column(Modifier.verticalScroll(rememberScrollState())){
-        snap.collections.forEach{c->Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text(c.name,Modifier.weight(1f));ExpOverlayAction(s,"Edit",ExpandedGlyph.Pencil,Modifier.testTag("edit-collection-"+c.id),primary=false){selectedCollection=c;manageCollections=false;editing=true};ExpOverlayAction(s,"Delete",ExpandedGlyph.Trash,Modifier.testTag("delete-collection-"+c.id),primary=false,destructive=true){removingCollection=c}}}
+        snap.collections.forEach{c->ExpManagementRow(s,c.name,ExpandedGlyph.Collection){
+            ExpOverlayAction(s,"Edit",ExpandedGlyph.Pencil,Modifier.testTag("edit-collection-"+c.id),primary=false){selectedCollection=c;manageCollections=false;editing=true}
+            ExpOverlayAction(s,"Delete",ExpandedGlyph.Trash,Modifier.testTag("delete-collection-"+c.id),primary=false,destructive=true){removingCollection=c}
+        }}
         ExpOverlayAction(s,"Add Collection",ExpandedGlyph.Collection,Modifier.testTag("add-collection")){selectedCollection=null;manageCollections=false;editing=true}
     }},confirmButton={ExpOverlayAction(s,"Done",ExpandedGlyph.Tick){manageCollections=false}})
-    removingTag?.let{t->AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!removeTagPending)removingTag=null},title={ExpOverlayHeading(s,"Delete tag?",ExpandedGlyph.Trash)},text={Text("Remove “"+t.name+"” from tags, notes and collection rules. Notes are kept.")},confirmButton={TextButton(onClick={removeTagPending=true;m.deleteTag(t.id)},enabled=m.readable&&!m.busy&&!removeTagPending,modifier=Modifier.testTag("confirm-delete-tag")){Text("Delete")}},dismissButton={TextButton(enabled=!removeTagPending,onClick={removingTag=null}){Text("Cancel")}})}
-    removingCollection?.let{c->AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!removeCollectionPending)removingCollection=null},title={ExpOverlayHeading(s,"Delete collection?",ExpandedGlyph.Trash)},text={Text("Remove “"+c.name+"”. Notes are kept.")},confirmButton={TextButton(onClick={removeCollectionPending=true;m.deleteCollection(c.id)},enabled=m.readable&&!m.busy&&!removeCollectionPending,modifier=Modifier.testTag("confirm-delete-collection")){Text("Delete")}},dismissButton={TextButton(enabled=!removeCollectionPending,onClick={removingCollection=null}){Text("Cancel")}})}
+    removingTag?.let{t->AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!removeTagPending)removingTag=null},title={ExpOverlayHeading(s,"Delete tag?",ExpandedGlyph.Trash)},text={Text("Remove “"+t.name+"” from tags, notes and collection rules. Notes are kept.")},confirmButton={ExpOverlayAction(s,if(removeTagPending)"Removing…" else "Delete",ExpandedGlyph.Trash,Modifier.testTag("confirm-delete-tag"),enabled=m.readable&&!m.busy&&!removeTagPending,destructive=true){removeTagPending=true;m.deleteTag(t.id)}},dismissButton={ExpOverlayAction(s,"Cancel",ExpandedGlyph.Close,primary=false,enabled=!removeTagPending){removingTag=null}})}
+    removingCollection?.let{c->AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!removeCollectionPending)removingCollection=null},title={ExpOverlayHeading(s,"Delete collection?",ExpandedGlyph.Trash)},text={Text("Remove “"+c.name+"”. Notes are kept.")},confirmButton={ExpOverlayAction(s,if(removeCollectionPending)"Removing…" else "Delete",ExpandedGlyph.Trash,Modifier.testTag("confirm-delete-collection"),enabled=m.readable&&!m.busy&&!removeCollectionPending,destructive=true){removeCollectionPending=true;m.deleteCollection(c.id)}},dismissButton={ExpOverlayAction(s,"Cancel",ExpandedGlyph.Close,primary=false,enabled=!removeCollectionPending){removingCollection=null}})}
+}
+private data class TagSavePayload(val id:String?,val name:String,val colour:Int,val sequence:Long?=null){
+    fun matches(tag:NoteTag)=tag.name==name&&tag.color==colour&&(id==null||tag.id==id)
+}
+private data class CollectionSavePayload(val id:String?,val name:String,val description:String,val tags:Set<String>,val requireAll:Boolean,val attachments:Boolean,val sequence:Long?=null){
+    fun matches(collection:NoteCollection)=collection.name==name&&collection.description==description&&collection.tagIds.toSet()==tags&&collection.requireAll==requireAll&&collection.hasAttachments==attachments&&(id==null||collection.id==id)
 }
 @Composable
 private fun ExpTagDialog(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,tag:NoteTag?,close:()->Unit){
-    var name by remember{mutableStateOf(tag?.name.orEmpty())};var color by remember{mutableIntStateOf(tag?.color?:0)};var submitted by remember{mutableStateOf(false)};var validation by remember{mutableStateOf<String?>(null)}
-    LaunchedEffect(m.busy,snap.tags,submitted){if(submitted&&!m.busy){val stored=snap.tags.firstOrNull{it.name==name.trim()&&it.color==color&&(tag==null||it.id==tag.id)};if(stored!=null)close()else submitted=false}}
+    var name by remember{mutableStateOf(tag?.name.orEmpty())}
+    var color by remember{mutableIntStateOf(tag?.color?:0)}
+    var pending by remember{mutableStateOf<TagSavePayload?>(null)}
+    var validation by remember{mutableStateOf<String?>(null)}
+    val submitted=pending!=null
+    LaunchedEffect(m.busy,snap.tags,pending,m.lastMutation){
+        val request=pending
+        if(request!=null&&!m.busy){
+            val failed=m.lastMutation?.let{it.sequence==request.sequence&&it.state==NotesMutationState.FAILED}==true
+            if(!failed&&snap.tags.any(request::matches))close()
+            else validation=m.error?:"Tag was not saved. Your choices are still here."
+            pending=null
+        }
+    }
     AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!submitted)close()},title={ExpOverlayHeading(s,if(tag==null)"Add Tag" else "Edit Tag",if(tag==null)ExpandedGlyph.Add else ExpandedGlyph.Tag)},text={Column{
-        ExpField(s,name,{name=it.take(60);validation=null},"Tag name",Modifier.testTag("tag-name"));Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){expColors.forEachIndexed{i,c->Box(Modifier.size(28.dp).testTag("tag-color-"+i).background(c,CircleShape).clickable{color=i}.then(if(color==i)Modifier.border(2.dp,s.gold,CircleShape)else Modifier).semantics{contentDescription="Tag colour "+i;selected=color==i})}}
+        ExpField(s,name,{if(pending==null){name=it.take(60);validation=null}},"Tag name",Modifier.testTag("tag-name"),enabled=!submitted)
+        Spacer(Modifier.height(8.dp))
+        ExpOverlayHeading(s,"Tag colour",ExpandedGlyph.Palette)
+        expColors.indices.toList().chunked(4).forEach{choices->
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                choices.forEach{i->
+                    Box(Modifier.size(48.dp).testTag("tag-color-"+i).clickable(enabled=!submitted,role=Role.Button){if(pending==null)color=i}
+                        .semantics{contentDescription="Tag colour "+i;selected=color==i},contentAlignment=Alignment.Center){
+                        Box(Modifier.size(31.dp).background(expColors[i],CircleShape).then(if(color==i)Modifier.border(2.dp,s.gold,CircleShape)else Modifier),contentAlignment=Alignment.Center){
+                            if(color==i)ExpandedIcon(ExpandedGlyph.Tick,Color.White,Modifier.size(17.dp))
+                        }
+                    }
+                }
+            }
+        }
         (validation?:m.error)?.let{Text(it,color=MaterialTheme.colorScheme.error,modifier=Modifier.testTag("tag-save-feedback").semantics{liveRegion=LiveRegionMode.Polite})}
     }},confirmButton={ExpOverlayAction(s,if(submitted)"Saving…" else "Save",ExpandedGlyph.Tick,Modifier.testTag("save-tag"),enabled=!submitted){
-        when{ name.isBlank()->validation="Enter a tag name.";snap.tags.any{it.id!=tag?.id&&it.name.equals(name.trim(),true)}->validation="Choose a unique tag name."
-            !m.readable||m.busy->validation=m.error?:"Notebook busy. Try again.";else->{validation=null;submitted=true;if(tag==null)m.createTag(name.trim(),color)else m.updateTag(tag.id,name.trim(),color)}}
+        when{
+            name.isBlank()->validation="Enter a tag name."
+            snap.tags.any{it.id!=tag?.id&&it.name.equals(name.trim(),true)}->validation="Choose a unique tag name."
+            !m.readable||m.busy->validation=m.error?:"Notebook busy. Try again."
+            else->{
+                validation=null
+                val request=TagSavePayload(tag?.id,name.trim(),color)
+                pending=request
+                if(request.id==null)m.createTag(request.name,request.colour)else m.updateTag(request.id,request.name,request.colour)
+                pending=request.copy(sequence=m.lastMutation?.sequence)
+            }
+        }
     }},dismissButton={ExpOverlayAction(s,"Cancel",ExpandedGlyph.Close,primary=false,enabled=!submitted,action=close)})
 }
 @Composable
 private fun ExpCollectionDialog(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,collection:NoteCollection?,close:()->Unit){
-    var name by remember{mutableStateOf(collection?.name.orEmpty())};var description by remember{mutableStateOf(collection?.description.orEmpty())};var ids by remember{mutableStateOf(collection?.tagIds.orEmpty().toSet())};var all by remember{mutableStateOf(collection?.requireAll?:false)};var hasAttachments by remember{mutableStateOf(collection?.hasAttachments?:false)};var submitted by remember{mutableStateOf(false)};var confirmRemove by remember{mutableStateOf(false)};var removePending by remember{mutableStateOf(false)};var validation by remember{mutableStateOf<String?>(null)}
-    LaunchedEffect(m.busy,snap.collections,removePending){if(removePending&&!m.busy){if(snap.collections.none{it.id==collection?.id}){confirmRemove=false;close()};removePending=false}}
-    LaunchedEffect(m.busy,snap.collections,submitted){if(submitted&&!m.busy){val stored=snap.collections.firstOrNull{it.name==name.trim()&&it.description==description.trim()&&it.tagIds.toSet()==ids&&it.requireAll==all&&it.hasAttachments==hasAttachments&&(collection==null||it.id==collection.id)};if(stored!=null)close()else submitted=false}}
-    AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!submitted&&!removePending)close()},title={ExpOverlayHeading(s,if(collection==null)"Add Collection" else "Edit Collection",ExpandedGlyph.Collection)},text={Column(Modifier.verticalScroll(rememberScrollState())){
-        ExpField(s,name,{name=it.take(80);validation=null},"Collection name",Modifier.testTag("collection-name"));ExpField(s,description,{description=it.take(160)},"Description",Modifier.testTag("collection-description"),single=false)
-        Text("Matching tags");snap.tags.forEach{t->Row(verticalAlignment=Alignment.CenterVertically){Checkbox(t.id in ids,{ids=if(it)ids+t.id else ids-t.id},modifier=Modifier.testTag("collection-tag-"+t.name));Text(t.name)}}
-        Row(verticalAlignment=Alignment.CenterVertically){Checkbox(all,{all=it},modifier=Modifier.testTag("collection-require-all"));Text("Require every selected tag")}
-        Row(verticalAlignment=Alignment.CenterVertically){Checkbox(hasAttachments,{hasAttachments=it},modifier=Modifier.testTag("collection-has-attachments"));Text("Has attachments")}
-        if(collection!=null)TextButton(onClick={confirmRemove=true},modifier=Modifier.testTag("delete-collection")){Text("Delete collection",color=MaterialTheme.colorScheme.error)}
+    var name by remember{mutableStateOf(collection?.name.orEmpty())}
+    var description by remember{mutableStateOf(collection?.description.orEmpty())}
+    var ids by remember{mutableStateOf(collection?.tagIds.orEmpty().toSet())}
+    var all by remember{mutableStateOf(collection?.requireAll?:false)}
+    var hasAttachments by remember{mutableStateOf(collection?.hasAttachments?:false)}
+    var pending by remember{mutableStateOf<CollectionSavePayload?>(null)}
+    var confirmRemove by remember{mutableStateOf(false)}
+    var removePending by remember{mutableStateOf(false)}
+    var validation by remember{mutableStateOf<String?>(null)}
+    val submitted=pending!=null
+    val editable=!submitted&&!removePending
+    LaunchedEffect(m.busy,snap.collections,removePending){if(removePending&&!m.busy){if(snap.collections.none{it.id==collection?.id}){confirmRemove=false;close()}else validation=m.error?:"Collection was not removed.";removePending=false}}
+    LaunchedEffect(m.busy,snap.collections,pending,m.lastMutation){
+        val request=pending
+        if(request!=null&&!m.busy){
+            val failed=m.lastMutation?.let{it.sequence==request.sequence&&it.state==NotesMutationState.FAILED}==true
+            if(!failed&&snap.collections.any(request::matches))close()
+            else validation=m.error?:"Collection was not saved. Your choices are still here."
+            pending=null
+        }
+    }
+    AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(editable)close()},title={ExpOverlayHeading(s,if(collection==null)"Add Collection" else "Edit Collection",ExpandedGlyph.Collection)},text={Column(Modifier.verticalScroll(rememberScrollState())){
+        ExpField(s,name,{if(pending==null&&!removePending){name=it.take(80);validation=null}},"Collection name",Modifier.testTag("collection-name"),enabled=editable)
+        Spacer(Modifier.height(8.dp))
+        ExpField(s,description,{if(pending==null&&!removePending)description=it.take(160)},"Description",Modifier.testTag("collection-description"),single=false,enabled=editable)
+        Spacer(Modifier.height(8.dp))
+        ExpOverlayHeading(s,"Matching tags",ExpandedGlyph.Tag)
+        snap.tags.forEach{t->Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
+            .testTag("collection-tag-"+t.name).toggleable(value=t.id in ids,enabled=editable,role=Role.Checkbox,onValueChange={checked->if(pending==null&&!removePending)ids=if(checked)ids+t.id else ids-t.id}),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            Checkbox(t.id in ids,onCheckedChange=null,enabled=editable)
+            ExpandedIcon(ExpandedGlyph.Tag,expColors[t.color.coerceIn(0,6)],Modifier.size(20.dp))
+            Text(t.name,color=s.ink)
+        }}
+        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("collection-require-all").toggleable(all,enabled=editable,role=Role.Checkbox,onValueChange={if(pending==null&&!removePending)all=it}),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            Checkbox(all,onCheckedChange=null,enabled=editable);ExpandedIcon(ExpandedGlyph.Filter,s.gold,Modifier.size(20.dp));Text("Require every selected tag",color=s.ink)
+        }
+        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("collection-has-attachments").toggleable(hasAttachments,enabled=editable,role=Role.Checkbox,onValueChange={if(pending==null&&!removePending)hasAttachments=it}),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            Checkbox(hasAttachments,onCheckedChange=null,enabled=editable);ExpandedIcon(ExpandedGlyph.Paperclip,s.gold,Modifier.size(20.dp));Text("Has attachments",color=s.ink)
+        }
+        if(collection!=null)ExpOverlayAction(s,"Delete collection",ExpandedGlyph.Trash,Modifier.testTag("delete-collection"),primary=false,enabled=editable,destructive=true){confirmRemove=true}
         (validation?:m.error)?.let{Text(it,color=MaterialTheme.colorScheme.error,modifier=Modifier.testTag("collection-save-feedback").semantics{liveRegion=LiveRegionMode.Polite})}
-    }},confirmButton={ExpOverlayAction(s,if(submitted)"Saving…" else "Save",ExpandedGlyph.Tick,Modifier.testTag("save-collection"),enabled=!submitted&&!removePending){
-        when{ name.isBlank()->validation="Enter a collection name.";snap.collections.any{it.id!=collection?.id&&it.name.equals(name.trim(),true)}->validation="Choose a unique collection name."
-            !m.readable||m.busy->validation=m.error?:"Notebook busy. Try again.";else->{validation=null;submitted=true;m.saveCollection(collection?.id,name.trim(),description.trim(),ids.toList(),all,hasAttachments)}}
-    }},dismissButton={ExpOverlayAction(s,"Cancel",ExpandedGlyph.Close,primary=false,enabled=!submitted&&!removePending,action=close)})
-    if(confirmRemove&&collection!=null)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!removePending)confirmRemove=false},title={ExpOverlayHeading(s,"Delete collection?",ExpandedGlyph.Trash)},text={Text("The collection is removed. Notes are kept.")},confirmButton={TextButton(onClick={removePending=true;m.deleteCollection(collection.id)},enabled=m.readable&&!m.busy&&!removePending,modifier=Modifier.testTag("confirm-delete-collection")){Text("Delete")}},dismissButton={TextButton(enabled=!removePending,onClick={confirmRemove=false}){Text("Cancel")}})
+    }},confirmButton={ExpOverlayAction(s,if(submitted)"Saving…" else "Save",ExpandedGlyph.Tick,Modifier.testTag("save-collection"),enabled=editable){
+        when{
+            name.isBlank()->validation="Enter a collection name."
+            snap.collections.any{it.id!=collection?.id&&it.name.equals(name.trim(),true)}->validation="Choose a unique collection name."
+            !m.readable||m.busy->validation=m.error?:"Notebook busy. Try again."
+            else->{
+                validation=null
+                val request=CollectionSavePayload(collection?.id,name.trim(),description.trim(),ids.toSet(),all,hasAttachments)
+                pending=request
+                m.saveCollection(request.id,request.name,request.description,request.tags.toList(),request.requireAll,request.attachments)
+                pending=request.copy(sequence=m.lastMutation?.sequence)
+            }
+        }
+    }},dismissButton={ExpOverlayAction(s,"Cancel",ExpandedGlyph.Close,primary=false,enabled=editable,action=close)})
+    if(confirmRemove&&collection!=null)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!removePending)confirmRemove=false},title={ExpOverlayHeading(s,"Delete collection?",ExpandedGlyph.Trash)},text={Text("The collection is removed. Notes are kept.")},confirmButton={ExpOverlayAction(s,if(removePending)"Removing…" else "Delete",ExpandedGlyph.Trash,Modifier.testTag("confirm-delete-collection"),enabled=m.readable&&!m.busy&&!removePending,destructive=true){removePending=true;m.deleteCollection(collection.id)}},dismissButton={ExpOverlayAction(s,"Cancel",ExpandedGlyph.Close,primary=false,enabled=!removePending){confirmRemove=false}})
 }
 @Composable
 private fun ExpCollection(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:String,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,modifier:Modifier){
@@ -828,7 +962,7 @@ private fun ExpCollection(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(s.d(12))){
                 if(!s.compact)ExpButton(s,"Add Note",ExpandedGlyph.Feather,true,Modifier.weight(1f).testTag("collection-add-note"),enabled=m.readable&&!m.busy){m.openInCollection(id)}
                 ExpButton(s,"Filter",ExpandedGlyph.Filter,filter,Modifier.weight(1f).testTag("collection-filter")){filter=!filter;if(!filter){query="";focus.clearFocus();keyboard?.hide()}}
-                Box(Modifier.weight(1f)){ExpButton(s,"Sort",ExpandedGlyph.Sort,modifier=Modifier.fillMaxWidth().testTag("collection-sort")){sorting=true};DropdownMenu(sorting,{sorting=false}){DropdownMenuItem(text={Text("Collection order")},onClick={sortMode=0;sorting=false});DropdownMenuItem(text={Text("Recently updated")},onClick={sortMode=1;sorting=false});DropdownMenuItem(text={Text("Title")},onClick={sortMode=2;sorting=false})}}
+                Box(Modifier.weight(1f)){ExpButton(s,"Sort",ExpandedGlyph.Sort,modifier=Modifier.fillMaxWidth().testTag("collection-sort")){sorting=true};ExpDropdown(s,sorting,{sorting=false}){ExpMenuAction(s,"Collection order",ExpandedGlyph.ListGlyph,selected=sortMode==0){sortMode=0;sorting=false};ExpMenuAction(s,"Recently updated",ExpandedGlyph.Clock,selected=sortMode==1){sortMode=1;sorting=false};ExpMenuAction(s,"Title",ExpandedGlyph.Note,selected=sortMode==2){sortMode=2;sorting=false}}}
             }
             if(filter)ExpField(s,query,{query=it},"Filter collection...",Modifier.testTag("collection-filter-input"))
             Spacer(Modifier.height(s.d(15)))
@@ -861,7 +995,7 @@ private fun ExpCountHeading(s:ExpandedStyle,title:String,count:Int,glyph:Expande
 private fun ExpFavorites(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,filter:Int,onFilter:(Int)->Unit,modifier:Modifier){
     var sort by rememberSaveable{mutableStateOf(false)};var menu by remember{mutableStateOf(false)}
     val sortButton:@Composable ()->Unit={
-        Box{ExpButton(s,"Sort",ExpandedGlyph.Sort){menu=true};DropdownMenu(menu,{menu=false}){DropdownMenuItem(text={Text("Recent")},onClick={sort=false;menu=false});DropdownMenuItem(text={Text("Name")},onClick={sort=true;menu=false})}}
+        Box{ExpButton(s,"Sort",ExpandedGlyph.Sort){menu=true};ExpDropdown(s,menu,{menu=false}){ExpMenuAction(s,"Recent",ExpandedGlyph.Clock,selected=!sort){sort=false;menu=false};ExpMenuAction(s,"Name",ExpandedGlyph.Note,selected=sort){sort=true;menu=false}}}
     }
     val notes=remember(snap.notes,sort){snap.notes.filter{!it.archived}.let{if(sort)it.sortedBy{n->n.displayTitle.lowercase()}else it.sortedByDescending{n->n.updated}}}
     val pinned=remember(notes,filter){if(filter==0)notes.filter{it.pinned}else emptyList()}
@@ -913,11 +1047,11 @@ private fun ExpDetail(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:Stri
         ExpCircle(s,"Edit note",ExpandedGlyph.Pencil,"detail-edit"){m.open(note)}
         ExpCircle(s,"Share note",ExpandedGlyph.Share,"detail-share"){m.shareNote(id)}
         ExpCircle(s,if(note.favorite)"Remove favorite" else "Favorite",ExpandedGlyph.Star,"detail-favorite",enabled=!m.busy,active=note.favorite){m.setNoteMetadata(id,favorite=!note.favorite)}
-        Box{ExpCircle(s,"Note options",ExpandedGlyph.Dots,"detail-options"){menu=true};DropdownMenu(menu,{menu=false}){
-            DropdownMenuItem(enabled=!m.busy,modifier=Modifier.testTag("detail-pin"),text={Text(if(note.pinned)"Unpin" else "Pin")},onClick={m.setNoteMetadata(id,pinned=!note.pinned);menu=false})
-            DropdownMenuItem(enabled=!m.busy,modifier=Modifier.testTag(if(note.archived)"detail-restore" else "detail-archive"),text={Text(if(note.archived)"Restore" else "Archive")},onClick={m.setNoteMetadata(id,archived=!note.archived);menu=false})
-            DropdownMenuItem(text={Text("Edit tags")},onClick={tags=true;menu=false})
-            DropdownMenuItem(enabled=!m.busy,modifier=Modifier.testTag("detail-delete"),text={Text("Delete")},onClick={confirmDelete=true;menu=false})
+        Box{ExpCircle(s,"Note options",ExpandedGlyph.Dots,"detail-options"){menu=true};ExpDropdown(s,menu,{menu=false}){
+            ExpMenuAction(s,if(note.pinned)"Unpin" else "Pin",if(note.pinned)ExpandedGlyph.PinFilled else ExpandedGlyph.Pin,Modifier.testTag("detail-pin"),enabled=!m.busy){m.setNoteMetadata(id,pinned=!note.pinned);menu=false}
+            ExpMenuAction(s,if(note.archived)"Restore" else "Archive",ExpandedGlyph.Archive,Modifier.testTag(if(note.archived)"detail-restore" else "detail-archive"),enabled=!m.busy){m.setNoteMetadata(id,archived=!note.archived);menu=false}
+            ExpMenuAction(s,"Edit tags",ExpandedGlyph.Tag){tags=true;menu=false}
+            ExpMenuAction(s,"Delete",ExpandedGlyph.Trash,Modifier.testTag("detail-delete"),enabled=!m.busy,destructive=true){confirmDelete=true;menu=false}
         }}
     }
     val selected=snap.tags.filter{it.id in note.tags}
@@ -989,9 +1123,9 @@ private fun ExpDetail(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:Stri
     }
     if(note.attachments.size>=3)ExpButton(s,"Add attachment",ExpandedGlyph.Add,modifier=Modifier.testTag("detail-add-attachment"),enabled=m.readable&&!m.busy){onPickAttachment(id)}
     note.attachments.drop(3).forEach{a->Row(verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){ExpSimpleRow(s,a.name,expAttachmentSize(a.size),ExpandedGlyph.Note){onOpenAttachment(a)}};ExpButton(s,"Remove",modifier=Modifier.testTag("detail-attachment-remove-"+a.id)){removingAttachment=a}}}
-    removingAttachment?.let{a->AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!attachmentPending)removingAttachment=null},title={ExpOverlayHeading(s,"Remove attachment?",ExpandedGlyph.Paperclip)},text={Text("This removes the attachment from this note. The original file is kept.")},confirmButton={TextButton(onClick={attachmentPending=true;m.removeAttachment(id,a.id)},enabled=m.readable&&!m.busy&&!attachmentPending,modifier=Modifier.testTag("confirm-remove-attachment")){Text("Remove")}},dismissButton={TextButton(enabled=!attachmentPending,onClick={removingAttachment=null}){Text("Cancel")}})}
-    if(tags){var chosen by remember{mutableStateOf(note.tags.toSet())};AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(tagPending==null)tags=false},title={ExpOverlayHeading(s,"Note tags",ExpandedGlyph.Tag)},text={Column(Modifier.verticalScroll(rememberScrollState())){snap.tags.forEach{t->Row(verticalAlignment=Alignment.CenterVertically){Checkbox(t.id in chosen,{chosen=if(it)chosen+t.id else chosen-t.id},enabled=tagPending==null,modifier=Modifier.testTag("note-tag-"+t.name));Text(t.name)}};if(snap.tags.isEmpty())Text("Create tags in Tags & Smart Collections.")}},confirmButton={ExpOverlayAction(s,if(tagPending==null)"Save" else "Saving…",ExpandedGlyph.Tick,Modifier.testTag("save-note-tags"),enabled=m.readable&&!m.busy&&tagPending==null){if(chosen==note.tags.toSet())tags=false else {tagPending=chosen;m.setNoteMetadata(id,tags=chosen.toList())}}},dismissButton={TextButton(enabled=tagPending==null,onClick={tags=false}){Text("Cancel")}})}
-    if(confirmDelete)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!deletePending)confirmDelete=false},title={ExpOverlayHeading(s,"Delete note?",ExpandedGlyph.Trash)},text={Text("This permanently removes the note.")},confirmButton={TextButton(enabled=m.readable&&!m.busy&&!deletePending,onClick={deletePending=true;m.removeNote(id)},modifier=Modifier.testTag("confirm-delete-note")){Text("Delete")}},dismissButton={TextButton(enabled=!deletePending,onClick={confirmDelete=false}){Text("Cancel")}})
+    removingAttachment?.let{a->AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!attachmentPending)removingAttachment=null},title={ExpOverlayHeading(s,"Remove attachment?",ExpandedGlyph.Paperclip)},text={Text("This removes the attachment from this note. The original file is kept.")},confirmButton={ExpOverlayAction(s,if(attachmentPending)"Removing…" else "Remove",ExpandedGlyph.Trash,Modifier.testTag("confirm-remove-attachment"),enabled=m.readable&&!m.busy&&!attachmentPending,destructive=true){attachmentPending=true;m.removeAttachment(id,a.id)}},dismissButton={ExpOverlayAction(s,"Cancel",ExpandedGlyph.Close,primary=false,enabled=!attachmentPending){removingAttachment=null}})}
+    if(tags){var chosen by remember{mutableStateOf(note.tags.toSet())};AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(tagPending==null)tags=false},title={ExpOverlayHeading(s,"Note tags",ExpandedGlyph.Tag)},text={Column(Modifier.verticalScroll(rememberScrollState())){snap.tags.forEach{t->Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("note-tag-"+t.name).toggleable(t.id in chosen,enabled=tagPending==null,role=Role.Checkbox,onValueChange={if(tagPending==null)chosen=if(it)chosen+t.id else chosen-t.id}),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){Checkbox(t.id in chosen,onCheckedChange=null,enabled=tagPending==null);ExpandedIcon(ExpandedGlyph.Tag,expColors[t.color.coerceIn(0,6)],Modifier.size(22.dp));Text(t.name,color=s.ink)}};if(snap.tags.isEmpty())Text("Create tags in Tags & Smart Collections.")}},confirmButton={ExpOverlayAction(s,if(tagPending==null)"Save" else "Saving…",ExpandedGlyph.Tick,Modifier.testTag("save-note-tags"),enabled=m.readable&&!m.busy&&tagPending==null){if(chosen==note.tags.toSet())tags=false else {tagPending=chosen;m.setNoteMetadata(id,tags=chosen.toList())}}},dismissButton={ExpOverlayAction(s,"Cancel",ExpandedGlyph.Close,primary=false,enabled=tagPending==null){tags=false}})}
+    if(confirmDelete)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!deletePending)confirmDelete=false},title={ExpOverlayHeading(s,"Delete note?",ExpandedGlyph.Trash)},text={Text("This permanently removes the note.")},confirmButton={ExpOverlayAction(s,if(deletePending)"Deleting…" else "Delete",ExpandedGlyph.Trash,Modifier.testTag("confirm-delete-note"),enabled=m.readable&&!m.busy&&!deletePending,destructive=true){deletePending=true;m.removeNote(id)}},dismissButton={ExpOverlayAction(s,"Cancel",ExpandedGlyph.Close,primary=false,enabled=!deletePending){confirmDelete=false}})
 }
 @Composable
 private fun ExpMore(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,onRoot:(String)->Unit){

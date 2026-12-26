@@ -35,9 +35,9 @@ data class Draft(val original:Note?, val title:String, val body:String, val fold
     val hasWrittenContent get()=title.isNotBlank()||body.lineSequence().any{
         if(checklist&&checklistTask(it)!=null)checklistTask(it)!!.text.isNotBlank() else it.isNotBlank()
     }
-    val valid get()=hasWrittenContent||attachments.isNotEmpty()
+    val valid get()=hasWrittenContent||attachments.isNotEmpty()||customCover?.isValid==true
 }
-const val noteSaveEmptyMessage="Add a title, write something, or attach a file before saving."
+const val noteSaveEmptyMessage="Add a title, write something, attach a file, or apply your own cover before saving."
 const val openingLeadNeedsWordMessage="Type a word first, then apply Opening lead."
 enum class DraftSaveDecision { EMPTY, UNCHANGED, COMMIT }
 fun draftSaveDecision(draft:Draft,conflict:Boolean):DraftSaveDecision=when{

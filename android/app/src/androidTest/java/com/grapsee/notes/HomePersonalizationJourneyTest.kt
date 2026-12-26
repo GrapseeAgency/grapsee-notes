@@ -119,6 +119,28 @@ class HomePersonalizationJourneyTest {
         strip.performScrollTo().performTouchInput{swipeRight(startX=width*.09f,endX=width*.92f,durationMillis=750)}
         expectRange("1–3 of 8");visibleNotes(8,7,6)
         screen.onNodeWithTag("home-recent-previous").assertIsNotEnabled()
+        // Explicit expanded alternative: the actual fifth, sixth and eighth
+        // notes are touchable in the original vertical Home scroll, never
+        // duplicate or painted placeholders. Mode survives return from detail.
+        screen.onNodeWithTag("home-recent-show-all").performScrollTo().assertIsDisplayed().performTouchInput{click()}
+        screen.onNodeWithTag("home-recent-all").assertExists()
+        screen.onNodeWithText("All 8 recent notes").assertIsDisplayed()
+        capture("native-recent-all-expanded","All 8 recent notes","Recent audit 8","Collapse")
+        for(index in listOf(4,3,1)){
+            val row=screen.onNodeWithText("Recent audit $index")
+            row.performScrollTo().assertIsDisplayed().performTouchInput{click()}
+            screen.waitUntil(20_000){runCatching{screen.onNodeWithTag("expanded-detail").isDisplayed()}.getOrDefault(false)}
+            screen.onNodeWithText("Recent audit $index").assertIsDisplayed()
+            screen.onNodeWithTag("expanded-back").assertIsDisplayed().performTouchInput{click()}
+            screen.waitUntil(20_000){runCatching{screen.onNodeWithTag("home-recent-all").assertExists();true}.getOrDefault(false)}
+        }
+        val collapse=screen.onNodeWithTag("home-recent-collapse-bottom")
+        collapse.performScrollTo().assertIsDisplayed()
+        capture("native-recent-all-bottom","Recent audit 1","Collapse")
+        collapse.performTouchInput{click()}
+        screen.waitUntil(20_000){runCatching{strip.isDisplayed()}.getOrDefault(false)}
+        expectRange("1–3 of 8");visibleNotes(8,7,6)
+        screen.onNodeWithTag("home-recent-all").assertDoesNotExist()
         screen.onNodeWithText("View All").performScrollTo().assertIsDisplayed().performTouchInput{click()}
         screen.onNodeWithTag("search-input").performTextInput("Recent audit 0")
         screen.onNodeWithTag("search-submit").performTouchInput{click()}

@@ -1388,6 +1388,29 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue(inViewport(5));XCTAssertTrue(inViewport(4))
         drag(false);expectRange("1–3 of 8")
         XCTAssertTrue(inViewport(9));XCTAssertTrue(inViewport(8))
+        tap(app,"home-recent-show-all")
+        XCTAssertTrue(element(app,"home-recent-all-count").waitForExistence(timeout:10))
+        XCTAssertEqual(element(app,"home-recent-all-count").label,"All 8 recent notes")
+        capture(app,name:"notes-recent-all-expanded")
+        for number in [5,4,2]{
+            // Real vertical Home scroll and actual note-button touch.
+            let item=row(number)
+            for _ in 0..<8{if item.isHittable{break};app.swipeUp()}
+            XCTAssertTrue(item.isHittable,"Expanded recent note \(number) must be reachable")
+            item.tap()
+            XCTAssertTrue(element(app,"expanded-detail").waitForExistence(timeout:10))
+            XCTAssertTrue(app.staticTexts[marker+" "+String(number)].exists)
+            tap(app,"expanded-back")
+            XCTAssertTrue(element(app,"home-recent-all-count").waitForExistence(timeout:10))
+        }
+        let collapse=app.buttons["home-recent-collapse-bottom"]
+        for _ in 0..<8{if collapse.isHittable{break};app.swipeUp()}
+        XCTAssertTrue(collapse.isHittable)
+        capture(app,name:"notes-recent-all-bottom")
+        collapse.tap()
+        XCTAssertTrue(strip.waitForExistence(timeout:10))
+        expectRange("1–3 of 8")
+        XCTAssertFalse(element(app,"home-recent-all-count").exists)
         tap(app,"view-all-notes")
         type(app,"search-input",marker+" 1");tap(app,"search-submit")
         let result=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","expanded-note-",marker+" 1")).firstMatch
@@ -1573,6 +1596,71 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue(storedTheme.isSelected,"Applied theme must reopen selected without a new tap")
         tap(app,"editor-personalization-cancel")
         tap(app,"editor-cancel")
+    }
+
+    func testNativeHeaderManualThemeAndFullTemplatePreview(){
+        let app=XCUIApplication();entryHome(app)
+        tap(app,"new-note")
+        type(app,"note-title","Final manual theme audit")
+        type(app,"note-body","Keep my actual writing")
+        let save=element(app,"editor-save"),more=element(app,"editor-more")
+        XCTAssertTrue(app.keyboards.firstMatch.exists,"Exercise real editor keyboard visibility")
+        XCTAssertTrue(save.isHittable);XCTAssertTrue(more.isHittable,"More must be a reachable fixed header button with keyboard active")
+        XCTAssertGreaterThan(save.frame.width,save.frame.height*1.5)
+        XCTAssertGreaterThanOrEqual(save.frame.height,44);XCTAssertGreaterThanOrEqual(more.frame.width,44)
+        more.tap()
+        XCTAssertTrue(element(app,"editor-cover-picker").waitForExistence(timeout:10))
+        capture(app,name:"notes-final-keyboard-header-more")
+        tap(app,"editor-options-close")
+        tap(app,"editor-direct-theme")
+        pickerChoice(app,"editor-theme-3")
+        tap(app,"editor-theme-custom")
+        tap(app,"editor-paper-swatch-e9f0df");tap(app,"editor-pen-swatch-31462f")
+        let themePreview=element(app,"editor-theme-preview")
+        XCTAssertEqual(themePreview.value as? String,"Theme 4, customized")
+        // Retapping the actual selected preset is an inspection, not a
+        // silent reset of the explicitly chosen paper and pen.
+        pickerChoice(app,"editor-theme-3")
+        XCTAssertEqual(themePreview.value as? String,"Theme 4, customized")
+        tap(app,"editor-theme-custom")
+        XCTAssertTrue(element(app,"editor-paper-swatch-e9f0df").isSelected)
+        XCTAssertTrue(element(app,"editor-pen-swatch-31462f").isSelected)
+        tap(app,"editor-personalization-cancel")
+        tap(app,"editor-direct-theme")
+        XCTAssertTrue(element(app,"editor-theme-original").isSelected)
+        tap(app,"editor-theme-custom");tap(app,"editor-paper-swatch-e9f0df");tap(app,"editor-pen-swatch-31462f")
+        XCTAssertFalse(element(app,"editor-theme-original").isSelected)
+        XCTAssertTrue(element(app,"editor-theme-custom").isSelected)
+        XCTAssertEqual(element(app,"editor-theme-preview").value as? String,"Original, customized")
+        capture(app,name:"notes-final-manual-theme-without-preset")
+        tap(app,"editor-theme-done")
+        tap(app,"editor-direct-templates")
+        pickerChoice(app,"editor-template-habit-checklist")
+        tap(app,"editor-template-full-preview")
+        XCTAssertTrue(element(app,"editor-template-full-content").waitForExistence(timeout:10))
+        for actual in ["Today's habits","Plan the day","Reflect before sleep"] {
+            let line=app.descendants(matching:.any).matching(NSPredicate(format:"label == %@",actual)).firstMatch
+            XCTAssertTrue(line.waitForExistence(timeout:5),"Full preview must display actual template line "+actual)
+        }
+        capture(app,name:"notes-final-full-real-template-preview")
+        tap(app,"editor-template-full-preview")
+        XCTAssertTrue(element(app,"editor-template-preview").exists)
+        XCTAssertEqual(element(app,"editor-template-preview").value as? String,"habit-checklist")
+        tap(app,"editor-personalization-cancel")
+        XCTAssertEqual(app.textFields["note-title"].value as? String,"Final manual theme audit")
+        XCTAssertEqual(app.textViews["note-body"].value as? String,"Keep my actual writing")
+        app.textViews["note-body"].tap()
+        XCTAssertTrue(save.isHittable);save.tap()
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
+        tapRow(app,"Final manual theme audit");tap(app,"detail-edit")
+        tap(app,"editor-direct-theme")
+        XCTAssertEqual(element(app,"editor-theme-preview").value as? String,"Original, customized")
+        XCTAssertTrue(element(app,"editor-theme-custom").isSelected)
+        XCTAssertFalse(element(app,"editor-theme-original").isSelected)
+        tap(app,"editor-theme-custom")
+        XCTAssertTrue(element(app,"editor-paper-swatch-e9f0df").isSelected)
+        XCTAssertTrue(element(app,"editor-pen-swatch-31462f").isSelected)
+        tap(app,"editor-personalization-cancel");tap(app,"editor-cancel")
     }
 
 }

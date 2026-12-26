@@ -23,6 +23,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +38,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
@@ -373,26 +376,31 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             stagedGrantUris.addAll(old.attachments.map{it.uri});stagedGrantUris.addAll(next.attachments.map{it.uri})
         }
         draft=next.copy(modified=System.currentTimeMillis())
-        if(next.valid&&error==noteSaveEmptyMessage)error=null
-        if(error==openingLeadNeedsWordMessage&&next.body!=old.body&&hasOpeningLeadWord(next.body,next.checklist))error=null
+        reconcileEditorFeedback(next)
         // Text-only history changes cannot add a URI. Removed/evicted
         // history is already protected by the staged union until close.
         if(attachmentsChanged)refreshLiveAttachmentReferences()
         return true
+    }
+    /** Only clear validation feedback made obsolete by the actual current
+     * document. Never erase IO/CAS/conflict errors on a text/history edit. */
+    private fun reconcileEditorFeedback(value:Draft){
+        if(value.valid&&error==noteSaveEmptyMessage)error=null
+        if(error==openingLeadNeedsWordMessage&&hasOpeningLeadWord(value.body,value.checklist))error=null
     }
     fun undoDraft(){
         if(!canUndo)return
         val current=draft?:return
         val previous=undoStack.last()
         undoStack=undoStack.dropLast(1);redoStack=redoStack+current
-        draft=previous.copy(modified=System.currentTimeMillis());resetRichTyping();refreshLiveAttachmentReferences()
+        draft=previous.copy(modified=System.currentTimeMillis());resetRichTyping();reconcileEditorFeedback(previous);refreshLiveAttachmentReferences()
     }
     fun redoDraft(){
         if(!canRedo)return
         val current=draft?:return
         val next=redoStack.last()
         redoStack=redoStack.dropLast(1);undoStack=undoStack+current
-        draft=next.copy(modified=System.currentTimeMillis());resetRichTyping();refreshLiveAttachmentReferences()
+        draft=next.copy(modified=System.currentTimeMillis());resetRichTyping();reconcileEditorFeedback(next);refreshLiveAttachmentReferences()
     }
     private fun offerRecovery():Boolean{
         if(!recoverableDraft)return false
@@ -512,6 +520,15 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     internal var pendingCustomCover by mutableStateOf<CustomNoteCover?>(null);private set
     internal var customCoverImportBusy by mutableStateOf(savedState.get<String>("editor.coverRequestToken")!=null);private set
     internal var customCoverImportError by mutableStateOf<String?>(null);private set
+    // SavedState carries only the tiny import sequence, never image bytes.
+    // A recreated process must not collide with the chooser's already-handled
+    // revision when the user explicitly picks a new photo after recovery.
+    internal var customCoverCandidateRevision by mutableLongStateOf(savedState.get<Long>("editor.coverCandidateRevision")?:0L);private set
+    internal val chooserCustomCover:CustomNoteCover? get(){
+        val id=draft?.draftId?:return null
+        return pendingCustomCover?.takeIf{customCoverCandidateDraftId==id}?:
+            previousCustomCoverCandidate?.takeIf{previousCustomCoverDraftId==id}
+    }
     private var customCoverCandidateDraftId:String?=null
     // Keep the actual previous staged image eligible to Apply if a deliberate
     // replacement picker is cancelled or fails. Do not republish it to the
@@ -605,7 +622,11 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 return@launch
             }
             clearCoverRequest()
-            if(normalized!=null){previousCustomCoverCandidate=null;previousCustomCoverDraftId=null}
+            if(normalized!=null){
+                previousCustomCoverCandidate=null;previousCustomCoverDraftId=null
+                customCoverCandidateRevision++
+                savedState["editor.coverCandidateRevision"]=customCoverCandidateRevision
+            }
             pendingCustomCover=normalized
             customCoverCandidateDraftId=if(normalized!=null)id else null
             customCoverImportBusy=false;customCoverImportError=failure
@@ -1065,7 +1086,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         beginDraft(Draft(null,"","",null,assigned,id=="favorites",id=="archived",custom?.hasAttachments==true,id=="pinned"))
         conflict=false
     }
-    fun changeTitle(s:String){editDraft{it.copy(title=s)}}
+    fun changeTitle(s:String):Boolean=editDraft{it.copy(title=s)}
     fun changeBody(s:String){changeRichBody(s)}
     fun changeRichBody(text:String,editStart:Int?=null,editEnd:Int?=null,newSelectionStart:Int?=null,newSelectionEnd:Int?=null):RichWritingChange?{
         val old=draft?:return null
@@ -1082,7 +1103,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         richSelectionStart=result.selectionStart;richSelectionEnd=result.selectionEnd
         return result
     }
-    fun changeFolder(id:String?){if(id==null||folders.any{it.id==id})editDraft{it.copy(folderId=id)}}
+    fun changeFolder(id:String?):Boolean=(id==null||folders.any{it.id==id})&&editDraft{it.copy(folderId=id)}
     fun changeArtwork(index:Int?){changeCover(index,null)}
     fun changeNoteAppearance(themeIndex:Int?,paperColor:String?,penColor:String?):Boolean{
         val paper=paperColor?.let(::canonicalNoteColor);val pen=penColor?.let(::canonicalNoteColor)
@@ -1107,9 +1128,16 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         return true
     }
     fun changeDraftTags(ids:List<String>){if(ids.all{id->tags.any{it.id==id}})editDraft{it.copy(tags=ids.distinct())}}
-    fun toggleDraftFavorite(){editDraft{it.copy(favorite=!it.favorite)}}
-    fun toggleDraftPinned(){editDraft{it.copy(pinned=!it.pinned)}}
+    // Resolve tag on the latest authoritative draft at the actual tap;
+    // rapid toggles must not overwrite another selection via stale UI data.
+    fun toggleDraftTag(id:String):Boolean=tags.any{it.id==id}&&editDraft{
+        it.copy(tags=if(id in it.tags)it.tags-id else it.tags+id)
+    }
+    fun toggleDraftFavorite():Boolean=editDraft{it.copy(favorite=!it.favorite)}
+    fun toggleDraftPinned():Boolean=editDraft{it.copy(pinned=!it.pinned)}
     fun reportOpeningLeadNeedsWord(){if(!busy)error=openingLeadNeedsWordMessage}
+    internal fun reportChecklistActionChanged(){if(!busy)error="The checklist changed. Open task actions again."}
+    internal fun clearChecklistActionChanged(){if(error=="The checklist changed. Open task actions again.")error=null}
     fun applyRichCommand(commandId:String,start:Int,end:Int,slashStart:Int?=null,slashEnd:Int?=null,expectedSlash:String?=null):IntRange?{
         val current=draft?:return null
         if(busy)return null
@@ -1396,9 +1424,46 @@ private fun Notice(text: String) {
 }
 
 @Composable
+internal fun NotesOverlayTitle(title:String,glyph:ExpandedGlyph,ink:Color,accent:Color,surface:Color){
+    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+        Box(Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(surface)
+            .border(1.dp,accent.copy(alpha=.55f),RoundedCornerShape(13.dp)),contentAlignment=Alignment.Center){
+            ExpandedIcon(glyph,accent,Modifier.size(24.dp))
+        }
+        Text(title,Modifier.weight(1f),fontFamily=FontFamily.Serif,fontWeight=FontWeight.SemiBold,fontSize=21.sp,color=ink)
+    }
+}
+
+@Composable
+internal fun NotesOverlayAction(label:String,glyph:ExpandedGlyph,ink:Color,accent:Color,surface:Color,
+    modifier:Modifier=Modifier,primary:Boolean=true,enabled:Boolean=true,destructive:Boolean=false,action:()->Unit){
+    val warning=MaterialTheme.colorScheme.error
+    val face=if(primary&&enabled&&!destructive)accent else surface
+    val fg=if(destructive)warning else if(primary&&enabled)MaterialTheme.colorScheme.onPrimary else ink
+    Box(modifier.heightIn(min=48.dp).widthIn(min=if(primary)96.dp else 64.dp)
+        .clickable(enabled=enabled,role=Role.Button,onClick=action),contentAlignment=Alignment.Center){
+        Row(Modifier.heightIn(min=34.dp).clip(RoundedCornerShape(20.dp)).background(face)
+            .border(1.dp,(if(destructive)warning else accent).copy(alpha=if(enabled).78f else .35f),RoundedCornerShape(20.dp))
+            .padding(horizontal=11.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            ExpandedIcon(glyph,fg.copy(alpha=if(enabled)1f else .48f),Modifier.size(17.dp))
+            Text(label,color=fg.copy(alpha=if(enabled)1f else .48f),fontSize=14.sp,fontWeight=FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
 private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraftAttachment:(Boolean)->Unit,onPickCover:()->Unit,onScan:()->Unit,onVoice:()->Unit,onOpenAttachment:(NoteAttachment)->Unit) {
     var confirmation by rememberSaveable { mutableStateOf("") }
     var directDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var directDeletePending by rememberSaveable{mutableStateOf(false)}
+    LaunchedEffect(directDeleteId,directDeletePending,m.busy,m.notes){
+        val target=directDeleteId
+        if(directDeletePending&&!m.busy&&target!=null){
+            if(m.notes.none{it.id==target})directDeleteId=null
+            directDeletePending=false
+        }
+    }
     val d = m.draft
     val dark=isSystemInDarkTheme()
     val editorBackground=if(dark)Color(0xff101d2b)else Color(0xfff8eee3)
@@ -1409,6 +1474,7 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
     val editorScheme=if(dark)darkColorScheme(primary=editorAccent,onPrimary=editorOnAccent,background=editorBackground,surface=editorSurface,onSurface=editorInk,onSurfaceVariant=editorInk,outline=Color(0xff706044))else lightColorScheme(primary=editorAccent,onPrimary=editorOnAccent,background=editorBackground,surface=editorSurface,onSurface=editorInk,onSurfaceVariant=editorInk,outline=Color(0xffbcaa87))
     val homeScroll = rememberScrollState()
     val resultScroll = rememberLazyListState()
+    var homeRecentExpanded by rememberSaveable{mutableStateOf(false)}
     val pageState=rememberSaveableStateHolder()
     val livePageKeys=m.livePageStateKeys
     var retainedPageKeys by rememberSaveable {mutableStateOf(arrayListOf<String>())}
@@ -1432,7 +1498,7 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
                 {if(m.visiblePageStateKey==key&&m.expandedDestination==expanded)m.root(it)},
                 {if(m.visiblePageStateKey==key&&m.expandedDestination==expanded)onPickAttachment(it)},
                 {if(m.visiblePageStateKey==key&&m.expandedDestination==expanded)onOpenAttachment(it)})}
-            else if (m.foldersOpen) pageState.SaveableStateProvider(key){NotesFolders(m)} else NotesHome(m, homeScroll, resultScroll, onOpen = {
+            else if (m.foldersOpen) pageState.SaveableStateProvider(key){NotesFolders(m)} else NotesHome(m, homeScroll, resultScroll, recentExpanded=homeRecentExpanded,onRecentExpanded={homeRecentExpanded=it},onOpen = {
                 if(it==null)m.open(null) else m.showExpanded(ExpandedDestination.Detail(it.id))
             }, onDelete = { note ->
                 if(m.readable&&!m.busy&&m.notes.any{it.id==note.id})directDeleteId=note.id
@@ -1444,42 +1510,48 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
     if(d==null&&m.showRecoveryPrompt&&m.recoverableDraft&&m.readable&&!m.busy){
         MaterialTheme(colorScheme=editorScheme){
             AlertDialog(onDismissRequest=m::dismissRecoveryPrompt,shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
-                title={Text(if(m.canResumeSavedDraft)"Saved Draft" else "Saved draft needs attention",fontFamily=FontFamily.Serif)},
+                title={NotesOverlayTitle(if(m.canResumeSavedDraft)"Saved Draft" else "Saved draft needs attention",ExpandedGlyph.Note,editorInk,editorAccent,editorSurface)},
                 text={Text(if(m.canResumeSavedDraft)"Resume your saved editor work, or discard that draft. Published notes are not changed." else "The saved draft could not be read. Your notebook remains available.")},
-                confirmButton={if(m.canResumeSavedDraft)TextButton(onClick=m::resumeSavedDraft,modifier=Modifier.testTag("editor-resume-draft")){Text("Resume Draft")}},
-                dismissButton={Row{TextButton(onClick=m::dismissRecoveryPrompt,modifier=Modifier.testTag("editor-recovery-later")){Text("Later")};TextButton(onClick=m::discardSavedDraft,modifier=Modifier.testTag("editor-discard-draft")){Text("Discard Draft")}}})
+                confirmButton={if(m.canResumeSavedDraft)NotesOverlayAction("Resume Draft",ExpandedGlyph.Pencil,editorInk,editorAccent,editorSurface,Modifier.testTag("editor-resume-draft"),action=m::resumeSavedDraft)},
+                dismissButton={Column(horizontalAlignment=Alignment.End){
+                    NotesOverlayAction("Later",ExpandedGlyph.Clock,editorInk,editorAccent,editorSurface,Modifier.testTag("editor-recovery-later"),primary=false,action=m::dismissRecoveryPrompt)
+                    NotesOverlayAction("Discard Draft",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,Modifier.testTag("editor-discard-draft"),primary=false,destructive=true,action=m::discardSavedDraft)
+                }})
         }
     }
-    if(d==null&&!m.busy&&m.error!=null&&(m.expandedDestination!=null||m.readable)) {
+    if(d==null&&directDeleteId==null&&!m.busy&&m.error!=null&&(m.expandedDestination!=null||m.readable)) {
         val failure=m.error.orEmpty()
         MaterialTheme(colorScheme=editorScheme) {
             AlertDialog(onDismissRequest={if(m.readable)m.dismissMutationError()},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
-                title={Text(if(m.readable)"Change not saved" else "Notebook needs attention",fontFamily=FontFamily.Serif)},
+                title={NotesOverlayTitle(if(m.readable)"Change not saved" else "Notebook needs attention",ExpandedGlyph.Help,editorInk,editorAccent,editorSurface)},
                 text={Text(failure)},
-                confirmButton={TextButton(onClick={if(m.readable)m.dismissMutationError() else m.reload()}){Text(if(m.readable)"OK" else "Reload notebook")}},
-                dismissButton={if(!m.readable)TextButton(onClick={m.root("notes")}){Text("Return to Notes")}})
+                confirmButton={NotesOverlayAction(if(m.readable)"OK" else "Reload notebook",if(m.readable)ExpandedGlyph.Tick else ExpandedGlyph.Arrow,editorInk,editorAccent,editorSurface){if(m.readable)m.dismissMutationError() else m.reload()}},
+                dismissButton={if(!m.readable)NotesOverlayAction("Return to Notes",ExpandedGlyph.Home,editorInk,editorAccent,editorSurface,primary=false){m.root("notes")}})
         }
     }
     directDeleteId?.let { id->
         val note=m.notes.firstOrNull{it.id==id}
         if(note!=null) MaterialTheme(colorScheme=editorScheme) {
-            AlertDialog(onDismissRequest={directDeleteId=null},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
-                title={Text("Delete this note?",fontFamily=FontFamily.Serif)},text={Text("Remove “"+note.displayTitle+"” from your notebook?")},
-                confirmButton={TextButton(enabled=m.readable&&!m.busy,onClick={m.removeNote(id);directDeleteId=null}){Text("Delete")}},
-                dismissButton={TextButton(onClick={directDeleteId=null}){Text("Cancel")}})
+            AlertDialog(onDismissRequest={if(!directDeletePending)directDeleteId=null},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
+                title={NotesOverlayTitle("Delete this note?",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface)},text={Column{
+                    Text("Remove “"+note.displayTitle+"” from your notebook?")
+                    m.error?.let{Text(it,color=MaterialTheme.colorScheme.error)}
+                }},
+                confirmButton={NotesOverlayAction(if(directDeletePending)"Deleting…" else "Delete",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,enabled=m.readable&&!m.busy&&!directDeletePending,destructive=true){directDeletePending=true;m.removeNote(id)}},
+                dismissButton={NotesOverlayAction("Cancel",ExpandedGlyph.Close,editorInk,editorAccent,editorSurface,primary=false,enabled=!directDeletePending){directDeleteId=null}})
         }
     }
     if (confirmation.isNotEmpty() && d != null) {
         MaterialTheme(colorScheme=editorScheme){
         val deleting = confirmation == "delete"
         AlertDialog(onDismissRequest = { confirmation = "" },containerColor=editorSurface,shape=RoundedCornerShape(22.dp),
-            title = { Text(if (deleting) "Delete this note?" else "Discard changes?") },
+            title = { NotesOverlayTitle(if(deleting)"Delete this note?" else "Discard changes?",if(deleting)ExpandedGlyph.Trash else ExpandedGlyph.Arrow,editorInk,editorAccent,editorSurface) },
             text = { Text(if (deleting) "This removes this note from your notebook." else "Your edits haven't been saved.") },
-            confirmButton = { TextButton(onClick = {
+            confirmButton = { NotesOverlayAction(if(deleting)"Delete" else "Discard",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,enabled=!m.busy,destructive=true){
                 confirmation = ""
                 if (deleting) m.delete() else m.close()
-            }) { Text(if (deleting) "Delete" else "Discard") } },
-            dismissButton = { TextButton(onClick = { confirmation = "" }) { Text("Keep editing") } })
+            } },
+            dismissButton = { NotesOverlayAction("Keep editing",ExpandedGlyph.Pencil,editorInk,editorAccent,editorSurface,primary=false){confirmation=""} })
         }
     }
 }

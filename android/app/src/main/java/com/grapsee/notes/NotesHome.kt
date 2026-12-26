@@ -2,6 +2,9 @@ package com.grapsee.notes
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -219,7 +222,7 @@ private fun ReferenceColumn(z:HomeMeasure,p:HomePalette,content:@Composable ()->
 }
 
 @Composable
-fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListState, onOpen: (Note?) -> Unit, onDelete: (Note) -> Unit) {
+fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListState, recentExpanded:Boolean,onRecentExpanded:(Boolean)->Unit,onOpen: (Note?) -> Unit, onDelete: (Note) -> Unit) {
     val p = homePalette(isSystemInDarkTheme())
     var availability by rememberSaveable{mutableStateOf<String?>(null)}
     availability?.let{feature ->
@@ -231,7 +234,7 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                 "Notifications"->"Notes notifications are not available in this version. No reminders have been scheduled."
                 "Scan"->"Document scanning is not available in this version. You can attach existing files to a saved note."
                 else->"Drawing tools are not available in this version. You can write or attach files to your notes."
-            })},confirmButton={TextButton(onClick={availability=null}){Text("OK",color=p.gold)}})
+            })},confirmButton={NotesOverlayAction("OK",ExpandedGlyph.Tick,p.ink,p.gold,p.surface,primary=false){availability=null}})
     }
     val showList = { m.query="";m.showExpanded(ExpandedDestination.Search) }
     val viewAll = { m.query = ""; m.showExpanded(ExpandedDestination.Search) }
@@ -299,7 +302,7 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                 if(!m.readable) {
                                     Column(Modifier.fillMaxWidth().padding(horizontal=z.d(94))) {
                                         HomeText(if(m.busy) "Opening notebook…" else m.error ?: "Notes unavailable.",color=p.ink,fontSize=z.type(21))
-                                        if(!m.busy) TextButton(onClick=m::reload) { Text("Retry loading notes",color=p.gold) }
+                                        if(!m.busy) NotesOverlayAction("Retry loading notes",ExpandedGlyph.Arrow,p.ink,p.gold,p.surface,primary=false,action=m::reload)
                                     }
                                 } else {
                                     val recent=remember(m.notes){ recentHomeNotes(m.notes) }
@@ -314,7 +317,7 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                         // continuous strip shows the next real card at its edge,
                                         // plus visible, independently clickable scroll controls.
                                         if(recent.size<=3)RecentHomePage(recent,p,z,0,onOpen,onDelete,{m.open(it)})
-                                        else RecentHomeStrip(recent,p,z,onOpen,onDelete,{m.open(it)})
+                                        else RecentHomeStrip(recent,p,z,recentExpanded,onRecentExpanded,onOpen,onDelete,{m.open(it)})
                                     }
                                 }
                                 SectionTitle(p,z,HomeGlyph.Bloom,"Quick Access",false,{})
@@ -369,8 +372,9 @@ internal fun recentHomeNotes(notes:List<Note>):List<Note>{
 }
 /** Most visible real stack on a continuously scrolling list; there is no
  * snapped pager or hidden three-note limit. New notes reset to the newest. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun RecentHomeStrip(notes:List<Note>,p:HomePalette,z:HomeMeasure,onOpen:(Note?)->Unit,onDelete:(Note)->Unit,onEdit:(Note)->Unit){
+private fun RecentHomeStrip(notes:List<Note>,p:HomePalette,z:HomeMeasure,expanded:Boolean,changeExpanded:(Boolean)->Unit,onOpen:(Note?)->Unit,onDelete:(Note)->Unit,onEdit:(Note)->Unit){
     val stacks=remember(notes){notes.chunked(3)}
     val state=rememberLazyListState()
     val scope=rememberCoroutineScope()
@@ -381,11 +385,38 @@ private fun RecentHomeStrip(notes:List<Note>,p:HomePalette,z:HomeMeasure,onOpen:
             (minOf(item.offset+item.size,info.viewportEndOffset)-maxOf(item.offset,info.viewportStartOffset)).coerceAtLeast(0)
         }?.index?:0).coerceIn(0,stacks.lastIndex)
     }}
-    LaunchedEffect(notes.firstOrNull()?.id){state.scrollToItem(0)}
+    LaunchedEffect(notes.firstOrNull()?.id,expanded){if(!expanded)state.scrollToItem(0)}
+    val anchor=remember{BringIntoViewRequester()}
+    var revealTop by remember{mutableStateOf(false)}
+    LaunchedEffect(expanded,revealTop){
+        if(revealTop){
+            withFrameNanos{}
+            anchor.bringIntoView()
+            revealTop=false
+        }
+    }
+    val setExpanded:(Boolean)->Unit={value->changeExpanded(value);revealTop=true}
     Column(Modifier.fillMaxWidth()){
+        if(expanded){
+            // A deliberate visible alternative to horizontal browsing. All
+            // actual bounded records are one vertical list in Home's existing
+            // scroll container. No cloned notes, no hidden page count.
+            Row(Modifier.fillMaxWidth().padding(start=z.d(90),end=z.d(66))
+                .bringIntoViewRequester(anchor),verticalAlignment=Alignment.CenterVertically){
+                HomeText("All ${notes.size} recent notes",p.ink,maxOf(13f,z.type(24).value).sp,
+                    fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
+                RecentModeAction(p,true,notes.size,"home-recent-collapse-top"){setExpanded(false)}
+            }
+            Box(Modifier.fillMaxWidth().testTag("home-recent-all")){
+                RecentHomePage(notes,p,z,0,onOpen,onDelete,onEdit)
+            }
+            Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){
+                RecentModeAction(p,true,notes.size,"home-recent-collapse-bottom"){setExpanded(false)}
+            }
+        }else{
         LazyRow(
             modifier=Modifier.fillMaxWidth().heightIn(min=z.d(348)*maxOf(1f,typeScale/1.2f))
-                .testTag("home-recent-strip").semantics{contentDescription="Recent notes, ${notes.size} available. Scroll horizontally."},
+                .bringIntoViewRequester(anchor).testTag("home-recent-strip").semantics{contentDescription="Recent notes, ${notes.size} available. Scroll horizontally."},
             state=state,contentPadding=PaddingValues(start=z.d(90),end=z.d(66)),
             horizontalArrangement=Arrangement.spacedBy(z.d(17)),verticalAlignment=Alignment.Top
         ){
@@ -404,11 +435,26 @@ private fun RecentHomeStrip(notes:List<Note>,p:HomePalette,z:HomeMeasure,onOpen:
                 HomeText("${current*3+1}–${minOf(notes.size,current*3+3)} of ${notes.size}",p.ink,
                     maxOf(13f,z.type(22).value).sp,fontWeight=FontWeight.Medium,modifier=Modifier.testTag("home-recent-range"),
                     textAlign=TextAlign.Center)
-                HomeText("Swipe to browse notes",p.secondary,maxOf(11f,z.type(18).value).sp,textAlign=TextAlign.Center)
+                RecentModeAction(p,false,notes.size,"home-recent-show-all"){setExpanded(true)}
             }
             RecentScrollArrow(p,z,true,current<stacks.lastIndex,"Next recent notes","home-recent-next"){
                 scope.launch{state.animateScrollToItem((current+1).coerceAtMost(stacks.lastIndex))}
             }
+        }
+        }
+    }
+}
+
+@Composable
+private fun RecentModeAction(p:HomePalette,expanded:Boolean,count:Int,tag:String,modifier:Modifier=Modifier,action:()->Unit){
+    val label=if(expanded)"Collapse" else "Show all $count notes"
+    val accessibleLabel=if(expanded)"Collapse to swipe view" else label
+    Box(modifier.heightIn(min=48.dp).testTag(tag).homeAction(true,accessibleLabel,action),contentAlignment=Alignment.Center){
+        Row(Modifier.clip(RoundedCornerShape(18.dp)).background(p.surface.copy(alpha=.88f))
+            .border(1.dp,p.goldEdge,RoundedCornerShape(18.dp)).padding(horizontal=9.dp,vertical=5.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
+            ExpandedIcon(if(expanded)ExpandedGlyph.Arrow else ExpandedGlyph.ListGlyph,p.gold,Modifier.size(16.dp))
+            Text(label,color=p.ink,fontSize=13.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center)
         }
     }
 }
@@ -775,7 +821,7 @@ private fun NotesSearch(m:NotesModel,p:HomePalette,z:HomeMeasure,resultScroll:La
         Spacer(Modifier.height(12.dp))
         if(!m.readable) {
             Text(if(m.busy)"Opening notebook…" else m.error ?: "Notes unavailable.",color=p.ink)
-            if(!m.busy)TextButton(onClick=m::reload){Text("Retry loading notes")}
+            if(!m.busy)NotesOverlayAction("Retry loading notes",ExpandedGlyph.Arrow,p.ink,p.gold,p.surface,primary=false,action=m::reload)
         } else {
             val visible=remember(m.notes,m.query){searchNotes(m.notes,m.query)}
             if(visible.isEmpty()) Text(if(m.query.isBlank())"No notes yet." else "No matching notes.",color=p.secondary)
@@ -936,26 +982,32 @@ fun NotesFolders(m:NotesModel) {
                         }
                         if(options) Row(Modifier.fillMaxWidth().padding(horizontal=z.d(65)),verticalAlignment=Alignment.CenterVertically) {
                             if(detail==null){
-                                TextButton(onClick={alphabetical=!alphabetical;options=false}) { Text(if(alphabetical)"Original order" else "Sort by name",color=p.ink) }
-                                TextButton(enabled=m.readable&&!m.busy,onClick={options=false;m.showExpanded(ExpandedDestination.CreateFolder)}) { Text("New folder",color=p.ink) }
+                                NotesOverlayAction(if(alphabetical)"Original order" else "Sort by name",ExpandedGlyph.Sort,p.ink,p.gold,p.surface,primary=false){alphabetical=!alphabetical;options=false}
+                                NotesOverlayAction("New folder",ExpandedGlyph.FolderPlus,p.ink,p.gold,p.surface,primary=false,enabled=m.readable&&!m.busy){options=false;m.showExpanded(ExpandedDestination.CreateFolder)}
                             }else{
-                                TextButton(onClick={noteAlphabetical=!noteAlphabetical;options=false},modifier=Modifier.testTag("folder-sort-notes")) { Text(if(noteAlphabetical)"Recently updated" else "Sort by title",color=p.ink) }
-                                TextButton(enabled=m.readable&&!m.busy,onClick={options=false;m.open(null,detail.id)},modifier=Modifier.testTag("folder-create-note")) { Text("New note",color=p.ink) }
+                                NotesOverlayAction(if(noteAlphabetical)"Recently updated" else "Sort by title",if(noteAlphabetical)ExpandedGlyph.Clock else ExpandedGlyph.Sort,p.ink,p.gold,p.surface,Modifier.testTag("folder-sort-notes"),primary=false){noteAlphabetical=!noteAlphabetical;options=false}
+                                NotesOverlayAction("New note",ExpandedGlyph.Pencil,p.ink,p.gold,p.surface,Modifier.testTag("folder-create-note"),primary=false,enabled=m.readable&&!m.busy){options=false;m.open(null,detail.id)}
                             }
                         }
                         if(search) OutlinedTextField(query,{query=it},singleLine=true,label={Text(if(detail==null)"Find a folder" else "Search notes")},
                             modifier=Modifier.fillMaxWidth().padding(horizontal=z.d(66)))
                         if(!m.readable) {
                             Text(m.error ?: "Opening notebook…",Modifier.padding(24.dp),color=p.ink)
-                            if(!m.busy) TextButton(onClick=m::reload){Text("Retry")}
+                            if(!m.busy) NotesOverlayAction("Retry",ExpandedGlyph.Arrow,p.ink,p.gold,p.surface,primary=false,action=m::reload)
                         } else if(detail!=null) {
                             val entries=searchNotes(m.notes.filter { it.folderId==detail.id && !it.archived },query).let{if(noteAlphabetical)it.sortedBy{n->n.displayTitle.lowercase()}else it}
-                            if(entries.isEmpty()) Text("No notes in this folder yet.",Modifier.padding(24.dp),color=p.ink)
+                            if(entries.isEmpty())Text(if(query.isBlank())"No notes in this folder yet." else "No matching notes.",Modifier.padding(24.dp),color=p.ink)
                             entries.forEach { note ->
-                                Column(Modifier.fillMaxWidth().padding(horizontal=z.d(65),vertical=8.dp)
-                                    .homeAction(true,note.displayTitle){ m.showExpanded(ExpandedDestination.Detail(note.id)) }.padding(8.dp)) {
-                                    HomeText(note.displayTitle,p.ink,z.type(36),fontFamily=FontFamily.Serif)
-                                    HomeText(note.body,p.secondary,z.type(24),maxLines=2,overflow=TextOverflow.Ellipsis)
+                                Row(Modifier.fillMaxWidth().padding(horizontal=z.d(65),vertical=8.dp)
+                                    .homeAction(true,note.displayTitle){ m.showExpanded(ExpandedDestination.Detail(note.id)) }.padding(8.dp),verticalAlignment=Alignment.CenterVertically,
+                                    horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                                    // Inherited notes retain their simple approved row. A
+                                    // deliberate cover choice follows its note into a folder.
+                                    if(note.customCover!=null||note.artIndex!=null)HomeNoteArtwork(note,p,z,1)
+                                    Column(Modifier.weight(1f)){
+                                        HomeText(note.displayTitle,p.ink,z.type(36),fontFamily=FontFamily.Serif)
+                                        HomeText(visibleNoteBody(note),p.secondary,z.type(24),maxLines=2,overflow=TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                         } else {

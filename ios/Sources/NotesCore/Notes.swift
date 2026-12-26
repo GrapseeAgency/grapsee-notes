@@ -60,15 +60,32 @@ struct NoteCoverImage: Codable, Equatable, Sendable {
     let width:Int
     let height:Int
     let mimeType:String
+    // Validation happens once when a bounded immutable image is constructed
+    // (on the picker IO worker or notebook decoder), not on each UI Apply,
+    // history comparison, validation and Save. Never persist trust as a flag.
+    private let integrityValid:Bool
     init(data:Data,width:Int,height:Int,mimeType:String="image/png") {
         self.data=data;self.width=width;self.height=height;self.mimeType=mimeType
+        integrityValid=Self.validate(data:data,width:width,height:height,mimeType:mimeType)
+    }
+    private enum CodingKeys:String,CodingKey {case data,width,height,mimeType}
+    init(from decoder:Decoder)throws{
+        let c=try decoder.container(keyedBy:CodingKeys.self)
+        self.init(data:try c.decode(Data.self,forKey:.data),width:try c.decode(Int.self,forKey:.width),
+            height:try c.decode(Int.self,forKey:.height),mimeType:try c.decode(String.self,forKey:.mimeType))
+    }
+    func encode(to encoder:Encoder)throws{
+        var c=encoder.container(keyedBy:CodingKeys.self)
+        try c.encode(data,forKey:.data);try c.encode(width,forKey:.width)
+        try c.encode(height,forKey:.height);try c.encode(mimeType,forKey:.mimeType)
     }
     private static let crcTable:[UInt32]=(0..<256).map{number in
         var value=UInt32(number)
         for _ in 0..<8{value=(value&1)==1 ? (value>>1)^0xedb88320:value>>1}
         return value
     }
-    var isValid:Bool {
+    var isValid:Bool {integrityValid}
+    private static func validate(data:Data,width:Int,height:Int,mimeType:String)->Bool {
         guard mimeType=="image/png",width>0,height>0,width<=Self.maximumDimension,height<=Self.maximumDimension,
               data.count>=45,data.count<=Self.maximumBytes else{return false}
         return data.withUnsafeBytes{raw in
@@ -226,7 +243,8 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
 
     var hasContent: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-            !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+            !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty ||
+            customCover?.isValid == true
     }
 
     var displayTitle: String {

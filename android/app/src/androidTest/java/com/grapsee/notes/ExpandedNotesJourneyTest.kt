@@ -859,6 +859,9 @@ class ExpandedNotesJourneyTest {
         awaitDraft{it.body.contains("- [ ] First\n- [ ] \n- [ ] Third")}
         val blank=taskIndex("First")+1
         tap("checklist-reorder-"+blank)
+        for(id in listOf("checklist-move-up","checklist-move-down","checklist-remove")){
+            screen.onNodeWithTag("editor-action-icon-"+id,useUnmergedTree=true).assertIsDisplayed()
+        }
         screen.onNodeWithTag("checklist-remove").assertIsEnabled()
         tap("checklist-remove")
         awaitDraft{it.body.contains("- [ ] First\n- [ ] Third")}
@@ -1098,6 +1101,47 @@ class ExpandedNotesJourneyTest {
         awaitDraft{it.body.isEmpty()&&it.title.isEmpty()&&it.artIndex==null&&it.themeIndex==null}
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun nativeSelectionToolbarReportsActualAppliedMixedAndUnstyledText(){
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("note-editor")
+        text("editor-title","Actual marks audit");text("editor-body","Alpha beta")
+        val body=screen.onNodeWithTag("editor-body")
+        fun markState(value:String){
+            waitTag("editor-format-bold")
+            screen.waitUntil(20_000){runCatching{
+                screen.onNodeWithTag("editor-format-bold").assert(
+                    SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription,value))
+            }.isSuccess}
+        }
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(0,5))
+        markState("Not applied");tap("editor-format-bold")
+        awaitDraft{d->writerMarkCoverage(d.runs,0,5,"bold")==WriterMarkCoverage.All&&writerMarkCoverage(d.runs,5,d.body.length,"bold")==WriterMarkCoverage.None}
+        markState("Applied");screen.onNodeWithTag("editor-format-bold").assertIsSelected()
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(0,10))
+        markState("Partially applied")
+        tap("editor-format-bold")
+        awaitDraft{d->writerMarkCoverage(d.runs,0,d.body.length,"bold")==WriterMarkCoverage.All}
+        markState("Applied");tap("editor-format-bold")
+        awaitDraft{d->d.body=="Alpha beta"&&d.runs.none{it.key=="bold"}}
+        markState("Not applied")
+        tap("editor-save")
+        awaitPersisted{it.notes.any{n->n.title=="Actual marks audit"&&n.body=="Alpha beta"&&n.runs.none{r->r.key=="bold"}}}
+    }
+    @Test fun nativeUndoRestoresActualTitleAndClearsObsoleteBlankSaveFeedback(){
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("note-editor");text("editor-title","Restored actual title")
+        screen.onNodeWithTag("editor-title").performTextReplacement("")
+        awaitDraft{it.title.isEmpty()&&it.body.isEmpty()}
+        tap("editor-save");waitTag("editor-save-message")
+        screen.onNodeWithTag("editor-save-message").assertTextContains(noteSaveEmptyMessage)
+        tap("editor-undo")
+        awaitDraft{it.title=="Restored actual title"&&it.body.isEmpty()}
+        screen.waitUntil(20_000){screen.onAllNodesWithTag("editor-save-message").fetchSemanticsNodes().isEmpty()}
+        tap("editor-save")
+        awaitPersisted{it.notes.count{n->n.title=="Restored actual title"&&n.body.isEmpty()}==1}
+    }
+
     @Test fun nativeCustomCoverSelectionCancelApplyPersist(){
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=29)
         val instr=InstrumentationRegistry.getInstrumentation()
@@ -1195,6 +1239,14 @@ class ExpandedNotesJourneyTest {
             awaitDraft{it.customCover==null&&it.artIndex==null&&it.body==noteBody&&it.attachments.isEmpty()}
             awaitPersisted{it.notes.none{n->n.title==noteTitle}}
             capturePersonalizedNative("native-custom-cover-preview","editor-custom-cover-preview","Custom cover preview","Use cover")
+            choosePersonalization("editor-art-1")
+            screen.activityRule.scenario.recreate()
+            waitTag("note-cover-chooser")
+            screen.onNodeWithTag("note-choice-list").performScrollToNode(hasTestTag("editor-art-1"))
+            screen.onNodeWithTag("editor-art-1").assertIsSelected()
+            screen.onNodeWithTag("note-choice-list").performScrollToNode(hasTestTag("editor-cover-preview"))
+            screen.onNodeWithTag("editor-custom-cover-preview").assertDoesNotExist()
+            screen.waitUntil(20_000){screen.onAllNodesWithTag("editor-selected-cover",useUnmergedTree=true).fetchSemanticsNodes().size==1}
             tap("editor-art-cancel");waitTag("note-editor");waitImportIdle(false)
             awaitDraft{it.customCover==null&&it.artIndex==null&&it.body==noteBody}
             // Pick again, deliberate Apply (not merely selecting an image), then real Undo/Redo.
@@ -1220,6 +1272,20 @@ class ExpandedNotesJourneyTest {
             tap("editor-save")
             awaitPersisted{it.notes.count{n->n.title==noteTitle&&n.body==noteBody&&n.customCover==chosen&&n.artIndex==null&&n.attachments.isEmpty()}==1}
             val saved=Notebook(instr.targetContext.filesDir.toPath().resolve("notes-v1.json")).snapshot().notes.single{it.title==noteTitle}
+            // Genuine applied user photo is meaningful content by itself;
+            // contrast with a preset-only empty draft, which must not publish.
+            screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+            waitTag("note-editor");tap("editor-save");waitTag("editor-save-message")
+            tap("editor-save-add-cover");waitTag("note-cover-chooser")
+            choosePersonalization("editor-art-1");tap("editor-art-apply")
+            awaitDraft{it.artIndex==1&&it.customCover==null&&it.title.isBlank()&&it.body.isBlank()&&!it.valid}
+            tap("editor-save");waitTag("editor-save-message")
+            awaitPersisted{it.notes.count{n->n.id==saved.id}==1&&it.notes.none{n->n.id!=saved.id&&n.title.isBlank()}}
+            tap("editor-save-add-cover");waitTag("note-cover-chooser")
+            pickActualFixture();tap("editor-art-apply");waitTag("note-editor")
+            awaitDraft{it.title.isBlank()&&it.body.isBlank()&&it.attachments.isEmpty()&&it.artIndex==null&&it.customCover==chosen&&it.valid}
+            tap("editor-save")
+            awaitPersisted{it.notes.count{n->n.title.isBlank()&&n.body.isBlank()&&n.customCover==chosen&&n.artIndex==null&&n.displayTitle.equals("Untitled note",true)}==1}
             // Remove only the synthetic original external file. The saved
             // private image and all actual previews must remain available.
             check(resolver.delete(media,null,null)==1)

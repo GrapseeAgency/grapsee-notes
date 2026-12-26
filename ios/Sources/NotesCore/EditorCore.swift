@@ -162,7 +162,7 @@ struct EditorDraft: Codable, Equatable, Sendable {
     /// consent; folder, theme, artwork, tags and attachments stay intact.
     @discardableResult
     mutating func applyTemplate(_ template:NoteTemplate,replaceConfirmed:Bool=false)->Bool {
-        guard template.isValid,replaceConfirmed || !validContent else{return false}
+        guard template.isValid,replaceConfirmed || !hasWrittenContent else{return false}
         title=template.noteTitle;body=template.body;kind=template.kind
         richVersion=1;richRuns=template.richRuns;typingStyles=[:]
         selectionLocation=body.utf16.count;selectionLength=0
@@ -378,11 +378,12 @@ struct EditorDraft: Codable, Equatable, Sendable {
             selectionLocation=clamped.location;selectionLength=clamped.length
         }
     }
-    var validContent: Bool {
-        if !title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !attachments.isEmpty{return true}
+    var hasWrittenContent:Bool {
+        if !title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{return true}
         if kind == .checklist {return !intro.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || tasks.contains{!$0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}}
         return !body.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
     }
+    var validContent:Bool {hasWrittenContent || !attachments.isEmpty || customCover?.isValid == true}
     var validStructure: Bool {
         (original == nil || original?.id == id) &&
         (artworkIndex.map { (0...19).contains($0) } ?? true) && (customCover.map{$0.isValid && artworkIndex==nil} ?? true) && (themeIndex.map{(0...19).contains($0)} ?? true) && validNoteColor(paperColor) && validNoteColor(penColor) &&
@@ -847,5 +848,35 @@ struct EditorMediaCheckpointStore: Sendable {
             guard try read()==expected else{throw NotesError.changedOnDisk}
             try FileManager.default.removeItem(at:url)
         }
+    }
+}
+
+
+/// One exact, read-only recovery lookup except for a checkpoint already
+/// represented by the current durable note. All access is serialized with
+/// store writes; a newer independently saved draft is never discarded.
+enum EditorRecoveryLookup:Sendable {
+    case none,saved(EditorDraft),media(EditorMediaCheckpoint)
+}
+func recoverEditorMedia(notebook:FileNotesStore,media:EditorMediaCheckpointStore)throws->EditorMediaCheckpoint? {
+    try NotesPersistence.transaction {
+        guard let checkpoint=try media.read() else{return nil}
+        let current=try notebook.snapshot()
+        if let note=current.notes.first(where:{$0.id==checkpoint.draft.id}),checkpoint.draft.matchesCommitted(note) {
+            try media.discard(expected:checkpoint)
+            return nil
+        }
+        return checkpoint
+    }
+}
+func lookupEditorRecovery(notebook:FileNotesStore,drafts:EditorDraftStore,media:EditorMediaCheckpointStore)throws->EditorRecoveryLookup {
+    try NotesPersistence.transaction {
+        if let checkpoint=try recoverEditorMedia(notebook:notebook,media:media){return .media(checkpoint)}
+        guard let draft=try drafts.read() else{return .none}
+        let current=try notebook.snapshot()
+        if let note=current.notes.first(where:{$0.id==draft.id}),draft.matchesCommitted(note) {
+            try drafts.discard(expected:draft);return .none
+        }
+        return .saved(draft)
     }
 }

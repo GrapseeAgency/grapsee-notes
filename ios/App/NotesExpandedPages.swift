@@ -61,18 +61,18 @@ struct ExpandedNotesPage: View {
     let onNewFavoriteContext: (String) -> Void
     let onCreateFolder: (String,Int,Int,String,Int) async throws -> Void
     let onCreateTag: (String,Int) async throws -> Void
-    let onEditTag: (String,String,Int) async throws -> Void
-    let onDeleteTag: (String) throws -> Void
+    let onEditTag: (NoteTag,String,Int) async throws -> Void
+    let onDeleteTag: (NoteTag) async throws -> Void
     let onCreateCollection: (String,[String],Bool,Bool,String) async throws -> Void
-    let onEditCollection: (String,String,[String],Bool,Bool,String) async throws -> Void
-    let onSaveNoteTags: (UUID,[String]) async throws -> Void
-    let onDeleteCollection: (String) throws -> Void
-    let onToggleChecklist: (UUID,Int) throws -> Void
-    let onRemoveAttachment: (UUID,String) throws -> Void
-    let onDeleteNote: (UUID) throws -> Void
-    let onMetadata: (UUID,Bool?,Bool?,Bool?,[String]?) throws -> Void
-    let onRememberSearch: (String) throws -> Void
-    let onClearSearch: () throws -> Void
+    let onEditCollection: (NoteCollection,String,[String],Bool,Bool,String) async throws -> Void
+    let onSaveNoteTags: (Note,[String]) async throws -> Void
+    let onDeleteCollection: (NoteCollection) async throws -> Void
+    let onToggleChecklist: (Note,Int) async throws -> Void
+    let onRemoveAttachment: (UUID,NoteAttachment) async throws -> Void
+    let onDeleteNote: (Note) async throws -> Void
+    let onMetadata: (Note,Bool?,Bool?,Bool?,[String]?) async throws -> Void
+    let onRememberSearch: (String) async throws -> Void
+    let onClearSearch: () async throws -> Void
     let onPickAttachment: (UUID) -> Void
     let onViewAttachment: (NoteAttachment) -> Void
     let onOpenFolder: (String) -> Void
@@ -90,6 +90,9 @@ struct ExpandedNotesPage: View {
     @State private var folderSaving=false
     @State private var folderFeedback=""
     @State private var sheetSaving=false
+    @State private var pageMutationBusy=false
+    @State private var mutationLabel="Updating…"
+    @State private var pageActive=true
     @FocusState private var searchFocused: Bool
     private enum CreateField: Hashable {case name, description}
     @FocusState private var createField: CreateField?
@@ -104,25 +107,27 @@ struct ExpandedNotesPage: View {
     @State private var sheet: String? = nil
     @State private var draftName = ""
     @State private var chosenTags: Set<String> = []
-    @State private var tagNote: UUID? = nil
+    @State private var tagNote: Note? = nil
     @State private var error = ""
     @State private var showError = false
     @State private var showHelp = false
     @State private var draftTagID: String? = nil
+    @State private var draftTagExpected:NoteTag?
     @State private var draftTagColor=0
     @State private var draftCollectionID: String? = nil
+    @State private var draftCollectionExpected:NoteCollection?
     @State private var matchAll = false
     @State private var requireAttachment = false
     @State private var collectionDescriptionText = ""
-    @State private var pendingDeleteTag: String? = nil
-    @State private var pendingDeleteCollection: String? = nil
-    @State private var pendingAttachment: String? = nil
+    @State private var pendingDeleteTag: NoteTag? = nil
+    @State private var pendingDeleteCollection: NoteCollection? = nil
+    @State private var pendingAttachment: NoteAttachment? = nil
     @State private var pendingAttachmentNote: UUID? = nil
     @State private var showAttachmentDelete = false
     @State private var showDeleteTag = false
     @State private var showDeleteCollection = false
-    @State private var pendingDeleteNote: UUID? = nil
-    @State private var shouldPopDeletedNote = false
+    @State private var pendingDeleteNote: Note? = nil
+    @State private var shouldPopAfterDelete = false
     @State private var sheetError = ""
     private let tagPalette = [0x778344,0x849ba7,0xb77e61,0xd0a863,0xa594ad,0x95aeb1,0x8d9c81,0xd1a0a1]
     private let palette = [0x7a854b,0xb8bca4,0x89a4a7,0xc9977b,0xd4aa62,0xb2a2bd,0xd1a0a1]
@@ -204,17 +209,37 @@ struct ExpandedNotesPage: View {
                 }
             }
         }
-        .alert("Create Folder", isPresented: $showHelp) { Button("OK",role:.cancel) {} } message: { Text("Name your folder and choose its color, icon and artwork. A description is optional.") }
-        .alert("Unable to save", isPresented: $showError) { Button("OK", role: .cancel) {} } message: { Text(error) }
+        .disabled(pageMutationBusy)
+        .overlay{
+            if showError{
+                NotesDecisionCard(title:"Unable to save",message:error,confirm:"OK",headerGlyph:"exclamationmark.circle",confirmGlyph:"checkmark",action:{showError=false},dismiss:{showError=false})
+            }else if showHelp{
+                NotesDecisionCard(title:"Create Folder",message:"Name your folder and choose its color, icon and artwork. A description is optional.",confirm:"OK",headerGlyph:"folder.badge.plus",action:{showHelp=false},dismiss:{showHelp=false})
+            }else if showAttachmentDelete{
+                NotesDecisionCard(title:"Remove attachment?",message:"The attached copy will be removed from this note. The original file is kept.",confirm:"Remove",cancel:"Cancel",destructive:true,headerGlyph:"paperclip",confirmGlyph:"trash",action:{
+                    showAttachmentDelete=false
+                    if let id=pendingAttachmentNote,let file=pendingAttachment{run("Removing attachment…"){try await onRemoveAttachment(id,file)}}
+                    pendingAttachmentNote=nil;pendingAttachment=nil
+                },dismiss:{showAttachmentDelete=false;pendingAttachmentNote=nil;pendingAttachment=nil})
+            }else if pageMutationBusy && sheet==nil{
+                VStack{
+                    ProgressView(mutationLabel).padding(12).background(fill,in:Capsule())
+                        .accessibilityIdentifier("expanded-mutation-progress")
+                    Spacer()
+                }.padding(.top,14).allowsHitTesting(false)
+            }
+        }
         .sheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } }),onDismiss: {
             if let context=pendingFavoriteContext {pendingFavoriteContext=nil;onNewFavoriteContext(context)}
-            if shouldPopDeletedNote {shouldPopDeletedNote=false;onBack()}
+            if shouldPopAfterDelete {shouldPopAfterDelete=false;onBack()}
         }) {
             if sheet=="favoriteContext" { favoriteContextSheet }
             else if sheet=="deleteNote" { deleteNoteSheet }
             else { editSheet }
         }
-        .alert("Remove attachment?",isPresented:$showAttachmentDelete){Button("Remove",role:.destructive){if let id=pendingAttachmentNote,let file=pendingAttachment{run{try onRemoveAttachment(id,file)}}};Button("Cancel",role:.cancel){}} message:{Text("The attached copy will be removed from this note.")}
+
+        .onAppear{pageActive=true}
+        .onDisappear{pageActive=false}
         .onChange(of: destination) { _ in
             category=0;order=0;grid=false;collectionFilterVisible=false;collectionFilterText=""
             searchFocused=false;collectionFilterFocused=false;createField=nil
@@ -370,8 +395,33 @@ struct ExpandedNotesPage: View {
                 .accessibilityIdentifier("more-new-note")
         }
     }
-    private func run(_ work: () throws -> Void) {
-        do { try work() } catch { self.error = error.localizedDescription; if sheet != nil {sheetError=error.localizedDescription} else {DispatchQueue.main.async {showError=true}} }
+    /// A deliberate single operation is accepted exactly once. Neither a
+    /// stale row nor a second tap can race the first disk transaction.
+    private func run(_ work:@escaping ()async throws->Void){run("Updating…",work,onSuccess:{})}
+    private func run(_ label:String,_ work:@escaping ()async throws->Void){run(label,work,onSuccess:{})}
+    private func run(_ label:String,_ work:@escaping ()async throws->Void,onSuccess:@escaping()->Void) {
+        let originSheet=sheet
+        guard (pageActive || originSheet != nil),!pageMutationBusy,!folderSaving,!sheetSaving else{return}
+        pageMutationBusy=true;mutationLabel=label;sheetError=""
+        Task { @MainActor in
+            defer{pageMutationBusy=false}
+            do {
+                try await work()
+                if sheet==originSheet,(pageActive || originSheet != nil){onSuccess()}
+            }catch{
+                let message=(error as? NotesError) == .changedOnDisk
+                    ? "This item changed. Review its latest contents and try again."
+                    : "The requested change was not saved. Your existing notes were kept."
+                if sheet==originSheet,originSheet != nil{sheetError=message}
+                else if pageActive{self.error=message;showError=true}
+            }
+        }
+    }
+    private func rememberThenOpen(_ query:String,_ action:@escaping()->Void) {
+        let value=query.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !pageMutationBusy else{return}
+        if value.isEmpty{action();return}
+        run("Saving search…",{try await onRememberSearch(value)},onSuccess:action)
     }
     private func illustration(_ index: Int, _ u: CGFloat,wide:Bool=false,custom:NoteCoverImage?=nil) -> some View {
         NotesCoverArtwork(custom:custom,asset:prefix + "expand_thumb_" + String((0..<20).contains(index) ? index : 0))
@@ -419,7 +469,7 @@ struct ExpandedNotesPage: View {
         let pinControl=context=="pinned" || (context==nil && note.pinned)
         let collectionPage:Bool = { if case .collection=destination {return true};return false }()
         return HStack(alignment:.top,spacing:14*u) {
-            Button { if case .search=destination,!query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {run {try onRememberSearch(query)}}; onNavigate(.detail(note.id)) } label: {
+            Button { if case .search=destination {rememberThenOpen(query){onNavigate(.detail(note.id))}}else{onNavigate(.detail(note.id))} } label: {
                 HStack(spacing:14*u) {
                     illustration(noteArtIndex(note),u,wide:context != nil,custom:note.customCover)
                     VStack(alignment:.leading,spacing:5*u) {
@@ -438,13 +488,13 @@ struct ExpandedNotesPage: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("expanded-note-"+note.id.uuidString)
             HStack(spacing:14*u) {
-                if !collectionPage {Button { run { if pinControl { try onMetadata(note.id,!note.pinned,nil,nil,nil) } else { try onMetadata(note.id,nil,!note.favorite,nil,nil) } } } label: {symbol(pinControl ? (note.pinned ? "pin.fill" : "pin") : note.favorite ? "star.fill" : "star",u,28).foregroundColor(cardGold)}.accessibilityLabel(pinControl ? (note.pinned ? "Unpin" : "Pin") : note.favorite ? "Remove favorite" : "Favorite")}
+                if !collectionPage {Button { run("Updating note…") { if pinControl { try await onMetadata(note,!note.pinned,nil,nil,nil) } else { try await onMetadata(note,nil,!note.favorite,nil,nil) } } } label: {symbol(pinControl ? (note.pinned ? "pin.fill" : "pin") : note.favorite ? "star.fill" : "star",u,28).foregroundColor(cardGold)}.accessibilityLabel(pinControl ? (note.pinned ? "Unpin" : "Pin") : note.favorite ? "Remove favorite" : "Favorite")}
                 Menu {
-                    Button {run{try onMetadata(note.id,nil,!note.favorite,nil,nil)}} label:{Label(note.favorite ? "Remove favorite":"Favorite",systemImage:note.favorite ? "star.slash":"star")}
-                    Button {run{try onMetadata(note.id,!note.pinned,nil,nil,nil)}} label:{Label(note.pinned ? "Unpin":"Pin",systemImage:note.pinned ? "pin.slash":"pin")}
-                    Button {run{try onMetadata(note.id,nil,nil,!note.archived,nil)}} label:{Label(note.archived ? "Restore":"Archive",systemImage:note.archived ? "arrow.uturn.backward":"archivebox")}
+                    Button {run("Updating note…"){try await onMetadata(note,nil,!note.favorite,nil,nil)}} label:{Label(note.favorite ? "Remove favorite":"Favorite",systemImage:note.favorite ? "star.slash":"star")}
+                    Button {run("Updating note…"){try await onMetadata(note,!note.pinned,nil,nil,nil)}} label:{Label(note.pinned ? "Unpin":"Pin",systemImage:note.pinned ? "pin.slash":"pin")}
+                    Button {run("Updating note…"){try await onMetadata(note,nil,nil,!note.archived,nil)}} label:{Label(note.archived ? "Restore":"Archive",systemImage:note.archived ? "arrow.uturn.backward":"archivebox")}
                     Button {onOpen(note)} label:{Label("Edit",systemImage:"pencil")}
-                    Button {tagNote=note.id;chosenTags=Set(note.tags);sheet="noteTags"} label:{Label("Tags",systemImage:"tag")}
+                    Button {tagNote=note;chosenTags=Set(note.tags);sheet="noteTags"} label:{Label("Tags",systemImage:"tag")}
                 } label: { symbol("ellipsis",u,27).frame(minWidth:35*u,minHeight:42*u).contentShape(Rectangle()) }.accessibilityIdentifier("note-options-"+note.id.uuidString)
             }.buttonStyle(.plain).padding(.top,5*u)
         }.padding(13*u).foregroundStyle(noteColors?.ink ?? ink).background {
@@ -456,7 +506,7 @@ struct ExpandedNotesPage: View {
     }
     private func createFolder(_ u: CGFloat) -> some View {
         VStack(alignment:.leading,spacing:13*u) {
-            header("Create Folder","Set up a new folder to organise your notes.",u,trailing:"questionmark.circle"){showHelp=true}
+            header("Create Folder","Set up a new folder to organise your notes.",u,trailing:"questionmark.circle"){createField=nil;showHelp=true}
             ZStack {
                 if color==0 && icon==0 && cover==0 {
                     Image(prefix+"expand_create_hero").resizable().scaledToFit().frame(width:413*u,height:248*u)
@@ -582,7 +632,7 @@ struct ExpandedNotesPage: View {
     private func submitSearch() {
         searchFocused = false
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { run { try onRememberSearch(trimmed) } }
+        if !trimmed.isEmpty {run("Saving search…"){try await onRememberSearch(trimmed)}}
     }
     private func searchOptions(_ u:CGFloat)->some View {
         Menu {
@@ -629,7 +679,7 @@ struct ExpandedNotesPage: View {
               .background{ExpandedFinish(asset:prefix+"folder_finishes",rect:CGRect(x:0,y:0,width:820,height:138))}
             if ampleText {ScrollView(.horizontal,showsIndicators:false){searchFilters(u)}}
             else {searchFilters(u)}
-            section("Recent Searches","clock",u,trailing:"Clear") {run {try onClearSearch()}}
+            section("Recent Searches","clock",u,trailing:"Clear") {run("Clearing search history…"){try await onClearSearch()}}
             if book.recentSearches.isEmpty { text("No recent searches",22,u).foregroundColor(muted) }
             ScrollView(.horizontal,showsIndicators:false) {
                 HStack { ForEach(book.recentSearches,id:\.self) { recent in chip(recent,"magnifyingglass",u){query=recent;submitSearch()} } }
@@ -641,9 +691,9 @@ struct ExpandedNotesPage: View {
                     .padding(.leading,ampleText ? 12*u:36*u)
                     .overlay(alignment:.leading){if !notes.isEmpty{Rectangle().fill(LinearGradient(colors:[gold.opacity(0.9),gold.opacity(0.15)],startPoint:.top,endPoint:.bottom)).frame(width:max(0.8,2*u)).padding(.vertical,8*u).offset(x:6*u).allowsHitTesting(false).accessibilityHidden(true)}}
             }
-            if category==0 || category==2 { ForEach(sortedFolders) { folder in simpleRow(folder.name,"Folder","folder",u) {if !q.isEmpty {run {try onRememberSearch(q)}};onOpenFolder(folder.id)}.accessibilityIdentifier("search-folder-"+folder.id) } }
-            if category==0 || category==3 { ForEach(sortedTags) { tag in simpleRow(tag.name,"Tag","tag",u) {if !q.isEmpty {run {try onRememberSearch(q)}};onNavigate(.collection("tag:"+tag.id))} } }
-            if category==0 || category==4 { ForEach(sortedCollections) { item in simpleRow(item.name,"Collection","square.3.layers.3d",u) {if !q.isEmpty {run {try onRememberSearch(q)}};onNavigate(item.id=="favorites" ? .favorites : .collection(item.id))} } }
+            if category==0 || category==2 { ForEach(sortedFolders) { folder in simpleRow(folder.name,"Folder","folder",u) {rememberThenOpen(q){onOpenFolder(folder.id)}}.accessibilityIdentifier("search-folder-"+folder.id) } }
+            if category==0 || category==3 { ForEach(sortedTags) { tag in simpleRow(tag.name,"Tag","tag",u) {rememberThenOpen(q){onNavigate(.collection("tag:"+tag.id))}} } }
+            if category==0 || category==4 { ForEach(sortedCollections) { item in simpleRow(item.name,"Collection","square.3.layers.3d",u) {rememberThenOpen(q){onNavigate(item.id=="favorites" ? .favorites : .collection(item.id))}} } }
         }
     }
     private func simpleRow(_ title:String,_ subtitle:String,_ glyph:String,_ u:CGFloat, action:@escaping()->Void) -> some View {
@@ -658,7 +708,7 @@ struct ExpandedNotesPage: View {
             section("My Tags ("+String(book.tags.count)+")","tag",u,trailing:"Manage") {sheetError="";sheet="manageTags"}
             LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:4),spacing:12*u) {
                 ForEach(Array(book.tags.enumerated()),id:\.element.id) { item in tagPill(item.element,item.offset,u) }
-                chip("Add Tag","plus",u) {draftName="";draftTagID=nil;draftTagColor=0;sheetError="";sheet="tag"}.accessibilityIdentifier("add-tag")
+                chip("Add Tag","plus",u) {draftName="";draftTagID=nil;draftTagExpected=nil;draftTagColor=0;sheetError="";sheet="tag"}.accessibilityIdentifier("add-tag")
             }
             section("Smart Collections","square.3.layers.3d",u,trailing:"Manage") {resetCollection();sheet="collection"}
             ForEach(["today","favorites","recent","archived"],id:\.self) { id in collectionRow(id,u) }
@@ -726,9 +776,9 @@ struct ExpandedNotesPage: View {
     }
     private func collectionSortControl(_ u: CGFloat) -> some View {
         Menu {
-            Button("Collection order"){order=0}
-            Button("Recently updated"){order=1}
-            Button("Title"){order=2}
+            Button{order=0}label:{Label("Collection order",systemImage:order==0 ? "checkmark":"list.bullet")}
+            Button{order=1}label:{Label("Recently updated",systemImage:order==1 ? "checkmark":"clock")}
+            Button{order=2}label:{Label("Title",systemImage:order==2 ? "checkmark":"textformat.abc")}
         } label: {
             HStack(spacing:7*u) {symbol("arrow.up.arrow.down",u,24);text("Sort",23,u);symbol("chevron.down",u,19)}
                 .padding(.horizontal,12*u).frame(maxWidth:.infinity).frame(minHeight:65*u)
@@ -843,7 +893,7 @@ struct ExpandedNotesPage: View {
             Text("Choose where your new note belongs.").font(.subheadline).foregroundColor(muted)
             favoriteContextChoice("Pinned Note","pin.fill","pinned","favorite-add-pinned")
             favoriteContextChoice("Favorite Note","star.fill","favorites","favorite-add-starred")
-            Button("Cancel"){pendingFavoriteContext=nil;sheet=nil}.frame(maxWidth:.infinity)
+            sheetAction("Cancel",icon:"xmark",primary:false){pendingFavoriteContext=nil;sheet=nil}.frame(maxWidth:.infinity)
         }.padding(24).foregroundStyle(ink).presentationDetents([.medium])
             .modifier(ExpandedSheetSurface(color:dark ? rgb(0x17222c) : rgb(0xf8efe2)))
     }
@@ -863,8 +913,8 @@ struct ExpandedNotesPage: View {
                 .frame(width:ampleText ? nil:136*u).accessibilityIdentifier("favorites-filter-all").accessibilityValue("All pinned or favorite notes")
             Spacer(minLength:0)
             Menu {
-                Button("Recently updated"){order=0}.accessibilityIdentifier("favorites-sort-recent")
-                Button("Title A–Z"){order=1}.accessibilityIdentifier("favorites-sort-title")
+                Button{order=0}label:{Label("Recently updated",systemImage:order==0 ? "checkmark":"clock")}.accessibilityIdentifier("favorites-sort-recent")
+                Button{order=1}label:{Label("Title A–Z",systemImage:order==1 ? "checkmark":"textformat.abc")}.accessibilityIdentifier("favorites-sort-title")
             } label:{
                 HStack(spacing:7*u){symbol("arrow.up.arrow.down",u,24);text("Sort",23,u);symbol("chevron.down",u,19)}
                     .padding(.horizontal,12*u).frame(maxWidth:.infinity).frame(minHeight:ampleText ? 48:65*u)
@@ -902,25 +952,25 @@ struct ExpandedNotesPage: View {
     private var deleteNoteSheet: some View {
         VStack(alignment:.leading,spacing:16) {
             Label("Delete Note",systemImage:"trash").font(.system(.title2,design:.serif)).foregroundColor(ink)
-            if let id=pendingDeleteNote,let note=book.notes.first(where:{$0.id==id}) {
+            if let note=pendingDeleteNote {
                 Text(note.displayTitle).font(.headline)
             }
             Text("This permanently removes the note and its attached files from this notebook.").font(.subheadline).foregroundColor(muted)
             if !sheetError.isEmpty {Text(sheetError).font(.footnote).foregroundColor(.red)}
+            if pageMutationBusy{ProgressView(mutationLabel).accessibilityIdentifier("expanded-mutation-progress")}
             HStack(spacing:12) {
-                Button("Cancel"){pendingDeleteNote=nil;sheet=nil}.frame(maxWidth:.infinity).padding(12).background(plate(18)).accessibilityIdentifier("detail-delete-cancel")
+                sheetAction("Cancel",icon:"xmark",primary:false){pendingDeleteNote=nil;sheet=nil}.frame(maxWidth:.infinity).accessibilityIdentifier("detail-delete-cancel")
                 Button("Delete",role:.destructive) {
-                    if let id=pendingDeleteNote {
-                        run {
-                            try onDeleteNote(id)
+                    if let note=pendingDeleteNote {
+                        run("Deleting note…",{try await onDeleteNote(note)},onSuccess:{
                             pendingDeleteNote=nil
-                            shouldPopDeletedNote=true
+                            shouldPopAfterDelete=true
                             sheet=nil
-                        }
+                        })
                     }
                 }.frame(maxWidth:.infinity).padding(12).background(plate(18)).accessibilityIdentifier("detail-delete-confirm")
             }.buttonStyle(.plain)
-        }.padding(24).foregroundStyle(ink).presentationDetents([.medium]).modifier(ExpandedSheetSurface(color:dark ? rgb(0x17222c) : rgb(0xf8efe2)))
+        }.padding(24).foregroundStyle(ink).disabled(pageMutationBusy).interactiveDismissDisabled(pageMutationBusy).presentationDetents([.medium]).modifier(ExpandedSheetSurface(color:dark ? rgb(0x17222c) : rgb(0xf8efe2)))
     }
     private func detailHeader(_ note:Note,_ u:CGFloat)->some View {
         VStack(alignment:.leading,spacing:9*u) {
@@ -931,12 +981,12 @@ struct ExpandedNotesPage: View {
                 Spacer(minLength:0)
                 circle("pencil",u,"Edit note"){onOpen(note)}.accessibilityIdentifier("detail-edit")
                 ShareLink(item:note.displayTitle+"\n\n"+noteShareBody(note)) {symbol("square.and.arrow.up",u,28).frame(width:61*u,height:61*u).background(Circle().fill(fill))}.buttonStyle(.plain).accessibilityLabel("Share note").accessibilityIdentifier("detail-share")
-                circle(note.favorite ? "star.fill" : "star",u,note.favorite ? "Remove favorite" : "Favorite"){run{try onMetadata(note.id,nil,!note.favorite,nil,nil)}}.foregroundColor(gold).accessibilityIdentifier("detail-favorite").accessibilityAddTraits(note.favorite ? .isSelected : [])
+                circle(note.favorite ? "star.fill" : "star",u,note.favorite ? "Remove favorite" : "Favorite"){run("Updating note…"){try await onMetadata(note,nil,!note.favorite,nil,nil)}}.foregroundColor(gold).accessibilityIdentifier("detail-favorite").accessibilityAddTraits(note.favorite ? .isSelected : [])
                 Menu {
-                    Button(note.pinned ? "Unpin":"Pin"){run{try onMetadata(note.id,!note.pinned,nil,nil,nil)}}.accessibilityIdentifier("detail-pin")
-                    Button(note.archived ? "Restore note" : "Archive note"){run{try onMetadata(note.id,nil,nil,!note.archived,nil)}}.accessibilityIdentifier(note.archived ? "detail-restore" : "detail-archive")
-                    Button("Manage tags"){tagNote=note.id;chosenTags=Set(note.tags);sheet="noteTags"}
-                    Button("Delete note",role:.destructive){pendingDeleteNote=note.id;sheetError="";sheet="deleteNote"}.accessibilityIdentifier("detail-delete")
+                    Button(note.pinned ? "Unpin":"Pin"){run("Updating note…"){try await onMetadata(note,!note.pinned,nil,nil,nil)}}.accessibilityIdentifier("detail-pin")
+                    Button(note.archived ? "Restore note" : "Archive note"){run("Updating note…"){try await onMetadata(note,nil,nil,!note.archived,nil)}}.accessibilityIdentifier(note.archived ? "detail-restore" : "detail-archive")
+                    Button{tagNote=note;chosenTags=Set(note.tags);sheet="noteTags"}label:{Label("Manage tags",systemImage:"tag")}
+                    Button(role:.destructive){pendingDeleteNote=note;sheetError="";sheet="deleteNote"}label:{Label("Delete note",systemImage:"trash")}.accessibilityIdentifier("detail-delete")
                 } label:{symbol("ellipsis",u,29).frame(width:64*u,height:64*u).background(Circle().fill(fill))}.buttonStyle(.plain).accessibilityIdentifier("detail-more").accessibilityLabel("More options")
             }
             text(note.displayTitle,49,u,serif:true,bold:true).foregroundStyle(documentPen).fixedSize(horizontal:false,vertical:true)
@@ -956,13 +1006,13 @@ struct ExpandedNotesPage: View {
                 }
                 let actualTags=book.tags.filter{note.tags.contains($0.id)}
                 if actualTags.isEmpty {
-                    chip("Add Tag","tag",u){tagNote=note.id;chosenTags=Set(note.tags);sheet="noteTags"}.frame(width:145*u).accessibilityIdentifier("detail-tags")
+                    chip("Add Tag","tag",u){tagNote=note;chosenTags=Set(note.tags);sheet="noteTags"}.frame(width:145*u).accessibilityIdentifier("detail-tags")
                 } else {
                     ScrollView(.horizontal,showsIndicators:false) {
                         HStack(spacing:8*u) {
                             ForEach(Array(actualTags.enumerated()),id:\.element.id) {item in
                                 Button {
-                                    if item.offset==0 {tagNote=note.id;chosenTags=Set(note.tags);sheet="noteTags"}
+                                    if item.offset==0 {tagNote=note;chosenTags=Set(note.tags);sheet="noteTags"}
                                     else {onNavigate(.collection("tag:"+item.element.id))}
                                 } label:{
                                     text(item.element.name,24,u).lineLimit(1).padding(.horizontal,17*u).frame(height:55*u)
@@ -985,14 +1035,14 @@ struct ExpandedNotesPage: View {
                         }
                     } else {
                         ForEach(Array(note.body.components(separatedBy:"\n").enumerated()),id:\.offset) { line in
-                            markdownLine(line.element,u,note.id,line.offset)
+                            markdownLine(line.element,u,note,line.offset)
                         }
                     }
                     Rectangle().fill(gold.opacity(0.4)).frame(height:0.8).padding(.vertical,7*u)
                     section("Attachments ("+String(note.attachments.count)+")","paperclip",u,trailing:"Add") {onPickAttachment(note.id)}
                     LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible()),GridItem(.flexible())],spacing:13*u) {
                     ForEach(note.attachments) { attachment in
-                        Button {onViewAttachment(attachment)} label:{ VStack(alignment:.leading,spacing:9*u){symbol(attachment.name.lowercased().hasSuffix(".pdf") ? "doc.richtext" : attachment.name.lowercased().hasSuffix(".csv") ? "tablecells" : "doc.text",u,38).foregroundColor(gold);text(attachment.name,21,u).lineLimit(2);text(ByteCountFormatter.string(fromByteCount:Int64(attachment.byteCount),countStyle:.file),19,u).foregroundColor(muted)}.frame(maxWidth:.infinity,alignment:.leading).padding(13*u).background(plate(15*u))}.buttonStyle(.plain).contextMenu { Button("Remove attachment",role:.destructive){pendingAttachment=attachment.id;pendingAttachmentNote=note.id;showAttachmentDelete=true}.accessibilityIdentifier("attachment-remove-"+attachment.id) }
+                        Button {onViewAttachment(attachment)} label:{ VStack(alignment:.leading,spacing:9*u){symbol(attachment.name.lowercased().hasSuffix(".pdf") ? "doc.richtext" : attachment.name.lowercased().hasSuffix(".csv") ? "tablecells" : "doc.text",u,38).foregroundColor(gold);text(attachment.name,21,u).lineLimit(2);text(ByteCountFormatter.string(fromByteCount:Int64(attachment.byteCount),countStyle:.file),19,u).foregroundColor(muted)}.frame(maxWidth:.infinity,alignment:.leading).padding(13*u).background(plate(15*u))}.buttonStyle(.plain).contextMenu { Button("Remove attachment",role:.destructive){pendingAttachment=attachment;pendingAttachmentNote=note.id;showAttachmentDelete=true}.accessibilityIdentifier("attachment-remove-"+attachment.id) }
                     }
                 }
                     if note.attachments.isEmpty {text("No attachments",23,u).foregroundColor(muted)}
@@ -1020,7 +1070,7 @@ struct ExpandedNotesPage: View {
             let styled=NotesRichDisplay.attributed(visible,runs:runs,font:font,ink:UIColor(task?.checked==true && note.penColor==nil ? muted:documentPen),struck:task?.checked==true)
             HStack(alignment:.top,spacing:8) {
                 if let task {
-                    Button {run{try onToggleChecklist(note.id,line.id)}} label:{Image(systemName:task.checked ? "checkmark.square.fill":"square").font(.system(size:21)).foregroundColor(gold).frame(width:44,height:44)}
+                    Button {run("Updating checklist…"){try await onToggleChecklist(note,line.id)}} label:{Image(systemName:task.checked ? "checkmark.square.fill":"square").font(.system(size:21)).foregroundColor(gold).frame(width:44,height:44)}
                         .buttonStyle(.plain).accessibilityLabel(task.checked ? "Mark incomplete":"Mark complete")
                         .accessibilityAddTraits(task.checked ? .isSelected:[]).accessibilityIdentifier("detail-check-"+String(line.id))
                 }
@@ -1049,7 +1099,7 @@ struct ExpandedNotesPage: View {
                 .background(line.quoted && !line.codeBlock && !line.callout ? gold.opacity(0.10):Color.clear,in:RoundedRectangle(cornerRadius:8))
         }
     }
-    @ViewBuilder private func markdownLine(_ value:String,_ u:CGFloat,_ noteID:UUID,_ lineIndex:Int) -> some View {
+    @ViewBuilder private func markdownLine(_ value:String,_ u:CGFloat,_ note:Note,_ lineIndex:Int) -> some View {
         if value.hasPrefix("#") {
             if lineIndex>0 {Rectangle().fill(gold.opacity(0.45)).frame(height:0.7).padding(.leading,50*u)}
             HStack(alignment:.center,spacing:13*u) {
@@ -1058,7 +1108,7 @@ struct ExpandedNotesPage: View {
             }
         } else if value.hasPrefix("- [ ]") || value.hasPrefix("- [x]") || value.hasPrefix("- [X]") {
             HStack(alignment:.top,spacing:10*u) {
-                Button {run {try onToggleChecklist(noteID,lineIndex)}} label:{symbol(value.hasPrefix("- [ ]") ? "square" : "checkmark.square.fill",u,27).foregroundColor(gold)}.buttonStyle(.plain).accessibilityLabel(value.hasPrefix("- [ ]") ? "Mark complete" : "Mark incomplete").accessibilityIdentifier("detail-check-"+String(lineIndex))
+                Button {run("Updating checklist…"){try await onToggleChecklist(note,lineIndex)}} label:{symbol(value.hasPrefix("- [ ]") ? "square" : "checkmark.square.fill",u,27).foregroundColor(gold)}.buttonStyle(.plain).accessibilityLabel(value.hasPrefix("- [ ]") ? "Mark complete" : "Mark incomplete").accessibilityIdentifier("detail-check-"+String(lineIndex))
                 text(String(value.dropFirst(5)).trimmingCharacters(in:.whitespaces),27,u).foregroundStyle(documentPen)
             }.padding(.leading,50*u)
         } else if value.hasPrefix(">") {
@@ -1077,10 +1127,10 @@ struct ExpandedNotesPage: View {
             .frame(maxWidth:.infinity,alignment:.leading)
     }
     private func resetCollection() {
-        draftCollectionID=nil;draftName="";chosenTags=[];matchAll=false;requireAttachment=false;collectionDescriptionText="";sheetError=""
+        draftCollectionID=nil;draftCollectionExpected=nil;draftName="";chosenTags=[];matchAll=false;requireAttachment=false;collectionDescriptionText="";sheetError=""
     }
     private func prepareCollection(_ value:NoteCollection) {
-        draftCollectionID=value.id;draftName=value.name;chosenTags=Set(value.tagIDs);matchAll=value.matchAll;requireAttachment=value.requireAttachment;collectionDescriptionText=value.description;sheetError=""
+        draftCollectionID=value.id;draftCollectionExpected=value;draftName=value.name;chosenTags=Set(value.tagIDs);matchAll=value.matchAll;requireAttachment=value.requireAttachment;collectionDescriptionText=value.description;sheetError=""
     }
     private func sheetHeading(_ title:String,icon:String)->some View{
         HStack(spacing:12){
@@ -1104,13 +1154,14 @@ struct ExpandedNotesPage: View {
         }.buttonStyle(.plain)
     }
     private func saveEditSheet(){
-        guard !sheetSaving,let kind=sheet else{return}
+        guard !sheetSaving,!pageMutationBusy,let kind=sheet else{return}
         let name=draftName.trimmingCharacters(in:.whitespacesAndNewlines)
         if kind != "noteTags" && name.isEmpty{
             sheetError=kind=="tag" ? "Enter a tag name.":"Enter a collection name."
             return
         }
-        let tagID=draftTagID,collectionID=draftCollectionID,noteID=tagNote
+        let tagID=draftTagID,collectionID=draftCollectionID,note=tagNote
+        let expectedTag=draftTagExpected,expectedCollection=draftCollectionExpected
         let colour=draftTagColor,selected=Array(chosenTags).sorted()
         let all=matchAll,attachments=requireAttachment,description=collectionDescriptionText
         if kind=="tag"&&book.tags.contains(where:{$0.id != tagID&&$0.name.caseInsensitiveCompare(name) == .orderedSame}){
@@ -1125,14 +1176,14 @@ struct ExpandedNotesPage: View {
             do{
                 switch kind{
                 case "tag":
-                    if let tagID {try await onEditTag(tagID,name,colour)}
+                    if tagID != nil {guard let expectedTag else{throw NotesError.changedOnDisk};try await onEditTag(expectedTag,name,colour)}
                     else{try await onCreateTag(name,colour)}
                 case "noteTags":
-                    guard let noteID else{throw NotesError.missingNote}
-                    try await onSaveNoteTags(noteID,selected)
+                    guard let note else{throw NotesError.missingNote}
+                    try await onSaveNoteTags(note,selected)
                 case "editCollection":
-                    guard let collectionID else{throw NotesError.invalidMetadata}
-                    try await onEditCollection(collectionID,name,selected,all,attachments,description)
+                    guard let expectedCollection else{throw NotesError.invalidMetadata}
+                    try await onEditCollection(expectedCollection,name,selected,all,attachments,description)
                 case "collection":
                     try await onCreateCollection(name,selected,all,attachments,description)
                 default:throw NotesError.invalidMetadata
@@ -1153,12 +1204,12 @@ struct ExpandedNotesPage: View {
                 ScrollView {
                     ForEach(book.tags) {tag in
                         HStack {
-                            Button {draftTagID=tag.id;draftName=tag.name;draftTagColor=tag.color;sheetError="";sheet="tag"} label:{Label(tag.name,systemImage:"pencil").frame(maxWidth:.infinity,alignment:.leading)}.buttonStyle(.plain).accessibilityIdentifier("tag-edit-"+tag.name)
-                            Button(role:.destructive){pendingDeleteTag=tag.id;showDeleteTag=true}label:{Image(systemName:"trash")}.accessibilityIdentifier("tag-delete-"+tag.name)
+                            Button {draftTagID=tag.id;draftTagExpected=tag;draftName=tag.name;draftTagColor=tag.color;sheetError="";sheet="tag"} label:{Label(tag.name,systemImage:"pencil").frame(maxWidth:.infinity,alignment:.leading)}.buttonStyle(.plain).accessibilityIdentifier("tag-edit-"+tag.name)
+                            Button(role:.destructive){pendingDeleteTag=tag;showDeleteTag=true}label:{Image(systemName:"trash")}.accessibilityIdentifier("tag-delete-"+tag.name)
                         }.padding(.vertical,8)
                     }
                 }
-                sheetAction("Add Tag",icon:"plus",primary:true){draftName="";draftTagID=nil;draftTagColor=0;sheet="tag"}
+                sheetAction("Add Tag",icon:"plus",primary:true){draftName="";draftTagID=nil;draftTagExpected=nil;draftTagColor=0;sheet="tag"}
                 sheetAction("Done",icon:"checkmark",primary:false){sheet=nil}
             } else {
                 if sheet != "noteTags" { TextField("Name",text:$draftName).onChange(of:draftName){_ in sheetError=""}.textFieldStyle(.roundedBorder).accessibilityIdentifier(sheet=="tag" ? "tag-name" : "collection-name") }
@@ -1191,14 +1242,14 @@ struct ExpandedNotesPage: View {
                             ForEach(book.collections) { collection in
                                 HStack {
                                     Button {prepareCollection(collection);sheet="editCollection"} label:{Label(collection.name,systemImage:"pencil").frame(maxWidth:.infinity,alignment:.leading)}.buttonStyle(.plain)
-                                    Button(role:.destructive){pendingDeleteCollection=collection.id;showDeleteCollection=true}label:{Image(systemName:"trash")}
+                                    Button(role:.destructive){pendingDeleteCollection=collection;showDeleteCollection=true}label:{Image(systemName:"trash")}
                                 }.padding(.vertical,8)
                             }
                         }
                     }
                 }
                 if sheet=="editCollection" {
-                    Button("Delete Collection",role:.destructive){pendingDeleteCollection=draftCollectionID;showDeleteCollection=true}.accessibilityIdentifier("collection-delete")
+                    Button(role:.destructive){pendingDeleteCollection=draftCollectionExpected;showDeleteCollection=true}label:{Label("Delete Collection",systemImage:"trash")}.accessibilityIdentifier("collection-delete")
                 }
                 HStack {
                     sheetAction("Cancel",icon:"xmark",primary:false){sheet=nil}
@@ -1208,9 +1259,26 @@ struct ExpandedNotesPage: View {
                 }
             }
             if !sheetError.isEmpty {Label(sheetError,systemImage:"exclamationmark.circle").foregroundColor(.red).font(.footnote).accessibilityIdentifier("expanded-save-feedback")}
-        }.padding(24).foregroundStyle(ink).disabled(sheetSaving).interactiveDismissDisabled(sheetSaving).presentationDetents([.medium,.large]).modifier(ExpandedSheetSurface(color: dark ? rgb(0x17222c) : rgb(0xf8efe2)))
-        .alert("Delete tag?",isPresented:$showDeleteTag){Button("Delete",role:.destructive){if let id=pendingDeleteTag{run{try onDeleteTag(id)}}};Button("Cancel",role:.cancel){}} message:{Text("This removes the tag from notes and collection rules. Your notes are preserved.")}
-        .alert("Delete collection?",isPresented:$showDeleteCollection){Button("Delete",role:.destructive){if let id=pendingDeleteCollection{run{try onDeleteCollection(id);sheet=nil;if case .collection(let active)=destination,active==id{onBack()}}}};Button("Cancel",role:.cancel){}} message:{Text("This removes the collection, not the notes it contains.")}
+            if pageMutationBusy{ProgressView(mutationLabel).accessibilityIdentifier("expanded-mutation-progress")}
+        }.padding(24).foregroundStyle(ink).disabled(sheetSaving || pageMutationBusy).interactiveDismissDisabled(sheetSaving || pageMutationBusy).presentationDetents([.medium,.large]).modifier(ExpandedSheetSurface(color: dark ? rgb(0x17222c) : rgb(0xf8efe2)))
+        .overlay{
+            if showDeleteTag{
+                NotesDecisionCard(title:"Delete tag?",message:"This removes the tag from notes and collection rules. Your notes are preserved.",confirm:"Delete",cancel:"Cancel",destructive:true,headerGlyph:"tag",confirmGlyph:"trash",action:{
+                    showDeleteTag=false
+                    if let tag=pendingDeleteTag{run("Deleting tag…"){try await onDeleteTag(tag)}}
+                    pendingDeleteTag=nil
+                },dismiss:{showDeleteTag=false;pendingDeleteTag=nil})
+            }else if showDeleteCollection{
+                NotesDecisionCard(title:"Delete collection?",message:"This removes the collection, not the notes it contains.",confirm:"Delete",cancel:"Cancel",destructive:true,headerGlyph:"square.3.layers.3d",confirmGlyph:"trash",action:{
+                    showDeleteCollection=false
+                    if let item=pendingDeleteCollection{run("Deleting collection…",{try await onDeleteCollection(item)},onSuccess:{
+                        if case .collection(let active)=destination,active==item.id{shouldPopAfterDelete=true}
+                        sheet=nil
+                    })}
+                    pendingDeleteCollection=nil
+                },dismiss:{showDeleteCollection=false;pendingDeleteCollection=nil})
+            }
+        }
     }
 }
 

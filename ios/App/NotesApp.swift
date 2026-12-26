@@ -16,17 +16,18 @@ private final class NotesState: ObservableObject {
     @Published private(set) var book: NotesBook? {didSet{bookRevision &+= 1}}
     private var bookRevision:UInt64=0
 
-    func reload() {
-        if book == nil, let folder = FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask).first {
-            let file = folder.appendingPathComponent("GrapseeNotes", isDirectory: true)
-                .appendingPathComponent("notes-v1.json")
-            book = NotesBook(store: FileNotesStore(url: file))
+    func reload()async {
+        let store:FileNotesStore
+        if let book{store=book.store}
+        else {
+            guard let folder=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first else{return}
+            store=FileNotesStore(url:folder.appendingPathComponent("GrapseeNotes",isDirectory:true).appendingPathComponent("notes-v1.json"))
         }
-        guard var current = book else { return }
-        // reload() clears the snapshot and marks it unavailable before a failed read.
-        try? current.reload()
-        book = current
+        let revision=bookRevision
+        let loaded=await Task.detached(priority:.userInitiated){
+            var current=NotesBook(store:store);try? current.reload();return current
+        }.value
+        if bookRevision==revision{book=loaded}
     }
 
     @discardableResult
@@ -56,8 +57,10 @@ private final class NotesState: ObservableObject {
                 // Merge unrelated newer notes before applying the original
                 // editor's exact note/draft expectation; never overwrite a
                 // changed original. Store CAS still guards interleavings.
-                try current.reload()
-                let result=try operation(&current)
+                let result=try NotesPersistence.transaction {
+                    try current.reload()
+                    return try operation(&current)
+                }
                 return (current,.success(result))
             } catch{return (current,.failure(error))}
         }.value
@@ -175,6 +178,9 @@ private struct NotesList: View {
     @State private var draftRecoveryError: String?
     @State private var pendingEditorExit: EditorExit?
     @State private var started = false
+    @State private var openingEditorID:UUID?
+    @State private var reloadingNotebook=false
+    @State private var rootMutation=false
     @State private var navigation = NotesNavigationState()
     @State private var attachmentRequest: AttachmentPickerRequest?
     @State private var activeAttachmentRequest: AttachmentPickerRequest?
@@ -237,12 +243,14 @@ private struct NotesList: View {
         }
         .task {
             guard !started else { return }
-            reloadNotebook()
-            started = true
-            if let store=state.mediaCheckpointStore {
-                do { recoveredMediaCheckpoint=try store.read() }
-                catch { draftRecoveryError="An interrupted media recovery copy could not be read. It has not been replaced." }
+            await reloadNotebook()
+            if let store=state.mediaCheckpointStore,let notebook=state.book?.store {
+                do {recoveredMediaCheckpoint=try await Task.detached(priority:.userInitiated){
+                    try recoverEditorMedia(notebook:notebook,media:store)
+                }.value}
+                catch {draftRecoveryError="An interrupted media recovery copy could not be read. It has not been replaced."}
             }
+            started=true
         }
         .sheet(item: $route, onDismiss: finishEditorExit) { route in
             if let draft = route.draft {
@@ -267,11 +275,7 @@ private struct NotesList: View {
                     },
                     onCheckpoint: { checkpoint,expected in
                         guard let store=state.mediaCheckpointStore else{throw NotesError.unreadable}
-                        try store.save(checkpoint,expected:expected)
-                    },
-                    onClearCheckpoint: { expected in
-                        guard let store=state.mediaCheckpointStore else{throw NotesError.unreadable}
-                        try store.discard(expected:expected)
+                        try await Task.detached(priority:.userInitiated){try store.save(checkpoint,expected:expected)}.value
                     },
                     onClearCheckpointAsync: { expected in
                         guard let store=state.mediaCheckpointStore else{throw NotesError.unreadable}
@@ -296,17 +300,23 @@ private struct NotesList: View {
                     confirm:"Resume",cancel:"Later",alternative:"Discard recovery copy",
                     alternativeAction:{
                         let requested=requestedEditor
-                        do {
-                            guard let store=state.mediaCheckpointStore else{throw NotesError.unreadable}
-                            try store.discard(expected:checkpoint)
-                            recoveredMediaCheckpoint=nil;requestedEditor=nil
-                            if let requested {openEditor(requested)}
-                        } catch {
-                            recoveredMediaCheckpoint=nil;requestedEditor=nil
-                            draftRecoveryError="The interrupted media recovery copy could not be discarded safely."
+                        guard !rootMutation else{return}
+                        rootMutation=true
+                        Task { @MainActor in
+                            defer{rootMutation=false}
+                            do {
+                                guard let store=state.mediaCheckpointStore else{throw NotesError.unreadable}
+                                try await Task.detached(priority:.userInitiated){try store.discard(expected:checkpoint)}.value
+                                recoveredMediaCheckpoint=nil;requestedEditor=nil
+                                if let requested{openEditor(requested)}
+                            }catch{
+                                recoveredMediaCheckpoint=nil;requestedEditor=nil
+                                draftRecoveryError="The interrupted media recovery copy could not be discarded safely."
+                            }
                         }
                     },
                     action:{
+                        guard !rootMutation else{return}
                         recoveredMediaCheckpoint=nil;requestedEditor=nil
                         let draft=checkpoint.draft
                         route=EditRoute(note:draft.original,folderId:draft.folderId,initialCollectionID:draft.origin,
@@ -320,13 +330,19 @@ private struct NotesList: View {
                 NotesDecisionCard(title: "Saved draft", message: "A private draft is waiting. Resume it, or discard it and open your requested editor.",
                     confirm: "Resume draft", cancel: "Cancel", alternative: "Discard draft and continue",
                     alternativeAction: {
-                        do {
-                            guard let store = state.draftStore else { throw NotesError.unreadable }
-                            try store.discard(expected: draft)
-                            recoveredDraft=nil; requestedEditor=nil; beginEditor(requested)
-                        } catch { recoveredDraft=nil; requestedEditor=nil; draftRecoveryError="The saved draft could not be discarded safely." }
+                        guard !rootMutation else{return}
+                        rootMutation=true
+                        Task { @MainActor in
+                            defer{rootMutation=false}
+                            do {
+                                guard let store=state.draftStore else{throw NotesError.unreadable}
+                                try await Task.detached(priority:.userInitiated){try store.discard(expected:draft)}.value
+                                recoveredDraft=nil;requestedEditor=nil;beginEditor(requested)
+                            }catch{recoveredDraft=nil;requestedEditor=nil;draftRecoveryError="The saved draft could not be discarded safely."}
+                        }
                     },
                     action: {
+                        guard !rootMutation else{return}
                         recoveredDraft=nil; requestedEditor=nil
                         route = EditRoute(note: draft.original, folderId: draft.folderId,
                                           initialCollectionID: draft.origin, draft: draft, previousSavedDraft: draft)
@@ -344,24 +360,28 @@ private struct NotesList: View {
                 NotesDecisionCard(title: "Delete this note?", message: "Only this local note and its attached copies will be removed.",
                     confirm: "Delete note", cancel: "Cancel", destructive: true,
                     action: {
-                        do { try state.delete(id: note.id, expected: note) }
-                        catch { showDeleteError = true }
-                        deleteTarget = nil
+                        guard !rootMutation else{return}
+                        rootMutation=true;deleteTarget=nil
+                        Task { @MainActor in
+                            defer{rootMutation=false}
+                            do {try await state.deleteEditor(note)}
+                            catch{showDeleteError=true}
+                        }
                     }, dismiss: { deleteTarget = nil })
             } else if showDeleteError {
                 NotesDecisionCard(title: "Couldn’t delete note", message: "The notebook changed or could not be written. No deletion was confirmed.",
-                    confirm: "Reload notebook", cancel: "Close", action: { reloadNotebook(); showDeleteError=false },
+                    confirm: "Reload notebook", cancel: "Close", action: { Task {await reloadNotebook();showDeleteError=false} },
                     dismiss: { showDeleteError=false })
             } else if metadataError {
                 NotesDecisionCard(title: "Couldn’t update notebook", message: "Reload the notebook before trying again.",
-                    confirm: "Reload notebook", cancel: "Close", action: { reloadNotebook(); metadataError=false },
+                    confirm: "Reload notebook", cancel: "Close", action: { Task {await reloadNotebook();metadataError=false} },
                     dismiss: { metadataError=false })
             } else if let attachmentError {
                 NotesDecisionCard(title: "Attachment unavailable", message: attachmentError,
                     confirm: "OK", action: { self.attachmentError=nil }, dismiss: { self.attachmentError=nil })
-            } else if readingAttachment != nil {
+            } else if readingAttachment != nil || openingEditorID != nil || reloadingNotebook || rootMutation {
                 VStack {
-                    ProgressView("Importing attachment…").padding(14)
+                    ProgressView(readingAttachment != nil ? "Importing attachment…":openingEditorID != nil ? "Opening editor…":reloadingNotebook ? "Loading notes…":"Updating notes…").padding(14)
                         .background(.regularMaterial, in: Capsule())
                         .accessibilityIdentifier("attachment-import-progress")
                     Spacer()
@@ -370,30 +390,42 @@ private struct NotesList: View {
         }
     }
 
-    private func openEditor(_ request: EditRoute) {
-        guard route==nil,recoveredDraft==nil,recoveredMediaCheckpoint==nil else{return}
-        do {
-            guard let mediaStore=state.mediaCheckpointStore,let store=state.draftStore,
-                  let book=state.book,book.isReadable else{throw NotesError.unreadable}
-            if let checkpoint=try mediaStore.read() {
-                requestedEditor=request;recoveredMediaCheckpoint=checkpoint;return
-            }
-            if let saved=try store.read() {
-                if let committed=book.notes.first(where: { $0.id == saved.id }), saved.matchesCommitted(committed) {
-                    try store.discard(expected: saved)
-                    beginEditor(request)
-                } else {
-                    requestedEditor=request; recoveredDraft=saved
+    private func openEditor(_ request:EditRoute) {
+        guard route==nil,recoveredDraft==nil,recoveredMediaCheckpoint==nil,openingEditorID==nil else{return}
+        guard let media=state.mediaCheckpointStore,let drafts=state.draftStore,
+              let book=state.book,book.isReadable else{return}
+        let token=UUID(),base=navigation
+        openingEditorID=token
+        Task { @MainActor in
+            defer{if openingEditorID==token{openingEditorID=nil}}
+            do {
+                let result=try await Task.detached(priority:.userInitiated){
+                    try lookupEditorRecovery(notebook:book.store,drafts:drafts,media:media)
+                }.value
+                guard openingEditorID==token,navigation==base,route==nil else{return}
+                switch result {
+                case .media(let checkpoint):requestedEditor=request;recoveredMediaCheckpoint=checkpoint
+                case .saved(let saved):requestedEditor=request;recoveredDraft=saved
+                case .none:beginEditor(request)
                 }
-            } else { beginEditor(request) }
-        } catch { requestedEditor=request;draftRecoveryError="The saved draft or interrupted-media recovery copy could not be read. It has not been replaced. You can open an editor without recovering it; saving a note will not replace the damaged copy." }
+            }catch{
+                guard openingEditorID==token,navigation==base,route==nil else{return}
+                requestedEditor=request
+                draftRecoveryError="The saved draft or interrupted-media recovery copy could not be read. It has not been replaced. You can open an editor without recovering it; saving a note will not replace the damaged copy."
+            }
+        }
     }
 
     private func beginEditor(_ request: EditRoute) {
         do {
             guard let book=state.book else { throw NotesError.unreadable }
             var next=request
-            next.draft=try book.makeEditorDraft(note: request.note, folderId: request.folderId,
+            let latest:Note?
+            if let original=request.note {
+                guard let found=book.notes.first(where:{$0.id==original.id}) else{throw NotesError.missingNote}
+                latest=found
+            }else{latest=nil}
+            next.draft=try book.makeEditorDraft(note: latest, folderId: request.folderId,
                 initialCollectionID: request.initialCollectionID, kind: request.initialText.isEmpty ? .note : .checklist)
             route=next
         } catch { draftRecoveryError="The requested note or collection is no longer available." }
@@ -415,10 +447,12 @@ private struct NotesList: View {
         }
     }
 
-    private func reloadNotebook() {
-        state.reload()
+    private func reloadNotebook()async {
+        guard !reloadingNotebook else{return}
+        reloadingNotebook=true;defer{reloadingNotebook=false}
+        await state.reload()
         if let book=state.book,book.isReadable {
-            navigation.reconcile(notes: book.notes, folders: book.folders, tags: book.tags, collections: book.collections)
+            navigation.reconcile(notes:book.notes,folders:book.folders,tags:book.tags,collections:book.collections)
         }
     }
 
@@ -427,9 +461,16 @@ private struct NotesList: View {
         guard navigation.path.last != next else { return }
         // Each pushed Search owns its native query state, so an independently
         // opened Search cannot overwrite an earlier Search when returning.
-        if case .detail(let id) = page {
-            do { try state.mutate { try $0.markViewed(id: id) } }
-            catch { metadataError = true; return }
+        if case .detail(let id)=page {
+            guard state.book?.notes.contains(where:{$0.id==id})==true else{return}
+            navigation.push(next)
+            // Opening real content must not wait on a full notebook rewrite.
+            // Recent-view metadata is still committed using the serial CAS path.
+            Task { @MainActor in
+                do{try await state.mutateAsync{try $0.markViewed(id:id)}}
+                catch{if navigation.path.contains(next){metadataError=true}}
+            }
+            return
         }
         navigation.push(next)
     }
@@ -451,8 +492,18 @@ private struct NotesList: View {
     }
 
     private func expandedPage(_ book: NotesBook, _ page: ExpandedDestination) -> some View {
-        ExpandedNotesPage(book: book, destination: page, onBack: pop,
-            onNavigate: navigate, onRoot: goRoot,
+        ExpandedNotesPage(book: book, destination: page, onBack:{
+            if expandedPageIsCurrent(page){pop()}
+        },
+            onNavigate:{target in
+                guard expandedPageIsCurrent(page),let current=state.book,current.isReadable else{return}
+                if case .collection(let id)=target {
+                    if id.hasPrefix("tag:"){
+                        guard current.tags.contains(where:{$0.id==String(id.dropFirst(4))}) else{metadataError=true;return}
+                    }else if !current.allCollections.contains(where:{$0.id==id}){metadataError=true;return}
+                }
+                navigate(target)
+            }, onRoot: goRoot,
             onOpen: { openEditor(EditRoute(note: $0, folderId: $0.folderId)) },
             onNew: { folderID in
                 let origin: String?
@@ -471,49 +522,96 @@ private struct NotesList: View {
                 try await state.mutateAsync { try $0.createFolder(name: name, color: color, icon: icon, description: description, cover: cover) }
             },
             onCreateTag: { name, color in try await state.mutateAsync { _ = try $0.createTag(name: name, color: color) } },
-            onEditTag: { id, name, color in
-                let expected=book.tags.first{$0.id==id}
+            onEditTag:{expected,name,color in
                 try await state.mutateAsync{current in
-                    guard let expected,current.tags.first(where:{$0.id==id})==expected else{throw NotesError.changedOnDisk}
-                    try current.editTag(id:id,name:name,color:color)
+                    guard current.tags.first(where:{$0.id==expected.id})==expected else{throw NotesError.changedOnDisk}
+                    try current.editTag(id:expected.id,name:name,color:color)
                 }
             },
-            onDeleteTag: { id in try state.mutate { try $0.deleteTag(id: id) } },
+            onDeleteTag:{expected in
+                try await state.mutateAsync{current in
+                    guard let latest=current.tags.first(where:{$0.id==expected.id}) else{return}
+                    guard latest==expected else{throw NotesError.changedOnDisk}
+                    try current.deleteTag(id:expected.id)
+                }
+            },
             onCreateCollection: { name, tags, all, attachment, description in
                 try await state.mutateAsync { _ = try $0.createCollection(name: name, tagIDs: tags, matchAll: all, requireAttachment: attachment, description: description) }
             },
-            onEditCollection: { id, name, tags, all, attachment, description in
-                let expected=book.collections.first{$0.id==id}
+            onEditCollection:{expected,name,tags,all,attachment,description in
                 try await state.mutateAsync{current in
-                    guard let expected,current.collections.first(where:{$0.id==id})==expected else{throw NotesError.changedOnDisk}
-                    try current.updateCollection(id:id,name:name,tagIDs:tags,matchAll:all,requireAttachment:attachment,description:description)
+                    guard current.collections.first(where:{$0.id==expected.id})==expected else{throw NotesError.changedOnDisk}
+                    try current.updateCollection(id:expected.id,name:name,tagIDs:tags,matchAll:all,requireAttachment:attachment,description:description)
                 }
             },
-            onSaveNoteTags:{id,tags in
-                let expected=book.notes.first{$0.id==id}.map{Set($0.tags)}
+            onSaveNoteTags:{expected,tags in
                 try await state.mutateAsync{current in
-                    guard let expected,let note=current.notes.first(where:{$0.id==id}),Set(note.tags)==expected else{throw NotesError.changedOnDisk}
-                    try current.setNoteMetadata(id:id,tags:tags)
+                    guard let latest=current.notes.first(where:{$0.id==expected.id}),
+                          Set(latest.tags)==Set(expected.tags) || Set(latest.tags)==Set(tags) else{throw NotesError.changedOnDisk}
+                    try current.setNoteMetadata(id:expected.id,tags:tags)
                 }
             },
-            onDeleteCollection: { id in try state.mutate { try $0.deleteCollection(id: id) } },
-            onToggleChecklist: { id, line in try state.mutate { try $0.toggleChecklist(id: id, line: line) } },
-            onRemoveAttachment: { id, attachmentID in try state.mutate { try $0.removeAttachment(id: id, attachmentID: attachmentID) } },
-            onDeleteNote: { id in
-                guard let expected = book.notes.first(where: { $0.id == id }) else { throw NotesError.missingNote }
-                try state.delete(id: id, expected: expected)
+            onDeleteCollection:{expected in
+                try await state.mutateAsync{current in
+                    guard let latest=current.collections.first(where:{$0.id==expected.id}) else{return}
+                    guard latest==expected else{throw NotesError.changedOnDisk}
+                    try current.deleteCollection(id:expected.id)
+                }
             },
-            onMetadata: { id, pinned, favorite, archived, tags in
-                try state.mutate { try $0.setNoteMetadata(id: id, pinned: pinned, favorite: favorite, archived: archived, tags: tags) }
+            onToggleChecklist:{expected,line in
+                try await state.mutateAsync{current in
+                    // The line index belongs to the exact displayed body.
+                    // Never toggle another row after a concurrent reorder/edit.
+                    guard let latest=current.notes.first(where:{$0.id==expected.id}),
+                          latest.body.utf16.elementsEqual(expected.body.utf16),
+                          latest.kind==expected.kind,latest.richVersion==expected.richVersion else{throw NotesError.changedOnDisk}
+                    try current.toggleChecklist(id:expected.id,line:line)
+                }
             },
-            onRememberSearch: { query in try state.mutate { try $0.rememberSearch(query) } },
-            onClearSearch: { try state.mutate { try $0.clearRecentSearches() } },
-            onPickAttachment: pickAttachment,
-            onViewAttachment: previewAttachment,
-            onOpenFolder: { navigation.push(.folder($0)) },
-            onOpenFolderLibrary: { navigation.push(.folderLibrary) })
+            onRemoveAttachment:{id,expected in
+                try await state.mutateAsync{current in
+                    guard let latest=current.notes.first(where:{$0.id==id}) else{throw NotesError.missingNote}
+                    guard let attached=latest.attachments.first(where:{$0.id==expected.id}) else{return}
+                    guard attached==expected else{throw NotesError.changedOnDisk}
+                    try current.removeAttachment(id:id,attachmentID:expected.id)
+                }
+            },
+            onDeleteNote:{expected in
+                try await state.mutateAsync{current in
+                    guard let latest=current.notes.first(where:{$0.id==expected.id}) else{return}
+                    // A recent-view timestamp alone is not a competing edit.
+                    guard expected.sameEditorVersion(latest) else{throw NotesError.changedOnDisk}
+                    try current.delete(id:expected.id,expectedNote:latest)
+                }
+            },
+            onMetadata:{expected,pinned,favorite,archived,tags in
+                try await state.mutateAsync{current in
+                    guard let latest=current.notes.first(where:{$0.id==expected.id}) else{throw NotesError.missingNote}
+                    // Explicit labeled target states are idempotent. Preserve
+                    // unrelated text/cover/attachment edits on the latest note.
+                    if let pinned,latest.pinned != expected.pinned && latest.pinned != pinned{throw NotesError.changedOnDisk}
+                    if let favorite,latest.favorite != expected.favorite && latest.favorite != favorite{throw NotesError.changedOnDisk}
+                    if let archived,latest.archived != expected.archived && latest.archived != archived{throw NotesError.changedOnDisk}
+                    if let tags,Set(latest.tags) != Set(expected.tags) && Set(latest.tags) != Set(tags){throw NotesError.changedOnDisk}
+                    try current.setNoteMetadata(id:expected.id,pinned:pinned,favorite:favorite,archived:archived,tags:tags)
+                }
+            },
+            onRememberSearch:{query in try await state.mutateAsync{try $0.rememberSearch(query)}},
+            onClearSearch:{try await state.mutateAsync{try $0.clearRecentSearches()}},
+            onPickAttachment:pickAttachment,
+            onViewAttachment:previewAttachment,
+            onOpenFolder:{id in
+                guard expandedPageIsCurrent(page),state.book?.folders.contains(where:{$0.id==id})==true else{metadataError=true;return}
+                navigation.push(.folder(id))
+            },
+            onOpenFolderLibrary:{if expandedPageIsCurrent(page){navigation.push(.folderLibrary)}})
     }
 
+    private func expandedPageIsCurrent(_ page:ExpandedDestination)->Bool {
+        if navigation.path.last == .expanded(page){return true}
+        guard navigation.path.isEmpty else{return false}
+        return (navigation.root == .tags && page == .tags) || (navigation.root == .more && page == .more)
+    }
     private func pickAttachment(_ noteID: UUID) {
         guard attachmentRequest == nil, activeAttachmentRequest == nil, route == nil, preview == nil else { return }
         guard readingAttachment == nil else {
@@ -548,7 +646,7 @@ private struct NotesList: View {
                 }.value
                 guard readingAttachment?.id == request.id else { return }
                 do {
-                    try state.mutate { try $0.addAttachment(id: request.noteID, name: picked.name, data: picked.data) }
+                    try await state.mutateAsync { try $0.addAttachment(id:request.noteID,name:picked.name,data:picked.data) }
                 } catch NotesError.missingNote {
                     attachmentError = "The note was deleted before this file could be attached."
                 } catch NotesError.invalidMetadata {
@@ -631,7 +729,7 @@ private struct NotesList: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Notes unavailable").font(.headline)
             Text("The notes file couldn’t be opened. No notes were replaced.")
-            Button("Retry loading notes") { reloadNotebook() }
+            Button("Retry loading notes") { Task{await reloadNotebook()} }
         }
         .padding()
     }
@@ -659,6 +757,8 @@ struct NotesEditorPalette {
     var danger: Color { dark ? Color(red: 1, green: 0.62, blue: 0.58) : Color(red: 0.63, green: 0.15, blue: 0.13) }
 }
 
+// Genuine app-owned confirmation surface. Visual face and native touch
+// target are separate; semantic icons describe the actual action.
 struct NotesDecisionCard: View {
     let title: String
     let message: String
@@ -667,32 +767,85 @@ struct NotesDecisionCard: View {
     var destructive = false
     var alternative: String? = nil
     var alternativeAction: (() -> Void)? = nil
+    var headerGlyph:String?=nil
+    var confirmGlyph:String?=nil
     let action: () -> Void
     let dismiss: () -> Void
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var actionGlyph:String{
+        if let confirmGlyph{return confirmGlyph}
+        let word=confirm.lowercased()
+        if destructive||word.contains("delete")||word.contains("discard")||word.contains("remove"){return "trash"}
+        if word.contains("reload")||word.contains("retry"){return "arrow.clockwise"}
+        if word.contains("resume")||word.contains("recover"){return "arrow.uturn.forward"}
+        if word.contains("replace"){return "doc.on.doc"}
+        return "checkmark"
+    }
+    private var titleGlyph:String{
+        if let headerGlyph{return headerGlyph}
+        if destructive{return "exclamationmark.triangle"}
+        if title.localizedCaseInsensitiveContains("unavailable")||title.localizedCaseInsensitiveContains("couldn’t")||title.localizedCaseInsensitiveContains("attention"){return "exclamationmark.circle"}
+        if title.localizedCaseInsensitiveContains("draft")||title.localizedCaseInsensitiveContains("recover"){return "doc.text"}
+        return actionGlyph
+    }
     var body: some View {
-        let p = NotesEditorPalette(dark: scheme == .dark)
+        let p=NotesEditorPalette(dark:scheme == .dark)
         ZStack {
-            Color.black.opacity(0.43).ignoresSafeArea().onTapGesture(perform: dismiss).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 16) {
-                Text(title).font(.system(.title2, design: .serif)).foregroundStyle(p.ink).accessibilityAddTraits(.isHeader)
-                Text(message).font(.body).foregroundStyle(p.secondary).fixedSize(horizontal: false, vertical: true)
-                Button(action: action) {
-                    Text(confirm).font(.body.weight(.semibold)).foregroundStyle(p.dark ? Color.black : Color.white).frame(maxWidth: .infinity, minHeight: 44)
-                }.buttonStyle(.borderedProminent).tint(destructive ? p.danger : p.accent)
-                if let alternative, let alternativeAction {
-                    Button(alternative, action: alternativeAction).font(.body.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44).foregroundStyle(p.accent)
-                }
-                if let cancel {
-                    Button(cancel, action: dismiss).frame(maxWidth: .infinity, minHeight: 44).foregroundStyle(p.ink)
-                }
+            Color.black.opacity(0.43).ignoresSafeArea().onTapGesture(perform:dismiss).accessibilityHidden(true)
+            ViewThatFits(in:.vertical){
+                panel(p)
+                ScrollView{panel(p)}.scrollIndicators(.hidden)
+            }.padding(24)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+    }
+    private func panel(_ p:NotesEditorPalette)->some View{
+        VStack(alignment:.leading,spacing:14){
+            HStack(spacing:12){
+                Image(systemName:titleGlyph).font(.system(size:25,weight:.medium))
+                    .foregroundStyle(destructive ? p.danger:p.accent)
+                    .frame(width:44,height:44)
+                    .background(p.surface,in:RoundedRectangle(cornerRadius:14))
+                    .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(p.border,lineWidth:0.8))
+                    .accessibilityHidden(true)
+                Text(title).font(.system(.title2,design:.serif)).foregroundStyle(p.ink)
+                    .accessibilityAddTraits(.isHeader).fixedSize(horizontal:false,vertical:true)
             }
-            .padding(22).frame(maxWidth: 420)
-            .background(p.surface, in: RoundedRectangle(cornerRadius: 24))
-            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(p.border, lineWidth: 0.7))
-            .shadow(color: .black.opacity(0.24), radius: 18, y: 8)
-            .padding(24)
+            Text(message).font(.body).foregroundStyle(p.secondary).fixedSize(horizontal:false,vertical:true)
+            actionFace(confirm,glyph:actionGlyph,palette:p,primary:true,danger:destructive,action:action)
+            if let alternative,let alternativeAction{
+                actionFace(alternative,glyph:"doc.text",palette:p,primary:false,danger:false,action:alternativeAction)
+            }
+            if let cancel{
+                actionFace(cancel,glyph:"xmark",palette:p,primary:false,danger:false,action:dismiss)
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(22).frame(maxWidth:420)
+        .background(p.surface,in:RoundedRectangle(cornerRadius:24))
+        .overlay(RoundedRectangle(cornerRadius:24).strokeBorder(p.border,lineWidth:0.8))
+        .shadow(color:.black.opacity(0.22),radius:18,y:8)
+        .accessibilityAddTraits(.isModal)
+    }
+    private func actionFace(_ label:String,glyph:String,palette p:NotesEditorPalette,primary:Bool,danger:Bool,action:@escaping ()->Void)->some View{
+        Button(action:action){
+            HStack(spacing:8){
+                Image(systemName:glyph).font(.system(size:15,weight:.semibold)).accessibilityHidden(true)
+                Text(label).font(.body.weight(.semibold)).fixedSize(horizontal:false,vertical:true)
+            }.foregroundStyle(primary ? (p.dark ? Color.black:Color.white):p.ink)
+                .padding(.horizontal,16).padding(.vertical,6)
+                .frame(maxWidth:.infinity,minHeight:34)
+                .background(primary ? (danger ? p.danger:p.accent):p.surface,in:Capsule())
+                .overlay(Capsule().strokeBorder(primary ? Color.clear:p.border,lineWidth:0.8))
+                .frame(minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(DecisionCardPress(reduceMotion:reduceMotion))
+    }
+}
+private struct DecisionCardPress:ButtonStyle{
+    let reduceMotion:Bool
+    func makeBody(configuration:Configuration)->some View{
+        configuration.label.opacity(configuration.isPressed ? 0.74:1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98:1)
+            .animation(reduceMotion ? nil:.easeOut(duration:0.12),value:configuration.isPressed)
     }
 }

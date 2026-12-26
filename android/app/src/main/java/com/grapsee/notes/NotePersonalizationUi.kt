@@ -16,10 +16,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -40,12 +42,15 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,6 +59,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.json.JSONObject
 import java.util.Locale
+import kotlin.math.roundToInt
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -378,11 +384,14 @@ internal fun templateArtworkGlyph(id:String):TemplateArtworkGlyph=when(id){
 }
 @Composable private fun PersonalizationFrame(
     title:String,tag:String,colors:NoteWritingColors,onCancel:()->Unit,
-    footer:@Composable RowScope.()->Unit,content:androidx.compose.foundation.lazy.LazyListScope.(Int)->Unit
+    footer:@Composable ()->Unit,content:androidx.compose.foundation.lazy.LazyListScope.(Int)->Unit
 ){
     Dialog(onDismissRequest=onCancel,properties=DialogProperties(usePlatformDefaultWidth=false)){
         BoxWithConstraints(Modifier.fillMaxWidth(.94f).widthIn(max=500.dp)){
-            val count=if(maxWidth>=310.dp&&LocalDensity.current.fontScale<=1.30f)2 else 1
+            val fontScale=LocalDensity.current.fontScale
+            val count=if(maxWidth>=310.dp&&fontScale<=1.30f)2 else 1
+            val shortHeader=maxWidth<350.dp||fontScale>1.20f
+            val stackedFooter=maxWidth<360.dp||fontScale>1.10f
             val height=minOf(maxHeight*.91f,650.dp)
             Column(Modifier.fillMaxWidth().height(height).shadow(9.dp,RoundedCornerShape(24.dp))
                 .clip(RoundedCornerShape(24.dp)).background(Brush.verticalGradient(listOf(lerp(colors.panel,colors.background,.38f),colors.panel)))
@@ -394,11 +403,13 @@ internal fun templateArtworkGlyph(id:String):TemplateArtworkGlyph=when(id){
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(title,Modifier.weight(1f),color=colors.ink,fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,fontSize=22.sp)
-                    TextButton(onClick=onCancel){Text("Cancel",color=colors.accent)}
+                    SecondaryChoice("Close",tag+"-close",ExpandedGlyph.Close,colors,iconOnly=shortHeader,action=onCancel)
                 }
                 LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("note-choice-list"),verticalArrangement=Arrangement.spacedBy(8.dp),
                     contentPadding=PaddingValues(vertical=6.dp)){content(count)}
-                Row(Modifier.fillMaxWidth().heightIn(min=54.dp),horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically,content=footer)
+                if(stackedFooter){
+                    Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(3.dp)){footer()}
+                }else Row(Modifier.fillMaxWidth().heightIn(min=54.dp),horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End),verticalAlignment=Alignment.CenterVertically){footer()}
             }
         }
     }
@@ -414,8 +425,25 @@ internal fun templateArtworkGlyph(id:String):TemplateArtworkGlyph=when(id){
         Row(Modifier.widthIn(min=104.dp).heightIn(min=36.dp).clip(shape)
             .background(fill).border(1.dp,colors.edge,shape).padding(horizontal=13.dp,vertical=7.dp),
             horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
-            ExpandedIcon(ExpandedGlyph.Check,ink,Modifier.size(17.dp))
+            ExpandedIcon(ExpandedGlyph.Check,ink,Modifier.size(17.dp).testTag("chooser-action-icon-"+tag))
             Spacer(Modifier.width(7.dp));Text(text,color=ink,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+        }
+    }
+}
+/** Secondary native action: real short outlined pill, clear icon and
+ * label; an adaptive icon-only close still has the full accessible name. */
+@Composable private fun SecondaryChoice(
+    label:String,tag:String,glyph:ExpandedGlyph,colors:NoteWritingColors,enabled:Boolean=true,iconOnly:Boolean=false,action:()->Unit,
+){
+    val shape=RoundedCornerShape(28.dp)
+    val tint=if(enabled)colors.accent else colors.muted
+    Box(Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag(tag)
+        .clickable(enabled=enabled,role=Role.Button,onClick=action)
+        .then(if(iconOnly)Modifier.semantics{contentDescription=label} else Modifier),contentAlignment=Alignment.Center){
+        Row(Modifier.heightIn(min=34.dp).clip(shape).background(colors.background.copy(alpha=.72f)).border(1.dp,colors.edge,shape)
+            .padding(horizontal=if(iconOnly)9.dp else 11.dp,vertical=6.dp),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
+            ExpandedIcon(glyph,tint,Modifier.size(18.dp).testTag("chooser-action-icon-"+tag))
+            if(!iconOnly){Spacer(Modifier.width(6.dp));Text(label,color=tint,fontSize=14.sp,fontWeight=FontWeight.Medium)}
         }
     }
 }
@@ -432,34 +460,59 @@ internal fun templateArtworkGlyph(id:String):TemplateArtworkGlyph=when(id){
             Text(title,color=colors.ink,fontSize=19.sp,fontFamily=FontFamily.Serif)
             Spacer(Modifier.height(12.dp))
             if(error==null)CircularProgressIndicator(color=colors.accent)else Text(error,color=colors.ink)
-            TextButton(onClick=onCancel){Text("Close",color=colors.accent)}
+            SecondaryChoice("Close","note-choice-loading-close",ExpandedGlyph.Close,colors,action=onCancel)
         }
     }
 }
 /** A picked image stays staged until the owner accepts Apply. The generic
  * candidate is the app's actual validated image model: no URI or text-only
  * placeholder. Its native preview is supplied by the real image loader. */
+internal enum class NoteCoverChoiceMode { Automatic, Preset, CurrentCustom, ImportedCustom }
+internal fun shouldStageImportedCover(handledRevision:Long,revision:Long,hasCandidate:Boolean):Boolean=
+    hasCandidate&&revision!=handledRevision
+
 @Composable internal fun <C:Any> NoteCoverChooser(
     catalog:NotePersonalizationCatalog,draft:Draft,dark:Boolean,colors:NoteWritingColors,
-    onCancel:()->Unit,currentCustom:C?,importedCandidate:C?,importBusy:Boolean,importError:String?,
+    onCancel:()->Unit,currentCustom:C?,importedCandidate:C?,candidateRevision:Long,importBusy:Boolean,importError:String?,
     onPickCustom:()->Unit,onApply:(Int?,C?)->Boolean,customPreview:@Composable (C,Modifier)->Unit,
 ){
-    var chosen by rememberSaveable(draft.draftId){mutableStateOf(if(currentCustom==null)draft.artIndex else null)}
-    var stagedCustom by remember(draft.draftId){mutableStateOf(currentCustom)}
+    var chosen by rememberSaveable(draft.draftId){mutableStateOf(if(currentCustom==null&&importedCandidate==null)draft.artIndex else null)}
+    // Save only a small selection mode and handled VM revision. The actual
+    // private bytes live in the active ViewModel/draft and never SavedState.
+    var modeValue by rememberSaveable(draft.draftId){mutableStateOf(when{
+        importedCandidate!=null->NoteCoverChoiceMode.ImportedCustom.ordinal
+        currentCustom!=null->NoteCoverChoiceMode.CurrentCustom.ordinal
+        draft.artIndex!=null->NoteCoverChoiceMode.Preset.ordinal
+        else->NoteCoverChoiceMode.Automatic.ordinal
+    })}
+    var handledRevision by rememberSaveable(draft.draftId){mutableStateOf(candidateRevision)}
     var applyFailed by rememberSaveable(draft.draftId){mutableStateOf(false)}
-    LaunchedEffect(importedCandidate){
-        if(importedCandidate!=null){
-            stagedCustom=importedCandidate;chosen=null;applyFailed=false
+    val mode=NoteCoverChoiceMode.entries.getOrElse(modeValue){NoteCoverChoiceMode.Automatic}
+    val stagedCustom=when(mode){
+        NoteCoverChoiceMode.CurrentCustom->currentCustom
+        NoteCoverChoiceMode.ImportedCustom->importedCandidate
+        else->null
+    }
+    val missingCustom=mode in setOf(NoteCoverChoiceMode.CurrentCustom,NoteCoverChoiceMode.ImportedCustom)&&stagedCustom==null
+    val missingPreset=mode==NoteCoverChoiceMode.Preset&&catalog.covers.none{it.index==chosen}
+    // A canceled picker and an Activity recreation do not create a new
+    // revision. Thus a manually selected preset cannot be overwritten by an
+    // old pending image; an explicit newly imported image can replace it.
+    LaunchedEffect(candidateRevision,importedCandidate){
+        if(shouldStageImportedCover(handledRevision,candidateRevision,importedCandidate!=null)){
+            handledRevision=candidateRevision;modeValue=NoteCoverChoiceMode.ImportedCustom.ordinal
+            chosen=null;applyFailed=false
         }
     }
     PersonalizationFrame("Cover illustration","note-cover-chooser",colors,onCancel,footer={
-        TextButton(onClick=onCancel,modifier=Modifier.testTag("editor-art-cancel")){Text("Cancel",color=colors.accent)}
-        PrimaryChoice("Use cover","editor-art-apply",colors,!importBusy){
-            if(!onApply(chosen,stagedCustom))applyFailed=true
+        SecondaryChoice("Cancel","editor-art-cancel",ExpandedGlyph.Close,colors,action=onCancel)
+        PrimaryChoice("Use cover","editor-art-apply",colors,!importBusy&&!missingCustom&&!missingPreset){
+            val index=if(mode==NoteCoverChoiceMode.Preset)chosen else null
+            if(!onApply(index,stagedCustom))applyFailed=true
         }
     }){columns->
         item{
-            val selected=catalog.covers.firstOrNull{it.index==chosen}
+            val selected=catalog.covers.firstOrNull{mode==NoteCoverChoiceMode.Preset&&it.index==chosen}
             val custom=stagedCustom
             Column(Modifier.fillMaxWidth().clip(noteChooserShape).background(colors.background).border(1.dp,colors.edge,noteChooserShape).padding(10.dp).testTag("editor-cover-preview")){
                 if(custom!=null){
@@ -469,9 +522,9 @@ internal fun templateArtworkGlyph(id:String):TemplateArtworkGlyph=when(id){
                 }else if(selected!=null)NoteCoverImage(selected.index,dark,Modifier.fillMaxWidth().height(132.dp).clip(RoundedCornerShape(12.dp)),selected.title,actualTag="editor-selected-cover")
                 Row(Modifier.fillMaxWidth().padding(top=5.dp),verticalAlignment=Alignment.CenterVertically){
                     ChooserIcon(ExpandedGlyph.ImageIcon,colors,Modifier.size(20.dp));Spacer(Modifier.width(7.dp))
-                    Text(if(custom!=null)"Custom cover preview" else selected?.title?:"Automatic cover",color=colors.ink,fontWeight=FontWeight.Bold,fontFamily=FontFamily.Serif,fontSize=17.sp)
+                    Text(if(custom!=null)"Custom cover preview" else if(missingCustom)"Choose your image again" else if(missingPreset)"Choose a cover again" else selected?.title?:"Automatic cover",color=colors.ink,fontWeight=FontWeight.Bold,fontFamily=FontFamily.Serif,fontSize=17.sp)
                 }
-                Text(if(custom!=null)"Your image is ready. Tap Use cover to apply it to this note." else selected?.meaning?:"Keep an automatic cover chosen by Grapsee Notes.",color=colors.muted,fontSize=13.sp)
+                Text(if(custom!=null)"Your image is ready. Tap Use cover to apply it to this note." else if(missingCustom)"The staged photo is no longer available. Import it again or select an illustrated cover." else if(missingPreset)"This artwork selection is no longer available. Choose another cover." else selected?.meaning?:"Keep an automatic cover chosen by Grapsee Notes.",color=colors.muted,fontSize=13.sp)
                 if(applyFailed)Text("This cover could not be applied. Your note is unchanged.",color=colors.ink,fontSize=13.sp,modifier=Modifier.padding(top=5.dp))
             }
         }
@@ -496,10 +549,10 @@ internal fun templateArtworkGlyph(id:String):TemplateArtworkGlyph=when(id){
             }
         }
         item{
-            val automatic=chosen==null&&stagedCustom==null
+            val automatic=mode==NoteCoverChoiceMode.Automatic
             Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clip(noteChooserShape).background(colors.background)
                 .border(if(automatic)2.dp else 1.dp,if(automatic)colors.accent else colors.edge,noteChooserShape)
-                .clickable(enabled=!importBusy){chosen=null;stagedCustom=null;applyFailed=false}
+                .clickable(enabled=!importBusy){chosen=null;modeValue=NoteCoverChoiceMode.Automatic.ordinal;applyFailed=false}
                 .testTag("editor-art-auto").semantics{selected=automatic}.padding(10.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 ChooserIcon(ExpandedGlyph.Bloom,colors);Spacer(Modifier.width(9.dp))
@@ -511,10 +564,10 @@ internal fun templateArtworkGlyph(id:String):TemplateArtworkGlyph=when(id){
         items(catalog.covers.chunked(columns)){row->
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
                 for(cover in row){
-                    val active=chosen==cover.index&&stagedCustom==null
+                    val active=mode==NoteCoverChoiceMode.Preset&&chosen==cover.index
                     Column(Modifier.weight(1f).clip(noteChooserShape).background(colors.background)
                         .border(if(active)2.dp else .7.dp,if(active)colors.accent else colors.edge,noteChooserShape)
-                        .clickable(enabled=!importBusy){chosen=cover.index;stagedCustom=null;applyFailed=false}
+                        .clickable(enabled=!importBusy){chosen=cover.index;modeValue=NoteCoverChoiceMode.Preset.ordinal;applyFailed=false}
                         .testTag("editor-art-"+cover.index).semantics{selected=active;contentDescription=cover.title}.padding(6.dp)){
                         NoteCoverImage(cover.index,dark,Modifier.fillMaxWidth().height(if(columns==2)88.dp else 125.dp).clip(RoundedCornerShape(10.dp)))
                         Row(Modifier.fillMaxWidth().padding(top=4.dp),verticalAlignment=Alignment.CenterVertically){
@@ -532,15 +585,30 @@ internal fun templateArtworkGlyph(id:String):TemplateArtworkGlyph=when(id){
 
 private val extraPaperColors=listOf("#FDF6EF","#FFFFFF","#FFF1D7","#E4EADD","#DCE8EB","#E8E1F2","#F4DCD8","#262524","#1A2221","#172638")
 private val extraPenColors=listOf("#221B13","#4E3426","#526941","#294B68","#6F334B","#9B4625","#856324","#FFFFFF","#F2E5CE","#F8D76E","#68D9C2","#E5B7F7")
-@Composable private fun ColorChoices(label:String,tag:String,values:List<String>,input:String,onChange:(String)->Unit,colors:NoteWritingColors){
+internal fun noteRgbHex(red:Int,green:Int,blue:Int):String=
+    String.format(Locale.ROOT,"#%02X%02X%02X",red.coerceIn(0,255),green.coerceIn(0,255),blue.coerceIn(0,255))
+
+@Composable private fun ColorChoices(label:String,tag:String,values:List<String>,input:String,onChange:(String)->Unit,colors:NoteWritingColors,fallbackColor:Color){
     val options=remember(values){values.distinct().map{it to requireNotNull(writerSpanColor(it))}}
     val selectedColor=remember(input){canonicalNoteColor(input)}
+    val liveColor=selectedColor?.let(::writerSpanColor)?:fallbackColor
+    val red=(liveColor.red*255f).roundToInt().coerceIn(0,255)
+    val green=(liveColor.green*255f).roundToInt().coerceIn(0,255)
+    val blue=(liveColor.blue*255f).roundToInt().coerceIn(0,255)
+    var adjustOpen by rememberSaveable(tag){mutableStateOf(false)}
+    val keyboard=LocalSoftwareKeyboardController.current
+    val focus=LocalFocusManager.current
     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
         SectionLabel(label,colors,if(tag=="editor-paper")ExpandedGlyph.Palette else ExpandedGlyph.Pencil)
         LazyRow(horizontalArrangement=Arrangement.spacedBy(5.dp)){
             item{Box(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).border(if(input.isBlank())2.dp else 1.dp,colors.accent,RoundedCornerShape(12.dp))
                 .clickable{onChange("")}.testTag("$tag-default").semantics{contentDescription="Use theme "+label.lowercase(Locale.ROOT);selected=input.isBlank()},
-                contentAlignment=Alignment.Center){Text("Auto",color=colors.ink,fontSize=11.sp)}}
+                contentAlignment=Alignment.Center){
+                    Column(horizontalAlignment=Alignment.CenterHorizontally){
+                        ChooserIcon(ExpandedGlyph.Bloom,colors,Modifier.size(17.dp))
+                        Text("Auto",color=colors.ink,fontSize=10.sp)
+                    }
+                }}
             items(options,key={it.first}){(value,swatch)->
                 val active=selectedColor==value
                 Box(Modifier.size(48.dp).clickable{onChange(value)}.testTag("$tag-"+value.removePrefix("#"))
@@ -552,14 +620,58 @@ private val extraPenColors=listOf("#221B13","#4E3426","#526941","#294B68","#6F33
                 }
             }
         }
+        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clip(RoundedCornerShape(14.dp)).background(colors.background)
+            .border(1.dp,colors.edge,RoundedCornerShape(14.dp))
+            .clickable(role=Role.Button){adjustOpen=!adjustOpen}
+            .testTag("$tag-adjust-color").semantics{stateDescription=if(adjustOpen)"Expanded" else "Collapsed"}.padding(horizontal=10.dp,vertical=8.dp),
+            verticalAlignment=Alignment.CenterVertically){
+            Box(Modifier.size(30.dp).clip(CircleShape).background(liveColor).border(1.dp,colors.edge,CircleShape),contentAlignment=Alignment.Center){
+                ChooserIcon(ExpandedGlyph.Adjust,colors.copy(accent=readableNoteInk(liveColor)),Modifier.size(17.dp))
+            }
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)){
+                Text("Adjust color",color=colors.ink,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+                Text(if(input.isBlank())"Theme color • "+noteRgbHex(red,green,blue) else noteRgbHex(red,green,blue),color=colors.muted,fontSize=12.sp)
+            }
+            ChooserIcon(if(adjustOpen)ExpandedGlyph.Close else ExpandedGlyph.Palette,colors,Modifier.size(19.dp))
+        }
+        if(adjustOpen){
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.background)
+                .border(1.dp,colors.accent,RoundedCornerShape(14.dp)).padding(10.dp).testTag("$tag-rgb-controls")){
+                Text("Mix your own color",color=colors.ink,fontSize=14.sp,fontWeight=FontWeight.Medium)
+                Box(Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(9.dp)).background(liveColor)
+                    .border(1.dp,colors.edge,RoundedCornerShape(9.dp)),contentAlignment=Alignment.Center){
+                    Text(noteRgbHex(red,green,blue),color=readableNoteInk(liveColor),fontWeight=FontWeight.SemiBold)
+                }
+                RgbChoiceChannel(label,tag,"Red",red,colors){onChange(noteRgbHex(it,green,blue))}
+                RgbChoiceChannel(label,tag,"Green",green,colors){onChange(noteRgbHex(red,it,blue))}
+                RgbChoiceChannel(label,tag,"Blue",blue,colors){onChange(noteRgbHex(red,green,it))}
+            }
+        }
         val valid=input.isBlank()||canonicalNoteColor(input)!=null
         BasicTextField(input,{if(it.length<=7)onChange(it.uppercase(Locale.ROOT))},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)
             .clip(RoundedCornerShape(12.dp)).background(colors.background).border(1.dp,colors.edge,RoundedCornerShape(12.dp)).padding(11.dp)
             .testTag("$tag-hex").semantics{contentDescription="$label custom hex color"},
             singleLine=true,textStyle=TextStyle(color=colors.ink,fontSize=16.sp),cursorBrush=SolidColor(colors.accent),
-            keyboardOptions=KeyboardOptions(capitalization=KeyboardCapitalization.Characters,keyboardType=KeyboardType.Ascii),
-            decorationBox={inner->Box{if(input.isEmpty())Text("#RRGGBB or theme color",color=colors.muted,fontSize=14.sp);inner()}})
+            keyboardOptions=KeyboardOptions(capitalization=KeyboardCapitalization.Characters,keyboardType=KeyboardType.Ascii,imeAction=ImeAction.Done),
+            keyboardActions=KeyboardActions(onDone={focus.clearFocus();keyboard?.hide()}),
+            decorationBox={inner->Row(verticalAlignment=Alignment.CenterVertically){
+                ChooserIcon(ExpandedGlyph.Pencil,colors,Modifier.size(17.dp))
+                Spacer(Modifier.width(8.dp));Box(Modifier.weight(1f)){if(input.isEmpty())Text("#RRGGBB or theme color",color=colors.muted,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis);inner()}
+            }})
         if(!valid)Text("Enter a six-digit color, such as #F8EDDB.",color=colors.ink,fontSize=12.sp)
+    }
+}
+@Composable private fun RgbChoiceChannel(label:String,tag:String,channel:String,value:Int,colors:NoteWritingColors,onChange:(Int)->Unit){
+    Column(Modifier.fillMaxWidth()){
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Text(channel,color=colors.ink,fontSize=13.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
+            Text(value.toString(),color=colors.muted,fontSize=13.sp)
+        }
+        Slider(value=value.toFloat(),onValueChange={onChange(it.roundToInt())},valueRange=0f..255f,
+            modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("$tag-rgb-"+channel.lowercase(Locale.ROOT))
+                .semantics{contentDescription="$label $channel channel"},
+            colors=SliderDefaults.colors(thumbColor=colors.accent,activeTrackColor=colors.accent,inactiveTrackColor=colors.edge))
     }
 }
 @Composable internal fun NoteThemeChooser(catalog:NotePersonalizationCatalog,draft:Draft,dark:Boolean,colors:NoteWritingColors,onCancel:()->Unit,onApply:(Int?,String?,String?)->Boolean){
@@ -572,7 +684,7 @@ private val extraPenColors=listOf("#221B13","#4E3426","#526941","#294B68","#6F33
     val valid=(paper.isBlank()||canonicalNoteColor(paper)!=null)&&(pen.isBlank()||canonicalNoteColor(pen)!=null)
     fun select(index:Int?){choice=index;paper="";pen="";failed=false}
     PersonalizationFrame("Personalize note","note-theme-chooser",colors,onCancel,footer={
-        TextButton(onClick=onCancel,modifier=Modifier.testTag("editor-theme-cancel")){Text("Cancel",color=colors.accent)}
+        SecondaryChoice("Cancel","editor-theme-cancel",ExpandedGlyph.Close,colors,action=onCancel)
         PrimaryChoice("Apply theme","editor-theme-apply",colors,valid){failed=!onApply(choice,canonicalNoteColor(paper),canonicalNoteColor(pen))}
     }){columns->
         item{
@@ -591,8 +703,8 @@ private val extraPenColors=listOf("#221B13","#4E3426","#526941","#294B68","#6F33
                 .border(1.dp,colors.edge,noteChooserShape).padding(10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 SectionLabel("Manual paper & pen colors",colors,ExpandedGlyph.Palette)
                 Text("Choose a swatch or enter your own hex color. Custom colors override your note theme.",color=colors.muted,fontSize=13.sp)
-                ColorChoices("Paper color","editor-paper",catalog.themes.map{if(dark)it.dark.background else it.light.background}+extraPaperColors,paper,{paper=it;failed=false},colors)
-                ColorChoices("Writing pen","editor-pen",catalog.themes.map{if(dark)it.dark.ink else it.light.ink}+extraPenColors,pen,{pen=it;failed=false},colors)
+                ColorChoices("Paper color","editor-paper",catalog.themes.map{if(dark)it.dark.background else it.light.background}+extraPaperColors,paper,{paper=it;failed=false},colors,preview.background)
+                ColorChoices("Writing pen","editor-pen",catalog.themes.map{if(dark)it.dark.ink else it.light.ink}+extraPenColors,pen,{pen=it;failed=false},colors,preview.pen)
             }
         }
         item{
@@ -646,18 +758,18 @@ private fun templateExcerpt(template:NoteTemplate):String=template.body.lineSequ
     val selected=catalog.templates.firstOrNull{it.id==choice}
     PersonalizationFrame(if(selected==null)"Choose a template" else selected.title,"note-template-chooser",colors,onCancel,footer={
         if(selected!=null){
-            TextButton(onClick={choice=null;confirming=false;failed=false},modifier=Modifier.testTag("editor-template-back")){Text("All templates",color=colors.accent)}
+            SecondaryChoice("All templates","editor-template-back",ExpandedGlyph.Back,colors){choice=null;confirming=false;failed=false}
             PrimaryChoice(if(confirming)"Replace writing" else "Use template",if(confirming)"editor-template-confirm-replace" else "editor-template-use",colors){
                 if(draft.hasWrittenContent&&!confirming)confirming=true else if(!onUse(selected,confirming))failed=true
             }
-        }else TextButton(onClick=onCancel,modifier=Modifier.testTag("editor-template-cancel")){Text("Cancel",color=colors.accent)}
+        }else SecondaryChoice("Cancel","editor-template-cancel",ExpandedGlyph.Close,colors,action=onCancel)
     }){columns->
         if(selected!=null){
             if(confirming){            item{
                 Column(Modifier.fillMaxWidth().clip(noteChooserShape).background(colors.background).border(1.dp,colors.accent,noteChooserShape).padding(12.dp)){
                     Text("Replace your current title and writing?",color=colors.ink,fontWeight=FontWeight.Bold)
                     Text("The template replaces text and tasks. Your folder, cover, theme, and attachments stay. You can Undo this change.",color=colors.muted,fontSize=13.sp)
-                    TextButton(onClick={confirming=false;failed=false},modifier=Modifier.testTag("editor-template-cancel-replace")){Text("Keep my writing",color=colors.accent)}
+                    SecondaryChoice("Keep my writing","editor-template-cancel-replace",ExpandedGlyph.Back,colors){confirming=false;failed=false}
                 }
             }
             }else{

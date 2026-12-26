@@ -13,7 +13,7 @@ class CustomNoteCoverTest {
     @get:Rule val temp=TemporaryFolder()
     private val red=CustomNoteCover("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4IKLxH4QBE0sEV4QcGWEAAAAASUVORK5CYII=",2,1)
     private val green=CustomNoteCover("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGPg2lLxH4QBEUMEa4rEBpEAAAAASUVORK5CYII=",2,1)
-    @Test fun genuinePngIntegrityAndCoverOnlyIsNotWrittenContent(){
+    @Test fun genuinePngIntegrityAndMeaningfulImageOnlyContent(){
         assertTrue(red.isValid);assertTrue(green.isValid)
         assertEquals(red,CustomNoteCover.fromPng(red.bytes(),2,1))
         assertFalse(red.copy(width=1,height=2).isValid)
@@ -25,8 +25,8 @@ class CustomNoteCoverTest {
         assertFalse(red.copy(data=Base64.getEncoder().encodeToString(red.bytes().dropLast(1).toByteArray())).isValid)
         assertFalse(red.copy(data=Base64.getEncoder().encodeToString(ByteArray(CustomNoteCover.maximumBytes+1))).isValid)
         val empty=Draft(null,"","").withCover(null,red)!!
-        assertFalse(empty.valid);assertTrue(empty.attachments.isEmpty());assertTrue(empty.changed)
-        assertEquals(DraftSaveDecision.EMPTY,draftSaveDecision(empty,false))
+        assertTrue(empty.valid);assertTrue(empty.attachments.isEmpty());assertTrue(empty.changed)
+        assertEquals(DraftSaveDecision.COMMIT,draftSaveDecision(empty,false))
         assertNull(empty.withCover(2,red))
     }
     @Test fun explicitCustomPresetAndAutomaticSelectionIsIndependentOfThemeAttachmentsAndTemplate(){
@@ -100,5 +100,21 @@ class CustomNoteCoverTest {
         Files.write(path,downgraded)
         assertThrows(InvalidNotebook::class.java){store.snapshot()}
         assertArrayEquals(downgraded,Files.readAllBytes(path))
+    }
+
+    @Test fun actualCoverOnlySavesAndReopensUntitledWhileBlankPresetStillInvalid(){
+        val path=temp.root.toPath().resolve("image-only.json")
+        val book=Notebook(path)
+        val initial=book.snapshot()
+        val preset=Draft(null,"","").withCover(19,null)!!
+        assertFalse(preset.valid)
+        assertThrows(IllegalArgumentException::class.java){book.commitDraft(initial,preset)}
+        val image=preset.withCover(null,red)!!
+        assertTrue(image.valid);assertFalse(image.hasWrittenContent)
+        val saved=book.commitDraft(initial,image)
+        assertEquals("Untitled note",saved.notes.single().displayTitle)
+        assertEquals(red,book.snapshot().notes.single().customCover)
+        val template=NoteTemplate("starter","Starter","Editable","Title","Body",false)
+        assertEquals(red,applyNoteTemplate(image,template)?.customCover)
     }
 }
