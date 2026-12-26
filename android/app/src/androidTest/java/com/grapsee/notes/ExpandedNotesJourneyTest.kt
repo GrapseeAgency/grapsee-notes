@@ -55,7 +55,7 @@ class ExpandedNotesJourneyTest {
             fun visit(node:android.view.accessibility.AccessibilityNodeInfo) {
                 if(node.isVisibleToUser) {
                     val bounds=android.graphics.Rect().also(node::getBoundsInScreen)
-                    lines.add("${node.text.orEmpty()} | ${node.contentDescription.orEmpty()} | $bounds")
+                    lines.add("${node.text?.toString().orEmpty()} | ${node.contentDescription?.toString().orEmpty()} | $bounds")
                 }
                 for(i in 0 until node.childCount) node.getChild(i)?.let(::visit)
             }
