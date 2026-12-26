@@ -97,7 +97,7 @@ sealed interface ExpandedDestination {
 }
 
 data class Draft(val original: Note?, val title: String, val body: String, val folderId: String? = original?.folderId,
-    val newTags:List<String> = emptyList(), val newFavorite:Boolean=false,val newArchived:Boolean=false) {
+    val newTags:List<String> = emptyList(), val newFavorite:Boolean=false,val newArchived:Boolean=false,val needsAttachment:Boolean=false) {
     val changed get() = title != original?.title.orEmpty() || body != original?.body.orEmpty() || folderId != original?.folderId
     val valid get() = title.isNotBlank() || body.isNotBlank()
 }
@@ -137,10 +137,15 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     val expandedDestination get()=expandedStack.lastOrNull()
     private fun setExpanded(stack:List<ExpandedDestination>){
         expandedStack=stack; savedState["notes.expanded"]=ArrayList(stack.map(::encode))
+        if(pendingEdit!=null && (stack.lastOrNull() as? ExpandedDestination.Detail)?.id!=pendingEdit)pendingEdit=null
     }
     fun showExpanded(d:ExpandedDestination){
         if(draft!=null||expandedDestination==d)return
         setExpanded(expandedStack+d)
+        if(d is ExpandedDestination.Detail) {
+            pendingViewed.add(d.id)
+            flushPending()
+        }
     }
     fun expandedBack(){if(expandedStack.isNotEmpty())setExpanded(expandedStack.dropLast(1))}
     fun root(root:String){
@@ -190,7 +195,33 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         set(value){searchText=value;savedState["notes.query"]=value}
     var listOpen by mutableStateOf(false)
 
+    // A view opened while another atomic write is active still counts.
+    // Coalesce repeated IDs and drain against the freshly published snapshot.
+    private val pendingViewed=linkedSetOf<String>().apply {
+        (expandedDestination as? ExpandedDestination.Detail)?.id?.let { add(it) }
+    }
+    private var pendingEdit:String?=null
     init { reload() }
+
+    private fun flushPending(){
+        if(busy||!readable||draft!=null)return
+        while(pendingViewed.isNotEmpty()){
+            val id=pendingViewed.first()
+            if(notes.none{it.id==id}){pendingViewed.remove(id);continue}
+            val expected=snapshot()
+            perform {
+                val next=withContext(Dispatchers.IO){book.markViewed(expected,id)}
+                publish(next)
+                pendingViewed.remove(id)
+            }
+            return
+        }
+        val edit=pendingEdit?:return
+        pendingEdit=null
+        if((expandedDestination as? ExpandedDestination.Detail)?.id==edit){
+            notes.firstOrNull{it.id==edit}?.let{open(it)}
+        }
+    }
 
     private fun perform(action: suspend () -> Unit) {
         if (busy) return
@@ -211,7 +242,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 error = if (draft == null) "Couldn't open this notebook. Its contents haven't been replaced."
                         else "Couldn't save the change. Your draft is still here. Reload the notebook to try again."
             }
-            finally { busy = false }
+            finally { busy = false; flushPending() }
         }
     }
 
@@ -229,7 +260,13 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     }
 
     fun open(note: Note?, newFolder: String? = activeFolder) {
-        if (busy || !readable) return
+        if(!readable)return
+        if(busy){
+            // Preserve a real Edit tap while a history or viewed stamp write
+            // finishes, but never open an editor after the user leaves Detail.
+            if(note!=null&&(expandedDestination as? ExpandedDestination.Detail)?.id==note.id)pendingEdit=note.id
+            return
+        }
         draft = Draft(note, note?.title.orEmpty(), note?.body.orEmpty(), if (note == null) newFolder else note.folderId)
         conflict = false; error = null
     }
@@ -241,7 +278,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             custom!=null->if(custom.requireAll)custom.tagIds else custom.tagIds.take(1)
             else->emptyList()
         }
-        draft=Draft(null,"","",null,assigned,id=="favorites",id=="archived")
+        draft=Draft(null,"","",null,assigned,id=="favorites",id=="archived",custom?.hasAttachments==true)
         conflict=false;error=null
     }
     fun changeTitle(s: String) { if (!busy) draft = draft?.copy(title = s) }
@@ -264,9 +301,39 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(name.isBlank()||tags.any{it.name.equals(name.trim(),true)})return
         mutate{book.createTag(it,name,color)}
     }
-    fun saveCollection(id:String?=null,name:String,description:String="",tagIds:List<String> = emptyList(),requireAll:Boolean=false){
+    fun saveCollection(id:String?=null,name:String,description:String="",tagIds:List<String> = emptyList(),requireAll:Boolean=false,hasAttachments:Boolean=false){
         if(name.isBlank())return
-        mutate{book.saveCollection(it,id,name,description,tagIds,requireAll)}
+        mutate{book.saveCollection(it,id,name,description,tagIds,requireAll,hasAttachments)}
+    }
+    fun updateTag(id:String,name:String,color:Int) {
+        if(name.isBlank()||tags.none{it.id==id})return
+        mutate{book.updateTag(it,id,name,color)}
+    }
+    fun deleteTag(id:String) {
+        if(tags.none{it.id==id})return
+        mutate{book.deleteTag(it,id)}
+    }
+    fun deleteCollection(id:String) {
+        if(collections.none{it.id==id})return
+        mutate{book.deleteCollection(it,id)}
+    }
+    fun toggleChecklist(id:String,lineIndex:Int) {
+        if(notes.none{it.id==id})return
+        mutate{book.toggleChecklist(it,id,lineIndex)}
+    }
+    fun removeAttachment(noteId:String,attachmentId:String) {
+        if(notes.none{n->n.id==noteId&&n.attachments.any{it.id==attachmentId}})return
+        mutate{book.removeAttachment(it,noteId,attachmentId)}
+    }
+    fun shareNote(id:String) {
+        val note=notes.firstOrNull{it.id==id}?:return
+        val context=getApplication<Application>()
+        val send=Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT,note.displayTitle)
+            .putExtra(Intent.EXTRA_TEXT,listOf(note.title,note.body).filter{it.isNotBlank()}.joinToString("\n\n"))
+        try {
+            context.startActivity(Intent.createChooser(send,"Share note").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch(_:Exception){Toast.makeText(context,"No sharing app is available.",Toast.LENGTH_SHORT).show()}
     }
     fun recordSearch(query:String){
         val clean=query.trim()
@@ -289,8 +356,15 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val snapshot = notes
         val id = if (conflict) null else d.original?.id
         perform {
-            notes = withContext(Dispatchers.IO) { book.save(snapshot, id, d.title, d.body, d.folderId, d.newTags, d.newFavorite, d.newArchived) }
+            val next = withContext(Dispatchers.IO) { book.save(snapshot, id, d.title, d.body, d.folderId, d.newTags, d.newFavorite, d.newArchived) }
+            notes=next
             draft = null; conflict = false
+            // An attachment-required collection cannot match a file-free note.
+            // Open the newly saved real note so its user can attach a file.
+            if(id==null && d.needsAttachment){
+                val created=next.singleOrNull { n -> snapshot.none { it.id==n.id } }
+                if(created!=null)showExpanded(ExpandedDestination.Detail(created.id))
+            }
         }
     }
 

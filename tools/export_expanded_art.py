@@ -31,6 +31,58 @@ def base(theme):
 def resize(img,size):return img.resize(size,Image.Resampling.LANCZOS)
 def tile(img,box,size=(176,104)):
     return resize(crop(img,box),size)
+
+def smooth(v):
+    v=np.clip(v,0,1); return v*v*(3-2*v)
+
+def shaped_hero(img,dark):
+    """Extract wreath/champagne outline by chromatic contrast and preserve the
+    folder body by silhouette. The matte and neighboring window are transparent."""
+    a=np.asarray(img.convert('RGB'),dtype=np.float32)
+    r,g,b=a[:,:,0],a[:,:,1],a[:,:,2]
+    h,w=r.shape
+    x,y=np.meshgrid(np.arange(w),np.arange(h))
+    # Gold/olive artwork has a yellow-green opponent signal; navy wall or
+    # cream paper does not. Avoid capturing the title divider at upper left.
+    chroma=g-b
+    alpha=smooth((chroma-(7 if dark else 18))/(18 if dark else 23))
+    allowed=(y>12)|((x>198)&(x<221))
+    alpha*=allowed
+    # Solid folder body with broad curved corners; include exact tab silhouette.
+    shape=Image.new('L',(w,h),0);d=ImageDraw.Draw(shape)
+    d.rounded_rectangle((106,82,315,229),radius=19,fill=255)
+    d.rounded_rectangle((114,60,194,107),radius=19,fill=255)
+    d.polygon([(177,61),(202,83),(304,83),(312,101),(184,105)],fill=255)
+    # Bound shadow naturally to the physical folder edge; not the crop frame.
+    soft=np.asarray(shape.filter(ImageFilter.GaussianBlur(1.5)),dtype=np.float32)/255
+    alpha=np.maximum(alpha,soft)
+    alpha*=smooth((x-2)/10)*smooth((w-1-x)/10)*smooth((h-1-y)/9)
+    out=img.convert('RGBA');out.putalpha(Image.fromarray(np.uint8(alpha*255)))
+    return out
+
+def blend_strip(bg,patch,x,y,top=50,bottom=50,left=0,right=0):
+    # Smoothstep rather than linear/rectangular masks for continuous atmosphere.
+    w,h=patch.size; xx,yy=np.meshgrid(np.arange(w),np.arange(h))
+    m=np.ones((h,w),np.float32)
+    for coords,n in [(xx,left),(w-1-xx,right),(yy,top),(h-1-yy,bottom)]:
+        if n: m*=smooth(coords/n)
+    if patch.mode=='RGBA':m*=np.asarray(patch.getchannel('A'),dtype=np.float32)/255
+    p=patch.convert('RGBA'); p.putalpha(Image.fromarray(np.uint8(m*255)));put(bg,p,x,y)
+
+def foliage_patch(img,dark):
+    # Retain colored botanical leaves/branches and their pale flowers while
+    # smoothly rejecting the wall. Explicit connected-mask feathering preserves
+    # organic edges, no full rectangular source background.
+    a=np.asarray(img.convert('RGB'),dtype=np.float32);r,g,b=a[:,:,0],a[:,:,1],a[:,:,2]
+    if dark:
+        m=smooth((g-b-3)/19)
+        m=np.maximum(m,smooth((np.maximum(r,g)-95)/85)*smooth((r-b-5)/15))
+    else:
+        m=smooth((g-b-10)/25)
+        m=np.maximum(m,smooth((228-r)/65)*smooth((r-b-14)/22))
+    mask=Image.fromarray(np.uint8(m*255)).filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(1.4))
+    out=img.convert('RGBA');out.putalpha(mask);return out
+
 spec={'light':dict(create=30255,search=30257,tags=30260,collection=30262,favorites=30264,detail=30265),
       'dark':dict(create=30256,search=30258,tags=30261,collection=30263,favorites=30267,detail=30266)}
 for theme,ids in spec.items():
@@ -42,13 +94,14 @@ for theme,ids in spec.items():
     write(theme+'_expand_desk',desk)
     # Landscape from the detail header, below every top action, right of title
     # and word-count metadata, above the content panel.
-    cottage=feather(crop(images['detail'],(500,168 if dark else 166,934,412 if dark else 408)),l=110,r=0,t=26,b=30)
-    write(theme+'_expand_collection_landscape',cottage)
+    cottage_crop=crop(images['detail'],(500,168 if dark else 166,934,412 if dark else 408))
+    write(theme+'_expand_collection_landscape',feather(cottage_crop,l=110,r=0,t=26,b=30))
+    cottage=feather(cottage_crop,l=125,r=0,t=48,b=48)
     # Existing accepted backdrop window is already strictly text-free.
     window=crop(main,(438,0,934,472));write(theme+'_expand_window',window)
     # Hero includes only illustrated folder, wreath and arc. Feathered edge
     # eliminates the source wall rectangle without altering the central artwork.
-    hero=feather(crop(images['create'],(256,278,669,526)),l=26,r=26,t=12,b=20)
+    hero=shaped_hero(crop(images['create'],(256,278,669,526)),dark)
     write(theme+'_expand_create_hero',hero)
     # Swatches use interior art only; selected checkmark is outside the crop.
     c=images['create']
@@ -65,53 +118,55 @@ for theme,ids in spec.items():
     for page,img in images.items():
         # Place approved artwork and untouched atmospheric gradients in a
         # fresh blank scene; no screenshot is copied into an interactive area.
-        bg=Image.new('RGB',(934,1684))
+        # A continuously resized, undecorated wall is the base. Scene
+        # details are blended onto it using soft masks, never tiled panels.
+        wall=Image.open(anddir/(theme+'_folders_scene.png')).convert('RGB')
+        blank=crop(wall,(0,500,934,1060)) if dark else crop(main,(0,550,934,1110))
+        bg=resize(blank,(934,1684))
         if page=='create':
-            middle=crop(main,(0,590,934,1000));bg.paste(resize(middle,(934,1684)))
             if dark:
-                win=Image.open(anddir/'dark_folders_scene.png').convert('RGB')
-                patch=feather(crop(win,(475,0,934,329)),l=94,r=0,t=0,b=35)
-                put(bg,patch,475,0)
+                # Exact approved arched moon/lantern window as an uninterrupted
+                # full-width upper band; remove the patch-edge discontinuity.
+                top=crop(wall,(0,0,934,440));blend_strip(bg,top,0,0,top=0,bottom=110)
             else:
-                branch=feather(crop(img,(606,145,934,351)),l=32,r=0,t=20,b=24)
-                put(bg,branch,606,145)
-            # Edge leaves are separated from controls (save occupies center).
-            edge=feather(crop(img,(0,1420,72,1684)),l=0,r=18,t=26,b=0);put(bg,edge,0,1420)
-            edge=feather(crop(img,(871,1470,934,1684)),l=18,r=0,t=26,b=0);put(bg,edge,871,1470)
+                branch=foliage_patch(crop(img,(606,144,934,351)),dark)
+                blend_strip(bg,branch,606,144,top=10,bottom=22,left=24)
+            # Only true foliage; color mask rejects the original surrounding
+            # paper/night wall, preventing visible rectangular corner patches.
+            edge=foliage_patch(crop(img,(0,1415,80,1684)),dark)
+            blend_strip(bg,edge,0,1415,top=30,bottom=0,right=18)
+            edge=foliage_patch(crop(img,(865,1468,934,1684)),dark)
+            blend_strip(bg,edge,865,1468,top=25,bottom=0,left=18)
+            # The reference also has an organic sprig at the left of the hero.
+            sprig=foliage_patch(crop(img,(0,288,156,514)),dark)
+            blend_strip(bg,sprig,0,288,top=24,bottom=24,right=33)
         else:
             deskY={'search':1188,'tags':1174,'collection':1300,'favorites':1366,'detail':1318}[page]
             railY={'search':1455,'tags':1433,'collection':1508,'favorites':1518,'detail':1508}[page]
-            topH=420 if page in ('search','tags') else 410
-            top=resize(crop(main,(0,0,934,520)),(934,topH))
-            if dark and page in ('search','tags'):
-                # Exact moon/window portion of the supplied Search artboard.
-                # Exclude all status indicators and the right action button.
-                top=resize(crop(main,(0,545,934,965)),(934,topH))
-                moon=crop(images['search'],(478,0,934,319))
-                mask=Image.new('L',moon.size,0)
-                ImageDraw.Draw(mask).polygon([(0,0),(226,0),(226,150),(455,150),(455,310),(0,310)],fill=255)
-                moon=feather(moon,l=45,r=0,t=0,b=22)
-                moon.putalpha(Image.fromarray(np.minimum(np.array(moon.getchannel('A')),np.array(mask.filter(ImageFilter.GaussianBlur(12))))))
-                put(top,moon,478,0)
-            # Scenic cottage is clean and partially transparent; no window
-            # behind it. The sky/wall base is sampled from undecorated Home.
-            if page in ('collection','favorites','detail'):
-                plain=crop(main,(0,530,934,955));top=resize(plain,(934,topH))
-            bg.paste(top,(0,0))
-            mid=resize(crop(main,(0,520,934,1110)),(934,railY-topH))
-            # Use cross-fade at the transition to maintain one atmosphere.
-            bg.paste(mid,(0,topH))
-            if page in ('collection','favorites','detail'):
-                # Exact actual cottage region; scaled to header depth, feathered.
+            if page in ('search','tags'):
+                if dark:
+                    # Use a clean continuous dark background for the whole
+                    # header and overlap the original moon crop while masking
+                    # away all OS symbols/button pixels exactly.
+                    moon=crop(images['search'],(478,0,934,319));mask=Image.new('L',moon.size,0)
+                    ImageDraw.Draw(mask).polygon([(0,0),(222,0),(222,157),(455,157),(455,307),(0,307)],fill=255)
+                    moon=feather(moon,l=62,r=0,t=0,b=32)
+                    moon.putalpha(Image.fromarray(np.minimum(np.array(moon.getchannel('A')),np.array(mask.filter(ImageFilter.GaussianBlur(8))))))
+                    blend_strip(bg,moon,478,0,top=0,bottom=34,left=15)
+                else:
+                    top=resize(crop(main,(0,0,934,535)),(934,460))
+                    blend_strip(bg,top,0,0,top=0,bottom=105)
+            else:
                 y={'collection':140,'favorites':115,'detail':165}[page]
-                cpatch=resize(cottage,(434,244 if dark else 242))
-                put(bg,cpatch,500,y)
-                # Native header buttons occupy y≈75–150; crop only the
-                # clear floral arch above them and left of the status icons.
-                branch=feather(crop(images['collection'],(486,0,723,88)),l=22,r=22,t=0,b=14)
-                put(bg,branch,486,0)
-            # Reference-matched footer; feather upper edge onto continuous wall.
-            desk2=resize(desk,(934,railY-deskY+20))
-            put(bg,feather(desk2,l=0,r=0,t=38,b=0),0,deskY-20)
-            bg.paste(resize(foot,(934,1684-railY)),(0,railY))
+                blend_strip(bg,cottage,500,y,top=15,bottom=35,left=25)
+                branch=foliage_patch(crop(images['collection'],(486,0,723,88)),dark)
+                blend_strip(bg,branch,486,0,top=0,bottom=16,left=15,right=17)
+            # Desk is a clean actual native-reference motif. Blend scenery
+            # above its horizon, never cut across the tabletop. The footer
+            # then shares the tabletop edge rather than restarting the scene.
+            desk2=resize(desk,(934,railY-deskY+46))
+            if not dark:
+                foot2=resize(foot,(934,1684-railY+18))
+                blend_strip(bg,foot2,0,railY-18,top=20,bottom=0)
+            blend_strip(bg,desk2,0,deskY-46,top=65,bottom=0)
         write(theme+'_expanded_'+page+'_scene',bg)

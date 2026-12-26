@@ -27,10 +27,11 @@ private final class NotesState: ObservableObject {
         book = current
     }
 
-    func save(id: UUID?, title: String, body: String, folderId: String?, initialCollectionID: String? = nil) throws {
+    @discardableResult
+    func save(id: UUID?, title: String, body: String, folderId: String?, initialCollectionID: String? = nil) throws -> Note {
         guard var current = book else { throw NotesError.unreadable }
         defer { book = current }
-        try current.save(id: id, title: title, body: body, folderId: folderId, assignFolder: true, initialCollectionID: initialCollectionID)
+        return try current.save(id: id, title: title, body: body, folderId: folderId, assignFolder: true, initialCollectionID: initialCollectionID)
     }
 
     func createFolder(name: String) throws {
@@ -81,6 +82,7 @@ private struct NotesList: View {
     @State private var previewURL: URL?
     @State private var previewDirectory: URL?
     @State private var attachmentError = false
+    @State private var metadataError = false
     @State private var deleteTarget: Note?
     @State private var showDeleteError = false
 
@@ -130,7 +132,11 @@ private struct NotesList: View {
         }
         .sheet(item: $route) { route in
             NoteEditor(note: route.note, folders: state.book?.folders ?? [], folderId: route.folderId, save: { id, title, body, folderID in
-                try state.save(id: id, title: title, body: body, folderId: folderID, initialCollectionID: route.initialCollectionID)
+                let note = try state.save(id: id, title: title, body: body, folderId: folderID, initialCollectionID: route.initialCollectionID)
+                if id == nil, let origin = route.initialCollectionID,
+                   state.book?.collections.first(where: { $0.id == origin })?.requireAttachment == true {
+                    navigate(.detail(note.id))
+                }
             }, delete: { id in
                 try state.delete(id: id)
                 if path.last == .expanded(.detail(id)) { pop() }
@@ -144,6 +150,9 @@ private struct NotesList: View {
                 previewDirectory = nil
             }
         }
+        .alert("Couldn’t update notebook", isPresented: $metadataError) {
+            Button("OK", role: .cancel) {}
+        } message: { Text("Reload the notebook and try again. No change was confirmed.") }
         .alert("Attachment unavailable", isPresented: $attachmentError) {
             Button("OK", role: .cancel) {}
         } message: { Text("Choose a readable file up to 10 MB.") }
@@ -167,7 +176,12 @@ private struct NotesList: View {
 
     private func navigate(_ page: ExpandedDestination) {
         let next = AppRoute.expanded(page)
-        if path.last != next { path.append(next) }
+        guard path.last != next else { return }
+        if case .detail(let id) = page {
+            do { try state.mutate { try $0.markViewed(id: id) } }
+            catch { metadataError = true; return }
+        }
+        path.append(next)
     }
     private func pop() {
         if !path.isEmpty { path.removeLast() }
@@ -207,9 +221,18 @@ private struct NotesList: View {
             onCreateFolder: { name, color, icon, description, cover in
                 try state.mutate { try $0.createFolder(name: name, color: color, icon: icon, description: description, cover: cover) }
             },
-            onCreateTag: { name in try state.mutate { _ = try $0.createTag(name: name) } },
-            onCreateCollection: { name, tags in try state.mutate { _ = try $0.createCollection(name: name, tagIDs: tags) } },
-            onEditCollection: { id, name, tags in try state.mutate { try $0.updateCollection(id: id, name: name, tagIDs: tags) } },
+            onCreateTag: { name, color in try state.mutate { _ = try $0.createTag(name: name, color: color) } },
+            onEditTag: { id, name, color in try state.mutate { try $0.editTag(id: id, name: name, color: color) } },
+            onDeleteTag: { id in try state.mutate { try $0.deleteTag(id: id) } },
+            onCreateCollection: { name, tags, all, attachment, description in
+                try state.mutate { _ = try $0.createCollection(name: name, tagIDs: tags, matchAll: all, requireAttachment: attachment, description: description) }
+            },
+            onEditCollection: { id, name, tags, all, attachment, description in
+                try state.mutate { try $0.updateCollection(id: id, name: name, tagIDs: tags, matchAll: all, requireAttachment: attachment, description: description) }
+            },
+            onDeleteCollection: { id in try state.mutate { try $0.deleteCollection(id: id) } },
+            onToggleChecklist: { id, line in try state.mutate { try $0.toggleChecklist(id: id, line: line) } },
+            onRemoveAttachment: { id, attachmentID in try state.mutate { try $0.removeAttachment(id: id, attachmentID: attachmentID) } },
             onMetadata: { id, pinned, favorite, archived, tags in
                 try state.mutate { try $0.setNoteMetadata(id: id, pinned: pinned, favorite: favorite, archived: archived, tags: tags) }
             },

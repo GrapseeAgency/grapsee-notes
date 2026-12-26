@@ -267,6 +267,9 @@ jobs:
           adb shell pm clear com.grapsee.notes
           timeout 180 adb shell am instrument -w -e class 'com.grapsee.notes.NotesJourneyTest#duplicateTitleSearchKeepsQueryAndProtectsMatchingDraft' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-journey.txt"
           grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-journey.txt"
+          adb shell pm clear com.grapsee.notes
+          timeout 180 adb shell am instrument -w -e class 'com.grapsee.notes.ExpandedNotesJourneyTest#nativeAttachmentSelectionAndUnlink' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-attachment-journey.txt"
+          grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-attachment-journey.txt"
       - name: Export Android reference evidence
         if: always() && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens))
         uses: actions/upload-artifact@v4

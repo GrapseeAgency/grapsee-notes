@@ -42,8 +42,59 @@ class ExpandedNotesJourneyTest {
         if(runCatching {element.assertIsDisplayed()}.isFailure)element.performScrollTo()
         element.performTouchInput { click() }
     }
+    /** Compare native bounds on the actual 934×1684 reference viewport.
+     * Audit fixed controls; never compare record-count-dependent rows to fake data. */
+    private fun referenceGeometry(page:String):String {
+        val root=screen.onRoot().fetchSemanticsNode().boundsInRoot
+        val scale=934f/root.width
+        val normalizedHeight=root.height*scale
+        val out=mutableListOf<String>()
+        fun rect(tag:String):androidx.compose.ui.geometry.Rect {
+            val node=screen.onNodeWithTag(tag)
+            node.assertIsDisplayed()
+            val r=node.fetchSemanticsNode().boundsInRoot
+            val normalized=androidx.compose.ui.geometry.Rect(r.left*scale,r.top*scale,r.right*scale,r.bottom*scale)
+            out.add("$tag=$normalized")
+            return normalized
+        }
+        // Header, form bounds, fixed rail, and all five filter chips must be
+        // present and fit the viewport. Permit OS status area/font raster differences.
+        val title=rect("expanded-heading")
+        check(title.top in 110f..245f && title.right<=925f) {"$page header displaced: $title"}
+        if(page!="create-folder") {
+            val rail=rect("expanded-rail")
+            check(rail.width>=780f && rail.height>=100f && rail.bottom<=normalizedHeight)
+            check(normalizedHeight-rail.bottom in 30f..125f) {"$page rail displaced: $rail"}
+        }
+        if(normalizedHeight in 1630f..1740f) when(page) {
+            "create-folder" -> {
+                val name=rect("create-folder-name");val save=rect("save-folder")
+                val cover=rect("create-folder-cover");rect("create-folder-hero")
+                check(name.top in 475f..700f) {"Name field registration: $name"}
+                check(save.height>=80f && save.bottom<=1650f && save.top>=1380f) {"Save Folder not fully visible: $save"}
+                check(cover.bottom<save.top+12f) {"Cover overlaps save control"}
+            }
+            "search" -> {
+                val field=rect("search-pill");val pills=rect("search-pills")
+                check(field.top in 270f..440f && field.width>=750f && field.height in 65f..125f)
+                check(pills.top in 385f..570f && pills.width>=760f)
+                var previous=0f
+                for(id in listOf("all","notes","folders","tags","collections")){
+                    val chip=rect("search-filter-"+id)
+                    check(chip.left>=previous-1f && chip.width>=80f && chip.right<=925f) {"Clipped filter $id: $chip"}
+                    previous=chip.right
+                }
+            }
+            "tags" -> {val grid=rect("tags-grid");check(grid.top in 295f..530f)}
+            "collection" -> {val rules=rect("collection-rules");check(rules.top in 300f..610f)}
+            "favorites" -> {val filter=rect("favorites-filter");check(filter.top in 220f..455f)}
+            "detail" -> {val panel=rect("detail-body");check(panel.top in 290f..575f)}
+        }
+        return out.joinToString("\n")
+    }
     private fun capture(name:String,vararg distinctive:String) {
         waitTag(pagePrefix+name)
+        val geometry=referenceGeometry(name)
         val instr=InstrumentationRegistry.getInstrumentation()
         val ui=instr.uiAutomation
         val dir=File(requireNotNull(instr.targetContext.getExternalFilesDir(null)),"notes-evidence")
@@ -86,7 +137,7 @@ class ExpandedNotesJourneyTest {
                     File(dir,"notes-expanded-$name.png").outputStream().use {
                         check(bmp.compress(Bitmap.CompressFormat.PNG,100,it))
                     }
-                    File(dir,"notes-expanded-$name.txt").writeText("route=$name\nframes=2\n$after")
+                    File(dir,"notes-expanded-$name.txt").writeText("route=$name\nframes=2\n$geometry\n$after")
                     return
                 }
                 previous=if(after==before)pixels else null
@@ -100,33 +151,64 @@ class ExpandedNotesJourneyTest {
             var ready=false
             screen.activityRule.scenario.onActivity { activity->
                 val model=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
-                ready=!model.busy && model.readable && check(model.snapshot())
+                ready=!model.busy && model.readable && check(model.snapshot()) &&
+                    runCatching {check(Notebook(activity.filesDir.toPath().resolve("notes-v1.json")).snapshot())}.getOrDefault(false)
             }
             ready
         }
+    }
+    private fun fillEditor(title:String,body:String) {
+        screen.waitUntil(15_000){screen.onAllNodesWithText("Title").fetchSemanticsNodes().isNotEmpty()}
+        screen.onNodeWithText("Title").performTextInput(title)
+        screen.onNodeWithText("Body").performTextInput(body)
+        screen.onNodeWithText("Save").performScrollTo().performClick()
+        awaitPersisted {it.notes.any {n->n.title==title && n.body==body}}
     }
     private fun addNote(title:String,body:String) {
         screen.waitUntil(20_000) {
             screen.onAllNodes(hasContentDescription("New Note") and hasClickAction() and isEnabled()).fetchSemanticsNodes().size==1
         }
         screen.onNodeWithContentDescription("New Note").performClick()
-        screen.onNodeWithText("Title").performTextInput(title)
-        screen.onNodeWithText("Body").performTextInput(body)
-        screen.onNodeWithText("Save").performScrollTo().performClick()
-        screen.waitUntil(20_000) {
-            screen.onAllNodes(hasText(title) and hasClickAction() and !hasSetTextAction()).fetchSemanticsNodes().isNotEmpty()
-        }
+        fillEditor(title,body)
+    }
+    private fun createTag(name:String,color:Int) {
+        tap("add-tag")
+        text("tag-name",name)
+        tap("tag-color-"+color)
+        tap("save-tag")
+        awaitPersisted {it.tags.any {tag->tag.name==name && tag.color==color}}
     }
 
     @Test fun sixRealExpandedReferenceRoutes() {
-        addNote(title, "## Overview\nA test note about translation.\n## Key Focus\n- Inspect resources\n## Current Progress\n- [x] Prepare sample\n- [ ] Verify output\n> Next: review the results.")
-        addNote("Reading List","Books to read this year")
+        // Synthetic test data entered through the actual editor, never seeded in
+        // the app. The body exercises the same genuine Markdown structures as the design.
+        val body=listOf(
+            "## Overview",
+            "A detailed study of rule-based translation approaches, open resources and evaluation methods.",
+            "## Key Focus",
+            "- Analyse existing rule-based and hybrid translation systems.",
+            "- Curate high-quality bilingual resources and dictionaries.",
+            "- Design an efficient, offline-first translation pipeline.",
+            "- Define evaluation metrics and test sets for accuracy and coverage.",
+            "## Current Progress",
+            "- [x] Resource collection and initial cleaning.",
+            "- [x] Bilingual dictionary integration.",
+            "- [ ] Translation pipeline refinement.",
+            "- [ ] Evaluation on representative test sets.",
+            "> Next: run a controlled evaluation and compare results."
+        ).joinToString("\n")
+        addNote(title,body)
+        addNote("Translation Resources","Collected bilingual dictionaries and reference material.")
+        addNote("Translation Evaluation","Draft evaluation plan and test notes.")
         // Persist a customized folder through the new real form.
         tap("tab-folders")
         screen.onNodeWithContentDescription("Create folder").performClick()
         capture("create-folder","Create Folder","Folder Name","Folder Colour")
         text("create-folder-name","Archive research")
+        tap("folder-color-3");tap("folder-icon-2");tap("folder-cover-1")
+        text("create-folder-description","A real research folder")
         tap("save-folder")
+        awaitPersisted {snap->snap.folders.any {f->f.name=="Archive research" && f.color==3 && f.icon==2 && f.cover==1 && f.description=="A real research folder"}}
         screen.waitUntil(20_000){screen.onAllNodesWithContentDescription("Folder Archive research, 0 notes").fetchSemanticsNodes().isNotEmpty()}
         tap("tab-notes")
 
@@ -134,22 +216,29 @@ class ExpandedNotesJourneyTest {
         waitTag("expanded-search")
         text("search-input","Translation")
         tap("search-submit")
+        awaitPersisted {it.recentSearches.firstOrNull()=="Translation"}
+        tap("search-filter-folders")
+        screen.onNodeWithText("No matching results.").assertExists()
+        tap("search-filter-notes")
+        screen.onNodeWithText(title).assertExists()
+        tap("search-filter-all")
         capture("search","Search","Results",title)
         tapText(title)
         waitTag("expanded-detail")
+        awaitPersisted {it.notes.any {n->n.title==title && (n.viewed ?: 0L)>0L}}
         tap("detail-favorite")
-        screen.waitUntil(10_000){screen.onAllNodesWithContentDescription("Remove favorite").fetchSemanticsNodes().isNotEmpty()}
-        tap("detail-options")
-        tap("detail-pin")
-        awaitPersisted { it.notes.any { n->n.title==title && n.favorite && n.pinned } }
+        awaitPersisted {it.notes.any {n->n.title==title && n.favorite}}
+        tap("detail-options");tap("detail-pin")
+        awaitPersisted {it.notes.any {n->n.title==title && n.favorite && n.pinned}}
         capture("detail",title,"Attachments")
-        // Tags & Collections operates on real persistent tags.
+        tap("detail-check-10")
+        awaitPersisted {it.notes.any {n->n.title==title && n.body.contains("- [x] Translation pipeline refinement.")}}
+        tap("detail-check-10")
+        awaitPersisted {it.notes.any {n->n.title==title && n.body==body}}
+        // Tags & Collections operates on real persistent tags, not illustrative counts.
         tap("tab-tags")
         waitTag("expanded-tags")
-        tap("add-tag")
-        text("tag-name","Research")
-        tap("save-tag")
-        awaitPersisted {it.tags.any {tag->tag.name=="Research"}}
+        for((index,name) in listOf("Work","Study","Project","Idea","Research","Meeting","Personal").withIndex())createTag(name,index)
         capture("tags","Tags & Smart Collections","Research","Today","Favorites")
         tap("tab-notes")
         screen.onNodeWithContentDescription("Search notes").performClick()
@@ -157,20 +246,131 @@ class ExpandedNotesJourneyTest {
         screen.onNodeWithTag("search-input").performTextReplacement("Translation")
         tap("search-submit")
         tapText(title)
+        awaitPersisted {it.notes.any {n->n.title==title}}
         tap("detail-tags")
-        tap("note-tag-Research")
+        tap("note-tag-Research");tap("note-tag-Study")
         tap("save-note-tags")
-        awaitPersisted {snap->snap.notes.any {n->n.title==title && snap.tags.any {tag->tag.name=="Research" && tag.id in n.tags}}}
+        awaitPersisted {snap->snap.notes.any {n->n.title==title && snap.tags.filter {t->t.name=="Research"||t.name=="Study"}.all {t->t.id in n.tags}}}
         tap("tab-tags")
         tap("add-collection")
         text("collection-name","Research Desk")
-        tap("collection-tag-Research")
+        tap("collection-tag-Research");tap("collection-tag-Study")
+        tap("collection-require-all")
         tap("save-collection")
-        awaitPersisted {it.collections.any {c->c.name=="Research Desk"}}
+        awaitPersisted {it.collections.any {c->c.name=="Research Desk" && c.requireAll && c.tagIds.size==2}}
         tapText("Research Desk")
         capture("collection","Research Desk","Notes in this Collection",title)
+        tap("collection-grid");screen.onNodeWithContentDescription("List view").performClick()
+        tap("collection-filter");text("collection-filter-input","nonmatching")
+        screen.onNodeWithText("No notes in this collection yet.").assertExists()
+        screen.onNodeWithTag("collection-filter-input").performTextReplacement("")
+        tap("collection-filter")
+        tap("collection-sort");tapText("Title")
+        tap("collection-add-note")
+        fillEditor("Collection memo","A saved note created inside its collection.")
+        awaitPersisted {snap->
+            val c=snap.collections.first {it.name=="Research Desk"}
+            collectionNotes(snap,c.id).any{it.title=="Collection memo"}
+        }
+        tapText("Edit Collection")
+        tap("collection-has-attachments");tap("save-collection")
+        awaitPersisted {snap->val c=snap.collections.first{it.name=="Research Desk"};c.hasAttachments && collectionNotes(snap,c.id).isEmpty()}
+        tap("collection-add-note")
+        fillEditor("Attachment memo","A note waiting for a real attachment.")
+        waitTag("expanded-detail");waitTag("detail-add-attachment")
+        tap("expanded-back")
+        tapText("Edit Collection");tap("collection-has-attachments");tap("save-collection")
+        awaitPersisted {snap->val c=snap.collections.first {it.name=="Research Desk"};!c.hasAttachments && collectionNotes(snap,c.id).any{it.title=="Attachment memo"}}
         tap("tab-tags")
         tap("collection-favorites")
         capture("favorites","Pinned & Favorite Notes",title)
+        tap("favorites-filter-pinned")
+        screen.onNodeWithText(title).assertExists()
+        tap("favorites-filter-favorites")
+        screen.onNodeWithText(title).assertExists()
+        tap("favorite-add")
+        fillEditor("Favorite memo","A real note made in Favorites.")
+        awaitPersisted {it.notes.any {n->n.title=="Favorite memo" && n.favorite}}
+        tap("tab-tags")
+        val instr=InstrumentationRegistry.getInstrumentation()
+        val snapshot=Notebook(instr.targetContext.filesDir.toPath().resolve("notes-v1.json")).snapshot()
+        val study=snapshot.tags.first{it.name=="Study"}.id
+        tap("manage-tags");tap("edit-tag-"+study)
+        screen.onNodeWithTag("tag-name").performTextReplacement("Study plan")
+        tap("save-tag")
+        awaitPersisted {it.tags.any {t->t.id==study && t.name=="Study plan"}}
+        tap("manage-tags");tap("delete-tag-"+study);tap("confirm-delete-tag")
+        awaitPersisted {snap->snap.tags.none{it.id==study} && snap.notes.none{study in it.tags} &&
+            snap.collections.none{study in it.tagIds} && snap.notes.any{it.title==title}}
+    }
+
+    @Test fun nativeAttachmentSelectionAndUnlink() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=29)
+        val instr=InstrumentationRegistry.getInstrumentation()
+        val resolver=instr.targetContext.contentResolver
+        val fileName="notes-attachment-"+java.util.UUID.randomUUID()+".txt"
+        val contents="Synthetic Notes attachment created by the native test."
+        val values=android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,fileName)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"text/plain")
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,android.os.Environment.DIRECTORY_DOWNLOADS)
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING,1)
+        }
+        val media=requireNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values))
+        try {
+            requireNotNull(resolver.openOutputStream(media)).use {it.write(contents.toByteArray())}
+            resolver.update(media,android.content.ContentValues().apply {put(android.provider.MediaStore.MediaColumns.IS_PENDING,0)},null,null)
+            val noteTitle="Attachment audit"
+            addNote(noteTitle,"Actual file picker and unlink audit")
+            tapText(noteTitle)
+            waitTag("expanded-detail")
+            awaitPersisted {it.notes.any {n->n.title==noteTitle&&(n.viewed?:0L)>0L}}
+            tap("detail-add-attachment")
+            val ui=instr.uiAutomation
+            fun clickLabel(match:(String)->Boolean):Boolean {
+                val root=ui.rootInActiveWindow ?: return false
+                if(root.packageName?.toString()==instr.targetContext.packageName)return false
+                fun visit(node:android.view.accessibility.AccessibilityNodeInfo):Boolean {
+                    if(node.isVisibleToUser && listOfNotNull(node.text?.toString(),node.contentDescription?.toString()).any(match)){
+                        var current:android.view.accessibility.AccessibilityNodeInfo?=node
+                        repeat(5) {
+                            val target=current
+                            if(target!=null) {
+                                if(target.isClickable && target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))return true
+                                current=target.parent
+                            }
+                        }
+                    }
+                    for(i in 0 until node.childCount)if(node.getChild(i)?.let(::visit)==true)return true
+                    return false
+                }
+                return visit(root)
+            }
+            var selected=false
+            var drawerOpened=false
+            val deadline=SystemClock.uptimeMillis()+25_000
+            while(SystemClock.uptimeMillis()<deadline && !selected) {
+                selected=clickLabel{it.contains(fileName)}
+                if(!selected) {
+                    if(!drawerOpened)drawerOpened=clickLabel {it.equals("Show roots",true)||it.equals("Open navigation drawer",true)}
+                    else clickLabel{it.equals("Downloads",true)}
+                    SystemClock.sleep(650)
+                }
+            }
+            check(selected) {"Actual Android Files picker did not expose the test document"}
+            awaitPersisted {it.notes.any{n->n.title==noteTitle&&n.attachments.any{a->a.name==fileName}}}
+            val snap=Notebook(instr.targetContext.filesDir.toPath().resolve("notes-v1.json")).snapshot()
+            val attachment=snap.notes.single{it.title==noteTitle}.attachments.single{it.name==fileName}
+            // Verify the actual persisted document grant leads to the exact selected bytes.
+            val loaded=requireNotNull(resolver.openInputStream(android.net.Uri.parse(attachment.uri))).use{it.bufferedReader().readText()}
+            check(loaded==contents)
+            tap("detail-attachment-remove-"+attachment.id)
+            tap("confirm-remove-attachment")
+            awaitPersisted {it.notes.any{n->n.title==noteTitle&&n.attachments.isEmpty()}}
+            // Unlink must not delete the original external document.
+            check(requireNotNull(resolver.openInputStream(media)).use{it.bufferedReader().readText()}==contents)
+        } finally {
+            resolver.delete(media,null,null)
+        }
     }
 }

@@ -78,6 +78,27 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue(heading.waitForExistence(timeout:15))
         XCTAssertTrue(heading.isHittable)
         let frame=heading.frame
+        // Compare stable template geometry on the actual iPhone; dynamic note
+        // content and system status chrome are never fabricated to match art.
+        let width=app.frame.width
+        XCTAssertGreaterThan(width,0)
+        XCTAssertLessThanOrEqual(frame.maxX,app.frame.maxX+1)
+        XCTAssertLessThan((frame.minY-app.frame.minY)/width*934,290)
+        if route=="create-folder" {
+            let save=element(app,"save-folder")
+            XCTAssertTrue(save.waitForExistence(timeout:10))
+            XCTAssertTrue(save.isHittable,"Save Folder must be directly reachable before scrolling")
+            XCTAssertLessThanOrEqual(save.frame.maxY,app.frame.maxY-5)
+        } else {
+            for id in ["tab-notes","tab-folders","tab-tags","tab-more"] {
+                XCTAssertTrue(element(app,id).isHittable,"Unreachable rail control "+id)
+            }
+        }
+        if route=="search" {
+            for id in ["all","notes","folders","tags","collections"] {
+                XCTAssertTrue(element(app,"search-filter-"+id).isHittable,"Clipped search filter "+id)
+            }
+        }
         let description=app.debugDescription
         for term in terms {XCTAssertTrue(description.localizedCaseInsensitiveContains(term),"Missing "+term+" on "+route)}
         let info=XCTAttachment(string:"route="+route+"\n"+description)
@@ -126,25 +147,58 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue(app.textViews["note-body"].waitForExistence(timeout:10))
         XCTAssertEqual(app.textViews["note-body"].value as? String,"Edited distinct body")
     }
+    private func fillNewEditor(_ app:XCUIApplication,_ title:String,_ body:String) {
+        let titleField=app.textFields["note-title"]
+        XCTAssertTrue(titleField.waitForExistence(timeout:15))
+        titleField.tap();titleField.typeText(title)
+        let text=app.textViews["note-body"]
+        XCTAssertTrue(text.waitForExistence(timeout:10))
+        text.tap();text.typeText(body)
+        tap(app,"editor-save")
+    }
     func testSixExpandedReferenceRoutes() throws {
         let app=XCUIApplication();app.launch()
         let title="Translation Engine Research"
-        create(app,title:title,body:"## Overview\nA test note about translation.\n## Key Focus\n- Inspect resources\n## Current Progress\n- [x] Prepare sample\n- [ ] Verify output\n> Next: review the results.")
-        create(app,title:"Reading List",body:"Books to read this year")
+        let rich=[
+            "## Overview","A detailed study of rule-based translation approaches, open resources and evaluation methods.",
+            "## Key Focus","- Analyse existing rule-based and hybrid translation systems.",
+            "- Curate high-quality bilingual resources and dictionaries.","- Design an efficient, offline-first translation pipeline.",
+            "- Define evaluation metrics and test sets for accuracy and coverage.",
+            "## Current Progress","- [x] Resource collection and initial cleaning.","- [x] Bilingual dictionary integration.",
+            "- [ ] Translation pipeline refinement.","- [ ] Evaluation on representative test sets.",
+            "> Next: run a controlled evaluation and compare results."
+        ].joined(separator:"\n")
+        create(app,title:title,body:rich)
+        create(app,title:"Translation Resources",body:"Collected bilingual dictionaries and reference material.")
+        create(app,title:"Translation Evaluation",body:"Draft evaluation plan and test notes.")
         tap(app,"folders-tab")
         XCTAssertTrue(app.buttons["Create folder"].waitForExistence(timeout:10))
         app.buttons["Create folder"].tap()
         expandedCapture(app,"create-folder",["Create Folder","Folder Name","Folder Colour"])
         type(app,"create-folder-name","Archive research")
+        tap(app,"folder-color-3");tap(app,"folder-icon-2");tap(app,"folder-cover-1")
+        type(app,"create-folder-description","A real research folder")
         tap(app,"save-folder")
         XCTAssertTrue(app.buttons["Folder Archive research, 0 notes"].waitForExistence(timeout:10))
         app.buttons["Notes"].tap()
         tap(app,"search-notes");type(app,"search-input","Translation");tap(app,"search-submit")
+        tap(app,"search-filter-folders")
+        XCTAssertTrue(app.staticTexts["No matching results."].waitForExistence(timeout:10))
+        tap(app,"search-filter-notes")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch.exists)
+        tap(app,"search-filter-all")
         expandedCapture(app,"search",["Search","Results",title])
         tapRow(app,title)
         tap(app,"detail-favorite");tap(app,"detail-pin")
         expandedCapture(app,"detail",[title,"Attachments"])
-        tap(app,"tab-tags");tap(app,"add-tag");type(app,"tag-name","Research");tap(app,"save-tag")
+        tap(app,"detail-check-10")
+        XCTAssertEqual(element(app,"detail-check-10").label,"Mark incomplete")
+        tap(app,"detail-check-10")
+        XCTAssertEqual(element(app,"detail-check-10").label,"Mark complete")
+        tap(app,"tab-tags")
+        for (index,name) in ["Work","Study","Project","Idea","Research","Meeting","Personal"].enumerated() {
+            tap(app,"add-tag");type(app,"tag-name",name);tap(app,"tag-color-"+String(index));tap(app,"save-tag")
+        }
         expandedCapture(app,"tags",["Tags & Smart Collections","Research","Today","Favorites"])
         tap(app,"tab-notes");tap(app,"search-notes")
         let search=element(app,"search-input")
@@ -154,13 +208,30 @@ final class NotesJourneyUITests: XCTestCase {
         if existing != "Search your notes…" {search.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:existing.count))}
         search.typeText("Translation");tap(app,"search-submit")
         tapRow(app,title)
-        tap(app,"detail-tags");tap(app,"note-tag-Research");tap(app,"save-note-tags")
+        tap(app,"detail-tags");tap(app,"note-tag-Research");tap(app,"note-tag-Study");tap(app,"save-note-tags")
         tap(app,"tab-tags");tap(app,"add-collection");type(app,"collection-name","Research Desk")
-        tap(app,"collection-tag-Research");tap(app,"save-collection")
+        tap(app,"collection-tag-Research");tap(app,"collection-tag-Study")
+        tap(app,"collection-rules");tap(app,"save-collection")
         tapRow(app,"Research Desk")
         expandedCapture(app,"collection",["Research Desk","Notes in this Collection",title])
+        tap(app,"collection-grid");tap(app,"collection-grid")
+        tap(app,"collection-add-note")
+        fillNewEditor(app,"Collection memo","A saved note created inside its collection.")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Collection memo")).firstMatch.waitForExistence(timeout:15))
         tap(app,"tab-tags");tap(app,"collection-favorites")
         expandedCapture(app,"favorites",["Pinned & Favorite Notes",title])
+        tap(app,"favorite-add")
+        fillNewEditor(app,"Favorite memo","A real note made in Favorites.")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Favorite memo")).firstMatch.waitForExistence(timeout:15))
+        tap(app,"tab-tags");tap(app,"manage-tags");tap(app,"tag-edit-Study")
+        let name=element(app,"tag-name")
+        XCTAssertTrue(name.waitForExistence(timeout:10))
+        name.coordinate(withNormalizedOffset:CGVector(dx:0.95,dy:0.5)).tap()
+        name.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:5)+"Study plan")
+        tap(app,"save-tag")
+        tap(app,"manage-tags");tap(app,"tag-delete-Study plan")
+        XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout:10))
+        app.buttons["Delete"].tap()
     }
     func testFoldersReferenceAndPersistence() throws {
         let app = XCUIApplication()

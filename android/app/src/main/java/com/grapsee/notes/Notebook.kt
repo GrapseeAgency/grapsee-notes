@@ -18,7 +18,7 @@ import org.json.JSONObject
 
 data class Note(val id: String, val title: String, val body: String, val updated: Long, val folderId: String? = null,
     val pinned:Boolean=false, val favorite:Boolean=false, val archived:Boolean=false,
-    val tags:List<String> = emptyList(), val attachments:List<NoteAttachment> = emptyList()) {
+    val tags:List<String> = emptyList(), val attachments:List<NoteAttachment> = emptyList(), val viewed:Long?=null) {
     val displayTitle get() = title.trim().ifEmpty { "Untitled note" }
 }
 
@@ -26,7 +26,7 @@ data class NoteFolder(val id: String, val name: String, val art: Int,
     val color:Int=0, val icon:Int=0, val description:String="", val cover:Int=-1)
 data class NoteAttachment(val id:String,val name:String,val mime:String,val size:Long,val uri:String)
 data class NoteTag(val id:String,val name:String,val color:Int=0)
-data class NoteCollection(val id:String,val name:String,val description:String="",val tagIds:List<String> = emptyList(),val requireAll:Boolean=false)
+data class NoteCollection(val id:String,val name:String,val description:String="",val tagIds:List<String> = emptyList(),val requireAll:Boolean=false,val hasAttachments:Boolean=false)
 data class NotebookSnapshot(val notes: List<Note>, val folders: List<NoteFolder>,
     val tags:List<NoteTag> = emptyList(), val collections:List<NoteCollection> = emptyList(),
     val recentSearches:List<String> = emptyList())
@@ -35,23 +35,23 @@ data class NotebookSearchResult(val notes:List<Note>, val folders:List<NoteFolde
 private fun key(s:String)=Normalizer.normalize(s.trim(),Normalizer.Form.NFC).lowercase(Locale.ROOT)
 val smartCollections=listOf(
     NoteCollection("today","Today","Notes created or updated today"),
-    NoteCollection("favorites","Favorites","Your favorite and starred notes"),
+    NoteCollection("favorites","Favorites","Your pinned and starred notes"),
     NoteCollection("recent","Recent","Recently viewed and updated notes"),
-    NoteCollection("archived","Archived","Your archived notes and collections")
+    NoteCollection("archived","Archived","Your archived notes")
 )
 fun collectionNotes(snapshot:NotebookSnapshot,id:String,now:Long=System.currentTimeMillis()):List<Note> {
     val active=snapshot.notes.filterNot { it.archived }
     val result=when(id) {
         "today" -> { val today=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
             active.filter {java.time.Instant.ofEpochMilli(it.updated).atZone(java.time.ZoneId.systemDefault()).toLocalDate()==today} }
-        "favorites" -> active.filter { it.favorite }
+        "favorites" -> active.filter { it.favorite || it.pinned }
         "recent" -> active.sortedByDescending {it.updated}
         "archived" -> snapshot.notes.filter {it.archived}
         else -> snapshot.collections.firstOrNull {it.id==id}?.let { c ->
-            active.filter {n -> if (c.tagIds.isEmpty()) true else if(c.requireAll) c.tagIds.all {it in n.tags} else c.tagIds.any {it in n.tags} }
+            active.filter {n -> (!c.hasAttachments||n.attachments.isNotEmpty()) && (if (c.tagIds.isEmpty()) true else if(c.requireAll) c.tagIds.all {it in n.tags} else c.tagIds.any {it in n.tags}) }
         } ?: emptyList()
     }
-    return result.sortedWith(compareByDescending<Note>{it.updated}.thenBy {it.id})
+    return result.sortedWith(compareByDescending<Note>{if(id=="recent")maxOf(it.updated,it.viewed?:Long.MIN_VALUE) else it.updated}.thenBy {it.id})
 }
 fun searchNotebook(snapshot:NotebookSnapshot,query:String):NotebookSearchResult {
     val term=key(query); fun match(s:String)=key(s).contains(term)
@@ -143,12 +143,13 @@ class Notebook(
                 row.get("folderId") as? String ?: throw InvalidNotebook()
             if (folder != null && folders.none { it.id == folder }) throw InvalidNotebook()
             if(version==3) Note(id,title,body,time,folder,row.boolean("pinned"),row.boolean("favorite"),row.boolean("archived"),row.strings("tags"),
-                row.objects("attachments").map {a-> NoteAttachment(a.string("id"),a.string("name"),a.string("mime"),a.long("size"),a.string("uri")) })
+                row.objects("attachments").map {a-> NoteAttachment(a.string("id"),a.string("name"),a.string("mime"),a.long("size"),a.string("uri")) },
+                if(row.isNull("viewedAt"))null else row.long("viewedAt"))
             else Note(id, title, body, time, folder)
         }
         val snapshot=if(version==3) NotebookSnapshot(notes,folders,
             root.objects("tags").map{NoteTag(it.string("id"),it.string("name"),it.integer("color"))},
-            root.objects("collections").map{NoteCollection(it.string("id"),it.string("name"),it.string("description"),it.strings("tagIds"),it.boolean("requireAll"))},
+            root.objects("collections").map{NoteCollection(it.string("id"),it.string("name"),it.string("description"),it.strings("tagIds"),it.boolean("requireAll"),if(it.has("hasAttachments"))it.boolean("hasAttachments") else false)},
             root.strings("recentSearches")) else NotebookSnapshot(notes,folders)
         if(!validCatalog(snapshot)) throw InvalidNotebook()
         return snapshot
@@ -208,12 +209,47 @@ class Notebook(
         require(validName(clean)&&current.tags.none{key(it.name)==key(clean)})
         current.copy(tags=current.tags+NoteTag(UUID.randomUUID().toString(),clean,color))
     }
-    fun saveCollection(expected:NotebookSnapshot,id:String?=null,name:String,description:String="",tagIds:List<String> = emptyList(),requireAll:Boolean=false):NotebookSnapshot=mutate(expected){current->
+    fun saveCollection(expected:NotebookSnapshot,id:String?=null,name:String,description:String="",tagIds:List<String> = emptyList(),requireAll:Boolean=false,hasAttachments:Boolean=false):NotebookSnapshot=mutate(expected){current->
         val clean=name.trim()
         require(validName(clean)&&current.collections.none{it.id!=id&&key(it.name)==key(clean)}&&smartCollections.none{key(it.name)==key(clean)})
         if(id!=null&&current.collections.none{it.id==id}) throw NotebookChanged()
-        val value=NoteCollection(id?:UUID.randomUUID().toString(),clean,description,tagIds.toList(),requireAll)
+        val value=NoteCollection(id?:UUID.randomUUID().toString(),clean,description,tagIds.toList(),requireAll,hasAttachments)
         current.copy(collections=if(id==null)current.collections+value else current.collections.map{if(it.id==id)value else it})
+    }
+    fun updateTag(expected:NotebookSnapshot,id:String,name:String,color:Int):NotebookSnapshot=mutate(expected){current->
+        val clean=name.trim()
+        require(validName(clean)&&current.tags.none{it.id!=id&&key(it.name)==key(clean)})
+        if(current.tags.none{it.id==id})throw NotebookChanged()
+        current.copy(tags=current.tags.map{if(it.id==id)it.copy(name=clean,color=color)else it})
+    }
+    fun deleteTag(expected:NotebookSnapshot,id:String):NotebookSnapshot=mutate(expected){current->
+        if(current.tags.none{it.id==id})throw NotebookChanged()
+        current.copy(tags=current.tags.filterNot{it.id==id},
+            notes=current.notes.map{n->n.copy(tags=n.tags.filterNot{it==id})},
+            collections=current.collections.map{c->c.copy(tagIds=c.tagIds.filterNot{it==id})})
+    }
+    fun deleteCollection(expected:NotebookSnapshot,id:String):NotebookSnapshot=mutate(expected){current->
+        if(current.collections.none{it.id==id})throw NotebookChanged()
+        current.copy(collections=current.collections.filterNot{it.id==id})
+    }
+    fun markViewed(expected:NotebookSnapshot,id:String):NotebookSnapshot=mutate(expected){current->
+        if(current.notes.none{it.id==id})throw NotebookChanged()
+        current.copy(notes=current.notes.map{n->if(n.id==id)n.copy(viewed=maxOf(now(),n.viewed?:Long.MIN_VALUE)) else n})
+    }
+    fun toggleChecklist(expected:NotebookSnapshot,id:String,lineIndex:Int):NotebookSnapshot=mutate(expected){current->
+        val note=current.notes.firstOrNull{it.id==id}?:throw NotebookChanged()
+        val lines=note.body.split('\n').toMutableList()
+        require(lineIndex in lines.indices)
+        val line=lines[lineIndex]
+        val match=Regex("""^\s*(?:[-*+] |\d+[.)] )\[([ xX])\]""").find(line)?:throw IllegalArgumentException("Not a checklist item")
+        val checkbox=match.groups[1]!!
+        lines[lineIndex]=line.replaceRange(checkbox.range,if(checkbox.value==" ") "x" else " ")
+        current.copy(notes=current.notes.map{n->if(n.id==id)n.copy(body=lines.joinToString("\n"),updated=now())else n})
+    }
+    fun removeAttachment(expected:NotebookSnapshot,noteId:String,attachmentId:String):NotebookSnapshot=mutate(expected){current->
+        val note=current.notes.firstOrNull{it.id==noteId}?:throw NotebookChanged()
+        if(note.attachments.none{it.id==attachmentId})throw NotebookChanged()
+        current.copy(notes=current.notes.map{n->if(n.id==noteId)n.copy(attachments=n.attachments.filterNot{it.id==attachmentId})else n})
     }
     fun recordSearch(expected:NotebookSnapshot,query:String):NotebookSnapshot=mutate(expected){current->
         val clean=query.trim().take(200)
@@ -230,7 +266,7 @@ class Notebook(
             array.put(JSONObject().put("id", n.id).put("title", n.title)
                 .put("body", n.body).put("updatedAt", n.updated).put("folderId", n.folderId ?: JSONObject.NULL)
                 .put("pinned",n.pinned).put("favorite",n.favorite).put("archived",n.archived)
-                .put("tags",JSONArray(n.tags)).put("attachments",attachments))
+                .put("tags",JSONArray(n.tags)).put("attachments",attachments).put("viewedAt",n.viewed?:JSONObject.NULL))
         }
         val folderRows = JSONArray()
         snapshot.folders.forEach { f -> folderRows.put(JSONObject().put("id", f.id).put("name", f.name).put("art", f.art)
@@ -239,7 +275,7 @@ class Notebook(
         snapshot.tags.forEach{tagRows.put(JSONObject().put("id",it.id).put("name",it.name).put("color",it.color))}
         val collectionRows=JSONArray()
         snapshot.collections.forEach{collectionRows.put(JSONObject().put("id",it.id).put("name",it.name).put("description",it.description)
-            .put("tagIds",JSONArray(it.tagIds)).put("requireAll",it.requireAll))}
+            .put("tagIds",JSONArray(it.tagIds)).put("requireAll",it.requireAll).put("hasAttachments",it.hasAttachments))}
         val data = JSONObject().put("version", 3).put("notes", array).put("folders", folderRows)
             .put("tags",tagRows).put("collections",collectionRows).put("recentSearches",JSONArray(snapshot.recentSearches))
             .toString().toByteArray(Charsets.UTF_8)

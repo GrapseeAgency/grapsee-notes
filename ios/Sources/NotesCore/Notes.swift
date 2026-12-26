@@ -9,11 +9,35 @@ struct NoteAttachment: Codable, Equatable, Identifiable {
 struct NoteTag: Codable, Equatable, Identifiable {
     let id: String
     let name: String
+    private var storedColor: Int? = nil
+    var color: Int { storedColor ?? 0 }
+    init(id: String, name: String, color: Int = 0) {
+        self.id = id; self.name = name; storedColor = color == 0 ? nil : color
+    }
+    private enum CodingKeys: String, CodingKey {
+        case id, name
+        case storedColor = "color"
+    }
 }
 struct NoteCollection: Codable, Equatable, Identifiable {
     let id: String
     let name: String
     let tagIDs: [String]
+    private var storedMatchAll: Bool? = nil
+    private var storedRequireAttachment: Bool? = nil
+    private var storedDescription: String? = nil
+    var matchAll: Bool { storedMatchAll ?? false }
+    var requireAttachment: Bool { storedRequireAttachment ?? false }
+    var description: String { storedDescription ?? "" }
+    init(id: String, name: String, tagIDs: [String], matchAll: Bool = false, requireAttachment: Bool = false, description: String = "") {
+        self.id = id; self.name = name; self.tagIDs = tagIDs
+        storedMatchAll = matchAll ? true : nil; storedRequireAttachment = requireAttachment ? true : nil
+        storedDescription = description.isEmpty ? nil : description
+    }
+    private enum CodingKeys: String, CodingKey {
+        case id, name, tagIDs
+        case storedMatchAll = "matchAll", storedRequireAttachment = "requireAttachment", storedDescription = "description"
+    }
     static let builtins = [
         NoteCollection(id: "today", name: "Today", tagIDs: []),
         NoteCollection(id: "favorites", name: "Favorites", tagIDs: []),
@@ -32,6 +56,7 @@ struct Note: Codable, Equatable, Identifiable {
     var title: String
     var body: String
     var updatedAt: Date
+    var viewedAt: Date? = nil
     var folderId: String? = nil
     private var storedPinned: Bool? = nil
     private var storedFavorite: Bool? = nil
@@ -52,7 +77,7 @@ struct Note: Codable, Equatable, Identifiable {
         self.pinned = pinned; self.favorite = favorite; self.archived = archived; self.tags = tags; self.attachments = attachments
     }
     private enum CodingKeys: String, CodingKey {
-        case id, title, body, updatedAt, folderId
+        case id, title, body, updatedAt, viewedAt, folderId
         case storedPinned = "pinned", storedFavorite = "favorite", storedArchived = "archived"
         case storedTags = "tags", storedAttachments = "attachments"
     }
@@ -176,11 +201,11 @@ struct FileNotesStore {
         let tagIDs = Set(tags.map(\.id))
         let collectionIDs = Set(collections.map(\.id))
         let builtinIDs = Set(NoteCollection.builtins.map(\.id))
-        guard tagIDs.count == tags.count, tags.allSatisfy({ !$0.id.isEmpty && validName($0.name) }),
+        guard tagIDs.count == tags.count, tags.allSatisfy({ !$0.id.isEmpty && validName($0.name) && (0...7).contains($0.color) }),
               uniqueNames(tags, name: { $0.name }), collectionIDs.count == collections.count,
               collectionIDs.isDisjoint(with: builtinIDs),
               uniqueNames(collections + NoteCollection.builtins, name: { $0.name }),
-              collections.allSatisfy({ !$0.id.isEmpty && validName($0.name) && Set($0.tagIDs).count == $0.tagIDs.count && Set($0.tagIDs).isSubset(of: tagIDs) }),
+              collections.allSatisfy({ !$0.id.isEmpty && validName($0.name) && $0.description.utf16.count <= 240 && Set($0.tagIDs).count == $0.tagIDs.count && Set($0.tagIDs).isSubset(of: tagIDs) }),
               folders.allSatisfy({ (0...7).contains($0.color) && (0...15).contains($0.icon) && $0.description.utf16.count <= 160 && (-1...5).contains($0.cover) }),
               recent.count <= 12, uniqueNames(recent, name: { $0 }), recent.allSatisfy({ !$0.isEmpty && $0.utf16.count <= 240 }),
               document.notes.allSatisfy({ note in
@@ -304,33 +329,88 @@ struct NotesBook {
     }
 
     @discardableResult
-    mutating func createTag(name: String) throws -> NoteTag {
+    mutating func createTag(name: String, color: Int = 0) throws -> NoteTag {
         guard isReadable else { throw NotesError.unreadable }
         let name = cleaned(name)
-        guard validName(name), !tags.contains(where: { $0.name.lowercased() == name.lowercased() }) else { throw NotesError.invalidMetadata }
-        let tag = NoteTag(id: UUID().uuidString, name: name)
+        guard validName(name), (0...7).contains(color), !tags.contains(where: { $0.name.lowercased() == name.lowercased() }) else { throw NotesError.invalidMetadata }
+        let tag = NoteTag(id: UUID().uuidString, name: name, color: color)
         try commit(notes, nextTags: tags + [tag])
         return tag
     }
 
+    mutating func editTag(id: String, name: String, color: Int? = nil) throws {
+        guard isReadable else { throw NotesError.unreadable }
+        let n = cleaned(name)
+        guard validName(n), color.map({ (0...7).contains($0) }) ?? true, tags.contains(where: { $0.id == id }),
+              !tags.contains(where: { $0.id != id && $0.name.lowercased() == n.lowercased() }) else { throw NotesError.invalidMetadata }
+        try commit(notes, nextTags: tags.map { $0.id == id ? NoteTag(id: id, name: n, color: color ?? $0.color) : $0 })
+    }
+
+    mutating func deleteTag(id: String) throws {
+        guard isReadable else { throw NotesError.unreadable }
+        guard tags.contains(where: { $0.id == id }) else { throw NotesError.invalidMetadata }
+        let nextNotes = notes.map { note -> Note in
+            var n = note; n.tags = n.tags.filter { $0 != id }; return n
+        }
+        let nextCollections = collections.map {
+            NoteCollection(id: $0.id, name: $0.name, tagIDs: $0.tagIDs.filter { $0 != id },
+                           matchAll: $0.matchAll, requireAttachment: $0.requireAttachment, description: $0.description)
+        }
+        try commit(nextNotes, nextTags: tags.filter { $0.id != id }, nextCollections: nextCollections)
+    }
+
     @discardableResult
-    mutating func createCollection(name: String, tagIDs: [String] = []) throws -> NoteCollection {
+    mutating func createCollection(name: String, tagIDs: [String] = [], matchAll: Bool = false,
+                                   requireAttachment: Bool = false, description: String = "") throws -> NoteCollection {
         guard isReadable else { throw NotesError.unreadable }
         let n = cleaned(name)
         guard validName(n), !allCollections.contains(where: { $0.name.lowercased() == n.lowercased() }),
+              description.utf16.count <= 240,
               Set(tagIDs).count == tagIDs.count, Set(tagIDs).isSubset(of: Set(tags.map(\.id))) else { throw NotesError.invalidMetadata }
-        let value = NoteCollection(id: UUID().uuidString, name: n, tagIDs: tagIDs)
+        let value = NoteCollection(id: UUID().uuidString, name: n, tagIDs: tagIDs, matchAll: matchAll,
+                                   requireAttachment: requireAttachment, description: description)
         try commit(notes, nextCollections: collections + [value])
         return value
     }
 
-    mutating func updateCollection(id: String, name: String, tagIDs: [String]) throws {
+    mutating func updateCollection(id: String, name: String, tagIDs: [String], matchAll: Bool = false,
+                                   requireAttachment: Bool = false, description: String = "") throws {
         guard isReadable else { throw NotesError.unreadable }
         let n = cleaned(name)
-        guard validName(n), collections.contains(where: { $0.id == id }),
+        guard validName(n), collections.contains(where: { $0.id == id }), description.utf16.count <= 240,
               !allCollections.contains(where: { $0.id != id && $0.name.lowercased() == n.lowercased() }),
               Set(tagIDs).count == tagIDs.count, Set(tagIDs).isSubset(of: Set(tags.map(\.id))) else { throw NotesError.invalidMetadata }
-        try commit(notes, nextCollections: collections.map { $0.id == id ? NoteCollection(id: id, name: n, tagIDs: tagIDs) : $0 })
+        try commit(notes, nextCollections: collections.map { $0.id == id ?
+            NoteCollection(id: id, name: n, tagIDs: tagIDs, matchAll: matchAll, requireAttachment: requireAttachment, description: description) : $0 })
+    }
+
+    mutating func deleteCollection(id: String) throws {
+        guard isReadable else { throw NotesError.unreadable }
+        guard collections.contains(where: { $0.id == id }) else { throw NotesError.invalidMetadata }
+        try commit(notes, nextCollections: collections.filter { $0.id != id })
+    }
+
+    mutating func markViewed(id: UUID, now: Date = Date()) throws {
+        guard isReadable else { throw NotesError.unreadable }
+        guard var note = notes.first(where: { $0.id == id }) else { throw NotesError.missingNote }
+        note.viewedAt = max(note.viewedAt ?? now, now)
+        try commit(notes.map { $0.id == id ? note : $0 })
+    }
+
+    mutating func toggleChecklist(id: UUID, line: Int, now: Date = Date()) throws {
+        guard isReadable else { throw NotesError.unreadable }
+        guard var note = notes.first(where: { $0.id == id }) else { throw NotesError.missingNote }
+        var lines = note.body.components(separatedBy: "\n")
+        guard lines.indices.contains(line) else { throw NotesError.invalidMetadata }
+        let marker = try NSRegularExpression(pattern: #"^[ \t]*[-*+] \[([ xX])\]"#)
+        let text = lines[line] as NSString
+        guard let match = marker.firstMatch(in: lines[line], range: NSRange(location: 0, length: text.length)) else {
+            throw NotesError.invalidMetadata
+        }
+        let range = match.range(at: 1)
+        lines[line] = text.replacingCharacters(in: range, with: text.substring(with: range) == " " ? "x" : " ")
+        note.body = lines.joined(separator: "\n"); note.updatedAt = now
+        try commit(notes.map { $0.id == id ? note : $0 })
     }
 
     func collectionNotes(id: String, now: Date = Date(), calendar: Calendar = .current) -> [Note] {
@@ -340,11 +420,28 @@ struct NotesBook {
         case "favorites": return visible("").filter { $0.favorite || $0.pinned }
         case "recent":
             guard let beginning = calendar.date(byAdding: .day, value: -7, to: now) else { return [] }
-            return visible("").filter { $0.updatedAt >= beginning && $0.updatedAt <= now }
+            return visible("").filter { note in
+                let activity = max(note.updatedAt, note.viewedAt ?? note.updatedAt)
+                return activity >= beginning && activity <= now
+            }.sorted { lhs, rhs in
+                let a = max(lhs.updatedAt, lhs.viewedAt ?? lhs.updatedAt)
+                let b = max(rhs.updatedAt, rhs.viewedAt ?? rhs.updatedAt)
+                return a == b ? lhs.id.uuidString < rhs.id.uuidString : a > b
+            }
         case "archived": return notes.filter(\.archived).sorted { $0.updatedAt > $1.updatedAt }
         default:
+            if id.hasPrefix("tag:") {
+                let tag = String(id.dropFirst(4))
+                guard tags.contains(where: { $0.id == tag }) else { return [] }
+                return visible("").filter { $0.tags.contains(tag) }
+            }
             guard let collection = collections.first(where: { $0.id == id }) else { return [] }
-            return visible("").filter { collection.tagIDs.isEmpty || !Set(collection.tagIDs).isDisjoint(with: $0.tags) }
+            let wanted = Set(collection.tagIDs)
+            return visible("").filter { note in
+                if collection.requireAttachment && note.attachments.isEmpty { return false }
+                let actual = Set(note.tags)
+                return wanted.isEmpty || (collection.matchAll ? wanted.isSubset(of: actual) : !wanted.isDisjoint(with: actual))
+            }
         }
     }
 
@@ -372,6 +469,7 @@ struct NotesBook {
     mutating func removeAttachment(id: UUID, attachmentID: String) throws {
         guard isReadable else { throw NotesError.unreadable }
         guard var note = notes.first(where: { $0.id == id }) else { throw NotesError.missingNote }
+        guard note.attachments.contains(where: { $0.id == attachmentID }) else { throw NotesError.invalidMetadata }
         note.attachments.removeAll { $0.id == attachmentID }
         try commit(notes.map { $0.id == id ? note : $0 })
     }

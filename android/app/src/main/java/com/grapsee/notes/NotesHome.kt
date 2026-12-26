@@ -875,7 +875,7 @@ fun NotesFolders(m:NotesModel) {
                                             Image(painterResource(folderArt(p.dark,folder.art)),null,artworkModifier,contentScale=ContentScale.Fit)
                                         } else {
                                             val tint=listOf(Color(0xff777844),Color(0xff9eaa91),Color(0xff8ca5ac),Color(0xffc28e72),Color(0xffd4aa6a),Color(0xffa49aaf),Color(0xffd7a59b))[folder.color.coerceIn(0,6)]
-                                            val symbols=listOf(HomeGlyph.Folder,HomeGlyph.Book,HomeGlyph.Draw,HomeGlyph.Note,HomeGlyph.Collection,HomeGlyph.Bloom,HomeGlyph.Person,HomeGlyph.Diamond,HomeGlyph.Scan,HomeGlyph.Note,HomeGlyph.Book,HomeGlyph.Briefcase,HomeGlyph.Tag,HomeGlyph.Dots)
+
                                             val covers=if(p.dark) listOf(R.drawable.dark_expand_cover_0,R.drawable.dark_expand_cover_1,R.drawable.dark_expand_cover_2,R.drawable.dark_expand_cover_3)
                                                 else listOf(R.drawable.light_expand_cover_0,R.drawable.light_expand_cover_1,R.drawable.light_expand_cover_2,R.drawable.light_expand_cover_3)
                                             Box(artworkModifier,contentAlignment=Alignment.Center) {
@@ -893,7 +893,7 @@ fun NotesFolders(m:NotesModel) {
                                                 }
                                                 if(folder.cover in covers.indices)Image(painterResource(covers[folder.cover]),null,Modifier.align(Alignment.BottomCenter).padding(bottom=z.d(8)).size(z.d(110),z.d(59)).clip(RoundedCornerShape(z.d(8))),contentScale=ContentScale.Crop)
                                                 Box(Modifier.align(if(folder.cover>=0)Alignment.BottomEnd else Alignment.Center).padding(end=if(folder.cover>=0)z.d(8) else 0.dp,bottom=if(folder.cover>=0)z.d(8) else 0.dp).size(z.d(38)).then(if(folder.cover>=0)Modifier.clip(CircleShape).background(tint) else Modifier),contentAlignment=Alignment.Center){
-                                                    Glyph(symbols[folder.icon.coerceIn(0,symbols.lastIndex)],Color(0xfffff5de),Modifier.size(z.d(29)))
+                                                    ExpandedFolderChoiceIcon(folder.icon,Color(0xfffff5de),Modifier.size(z.d(29)))
                                                 }
                                             }
                                         }
