@@ -336,9 +336,14 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             error="The requested formatting could not be applied. Your draft is unchanged.";return false
         }
         undoStack=(undoStack+old).takeLast(60);redoStack=emptyList()
-        stagedGrantUris.addAll(old.attachments.map{it.uri});stagedGrantUris.addAll(next.attachments.map{it.uri})
+        val attachmentsChanged=old.attachments!=next.attachments
+        if(attachmentsChanged){
+            stagedGrantUris.addAll(old.attachments.map{it.uri});stagedGrantUris.addAll(next.attachments.map{it.uri})
+        }
         draft=next.copy(modified=System.currentTimeMillis())
-        refreshLiveAttachmentReferences()
+        // Text-only history changes cannot add a URI. Removed/evicted
+        // history is already protected by the staged union until close.
+        if(attachmentsChanged)refreshLiveAttachmentReferences()
         return true
     }
     fun undoDraft(){
@@ -965,6 +970,27 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(!editDraft{it.copy(body=changed.text,runs=changed.runs,richVersion=1)})return null
         resetRichTyping();richSelectionStart=changed.selectionStart;richSelectionEnd=changed.selectionEnd
         return changed.selectionStart
+    }
+    fun enterChecklistTask(taskLine:Int,rawSelectionStart:Int,rawSelectionEnd:Int,expectedTaskText:String?=null):Int?{
+        val current=draft?:return null
+        if(!current.checklist||busy)return null
+        val result=enterRichChecklistTask(current.body,current.runs,taskLine,rawSelectionStart,rawSelectionEnd,expectedTaskText)?:return null
+        if(!editDraft{it.copy(body=result.text,runs=result.runs,richVersion=1)})return null
+        resetRichTyping();richSelectionStart=result.selectionStart;richSelectionEnd=result.selectionEnd
+        return result.selectionStart
+    }
+    /** Actual introduction or interleaved prose uses the normal writing
+     * paragraph semantics, never the task-marker mutation path. */
+    fun changeRichChecklistProseBody(text:String,editStart:Int?=null,editEnd:Int?=null,
+        newSelectionStart:Int?=null,newSelectionEnd:Int?=null):RichWritingChange?{
+        val current=draft?:return null
+        if(!current.checklist||busy||current.body==text)return null
+        val result=replaceRichChecklistProseText(current.body,text,current.runs,pendingRichStyles,
+            editStart,editEnd,newSelectionStart,newSelectionEnd)?:return null
+        if(!editDraft{it.copy(body=result.text,runs=result.runs,richVersion=1)})return null
+        pendingRichStyles=result.pending
+        richSelectionStart=result.selectionStart;richSelectionEnd=result.selectionEnd
+        return result
     }
     fun changeDraftChecklistIntro(text:String,editStart:Int?=null,editEnd:Int?=null,newSelectionStart:Int?=null,newSelectionEnd:Int?=null){
         val before=draft?:return

@@ -667,6 +667,120 @@ class RichTextCoreTest {
         assertEquals(listOf("Real"),draftChecklistLines(next.text).map{it.second.text})
     }
 
+    @Test fun headingAndBoldEnterStartActualPlainParagraphAndDoNotRewriteExistingSuffix(){
+        val body="Heading"
+        val styles=listOf(RichRun(0,7,"heading","2"),RichRun(0,7,"bold","true"),RichRun(0,7,"color","#BFDBFE"))
+        val enter=replaceRichWritingText(body,"Heading\n",styles,emptyMap(),7,7,8,8)
+        assertEquals("Heading\n",enter.text)
+        assertTrue(enter.runs.all{it.end==7})
+        assertTrue(enter.pending.values.all{it.isEmpty()})
+        val typed=replaceRichWritingText(enter.text,enter.text+"Plain",enter.runs,enter.pending,8,8,13,13)
+        assertEquals("Heading\nPlain",typed.text);assertTrue(typed.runs.all{it.end==7})
+        val reopened=replaceRichWritingText(enter.text,enter.text+"Plain",enter.runs,emptyMap(),8,8,13,13)
+        assertEquals(typed.runs,reopened.runs)
+        val boldBody="Bold\nNext"
+        val bold=listOf(RichRun(0,5,"bold","true"),RichRun(5,9,"italic","true"))
+        val separated=replaceRichWritingText(boldBody,"Bold\n\nNext",bold,emptyMap(),4,4,5,5)
+        assertEquals("Bold\n\nNext",separated.text)
+        assertEquals(listOf(RichRun(0,4,"bold","true"),RichRun(6,10,"italic","true")),separated.runs)
+        val middle=replaceRichWritingText(body,"Hea\nding",styles,emptyMap(),3,3,4,4)
+        assertTrue(middle.runs.any{it.key=="heading"&&it.start==0&&it.end==8})
+        assertTrue(validRichRuns(middle.text,middle.runs))
+    }
+
+    @Test fun calloutAndIndentExitEmptyButCodeBlockKeepsRealBlankLines(){
+        val body="Callout"
+        val runs=listOf(RichRun(0,7,"callout","true"),RichRun(0,7,"indent","2"))
+        val end=replaceRichWritingText(body,"Callout\n",runs,emptyMap(),7,7,8,8)
+        val exit=replaceRichWritingText(end.text,end.text+"\n",end.runs,end.pending,8,8,9,9)
+        assertTrue(exit.intercepted);assertEquals("Callout\n",exit.text)
+        assertTrue(exit.runs.all{it.end==7})
+        assertEquals("",exit.pending["callout"]);assertEquals("",exit.pending["indent"])
+        val code="Code"
+        val codeRuns=listOf(RichRun(0,4,"code-block","true"))
+        val first=replaceRichWritingText(code,"Code\n",codeRuns,emptyMap(),4,4,5,5)
+        val second=replaceRichWritingText(first.text,"Code\n\n",first.runs,first.pending,5,5,6,6)
+        assertFalse(second.intercepted);assertEquals("Code\n\n",second.text)
+        assertEquals(listOf(RichRun(0,6,"code-block","true")),second.runs)
+    }
+
+    @Test fun nativeTaskEnterSplitsExactRawSelectionAndPreservesStyledSuffixAndOtherRows(){
+        val body="- [ ] First ক্ষ tail\n- [x] Done\nProse"
+        val caret=body.indexOf("tail")
+        val runs=listOf(RichRun(caret,caret+4,"italic","true"))
+        val split=enterRichChecklistTask(body,runs,0,caret,caret,"First ক্ষ tail")!!
+        assertEquals("- [ ] First ক্ষ \n- [ ] tail\n- [x] Done\nProse",split.text)
+        assertEquals(listOf("First ক্ষ ","tail","Done"),draftChecklistLines(split.text).map{it.second.text})
+        assertEquals(split.text.indexOf("tail"),split.selectionStart)
+        assertTrue(split.runs.contains(RichRun(split.text.indexOf("tail"),split.text.indexOf("tail")+4,"italic","true")))
+        assertTrue(draftChecklistLines(split.text).last().second.checked)
+        assertNull(enterRichChecklistTask(body,runs,0,caret,caret,"stale text"))
+        assertNull(enterRichChecklistTask(body,runs,0,0,2))
+        val selected=enterRichChecklistTask(body,runs,0,6,11,"First ক্ষ tail")!!
+        assertEquals("- [ ] \n- [ ]  ক্ষ tail\n- [x] Done\nProse",selected.text)
+    }
+
+    @Test fun emptyTaskEnterExitsToPlainProseWithoutLosingAdjacentTasksOrDuplicates(){
+        val body="Intro\n- [ ] \n- [x] Done"
+        val offset=body.indexOf("- [ ] ")+6
+        val exited=enterRichChecklistTask(body,emptyList(),1,offset,offset,"")!!
+        assertEquals("Intro\n\n- [x] Done",exited.text)
+        assertEquals(6,exited.selectionStart)
+        assertEquals(listOf("Done"),draftChecklistLines(exited.text).map{it.second.text})
+        val checked="- [x] "
+        val kept=enterRichChecklistTask(checked,emptyList(),0,checked.length,checked.length,"")!!
+        assertEquals("- [x] \n- [ ] ",kept.text)
+        assertTrue(draftChecklistLines(kept.text).first().second.checked)
+        val finalTask="- [ ] Real"
+        val virtual=enterRichChecklistTask(finalTask,emptyList(),-1,0,0)!!
+        assertEquals(finalTask+"\n",virtual.text)
+        assertEquals(virtual.text.length,virtual.selectionStart)
+        assertEquals(virtual,enterRichChecklistTask(virtual.text,virtual.runs,-1,0,0))
+        assertEquals("",enterRichChecklistTask("",emptyList(),-1,0,0)!!.text)
+        assertEquals("",enterRichChecklistTask("- [ ] ",emptyList(),-1,0,0)!!.text)
+        assertEquals(finalTask+"\n",enterRichChecklistTask(finalTask+"\n- [ ] ",emptyList(),-1,0,0)!!.text)
+    }
+
+    @Test fun optimizedBoundaryAndLargeRunValidationRetainExactUnicodeAndOverlapRules(){
+        val ascii="One\r\nTwo"
+        assertFalse(validRichRuns(ascii,listOf(RichRun(0,4,"bold","true"))))
+        assertEquals(5 to 5,richSelectionBounds(ascii,4,4))
+        val mixed="A ক্ষ 👩‍💻 e\u0301"
+        val cluster=mixed.indexOf("ক্ষ")
+        assertFalse(validRichRuns(mixed,listOf(RichRun(cluster,cluster+1,"bold","true"))))
+        val body="Text block\n".repeat(3000)
+        val all=(0 until 3000).map{RichRun(it*11,it*11+4,"bold","true")}
+        assertTrue(validRichRuns(body,all));assertTrue(validRichRuns(body,all.reversed()))
+        assertFalse(validRichRuns(body,all+RichRun(2,5,"bold","true")))
+        val inserted=replaceRichWritingText(body,body+"x",all,emptyMap(),body.length,body.length,body.length+1,body.length+1)
+        assertEquals(body+"x",inserted.text);assertEquals(all,inserted.runs)
+        assertTrue(validRichRuns(inserted.text,inserted.runs))
+    }
+
+    @Test fun mixedChecklistProseUsesPlainHeadingEnterAndProtectsActualTaskMarkers(){
+        val body="- [ ] Task\nHeading\n- [x] Done"
+        val start=body.indexOf("Heading")
+        val end=start+7
+        val styles=listOf(RichRun(start,end+1,"heading","2"),RichRun(start,end,"bold","true"))
+        val inserted=body.replaceRange(end,end,"\n")
+        val result=replaceRichChecklistProseText(body,inserted,styles,emptyMap(),end,end,end+1,end+1)!!
+        assertEquals("- [ ] Task\nHeading\n\n- [x] Done",result.text)
+        assertEquals(listOf("Task","Done"),draftChecklistLines(result.text).map{it.second.text})
+        assertTrue(result.runs.all{it.end<=end})
+        assertTrue(result.pending.values.all{it.isEmpty()})
+        val literal="\\- [ ] literal\n- [ ] Real"
+        val literalEnd=literal.indexOf('\n')
+        val literalStyled=listOf(RichRun(1,literalEnd,"bold","true"))
+        val literalNext=literal.replaceRange(literalEnd,literalEnd,"\n")
+        val literalResult=replaceRichChecklistProseText(literal,literalNext,literalStyled,emptyMap(),literalEnd,literalEnd)!!
+        assertEquals("- [ ] literal\n",draftChecklistIntro(literalResult.text))
+        assertEquals(listOf("Real"),draftChecklistLines(literalResult.text).map{it.second.text})
+        assertTrue(literalResult.runs.all{it.end<=literalEnd})
+        assertNull(replaceRichChecklistProseText(body,body.replace("Task","Changed"),styles,emptyMap()))
+        val prose="Text"
+        assertNull(replaceRichChecklistProseText(prose,"- [ ] accidental",emptyList(),emptyMap()))
+    }
+
     @Test fun invalidRunsRejectedWithoutReplacingNotebook(){
         val n=book()
         val initial=n.snapshot()

@@ -139,7 +139,7 @@ enum RichTextCore {
         for key in byKey.keys.sorted() {
             var merged:[RichRun]=[]
             for run in (byKey[key] ?? []).sorted(by:{ $0.start == $1.start ? $0.end < $1.end : $0.start < $1.start }) where run.end>run.start {
-                if let last=merged.last,last.end==run.start,last.value==run.value {
+                if let last=merged.last,last.end==run.start,last.value.utf16.elementsEqual(run.value.utf16) {
                     merged[merged.count-1]=RichRun(start:last.start,end:run.end,key:key,value:run.value)
                 } else { merged.append(run) }
             }
@@ -202,6 +202,11 @@ enum RichTextCore {
         let point=startsParagraph ? caret : (caret>0 ? min(caret-1,max(0,source.length-1)) : 0)
         var values:[String:String]=[:]
         for run in runs where run.start<=point && point<run.end { values[run.key]=run.value }
+        // A persisted trailing empty paragraph has no character span of its
+        // own. After heading/bold, its normal style remains inferable on
+        // reopening even without transient active typing overrides.
+        if caret==source.length,caret>0,source.character(at:caret-1)==10,
+           values["heading"] != nil || values["bold"]=="true" {return [:]}
         return values
     }
 
@@ -262,16 +267,34 @@ enum RichTextCore {
         let blockRuns=runs.filter{paragraphKeys.contains($0.key)}
         guard !blockRuns.isEmpty else{return normalized(runs)}
         var result=runs.filter{!paragraphKeys.contains($0.key)}
+        // One sorted stream per style, advancing monotonically across lines.
+        // The previous implementation filtered/sorted every run for every
+        // paragraph and every style on each keystroke.
+        let streams=Dictionary(grouping:blockRuns,by: \.key).mapValues{$0.sorted{$0.start<$1.start}}
+        var cursors=Dictionary(uniqueKeysWithValues:streams.keys.map{($0,0)})
         var position=0
         while position<source.length {
             let paragraph=source.lineRange(for:NSRange(location:position,length:0))
             let end=NSMaxRange(paragraph)
             guard end>position else{break}
-            for key in paragraphKeys {
-                let matches=blockRuns.filter{$0.key==key && $0.start<end && $0.end>paragraph.location}
-                    .sorted{$0.start<$1.start}
-                if let chosen=matches.first {
-                    result.append(RichRun(start:paragraph.location,end:end,key:key,value:chosen.value))
+            for (key,stream) in streams {
+                var cursor=cursors[key] ?? 0
+                while cursor<stream.count && stream[cursor].end<=paragraph.location {cursor+=1}
+                cursors[key]=cursor
+                if cursor<stream.count,stream[cursor].start<end {
+                    // For a terminal LF, explicit empty-block exit clears
+                    // only the continuation separator. Preserve that durable
+                    // absence instead of rebuilding it on later text edits.
+                    let continuationKeys:Set<String>=["list","quote","callout","indent"]
+                    var blockEnd=end
+                    if end==source.length,source.character(at:end-1)==10,continuationKeys.contains(key) {
+                        var probe=cursor
+                        while probe<stream.count,stream[probe].start<end-1,stream[probe].end<=end-1 {probe+=1}
+                        if probe>=stream.count || stream[probe].start>=end || stream[probe].end<end {blockEnd=end-1}
+                    }
+                    if blockEnd>paragraph.location {
+                        result.append(RichRun(start:paragraph.location,end:blockEnd,key:key,value:stream[cursor].value))
+                    }
                 }
             }
             position=end
@@ -301,10 +324,32 @@ enum RichTextCore {
                 next=apply(next,key:key,value:value,range:NSRange(location:start,length:newEnd-start))
             }
         }
+        let source=new as NSString
+        let grouped=Dictionary(grouping:normalized(next),by: \.key)
         var aligned:[RichRun]=[]
-        for run in normalized(next) where run.start>=0 && run.end<=(new as NSString).length && run.end>run.start {
-            let range=clamped(run.range,in:new)
-            aligned=apply(aligned,key:run.key,value:run.value,range:range)
+        aligned.reserveCapacity(next.count)
+        for (key,stream) in grouped {
+            // Source ranges of one style are ordered and disjoint. Composed
+            // character expansion can overlap a neighboring range, but only
+            // at its boundary; the later range wins just as sequential apply.
+            // Build each stream once, rather than re-normalizing all spans
+            // once per span (quadratic with formatted long notes).
+            var bucket:[RichRun]=[]
+            bucket.reserveCapacity(stream.count)
+            for run in stream where run.start>=0 && run.end<=source.length && run.end>run.start {
+                let range=source.rangeOfComposedCharacterSequences(for:run.range)
+                let start=range.location,end=NSMaxRange(range)
+                guard start<end else{continue}
+                while let last=bucket.last,last.end>start {
+                    bucket.removeLast()
+                    if last.start<start {
+                        bucket.append(RichRun(start:last.start,end:start,key:key,value:last.value))
+                        break
+                    }
+                }
+                bucket.append(RichRun(start:start,end:end,key:key,value:run.value))
+            }
+            aligned.append(contentsOf:bucket)
         }
         return canonicalizeParagraphs(body:new,runs:aligned)
     }

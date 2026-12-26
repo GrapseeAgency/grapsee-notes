@@ -588,7 +588,7 @@ struct ExpandedNotesPage: View {
             HStack(spacing:12*u){symbol("doc.text",u,33).foregroundColor(gold);(text("Results",32,u,serif:true,bold:true)+text(" ("+String(count)+")",25,u));Spacer()}
             if count == 0 { text("No matching results.",24,u).foregroundColor(muted) }
             if category==0 || category==1 {
-                VStack(spacing:10*u){ForEach(Array((order==0 ? notes : notes.sorted {$0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending}).enumerated()),id:\.element.id){item in noteCard(item.element,u,item.offset)}}
+                LazyVStack(spacing:10*u){ForEach(Array((order==0 ? notes : notes.sorted {$0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending}).enumerated()),id:\.element.id){item in noteCard(item.element,u,item.offset)}}
                     .padding(.leading,ampleText ? 12*u:36*u)
                     .overlay(alignment:.leading){if !notes.isEmpty{Rectangle().fill(LinearGradient(colors:[gold.opacity(0.9),gold.opacity(0.15)],startPoint:.top,endPoint:.bottom)).frame(width:max(0.8,2*u)).padding(.vertical,8*u).offset(x:6*u).allowsHitTesting(false).accessibilityHidden(true)}}
             }
@@ -760,7 +760,7 @@ struct ExpandedNotesPage: View {
                 LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())]) {
                     ForEach(sorted) { n in gridNoteCard(n,u) }
                 }
-            } else { VStack(spacing:9*u){ForEach(Array(sorted.enumerated()),id:\.element.id){item in noteCard(item.element,u,item.offset)}}.padding(.horizontal,ampleText ? 0:-20*u) }
+            } else { LazyVStack(spacing:9*u){ForEach(Array(sorted.enumerated()),id:\.element.id){item in noteCard(item.element,u,item.offset)}}.padding(.horizontal,ampleText ? 0:-20*u) }
             if filtered.isEmpty {text("No notes match this collection yet.",23,u).foregroundColor(muted)}
             }
         }
@@ -830,16 +830,16 @@ struct ExpandedNotesPage: View {
             else {favoriteFilters(u)}
             if category==0 || category==1 {
                 countHeading("Pinned Notes","pin.fill",pinned.count,u)
-                VStack(spacing:8*u){ForEach(Array(pinned.enumerated()),id:\.element.id){item in noteCard(item.element,u,item.offset,context:"pinned")}}.padding(.horizontal,ampleText ? 0:-18*u)
+                LazyVStack(spacing:8*u){ForEach(Array(pinned.enumerated()),id:\.element.id){item in noteCard(item.element,u,item.offset,context:"pinned")}}.padding(.horizontal,ampleText ? 0:-18*u)
                 if pinned.isEmpty {text("No pinned notes",24,u).foregroundColor(muted)}
             }
             if category != 3 {
                 countHeading("Favorite Notes","star",visibleFavorites.count,u)
-                VStack(spacing:8*u){ForEach(Array(visibleFavorites.enumerated()),id:\.element.id){item in noteCard(item.element,u,item.offset,context:"favorites")}}.padding(.horizontal,ampleText ? 0:-18*u)
+                LazyVStack(spacing:8*u){ForEach(Array(visibleFavorites.enumerated()),id:\.element.id){item in noteCard(item.element,u,item.offset,context:"favorites")}}.padding(.horizontal,ampleText ? 0:-18*u)
                 if visibleFavorites.isEmpty {text(category==2 ? "No favorite notes" : "No additional favorite notes",24,u).foregroundColor(muted)}
             } else {
                 countHeading("All Saved Notes","star",union.count,u)
-                VStack(spacing:8*u){ForEach(Array(union.enumerated()),id:\.element.id){item in noteCard(item.element,u,item.offset,context:nil)}}.padding(.horizontal,ampleText ? 0:-18*u)
+                LazyVStack(spacing:8*u){ForEach(Array(union.enumerated()),id:\.element.id){item in noteCard(item.element,u,item.offset,context:nil)}}.padding(.horizontal,ampleText ? 0:-18*u)
                 if union.isEmpty {text("No pinned or favorite notes",24,u).foregroundColor(muted)}
             }
         }
@@ -916,7 +916,7 @@ struct ExpandedNotesPage: View {
                     text(String(noteWordCount(note))+" words",22,u)
                 }.foregroundColor(muted)
                 Rectangle().fill(gold.opacity(0.5)).frame(width:90*u,height:1)
-                VStack(alignment:.leading,spacing:13*u) {
+                LazyVStack(alignment:.leading,spacing:13*u) {
                     if note.richVersion==1 {
                         ForEach(expandedRichLines(note)) { line in
                             richDocumentLine(note,line,u)
@@ -948,7 +948,7 @@ struct ExpandedNotesPage: View {
             let visible=task?.text ?? (note.kind == .checklist ? RichTextCore.checklistProseText(line.text):line.text)
             let origin=line.start+(task?.prefixUTF16 ?? (note.kind == .checklist ? RichTextCore.checklistProseOffset(line.text):0))
             let range=NSRange(location:origin,length:visible.utf16.count)
-            let runs=NotesRichDisplay.project(note.richRuns,onto:range).filter{$0.key != "list" && $0.key != "quote" && $0.key != "indent"}
+            let runs=NotesRichDisplay.project(line.runs,onto:range).filter{$0.key != "list" && $0.key != "quote" && $0.key != "indent"}
             let font=UIFont(name:"Georgia",size:16*typeMultiplier) ?? .systemFont(ofSize:16*typeMultiplier)
             let styled=NotesRichDisplay.attributed(visible,runs:runs,font:font,ink:UIColor(task?.checked==true ? muted:ink),struck:task?.checked==true)
             HStack(alignment:.top,spacing:8) {
@@ -1103,19 +1103,26 @@ private struct ExpandedRichLine: Identifiable {
     let quoted:Bool
     let codeBlock:Bool
     let callout:Bool
+    let runs:[RichRun]
 }
 private func expandedRichLines(_ note:Note)->[ExpandedRichLine] {
-    var offset=0
+    var offset=0,cursor=0
     var numbers=NotesWritingListCounter()
     let documentLength=note.body.utf16.count
+    let sorted=note.richRuns.sorted{$0.start<$1.start}
+    var active:[RichRun]=[]
     return note.body.components(separatedBy:"\n").enumerated().map { index,line in
-        let end=offset+line.utf16.count
-        let block=note.richRuns.filter{$0.start < min(end+1,documentLength) && $0.end>offset}
+        let end=offset+line.utf16.count,limit=min(end+1,documentLength)
+        active.removeAll{$0.end<=offset}
+        while cursor<sorted.count && sorted[cursor].start<limit {
+            if sorted[cursor].end>offset{active.append(sorted[cursor])};cursor+=1
+        }
+        let block=offset<limit ? active : []
         let list=block.first(where:{$0.key=="list"})?.value
         let indent=min(4,max(0,Int(block.first(where:{$0.key=="indent"})?.value ?? "0") ?? 0))
         let quoted=block.contains{$0.key=="quote"&&$0.value=="true"}
         let number=numbers.next(kind:(list=="numbered"||list=="ordered") ? "numbered":nil,level:indent)
-        let result=ExpandedRichLine(id:index,start:offset,text:line,list:list,number:number,indent:indent,heading:block.contains{$0.key=="heading"},quoted:quoted,codeBlock:block.contains{$0.key=="code-block"&&$0.value=="true"},callout:block.contains{$0.key=="callout"&&$0.value=="true"})
+        let result=ExpandedRichLine(id:index,start:offset,text:line,list:list,number:number,indent:indent,heading:block.contains{$0.key=="heading"},quoted:quoted,codeBlock:block.contains{$0.key=="code-block"&&$0.value=="true"},callout:block.contains{$0.key=="callout"&&$0.value=="true"},runs:block)
         offset=end+1
         return result
     }

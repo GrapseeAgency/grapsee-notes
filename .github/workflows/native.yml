@@ -314,7 +314,7 @@ jobs:
             local theme="$1" night="$2" method status log
             local folder="$EVIDENCE/$theme/editor-audit"
             mkdir -p "$folder"
-            for method in nativeRepeatedTextSelectionAndWritingViewport nativeChecklistIntroductionBlankTaskRemovalAndFocusContinuation nativeStructuralSlashUndoAndRealListCalloutContinuation nativeLinkPromptIndentAndCodeBlockPersistActualFormatting nativeCaretHeightContractsExpandsAndRepeats; do
+            for method in nativeCategorizedPreviewsApplyActualSelectedText nativeHeadingBoldReturnAndChecklistExitBecomeNormalProse nativeLongDocumentTypingAndNavigationResponsiveness nativeRepeatedTextSelectionAndWritingViewport nativeChecklistIntroductionBlankTaskRemovalAndFocusContinuation nativeStructuralSlashUndoAndRealListCalloutContinuation nativeLinkPromptIndentAndCodeBlockPersistActualFormatting nativeCaretHeightContractsExpandsAndRepeats; do
               log="$folder/$method.txt"
               if ! ensure_device || ! configure_viewport 720x1604 280 || ! configure_night "$night" ||
                  ! timeout 20 adb shell pm clear com.grapsee.notes; then
@@ -329,10 +329,31 @@ jobs:
                 timeout 10 adb shell settings get global animator_duration_scale > "$folder/animator-duration-scale.txt" || entry_failed=1
               fi
               status=0
-              timeout 180 adb shell am instrument -w -e class "com.grapsee.notes.ExpandedNotesJourneyTest#$method" com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$log" || status=$?
+              local test_class=com.grapsee.notes.ExpandedNotesJourneyTest
+              local limit=180
+              if [ "$method" = nativeCategorizedPreviewsApplyActualSelectedText ]; then test_class=com.grapsee.notes.WriterPaletteJourneyTest; fi
+              if [ "$method" = nativeLongDocumentTypingAndNavigationResponsiveness ]; then limit=240; fi
+              timeout "$limit" adb shell am instrument -w -e class "$test_class#$method" com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$log" || status=$?
               if [ "$status" -ne 0 ] || ! grep -F 'OK (1 test)' "$log"; then
                 entry_failed=1
                 diagnostic_window "$folder/$method-failed"
+                # Preserve live synthetic draft diagnostics authored before
+                # instrumentation teardown, when the app is still in front.
+                timeout 15 adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/native-draft-timeout.txt "$folder/$method-draft-timeout.txt" >/dev/null 2>&1 || true
+              fi
+              if [ "$method" = nativeCategorizedPreviewsApplyActualSelectedText ]; then
+                for suffix in png txt; do timeout 20 adb pull "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/native-writer-palette.$suffix" "$folder/native-writer-palette.$suffix" || entry_failed=1; done
+              fi
+              if [ "$method" = nativeLongDocumentTypingAndNavigationResponsiveness ]; then
+                for file in native-typing-framestats.txt native-typing-interaction-times.txt; do
+                  timeout 20 adb pull "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/$file" "$folder/$file" || entry_failed=1
+                done
+                # Actual app framestats from the test while the native writing
+                # field is alive. Descriptive latency, not a physical FPS claim.
+                budget="$(sed -n 's/^frame_budget_ms=//p' "$folder/native-typing-interaction-times.txt" 2>/dev/null | head -1 || true)"
+                if [ -n "$budget" ]; then
+                  python3 tools/check-native-responsiveness.py --framestats "$folder/native-typing-framestats.txt" --budget-ms "$budget" >"$folder/native-typing-frame-summary.json" || entry_failed=1
+                else entry_failed=1; fi
               fi
               if [ "$method" = nativeStructuralSlashUndoAndRealListCalloutContinuation ]; then
                 timeout 20 adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/native-callout-writing.png "$folder/native-callout-writing.png" || entry_failed=1
@@ -386,12 +407,27 @@ jobs:
           import hashlib,json,os,pathlib,struct,sys
           root=pathlib.Path(os.environ["RUNNER_TEMP"])/"notes-android-evidence"
           apk=pathlib.Path("android/app/build/outputs/apk/debug/app-debug.apk")
-          result={"commit":os.environ["GITHUB_SHA"],"run":os.environ["GITHUB_RUN_ID"],"apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(),"audits":[]}
+          result={"commit":os.environ["GITHUB_SHA"],"run":os.environ["GITHUB_RUN_ID"],"apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(),"contract_version":2,"audits":[]}
           for theme in ("light","dark"):
               folder=root/theme/"editor-audit"
-              for method in ("nativeRepeatedTextSelectionAndWritingViewport","nativeChecklistIntroductionBlankTaskRemovalAndFocusContinuation","nativeStructuralSlashUndoAndRealListCalloutContinuation","nativeLinkPromptIndentAndCodeBlockPersistActualFormatting","nativeCaretHeightContractsExpandsAndRepeats"):
+              for method in ("nativeCategorizedPreviewsApplyActualSelectedText","nativeHeadingBoldReturnAndChecklistExitBecomeNormalProse","nativeLongDocumentTypingAndNavigationResponsiveness","nativeRepeatedTextSelectionAndWritingViewport","nativeChecklistIntroductionBlankTaskRemovalAndFocusContinuation","nativeStructuralSlashUndoAndRealListCalloutContinuation","nativeLinkPromptIndentAndCodeBlockPersistActualFormatting","nativeCaretHeightContractsExpandsAndRepeats"):
                   log=folder/(method+".txt")
                   row={"theme":theme,"test":method,"test_passed":log.exists() and "OK (1 test)" in log.read_text()}
+                  if method=="nativeCategorizedPreviewsApplyActualSelectedText":
+                      frame=folder/"native-writer-palette.png"; hierarchy=folder/"native-writer-palette.txt"
+                      if frame.is_file() and hierarchy.is_file():
+                          b=frame.read_bytes()
+                          if b[:8]==b"\x89PNG\r\n\x1a\n" and len(b)>=24:
+                              w,h=struct.unpack(">II",b[16:24])
+                              if w>0 and h>0:row["palette_frame"]={"sha256":hashlib.sha256(b).hexdigest(),"width":w,"height":h,"hierarchy_sha256":hashlib.sha256(hierarchy.read_bytes()).hexdigest()}
+                  if method=="nativeLongDocumentTypingAndNavigationResponsiveness":
+                      timings=folder/"native-typing-interaction-times.txt"; frames=folder/"native-typing-framestats.txt"; summary=folder/"native-typing-frame-summary.json"
+                      if timings.is_file() and frames.is_file() and summary.is_file():
+                          stats=json.loads(summary.read_text())
+                          row["actual_typing_passed"]="passed=true" in timings.read_text().splitlines()
+                          row["typing_timings_sha256"]=hashlib.sha256(timings.read_bytes()).hexdigest()
+                          row["frame_stats_sha256"]=hashlib.sha256(frames.read_bytes()).hexdigest()
+                          row["actual_frame_latency_samples"]=stats.get("frame_latency_samples",[])
                   if method=="nativeStructuralSlashUndoAndRealListCalloutContinuation":
                       frame=folder/"native-callout-writing.png"
                       if frame.exists():
@@ -413,7 +449,7 @@ jobs:
                       row["actual_field_crops"]=frames
                   result["audits"].append(row)
           (root/"native-editor-audit-receipt.json").write_text(json.dumps(result,indent=2)+"\n")
-          sys.exit(0 if all(x["test_passed"] and (x.get("sampled_rendered_height_passed",True)) and (len(x.get("actual_field_crops",[None]*5))>=5) and (x["test"]!="nativeStructuralSlashUndoAndRealListCalloutContinuation" or "callout_frame" in x) for x in result["audits"]) else 1)
+          sys.exit(0 if all(x["test_passed"] and (x.get("sampled_rendered_height_passed",True)) and (len(x.get("actual_field_crops",[None]*5))>=5) and (x["test"]!="nativeStructuralSlashUndoAndRealListCalloutContinuation" or "callout_frame" in x) and (x["test"]!="nativeCategorizedPreviewsApplyActualSelectedText" or "palette_frame" in x) and (x["test"]!="nativeLongDocumentTypingAndNavigationResponsiveness" or (x.get("actual_typing_passed") and x.get("actual_frame_latency_samples"))) for x in result["audits"]) else 1)
           PY_ANDROID_EDITOR_AUDIT
           ensure_device || { echo 'Native evidence incomplete: ADB transport unavailable'; exit 1; }
           adb shell wm size 720x1604
@@ -610,7 +646,7 @@ jobs:
             fi
             # Each route starts with an empty app sandbox, not records left
             # by another XCTest case. Keep separate named route receipts.
-            for entry in editor:testEntry08Editor checklist:testEntry09Checklist checklist-description:testChecklistContextualDescriptionAndSlash live-checklist:testLiveChecklistEntrySurvivesDirectSaveDraftAndHandoff link-block:testNativeLinkPromptIndentAndCodeBlockPersistActualFormatting callout:testNativeCalloutContinuationAndSafeExit search:testEntry01Search tags:testEntry02Tags collection:testEntry03Collection favorites:testEntry04Favorites detail:testEntry05Detail create-folder:testEntry06CreateFolder more:testEntry07More; do
+            for entry in editor:testEntry08Editor checklist:testEntry09Checklist writer-palette:testNativeWriterGroupedPreviewSearchAndNormalEnter mixed-checklist:testNativeChecklistReturnCreatesTaskThenOrderedProse typing-stress:testNativeLongDocumentTypingNavigationResponsiveness checklist-description:testChecklistContextualDescriptionAndSlash live-checklist:testLiveChecklistEntrySurvivesDirectSaveDraftAndHandoff link-block:testNativeLinkPromptIndentAndCodeBlockPersistActualFormatting callout:testNativeCalloutContinuationAndSafeExit search:testEntry01Search tags:testEntry02Tags collection:testEntry03Collection favorites:testEntry04Favorites detail:testEntry05Detail create-folder:testEntry06CreateFolder more:testEntry07More; do
               page="${entry%%:*}"
               method="${entry#*:}"
               xcrun simctl uninstall "$UDID" com.grapsee.notes || true
@@ -655,15 +691,16 @@ jobs:
                           row["motion_measurements_sha256"]=hashlib.sha256(measured.read_bytes()).hexdigest()
                       row["motion_frame_count"]=sum(1 for a in attachments if a.get("suggestedHumanReadableName","").startswith("notes-caret-body-frame-") and (folder/a["exportedFileName"]).is_file())
                   result["routes"].append(row)
-              for route,method in (("checklist-description","testChecklistContextualDescriptionAndSlash"),("live-checklist","testLiveChecklistEntrySurvivesDirectSaveDraftAndHandoff"),("link-block","testNativeLinkPromptIndentAndCodeBlockPersistActualFormatting"),("callout","testNativeCalloutContinuationAndSafeExit")):
+              for route,method in (("writer-palette","testNativeWriterGroupedPreviewSearchAndNormalEnter"),("mixed-checklist","testNativeChecklistReturnCreatesTaskThenOrderedProse"),("typing-stress","testNativeLongDocumentTypingNavigationResponsiveness"),("checklist-description","testChecklistContextualDescriptionAndSlash"),("live-checklist","testLiveChecklistEntrySurvivesDirectSaveDraftAndHandoff"),("link-block","testNativeLinkPromptIndentAndCodeBlockPersistActualFormatting"),("callout","testNativeCalloutContinuationAndSafeExit")):
                   audit_folder=theme_folder/route
                   status=audit_folder/"status.txt"
                   entry={"theme":theme,"test":method,"test_passed":status.exists() and status.read_text().strip()=="0"}
-                  if route in ("callout","live-checklist"):
+                  if route in ("callout","live-checklist","writer-palette","mixed-checklist","typing-stress"):
                       audit_manifest=audit_folder/"manifest.json"
                       exported=[a for group in (json.loads(audit_manifest.read_text()) if audit_manifest.exists() else []) for a in group.get("attachments",[])]
                       base="notes-entry-"+route
-                      for name,suffix,key in ((base,".png","frame"),(base+"-hierarchy",".txt","hierarchy")):
+                      evidence_names=(("notes-native-typing-interaction-times",".txt","timing"),) if route=="typing-stress" else ((base,".png","frame"),(base+"-hierarchy",".txt","hierarchy"))
+                      for name,suffix,key in evidence_names:
                           matches=[audit_folder/a["exportedFileName"] for a in exported if a.get("suggestedHumanReadableName","").startswith(name+"_") and a.get("exportedFileName","").endswith(suffix)]
                           if len(matches)==1 and matches[0].is_file():
                               entry[key+"_sha256"]=hashlib.sha256(matches[0].read_bytes()).hexdigest()
@@ -671,7 +708,7 @@ jobs:
               for f in sorted(theme_folder.rglob("*")):
                   if f.is_file():result["files"].append({"theme":theme,"path":str(f.relative_to(root)),"sha256":hashlib.sha256(f.read_bytes()).hexdigest()})
           (root/"entry-capture-receipt.json").write_text(json.dumps(result,indent=2)+"\n")
-          sys.exit(0 if all(row["captured"] and row["test_passed"] and row.get("sampled_rendered_height_passed",True) and row.get("motion_frame_count",24)>=24 for row in result["routes"]) and all(row["test_passed"] and (row["test"] not in ("testNativeCalloutContinuationAndSafeExit","testLiveChecklistEntrySurvivesDirectSaveDraftAndHandoff") or ("frame_sha256" in row and "hierarchy_sha256" in row)) for row in result["editor_audits"]) else 1)
+          sys.exit(0 if all(row["captured"] and row["test_passed"] and row.get("sampled_rendered_height_passed",True) and row.get("motion_frame_count",24)>=24 for row in result["routes"]) and all(row["test_passed"] and (row["test"]!="testNativeLongDocumentTypingNavigationResponsiveness" or "timing_sha256" in row) and (row["test"] not in ("testNativeCalloutContinuationAndSafeExit","testLiveChecklistEntrySurvivesDirectSaveDraftAndHandoff","testNativeWriterGroupedPreviewSearchAndNormalEnter","testNativeChecklistReturnCreatesTaskThenOrderedProse") or ("frame_sha256" in row and "hierarchy_sha256" in row)) for row in result["editor_audits"]) else 1)
           PY_IOS_ENTRY_RECEIPT
           for theme in light dark; do
             UDID="$(xcrun simctl create "Notes disposable $theme" "$DEVICE_TYPE" "$RUNTIME")"

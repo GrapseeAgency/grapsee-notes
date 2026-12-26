@@ -31,12 +31,15 @@ class ExpandedNotesJourneyTest {
         val element=screen.onNodeWithTag(tag)
         if(runCatching {element.assertIsDisplayed()}.isFailure)element.performScrollTo()
         element.performTouchInput { click() }
+        if(tag=="search-submit"||tag.startsWith("search-filter-"))waitTag("search-results-ready")
+        if(tag=="collection-filter"||tag=="collection-grid"||tag=="collection-list")waitTag("collection-results-ready")
     }
     private fun text(tag:String,value:String) {
         waitTag(tag)
         val element=screen.onNodeWithTag(tag)
         if(runCatching {element.assertIsDisplayed()}.isFailure)element.performScrollTo()
         element.performTextInput(value)
+        if(tag=="collection-filter-input")waitTag("collection-results-ready")
     }
     private fun command(id:String){
         tap("editor-insert");text("editor-command-query",id);tap("editor-command-"+id)
@@ -49,6 +52,15 @@ class ExpandedNotesJourneyTest {
     }
     private fun tapText(value:String) {
         val row=hasText(value) and hasClickAction() and !hasSetTextAction()
+        if(screen.onAllNodes(row).fetchSemanticsNodes().isEmpty()){
+            // Lazy cards deliberately do not exist in semantics until visible.
+            // Use the actual native collection/search/favorites scroll action,
+            // never bypass navigation with a model mutation or fake fixture.
+            val lazy=(hasTestTag("expanded-search") or hasTestTag("expanded-collection") or hasTestTag("expanded-favorites")) and
+                SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.ScrollToIndex)
+            val candidates=screen.onAllNodes(lazy).fetchSemanticsNodes()
+            if(candidates.size==1)runCatching{screen.onNode(lazy).performScrollToNode(row)}
+        }
         screen.waitUntil(20_000){screen.onAllNodes(row).fetchSemanticsNodes().size==1}
         val element=screen.onNode(row)
         if(runCatching {element.assertIsDisplayed()}.isFailure)element.performScrollTo()
@@ -278,7 +290,11 @@ class ExpandedNotesJourneyTest {
         for(heading in listOf("Overview","Key Focus","Current Progress")){
             val start=prose.indexOf(heading);select(start,start+heading.length);command("heading-2")
         }
-        select(prose.indexOf("Analyse existing"),prose.indexOf("\nCurrent Progress"));command("bullet")
+        val bulletStart=prose.indexOf("Analyse existing");val bulletEnd=prose.indexOf("\nCurrent Progress")
+        select(bulletStart,bulletEnd);command("bullet")
+        // The old receipt showed only the final bullet despite four selected
+        // lines. Require the actual style to cover all selected paragraphs.
+        awaitDraft{d->(bulletStart until bulletEnd).all{pos->d.runs.any{it.key=="list"&&it.value=="bullet"&&pos in it.start until it.end}}}
         command("insert-checklist");waitTag("checklist-editor")
         val tasks=listOf("Resource collection and initial cleaning.","Bilingual dictionary integration.","Translation pipeline refinement.","Evaluation on representative test sets.")
         tasks.forEach{newTask(it)}
@@ -405,13 +421,28 @@ class ExpandedNotesJourneyTest {
     }
 
     private fun awaitDraft(check:(Draft)->Boolean) {
-        screen.waitUntil(15_000) {
-            var ready=false
-            screen.activityRule.scenario.onActivity { activity->
-                val model=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
-                ready=!model.busy&&model.draft?.let(check)==true
+        try{
+            screen.waitUntil(15_000) {
+                var ready=false
+                screen.activityRule.scenario.onActivity { activity->
+                    val model=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                    ready=!model.busy&&model.draft?.let(check)==true
+                }
+                ready
             }
-            ready
+        }catch(failure:androidx.compose.ui.test.ComposeTimeoutException){
+            // Fresh synthetic test fixtures only. Capture the live draft
+            // before ActivityScenario tears down and the launcher replaces it.
+            runCatching{
+                var actual="No live draft"
+                screen.activityRule.scenario.onActivity {activity->
+                    val model=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                    actual=model.draft?.let{d->"busy="+model.busy+"\nbody="+d.body+"\nruns="+d.runs}?:actual
+                }
+                val dir=File(requireNotNull(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null)),"notes-evidence")
+                dir.mkdirs();File(dir,"native-draft-timeout.txt").writeText(actual)
+            }
+            throw failure
         }
     }
     private fun dismissNativeKeyboardIfShown(){
@@ -762,6 +793,10 @@ class ExpandedNotesJourneyTest {
         screen.onNodeWithTag("editor-link-apply").assertIsNotEnabled()
         tap("editor-link-cancel")
         awaitDraft{it.body==plain&&it.runs.none{r->r.key=="link"}}
+        screen.waitUntil(10_000){
+            body.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.TextSelectionRange]==androidx.compose.ui.text.TextRange(0,6)
+        }
+        body.assertIsFocused()
         body.performTextInputSelection(androidx.compose.ui.text.TextRange(0,6))
         command("link")
         text("editor-link-url","https://example.com/docs")
@@ -874,6 +909,128 @@ class ExpandedNotesJourneyTest {
         awaitPersisted{it.notes.any{n->n.title=="Block continuation audit"&&n.body=="First\nSecond\nplain"&&n.runs.any{r->r.key=="callout"}}}
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun nativeHeadingBoldReturnAndChecklistExitBecomeNormalProse(){
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("note-editor");text("editor-title","Normal paragraph audit")
+        val body=screen.onNodeWithTag("editor-body")
+        body.performTextInput("Heading")
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(0,7));command("heading-2")
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(7));body.performTextInput("\n")
+        body.performTextInput("bold words")
+        awaitDraft{d->d.body=="Heading\nbold words"&&d.runs.any{it.key=="heading"&&it.start==0}&&d.runs.none{it.key=="heading"&&it.end>8}}
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(8,18));command("bold")
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(18));body.performTextInput("\n")
+        body.performTextInput("Normal")
+        awaitDraft{d->d.body=="Heading\nbold words\nNormal"&&d.runs.any{it.key=="bold"&&it.start==8}&&d.runs.none{it.key in setOf("bold","heading")&&it.end>19}}
+        tap("editor-save")
+        awaitPersisted{it.notes.any{n->n.title=="Normal paragraph audit"&&n.body=="Heading\nbold words\nNormal"}}
+        tap("home-checklist");waitTag("checklist-editor");text("editor-title","Actual mixed checklist audit")
+        newTask("First task")
+        val first=taskIndex("First task")
+        val firstField=screen.onNodeWithTag("checklist-task-"+first)
+        firstField.performTextInputSelection(androidx.compose.ui.text.TextRange("First task".length));firstField.performTextInput("\n")
+        awaitDraft{d->draftChecklistLines(d.body).size==2&&draftChecklistLines(d.body).last().second.text.isEmpty()}
+        val second=screen.onNodeWithTag("checklist-task-"+(first+1))
+        second.assertIsFocused();second.performTextInput("Second task")
+        awaitDraft{d->draftChecklistLines(d.body).any{it.second.text=="Second task"}}
+        second.performTextInput("\n")
+        awaitDraft{d->draftChecklistLines(d.body).size==3&&draftChecklistLines(d.body).last().second.text.isEmpty()}
+        val empty=screen.onNodeWithTag("checklist-task-"+(first+2))
+        empty.assertIsFocused();empty.performTextInput("\n")
+        awaitDraft{d->draftChecklistLines(d.body).size==2&&d.body.endsWith("\n")}
+        val proseTag="checklist-paragraph-"+(first+2)
+        waitTag(proseTag)
+        screen.onNodeWithTag(proseTag).assertIsFocused()
+        // The actual empty Return is a structural transaction; Undo and Redo
+        // return to the real task/prose field, not a hidden placeholder.
+        tap("editor-undo");waitTag("checklist-task-"+(first+2))
+        screen.onNodeWithTag("checklist-task-"+(first+2)).assertIsFocused()
+        tap("editor-redo");waitTag(proseTag)
+        val prose=screen.onNodeWithTag(proseTag)
+        prose.assertIsFocused();prose.performTextInput("Bold prose")
+        prose.performTextInputSelection(androidx.compose.ui.text.TextRange(0,10));command("bold")
+        prose.performTextInputSelection(androidx.compose.ui.text.TextRange(10));prose.performTextInput("\n");prose.performTextInput("Normal prose below")
+        val expected="- [ ] First task\n- [ ] Second task\nBold prose\nNormal prose below"
+        awaitDraft{d->d.body==expected&&d.runs.any{it.key=="bold"}&&d.runs.none{r->r.key=="bold"&&r.end>expected.indexOf("Normal prose below")}}
+        tap("editor-save")
+        awaitPersisted{it.notes.any{n->n.title=="Actual mixed checklist audit"&&n.body==expected}}
+        tapText("Actual mixed checklist audit");tap("detail-edit");waitTag(proseTag)
+        screen.onNodeWithTag(proseTag).assertTextContains("Normal prose below",substring=true)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun nativeLongDocumentTypingAndNavigationResponsiveness(){
+        val instr=InstrumentationRegistry.getInstrumentation()
+        val dir=File(requireNotNull(instr.targetContext.getExternalFilesDir(null)),"notes-evidence")
+        check(dir.exists()||dir.mkdirs())
+        val ui=instr.uiAutomation
+        fun shell(command:String):String=android.os.ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(command)).bufferedReader().use{it.readText()}
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("note-editor");text("editor-title","Long native responsiveness audit")
+        val body=screen.onNodeWithTag("editor-body")
+        val fixture=(0 until 120).joinToString("\n"){"Paragraph "+it+" — real offline writing, বাংলা notes and materials for a longer research document."}
+        body.performTextInput(fixture)
+        awaitDraft{it.body==fixture}
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(0,fixture.indexOf('\n')));command("heading-2")
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(fixture.indexOf("Paragraph 50"),fixture.indexOf("Paragraph 51")-1));command("bold")
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(fixture.length))
+        screen.waitForIdle()
+        var refresh=60f
+        screen.activityRule.scenario.onActivity{activity->
+            @Suppress("DEPRECATION")
+            refresh=activity.windowManager.defaultDisplay.refreshRate.coerceAtLeast(1f)
+        }
+        shell("dumpsys gfxinfo com.grapsee.notes reset")
+        val measurements=mutableListOf<Long>();var expected=fixture
+        val typed=listOf("a","b","c"," ","ট","ে","স","্","ট"," ","x","y","z"," ","🪶"," ","n","o","t","e"," ","a","b","c")
+        val details=mutableListOf("fixture_utf16="+fixture.length,"typing_operation_count="+typed.size,
+            "refresh_rate_hz="+refresh,"frame_budget_ms="+(1000.0/refresh),"timings include actual Android instrumentation input and idle wait; not device-only keystroke latency")
+        try{
+            for((index,ch) in typed.withIndex()){
+                val start=SystemClock.elapsedRealtime()
+                body.performTextInput(ch)
+                expected+=ch
+                awaitDraft{it.body==expected};screen.waitForIdle()
+                val elapsed=SystemClock.elapsedRealtime()-start
+                measurements+=elapsed;details+="typing_operation_"+index+"_ms="+elapsed
+                check(elapsed<2500){"Native instrumented typing stalled for "+elapsed+" ms"}
+            }
+            File(dir,"native-typing-framestats.txt").writeText(shell("dumpsys gfxinfo com.grapsee.notes framestats"))
+            val ordered=measurements.sorted()
+            details+="typing_operation_p95_ms="+ordered[((ordered.size-1)*.95).toInt()]
+            dismissNativeKeyboardIfShown()
+            val start=SystemClock.elapsedRealtime()
+            tap("editor-save");awaitPersisted{it.notes.any{n->n.title=="Long native responsiveness audit"&&n.body==expected}}
+            details+="native_save_ms="+(SystemClock.elapsedRealtime()-start)
+            tapText("Long native responsiveness audit");waitTag("expanded-detail")
+            tap("tab-more");waitTag("expanded-more")
+            tap("more-search");waitTag("expanded-search")
+            text("search-input","Long native responsiveness audit");tap("search-submit");tapText("Long native responsiveness audit");waitTag("expanded-detail")
+            // The asynchronously matched lazy list must retain an actual deep
+            // result anchor when its child is popped. Create all records via
+            // the same native entry point, never a synthetic model shortcut.
+            tap("tab-notes")
+            repeat(8){addNote("Scroll restoration $it","Native result anchor fixture $it")}
+            screen.onNodeWithContentDescription("Search notes").performTouchInput{click()}
+            waitTag("expanded-search");text("search-input","Scroll restoration");tap("search-submit")
+            val rowMatch=hasText("Scroll restoration 0") and hasClickAction() and !hasSetTextAction()
+            val list=screen.onNodeWithTag("expanded-search")
+            list.performScrollToNode(rowMatch)
+            val row=screen.onNode(rowMatch);row.assertIsDisplayed()
+            val anchor=row.fetchSemanticsNode().boundsInRoot.top
+            check(screen.onAllNodesWithTag("search-input").fetchSemanticsNodes().isEmpty()||!screen.onNodeWithTag("search-input").isDisplayed()){"Fixture did not actually scroll away from the search header"}
+            row.performTouchInput{click()};waitTag("expanded-detail");tap("expanded-back");waitTag("expanded-search")
+            // Deliberately no performScrollToNode here. A visible matching
+            // row at the saved rendered position proves restored navigation.
+            screen.waitUntil(15_000){runCatching{row.isDisplayed()&&kotlin.math.abs(row.fetchSemanticsNode().boundsInRoot.top-anchor)<=8f}.getOrDefault(false)}
+            details+="restored_search_anchor_y="+row.fetchSemanticsNode().boundsInRoot.top
+            details+="passed=true"
+        }finally{
+            File(dir,"native-typing-interaction-times.txt").writeText(details.joinToString("\n"))
+        }
+    }
+
     /** Real rendered pixels over two expansion cycles, not a check that an
      * animation constant exists. Run this separately on a motion-enabled
      * emulator/device. Disabled system animations explicitly block this gate. */
@@ -891,9 +1048,31 @@ class ExpandedNotesJourneyTest {
         check(dir.exists()||dir.mkdirs())
         val receipts=mutableListOf("clock=Compose test clock; actual rendered field crops, not FPS evidence","text=$words")
         var passed=false
-        screen.mainClock.autoAdvance=false
         try{
-            field.performTextInput(words)
+            // The real device/OS IME animation was still changing the writing
+            // viewport during the first sample in both themes. Let the actual
+            // keyboard open and the field bounds settle with the normal clock.
+            field.performTouchInput{click()}
+            field.performTextInput(words.dropLast(1))
+            var lastBounds:androidx.compose.ui.geometry.Rect?=null
+            var stableSince=0L
+            screen.waitUntil(15_000){
+                val bounds=field.fetchSemanticsNode().boundsInRoot
+                var ime=false
+                screen.activityRule.scenario.onActivity{activity->
+                    ime=if(android.os.Build.VERSION.SDK_INT>=30)
+                        activity.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())==true
+                    else androidx.core.view.ViewCompat.getRootWindowInsets(activity.window.decorView)?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime())==true
+                }
+                val now=SystemClock.uptimeMillis()
+                if(!ime||bounds!=lastBounds){lastBounds=bounds;stableSince=now;false}
+                else now-stableSince>=400L
+            }
+            receipts.add("real IME visible and native viewport stable >=400 ms before sampling: $lastBounds")
+            // Final ordinary typing event resets the real caret to full
+            // height; still require exactly fixed geometry during all frames.
+            screen.mainClock.autoAdvance=false
+            field.performTextInput(words.takeLast(1))
             screen.mainClock.advanceTimeBy(32)
             screen.waitForIdle()
             val layouts=mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
@@ -903,6 +1082,7 @@ class ExpandedNotesJourneyTest {
                     android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES
             val gold=androidx.compose.ui.graphics.Color(if(dark)0xffccae68 else 0xff8c6d36)
             val anchor=field.fetchSemanticsNode().boundsInRoot
+            check(lastBounds==anchor){"The final typed character changed settled native geometry: $lastBounds to $anchor"}
             receipts.add("native editor bounds=$anchor; actual text cursor=$cursor")
             data class Stem(val height:Int,val left:Int,val right:Int,val colorError:Float){
                 val width get()=if(left<0)0 else right-left+1

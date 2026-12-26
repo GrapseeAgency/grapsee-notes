@@ -3,9 +3,11 @@ package com.grapsee.notes
 import androidx.compose.foundation.*
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.window.Dialog
@@ -143,7 +145,6 @@ private fun editorDate(value:Long)=SimpleDateFormat("MMM d, yyyy, h:mm a",Locale
         Text(label,color=if(enabled)s.ink else s.muted.copy(alpha=.65f),fontFamily=FontFamily.Serif,fontSize=16.sp)
     }
 }
-private data class WriterItem(val id:String,val label:String,val group:String,val key:String="",val value:String="")
 private data class LinkRequest(val body:String,val field:String,val selection:TextRange,val slash:SlashQuery?)
 private data class StructuralWritingEdit(val beforeBody:String,val beforeChecklist:Boolean,val beforeField:String,val beforeSelection:TextRange,
     val afterBody:String,val afterChecklist:Boolean,val afterField:String,val afterSelection:TextRange)
@@ -213,36 +214,134 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
     Box(Modifier.size(48.dp).clip(CircleShape).testTag(tag).clickable(enabled=enabled,onClick=action)
         .semantics{contentDescription=label}.alpha(if(enabled)1f else .45f),contentAlignment=Alignment.Center){content()}
 }
+/** Small, real native examples, not an image of a command menu. The text
+ * formatting and RGB shown here use the same values the actual command stores. */
+@Composable private fun WriterCommandPreview(s:EditorStyle,item:WriterItem,modifier:Modifier=Modifier){
+    val preview=writerPreview(item)
+    val mark=modifier.widthIn(min=40.dp).heightIn(min=36.dp).testTag("editor-command-preview-"+item.id)
+    val font=when(item.value){"serif"->FontFamily.Serif;"sans"->FontFamily.SansSerif;"mono"->FontFamily.Monospace;"cursive"->FontFamily.Cursive;else->FontFamily.Serif}
+    Box(mark,contentAlignment=Alignment.Center){
+        when(preview){
+            WriterPreview.Color,WriterPreview.Highlight->{
+                val sample=writerSpanColor(item.value)?:s.ink
+                val contrast=if(sample.luminance()>.43f)Color(0xff221d16)else Color(0xfffff7eb)
+                Text("Aa",Modifier.clip(RoundedCornerShape(5.dp)).background(if(preview==WriterPreview.Color)contrast else sample)
+                    .border(.7.dp,s.edge,RoundedCornerShape(5.dp)).padding(horizontal=5.dp,vertical=2.dp),
+                    color=if(preview==WriterPreview.Color)sample else contrast,fontFamily=FontFamily.Serif,fontSize=18.sp,fontWeight=FontWeight.Medium)
+            }
+            WriterPreview.Align,WriterPreview.Indent->{
+                val align=when(item.value){"center"->Alignment.CenterHorizontally;"right"->Alignment.End;else->Alignment.Start}
+                Column(Modifier.width(37.dp).padding(start=if(preview==WriterPreview.Indent)((item.value.toIntOrNull()?:0)*4).dp else 0.dp),
+                    horizontalAlignment=align,verticalArrangement=Arrangement.spacedBy(4.dp)){
+                    for(n in listOf(1f,.72f,.88f))Box(Modifier.fillMaxWidth(if(item.value=="justify")1f else n).height(2.dp).background(s.gold,RoundedCornerShape(1.dp)))
+                }
+            }
+            WriterPreview.Bullet,WriterPreview.Numbered,WriterPreview.Checklist->Text(
+                when(preview){WriterPreview.Numbered->"1. Aa";WriterPreview.Checklist->"☐ Aa";else->"• Aa"},
+                color=s.gold,fontSize=15.sp,fontFamily=FontFamily.Serif)
+            WriterPreview.Quote->Row(verticalAlignment=Alignment.CenterVertically){
+                Box(Modifier.width(2.dp).height(26.dp).background(s.gold))
+                Text(" Aa",color=s.ink,fontStyle=FontStyle.Italic,fontSize=16.sp,fontFamily=FontFamily.Serif)
+            }
+            WriterPreview.CodeBlock,WriterPreview.InlineCode->Text("Aa",Modifier.clip(RoundedCornerShape(5.dp))
+                .background(writerCodeBlockColor).padding(horizontal=4.dp,vertical=if(preview==WriterPreview.CodeBlock)6.dp else 2.dp),
+                color=s.ink,fontFamily=FontFamily.Monospace,fontSize=16.sp)
+            WriterPreview.Callout->Box(Modifier.width(42.dp).height(30.dp).clip(RoundedCornerShape(5.dp))
+                .background(writerCalloutColor).border(.7.dp,s.gold,RoundedCornerShape(5.dp)),contentAlignment=Alignment.Center){
+                EditorIcon(s,ExpandedGlyph.Callout,Modifier.size(18.dp),s.gold)
+            }
+            WriterPreview.File,WriterPreview.Image,WriterPreview.Scan,WriterPreview.Paragraph->EditorIcon(s,
+                when(preview){WriterPreview.File->ExpandedGlyph.Paperclip;WriterPreview.Image->ExpandedGlyph.ImageIcon;WriterPreview.Scan->ExpandedGlyph.Scan;else->ExpandedGlyph.Note},
+                Modifier.size(23.dp),s.gold)
+            WriterPreview.Voice->Canvas(Modifier.size(24.dp)){
+                val sw=1.7.dp.toPx();val w=size.width;val h=size.height
+                val stroke=Stroke(sw)
+                drawRoundRect(s.gold,Offset(w*.34f,h*.06f),androidx.compose.ui.geometry.Size(w*.32f,h*.56f),androidx.compose.ui.geometry.CornerRadius(w*.16f),style=stroke)
+                drawArc(s.gold,0f,180f,false,Offset(w*.19f,h*.29f),androidx.compose.ui.geometry.Size(w*.62f,h*.57f),style=stroke)
+                drawLine(s.gold,Offset(w*.5f,h*.86f),Offset(w*.5f,h*.98f),sw)
+                drawLine(s.gold,Offset(w*.34f,h*.98f),Offset(w*.66f,h*.98f),sw)
+            }
+            WriterPreview.Link->Text(if(item.id=="remove-link")"Unlink" else "Link",color=s.gold,
+                textDecoration=if(item.id=="remove-link")TextDecoration.LineThrough else TextDecoration.Underline,fontSize=14.sp)
+            WriterPreview.Reset->Text(if(item.key=="indent")"↤" else "Aa",color=s.ink,fontSize=20.sp,fontFamily=FontFamily.Serif)
+            else->{
+                val heading=item.value.toIntOrNull()?.coerceIn(1,6)?:1
+                val size=when(preview){
+                    WriterPreview.Size->(item.value.toIntOrNull()?:16).sp
+                    WriterPreview.Heading->(18f*listOf(1.8f,1.58f,1.4f,1.28f,1.16f,1.08f)[heading-1]).sp
+                    else->20.sp
+                }
+                Text(if(preview==WriterPreview.Size)"A" else if(preview==WriterPreview.Heading)"H$heading" else "Aa",
+                    color=s.ink,fontFamily=if(preview==WriterPreview.Font)font else FontFamily.Serif,fontSize=size,
+                    fontWeight=if(preview in setOf(WriterPreview.Bold,WriterPreview.Heading))FontWeight.Bold else FontWeight.Normal,
+                    fontStyle=if(preview==WriterPreview.Italic)FontStyle.Italic else FontStyle.Normal,
+                    textDecoration=when(preview){WriterPreview.Underline->TextDecoration.Underline;WriterPreview.Strike->TextDecoration.LineThrough;else->null},
+                    maxLines=1)
+            }
+        }
+    }
+}
+
 @Composable private fun WriterPalette(s:EditorStyle,items:List<WriterItem>,typed:String?,query:String,change:(String)->Unit,onClose:()->Unit,choose:(WriterItem)->Unit,highlighted:Int,modifier:Modifier=Modifier){
     val q=typed?:query
-    var group by remember(typed==null){mutableStateOf(if(typed==null)"Insert" else "")}
-    val groups=remember(items){(listOf("Insert")+items.map{it.group}).distinct()}
-    val matches=remember(items,q,group){val bits=q.trim().lowercase().split(Regex("\\s+")).filter{it.isNotEmpty()};items.filter{(q.isNotBlank()||group.isEmpty()||group==it.group)&&bits.all{word->it.label.contains(word,true)||it.id.contains(word,true)||it.group.contains(word,true)}}}
-    val state=rememberLazyListState()
-    LaunchedEffect(highlighted,q,group){if(matches.isNotEmpty())state.scrollToItem(highlighted.coerceIn(0,matches.lastIndex))}
+    val sections=remember(items,q){writerPaletteSections(items,q)}
+    val flattened=remember(sections){sections.flatMap{it.items}}
+    val indices=remember(flattened){flattened.mapIndexed{ix,item->item.id to ix}.toMap()}
+    // Search starts a new list instead of issuing a scroll request on every
+    // keystroke. Only hardware focus navigation may scroll a hidden tile.
+    val state=remember(q){LazyGridState()}
+    var previousHighlight by remember(state){mutableIntStateOf(0)}
+    LaunchedEffect(highlighted,state){
+        val moved=previousHighlight!=highlighted
+        previousHighlight=highlighted
+        if(typed!=null&&moved&&flattened.isNotEmpty()){
+            val item=flattened[highlighted.coerceIn(0,flattened.lastIndex)]
+            if(!state.layoutInfo.visibleItemsInfo.any{it.key==item.id}){
+                var gridIndex=0
+                for(section in sections){
+                    gridIndex++
+                    val at=section.items.indexOfFirst{it.id==item.id}
+                    if(at>=0){state.scrollToItem(gridIndex+at);break}
+                    gridIndex+=section.items.size
+                }
+            }
+        }
+    }
     val shape=RoundedCornerShape(17.dp)
     Column(modifier.fillMaxWidth().shadow(6.dp,shape).clip(shape).background(s.panel).border(1.dp,s.edge,shape).padding(8.dp).testTag("editor-command-menu")){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             if(typed==null){
-                BasicTextField(query,change,modifier=Modifier.weight(1f).heightIn(min=40.dp).padding(horizontal=8.dp,vertical=8.dp).testTag("editor-command-query")
-                    .semantics{contentDescription="Search commands"},singleLine=true,textStyle=TextStyle(color=s.ink,fontSize=16.sp),
-                    cursorBrush=SolidColor(s.gold),decorationBox={inner->Box{if(query.isEmpty())Text("Search formatting and inserts",color=s.muted,fontSize=15.sp);inner()}})
+                EditorIcon(s,ExpandedGlyph.Search,Modifier.padding(horizontal=4.dp).size(19.dp),s.muted)
+                BasicTextField(query,change,modifier=Modifier.weight(1f).heightIn(min=48.dp).padding(horizontal=5.dp,vertical=10.dp).testTag("editor-command-query")
+                    .semantics{contentDescription="Search commands, for example heading, bold or blue"},singleLine=true,textStyle=TextStyle(color=s.ink,fontSize=15.sp),
+                    cursorBrush=SolidColor(s.gold),decorationBox={inner->Box{if(query.isEmpty())Text("Search: heading, bold, blue…",color=s.muted,fontSize=14.sp,maxLines=1);inner()}})
             }else Text(if(q.isEmpty())"Slash commands" else "/$q",modifier=Modifier.weight(1f).padding(horizontal=8.dp),color=s.ink,fontSize=15.sp,fontWeight=FontWeight.SemiBold)
             ActionChip(s,"Close commands","editor-command-close",action=onClose){Text("×",fontSize=23.sp,color=s.muted)}
         }
-        if(typed==null&&q.isBlank())Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
-            (listOf("")+groups).forEach{g->Box(Modifier.heightIn(min=48.dp).clip(RoundedCornerShape(12.dp)).background(if(g==group)s.gold.copy(alpha=.19f)else Color.Transparent)
-                .clickable{group=g}.semantics{this.selected=g==group}.padding(horizontal=10.dp,vertical=8.dp)){Text(g.ifEmpty{"All"},fontSize=13.sp,color=s.ink)}}
-        }
-        if(matches.isEmpty())Text("No matching commands",Modifier.padding(12.dp),color=s.muted)
-        LazyColumn(Modifier.fillMaxWidth().weight(1f,fill=false),state=state){
-            itemsIndexed(matches,key={_,item->item.id}){ix,item->
-                Row(Modifier.fillMaxWidth().heightIn(min=48.dp).background(if(typed!=null&&ix==highlighted)s.gold.copy(alpha=.13f)else Color.Transparent).testTag("editor-command-"+item.id).clickable{choose(item)}.padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-                    val swatch=if(item.key=="color"||item.key=="highlight")writerSpanColor(item.value)else null
-                    if(swatch!=null)Box(Modifier.size(20.dp).clip(CircleShape).background(swatch).border(.8.dp,s.edge,CircleShape))
-                    else Text(when(item.id){"bold"->"B";"italic"->"I";"underline"->"U";"strike"->"S";"quote"->"❝";"code"->"‹›";"bullet"->"•";"numbered"->"1.";else->if(item.group=="Insert")"+" else "Aa"},Modifier.width(28.dp),color=s.gold,fontFamily=FontFamily.Serif,fontWeight=FontWeight.SemiBold,fontSize=17.sp)
-                    Spacer(Modifier.width(8.dp));Text(item.label,Modifier.weight(1f),color=s.ink,fontSize=15.sp)
-                    if(q.isNotBlank())Text(item.group,color=s.muted,fontSize=11.sp)
+        if(flattened.isEmpty())Text("No matching commands",Modifier.padding(12.dp),color=s.muted)
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f,fill=false)){
+            val columns=writerPaletteColumns(maxWidth.value,LocalDensity.current.fontScale)
+            LazyVerticalGrid(columns=GridCells.Fixed(columns),state=state,modifier=Modifier.fillMaxWidth().testTag("editor-command-grid"),
+                horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                sections.forEach{section->
+                    item(key="section:"+section.title,span={GridItemSpan(maxLineSpan)}){
+                        Text(section.title,Modifier.fillMaxWidth().padding(top=6.dp,bottom=2.dp,start=3.dp).testTag("editor-command-section-"+section.title),
+                            color=s.muted,fontSize=12.sp,fontWeight=FontWeight.Medium)
+                    }
+                    items(count=section.items.size,key={section.items[it].id}){ix->
+                        val item=section.items[ix]
+                        val active=typed!=null&&indices[item.id]==highlighted
+                        val tile=RoundedCornerShape(9.dp)
+                        Row(Modifier.fillMaxWidth().heightIn(min=52.dp).clip(tile)
+                            .background(if(active)s.gold.copy(alpha=.20f)else s.bg.copy(alpha=if(s.dark).6f else .74f))
+                            .border(.7.dp,if(active)s.gold else s.edge.copy(alpha=.48f),tile)
+                            .testTag("editor-command-"+item.id).clickable{choose(item)}.semantics{selected=active}
+                            .padding(horizontal=7.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
+                            WriterCommandPreview(s,item)
+                            Spacer(Modifier.width(5.dp))
+                            Text(item.label,Modifier.weight(1f),color=s.ink,fontSize=13.sp,lineHeight=17.sp)
+                        }
+                    }
                 }
             }
         }
@@ -253,12 +352,15 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
     val dark=isSystemInDarkTheme()
     val focus=LocalFocusManager.current
     val keyboard=LocalSoftwareKeyboardController.current
-    val dismissIme={focus.clearFocus();keyboard?.hide();Unit}
+    val dismissIme={focus.clearFocus(force=true);keyboard?.hide();Unit}
     var dialog by rememberSaveable(d.draftId){mutableStateOf("")}
     var selected by remember(d.draftId){mutableStateOf<WriterSelection?>(null)}
     var restore by remember(d.draftId){mutableStateOf<RestoreWriterSelection?>(null)}
     var generation by remember(d.draftId){mutableIntStateOf(0)}
     var palette by remember(d.draftId){mutableStateOf(false)}
+    // The palette search field is a different native focus target; never let
+    // a focus-induced selection collapse retarget a real formatting action.
+    var manualTarget by remember(d.draftId){mutableStateOf<LinkRequest?>(null)}
     var query by remember(d.draftId){mutableStateOf("")}
     var slash by remember(d.draftId){mutableStateOf<SlashQuery?>(null)}
     var slashField by remember(d.draftId){mutableStateOf<String?>(null)}
@@ -268,11 +370,24 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
     var linkError by remember(d.draftId){mutableStateOf<String?>(null)}
     var bodyLayoutHeight by remember(d.draftId){mutableIntStateOf(0)}
     val structuralEdits=remember(d.draftId){mutableStateListOf<StructuralWritingEdit>()}
-    fun closePalette(){palette=false;slash=null;slashField=null;query=""}
+    fun closePalette(){palette=false;manualTarget=null;slash=null;slashField=null;query=""}
     fun restoreTarget(id:String,range:TextRange,showIme:Boolean=false){
         generation+=1;restore=RestoreWriterSelection(id,range,generation,showIme)
     }
+    fun dismissPalette(){
+        val captured=manualTarget;closePalette()
+        val live=m.draft
+        if(captured!=null&&live!=null&&live.body==captured.body&&fieldTarget(live,captured.field)!=null){
+            restoreTarget(captured.field,captured.selection)
+        }
+    }
+    fun departEditor(){
+        restore=null;closePalette();linkRequest=null;linkError=null;dialog=""
+        dismissIme()
+    }
+    DisposableEffect(d.draftId){onDispose{keyboard?.hide()}}
     fun rememberSelection(a:WriterSelection){
+        if(palette&&manualTarget!=null)return
         if(selected?.id!=a.id || selected?.range!=a.range){slash=null}
         if(selected?.id!=a.id){
             m.draft?.let{live->fieldTarget(live,a.id)?.let{t->
@@ -282,6 +397,14 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
         selected=a
     }
     fun fieldValue(id:String,old:TextFieldValue,v:TextFieldValue,origin:Int){
+        if(palette&&manualTarget!=null){
+            // Native Gboard typing in the document, not the search field,
+            // invalidates the saved formatting target; selection-only changes
+            // while the menu takes focus do not.
+            if(v.text==old.text)return
+            closePalette()
+            selected=WriterSelection(id,v.selection,origin,v.composition!=null)
+        }
         if(v.text==old.text){
             val target=m.draft?.let{fieldTarget(it,id)}
             val end=m.draft?.body?.length?:0
@@ -293,7 +416,14 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
         slashField=if(slash!=null)id else null
         if(slash!=null){palette=false;query=""}
     }
-    fun openPalette(){if(m.busy)return;slash=null;slashField=null;query="";palette=true}
+    fun openPalette(){
+        if(m.busy)return
+        val live=m.draft?:return
+        val target=selected?.let{fieldTarget(live,it.id)}?:fallbackTarget(live)
+        val range=selected?.takeIf{it.id==target.id}?.range?:TextRange(target.text.length)
+        manualTarget=LinkRequest(live.body,target.id,TextRange(range.start.coerceIn(0,target.text.length),range.end.coerceIn(0,target.text.length)),null)
+        slash=null;slashField=null;query="";palette=true
+    }
     fun undoOrRedo(redo:Boolean){
         val before=m.draft?:return
         if((redo&&!m.canRedo)||(!redo&&!m.canUndo))return
@@ -337,8 +467,9 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
         // Title-only editing retains its own native focus and clamped caret.
     }
     val removeLinkAvailable=run{
-        val target=selected?.let{fieldTarget(d,it.id)}?:fallbackTarget(d)
-        val range=selected?.takeIf{it.id==target.id}?.range?:TextRange(target.text.length)
+        val frozen=manualTarget?.takeIf{palette&&it.body==d.body}
+        val target=frozen?.let{fieldTarget(d,it.field)}?:selected?.let{fieldTarget(d,it.id)}?:fallbackTarget(d)
+        val range=frozen?.takeIf{it.field==target.id}?.selection?:selected?.takeIf{it.id==target.id}?.range?:TextRange(target.text.length)
         val token=slash?.takeIf{slashField==target.id}
         canRemoveWriterLink(d.runs,target.raw(range.start),target.raw(range.end),
             token?.let{target.raw(it.start)},token?.let{target.raw(it.end)})
@@ -376,6 +507,14 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
         restoreTarget(now.id,TextRange(now.visible(result.first),now.visible(result.last)))
         return true
     }
+    fun cancelLink(){
+        val request=linkRequest
+        linkRequest=null;linkError=null;dialog=""
+        val live=m.draft
+        if(request!=null&&live!=null&&live.body==request.body&&fieldTarget(live,request.field)!=null){
+            restoreTarget(request.field,request.selection)
+        }
+    }
     fun rememberStructure(before:Draft,field:String,range:TextRange,after:Draft,newField:String,newRange:TextRange){
         if(structuralEdits.size>=30)structuralEdits.removeAt(0)
         structuralEdits+=StructuralWritingEdit(before.body,before.checklist,field,range,after.body,after.checklist,newField,newRange)
@@ -383,7 +522,9 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
     fun choose(item:WriterItem){
         if(m.busy)return
         var draft=m.draft?:return
-        var current=selected?.let{fieldTarget(draft,it.id)}?:fallbackTarget(draft)
+        val frozen=manualTarget?.takeIf{palette}
+        if(frozen!=null&&(frozen.body!=draft.body||fieldTarget(draft,frozen.field)==null)){closePalette();return}
+        var current=frozen?.let{fieldTarget(draft,it.field)}?:selected?.let{fieldTarget(draft,it.id)}?:fallbackTarget(draft)
         if(item.id !in setOf("link","remove-link")&&item.group!="Insert"&&draft.checklist&&current.start>draft.body.length){
             // A contextual command on the uncommitted empty row must target
             // that row, not accidentally style the previous real task.
@@ -391,7 +532,7 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
             draft=m.draft?:return
             current=fieldTarget(draft,current.id)?:return
         }
-        val sel=selected?.takeIf{it.id==current.id}?.range ?: TextRange(current.text.length)
+        val sel=frozen?.takeIf{it.field==current.id}?.selection?:selected?.takeIf{it.id==current.id}?.range ?: TextRange(current.text.length)
         val a=current.raw(sel.min).coerceIn(0,draft.body.length);val b=current.raw(sel.max).coerceIn(a,draft.body.length)
         val token=slash
         val expected=token?.let{"/"+it.query}
@@ -461,7 +602,7 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
     }
     val hasPalette=palette||slash!=null
     var highlighted by remember(slash?.query){mutableIntStateOf(0)}
-    BackHandler(enabled=hasPalette){closePalette()}
+    BackHandler(enabled=hasPalette){dismissPalette()}
     BoxWithConstraints(Modifier.fillMaxSize().onPreviewKeyEvent{e->
         if(e.type!=KeyEventType.KeyDown)false
         else if(!hasPalette&&dialog.isEmpty()&&e.isCtrlPressed&&!m.busy){
@@ -475,10 +616,10 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
             }
         }
         else if(!hasPalette)false
-        else if(e.key==Key.Escape){closePalette();true}
+        else if(e.key==Key.Escape){dismissPalette();true}
         else if(slash==null)false
-        else {val words=slash!!.query.trim().lowercase().split(Regex("\\s+")).filter(String::isNotEmpty)
-            val matches=commands.filter{item->words.all{w->item.label.contains(w,true)||item.id.contains(w,true)||item.group.contains(w,true)}}
+        else {
+            val matches=writerPaletteSections(commands,slash!!.query).flatMap{it.items}
             when {
                 e.key==Key.DirectionDown&&matches.isNotEmpty()->{highlighted=(highlighted+1).coerceAtMost(matches.lastIndex);true}
                 e.key==Key.DirectionUp&&matches.isNotEmpty()->{highlighted=(highlighted-1).coerceAtLeast(0);true}
@@ -501,11 +642,11 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
             val room=maxHeight
             Column(Modifier.fillMaxSize()){
                 Row(Modifier.fillMaxWidth().heightIn(min=54.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                    EditorCircle(s,ExpandedGlyph.Back,"Back","editor-back",!m.busy,action={closePalette();onCancel()})
+                    EditorCircle(s,ExpandedGlyph.Back,"Back","editor-back",!m.busy,action={departEditor();onCancel()})
                     if(!d.checklist)EditorArt(s,"leaf",Modifier.size(24.dp))else EditorIcon(s,ExpandedGlyph.Check,Modifier.size(21.dp),s.gold)
                     EditorText(s,if(d.checklist)"Checklist" else "Grapsee Notes",32,Modifier.weight(1f),bold=true)
                     EditorSave(s,m.readable&&!m.busy&&!m.isRecordingVoice&&d.valid&&(d.changed||m.conflict),{
-                        closePalette();dismissIme();m.save()
+                        departEditor();m.save()
                     },Modifier.widthIn(min=66.dp).padding(horizontal=2.dp))
                     EditorCircle(s,ExpandedGlyph.Dots,"More","editor-more",!m.busy){closePalette();dialog="more"}
                 }
@@ -513,7 +654,7 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
                     Spacer(Modifier.height(if(ime)7.dp else s.d(35)))
                     WriterField("editor-title",d.title,style=TextStyle(fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,fontSize=s.t(58),color=s.ink,lineHeight=s.t(72)),
                         hint=if(d.checklist)"Untitled Checklist" else "Untitled Note",ink=s.ink.copy(alpha=.8f),accent=s.gold,enabled=!m.busy,modifier=Modifier.fillMaxWidth().heightIn(min=36.dp),
-                        accessibility="Title",active={if(selected?.id!="editor-title"){selected=null;closePalette()}},onEdit={_,next->m.changeTitle(next.text);null})
+                        accessibility="Title",active={if(selected?.id!="editor-title"&&!palette){selected=null;closePalette()}},onEdit={_,next->m.changeTitle(next.text);null})
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
                         EditorIcon(s,ExpandedGlyph.CalendarCheck,Modifier.size(15.dp),s.muted)
                         EditorText(s,editorDate(d.created),26,color=s.muted)
@@ -549,7 +690,11 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
                             onTypedSelection={old,v->fieldValue("editor-body",old,v,0)},restore=restore,revealCaret=hasPalette,
                             onLayoutMeasured={layout->val h=layout.getLineBottom((layout.lineCount-1).coerceAtLeast(0)).roundToInt();if(bodyLayoutHeight!=h)bodyLayoutHeight=h})
                     }else ChecklistWriting(s,m,d,restore,showIntro=introOpen||!dark||draftChecklistIntro(d.body).isNotBlank(),onActive=::rememberSelection,
-                        onTyped=::fieldValue,revealCaret=hasPalette,onMove={selected=null;closePalette();dismissIme()},focusTarget={id,range->restoreTarget(id,range,showIme=true)})
+                        onTyped=::fieldValue,revealCaret=hasPalette,onMove={selected=null;closePalette();dismissIme()},focusTarget={id,range->restoreTarget(id,range,showIme=true)},
+                        onRevealIntro={introOpen=true},onStructural={before,field,range,after,nextField,nextRange->
+                            if(before.body!=after.body||before.checklist!=after.checklist)rememberStructure(before,field,range,after,nextField,nextRange)
+                            selected=null;closePalette();restoreTarget(nextField,nextRange,showIme=true)
+                        })
                     if(d.attachments.isNotEmpty()){
                         Spacer(Modifier.height(16.dp));EditorText(s,"Attachments",30,bold=true)
                         d.attachments.forEach{a->Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -563,8 +708,8 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
                     Spacer(Modifier.height(if(d.checklist||ime)22.dp else s.d(170)))
                 }
                 if(hasPalette){
-                    val available=maxOf(92.dp,minOf(330.dp,room*(if(ime).49f else .43f)))
-                    WriterPalette(s,commands,slash?.query,query,{query=it},::closePalette,::choose,highlighted,
+                    val available=minOf(330.dp,maxOf(minOf(146.dp,room*.58f),room*(if(ime).49f else .43f)))
+                    WriterPalette(s,commands,slash?.query,query,{query=it},::dismissPalette,::choose,highlighted,
                         Modifier.heightIn(max=available).padding(bottom=4.dp))
                 }
                 Row(Modifier.fillMaxWidth().padding(bottom=3.dp),verticalAlignment=Alignment.CenterVertically){
@@ -595,7 +740,7 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
             }
         }
         when(dialog){
-            "link"->EditorDialog(s,"Link address",{linkRequest=null;linkError=null;dialog=""},dismissLabel="Cancel"){
+            "link"->EditorDialog(s,"Link address",::cancelLink,dismissLabel="Cancel"){
                 val request=linkRequest
                 if(request==null)EditorText(s,"Select the text again to add a link.",28)
                 else {
@@ -616,13 +761,13 @@ private fun fallbackTarget(d:Draft):WriterFieldTarget {
                     linkError?.let{EditorText(s,it,26,color=s.muted)}
                     if(linkUrl.isNotBlank()&&!valid)EditorText(s,"Enter a valid HTTP or HTTPS URL without credentials.",26,color=s.muted)
                     EditorDialogAction(s,"Apply link","editor-link-apply",valid&&!m.busy,action=::applyAddress)
-                    EditorDialogAction(s,"Cancel","editor-link-cancel"){linkRequest=null;linkError=null;dialog=""}
+                    EditorDialogAction(s,"Cancel","editor-link-cancel",action=::cancelLink)
                 }
             }
             "folder"->EditorDialog(s,"Choose folder",{dialog=""}){EditorDialogAction(s,"Unfiled","editor-folder-unfiled"){m.changeFolder(null);dialog=""};m.folders.forEach{f->EditorDialogAction(s,f.name,"editor-folder-"+f.id){m.changeFolder(f.id);dialog=""}}}
             "tags"->EditorDialog(s,"Tags",{dialog=""}){m.snapshot().tags.forEach{tag->Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("editor-tag-"+tag.id).clickable{m.changeDraftTags(if(tag.id in d.tags)d.tags-tag.id else d.tags+tag.id)},verticalAlignment=Alignment.CenterVertically){Checkbox(tag.id in d.tags,onCheckedChange=null);Text(tag.name,color=s.ink)}};if(m.snapshot().tags.isEmpty())EditorText(s,"Create tags in Tags & Smart Collections.",28)}
             "more"->EditorDialog(s,"Note options",{dialog=""}){
-                EditorDialogAction(s,"Save Draft","editor-save-draft",!m.busy&&!m.isRecordingVoice&&d.valid){dismissIme();m.saveDraft();dialog=""}
+                EditorDialogAction(s,"Save Draft","editor-save-draft",!m.busy&&!m.isRecordingVoice&&d.valid){departEditor();m.saveDraft()}
                 EditorDialogAction(s,if(d.favorite)"Remove from Favorites" else "Add to Favorites","editor-favorite"){m.toggleDraftFavorite();dialog=""}
                 EditorDialogAction(s,if(d.pinned)"Unpin" else "Pin","editor-pin"){m.toggleDraftPinned();dialog=""}
                 EditorDialogAction(s,"Tags","editor-tags"){dialog="tags"}
@@ -680,16 +825,38 @@ private fun introAnchors(body:String):List<IntroAnchor>{
 @Composable private fun ChecklistWriting(
     s:EditorStyle,m:NotesModel,d:Draft,restore:RestoreWriterSelection?,showIntro:Boolean,
     onActive:(WriterSelection)->Unit,onTyped:(String,TextFieldValue,TextFieldValue,Int)->Unit,revealCaret:Boolean,
-    onMove:()->Unit,focusTarget:(String,TextRange)->Unit,
+    onMove:()->Unit,focusTarget:(String,TextRange)->Unit,onRevealIntro:()->Unit,
+    onStructural:(Draft,String,TextRange,Draft,String,TextRange)->Unit,
 ){
     val rows=remember(d.body){taskAnchors(d.body)};val real=remember(rows){checklistRealRows(rows)}
     val intros=remember(d.body){introAnchors(d.body)}
     val centers=remember(d.draftId){mutableStateMapOf<Int,Float>()}
     var menu by remember(d.draftId){mutableStateOf<Int?>(null)}
-    val trailing=rows.last()
-    fun nextRow(row:TaskAnchor){
-        val next=rows.getOrNull(rows.indexOfFirst{it.line==row.line}+1)?:trailing
-        focusTarget(taskId(next),TextRange.Zero)
+    // Project rich attributes by actual line once; each small native task
+    // receives its own stable local spans, not the whole document on every key.
+    val projected=remember(d.body,d.runs){projectReadOnlyRichLines(d.body,d.runs).associateBy{it.index}}
+    fun enterTask(live:Draft,actual:TaskAnchor,prior:TextFieldValue,proposed:TextFieldValue):Boolean{
+        if(prior.composition!=null||proposed.composition!=null||!proposed.selection.collapsed)return false
+        val edit=nativeWriterEdit(prior,proposed)?:return false
+        if(proposed.text!=prior.text.replaceRange(edit.start,edit.end,"\n")||proposed.selection.end!=edit.start+1)return false
+        val origin=if(actual.virtual)live.body.length else actual.offset+actual.prefix
+        val caret=m.enterChecklistTask(if(actual.virtual)-1 else actual.line,
+            if(actual.virtual)origin else origin+edit.start,if(actual.virtual)origin else origin+edit.end,actual.task.text)?:return true
+        val after=m.draft?:return true
+        val task=taskAnchors(after.body).firstOrNull{!it.virtual&&caret in (it.offset+it.prefix)..(it.offset+it.prefix+it.task.text.length)}
+        if(task!=null){
+            val target=taskId(task);val next=TextRange((caret-task.offset-task.prefix).coerceIn(0,task.task.text.length))
+            onStructural(live,taskId(actual),prior.selection,after,target,next);return true
+        }
+        val prose=introAnchors(after.body).firstOrNull{caret in it.start..it.end}
+        if(prose!=null){
+            if(prose.line==0)onRevealIntro()
+            onStructural(live,taskId(actual),prior.selection,after,prose.id,TextRange(prose.visibleAt(caret)));return true
+        }
+        if(after.body.isEmpty()&&caret==0){
+            onRevealIntro();onStructural(live,taskId(actual),prior.selection,after,"checklist-intro",TextRange.Zero);return true
+        }
+        return true
     }
     val sequence=remember(d.body,showIntro){checklistWriterEntries(d.body,showIntro)}
     @Composable fun intro(anchor:IntroAnchor?){
@@ -700,20 +867,28 @@ private fun introAnchors(body:String):List<IntroAnchor>{
             WriterField(id,value,0,remember(anchor,d.runs){anchor?.markRuns(d.runs)?:emptyList()},TextStyle(fontFamily=FontFamily.Serif,fontStyle=FontStyle.Italic,fontSize=s.t(32),color=s.ink,lineHeight=s.t(44)),
                 "Add an introduction…",s.muted,s.gold,!m.busy,Modifier.weight(1f).heightIn(min=30.dp),active=onActive,
                 onEdit={prior,next->
-                    val live=m.draft?:return@WriterField null
+                    val live=m.draft?:return@WriterField prior
                     val encoded=encodeRichChecklistProse(next.text,emptyList()).text
-                    if(anchor==null){
-                        if(next.text.isNotEmpty()){
-                            val newAnchor=IntroAnchor(0,0,encoded.length,encoded)
-                            m.changeRichBody(encoded+if(live.body.isEmpty())"" else "\n"+live.body,0,0,newAnchor.rawAt(next.selection.start),newAnchor.rawAt(next.selection.end))
-                        }
+                    val current=introAnchors(live.body).firstOrNull{it.id==id}
+                    val result=if(current==null){
+                        if(prior.text.isNotEmpty()||next.text.isEmpty())return@WriterField prior
+                        val newAnchor=IntroAnchor(0,0,encoded.length,encoded)
+                        m.changeRichChecklistProseBody(encoded+if(live.body.isEmpty())"" else "\n"+live.body,0,0,newAnchor.rawAt(next.selection.start),newAnchor.rawAt(next.selection.end))
                     }else{
-                        val current=introAnchors(live.body).firstOrNull{it.id==id}?:return@WriterField null
+                        if(current.text!=prior.text)return@WriterField prior
                         val newAnchor=IntroAnchor(current.line,current.start,current.start+encoded.length,encoded)
                         val edit=nativeWriterEdit(prior,next)
-                        m.changeRichBody(live.body.replaceRange(current.start,current.end,encoded),edit?.let{current.rawAt(it.start)},edit?.let{current.rawAt(it.end)},newAnchor.rawAt(next.selection.start),newAnchor.rawAt(next.selection.end))
-                    }
-                    null
+                        m.changeRichChecklistProseBody(live.body.replaceRange(current.start,current.end,encoded),
+                            edit?.let{current.rawAt(it.start)},edit?.let{current.rawAt(it.end)},newAnchor.rawAt(next.selection.start),newAnchor.rawAt(next.selection.end))
+                    }?:return@WriterField prior
+                    if(result.intercepted){
+                        // Empty styled prose Return/Backspace can change only
+                        // model formatting. Keep the real projected field and
+                        // exact canonical caret, not the IME's proposed raw LF.
+                        val authoritative=introAnchors(result.text).firstOrNull{it.id==id}
+                        if(authoritative!=null)TextFieldValue(authoritative.text,TextRange(authoritative.visibleAt(result.selectionStart),authoritative.visibleAt(result.selectionEnd)))
+                        else TextFieldValue("",TextRange.Zero)
+                    }else null
                 },onTypedSelection={old,next->onTyped(id,old,next,start)},restore=restore,accessibility="Checklist introduction",revealCaret=revealCaret)
         }
     }
@@ -742,10 +917,16 @@ private fun introAnchors(body:String):List<IntroAnchor>{
                         }
                     }
                     val value=row.task.text
+                    val localRuns=remember(value,origin,projected[row.line]?.runs){
+                        projected[row.line]?.runs.orEmpty().mapNotNull{r->
+                            val a=(r.start-origin).coerceIn(0,value.length);val b=(r.end-origin).coerceIn(0,value.length)
+                            if(a<b)r.copy(start=a,end=b)else null
+                        }
+                    }
                     Column(Modifier.weight(1f)){
-                        WriterField(id,value,origin,d.runs,TextStyle(fontFamily=FontFamily.Serif,fontSize=s.t(34),color=if(row.task.checked)s.muted else s.ink,
-                            fontStyle=if(blank)FontStyle.Italic else FontStyle.Normal,lineHeight=s.t(46),textDecoration=if(row.task.checked)TextDecoration.LineThrough else TextDecoration.None),
-                            "Add a task…",s.muted,s.gold,!m.busy,modifier=Modifier.fillMaxWidth().padding(vertical=8.dp),
+                        WriterField(id,value,origin,localRuns,TextStyle(fontFamily=FontFamily.Serif,fontSize=s.t(30),color=if(row.task.checked)s.muted else s.ink,
+                            fontStyle=if(blank)FontStyle.Italic else FontStyle.Normal,lineHeight=s.t(40),textDecoration=if(row.task.checked)TextDecoration.LineThrough else TextDecoration.None),
+                            "Add a task…",s.muted,s.gold,!m.busy,modifier=Modifier.fillMaxWidth().padding(vertical=4.dp),
                             active=onActive,onEdit={prior,next->
                                 val live=m.draft?:return@WriterField null
                                 val actual=taskAnchors(live.body).firstOrNull{it.line==row.line}?:return@WriterField null
@@ -757,10 +938,15 @@ private fun introAnchors(body:String):List<IntroAnchor>{
                                     m.changeRichBody(live.body.replaceRange(at,at+actual.task.text.length,next.text),edit?.let{at+it.start},edit?.let{at+it.end},at+next.selection.start,at+next.selection.end)
                                 }
                                 null
-                            },onTypedSelection={old,next->onTyped(id,old,next,origin)},restore=restore,next={nextRow(row)},accessibility=if(blank)"New checklist item" else "Task",allowBreaks=false,revealCaret=revealCaret,
+                            },onTypedSelection={old,next->onTyped(id,old,next,origin)},restore=restore,accessibility=if(blank)"New checklist item" else "Task",allowBreaks=false,revealCaret=revealCaret,styleOrigin=0,
                             onMultiline={prior,proposed->
                                 val live=m.draft?:return@WriterField
                                 val actual=taskAnchors(live.body).firstOrNull{it.line==row.line}?:return@WriterField
+                                // A single, genuine native Return creates a real
+                                // task or exits an empty task to ordinary prose.
+                                // Multi-line paste preserves its prior explicit
+                                // content behavior; no fake markers are displayed.
+                                if(enterTask(live,actual,prior,proposed))return@WriterField
                                 val cooked=proposed.text.replace("\r\n","\n").replace('\r','\n')
                                 val replace=cooked.split('\n').joinToString("\n- [ ] ")
                                 if(actual.virtual)m.changeRichBody(live.body+(if(live.body.isEmpty())"" else "\n")+"- [ ] "+replace,live.body.length,live.body.length)

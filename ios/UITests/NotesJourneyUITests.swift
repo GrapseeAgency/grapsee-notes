@@ -25,14 +25,18 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue(add.waitForExistence(timeout: 5))
     }
 
-    private func chooseArt(_ app: XCUIApplication,_ art:Int) {
+    private func chooseArt(_ app:XCUIApplication,_ art:Int) {
         tap(app,"editor-more");tapRow(app,"Note artwork")
         let target=element(app,"editor-artwork-"+String(art))
-        for _ in 0..<4 where !target.exists {
-            let scrolls=app.scrollViews.allElementsBoundByIndex.filter{$0.isHittable}
+        // Actual full-height picker, and scroll its native visible viewport
+        // until the requested lazy tile is both mounted and reachable.
+        for _ in 0..<7{
+            if target.exists && target.isHittable{break}
+            let scrolls=app.scrollViews.allElementsBoundByIndex.filter{$0.isHittable && $0.frame.height>100}
             guard let scroll=scrolls.max(by:{$0.frame.height<$1.frame.height}) else{break}
             scroll.swipeUp()
         }
+        XCTAssertTrue(target.waitForExistence(timeout:10));XCTAssertTrue(target.isHittable)
         tap(app,"editor-artwork-"+String(art))
     }
     private func capture(_ app: XCUIApplication, name: String) {
@@ -665,7 +669,7 @@ final class NotesJourneyUITests: XCTestCase {
         func require(_ result:Bool,_ reason:String){if !result{problems.append(reason)}}
         require(frameStable,"Native writing field frame changed during idle sampling")
         require(text=="selected" && (body.value as? String)==text,"The actual literal text changed during idle sampling")
-        require((windows.last?.1 ?? 0)-(windows.first?.0 ?? 0)>=3.0,"Actual capture window did not cover two 1.5-second cycles")
+        require((windows.last?.1 ?? 0)-(windows.first?.0 ?? 0)>=3.0,"Actual capture window did not cover two 1.35-second cycles")
         let initial=images.first.flatMap{$0}
         let seed=initial.flatMap{ image in
             (image.components(target:0)+image.components(target:1)).max(by:{$0.area<$1.area})
@@ -714,14 +718,21 @@ final class NotesJourneyUITests: XCTestCase {
         evidence.name="notes-caret-"+field+"-measured-native-motion";evidence.lifetime = .keepAlways;add(evidence)
         XCTAssertTrue(problems.isEmpty,problems.joined(separator:"; "))
     }
-    private func command(_ app:XCUIApplication,_ query:String,_ id:String){
+    private func openFreshCommandSearch(_ app:XCUIApplication,_ query:String){
         tap(app,"editor-commands")
+        let search=element(app,"editor-command-search")
+        XCTAssertTrue(search.waitForExistence(timeout:10))
+        let before=search.value as? String ?? ""
+        XCTAssertTrue(before.isEmpty || before=="Search blocks and formatting","A new palette must not retain the previous command query: "+before)
         type(app,"editor-command-search",query)
+        XCTAssertEqual(search.value as? String,query,"Search must contain only the new intentional query")
+    }
+    private func command(_ app:XCUIApplication,_ query:String,_ id:String){
+        openFreshCommandSearch(app,query)
         tap(app,id)
     }
     private func assertStyle(_ app:XCUIApplication,_ query:String,_ id:String,selected:Bool){
-        tap(app,"editor-commands")
-        type(app,"editor-command-search",query)
+        openFreshCommandSearch(app,query)
         let style=element(app,id)
         XCTAssertTrue(style.waitForExistence(timeout:10))
         XCTAssertEqual(style.isSelected,selected,"Command selection must reflect actual persisted rich style")
@@ -733,6 +744,8 @@ final class NotesJourneyUITests: XCTestCase {
         let body=app.textViews["note-body"]
         XCTAssertTrue(body.waitForExistence(timeout:10));body.tap();body.typeText("/italic")
         XCTAssertTrue(element(app,"italic").waitForExistence(timeout:10))
+        let search=element(app,"editor-command-search")
+        search.tap();XCTAssertEqual(search.value as? String,"italic")
         tap(app,"italic")
         command(app,"Undo","editor-undo")
         XCTAssertEqual(body.value as? String,"/italic","One undo must restore the literal slash token and prior formatting state")
@@ -819,6 +832,82 @@ final class NotesJourneyUITests: XCTestCase {
         assertStyle(app,"Insert link","format-link",selected:true)
         tap(app,"editor-cancel")
     }
+    func testNativeWriterGroupedPreviewSearchAndNormalEnter(){
+        let app=XCUIApplication();entryHome(app)
+        tap(app,"new-note");type(app,"note-title","Writer palette and Enter audit")
+        let body=app.textViews["note-body"]
+        XCTAssertTrue(body.waitForExistence(timeout:10));body.tap();body.typeText("Heading text")
+        // Browse the actual docked two-column Basic blocks, then resolve an
+        // alias at the native search field. Tiles are real actions, not an
+        // imitation of Notion's unsupported entries.
+        tap(app,"editor-commands");tap(app,"editor-command-category-basic-blocks")
+        let h1=element(app,"heading-1"),h2=element(app,"heading-2")
+        XCTAssertTrue(h1.waitForExistence(timeout:10));XCTAssertTrue(h2.exists)
+        if app.frame.width>=340 && h1.isHittable && h2.isHittable{
+            XCTAssertGreaterThan(h2.frame.midX,h1.frame.midX)
+            XCTAssertEqual(h1.frame.midY,h2.frame.midY,accuracy:4)
+        }
+        let browse=XCTAttachment(string:app.debugDescription);browse.name="notes-entry-writer-palette-hierarchy";browse.lifetime = .keepAlways;add(browse)
+        capture(app,name:"notes-entry-writer-palette")
+        type(app,"editor-command-search","h2");tap(app,"heading-2")
+        assertStyle(app,"Heading 2","heading-2",selected:true)
+        body.typeText("\nNormal paragraph")
+        assertStyle(app,"Heading 2","heading-2",selected:false)
+        // Search uses actual intent aliases, not just command names.
+        command(app,"strong","bold")
+        openFreshCommandSearch(app,"italic");tap(app,"editor-commands")
+        // Cancel/search focus must not clear a pending style or create a
+        // phantom Undo transaction. One Undo removes the actual Bold, and
+        // Redo restores it without touching the literal document.
+        command(app,"Undo","editor-undo")
+        XCTAssertEqual(body.value as? String,"Heading text\nNormal paragraph")
+        assertStyle(app,"Bold","bold",selected:false)
+        command(app,"Redo","editor-redo")
+        assertStyle(app,"Bold","bold",selected:true)
+        body.typeText(" bold")
+        assertStyle(app,"Bold","bold",selected:true)
+        body.typeText("\nNormal again")
+        assertStyle(app,"Bold","bold",selected:false)
+        let expected="Heading text\nNormal paragraph bold\nNormal again"
+        XCTAssertEqual(body.value as? String,expected,"Enter must not insert formatting tokens or repeat heading/bold")
+        tap(app,"editor-save");XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:10))
+        tapRow(app,"Writer palette and Enter audit");tap(app,"detail-edit")
+        XCTAssertEqual(app.textViews["note-body"].value as? String,expected)
+        tap(app,"editor-cancel")
+    }
+    func testNativeChecklistReturnCreatesTaskThenOrderedProse(){
+        let app=XCUIApplication();entryHome(app)
+        tap(app,"home-checklist");type(app,"note-title","Mixed checklist Return audit")
+        type(app,"checklist-task-input","First task");tap(app,"checklist-add")
+        let first=checklistTask(app,"First task")
+        guard let firstID=Int(checklistTaskID(app,"First task")) else{XCTFail("Real task identifier is not canonical");return}
+        first.coordinate(withNormalizedOffset:CGVector(dx:0.96,dy:0.5)).tap();first.typeText("\n")
+        let second=app.textViews["checklist-task-"+String(firstID+1)]
+        XCTAssertTrue(second.waitForExistence(timeout:10),"Return must create a real following unchecked task")
+        second.tap();second.typeText("Second task")
+        second.coordinate(withNormalizedOffset:CGVector(dx:0.96,dy:0.5)).tap();second.typeText("\n")
+        let empty=app.textViews["checklist-task-"+String(firstID+2)]
+        XCTAssertTrue(empty.waitForExistence(timeout:10))
+        empty.tap();empty.typeText("\n")
+        let prose=app.textViews["checklist-intro"]
+        XCTAssertTrue(prose.waitForExistence(timeout:10),"Empty Return must exit to real plain prose in source order")
+        prose.tap();prose.typeText("Plain prose after tasks")
+        XCTAssertFalse(empty.exists)
+        XCTAssertEqual(app.textViews.matching(NSPredicate(format:"identifier BEGINSWITH %@","checklist-task-")).count,2)
+        XCTAssertEqual(prose.value as? String,"Plain prose after tasks")
+        XCTAssertLessThan(checklistTask(app,"First task").frame.minY,checklistTask(app,"Second task").frame.minY)
+        XCTAssertLessThan(checklistTask(app,"Second task").frame.minY,prose.frame.minY)
+        dismissNativeKeyboardIfShown(app)
+        let order=XCTAttachment(string:app.debugDescription);order.name="notes-entry-mixed-checklist-hierarchy";order.lifetime = .keepAlways;add(order)
+        capture(app,name:"notes-entry-mixed-checklist")
+        tap(app,"editor-save");XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:10))
+        tapRow(app,"Mixed checklist Return audit");tap(app,"detail-edit")
+        let reopened=app.textViews["checklist-intro"]
+        XCTAssertEqual(reopened.value as? String,"Plain prose after tasks")
+        XCTAssertLessThan(checklistTask(app,"Second task").frame.minY,reopened.frame.minY)
+        XCTAssertEqual(app.textViews.matching(NSPredicate(format:"identifier BEGINSWITH %@","checklist-task-")).count,2)
+        tap(app,"editor-cancel")
+    }
     func testNativeCalloutContinuationAndSafeExit(){
         let app=XCUIApplication();entryHome(app)
         tap(app,"new-note");type(app,"note-title","Native callout continuation audit")
@@ -861,6 +950,8 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue(intro.waitForExistence(timeout:10),"Both themes must expose real editable checklist prose")
         reveal(app,intro);XCTAssertTrue(intro.isHittable);intro.tap();intro.typeText("Study /italic")
         XCTAssertTrue(element(app,"italic").waitForExistence(timeout:10))
+        let search=element(app,"editor-command-search")
+        search.tap();XCTAssertEqual(search.value as? String,"italic")
         tap(app,"italic");intro.typeText("today")
         XCTAssertEqual(intro.value as? String,"Study today","Slash formatting must be applied to actual prose without markup")
         type(app,"checklist-task-input","Independent task");tap(app,"checklist-add")
@@ -991,6 +1082,45 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertEqual(app.textViews.matching(NSPredicate(format:"identifier BEGINSWITH %@","checklist-task-")).count,3)
         tap(app,"editor-cancel")
     }
+    func testNativeLongDocumentTypingNavigationResponsiveness(){
+        let app=XCUIApplication();entryHome(app)
+        tap(app,"new-note");type(app,"note-title","Native typing responsiveness audit")
+        let body=app.textViews["note-body"]
+        XCTAssertTrue(body.waitForExistence(timeout:10));body.tap()
+        // Real native typing, no setup fixture flag or hardcoded production
+        // data. CPU-only core tests separately stress much longer rich text.
+        let fixture=(0..<12).map{"Paragraph "+String($0)+" — offline reading and writing for a longer research document."}.joined(separator:"\n")
+        body.typeText(fixture)
+        XCTAssertEqual(body.value as? String,fixture)
+        var expected=fixture
+        let characters=Array(" native typing sample.")
+        var samples:[Double]=[],lines=["fixture_utf16="+String(fixture.utf16.count),
+            "timings include real XCUITest typing and native value read; not display FPS or isolated keystroke latency"]
+        for (index,character) in characters.enumerated(){
+            let start=ProcessInfo.processInfo.systemUptime
+            body.typeText(String(character));expected+=String(character)
+            XCTAssertEqual(body.value as? String,expected)
+            let milliseconds=(ProcessInfo.processInfo.systemUptime-start)*1000
+            samples.append(milliseconds)
+            lines.append("typing_operation_"+String(index)+"_ms="+String(format:"%.3f",milliseconds))
+            XCTAssertLessThan(milliseconds,3000,"Native instrumented typing stalled")
+        }
+        let sorted=samples.sorted()
+        if !sorted.isEmpty{lines.append("typing_operation_p95_ms="+String(sorted[Int(Double(sorted.count-1)*0.95)]))}
+        let start=ProcessInfo.processInfo.systemUptime
+        tap(app,"editor-save")
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
+        lines.append("native_save_ms="+String((ProcessInfo.processInfo.systemUptime-start)*1000))
+        tapRow(app,"Native typing responsiveness audit");tap(app,"detail-edit")
+        XCTAssertEqual(app.textViews["note-body"].value as? String,expected)
+        tap(app,"editor-cancel");tap(app,"tab-more");tap(app,"more-search")
+        type(app,"search-input","Native typing responsiveness audit");tap(app,"search-submit")
+        tapRow(app,"Native typing responsiveness audit")
+        XCTAssertTrue(element(app,"expanded-detail").waitForExistence(timeout:10))
+        lines.append("passed=true")
+        let evidence=XCTAttachment(string:lines.joined(separator:"\n"))
+        evidence.name="notes-native-typing-interaction-times";evidence.lifetime = .keepAlways;add(evidence)
+    }
     func testEntry09Checklist() {
         let app=XCUIApplication();entryHome(app)
         // The simulator's appearance is set before launch. Actual data
@@ -1011,6 +1141,12 @@ final class NotesJourneyUITests: XCTestCase {
         for task in tasks {
             type(app,"checklist-task-input",task);tap(app,"checklist-add")
             XCTAssertTrue(checklistTask(app,task).exists)
+            // The next actual entry must remain above the real keyboard
+            // after every appended row, not require a user to rescue it
+            // by repeated blind scrolls.
+            let entry=element(app,"checklist-task-input")
+            XCTAssertTrue(entry.waitForExistence(timeout:10))
+            XCTAssertTrue(entry.isHittable,"New checklist row pushed the next native task entry behind the keyboard")
         }
         let checked=dark ? tasks[1]:tasks[0]
         tap(app,"checklist-toggle-"+checklistTaskID(app,checked))

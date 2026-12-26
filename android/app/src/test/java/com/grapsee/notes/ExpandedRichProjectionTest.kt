@@ -2,6 +2,7 @@ package com.grapsee.notes
 
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.unit.sp
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -54,5 +55,34 @@ class ExpandedRichProjectionTest {
         assertFalse(expandedRichLineContent(note(body),body,0).callout)
         val empty="\nNext"
         assertTrue(expandedRichLineContent(note(empty,runs=listOf(RichRun(0,1,"callout","true"))),"",0).callout)
+    }
+    @Test fun referenceDefaultFontScaleDoesNotOverrideExplicitUserSize(){
+        val body="Heading"
+        val small=10.222222f
+        val heading=expandedRichLineContent(note(body,runs=listOf(RichRun(0,body.length,"heading","2"))),body,0,baseSize=small.sp)
+        val real=heading.text.spanStyles.single().item.fontSize.value
+        assertEquals(small*1.58f,real,0.01f)
+        val explicit=expandedRichLineContent(note(body,runs=listOf(RichRun(0,body.length,"heading","2"),RichRun(0,body.length,"size","29"))),body,0,baseSize=small.sp)
+        assertEquals(29f,explicit.text.spanStyles.single().item.fontSize.value,0.01f)
+    }
+
+    @Test fun readOnlyRichLinesSweepRetainsExactRangesAcrossUnicodeAndLongDocuments(){
+        val body=(0 until 180).joinToString("\n"){"Paragraph "+it+" 🪶 — বাংলা author text"}
+        var offset=0
+        val runs=body.split('\n').flatMapIndexed{index,line->
+            val start=offset;val end=start+line.length;offset=end+1
+            listOf(RichRun(start,end,"bold","true"),RichRun(start,minOf(end+1,body.length),"list",if(index%2==0)"bullet" else "numbered"))
+        }
+        val projected=projectReadOnlyRichLines(body,runs)
+        assertEquals(180,projected.size)
+        for(line in projected){
+            assertEquals(body.substring(line.start,line.start+line.text.length),line.text)
+            val exact=runs.filter{it.start<line.end&&it.end>line.start}
+            assertEquals(exact.toSet(),line.runs.toSet())
+        }
+        val blank=projectReadOnlyRichLines("a\n\nb\n",listOf(RichRun(2,3,"callout","true")))
+        assertEquals(listOf("a","","b",""),blank.map{it.text})
+        assertEquals("callout",blank[1].runs.single().key)
+        assertTrue(blank.last().runs.isEmpty())
     }
 }

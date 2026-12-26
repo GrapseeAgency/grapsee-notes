@@ -10,6 +10,14 @@ struct EditorTask: Identifiable, Equatable {
     let checked: Bool
 }
 
+/// Actual line order and visible content; a nil checkbox is real prose.
+struct EditorBlock: Identifiable, Equatable {
+    let id:Int
+    let text:String
+    let checked:Bool?
+    let textRange:NSRange
+}
+
 struct EditorDraft: Codable, Equatable {
     var id: UUID
     let original: Note?
@@ -61,10 +69,30 @@ struct EditorDraft: Codable, Equatable {
     mutating func replaceText(_ value:String,replacing explicitRange:NSRange?=nil) {
         guard Array(value.utf16) != Array(body.utf16) else{return}
         let change=RichTextCore.replacement(old:body,new:value,preferred:explicitRange ?? selection)
+        let source=body as NSString
+        let inserted=(value as NSString).substring(with:NSRange(location:change.start,length:change.newEnd-change.start))
+        let atParagraphEnd=change.start==source.length || (change.start<source.length && source.character(at:change.start)==10)
+        let inherited=RichTextCore.styles(at:change.start,body:body,runs:richRuns)
+        let startsNormal=kind == .note && change.start==change.oldEnd && inserted=="\n" && atParagraphEnd &&
+            ((typingStyles["heading"] ?? inherited["heading"] ?? "") != "" || (typingStyles["bold"] ?? inherited["bold"]) == "true")
         richRuns=RichTextCore.replaceRange(old:body,new:value,runs:richRuns,start:change.start,oldEnd:change.oldEnd,
                                           newEnd:change.newEnd,typing:typingStyles)
         body=value;richVersion=1
         selectionLocation=change.newEnd;selectionLength=0
+        if startsNormal {
+            // Keep the original styled paragraph. The new body paragraph has
+            // explicit no-inheritance overrides, including all inline marks.
+            typingStyles=Dictionary(uniqueKeysWithValues:RichTextCore.allKeys.map{($0,"")})
+            // A following existing separator belongs to the newly created
+            // blank paragraph, not to the preceding heading/bold paragraph.
+            let newSource=body as NSString
+            if selectionLocation<newSource.length,newSource.character(at:selectionLocation)==10 {
+                let emptyRange=NSRange(location:selectionLocation,length:1)
+                for key in RichTextCore.allKeys {
+                    richRuns=RichTextCore.apply(richRuns,key:key,value:nil,range:emptyRange)
+                }
+            }
+        }
     }
     /// Native Return/Backspace preflight for an empty structured paragraph.
     /// Return on text stays normal insertion/continuation; Backspace on text
@@ -86,7 +114,7 @@ struct EditorDraft: Codable, Equatable {
         let text=source.substring(with:paragraph).trimmingCharacters(in:.newlines)
         guard text.isEmpty else{return false}
         let styles=RichTextCore.styles(at:caret,body:body,runs:richRuns)
-        let keys=["list","quote","callout","code-block","indent"]
+        let keys=["list","quote","callout","indent"]
         let active=keys.filter {key in
             guard let value=typingStyles[key] ?? styles[key] else{return false}
             return !value.isEmpty
@@ -94,6 +122,12 @@ struct EditorDraft: Codable, Equatable {
         guard !active.isEmpty else{return false}
         for key in active {
             if paragraph.length>0 {richRuns=RichTextCore.apply(richRuns,key:key,value:nil,range:paragraph)}
+            else if caret>0 {
+                // A trailing empty paragraph has no range of its own. The
+                // preceding final separator stores whether continuation is
+                // active; clearing that separator survives durable note save.
+                richRuns=RichTextCore.apply(richRuns,key:key,value:nil,range:NSRange(location:caret-1,length:1))
+            }
             typingStyles[key]=""
         }
         richVersion=1;selectionLocation=caret;selectionLength=0
@@ -258,6 +292,88 @@ struct EditorDraft: Codable, Equatable {
         return NSRange(location:offset+parsed.textRange.location,length:parsed.textRange.length)
     }
 
+    var blocks:[EditorBlock] {
+        var offset=0
+        return body.components(separatedBy:"\n").enumerated().map { index,line in
+            let length=line.utf16.count
+            defer{offset+=length+1}
+            if let parsed=taskMatch(line) {
+                return EditorBlock(id:index,text:parsed.text,checked:parsed.checked,
+                    textRange:NSRange(location:offset+parsed.prefixLength,length:parsed.text.utf16.count))
+            }
+            let text=richVersion==1 && kind == .checklist ? RichTextCore.checklistProseText(line) : line
+            let visible=text.utf16.count
+            return EditorBlock(id:index,text:text,checked:nil,
+                textRange:NSRange(location:offset+length-visible,length:visible))
+        }
+    }
+    func blockTextRange(id:Int)->NSRange? {blocks.first{$0.id==id}?.textRange}
+
+    /// Enter in a real task either creates its following unchecked task at
+    /// the exact caret or replaces an empty unchecked marker with true prose.
+    /// Adjacent mixed paragraphs and all unselected text survive.
+    @discardableResult
+    mutating func enterChecklistTask(_ id:Int,selection local:NSRange)->Int? {
+        let lines=body.components(separatedBy:"\n")
+        guard kind == .checklist,lines.indices.contains(id),let parsed=taskMatch(lines[id]),
+              Range(local,in:parsed.text) != nil,
+              local.location>=0,local.length>=0,NSMaxRange(local)<=parsed.text.utf16.count else{return nil}
+        let start=lines.prefix(id).reduce(0){$0+$1.utf16.count+1}
+        if parsed.text.isEmpty,!parsed.checked,local.length==0 {
+            replaceCanonicalRange(NSRange(location:start,length:parsed.prefixLength),with:"",inherit:false)
+            typingStyles=[:]
+            return selectionLocation
+        }
+        let canonical=NSRange(location:start+parsed.prefixLength+local.location,length:local.length)
+        replaceCanonicalRange(canonical,with:"\n- [ ] ",inherit:false)
+        typingStyles=[:]
+        return selectionLocation
+    }
+
+    /// Edit one actual prose block without rearranging task rows. Literal
+    /// task-looking prose is escaped internally, never promoted accidentally.
+    mutating func editProseBlock(_ id:Int,text value:String,replacing explicitRange:NSRange?=nil) {
+        let lines=body.components(separatedBy:"\n")
+        guard kind == .checklist,lines.indices.contains(id),taskMatch(lines[id])==nil else{return}
+        let oldLine=lines[id],oldText=RichTextCore.checklistProseText(oldLine)
+        guard !oldText.utf16.elementsEqual(value.utf16) else{return}
+        let lineStart=lines.prefix(id).reduce(0){$0+$1.utf16.count+1}
+        let escape=oldLine.utf16.count-oldText.utf16.count
+        let displayed=RichTextCore.replacement(old:oldText,new:value,preferred:explicitRange)
+        let newLine=value.components(separatedBy:"\n").map(RichTextCore.encodeProseLine).joined(separator:"\n")
+        let rawPreferred=NSRange(location:displayed.start+escape,length:displayed.oldEnd-displayed.start)
+        let actual=RichTextCore.replacement(old:oldLine,new:newLine,preferred:rawPreferred)
+        let inserted=(newLine as NSString).substring(with:NSRange(location:actual.start,length:actual.newEnd-actual.start))
+        replaceCanonicalRange(NSRange(location:lineStart+actual.start,length:actual.oldEnd-actual.start),with:inserted)
+        // Translate the displayed caret through all inserted internal escapes.
+        let visiblePrefix=(value as NSString).substring(to:displayed.newEnd)
+        let prefixLines=visiblePrefix.components(separatedBy:"\n")
+        let fullLines=value.components(separatedBy:"\n")
+        let escapedBefore=fullLines.prefix(prefixLines.count).reduce(0){$0+RichTextCore.encodeProseLine($1).utf16.count-$1.utf16.count}
+        selectionLocation=lineStart+displayed.newEnd+escapedBefore
+        selectionLength=0
+    }
+    @discardableResult
+    mutating func enterChecklistProse(_ id:Int,selection local:NSRange)->Int? {
+        guard let block=blocks.first(where:{$0.id==id && $0.checked==nil}),
+              local.location>=0,local.length>=0,NSMaxRange(local)<=block.text.utf16.count,
+              Range(local,in:block.text) != nil else{return nil}
+        let value=(block.text as NSString).replacingCharacters(in:local,with:"\n")
+        editProseBlock(id,text:value,replacing:local)
+        return selectionLocation
+    }
+    @discardableResult
+    mutating func appendChecklistProse()->Int? {
+        guard kind == .checklist else{return nil}
+        if let last=blocks.last,last.checked==nil,last.text.isEmpty {
+            selection=NSRange(location:last.textRange.location,length:0)
+            return selectionLocation
+        }
+        replaceCanonicalRange(NSRange(location:body.utf16.count,length:0),with:"\n",inherit:false)
+        typingStyles=[:]
+        return selectionLocation
+    }
+
     private struct ProseSegment {
         let line:Int
         let introStart:Int
@@ -341,11 +457,21 @@ struct EditorDraft: Codable, Equatable {
         selectionLocation=canonicalRangeForIntroSelection(NSRange(location:replacement.newEnd,length:0))?.location ?? min(selectionLocation,body.utf16.count)
         selectionLength=0
     }
+    /// Explicit Add Task creates a genuine editable unchecked row. Preserve
+    /// preceding blank prose instead of converting it into a checkbox.
+    @discardableResult
+    mutating func appendChecklistTask()->Int? {
+        guard kind == .checklist else{return nil}
+        let prefix=body.isEmpty ? "" : "\n"
+        replaceCanonicalRange(NSRange(location:body.utf16.count,length:0),with:prefix+"- [ ] ",inherit:false)
+        typingStyles=[:]
+        return selectionLocation
+    }
     mutating func addTask(_ text: String) {
         let value=text.components(separatedBy:.newlines).joined(separator:" ")
         guard !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
         kind = .checklist
-        let prefix = !body.isEmpty && !body.hasSuffix("\n") ? "\n" : ""
+        let prefix = body.isEmpty ? "" : "\n"
         replaceCanonicalRange(NSRange(location:body.utf16.count,length:0),with:prefix+"- [ ] "+value,inherit:false)
     }
     mutating func toggleTask(_ index: Int) {

@@ -231,14 +231,14 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
     active:(WriterSelection)->Unit={},onEdit:(TextFieldValue,TextFieldValue)->TextFieldValue?,onTypedSelection:(TextFieldValue,TextFieldValue)->Unit={_,_->},
     restore:RestoreWriterSelection?=null,requester:FocusRequester?=null,
     next:(()->Unit)?=null,accessibility:String=hint,allowBreaks:Boolean=true,
-    onMultiline:((TextFieldValue,TextFieldValue)->Unit)?=null,revealCaret:Boolean=false,onLayoutMeasured:((TextLayoutResult)->Unit)?=null,
+    onMultiline:((TextFieldValue,TextFieldValue)->Unit)?=null,revealCaret:Boolean=false,onLayoutMeasured:((TextLayoutResult)->Unit)?=null,styleOrigin:Int=origin,
 ) {
     var stored by remember(id){mutableStateOf(TextFieldValue(text))}
     var measuredWidth by remember(id){mutableIntStateOf(0)}
     val density=LocalDensity.current
     val widthSp=if(measuredWidth>0)with(density){measuredWidth.toSp().value}else null
     val value=if(stored.text==text)stored else TextFieldValue(text,TextRange(stored.selection.start.coerceIn(0,text.length),stored.selection.end.coerceIn(0,text.length)))
-    val styled=remember(text,origin,runs,style.fontSize,style.textDecoration,accent,widthSp){styledWriting(text,origin,runs,style.fontSize,style.textDecoration,linkColor=accent,availableWidthSp=widthSp)}
+    val styled=remember(text,styleOrigin,runs,style.fontSize,style.textDecoration,accent,widthSp){styledWriting(text,styleOrigin,runs,style.fontSize,style.textDecoration,linkColor=accent,availableWidthSp=widthSp)}
     val visual=remember(styled){VisualTransformation{ source->
         // Decoration is identity mapped, so Gboard composition and Android
         // selection/copy use exactly the characters written by the user.
@@ -261,18 +261,21 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
                 latestActive(WriterSelection(id,value.selection,origin,value.composition!=null))
         }
     }
-    LaunchedEffect(restore?.generation) {
+    val latestRestore by rememberUpdatedState(restore)
+    val latestEnabled by rememberUpdatedState(enabled)
+    LaunchedEffect(restore?.generation,enabled) {
         val target=restore?:return@LaunchedEffect
-        if(target.id==id){
-            val a=target.range.start.coerceIn(0,text.length);val b=target.range.end.coerceIn(0,text.length)
-            val re=TextFieldValue(text,TextRange(a,b));stored=re;appliedGeneration=target.generation
-            focus.requestFocus();latestActive(WriterSelection(id,re.selection,origin))
-            if(target.showIme){
-                // Actual checklist/paragraph continuation opens the native IME
-                // after this newly focused field has connected to input.
-                withFrameNanos{}
-                keyboard?.show()
-            }
+        if(target.id!=id||!enabled||appliedGeneration==target.generation)return@LaunchedEffect
+        // Let a contextual dialog/focus transfer finish before restoring the
+        // exact real text selection. Cancellation/Save invalidates this request.
+        withFrameNanos{}
+        if(latestRestore?.generation!=target.generation||!latestEnabled)return@LaunchedEffect
+        val a=target.range.start.coerceIn(0,text.length);val b=target.range.end.coerceIn(0,text.length)
+        val re=TextFieldValue(text,TextRange(a,b));stored=re;appliedGeneration=target.generation
+        focus.requestFocus();latestActive(WriterSelection(id,re.selection,origin))
+        if(target.showIme){
+            withFrameNanos{}
+            if(latestRestore?.generation==target.generation&&latestEnabled&&focused)keyboard?.show()
         }
     }
     // Rest at full height while typing and when reduced motion is requested;
@@ -288,7 +291,7 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
     // Use the framework's infinite-animation policy (important for idle-aware
     // instrumentation) and read animated state in draw only, not composition.
     val pulse=if(cursor&&settled&&animate)rememberInfiniteTransition(label="Writing caret")
-        .animateFloat(1f,.22f,infiniteRepeatable(tween(750,easing=CubicBezierEasing(.42f,0f,.58f,1f)),RepeatMode.Reverse),label="Caret height")
+        .animateFloat(1f,.22f,infiniteRepeatable(tween(675,easing=CubicBezierEasing(.42f,0f,.58f,1f)),RepeatMode.Reverse),label="Caret height")
         else remember { mutableFloatStateOf(1f) }
     val reveal=remember{BringIntoViewRequester()}
     LaunchedEffect(revealCaret,focused,value.selection,reveal){

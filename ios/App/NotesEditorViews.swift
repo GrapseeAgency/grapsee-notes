@@ -68,25 +68,16 @@ final class NotesWritingLayout:NSLayoutManager {
     /// material/rail. This is layout metadata, never a serialized icon or
     /// prefix added to a user's writing.
     private func calloutGroup(at location:Int,in storage:NSAttributedString,source:NSString)->NSRange?{
-        guard location>=0,location<source.length,storage.attribute(.notesCallout,at:location,effectiveRange:nil) as? UIColor != nil else{return nil}
-        let offset=(storage.attribute(.notesCalloutX,at:location,effectiveRange:nil) as? NSNumber)?.doubleValue ?? 0
-        func belongs(_ at:Int)->Bool{
-            guard at>=0,at<source.length,storage.attribute(.notesCallout,at:at,effectiveRange:nil) as? UIColor != nil else{return false}
-            return (storage.attribute(.notesCalloutX,at:at,effectiveRange:nil) as? NSNumber)?.doubleValue==offset
-        }
-        let paragraph=source.paragraphRange(for:NSRange(location:location,length:0))
-        var start=paragraph.location,end=NSMaxRange(paragraph)
-        while start>0{
-            let prior=source.paragraphRange(for:NSRange(location:start-1,length:0))
-            guard prior.location<start,belongs(prior.location) else{break}
-            start=prior.location
-        }
-        while end<source.length{
-            let next=source.paragraphRange(for:NSRange(location:end,length:0))
-            guard next.location==end,next.length>0,belongs(next.location) else{break}
-            end=NSMaxRange(next)
-        }
-        return NSRange(location:start,length:end-start)
+        guard location>=0,location<source.length else{return nil}
+        // Text storage already indexes attribute intervals. Query the
+        // longest actual callout and indentation runs instead of scanning
+        // the document paragraph by paragraph on every native draw.
+        let full=NSRange(location:0,length:source.length)
+        var material=NSRange(),indent=NSRange()
+        guard storage.attribute(.notesCallout,at:location,longestEffectiveRange:&material,in:full) as? UIColor != nil,
+              storage.attribute(.notesCalloutX,at:location,longestEffectiveRange:&indent,in:full) != nil else{return nil}
+        let group=NSIntersectionRange(material,indent)
+        return group.length>0 ? group:nil
     }
     override func drawBackground(forGlyphRange glyphs:NSRange,at origin:CGPoint){
         if let storage=textStorage,let ctx=UIGraphicsGetCurrentContext(),glyphs.length>0{
@@ -99,12 +90,16 @@ final class NotesWritingLayout:NSLayoutManager {
                     if i>=calloutThrough,let group=calloutGroup(at:i,in:storage,source:full),
                        let accent=storage.attribute(.notesCallout,at:group.location,effectiveRange:nil) as? UIColor{
                         calloutThrough=NSMaxRange(group)
-                        let g=glyphRange(forCharacterRange:group,actualCharacterRange:nil)
+                        let visible=NSIntersectionRange(group,full.paragraphRange(for:chars))
+                        let g=glyphRange(forCharacterRange:visible,actualCharacterRange:nil)
                         if g.length>0,let container=textContainer(forGlyphAt:g.location,effectiveRange:nil){
                             let bounds=boundingRect(forGlyphRange:g,in:container),line=lineFragmentRect(forGlyphAt:g.location,effectiveRange:nil)
                             let left=CGFloat((storage.attribute(.notesCalloutX,at:group.location,effectiveRange:nil) as? NSNumber)?.doubleValue ?? 0)
                             let rect=CGRect(x:origin.x+left,y:origin.y+bounds.minY-3,width:max(0,line.maxX-left-2),height:bounds.height+6)
-                            let path=UIBezierPath(roundedRect:rect,cornerRadius:7)
+                            var corners:UIRectCorner=[]
+                            if visible.location==group.location{corners.formUnion([.topLeft,.topRight])}
+                            if NSMaxRange(visible)==NSMaxRange(group){corners.formUnion([.bottomLeft,.bottomRight])}
+                            let path=UIBezierPath(roundedRect:rect,byRoundingCorners:corners,cornerRadii:CGSize(width:7,height:7))
                             ctx.saveGState();ctx.setFillColor(accent.withAlphaComponent(0.105).cgColor);ctx.addPath(path.cgPath);ctx.fillPath()
                             ctx.setStrokeColor(accent.withAlphaComponent(0.28).cgColor);ctx.setLineWidth(0.7);ctx.addPath(path.cgPath);ctx.strokePath();ctx.restoreGState()
                         }
@@ -157,14 +152,15 @@ final class NotesWritingLayout:NSLayoutManager {
                 if i>=calloutThrough,let group=calloutGroup(at:i,in:storage,source:full),
                    let accent=storage.attribute(.notesCallout,at:group.location,effectiveRange:nil) as? UIColor{
                     calloutThrough=NSMaxRange(group)
-                    let g=glyphRange(forCharacterRange:group,actualCharacterRange:nil)
+                    let visible=NSIntersectionRange(group,full.paragraphRange(for:chars))
+                    let g=glyphRange(forCharacterRange:visible,actualCharacterRange:nil)
                     if g.length>0,let container=textContainer(forGlyphAt:g.location,effectiveRange:nil){
                         let bounds=boundingRect(forGlyphRange:g,in:container),firstLine=lineFragmentUsedRect(forGlyphAt:g.location,effectiveRange:nil)
                         let left=CGFloat((storage.attribute(.notesCalloutX,at:group.location,effectiveRange:nil) as? NSNumber)?.doubleValue ?? 0)
                         ctx.saveGState();ctx.setFillColor(accent.withAlphaComponent(0.78).cgColor)
                         ctx.fill(CGRect(x:origin.x+left+3,y:origin.y+bounds.minY,width:2,height:max(firstLine.height,bounds.height)))
                         ctx.restoreGState()
-                        if let glyph=UIImage(systemName:"lightbulb")?.withTintColor(accent,renderingMode:.alwaysOriginal){
+                        if visible.location==group.location,let glyph=UIImage(systemName:"lightbulb")?.withTintColor(accent,renderingMode:.alwaysOriginal){
                             let size=min(19,max(13,firstLine.height*0.88))
                             glyph.draw(in:CGRect(x:origin.x+left+9,y:origin.y+firstLine.midY-size/2,width:size,height:size))
                         }
@@ -192,9 +188,9 @@ private func notesCaretExpandAnimation()->CAKeyframeAnimation{
     pulse.values=[1.0,0.22,1.0]
     pulse.keyTimes=[0,0.5,1]
     pulse.timingFunctions=[CAMediaTimingFunction(name:.easeInEaseOut),CAMediaTimingFunction(name:.easeInEaseOut)]
-    // Shared Android/iPhone motion: two 750 ms eased vertical legs,
+    // Shared Android/iPhone motion: two 675 ms eased vertical legs,
     // with a visible stem throughout and no abrupt dwell or opacity change.
-    pulse.duration=1.5;pulse.repeatCount = .infinity
+    pulse.duration=1.35;pulse.repeatCount = .infinity
     return pulse
 }
 final class NotesWritingView:UITextView {
@@ -205,7 +201,13 @@ final class NotesWritingView:UITextView {
     private var observing=false
     private var suspended=false
     private var idleGeneration=0
+    private(set) var directTouchEpoch=0
     var writingInk:UIColor = .label
+    override func hitTest(_ point:CGPoint,with event:UIEvent?)->UIView?{
+        let hit=super.hitTest(point,with:event)
+        if hit != nil,event?.type == .touches,event?.allTouches?.contains(where:{$0.phase == .began})==true{directTouchEpoch &+= 1}
+        return hit
+    }
     override func didMoveToWindow(){
         super.didMoveToWindow()
         if window != nil && !observing {
@@ -512,15 +514,63 @@ private struct WritingReveal:AnimatableModifier{
     func body(content:Content)->some View{content.frame(height:height,alignment:.top).frame(height:height*progress,alignment:.top).clipped()}
 }
 private struct WritingCommand:Identifiable{
-    let id:String;let title:String;let group:String;let icon:String
-    var key:String?=nil;var value:String?=nil;var sample:UIColor?=nil
-    var search:String{[title,group,key ?? "",value ?? ""].joined(separator:" ").lowercased()}
+    let id:String,title:String,group:String,icon:String,category:String
+    let key:String?,value:String?,sample:UIColor?
+    let indexedTitle:String,indexedAliases:String,search:String
+    init(id:String,title:String,group:String,icon:String,key:String?=nil,value:String?=nil,sample:UIColor?=nil){
+        self.id=id;self.title=title;self.group=group;self.icon=icon;self.key=key;self.value=value;self.sample=sample
+        category=Self.category(id:id,key:key,group:group)
+        indexedTitle=Self.normalized(title)
+        indexedAliases=Self.normalized(Self.aliases(id:id,key:key,value:value))
+        search=Self.normalized([title,category,group,key ?? "",value ?? "",id,indexedAliases].joined(separator:" "))
+    }
+    static func normalized(_ text:String)->String{
+        text.folding(options:[.caseInsensitive,.diacriticInsensitive],locale:Locale.current).lowercased()
+    }
+    private static func category(id:String,key:String?,group:String)->String{
+        if ["heading","list","quote","callout","code-block","clear"].contains(key ?? "") || ["editor-checklist","checklist-toolbar-add","checklist-description"].contains(id){return "Basic blocks"}
+        switch key{
+        case "align","indent":return "Paragraph layout"
+        case "font":return "Typefaces"
+        case "size":return "Text size"
+        case "color":return "Text color"
+        case "highlight":return "Highlights"
+        default:return group=="Media" ? "Media":group=="History" ? "History":"Text styles"
+        }
+    }
+    private static func aliases(id:String,key:String?,value:String?)->String{
+        if key=="heading"{return "h"+(value ?? "")+" header section title"}
+        if key=="font"{return "font family typeface typography"}
+        if key=="size"{return "font size text size point "+(value ?? "")}
+        if key=="color"{return "ink foreground text colour font color palette"}
+        if key=="highlight"{return "background mark marker highlight colour"}
+        if key=="indent"{return value?.isEmpty==true ? "normal indent outdent reset indentation":"nest indent paragraph level "+(value ?? "")}
+        if key=="align"{return "alignment paragraph "+(value ?? "")}
+        let aliases=["bold":"b strong emphasis heavy","italic":"i italics slant emphasis","underline":"u underlined","strike":"strike strikethrough cross out","code":"inline code monospace","code-block":"code block preformatted monospaced programming","bullet":"unordered bullet dot list","numbered":"ordered numbers numbered list","quote":"blockquote citation quote","callout":"callout tip info note bulb highlight block","clear-formatting":"plain text normal paragraph reset clear formats","editor-checklist":"checklist to do task todo checkbox","checklist-toolbar-add":"new task checklist item add to do","checklist-description":"plain paragraph description prose intro text","editor-attach":"file document attachment insert","editor-image":"photo picture image gallery","editor-scan":"camera document scan","editor-voice":"voice audio microphone record stop","editor-undo":"undo history back","editor-redo":"redo history forward","format-link":"link hyperlink url website","editor-remove-link":"unlink remove hyperlink url"]
+        return aliases[id] ?? ""
+    }
+    func rank(_ query:String)->Int?{
+        if query.isEmpty{return 0}
+        let terms=query.split(whereSeparator:{ $0.isWhitespace })
+        guard terms.allSatisfy({search.contains($0)}) else{return nil}
+        if indexedTitle==query{return 1000}
+        if indexedTitle.hasPrefix(query){return 850}
+        if indexedAliases.split(separator:" ").contains(where:{$0==query}){return 730}
+        if indexedTitle.contains(query){return 650}
+        if indexedAliases.contains(query){return 510}
+        return terms.reduce(0){$0+(indexedTitle.contains($1) ? 12: indexedAliases.contains($1) ? 8:3)}
+    }
+}
+private struct WritingCommandSection:Identifiable{
+    let id:String,commands:[WritingCommand]
 }
 private enum WritingCommands{
+    static let categories=["Basic blocks","Text styles","Paragraph layout","Typefaces","Text size","Text color","Highlights","Media","History"]
     static let all:[WritingCommand]={
         let glyphs=["bold":"bold","italic":"italic","underline":"underline","strike":"strikethrough","code":"chevron.left.forwardslash.chevron.right","font":"textformat","size":"textformat.size","heading":"textformat.size","align":"text.alignleft","list":"list.bullet","indent":"increase.indent","code-block":"chevron.left.forwardslash.chevron.right","callout":"lightbulb","quote":"quote.closing","clear":"eraser","color":"paintpalette","highlight":"highlighter"]
         var commands=richCommands.map{cmd in
-            WritingCommand(id:cmd.id,title:cmd.label,group:cmd.category,icon:glyphs[cmd.key] ?? "textformat",key:cmd.key,value:cmd.value,sample:["color","highlight"].contains(cmd.key) ? NotesRichDisplay.color(cmd.value):nil)
+            let glyph=cmd.id=="numbered" ? "list.number":cmd.key=="align" ? "text.align"+(cmd.value=="justify" ? "left":cmd.value):glyphs[cmd.key] ?? "textformat"
+            return WritingCommand(id:cmd.id,title:cmd.label,group:cmd.category,icon:glyph,key:cmd.key,value:cmd.value,sample:["color","highlight"].contains(cmd.key) ? NotesRichDisplay.color(cmd.value):nil)
         }
         for (id,title,group,glyph) in [("editor-checklist","Convert to checklist","Insert","checklist"),("checklist-toolbar-add","Add checklist task","Insert","plus"),("checklist-description","Add or edit description","Insert","text.alignleft"),("editor-attach","Attach file","Media","paperclip"),("editor-image","Insert image","Media","photo"),("editor-scan","Scan document","Media","viewfinder"),("editor-voice","Record or stop voice","Media","mic"),("editor-undo","Undo","History","arrow.uturn.backward"),("editor-redo","Redo","History","arrow.uturn.forward"),("format-link","Insert link","Text style","link"),("editor-remove-link","Remove link","Text style","link")]{commands.append(.init(id:id,title:title,group:group,icon:glyph))}
         return commands
@@ -541,8 +591,11 @@ private struct EditorTextSurface:UIViewRepresentable {
     var struck:Bool=false
     var richRuns:[RichRun]=[]
     var onReplacement:((String,NSRange)->Void)?=nil
+    var onReturn:((NSRange)->Bool)?=nil
     var onStructuralInput:((NSRange,String)->Bool)?=nil
     var onSlash:((NSRange?,String)->Void)?=nil
+    var onDirectSelectionChange:(()->Void)?=nil
+    var protectSelection:(()->Bool)?=nil
     var focusRequest:Int=0
     var onContentHeight:((CGFloat)->Void)?=nil
     var onBegin:()->Void={}
@@ -550,11 +603,21 @@ private struct EditorTextSurface:UIViewRepresentable {
     final class Coordinator:NSObject,UITextViewDelegate {
         var owner:EditorTextSurface
         var applying=false
-        var lastFocus=0
+        var completedFocus=0
+        var pendingFocus:Int?
+        private var handledTouchEpoch=0
         var lastContentHeight:CGFloat=0
+        var measuredWidth:CGFloat=0
+        var renderedText:String?
+        var renderedRuns:[RichRun]?
+        var renderedFont:UIFont?
+        var renderedInk:UIColor?
+        var renderedStruck:Bool?
+        var renderedCategory:UIContentSizeCategory?
+        private var lastNativeValue:String
         private var lastSlash:NSRange?
         private var replacement:(old:String,range:NSRange,expected:String)?
-        init(_ owner:EditorTextSurface){self.owner=owner}
+        init(_ owner:EditorTextSurface){self.owner=owner;lastNativeValue=owner.text}
         private func clearSlash(){
             guard lastSlash != nil else{return}
             lastSlash=nil;owner.onSlash?(nil,"")
@@ -573,6 +636,9 @@ private struct EditorTextSurface:UIViewRepresentable {
             // styled paragraph exits the actual block without inserting or
             // deleting a fake marker. IME and normal text stay native.
             let selected=view.selectedRange
+            if text=="\n",range==selected,let next=owner.onReturn,next(range){
+                clearSlash();(view as? NotesWritingView)?.refreshCaret(activity:true);return false
+            }
             let returnAtCaret=text=="\n" && range.length==0 && range.location==selected.location
             let backwardAtCaret=text.isEmpty && range.length>0 && NSMaxRange(range)==selected.location
             if selected.length==0,(returnAtCaret || backwardAtCaret),let structural=owner.onStructuralInput,structural(range,text){
@@ -586,7 +652,7 @@ private struct EditorTextSurface:UIViewRepresentable {
             guard !applying else{return}
             let actual=replacement;replacement=nil
             guard view.markedTextRange==nil else{clearSlash();return}
-            let value=view.text ?? ""
+            let value=view.text ?? "";lastNativeValue=value;handledTouchEpoch=(view as? NotesWritingView)?.directTouchEpoch ?? handledTouchEpoch
             if let actual,let apply=owner.onReplacement,actual.old.utf16.elementsEqual(owner.text.utf16),actual.expected.utf16.elementsEqual(value.utf16){
                 apply(value,actual.range)
             } else {owner.text=value}
@@ -611,11 +677,59 @@ private struct EditorTextSurface:UIViewRepresentable {
             guard !applying,view.isFirstResponder else{return}
             guard view.markedTextRange==nil else{clearSlash();return}
             guard view.text==owner.text else{return}
+            let epoch=(view as? NotesWritingView)?.directTouchEpoch ?? 0
+            let direct=epoch != handledTouchEpoch
+            handledTouchEpoch=epoch
+            if direct && owner.selection != view.selectedRange{owner.onDirectSelectionChange?()}
+            // UIKit may collapse selection while switching first responder to
+            // the palette search or URL field. That is not an edit and must
+            // not clear pending styles or create a history transaction.
+            if !direct,owner.protectSelection?()==true{return}
             owner.selection=view.selectedRange
-            if let token=lastSlash,view.selectedRange.length != 0 || view.selectedRange.location != NSMaxRange(token){clearSlash()}
+            if direct,let token=lastSlash,view.selectedRange.length != 0 || view.selectedRange.location != NSMaxRange(token){clearSlash()}
         }
-        func textViewDidBeginEditing(_ view:UITextView){owner.onBegin();if !applying{owner.selection=view.selectedRange};(view as? NotesWritingView)?.refreshCaret(activity:true)}
-        func textViewDidEndEditing(_ view:UITextView){if owner.text != view.text && view.markedTextRange==nil{owner.text=view.text ?? ""};owner.selection=view.selectedRange;owner.onEnd();(view as? NotesWritingView)?.refreshCaret()}
+        func textViewDidBeginEditing(_ view:UITextView){
+            let epoch=(view as? NotesWritingView)?.directTouchEpoch ?? handledTouchEpoch,direct=epoch != handledTouchEpoch
+            handledTouchEpoch=epoch;owner.onBegin()
+            if !applying{
+                if direct,owner.protectSelection?()==true{owner.onDirectSelectionChange?()}
+                if direct || owner.protectSelection?() != true{owner.selection=view.selectedRange}
+            }
+            (view as? NotesWritingView)?.refreshCaret(activity:true)
+        }
+        func textViewDidEndEditing(_ view:UITextView){
+            let final=view.text ?? ""
+            // A structural Enter may already have split this row and focused
+            // another real block. Never overwrite the model with its stale
+            // outgoing UITextView text/selection.
+            if !applying,!final.utf16.elementsEqual(lastNativeValue.utf16),view.markedTextRange==nil{
+                lastNativeValue=final;owner.text=final;owner.selection=view.selectedRange
+            }
+            owner.onEnd();(view as? NotesWritingView)?.refreshCaret()
+        }
+        func requestFocus(_ view:UITextView,generation:Int){
+            guard generation>0,completedFocus != generation,pendingFocus != generation else{return}
+            pendingFocus=generation
+            attemptFocus(view,generation:generation,remaining:9)
+        }
+        private func attemptFocus(_ view:UITextView,generation:Int,remaining:Int){
+            DispatchQueue.main.asyncAfter(deadline:.now()+(remaining==9 ? 0:0.045)){[weak self,weak view] in
+                guard let self=self,let view=view,self.pendingFocus==generation,self.owner.focusRequest==generation else{return}
+                if view.window != nil,view.bounds.width>0,view.bounds.height>0{
+                    let cursor=self.owner.selection,count=(view.text ?? "").utf16.count
+                    let location=min(max(0,cursor.location),count)
+                    let range=NSRange(location:location,length:min(max(0,cursor.length),count-location))
+                    self.applying=true
+                    let focused=view.isFirstResponder || view.becomeFirstResponder()
+                    if focused{view.selectedRange=range;self.completedFocus=generation;self.pendingFocus=nil}
+                    self.applying=false
+                    if focused{return}
+                }
+                if remaining>0{self.attemptFocus(view,generation:generation,remaining:remaining-1)}
+                else{self.pendingFocus=nil}
+            }
+        }
+        func appliedNativeText(_ value:String){lastNativeValue=value}
     }
     func makeCoordinator()->Coordinator{Coordinator(self)}
     func makeUIView(context:Context)->UITextView {
@@ -630,7 +744,7 @@ private struct EditorTextSurface:UIViewRepresentable {
         view.adjustsFontForContentSizeCategory=true
         view.keyboardDismissMode = .interactive
         view.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
-        view.accessibilityLabel=identifier=="note-body" ? "Note body" : identifier=="checklist-intro" ? "Checklist introduction":"Checklist task"
+        view.accessibilityLabel=identifier=="note-body" ? "Note body" : identifier=="checklist-intro" ? "Checklist introduction":identifier.hasPrefix("checklist-prose-") ? "Checklist paragraph":"Checklist task"
         view.accessibilityIdentifier=identifier
         view.isScrollEnabled=scrollable
         view.font=font;view.textColor=ink;view.tintColor=caretInk ?? ink;view.linkTextAttributes=[.foregroundColor:NotesRichDisplay.linkInk(ink),.underlineStyle:NSUnderlineStyle.single.rawValue]
@@ -641,21 +755,44 @@ private struct EditorTextSurface:UIViewRepresentable {
         c.owner=self
         guard view.markedTextRange==nil else{return}
         c.applying=true;defer{c.applying=false}
-        view.isScrollEnabled=scrollable
+        if view.isScrollEnabled != scrollable{view.isScrollEnabled=scrollable}
         (view as? NotesWritingView)?.writingInk=caretInk ?? ink
-        view.linkTextAttributes=[.foregroundColor:NotesRichDisplay.linkInk(ink),.underlineStyle:NSUnderlineStyle.single.rawValue]
-        let styled=NotesRichDisplay.attributed(text,runs:richRuns,font:font,ink:ink,struck:struck)
-        if view.attributedText?.isEqual(to:styled) != true{view.attributedText=styled}
+        let category=view.traitCollection.preferredContentSizeCategory
+        // SwiftUI updates this bridge on a command search, cursor movement,
+        // metadata toggle and focus. Do not build and compare a complete
+        // attributed document for each of those non-text events.
+        let styleInputsChanged=c.renderedRuns != richRuns || c.renderedFont != font || c.renderedInk != ink ||
+            c.renderedStruck != struck || c.renderedCategory != category
+        let needsRender=(c.renderedText.map{!$0.utf16.elementsEqual(text.utf16)} ?? true) || styleInputsChanged
+        if needsRender{
+            let typing=view.typingAttributes
+            let paragraph=typing[.paragraphStyle] as? NSParagraphStyle
+            let normalParagraph=paragraph?.lineSpacing==3 && paragraph?.firstLineHeadIndent==0 && paragraph?.headIndent==0 && paragraph?.tailIndent==0 && paragraph?.alignment == .left
+            // For a subsequent genuinely plain keystroke, UIKit already
+            // owns the exact new text with its correct base attributes.
+            // Never take this shortcut for rich/pending, structural, IME,
+            // dynamic-size or style-changing edits.
+            let plainNativeEdit = !styleInputsChanged && !struck && richRuns.isEmpty &&
+                c.renderedText?.isEmpty==false && (view.text ?? "").utf16.elementsEqual(text.utf16) &&
+                (typing[.font] as? UIFont)==font && (typing[.foregroundColor] as? UIColor)==ink && normalParagraph &&
+                typing[.link]==nil && typing[.underlineStyle]==nil && typing[.strikethroughStyle]==nil && typing[.backgroundColor]==nil
+            if !plainNativeEdit{
+                let styled=NotesRichDisplay.attributed(text,runs:richRuns,font:font,ink:ink,struck:struck)
+                if c.renderedInk != ink{view.linkTextAttributes=[.foregroundColor:NotesRichDisplay.linkInk(ink),.underlineStyle:NSUnderlineStyle.single.rawValue]}
+                if view.attributedText?.isEqual(to:styled) != true{view.attributedText=styled}
+            }
+            c.renderedText=text;c.renderedRuns=richRuns;c.renderedFont=font;c.renderedInk=ink;c.renderedStruck=struck;c.renderedCategory=category
+            c.appliedNativeText(text)
+        }
         let count=(text as NSString).length
         let loc=min(max(0,cursor.location),count)
         let range=NSRange(location:loc,length:min(max(0,cursor.length),count-loc))
         if view.selectedRange != range {view.selectedRange=range}
-        if focusRequest != 0,c.lastFocus != focusRequest {
-            c.lastFocus=focusRequest
-            DispatchQueue.main.async {if view.window != nil{c.applying=true;view.becomeFirstResponder();view.selectedRange=range;c.applying=false}}
-        }
+        if focusRequest != 0 {c.requestFocus(view,generation:focusRequest)}
+        else{c.pendingFocus=nil}
         (view as? NotesWritingView)?.refreshCaret()
-        if onContentHeight != nil {
+        if onContentHeight != nil && (needsRender || abs(c.measuredWidth-view.bounds.width)>0.5) {
+            c.measuredWidth=view.bounds.width
             DispatchQueue.main.async {
                 guard view.window != nil,let report=c.owner.onContentHeight else{return}
                 view.layoutIfNeeded()
@@ -704,8 +841,16 @@ struct ReferenceNoteEditor: View {
     @ScaledMetric(relativeTo:.body) private var typeScale:CGFloat=1
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sheet:Sheet?
+    private struct WritingTarget{
+        let body:String,selection:NSRange,field:String
+        let typing:[String:String],token:NSRange?,source:String?,unsupported:Bool
+    }
+    @State private var commandTarget:WritingTarget?
+    @State private var linkTarget:WritingTarget?
+    @State private var commandSession=UUID()
     @State private var commandOpen=false
     @State private var commandQuery=""
+    @State private var commandCategory="All"
     @State private var writingFocusRequest=0
     @State private var lastWritingField="note-body"
     @State private var slashRange:NSRange?
@@ -720,12 +865,12 @@ struct ReferenceNoteEditor: View {
     @FocusState private var commandFocused:Bool
     @State private var draftTask=""
     @State private var liveTaskID:Int?
+    @State private var taskEntryReveal=0
     @State private var pendingAttachment:String?
     @State private var pendingTask:Int?
     @State private var confirmDeleteAttachment=false
     @State private var confirmDeleteTask=false
     @State private var focusedBody=false
-    @State private var introLocalSelection=NSRange(location:0,length:0)
     @State private var showEmptyChecklistIntro=false
     @State private var unsupportedSelection=false
     @State private var titleFocused=false
@@ -784,32 +929,56 @@ struct ReferenceNoteEditor: View {
                 backdrop.ignoresSafeArea()
                 if !checklist {editorScene(quietDesk:needsQuietDesk(height:g.size.height,unit:u))}
                 VStack(spacing:0) {
+                    Group{if checklist{checklistHeader(u)}else{noteHeader(u)}}
+                        .padding(.horizontal,checklist ? 53*u:61*u).padding(.top,10*u).frame(maxWidth:560)
+                    ScrollViewReader{proxy in
                     ScrollView {
                         VStack(alignment:.leading,spacing:21*u) {
-                            if checklist {checklistHeader(u)} else {noteHeader(u)}
                             titleField(u)
-                            if checklist {checklistMetadata(u);writingControls(u);checklistContent(u)}
+                            if checklist {checklistMetadata(u);checklistContent(u)}
                             else {
                                 noteMetadata(u)
                                 divider(u)
-                                writingControls(u)
-                                noteWriting(u,max(220,g.size.height-390*u))
+                                noteWriting(u,max(160,g.size.height-(commandOpen ? 640:410)*u))
                             }
                             attachmentList(u)
-                        }.padding(.horizontal,checklist ? 53*u:61*u).padding(.top,10*u)
-                            .padding(.bottom,22*u)
-                            .frame(maxWidth:560)
+                        }.padding(.horizontal,checklist ? 53*u:61*u).padding(.top,21*u)
+                            .padding(.bottom,22*u).frame(maxWidth:560)
                     }.scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden)
-                    if commandOpen{commandPalette(u,height:min(252,max(126,g.size.height*0.46))).padding(.horizontal,20).padding(.bottom,6)}
-                    if !checklist {
-                        HStack(spacing:16*u){
-                            Spacer()
-                            Button{endEditing();onSaveDraft()}label:{txt("Save Draft",26,u,bold:true).padding(.horizontal,18*u).frame(minHeight:44)}.buttonStyle(.plain).disabled(mediaBusy).accessibilityIdentifier("editor-save-draft")
-                            saveButton(u,compact:true).frame(width:max(90,210*u))
-                        }.padding(.horizontal,33*u).padding(.bottom,12*u)
+                        .onChange(of:writingFocusRequest){_ in
+                            if checklist{proxy.scrollTo(lastWritingField,anchor:.center)}
+                        }
+                        .onChange(of:taskEntryReveal){_ in
+                            if checklist{proxy.scrollTo("checklist-task-input",anchor:.bottom)}
+                        }
+                        .onChange(of:taskFocused){focused in
+                            if checklist && focused{proxy.scrollTo("checklist-task-input",anchor:.bottom)}
+                        }
+                        .onChange(of:g.size.height){_ in
+                            // The native UITextField is not a SwiftUI
+                            // FocusState target. Follow its actual trailing
+                            // row after the keyboard changes the viewport.
+                            if checklist && taskFocused{proxy.scrollTo("checklist-task-input",anchor:.bottom)}
+                        }
                     }
+                    if commandOpen{
+                        commandPalette(u,height:min(322,max(166,g.size.height*0.45)),width:min(g.size.width,560))
+                            .padding(.horizontal,12).padding(.bottom,4)
+                    }
+                    HStack(spacing:12*u){
+                        writingControls(u)
+                        Spacer(minLength:0)
+                        if !checklist {
+                            Button{endEditing();onSaveDraft()}label:{txt("Save Draft",26,u,bold:true).padding(.horizontal,12*u).frame(minHeight:44)}.buttonStyle(.plain).disabled(mediaBusy).accessibilityIdentifier("editor-save-draft")
+                            saveButton(u,compact:true).frame(width:max(90,210*u))
+                        }
+                    }.padding(.horizontal,33*u).padding(.bottom,12*u).frame(maxWidth:560)
                 }.foregroundStyle(ink)
             }
+        }
+        .onChange(of:draft.body){_ in
+            if let target=commandTarget,!sameBody(target){closeCommands(restore:false)}
+            if let target=linkTarget,!sameBody(target){linkError="The document changed. Cancel and select the text again."}
         }
         .sheet(item:$sheet) {item in if item == .tags {tagSheet} else {artworkSheet}}
         .overlay {
@@ -826,7 +995,7 @@ struct ReferenceNoteEditor: View {
                             Spacer()
                             Button("Apply"){
                                 guard let value=RichTextCore.canonicalValue(key:"link",value:linkText) else{return}
-                                if validToken(linkSlashRange,source:linkSlashSource),onApplyStyle("link",value,linkSlashRange){closeLink(restore:true)}
+                                if let target=linkTarget,restoreWritingTarget(target),onApplyStyle("link",value,target.token){closeLink(restore:true,applied:true)}
                                 else{linkError="The selected text changed. Cancel and select it again."}
                             }.frame(minHeight:44).disabled(!validURL).accessibilityIdentifier("editor-link-apply")
                         }
@@ -889,9 +1058,10 @@ struct ReferenceNoteEditor: View {
             }
         }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
     }
-    private func closeLink(restore:Bool){
-        if restore {suppressedSlashStart=linkSlashRange?.location}
-        showLink=false;linkSlashRange=nil;linkSlashSource=nil;linkError=""
+    private func closeLink(restore:Bool,applied:Bool=false){
+        if restore{suppressedSlashStart=linkTarget?.token?.location}
+        if restore && !applied,let target=linkTarget{_ = restoreWritingTarget(target)}
+        showLink=false;linkTarget=nil;linkSlashRange=nil;linkSlashSource=nil;linkError=""
         if restore{writingFocusRequest+=1}
     }
     private func endEditing() {
@@ -999,95 +1169,265 @@ struct ReferenceNoteEditor: View {
     }
     private func animate(_ action:()->Void){withAnimation(reduceMotion ? nil:.easeInOut(duration:0.24),action)}
     private func writingControls(_ u:CGFloat)->some View{
-        HStack {
+        HStack(spacing:8){
             Button{
                 if commandOpen{closeCommands()}else{
-                    if liveTaskID != nil { taskFocused=false;finishTaskEntry(refocus:false,selectEntry:true) }
-                    slashRange=nil;commandQuery="";animate{commandOpen=true}
+                    if liveTaskID != nil {taskFocused=false;finishTaskEntry(refocus:false,selectEntry:true)}
+                    slashRange=nil;slashSource=nil;commandQuery="";commandCategory="All";commandSession=UUID();commandTarget=freezeWritingTarget();animate{commandOpen=true}
                 }
-            }label:{icon(commandOpen ? "xmark":"plus",u,32).frame(width:44,height:44).background(Circle().stroke(gold.opacity(0.35),lineWidth:0.8))}
+            }label:{icon(commandOpen ? "xmark":"plus",u,32).frame(width:44,height:44).background(Circle().fill(surface.opacity(0.84)).overlay(Circle().stroke(gold.opacity(0.45),lineWidth:0.8)))}
             .buttonStyle(.plain).accessibilityLabel(commandOpen ? "Close commands":"Insert or format").accessibilityIdentifier("editor-commands")
-            if recording{Button{endEditing();onVoice()}label:{Label("Stop recording",systemImage:"stop.circle.fill").font(.subheadline).frame(minHeight:44)}.accessibilityIdentifier("editor-stop-recording")}
-            Spacer()
+            if recording{Button{endEditing();onVoice()}label:{Label("Stop recording",systemImage:"stop.circle.fill").font(.subheadline).lineLimit(1).minimumScaleFactor(0.65).frame(minHeight:44)}.accessibilityIdentifier("editor-stop-recording")}
         }.foregroundStyle(gold)
     }
-    private var results:[WritingCommand]{
-        let q=commandQuery.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
-        return WritingCommands.all.filter{cmd in
-            if (cmd.id=="checklist-toolbar-add" || cmd.id=="checklist-description") && !checklist{return false}
-            if !canInvokeMedia(cmd.id){return false}
-            if cmd.id=="editor-remove-link" && (currentLink()==nil || (checklist && unsupportedSelection)){return false}
-            if cmd.id=="editor-checklist" && checklist{return false}
-            if cmd.id=="editor-undo" && (!canUndo || slashRange != nil){return false}
-            if cmd.id=="editor-redo" && (!canRedo || slashRange != nil){return false}
-            if q.isEmpty{return true}
-            return q.split(separator:" ").allSatisfy{cmd.search.contains($0)}
-        }
-    }
     private func currentLink()->String?{
-        let selection=draft.selection
+        let target=commandTarget ?? linkTarget
+        let selection=target.flatMap{sameBody($0) ? $0.selection:nil} ?? draft.selection
         if selection.length==0{
-            let value=draft.typingStyles["link"] ?? RichTextCore.styles(at:selection.location,body:draft.body,runs:draft.richRuns)["link"]
+            let value=(target.flatMap{sameBody($0) ? $0.typing:nil} ?? draft.typingStyles)["link"] ?? RichTextCore.styles(at:selection.location,body:draft.body,runs:draft.richRuns)["link"]
             return value.flatMap{RichTextCore.canonicalValue(key:"link",value:$0)}
         }
         let urls=Set(draft.richRuns.filter{$0.key=="link"}.map(\.value))
         return urls.first{RichTextCore.covers(draft.richRuns,key:"link",value:$0,range:selection)}
     }
-    private func active(_ command:WritingCommand)->Bool{
-        if command.id=="format-link"{return currentLink() != nil}
-        guard let key=command.key,let value=command.value,!value.isEmpty else{return false}
-        let selection=draft.selection
-        if selection.length==0{return (draft.typingStyles[key] ?? RichTextCore.styles(at:selection.location,body:draft.body,runs:draft.richRuns)[key])==value}
-        let range=RichTextCore.paragraphKeys.contains(key) ? RichTextCore.paragraphRange(selection,in:draft.body):selection
-        return RichTextCore.covers(draft.richRuns,key:key,value:value,range:range)
+    private func availableCommands(link:String?)->[WritingCommand]{
+        WritingCommands.all.filter{cmd in
+            if (cmd.id=="checklist-toolbar-add" || cmd.id=="checklist-description") && !checklist{return false}
+            if !canInvokeMedia(cmd.id){return false}
+            if cmd.id=="editor-remove-link" && (link==nil || (checklist && unsupportedSelection)){return false}
+            if cmd.id=="editor-checklist" && checklist{return false}
+            if cmd.id=="editor-undo" && (!canUndo || slashRange != nil){return false}
+            if cmd.id=="editor-redo" && (!canRedo || slashRange != nil){return false}
+            return true
+        }
     }
-    private func commandPalette(_ u:CGFloat,height h:CGFloat)->some View{
-        return VStack(alignment:.leading,spacing:4){
-            HStack{
-                Image(systemName:"magnifyingglass")
-                TextField("Search commands",text:$commandQuery).font(.body).focused($commandFocused).accessibilityIdentifier("editor-command-search")
-                Button{closeCommands()}label:{Image(systemName:"xmark").frame(width:44,height:44)}.buttonStyle(.plain).accessibilityLabel("Close commands")
-            }.padding(.horizontal,12)
-            if results.isEmpty{Text("No matching commands").font(.footnote).foregroundStyle(tertiary).padding(12)}
-            else{ScrollView{LazyVStack(alignment:.leading,spacing:0){
-                ForEach(results){cmd in
-                    Button{execute(cmd)}label:{
-                        HStack(spacing:12){
-                            if let swatch=cmd.sample{Circle().fill(Color(uiColor:swatch)).overlay(Circle().stroke(gold.opacity(0.3),lineWidth:0.6)).frame(width:24,height:24)}
-                            else{Image(systemName:cmd.icon).frame(width:24)}
-                            VStack(alignment:.leading,spacing:2){Text(cmd.title).font(.body);Text(cmd.group+(cmd.sample != nil ? " · "+(cmd.value ?? ""):"")).font(.caption2).foregroundStyle(tertiary)}
-                            Spacer()
-                            if active(cmd){Image(systemName:"checkmark").foregroundStyle(gold)}
-                        }.frame(minHeight:44).padding(.horizontal,12).contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(checklist && unsupportedSelection && cmd.key != nil).accessibilityIdentifier(cmd.id).accessibilityAddTraits(active(cmd) ? .isSelected:[])
+    private func paletteSections(_ available:[WritingCommand])->[WritingCommandSection]{
+        let q=WritingCommand.normalized(commandQuery.trimmingCharacters(in:.whitespacesAndNewlines))
+            .trimmingCharacters(in:CharacterSet(charactersIn:"/"))
+        if !q.isEmpty{
+            let ranked=available.compactMap{cmd in cmd.rank(q).map{(cmd,$0)}}.sorted{a,b in a.1==b.1 ? a.0.title.localizedStandardCompare(b.0.title) == .orderedAscending : a.1>b.1}
+            var groups:[String]=[],buckets:[String:[WritingCommand]]=[:]
+            for (command,_) in ranked{if buckets[command.category]==nil{groups.append(command.category)};buckets[command.category,default:[]].append(command)}
+            return groups.map{WritingCommandSection(id:$0,commands:buckets[$0] ?? [])}
+        }
+        if commandCategory != "All"{
+            let rows=available.filter{$0.category==commandCategory}
+            return rows.isEmpty ? []:[WritingCommandSection(id:commandCategory,commands:rows)]
+        }
+        let ids=checklist ? ["checklist-toolbar-add","checklist-description","bold","editor-attach"]:draft.selection.length>0 ? ["bold","italic","format-link","callout"]:["heading-2","bullet","callout","code-block"]
+        let suggestions=ids.compactMap{id in available.first{$0.id==id}}
+        let suggestionIDs=Set(suggestions.map(\.id))
+        var sections:[WritingCommandSection]=suggestions.isEmpty ? []:[.init(id:"Suggested",commands:suggestions)]
+        for category in WritingCommands.categories{
+            let rows=available.filter{$0.category==category && !suggestionIDs.contains($0.id)}
+            if !rows.isEmpty{sections.append(.init(id:category,commands:rows))}
+        }
+        return sections
+    }
+    private func activeValues()->[String:String]{
+        let target=commandTarget
+        let selection=target.flatMap{sameBody($0) ? $0.selection:nil} ?? draft.selection
+        let typing=target.flatMap{sameBody($0) ? $0.typing:nil} ?? draft.typingStyles
+        if selection.length==0{
+            return RichTextCore.styles(at:selection.location,body:draft.body,runs:draft.richRuns).merging(typing){_,pending in pending}
+        }
+        let paragraph=RichTextCore.paragraphRange(selection,in:draft.body)
+        var values:[String:Set<String>]=[:]
+        for run in draft.richRuns{
+            let range=RichTextCore.paragraphKeys.contains(run.key) ? paragraph:selection
+            if run.start<NSMaxRange(range),run.end>range.location{values[run.key,default:[]].insert(run.value)}
+        }
+        var selected:[String:String]=[:]
+        for (key,candidates) in values{
+            let range=RichTextCore.paragraphKeys.contains(key) ? paragraph:selection
+            if let value=candidates.first(where:{RichTextCore.covers(draft.richRuns,key:key,value:$0,range:range)}){selected[key]=value}
+        }
+        return selected
+    }
+    @ViewBuilder private func commandPreview(_ cmd:WritingCommand)->some View{
+        let key=cmd.key ?? "",value=cmd.value ?? ""
+        switch key{
+        case "bold":Text("Aa").font(.system(size:22,weight:.bold))
+        case "italic":Text("Aa").font(.system(size:22)).italic()
+        case "underline":Text("Aa").font(.system(size:21)).underline()
+        case "strike":Text("Aa").font(.system(size:21)).strikethrough()
+        case "heading":
+            let level=Int(value) ?? 1
+            Text("H"+value).font(.system(size:max(13,26-CGFloat(level)*2),weight:.bold,design:.serif))
+        case "font":
+            switch value{
+            case "serif":Text("Aa").font(.custom("TimesNewRomanPSMT",size:21))
+            case "mono":Text("Aa").font(.system(size:20,design:.monospaced))
+            case "cursive":Text("Aa").font(.custom("SnellRoundhand",size:23))
+            default:Text("Aa").font(.system(size:21))
+            }
+        case "size":Text("Aa").font(.system(size:min(26,max(10,CGFloat(Int(value) ?? 16)*0.68))))
+        case "color":
+            Text("Aa").font(.system(size:20,weight:.semibold)).foregroundStyle(Color(uiColor:cmd.sample ?? UIColor(ink)))
+                .frame(width:38,height:32).background(dark ? Color.white.opacity(0.12):Color.black.opacity(0.05),in:RoundedRectangle(cornerRadius:5))
+        case "highlight":
+            Text("Aa").font(.system(size:17,weight:.medium)).foregroundStyle(Color.black.opacity(0.85))
+                .frame(width:38,height:27).background(Color(uiColor:cmd.sample ?? .systemYellow),in:RoundedRectangle(cornerRadius:4))
+        case "code","code-block":
+            Text("x = 1").font(.system(size:11,design:.monospaced)).padding(5)
+                .background(gold.opacity(key=="code-block" ? 0.16:0.09),in:RoundedRectangle(cornerRadius:key=="code-block" ? 5:3))
+        case "callout","quote":
+            HStack(spacing:4){RoundedRectangle(cornerRadius:1).fill(gold).frame(width:2,height:27)
+                if key=="callout"{Image(systemName:"lightbulb").font(.system(size:14))}
+                else{Image(systemName:"quote.closing").font(.system(size:13))}
+            }.padding(4).background(gold.opacity(key=="callout" ? 0.16:0.06),in:RoundedRectangle(cornerRadius:5))
+        case "indent":
+            let level=CGFloat(Int(value) ?? 0)
+            VStack(alignment:.leading,spacing:4){ForEach(0..<3){index in
+                RoundedRectangle(cornerRadius:1).fill(ink.opacity(0.8)).frame(width:index==2 ? 15:25,height:2)
+                    .padding(.leading,index==0 ? 0:level*3)
+            }}.frame(width:39,alignment:.leading)
+        case "align":
+            let alignment:HorizontalAlignment=value=="center" ? .center:value=="right" ? .trailing:.leading
+            VStack(alignment:alignment,spacing:4){ForEach(0..<3){index in RoundedRectangle(cornerRadius:1).fill(ink.opacity(0.8)).frame(width:value=="justify" ? 30:index==1 ? 18:30,height:2)}}
+        case "list":
+            VStack(alignment:.leading,spacing:3){ForEach(0..<2){index in HStack(spacing:4){Text(value=="numbered" ? String(index+1)+".":"•").font(.system(size:10));RoundedRectangle(cornerRadius:1).fill(ink.opacity(0.8)).frame(width:19,height:2)}}}
+        default:
+            if cmd.id=="format-link" || cmd.id=="editor-remove-link"{Text("Aa").font(.system(size:18)).underline().foregroundStyle(gold)}
+            else{Image(systemName:cmd.icon).font(.system(size:21,weight:.regular))}
+        }
+    }
+    private func commandTile(_ cmd:WritingCommand,selected:Bool)->some View{
+        Button{execute(cmd)}label:{
+            HStack(spacing:9){
+                commandPreview(cmd).frame(width:43,height:36).accessibilityHidden(true)
+                Text(cmd.id=="editor-voice" && recording ? "Stop recording":cmd.title).font(.subheadline).lineLimit(dynamicType.isAccessibilitySize ? nil:2).fixedSize(horizontal:false,vertical:true)
+                Spacer(minLength:0)
+                if selected{Image(systemName:"checkmark").font(.caption.bold()).foregroundStyle(gold)}
+            }.padding(.horizontal,8).frame(maxWidth:.infinity,minHeight:dynamicType.isAccessibilitySize ? 65:54,alignment:.leading)
+            .background(dark ? Color.white.opacity(selected ? 0.10:0.035):Color.white.opacity(selected ? 0.72:0.48),in:RoundedRectangle(cornerRadius:9))
+            .overlay(RoundedRectangle(cornerRadius:9).stroke(gold.opacity(selected ? 0.75:0.15),lineWidth:selected ? 1:0.6))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(checklist && unsupportedSelection && (cmd.key != nil || cmd.id=="format-link"))
+        .accessibilityIdentifier(cmd.id).accessibilityLabel(cmd.title).accessibilityAddTraits(selected ? .isSelected:[])
+    }
+    private func commandIsSelected(_ command:WritingCommand,values:[String:String],link:String?)->Bool{
+        if command.id=="format-link"{return link != nil}
+        guard let key=command.key,let value=command.value,!value.isEmpty else{return false}
+        return values[key]==value
+    }
+    private func commandPalette(_ u:CGFloat,height h:CGFloat,width:CGFloat)->some View{
+        let link=currentLink()
+        let available=availableCommands(link:link)
+        let sections=paletteSections(available)
+        let selected=activeValues()
+        let columns=Array(repeating:GridItem(.flexible(),spacing:7,alignment:.top),count:dynamicType.isAccessibilitySize || width<340 ? 1:2)
+        let categoryOptions=["All"]+WritingCommands.categories.filter{category in available.contains{$0.category==category}}
+        return VStack(alignment:.leading,spacing:5){
+            HStack(spacing:10){
+                Image(systemName:"magnifyingglass").foregroundStyle(gold)
+                TextField("Search blocks and formatting",text:$commandQuery).id(commandSession).font(.body).focused($commandFocused).accessibilityIdentifier("editor-command-search")
+                    .onChange(of:commandQuery){value in if !value.isEmpty{commandCategory="All"}}
+                Button{closeCommands()}label:{Image(systemName:"xmark.circle").font(.system(size:20)).frame(width:44,height:44)}.buttonStyle(.plain).accessibilityLabel("Close commands")
+            }.padding(.leading,12).background(dark ? Color.white.opacity(0.045):Color.white.opacity(0.45),in:RoundedRectangle(cornerRadius:11))
+            if commandQuery.isEmpty{
+                ScrollView(.horizontal,showsIndicators:false){
+                    HStack(spacing:6){
+                        ForEach(categoryOptions,id:\.self){category in
+                            Button{commandCategory=category}label:{
+                                Text(category).font(.caption.weight(commandCategory==category ? .semibold:.regular)).lineLimit(1)
+                                    .padding(.horizontal,11).padding(.vertical,6)
+                                    .background(Capsule().fill(gold.opacity(commandCategory==category ? 0.22:0.055)))
+                                    .frame(minHeight:38).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityIdentifier("editor-command-category-"+category.lowercased().replacingOccurrences(of:" ",with:"-"))
+                                .accessibilityAddTraits(commandCategory==category ? .isSelected:[])
+                        }
+                    }
                 }
-            }}.scrollDismissesKeyboard(.never)}
-        }.padding(8).background(surface,in:RoundedRectangle(cornerRadius:16)).overlay(RoundedRectangle(cornerRadius:16).stroke(gold.opacity(0.5),lineWidth:0.7))
+            }
+            if sections.isEmpty{Text("No matching commands").font(.footnote).foregroundStyle(tertiary).padding(12)}
+            else{
+                ScrollViewReader{proxy in
+                    ScrollView{
+                        LazyVStack(alignment:.leading,spacing:12){
+                            ForEach(sections){section in
+                                VStack(alignment:.leading,spacing:6){
+                                    Text(section.id).font(.caption.weight(.semibold)).foregroundStyle(tertiary).accessibilityAddTraits(.isHeader)
+                                    LazyVGrid(columns:columns,alignment:.leading,spacing:7){
+                                        ForEach(section.commands){cmd in
+                                            commandTile(cmd,selected:commandIsSelected(cmd,values:selected,link:link))
+                                        }
+                                    }
+                                }.id("writer-section-"+section.id)
+                            }
+                        }.padding(.vertical,4)
+                    }.scrollDismissesKeyboard(.never)
+                    .onChange(of:commandQuery){_ in
+                        if let first=sections.first{proxy.scrollTo("writer-section-"+first.id,anchor:.top)}
+                    }
+                    .onChange(of:commandCategory){_ in
+                        if let first=sections.first{proxy.scrollTo("writer-section-"+first.id,anchor:.top)}
+                    }
+                }
+            }
+        }.padding(9).background(surface,in:RoundedRectangle(cornerRadius:16)).overlay(RoundedRectangle(cornerRadius:16).stroke(gold.opacity(0.45),lineWidth:0.7))
         .transition(.modifier(active:WritingReveal(progress:0,height:h),identity:WritingReveal(progress:1,height:h)))
-        .frame(height:h).shadow(color:.black.opacity(dark ? 0.3:0.12),radius:8,y:4)
+        .frame(height:h).shadow(color:.black.opacity(dark ? 0.24:0.10),radius:8,y:4)
+    }
+    private func sameBody(_ target:WritingTarget)->Bool{draft.body.utf16.elementsEqual(target.body.utf16)}
+    private func freezeWritingTarget(token:NSRange?=nil,source:String?=nil)->WritingTarget{
+        var field=lastWritingField,selection=draft.selection
+        if checklist{
+            let blocks=draft.blocks,caret=selection.location
+            let chosen=blocks.first(where:{$0.textRange.location<=caret && caret<=NSMaxRange($0.textRange)}) ??
+                blocks.first(where:{block in (block.checked==nil ? proseIdentifier(block.id,in:blocks):"checklist-task-"+String(block.id))==field}) ??
+                blocks.first
+            if let block=chosen{
+                field=block.checked==nil ? proseIdentifier(block.id,in:blocks):"checklist-task-"+String(block.id)
+                if caret<block.textRange.location || NSMaxRange(selection)>NSMaxRange(block.textRange){
+                    selection=NSRange(location:block.textRange.location,length:0)
+                }
+            }
+        }else{field="note-body"}
+        return WritingTarget(body:draft.body,selection:selection,field:field,typing:draft.typingStyles,token:token,source:source,unsupported:unsupportedSelection)
+    }
+    private func validToken(_ target:WritingTarget)->Bool{
+        guard sameBody(target),target.selection.location>=0,target.selection.location<=draft.body.utf16.count,
+              target.selection.length>=0,target.selection.length<=draft.body.utf16.count-target.selection.location else{return false}
+        guard let token=target.token else{return true}
+        let body=draft.body as NSString
+        return token.location>=0 && token.length>0 && token.location<=body.length && token.length<=body.length-token.location &&
+            target.selection.length==0 && target.selection.location==NSMaxRange(token) &&
+            target.source.map{body.substring(with:token).utf16.elementsEqual($0.utf16)}==true
+    }
+    private func restoreWritingTarget(_ target:WritingTarget)->Bool{
+        guard validToken(target) else{return false}
+        var restored=draft
+        restored.selection=target.selection;restored.typingStyles=target.typing
+        draft=restored;lastWritingField=target.field;unsupportedSelection=target.unsupported
+        if checklist && (target.field=="checklist-intro" || target.field.hasPrefix("checklist-prose-")){showEmptyChecklistIntro=true}
+        return true
+    }
+    private func invalidateDirectSelection(){
+        if commandOpen{closeCommands(restore:false)}
     }
     private func closeCommands(restore:Bool=true){
+        let target=commandTarget
         commandFocused=false
-        if restore {suppressedSlashStart=slashRange?.location}
-        slashRange=nil;slashSource=nil;animate{commandOpen=false}
+        if restore {
+            suppressedSlashStart=target?.token?.location
+            if let target{_ = restoreWritingTarget(target)}
+        }
+        slashRange=nil;slashSource=nil;commandTarget=nil;commandQuery="";commandCategory="All";commandSession=UUID()
+        animate{commandOpen=false}
         if restore{writingFocusRequest+=1}
     }
     private func slash(_ range:NSRange?,_ query:String){
         if let range {
             guard range.location != suppressedSlashStart else{return}
-            slashRange=range;slashSource="/"+query;commandQuery=query
-            if !commandOpen{animate{commandOpen=true}}
+            let source="/"+query
+            slashRange=range;slashSource=source;commandQuery=query;commandCategory="All"
+            commandTarget=freezeWritingTarget(token:range,source:source)
+            if !commandOpen{commandSession=UUID();animate{commandOpen=true}}
         } else {
             suppressedSlashStart=nil
             if slashRange != nil{closeCommands(restore:false)}
         }
-    }
-    private func validToken(_ range:NSRange?,source:String?)->Bool{
-        guard let range=range else{return true}
-        let body=draft.body as NSString
-        guard range.location>=0,range.location<=body.length,range.length>0,range.length<=body.length-range.location,
-              draft.selection.length==0,draft.selection.location==NSMaxRange(range),let source=source else{return false}
-        return body.substring(with:range)==source
     }
     private func canInvokeMedia(_ id:String)->Bool{
         if ["editor-attach","editor-image","editor-scan"].contains(id){return !mediaBusy}
@@ -1095,10 +1435,19 @@ struct ReferenceNoteEditor: View {
         return true
     }
     private func execute(_ cmd:WritingCommand){
-        let token=slashRange,source=slashSource
-        guard canInvokeMedia(cmd.id) else{closeCommands(restore:false);return}
-        guard validToken(token,source:source) else{closeCommands(restore:false);return}
-        guard !checklist || !unsupportedSelection || (cmd.key==nil && token==nil && cmd.id != "format-link" && cmd.id != "editor-remove-link") else{closeCommands(restore:false);return}
+        guard let target=commandTarget,validToken(target),canInvokeMedia(cmd.id) else{closeCommands(restore:false);return}
+        let token=target.token,source=target.source
+        if cmd.id=="editor-undo" || cmd.id=="editor-redo"{
+            guard token==nil else{closeCommands(restore:false);return}
+            closeCommands(restore:false)
+            if cmd.id=="editor-undo"{onUndo()}else{onRedo()}
+            let restored=freezeWritingTarget()
+            lastWritingField=restored.field
+            if checklist && (restored.field.hasPrefix("checklist-prose-") || restored.field=="checklist-intro"){showEmptyChecklistIntro=true}
+            writingFocusRequest+=1;return
+        }
+        guard !checklist || !target.unsupported || (cmd.key==nil && token==nil && cmd.id != "format-link" && cmd.id != "editor-remove-link") else{closeCommands(restore:false);return}
+        guard restoreWritingTarget(target) else{closeCommands(restore:false);return}
         if let key=cmd.key,let value=cmd.value {
             // Core verifies the same current slash range, removes only that
             // literal token and applies formatting in ONE history transaction.
@@ -1106,7 +1455,7 @@ struct ReferenceNoteEditor: View {
             closeCommands(restore:false);if accepted{writingFocusRequest+=1};return
         }
         if cmd.id=="format-link" {
-            linkSlashRange=token;linkSlashSource=source
+            linkTarget=target;linkSlashRange=token;linkSlashSource=source
             let existing=currentLink() ?? ""
             closeCommands(restore:false);linkText=existing;linkError="";showLink=true;return
         }
@@ -1119,32 +1468,28 @@ struct ReferenceNoteEditor: View {
             let accepted=onApplyStyle("list","checklist",token)
             closeCommands(restore:false);if accepted{endEditing()};return
         }
-        if cmd.id=="editor-undo" || cmd.id=="editor-redo" {
-            guard token==nil else{return}
-        } else if token != nil {
+        if token != nil {
             guard onApplyStyle("handoff","",token) else{closeCommands(restore:false);return}
         }
         closeCommands(restore:false)
         switch cmd.id{
-        case "checklist-toolbar-add":taskFocused=true
+        case "checklist-toolbar-add":appendTaskAndFocus()
         case "checklist-description":openChecklistDescription()
         case "editor-attach":endEditing();onAttach()
         case "editor-image":endEditing();onImage()
         case "editor-scan":endEditing();onScan()
         case "editor-voice":endEditing();onVoice()
-        case "editor-undo":onUndo();writingFocusRequest+=1
-        case "editor-redo":onRedo();writingFocusRequest+=1
         default:break
         }
     }
     private func beginWriting(_ field:String){
-        if lastWritingField != field,slashRange != nil{closeCommands(restore:false)}
+        if lastWritingField != field,commandOpen{closeCommands(restore:false)}
         lastWritingField=field
     }
     private var noteBodyBinding:Binding<String>{Binding(get:{draft.body},set:{draft.replaceText($0)})}
     private func noteWriting(_ u:CGFloat,_ height:CGFloat)->some View {
         ZStack(alignment:.topLeading) {
-            EditorTextSurface(text:noteBodyBinding,selection:$draft.selection,font:nativeFont(36,u),ink:UIColor(ink),identifier:"note-body",caretInk:caretInk,richRuns:draft.richRuns,onReplacement:{value,range in draft.replaceText(value,replacing:range)},onStructuralInput:{range,value in draft.handleBlockInput(range:range,replacement:value)},onSlash:slash,focusRequest:lastWritingField=="note-body" ? writingFocusRequest:0,onContentHeight:{measuredBodyHeight=$0},
+            EditorTextSurface(text:noteBodyBinding,selection:$draft.selection,font:nativeFont(36,u),ink:UIColor(ink),identifier:"note-body",caretInk:caretInk,richRuns:draft.richRuns,onReplacement:{value,range in draft.replaceText(value,replacing:range)},onStructuralInput:{range,value in draft.handleBlockInput(range:range,replacement:value)},onSlash:slash,onDirectSelectionChange:invalidateDirectSelection,protectSelection:{commandOpen || showLink},focusRequest:lastWritingField=="note-body" ? writingFocusRequest:0,onContentHeight:{measuredBodyHeight=$0},
                               onBegin:{focusedBody=true;beginWriting("note-body")},onEnd:{focusedBody=false})
                 .frame(height:max(220,height))
             if draft.body.isEmpty {
@@ -1160,24 +1505,37 @@ struct ReferenceNoteEditor: View {
                 .foregroundColor(dark ? rgb(0xffedce):.white).background(plate(.save,true)).frame(minHeight:44).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(!valid).accessibilityIdentifier("editor-save")
     }
+    private func proseIdentifier(_ id:Int,in blocks:[EditorBlock])->String{
+        blocks.first(where:{$0.checked==nil})?.id==id ? "checklist-intro":"checklist-prose-"+String(id)
+    }
     private func checklistContent(_ u:CGFloat)->some View {
-        VStack(alignment:.leading,spacing:10*u) {
-            if !dark || !draft.intro.isEmpty || showEmptyChecklistIntro {introEditor(u)}
-            else {Capsule().fill(gold.opacity(0.85)).frame(width:96*u,height:5*u).padding(.vertical,10*u)}
-            ForEach(draft.tasks.filter{$0.id != liveTaskID}){task in taskRow(task,u)}
+        let blocks=draft.blocks
+        let tasks=blocks.compactMap{b in b.checked.map{EditorTask(id:b.id,text:b.text,checked:$0)}}
+        return LazyVStack(alignment:.leading,spacing:10*u) {
+            if dark && draft.body.isEmpty && !showEmptyChecklistIntro{
+                Capsule().fill(gold.opacity(0.85)).frame(width:96*u,height:5*u).padding(.vertical,10*u)
+            }
+            ForEach(blocks.filter{$0.id != liveTaskID && !(dark && draft.body.isEmpty && !showEmptyChecklistIntro && $0.checked==nil)}){block in
+                if let checked=block.checked{
+                    taskRow(EditorTask(id:block.id,text:block.text,checked:checked),source:block.textRange,list:tasks,u)
+                        .id("checklist-task-"+String(block.id))
+                }else{
+                    let identifier=proseIdentifier(block.id,in:blocks)
+                    proseRow(block,identifier:identifier,u).id(identifier)
+                }
+            }
             HStack(spacing:22*u) {
                 Button{addTask()}label:{
                     icon("plus",u,32).frame(width:53*u,height:53*u)
                         .background(RoundedRectangle(cornerRadius:17*u).fill(gold.opacity(0.23))).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("checklist-add")
+                }.buttonStyle(.plain).accessibilityLabel("Add task").accessibilityIdentifier("checklist-add")
                 let taskSize=max(12,33*u)*scaleText
                 let taskFont=UIFont(name:"Georgia-Italic",size:taskSize) ?? .italicSystemFont(ofSize:taskSize)
                 NotesSingleLineField(text:taskEntryBinding,focused:$taskFocused,placeholder:dark ? "Add a checklist item…":"Add a task…",
                     font:taskFont,ink:UIColor(ink),placeholderInk:UIColor(tertiary),caretInk:caretInk,identifier:"checklist-task-input",label:"Add a checklist task",returnKey:.done,
-                    onBegin:{if commandOpen{closeCommands(restore:false)}},onEnd:{finishTaskEntry(refocus:false)},onSubmit:addTask)
+                    onBegin:{if commandOpen{closeCommands(restore:false)};taskEntryReveal+=1},onEnd:{finishTaskEntry(refocus:false)},onSubmit:returnFromTaskEntry)
                     .frame(height:max(44,ceil(taskFont.lineHeight*1.2)+4))
-
-            }.padding(.top,15*u)
+            }.padding(.top,15*u).id("checklist-task-input")
         }.padding(.horizontal,12*u).padding(.top,12*u)
     }
     private var taskEntryBinding:Binding<String>{
@@ -1212,68 +1570,85 @@ struct ReferenceNoteEditor: View {
         if !draftTask.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {syncTaskEntry(draftTask)}
         if selectEntry,let id=liveTaskID{lastWritingField="checklist-task-"+String(id)}
         liveTaskID=nil;draftTask=""
-        if refocus{taskFocused=true}
+        if refocus{taskFocused=true;taskEntryReveal+=1}
     }
-    private func addTask() {finishTaskEntry(refocus:true)}
-    private func openChecklistDescription(){
-        // The empty dark reference remains entirely blank at rest. The
-        // contextual command opens its real prose field, just as light does.
-        showEmptyChecklistIntro=true
-        lastWritingField="checklist-intro";unsupportedSelection=false
-        let end=NSRange(location:draft.intro.utf16.count,length:0)
-        introLocalSelection=end
-        if let canonical=draft.canonicalRangeForIntroSelection(end){draft.selection=canonical}
-        writingFocusRequest+=1
+    private func focusChecklist(_ caret:Int){
+        let blocks=draft.blocks
+        let block=blocks.first(where:{$0.textRange.location==caret}) ??
+            blocks.first(where:{$0.textRange.location<caret && caret<=NSMaxRange($0.textRange)})
+        guard let block else{return}
+        if block.checked==nil{showEmptyChecklistIntro=true}
+        lastWritingField=block.checked==nil ? proseIdentifier(block.id,in:blocks):"checklist-task-"+String(block.id)
+        taskFocused=false;unsupportedSelection=false
+        draft.selection=NSRange(location:caret,length:0);writingFocusRequest+=1
     }
-    private func introEditor(_ u:CGFloat)->some View {
-        HStack(alignment:.top,spacing:15*u) {
-            RoundedRectangle(cornerRadius:1).fill(gold).frame(width:2,height:46*u)
-            ZStack(alignment:.topLeading) {
-                EditorTextSurface(text:$draft.intro,selection:introSelection,font:nativeFont(31,u),ink:UIColor(ink),identifier:"checklist-intro",caretInk:caretInk,scrollable:false,richRuns:introRichRuns,onReplacement:{value,range in draft.replaceIntro(value,replacing:range)},onSlash:{range,query in slash(range.flatMap{draft.canonicalRangeForIntroSelection($0)},query)},focusRequest:lastWritingField=="checklist-intro" ? writingFocusRequest:0,onBegin:{beginWriting("checklist-intro")})
-                    .frame(minHeight:44)
-                if draft.intro.isEmpty{txt("Add a checklist description…",30,u).italic().foregroundColor(tertiary).allowsHitTesting(false).accessibilityHidden(true)}
-            }
-        }.padding(.vertical,20*u)
+    private func appendTaskAndFocus(){
+        finishTaskEntry(refocus:false)
+        if let caret=draft.appendChecklistTask(){focusChecklist(caret)}
     }
-    private var introRichRuns:[RichRun]{
-        var offset=0,result:[RichRun]=[]
-        for line in draft.intro.components(separatedBy:"\n"){
-            let local=NSRange(location:offset,length:line.utf16.count)
-            if let source=draft.canonicalRangeForIntroSelection(local){
-                result += NotesRichDisplay.project(draft.richRuns,onto:source).map{RichRun(start:$0.start+offset,end:$0.end+offset,key:$0.key,value:$0.value)}
-            }
-            offset += local.length+1
+    private func addTask(){
+        if liveTaskID != nil || !draftTask.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{finishTaskEntry(refocus:true)}
+        else{appendTaskAndFocus()}
+    }
+    private func returnFromTaskEntry(){
+        if liveTaskID != nil || !draftTask.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{
+            finishTaskEntry(refocus:false)
+            appendTaskAndFocus()
+        }else{
+            finishTaskEntry(refocus:false)
+            if let caret=draft.appendChecklistProse(){focusChecklist(caret)}
         }
-        return result
     }
-    private var introSelection:Binding<NSRange> {
-        Binding(get:{
-            // Slash removal, rich formatting, undo/redo and draft resumption
-            // update the canonical selection without a UIKit delegate event.
-            // Restore precisely to the projected prose position, not stale
-            // local coordinates. A genuinely cross-task selection remains
-            // visible but is not eligible for formatting.
-            if !unsupportedSelection,let restored=draft.introSelection(forCanonical:draft.selection){return restored}
-            let n=draft.intro.utf16.count,loc=min(introLocalSelection.location,n)
-            return NSRange(location:loc,length:min(introLocalSelection.length,n-loc))
-        },set:{range in
-            introLocalSelection=range
-            guard let mapped=draft.canonicalRangeForIntroSelection(range) else {unsupportedSelection=true;return}
-            unsupportedSelection=false;draft.selection=mapped
-        })
+    private func openChecklistDescription(){
+        finishTaskEntry(refocus:false)
+        showEmptyChecklistIntro=true
+        if let first=draft.blocks.first(where:{$0.checked==nil}){focusChecklist(NSMaxRange(first.textRange))}
+        else if let caret=draft.appendChecklistProse(){focusChecklist(caret)}
     }
-    private func taskSelection(_ task:EditorTask)->Binding<NSRange> {
+    private func blockSelection(_ id:Int)->Binding<NSRange>{
         Binding(get:{
-            guard let range=draft.taskTextRange(id:task.id) else{return NSRange(location:0,length:0)}
+            guard let range=draft.blockTextRange(id:id) else{return NSRange(location:0,length:0)}
             let loc=min(max(0,draft.selection.location-range.location),range.length)
             return NSRange(location:loc,length:min(draft.selection.length,range.length-loc))
         },set:{range in
-            guard let actual=draft.taskTextRange(id:task.id),range.location<=actual.length,range.length<=actual.length-range.location else{return}
-            unsupportedSelection=false
-            draft.selection=NSRange(location:actual.location+range.location,length:range.length)
+            guard let actual=draft.blockTextRange(id:id),range.location>=0,range.location<=actual.length,range.length<=actual.length-range.location else{return}
+            unsupportedSelection=false;draft.selection=NSRange(location:actual.location+range.location,length:range.length)
         })
     }
-    private func taskRow(_ task:EditorTask,_ u:CGFloat)->some View {
+    private func slashInBlock(_ id:Int,_ range:NSRange?,_ query:String){
+        let mapped=range.flatMap{local in draft.blockTextRange(id:id).map{NSRange(location:$0.location+local.location,length:local.length)}}
+        slash(mapped,query)
+    }
+    private func returnInTask(_ id:Int,_ selection:NSRange)->Bool{
+        guard let caret=draft.enterChecklistTask(id,selection:selection) else{return false}
+        focusChecklist(caret);return true
+    }
+    private func returnInProse(_ id:Int,_ selection:NSRange)->Bool{
+        guard let caret=draft.enterChecklistProse(id,selection:selection) else{return false}
+        focusChecklist(caret);return true
+    }
+    private func proseRow(_ block:EditorBlock,identifier:String,_ u:CGFloat)->some View{
+        // Real prose belongs at its source position, including below tasks
+        // after an empty checkbox is exited. No aggregated intro projection
+        // can silently move these paragraphs back above task rows.
+        HStack(alignment:.top,spacing:15*u){
+            if identifier=="checklist-intro"{RoundedRectangle(cornerRadius:1).fill(gold.opacity(0.65)).frame(width:2,height:46*u)}
+            ZStack(alignment:.topLeading){
+                EditorTextSurface(text:Binding(get:{draft.blocks.first{$0.id==block.id && $0.checked==nil}?.text ?? block.text},set:{draft.editProseBlock(block.id,text:$0)}),
+                    selection:blockSelection(block.id),font:nativeFont(31,u),ink:UIColor(ink),identifier:identifier,caretInk:caretInk,scrollable:false,
+                    richRuns:NotesRichDisplay.project(draft.richRuns,onto:block.textRange),
+                    onReplacement:{value,range in draft.editProseBlock(block.id,text:value,replacing:range)},
+                    onReturn:{selection in returnInProse(block.id,selection)},onSlash:{range,query in slashInBlock(block.id,range,query)},onDirectSelectionChange:invalidateDirectSelection,protectSelection:{commandOpen || showLink},
+                    focusRequest:lastWritingField==identifier ? writingFocusRequest:0,onBegin:{beginWriting(identifier)})
+                    .frame(minHeight:44)
+                if block.text.isEmpty{
+                    txt(identifier=="checklist-intro" ? "Add a checklist description…":"Continue writing…",30,u).italic().foregroundColor(tertiary)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+        }.padding(.vertical,identifier=="checklist-intro" ? 12*u:4*u)
+    }
+    private func taskRow(_ task:EditorTask,source:NSRange,list:[EditorTask],_ u:CGFloat)->some View {
         VStack(spacing:5*u) {
             HStack(alignment:.top,spacing:25*u) {
                 Button{finishTaskEntry(refocus:false);onToggleTask(task.id)}label:{
@@ -1282,9 +1657,9 @@ struct ReferenceNoteEditor: View {
                         if task.checked {Circle().fill(rgb(dark ? 0x8a8040:0x788034)).frame(width:49*u,height:49*u);icon("checkmark",u,28).foregroundColor(.white)}
                     }.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(task.checked ? "Mark incomplete":"Mark complete").accessibilityIdentifier("checklist-toggle-"+String(task.id)).accessibilityAddTraits(task.checked ? .isSelected:[])
-                EditorTextSurface(text:Binding(get:{draft.tasks.first{$0.id==task.id}?.text ?? task.text},set:{onEditTask(task.id,$0)}),selection:taskSelection(task),font:nativeFont(34,u),ink:UIColor(task.checked ? tertiary:ink),identifier:"checklist-task-"+String(task.id),caretInk:caretInk,scrollable:false,struck:task.checked,richRuns:draft.taskTextRange(id:task.id).map{NotesRichDisplay.project(draft.richRuns,onto:$0)} ?? [],onReplacement:{value,range in draft.editTask(task.id,text:value,replacing:range)},onSlash:{range,query in let mapped=range.flatMap{local in draft.taskTextRange(id:task.id).map{NSRange(location:$0.location+local.location,length:local.length)}};slash(mapped,query)},focusRequest:lastWritingField=="checklist-task-"+String(task.id) ? writingFocusRequest:0,onBegin:{beginWriting("checklist-task-"+String(task.id))})
+                EditorTextSurface(text:Binding(get:{draft.tasks.first{$0.id==task.id}?.text ?? task.text},set:{onEditTask(task.id,$0)}),selection:blockSelection(task.id),font:nativeFont(34,u),ink:UIColor(task.checked ? tertiary:ink),identifier:"checklist-task-"+String(task.id),caretInk:caretInk,scrollable:false,struck:task.checked,richRuns:NotesRichDisplay.project(draft.richRuns,onto:source),onReplacement:{value,range in draft.editTask(task.id,text:value,replacing:range)},onReturn:{selection in returnInTask(task.id,selection)},onSlash:{range,query in slashInBlock(task.id,range,query)},onDirectSelectionChange:invalidateDirectSelection,protectSelection:{commandOpen || showLink},focusRequest:lastWritingField=="checklist-task-"+String(task.id) ? writingFocusRequest:0,onBegin:{beginWriting("checklist-task-"+String(task.id))})
                     .frame(minHeight:44)
-                taskGrip(task,u)
+                taskGrip(task,list:list,u)
             }
             if !dark {Rectangle().fill(gold.opacity(0.16)).frame(height:0.7).padding(.leading,77*u)}
         }.padding(.vertical,10*u)
@@ -1300,8 +1675,7 @@ struct ReferenceNoteEditor: View {
         }
     }
     private var taskDragType:UTType{UTType(exportedAs:"com.grapsee.notes.checklist-task")}
-    private func taskGrip(_ task:EditorTask,_ u:CGFloat)->some View {
-        let list=draft.tasks
+    private func taskGrip(_ task:EditorTask,list:[EditorTask],_ u:CGFloat)->some View {
         let index=list.firstIndex{$0.id==task.id} ?? 0
         return Menu {
             Button("Move up"){if index>0{finishTaskEntry(refocus:false);onMoveTask(task.id,list[index-1].id)}}.disabled(index==0).accessibilityIdentifier("checklist-move-up-"+String(task.id))
@@ -1371,6 +1745,6 @@ struct ReferenceNoteEditor: View {
                     }
                 }
             }
-        }.padding(24).foregroundColor(ink).background(backdrop).presentationDetents([.medium,.large])
+        }.padding(24).foregroundColor(ink).background(backdrop).presentationDetents([.large])
     }
 }

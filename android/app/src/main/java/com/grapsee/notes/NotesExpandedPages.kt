@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,6 +59,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -68,11 +71,18 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 
 internal enum class ExpandedGlyph { Search, Bell, Check, Scan, Draw, Book, Folder, FolderFilled, Person, Briefcase, Tag, Collection, Archive, Home, HomeFilled, More, Add, Arrow, Note, Dots, Diamond, Bloom, Back, Star, Pin, Clock, Share, Help, Filter, Sort, Monitor, Heart, ImageIcon, Location, Mountain, Cap, Phone, FolderPlus, Tick, ImageOff, StarFilled, PinFilled, TagFilled, Adjust, Palette, Feather, Pencil, ListGlyph, CalendarCheck, Paperclip, GridTable, Callout }
 
@@ -448,56 +458,105 @@ private fun ExpNoteRow(s:ExpandedStyle,n:Note,snap:NotebookSnapshot,m:NotesModel
         }
     }
 }
+/** Save the actual visible list anchor per query/filter. A pending async
+ * projection deliberately renders no stale cards, so its short header must
+ * not overwrite the saved scroll position when returning from Note Detail. */
 @Composable
-private fun ExpSearch(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,onRoot:(String)->Unit){
-    val query=m.query;val focus=androidx.compose.ui.platform.LocalFocusManager.current;val keyboard=androidx.compose.ui.platform.LocalSoftwareKeyboardController.current;val releaseSearchFocus={focus.clearFocus();keyboard?.hide();Unit};var filter by rememberSaveable{mutableIntStateOf(0)};var searchOptions by remember{mutableStateOf(false)};var titleSort by rememberSaveable{mutableStateOf(false)}
-    ExpHeader(s,"Search","Find notes, folders, tags and more.",onBack,titleSize=65,titleWidth=510,titleIndent=38){ExpCircle(s,"Filter results",ExpandedGlyph.Adjust){releaseSearchFocus();searchOptions=true}}
-    Spacer(Modifier.height(s.d(16)))
-    Row(Modifier.fillMaxWidth().heightIn(min=s.target(96)).testTag("search-pill").expChrome(s,ExpFinish.Chip).padding(horizontal=s.d(35)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(18))){
-        ExpandedIcon(ExpandedGlyph.Search,s.ink,Modifier.size(s.d(43)))
-        BasicTextField(query,{m.query=it},Modifier.weight(1f).testTag("search-input"),singleLine=true,textStyle=TextStyle(fontSize=s.t(28),color=s.ink),cursorBrush=SolidColor(s.gold),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={if(query.isNotBlank())m.recordSearch(query.trim());releaseSearchFocus()}),decorationBox={inner->Box{if(query.isEmpty())ExpText(s,"Search your notes...",27,color=s.muted);inner()}})
-        Box(Modifier.size(s.d(58)).testTag("search-submit").clickable(role=Role.Button){if(query.isNotBlank())m.recordSearch(query.trim());releaseSearchFocus()}.semantics{contentDescription="Search"},contentAlignment=Alignment.Center){ExpandedIcon(ExpandedGlyph.Scan,s.ink,Modifier.size(s.d(45)))}
+private fun rememberProjectionScroll(scopeKey:String,expectedCount:Int?):LazyListState{
+    val state=rememberLazyListState()
+    var savedKey by rememberSaveable{mutableStateOf(scopeKey)}
+    var savedIndex by rememberSaveable{mutableIntStateOf(0)}
+    var savedOffset by rememberSaveable{mutableIntStateOf(0)}
+    val latestReady by rememberUpdatedState(expectedCount!=null)
+    val latestKey by rememberUpdatedState(scopeKey)
+    LaunchedEffect(scopeKey,expectedCount){
+        if(savedKey!=scopeKey){
+            savedKey=scopeKey;savedIndex=0;savedOffset=0
+        }
+        val count=expectedCount?:return@LaunchedEffect
+        // A frame callback alone precedes layout and can still expose the
+        // shorter pending list. Restore only after the actual lazy measure
+        // reports the complete matching card set.
+        snapshotFlow{state.layoutInfo.totalItemsCount}.first{it==count}
+        if(count>0)state.scrollToItem(savedIndex.coerceIn(0,count-1),savedOffset)
+        snapshotFlow{state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset}.collect{(index,offset)->
+            if(latestReady&&latestKey==savedKey){savedIndex=index;savedOffset=offset}
+        }
     }
-    Spacer(Modifier.height(s.d(30)))
-    val labels=listOf("All","Notes","Folders","Tags","Collections")
-    val glyphs=listOf(null,ExpandedGlyph.Note,ExpandedGlyph.Folder,ExpandedGlyph.Tag,ExpandedGlyph.Collection)
-    val weights=listOf(.68f,.96f,1.12f,.90f,1.40f)
-    Column(Modifier.fillMaxWidth().testTag("search-pills"),verticalArrangement=Arrangement.spacedBy(if(s.compact)6.dp else 0.dp)){
-        labels.indices.toList().chunked(if(s.compact)3 else 5).forEach{indices->
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(s.d(8))){
-                indices.forEach{i->val label=labels[i]
-                    Row(Modifier.weight(if(s.compact)1f else weights[i]).heightIn(min=s.target(70)).testTag("search-filter-"+label.lowercase()).expChrome(s,if(i==filter)ExpFinish.Selected else ExpFinish.Chip).clickable(role=Role.Button){filter=i}.semantics{selected=i==filter}.padding(horizontal=s.d(5)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(6),Alignment.CenterHorizontally)){
-                        glyphs[i]?.let{ExpandedIcon(it,if(i==filter)s.selectedText else s.ink,Modifier.size(s.d(29)))}
-                        ExpText(s,label,22,color=if(i==filter)s.selectedText else s.ink,max=if(s.compact)2 else 1)
+    return state
+}
+@Composable
+private fun ExpSearch(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,onRoot:(String)->Unit,modifier:Modifier){
+    val query=m.query;val focus=androidx.compose.ui.platform.LocalFocusManager.current;val keyboard=androidx.compose.ui.platform.LocalSoftwareKeyboardController.current;val releaseSearchFocus={focus.clearFocus();keyboard?.hide();Unit};var filter by rememberSaveable{mutableIntStateOf(0)};var searchOptions by remember{mutableStateOf(false)};var titleSort by rememberSaveable{mutableStateOf(false)}
+    // Expensive matching runs off the main thread. Never show results
+    // associated with an old query or old snapshot, even during rapid typing.
+    data class SearchProjection(val query:String,val snapshot:NotebookSnapshot,val result:NotebookSearchResult)
+    val projection by produceState<SearchProjection?>(null,query,snap){
+        value=null
+        if(query.isNotBlank())delay(60)
+        val result=withContext(Dispatchers.Default){searchNotebook(snap,query)}
+        value=SearchProjection(query,snap,result)
+    }
+    val result=projection?.takeIf{it.query==query&&it.snapshot==snap}?.result
+    val notes=remember(result,filter,titleSort){if(filter==0||filter==1)result?.notes.orEmpty().let{if(titleSort)it.sortedBy{n->n.displayTitle.lowercase()}else it} else emptyList()}
+    val folders=remember(result,filter,titleSort,query.isNotBlank()){if(filter==2||(filter==0&&query.isNotBlank()))result?.folders.orEmpty().let{if(titleSort)it.sortedBy{item->item.name.lowercase()}else it}else emptyList()}
+    val tags=remember(result,filter,titleSort,query.isNotBlank()){if(filter==3||(filter==0&&query.isNotBlank()))result?.tags.orEmpty().let{if(titleSort)it.sortedBy{item->item.name.lowercase()}else it}else emptyList()}
+    val collections=remember(result,filter,titleSort,query.isNotBlank()){if(filter==4||(filter==0&&query.isNotBlank()))result?.collections.orEmpty().let{if(titleSort)it.sortedBy{item->item.name.lowercase()}else it}else emptyList()}
+    val folderCounts=remember(snap.notes){snap.notes.asSequence().filterNot{it.archived}.mapNotNull{it.folderId}.groupingBy{it}.eachCount()}
+    val tagCounts=remember(snap.notes){snap.notes.asSequence().filterNot{it.archived}.flatMap{it.tags.asSequence()}.groupingBy{it}.eachCount()}
+    val resultCount=notes.size+folders.size+tags.size+collections.size
+    val resultScroll=rememberProjectionScroll("$filter:$titleSort:"+query.length+":"+query,
+        if(result!=null)3+resultCount.coerceAtLeast(1)else null)
+    LazyColumn(modifier=modifier,state=resultScroll){
+        item("search-header"){Column{
+            ExpHeader(s,"Search","Find notes, folders, tags and more.",onBack,titleSize=65,titleWidth=510,titleIndent=38){ExpCircle(s,"Filter results",ExpandedGlyph.Adjust){releaseSearchFocus();searchOptions=true}}
+            Spacer(Modifier.height(s.d(16)))
+            Row(Modifier.fillMaxWidth().heightIn(min=s.target(96)).testTag("search-pill").expChrome(s,ExpFinish.Chip).padding(horizontal=s.d(35)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(18))){
+                ExpandedIcon(ExpandedGlyph.Search,s.ink,Modifier.size(s.d(43)))
+                BasicTextField(query,{m.query=it},Modifier.weight(1f).testTag("search-input"),singleLine=true,textStyle=TextStyle(fontSize=s.t(28),color=s.ink),cursorBrush=SolidColor(s.gold),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={if(query.isNotBlank())m.recordSearch(query.trim());releaseSearchFocus()}),decorationBox={inner->Box{if(query.isEmpty())ExpText(s,"Search your notes...",27,color=s.muted);inner()}})
+                Box(Modifier.size(s.d(58)).testTag("search-submit").clickable(role=Role.Button){if(query.isNotBlank())m.recordSearch(query.trim());releaseSearchFocus()}.semantics{contentDescription="Search"},contentAlignment=Alignment.Center){ExpandedIcon(ExpandedGlyph.Scan,s.ink,Modifier.size(s.d(45)))}
+            }
+            Spacer(Modifier.height(s.d(30)))
+            val labels=listOf("All","Notes","Folders","Tags","Collections")
+            val glyphs=listOf(null,ExpandedGlyph.Note,ExpandedGlyph.Folder,ExpandedGlyph.Tag,ExpandedGlyph.Collection)
+            val weights=listOf(.68f,.96f,1.12f,.90f,1.40f)
+            Column(Modifier.fillMaxWidth().testTag("search-pills"),verticalArrangement=Arrangement.spacedBy(if(s.compact)6.dp else 0.dp)){
+                labels.indices.toList().chunked(if(s.compact)3 else 5).forEach{indices->
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(s.d(8))){
+                        indices.forEach{i->val label=labels[i]
+                            Row(Modifier.weight(if(s.compact)1f else weights[i]).heightIn(min=s.target(70)).testTag("search-filter-"+label.lowercase()).expChrome(s,if(i==filter)ExpFinish.Selected else ExpFinish.Chip).clickable(role=Role.Button){filter=i}.semantics{selected=i==filter}.padding(horizontal=s.d(5)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(6),Alignment.CenterHorizontally)){
+                                glyphs[i]?.let{ExpandedIcon(it,if(i==filter)s.selectedText else s.ink,Modifier.size(s.d(29)))}
+                                ExpText(s,label,22,color=if(i==filter)s.selectedText else s.ink,max=if(s.compact)2 else 1)
+                            }
+                        }
                     }
                 }
             }
+            Spacer(Modifier.height(s.d(36)))
+            ExpSection(s,"Recent Searches",ExpandedGlyph.Clock,"Clear","search-clear-history",actionEnabled=snap.recentSearches.isNotEmpty()&&!m.busy){m.clearSearches()}
+            Spacer(Modifier.height(s.d(15)))
+            if(snap.recentSearches.isEmpty())ExpText(s,"No recent searches",24,color=s.muted)else
+                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(s.d(10))){
+                    snap.recentSearches.take(8).forEach{term->ExpButton(s,term,ExpandedGlyph.Search){m.query=term;m.recordSearch(term)}}
+                }
+        }}
+        item("search-results-heading"){Column(Modifier.testTag(if(result==null)"search-results-loading" else "search-results-ready")){
+            Spacer(Modifier.height(s.d(38)))
+            ExpSection(s,if(result==null)"Searching…" else "Results ("+(notes.size+folders.size+tags.size+collections.size)+")",ExpandedGlyph.Note)
+            Spacer(Modifier.height(s.d(12)))
+        }}
+        itemsIndexed(notes,key={_,n->"search-note-"+n.id}){i,n->
+            Column(Modifier.fillMaxWidth().drawBehind{drawLine(s.gold,Offset(s.d(6).toPx(),0f),Offset(s.d(6).toPx(),size.height),s.d(1).toPx())}.padding(start=s.d(36))){
+                ExpNoteRow(s,n,snap,m,{if(query.isNotBlank())m.recordSearch(query.trim());releaseSearchFocus();onNavigate(ExpandedDestination.Detail(n.id))},i,searchStyle=true)
+            }
         }
+        items(folders,key={"search-folder-"+it.id}){f->ExpSimpleRow(s,f.name,"${folderCounts[f.id]?:0} notes",ExpandedGlyph.Folder,tag="search-folder-"+f.id){releaseSearchFocus();onRoot("folder:"+f.id)}}
+        items(tags,key={"search-tag-"+it.id}){t->ExpSimpleRow(s,t.name,"${tagCounts[t.id]?:0} notes",ExpandedGlyph.Tag){releaseSearchFocus();onNavigate(ExpandedDestination.Collection("tag:"+t.id))}}
+        items(collections,key={"search-collection-"+it.id}){c->ExpSimpleRow(s,c.name,c.description,ExpandedGlyph.Collection){releaseSearchFocus();onNavigate(if(c.id=="favorites")ExpandedDestination.Favorites else ExpandedDestination.Collection(c.id))}}
+        if(result!=null&&notes.isEmpty()&&folders.isEmpty()&&tags.isEmpty()&&collections.isEmpty())item("search-empty"){ExpText(s,"No matching results.",26,color=s.muted)}
+        item("search-tail"){Spacer(Modifier.height(s.d(166)))}
     }
-    Spacer(Modifier.height(s.d(36)))
-    ExpSection(s,"Recent Searches",ExpandedGlyph.Clock,"Clear","search-clear-history",actionEnabled=snap.recentSearches.isNotEmpty()&&!m.busy){m.clearSearches()}
-    Spacer(Modifier.height(s.d(15)))
-    if(snap.recentSearches.isEmpty())ExpText(s,"No recent searches",24,color=s.muted)else
-        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(s.d(10))){
-            snap.recentSearches.take(8).forEach{term->ExpButton(s,term,ExpandedGlyph.Search){m.query=term;m.recordSearch(term)}}
-        }
-    val result=searchNotebook(snap,query)
-    val notes=if(filter==0||filter==1)result.notes.let{if(titleSort)it.sortedBy{n->n.displayTitle.lowercase()}else it} else emptyList()
-    val folders=if(filter==2||(filter==0&&query.isNotBlank()))result.folders.let{if(titleSort)it.sortedBy{item->item.name.lowercase()}else it} else emptyList()
-    val tags=if(filter==3||(filter==0&&query.isNotBlank()))result.tags.let{if(titleSort)it.sortedBy{item->item.name.lowercase()}else it} else emptyList()
-    val collections=if(filter==4||(filter==0&&query.isNotBlank()))result.collections.let{if(titleSort)it.sortedBy{item->item.name.lowercase()}else it} else emptyList()
-    Spacer(Modifier.height(s.d(38)))
-    ExpSection(s,"Results (${notes.size+folders.size+tags.size+collections.size})",ExpandedGlyph.Note)
-    Spacer(Modifier.height(s.d(12)))
-    Column(Modifier.fillMaxWidth().drawBehind{if(notes.isNotEmpty())drawLine(s.gold,Offset(s.d(6).toPx(),0f),Offset(s.d(6).toPx(),size.height),s.d(1).toPx())}.padding(start=s.d(36))){
-        notes.forEachIndexed{i,n->ExpNoteRow(s,n,snap,m,{if(query.isNotBlank())m.recordSearch(query.trim());releaseSearchFocus();onNavigate(ExpandedDestination.Detail(n.id))},i,searchStyle=true)}
-    }
-    folders.forEach{f->ExpSimpleRow(s,f.name,"${snap.notes.count{it.folderId==f.id&&!it.archived}} notes",ExpandedGlyph.Folder,tag="search-folder-"+f.id){releaseSearchFocus();onRoot("folder:"+f.id)}}
-    tags.forEach{t->ExpSimpleRow(s,t.name,"${snap.notes.count{t.id in it.tags&&!it.archived}} notes",ExpandedGlyph.Tag){releaseSearchFocus();onNavigate(ExpandedDestination.Collection("tag:"+t.id))}}
-    collections.forEach{c->ExpSimpleRow(s,c.name,c.description,ExpandedGlyph.Collection){releaseSearchFocus();onNavigate(if(c.id=="favorites")ExpandedDestination.Favorites else ExpandedDestination.Collection(c.id))}}
-    if(notes.isEmpty()&&folders.isEmpty()&&tags.isEmpty()&&collections.isEmpty())ExpText(s,"No matching results.",26,color=s.muted)
-    if(searchOptions)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={searchOptions=false},title={Text("Search options")},text={Column{listOf("All","Notes","Folders","Tags","Collections").forEachIndexed{i,label->Row(Modifier.fillMaxWidth().clickable{filter=i},verticalAlignment=Alignment.CenterVertically){RadioButton(filter==i,{filter=i});Text(label)}};Row(Modifier.fillMaxWidth().clickable{titleSort=!titleSort},verticalAlignment=Alignment.CenterVertically){Checkbox(titleSort,{titleSort=it});Text("Sort notes by title")}}},confirmButton={TextButton(onClick={searchOptions=false}){Text("Done")}})
-}
+    if(searchOptions)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={searchOptions=false},title={Text("Search options")},text={Column{listOf("All","Notes","Folders","Tags","Collections").forEachIndexed{i,label->Row(Modifier.fillMaxWidth().clickable{filter=i},verticalAlignment=Alignment.CenterVertically){RadioButton(filter==i,{filter=i});Text(label)}};Row(Modifier.fillMaxWidth().clickable{titleSort=!titleSort},verticalAlignment=Alignment.CenterVertically){Checkbox(titleSort,{titleSort=it});Text("Sort notes by title")}}},confirmButton={TextButton(onClick={searchOptions=false}){Text("Done")}})}
 @Composable
 private fun ExpSimpleRow(s:ExpandedStyle,title:String,subtitle:String,icon:ExpandedGlyph,thumb:Int=0,tag:String="",enabled:Boolean=true,onClick:()->Unit){
     Row(Modifier.fillMaxWidth().padding(bottom=s.d(12)).expPlate(s,false,24).then(if(tag.isBlank())Modifier else Modifier.testTag(tag)).clickable(enabled=enabled,role=Role.Button,onClick=onClick).padding(s.d(14)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(18))){
@@ -592,38 +651,58 @@ private fun ExpCollectionDialog(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapsh
     if(confirmRemove&&collection!=null)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!removePending)confirmRemove=false},title={Text("Delete collection?")},text={Text("The collection is removed. Notes are kept.")},confirmButton={TextButton(onClick={removePending=true;m.deleteCollection(collection.id)},enabled=m.readable&&!m.busy&&!removePending,modifier=Modifier.testTag("confirm-delete-collection")){Text("Delete")}},dismissButton={TextButton(enabled=!removePending,onClick={confirmRemove=false}){Text("Cancel")}})
 }
 @Composable
-private fun ExpCollection(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:String,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit){
+private fun ExpCollection(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:String,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,modifier:Modifier){
     val custom=snap.collections.firstOrNull{it.id==id};val tag=snap.tags.firstOrNull{"tag:"+it.id==id}
-    val smart=expSmart.firstOrNull{it.first==id};if(custom==null&&tag==null&&smart==null){ExpHeader(s,"Collection unavailable","This collection or tag no longer exists.",onBack);return};val title=custom?.name?:tag?.name?:smart?.second?:"Collection"
+    val smart=expSmart.firstOrNull{it.first==id};if(custom==null&&tag==null&&smart==null){Column(modifier){ExpHeader(s,"Collection unavailable","This collection or tag no longer exists.",onBack)};return};val title=custom?.name?:tag?.name?:smart?.second?:"Collection"
     val focus=androidx.compose.ui.platform.LocalFocusManager.current;val keyboard=androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-    val notes=if(tag!=null)snap.notes.filter{tag.id in it.tags&&!it.archived}.sortedByDescending{it.updated} else collectionNotes(snap,id)
+    val notes=remember(snap,id,tag){if(tag!=null)snap.notes.filter{tag.id in it.tags&&!it.archived}.sortedByDescending{it.updated} else collectionNotes(snap,id)}
     var filter by rememberSaveable{mutableStateOf(false)};var sorting by remember{mutableStateOf(false)};var sortMode by rememberSaveable{mutableIntStateOf(0)};var grid by rememberSaveable{mutableStateOf(false)};var edit by remember{mutableStateOf(false)};var query by rememberSaveable{mutableStateOf("")}
-    ExpHeader(s,title,custom?.description?:smart?.third?:"Notes with this tag.",onBack,titleSize=56,titleWidth=590,titleIndent=18,titleIcon=ExpandedGlyph.Collection,titleIconGap=39){ExpCircle(s,"Search",ExpandedGlyph.Search){onNavigate(ExpandedDestination.Search)};ExpNotification(s)}
-    Spacer(Modifier.height(s.d(24)))
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(s.d(10)),verticalAlignment=Alignment.CenterVertically){
-        ExpText(s,"${notes.size} Notes",23,modifier=Modifier.expPlate(s,false,25).padding(s.d(13)))
-        val last=notes.maxOfOrNull{it.updated}
-        if(last!=null){val now=Calendar.getInstance();val updated=Calendar.getInstance().apply{timeInMillis=last};val sameDay=now.get(Calendar.YEAR)==updated.get(Calendar.YEAR)&&now.get(Calendar.DAY_OF_YEAR)==updated.get(Calendar.DAY_OF_YEAR);ExpText(s,if(sameDay)"Updated Today" else "Updated "+DateFormat.getDateInstance(DateFormat.SHORT).format(Date(last)),21,max=1,modifier=Modifier.expPlate(s,false,25).padding(s.d(12)))}
-        Spacer(Modifier.weight(1f));if(custom!=null)ExpButton(s,"Edit Collection",ExpandedGlyph.Pencil){edit=true}
+    data class FilterProjection(val query:String,val notes:List<Note>,val sort:Int,val result:List<Note>)
+    val projected by produceState<FilterProjection?>(null,notes,query,sortMode){
+        value=null
+        if(query.isNotBlank())delay(60)
+        val found=withContext(Dispatchers.Default){notes.filter{query.isBlank()||it.displayTitle.contains(query,true)||searchableNoteText(it).contains(query,true)}.let{when(sortMode){1->it.sortedByDescending{n->n.updated};2->it.sortedBy{n->n.displayTitle.lowercase()};else->it}}}
+        value=FilterProjection(query,notes,sortMode,found)
     }
-    Spacer(Modifier.height(s.d(18)))
-    Row(Modifier.fillMaxWidth().testTag("collection-rules").expPlate(s,false,24).padding(s.d(20)),horizontalArrangement=Arrangement.spacedBy(s.d(18)),verticalAlignment=Alignment.CenterVertically){
-        ExpandedIcon(ExpandedGlyph.Tag,s.gold,Modifier.size(s.d(42)));Column(Modifier.weight(1f)){ExpText(s,"Collection Type",23,bold=true);ExpText(s,"Smart Collection",24,true)}
-        Box(Modifier.width(s.d(1)).height(s.d(55)).background(s.edge));ExpandedIcon(ExpandedGlyph.Bloom,s.gold,Modifier.size(s.d(35)));Column(Modifier.weight(1.5f)){ExpText(s,"Matching Rules",24,bold=true);ExpText(s,if(custom!=null)snap.tags.filter{it.id in custom.tagIds}.joinToString(if(custom.requireAll)" + " else " or "){it.name}.ifBlank{"All active notes"}+(if(custom.hasAttachments)" · Has attachments" else "")else smart?.third?:"Tag: "+tag?.name,21)}
+    val ready=projected?.takeIf{it.query==query&&it.notes==notes&&it.sort==sortMode}
+    val visible=ready?.result.orEmpty()
+    val gridRows=remember(visible){visible.chunked(2)}
+    val collectionScroll=rememberProjectionScroll("$sortMode:$grid:"+query.length+":"+query,
+        if(ready!=null)2+(if(grid)gridRows.size else visible.size).coerceAtLeast(1)else null)
+    LazyColumn(modifier=modifier,state=collectionScroll){
+        item("collection-header"){Column(Modifier.testTag(if(ready==null)"collection-results-loading" else "collection-results-ready")){
+            ExpHeader(s,title,custom?.description?:smart?.third?:"Notes with this tag.",onBack,titleSize=56,titleWidth=590,titleIndent=18,titleIcon=ExpandedGlyph.Collection,titleIconGap=39){ExpCircle(s,"Search",ExpandedGlyph.Search){onNavigate(ExpandedDestination.Search)};ExpNotification(s)}
+            Spacer(Modifier.height(s.d(24)))
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(s.d(10)),verticalAlignment=Alignment.CenterVertically){
+                ExpText(s,"${notes.size} Notes",23,modifier=Modifier.expPlate(s,false,25).padding(s.d(13)))
+                val last=notes.maxOfOrNull{it.updated}
+                if(last!=null){val now=Calendar.getInstance();val updated=Calendar.getInstance().apply{timeInMillis=last};val sameDay=now.get(Calendar.YEAR)==updated.get(Calendar.YEAR)&&now.get(Calendar.DAY_OF_YEAR)==updated.get(Calendar.DAY_OF_YEAR);ExpText(s,if(sameDay)"Updated Today" else "Updated "+DateFormat.getDateInstance(DateFormat.SHORT).format(Date(last)),21,max=1,modifier=Modifier.expPlate(s,false,25).padding(s.d(12)))}
+                Spacer(Modifier.weight(1f));if(custom!=null)ExpButton(s,"Edit Collection",ExpandedGlyph.Pencil){edit=true}
+            }
+            Spacer(Modifier.height(s.d(18)))
+            Row(Modifier.fillMaxWidth().testTag("collection-rules").expPlate(s,false,24).padding(s.d(20)),horizontalArrangement=Arrangement.spacedBy(s.d(18)),verticalAlignment=Alignment.CenterVertically){
+                ExpandedIcon(ExpandedGlyph.Tag,s.gold,Modifier.size(s.d(42)));Column(Modifier.weight(1f)){ExpText(s,"Collection Type",23,bold=true);ExpText(s,"Smart Collection",24,true)}
+                Box(Modifier.width(s.d(1)).height(s.d(55)).background(s.edge));ExpandedIcon(ExpandedGlyph.Bloom,s.gold,Modifier.size(s.d(35)));Column(Modifier.weight(1.5f)){ExpText(s,"Matching Rules",24,bold=true);ExpText(s,if(custom!=null)snap.tags.filter{it.id in custom.tagIds}.joinToString(if(custom.requireAll)" + " else " or "){it.name}.ifBlank{"All active notes"}+(if(custom.hasAttachments)" · Has attachments" else "")else smart?.third?:"Tag: "+tag?.name,21)}
+            }
+            Spacer(Modifier.height(s.d(24)))
+            if(s.compact)ExpButton(s,"Add Note",ExpandedGlyph.Feather,true,Modifier.fillMaxWidth().testTag("collection-add-note"),enabled=m.readable&&!m.busy){m.openInCollection(id)}
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(s.d(12))){
+                if(!s.compact)ExpButton(s,"Add Note",ExpandedGlyph.Feather,true,Modifier.weight(1f).testTag("collection-add-note"),enabled=m.readable&&!m.busy){m.openInCollection(id)}
+                ExpButton(s,"Filter",ExpandedGlyph.Filter,filter,Modifier.weight(1f).testTag("collection-filter")){filter=!filter;if(!filter){query="";focus.clearFocus();keyboard?.hide()}}
+                Box(Modifier.weight(1f)){ExpButton(s,"Sort",ExpandedGlyph.Sort,modifier=Modifier.fillMaxWidth().testTag("collection-sort")){sorting=true};DropdownMenu(sorting,{sorting=false}){DropdownMenuItem(text={Text("Collection order")},onClick={sortMode=0;sorting=false});DropdownMenuItem(text={Text("Recently updated")},onClick={sortMode=1;sorting=false});DropdownMenuItem(text={Text("Title")},onClick={sortMode=2;sorting=false})}}
+            }
+            if(filter)ExpField(s,query,{query=it},"Filter collection...",Modifier.testTag("collection-filter-input"))
+            Spacer(Modifier.height(s.d(15)))
+            Row(Modifier.fillMaxWidth().padding(vertical=s.d(18)),verticalAlignment=Alignment.CenterVertically){ExpText(s,"Notes in this Collection",32,true,bold=true,modifier=Modifier.weight(1f));Row(horizontalArrangement=Arrangement.spacedBy(s.d(5))){Box(Modifier.size(s.d(72),s.d(47)).expChrome(s,if(!grid)ExpFinish.Selected else ExpFinish.Chip).clickable{grid=false}.testTag("collection-list").semantics{contentDescription="List view";selected=!grid},contentAlignment=Alignment.Center){ExpandedIcon(ExpandedGlyph.ListGlyph,if(!grid)s.selectedText else s.ink,Modifier.size(s.d(28)))};Box(Modifier.size(s.d(55),s.d(47)).testTag("collection-grid").expChrome(s,if(grid)ExpFinish.Selected else ExpFinish.Chip).clickable{grid=true}.semantics{contentDescription="Grid view";selected=grid},contentAlignment=Alignment.Center){ExpandedIcon(ExpandedGlyph.More,if(grid)s.selectedText else s.ink,Modifier.size(s.d(25)))}}}
+        }}
+        if(grid){
+            items(gridRows,key={"collection-grid-"+it.first().id}){list->
+                Row(horizontalArrangement=Arrangement.spacedBy(s.d(8))){list.forEach{n->Column(Modifier.weight(1f).expPlate(s,false,20).clickable{onNavigate(ExpandedDestination.Detail(n.id))}.padding(s.d(12))){ExpArt(s,"expand_thumb_"+noteArtworkIndex(n),Modifier.fillMaxWidth().height(s.d(105)),ContentScale.Crop);ExpText(s,n.displayTitle,27,true,max=2);ExpText(s,expandedNoteExcerpt(n),22,max=2)}};if(list.size==1)Spacer(Modifier.weight(1f))}
+            }
+        }else itemsIndexed(visible,key={_,n->"collection-note-"+n.id}){i,n->ExpNoteRow(s,n,snap,m,{onNavigate(ExpandedDestination.Detail(n.id))},i,collectionStyle=true)}
+        if(visible.isEmpty())item("collection-empty"){ExpText(s,if(ready==null)"Filtering…" else "No notes in this collection yet.",24,color=s.muted)}
+        item("collection-tail"){Spacer(Modifier.height(s.d(166)))}
     }
-    Spacer(Modifier.height(s.d(24)))
-    if(s.compact)ExpButton(s,"Add Note",ExpandedGlyph.Feather,true,Modifier.fillMaxWidth().testTag("collection-add-note"),enabled=m.readable&&!m.busy){m.openInCollection(id)}
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(s.d(12))){
-        if(!s.compact)ExpButton(s,"Add Note",ExpandedGlyph.Feather,true,Modifier.weight(1f).testTag("collection-add-note"),enabled=m.readable&&!m.busy){m.openInCollection(id)}
-        ExpButton(s,"Filter",ExpandedGlyph.Filter,filter,Modifier.weight(1f).testTag("collection-filter")){filter=!filter;if(!filter){query="";focus.clearFocus();keyboard?.hide()}}
-        Box(Modifier.weight(1f)){ExpButton(s,"Sort",ExpandedGlyph.Sort,modifier=Modifier.fillMaxWidth().testTag("collection-sort")){sorting=true};DropdownMenu(sorting,{sorting=false}){DropdownMenuItem(text={Text("Collection order")},onClick={sortMode=0;sorting=false});DropdownMenuItem(text={Text("Recently updated")},onClick={sortMode=1;sorting=false});DropdownMenuItem(text={Text("Title")},onClick={sortMode=2;sorting=false})}}
-    }
-    if(filter)ExpField(s,query,{query=it},"Filter collection...",Modifier.testTag("collection-filter-input"))
-    Spacer(Modifier.height(s.d(15)))
-    Row(Modifier.fillMaxWidth().padding(vertical=s.d(18)),verticalAlignment=Alignment.CenterVertically){ExpText(s,"Notes in this Collection",32,true,bold=true,modifier=Modifier.weight(1f));Row(horizontalArrangement=Arrangement.spacedBy(s.d(5))){Box(Modifier.size(s.d(72),s.d(47)).expChrome(s,if(!grid)ExpFinish.Selected else ExpFinish.Chip).clickable{grid=false}.testTag("collection-list").semantics{contentDescription="List view";selected=!grid},contentAlignment=Alignment.Center){ExpandedIcon(ExpandedGlyph.ListGlyph,if(!grid)s.selectedText else s.ink,Modifier.size(s.d(28)))};Box(Modifier.size(s.d(55),s.d(47)).testTag("collection-grid").expChrome(s,if(grid)ExpFinish.Selected else ExpFinish.Chip).clickable{grid=true}.semantics{contentDescription="Grid view";selected=grid},contentAlignment=Alignment.Center){ExpandedIcon(ExpandedGlyph.More,if(grid)s.selectedText else s.ink,Modifier.size(s.d(25)))}}}
-    val visible=notes.filter{query.isBlank()||it.displayTitle.contains(query,true)||searchableNoteText(it).contains(query,true)}.let{when(sortMode){1->it.sortedByDescending{n->n.updated};2->it.sortedBy{n->n.displayTitle.lowercase()};else->it}}
-    if(grid)visible.chunked(2).forEachIndexed{r,list->Row(horizontalArrangement=Arrangement.spacedBy(s.d(8))){list.forEachIndexed{i,n->Column(Modifier.weight(1f).expPlate(s,false,20).clickable{onNavigate(ExpandedDestination.Detail(n.id))}.padding(s.d(12))){ExpArt(s,"expand_thumb_"+noteArtworkIndex(n),Modifier.fillMaxWidth().height(s.d(105)),ContentScale.Crop);ExpText(s,n.displayTitle,27,true,max=2);ExpText(s,expandedNoteExcerpt(n),22,max=2)}};if(list.size==1)Spacer(Modifier.weight(1f))}}else visible.forEachIndexed{i,n->ExpNoteRow(s,n,snap,m,{onNavigate(ExpandedDestination.Detail(n.id))},i,collectionStyle=true)}
-    if(visible.isEmpty())ExpText(s,"No notes in this collection yet.",24,color=s.muted)
     if(edit)ExpCollectionDialog(s,m,snap,custom){edit=false}
 }
 @Composable
@@ -633,38 +712,43 @@ private fun ExpCountHeading(s:ExpandedStyle,title:String,count:Int,glyph:Expande
     }
 }
 @Composable
-private fun ExpFavorites(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,filter:Int,onFilter:(Int)->Unit){
+private fun ExpFavorites(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,filter:Int,onFilter:(Int)->Unit,modifier:Modifier){
     var sort by rememberSaveable{mutableStateOf(false)};var menu by remember{mutableStateOf(false)}
-    ExpHeader(s,"Pinned & Favorite Notes","Your most important and loved notes, in one place.",onBack,titleSize=45,titleWidth=750,titleIndent=10,titleIcon=ExpandedGlyph.Star){ExpCircle(s,"Search",ExpandedGlyph.Search){onNavigate(ExpandedDestination.Search)};ExpNotification(s)}
     val sortButton:@Composable ()->Unit={
         Box{ExpButton(s,"Sort",ExpandedGlyph.Sort){menu=true};DropdownMenu(menu,{menu=false}){DropdownMenuItem(text={Text("Recent")},onClick={sort=false;menu=false});DropdownMenuItem(text={Text("Name")},onClick={sort=true;menu=false})}}
     }
-    Spacer(Modifier.height(s.d(17)))
-    Row(Modifier.fillMaxWidth().testTag("favorites-filter"),horizontalArrangement=Arrangement.spacedBy(s.d(8))){
-        listOf("Pinned","Favorites","All").forEachIndexed{i,v->ExpButton(s,v,listOf(ExpandedGlyph.Pin,ExpandedGlyph.Star,ExpandedGlyph.More)[i],selected=filter==i,modifier=Modifier.weight(if(i==2).75f else 1f).testTag("favorites-filter-"+v.lowercase()).semantics{stateDescription=when(i){0->"Pinned first, grouped with favorites";1->"Favorites only";else->"All pinned or favorite notes"}}){onFilter(i)}}
-        if(!s.compact)sortButton()
-    }
-    if(s.compact)Row(Modifier.fillMaxWidth().padding(top=6.dp),horizontalArrangement=Arrangement.End){sortButton()}
-    Spacer(Modifier.height(s.d(12)))
-    val notes=snap.notes.filter{!it.archived}.let{if(sort)it.sortedBy{n->n.displayTitle.lowercase()}else it.sortedByDescending{n->n.updated}}
-    if(filter==0){
-        val pinned=notes.filter{it.pinned}
-        ExpCountHeading(s,"Pinned Notes",pinned.size,ExpandedGlyph.PinFilled)
-        pinned.forEachIndexed{i,n->ExpNoteRow(s,n,snap,m,{onNavigate(ExpandedDestination.Detail(n.id))},i,pinAction=true)}
-        if(pinned.isEmpty())ExpText(s,"Pin notes to keep them here.",24,color=s.muted)
-    }
-    // The supplied Pinned-first reference includes a second Favorites section.
-    // All is the union, showing each saved note once, while Favorites is starred-only.
-    if(filter!=2){
-        val favorites=notes.filter{it.favorite&&(filter!=0||!it.pinned)}
-        ExpCountHeading(s,"Favorite Notes",favorites.size,ExpandedGlyph.Star)
-        favorites.forEachIndexed{i,n->ExpNoteRow(s,n,snap,m,{onNavigate(ExpandedDestination.Detail(n.id))},i,pinAction=false)}
-        if(favorites.isEmpty())ExpText(s,if(filter==0&&notes.any{it.favorite&&it.pinned})"Your starred notes are included above." else "No favorite notes yet.",24,color=s.muted)
-    }else{
-        val all=notes.filter{it.pinned||it.favorite}
-        ExpCountHeading(s,"All Pinned & Starred",all.size,ExpandedGlyph.Star)
-        all.forEachIndexed{i,n->ExpNoteRow(s,n,snap,m,{onNavigate(ExpandedDestination.Detail(n.id))},i)}
-        if(all.isEmpty())ExpText(s,"Pin or favorite a note to keep it here.",24,color=s.muted)
+    val notes=remember(snap.notes,sort){snap.notes.filter{!it.archived}.let{if(sort)it.sortedBy{n->n.displayTitle.lowercase()}else it.sortedByDescending{n->n.updated}}}
+    val pinned=remember(notes,filter){if(filter==0)notes.filter{it.pinned}else emptyList()}
+    val favorites=remember(notes,filter){if(filter!=2)notes.filter{it.favorite&&(filter!=0||!it.pinned)}else emptyList()}
+    val all=remember(notes,filter){if(filter==2)notes.filter{it.pinned||it.favorite}else emptyList()}
+    val favoritesCount=2+when(filter){0->2+pinned.size.coerceAtLeast(1)+favorites.size.coerceAtLeast(1);1->1+favorites.size.coerceAtLeast(1);else->1+all.size.coerceAtLeast(1)}
+    val favoritesScroll=rememberProjectionScroll("$filter:$sort",favoritesCount)
+    LazyColumn(modifier=modifier,state=favoritesScroll){
+        item("favorites-header"){Column{
+            ExpHeader(s,"Pinned & Favorite Notes","Your most important and loved notes, in one place.",onBack,titleSize=45,titleWidth=750,titleIndent=10,titleIcon=ExpandedGlyph.Star){ExpCircle(s,"Search",ExpandedGlyph.Search){onNavigate(ExpandedDestination.Search)};ExpNotification(s)}
+            Spacer(Modifier.height(s.d(17)))
+            Row(Modifier.fillMaxWidth().testTag("favorites-filter"),horizontalArrangement=Arrangement.spacedBy(s.d(8))){
+                listOf("Pinned","Favorites","All").forEachIndexed{i,v->ExpButton(s,v,listOf(ExpandedGlyph.Pin,ExpandedGlyph.Star,ExpandedGlyph.More)[i],selected=filter==i,modifier=Modifier.weight(if(i==2).75f else 1f).testTag("favorites-filter-"+v.lowercase()).semantics{stateDescription=when(i){0->"Pinned first, grouped with favorites";1->"Favorites only";else->"All pinned or favorite notes"}}){onFilter(i)}}
+                if(!s.compact)sortButton()
+            }
+            if(s.compact)Row(Modifier.fillMaxWidth().padding(top=6.dp),horizontalArrangement=Arrangement.End){sortButton()}
+            Spacer(Modifier.height(s.d(12)))
+        }}
+        if(filter==0){
+            item("pinned-heading"){ExpCountHeading(s,"Pinned Notes",pinned.size,ExpandedGlyph.PinFilled)}
+            itemsIndexed(pinned,key={_,n->"pinned-"+n.id}){i,n->ExpNoteRow(s,n,snap,m,{onNavigate(ExpandedDestination.Detail(n.id))},i,pinAction=true)}
+            if(pinned.isEmpty())item("pinned-empty"){ExpText(s,"Pin notes to keep them here.",24,color=s.muted)}
+        }
+        if(filter!=2){
+            item("favorites-heading"){ExpCountHeading(s,"Favorite Notes",favorites.size,ExpandedGlyph.Star)}
+            itemsIndexed(favorites,key={_,n->"favorite-"+n.id}){i,n->ExpNoteRow(s,n,snap,m,{onNavigate(ExpandedDestination.Detail(n.id))},i,pinAction=false)}
+            if(favorites.isEmpty())item("favorites-empty"){ExpText(s,if(filter==0&&notes.any{it.favorite&&it.pinned})"Your starred notes are included above." else "No favorite notes yet.",24,color=s.muted)}
+        }else{
+            item("all-heading"){ExpCountHeading(s,"All Pinned & Starred",all.size,ExpandedGlyph.Star)}
+            itemsIndexed(all,key={_,n->"both-"+n.id}){i,n->ExpNoteRow(s,n,snap,m,{onNavigate(ExpandedDestination.Detail(n.id))},i)}
+            if(all.isEmpty())item("both-empty"){ExpText(s,"Pin or favorite a note to keep it here.",24,color=s.muted)}
+        }
+        item("favorites-tail"){Spacer(Modifier.height(s.d(166)))}
     }
 }
 @Composable
@@ -700,17 +784,17 @@ private fun ExpDetail(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:Stri
         var headingIndex=0
         if(note.body.isBlank()&&!(note.richVersion==1&&note.runs.any{it.key=="callout"&&it.value=="true"}))ExpText(s,"This note has no body.",27,color=s.muted)
         else if(note.richVersion == 1) {
-            var offset=0
+            val lines=remember(note.body,note.runs){projectReadOnlyRichLines(note.body,note.runs)}
             val numbers=WriterListCounter()
-            note.body.split("\n").forEachIndexed { lineIndex,line ->
-                val from=offset
-                val to=from+line.length
-                val block=richLineStyles(note.runs,from,(to+1).coerceAtMost(note.body.length))
+            lines.forEach { line ->
+                val block=richLineStyles(line.runs,line.start,line.end)
                 val level=block["indent"]?.toIntOrNull()?.coerceIn(0,4)?:0
                 val kind=block["list"]
                 val orderedNumber=numbers.next(if(kind=="numbered"||kind=="ordered")"numbered" else null,level)
-                ExpRichDocumentLine(s,note,line,lineIndex,from,block,orderedNumber,m)
-                offset=to+1
+                val heading=block["heading"]!=null
+                if(heading&&headingIndex>0)Box(Modifier.fillMaxWidth().padding(start=s.d(54),top=s.d(5),bottom=s.d(3)).height(s.d(1)).background(s.edge.copy(alpha=.68f)))
+                val glyph=if(heading)listOf(ExpandedGlyph.Feather,ExpandedGlyph.Book,ExpandedGlyph.Bloom)[headingIndex++%3]else null
+                ExpRichDocumentLine(s,note,line.text,line.index,line.start,block,orderedNumber,m,line.runs,glyph,!heading&&headingIndex>0)
             }
         } else note.body.split("\n").forEachIndexed{lineIndex,line->
             val trimmed=line.trim()
@@ -773,27 +857,40 @@ fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Un
         BoxWithConstraints(Modifier.widthIn(max=570.dp).fillMaxSize()){
             val s=ExpandedStyle(maxWidth,dark,compact=maxWidth<300.dp||LocalDensity.current.fontScale>1.3f)
             val imeVisible=WindowInsets.ime.getBottom(LocalDensity.current)>0
-            val railGeometry=when(kind){"search"->Triple(if(dark)141 else 144,if(dark)90 else 85,57);"tags"->Triple(if(dark)138 else 147,if(dark)92 else 103,55);"collection"->Triple(if(dark)130 else 127,if(dark)53 else 50,44);"favorites"->Triple(if(dark)116 else 121,if(dark)66 else 38,if(dark)44 else 38);"detail"->Triple(if(dark)126 else 125,if(dark)53 else 51,44);else->Triple(137,72,57)}
+            val routeFocus=LocalFocusManager.current
+            val routeKeyboard=LocalSoftwareKeyboardController.current
+            // A read-only page must never retain the departed editor's IME.
+            // The actual dark Collection capture showed a keyboard covering
+            // the entire lower screen after Save. This is entry-scoped only:
+            // a deliberate later filter/dialog/search field keeps its keyboard.
+            LaunchedEffect(destination) {
+                if(kind!="create"&&kind!="search"){
+                    routeFocus.clearFocus(force=true)
+                    routeKeyboard?.hide()
+                }
+            }
+            val railGeometry=when(kind){"search"->Triple(if(dark)141 else 144,if(dark)90 else 85,57);"tags"->Triple(if(dark)138 else 147,if(dark)92 else 103,55);"collection"->Triple(if(dark)130 else 127,if(dark)53 else 50,44);"favorites"->Triple(if(dark)116 else 121,if(dark)66 else 38,if(dark)44 else 38);"detail"->Triple(if(dark)126 else 125,if(dark)53 else 51,44);"more"->Triple(137,64,57);else->Triple(137,72,57)}
             val railHeight=if(s.compact)maxOf(s.d(railGeometry.first),68.dp)else s.d(railGeometry.first)
             val railBottom=maxOf(s.d(railGeometry.second),WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()+s.d(8))
             val railReserve=if(imeVisible)s.d(12) else railBottom+railHeight+s.d(6)
             ExpScene(s,kind,Modifier.matchParentSize())
             var favoriteFilter by rememberSaveable{mutableIntStateOf(0)}
             var favoriteAddChoice by remember{mutableStateOf(false)}
-            if(kind=="create") {
-                ExpCreate(s,m,onBack,Modifier.fillMaxSize().statusBarsPadding().imePadding())
-            } else Column(Modifier.fillMaxSize().statusBarsPadding().imePadding().padding(horizontal=s.d(if(kind=="collection"||kind=="favorites"||kind=="detail")44 else 60)).padding(bottom=railReserve).verticalScroll(rememberScrollState()).testTag("expanded-"+if(kind=="create")"create-folder" else kind)){
-                when(destination){
-                    ExpandedDestination.CreateFolder->Unit
-                    ExpandedDestination.Search->ExpSearch(s,m,snap,onBack,onNavigate,onRoot)
-                    ExpandedDestination.Tags->ExpTags(s,m,snap,onBack,onNavigate)
-                    is ExpandedDestination.Collection->ExpCollection(s,m,snap,destination.id,onBack,onNavigate)
-                    ExpandedDestination.Favorites->ExpFavorites(s,m,snap,onBack,onNavigate,favoriteFilter){favoriteFilter=it}
-                    ExpandedDestination.More->ExpMore(s,m,snap,onBack,onNavigate,onRoot)
-                    is ExpandedDestination.Detail->ExpDetail(s,m,snap,destination.id,onBack,onPickAttachment,onOpenAttachment)
-                    else->Unit
+            val pageModifier=Modifier.fillMaxSize().statusBarsPadding().imePadding().padding(horizontal=s.d(if(kind=="collection"||kind=="favorites"||kind=="detail")44 else 60)).padding(bottom=railReserve).testTag("expanded-"+kind)
+            when(destination){
+                ExpandedDestination.CreateFolder->ExpCreate(s,m,onBack,Modifier.fillMaxSize().statusBarsPadding().imePadding())
+                ExpandedDestination.Search->ExpSearch(s,m,snap,onBack,onNavigate,onRoot,pageModifier)
+                is ExpandedDestination.Collection->ExpCollection(s,m,snap,destination.id,onBack,onNavigate,pageModifier)
+                ExpandedDestination.Favorites->ExpFavorites(s,m,snap,onBack,onNavigate,favoriteFilter,{favoriteFilter=it},pageModifier)
+                else->Column(pageModifier.verticalScroll(rememberScrollState())){
+                    when(destination){
+                        ExpandedDestination.Tags->ExpTags(s,m,snap,onBack,onNavigate)
+                        ExpandedDestination.More->ExpMore(s,m,snap,onBack,onNavigate,onRoot)
+                        is ExpandedDestination.Detail->ExpDetail(s,m,snap,destination.id,onBack,onPickAttachment,onOpenAttachment)
+                        else->Unit
+                    }
+                    Spacer(Modifier.height(s.d(166)))
                 }
-                Spacer(Modifier.height(s.d(if(kind=="create")12 else 166)))
             }
             if(kind!="create"&&!imeVisible){
                 ExpRail(s,when(kind){"tags","collection"->"tags";"more"->"more";else->"notes"},onRoot,Modifier.align(Alignment.BottomCenter).padding(start=s.d(railGeometry.third),end=s.d(railGeometry.third),bottom=railBottom),railHeight)
@@ -824,30 +921,52 @@ private fun expandedNoteWordCount(note:Note):Int=(if(note.richVersion==1&&note.c
     note.body.lineSequence().joinToString(" "){checklistTask(it)?.text?:checklistProseText(it)} else note.body)
     .split(Regex("\\s+")).count{it.isNotBlank()}
 
+internal data class ReadOnlyRichLine(val index:Int,val start:Int,val end:Int,val text:String,val runs:List<RichRun>)
+/** One monotonic sweep over persisted rich runs; avoid scanning the entire
+ * document's attributes for every paragraph. Absolute UTF16 starts are kept
+ * for links, literal task/prose mapping and native selected read-only text. */
+internal fun projectReadOnlyRichLines(body:String,runs:List<RichRun>):List<ReadOnlyRichLine>{
+    val sorted=runs.sortedBy{it.start};val active=ArrayList<RichRun>()
+    val result=ArrayList<ReadOnlyRichLine>();var offset=0;var cursor=0
+    body.split('\n').forEachIndexed{index,text->
+        val end=(offset+text.length+1).coerceAtMost(body.length)
+        active.removeAll{it.end<=offset}
+        while(cursor<sorted.size&&sorted[cursor].start<end){
+            val r=sorted[cursor++];if(r.end>offset)active.add(r)
+        }
+        result+=ReadOnlyRichLine(index,offset,end,text,if(offset<end)active.filter{it.start<end&&it.end>offset}else emptyList())
+        offset+=text.length+1
+    }
+    return result
+}
 private fun richLineStyles(runs:List<RichRun>,start:Int,end:Int):Map<String,String> =
     runs.filter { it.start<end&&it.end>start }.associate { it.key to it.value }
 /** Exact visible rich projection, shared by the read-only native task row
  * and source-level regression checks. An actual completed task is struck in
  * Detail just as in the editor, while explicit underline and other marks remain. */
 internal data class ExpandedRichLineContent(val task:DraftTask?,val text:AnnotatedString,val baseDecoration:TextDecoration?,val callout:Boolean)
-internal fun expandedRichLineContent(note:Note,line:String,sourceStart:Int,linkColor:Color=Color(0xff8c6d36),openLink:((String)->Unit)?=null):ExpandedRichLineContent {
+internal fun expandedRichLineContent(note:Note,line:String,sourceStart:Int,linkColor:Color=Color(0xff8c6d36),baseSize:TextUnit=16.sp,lineRuns:List<RichRun> = note.runs,openLink:((String)->Unit)?=null):ExpandedRichLineContent {
     val task=if(note.checklist)checklistTask(line)else null
     val visible=task?.text?:if(note.checklist)checklistProseText(line)else line
     val hiddenPrefix=if(task!=null)line.length-(if(line.endsWith('\r'))1 else 0)-visible.length else if(note.checklist)checklistProseOffset(line)else 0
     val decoration=if(task?.checked==true)TextDecoration.LineThrough else null
-    val callout=richLineStyles(note.runs,sourceStart,(sourceStart+line.length+1).coerceAtMost(note.body.length))["callout"]=="true"
+    val callout=richLineStyles(lineRuns,sourceStart,(sourceStart+line.length+1).coerceAtMost(note.body.length))["callout"]=="true"
     // Detail owns a single outer callout panel/glyph; don't draw a second
     // paragraph gutter within the actual selectable text.
-    val styled=styledWriting(visible,sourceStart+hiddenPrefix,note.runs.filter{it.key!="list"&&it.key!="quote"&&it.key!="indent"&&it.key!="callout"},16.sp,decoration,
+    val styled=styledWriting(visible,sourceStart+hiddenPrefix,lineRuns.filter{it.key!="list"&&it.key!="quote"&&it.key!="indent"&&it.key!="callout"},baseSize,decoration,
         linkColor=linkColor,interactiveLinks=openLink!=null,openLink=openLink)
     return ExpandedRichLineContent(task,styled.value,decoration,callout)
 }
 @Composable
-private fun ExpRichDocumentLine(s:ExpandedStyle,note:Note,line:String,index:Int,sourceStart:Int,block:Map<String,String>,number:Int,m:NotesModel){
+private fun ExpRichDocumentLine(s:ExpandedStyle,note:Note,line:String,index:Int,sourceStart:Int,block:Map<String,String>,number:Int,m:NotesModel,lineRuns:List<RichRun>,headingGlyph:ExpandedGlyph?,sectionIndent:Boolean){
     if(line.isEmpty()&&block["callout"]!="true"){Spacer(Modifier.height(10.dp));return}
     val uriHandler=LocalUriHandler.current
     val context=LocalContext.current
-    val content=expandedRichLineContent(note,line,sourceStart,if(s.dark)Color(0xffccae68)else Color(0xff8c6d36)){url->
+    // The supplied 934px Details artboards use approximately 23px body
+    // text, not the 36px writer nominal size. Explicit saved font-size runs
+    // are still absolute user styles; only the default reference scale changes.
+    val baseSize=s.t(23)
+    val content=expandedRichLineContent(note,line,sourceStart,if(s.dark)Color(0xffccae68)else Color(0xff8c6d36),baseSize,lineRuns){url->
         // Real explicit read-only link tap, never a preview fetch or automatic launch.
         if(validRichLink(url))try{uriHandler.openUri(url)}catch(_:Exception){
             android.widget.Toast.makeText(context,"No app can open this link.",android.widget.Toast.LENGTH_SHORT).show()
@@ -855,7 +974,6 @@ private fun ExpRichDocumentLine(s:ExpandedStyle,note:Note,line:String,index:Int,
     }
     val task=content.task
     val heading=block["heading"]?.toIntOrNull()?.coerceIn(1,6)
-    val size=if(heading!=null)(28-(heading-1)*2).coerceAtLeast(18)else 16
     val align=when(block["align"]){"center"->TextAlign.Center;"right"->TextAlign.Right;"justify"->TextAlign.Justify;else->TextAlign.Start}
     val quoted=block["quote"]=="true"
     val codeBlock=block["code-block"]=="true"
@@ -866,28 +984,31 @@ private fun ExpRichDocumentLine(s:ExpandedStyle,note:Note,line:String,index:Int,
         // Scale every level proportionally in a compact/large-type card,
         // rather than collapsing several deeper levels to one indentation.
         val indentSpace=minOf(nominalIndent,maxWidth*.25f)*(indent/4f)
-        Row(Modifier.fillMaxWidth().padding(start=indentSpace,top=if(heading!=null)8.dp else 2.dp,bottom=3.dp)
+        val sectionSpace=if(sectionIndent&&!callout&&!quoted)minOf(s.d(54),maxWidth*.18f)else 0.dp
+        Row(Modifier.fillMaxWidth().padding(start=indentSpace+sectionSpace,top=s.d(if(heading!=null)7 else 2),bottom=s.d(4))
             .then(when{
                 callout->Modifier.testTag("detail-callout-"+index).semantics{stateDescription="Callout"}.clip(RoundedCornerShape(8.dp))
                     .background(writerCalloutColor).border(1.dp,s.gold.copy(alpha=.52f),RoundedCornerShape(8.dp)).padding(8.dp)
                 codeBlock->Modifier.clip(RoundedCornerShape(8.dp)).background(writerCodeBlockColor).padding(vertical=6.dp)
                 quoted->Modifier.clip(RoundedCornerShape(8.dp)).background(s.gold.copy(alpha=.10f)).padding(8.dp);else->Modifier}),
-            verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            if(callout)ExpandedIcon(ExpandedGlyph.Callout,s.gold,Modifier.size(20.dp).padding(top=2.dp))
-            if(task!=null)Box(Modifier.size(48.dp).testTag("detail-check-"+index)
+            verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.spacedBy(s.d(if(headingGlyph!=null)16 else 9))) {
+            if(headingGlyph!=null)ExpandedIcon(headingGlyph,s.gold,Modifier.size(s.d(39)))
+            if(callout)ExpandedIcon(ExpandedGlyph.Callout,s.gold,Modifier.size(maxOf(s.d(36),16.dp)).padding(top=s.d(2)))
+            if(task!=null)Box(Modifier.size(s.target(36)).testTag("detail-check-"+index)
                 .toggleable(value=task.checked,enabled=!m.busy,role=Role.Checkbox,onValueChange={m.toggleChecklist(note.id,index)}),contentAlignment=Alignment.Center){
-                Box(Modifier.size(27.dp).clip(RoundedCornerShape(5.dp)).background(if(task.checked)s.selected else Color.Transparent)
-                    .border(1.dp,s.edge,RoundedCornerShape(5.dp)),contentAlignment=Alignment.Center){if(task.checked)ExpandedIcon(ExpandedGlyph.Tick,s.selectedText,Modifier.size(20.dp))}
+                Box(Modifier.size(s.d(28)).clip(RoundedCornerShape(s.d(5))).background(if(task.checked)s.selected else Color.Transparent)
+                    .border(s.d(2),s.edge,RoundedCornerShape(s.d(5))),contentAlignment=Alignment.Center){if(task.checked)ExpandedIcon(ExpandedGlyph.Tick,s.selectedText,Modifier.size(s.d(21)))}
             }
             // Distinct valid paragraph styles may coexist on any real row.
             // A quote never silently suppresses a user's actual list marker.
-            if(quoted)Box(Modifier.width(3.dp).height(24.dp).background(s.gold))
-            if(block["list"]=="bullet")Text("•",color=s.gold,fontSize=18.sp)
-            else if(number>0)Text("$number.",color=s.gold,fontSize=16.sp)
+            if(quoted)Box(Modifier.width(s.d(3)).height(s.d(31)).background(s.gold))
+            if(block["list"]=="bullet")Text("•",color=s.gold,fontSize=s.t(24))
+            else if(number>0)Text("$number.",color=s.gold,fontSize=s.t(24))
             SelectionContainer(Modifier.weight(1f).then(if(callout&&codeBlock)
                 Modifier.clip(RoundedCornerShape(5.dp)).background(writerCodeBlockColor).padding(vertical=3.dp) else Modifier)) {
                 Text(content.text,Modifier.fillMaxWidth().then(if(callout&&content.text.text.isEmpty())Modifier.heightIn(min=18.dp)else Modifier),color=if(task?.checked==true)s.muted else s.ink,
-                    fontSize=size.sp,fontFamily=FontFamily.Serif,textAlign=align,textDecoration=content.baseDecoration)
+                    fontSize=baseSize,fontFamily=if(heading!=null||quoted)FontFamily.Serif else FontFamily.SansSerif,
+                    fontStyle=if(quoted&&!codeBlock)FontStyle.Italic else FontStyle.Normal,textAlign=align,textDecoration=content.baseDecoration)
             }
         }
     }
