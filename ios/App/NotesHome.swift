@@ -108,15 +108,13 @@ private struct IllustratedHomeScene: View {
             guard size.width > 0, size.height > 0 else { return }
             let artwork = context.resolve(Image(asset))
             let scale = size.width / 934
-            let original = 1455 * scale
-            let extra = max(0, size.height - original)
             let fit = min(scale, size.height / 1455)
             func pixel(_ value: CGFloat) -> CGFloat {
                 (value * displayScale).rounded() / displayScale
             }
             let a = pixel(520 * fit)
-            let b = pixel(1190 * fit + extra * 0.56)
             let c = pixel(size.height - 155 * fit)
+            let b = pixel(c - 110 * fit)
             let source: [CGFloat] = [0, 520, 1190, 1300, 1455]
             let dest: [CGFloat] = [0, a, b, c, size.height]
             for index in 0..<4 {
@@ -158,12 +156,12 @@ private struct HomeFlowLayout: Layout {
         // visible title compact without sacrificing that action's hit area.
         let surplus = max(0, targetHeight - 1455 * scale)
         let gaps: [CGFloat] = [0, 18, 8, 2, 29, 14]
-        let flex: [CGFloat] = [0, 0, 0.10, 0.025, 0.18, 0.035]
+        let flex: [CGFloat] = [0, 0, 0.16, 0.07, 0.32, 0.07]
         var placements: [Placement] = []
         var bottom: CGFloat = 0
         for (index, child) in subviews.enumerated() {
             var y = bottom + (index < gaps.count ? gaps[index] * scale + surplus * flex[index] : 0)
-            if index == 1 { y = max(y, (dark ? 325 : 341) * scale + surplus * 0.12) }
+            if index == 1 { y = max(y, (dark ? 325 : 341) * scale + surplus * 0.16) }
             let isLast = index == subviews.count - 1
             let height: CGFloat? = isLast ? max(minimumLastHeight, targetHeight - y) : nil
             let measured = child.sizeThatFits(ProposedViewSize(width: width, height: height))
@@ -459,7 +457,7 @@ struct NotesHome: View {
                 RoundedRectangle(cornerRadius: 35 * scale)
                     .fill(LinearGradient(colors: palette.dark
                         ? [Color(red: 0.14, green: 0.19, blue: 0.25).opacity(0.39), palette.surface.opacity(0.45), palette.surface.opacity(0.53)]
-                        : [Color.white.opacity(0.70), palette.surface.opacity(0.63), Color(red: 0.94, green: 0.88, blue: 0.81).opacity(0.62)],
+                        : [Color(red: 1.0, green: 0.97, blue: 0.93).opacity(0.98), palette.surface.opacity(0.97), Color(red: 0.97, green: 0.93, blue: 0.89).opacity(0.96)],
                         startPoint: .topLeading, endPoint: .bottomTrailing))
             }
             .overlay(RoundedRectangle(cornerRadius: 35 * scale)
@@ -580,7 +578,7 @@ struct NotesHome: View {
         RoundedRectangle(cornerRadius: 29 * scale)
             .fill(LinearGradient(colors: palette.dark
                 ? [Color(red: 0.14, green: 0.18, blue: 0.23).opacity(0.39), palette.surface.opacity(0.45), palette.surface.opacity(0.53)]
-                : [Color.white.opacity(0.70), palette.surface.opacity(0.63)],
+                : [Color(red: 1.0, green: 0.97, blue: 0.93).opacity(0.98), palette.surface.opacity(0.97)],
                 startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay(RoundedRectangle(cornerRadius: 29 * scale).stroke(palette.rowBorder, lineWidth: 0.8))
             .shadow(color: .black.opacity(palette.dark ? 0.11 : 0.13), radius: 7 * scale, y: 4 * scale)
@@ -723,7 +721,7 @@ struct NotesHome: View {
                     .foregroundStyle(palette.dark ? palette.gold : palette.title)
                     .accessibilityHidden(true)
                     Text(label)
-                        .font(font(22, scale, serif: true, weight: .semibold))
+                        .font(font(23, scale, serif: palette.dark, weight: .medium))
                         .minimumScaleFactor(0.72)
                         .lineLimit(1)
                     Text("—")
