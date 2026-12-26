@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
@@ -95,7 +96,7 @@ private fun HomeText(
         style=TextStyle(background=Color.Transparent,letterSpacing=0.sp,lineHeight=lineHeight))
 }
 
-private enum class HomeGlyph { Search, Bell, Check, Scan, Draw, Book, Folder, Tag, Collection, Archive, Home, HomeFilled, More, Add, Arrow, Note, Dots, Diamond, Bloom, Back }
+private enum class HomeGlyph { Search, Bell, Check, Scan, Draw, Book, Folder, FolderFilled, Person, Briefcase, Tag, Collection, Archive, Home, HomeFilled, More, Add, Arrow, Note, Dots, Diamond, Bloom, Back }
 
 @Composable
 private fun Glyph(glyph: HomeGlyph, color: Color, modifier: Modifier = Modifier) {
@@ -121,6 +122,9 @@ private fun Glyph(glyph: HomeGlyph, color: Color, modifier: Modifier = Modifier)
                 HomeGlyph.Draw -> { val p=Path().apply {moveTo(3f,24f);cubicTo(28f,1f,42f,0f,26f,24f);cubicTo(6f,53f,29f,47f,45f,26f)};drawPath(p,color,style=stroke)}
                 HomeGlyph.Book -> {val p=Path().apply{moveTo(24f,13f);quadraticBezierTo(13f,2f,4f,7f);lineTo(4f,39f);quadraticBezierTo(15f,36f,24f,42f);quadraticBezierTo(34f,36f,44f,39f);lineTo(44f,7f);quadraticBezierTo(34f,2f,24f,13f);close()};drawPath(p,color,style=stroke);line(24f,13f,24f,41f)}
                 HomeGlyph.Folder -> {val p=Path().apply{moveTo(4f,12f);quadraticBezierTo(4f,7f,9f,7f);lineTo(19f,7f);lineTo(25f,14f);lineTo(40f,14f);quadraticBezierTo(44f,14f,44f,19f);lineTo(44f,38f);quadraticBezierTo(44f,42f,39f,42f);lineTo(9f,42f);quadraticBezierTo(4f,42f,4f,37f);close()};drawPath(p,color,style=stroke)}
+                HomeGlyph.FolderFilled -> {val path=Path().apply{moveTo(4f,12f);quadraticBezierTo(4f,7f,9f,7f);lineTo(19f,7f);lineTo(25f,14f);lineTo(40f,14f);quadraticBezierTo(44f,14f,44f,19f);lineTo(44f,38f);quadraticBezierTo(44f,42f,39f,42f);lineTo(9f,42f);quadraticBezierTo(4f,42f,4f,37f);close()};drawPath(path,color)}
+                HomeGlyph.Person -> {drawCircle(color,9f,Offset(24f,12f),style=stroke);drawArc(color,180f,180f,false,Offset(7f,24f),Size(34f,33f),style=stroke)}
+                HomeGlyph.Briefcase -> {square(4f,14f,40f,30f,5f);square(16f,5f,16f,9f,3f);line(4f,24f,44f,24f);square(20f,21f,8f,8f,2f)}
                 HomeGlyph.Tag -> {polygon(4f to 29f,28f to 5f,43f to 5f,43f to 20f,19f to 44f,close=true);drawCircle(color,3f,Offset(34f,14f))}
                 HomeGlyph.Collection -> {polygon(4f to 18f,24f to 6f,44f to 18f,24f to 31f,close=true);polygon(4f to 30f,24f to 43f,44f to 30f)}
                 HomeGlyph.Archive -> {square(5f,5f,38f,10f,2f);square(9f,15f,30f,28f,3f);line(19f,24f,29f,24f)}
@@ -310,7 +314,7 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                         horizontalArrangement=Arrangement.spacedBy(z.d(17))) {
                                         listOf("Folders" to HomeGlyph.Folder,"Tags" to HomeGlyph.Tag,
                                             "Collections" to HomeGlyph.Collection,"Archive" to HomeGlyph.Archive).forEach { (label,glyph) ->
-                                            QuickArch(p,z,label,glyph,archHeight,Modifier.weight(1f))
+                                            QuickArch(p,z,label,glyph,archHeight,Modifier.weight(1f), if(label=="Folders") m.folders.size else null) { m.foldersOpen=true }
                                         }
                                     }
                                     Box(Modifier.align(Alignment.BottomEnd).padding(end=z.d(63),bottom=z.d(48))) {
@@ -325,7 +329,7 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                             }
                         }
                     }
-                    BottomRail(p,HomeMeasure(width))
+                    BottomRail(p,HomeMeasure(width),false,{ m.foldersOpen=true })
                 }
             }
         }
@@ -581,13 +585,13 @@ private fun NoteRow(n:Note,p:HomePalette,z:HomeMeasure,onOpen:()->Unit,onDelete:
 }
 
 @Composable
-private fun QuickArch(p:HomePalette,z:HomeMeasure,label:String,glyph:HomeGlyph,archHeight:Dp,modifier:Modifier) {
+private fun QuickArch(p:HomePalette,z:HomeMeasure,label:String,glyph:HomeGlyph,archHeight:Dp,modifier:Modifier,count:Int?=null,click:()->Unit={}) {
     val shape=RoundedCornerShape(topStartPercent=50,topEndPercent=50,bottomStartPercent=0,bottomEndPercent=0)
     // Only a delicate metallic outline and native content, directly over the
     // same uninterrupted panorama. No new cream/navy arch background, clipped
     // landscape image, opacity mask, or duplicated ornament strip.
     Box(modifier.heightIn(min=archHeight).clip(shape)
-        .semantics { role=Role.Button;disabled();contentDescription=label;stateDescription="Not available yet" }) {
+        .homeAction(count!=null,label,click)) {
         Canvas(Modifier.matchParentSize()) {
             for(inset in listOf(1.dp.toPx(),4.dp.toPx())) {
                 val half=(size.width-inset*2)/2
@@ -605,29 +609,30 @@ private fun QuickArch(p:HomePalette,z:HomeMeasure,label:String,glyph:HomeGlyph,a
             Spacer(Modifier.height(z.d(10)))
             HomeText(label,color=p.ink,fontFamily=if(p.dark)FontFamily.Serif else FontFamily.SansSerif,fontSize=z.type(23),lineHeight=z.type(28),fontWeight=FontWeight.Medium,
                 maxLines=2,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center)
-            HomeText("—",color=p.secondary,fontSize=z.type(22),lineHeight=z.type(25))
+            HomeText(count?.toString() ?: "—",color=p.secondary,fontSize=z.type(22),lineHeight=z.type(25))
         }
     }
 }
 @Composable
-private fun BottomRail(p:HomePalette,z:HomeMeasure) {
+private fun BottomRail(p:HomePalette,z:HomeMeasure,folders:Boolean,onSwitch:()->Unit,drawArt:Boolean=true) {
     Box(Modifier.fillMaxWidth()) {
-        Artwork(p,"scene_footer",Modifier.matchParentSize())
+        if(drawArt) Artwork(p,"scene_footer",Modifier.matchParentSize())
         Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(start=z.d(58),end=z.d(58),top=z.d(4),bottom=z.d(24))
             .homePlate(p,z.d(75),Plate.Rail,if(p.dark)4.dp else 8.dp)) {
             Row(Modifier.fillMaxWidth().padding(horizontal=z.d(36),vertical=z.d(16)),horizontalArrangement=Arrangement.spacedBy(z.d(12))) {
                 listOf("Notes" to HomeGlyph.Home,"Folders" to HomeGlyph.Folder,"Tags" to HomeGlyph.Tag,"More" to HomeGlyph.More)
                     .forEachIndexed { index,(title,glyph)->
-                        val selected=index==0
+                        val selected=index==(if(folders)1 else 0)
                         val item=RoundedCornerShape(z.d(45))
                         val ink=if(selected && !p.dark)p.selectedInk else p.ink
-                        Box(Modifier.weight(1f).heightIn(min=z.d(110)).clip(item)
+                        Box(Modifier.weight(1f).heightIn(min=z.d(110)).clip(item).testTag("tab-${title.lowercase()}")
                             .semantics { role=Role.Tab;this.selected=selected;contentDescription=title
-                                if(!selected){disabled();stateDescription="Not available yet"} }) {
+                                if(index>1){disabled();stateDescription="Not available yet"} }
+                            .then(if(index<2 && !selected) Modifier.clickable(role=Role.Tab,onClick=onSwitch) else Modifier)) {
                             if(selected)PlateBackground(p,z.d(45),Plate.Selected,Modifier.matchParentSize())
                             Column(Modifier.fillMaxWidth().heightIn(min=z.d(110)).padding(z.d(5)),
                                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                                Glyph(if(selected && !p.dark)HomeGlyph.HomeFilled else glyph,if(selected && p.dark)p.gold else ink,Modifier.size(z.d(43)))
+                                Glyph(if(selected && index==0 && !p.dark)HomeGlyph.HomeFilled else if(selected && index==1)HomeGlyph.FolderFilled else glyph,if(selected && (p.dark || index==1))Color(0xffffdf9d) else ink,Modifier.size(z.d(43)))
                                 Spacer(Modifier.height(z.d(8)))
                                 HomeText(title,color=ink,fontSize=z.type(23),lineHeight=z.type(27),
                                     fontWeight=if(selected)FontWeight.Medium else FontWeight.Normal,
@@ -658,6 +663,160 @@ private fun NotesSearch(m:NotesModel,p:HomePalette,z:HomeMeasure,resultScroll:La
             if(visible.isEmpty()) Text(if(m.query.isBlank())"No notes yet." else "No matching notes.",color=p.secondary)
             LazyColumn(Modifier.fillMaxWidth().weight(1f),state=resultScroll,verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 items(visible,key={it.id}){note->NoteRow(note,p,z,{onOpen(note)},{onDelete(note)},false)}
+            }
+        }
+    }
+}
+
+private fun folderArt(dark:Boolean,index:Int):Int = if(dark)
+    listOf(R.drawable.dark_folder_0,R.drawable.dark_folder_1,R.drawable.dark_folder_2,
+        R.drawable.dark_folder_3,R.drawable.dark_folder_4,R.drawable.dark_folder_5)[index]
+    else listOf(R.drawable.light_folder_0,R.drawable.light_folder_1,R.drawable.light_folder_2,
+        R.drawable.light_folder_3,R.drawable.light_folder_4,R.drawable.light_folder_5)[index]
+
+@Composable
+fun NotesFolders(m:NotesModel) {
+    val p=homePalette(isSystemInDarkTheme())
+    var filter by rememberSaveable { mutableStateOf("all") }
+    var search by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var alphabetical by rememberSaveable { mutableStateOf(false) }
+    var options by rememberSaveable { mutableStateOf(false) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var name by rememberSaveable { mutableStateOf("") }
+    val close = { m.activeFolder=null; m.foldersOpen=false }
+    val back = { when { creating -> creating=false; m.activeFolder!=null -> m.activeFolder=null
+        search -> {search=false;query=""}; else -> close() } }
+    BackHandler { back() }
+    Box(Modifier.fillMaxSize().background(p.base),contentAlignment=Alignment.TopCenter) {
+        BoxWithConstraints(Modifier.widthIn(max=570.dp).fillMaxSize()) {
+            val z=HomeMeasure(maxWidth)
+            Image(painterResource(if(p.dark)R.drawable.dark_folders_scene else R.drawable.light_folders_scene),
+                null,Modifier.matchParentSize(),contentScale=ContentScale.FillBounds)
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    val detail=m.folders.firstOrNull { it.id==m.activeFolder }
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                        .padding(bottom=z.d(245))) {
+                        Box(Modifier.fillMaxWidth().heightIn(min=z.d(333)).statusBarsPadding()) {
+                            RoundAction(p,z,HomeGlyph.Back,"Back",true,back,Modifier.align(Alignment.TopStart)
+                                .padding(start=z.d(58),top=z.d(31)))
+                            Row(Modifier.align(Alignment.TopEnd).padding(end=z.d(59),top=z.d(13)),
+                                horizontalArrangement=Arrangement.spacedBy(z.d(12))) {
+                                RoundAction(p,z,HomeGlyph.Search,if(detail==null)"Search folders" else "Search notes",true,{search=!search;query=""})
+                                RoundAction(p,z,HomeGlyph.Dots,"Folder options",detail==null,{options=!options})
+                            }
+                            Column(Modifier.padding(start=z.d(86),end=z.d(70),top=z.d(33))) {
+                                Row(Modifier.padding(start=z.d(73)),verticalAlignment=Alignment.CenterVertically) {
+                                    Artwork(p,"leaf",Modifier.size(z.d(61)),scale=ContentScale.Fit)
+                                    Spacer(Modifier.width(z.d(8)))
+                                    HomeText("Grapsee Notes",p.ink,z.type(33),fontFamily=FontFamily.Serif)
+                                }
+                                HomeText(detail?.name ?: "Folders",p.ink,z.type(71),
+                                    Modifier.padding(start=z.d(73)).semantics { heading() },fontFamily=FontFamily.Serif,
+                                    maxLines=2,overflow=TextOverflow.Ellipsis)
+                                HomeText(if(detail==null)"Organise your notes into meaningful spaces." else "Notes in this folder.",
+                                    p.secondary,z.type(25))
+                                Spacer(Modifier.height(z.d(16)))
+                                Box(Modifier.width(z.d(110)).height(z.d(5)).background(
+                                    Brush.horizontalGradient(listOf(p.goldEdge,p.gold,Color.Transparent)),RoundedCornerShape(4.dp)))
+                            }
+                        }
+                        if(options && detail==null) Row(Modifier.fillMaxWidth().padding(horizontal=z.d(65)),verticalAlignment=Alignment.CenterVertically) {
+                            TextButton(onClick={alphabetical=!alphabetical;options=false}) { Text(if(alphabetical)"Original order" else "Sort by name",color=p.ink) }
+                            TextButton(onClick={options=false;creating=true}) { Text("New folder",color=p.ink) }
+                        }
+                        if(search) OutlinedTextField(query,{query=it},singleLine=true,label={Text(if(detail==null)"Find a folder" else "Search notes")},
+                            modifier=Modifier.fillMaxWidth().padding(horizontal=z.d(66)))
+                        if(!m.readable) {
+                            Text(m.error ?: "Opening notebook…",Modifier.padding(24.dp),color=p.ink)
+                            if(!m.busy) TextButton(onClick=m::reload){Text("Retry")}
+                        } else if(detail!=null) {
+                            val entries=searchNotes(m.notes.filter { it.folderId==detail.id },query)
+                            if(entries.isEmpty()) Text("No notes in this folder yet.",Modifier.padding(24.dp),color=p.ink)
+                            entries.forEach { note ->
+                                Column(Modifier.fillMaxWidth().padding(horizontal=z.d(65),vertical=8.dp)
+                                    .homeAction(true,note.displayTitle){ m.open(note) }.padding(8.dp)) {
+                                    HomeText(note.displayTitle,p.ink,z.type(36),fontFamily=FontFamily.Serif)
+                                    HomeText(note.body,p.secondary,z.type(24),maxLines=2,overflow=TextOverflow.Ellipsis)
+                                }
+                            }
+                        } else {
+                            Row(Modifier.fillMaxWidth().padding(horizontal=z.d(63)),
+                                horizontalArrangement=Arrangement.spacedBy(z.d(15))) {
+                                listOf("all" to "All Folders","personal" to "Personal","work" to "Work","study" to "Study").forEachIndexed { index,(id,label)->
+                                    val selected=filter==id
+                                    val shape=RoundedCornerShape(z.d(40))
+                                    val ink=if(selected && !p.dark)p.selectedInk else p.ink
+                                    Box(Modifier.weight(if(index==0)1.18f else 1f).heightIn(min=maxOf(44.dp,z.d(71)))
+                                        .clip(shape).border(1.dp,p.goldEdge,shape)
+                                        .homeAction(true,label){filter=id},contentAlignment=Alignment.Center) {
+                                        if(selected) PlateBackground(p,z.d(40),Plate.Selected,Modifier.matchParentSize())
+                                        Row(Modifier.padding(horizontal=z.d(8),vertical=z.d(7)),verticalAlignment=Alignment.CenterVertically,
+                                            horizontalArrangement=Arrangement.spacedBy(z.d(8))) {
+                                            Glyph(listOf(HomeGlyph.Folder,HomeGlyph.Person,HomeGlyph.Briefcase,HomeGlyph.Book)[index],if(p.dark)p.gold else ink,Modifier.size(z.d(34)))
+                                            HomeText(label,ink,z.type(24),fontFamily=if(p.dark)FontFamily.Serif else FontFamily.SansSerif,maxLines=2)
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(z.d(35)))
+                            val visible=m.folders.filter { (filter=="all" || it.id==filter) && it.name.contains(query.trim(),true) }
+                            val rows=if(alphabetical)visible.sortedBy { it.name.lowercase() } else visible
+                            if(rows.isEmpty()) Text("No matching folders.",Modifier.padding(24.dp),color=p.ink)
+                            rows.forEach { folder ->
+                                val count=m.notes.count { it.folderId==folder.id }
+                                val shape=RoundedCornerShape(z.d(28))
+                                Column(Modifier.fillMaxWidth().padding(horizontal=z.d(63))) {
+                                    Row(Modifier.fillMaxWidth().heightIn(min=z.d(118)).then(if(p.dark)
+                                        Modifier.clip(shape).background(Color(0xff15202d).copy(alpha=.63f)).border(1.dp,Color(0xff39414a),shape)
+                                        else Modifier).homeAction(true,"Folder ${folder.name}, $count "+if(count==1)"note" else "notes"){m.activeFolder=folder.id;query="";search=false},
+                                        verticalAlignment=Alignment.CenterVertically) {
+                                        Image(painterResource(folderArt(p.dark,folder.art)),null,Modifier.padding(start=z.d(35))
+                                            .width(z.d(132)).height(z.d(98)),contentScale=ContentScale.Fit)
+                                        Spacer(Modifier.width(z.d(35)))
+                                        Column(Modifier.weight(1f).padding(vertical=z.d(10))) {
+                                            HomeText(folder.name,p.ink,z.type(36),fontFamily=FontFamily.Serif,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(z.d(13))) {
+                                                Glyph(HomeGlyph.Note,p.gold,Modifier.size(z.d(25)))
+                                                HomeText("$count "+if(count==1)"note" else "notes",p.secondary,z.type(25))
+                                            }
+                                        }
+                                        Canvas(Modifier.padding(end=z.d(29)).size(z.d(25))) {
+                                            val w=size.width;val h=size.height
+                                            drawLine(p.gold,Offset(w*.25f,h*.12f),Offset(w*.7f,h*.5f),3.1f,StrokeCap.Round)
+                                            drawLine(p.gold,Offset(w*.7f,h*.5f),Offset(w*.25f,h*.88f),3.1f,StrokeCap.Round)
+                                        }
+                                    }
+                                    if(!p.dark) HorizontalDivider(color=Color(0xffd6c6b2).copy(alpha=.6f),thickness=.7.dp)
+                                    Spacer(Modifier.height(z.d(9)))
+                                }
+                            }
+                        }
+                    }
+                    if(m.readable && !m.busy) Box(Modifier.align(Alignment.BottomEnd)
+                        .padding(end=z.d(67),bottom=z.d(107)).size(maxOf(48.dp,z.d(132)))
+                        .homePlate(p,z.d(66),Plate.Floating,6.dp)
+                        .homeAction(true,if(detail==null)"Create folder" else "Create note") { if(detail==null) {name="";creating=true} else m.open(null,detail.id) },
+                        contentAlignment=Alignment.Center) {
+                        Glyph(HomeGlyph.Add,if(p.dark)p.ink else p.selectedInk,Modifier.size(z.d(49)))
+                    }
+                }
+                BottomRail(p,z,true,close,false)
+            }
+            if(creating) Box(Modifier.matchParentSize(),contentAlignment=Alignment.BottomCenter) {
+                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha=.40f)).clickable { creating=false })
+                val valid=name.trim().isNotEmpty() && name.trim().length<=120 && m.folders.none { it.name.equals(name.trim(),true) }
+                Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(16.dp)
+                    .clip(RoundedCornerShape(24.dp)).background(p.surface).padding(20.dp)) {
+                    HomeText("New folder",p.ink,24.sp,fontFamily=FontFamily.Serif)
+                    OutlinedTextField(name,{name=it},label={Text("Folder name")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                    if(name.isNotBlank() && !valid) Text("Choose a unique name up to 120 characters.",color=p.ink)
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
+                        TextButton(onClick={creating=false}) { Text("Cancel") }
+                        Button(enabled=valid && !m.busy,onClick={m.createFolder(name); creating=false; filter="all";query=""}) { Text("Create") }
+                    }
+                }
             }
         }
     }

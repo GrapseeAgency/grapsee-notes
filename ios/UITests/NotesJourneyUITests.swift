@@ -93,4 +93,26 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue(app.textViews["note-body"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.textViews["note-body"].value as? String, "Edited distinct body")
     }
+    func testFoldersReferenceAndPersistence() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let tab = app.buttons["folders-tab"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        tab.tap()
+        let personal = app.buttons["Folder Personal, 0 notes"]
+        XCTAssertTrue(personal.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Folder Reading, 0 notes"].exists)
+        capture(app, name: "notes-folders-reference")
+        personal.tap()
+        app.buttons["Create note"].tap()
+        let title = app.textFields["note-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+        title.typeText("Synthetic folder note")
+        app.buttons["editor-save"].tap()
+        XCTAssertTrue(app.staticTexts["Synthetic folder note"].waitForExistence(timeout: 10))
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Folder Personal, 1 note"].waitForExistence(timeout: 5))
+    }
+
 }

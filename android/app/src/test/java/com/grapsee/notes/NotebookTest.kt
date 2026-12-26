@@ -17,6 +17,29 @@ class NotebookTest {
     private val two = "00000000-0000-4000-8000-000000000002"
     private fun book(id: String = one, clock: Long = 1234) = Notebook(path, { id }, { clock })
 
+    @Test fun foldersPersistAndRealCountsFollowAssignment() {
+        val initial = book().snapshot()
+        assertEquals(starterFolders, initial.folders)
+        assertTrue(initial.notes.isEmpty())
+        val withFolder = book().createFolder(initial, "Research")
+        val folder = withFolder.folders.last()
+        val saved = book().save(emptyList(), null, "Field notes", "Synthetic", folder.id)
+        assertEquals(1, book().snapshot().notes.count { it.folderId == folder.id })
+        assertEquals(saved, book().read())
+        val moved = book().save(saved, one, "Field notes", "Synthetic", "work")
+        assertEquals("work", moved.single().folderId)
+        assertThrows(NotebookChanged::class.java) { book().createFolder(initial, "Stale") }
+        assertEquals(withFolder.folders, book().snapshot().folders)
+    }
+    @Test fun legacyVersionOneNoteIsPreservedWhenAddingFolder() {
+        Files.createDirectories(path.parent)
+        Files.writeString(path, """{"version":1,"notes":[{"id":"$one","title":"Legacy","body":"Keep me","updatedAt":12}]}""")
+        val initial = book().snapshot()
+        assertEquals(null, initial.notes.single().folderId)
+        val updated = book().createFolder(initial, "Research")
+        assertEquals(initial.notes, updated.notes)
+        assertEquals(updated, book().snapshot())
+    }
     @Test fun missingBookDoesNotCreateFile() {
         assertEquals(emptyList<Note>(), book().read())
         assertFalse(Files.exists(path))

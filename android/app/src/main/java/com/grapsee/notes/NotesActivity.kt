@@ -43,14 +43,17 @@ class NotesActivity : ComponentActivity() {
     }
 }
 
-data class Draft(val original: Note?, val title: String, val body: String) {
-    val changed get() = title != original?.title.orEmpty() || body != original?.body.orEmpty()
+data class Draft(val original: Note?, val title: String, val body: String, val folderId: String? = original?.folderId) {
+    val changed get() = title != original?.title.orEmpty() || body != original?.body.orEmpty() || folderId != original?.folderId
     val valid get() = title.isNotBlank() || body.isNotBlank()
 }
 
 class NotesModel(app: Application) : AndroidViewModel(app) {
     private val book = Notebook(app.filesDir.toPath().resolve("notes-v1.json"))
     var notes by mutableStateOf<List<Note>>(emptyList()); private set
+    var folders by mutableStateOf<List<NoteFolder>>(emptyList()); private set
+    var foldersOpen by mutableStateOf(false)
+    var activeFolder by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false); private set
     var readable by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null); private set
@@ -82,20 +85,30 @@ class NotesModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun reload() = perform {
-        val fresh = withContext(Dispatchers.IO) { book.read() }
-        notes = fresh
+        val fresh = withContext(Dispatchers.IO) { book.snapshot() }
+        notes = fresh.notes
+        folders = fresh.folders
         val original = draft?.original
-        conflict = original != null && fresh.firstOrNull { it.id == original.id } != original
+        conflict = original != null && fresh.notes.firstOrNull { it.id == original.id } != original
         readable = true
     }
 
-    fun open(note: Note?) {
+    fun open(note: Note?, newFolder: String? = activeFolder) {
         if (busy || !readable) return
-        draft = Draft(note, note?.title.orEmpty(), note?.body.orEmpty())
+        draft = Draft(note, note?.title.orEmpty(), note?.body.orEmpty(), if (note == null) newFolder else note.folderId)
         conflict = false; error = null
     }
     fun changeTitle(s: String) { if (!busy) draft = draft?.copy(title = s) }
     fun changeBody(s: String) { if (!busy) draft = draft?.copy(body = s) }
+    fun changeFolder(id: String?) { if (!busy && (id == null || folders.any { it.id == id })) draft = draft?.copy(folderId = id) }
+    fun createFolder(name: String) {
+        if (!readable || name.trim().isEmpty() || name.trim().length > 120 || folders.any { it.name.equals(name.trim(), true) }) return
+        val expected = NotebookSnapshot(notes, folders)
+        perform {
+            val next = withContext(Dispatchers.IO) { book.createFolder(expected, name) }
+            notes = next.notes; folders = next.folders
+        }
+    }
     fun close() { if (!busy) { draft = null; conflict = false; if (readable) error = null } }
 
     fun save() {
@@ -104,7 +117,7 @@ class NotesModel(app: Application) : AndroidViewModel(app) {
         val snapshot = notes
         val id = if (conflict) null else d.original?.id
         perform {
-            notes = withContext(Dispatchers.IO) { book.save(snapshot, id, d.title, d.body) }
+            notes = withContext(Dispatchers.IO) { book.save(snapshot, id, d.title, d.body, d.folderId) }
             draft = null; conflict = false
         }
     }
@@ -138,7 +151,7 @@ private fun NotesScreen(m: NotesModel) {
     BackHandler(enabled = d != null) { if (!m.busy) close() }
     Surface(Modifier.fillMaxSize()) {
         if (d == null) {
-            NotesHome(m, homeScroll, resultScroll, onOpen = m::open, onDelete = { note ->
+            if (m.foldersOpen) NotesFolders(m) else NotesHome(m, homeScroll, resultScroll, onOpen = { m.open(it) }, onDelete = { note ->
                 m.open(note)
                 if (m.draft?.original?.id == note.id) confirmation = "delete"
             })
@@ -151,6 +164,18 @@ private fun NotesScreen(m: NotesModel) {
                     modifier = Modifier.fillMaxWidth(), maxLines = 3)
                 OutlinedTextField(d.body, m::changeBody, enabled = !m.busy, label = { Text("Body") },
                     modifier = Modifier.fillMaxWidth(), minLines = 5)
+                var chooseFolder by remember { mutableStateOf(false) }
+                Box {
+                    OutlinedButton(onClick = { chooseFolder = true }, enabled = m.readable && !m.busy) {
+                        Text("Folder: " + (m.folders.firstOrNull { it.id == d.folderId }?.name ?: "Unfiled"))
+                    }
+                    DropdownMenu(expanded = chooseFolder, onDismissRequest = { chooseFolder = false }) {
+                        DropdownMenuItem(text = { Text("Unfiled") }, onClick = { m.changeFolder(null); chooseFolder = false })
+                        m.folders.forEach { folder ->
+                            DropdownMenuItem(text = { Text(folder.name) }, onClick = { m.changeFolder(folder.id); chooseFolder = false })
+                        }
+                    }
+                }
                 m.error?.let { Notice(it) }
                 if (!m.readable && !m.busy) TextButton(onClick = m::reload) { Text("Reload notebook") }
                 if (m.conflict) Notice("The saved note changed. Save this draft as a new note to keep both versions.")

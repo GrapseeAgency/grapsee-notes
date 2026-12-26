@@ -25,10 +25,16 @@ private final class NotesState: ObservableObject {
         book = current
     }
 
-    func save(id: UUID?, title: String, body: String) throws {
+    func save(id: UUID?, title: String, body: String, folderId: String?) throws {
         guard var current = book else { throw NotesError.unreadable }
         defer { book = current }
-        try current.save(id: id, title: title, body: body)
+        try current.save(id: id, title: title, body: body, folderId: folderId, assignFolder: true)
+    }
+
+    func createFolder(name: String) throws {
+        guard var current = book else { throw NotesError.unreadable }
+        defer { book = current }
+        try current.createFolder(name: name)
     }
 
     func delete(id: UUID) throws {
@@ -41,6 +47,7 @@ private final class NotesState: ObservableObject {
 private struct EditRoute: Identifiable {
     let id = UUID()
     let note: Note?
+    var folderId: String? = nil
 }
 
 @MainActor
@@ -50,6 +57,7 @@ private struct NotesList: View {
     @State private var route: EditRoute?
     @State private var started = false
     @State private var showAll = false
+    @State private var showFolders = false
     @State private var deleteTarget: Note?
     @State private var showDeleteError = false
 
@@ -59,10 +67,17 @@ private struct NotesList: View {
                 if !started {
                     ProgressView("Loading notes")
                 } else if let book = state.book, book.isReadable {
+                    if showFolders {
+                        NotesFoldersView(folders: book.folders, notes: book.notes,
+                            goHome: { showFolders = false },
+                            open: { note in route = EditRoute(note: note, folderId: note.folderId) },
+                            newNote: { folder in route = EditRoute(note: nil, folderId: folder) },
+                            createFolder: state.createFolder)
+                    } else {
                     NotesHome(notes: book.visible(""), newNote: {
                         route = EditRoute(note: nil)
                     }, open: { note in
-                        route = EditRoute(note: note)
+                        route = EditRoute(note: note, folderId: note.folderId)
                     }, search: {
                         showAll = true
                     }, viewAll: {
@@ -70,7 +85,8 @@ private struct NotesList: View {
                         showAll = true
                     }, delete: { note in
                         deleteTarget = note
-                    })
+                    }, folders: { showFolders = true }, folderCount: book.folders.count)
+                    }
                 } else {
                     unavailable
                 }
@@ -99,7 +115,7 @@ private struct NotesList: View {
             started = true
         }
         .sheet(item: $route) { route in
-            NoteEditor(note: route.note, save: state.save, delete: state.delete)
+            NoteEditor(note: route.note, folders: state.book?.folders ?? [], folderId: route.folderId, save: state.save, delete: state.delete)
         }
         .confirmationDialog("Delete this note?", isPresented: Binding(
             get: { deleteTarget != nil },
@@ -140,7 +156,7 @@ private struct NotesList: View {
                     }
                     ForEach(visible) { note in
                         Button {
-                            route = EditRoute(note: note)
+                            route = EditRoute(note: note, folderId: note.folderId)
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(note.displayTitle).font(.headline)
@@ -172,24 +188,30 @@ private struct NoteEditor: View {
     }
 
     let note: Note?
-    let save: (UUID?, String, String) throws -> Void
+    let folders: [NoteFolder]
+    let initialFolderId: String?
+    let save: (UUID?, String, String, String?) throws -> Void
     let delete: (UUID) throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
     @State private var text: String
+    @State private var folderId: String?
     @State private var confirmation: Confirmation?
     @State private var showError = false
 
-    init(note: Note?, save: @escaping (UUID?, String, String) throws -> Void,
+    init(note: Note?, folders: [NoteFolder], folderId: String?, save: @escaping (UUID?, String, String, String?) throws -> Void,
          delete: @escaping (UUID) throws -> Void) {
         self.note = note
+        self.folders = folders
+        self.initialFolderId = folderId
+        _folderId = State(initialValue: folderId)
         self.save = save
         self.delete = delete
         _title = State(initialValue: note?.title ?? "")
         _text = State(initialValue: note?.body ?? "")
     }
 
-    private var changed: Bool { title != (note?.title ?? "") || text != (note?.body ?? "") }
+    private var changed: Bool { title != (note?.title ?? "") || text != (note?.body ?? "") || folderId != initialFolderId }
     private var valid: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -209,6 +231,12 @@ private struct NoteEditor: View {
                         .accessibilityLabel("Note body")
                         .accessibilityIdentifier("note-body")
                 }
+                Section("Folder") {
+                    Picker("Folder", selection: $folderId) {
+                        Text("Unfiled").tag(String?.none)
+                        ForEach(folders) { folder in Text(folder.name).tag(Optional(folder.id)) }
+                    }
+                }
                 if note != nil {
                     Section {
                         Button("Delete note", role: .destructive) { confirmation = .delete }
@@ -226,7 +254,7 @@ private struct NoteEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        finish { try save(note?.id, title, text) }
+                        finish { try save(note?.id, title, text, folderId) }
                     }
                     .disabled(!valid || !changed)
                     .accessibilityIdentifier("editor-save")

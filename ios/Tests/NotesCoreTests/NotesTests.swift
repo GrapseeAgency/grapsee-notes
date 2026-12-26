@@ -23,6 +23,29 @@ final class NotesTests: XCTestCase {
         return book
     }
 
+    func testFoldersPersistAndCountsFollowAssignment() throws {
+        var book = try loaded()
+        XCTAssertEqual(book.folders, NoteFolder.starters)
+        try book.createFolder(name: "Research")
+        let folder = try XCTUnwrap(book.folders.last)
+        let note = try book.save(id: nil, title: "Field notes", body: "Synthetic", folderId: folder.id, assignFolder: true)
+        XCTAssertEqual(try loaded().notes.filter { $0.folderId == folder.id }, [note])
+        _ = try book.save(id: note.id, title: note.title, body: note.body, folderId: "work", assignFolder: true)
+        XCTAssertEqual(try loaded().notes.first?.folderId, "work")
+        XCTAssertThrowsError(try book.createFolder(name: " research "))
+        XCTAssertEqual(try loaded().folders, book.folders)
+    }
+
+    func testLegacyNotesArePreservedWhenCreatingFolder() throws {
+        let note = Note(id: UUID(), title: "Legacy", body: "Keep", updatedAt: Date(timeIntervalSince1970: 10))
+        struct Legacy: Codable { let version: Int; let notes: [Note] }
+        try JSONEncoder().encode(Legacy(version: 1, notes: [note])).write(to:file)
+        var book = try loaded()
+        try book.createFolder(name: "Research")
+        XCTAssertEqual(try loaded().notes, [note])
+        XCTAssertEqual(try loaded().folders.last?.name, "Research")
+    }
+
     func testFirstOpenDoesNotCreateAFileAndRejectsBlankNote() throws {
         var book = try loaded()
         XCTAssertTrue(book.isReadable)

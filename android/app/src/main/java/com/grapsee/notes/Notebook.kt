@@ -16,9 +16,14 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Note(val id: String, val title: String, val body: String, val updated: Long) {
+data class Note(val id: String, val title: String, val body: String, val updated: Long, val folderId: String? = null) {
     val displayTitle get() = title.trim().ifEmpty { "Untitled note" }
 }
+
+data class NoteFolder(val id: String, val name: String, val art: Int)
+data class NotebookSnapshot(val notes: List<Note>, val folders: List<NoteFolder>)
+val starterFolders = listOf("Personal", "Work", "Study", "Projects", "Ideas", "Reading")
+    .mapIndexed { index, name -> NoteFolder(name.lowercase(Locale.ROOT), name, index) }
 
 fun searchNotes(notes: List<Note>, query: String): List<Note> {
     fun key(s: String) = Normalizer.normalize(s, Normalizer.Form.NFC).lowercase(Locale.ROOT)
@@ -38,19 +43,35 @@ class Notebook(
 ) {
     private companion object { val writerLock = Any() }
 
-    fun read(): List<Note> = synchronized(writerLock) { readLocked() }
+    fun read(): List<Note> = snapshot().notes
+    fun snapshot(): NotebookSnapshot = synchronized(writerLock) { readLocked() }
 
-    private fun readLocked(): List<Note> {
+    private fun readLocked(): NotebookSnapshot {
         if (Files.isSymbolicLink(file)) throw InvalidNotebook()
-        val bytes = try { Files.readAllBytes(file) } catch (_: NoSuchFileException) { return emptyList() }
+        val bytes = try { Files.readAllBytes(file) } catch (_: NoSuchFileException) { return NotebookSnapshot(emptyList(), starterFolders) }
         val json = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
         // Android's JSONObject getters coerce strings; reject malformed known fields instead.
         val reader = org.json.JSONTokener(json)
         val root = reader.nextValue() as? JSONObject ?: throw InvalidNotebook()
-        if (reader.nextClean() != '\u0000' || root.get("version") != 1) throw InvalidNotebook()
+        val version = root.get("version")
+        if (reader.nextClean() != '\u0000' || (version != 1 && version != 2)) throw InvalidNotebook()
+        val folders = if (version == 1) starterFolders else {
+            val entries = root.get("folders") as? JSONArray ?: throw InvalidNotebook()
+            List(entries.length()) { index ->
+                val row = entries.get(index) as? JSONObject ?: throw InvalidNotebook()
+                val id = row.get("id") as? String ?: throw InvalidNotebook()
+                val name = row.get("name") as? String ?: throw InvalidNotebook()
+                val art = row.get("art") as? Int ?: throw InvalidNotebook()
+                if (id.isBlank() || name.isBlank() || name.length > 120 || art !in 0..5) throw InvalidNotebook()
+                NoteFolder(id, name, art)
+            }.also { list ->
+                if (list.map { it.id }.toSet().size != list.size ||
+                    list.map { it.name.lowercase(Locale.ROOT) }.toSet().size != list.size) throw InvalidNotebook()
+            }
+        }
         val rows = root.get("notes") as? JSONArray ?: throw InvalidNotebook()
         val seen = hashSetOf<String>()
-        return List(rows.length()) { index ->
+        val notes = List(rows.length()) { index ->
             val row = rows.get(index) as? JSONObject ?: throw InvalidNotebook()
             val id = row.get("id") as? String ?: throw InvalidNotebook()
             val title = row.get("title") as? String ?: throw InvalidNotebook()
@@ -59,39 +80,61 @@ class Notebook(
             val time = when (stamp) { is Long -> stamp; is Int -> stamp.toLong(); else -> throw InvalidNotebook() }
             if (UUID.fromString(id).toString() != id || !seen.add(id) ||
                 (title.isBlank() && body.isBlank())) throw InvalidNotebook()
-            Note(id, title, body, time)
+            val folder = if (version == 1 || row.isNull("folderId")) null else
+                row.get("folderId") as? String ?: throw InvalidNotebook()
+            if (folder != null && folders.none { it.id == folder }) throw InvalidNotebook()
+            Note(id, title, body, time, folder)
         }
+        return NotebookSnapshot(notes, folders)
     }
 
-    fun save(expected: List<Note>, id: String?, title: String, body: String): List<Note> =
+    fun save(expected: List<Note>, id: String?, title: String, body: String,
+             folderId: String? = expected.firstOrNull { it.id == id }?.folderId): List<Note> =
         synchronized(writerLock) {
             require(title.isNotBlank() || body.isNotBlank()) { "Empty note" }
-            val before = readLocked()
+            val document = readLocked()
+            val before = document.notes
+            require(folderId == null || document.folders.any { it.id == folderId })
             if (before != expected) throw NotebookChanged()
             val next: List<Note>
             if (id == null) {
                 val key = newId()
                 require(UUID.fromString(key).toString() == key && before.none { it.id == key })
-                next = before + Note(key, title, body, now())
+                next = before + Note(key, title, body, now(), folderId)
             } else {
                 if (before.none { it.id == id }) throw NotebookChanged()
-                next = before.map { if (it.id == id) Note(id, title, body, now()) else it }
+                next = before.map { if (it.id == id) Note(id, title, body, now(), folderId) else it }
             }
-            writeLocked(next)
+            writeLocked(next, document.folders)
             next
         }
 
     fun remove(expected: List<Note>, id: String): List<Note> = synchronized(writerLock) {
-        val before = readLocked()
+        val document = readLocked()
+        val before = document.notes
         if (before != expected || before.none { it.id == id }) throw NotebookChanged()
-        before.filterNot { it.id == id }.also { writeLocked(it) }
+        before.filterNot { it.id == id }.also { writeLocked(it, document.folders) }
     }
 
-    private fun writeLocked(notes: List<Note>) {
+    fun createFolder(expected: NotebookSnapshot, name: String): NotebookSnapshot = synchronized(writerLock) {
+        val current = readLocked()
+        if (current != expected) throw NotebookChanged()
+        val clean = name.trim()
+        require(clean.isNotEmpty() && clean.length <= 120 &&
+            current.folders.none { it.name.equals(clean, ignoreCase = true) })
+        val folder = NoteFolder(UUID.randomUUID().toString(), clean, current.folders.size % 6)
+        val next = current.copy(folders = current.folders + folder)
+        writeLocked(next.notes, next.folders)
+        next
+    }
+
+    private fun writeLocked(notes: List<Note>, folders: List<NoteFolder>) {
         val array = JSONArray()
         notes.forEach { n -> array.put(JSONObject().put("id", n.id).put("title", n.title)
-            .put("body", n.body).put("updatedAt", n.updated)) }
-        val data = JSONObject().put("version", 1).put("notes", array).toString().toByteArray(Charsets.UTF_8)
+            .put("body", n.body).put("updatedAt", n.updated).put("folderId", n.folderId ?: JSONObject.NULL)) }
+        val folderRows = JSONArray()
+        folders.forEach { f -> folderRows.put(JSONObject().put("id", f.id).put("name", f.name).put("art", f.art)) }
+        val data = JSONObject().put("version", 2).put("notes", array).put("folders", folderRows).toString().toByteArray(Charsets.UTF_8)
         val dir = file.toAbsolutePath().parent
         Files.createDirectories(dir)
         val tmp = Files.createTempFile(dir, ".notes-", ".tmp")

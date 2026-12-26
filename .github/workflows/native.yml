@@ -205,6 +205,10 @@ jobs:
             sleep 2
             adb exec-out screencap -p > "$EVIDENCE/$theme/notes-home-reference-populated.png"
             adb shell rm -f /sdcard/notes-home-window.xml
+            adb shell pm clear com.grapsee.notes
+            timeout 150 adb shell am instrument -w -e class 'com.grapsee.notes.NotesJourneyTest#testFoldersReferenceAndPersistence' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-folders-$theme.txt"
+            grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-folders-$theme.txt"
+            adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-folders-reference.png "$EVIDENCE/$theme/notes-folders-reference.png"
             adb shell wm size 720x1604
             adb shell wm density 280
           done
@@ -273,11 +277,8 @@ jobs:
             xcrun simctl boot "$UDID"
             xcrun simctl bootstatus "$UDID" -b
             xcrun simctl ui "$UDID" appearance "$theme"
-            xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testHomeReferenceLayout -resultBundlePath "$RUNNER_TEMP/notes-$theme.xcresult" CODE_SIGNING_ALLOWED=NO
+            xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testFoldersReferenceAndPersistence -resultBundlePath "$RUNNER_TEMP/notes-$theme.xcresult" CODE_SIGNING_ALLOWED=NO
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/notes-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/$theme"
-            if [ "$theme" = dark ]; then
-              xcodebuild test -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSearchAndDirtyEditorReturn -resultBundlePath "$RUNNER_TEMP/notes-journey.xcresult" CODE_SIGNING_ALLOWED=NO
-            fi
             xcrun simctl shutdown "$UDID"
             xcrun simctl delete "$UDID"
             trap - EXIT

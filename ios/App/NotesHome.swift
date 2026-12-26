@@ -203,6 +203,8 @@ struct NotesHome: View {
     let search: () -> Void
     let viewAll: () -> Void
     let delete: (Note) -> Void
+    let folders: () -> Void
+    let folderCount: Int
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -713,7 +715,7 @@ struct NotesHome: View {
     }
 
     private func accessCard(_ icon: String, _ label: String, _ index: Int, _ scale: CGFloat, _ cellWidth: CGFloat, _ archHeight: CGFloat) -> some View {
-        Button(action: {}) {
+        Button(action: { if index == 1 { folders() } }) {
             ZStack(alignment: .top) {
                 // Only the real native icons, labels and thin outline on top
                 // of the continuous scene. The panorama is never another card.
@@ -735,7 +737,7 @@ struct NotesHome: View {
                         .font(font(23, scale, serif: palette.dark, weight: .medium))
                         .minimumScaleFactor(0.72)
                         .lineLimit(1)
-                    Text("—")
+                    Text(index == 1 ? String(folderCount) : "—")
                         .font(font(20, scale))
                 }
                 .foregroundStyle(palette.ink)
@@ -759,8 +761,8 @@ struct NotesHome: View {
             .frame(width: cellWidth, height: archHeight)
             .clipShape(ArchFrame())
         }
-        .disabled(true)
-        .accessibilityLabel(label + ", unavailable")
+        .disabled(index != 1)
+        .accessibilityLabel(index == 1 ? label : label + ", unavailable")
     }
 
     private func floatingNewNote(_ scale: CGFloat) -> some View {
@@ -779,7 +781,7 @@ struct NotesHome: View {
         HStack(spacing: 0) {
             tabLabel(palette.dark ? "house" : "house.fill", "Notes", selected: true, scale)
                 .accessibilityAddTraits(.isSelected)
-            unavailableTab("folder", "Folders", scale)
+            Button(action: folders) { tabLabel("folder", "Folders", selected: false, scale) }.accessibilityLabel("Folders").accessibilityIdentifier("folders-tab")
             unavailableTab("tag", "Tags", scale)
             unavailableTab("square.grid.2x2", "More", scale)
         }
@@ -832,5 +834,250 @@ struct NotesHome: View {
         Button(action: {}) { tabLabel(icon, label, selected: false, scale).opacity(0.78) }
             .disabled(true)
             .accessibilityLabel(label + ", unavailable")
+    }
+}
+
+/// Reference Folders artwork is UI-free; all text, controls, filters and rows
+/// are native and derived from the local notebook.
+struct NotesFoldersView: View {
+    let folders: [NoteFolder]
+    let notes: [Note]
+    let goHome: () -> Void
+    let open: (Note) -> Void
+    let newNote: (String) -> Void
+    let createFolder: (String) throws -> Void
+    @Environment(\.colorScheme) private var scheme
+    @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1
+    @State private var filter = "all"
+    @State private var active: String?
+    @State private var search = false
+    @State private var query = ""
+    @State private var sorted = false
+    @State private var options = false
+    @State private var creating = false
+    @State private var name = ""
+    @State private var error = false
+
+    private var p: NotesPalette { NotesPalette(dark: scheme == .dark) }
+    private var current: NoteFolder? { folders.first { $0.id == active } }
+    private var visible: [NoteFolder] {
+        let rows = folders.filter { (filter == "all" || $0.id == filter) &&
+            (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)) }
+        return sorted ? rows.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending } : rows
+    }
+    private func back() {
+        if creating { creating = false }
+        else if active != nil { active = nil; query = ""; search = false }
+        else if search { query = ""; search = false }
+        else { goHome() }
+    }
+    private func font(_ value: CGFloat, _ s: CGFloat, serif: Bool = false) -> Font {
+        .system(size: value * s * textScale, weight: .regular, design: serif ? .serif : .default)
+    }
+
+    var body: some View {
+        GeometryReader { g in
+            let width = min(g.size.width, 520)
+            let s = width / 934
+            ZStack(alignment: .bottom) {
+                Image(p.prefix + "folders_scene").resizable().frame(width: width, height: g.size.height + g.safeAreaInsets.top + g.safeAreaInsets.bottom)
+                    .offset(y: g.safeAreaInsets.bottom).ignoresSafeArea().accessibilityHidden(true)
+                VStack(spacing: 0) {
+                    ZStack(alignment: .bottomTrailing) {
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                header(s)
+                                if options && current == nil {
+                                    HStack {
+                                        Button(sorted ? "Original order" : "Sort by name") { sorted.toggle(); options = false }
+                                        Spacer()
+                                        Button("New folder") { name = ""; creating = true; options = false }
+                                    }.font(font(24,s)).padding(.horizontal, 65*s)
+                                }
+                                if search {
+                                    TextField(current == nil ? "Find a folder" : "Search notes", text: $query)
+                                        .textFieldStyle(.roundedBorder).padding(.horizontal, 65*s)
+                                }
+                                if let current {
+                                    detailRows(current, s)
+                                } else {
+                                    chips(s).padding(.bottom, 35*s)
+                                    ForEach(visible) { folder in folderRow(folder,s) }
+                                    if visible.isEmpty { Text("No matching folders.").padding() }
+                                }
+                            }
+                            .padding(.bottom, 245*s)
+                        }
+                        Button {
+                            if let current { newNote(current.id) } else { name = ""; creating = true; error = false }
+                        } label: {
+                            Image(systemName: "plus").font(.system(size: 49*s, weight: .light))
+                                .foregroundStyle(p.dark ? p.title : .white)
+                                .frame(width: max(44,132*s),height: max(44,132*s))
+                                .background { selectedPlate(Circle(),s) }
+                        }
+                        .accessibilityLabel(current == nil ? "Create folder" : "Create note")
+                        .padding(.trailing,67*s).padding(.bottom,107*s)
+                    }
+                    rail(s)
+                        .padding(.bottom, 20*s)
+                }
+                .frame(width: width)
+                if creating {
+                    Color.black.opacity(0.40).ignoresSafeArea()
+                    creation(s)
+                }
+            }
+            .frame(maxWidth: .infinity,maxHeight: .infinity)
+        }
+        .foregroundStyle(p.ink)
+        .buttonStyle(.plain)
+    }
+
+    private func header(_ s: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            VStack(alignment: .leading, spacing: 2*s) {
+                HStack(spacing: 8*s) {
+                    Image(p.prefix + "leaf").resizable().scaledToFit().frame(width:61*s,height:61*s).accessibilityHidden(true)
+                    Text("Grapsee Notes").font(font(33,s,serif:true))
+                }.padding(.leading,74*s)
+                Text(current?.name ?? "Folders").font(font(71,s,serif:true))
+                    .foregroundStyle(p.title).padding(.leading,74*s).accessibilityAddTraits(.isHeader)
+                Text(current == nil ? "Organise your notes into meaningful spaces." : "Notes in this folder.")
+                    .font(font(25,s))
+                Capsule().fill(LinearGradient(colors: [p.outline,p.gold,.clear],startPoint:.leading,endPoint:.trailing))
+                    .frame(width:110*s,height:5*s).padding(.top,15*s)
+            }
+            .padding(.leading,86*s).padding(.trailing,65*s).padding(.top,32*s)
+            HStack {
+                round("arrow.left","Back",s,back)
+                Spacer()
+                round("magnifyingglass",current == nil ? "Search folders" : "Search notes",s) { search.toggle();query="" }
+                round("ellipsis","Folder options",s) { options.toggle() }.disabled(current != nil)
+            }.padding(.horizontal,58*s).padding(.top,22*s)
+        }
+        .frame(minHeight: 285*s, alignment:.topLeading)
+    }
+
+    private func round(_ image: String,_ label: String,_ s: CGFloat,_ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName:image).font(.system(size:33*s,weight:.medium))
+                .frame(width:max(44,70*s),height:max(44,70*s))
+                .foregroundStyle(p.dark ? p.gold : p.title)
+                .background(Circle().fill(p.surface.opacity(0.87)))
+                .overlay(Circle().stroke(p.dark ? p.outline : .white,lineWidth:1))
+                .shadow(color:.black.opacity(p.dark ? 0.12 : 0.17),radius:3,y:3)
+        }.accessibilityLabel(label)
+    }
+
+    private func selectedPlate<S:Shape>(_ shape:S,_ s:CGFloat) -> some View {
+        shape.fill(LinearGradient(colors:p.dark ? [Color(red:0.38,green:0.28,blue:0.16),Color(red:0.10,green:0.12,blue:0.14)] :
+            [Color(red:0.67,green:0.65,blue:0.32),Color(red:0.28,green:0.33,blue:0.13)],startPoint:.topLeading,endPoint:.bottomTrailing))
+            .overlay(shape.stroke(LinearGradient(colors:[.white,p.gold,p.outline,p.gold],startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:1.4))
+            .shadow(color:p.gold.opacity(0.32),radius:6*s,y:3*s)
+    }
+
+    private func chips(_ s: CGFloat) -> some View {
+        HStack(spacing:15*s) {
+            chip("all","All Folders","folder",s)
+            chip("personal","Personal","person",s)
+            chip("work","Work","briefcase",s)
+            chip("study","Study","book",s)
+        }.padding(.horizontal,63*s)
+    }
+    private func chip(_ id:String,_ label:String,_ icon:String,_ s:CGFloat) -> some View {
+        Button { filter=id } label: {
+            HStack(spacing:9*s) {
+                Image(systemName:icon).font(.system(size:32*s))
+                Text(label).font(font(24,s,serif:p.dark)).lineLimit(2).minimumScaleFactor(0.7)
+            }.foregroundStyle(filter == id && !p.dark ? .white : p.ink)
+                .frame(maxWidth:.infinity,minHeight:max(44,71*s))
+                .background { if filter==id { selectedPlate(Capsule(),s) } else { Capsule().stroke(p.outline,lineWidth:1.0) } }
+        }.accessibilityAddTraits(filter == id ? .isSelected : [])
+    }
+
+    private func folderRow(_ folder:NoteFolder,_ s:CGFloat) -> some View {
+        let count=notes.filter { $0.folderId==folder.id }.count
+        return VStack(spacing:0) {
+            Button {
+                active=folder.id;query="";search=false
+            } label: {
+                HStack(spacing:35*s) {
+                    Image(p.prefix+"folder_"+String(folder.art)).resizable().scaledToFit()
+                        .frame(width:132*s,height:98*s).accessibilityHidden(true)
+                    VStack(alignment:.leading,spacing:8*s) {
+                        Text(folder.name).font(font(36,s,serif:true)).lineLimit(2)
+                        HStack(spacing:13*s) {
+                            Image(systemName:"doc.text").font(.system(size:25*s)).foregroundStyle(p.dark ? p.title : p.gold)
+                            Text(String(count)+(count==1 ? " note" : " notes")).font(font(25,s))
+                        }
+                    }
+                    Spacer(minLength:0)
+                    Image(systemName:"chevron.right").font(.system(size:25*s,weight:.medium)).foregroundStyle(p.dark ? p.gold : p.title)
+                }.padding(.leading,35*s).padding(.trailing,30*s).padding(.vertical,10*s)
+                    .frame(minHeight:118*s)
+                    .background { if p.dark { RoundedRectangle(cornerRadius:28*s).fill(p.surface.opacity(0.70))
+                        .overlay(RoundedRectangle(cornerRadius:28*s).stroke(.white.opacity(0.15),lineWidth:0.8)) } }
+            }.accessibilityLabel("Folder "+folder.name+", "+String(count)+(count==1 ? " note" : " notes"))
+            if !p.dark { Rectangle().fill(p.outline.opacity(0.22)).frame(height:0.5) }
+        }.padding(.horizontal,63*s).padding(.bottom,9*s)
+    }
+
+    private func detailRows(_ folder:NoteFolder,_ s:CGFloat) -> some View {
+        let rows=notes.filter { $0.folderId==folder.id &&
+            (query.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(query) || $0.body.localizedCaseInsensitiveContains(query)) }
+            .sorted { $0.updatedAt > $1.updatedAt }
+        return VStack(alignment:.leading,spacing:12) {
+            if rows.isEmpty { Text("No notes in this folder yet.").font(font(26,s)) }
+            ForEach(rows) { note in
+                Button { open(note) } label: {
+                    VStack(alignment:.leading) {
+                        Text(note.displayTitle).font(font(34,s,serif:true))
+                        Text(note.body).font(font(24,s)).lineLimit(2)
+                    }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
+                }
+            }
+        }.padding(.horizontal,65*s)
+    }
+
+    private func rail(_ s:CGFloat) -> some View {
+        HStack(spacing:0) {
+            railItem("house","Notes",false,s,goHome)
+            railItem("folder.fill","Folders",true,s,{ active=nil;query="";search=false })
+            railItem("tag","Tags",false,s,{}).disabled(true).accessibilityLabel("Tags, unavailable")
+            railItem("square.grid.2x2","More",false,s,{}).disabled(true).accessibilityLabel("More, unavailable")
+        }.padding(12*s).frame(minHeight:131*s)
+            .background(Capsule().fill(p.surface.opacity(0.92)))
+            .overlay(Capsule().stroke(LinearGradient(colors:[.white,p.gold,p.outline,p.gold],startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:1.5))
+            .padding(.horizontal,58*s)
+    }
+    private func railItem(_ icon:String,_ label:String,_ selected:Bool,_ s:CGFloat,_ action:@escaping () -> Void) -> some View {
+        Button(action:action) {
+            VStack(spacing:8*s) {
+                Image(systemName:icon).font(.system(size:39*s))
+                Text(label).font(font(23,s,serif:p.dark))
+            }.frame(maxWidth:.infinity,minHeight:max(44,108*s))
+                .foregroundStyle(selected ? (p.dark ? p.title : .white) : p.ink)
+                .background { if selected { selectedPlate(Capsule(),s) } }
+        }.accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func creation(_ s:CGFloat) -> some View {
+        let clean=name.trimmingCharacters(in:.whitespacesAndNewlines)
+        let valid = !clean.isEmpty && clean.utf16.count <= 120 && !folders.contains { $0.name.lowercased()==clean.lowercased() }
+        return VStack(alignment:.leading,spacing:12) {
+            Text("New folder").font(.title2)
+            TextField("Folder name",text:$name).textFieldStyle(.roundedBorder)
+            if !clean.isEmpty && !valid { Text("Choose a unique name up to 120 characters.").font(.footnote) }
+            if error { Text("Couldn’t create the folder. Reload and try again.").font(.footnote) }
+            HStack {
+                Button("Cancel") { creating=false }
+                Spacer()
+                Button("Create") {
+                    do { try createFolder(clean); creating=false;filter="all";query="" }
+                    catch { error=true }
+                }.disabled(!valid)
+            }
+        }.padding(22).background(p.surface,in:RoundedRectangle(cornerRadius:24)).padding(16)
     }
 }
