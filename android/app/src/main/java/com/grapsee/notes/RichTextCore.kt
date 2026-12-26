@@ -15,7 +15,7 @@ data class RichWritingChange(val text:String,val runs:List<RichRun>,val pending:
 
 private val inlineToggles=setOf("bold","italic","underline","strike","code")
 val richParagraphKeys=setOf("heading","align","list","quote","indent","code-block","callout")
-private val allKeys=inlineToggles+richParagraphKeys+setOf("font","size","color","highlight","link")
+private val allKeys=inlineToggles+richParagraphKeys+setOf("font","size","color","highlight","link","lead-word")
 private val colorPattern=Regex("^#[0-9A-Fa-f]{6}$")
 /** User-entered HTTP(S) links only. Validation is purely local: no DNS,
  * fetch, preview, credentials, or automatic URL opening. */
@@ -28,7 +28,7 @@ fun validRichLink(url:String):Boolean{
     }.getOrDefault(false)
 }
 private fun validStyle(key:String,value:String):Boolean=when(key){
-    in inlineToggles,"quote","code-block","callout"->value=="true"
+    in inlineToggles,"quote","code-block","callout","lead-word"->value=="true"
     "font"->value in setOf("sans","serif","mono","cursive")
     "size"->value.toIntOrNull()?.let{it in 12..40&&it.toString()==value}==true
     "heading"->value.toIntOrNull()?.let{it in 1..6&&it.toString()==value}==true
@@ -71,6 +71,7 @@ val richCommands:List<RichCommand> = buildList {
     add(RichCommand("indent-reset","Reset indentation","Paragraph","indent",""))
     add(RichCommand("code-block","Code block","Paragraph","code-block","true"))
     add(RichCommand("callout","Callout","Paragraph","callout","true"))
+    add(RichCommand("lead-word","Opening lead","Text style","lead-word","true"))
     add(RichCommand("clear-formatting","Clear formatting","Text style","clear",""))
     shades.forEach{(hue,values)->values.split(' ').forEachIndexed{i,hex->
         val value="#"+hex.uppercase(Locale.ROOT)
@@ -167,6 +168,7 @@ fun validRichRuns(text:String,runs:List<RichRun>):Boolean {
     for(r in runs){
         if(r.start>=r.end||!bounds.contains(r.start)||!bounds.contains(r.end))return false
         if(styles.add(r.key to r.value)&&!validStyle(r.key,r.value))return false
+        if(r.key=="lead-word"&&firstLeadWord(text,r.start,r.end)!=(r.start to r.end))return false
         if((previousEnd[r.key]?:-1)>r.start)ordered=false
         previousEnd[r.key]=r.end
     }
@@ -221,6 +223,58 @@ private fun paragraphStylesAt(text:String,runs:List<RichRun>,caret:Int):Map<Stri
     val (left,right)=paragraphBounds(text,caret,caret)
     return if(left==right)richStylesAt(text,runs,caret).filterKeys{it in richParagraphKeys}
         else runs.filter{it.key in richParagraphKeys&&it.start<right&&it.end>left}.associate{it.key to it.value}
+}
+/** Locate a real Unicode word, not punctuation, emoji, a raw checklist
+ * marker, or a whole paragraph. The selected range chooses its first word. */
+private val leadWordPattern=Regex("""[\p{L}\p{N}][\p{L}\p{M}\p{N}\u200C\u200D]*(?:['’][\p{L}\p{M}\p{N}]+)*""")
+private fun firstLeadWord(text:String,start:Int,end:Int,checklist:Boolean=false):Pair<Int,Int>?{
+    if(text.isEmpty())return null
+    val (left,right)=paragraphBounds(text,start,end)
+    val searchStart=if(start==end)left else start
+    val searchEnd=if(start==end)right else end
+    if(searchStart>=searchEnd)return null
+    var rowStart=left
+    // Checklist structural markers themselves are never eligible; visible
+    // prose remains literal and visible task text can have its own lead.
+    while(rowStart<right){
+        val rowEnd=text.indexOf('\n',rowStart).let{if(it<0)text.length else it}
+        val contentOffset=if(checklist){
+            val row=text.substring(rowStart,rowEnd)
+            checklistTaskTextOffset(row)?:checklistProseOffset(row)
+        }else 0
+        val contentStart=rowStart+contentOffset
+        val lo=maxOf(searchStart,contentStart);val hi=minOf(searchEnd,rowEnd)
+        if(lo<hi){
+            val match=leadWordPattern.findAll(text,contentStart).takeWhile{it.range.first<rowEnd}.firstOrNull{m->
+                m.range.last+1>lo&&m.range.first<hi
+            }
+            if(match!=null){
+                val (a,b)=richSelectionBounds(text,match.range.first,minOf(rowEnd,match.range.last+1))
+                if(a<b)return a to b
+            }
+        }
+        if(rowEnd>=right||rowEnd>=text.length)break
+        rowStart=rowEnd+1
+    }
+    return null
+}
+internal fun hasOpeningLeadWord(text:String,checklist:Boolean):Boolean =
+    firstLeadWord(text,0,text.length,checklist)!=null
+/** A lead stays on one word after editing; insertion of a space and later
+ * ordinary writing must never turn an entire note into a heading. */
+private fun constrainLeadWords(text:String,runs:List<RichRun>):List<RichRun>{
+    if(runs.none{it.key=="lead-word"})return runs
+    val regular=runs.filterNot{it.key=="lead-word"}
+    val adjusted=runs.filter{it.key=="lead-word"}.mapNotNull{r->
+        firstLeadWord(text,r.start,r.end)?.let{(a,b)->RichRun(a,b,"lead-word","true")}
+    }.sortedBy{it.start}
+    val leads=mutableListOf<RichRun>()
+    adjusted.forEach{run->
+        val previous=leads.lastOrNull()
+        if(previous!=null&&previous.end>=run.start)leads[leads.lastIndex]=previous.copy(end=maxOf(previous.end,run.end))
+        else leads.add(run)
+    }
+    return normalize(regular+leads)
 }
 private fun whollyStyled(runs:List<RichRun>,a:Int,b:Int,key:String,value:String):Boolean{
     var cursor=a
@@ -278,7 +332,8 @@ private fun replaceRichTextResolved(old:String,new:String,runs:List<RichRun>,pen
         // Add every inherited style once and normalize once, not once per key.
         inherited.forEach{(key,value)->if(value.isNotEmpty()&&validStyle(key,value))remapped.add(RichRun(prefix,newEnd,key,value))}
     }
-    return RichText(new,normalize(remapped))
+    val normalized=normalize(remapped)
+    return RichText(new,constrainLeadWords(new,normalized))
 }
 
 /** Ordinary rich writer block behavior, only for an exact native single-LF
@@ -370,19 +425,30 @@ private fun richCommandTarget(text:String,runs:List<RichRun>,start:Int,end:Int,
 /** Apply true style changes without ever inserting visible markup. An optional
  * slash token is removed as part of this same transaction. */
 fun applyRichCommandCore(text:String,runs:List<RichRun>,pending:Map<String,String>,id:String,start:Int,end:Int,
-    slashStart:Int?=null,slashEnd:Int?=null,expectedSlash:String?=null):RichCommandResult?{
+    slashStart:Int?=null,slashEnd:Int?=null,expectedSlash:String?=null,checklist:Boolean=false):RichCommandResult?{
     val command=commandsById[id]?:return null
     val target=richCommandTarget(text,runs,start,end,slashStart,slashEnd,expectedSlash)?:return null
     val body=target.text;var styles=target.runs
     val a=target.start;val b=target.end
     val commandKey=command.key
     var typing=pending.toMutableMap()
+    if(commandKey=="lead-word"){
+        val range=firstLeadWord(body,a,b,checklist)?:return null
+        val (l,r)=range
+        val value=if(whollyStyled(styles,l,r,"lead-word","true"))null else "true"
+        styles=overlay(styles,l,r,"lead-word",value)
+        typing.remove("lead-word")
+        return RichCommandResult(body,styles,typing,a,b)
+    }
     if(commandKey=="clear"){
         if(a==b){allKeys.forEach{typing[it]=""}}
         else{
             allKeys.forEach{key->
-                val (l,r)=if(key in richParagraphKeys)paragraphBounds(body,a,b)else a to b
-                styles=overlay(styles,l,r,key,null)
+                if(key=="lead-word")styles=styles.filterNot{it.key==key&&it.start<b&&it.end>a}
+                else {
+                    val (l,r)=if(key in richParagraphKeys)paragraphBounds(body,a,b)else a to b
+                    styles=overlay(styles,l,r,key,null)
+                }
             }
             typing.clear()
         }

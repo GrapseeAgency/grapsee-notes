@@ -248,6 +248,22 @@ data class NotesMutationReceipt(val sequence:Long,val operation:String,val targe
 class NotesModel(app: Application, private val savedState:SavedStateHandle) : AndroidViewModel(app) {
     private val book = Notebook(app.filesDir.toPath().resolve("notes-v1.json"))
     private val draftStore=DraftFileStore(app.filesDir.toPath().resolve("saved-editor-draft.json"))
+    internal var noteCatalog by mutableStateOf<NotePersonalizationCatalog?>(null);private set
+    internal fun noteTheme(index:Int?):NoteTheme?=noteCatalog?.themes?.firstOrNull{it.index==index}
+    var noteCatalogError by mutableStateOf<String?>(null);private set
+    private fun loadNoteCatalog(){
+        viewModelScope.launch{
+            try{
+                noteCatalog=withContext(Dispatchers.IO){
+                    val bytes=getApplication<Application>().assets.open("note-personalization.json").use{it.readBytes()}
+                    val json=Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                    parseNotePersonalizationCatalog(json)
+                }
+                noteCatalogError=null
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){noteCatalogError="Note themes and templates could not be opened."}
+        }
+    }
     // Deliberately distinct from the user's explicit Save Draft checkpoint.
     private val handoffStore=DraftFileStore(app.filesDir.toPath().resolve("handoff-editor-draft.json"))
     private var handoffRecord by mutableStateOf<MediaHandoffRecord?>(null)
@@ -341,6 +357,8 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             stagedGrantUris.addAll(old.attachments.map{it.uri});stagedGrantUris.addAll(next.attachments.map{it.uri})
         }
         draft=next.copy(modified=System.currentTimeMillis())
+        if(next.valid&&error==noteSaveEmptyMessage)error=null
+        if(error==openingLeadNeedsWordMessage&&next.body!=old.body&&hasOpeningLeadWord(next.body,next.checklist))error=null
         // Text-only history changes cannot add a URI. Removed/evicted
         // history is already protected by the staged union until close.
         if(attachmentsChanged)refreshLiveAttachmentReferences()
@@ -642,6 +660,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     var error by mutableStateOf<String?>(null); private set
     private var mutationSequence=0L
     var lastMutation by mutableStateOf<NotesMutationReceipt?>(null); private set
+    fun dismissEditorError(){if(readable&&!busy)error=null}
     fun dismissMutationError(){
         if(readable && !busy){error=null;flushPending()}
     }
@@ -685,7 +704,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         savedState["notes.pendingAttachments"]=encodePendingAttachments(pendingAttachments)
         refreshLiveAttachmentReferences()
     }
-    init { refreshLiveAttachmentReferences();reload() }
+    init { refreshLiveAttachmentReferences();reload();loadNoteCatalog() }
 
     private fun flushPending(){
         if(busy||!readable)return
@@ -914,15 +933,43 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         return result
     }
     fun changeFolder(id:String?){if(id==null||folders.any{it.id==id})editDraft{it.copy(folderId=id)}}
-    fun changeArtwork(index:Int?){if(index==null||index in 0..9)editDraft{it.copy(artIndex=index)}}
+    fun changeArtwork(index:Int?){if(index==null||index in 0 until noteAppearanceCount)editDraft{it.copy(artIndex=index)}}
+    fun changeNoteAppearance(themeIndex:Int?,paperColor:String?,penColor:String?):Boolean{
+        val paper=paperColor?.let(::canonicalNoteColor);val pen=penColor?.let(::canonicalNoteColor)
+        if(paperColor!=null&&paper==null||penColor!=null&&pen==null||!validNoteAppearance(draft?.artIndex,themeIndex,paper,pen)){
+            error="Choose a valid note theme and six-digit colors.";return false
+        }
+        return editDraft{it.copy(themeIndex=themeIndex,paperColor=paper,penColor=pen)}
+    }
+    fun changeNoteTheme(index:Int?){changeNoteAppearance(index,null,null)}
+    fun changePaperColor(color:String?){val current=draft?:return;changeNoteAppearance(current.themeIndex,color,current.penColor)}
+    fun changePenColor(color:String?){val current=draft?:return;changeNoteAppearance(current.themeIndex,current.paperColor,color)}
+    fun applyTemplate(template:NoteTemplate,replaceConfirmed:Boolean=false):Boolean{
+        val current=draft?:return false
+        if(busy||isRecordingVoice)return false
+        val replacement=applyNoteTemplate(current,template,replaceConfirmed)
+        if(replacement==null){
+            error=if(current.hasWrittenContent&&!replaceConfirmed)"Confirm before replacing your written title and text." else "This template is unavailable."
+            return false
+        }
+        if(!editDraft{replacement})return false
+        resetRichTyping()
+        return true
+    }
     fun changeDraftTags(ids:List<String>){if(ids.all{id->tags.any{it.id==id}})editDraft{it.copy(tags=ids.distinct())}}
     fun toggleDraftFavorite(){editDraft{it.copy(favorite=!it.favorite)}}
     fun toggleDraftPinned(){editDraft{it.copy(pinned=!it.pinned)}}
+    fun reportOpeningLeadNeedsWord(){if(!busy)error=openingLeadNeedsWordMessage}
     fun applyRichCommand(commandId:String,start:Int,end:Int,slashStart:Int?=null,slashEnd:Int?=null,expectedSlash:String?=null):IntRange?{
         val current=draft?:return null
         if(busy)return null
-        val result=applyRichCommandCore(current.body,current.runs,pendingRichStyles,commandId,start,end,slashStart,slashEnd,expectedSlash)?:return null
+        val result=applyRichCommandCore(current.body,current.runs,pendingRichStyles,commandId,start,end,slashStart,slashEnd,expectedSlash,current.checklist)
+        if(result==null){
+            if(commandId=="lead-word")reportOpeningLeadNeedsWord()
+            return null
+        }
         if(!editDraft{it.copy(body=result.text,runs=result.runs,richVersion=1)})return null
+        if(commandId=="lead-word"&&error==openingLeadNeedsWordMessage)error=null
         pendingRichStyles=result.pending
         richSelectionStart=result.selectionStart;richSelectionEnd=result.selectionEnd
         return result.selectionStart..result.selectionEnd
@@ -1124,8 +1171,15 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
 
     fun save(){
         val active=draft?:return
-        if(busy||isRecordingVoice||!readable||!active.valid||!active.changed&&!conflict)return
+        if(busy)return
+        if(isRecordingVoice){error="Stop voice recording before saving.";return}
+        if(!readable){error="Reload the notebook before saving. Your draft is still here.";return}
         if(savedCheckpointConflict){error=checkpointConflictMessage;return}
+        when(draftSaveDecision(active,conflict)){
+            DraftSaveDecision.EMPTY->{error=noteSaveEmptyMessage;return}
+            DraftSaveDecision.UNCHANGED->{close();return}
+            DraftSaveDecision.COMMIT->Unit
+        }
         val expected=snapshot();val copyAsNew=conflict
         val id=if(copyAsNew)null else active.original?.id
         val d=if(copyAsNew&&notes.any{it.id==active.draftId||it.committedDraftId==active.draftId})

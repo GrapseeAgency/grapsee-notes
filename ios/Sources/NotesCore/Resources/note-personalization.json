@@ -1,0 +1,1193 @@
+{
+  "version": 1,
+  "covers": [
+    {
+      "index": 0,
+      "title": "Alpine Horizon",
+      "meaning": "Perspective and new beginnings"
+    },
+    {
+      "index": 1,
+      "title": "Dewdrop",
+      "meaning": "Renewal and noticing the small things"
+    },
+    {
+      "index": 2,
+      "title": "Gilded Library",
+      "meaning": "Learning and collected wisdom"
+    },
+    {
+      "index": 3,
+      "title": "Open Skies",
+      "meaning": "Curiosity and imagination"
+    },
+    {
+      "index": 4,
+      "title": "Spring Blossom",
+      "meaning": "Hope and fresh starts"
+    },
+    {
+      "index": 5,
+      "title": "Country Cottage",
+      "meaning": "Belonging and the comfort of home"
+    },
+    {
+      "index": 6,
+      "title": "Quiet Tea",
+      "meaning": "Rest and unhurried thought"
+    },
+    {
+      "index": 7,
+      "title": "Golden Valley",
+      "meaning": "Gratitude and groundedness"
+    },
+    {
+      "index": 8,
+      "title": "Crescent Dream",
+      "meaning": "Dreams and the quiet night"
+    },
+    {
+      "index": 9,
+      "title": "Sunlit Clouds",
+      "meaning": "Possibility and optimism"
+    },
+    {
+      "index": 10,
+      "title": "Willow River",
+      "meaning": "Flow and moving forward"
+    },
+    {
+      "index": 11,
+      "title": "Autumn Path",
+      "meaning": "Change and the passage of time"
+    },
+    {
+      "index": 12,
+      "title": "Coastal Beacon",
+      "meaning": "Guidance when the way is uncertain"
+    },
+    {
+      "index": 13,
+      "title": "Lavender Dusk",
+      "meaning": "Calm and reflection"
+    },
+    {
+      "index": 14,
+      "title": "Snowbound Cabin",
+      "meaning": "Resilience and warmth in winter"
+    },
+    {
+      "index": 15,
+      "title": "Wildflower Meadow",
+      "meaning": "Growth and small joys"
+    },
+    {
+      "index": 16,
+      "title": "Ancient Oak",
+      "meaning": "Roots and enduring strength"
+    },
+    {
+      "index": 17,
+      "title": "Rainlit Window",
+      "meaning": "Stillness and inward reflection"
+    },
+    {
+      "index": 18,
+      "title": "Starlit Observatory",
+      "meaning": "Wonder and discovery"
+    },
+    {
+      "index": 19,
+      "title": "Secret Garden",
+      "meaning": "Patience and care"
+    }
+  ],
+  "themes": [
+    {
+      "index": 0,
+      "id": "parchment",
+      "title": "Parchment",
+      "meaning": "Warm pages of an old book",
+      "light": {
+        "background": "#F8EDDB",
+        "ink": "#322719",
+        "muted": "#645442",
+        "accent": "#825D27",
+        "edge": "#C9AF85",
+        "secondary": "#645442"
+      },
+      "dark": {
+        "background": "#241F1A",
+        "ink": "#F7E9CB",
+        "muted": "#C4B49A",
+        "accent": "#D7B373",
+        "edge": "#725A37",
+        "secondary": "#C4B49A"
+      }
+    },
+    {
+      "index": 1,
+      "id": "olive-grove",
+      "title": "Olive Grove",
+      "meaning": "Botanical olive and antique gold",
+      "light": {
+        "background": "#E8EAD3",
+        "ink": "#29331D",
+        "muted": "#52603A",
+        "accent": "#53621D",
+        "edge": "#B1BC88",
+        "secondary": "#52603A"
+      },
+      "dark": {
+        "background": "#20291B",
+        "ink": "#F0EFD4",
+        "muted": "#C1CBA2",
+        "accent": "#C8D17B",
+        "edge": "#60704A",
+        "secondary": "#C1CBA2"
+      }
+    },
+    {
+      "index": 2,
+      "id": "sage-mist",
+      "title": "Sage Mist",
+      "meaning": "Soft eucalyptus morning",
+      "light": {
+        "background": "#E2EFE4",
+        "ink": "#233B2E",
+        "muted": "#4B6957",
+        "accent": "#376747",
+        "edge": "#A7C6AE",
+        "secondary": "#4B6957"
+      },
+      "dark": {
+        "background": "#1A2D23",
+        "ink": "#E3F1DC",
+        "muted": "#B1CBB7",
+        "accent": "#9DCDA3",
+        "edge": "#456C51",
+        "secondary": "#B1CBB7"
+      }
+    },
+    {
+      "index": 3,
+      "id": "golden-hour",
+      "title": "Golden Hour",
+      "meaning": "Honey-colored evening light",
+      "light": {
+        "background": "#FFF0BD",
+        "ink": "#4B3218",
+        "muted": "#72552D",
+        "accent": "#7D5014",
+        "edge": "#DEC477",
+        "secondary": "#72552D"
+      },
+      "dark": {
+        "background": "#34271A",
+        "ink": "#FFF0C9",
+        "muted": "#D5B78E",
+        "accent": "#E6BB6D",
+        "edge": "#785B34",
+        "secondary": "#D5B78E"
+      }
+    },
+    {
+      "index": 4,
+      "id": "rosewater",
+      "title": "Rosewater",
+      "meaning": "Blush linen and garden roses",
+      "light": {
+        "background": "#F5E2E1",
+        "ink": "#45272F",
+        "muted": "#74545C",
+        "accent": "#92405F",
+        "edge": "#CEABB4",
+        "secondary": "#74545C"
+      },
+      "dark": {
+        "background": "#35212A",
+        "ink": "#FDE5E7",
+        "muted": "#D5AEB9",
+        "accent": "#F2AEC0",
+        "edge": "#805369",
+        "secondary": "#D5AEB9"
+      }
+    },
+    {
+      "index": 5,
+      "id": "lavender",
+      "title": "Lavender Letter",
+      "meaning": "Violet dusk on lavender paper",
+      "light": {
+        "background": "#EAE2F3",
+        "ink": "#362C4B",
+        "muted": "#625575",
+        "accent": "#653C89",
+        "edge": "#C2B4D7",
+        "secondary": "#625575"
+      },
+      "dark": {
+        "background": "#2B2339",
+        "ink": "#F1E6F9",
+        "muted": "#C9B7DE",
+        "accent": "#D2ACEB",
+        "edge": "#695180",
+        "secondary": "#C9B7DE"
+      }
+    },
+    {
+      "index": 6,
+      "id": "blue-sky",
+      "title": "Blue Sky",
+      "meaning": "Open quiet airy skies",
+      "light": {
+        "background": "#E0ECF7",
+        "ink": "#283D51",
+        "muted": "#4B6177",
+        "accent": "#305F91",
+        "edge": "#AAC5DF",
+        "secondary": "#4B6177"
+      },
+      "dark": {
+        "background": "#1D2B3C",
+        "ink": "#E6F1FF",
+        "muted": "#AAC6E0",
+        "accent": "#9FCBF2",
+        "edge": "#4A6789",
+        "secondary": "#AAC6E0"
+      }
+    },
+    {
+      "index": 7,
+      "id": "ocean",
+      "title": "Ocean Ink",
+      "meaning": "Sea glass and deep tide",
+      "light": {
+        "background": "#DDEDEB",
+        "ink": "#193E42",
+        "muted": "#46666A",
+        "accent": "#23676C",
+        "edge": "#A2C9C9",
+        "secondary": "#46666A"
+      },
+      "dark": {
+        "background": "#162E35",
+        "ink": "#E1F3F2",
+        "muted": "#A8CDD0",
+        "accent": "#8BD5D3",
+        "edge": "#426F77",
+        "secondary": "#A8CDD0"
+      }
+    },
+    {
+      "index": 8,
+      "id": "midnight",
+      "title": "Midnight Blue",
+      "meaning": "Quiet indigo and moonlight",
+      "light": {
+        "background": "#E5E9FA",
+        "ink": "#2B3459",
+        "muted": "#55638B",
+        "accent": "#3E52A1",
+        "edge": "#B4C0E7",
+        "secondary": "#55638B"
+      },
+      "dark": {
+        "background": "#1B2139",
+        "ink": "#EAEFFF",
+        "muted": "#BBC6E8",
+        "accent": "#B8C4FF",
+        "edge": "#52629B",
+        "secondary": "#BBC6E8"
+      }
+    },
+    {
+      "index": 9,
+      "id": "pine",
+      "title": "Pine Forest",
+      "meaning": "Deep woodland and evergreen",
+      "light": {
+        "background": "#DDE8D6",
+        "ink": "#29432E",
+        "muted": "#53694F",
+        "accent": "#3B6D3E",
+        "edge": "#AFC39D",
+        "secondary": "#53694F"
+      },
+      "dark": {
+        "background": "#192820",
+        "ink": "#E4EFDA",
+        "muted": "#B4CBA5",
+        "accent": "#A6D68F",
+        "edge": "#48654A",
+        "secondary": "#B4CBA5"
+      }
+    },
+    {
+      "index": 10,
+      "id": "terracotta",
+      "title": "Terracotta",
+      "meaning": "Sun-baked clay and earth",
+      "light": {
+        "background": "#F4DED0",
+        "ink": "#432B24",
+        "muted": "#715244",
+        "accent": "#974C31",
+        "edge": "#D6AB93",
+        "secondary": "#715244"
+      },
+      "dark": {
+        "background": "#35231D",
+        "ink": "#FAE3D5",
+        "muted": "#D9B39D",
+        "accent": "#F2AA86",
+        "edge": "#88533D",
+        "secondary": "#D9B39D"
+      }
+    },
+    {
+      "index": 11,
+      "id": "cocoa",
+      "title": "Cocoa Letter",
+      "meaning": "Chocolate leather and brass",
+      "light": {
+        "background": "#EFE1D5",
+        "ink": "#3A2D26",
+        "muted": "#665347",
+        "accent": "#745028",
+        "edge": "#C5AE99",
+        "secondary": "#665347"
+      },
+      "dark": {
+        "background": "#2C201B",
+        "ink": "#F6E6D4",
+        "muted": "#CBB49A",
+        "accent": "#D8AD70",
+        "edge": "#6D5140",
+        "secondary": "#CBB49A"
+      }
+    },
+    {
+      "index": 12,
+      "id": "pearl",
+      "title": "Pearl",
+      "meaning": "Subtle cool ivory",
+      "light": {
+        "background": "#F6F5F0",
+        "ink": "#2C2C2A",
+        "muted": "#5D5D59",
+        "accent": "#615C49",
+        "edge": "#C6C4BC",
+        "secondary": "#5D5D59"
+      },
+      "dark": {
+        "background": "#242624",
+        "ink": "#F4F3EE",
+        "muted": "#BEC4BC",
+        "accent": "#D6D1B7",
+        "edge": "#60655D",
+        "secondary": "#BEC4BC"
+      }
+    },
+    {
+      "index": 13,
+      "id": "slate",
+      "title": "Slate",
+      "meaning": "Cool stone and mist",
+      "light": {
+        "background": "#E0E4E9",
+        "ink": "#29333D",
+        "muted": "#566370",
+        "accent": "#3E5D76",
+        "edge": "#AAB7C2",
+        "secondary": "#566370"
+      },
+      "dark": {
+        "background": "#222932",
+        "ink": "#E8EDF3",
+        "muted": "#B1BFCE",
+        "accent": "#A4C4E0",
+        "edge": "#4B6074",
+        "secondary": "#B1BFCE"
+      }
+    },
+    {
+      "index": 14,
+      "id": "sandstone",
+      "title": "Sandstone",
+      "meaning": "Quiet limestone and sand",
+      "light": {
+        "background": "#F3E9CF",
+        "ink": "#3E3526",
+        "muted": "#6C5C43",
+        "accent": "#795C25",
+        "edge": "#D4BE8E",
+        "secondary": "#6C5C43"
+      },
+      "dark": {
+        "background": "#30291F",
+        "ink": "#F5E9CC",
+        "muted": "#CBB992",
+        "accent": "#D8BB7D",
+        "edge": "#766548",
+        "secondary": "#CBB992"
+      }
+    },
+    {
+      "index": 15,
+      "id": "mint",
+      "title": "Mint Garden",
+      "meaning": "Fresh mint and soft sunlight",
+      "light": {
+        "background": "#DDF3E8",
+        "ink": "#234639",
+        "muted": "#4C6C5C",
+        "accent": "#236C55",
+        "edge": "#9DCAB7",
+        "secondary": "#4C6C5C"
+      },
+      "dark": {
+        "background": "#193127",
+        "ink": "#E2F8EA",
+        "muted": "#B1D7C3",
+        "accent": "#84DCB4",
+        "edge": "#456F5C",
+        "secondary": "#B1D7C3"
+      }
+    },
+    {
+      "index": 16,
+      "id": "plum",
+      "title": "Plum Ink",
+      "meaning": "Deep aubergine and soft lilac",
+      "light": {
+        "background": "#ECE0EA",
+        "ink": "#452C44",
+        "muted": "#72596F",
+        "accent": "#874969",
+        "edge": "#CAABC7",
+        "secondary": "#72596F"
+      },
+      "dark": {
+        "background": "#342134",
+        "ink": "#F7E6F2",
+        "muted": "#D0B3CF",
+        "accent": "#E9A9D4",
+        "edge": "#765073",
+        "secondary": "#D0B3CF"
+      }
+    },
+    {
+      "index": 17,
+      "id": "burgundy",
+      "title": "Burgundy",
+      "meaning": "Vintage wine-red cloth",
+      "light": {
+        "background": "#F4E0DF",
+        "ink": "#4A2929",
+        "muted": "#765251",
+        "accent": "#983D3D",
+        "edge": "#D7A9A3",
+        "secondary": "#765251"
+      },
+      "dark": {
+        "background": "#382024",
+        "ink": "#FAE4E4",
+        "muted": "#D5AEAA",
+        "accent": "#F3A5A6",
+        "edge": "#855052",
+        "secondary": "#D5AEAA"
+      }
+    },
+    {
+      "index": 18,
+      "id": "amber",
+      "title": "Amber Light",
+      "meaning": "A warm lantern-lit desk",
+      "light": {
+        "background": "#F6E7C8",
+        "ink": "#46351E",
+        "muted": "#6C5836",
+        "accent": "#82581F",
+        "edge": "#CCAF74",
+        "secondary": "#6C5836"
+      },
+      "dark": {
+        "background": "#302419",
+        "ink": "#F8EAC8",
+        "muted": "#D4BC89",
+        "accent": "#E0B96B",
+        "edge": "#795B31",
+        "secondary": "#D4BC89"
+      }
+    },
+    {
+      "index": 19,
+      "id": "charcoal",
+      "title": "Charcoal",
+      "meaning": "Quiet neutral graphite",
+      "light": {
+        "background": "#E8E6E2",
+        "ink": "#2E2D2C",
+        "muted": "#5C5A56",
+        "accent": "#5A544D",
+        "edge": "#BEB9B1",
+        "secondary": "#5C5A56"
+      },
+      "dark": {
+        "background": "#252426",
+        "ink": "#F3F0EA",
+        "muted": "#C2BEBA",
+        "accent": "#CEC8BA",
+        "edge": "#64615E",
+        "secondary": "#C2BEBA"
+      }
+    }
+  ],
+  "templates": [
+    {
+      "id": "meeting-notes",
+      "title": "Meeting Notes",
+      "description": "Capture agenda, decisions and next actions.",
+      "noteTitle": "Meeting notes",
+      "body": "Agenda\nPurpose: \nTopics: \nDiscussion\nKey points: \nDecisions\nDecision: \nReason: \nFollow-up\nOwner: \nDue date: \nNext step: ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 7,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 26,
+          "end": 37,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 50,
+          "end": 60,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 80,
+          "end": 90,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "daily-planner",
+      "title": "Daily Planner",
+      "description": "Set today's priorities and plan your time.",
+      "noteTitle": "Daily plan",
+      "body": "Today's focus\nDate: \nMost important outcome: \nPriorities\n1. \n2. \n3. \nSchedule\nMorning: \nAfternoon: \nEvening: \nReflection\nWhat went well? \nWhat changes tomorrow? ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 14,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 46,
+          "end": 57,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 69,
+          "end": 78,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 110,
+          "end": 121,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "weekly-review",
+      "title": "Weekly Review",
+      "description": "Reflect on outcomes and plan the next week.",
+      "noteTitle": "Weekly review",
+      "body": "Wins\nWhat moved forward? \nLessons learned\nWhat was difficult? \nWhat did I learn? \nOpen commitments\nWhat remains? \nNext week\nTop priorities: \nOne thing to improve: ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 5,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 26,
+          "end": 42,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 82,
+          "end": 99,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 114,
+          "end": 124,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "project-plan",
+      "title": "Project Plan",
+      "description": "Define scope, milestones and project risks.",
+      "noteTitle": "Project plan",
+      "body": "Objective\nDesired outcome: \nSuccess measure: \nScope\nIncluded: \nExcluded: \nMilestones\nMilestone: \nOwner: \nDue date: \nRisks and dependencies\nRisk: \nMitigation: \nNext steps\nAction: ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 10,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 46,
+          "end": 52,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 74,
+          "end": 85,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 116,
+          "end": 139,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 159,
+          "end": 170,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "study-notes",
+      "title": "Study Notes",
+      "description": "Organize class topics and test understanding.",
+      "noteTitle": "Study notes",
+      "body": "Topic\nCourse: \nDate: \nKey concepts\nConcept: \nDefinition: \nExample: \nQuestions\nWhat needs clarification? \nRecall practice\nExplain from memory: \nReview plan\nNext review: ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 6,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 22,
+          "end": 35,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 68,
+          "end": 78,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 105,
+          "end": 121,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 143,
+          "end": 155,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "reading-journal",
+      "title": "Reading Journal",
+      "description": "Record insights, passages and reflections.",
+      "noteTitle": "Reading journal",
+      "body": "Book details\nTitle: \nAuthor: \nPages or chapter: \nKey idea\nSummary: \nPassage notes\nPage: \nMy interpretation: \nReflection\nHow could I apply this? ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 13,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 49,
+          "end": 58,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 68,
+          "end": 82,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 109,
+          "end": 120,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "research-brief",
+      "title": "Research Brief",
+      "description": "Frame a question, sources and evidence.",
+      "noteTitle": "Research brief",
+      "body": "Research question\nQuestion: \nWhy it matters: \nEvidence\nSource and date: \nFinding: \nAnalysis\nWhat the evidence suggests: \nLimitations: \nNext inquiry\nOpen question: \nNext source: ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 18,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 46,
+          "end": 55,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 83,
+          "end": 92,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 135,
+          "end": 148,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "brainstorm",
+      "title": "Brainstorm",
+      "description": "Explore ideas without prematurely judging them.",
+      "noteTitle": "Brainstorm",
+      "body": "Prompt\nProblem or opportunity: \nIdeas\nIdea 1: \nIdea 2: \nIdea 3: \nCombinations\nWhat could be combined? \nExperiments\nSmallest next experiment: ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 7,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 32,
+          "end": 38,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 65,
+          "end": 78,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 103,
+          "end": 115,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "travel-plan",
+      "title": "Travel Plan",
+      "description": "Plan transport, itinerary and useful details.",
+      "noteTitle": "Travel plan",
+      "body": "Destination\nWhere: \nDates: \nTransport and stay\nTransport: \nAccommodation: \nItinerary\nDay 1: \nDay 2: \nPractical details\nBudget: \nDocuments: \nEmergency contact: ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 12,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 28,
+          "end": 47,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 75,
+          "end": 85,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 101,
+          "end": 119,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "gratitude-journal",
+      "title": "Gratitude Journal",
+      "description": "Notice small joys and moments of appreciation.",
+      "noteTitle": "Gratitude journal",
+      "body": "Today\nDate: \nThree things I appreciate\n1. \n2. \n3. \nA moment to remember\nWhat happened? \nReflection\nHow can I carry this forward? ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 6,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 13,
+          "end": 39,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 51,
+          "end": 72,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 88,
+          "end": 99,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "habit-checklist",
+      "title": "Habit Checklist",
+      "description": "Track editable daily habit tasks.",
+      "noteTitle": "Habit checklist",
+      "body": "Today's habits\nDate: \n- [ ] Plan the day\n- [ ] Move or stretch\n- [ ] Read or learn\n- [ ] Reflect before sleep",
+      "checklist": true,
+      "runs": [
+        {
+          "start": 0,
+          "end": 15,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "grocery-list",
+      "title": "Grocery List",
+      "description": "Organize an editable shopping checklist.",
+      "noteTitle": "Grocery list",
+      "body": "Shopping list\nStore or date: \n- [ ] Fresh produce\n- [ ] Pantry essentials\n- [ ] Fridge items\n- [ ] Household supplies",
+      "checklist": true,
+      "runs": [
+        {
+          "start": 0,
+          "end": 14,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "packing-checklist",
+      "title": "Packing Checklist",
+      "description": "Prepare for a trip with real tasks.",
+      "noteTitle": "Packing checklist",
+      "body": "Before departure\nDestination: \n- [ ] Documents and tickets\n- [ ] Clothes and toiletries\n- [ ] Chargers and devices\n- [ ] Medication and essentials\n- [ ] Check home before leaving",
+      "checklist": true,
+      "runs": [
+        {
+          "start": 0,
+          "end": 17,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "event-plan",
+      "title": "Event Plan",
+      "description": "Coordinate event logistics and preparation.",
+      "noteTitle": "Event plan",
+      "body": "Details\nEvent: \nDate and location: \nExpected attendance: \nLogistics\nVenue: \nSchedule: \nSupplies: \nResponsibilities\nOwner: \nTask: \nDeadline: \nBudget\nEstimated costs: \nActual costs: ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 8,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 58,
+          "end": 68,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 98,
+          "end": 115,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 141,
+          "end": 148,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "interview-notes",
+      "title": "Interview Notes",
+      "description": "Prepare questions and capture factual observations.",
+      "noteTitle": "Interview notes",
+      "body": "Context\nRole or topic: \nDate: \nQuestions\nQuestion 1: \nQuestion 2: \nQuestion 3: \nObservations\nEvidence and examples: \nNext steps\nFollow-up questions: ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 8,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 31,
+          "end": 41,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 80,
+          "end": 93,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 117,
+          "end": 128,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "budget-plan",
+      "title": "Budget Plan",
+      "description": "Track income, planned spending and actual costs.",
+      "noteTitle": "Budget plan",
+      "body": "Period\nMonth or period: \nIncome\nExpected: \nActual: \nExpenses\nCategory: \nPlanned: \nActual: \nSavings\nTarget: \nActual: \nReview\nAdjustments: ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 7,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 25,
+          "end": 32,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 52,
+          "end": 61,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 91,
+          "end": 99,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 117,
+          "end": 124,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "recipe",
+      "title": "Recipe",
+      "description": "Record ingredients, timings and cooking steps.",
+      "noteTitle": "Recipe",
+      "body": "Overview\nServings: \nPrep time: \nCook time: \nIngredients\nIngredient and quantity: \nMethod\n1. \n2. \n3. \nNotes\nSubstitutions: \nNext time: ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 9,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 44,
+          "end": 56,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 82,
+          "end": 89,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 101,
+          "end": 107,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "workout-log",
+      "title": "Workout Log",
+      "description": "Track activities, sets and recovery.",
+      "noteTitle": "Workout log",
+      "body": "Session\nDate: \nGoal: \nExercises\nExercise: \nSets / repetitions: \nDuration: \nRecovery\nHow did I feel? \nRest: \nNext session\nAdjustment: ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 8,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 22,
+          "end": 32,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 75,
+          "end": 84,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 108,
+          "end": 121,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "learning-roadmap",
+      "title": "Learning Roadmap",
+      "description": "Break a skill into practical milestones.",
+      "noteTitle": "Learning roadmap",
+      "body": "Skill and goal\nSkill: \nTarget outcome: \nMilestones\nMilestone: \nPractice task: \nResources\nBook, course or link: \nProgress review\nEvidence of progress: \nNext practice: ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 15,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 40,
+          "end": 51,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 79,
+          "end": 89,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 112,
+          "end": 128,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "id": "decision-record",
+      "title": "Decision Record",
+      "description": "Capture choices and reasons for future review.",
+      "noteTitle": "Decision record",
+      "body": "Context\nWhat needs deciding? \nConstraints: \nOptions\nOption A: \nOption B: \nTrade-off: \nDecision\nSelected option: \nRationale: \nReview\nWhat would change this decision? \nReview date: ",
+      "checklist": false,
+      "runs": [
+        {
+          "start": 0,
+          "end": 8,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 44,
+          "end": 52,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 86,
+          "end": 95,
+          "key": "heading",
+          "value": "2"
+        },
+        {
+          "start": 125,
+          "end": 132,
+          "key": "heading",
+          "value": "2"
+        }
+      ]
+    }
+  ]
+}

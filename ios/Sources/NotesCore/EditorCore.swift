@@ -1,9 +1,75 @@
 import Foundation
 
-enum NoteKind: String, Codable, Equatable { case note, checklist }
+enum NoteKind: String, Codable, Equatable, Sendable { case note, checklist }
 enum EditorFormat: String, Equatable {
     case bold, italic, underline, strikethrough, heading, bullet, ordered, checklist, quote, link, code, alignLeft, alignCenter, alignRight
 }
+func validNoteColor(_ value:String?)->Bool {
+    guard let value else{return true}
+    return RichTextCore.canonicalValue(key:"color",value:value)==value
+}
+struct NoteThemeColors: Codable, Equatable, Sendable {
+    let background:String
+    let ink:String
+    let muted:String
+    let accent:String
+    let edge:String
+    let secondary:String
+}
+struct NoteTheme: Codable, Identifiable, Equatable, Sendable {
+    let id:String
+    let index:Int
+    let title:String
+    let meaning:String
+    let light:NoteThemeColors
+    let dark:NoteThemeColors
+}
+struct NoteCover: Codable, Equatable, Sendable, Identifiable {
+    let index:Int
+    let title:String
+    let meaning:String
+    var id:Int {index}
+}
+struct NoteTemplate: Codable, Identifiable, Equatable, Sendable {
+    let id:String
+    let title:String
+    let description:String
+    let noteTitle:String
+    let body:String
+    let checklist:Bool
+    let runs:[RichRun]
+    var kind:NoteKind {checklist ? .checklist:.note}
+    var richRuns:[RichRun] {runs}
+    var isValid:Bool {
+        !id.isEmpty && !title.isEmpty && !noteTitle.isEmpty &&
+        RichTextCore.valid(body:body,version:1,runs:runs)
+    }
+}
+private struct NotePersonalizationCatalog: Codable {
+    let version:Int
+    let themes:[NoteTheme]
+    let covers:[NoteCover]
+    let templates:[NoteTemplate]
+}
+private let notePersonalizationCatalog:NotePersonalizationCatalog? = {
+    #if SWIFT_PACKAGE
+    let bundle=Bundle.module
+    #else
+    let bundle=Bundle.main
+    #endif
+    guard let url=bundle.url(forResource:"note-personalization",withExtension:"json"),
+          let data=try? Data(contentsOf:url),
+          let catalog=try? JSONDecoder().decode(NotePersonalizationCatalog.self,from:data),
+          catalog.version==1,catalog.themes.count==20,catalog.covers.count==20,catalog.templates.count==20,
+          catalog.themes.map(\.index)==Array(0..<20),catalog.covers.map(\.index)==Array(0..<20),
+          Set(catalog.themes.map(\.id)).count==20,Set(catalog.templates.map(\.id)).count==20,
+          catalog.templates.allSatisfy(\.isValid) else{return nil}
+    return catalog
+}()
+let noteThemes=notePersonalizationCatalog?.themes ?? []
+let noteCovers=notePersonalizationCatalog?.covers ?? []
+let noteTemplates=notePersonalizationCatalog?.templates ?? []
+
 struct EditorTask: Identifiable, Equatable {
     let id: Int
     let text: String
@@ -18,7 +84,7 @@ struct EditorBlock: Identifiable, Equatable {
     let textRange:NSRange
 }
 
-struct EditorDraft: Codable, Equatable {
+struct EditorDraft: Codable, Equatable, Sendable {
     var id: UUID
     let original: Note?
     let origin: String?
@@ -27,6 +93,9 @@ struct EditorDraft: Codable, Equatable {
     var updatedAt: Date
     var folderId: String?
     var artworkIndex: Int?
+    var themeIndex:Int?
+    var paperColor:String?
+    var penColor:String?
     var tags: [String]
     var pinned: Bool
     var favorite: Bool
@@ -47,12 +116,60 @@ struct EditorDraft: Codable, Equatable {
         original = note; self.origin = origin
         title = note?.title ?? ""; body = note?.body ?? ""; updatedAt = note?.updatedAt ?? Date()
         self.folderId = note?.folderId ?? folderId
-        artworkIndex = note?.artworkIndex; tags = note?.tags ?? []; pinned = note?.pinned ?? false
+        artworkIndex = note?.artworkIndex;themeIndex=note?.themeIndex;paperColor=note?.paperColor;penColor=note?.penColor; tags = note?.tags ?? []; pinned = note?.pinned ?? false
         favorite = note?.favorite ?? false; archived = note?.archived ?? false
         attachments = note?.attachments ?? []; self.kind = note?.kind ?? kind
         richVersion=note?.richVersion;richRuns=note?.richRuns ?? [];legacyTextSource=note?.legacyTextSource
         if note == nil {richVersion=1}
         else {promoteLegacy()}
+    }
+
+    @discardableResult
+    mutating func applyTheme(_ index:Int?)->Bool {
+        guard index.map({(0...19).contains($0)}) ?? true else{return false}
+        themeIndex=index;paperColor=nil;penColor=nil
+        return true
+    }
+    @discardableResult
+    mutating func setPaperColor(_ value:String?)->Bool {
+        if let value,RichTextCore.canonicalValue(key:"color",value:value)==nil{return false}
+        paperColor=value.flatMap{RichTextCore.canonicalValue(key:"color",value:$0)}
+        return true
+    }
+    @discardableResult
+    mutating func setPenColor(_ value:String?)->Bool {
+        if let value,RichTextCore.canonicalValue(key:"color",value:value)==nil{return false}
+        penColor=value.flatMap{RichTextCore.canonicalValue(key:"color",value:$0)}
+        return true
+    }
+    /// Templates are deliberate, editable starter content. A nonempty
+    /// title/body/attachment-bearing draft requires explicit replacement
+    /// consent; folder, theme, artwork, tags and attachments stay intact.
+    @discardableResult
+    mutating func applyTemplate(_ template:NoteTemplate,replaceConfirmed:Bool=false)->Bool {
+        guard template.isValid,replaceConfirmed || !validContent else{return false}
+        title=template.noteTitle;body=template.body;kind=template.kind
+        richVersion=1;richRuns=template.richRuns;typingStyles=[:]
+        selectionLocation=body.utf16.count;selectionLength=0
+        return true
+    }
+    func leadWordRange()->NSRange? {
+        let source=body as NSString
+        guard source.length>0 else{return nil}
+        let current=RichTextCore.clamped(selection,in:body)
+        var range=source.lineRange(for:NSRange(location:current.location,length:0))
+        if kind == .checklist,let block=blocks.first(where:{$0.textRange.location<=current.location && current.location<=NSMaxRange($0.textRange)}) {
+            range=block.textRange
+        }
+        return RichTextCore.firstWordRange(body:body,within:range)
+    }
+    @discardableResult
+    private mutating func applyLeadWord(_ enabled:Bool,toggle:Bool)->Bool {
+        guard let word=leadWordRange() else{return false}
+        let on=enabled && !(toggle && RichTextCore.covers(richRuns,key:"lead-word",value:"true",range:word))
+        richRuns=RichTextCore.apply(richRuns,key:"lead-word",value:on ? "true":nil,range:word)
+        typingStyles.removeValue(forKey:"lead-word");richVersion=1
+        return true
     }
 
     mutating func promoteLegacy() {
@@ -152,6 +269,7 @@ struct EditorDraft: Codable, Equatable {
             (key=="list" && value=="checklist") ||
             (RichTextCore.allKeys.contains(key) && (value.isEmpty || RichTextCore.canonicalValue(key:key,value:value) != nil))
         guard valid else{return false}
+        let beforeLead=key=="lead-word" ? self:nil
         if let slashRange {
             let source=body as NSString
             guard slashRange.location>=0,slashRange.length>0,slashRange.length<=45,
@@ -167,12 +285,22 @@ struct EditorDraft: Codable, Equatable {
             }
             replaceCanonicalRange(slashRange,with:"",inherit:false)
         }
+        if key=="lead-word" {
+            if applyLeadWord(!value.isEmpty,toggle:true){return true}
+            if let beforeLead {self=beforeLead}
+            return false
+        }
         if key != "handoff" {applyStyle(key:key,value:value,toggle:RichTextCore.toggleKeys.contains(key))}
         return true
     }
 
     mutating func applyStyle(key rawKey:String,value rawValue:String,toggle:Bool=false) {
         let key=RichTextCore.canonicalKey(rawKey)
+        if key=="lead-word" {
+            guard rawValue.isEmpty || rawValue=="true" else{return}
+            _=applyLeadWord(!rawValue.isEmpty,toggle:toggle)
+            return
+        }
         if key=="clear" {
             let selected=RichTextCore.clamped(selection,in:body)
             if selected.length==0 {
@@ -180,7 +308,9 @@ struct EditorDraft: Codable, Equatable {
             } else {
                 for style in RichTextCore.allKeys {
                     let range=RichTextCore.paragraphKeys.contains(style) ? RichTextCore.paragraphRange(selected,in:body) : selected
-                    richRuns=RichTextCore.apply(richRuns,key:style,value:nil,range:range)
+                    if style=="lead-word" {
+                        richRuns.removeAll{$0.key==style && $0.start<NSMaxRange(selected) && $0.end>selected.location}
+                    } else {richRuns=RichTextCore.apply(richRuns,key:style,value:nil,range:range)}
                 }
                 typingStyles=[:]
             }
@@ -240,7 +370,7 @@ struct EditorDraft: Codable, Equatable {
     }
     var validStructure: Bool {
         (original == nil || original?.id == id) &&
-        (artworkIndex.map { (0...9).contains($0) } ?? true) &&
+        (artworkIndex.map { (0...19).contains($0) } ?? true) && (themeIndex.map{(0...19).contains($0)} ?? true) && validNoteColor(paperColor) && validNoteColor(penColor) &&
         RichTextCore.valid(body:body,version:richVersion,runs:richRuns) &&
         (legacyTextSource==nil || richVersion==1) &&
         typingStyles.allSatisfy { RichTextCore.allKeys.contains($0.key) && ($0.value.isEmpty || RichTextCore.canonicalValue(key:$0.key,value:$0.value)==$0.value) } &&
@@ -265,14 +395,14 @@ struct EditorDraft: Codable, Equatable {
     }
     func matchesCommitted(_ note: Note) -> Bool {
         id == note.id && Array(title.utf16)==Array(note.title.utf16) && Array(body.utf16)==Array(note.body.utf16) && folderId == note.folderId &&
-        artworkIndex == note.artworkIndex && tags == note.tags && pinned == note.pinned &&
+        artworkIndex == note.artworkIndex && themeIndex==note.themeIndex && paperColor==note.paperColor && penColor==note.penColor && tags == note.tags && pinned == note.pinned &&
         favorite == note.favorite && archived == note.archived && attachments == note.attachments && kind == note.kind &&
         richVersion==note.richVersion && richRuns==note.richRuns &&
         effectiveLegacySource.map({Array($0.utf16)})==note.legacyTextSource.map({Array($0.utf16)})
     }
     func sameContent(_ other: EditorDraft) -> Bool {
         Array(title.utf16)==Array(other.title.utf16) && Array(body.utf16)==Array(other.body.utf16) && folderId == other.folderId &&
-        artworkIndex == other.artworkIndex && tags == other.tags && pinned == other.pinned &&
+        artworkIndex == other.artworkIndex && themeIndex==other.themeIndex && paperColor==other.paperColor && penColor==other.penColor && tags == other.tags && pinned == other.pinned &&
         favorite == other.favorite && archived == other.archived && attachments == other.attachments && kind == other.kind &&
         richVersion==other.richVersion && richRuns==other.richRuns &&
         legacyTextSource.map({Array($0.utf16)})==other.legacyTextSource.map({Array($0.utf16)})
@@ -618,7 +748,7 @@ struct EditorHistory {
     }
 }
 
-struct EditorDraftStore {
+struct EditorDraftStore: Sendable {
     let url: URL
     private struct Document: Codable { let version: Int; let draft: EditorDraft }
     func read() throws -> EditorDraft? {
@@ -627,31 +757,37 @@ struct EditorDraftStore {
         do { bytes = try Data(contentsOf: url) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
         let document = try JSONDecoder().decode(Document.self, from: bytes)
-        guard [1,2].contains(document.version), document.draft.validStructure else { throw NotesError.invalidDocument }
+        guard [1,2,3].contains(document.version), document.draft.validStructure else { throw NotesError.invalidDocument }
         return document.draft
     }
     func save(_ draft: EditorDraft, expected: EditorDraft?) throws {
+        try NotesPersistence.transaction {
         guard draft.validStructure else { throw NotesError.invalidMetadata }
         guard try read() == expected else { throw NotesError.changedOnDisk }
-        let bytes = try JSONEncoder().encode(Document(version: 2, draft: draft))
+        let bytes = try JSONEncoder().encode(Document(version: 3, draft: draft))
+        let verified=try JSONDecoder().decode(Document.self,from:bytes)
+        guard verified.version==3,verified.draft.validStructure,verified.draft==draft else{throw NotesError.invalidDocument}
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         #if os(iOS)
         try bytes.write(to: url, options: [.atomic, .completeFileProtection])
         #else
         try bytes.write(to: url, options: [.atomic])
         #endif
+        }
     }
     func discard(expected: EditorDraft?) throws {
-        guard try read() == expected else { throw NotesError.changedOnDisk }
-        if expected != nil { try FileManager.default.removeItem(at: url) }
+        try NotesPersistence.transaction {
+            guard try read() == expected else { throw NotesError.changedOnDisk }
+            if expected != nil { try FileManager.default.removeItem(at: url) }
+        }
     }
 }
 
 /// Recovery is scoped to an explicitly requested external media handoff.
 /// It is not an autosave or committed note, and does not assert a recovered
 /// attachment: the system callback may be lost when iOS terminates the app.
-enum EditorMediaHandoff: String, Codable, Equatable { case file, image, scan }
-struct EditorMediaCheckpoint: Codable, Equatable, Identifiable {
+enum EditorMediaHandoff: String, Codable, Equatable, Sendable { case file, image, scan }
+struct EditorMediaCheckpoint: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
     let kind: EditorMediaHandoff
     let draft: EditorDraft
@@ -662,12 +798,12 @@ struct EditorMediaCheckpoint: Codable, Equatable, Identifiable {
     var isValid:Bool {draft.validStructure && (previousSavedDraft?.validStructure ?? true)}
 }
 
-struct EditorMediaCheckpointStore {
+struct EditorMediaCheckpointStore: Sendable {
     let url:URL
     private struct Document:Codable {let version:Int;let checkpoint:EditorMediaCheckpoint}
     private func decode(_ bytes:Data)throws->EditorMediaCheckpoint {
         let document=try JSONDecoder().decode(Document.self,from:bytes)
-        guard document.version==1,document.checkpoint.isValid else{throw NotesError.invalidDocument}
+        guard [1,2].contains(document.version),document.checkpoint.isValid else{throw NotesError.invalidDocument}
         return document.checkpoint
     }
     func read()throws->EditorMediaCheckpoint? {
@@ -678,9 +814,10 @@ struct EditorMediaCheckpointStore {
         return try decode(bytes)
     }
     func save(_ checkpoint:EditorMediaCheckpoint,expected:EditorMediaCheckpoint?)throws {
+        try NotesPersistence.transaction {
         guard checkpoint.isValid else{throw NotesError.invalidMetadata}
         guard try read()==expected else{throw NotesError.changedOnDisk}
-        let bytes=try JSONEncoder().encode(Document(version:1,checkpoint:checkpoint))
+        let bytes=try JSONEncoder().encode(Document(version:2,checkpoint:checkpoint))
         guard try decode(bytes)==checkpoint else{throw NotesError.invalidDocument}
         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
         #if os(iOS)
@@ -688,9 +825,12 @@ struct EditorMediaCheckpointStore {
         #else
         try bytes.write(to:url,options:[.atomic])
         #endif
+        }
     }
     func discard(expected:EditorMediaCheckpoint)throws {
-        guard try read()==expected else{throw NotesError.changedOnDisk}
-        try FileManager.default.removeItem(at:url)
+        try NotesPersistence.transaction {
+            guard try read()==expected else{throw NotesError.changedOnDisk}
+            try FileManager.default.removeItem(at:url)
+        }
     }
 }

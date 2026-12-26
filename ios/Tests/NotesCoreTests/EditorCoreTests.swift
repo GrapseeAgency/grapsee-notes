@@ -107,12 +107,12 @@ final class EditorCoreTests: XCTestCase {
         try book.reload()
         let old=try XCTUnwrap(book.notes.first), fallback=old.resolvedArtworkIndex
         XCTAssertEqual(old.kind,.note);XCTAssertNil(old.artworkIndex);XCTAssertTrue((0...7).contains(fallback))
-        for selection in [8,9] {
+        for selection in [8,9,10,19] {
             _=try book.save(id:id,title:"Different name",body:"Text",artworkIndex:selection,assignArtwork:true)
             XCTAssertEqual(try store.snapshot().notes.first?.resolvedArtworkIndex,selection)
         }
         let bytes=try Data(contentsOf:store.url)
-        XCTAssertThrowsError(try book.save(id:id,title:"Invalid",body:"Text",artworkIndex:10,assignArtwork:true))
+        XCTAssertThrowsError(try book.save(id:id,title:"Invalid",body:"Text",artworkIndex:20,assignArtwork:true))
         XCTAssertEqual(try Data(contentsOf:store.url),bytes)
         let reset=try book.save(id:id,title:"Clouds",body:"mountain",artworkIndex:nil,assignArtwork:true)
         XCTAssertEqual(reset.resolvedArtworkIndex,fallback)

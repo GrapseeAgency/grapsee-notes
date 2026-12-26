@@ -203,19 +203,21 @@ struct EditorHost: View {
     let folders: [NoteFolder]
     let tags: [NoteTag]
     let onReload: () -> Void
-    let onCommit: (EditorDraft) throws -> Void
-    let onSaveDraft: (EditorDraft,EditorDraft?) throws -> Void
-    let onDiscardDraft: (EditorDraft?) throws -> Void
+    let onCommit: (EditorDraft) async throws -> Void
+    let onSaveDraft: (EditorDraft,EditorDraft?) async throws -> Void
+    let onDiscardDraft: (EditorDraft?) async throws -> Void
     let onCheckpoint:(EditorMediaCheckpoint,EditorMediaCheckpoint?) throws -> Void
     let onClearCheckpoint:(EditorMediaCheckpoint) throws -> Void
+    let onClearCheckpointAsync:(EditorMediaCheckpoint) async throws -> Void
     let onCleanupWarning:(String)->Void
-    let onDelete: (EditorDraft) throws -> Void
+    let onDelete: (EditorDraft) async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
     @State private var history: EditorHistory
     @StateObject private var voice = EditorVoiceRecorder()
     @State private var finishing = false
+    @State private var finishingLabel="Saving…"
     @State private var confirmation: Confirmation?
     @State private var errorText = ""
     @State private var fileRequest: EditorFileRequest?
@@ -230,23 +232,24 @@ struct EditorHost: View {
     @State private var previewDirectory: URL?
     @State private var active = true
     @State private var mediaCheckpoint:EditorMediaCheckpoint?
-    private enum Confirmation { case discard, delete, error, mediaError }
+    private enum Confirmation { case discard, delete, error, mediaError, validation }
 
     init(initial: EditorDraft, previousSavedDraft: EditorDraft?, previousMediaCheckpoint:EditorMediaCheckpoint?, folders: [NoteFolder], tags: [NoteTag],
-         onReload: @escaping () -> Void, onCommit: @escaping (EditorDraft)throws->Void,
-         onSaveDraft: @escaping (EditorDraft,EditorDraft?)throws->Void, onDiscardDraft: @escaping (EditorDraft?)throws->Void,
+         onReload: @escaping () -> Void, onCommit: @escaping (EditorDraft)async throws->Void,
+         onSaveDraft: @escaping (EditorDraft,EditorDraft?)async throws->Void, onDiscardDraft: @escaping (EditorDraft?)async throws->Void,
          onCheckpoint:@escaping (EditorMediaCheckpoint,EditorMediaCheckpoint?)throws->Void,
-         onClearCheckpoint:@escaping (EditorMediaCheckpoint)throws->Void,onCleanupWarning:@escaping (String)->Void,
-         onDelete: @escaping (EditorDraft)throws->Void) {
+         onClearCheckpoint:@escaping (EditorMediaCheckpoint)throws->Void,
+         onClearCheckpointAsync:@escaping (EditorMediaCheckpoint)async throws->Void,onCleanupWarning:@escaping (String)->Void,
+         onDelete: @escaping (EditorDraft)async throws->Void) {
         var working=initial;working.promoteLegacy()
         self.initial=working;self.previousSavedDraft=previousSavedDraft;self.previousMediaCheckpoint=previousMediaCheckpoint;self.folders=folders;self.tags=tags
         self.onReload=onReload;self.onCommit=onCommit;self.onSaveDraft=onSaveDraft;self.onDiscardDraft=onDiscardDraft;self.onDelete=onDelete
-        self.onCheckpoint=onCheckpoint;self.onClearCheckpoint=onClearCheckpoint;self.onCleanupWarning=onCleanupWarning
+        self.onCheckpoint=onCheckpoint;self.onClearCheckpoint=onClearCheckpoint;self.onClearCheckpointAsync=onClearCheckpointAsync;self.onCleanupWarning=onCleanupWarning
         _history=State(initialValue:EditorHistory(working))
         _mediaCheckpoint=State(initialValue:previousMediaCheckpoint)
     }
     private var draft: Binding<EditorDraft> {
-        Binding(get: { history.current }, set: { history.replace($0) })
+        Binding(get: { history.current }, set: { if !finishing {history.replace($0)} })
     }
     private var dirty: Bool { !history.current.sameContent(initial) }
     private var mediaBusy: Bool { readingFile || voice.recording || voice.preparing || showScanner || activeScannerID != nil || activeFileID != nil || filePresentationPending }
@@ -256,7 +259,7 @@ struct EditorHost: View {
         ReferenceNoteEditor(draft: draft, folders: folders, tags: tags,
             onSave: save, onSaveDraft: saveDraft, onCancel: cancel, onDelete: { confirmation = .delete },
             onAttach: { openFiles(imageOnly:false) }, onImage: { openFiles(imageOnly:true) },
-            onScan: scan, onVoice: record, recording: voice.recording, mediaBusy:mediaBusy,
+            onScan: scan, onVoice: record, recording: voice.recording, mediaBusy:mediaBusy,saving:finishing,
             onRemoveAttachment: { id in change { $0.attachments.removeAll { $0.id == id } } },
             onViewAttachment: preview, onUndo: { history.undo() }, onRedo: { history.redo() },
             canUndo: history.canUndo, canRedo: history.canRedo,
@@ -284,17 +287,20 @@ struct EditorHost: View {
                 case .delete:
                     NotesDecisionCard(title:"Delete this note?",message:"Only the saved local note and its app-private copies will be removed.",
                         confirm:"Delete note",cancel:"Keep editing",destructive:true,
-                        action: { finish { try onDelete(history.current);clearExplicitDraftAfterCommit() } },dismiss:{ confirmation=nil })
+                        action: { finish("Deleting note…") { try await onDelete(history.current);await clearExplicitDraftAfterCommit() } },dismiss:{ confirmation=nil })
                 case .error:
                     NotesDecisionCard(title:"Editor unavailable",message:errorText,confirm:"Reload notebook",cancel:"Keep editing",
                         alternative:history.current.isExisting && history.current.validContent ? "Save text as new note" : nil,
                         alternativeAction:saveCopy,action:{onReload();confirmation=nil},dismiss:{confirmation=nil})
+                case .validation:
+                    NotesDecisionCard(title:"Nothing to save",message:"Add a title, text, checklist task or attachment before saving the note.",confirm:"OK",
+                        action:{confirmation=nil},dismiss:{confirmation=nil})
                 case .mediaError:
                     NotesDecisionCard(title:"Media unavailable",message:errorText,confirm:"OK",
                         action:{confirmation=nil},dismiss:{confirmation=nil})
                 case nil:
-                    if readingFile || voice.preparing {
-                        VStack { ProgressView(readingFile ? "Importing attachment…" : "Preparing microphone…").padding(12).background(p.surface,in:Capsule()); Spacer() }
+                    if finishing || readingFile || voice.preparing {
+                        VStack { ProgressView(finishing ? finishingLabel : readingFile ? "Importing attachment…" : "Preparing microphone…").padding(12).background(p.surface,in:Capsule()); Spacer() }
                             .padding(.top,20).allowsHitTesting(false)
                     }
                 }
@@ -355,26 +361,36 @@ struct EditorHost: View {
         errorText=(error as? LocalizedError)?.errorDescription ?? "The selected media could not be attached."
         confirmation = .mediaError
     }
-    private func finish(_ action: () throws -> Void) {
+    private func finish(_ label:String="Saving…",_ action:@escaping ()async throws->Void) {
         guard !finishing else { return }
         guard !mediaBusy else { failMedia(EditorMediaError.unavailable); return }
-        finishing=true
-        do { try action();clearCheckpointAfterSuccess();confirmation=nil;dismiss() }
-        catch { finishing=false;fail(error) }
-    }
-    private func save() {
-        guard history.current.validContent else { return }
-        finish {
-            try onCommit(history.current)
-            clearExplicitDraftAfterCommit()
+        finishingLabel=label;finishing=true;confirmation=nil
+        Task { @MainActor in
+            do {
+                try await action()
+                await clearCheckpointAfterSuccess()
+                confirmation=nil;dismiss()
+            } catch {finishing=false;fail(error)}
         }
     }
-    private func saveDraft() { finish { try onSaveDraft(history.current,previousSavedDraft) } }
+    private func save() {
+        guard !finishing else{return}
+        guard history.current.validContent else {confirmation = .validation;return}
+        let edited=history.current
+        finish("Saving note…") {
+            try await onCommit(edited)
+            await clearExplicitDraftAfterCommit()
+        }
+    }
+    private func saveDraft() {
+        let edited=history.current
+        finish("Saving draft…") {try await onSaveDraft(edited,previousSavedDraft)}
+    }
     private func saveCopy() {
         onReload()
         var copy=EditorDraft(note:nil,folderId:history.current.folderId,kind:history.current.kind)
         let current=history.current
-        copy.title=current.title;copy.body=current.body;copy.artworkIndex=current.artworkIndex
+        copy.title=current.title;copy.body=current.body;copy.artworkIndex=current.artworkIndex;copy.themeIndex=current.themeIndex;copy.paperColor=current.paperColor;copy.penColor=current.penColor
         copy.richVersion=current.richVersion;copy.richRuns=current.richRuns;copy.typingStyles=current.typingStyles;copy.legacyTextSource=current.effectiveLegacySource
         copy.tags=current.tags;copy.pinned=current.pinned;copy.favorite=current.favorite;copy.archived=current.archived;copy.attachments=current.attachments
         history=EditorHistory(copy);save()
@@ -388,9 +404,9 @@ struct EditorHost: View {
     private func discard() {
         voice.cancel(); activeFileID=nil;activeFileCheckpointID=nil;filePresentationPending=false
         readingFile=false;fileRequest=nil;activeScannerID=nil;scannerResultHandled=false;showScanner=false
-        finish {
-            try clearCheckpointStrict()
-            if let previousSavedDraft {try onDiscardDraft(previousSavedDraft)}
+        finish("Discarding draft…") {
+            try await clearCheckpointStrictAsync()
+            if let previousSavedDraft {try await onDiscardDraft(previousSavedDraft)}
         }
     }
     private func beginMediaHandoff(_ kind:EditorMediaHandoff)->Bool {
@@ -418,13 +434,18 @@ struct EditorHost: View {
             confirmation = .mediaError
         }
     }
-    private func clearCheckpointAfterSuccess() {
-        do {try clearCheckpointStrict()}
+    private func clearCheckpointStrictAsync()async throws {
+        guard let checkpoint=mediaCheckpoint else{return}
+        try await onClearCheckpointAsync(checkpoint)
+        mediaCheckpoint=nil
+    }
+    private func clearCheckpointAfterSuccess()async {
+        do {try await clearCheckpointStrictAsync()}
         catch {onCleanupWarning("Your requested change succeeded, but an interrupted-media recovery copy remains. It has not overwritten your saved content.")}
     }
-    private func clearExplicitDraftAfterCommit() {
+    private func clearExplicitDraftAfterCommit()async {
         guard let previousSavedDraft else{return}
-        do {try onDiscardDraft(previousSavedDraft)}
+        do {try await onDiscardDraft(previousSavedDraft)}
         catch {onCleanupWarning("Your requested change succeeded, but a saved draft could not be cleared safely. A newer draft has not been deleted.")}
     }
 

@@ -425,6 +425,59 @@ private struct NotesSingleLineField:UIViewRepresentable{
         return CGSize(width:width,height:max(44,ceil(font.lineHeight*1.2)+4))
     }
 }
+enum NotesPersonalizationUI {
+    typealias Colors=(background:Color,ink:Color,muted:Color,accent:Color,pen:Color)
+    private final class CachedColors:NSObject{
+        let value:Colors
+        init(_ value:Colors){self.value=value}
+    }
+    // The same theme is read by the header, every writing row, canvas,
+    // controls, and caret on each update. Cache only non-sensitive palette
+    // inputs, with a strict bound even while dragging a custom ColorPicker.
+    private static let paletteCache:NSCache<NSString,CachedColors>={
+        let cache=NSCache<NSString,CachedColors>();cache.countLimit=96;return cache
+    }()
+    static func hex(_ color:Color)->String {
+        var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=0
+        UIColor(color).getRed(&r,green:&g,blue:&b,alpha:&a)
+        return String(format:"#%02X%02X%02X",Int((r*255).rounded()),Int((g*255).rounded()),Int((b*255).rounded()))
+    }
+    private static func luminance(_ color:Color)->Double{
+        var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=0
+        UIColor(color).getRed(&r,green:&g,blue:&b,alpha:&a)
+        func channel(_ value:CGFloat)->Double{let x=Double(value);return x<=0.04045 ? x/12.92:pow((x+0.055)/1.055,2.4)}
+        return 0.2126*channel(r)+0.7152*channel(g)+0.0722*channel(b)
+    }
+    static func contrast(_ first:Color,_ second:Color)->Double {
+        let a=luminance(first),b=luminance(second)
+        return (max(a,b)+0.05)/(min(a,b)+0.05)
+    }
+    static func colors(_ index:Int?,dark:Bool,paper:String?=nil,pen:String?=nil)->Colors? {
+        guard index != nil || paper != nil || pen != nil else{return nil}
+        let key="\(dark ? 1:0)|\(index.map(String.init) ?? "-")|\(paper ?? "-")|\(pen ?? "-")" as NSString
+        if let cached=paletteCache.object(forKey:key){return cached.value}
+        let theme=index.flatMap{index in noteThemes.first(where:{$0.index==index})}
+        guard theme != nil || paper != nil || pen != nil else{return nil}
+        let palette=theme.map{dark ? $0.dark:$0.light}
+        func color(_ hex:String?,fallback:String)->Color{
+            Color(uiColor:NotesRichDisplay.color(hex ?? fallback) ?? UIColor.label)
+        }
+        let background=color(paper ?? palette?.background,fallback:dark ? "#121B17":"#F9EED9")
+        let baseInk=color(palette?.ink,fallback:dark ? "#F6E7CD":"#2B1D11")
+        let readable:Color=contrast(.white,background)>contrast(.black,background) ? .white:.black
+        // An intentional document pen is independent of readable controls.
+        let ink=contrast(baseInk,background)>=4.5 ? baseInk:readable
+        let documentPen=pen.map{color($0,fallback:dark ? "#F6E7CD":"#2B1D11")} ?? ink
+        let baseMuted=color(palette?.muted,fallback:dark ? "#B3A68E":"#71644E")
+        let muted=contrast(baseMuted,background)>=4.5 ? baseMuted:readable
+        let baseAccent=color(palette?.accent,fallback:dark ? "#E4C47C":"#96732E")
+        let accent=contrast(baseAccent,background)>=4.5 ? baseAccent:readable
+        let resolved:Colors=(background,ink,muted,accent,documentPen)
+        paletteCache.setObject(CachedColors(resolved),forKey:key)
+        return resolved
+    }
+}
+
 enum NotesRichDisplay {
     static func color(_ hex:String)->UIColor?{
         guard hex.count==7,hex.first=="#",let n=UInt32(hex.dropFirst(),radix:16) else{return nil}
@@ -444,44 +497,57 @@ enum NotesRichDisplay {
         let len=text.utf16.count,result=NSMutableAttributedString(string:text,attributes:[.font:font,.foregroundColor:ink])
         guard len>0 else{return result}
         var cuts=Set([0,len]),starts:[Int:[RichRun]]=[:],ends:[Int:[RichRun]]=[:]
+        // Core stores lead-word on the actual first Unicode word range,
+        // not a paragraph-wide attribute or manufactured text.
         for run in runs where run.start>=0 && run.end<=len && run.start<run.end {
             cuts.insert(run.start);cuts.insert(run.end);starts[run.start,default:[]].append(run);ends[run.end,default:[]].append(run)
         }
         let sorted=cuts.sorted()
+        // All segments share the same dynamic-type multiplier and link ink.
+        // Don't allocate the metric provider or resolve the same UIColor for
+        // every span in a long formatted document.
+        let metrics=UIFontMetrics(forTextStyle:.body)
+        var resolvedLinkInk:UIColor?
+        func documentLinkInk()->UIColor {
+            if let cached=resolvedLinkInk{return cached}
+            let value=linkInk(ink);resolvedLinkInk=value;return value
+        }
         var v:[String:String]=[:]
         for (start,end) in zip(sorted,sorted.dropFirst()){
             for run in ends[start] ?? [] {v.removeValue(forKey:run.key)}
             for run in starts[start] ?? [] {v[run.key]=run.value}
-            let size:CGFloat
+            let nominalSize:CGFloat
             if let explicit=Int(v["size"] ?? ""),(12...40).contains(explicit) {
                 // Persist the nominal point size; accessibility scales only
                 // rendering and explicit size overrides the heading default.
-                size=UIFontMetrics(forTextStyle:.body).scaledValue(for:CGFloat(explicit))
+                nominalSize=metrics.scaledValue(for:CGFloat(explicit))
             } else if let h=Int(v["heading"] ?? ""),(1...6).contains(h) {
-                size=font.pointSize*CGFloat(1.75-Double(h)*0.1)
-            } else {size=font.pointSize}
+                nominalSize=font.pointSize*CGFloat(1.75-Double(h)*0.1)
+            } else {nominalSize=font.pointSize}
+            let lead=v["lead-word"]=="true"
+            let size=lead ? max(nominalSize,font.pointSize*1.55):nominalSize
             var base:UIFont
             switch v["font"] {case "sans":base = .systemFont(ofSize:size);case "serif":base = UIFont(name:"TimesNewRomanPSMT",size:size) ?? UIFont(descriptor:font.fontDescriptor,size:size);case "mono":base = .monospacedSystemFont(ofSize:size,weight:.regular);case "cursive":base = UIFont(name:"SnellRoundhand",size:size) ?? .italicSystemFont(ofSize:size);default:base = v["code"]=="true" ? .monospacedSystemFont(ofSize:size,weight:.regular):UIFont(descriptor:font.fontDescriptor,size:size)}
+            if lead{base=UIFont(name:"Georgia-Bold",size:size) ?? .boldSystemFont(ofSize:size)}
             if v["code"]=="true" || v["code-block"]=="true"{base = .monospacedSystemFont(ofSize:size,weight:.regular)}
             var traits=base.fontDescriptor.symbolicTraits
-            if v["bold"]=="true" || v["heading"] != nil {traits.insert(.traitBold)};if v["italic"]=="true"{traits.insert(.traitItalic)}
+            if lead || v["bold"]=="true" || v["heading"] != nil {traits.insert(.traitBold)};if v["italic"]=="true"{traits.insert(.traitItalic)}
             if let d=base.fontDescriptor.withSymbolicTraits(traits){base=UIFont(descriptor:d,size:size)}
             var a:[NSAttributedString.Key:Any]=[.font:base,.foregroundColor:v["color"].flatMap(color) ?? ink]
             if v["underline"]=="true"{a[.underlineStyle]=NSUnderlineStyle.single.rawValue}
             if struck || v["strike"]=="true"{a[.strikethroughStyle]=NSUnderlineStyle.single.rawValue}
             if let c=v["highlight"].flatMap(color){a[.backgroundColor]=c}
-            if let link=v["link"],let url=URL(string:link){a[.link]=url;a[.underlineStyle]=NSUnderlineStyle.single.rawValue;if v["color"]==nil{a[.foregroundColor]=linkInk(ink)}}
+            if let link=v["link"],let url=URL(string:link){a[.link]=url;a[.underlineStyle]=NSUnderlineStyle.single.rawValue;if v["color"]==nil{a[.foregroundColor]=documentLinkInk()}}
             if v["code"]=="true" && a[.backgroundColor]==nil{a[.backgroundColor]=UIColor.secondarySystemFill}
             let p=NSMutableParagraphStyle();p.lineSpacing=3
             switch v["align"]{case "center":p.alignment = .center;case "right":p.alignment = .right;case "justify":p.alignment = .justified;default:p.alignment = .left}
-            let metrics=UIFontMetrics(forTextStyle:.body)
             let level=max(0,min(4,Int(v["indent"] ?? "") ?? 0))
             a[.notesIndentLevel]=NSNumber(value:level)
             // Preserve four real levels while not narrowing accessibility text
             // to an unusable column on narrow handsets.
             var leading=CGFloat(level)*min(24,metrics.scaledValue(for:18))
             if v["callout"]=="true"{
-                a[.notesCallout]=linkInk(ink);a[.notesCalloutX]=NSNumber(value:Double(leading))
+                a[.notesCallout]=documentLinkInk();a[.notesCalloutX]=NSNumber(value:Double(leading))
                 leading+=min(42,metrics.scaledValue(for:34));p.tailIndent = -9
                 p.paragraphSpacingBefore=5;p.paragraphSpacing=5
             }
@@ -528,7 +594,7 @@ private struct WritingCommand:Identifiable{
         text.folding(options:[.caseInsensitive,.diacriticInsensitive],locale:Locale.current).lowercased()
     }
     private static func category(id:String,key:String?,group:String)->String{
-        if ["heading","list","quote","callout","code-block","clear"].contains(key ?? "") || ["editor-checklist","checklist-toolbar-add","checklist-description"].contains(id){return "Basic blocks"}
+        if ["heading","lead-word","list","quote","callout","code-block","clear"].contains(key ?? "") || ["editor-checklist","checklist-toolbar-add","checklist-description"].contains(id){return "Basic blocks"}
         switch key{
         case "align","indent":return "Paragraph layout"
         case "font":return "Typefaces"
@@ -540,6 +606,7 @@ private struct WritingCommand:Identifiable{
     }
     private static func aliases(id:String,key:String?,value:String?)->String{
         if key=="heading"{return "h"+(value ?? "")+" header section title"}
+        if key=="lead-word"{return "first word lead word drop cap opening typography"}
         if key=="font"{return "font family typeface typography"}
         if key=="size"{return "font size text size point "+(value ?? "")}
         if key=="color"{return "ink foreground text colour font color palette"}
@@ -809,6 +876,79 @@ private struct EditorTextSurface:UIViewRepresentable {
     }
 }
 
+private struct EditorSceneView:View,Equatable {
+    let dark:Bool
+    let prefix:String
+    let quietDesk:Bool
+    let backdrop:Color
+    let reduceMotion:Bool
+    var body:some View {
+        Canvas {context,size in
+            guard size.width>0,size.height>0 else{return}
+            let art=context.resolve(Image(prefix+"editor_scene"))
+            let fit=min(size.width/934,size.height/1684)
+            let deskStart:CGFloat=dark ? 1028:1090
+            let src:[CGFloat]=[0,350,deskStart,1345,1684]
+            // Keep leaves and desk contiguous at any mobile ratio. Only the
+            // uninterrupted blank writing surface receives surplus height.
+            let dst:[CGFloat]=[0,350*fit,max(350*fit,size.height-(1684-deskStart)*fit),size.height-339*fit,size.height]
+            for i in 0..<4 {
+                let h=dst[i+1]-dst[i]
+                guard h>0 else{continue}
+                var layer=context
+                layer.clip(to:Path(CGRect(x:0,y:dst[i],width:size.width,height:h)),style:FillStyle(antialiased:false))
+                let sy=h/(src[i+1]-src[i])
+                layer.draw(art,in:CGRect(x:0,y:dst[i]-src[i]*sy,width:size.width,height:1684*sy))
+            }
+        }.overlay{
+            GeometryReader{scene in
+                let fit=min(scene.size.width/934,scene.size.height/1684)
+                let start:CGFloat=dark ? 1028:1090
+                let top=max(350*fit,scene.size.height-(1684-start)*fit)
+                let bottom=scene.size.height-339*fit
+                let gradient=Gradient(stops:[.init(color:backdrop.opacity(0),location:0),.init(color:backdrop.opacity(0.94),location:0.20),.init(color:backdrop.opacity(0.94),location:0.79),.init(color:backdrop.opacity(0),location:1)])
+                LinearGradient(gradient:gradient,startPoint:.top,endPoint:.bottom)
+                    .frame(height:max(0,bottom-top)).offset(y:top).opacity(quietDesk ? 1:0)
+                    .animation(reduceMotion ? nil:.easeInOut(duration:0.24),value:quietDesk)
+            }
+        }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+private final class EditorViewBlockProjection:ObservableObject {
+    struct Snapshot {
+        let blocks:[EditorBlock]
+        let byID:[Int:EditorBlock]
+        let tasks:[EditorTask]
+    }
+    private var body:String?
+    private var kind:NoteKind?
+    private var version:Int?
+    private var current:Snapshot?
+    private var currentRuns:[RichRun]?
+    private var runProjection:[NSRange:[RichRun]]=[:]
+    func snapshot(_ draft:EditorDraft)->Snapshot{
+        // String's canonical equality is insufficient for UTF-16 offsets:
+        // compare exact bytes and include the rich legacy-escape version.
+        if let current,let body,kind==draft.kind,version==draft.richVersion,
+           body.utf8.elementsEqual(draft.body.utf8){return current}
+        let blocks=draft.blocks
+        let tasks=blocks.compactMap{block in block.checked.map{EditorTask(id:block.id,text:block.text,checked:$0)}}
+        let snapshot=Snapshot(blocks:blocks,byID:Dictionary(uniqueKeysWithValues:blocks.map{($0.id,$0)}),tasks:tasks)
+        body=draft.body;kind=draft.kind;version=draft.richVersion;current=snapshot
+        return snapshot
+    }
+    func projected(_ runs:[RichRun],onto range:NSRange)->[RichRun]{
+        if currentRuns != runs{currentRuns=runs;runProjection.removeAll(keepingCapacity:true)}
+        guard !runs.isEmpty else{return []}
+        if let cached=runProjection[range]{return cached}
+        let result=NotesRichDisplay.project(runs,onto:range)
+        if runProjection.count>=96{runProjection.removeAll(keepingCapacity:true)}
+        runProjection[range]=result
+        return result
+    }
+}
+
 struct ReferenceNoteEditor: View {
     @Binding var draft:EditorDraft
     let folders:[NoteFolder]
@@ -823,6 +963,7 @@ struct ReferenceNoteEditor: View {
     let onVoice:()->Void
     let recording:Bool
     let mediaBusy:Bool
+    let saving:Bool
     let onRemoveAttachment:(String)->Void
     let onViewAttachment:(NoteAttachment)->Void
     let onUndo:()->Void
@@ -840,7 +981,15 @@ struct ReferenceNoteEditor: View {
     @Environment(\.dynamicTypeSize) private var dynamicType
     @ScaledMetric(relativeTo:.body) private var typeScale:CGFloat=1
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var blockProjection=EditorViewBlockProjection()
     @State private var sheet:Sheet?
+    @State private var stagedArtwork:Int?
+    @State private var stagedTheme:Int?
+    @State private var stagedPaper:String?
+    @State private var stagedPen:String?
+    @State private var stagedTemplate:NoteTemplate?
+    @State private var confirmTemplate=false
+    @State private var templateMessage=""
     private struct WritingTarget{
         let body:String,selection:NSRange,field:String
         let typing:[String:String],token:NSRange?,source:String?,unsupported:Bool
@@ -875,21 +1024,25 @@ struct ReferenceNoteEditor: View {
     @State private var unsupportedSelection=false
     @State private var titleFocused=false
     @State private var taskFocused=false
-    private enum Sheet:String,Identifiable {case tags,artwork
+    private enum Sheet:String,Identifiable {case tags,artwork,themes,templates
         var id:String{rawValue}
     }
     private var checklist:Bool{draft.kind == .checklist}
+    private var projectedBlocks:EditorViewBlockProjection.Snapshot {blockProjection.snapshot(draft)}
+    private func currentBlock(_ id:Int)->EditorBlock?{projectedBlocks.byID[id]}
     private var dark:Bool{scheme == .dark}
     private var prefix:String{dark ? "dark_":"light_"}
     private func rgb(_ v:Int)->Color{Color(red:Double((v>>16)&255)/255,green:Double((v>>8)&255)/255,blue:Double(v&255)/255)}
-    private var ink:Color {dark ? rgb(0xf6e7cd):rgb(0x2b1d11)}
-    private var tertiary:Color {dark ? rgb(0xb3a68e):rgb(0x71644e)}
-    private var gold:Color {dark ? rgb(0xe4c47c):rgb(0x96732e)}
-    private var caretInk:UIColor{UIColor(rgb(dark ? 0xccae68:0x8c6d36))}
-    private var surface:Color {dark ? rgb(checklist ? 0x201f1e:0x202b25):rgb(0xfdf1dd)}
-    private var backdrop:Color {checklist ? (dark ? rgb(0x111111):rgb(0xfbf5ed)) : (dark ? rgb(0x121b17):rgb(0xf9eed9))}
+    private var customColors:NotesPersonalizationUI.Colors? {NotesPersonalizationUI.colors(draft.themeIndex,dark:dark,paper:draft.paperColor,pen:draft.penColor)}
+    private var ink:Color {customColors?.ink ?? (dark ? rgb(0xf6e7cd):rgb(0x2b1d11))}
+    private var documentPen:Color {customColors?.pen ?? ink}
+    private var tertiary:Color {customColors?.muted ?? (dark ? rgb(0xb3a68e):rgb(0x71644e))}
+    private var gold:Color {customColors?.accent ?? (dark ? rgb(0xe4c47c):rgb(0x96732e))}
+    private var caretInk:UIColor{UIColor(customColors?.accent ?? rgb(dark ? 0xccae68:0x8c6d36))}
+    private var surface:Color {customColors?.background ?? (dark ? rgb(checklist ? 0x201f1e:0x202b25):rgb(0xfdf1dd))}
+    private var backdrop:Color {((draft.themeIndex != nil || draft.paperColor != nil) ? customColors?.background:nil) ?? (checklist ? (dark ? rgb(0x111111):rgb(0xfbf5ed)) : (dark ? rgb(0x121b17):rgb(0xf9eed9)))}
     private var validURL:Bool{RichTextCore.canonicalValue(key:"link",value:linkText) != nil}
-    private var valid:Bool {draft.validContent && !mediaBusy}
+    private var valid:Bool {draft.validContent && !mediaBusy && !saving}
     private var folderName:String{folders.first{$0.id==draft.folderId}?.name ?? "Inbox"}
     private var date:String{draft.updatedAt.formatted(date:.abbreviated,time:.shortened)}
     private var scaleText:CGFloat{min(2.3,max(0.85,typeScale))}
@@ -907,8 +1060,8 @@ struct ReferenceNoteEditor: View {
     }
     private func plate(_ tile:EditorChrome.Tile,_ selected:Bool=false)->some View{
         Group {
-            if checklist {
-                Capsule().fill(selected ? rgb(dark ? 0x51492a:0x747a39):surface.opacity(dark ? 0.57 : 0.65))
+            if checklist || customColors != nil {
+                Capsule().fill(selected ? (customColors?.accent ?? rgb(dark ? 0x51492a:0x747a39)):surface.opacity(dark ? 0.57 : 0.65))
                     .overlay(Capsule().stroke(gold.opacity(selected ? 0.85:0.3),lineWidth:0.8))
             } else {
                 EditorChrome(prefix:prefix,tile:tile)
@@ -927,14 +1080,25 @@ struct ReferenceNoteEditor: View {
             let u=min(g.size.width,560)/934
             ZStack {
                 backdrop.ignoresSafeArea()
-                if !checklist {editorScene(quietDesk:needsQuietDesk(height:g.size.height,unit:u))}
+                if !checklist && draft.themeIndex==nil && draft.paperColor==nil {editorScene(quietDesk:needsQuietDesk(height:g.size.height,unit:u))}
                 VStack(spacing:0) {
                     Group{if checklist{checklistHeader(u)}else{noteHeader(u)}}
                         .padding(.horizontal,checklist ? 53*u:61*u).padding(.top,10*u).frame(maxWidth:560)
+                    if !draft.validContent && !saving {
+                        Text("Add a title, text or attachment to save.").font(.caption2).foregroundStyle(tertiary)
+                            .frame(maxWidth:560,alignment:.trailing).padding(.horizontal,24).padding(.top,4)
+                            .accessibilityIdentifier("editor-save-requirement")
+                    }
                     ScrollViewReader{proxy in
                     ScrollView {
                         VStack(alignment:.leading,spacing:21*u) {
                             titleField(u)
+                            if let cover=draft.artworkIndex,(0..<20).contains(cover){
+                                Image(prefix+"expand_thumb_"+String(cover)).resizable().scaledToFill()
+                                    .frame(height:170*u).frame(maxWidth:.infinity).clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius:12)).accessibilityLabel("Selected note cover")
+                                    .accessibilityIdentifier("editor-selected-cover")
+                            }
                             if checklist {checklistMetadata(u);checklistContent(u)}
                             else {
                                 noteMetadata(u)
@@ -969,8 +1133,10 @@ struct ReferenceNoteEditor: View {
                         writingControls(u)
                         Spacer(minLength:0)
                         if !checklist {
-                            Button{endEditing();onSaveDraft()}label:{txt("Save Draft",26,u,bold:true).padding(.horizontal,12*u).frame(minHeight:44)}.buttonStyle(.plain).disabled(mediaBusy).accessibilityIdentifier("editor-save-draft")
-                            saveButton(u,compact:true).frame(width:max(90,210*u))
+                            circle("tag",u,"Manage tags",id:"editor-tags"){endEditing();sheet = .tags}
+                            circle(draft.favorite ? "star.fill":"star",u,draft.favorite ? "Remove favorite":"Favorite",id:"editor-favorite"){draft.favorite.toggle()}
+                                .foregroundColor(draft.favorite ? gold:ink).accessibilityAddTraits(draft.favorite ? .isSelected:[])
+                            Button{endEditing();onSaveDraft()}label:{txt("Save Draft",26,u,bold:true).padding(.horizontal,12*u).frame(minHeight:44)}.buttonStyle(.plain).disabled(mediaBusy || saving).accessibilityIdentifier("editor-save-draft")
                         }
                     }.padding(.horizontal,33*u).padding(.bottom,12*u).frame(maxWidth:560)
                 }.foregroundStyle(ink)
@@ -980,7 +1146,9 @@ struct ReferenceNoteEditor: View {
             if let target=commandTarget,!sameBody(target){closeCommands(restore:false)}
             if let target=linkTarget,!sameBody(target){linkError="The document changed. Cancel and select the text again."}
         }
-        .sheet(item:$sheet) {item in if item == .tags {tagSheet} else {artworkSheet}}
+        .sheet(item:$sheet) {item in
+            switch item {case .tags:tagSheet;case .artwork:artworkSheet;case .themes:themeSheet;case .templates:templateSheet}
+        }
         .overlay {
             if showLink{
                 ZStack{
@@ -1028,35 +1196,7 @@ struct ReferenceNoteEditor: View {
         return focusedBody || titleFocused || commandFocused || commandOpen || showLink || measuredBodyHeight>room
     }
     private func editorScene(quietDesk:Bool)->some View {
-        Canvas {context,size in
-            guard size.width>0,size.height>0 else{return}
-            let art=context.resolve(Image(prefix+"editor_scene"))
-            let fit=min(size.width/934,size.height/1684)
-            let deskStart:CGFloat=dark ? 1028:1090
-            let src:[CGFloat]=[0,350,deskStart,1345,1684]
-            // Keep leaves and desk contiguous at any mobile ratio. Only the
-            // uninterrupted blank writing surface receives surplus height.
-            let dst:[CGFloat]=[0,350*fit,max(350*fit,size.height-(1684-deskStart)*fit),size.height-339*fit,size.height]
-            for i in 0..<4 {
-                let h=dst[i+1]-dst[i]
-                guard h>0 else{continue}
-                var layer=context
-                layer.clip(to:Path(CGRect(x:0,y:dst[i],width:size.width,height:h)),style:FillStyle(antialiased:false))
-                let sy=h/(src[i+1]-src[i])
-                layer.draw(art,in:CGRect(x:0,y:dst[i]-src[i]*sy,width:size.width,height:1684*sy))
-            }
-        }.overlay{
-            GeometryReader{scene in
-                let fit=min(scene.size.width/934,scene.size.height/1684)
-                let start:CGFloat=dark ? 1028:1090
-                let top=max(350*fit,scene.size.height-(1684-start)*fit)
-                let bottom=scene.size.height-339*fit
-                let gradient=Gradient(stops:[.init(color:backdrop.opacity(0),location:0),.init(color:backdrop.opacity(0.94),location:0.20),.init(color:backdrop.opacity(0.94),location:0.79),.init(color:backdrop.opacity(0),location:1)])
-                LinearGradient(gradient:gradient,startPoint:.top,endPoint:.bottom)
-                    .frame(height:max(0,bottom-top)).offset(y:top).opacity(quietDesk ? 1:0)
-                    .animation(reduceMotion ? nil:.easeInOut(duration:0.24),value:quietDesk)
-            }
-        }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+        EditorSceneView(dark:dark,prefix:prefix,quietDesk:quietDesk,backdrop:backdrop,reduceMotion:reduceMotion).equatable()
     }
     private func closeLink(restore:Bool,applied:Bool=false){
         if restore{suppressedSlashStart=linkTarget?.token?.location}
@@ -1075,9 +1215,7 @@ struct ReferenceNoteEditor: View {
             Image(prefix+"leaf").resizable().scaledToFit().frame(width:60*u,height:75*u).accessibilityHidden(true)
             txt("Grapsee Notes",32,u,bold:true).lineLimit(1).minimumScaleFactor(0.62)
             Spacer(minLength:0)
-            circle("tag",u,"Manage tags",id:"editor-tags"){endEditing();sheet = .tags}
-            circle(draft.favorite ? "star.fill":"star",u,draft.favorite ? "Remove favorite":"Favorite",id:"editor-favorite"){draft.favorite.toggle()}
-                .foregroundColor(draft.favorite ? gold:ink).accessibilityAddTraits(draft.favorite ? .isSelected:[])
+            saveButton(u,compact:true)
             moreMenu(u)
         }.padding(.horizontal,-16*u)
     }
@@ -1094,12 +1232,17 @@ struct ReferenceNoteEditor: View {
     }
     private func moreMenu(_ u:CGFloat)->some View {
         Menu {
-            Button {endEditing();onSaveDraft()} label:{Label("Save Draft",systemImage:"doc")}.disabled(mediaBusy)
+            Button {endEditing();onSaveDraft()} label:{Label("Save Draft",systemImage:"doc")}.disabled(mediaBusy || saving)
             Button {draft.pinned.toggle()} label:{Label(draft.pinned ? "Unpin":"Pin",systemImage:draft.pinned ? "pin.slash":"pin")}
             if checklist {Button {draft.favorite.toggle()} label:{Label(draft.favorite ? "Remove favorite":"Favorite",systemImage:"star")}}
             Button {endEditing();sheet = .tags} label:{Label("Tags",systemImage:"tag")}
             Menu("Folder") {folderChoices}
-            Button {endEditing();sheet = .artwork} label:{Label("Note artwork",systemImage:"photo")}
+            Button {endEditing();stagedArtwork=draft.artworkIndex;sheet = .artwork} label:{Label("Note artwork",systemImage:"photo")}
+                .accessibilityIdentifier("editor-cover-picker")
+            Button {endEditing();stagedTheme=draft.themeIndex;stagedPaper=draft.paperColor;stagedPen=draft.penColor;sheet = .themes} label:{Label("Note theme",systemImage:"paintpalette")}
+                .accessibilityIdentifier("editor-theme-picker")
+            Button {endEditing();stagedTemplate=nil;templateMessage="";confirmTemplate=false;sheet = .templates} label:{Label("Templates",systemImage:"doc.on.doc")}
+                .accessibilityIdentifier("editor-template-picker")
             if !checklist {Button {endEditing();onFormat(.checklist)} label:{Label("Edit as checklist",systemImage:"checklist")}}
             if draft.original != nil {
                 Button(role:.destructive){endEditing();onDelete()}label:{Label("Delete note",systemImage:"trash")}.disabled(mediaBusy)
@@ -1111,7 +1254,7 @@ struct ReferenceNoteEditor: View {
         let size=max(12,(checklist ? 55:60)*u)*scaleText
         let font=UIFont(name:"Georgia-Bold",size:size) ?? .boldSystemFont(ofSize:size)
         return NotesSingleLineField(text:$draft.title,focused:$titleFocused,placeholder:checklist ? "Untitled Checklist":"Untitled Note",
-            font:font,ink:UIColor(ink),placeholderInk:UIColor(tertiary),caretInk:caretInk,identifier:"note-title",label:"Note title",returnKey:.next,shrink:true,
+            font:font,ink:UIColor(documentPen),placeholderInk:UIColor(tertiary),caretInk:caretInk,identifier:"note-title",label:"Note title",returnKey:.next,shrink:true,
             onBegin:{if commandOpen{closeCommands(restore:false)}},
             onSubmit:{titleFocused=false;if checklist{taskFocused=true}else{lastWritingField="note-body";writingFocusRequest+=1}})
             .frame(height:max(44,ceil(font.lineHeight*1.2)+4)).padding(.top,29*u).padding(.horizontal,checklist ? 0:20*u)
@@ -1191,7 +1334,22 @@ struct ReferenceNoteEditor: View {
         return urls.first{RichTextCore.covers(draft.richRuns,key:"link",value:$0,range:selection)}
     }
     private func availableCommands(link:String?)->[WritingCommand]{
-        WritingCommands.all.filter{cmd in
+        var leadDraft=draft
+        if let target=commandTarget,sameBody(target){leadDraft.selection=target.selection}
+        // For slash commands test the actual paragraph after token removal;
+        // do not offer a first-word effect on an otherwise empty paragraph.
+        let canLead:Bool
+        if let token=slashRange{
+            let source=leadDraft.body as NSString
+            if token.location>=0,token.length>0,NSMaxRange(token)<=source.length {
+                let stripped=source.replacingCharacters(in:token,with:"")
+                let value=stripped as NSString
+                let paragraph=value.lineRange(for:NSRange(location:min(token.location,value.length),length:0))
+                canLead=RichTextCore.firstWordRange(body:stripped,within:paragraph) != nil
+            }else{canLead=false}
+        }else{canLead=leadDraft.leadWordRange() != nil}
+        return WritingCommands.all.filter{cmd in
+            if cmd.key=="lead-word" && !canLead{return false}
             if (cmd.id=="checklist-toolbar-add" || cmd.id=="checklist-description") && !checklist{return false}
             if !canInvokeMedia(cmd.id){return false}
             if cmd.id=="editor-remove-link" && (link==nil || (checklist && unsupportedSelection)){return false}
@@ -1205,7 +1363,16 @@ struct ReferenceNoteEditor: View {
         let q=WritingCommand.normalized(commandQuery.trimmingCharacters(in:.whitespacesAndNewlines))
             .trimmingCharacters(in:CharacterSet(charactersIn:"/"))
         if !q.isEmpty{
-            let ranked=available.compactMap{cmd in cmd.rank(q).map{(cmd,$0)}}.sorted{a,b in a.1==b.1 ? a.0.title.localizedStandardCompare(b.0.title) == .orderedAscending : a.1>b.1}
+            // Explicit tuple types and separate ranking/sort steps keep the
+            // native SDK compiler from timing out on chained generic closures.
+            var ranked:[(command:WritingCommand,score:Int)]=[]
+            for command in available {
+                if let score=command.rank(q){ranked.append((command:command,score:score))}
+            }
+            ranked.sort { left,right in
+                if left.score != right.score{return left.score>right.score}
+                return left.command.title.localizedStandardCompare(right.command.title) == ComparisonResult.orderedAscending
+            }
             var groups:[String]=[],buckets:[String:[WritingCommand]]=[:]
             for (command,_) in ranked{if buckets[command.category]==nil{groups.append(command.category)};buckets[command.category,default:[]].append(command)}
             return groups.map{WritingCommandSection(id:$0,commands:buckets[$0] ?? [])}
@@ -1228,8 +1395,12 @@ struct ReferenceNoteEditor: View {
         let target=commandTarget
         let selection=target.flatMap{sameBody($0) ? $0.selection:nil} ?? draft.selection
         let typing=target.flatMap{sameBody($0) ? $0.typing:nil} ?? draft.typingStyles
+        var targetDraft=draft;targetDraft.selection=selection
+        let leadSelected=targetDraft.leadWordRange().map {RichTextCore.covers(draft.richRuns,key:"lead-word",value:"true",range:$0)} ?? false
         if selection.length==0{
-            return RichTextCore.styles(at:selection.location,body:draft.body,runs:draft.richRuns).merging(typing){_,pending in pending}
+            var values=RichTextCore.styles(at:selection.location,body:draft.body,runs:draft.richRuns).merging(typing){_,pending in pending}
+            if leadSelected {values["lead-word"]="true"} else {values.removeValue(forKey:"lead-word")}
+            return values
         }
         let paragraph=RichTextCore.paragraphRange(selection,in:draft.body)
         var values:[String:Set<String>]=[:]
@@ -1242,6 +1413,7 @@ struct ReferenceNoteEditor: View {
             let range=RichTextCore.paragraphKeys.contains(key) ? paragraph:selection
             if let value=candidates.first(where:{RichTextCore.covers(draft.richRuns,key:key,value:$0,range:range)}){selected[key]=value}
         }
+        if leadSelected{selected["lead-word"]="true"}else{selected.removeValue(forKey:"lead-word")}
         return selected
     }
     @ViewBuilder private func commandPreview(_ cmd:WritingCommand)->some View{
@@ -1251,6 +1423,8 @@ struct ReferenceNoteEditor: View {
         case "italic":Text("Aa").font(.system(size:22)).italic()
         case "underline":Text("Aa").font(.system(size:21)).underline()
         case "strike":Text("Aa").font(.system(size:21)).strikethrough()
+        case "lead-word":
+            HStack(alignment:.firstTextBaseline,spacing:1){Text("First").font(.system(size:17,weight:.bold,design:.serif));Text("…").font(.system(size:10))}
         case "heading":
             let level=Int(value) ?? 1
             Text("H"+value).font(.system(size:max(13,26-CGFloat(level)*2),weight:.bold,design:.serif))
@@ -1373,7 +1547,7 @@ struct ReferenceNoteEditor: View {
     private func freezeWritingTarget(token:NSRange?=nil,source:String?=nil)->WritingTarget{
         var field=lastWritingField,selection=draft.selection
         if checklist{
-            let blocks=draft.blocks,caret=selection.location
+            let blocks=projectedBlocks.blocks,caret=selection.location
             let chosen=blocks.first(where:{$0.textRange.location<=caret && caret<=NSMaxRange($0.textRange)}) ??
                 blocks.first(where:{block in (block.checked==nil ? proseIdentifier(block.id,in:blocks):"checklist-task-"+String(block.id))==field}) ??
                 blocks.first
@@ -1489,7 +1663,7 @@ struct ReferenceNoteEditor: View {
     private var noteBodyBinding:Binding<String>{Binding(get:{draft.body},set:{draft.replaceText($0)})}
     private func noteWriting(_ u:CGFloat,_ height:CGFloat)->some View {
         ZStack(alignment:.topLeading) {
-            EditorTextSurface(text:noteBodyBinding,selection:$draft.selection,font:nativeFont(36,u),ink:UIColor(ink),identifier:"note-body",caretInk:caretInk,richRuns:draft.richRuns,onReplacement:{value,range in draft.replaceText(value,replacing:range)},onStructuralInput:{range,value in draft.handleBlockInput(range:range,replacement:value)},onSlash:slash,onDirectSelectionChange:invalidateDirectSelection,protectSelection:{commandOpen || showLink},focusRequest:lastWritingField=="note-body" ? writingFocusRequest:0,onContentHeight:{measuredBodyHeight=$0},
+            EditorTextSurface(text:noteBodyBinding,selection:$draft.selection,font:nativeFont(36,u),ink:UIColor(documentPen),identifier:"note-body",caretInk:caretInk,richRuns:draft.richRuns,onReplacement:{value,range in draft.replaceText(value,replacing:range)},onStructuralInput:{range,value in draft.handleBlockInput(range:range,replacement:value)},onSlash:slash,onDirectSelectionChange:invalidateDirectSelection,protectSelection:{commandOpen || showLink},focusRequest:lastWritingField=="note-body" ? writingFocusRequest:0,onContentHeight:{measuredBodyHeight=$0},
                               onBegin:{focusedBody=true;beginWriting("note-body")},onEnd:{focusedBody=false})
                 .frame(height:max(220,height))
             if draft.body.isEmpty {
@@ -1499,18 +1673,27 @@ struct ReferenceNoteEditor: View {
         }.padding(.horizontal,5*u).padding(.top,15*u)
     }
     private func saveButton(_ u:CGFloat,compact:Bool=false)->some View {
-        Button{endEditing();onSave()}label:{
-            HStack(spacing:15*u){icon("checkmark",u,39);txt("Save",35,u,bold:true).lineLimit(1)}
-                .frame(maxWidth:compact ? 201*u:.infinity).frame(height:compact ? 78*u:94*u)
-                .foregroundColor(dark ? rgb(0xffedce):.white).background(plate(.save,true)).frame(minHeight:44).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(!valid).accessibilityIdentifier("editor-save")
+        let activeInk:Color = customColors.map{NotesPersonalizationUI.contrast(.white,$0.accent)>=NotesPersonalizationUI.contrast(.black,$0.accent) ? .white:.black} ?? (dark ? rgb(0xffedce):.white)
+        return Button{endEditing();onSave()}label:{
+            HStack(spacing:8*u){
+                if saving {ProgressView().tint(activeInk).controlSize(.small)}
+                else {icon("checkmark",u,36)}
+                txt(saving ? "Saving":"Save",35,u,bold:true).lineLimit(1).minimumScaleFactor(0.65)
+            }
+                .padding(.horizontal,8).frame(minWidth:compact ? 82:44).frame(height:max(44,compact ? 78*u:94*u))
+                .foregroundColor(valid || saving ? activeInk:tertiary)
+                .background {if valid || saving {plate(.save,true)} else {Capsule().fill(surface).overlay(Capsule().stroke(tertiary.opacity(0.35),lineWidth:0.8))}}
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(mediaBusy || saving).accessibilityIdentifier("editor-save")
+            .accessibilityHint(saving ? "Saving your note":mediaBusy ? "Finish the current media operation first":valid ? "Save your note":"Add a title, text or attachment to save")
     }
     private func proseIdentifier(_ id:Int,in blocks:[EditorBlock])->String{
         blocks.first(where:{$0.checked==nil})?.id==id ? "checklist-intro":"checklist-prose-"+String(id)
     }
     private func checklistContent(_ u:CGFloat)->some View {
-        let blocks=draft.blocks
-        let tasks=blocks.compactMap{b in b.checked.map{EditorTask(id:b.id,text:b.text,checked:$0)}}
+        let projection=projectedBlocks
+        let blocks=projection.blocks
+        let tasks=projection.tasks
         return LazyVStack(alignment:.leading,spacing:10*u) {
             if dark && draft.body.isEmpty && !showEmptyChecklistIntro{
                 Capsule().fill(gold.opacity(0.85)).frame(width:96*u,height:5*u).padding(.vertical,10*u)
@@ -1532,7 +1715,7 @@ struct ReferenceNoteEditor: View {
                 let taskSize=max(12,33*u)*scaleText
                 let taskFont=UIFont(name:"Georgia-Italic",size:taskSize) ?? .italicSystemFont(ofSize:taskSize)
                 NotesSingleLineField(text:taskEntryBinding,focused:$taskFocused,placeholder:dark ? "Add a checklist item…":"Add a task…",
-                    font:taskFont,ink:UIColor(ink),placeholderInk:UIColor(tertiary),caretInk:caretInk,identifier:"checklist-task-input",label:"Add a checklist task",returnKey:.done,
+                    font:taskFont,ink:UIColor(documentPen),placeholderInk:UIColor(tertiary),caretInk:caretInk,identifier:"checklist-task-input",label:"Add a checklist task",returnKey:.done,
                     onBegin:{if commandOpen{closeCommands(restore:false)};taskEntryReveal+=1},onEnd:{finishTaskEntry(refocus:false)},onSubmit:returnFromTaskEntry)
                     .frame(height:max(44,ceil(taskFont.lineHeight*1.2)+4))
             }.padding(.top,15*u).id("checklist-task-input")
@@ -1573,7 +1756,7 @@ struct ReferenceNoteEditor: View {
         if refocus{taskFocused=true;taskEntryReveal+=1}
     }
     private func focusChecklist(_ caret:Int){
-        let blocks=draft.blocks
+        let blocks=projectedBlocks.blocks
         let block=blocks.first(where:{$0.textRange.location==caret}) ??
             blocks.first(where:{$0.textRange.location<caret && caret<=NSMaxRange($0.textRange)})
         guard let block else{return}
@@ -1602,21 +1785,21 @@ struct ReferenceNoteEditor: View {
     private func openChecklistDescription(){
         finishTaskEntry(refocus:false)
         showEmptyChecklistIntro=true
-        if let first=draft.blocks.first(where:{$0.checked==nil}){focusChecklist(NSMaxRange(first.textRange))}
+        if let first=projectedBlocks.blocks.first(where:{$0.checked==nil}){focusChecklist(NSMaxRange(first.textRange))}
         else if let caret=draft.appendChecklistProse(){focusChecklist(caret)}
     }
     private func blockSelection(_ id:Int)->Binding<NSRange>{
         Binding(get:{
-            guard let range=draft.blockTextRange(id:id) else{return NSRange(location:0,length:0)}
+            guard let range=currentBlock(id)?.textRange else{return NSRange(location:0,length:0)}
             let loc=min(max(0,draft.selection.location-range.location),range.length)
             return NSRange(location:loc,length:min(draft.selection.length,range.length-loc))
         },set:{range in
-            guard let actual=draft.blockTextRange(id:id),range.location>=0,range.location<=actual.length,range.length<=actual.length-range.location else{return}
+            guard let actual=currentBlock(id)?.textRange,range.location>=0,range.location<=actual.length,range.length<=actual.length-range.location else{return}
             unsupportedSelection=false;draft.selection=NSRange(location:actual.location+range.location,length:range.length)
         })
     }
     private func slashInBlock(_ id:Int,_ range:NSRange?,_ query:String){
-        let mapped=range.flatMap{local in draft.blockTextRange(id:id).map{NSRange(location:$0.location+local.location,length:local.length)}}
+        let mapped=range.flatMap{local in (currentBlock(id)?.textRange).map{NSRange(location:$0.location+local.location,length:local.length)}}
         slash(mapped,query)
     }
     private func returnInTask(_ id:Int,_ selection:NSRange)->Bool{
@@ -1634,9 +1817,9 @@ struct ReferenceNoteEditor: View {
         HStack(alignment:.top,spacing:15*u){
             if identifier=="checklist-intro"{RoundedRectangle(cornerRadius:1).fill(gold.opacity(0.65)).frame(width:2,height:46*u)}
             ZStack(alignment:.topLeading){
-                EditorTextSurface(text:Binding(get:{draft.blocks.first{$0.id==block.id && $0.checked==nil}?.text ?? block.text},set:{draft.editProseBlock(block.id,text:$0)}),
-                    selection:blockSelection(block.id),font:nativeFont(31,u),ink:UIColor(ink),identifier:identifier,caretInk:caretInk,scrollable:false,
-                    richRuns:NotesRichDisplay.project(draft.richRuns,onto:block.textRange),
+                EditorTextSurface(text:Binding(get:{currentBlock(block.id).flatMap{$0.checked==nil ? $0.text:nil} ?? block.text},set:{draft.editProseBlock(block.id,text:$0)}),
+                    selection:blockSelection(block.id),font:nativeFont(31,u),ink:UIColor(documentPen),identifier:identifier,caretInk:caretInk,scrollable:false,
+                    richRuns:blockProjection.projected(draft.richRuns,onto:block.textRange),
                     onReplacement:{value,range in draft.editProseBlock(block.id,text:value,replacing:range)},
                     onReturn:{selection in returnInProse(block.id,selection)},onSlash:{range,query in slashInBlock(block.id,range,query)},onDirectSelectionChange:invalidateDirectSelection,protectSelection:{commandOpen || showLink},
                     focusRequest:lastWritingField==identifier ? writingFocusRequest:0,onBegin:{beginWriting(identifier)})
@@ -1657,7 +1840,7 @@ struct ReferenceNoteEditor: View {
                         if task.checked {Circle().fill(rgb(dark ? 0x8a8040:0x788034)).frame(width:49*u,height:49*u);icon("checkmark",u,28).foregroundColor(.white)}
                     }.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(task.checked ? "Mark incomplete":"Mark complete").accessibilityIdentifier("checklist-toggle-"+String(task.id)).accessibilityAddTraits(task.checked ? .isSelected:[])
-                EditorTextSurface(text:Binding(get:{draft.tasks.first{$0.id==task.id}?.text ?? task.text},set:{onEditTask(task.id,$0)}),selection:blockSelection(task.id),font:nativeFont(34,u),ink:UIColor(task.checked ? tertiary:ink),identifier:"checklist-task-"+String(task.id),caretInk:caretInk,scrollable:false,struck:task.checked,richRuns:NotesRichDisplay.project(draft.richRuns,onto:source),onReplacement:{value,range in draft.editTask(task.id,text:value,replacing:range)},onReturn:{selection in returnInTask(task.id,selection)},onSlash:{range,query in slashInBlock(task.id,range,query)},onDirectSelectionChange:invalidateDirectSelection,protectSelection:{commandOpen || showLink},focusRequest:lastWritingField=="checklist-task-"+String(task.id) ? writingFocusRequest:0,onBegin:{beginWriting("checklist-task-"+String(task.id))})
+                EditorTextSurface(text:Binding(get:{currentBlock(task.id).flatMap{$0.checked != nil ? $0.text:nil} ?? task.text},set:{onEditTask(task.id,$0)}),selection:blockSelection(task.id),font:nativeFont(34,u),ink:UIColor(task.checked && draft.penColor==nil ? tertiary:documentPen),identifier:"checklist-task-"+String(task.id),caretInk:caretInk,scrollable:false,struck:task.checked,richRuns:blockProjection.projected(draft.richRuns,onto:source),onReplacement:{value,range in draft.editTask(task.id,text:value,replacing:range)},onReturn:{selection in returnInTask(task.id,selection)},onSlash:{range,query in slashInBlock(task.id,range,query)},onDirectSelectionChange:invalidateDirectSelection,protectSelection:{commandOpen || showLink},focusRequest:lastWritingField=="checklist-task-"+String(task.id) ? writingFocusRequest:0,onBegin:{beginWriting("checklist-task-"+String(task.id))})
                     .frame(minHeight:44)
                 taskGrip(task,list:list,u)
             }
@@ -1668,7 +1851,7 @@ struct ReferenceNoteEditor: View {
             _=item.loadDataRepresentation(forTypeIdentifier:taskDragType.identifier){data,_ in
                 guard let data=data,let value=String(data:data,encoding:.utf8),let from=Int(value) else{return}
                 DispatchQueue.main.async {
-                    if draft.tasks.contains(where:{$0.id==from}) && draft.tasks.contains(where:{$0.id==task.id}) && from != task.id{finishTaskEntry(refocus:false);onMoveTask(from,task.id)}
+                    if currentBlock(from)?.checked != nil && currentBlock(task.id)?.checked != nil && from != task.id{finishTaskEntry(refocus:false);onMoveTask(from,task.id)}
                 }
             }
             return true
@@ -1728,23 +1911,197 @@ struct ReferenceNoteEditor: View {
                 .background(Capsule().fill(gold.opacity(0.22))).accessibilityIdentifier("editor-tags-done")
         }.padding(24).foregroundColor(ink).background(backdrop).presentationDetents([.medium,.large])
     }
+    private func pickerBar(_ title:String,_ subtitle:String,doneID:String,doneTitle:String="Done",enabled:Bool=true,onDone:@escaping()->Void)->some View {
+        VStack(alignment:.leading,spacing:10){
+            HStack {
+                Button("Cancel"){sheet=nil}.frame(minHeight:44).accessibilityIdentifier("editor-personalization-cancel")
+                Spacer()
+                Button(doneTitle,action:onDone).fontWeight(.semibold).frame(minHeight:44)
+                    .disabled(!enabled).accessibilityIdentifier(doneID)
+            }
+            Text(title).font(.system(.title2,design:.serif)).fontWeight(.semibold)
+            Text(subtitle).font(.subheadline).foregroundStyle(tertiary).fixedSize(horizontal:false,vertical:true)
+        }
+    }
+    private var pickerColumns:[GridItem] {
+        Array(repeating:GridItem(.flexible(),spacing:12),count:dynamicType.isAccessibilitySize ? 1:2)
+    }
+    private func selectedMark(_ selected:Bool)->some View {
+        Image(systemName:selected ? "checkmark.circle.fill":"circle")
+            .font(.system(size:20,weight:.semibold)).foregroundStyle(gold)
+            .accessibilityHidden(true)
+    }
+    private func pickerBorder(_ selected:Bool)->some View {
+        RoundedRectangle(cornerRadius:13).strokeBorder(gold.opacity(selected ? 0.95:0.25),lineWidth:selected ? 2:0.7)
+    }
     private var artworkSheet:some View {
         VStack(alignment:.leading,spacing:12) {
-            Text("Note Artwork").font(.system(.title2,design:.serif))
-            Text("Choose an artwork for your note cards. Automatic uses a stable decorative image.").font(.subheadline)
-            Button {draft.artworkIndex=nil;sheet=nil} label:{HStack{Text("Automatic");Spacer();if draft.artworkIndex==nil{Image(systemName:"checkmark")}}.padding(12)}
-                .buttonStyle(.plain).accessibilityIdentifier("editor-artwork-automatic")
+            pickerBar("Cover artwork","Choose a handcrafted cover for your note cards. Automatic uses a stable decorative cover.",doneID:"editor-artwork-done"){
+                draft.artworkIndex=stagedArtwork;sheet=nil
+            }
+            Button{stagedArtwork=nil}label:{
+                HStack{Text("Automatic");Spacer();selectedMark(stagedArtwork==nil)}.padding(12).frame(minHeight:44)
+                    .background(pickerBorder(stagedArtwork==nil))
+            }.buttonStyle(.plain).accessibilityIdentifier("editor-artwork-automatic").accessibilityAddTraits(stagedArtwork==nil ? .isSelected:[])
+            if noteCovers.isEmpty{Text("Cover collection unavailable.").font(.footnote).foregroundStyle(tertiary)}
             ScrollView {
-                LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:12) {
-                    ForEach(0..<10){index in
-                        Button {draft.artworkIndex=index;sheet=nil} label:{
-                            Image(prefix+"expand_thumb_"+String(index)).resizable().scaledToFill()
-                                .frame(height:86).frame(maxWidth:.infinity).clipped().clipShape(RoundedRectangle(cornerRadius:12))
-                                .overlay(alignment:.topTrailing){if draft.artworkIndex==index {Image(systemName:"checkmark.circle.fill").padding(6)}}
-                        }.buttonStyle(.plain).accessibilityLabel("Artwork "+String(index+1)).accessibilityIdentifier("editor-artwork-"+String(index))
+                LazyVGrid(columns:pickerColumns,spacing:12) {
+                    ForEach(noteCovers,id:\.index){cover in
+                        Button {stagedArtwork=cover.index} label:{
+                            VStack(alignment:.leading,spacing:5) {
+                                Image(prefix+"expand_thumb_"+String(cover.index)).resizable().scaledToFill()
+                                    .frame(height:90).frame(maxWidth:.infinity).clipped().clipShape(RoundedRectangle(cornerRadius:9))
+                                HStack{Text(cover.title).font(.system(.subheadline,design:.serif)).fontWeight(.semibold);Spacer(minLength:0);selectedMark(stagedArtwork==cover.index)}
+                                Text(cover.meaning).font(.caption).foregroundStyle(tertiary).lineLimit(2)
+                            }.padding(8).frame(maxWidth:.infinity,alignment:.leading).background(pickerBorder(stagedArtwork==cover.index))
+                        }.buttonStyle(.plain).accessibilityLabel(cover.title).accessibilityIdentifier("editor-artwork-"+String(cover.index))
+                            .accessibilityAddTraits(stagedArtwork==cover.index ? .isSelected:[])
                     }
                 }
             }
-        }.padding(24).foregroundColor(ink).background(backdrop).presentationDetents([.large])
+        }.padding(20).foregroundStyle(ink).background(backdrop).presentationDetents([.large])
+    }
+    private var stagedColors:NotesPersonalizationUI.Colors{
+        NotesPersonalizationUI.colors(stagedTheme,dark:dark,paper:stagedPaper,pen:stagedPen) ?? (dark ? rgb(0x121b17):rgb(0xf9eed9),dark ? rgb(0xf6e7cd):rgb(0x2b1d11),dark ? rgb(0xb3a68e):rgb(0x71644e),dark ? rgb(0xe4c47c):rgb(0x96732e),dark ? rgb(0xf6e7cd):rgb(0x2b1d11))
+    }
+    private func selectTheme(_ index:Int?){
+        stagedTheme=index;stagedPaper=nil;stagedPen=nil
+    }
+    private func quickSwatches(_ choices:[(String,String)],selection:Binding<String?>,kind:String)->some View{
+        ScrollView(.horizontal,showsIndicators:false){
+            HStack(spacing:9){
+                ForEach(choices.indices,id:\.self){index in
+                    let choice=choices[index]
+                    let color=Color(uiColor:NotesRichDisplay.color(choice.1) ?? UIColor.label)
+                    let marked=selection.wrappedValue==choice.1
+                    Button{selection.wrappedValue=choice.1}label:{
+                        Circle().fill(color)
+                            .overlay(Circle().strokeBorder(gold.opacity(marked ? 1:0.45),lineWidth:marked ? 3:1))
+                            .overlay{
+                                if marked{
+                                    Image(systemName:"checkmark").font(.system(size:13,weight:.semibold))
+                                        .foregroundStyle(NotesPersonalizationUI.contrast(.white,color)>NotesPersonalizationUI.contrast(.black,color) ? Color.white:Color.black)
+                                }
+                            }.frame(width:33,height:33).frame(width:44,height:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel(choice.0+" "+kind)
+                        .accessibilityIdentifier("editor-"+kind+"-swatch-"+String(choice.1.dropFirst()).lowercased())
+                        .accessibilityAddTraits(marked ? .isSelected:[])
+                }
+            }
+        }
+    }
+    private var customColorControls:some View{
+        VStack(alignment:.leading,spacing:8){
+            HStack{
+                ColorPicker("Paper color",selection:Binding(get:{stagedColors.background},set:{stagedPaper=NotesPersonalizationUI.hex($0)}),supportsOpacity:false)
+                    .accessibilityIdentifier("editor-paper-color").frame(minHeight:44)
+                Button("Reset"){stagedPaper=nil}.frame(minHeight:44).disabled(stagedPaper==nil).accessibilityIdentifier("editor-paper-reset")
+            }
+            quickSwatches([("Cream","#F8EDDB"),("Sage","#E9F0DF"),("Rose","#FBE9E7"),("Slate","#DDE7F0"),("Night","#17251F")],selection:$stagedPaper,kind:"paper")
+            HStack{
+                ColorPicker("Default pen",selection:Binding(get:{stagedColors.pen},set:{stagedPen=NotesPersonalizationUI.hex($0)}),supportsOpacity:false)
+                    .accessibilityIdentifier("editor-pen-color").frame(minHeight:44)
+                Button("Reset"){stagedPen=nil}.frame(minHeight:44).disabled(stagedPen==nil).accessibilityIdentifier("editor-pen-reset")
+            }
+            quickSwatches([("Forest","#31462F"),("Walnut","#5B3625"),("Navy","#183A5B"),("Plum","#712C3A"),("Gold","#C6A65A")],selection:$stagedPen,kind:"pen")
+            HStack{
+                Text("Your writing preview").font(.system(.subheadline,design:.serif)).foregroundStyle(stagedColors.pen)
+                Spacer();Circle().fill(stagedColors.accent).frame(width:12,height:12)
+            }.padding(12).background(stagedColors.background,in:RoundedRectangle(cornerRadius:10))
+                .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(stagedColors.accent.opacity(0.35),lineWidth:0.8))
+            if NotesPersonalizationUI.contrast(stagedColors.pen,stagedColors.background)<4.5{
+                Text("This pen and paper have low contrast. Choose a clearer combination for comfortable reading.").font(.caption).foregroundStyle(tertiary)
+            }
+        }.padding(.bottom,8)
+    }
+    private var themeSheet:some View {
+        VStack(alignment:.leading,spacing:12) {
+            pickerBar("Note theme","Choose a paper and ink palette for this note only. Both light and dark appearances are included.",doneID:"editor-theme-done"){
+                var copy=draft
+                guard copy.applyTheme(stagedTheme),copy.setPaperColor(stagedPaper),copy.setPenColor(stagedPen) else{return}
+                draft=copy;sheet=nil
+            }
+            Button{selectTheme(nil)}label:{
+                HStack{Text("Original Grapsee").font(.subheadline);Spacer();selectedMark(stagedTheme==nil)}.padding(12).frame(minHeight:44)
+                    .background(pickerBorder(stagedTheme==nil))
+            }.buttonStyle(.plain).accessibilityIdentifier("editor-theme-original").accessibilityAddTraits(stagedTheme==nil ? .isSelected:[])
+            if noteThemes.isEmpty{Text("Theme collection unavailable.").font(.footnote).foregroundStyle(tertiary)}
+            ScrollView {
+                customColorControls
+                LazyVGrid(columns:pickerColumns,spacing:12){
+                    ForEach(noteThemes,id:\.index){theme in
+                        Button{selectTheme(theme.index)}label: {
+                            if let colors=NotesPersonalizationUI.colors(theme.index,dark:dark) {
+                                VStack(alignment:.leading,spacing:7){
+                                    HStack(alignment:.top){Text("Aa").font(.system(size:34,weight:.bold,design:.serif));Spacer();selectedMark(stagedTheme==theme.index)}
+                                        .foregroundStyle(colors.ink)
+                                    Rectangle().fill(colors.accent).frame(height:1)
+                                    Text(theme.title).font(.system(.subheadline,design:.serif)).fontWeight(.semibold).foregroundStyle(colors.ink)
+                                    Text(theme.meaning).font(.caption).foregroundStyle(colors.muted).lineLimit(2)
+                                }.padding(12).frame(maxWidth:.infinity,minHeight:112,alignment:.leading)
+                                    .background(colors.background,in:RoundedRectangle(cornerRadius:13)).overlay(pickerBorder(stagedTheme==theme.index))
+                            }
+                        }.buttonStyle(.plain).accessibilityLabel(theme.title).accessibilityIdentifier("editor-theme-"+String(theme.index))
+                            .accessibilityAddTraits(stagedTheme==theme.index ? .isSelected:[])
+                    }
+                }
+            }
+        }.padding(20).foregroundStyle(ink).background(backdrop).presentationDetents([.large])
+    }
+    private func applyStagedTemplate(_ confirmed:Bool){
+        guard let template=stagedTemplate else{return}
+        var copy=draft
+        if copy.applyTemplate(template,replaceConfirmed:confirmed){
+            draft=copy;confirmTemplate=false;sheet=nil
+        } else if !confirmed {
+            confirmTemplate=true
+        } else {
+            confirmTemplate=false;templateMessage="This template could not be applied. Your note is unchanged."
+        }
+    }
+    private var templateSheet:some View {
+        VStack(alignment:.leading,spacing:12){
+            pickerBar("Templates","Start with editable prompts or a real checklist. Preview first; nothing is saved until you choose to save.",doneID:"editor-template-apply",doneTitle:"Use template",enabled:stagedTemplate != nil){applyStagedTemplate(false)}
+            if !templateMessage.isEmpty{Text(templateMessage).font(.footnote).foregroundStyle(tertiary)}
+            if noteTemplates.isEmpty{Text("Template collection unavailable.").font(.footnote).foregroundStyle(tertiary)}
+            ScrollView {
+                LazyVGrid(columns:pickerColumns,spacing:12){
+                    ForEach(noteTemplates,id:\.id){template in
+                        Button{stagedTemplate=template}label:{
+                            VStack(alignment:.leading,spacing:8){
+                                HStack{Image(systemName:template.kind == .checklist ? "checklist":"doc.richtext").foregroundStyle(gold);Spacer();selectedMark(stagedTemplate?.id==template.id)}
+                                Text(template.title).font(.system(.headline,design:.serif))
+                                Text(template.description).font(.caption).foregroundStyle(tertiary).lineLimit(3)
+                                if stagedTemplate?.id==template.id{
+                                    Divider()
+                                    Text(template.noteTitle).font(.system(.subheadline,design:.serif)).fontWeight(.semibold)
+                                    ForEach(Array(template.body.components(separatedBy:"\n").prefix(3).enumerated()),id:\.offset){line in
+                                        if template.kind == .checklist,let task=RichTextCore.parseTaskLine(line.element){
+                                            Label(task.text,systemImage:task.checked ? "checkmark.square":"square").font(.caption).foregroundStyle(tertiary)
+                                        }else{Text(line.element).font(.caption).foregroundStyle(tertiary).lineLimit(2)}
+                                    }
+                                }
+                            }.padding(12).frame(maxWidth:.infinity,minHeight:102,alignment:.leading).background(pickerBorder(stagedTemplate?.id==template.id))
+                        }.buttonStyle(.plain).accessibilityIdentifier("editor-template-"+template.id).accessibilityAddTraits(stagedTemplate?.id==template.id ? .isSelected:[])
+                    }
+                }
+                if let template=stagedTemplate{
+                    VStack(alignment:.leading,spacing:9){
+                        Text("Preview").font(.caption).foregroundStyle(gold)
+                        Text(template.noteTitle).font(.system(.title3,design:.serif)).fontWeight(.bold)
+                        ForEach(Array(template.body.components(separatedBy:"\n").enumerated()),id:\.offset){line in
+                            if template.kind == .checklist,let task=RichTextCore.parseTaskLine(line.element){
+                                Label(task.text,systemImage:task.checked ? "checkmark.square":"square").font(.subheadline)
+                            }else{Text(line.element).font(.subheadline)}
+                        }
+                    }.padding(14).frame(maxWidth:.infinity,alignment:.leading).background(pickerBorder(false)).padding(.top,12)
+                }
+            }
+        }.padding(20).foregroundStyle(ink).background(backdrop).presentationDetents([.large])
+            .overlay {
+                if confirmTemplate {
+                    NotesDecisionCard(title:"Replace note content?",message:"The selected template replaces the title, text and checklist. Your cover, theme, tags and attachments stay. You can undo this change.",confirm:"Replace",cancel:"Keep note",destructive:false,action:{applyStagedTemplate(true)},dismiss:{confirmTemplate=false})
+                }
+            }
     }
 }

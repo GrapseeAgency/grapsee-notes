@@ -127,10 +127,20 @@ struct ExpandedNotesPage: View {
     private var ampleText:Bool {dynamicType.isAccessibilitySize}
     private var typeMultiplier:CGFloat {min(2.4,max(0.85,textScale))}
     private var prefix: String { dark ? "dark_" : "light_" }
-    private var ink: Color { dark ? rgb(0xffe9c7) : rgb(0x292b1c) }
-    private var muted: Color { dark ? rgb(0xd2c5ae) : rgb(0x565445) }
-    private var gold: Color { dark ? rgb(0xe7b962) : rgb(0xa98946) }
-    private var fill: Color { dark ? rgb(0x1b242c).opacity(0.9) : rgb(0xfff8ec).opacity(0.85) }
+    private var detailNote:Note? {
+        guard case .detail(let id)=destination else{return nil}
+        return book.notes.first(where:{$0.id==id})
+    }
+    private var detailHasPaper:Bool {detailNote?.themeIndex != nil || detailNote?.paperColor != nil}
+    private var detailColors:NotesPersonalizationUI.Colors? {
+        guard let note=detailNote else{return nil}
+        return NotesPersonalizationUI.colors(note.themeIndex,dark:dark,paper:note.paperColor,pen:note.penColor)
+    }
+    private var ink: Color { detailColors?.ink ?? (dark ? rgb(0xffe9c7) : rgb(0x292b1c)) }
+    private var documentPen:Color {detailColors?.pen ?? ink}
+    private var muted: Color { detailColors?.muted ?? (dark ? rgb(0xd2c5ae) : rgb(0x565445)) }
+    private var gold: Color { detailColors?.accent ?? (dark ? rgb(0xe7b962) : rgb(0xa98946)) }
+    private var fill: Color { detailColors?.background ?? (dark ? rgb(0x1b242c).opacity(0.9) : rgb(0xfff8ec).opacity(0.85)) }
     private func rgb(_ v: Int) -> Color { Color(red: Double((v >> 16)&255)/255, green: Double((v >> 8)&255)/255, blue: Double(v&255)/255) }
     private var create: Bool { if case .createFolder = destination { return true }; return false }
     private var railInset:CGFloat { switch destination {case .collection,.favorites,.detail:return 46;default:return 56} }
@@ -164,8 +174,8 @@ struct ExpandedNotesPage: View {
         GeometryReader { geo in
             let unit = min(geo.size.width, 520) / 934
             ZStack(alignment: .bottom) {
-                (dark ? rgb(0x101c29) : rgb(0xf8efe2)).ignoresSafeArea()
-                scenery
+                ((detailHasPaper ? detailColors?.background:nil) ?? (dark ? rgb(0x101c29) : rgb(0xf8efe2))).ignoresSafeArea()
+                if !detailHasPaper {scenery}
                 VStack(spacing: 0) {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 24*unit) {
@@ -360,7 +370,7 @@ struct ExpandedNotesPage: View {
         do { try work() } catch { self.error = error.localizedDescription; if sheet != nil {sheetError=error.localizedDescription} else {DispatchQueue.main.async {showError=true}} }
     }
     private func illustration(_ index: Int, _ u: CGFloat,wide:Bool=false) -> some View {
-        Image(prefix + "expand_thumb_" + String((0..<10).contains(index) ? index : 0)).resizable().scaledToFill()
+        Image(prefix + "expand_thumb_" + String((0..<20).contains(index) ? index : 0)).resizable().scaledToFill()
             .frame(width:(ampleText ? 128 : wide ? 204 : 176)*u,height:(wide ? 118 : 104)*u).clipShape(RoundedRectangle(cornerRadius:18*u))
             .overlay(RoundedRectangle(cornerRadius:18*u).stroke(gold.opacity(0.24),lineWidth:0.6)).accessibilityHidden(true)
     }
@@ -400,6 +410,7 @@ struct ExpandedNotesPage: View {
         return body.split(whereSeparator:{$0.isWhitespace}).count
     }
     private func noteCard(_ note:Note,_ u:CGFloat,_ index:Int,context:String?=nil) -> some View {
+        let noteColors=NotesPersonalizationUI.colors(note.themeIndex,dark:dark,paper:note.paperColor,pen:note.penColor)
         let pinControl=context=="pinned" || (context==nil && note.pinned)
         let collectionPage:Bool = { if case .collection=destination {return true};return false }()
         return HStack(alignment:.top,spacing:14*u) {
@@ -407,8 +418,8 @@ struct ExpandedNotesPage: View {
                 HStack(spacing:14*u) {
                     illustration(noteArtIndex(note),u,wide:context != nil)
                     VStack(alignment:.leading,spacing:5*u) {
-                        text(note.displayTitle,29,u,serif:true,bold:true).foregroundColor(dark ? rgb(0xffeed3):rgb(0x11181c)).lineLimit(ampleText ? 3:1)
-                        text(noteExcerpt(note),21,u).foregroundColor(dark ? rgb(0xe8e1d6):rgb(0x262a28)).lineLimit(ampleText ? 4:2)
+                        text(note.displayTitle,29,u,serif:true,bold:true).foregroundColor(noteColors?.pen ?? (dark ? rgb(0xffeed3):rgb(0x11181c))).lineLimit(ampleText ? 3:1)
+                        text(noteExcerpt(note),21,u).foregroundColor((note.penColor != nil ? noteColors?.pen:noteColors?.muted) ?? (dark ? rgb(0xe8e1d6):rgb(0x262a28))).lineLimit(ampleText ? 4:2)
                         if !collectionPage && !note.tags.isEmpty { HStack(spacing:5*u){
                             ForEach(book.tags.filter{note.tags.contains($0.id)}.prefix(2)){tag in text(tag.name,18,u).lineLimit(1).padding(.horizontal,8*u).background(Capsule().fill(gold.opacity(0.15)))}
                             if note.tags.count>2 {text("+"+String(note.tags.count-2),18,u).foregroundColor(gold)}
@@ -417,7 +428,7 @@ struct ExpandedNotesPage: View {
                             symbol("doc.text",u,19)
                             text((destination == .search ? "Notes · " : "")+noteDate(note.updatedAt),20,u).lineLimit(1).minimumScaleFactor(0.8)
                             if collectionPage {ForEach(book.tags.filter{note.tags.contains($0.id)}.prefix(2)){tag in text(tag.name,18,u).lineLimit(1).padding(.horizontal,6*u).background(Capsule().fill(gold.opacity(0.15)))}}
-                        }.foregroundColor(muted)
+                        }.foregroundColor(noteColors?.muted ?? muted)
                     }.frame(maxWidth:.infinity,alignment:.leading)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("expanded-note-"+note.id.uuidString)
@@ -431,7 +442,12 @@ struct ExpandedNotesPage: View {
                     Button("Tags") { tagNote=note.id; chosenTags=Set(note.tags); sheet="noteTags" }
                 } label: { symbol("ellipsis",u,27).frame(minWidth:35*u,minHeight:42*u).contentShape(Rectangle()) }.accessibilityIdentifier("note-options-"+note.id.uuidString)
             }.buttonStyle(.plain).padding(.top,5*u)
-        }.padding(13*u).background(cardPlate(23*u))
+        }.padding(13*u).foregroundStyle(noteColors?.ink ?? ink).background {
+            if (note.themeIndex != nil || note.paperColor != nil),let colors=noteColors {
+                RoundedRectangle(cornerRadius:23*u).fill(colors.background)
+                    .overlay(RoundedRectangle(cornerRadius:23*u).strokeBorder(colors.accent.opacity(0.50),lineWidth:0.8))
+            } else {cardPlate(23*u)}
+        }
     }
     private func createFolder(_ u: CGFloat) -> some View {
         VStack(alignment:.leading,spacing:13*u) {
@@ -884,7 +900,7 @@ struct ExpandedNotesPage: View {
                     Button("Delete note",role:.destructive){pendingDeleteNote=note.id;sheetError="";sheet="deleteNote"}.accessibilityIdentifier("detail-delete")
                 } label:{symbol("ellipsis",u,29).frame(width:64*u,height:64*u).background(Circle().fill(fill))}.buttonStyle(.plain).accessibilityIdentifier("detail-more").accessibilityLabel("More options")
             }
-            text(note.displayTitle,49,u,serif:true,bold:true).fixedSize(horizontal:false,vertical:true)
+            text(note.displayTitle,49,u,serif:true,bold:true).foregroundStyle(documentPen).fixedSize(horizontal:false,vertical:true)
                 .frame(maxWidth:575*u,alignment:.leading).accessibilityAddTraits(.isHeader).accessibilityIdentifier("expanded-detail")
         }
     }
@@ -892,6 +908,12 @@ struct ExpandedNotesPage: View {
         if let note=book.notes.first(where: {$0.id==id}) {
             VStack(alignment:.leading,spacing:22*u) {
                 detailHeader(note,u)
+                if let cover=note.artworkIndex,(0..<20).contains(cover) {
+                    Image(prefix+"expand_thumb_"+String(cover)).resizable().scaledToFill()
+                        .frame(height:180*u).frame(maxWidth:.infinity).clipped().clipShape(RoundedRectangle(cornerRadius:18*u))
+                        .overlay(RoundedRectangle(cornerRadius:18*u).strokeBorder(gold.opacity(0.35),lineWidth:0.8))
+                        .accessibilityLabel("Selected note cover").accessibilityIdentifier("detail-note-cover")
+                }
                 let actualTags=book.tags.filter{note.tags.contains($0.id)}
                 if actualTags.isEmpty {
                     chip("Add Tag","tag",u){tagNote=note.id;chosenTags=Set(note.tags);sheet="noteTags"}.frame(width:145*u).accessibilityIdentifier("detail-tags")
@@ -934,7 +956,12 @@ struct ExpandedNotesPage: View {
                     }
                 }
                     if note.attachments.isEmpty {text("No attachments",23,u).foregroundColor(muted)}
-                }.padding(22*u).background(cardPlate(28*u)).padding(.horizontal,ampleText ? 0:-22*u)
+                }.padding(22*u).background {
+                    if detailHasPaper,let colors=detailColors{
+                        RoundedRectangle(cornerRadius:28*u).fill(colors.background)
+                            .overlay(RoundedRectangle(cornerRadius:28*u).strokeBorder(colors.accent.opacity(0.40),lineWidth:0.8))
+                    } else {cardPlate(28*u)}
+                }.padding(.horizontal,ampleText ? 0:-22*u)
             }
         } else { header("Note not found","This note may have been removed.",u) }
     }
@@ -950,7 +977,7 @@ struct ExpandedNotesPage: View {
             let range=NSRange(location:origin,length:visible.utf16.count)
             let runs=NotesRichDisplay.project(line.runs,onto:range).filter{$0.key != "list" && $0.key != "quote" && $0.key != "indent"}
             let font=UIFont(name:"Georgia",size:16*typeMultiplier) ?? .systemFont(ofSize:16*typeMultiplier)
-            let styled=NotesRichDisplay.attributed(visible,runs:runs,font:font,ink:UIColor(task?.checked==true ? muted:ink),struck:task?.checked==true)
+            let styled=NotesRichDisplay.attributed(visible,runs:runs,font:font,ink:UIColor(task?.checked==true && note.penColor==nil ? muted:documentPen),struck:task?.checked==true)
             HStack(alignment:.top,spacing:8) {
                 if let task {
                     Button {run{try onToggleChecklist(note.id,line.id)}} label:{Image(systemName:task.checked ? "checkmark.square.fill":"square").font(.system(size:21)).foregroundColor(gold).frame(width:44,height:44)}
@@ -987,18 +1014,18 @@ struct ExpandedNotesPage: View {
             if lineIndex>0 {Rectangle().fill(gold.opacity(0.45)).frame(height:0.7).padding(.leading,50*u)}
             HStack(alignment:.center,spacing:13*u) {
                 symbol(lineIndex==0 ? "leaf" : "book",u,38).foregroundColor(gold)
-                text(value.trimmingCharacters(in:CharacterSet(charactersIn:"# ")),34,u,serif:true,bold:true)
+                text(value.trimmingCharacters(in:CharacterSet(charactersIn:"# ")),34,u,serif:true,bold:true).foregroundStyle(documentPen)
             }
         } else if value.hasPrefix("- [ ]") || value.hasPrefix("- [x]") || value.hasPrefix("- [X]") {
             HStack(alignment:.top,spacing:10*u) {
                 Button {run {try onToggleChecklist(noteID,lineIndex)}} label:{symbol(value.hasPrefix("- [ ]") ? "square" : "checkmark.square.fill",u,27).foregroundColor(gold)}.buttonStyle(.plain).accessibilityLabel(value.hasPrefix("- [ ]") ? "Mark complete" : "Mark incomplete").accessibilityIdentifier("detail-check-"+String(lineIndex))
-                text(String(value.dropFirst(5)).trimmingCharacters(in:.whitespaces),27,u)
+                text(String(value.dropFirst(5)).trimmingCharacters(in:.whitespaces),27,u).foregroundStyle(documentPen)
             }.padding(.leading,50*u)
         } else if value.hasPrefix(">") {
-            HStack(alignment:.top,spacing:11*u){symbol("leaf",u,33).foregroundColor(gold);text(String(value.dropFirst()).trimmingCharacters(in:.whitespaces),26,u,serif:true).italic()}
+            HStack(alignment:.top,spacing:11*u){symbol("leaf",u,33).foregroundColor(gold);text(String(value.dropFirst()).trimmingCharacters(in:.whitespaces),26,u,serif:true).italic().foregroundStyle(documentPen)}
                 .padding(14*u).frame(maxWidth:.infinity,alignment:.leading).background(plate(16*u))
         } else if value.hasPrefix("- ") {
-            HStack(alignment:.top,spacing:10*u) {text("•",27,u).foregroundColor(gold);text(String(value.dropFirst(2)),25,u)}.padding(.leading,50*u)
+            HStack(alignment:.top,spacing:10*u) {text("•",27,u).foregroundColor(gold);text(String(value.dropFirst(2)),25,u).foregroundStyle(documentPen)}.padding(.leading,50*u)
         } else {
             legacyInline(value,25,u).padding(.leading,50*u)
         }
@@ -1006,7 +1033,7 @@ struct ExpandedNotesPage: View {
     private func legacyInline(_ value:String,_ size:CGFloat,_ u:CGFloat)->some View {
         let projection=RichTextCore.importLegacy(value,kind:.note)
         let font=UIFont.systemFont(ofSize:max(10,size*u)*typeMultiplier)
-        return ExpandedNativeRichText(attributed:NotesRichDisplay.attributed(projection.body,runs:projection.runs,font:font,ink:UIColor(ink)),identifier:"detail-legacy-text")
+        return ExpandedNativeRichText(attributed:NotesRichDisplay.attributed(projection.body,runs:projection.runs,font:font,ink:UIColor(documentPen)),identifier:"detail-legacy-text")
             .frame(maxWidth:.infinity,alignment:.leading)
     }
     private func resetCollection() {

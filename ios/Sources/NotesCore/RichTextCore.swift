@@ -3,7 +3,7 @@ import Foundation
 /// UTF-16 half-open spans are the durable interchange contract shared by the
 /// native editors. The text itself stays literal. No HTML/Markdown is generated
 /// for formatting newly edited rich notes.
-struct RichRun: Codable, Equatable, Hashable {
+struct RichRun: Codable, Equatable, Hashable, Sendable {
     let start: Int
     let end: Int
     let key: String
@@ -49,6 +49,7 @@ let richCommands: [RichCommand] = {
     add("indent-reset","Reset indentation","Paragraph","indent","")
     add("code-block","Code block","Paragraph","code-block","true")
     add("callout","Callout","Paragraph","callout","true")
+    add("lead-word","Opening lead","Text style","lead-word","true")
     add("clear-formatting","Clear formatting","Text style","clear","")
     let shades = [
         ("Slate","e2e8f0 cbd5e1 94a3b8 64748b 475569 334155 1e293b 0f172a"),
@@ -86,7 +87,7 @@ struct RichTaskLine: Equatable {
 
 enum RichTextCore {
     static let paragraphKeys: Set<String> = ["heading","align","list","quote","indent","code-block","callout"]
-    static let booleanKeys: Set<String> = ["bold","italic","underline","strike","quote","code","code-block","callout"]
+    static let booleanKeys: Set<String> = ["bold","italic","underline","strike","quote","code","code-block","callout","lead-word"]
     static let allKeys: Set<String> = booleanKeys.union(paragraphKeys).union(["font","size","color","highlight","link"])
     static let toggleKeys: Set<String> = booleanKeys.union(["heading","list"])
 
@@ -261,6 +262,33 @@ enum RichTextCore {
         let change=replacement(old:old,new:new)
         return replaceRange(old:old,new:new,runs:runs,start:change.start,oldEnd:change.oldEnd,newEnd:change.newEnd,typing:typing,inherit:inherit)
     }
+    private static let firstWordPattern=try! NSRegularExpression(pattern:#"[\p{L}\p{N}][\p{L}\p{M}\p{N}'’\-]*"#)
+    static func firstWordRange(body:String,within range:NSRange)->NSRange? {
+        firstWordPattern.firstMatch(in:body,range:range)?.range
+    }
+    /// Keep the explicit lead-word attribute on one actual first word. When
+    /// a new space or later word is typed, no lead styling leaks into it.
+    static func canonicalizeLeadWords(body:String,runs:[RichRun])->[RichRun] {
+        let leads=runs.filter{$0.key=="lead-word"}
+        guard !leads.isEmpty else{return runs}
+        let source=body as NSString
+        var output=runs.filter{$0.key != "lead-word"}
+        var seen=Set<Int>()
+        for run in leads where run.start<source.length {
+            let paragraph=source.lineRange(for:NSRange(location:run.start,length:0))
+            var visible=paragraph
+            let line=source.substring(with:paragraph).trimmingCharacters(in:.newlines)
+            if let task=parseTaskLine(line),run.start>=paragraph.location+task.prefixLength {
+                visible=NSRange(location:paragraph.location+task.prefixLength,length:task.text.utf16.count)
+            }
+            if let word=firstWordRange(body:body,within:visible),
+               word.location<run.end,NSMaxRange(word)>run.start,seen.insert(word.location).inserted {
+                output.append(RichRun(start:word.location,end:NSMaxRange(word),key:"lead-word",value:"true"))
+            }
+        }
+        return normalized(output)
+    }
+
     static func canonicalizeParagraphs(body:String,runs:[RichRun])->[RichRun] {
         let source=body as NSString
         guard source.length>0 else{return []}
@@ -351,7 +379,7 @@ enum RichTextCore {
             }
             aligned.append(contentsOf:bucket)
         }
-        return canonicalizeParagraphs(body:new,runs:aligned)
+        return canonicalizeLeadWords(body:new,runs:canonicalizeParagraphs(body:new,runs:aligned))
     }
 
     static func reassembleLines(old:String,runs:[RichRun],rows:[(Int?,String)],typing:[String:String]=[:],preferred:[Int:NSRange]=[:])->(String,[RichRun]) {

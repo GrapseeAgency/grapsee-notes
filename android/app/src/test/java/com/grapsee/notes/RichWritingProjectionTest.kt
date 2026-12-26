@@ -155,6 +155,26 @@ class RichWritingProjectionTest {
         assertTrue(style.value.spanStyles.any{it.start==6&&it.end==13&&it.item.fontFamily==androidx.compose.ui.text.font.FontFamily.Monospace})
         assertTrue(style.value.paragraphStyles.all{it.item.textIndent!!.firstLine.value<=120f*.52f+.01f})
     }
+    @Test fun sparseStylesAcrossLongPlainGapsRetainExactParagraphAndListSemantics(){
+        val gap=(0 until 600).joinToString("\n"){"Plain text row "+it}
+        val body="Heading\n"+gap+"\nOne\nTwo\n"+gap+"\nThree\n"+gap
+        val one=body.indexOf("\nOne\n")+1
+        val three=body.indexOf("\nThree\n")+1
+        val headingEnd=body.indexOf('\n')+1
+        val marks=listOf(RichRun(0,headingEnd,"heading","2"),RichRun(one,one+"One\nTwo\n".length,"list","numbered"),
+            RichRun(three,three+"Three\n".length,"list","numbered"))
+        val result=styledWriting(body,0,marks,16.sp)
+        assertEquals(body,result.value.text)
+        assertEquals(listOf(one,one+4,three),result.gutters.map{it.start})
+        assertEquals(listOf(1,2,1),result.gutters.map{it.ordinal})
+        assertEquals(listOf(0,one,one+4,three),result.value.paragraphStyles.map{it.start})
+        assertTrue(result.blocks.isEmpty())
+        val onlyInline=styledWriting(body,0,listOf(RichRun(0,7,"bold","true")),16.sp)
+        assertEquals(body,onlyInline.value.text)
+        assertTrue(onlyInline.value.paragraphStyles.isEmpty())
+        assertTrue(onlyInline.gutters.isEmpty())
+        assertEquals(7,onlyInline.value.spanStyles.single().end)
+    }
     @Test fun slashIsLocalAndNeverRewritesTypedText(){
         val good="আগে /heading 2"
         assertEquals("heading 2",writingSlash(good,TextRange(good.length),true)?.query)

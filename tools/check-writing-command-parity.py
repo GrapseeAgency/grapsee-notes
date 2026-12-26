@@ -130,7 +130,7 @@ def extract(source, swift):
             add("highlight-"+hex,name+" highlight","Highlight","highlight","#"+hex.upper())
     return rows,set(paragraphs)
 
-def validate(a,b,require_callout=False):
+def validate(a,b,require_callout=False,require_opening_lead=False):
     for rows,paragraphs in (a,b):
         require(len({r[0] for r in rows})==len(rows),"Duplicate command ID")
         require(len({(r[3],r[4]) for r in rows})==len(rows),"Duplicate effect")
@@ -151,7 +151,9 @@ def validate(a,b,require_callout=False):
     require(a[1]==b[1],f"Paragraph keys differ: {a[1]^b[1]}")
     left,right={r[0]:r[1:] for r in a[0]},{r[0]:r[1:] for r in b[0]}
     require(left==right,"Registry mismatch: "+str([(k,left.get(k),right.get(k)) for k in sorted(left.keys()|right.keys()) if left.get(k)!=right.get(k)][:10]))
-    require(len(left)==266+int("callout" in a[1]),"Unexpected preset count; audit new commands")
+    require(len(left)==266+int("callout" in a[1])+int("lead-word" in left),"Unexpected preset count; audit new commands")
+    if "lead-word" in left:require(left["lead-word"]==("Opening lead","Text style","lead-word","true"),"Incorrect opening-word effect")
+    if require_opening_lead:require("lead-word" in left,"Missing required opening-word effect")
     if "callout" in a[1]:require(left.get("callout")==("Callout","Paragraph","callout","true"),"Incorrect callout effect")
     if require_callout:require("callout" in a[1],"Missing required paragraph callout")
     return len(left)
@@ -162,16 +164,17 @@ def main():
     parser.add_argument("--android",type=Path,help="Override Android source path")
     parser.add_argument("--ios",type=Path,help="Override iOS source path")
     parser.add_argument("--require-callout",action="store_true")
+    parser.add_argument("--require-opening-lead",action="store_true")
     parser.add_argument("--self-test",action="store_true")
     opts=parser.parse_args()
     android=(opts.android or opts.root/ANDROID).read_text()
     ios=(opts.ios or opts.root/IOS).read_text()
     a,b=extract(android,False),extract(ios,True)
-    count=validate(a,b,opts.require_callout)
+    count=validate(a,b,opts.require_callout,opts.require_opening_lead)
     if opts.self_test:
         for changed in (ios.replace('"quote","Quote","Paragraph","quote","true"','"quote","Quote","Paragraph","quote","false"'),ios.replace('"bullet","Bullet list","Paragraph","list","bullet"','"bullet","Bullet list","Paragraph","list","numbered"')):
             require(changed!=ios,"Regression fixture failed to mutate source")
-            try:validate(a,extract(changed,True),opts.require_callout)
+            try:validate(a,extract(changed,True),opts.require_callout,opts.require_opening_lead)
             except ValueError:pass
             else:raise ValueError("Self-test accepted a mismatched or duplicated effect")
         print("Self-test: rejected changed value and duplicate effect")

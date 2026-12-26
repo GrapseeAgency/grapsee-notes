@@ -531,35 +531,48 @@ struct NotesHome: View {
         .accessibilityHidden(true)
     }
 
-    private func recentRows(_ scale: CGFloat) -> some View {
-        VStack(spacing: 10 * scale) {
-            if notes.isEmpty {
-                HStack(spacing: 24 * scale) {
-                    timeline(scale)
-                    emptyRow(scale)
-                }
-            } else {
-                ForEach(Array(notes.prefix(3))) { note in
-                    HStack(spacing: 24 * scale) {
+    @ViewBuilder private func recentRows(_ scale: CGFloat) -> some View {
+        let recent=Array(notes.prefix(8))
+        if recent.count<=3{recentPage(recent,offset:0,scale:scale)}
+        else{
+            // The first page keeps the approved three-card vertical stack.
+            // More actual notes are horizontal pages, not new painted slots.
+            ScrollView(.horizontal,showsIndicators:true){
+                HStack(alignment:.top,spacing:0){
+                    ForEach(0..<((recent.count+2)/3),id:\.self){page in
+                        let offset=page*3
+                        recentPage(Array(recent.dropFirst(offset).prefix(3)),offset:offset,scale:scale)
+                            .frame(width:934*scale,alignment:.topLeading)
+                    }
+                }.fixedSize(horizontal:false,vertical:true)
+            }
+            .fixedSize(horizontal:false,vertical:true)
+            .accessibilityIdentifier("home-recent-pager")
+            .accessibilityHint("Swipe horizontally for more recent notes")
+        }
+    }
+
+    private func recentPage(_ recent:[Note],offset:Int,scale:CGFloat)->some View{
+        VStack(spacing:10*scale){
+            if recent.isEmpty{
+                HStack(spacing:24*scale){timeline(scale);emptyRow(scale)}
+            }else{
+                ForEach(Array(recent.enumerated()),id:\.element.id){slot,note in
+                    HStack(spacing:24*scale){
                         timeline(scale)
-                        noteRow(note, (notes.firstIndex(where: { $0.id == note.id }) ?? 0) + 1, scale)
+                        noteRow(note,1+(offset+slot)%3,scale)
                     }
                 }
             }
         }
-        .padding(.leading, 12 * scale)
-        .padding(.horizontal, 77 * scale)
-        .background(alignment: .leading) {
+        .padding(.leading,12*scale)
+        .padding(.horizontal,77*scale)
+        .background(alignment:.leading){
             Rectangle()
-                .fill(LinearGradient(colors: [palette.gold.opacity(0.77), palette.gold.opacity(0.48)],
-                                     startPoint: .top, endPoint: .bottom))
-                .frame(width: 0.7)
-                .offset(x: 102.5 * scale)
-                .accessibilityHidden(true)
-                .allowsHitTesting(false)
+                .fill(LinearGradient(colors:[palette.gold.opacity(0.77),palette.gold.opacity(0.48)],startPoint:.top,endPoint:.bottom))
+                .frame(width:0.7).offset(x:102.5*scale)
+                .accessibilityHidden(true).allowsHitTesting(false)
         }
-        // No slots are fabricated or reserved for absent notes. The lower
-        // ornament/control deck independently registers with the illustration.
     }
 
     private func emptyRow(_ scale: CGFloat) -> some View {
@@ -613,7 +626,9 @@ struct NotesHome: View {
                 open(note)
             } label: {
                 HStack(spacing: 20 * scale) {
-                    Image(palette.prefix + "thumb" + String(slot))
+                    // A selected cover is tied to this note, while existing
+                    // automatic Home covers retain the accepted slot art.
+                    Image(palette.prefix + (note.artworkIndex.map{"expand_thumb_"+String($0)} ?? "thumb"+String(slot)))
                         .resizable().scaledToFill()
                         .frame(width: 157 * scale, height: 98 * scale)
                         .clipShape(RoundedRectangle(cornerRadius: 23 * scale))
@@ -625,8 +640,8 @@ struct NotesHome: View {
                             .lineSpacing(0)
                             .foregroundStyle(palette.ink)
                             .lineLimit(dynamicType.isAccessibilitySize ? 3 : 1)
-                        if !note.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text(note.body)
+                        if !visibleNoteBody(note).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text(visibleNoteBody(note))
                                 .font(font(19, scale))
                                 .tracking(0)
                                 .lineSpacing(0)

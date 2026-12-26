@@ -10,8 +10,8 @@ android {
         applicationId = "com.grapsee.notes"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1-folders"
+        versionCode = 3
+        versionName = "0.2.0-personalization"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {
@@ -20,6 +20,18 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    buildTypes {
+        getByName("release") {
+            isDebuggable = false
+            isMinifyEnabled = true
+            // Note cover, editor and scene resources are selected by name at
+            // runtime. Do not let a resource shrink pass discard real artwork.
+            isShrinkResources = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Distribution signing is deliberately external. Never commit a
+            // key, keystore password or debug signing config as release config.
+        }
+    }
 }
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))

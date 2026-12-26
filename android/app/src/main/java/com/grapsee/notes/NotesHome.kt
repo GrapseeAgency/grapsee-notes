@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import java.text.DateFormat
 import java.util.Calendar
@@ -295,20 +298,26 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                         if(!m.busy) TextButton(onClick=m::reload) { Text("Retry loading notes",color=p.gold) }
                                     }
                                 } else {
-                                    val recent=remember(m.notes){ searchNotes(m.notes.filterNot {it.archived},"").take(3) }
+                                    val recent=remember(m.notes){ recentHomeNotes(m.notes) }
                                     if(recent.isEmpty()) {
                                         // A real empty notebook has one live entry point, never three fabricated notes.
                                         Column(Modifier.fillMaxWidth().padding(start=z.d(90),end=z.d(66))) {
                                             EmptyRecentRow(p,z,!m.busy) {onOpen(null)}
                                         }
                                     } else {
-                                        Column(Modifier.fillMaxWidth().padding(start=z.d(90),end=z.d(66))
-                                            .drawBehind {
-                                                val x=z.d(9).toPx()
-                                                val actualHeight=minOf(size.height,z.d(110*recent.size+9*(recent.size-1)).toPx())
-                                                drawLine(p.goldEdge,Offset(x,0f),Offset(x,actualHeight),1.dp.toPx())
-                                            }, verticalArrangement=Arrangement.spacedBy(z.d(9))) {
-                                            recent.forEachIndexed { slot,n -> NoteRow(n,p,z,{onOpen(n)},{onDelete(n)},timeline=true,artIndex=slot+1,onEdit={m.open(n)}) }
+                                        // The approved first three vertical cards remain the
+                                        // first visible page. Swipe horizontally for actual notes
+                                        // four through eight without displacing Quick Access.
+                                        if(recent.size<=3)RecentHomePage(recent,p,z,0,onOpen,onDelete,{m.open(it)})
+                                        else {
+                                            val pager=rememberPagerState(pageCount={(recent.size+2)/3})
+                                            val typeScale=LocalDensity.current.fontScale.coerceAtLeast(1f)
+                                            HorizontalPager(state=pager,modifier=Modifier.fillMaxWidth().heightIn(min=z.d(348)*maxOf(1f,typeScale/1.2f))
+                                                .testTag("home-recent-pager").semantics{contentDescription="Recent notes, ${recent.size} available. Swipe horizontally for more."},
+                                                verticalAlignment=Alignment.Top){page->
+                                                val start=page*3
+                                                RecentHomePage(recent.drop(start).take(3),p,z,start,onOpen,onDelete,{m.open(it)})
+                                            }
                                         }
                                     }
                                 }
@@ -347,6 +356,48 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
             }
         }
     }
+}
+
+/** Keep at most eight real records using the established timestamp/ID
+ * ordering. Never sort/allocate an entire large book just to show one pager. */
+internal fun recentHomeNotes(notes:List<Note>):List<Note>{
+    val order=compareByDescending<Note>{it.updated}.thenBy{it.id}
+    val best=ArrayList<Note>(8)
+    for(note in notes){
+        if(note.archived)continue
+        val found=best.binarySearch(note,order)
+        val insert=if(found<0)-found-1 else found
+        if(insert<8){best.add(insert,note);if(best.size>8)best.removeAt(best.lastIndex)}
+    }
+    return best
+}
+@Composable
+private fun RecentHomePage(notes:List<Note>,p:HomePalette,z:HomeMeasure,offset:Int,onOpen:(Note?)->Unit,onDelete:(Note)->Unit,onEdit:(Note)->Unit){
+    Column(Modifier.fillMaxWidth().padding(start=z.d(90),end=z.d(66)).drawBehind{
+        val x=z.d(9).toPx()
+        val actualHeight=minOf(size.height,z.d(110*notes.size+9*(notes.size-1)).toPx())
+        drawLine(p.goldEdge,Offset(x,0f),Offset(x,actualHeight),1.dp.toPx())
+    },verticalArrangement=Arrangement.spacedBy(z.d(9))){
+        notes.forEachIndexed{slot,n->
+            key(n.id){NoteRow(n,p,z,{onOpen(n)},{onDelete(n)},timeline=true,artIndex=1+(offset+slot)%3,onEdit={onEdit(n)})}
+        }
+    }
+}
+
+/** Keep the accepted automatic first-three Home artwork exactly as before.
+ * An explicit user selection, including new cover indices, belongs to the
+ * note itself and must not change when it moves to a different recent slot. */
+@Composable
+private fun HomeNoteArtwork(note:Note,p:HomePalette,z:HomeMeasure,slot:Int){
+    val context=LocalContext.current
+    val index=note.artIndex
+    val explicit=remember(index,p.dark,context){
+        if(index!=null&&index in 0..19)context.resources.getIdentifier((if(p.dark)"dark_" else "light_")+"expand_thumb_"+index,"drawable",context.packageName)else 0
+    }
+    val modifier=Modifier.width(z.d(158)).height(z.d(97)).clip(RoundedCornerShape(z.d(23)))
+    if(index!=null&&index in 10..19&&explicit!=0)NoteCoverImage(index,p.dark,modifier,actualTag="home-cover-${note.id}-$index")
+    else if(explicit!=0)Image(painterResource(explicit),null,modifier.testTag("home-cover-${note.id}-$index"),contentScale=ContentScale.Crop)
+    else Artwork(p,"thumb",modifier,index=slot.coerceIn(1,3),scale=ContentScale.Crop)
 }
 
 private enum class Plate { Primary, Floating, Selected, Glass, Rail, Round }
@@ -566,14 +617,14 @@ private fun NoteRow(n:Note,p:HomePalette,z:HomeMeasure,onOpen:()->Unit,onDelete:
         Box(Modifier.weight(1f).heightIn(min=z.d(110))
             .homePlate(p,z.d(29),Plate.Glass,if(p.dark)1.dp else 3.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min=z.d(110)),verticalAlignment=Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).clickable(role=Role.Button,onClick=onOpen)
+                Row(Modifier.weight(1f).clickable(role=Role.Button,onClick=onOpen).testTag("home-note-"+n.id)
                     .padding(z.d(7)),verticalAlignment=Alignment.CenterVertically) {
-                    Artwork(p,"thumb",Modifier.width(z.d(158)).height(z.d(97)).clip(RoundedCornerShape(z.d(23))),
-                        index=artIndex,scale=ContentScale.Crop)
+                    HomeNoteArtwork(n,p,z,artIndex)
                     Column(Modifier.weight(1f).padding(start=z.d(if(p.dark)32 else 22),end=z.d(4))) {
                         HomeText(n.displayTitle,color=p.ink,fontFamily=FontFamily.SansSerif,fontWeight=FontWeight.SemiBold,
                             fontSize=z.type(25),lineHeight=z.type(29),maxLines=1,overflow=TextOverflow.Ellipsis)
-                        if(n.body.isNotBlank()) HomeText(n.body,color=p.secondary,fontSize=z.type(21),lineHeight=z.type(24),
+                        val preview=remember(n.body,n.richVersion,n.checklist){visibleNoteBody(n)}
+                        if(preview.isNotBlank()) HomeText(preview,color=p.secondary,fontSize=z.type(21),lineHeight=z.type(24),
                             maxLines=1,overflow=TextOverflow.Ellipsis)
                         Row(verticalAlignment=Alignment.CenterVertically) {
                             Glyph(HomeGlyph.Note,p.secondary,Modifier.size(z.d(20)))

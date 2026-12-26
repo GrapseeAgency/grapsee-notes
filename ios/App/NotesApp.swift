@@ -13,7 +13,8 @@ struct GrapseeNotesApp: App {
 
 @MainActor
 private final class NotesState: ObservableObject {
-    @Published private(set) var book: NotesBook?
+    @Published private(set) var book: NotesBook? {didSet{bookRevision &+= 1}}
+    private var bookRevision:UInt64=0
 
     func reload() {
         if book == nil, let folder = FileManager.default.urls(
@@ -43,10 +44,42 @@ private final class NotesState: ObservableObject {
         book.map { EditorMediaCheckpointStore(url:$0.store.url.deletingLastPathComponent().appendingPathComponent("editor-handoff.json")) }
     }
 
-    func saveEditor(_ draft: EditorDraft) throws -> Note {
-        guard var current = book, current.isReadable else { throw NotesError.unreadable }
-        defer { book = current }
-        return try current.saveEditorDraft(draft)
+    /// Capture an immutable per-window snapshot before leaving the actor.
+    /// The store serializes compare-and-swap and atomic write across windows.
+    /// Never install an older returned snapshot over a newer local mutation.
+    private func editorWrite<T:Sendable>(_ operation:@escaping @Sendable (inout NotesBook)throws->T) async throws->T {
+        guard let initial=book,initial.isReadable else{throw NotesError.unreadable}
+        let revision=bookRevision
+        let completed=await Task.detached(priority:.userInitiated) { () -> (NotesBook,Result<T,Error>) in
+            var current=initial
+            do {
+                // Merge unrelated newer notes before applying the original
+                // editor's exact note/draft expectation; never overwrite a
+                // changed original. Store CAS still guards interleavings.
+                try current.reload()
+                let result=try operation(&current)
+                return (current,.success(result))
+            } catch{return (current,.failure(error))}
+        }.value
+        if bookRevision==revision {book=completed.0}
+        else {
+            // A local reload/mutation happened while I/O was in flight. Read
+            // latest disk state off-main, installing only if still current.
+            let refreshedRevision=bookRevision
+            let latest=await Task.detached(priority:.userInitiated) {
+                var current=NotesBook(store:initial.store)
+                try? current.reload()
+                return current
+            }.value
+            if bookRevision==refreshedRevision {book=latest}
+        }
+        return try completed.1.get()
+    }
+    func saveEditor(_ draft: EditorDraft) async throws -> Note {
+        try await editorWrite {try $0.saveEditorDraft(draft)}
+    }
+    func deleteEditor(_ original:Note) async throws {
+        try await editorWrite {try $0.delete(id:original.id,expectedNote:original)}
     }
 
     func createFolder(name: String) throws {
@@ -161,7 +194,7 @@ private struct NotesList: View {
                     case .more:
                         expandedPage(book, .more)
                     case .notes:
-                        NotesHome(notes: book.visible(""), newNote: {
+                        NotesHome(notes: book.recentHomeNotes(), newNote: {
                             openEditor(EditRoute(note: nil))
                         }, checklist: {
                             openEditor(EditRoute(note: nil, initialText: "- [ ] "))
@@ -212,7 +245,7 @@ private struct NotesList: View {
                     folders: state.book?.folders ?? [], tags: state.book?.tags ?? [],
                     onReload: reloadNotebook,
                     onCommit: { edited in
-                        let note = try state.saveEditor(edited)
+                        let note = try await state.saveEditor(edited)
                         if edited.original == nil, let origin = edited.origin,
                            state.book?.collections.first(where: { $0.id == origin })?.requireAttachment == true,
                            edited.attachments.isEmpty {
@@ -221,11 +254,11 @@ private struct NotesList: View {
                     },
                     onSaveDraft: { edited, expected in
                         guard let store = state.draftStore else { throw NotesError.unreadable }
-                        try store.save(edited, expected: expected)
+                        try await Task.detached(priority:.userInitiated){try store.save(edited,expected:expected)}.value
                     },
                     onDiscardDraft: { expected in
                         guard let store = state.draftStore else { throw NotesError.unreadable }
-                        try store.discard(expected: expected)
+                        try await Task.detached(priority:.userInitiated){try store.discard(expected:expected)}.value
                     },
                     onCheckpoint: { checkpoint,expected in
                         guard let store=state.mediaCheckpointStore else{throw NotesError.unreadable}
@@ -235,10 +268,14 @@ private struct NotesList: View {
                         guard let store=state.mediaCheckpointStore else{throw NotesError.unreadable}
                         try store.discard(expected:expected)
                     },
+                    onClearCheckpointAsync: { expected in
+                        guard let store=state.mediaCheckpointStore else{throw NotesError.unreadable}
+                        try await Task.detached(priority:.userInitiated){try store.discard(expected:expected)}.value
+                    },
                     onCleanupWarning: { notice in editorCleanupNotice=(editorCleanupNotice.map{$0+"\n"} ?? "")+notice },
                     onDelete: { edited in
                         guard let original = edited.original else { throw NotesError.missingNote }
-                        try state.delete(id: original.id, expected: original)
+                        try await state.deleteEditor(original)
                         pendingEditorExit = .removedDetail(original.id)
                     })
             }

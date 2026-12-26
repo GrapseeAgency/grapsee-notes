@@ -4,8 +4,8 @@ import XCTest
 
 final class RichTextTests: XCTestCase {
     func testCommonCommandRegistryContainsActualDistinctStyles() {
-        XCTAssertEqual(richCommands.count,267)
-        XCTAssertEqual(Set(richCommands.map(\.id)).count,267)
+        XCTAssertEqual(richCommands.count,268)
+        XCTAssertEqual(Set(richCommands.map(\.id)).count,268)
         XCTAssertEqual(richCommands.filter{$0.key=="color"}.count,104)
         XCTAssertEqual(richCommands.filter{$0.key=="highlight"}.count,104)
         for command in richCommands where !command.value.isEmpty {
@@ -140,11 +140,11 @@ final class RichTextTests: XCTestCase {
         draft=loaded;draft.promoteLegacy()
         try draftStore.save(draft,expected:loaded)
         let checkpoint=try XCTUnwrap(JSONSerialization.jsonObject(with:Data(contentsOf:draftStore.url)) as? [String:Any])
-        XCTAssertEqual(checkpoint["version"] as? Int,2)
+        XCTAssertEqual(checkpoint["version"] as? Int,3)
         let saved=try book.saveEditorDraft(draft)
         XCTAssertEqual(saved.body,"legacy")
         let written=try XCTUnwrap(JSONSerialization.jsonObject(with:Data(contentsOf:store.url)) as? [String:Any])
-        XCTAssertEqual(written["version"] as? Int,4)
+        XCTAssertEqual(written["version"] as? Int,5)
         XCTAssertEqual(try store.snapshot().notes.first?.richRuns,draft.richRuns)
     }
 

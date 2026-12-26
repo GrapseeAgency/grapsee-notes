@@ -30,7 +30,7 @@ final class NotesJourneyUITests: XCTestCase {
         let target=element(app,"editor-artwork-"+String(art))
         // Actual full-height picker, and scroll its native visible viewport
         // until the requested lazy tile is both mounted and reachable.
-        for _ in 0..<7{
+        for _ in 0..<14{
             if target.exists && target.isHittable{break}
             let scrolls=app.scrollViews.allElementsBoundByIndex.filter{$0.isHittable && $0.frame.height>100}
             guard let scroll=scrolls.max(by:{$0.frame.height<$1.frame.height}) else{break}
@@ -38,6 +38,21 @@ final class NotesJourneyUITests: XCTestCase {
         }
         XCTAssertTrue(target.waitForExistence(timeout:10));XCTAssertTrue(target.isHittable)
         tap(app,"editor-artwork-"+String(art))
+        XCTAssertTrue(target.isSelected)
+        tap(app,"editor-artwork-done")
+    }
+    private func pickerChoice(_ app:XCUIApplication,_ id:String){
+        let target=element(app,id)
+        for _ in 0..<14{
+            if target.exists && target.isHittable{break}
+            let scrolls=app.scrollViews.allElementsBoundByIndex.filter{$0.isHittable && $0.frame.height>100}
+            guard let scroll=scrolls.max(by:{$0.frame.height<$1.frame.height}) else{break}
+            scroll.swipeUp()
+        }
+        XCTAssertTrue(target.waitForExistence(timeout:10),"Missing "+id)
+        XCTAssertTrue(target.isHittable,"Unreachable "+id)
+        target.tap()
+        XCTAssertTrue(target.isSelected,"The real choice should show selected")
     }
     private func capture(_ app: XCUIApplication, name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
@@ -1215,6 +1230,153 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Synthetic folder note"].waitForExistence(timeout: 10))
         app.buttons["Back"].tap()
         XCTAssertTrue(app.buttons["Folder Personal, 1 note"].waitForExistence(timeout: 5))
+    }
+
+    func testNativeNotePersonalizationAndResponsiveSave(){
+        let app=XCUIApplication();entryHome(app)
+        tap(app,"new-note")
+        let save=element(app,"editor-save")
+        XCTAssertTrue(save.waitForExistence(timeout:10));XCTAssertTrue(save.isEnabled)
+        XCTAssertTrue(element(app,"editor-save-requirement").exists)
+        tap(app,"editor-save")
+        XCTAssertTrue(app.staticTexts["Nothing to save"].waitForExistence(timeout:10))
+        tapRow(app,"OK")
+        XCTAssertTrue(app.textFields["note-title"].exists,"Invalid save must keep the editor open")
+        type(app,"note-title","Personalized writing audit")
+        let body=app.textViews["note-body"]
+        XCTAssertTrue(body.waitForExistence(timeout:10));body.tap()
+        command(app,"Red 700","color-b91c1c")
+        body.typeText("Garden")
+        assertStyle(app,"Red 700","color-b91c1c",selected:true)
+        command(app,"Blue 700","color-1d4ed8")
+        body.typeText(" notes remain literal")
+        assertStyle(app,"Blue 700","color-1d4ed8",selected:true)
+        XCTAssertTrue(save.isEnabled);XCTAssertTrue(save.isHittable,"Save stays above the real keyboard")
+        command(app,"Opening lead","lead-word")
+        XCTAssertEqual(body.value as? String,"Garden notes remain literal")
+        assertStyle(app,"Opening lead","lead-word",selected:true)
+        chooseArt(app,19)
+        XCTAssertTrue(element(app,"editor-selected-cover").exists)
+        tap(app,"editor-more");tapRow(app,"Note theme")
+        pickerChoice(app,"editor-theme-19");tap(app,"editor-theme-done")
+        tap(app,"editor-more");tapRow(app,"Note theme")
+        tap(app,"editor-paper-swatch-e9f0df");tap(app,"editor-pen-swatch-31462f")
+        XCTAssertTrue(element(app,"editor-paper-swatch-e9f0df").isSelected)
+        XCTAssertTrue(element(app,"editor-pen-swatch-31462f").isSelected)
+        capture(app,name:"notes-custom-paper-pen-preview")
+        tap(app,"editor-theme-done")
+        // Cancelling another selection cannot overwrite saved staged values.
+        tap(app,"editor-more");tapRow(app,"Note theme")
+        tap(app,"editor-paper-swatch-fbe9e7")
+        tap(app,"editor-personalization-cancel")
+        XCTAssertTrue(save.isEnabled);tap(app,"editor-save")
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@","note-")).count,1,"The invalid blank Save must not create another note")
+        tapRow(app,"Personalized writing audit")
+        XCTAssertTrue(element(app,"detail-note-cover").exists)
+        capture(app,name:"notes-personalized-detail")
+        tap(app,"detail-edit")
+        let restored=app.textViews["note-body"]
+        XCTAssertEqual(restored.value as? String,"Garden notes remain literal")
+        reveal(app,restored)
+        restored.coordinate(withNormalizedOffset:CGVector(dx:0.06,dy:0.025)).doubleTap()
+        assertStyle(app,"Red 700","color-b91c1c",selected:true)
+        restored.coordinate(withNormalizedOffset:CGVector(dx:0.36,dy:0.025)).doubleTap()
+        assertStyle(app,"Blue 700","color-1d4ed8",selected:true)
+        tap(app,"editor-more");tapRow(app,"Note theme")
+        let paper=element(app,"editor-paper-swatch-e9f0df"),pen=element(app,"editor-pen-swatch-31462f")
+        XCTAssertTrue(paper.waitForExistence(timeout:10));XCTAssertTrue(pen.exists)
+        XCTAssertTrue(paper.isSelected,"Actual custom paper must persist")
+        XCTAssertTrue(pen.isSelected,"Actual custom default pen must persist")
+        XCTAssertFalse(element(app,"editor-paper-swatch-fbe9e7").isSelected,"Cancelled preview must not persist")
+        let theme=element(app,"editor-theme-19")
+        for _ in 0..<14 where !(theme.exists && theme.isHittable){
+            if let scroll=app.scrollViews.allElementsBoundByIndex.filter({$0.isHittable && $0.frame.height>100}).max(by:{$0.frame.height<$1.frame.height}){scroll.swipeUp()}
+        }
+        XCTAssertTrue(theme.exists);XCTAssertTrue(theme.isSelected,"Saved custom theme must reopen selected")
+        tap(app,"editor-personalization-cancel")
+        tap(app,"editor-cancel")
+    }
+
+    func testNativeTemplatePreviewAndExplicitReplacement(){
+        let app=XCUIApplication();entryHome(app)
+        tap(app,"new-note")
+        type(app,"note-title","Keep my writing")
+        type(app,"note-body","This text must survive cancel.")
+        tap(app,"editor-more");tapRow(app,"Templates")
+        pickerChoice(app,"editor-template-meeting-notes")
+        tap(app,"editor-template-apply")
+        XCTAssertTrue(app.staticTexts["Replace note content?"].waitForExistence(timeout:10))
+        tapRow(app,"Keep note")
+        tap(app,"editor-personalization-cancel")
+        XCTAssertEqual(app.textFields["note-title"].value as? String,"Keep my writing")
+        XCTAssertEqual(app.textViews["note-body"].value as? String,"This text must survive cancel.")
+        tap(app,"editor-more");tapRow(app,"Templates")
+        pickerChoice(app,"editor-template-habit-checklist")
+        tap(app,"editor-template-apply")
+        XCTAssertTrue(app.staticTexts["Replace note content?"].waitForExistence(timeout:10))
+        tapRow(app,"Replace")
+        XCTAssertTrue(app.textFields["note-title"].waitForExistence(timeout:10))
+        XCTAssertEqual(app.textFields["note-title"].value as? String,"Habit checklist")
+        let task=element(app,"checklist-task-2")
+        XCTAssertTrue(task.waitForExistence(timeout:10));XCTAssertEqual(task.value as? String,"Plan the day")
+        tap(app,"checklist-toggle-2")
+        capture(app,name:"notes-template-real-checklist")
+        tap(app,"editor-save")
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
+        tapRow(app,"Habit checklist");tap(app,"detail-edit")
+        XCTAssertEqual(element(app,"checklist-task-2").value as? String,"Plan the day")
+        XCTAssertTrue(element(app,"checklist-toggle-2").isSelected)
+        tap(app,"editor-cancel")
+    }
+
+    func testNativeHomeRecentHorizontalEightNoteLimit(){
+        let app=XCUIApplication();entryHome(app)
+        XCTAssertTrue(app.staticTexts["No notes yet"].exists,"Run on a fresh disposable notebook")
+        let marker="Pager audit"
+        for index in 1...9{
+            create(app,title:marker+" "+String(index),body:"Real recent note "+String(index),art:index==9 ? 19:nil)
+        }
+        let pager=element(app,"home-recent-pager")
+        XCTAssertTrue(pager.waitForExistence(timeout:10));XCTAssertTrue(pager.isHittable)
+        let quick=app.staticTexts["Quick Access"]
+        XCTAssertTrue(quick.exists)
+        let quickY=quick.frame.minY
+        func row(_ number:Int)->XCUIElement{
+            app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","note-",marker+" "+String(number))).firstMatch
+        }
+        func inViewport(_ number:Int)->Bool{
+            let item=row(number)
+            guard item.exists,item.frame.width>0,item.frame.height>0 else{return false}
+            let visible=item.frame.intersection(pager.frame)
+            return !visible.isNull && visible.width>=item.frame.width*0.60 && visible.height>=item.frame.height*0.80
+        }
+        func advancePage(){
+            let start=pager.coordinate(withNormalizedOffset:CGVector(dx:0.95,dy:0.5))
+            let end=pager.coordinate(withNormalizedOffset:CGVector(dx:0.08,dy:0.5))
+            start.press(forDuration:0.08,thenDragTo:end)
+        }
+        XCTAssertTrue(inViewport(9));XCTAssertTrue(inViewport(8));XCTAssertTrue(inViewport(7))
+        XCTAssertFalse(inViewport(6));XCTAssertFalse(row(1).exists)
+        capture(app,name:"notes-recent-first-three")
+        advancePage()
+        if !inViewport(6){advancePage()}
+        XCTAssertTrue(inViewport(6));XCTAssertTrue(inViewport(5));XCTAssertTrue(inViewport(4))
+        XCTAssertEqual(quick.frame.minY,quickY,accuracy:2)
+        capture(app,name:"notes-recent-next-three")
+        advancePage()
+        XCTAssertTrue(inViewport(3));XCTAssertTrue(inViewport(2))
+        XCTAssertFalse(row(1).exists,"The pager contains only the most recent eight notes")
+        XCTAssertEqual(quick.frame.minY,quickY,accuracy:2)
+        for key in ["quick-folders","quick-tags","quick-collections","quick-archive"]{XCTAssertTrue(element(app,key).exists)}
+        capture(app,name:"notes-recent-final-two")
+        tap(app,"view-all-notes")
+        type(app,"search-input",marker+" 1");tap(app,"search-submit")
+        let result=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","expanded-note-",marker+" 1")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout:10));XCTAssertTrue(result.isHittable)
+        result.tap()
+        XCTAssertTrue(element(app,"expanded-detail").waitForExistence(timeout:10))
+        XCTAssertTrue(app.staticTexts[marker+" 1"].exists)
     }
 
 }

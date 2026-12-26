@@ -109,9 +109,11 @@ private fun RichRun.project(origin:Int,end:Int) =
 
 internal val writerCodeBlockColor=Color(0x2979837a)
 internal val writerCalloutColor=Color(0x1fB5985C)
+private val writerHeadingScales=floatArrayOf(1.8f,1.58f,1.40f,1.28f,1.16f,1.08f)
 private fun writerMarks(attrs:Map<String,String>,size:TextUnit,baseDec:TextDecoration?,linkColor:Color):SpanStyle {
+    val linked=attrs["link"]?.let(::validRichLink)==true
     val decs=ArrayList<TextDecoration>(2)
-    if(attrs["underline"]=="true"||attrs["link"]?.let(::validRichLink)==true||baseDec?.contains(TextDecoration.Underline)==true)decs+=TextDecoration.Underline
+    if(attrs["underline"]=="true"||linked||baseDec?.contains(TextDecoration.Underline)==true)decs+=TextDecoration.Underline
     if(attrs["strike"]=="true"||baseDec?.contains(TextDecoration.LineThrough)==true)decs+=TextDecoration.LineThrough
     val code=attrs["code"]=="true";val codeBlock=attrs["code-block"]=="true"
     val font=when{
@@ -121,12 +123,14 @@ private fun writerMarks(attrs:Map<String,String>,size:TextUnit,baseDec:TextDecor
             "mono" -> FontFamily.Monospace; else -> null
         }
     }
-    val head=attrs["heading"]?.toIntOrNull()?.coerceIn(1,6)
-    val fs=attrs["size"]?.toFloatOrNull()?.takeIf{it in 8f..128f}?.sp ?: head?.let{(size.value*listOf(1.8f,1.58f,1.40f,1.28f,1.16f,1.08f)[it-1]).sp} ?: TextUnit.Unspecified
-    return SpanStyle(color=attrs["color"]?.let(::writerSpanColor)?:if(attrs["link"]?.let(::validRichLink)==true)linkColor else Color.Unspecified,
+    val head=attrs["heading"]?.toIntOrNull()?.coerceIn(1,6);val lead=attrs["lead-word"]=="true"
+    val headingSize=head?.let{size.value*writerHeadingScales[it-1]}
+    val fs=attrs["size"]?.toFloatOrNull()?.takeIf{it in 8f..128f}?.sp
+        ?:if(lead)maxOf(size.value*1.55f,headingSize?:0f).sp else headingSize?.sp?:TextUnit.Unspecified
+    return SpanStyle(color=attrs["color"]?.let(::writerSpanColor)?:if(linked)linkColor else Color.Unspecified,
         background=attrs["highlight"]?.let(::writerSpanColor)?:if(code)Color(0x3679837a)else Color.Unspecified,
         fontFamily=font, fontSize=fs,
-        fontWeight=if(attrs["bold"]=="true"||head!=null) FontWeight.Bold else null,
+        fontWeight=if(attrs["bold"]=="true"||head!=null||lead) FontWeight.Bold else null,
         fontStyle=if(attrs["italic"]=="true")FontStyle.Italic else null,
         textDecoration=if(decs.isEmpty())null else TextDecoration.combine(decs))
 }
@@ -173,26 +177,42 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
             closeAt[pos]?.let(active::removeAll);openAt[pos]?.let(active::addAll)
             if(active.isNotEmpty())addStyle(writerMarks(active.associate{it.key to it.value},size,baseDecoration,linkColor),pos,edges[i+1])
         }
-        val paragraphs=runs.filter{it.key in richParagraphKeys||it.key=="size"}.sortedBy{it.start}
+        val paragraphs=runs.filter{it.key in richParagraphKeys||it.key=="size"||it.key=="lead-word"}.sortedBy{it.start}
         val applicable=ArrayList<RichRun>()
         var pp=0;var start=0;val counter=WriterListCounter()
-        while(start<text.length) {
-            val nl=text.indexOf('\n',start);val next=if(nl<0)text.length else nl+1
+        var lastCallout=-1;var lastCode=-1
+        // Most long notes have sparse styles. A tail of plain paragraphs
+        // needs no maps, block geometry or numbering recalculation at all.
+        while(start<text.length&&(pp<paragraphs.size||applicable.isNotEmpty())) {
             applicable.removeAll{it.end<=start}
+            if(applicable.isEmpty()&&pp>=paragraphs.size)break
+            val nl=text.indexOf('\n',start);val next=if(nl<0)text.length else nl+1
             while(pp<paragraphs.size&&paragraphs[pp].start<next)applicable.add(paragraphs[pp++])
+            if(applicable.isEmpty()){
+                // A plain gap breaks real numbered-list continuity. Jump to
+                // the paragraph containing the next style; no invisible
+                // metadata is emitted for the intervening plain text.
+                counter.next(null,0)
+                if(pp>=paragraphs.size)break
+                start=maxOf(next,text.lastIndexOf('\n',paragraphs[pp].start-1)+1)
+                continue
+            }
             val attrs=applicable.associate{it.key to it.value}
             val list=attrs["list"]?.takeIf{it=="bullet"||it=="numbered"};val quote=attrs["quote"]=="true";val callout=attrs["callout"]=="true"
             val slots=(if(callout)1 else 0)+(if(quote)1 else 0)+(if(list!=null)1 else 0)
             val alignment=when(attrs["align"]){"left"->TextAlign.Left;"center"->TextAlign.Center;"right"->TextAlign.Right;"justify"->TextAlign.Justify;else->TextAlign.Unspecified}
-            val tallest=applicable.maxOfOrNull{r->when(r.key){"size"->r.value.toFloatOrNull()?:0f;"heading"->size.value*listOf(1.8f,1.58f,1.4f,1.28f,1.16f,1.08f)[((r.value.toIntOrNull()?:6)-1).coerceIn(0,5)];else->0f}}?:0f
+            val tallest=applicable.maxOfOrNull{r->when(r.key){"size"->r.value.toFloatOrNull()?:0f;"lead-word"->size.value*1.55f;"heading"->size.value*writerHeadingScales[((r.value.toIntOrNull()?:6)-1).coerceIn(0,5)];else->0f}}?:0f
             val level=attrs["indent"]?.toIntOrNull()?.coerceIn(1,4)?:0
             val codeBlock=attrs["code-block"]=="true"
             fun block(kind:String,margin:Float){
-                val previousIndex=blocks.indexOfLast{it.kind==kind}
+                val previousIndex=if(kind=="callout")lastCallout else lastCode
                 val previous=blocks.getOrNull(previousIndex)
                 if(previous!=null&&previous.end==start&&previous.indentLevel==level&&previous.indentSp==margin)
                     blocks[previousIndex]=previous.copy(end=next)
-                else blocks+=WriterBlock(start,next,level,margin,kind)
+                else{
+                    blocks+=WriterBlock(start,next,level,margin,kind)
+                    if(kind=="callout")lastCallout=blocks.lastIndex else lastCode=blocks.lastIndex
+                }
             }
             if(callout)block("callout",18f*level*indentScale)
             if(codeBlock)block("code",(18f*level+(if(callout)size.value*1.75f else 0f))*indentScale)
@@ -239,6 +259,14 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
     val widthSp=if(measuredWidth>0)with(density){measuredWidth.toSp().value}else null
     val value=if(stored.text==text)stored else TextFieldValue(text,TextRange(stored.selection.start.coerceIn(0,text.length),stored.selection.end.coerceIn(0,text.length)))
     val styled=remember(text,styleOrigin,runs,style.fontSize,style.textDecoration,accent,widthSp){styledWriting(text,styleOrigin,runs,style.fontSize,style.textDecoration,linkColor=accent,availableWidthSp=widthSp)}
+    val orderedBlocks=remember(styled.blocks){styled.blocks.sortedBy{if(it.kind=="callout")0 else 1}}
+    val calloutBorders=remember(orderedBlocks){orderedBlocks.filter{it.kind=="callout"}}
+    val numbered=remember(styled.gutters){styled.gutters.any{it.kind=="numbered"}}
+    val numberPaint=if(numbered)remember(accent){
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply{
+            color=android.graphics.Color.argb((accent.alpha*255).toInt(),(accent.red*255).toInt(),(accent.green*255).toInt(),(accent.blue*255).toInt())
+        }
+    }else null
     val visual=remember(styled){VisualTransformation{ source->
         // Decoration is identity mapped, so Gboard composition and Android
         // selection/copy use exactly the characters written by the user.
@@ -308,16 +336,22 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
     }
     BasicTextField(value=value,onValueChange={proposed->
         if(!enabled)return@BasicTextField
-        if(!allowBreaks&&onMultiline!=null&&('\n' in proposed.text||'\r' in proposed.text)){
+        val hasBreaks=!allowBreaks&&('\n' in proposed.text||'\r' in proposed.text)
+        if(hasBreaks&&onMultiline!=null){
             onMultiline(stored,proposed);return@BasicTextField
         }
-        val v=if(allowBreaks)proposed else proposed.copy(text=proposed.text.replace('\n',' ').replace('\r',' '))
+        val v=if(!hasBreaks)proposed else proposed.copy(text=proposed.text.replace('\n',' ').replace('\r',' '))
         val prior=stored
-        if(v.text!=prior.text||v.selection!=prior.selection||v.composition!=prior.composition)inputGeneration++
+        val textChanged=v.text!=prior.text
+        val realInput=textChanged||v.selection!=prior.selection||v.composition!=prior.composition
         // A semantic native Enter/Backspace may exit an empty block without
         // inserting/deleting a visible LF. Respect the returned authoritative
         // TextFieldValue immediately, before the IME receives another edit.
-        val accepted=if(v.text!=prior.text)onEdit(prior,v)?:v else v
+        val accepted=if(textChanged)onEdit(prior,v)?:v else v
+        // Normal text/selection/composition changes already reset the pulse
+        // via its value keys. Only an absorbed semantic edit needs a separate
+        // generation, avoiding redundant state writes on each keystroke.
+        if(realInput&&accepted!==v&&accepted==prior)inputGeneration++
         stored=accepted
         active(WriterSelection(id,accepted.selection,origin,accepted.composition!=null));onTypedSelection(prior,accepted)
     },enabled=enabled,modifier=modifier.onSizeChanged{if(measuredWidth!=it.width)measuredWidth=it.width}.focusRequester(focus).onFocusChanged{
@@ -326,8 +360,10 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
     }.testTag(id).semantics{
         contentDescription=accessibility
         val caret=value.selection.end.coerceIn(0,value.text.length)
-        val kinds=styled.blocks.filter{caret>=it.start&&(caret<it.end||caret==value.text.length&&caret==it.end)}.map{it.kind}
-        if(kinds.isNotEmpty())stateDescription=kinds.distinct().joinToString(", "){if(it=="callout")"Callout" else "Code block"}
+        if(styled.blocks.isNotEmpty()){
+            val kinds=styled.blocks.asSequence().filter{caret>=it.start&&(caret<it.end||caret==value.text.length&&caret==it.end)}.map{it.kind}.distinct().toList()
+            if(kinds.isNotEmpty())stateDescription=kinds.joinToString(", "){if(it=="callout")"Callout" else "Code block"}
+        }
     },textStyle=style,
     keyboardOptions=KeyboardOptions(imeAction=if(next!=null)ImeAction.Next else ImeAction.Default),
     keyboardActions=KeyboardActions(onNext={next?.invoke()}),
@@ -342,7 +378,6 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
                 if(layout!=null&&layout.layoutInput.text.text==value.text){
                     // Outer callout material and its hairline remain distinct
                     // even if the same block also contains a real code region.
-                    val ordered=styled.blocks.sortedBy{if(it.kind=="callout")0 else 1}
                     fun material(block:WriterBlock,border:Boolean=false){
                         val first=layout.getLineForOffset(block.start)
                         val last=layout.getLineForOffset((block.end-1).coerceAtLeast(block.start))
@@ -355,8 +390,8 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
                         if(border)drawRoundRect(accent.copy(alpha=.52f),offset,region,radius,style=Stroke(1.dp.toPx()))
                         else drawRoundRect(if(block.kind=="callout")writerCalloutColor else writerCodeBlockColor,offset,region,radius)
                     }
-                    ordered.forEach{material(it)}
-                    ordered.filter{it.kind=="callout"}.forEach{material(it,true)}
+                    orderedBlocks.forEach{material(it)}
+                    calloutBorders.forEach{material(it,true)}
                     for(g in styled.gutters){
                     val l=layout.getLineForOffset(g.start);val top=layout.getLineTop(l);val bottom=layout.getLineBottom(l)
                     val indent=(18.sp.toPx()*g.indentLevel+style.fontSize.toPx()*1.75f*g.slot)*g.scale
@@ -387,8 +422,10 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
                         }
                         "bullet" -> drawCircle(accent,2.dp.toPx(),Offset(x,(top+bottom)/2))
                         "numbered" -> drawIntoCanvas { c ->
-                            val p=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply{color=android.graphics.Color.argb((accent.alpha*255).toInt(),(accent.red*255).toInt(),(accent.green*255).toInt(),(accent.blue*255).toInt());textSize=style.fontSize.toPx()*.88f*g.scale.coerceAtLeast(.60f);textAlign=if(rtl)android.graphics.Paint.Align.RIGHT else android.graphics.Paint.Align.LEFT}
-                            c.nativeCanvas.drawText(g.ordinal.toString()+".",if(rtl)size.width-indent else indent,layout.getLineBaseline(l),p)
+                            val paint=numberPaint?:return@drawIntoCanvas
+                            paint.textSize=style.fontSize.toPx()*.88f*g.scale.coerceAtLeast(.60f)
+                            paint.textAlign=if(rtl)android.graphics.Paint.Align.RIGHT else android.graphics.Paint.Align.LEFT
+                            c.nativeCanvas.drawText(g.ordinal.toString()+".",if(rtl)size.width-indent else indent,layout.getLineBaseline(l),paint)
                         }
                     }
                     }

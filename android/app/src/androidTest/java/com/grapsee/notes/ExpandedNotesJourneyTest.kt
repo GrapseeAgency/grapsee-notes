@@ -27,8 +27,11 @@ class ExpandedNotesJourneyTest {
         screen.onNodeWithTag(tag).assertExists()
     }
     private fun tap(tag:String) {
-        waitTag(tag)
-        val element=screen.onNodeWithTag(tag)
+        val unmerged=tag=="editor-save"
+        if(unmerged)screen.waitUntil(20_000){screen.onAllNodesWithTag(tag,useUnmergedTree=true).fetchSemanticsNodes().size==1}
+        else waitTag(tag)
+        val element=screen.onNodeWithTag(tag,useUnmergedTree=unmerged)
+        if(unmerged)element.assertIsEnabled()
         if(runCatching {element.assertIsDisplayed()}.isFailure)element.performScrollTo()
         element.performTouchInput { click() }
         if(tag=="search-submit"||tag.startsWith("search-filter-"))waitTag("search-results-ready")
@@ -43,6 +46,12 @@ class ExpandedNotesJourneyTest {
     }
     private fun command(id:String){
         tap("editor-insert");text("editor-command-query",id);tap("editor-command-"+id)
+    }
+    private fun choosePersonalization(tag:String){
+        waitTag("note-choice-list")
+        val list=screen.onNodeWithTag("note-choice-list")
+        list.performScrollToNode(hasTestTag(tag))
+        tap(tag)
     }
     private fun newTask(value:String){
         val node=screen.onNodeWithContentDescription("New checklist item")
@@ -256,7 +265,7 @@ class ExpandedNotesJourneyTest {
         screen.onNodeWithTag("editor-title").performTextInput(title)
         screen.onNodeWithTag("editor-body").performTextInput(body)
         if(art!=null){
-            tap("editor-more");tap("editor-art");tap("editor-art-"+art)
+            tap("editor-more");tap("editor-art");choosePersonalization("editor-art-"+art);tap("editor-art-apply")
         }
         tap("editor-save")
         awaitPersisted {it.notes.any {n->n.title==title && n.body==body && (art==null||n.artIndex==art)}}
@@ -959,6 +968,177 @@ class ExpandedNotesJourneyTest {
         screen.onNodeWithTag(proseTag).assertTextContains("Normal prose below",substring=true)
     }
 
+    /** Unedited native foreground capture, paired with the real hierarchy.
+     * Style/persistence assertions are performed by the caller before capture. */
+    private fun capturePersonalizedNative(name:String,route:String,vararg expected:String){
+        waitTag(route);screen.waitForIdle()
+        val instr=InstrumentationRegistry.getInstrumentation()
+        val ui=instr.uiAutomation
+        val root=requireNotNull(ui.rootInActiveWindow)
+        check(root.packageName?.toString()==instr.targetContext.packageName){"Unexpected foreground "+root.packageName}
+        val lines=mutableListOf("actual_native_capture=true","route=$route","package="+root.packageName)
+        fun visit(node:android.view.accessibility.AccessibilityNodeInfo){
+            if(node.isVisibleToUser){
+                val bounds=android.graphics.Rect().also(node::getBoundsInScreen)
+                lines.add(node.text?.toString().orEmpty()+" | "+node.contentDescription?.toString().orEmpty()+" | "+bounds)
+            }
+            for(i in 0 until node.childCount)node.getChild(i)?.let(::visit)
+        }
+        visit(root)
+        val hierarchy=lines.joinToString("\n")
+        check(expected.all{hierarchy.contains(it,ignoreCase=true)}){"Actual $name hierarchy missing expected content: "+expected.joinToString()}
+        val dir=File(requireNotNull(instr.targetContext.getExternalFilesDir(null)),"notes-evidence")
+        check(dir.exists()||dir.mkdirs())
+        val raw=requireNotNull(ui.takeScreenshot())
+        val bitmap=if(raw.config==Bitmap.Config.HARDWARE)requireNotNull(raw.copy(Bitmap.Config.ARGB_8888,false))else raw
+        try{File(dir,"$name.png").outputStream().use{check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}}
+        finally{if(bitmap!==raw)bitmap.recycle();raw.recycle()}
+        File(dir,"$name.txt").writeText(hierarchy)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun nativeBlankSaveAcknowledgesThenCommitsExactlyOneAndUnchangedSaveExits(){
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("note-editor")
+        screen.onNodeWithTag("editor-save",useUnmergedTree=true).assertIsEnabled().performTouchInput{click()}
+        waitTag("editor-save-message")
+        screen.onNodeWithTag("editor-save-message").assertTextContains(noteSaveEmptyMessage)
+        awaitPersisted{it.notes.isEmpty()}
+        tap("editor-save-dismiss")
+        screen.onNodeWithTag("editor-save-message").assertDoesNotExist()
+        text("editor-title","Save action audit")
+        text("editor-body","Real writing after the empty Save feedback.")
+        tap("editor-save")
+        awaitPersisted{it.notes.count{n->n.title=="Save action audit"&&n.body=="Real writing after the empty Save feedback."}==1}
+        tapText("Save action audit");tap("detail-edit")
+        waitTag("note-editor")
+        tap("editor-save")
+        waitTag("expanded-detail")
+        awaitPersisted{it.notes.count{n->n.title=="Save action audit"&&n.body=="Real writing after the empty Save feedback."}==1}
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun nativeCoverThemeCustomPenOpeningLeadAndReopen(){
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("note-editor")
+        command("lead-word")
+        waitTag("editor-save-message")
+        screen.onNodeWithTag("editor-save-message").assertTextContains("Type a word first, then apply Opening lead.")
+        awaitDraft{it.body.isEmpty()&&it.runs.none{r->r.key=="lead-word"}}
+        tap("editor-save-dismiss")
+        text("editor-title","Personalized note audit")
+        text("editor-body","Arafat writes a new page.")
+        tap("editor-more");tap("editor-art")
+        waitTag("note-cover-chooser");choosePersonalization("editor-art-19")
+        screen.onNodeWithTag("editor-art-19").assertIsSelected()
+        screen.onNodeWithTag("note-choice-list").performScrollToNode(hasTestTag("editor-cover-preview"))
+        screen.waitUntil(20_000){screen.onAllNodesWithTag("editor-selected-cover",useUnmergedTree=true).fetchSemanticsNodes().size==1}
+        screen.onNodeWithTag("editor-selected-cover",useUnmergedTree=true).assertIsDisplayed()
+        tap("editor-art-cancel")
+        awaitDraft{it.artIndex==null}
+        tap("editor-more");tap("editor-art");choosePersonalization("editor-art-19");tap("editor-art-apply")
+        awaitDraft{it.artIndex==19}
+        tap("editor-more");tap("editor-theme")
+        waitTag("note-theme-chooser");choosePersonalization("editor-theme-choice-17")
+        choosePersonalization("editor-paper-hex")
+        screen.onNodeWithTag("editor-paper-hex").performTextReplacement("#FDF6EF")
+        choosePersonalization("editor-pen-hex")
+        screen.onNodeWithTag("editor-pen-hex").performTextReplacement("#21543A")
+        tap("editor-theme-apply")
+        awaitDraft{it.themeIndex==17&&it.paperColor=="#FDF6EF"&&it.penColor=="#21543A"&&it.artIndex==19}
+        val body=screen.onNodeWithTag("editor-body")
+        val plain="Arafat writes a new page."
+        val later=plain.indexOf("page")
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(0));command("lead-word")
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(0,6));command("color-b91c1c")
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(later,later+4));command("color-1d4ed8")
+        fun realMarks(runs:List<RichRun>)=runs.any{r->r.key=="lead-word"&&r.start==0&&r.end==6}&&
+            runs.any{r->r.key=="color"&&r.start==0&&r.end==6&&r.value=="#B91C1C"}&&
+            runs.any{r->r.key=="color"&&r.start==later&&r.end==later+4&&r.value=="#1D4ED8"}&&
+            runs.none{r->r.key=="color"&&r.start<later&&r.end>6}
+        awaitDraft{it.body==plain&&realMarks(it.runs)}
+        body.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult){get->
+            val layouts=mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            check(get(layouts)&&layouts.first().layoutInput.let{layout->
+                layout.text.text==plain&&layout.style.color==writerSpanColor("#21543A")&&
+                    layout.text.spanStyles.any{r->r.start==0&&r.end==6&&r.item.fontSize.value>layout.style.fontSize.value&&r.item.color==writerSpanColor("#B91C1C")}&&
+                    layout.text.spanStyles.any{r->r.start==later&&r.end==later+4&&r.item.color==writerSpanColor("#1D4ED8")}&&
+                    layout.text.spanStyles.none{r->r.start<later&&r.end>6&&r.item.color!=androidx.compose.ui.graphics.Color.Unspecified}
+            })
+        }
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(plain.length))
+        dismissNativeKeyboardIfShown()
+        capturePersonalizedNative("native-personalized-writing","note-editor","Personalized note audit",plain)
+        tap("editor-save")
+        var noteId=""
+        awaitPersisted{it.notes.any{n->
+            val exact=n.title=="Personalized note audit"&&n.artIndex==19&&n.themeIndex==17&&n.paperColor=="#FDF6EF"&&n.penColor=="#21543A"&&realMarks(n.runs)
+            if(exact)noteId=n.id
+            exact
+        }}
+        val homeCover="home-cover-"+noteId+"-19"
+        screen.waitUntil(20_000){screen.onAllNodesWithTag(homeCover,useUnmergedTree=true).fetchSemanticsNodes().size==1}
+        screen.onNodeWithTag(homeCover,useUnmergedTree=true).assertIsDisplayed()
+        tapText("Personalized note audit");waitTag("expanded-detail")
+        screen.onNodeWithTag("detail-cover-19",useUnmergedTree=true).assertIsDisplayed()
+        screen.waitUntil(20_000){screen.onAllNodesWithTag("detail-cover-art-19",useUnmergedTree=true).fetchSemanticsNodes().size==1}
+        screen.onNodeWithTag("detail-cover-art-19",useUnmergedTree=true).assertIsDisplayed()
+        screen.onNodeWithTag("detail-personalized-paper",useUnmergedTree=true).assertIsDisplayed()
+        capturePersonalizedNative("native-personalized-detail","expanded-detail","Personalized note audit","Secret Garden")
+        tap("detail-edit")
+        awaitDraft{it.artIndex==19&&it.themeIndex==17&&it.paperColor=="#FDF6EF"&&it.penColor=="#21543A"&&realMarks(it.runs)}
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun nativeTemplatesAreEditableAndReplacementRequiresExplicitConfirmation(){
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("note-editor")
+        tap("editor-more");tap("editor-templates")
+        waitTag("note-template-chooser");choosePersonalization("editor-template-meeting-notes")
+        tap("editor-template-back");tap("editor-template-cancel")
+        awaitDraft{it.title.isEmpty()&&it.body.isEmpty()}
+        tap("editor-more");tap("editor-templates");choosePersonalization("editor-template-meeting-notes")
+        tap("editor-template-use")
+        awaitDraft{it.title=="Meeting notes"&&it.body.contains("Purpose: ")&&it.runs.any{r->r.key=="heading"}}
+        val before=screen.onNodeWithTag("editor-body")
+        before.performTextInput("Real agenda")
+        awaitDraft{it.body.contains("Real agenda")}
+        tap("editor-more");tap("editor-templates");choosePersonalization("editor-template-packing-checklist")
+        tap("editor-template-use");waitTag("editor-template-confirm-replace")
+        tap("editor-template-cancel-replace")
+        awaitDraft{!it.checklist&&it.body.contains("Real agenda")}
+        tap("editor-template-use");tap("editor-template-confirm-replace")
+        waitTag("checklist-editor")
+        awaitDraft{it.checklist&&draftChecklistLines(it.body).any{(_,t)->t.text=="Documents and tickets"}}
+        tap("editor-undo")
+        waitTag("note-editor");awaitDraft{it.body.contains("Real agenda")&&!it.checklist}
+        tap("editor-redo")
+        waitTag("checklist-editor")
+        var unchanged=""
+        awaitDraft{if(it.checklist){unchanged=it.body;true}else false}
+        tap("checklist-add");command("lead-word")
+        waitTag("editor-save-message")
+        screen.onNodeWithTag("editor-save-message").assertTextContains("Type a word first, then apply Opening lead.")
+        awaitDraft{it.body==unchanged}
+        tap("editor-save-dismiss")
+        tap("editor-more");tap("editor-theme")
+        waitTag("note-theme-chooser");choosePersonalization("editor-pen-hex")
+        screen.onNodeWithTag("editor-pen-hex").performTextReplacement("#21543A")
+        tap("editor-theme-apply")
+        awaitDraft{it.checklist&&it.penColor=="#21543A"}
+        val task=screen.onNodeWithTag("checklist-task-"+taskIndex("Documents and tickets"))
+        task.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult){get->
+            val layouts=mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            check(get(layouts)&&layouts.first().layoutInput.style.color==writerSpanColor("#21543A"))
+        }
+        tap("checklist-toggle-"+taskIndex("Documents and tickets"))
+        newTask("Personal real packing item")
+        dismissNativeKeyboardIfShown()
+        capturePersonalizedNative("native-template-checklist","checklist-editor","Checklist","Personal real packing item")
+        tap("editor-save")
+        awaitPersisted{it.notes.any{n->n.checklist&&n.penColor=="#21543A"&&n.body.contains("Personal real packing item")&&draftChecklistLines(n.body).any{(_,t)->t.text=="Documents and tickets"&&t.checked}}}
+    }
+
     @OptIn(ExperimentalTestApi::class)
     @Test fun nativeLongDocumentTypingAndNavigationResponsiveness(){
         val instr=InstrumentationRegistry.getInstrumentation()
@@ -1006,7 +1186,17 @@ class ExpandedNotesJourneyTest {
             tapText("Long native responsiveness audit");waitTag("expanded-detail")
             tap("tab-more");waitTag("expanded-more")
             tap("more-search");waitTag("expanded-search")
-            text("search-input","Long native responsiveness audit");tap("search-submit");tapText("Long native responsiveness audit");waitTag("expanded-detail")
+            text("search-input","Long native responsiveness audit");tap("search-submit")
+            // Search history persistence changes the snapshot used by the
+            // asynchronous search projection. Wait for that real receipt and
+            // the corresponding projection before scrolling the actual row.
+            awaitPersisted{it.recentSearches.firstOrNull()=="Long native responsiveness audit"&&it.notes.any{n->n.title=="Long native responsiveness audit"&&n.body==expected}}
+            waitTag("search-results-ready")
+            val exactResult=hasContentDescription("Note Long native responsiveness audit") and hasClickAction()
+            val searchList=screen.onNodeWithTag("expanded-search")
+            searchList.performScrollToNode(exactResult)
+            screen.onNode(exactResult).assertIsDisplayed().performTouchInput{click()}
+            waitTag("expanded-detail")
             // The asynchronously matched lazy list must retain an actual deep
             // result anchor when its child is popped. Create all records via
             // the same native entry point, never a synthetic model shortcut.

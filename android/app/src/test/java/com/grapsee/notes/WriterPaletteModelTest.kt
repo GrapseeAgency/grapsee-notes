@@ -10,6 +10,7 @@ class WriterPaletteModelTest {
         WriterItem("remove-link","Remove link","Text style","link"),
         WriterItem("insert-checklist","Checklist","Insert"),
         WriterItem("insert-paragraph","Paragraph after task","Insert"),
+        WriterItem("insert-template","Templates","Insert"),
         WriterItem("insert-attachment","Attach file","Insert"),
         WriterItem("insert-image","Image","Insert"),
         WriterItem("insert-scan","Scan with camera","Insert"),
@@ -17,9 +18,9 @@ class WriterPaletteModelTest {
     )
     private fun flattened(query:String)=writerPaletteSections(presets+actions,query).flatMap{it.items}
     @Test fun everyRealPresetHasOneCategorizedVisiblePreview(){
-        assertEquals(267,presets.size)
+        assertEquals(268,presets.size)
         val sections=writerPaletteSections(presets+actions,"")
-        assertEquals(listOf("Basic blocks","Text style","Paragraph layout","Fonts","Text size","Text color","Highlight","Media"),sections.map{it.title})
+        assertEquals(listOf("Basic blocks","Templates","Text style","Paragraph layout","Fonts","Text size","Text color","Highlight","Media"),sections.map{it.title})
         val all=sections.flatMap{it.items}
         assertEquals(presets.size+actions.size,all.size)
         assertEquals((presets+actions).map{it.id}.toSet(),all.map{it.id}.toSet())
@@ -29,6 +30,8 @@ class WriterPaletteModelTest {
         assertEquals(WriterPreview.Callout,writerPreview(all.single{it.id=="callout"}))
         assertEquals(WriterPreview.CodeBlock,writerPreview(all.single{it.id=="code-block"}))
         assertEquals(WriterPreview.InlineCode,writerPreview(all.single{it.id=="code"}))
+        assertEquals(WriterPreview.LeadWord,writerPreview(all.single{it.id=="lead-word"}))
+        assertEquals(WriterPreview.Template,writerPreview(all.single{it.id=="insert-template"}))
     }
     @Test fun exactIdsLeadSearchAndAliasesAreUseful(){
         for(item in presets+actions)assertEquals(item.id,flattened(item.id).first().id)

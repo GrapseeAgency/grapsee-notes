@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.iOS(.v16)],
     products: [.library(name: "NotesCore", targets: ["NotesCore"])],
     targets: [
-        .target(name: "NotesCore"),
+        .target(name: "NotesCore", resources: [.process("Resources")]),
         .testTarget(name: "NotesCoreTests", dependencies: ["NotesCore"])
     ]
 )

@@ -57,7 +57,7 @@ struct NoteAttachment: Codable, Equatable, Identifiable, Sendable {
     let data: Data
     var byteCount: Int { data.count }
 }
-struct NoteTag: Codable, Equatable, Identifiable {
+struct NoteTag: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let name: String
     private var storedColor: Int? = nil
@@ -70,7 +70,7 @@ struct NoteTag: Codable, Equatable, Identifiable {
         case storedColor = "color"
     }
 }
-struct NoteCollection: Codable, Equatable, Identifiable {
+struct NoteCollection: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let name: String
     let tagIDs: [String]
@@ -103,7 +103,7 @@ private func uniqueNames<T>(_ values: [T], name: (T) -> String) -> Bool {
     Set(values.map { nameKey(name($0)) }).count == values.count
 }
 
-struct Note: Codable, Equatable, Identifiable {
+struct Note: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
     var title: String
     var body: String
@@ -111,6 +111,9 @@ struct Note: Codable, Equatable, Identifiable {
     var viewedAt: Date? = nil
     var folderId: String? = nil
     var artworkIndex: Int? = nil
+    var themeIndex: Int? = nil
+    var paperColor:String? = nil
+    var penColor:String? = nil
     var richVersion: Int? = nil
     // Retain the exact pre-versioned source whenever a real migration changes
     // ambiguous legacy content. It is never reinterpreted on later edits.
@@ -136,12 +139,12 @@ struct Note: Codable, Equatable, Identifiable {
 
     init(id: UUID, title: String, body: String, updatedAt: Date, folderId: String? = nil,
          pinned: Bool = false, favorite: Bool = false, archived: Bool = false,
-         tags: [String] = [], attachments: [NoteAttachment] = [], artworkIndex: Int? = nil, kind: NoteKind = .note, richVersion: Int? = nil, richRuns: [RichRun] = [], legacyTextSource: String? = nil) {
+         tags: [String] = [], attachments: [NoteAttachment] = [], artworkIndex: Int? = nil, themeIndex: Int? = nil,paperColor:String?=nil,penColor:String?=nil,kind: NoteKind = .note, richVersion: Int? = nil, richRuns: [RichRun] = [], legacyTextSource: String? = nil) {
         self.id = id; self.title = title; self.body = body; self.updatedAt = updatedAt; self.folderId = folderId
-        self.pinned = pinned; self.favorite = favorite; self.archived = archived; self.tags = tags; self.attachments = attachments; self.artworkIndex = artworkIndex; self.kind = kind; self.richVersion = richVersion; self.richRuns = richRuns; self.legacyTextSource = legacyTextSource
+        self.pinned = pinned; self.favorite = favorite; self.archived = archived; self.tags = tags; self.attachments = attachments; self.artworkIndex = artworkIndex; self.themeIndex=themeIndex;self.paperColor=paperColor;self.penColor=penColor; self.kind = kind; self.richVersion = richVersion; self.richRuns = richRuns; self.legacyTextSource = legacyTextSource
     }
     private enum CodingKeys: String, CodingKey {
-        case id, title, body, updatedAt, viewedAt, folderId, artworkIndex, richVersion, legacyTextSource
+        case id, title, body, updatedAt, viewedAt, folderId, artworkIndex, themeIndex,paperColor,penColor, richVersion, legacyTextSource
         case storedRichRuns = "richRuns"
         case storedKind = "kind"
         case storedPinned = "pinned", storedFavorite = "favorite", storedArchived = "archived"
@@ -152,7 +155,7 @@ struct Note: Codable, Equatable, Identifiable {
         guard lhs.id==rhs.id, Array(lhs.title.utf16)==Array(rhs.title.utf16),
               Array(lhs.body.utf16)==Array(rhs.body.utf16), lhs.updatedAt==rhs.updatedAt,
               lhs.viewedAt==rhs.viewedAt, lhs.folderId==rhs.folderId else{return false}
-        guard lhs.artworkIndex==rhs.artworkIndex, lhs.richVersion==rhs.richVersion,
+        guard lhs.artworkIndex==rhs.artworkIndex, lhs.themeIndex==rhs.themeIndex,lhs.paperColor==rhs.paperColor,lhs.penColor==rhs.penColor, lhs.richVersion==rhs.richVersion,
               lhs.legacyTextSource.map({Array($0.utf16)})==rhs.legacyTextSource.map({Array($0.utf16)}),
               lhs.storedRichRuns==rhs.storedRichRuns, lhs.storedKind==rhs.storedKind else{return false}
         return lhs.storedPinned==rhs.storedPinned && lhs.storedFavorite==rhs.storedFavorite &&
@@ -178,7 +181,7 @@ struct Note: Codable, Equatable, Identifiable {
 
 /// Plain offline projection; only stored, validated URL attributes are
 /// included, never inferred URLs, remote previews or the legacy raw source.
-private func visibleNoteBody(_ note:Note)->String {
+func visibleNoteBody(_ note:Note)->String {
     note.richVersion==1 && note.kind == .checklist ? RichTextCore.checklistVisibleBody(note.body) : note.body
 }
 private func noteLinkTargets(_ note:Note)->[String] {
@@ -199,7 +202,7 @@ func plainShareNoteBody(_ note:Note)->String {
     return additional.isEmpty ? body : body+"\n\nLinks:\n"+additional.joined(separator:"\n")
 }
 
-struct NoteFolder: Codable, Equatable, Identifiable {
+struct NoteFolder: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let name: String
     let art: Int
@@ -226,7 +229,7 @@ struct NoteFolder: Codable, Equatable, Identifiable {
         .enumerated().map { NoteFolder(id: $0.element.lowercased(), name: $0.element, art: $0.offset) }
 }
 
-struct NotesSnapshot: Equatable {
+struct NotesSnapshot: Equatable, Sendable {
     var notes: [Note]
     var folders: [NoteFolder]
     var tags: [NoteTag] = []
@@ -241,7 +244,7 @@ struct NotebookSearchResult: Equatable {
     let collections: [NoteCollection]
 }
 
-enum NotesError: Error, Equatable {
+enum NotesError: Error, Equatable, Sendable {
     case invalidDocument
     case unreadable
     case changedOnDisk
@@ -252,7 +255,17 @@ enum NotesError: Error, Equatable {
     case invalidMetadata
 }
 
-struct FileNotesStore {
+/// In-process compare/read/write transactions share one recursive lock so
+/// independently opened windows and background editor saves cannot both
+/// overwrite the same expected on-disk snapshot.
+enum NotesPersistence {
+    private static let lock=NSRecursiveLock()
+    static func transaction<T>(_ operation:()throws->T) rethrows->T {
+        lock.lock();defer{lock.unlock()}
+        return try operation()
+    }
+}
+struct FileNotesStore: Sendable {
     let url: URL
 
     private struct Header: Decodable {
@@ -291,7 +304,7 @@ struct FileNotesStore {
     private func decodeSnapshot(_ data: Data) throws -> NotesSnapshot {
         let decoder = JSONDecoder()
         let version = try decoder.decode(Header.self, from: data).version
-        guard [1,2,3,4].contains(version) else {
+        guard [1,2,3,4,5].contains(version) else {
             throw NotesError.invalidDocument
         }
         let document = try decoder.decode(Document.self, from: data)
@@ -330,7 +343,7 @@ struct FileNotesStore {
               folders.allSatisfy({ (0...7).contains($0.color) && (0...15).contains($0.icon) && $0.description.utf16.count <= 160 && (-1...5).contains($0.cover) }),
               recent.count <= 12, uniqueNames(recent, name: { $0 }), recent.allSatisfy({ !$0.isEmpty && $0.utf16.count <= 240 }),
               document.notes.allSatisfy({ note in
-                  (note.artworkIndex.map { (0...9).contains($0) } ?? true) && RichTextCore.valid(body:note.body,version:note.richVersion,runs:note.richRuns) &&
+                  (note.artworkIndex.map { (0...19).contains($0) } ?? true) && (note.themeIndex.map{(0...19).contains($0)} ?? true) && validNoteColor(note.paperColor) && validNoteColor(note.penColor) && RichTextCore.valid(body:note.body,version:note.richVersion,runs:note.richRuns) &&
                   (note.legacyTextSource==nil || note.richVersion==1) && Set(note.tags).count == note.tags.count && Set(note.tags).isSubset(of: tagIDs)
                   && Set(note.attachments.map(\.id)).count == note.attachments.count
                   && note.attachments.allSatisfy { !$0.id.isEmpty && validName($0.name) && !$0.data.isEmpty && $0.byteCount <= 10*1024*1024 }
@@ -339,13 +352,14 @@ struct FileNotesStore {
     }
 
     fileprivate func replace(_ next: NotesSnapshot, expected: NotesSnapshot) throws {
+        try NotesPersistence.transaction {
         // Never replace an unreadable or independently changed book from stale memory.
         let disk = try snapshot()
         guard disk == expected else { throw NotesError.changedOnDisk }
         // An idempotent action still checks disk freshness, but never rewrites
         // the notebook and attachment bytes if nothing actually changed.
         guard next != expected else { return }
-        let data = try JSONEncoder().encode(Document(version: 4, notes: next.notes, folders: next.folders, tags: next.tags, collections: next.collections, recentSearches: next.recentSearches))
+        let data = try JSONEncoder().encode(Document(version: 5, notes: next.notes, folders: next.folders, tags: next.tags, collections: next.collections, recentSearches: next.recentSearches))
         // Validate the complete encoded document before touching the on-disk
         // notebook; a malformed mutation must not replace the last valid snapshot.
         guard try decodeSnapshot(data) == next else { throw NotesError.invalidDocument }
@@ -356,10 +370,11 @@ struct FileNotesStore {
         #else
         try data.write(to: url, options: .atomic)
         #endif
+        }
     }
 }
 
-struct NotesBook {
+struct NotesBook: Sendable {
     let store: FileNotesStore
     private(set) var notes: [Note] = []
     private(set) var folders: [NoteFolder] = []
@@ -383,6 +398,23 @@ struct NotesBook {
 
     func visible(_ query: String) -> [Note] {
         searchNotebook(query).notes
+    }
+
+    /// The Home pager needs only the newest eight active records. Preserve
+    /// exact timestamp/UUID tie ordering without scanning/sorting unrelated
+    /// search categories or materializing a complete sorted notebook.
+    func recentHomeNotes() -> [Note] {
+        guard isReadable else { return [] }
+        func before(_ a:Note,_ b:Note)->Bool{
+            if a.updatedAt != b.updatedAt {return a.updatedAt>b.updatedAt}
+            return a.id.uuidString<b.id.uuidString
+        }
+        var best:[Note]=[];best.reserveCapacity(8)
+        for note in notes where !note.archived {
+            let index=best.firstIndex{before(note,$0)} ?? best.count
+            if index<8{best.insert(note,at:index);if best.count>8{best.removeLast()}}
+        }
+        return best
     }
 
     func searchNotebook(_ query: String) -> NotebookSearchResult {
@@ -411,12 +443,13 @@ struct NotesBook {
 
     @discardableResult
     mutating func save(id: UUID?, title: String, body: String, now: Date = Date(),
-                       newID: UUID = UUID(), folderId: String? = nil, assignFolder: Bool = false, initialCollectionID: String? = nil, expectedNote: Note? = nil, artworkIndex: Int? = nil, assignArtwork: Bool = false) throws -> Note {
+                       newID: UUID = UUID(), folderId: String? = nil, assignFolder: Bool = false, initialCollectionID: String? = nil, expectedNote: Note? = nil, artworkIndex: Int? = nil, assignArtwork: Bool = false, themeIndex:Int?=nil, assignTheme:Bool=false) throws -> Note {
         guard isReadable else { throw NotesError.unreadable }
         if let id, let expectedNote, notes.first(where: { $0.id == id }) != expectedNote {
             throw NotesError.changedOnDisk
         }
-        if assignArtwork, let artworkIndex, !(0...9).contains(artworkIndex) { throw NotesError.invalidMetadata }
+        if assignArtwork, let artworkIndex, !(0...19).contains(artworkIndex) { throw NotesError.invalidMetadata }
+        if assignTheme,let themeIndex,!(0...19).contains(themeIndex){throw NotesError.invalidMetadata}
         var next = notes
         let targetFolder = assignFolder ? folderId : notes.first(where: { $0.id == id })?.folderId
         guard targetFolder == nil || folders.contains(where: { $0.id == targetFolder }) else { throw NotesError.invalidFolder }
@@ -424,6 +457,7 @@ struct NotesBook {
         if value.richVersion == 1 {value.richRuns=RichTextCore.remap(old:value.body,new:body,runs:value.richRuns)}
         value.title = title; value.body = body; value.updatedAt = now; value.folderId = targetFolder
         if assignArtwork { value.artworkIndex = artworkIndex }
+        if assignTheme {value.themeIndex=themeIndex;value.paperColor=nil;value.penColor=nil}
         // Collection-origin metadata belongs to the initial atomic save. Editing
         // an existing note must not implicitly modify its labels or archive status.
         if id == nil, let collectionID = initialCollectionID {
@@ -503,7 +537,7 @@ struct NotesBook {
         }
         var value = current ?? Note(id: draft.id, title: draft.title, body: draft.body, updatedAt: now)
         value.title = draft.title; value.body = draft.body; value.updatedAt = now
-        value.folderId = draft.folderId; value.kind = draft.kind; value.artworkIndex = draft.artworkIndex
+        value.folderId = draft.folderId; value.kind = draft.kind; value.artworkIndex = draft.artworkIndex;value.themeIndex=draft.themeIndex;value.paperColor=draft.paperColor;value.penColor=draft.penColor
         value.richVersion=draft.richVersion;value.richRuns=draft.richRuns
         if draft.richVersion==1 { value.preserveLegacySource(draft.effectiveLegacySource) }
         value.tags = draft.tags; value.pinned = draft.pinned; value.favorite = draft.favorite

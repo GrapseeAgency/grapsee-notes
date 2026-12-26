@@ -1,0 +1,272 @@
+{
+  "version": 1,
+  "source": "Original built-in image generation, independent landscape paintings",
+  "dimensions": [
+    768,
+    450
+  ],
+  "old_approved": [
+    {
+      "index": 0,
+      "theme": "light",
+      "sha256": "bcc99f6a5b9174a9db23f7c15d52488d61f7d3133a42bbd39af002f79fa32a15"
+    },
+    {
+      "index": 0,
+      "theme": "dark",
+      "sha256": "b95523227a5e0714d20b1c2621894f6ed67af8c8d474ee325eeacc2643f241fb"
+    },
+    {
+      "index": 1,
+      "theme": "light",
+      "sha256": "8e2fee52cccdf2f1f847f77978d242c834f6aaa84e9fc0bdae4f6c89a72f1d2a"
+    },
+    {
+      "index": 1,
+      "theme": "dark",
+      "sha256": "cb8512a4124da1294abc28d82748984f7c764ae43f5d633b7a172664060e7d57"
+    },
+    {
+      "index": 2,
+      "theme": "light",
+      "sha256": "bb4c9532813a199a476165017fa57dcb410368a8ac899fa4d9cc64502f27201c"
+    },
+    {
+      "index": 2,
+      "theme": "dark",
+      "sha256": "06087d4c340ed2beffa8b541aece5393d0b4f960cc90aaf8528ddc20e510d7b3"
+    },
+    {
+      "index": 3,
+      "theme": "light",
+      "sha256": "71145337a2e5a3e93ab7ad70f0dbb4ffe602efaf735050ee820d59069575e505"
+    },
+    {
+      "index": 3,
+      "theme": "dark",
+      "sha256": "da1a6341afa1a78af32438ec193a25644bc46aa4456ea3f3d087ce3c112a7c84"
+    },
+    {
+      "index": 4,
+      "theme": "light",
+      "sha256": "138dcc912a81d04a1a534e96967a1a982fdde14a0c8c5baf279d70d33fa97c3f"
+    },
+    {
+      "index": 4,
+      "theme": "dark",
+      "sha256": "8bd244ad49484645359bad0cef6619fb764f3f9808c3cfc1c4cd7d02bd697512"
+    },
+    {
+      "index": 5,
+      "theme": "light",
+      "sha256": "be7f7d64a77badcbb3a8a9e0075fc0d0e58e08b3d7bc2faea27f6f189df86b3b"
+    },
+    {
+      "index": 5,
+      "theme": "dark",
+      "sha256": "ea1e1e9bb6d588e4345ffceb828adb5684dc8d506fdfe973fe12ee8a4165622b"
+    },
+    {
+      "index": 6,
+      "theme": "light",
+      "sha256": "0e966dea89fae5d94894be4147498c9c0404274f725715ec8324bc6d0965d8fe"
+    },
+    {
+      "index": 6,
+      "theme": "dark",
+      "sha256": "2be5d4b23098aa58cf39d200268d23765bdae1fbcdcc7f90a94468f531eaec46"
+    },
+    {
+      "index": 7,
+      "theme": "light",
+      "sha256": "c2d6e87c3d359f93484bced25c3b6b6c8bfbc5ea0bb09a09d19e836786da23c5"
+    },
+    {
+      "index": 7,
+      "theme": "dark",
+      "sha256": "817af74ddd36a87523c14f7993214a54ad213bb3a79681bd65612e47f053012b"
+    },
+    {
+      "index": 8,
+      "theme": "light",
+      "sha256": "4cc7fa96f5938b7c44a45aeb856f8daf29eb4e125c8a6daac2fa7465c160b960"
+    },
+    {
+      "index": 8,
+      "theme": "dark",
+      "sha256": "ebc662054c8d3f079228db8e3534a11ea7e8274dd3df42b883e0e132637e3afb"
+    },
+    {
+      "index": 9,
+      "theme": "light",
+      "sha256": "4871af3260d17a33e5ad4e44d4c2150e88dc570b209c2300f95c81d5b00ee798"
+    },
+    {
+      "index": 9,
+      "theme": "dark",
+      "sha256": "50f93f6aab28179e1c7d8f286d2460d3cb488b04f342dcdf242c3503f7fd6f4f"
+    }
+  ],
+  "new": [
+    {
+      "index": 10,
+      "title": "Willow River",
+      "original_size": [
+        1625,
+        968
+      ],
+      "original_sha256": "ca55114bf81837d65864af76227c139c7135daec4b29f94f9ba26bb8b8fa4718",
+      "original_bytes": 3285620,
+      "transfer_full_resolution_png": true,
+      "transfer_encoding": "original PNG",
+      "transfer_sha256": "ca55114bf81837d65864af76227c139c7135daec4b29f94f9ba26bb8b8fa4718",
+      "exported_sha256": "5832d5eb53cb56be835ea6d4331801e9945c8b71ff47d051ab5a9421fcc7c8a3",
+      "exported_bytes": 751090,
+      "themes_identical_cover_identity": true
+    },
+    {
+      "index": 11,
+      "title": "Autumn Path",
+      "original_size": [
+        1599,
+        984
+      ],
+      "original_sha256": "fce3757d2a90d555a70873c0ac544b062d404d98312865f2e9a79dc63890b5ba",
+      "original_bytes": 3500140,
+      "transfer_full_resolution_png": true,
+      "transfer_encoding": "original PNG",
+      "transfer_sha256": "fce3757d2a90d555a70873c0ac544b062d404d98312865f2e9a79dc63890b5ba",
+      "exported_sha256": "c946b10dfe9657a48bf945a4e4b76d10db6f97e0be36941feea587c0a60cf06b",
+      "exported_bytes": 778033,
+      "themes_identical_cover_identity": true
+    },
+    {
+      "index": 12,
+      "title": "Coastal Beacon",
+      "original_size": [
+        1630,
+        965
+      ],
+      "original_sha256": "4489656afb38db0460684a3dd5b7555bb8d9b6a88ccffa903266b4d458108090",
+      "original_bytes": 2975121,
+      "transfer_full_resolution_png": false,
+      "transfer_encoding": "area-resized JPEG quality95; no additional lossy export",
+      "transfer_sha256": "4b533dc6ea964478fba8fd9d4456e502bd9a56a40999a85765552f96685a6f15",
+      "exported_sha256": "71555cd9dea6cf739292a7377752eae645ac7bad90a00df3b29080ce300bda13",
+      "exported_bytes": 641196,
+      "themes_identical_cover_identity": true
+    },
+    {
+      "index": 13,
+      "title": "Lavender Dusk",
+      "original_size": [
+        1602,
+        981
+      ],
+      "original_sha256": "2fa7a9fd8f82bc1e2e952c88ec966b7c4406b846de6b0c1273471171c9bb341c",
+      "original_bytes": 3406087,
+      "transfer_full_resolution_png": false,
+      "transfer_encoding": "area-resized JPEG quality95; no additional lossy export",
+      "transfer_sha256": "c109f075ebc687a095dea07e30ec837e9a5eb045d0b7f9b93b2929e397238b15",
+      "exported_sha256": "b499c1d6fc549a518f95933cbbe370df97470a51d9a7503c4563301a6c401112",
+      "exported_bytes": 722871,
+      "themes_identical_cover_identity": true
+    },
+    {
+      "index": 14,
+      "title": "Snowbound Cabin",
+      "original_size": [
+        1599,
+        984
+      ],
+      "original_sha256": "a281f5b34dcbaa9bce92ddee625150d022b7ff500669bf1d7ad536e4f92251af",
+      "original_bytes": 3254358,
+      "transfer_full_resolution_png": false,
+      "transfer_encoding": "area-resized JPEG quality95; no additional lossy export",
+      "transfer_sha256": "c6d2c5139f10038c20ea361c00f54aa8fe17f4ec0bd03752073e35e733e8dca6",
+      "exported_sha256": "d47fe70d98ca6f9e1689363698a4027991551204de37d7ef6e40fc74bbb5af47",
+      "exported_bytes": 703268,
+      "themes_identical_cover_identity": true
+    },
+    {
+      "index": 15,
+      "title": "Wildflower Meadow",
+      "original_size": [
+        1599,
+        984
+      ],
+      "original_sha256": "e3a4ed24d75bbcc8c476af9169c42e0a9a15ea18f94b3f073dff513bc25d2aaf",
+      "original_bytes": 3530701,
+      "transfer_full_resolution_png": false,
+      "transfer_encoding": "area-resized JPEG quality95; no additional lossy export",
+      "transfer_sha256": "ec74da3c308085acb5ef950886de711a455df5ffdf64cbb58803c8b4ba935bef",
+      "exported_sha256": "a580a8d5c394703f4931d671f46944f9eed98cdab1bb180557e05877ad8fdf3c",
+      "exported_bytes": 733808,
+      "themes_identical_cover_identity": true
+    },
+    {
+      "index": 16,
+      "title": "Ancient Oak",
+      "original_size": [
+        1599,
+        984
+      ],
+      "original_sha256": "98a722389b5f1951327b235fae29157119accd52a17db4dc9a21a4e19c6ac70c",
+      "original_bytes": 3404140,
+      "transfer_full_resolution_png": false,
+      "transfer_encoding": "area-resized JPEG quality95; no additional lossy export",
+      "transfer_sha256": "9e11a3959ca47c161beab092d212882706cce5cdc488d81fda1dd8881d35c346",
+      "exported_sha256": "71437d6fe8343cc7659b1f2982bec3632aded1cd13311b27722591a310f0a1aa",
+      "exported_bytes": 738830,
+      "themes_identical_cover_identity": true
+    },
+    {
+      "index": 17,
+      "title": "Rainlit Window",
+      "original_size": [
+        1599,
+        984
+      ],
+      "original_sha256": "c69b797c71e91336791169a6f8e8b039c5cd348ceff0289a987dd0947a9abb72",
+      "original_bytes": 3615486,
+      "transfer_full_resolution_png": false,
+      "transfer_encoding": "area-resized JPEG quality95; no additional lossy export",
+      "transfer_sha256": "e26885f8bb46724b3d0b9b3d49cdb740a4aea86675505f574d338d90447d9595",
+      "exported_sha256": "e2f356360f877c9ed05c21e7af8320f75106879ce8a5fe91a0dbbd40228f22de",
+      "exported_bytes": 729188,
+      "themes_identical_cover_identity": true
+    },
+    {
+      "index": 18,
+      "title": "Starlit Observatory",
+      "original_size": [
+        1598,
+        984
+      ],
+      "original_sha256": "f46c5f42e6b9b97f1f35ca071216a91eea0658034f6769dd6ac709e3569f3f32",
+      "original_bytes": 3153112,
+      "transfer_full_resolution_png": false,
+      "transfer_encoding": "area-resized JPEG quality95; no additional lossy export",
+      "transfer_sha256": "10d32eda63e35a47bc78cc9b72ec96ab0c26468bff9770dda55f9194e1e68682",
+      "exported_sha256": "e923eced1a4df55e2c9668cde1a255ae672f8f1831d5104bceac8d7ee9b95d35",
+      "exported_bytes": 659473,
+      "themes_identical_cover_identity": true
+    },
+    {
+      "index": 19,
+      "title": "Secret Garden",
+      "original_size": [
+        1599,
+        984
+      ],
+      "original_sha256": "cafddfc968f0becab87b291929e0f27a8d4a092e9d8fa0205695ebdc1264c76b",
+      "original_bytes": 3823965,
+      "transfer_full_resolution_png": false,
+      "transfer_encoding": "area-resized JPEG quality95; no additional lossy export",
+      "transfer_sha256": "040dc710ac7eefe716f9384db40953674ff318ddddfd9218975f384e95e20fb2",
+      "exported_sha256": "a390fd7b1bf1c0096a466fc68c6480f2c53f17d26f4b8ac38cc8a6f4735fd286",
+      "exported_bytes": 784661,
+      "themes_identical_cover_identity": true
+    }
+  ]
+}

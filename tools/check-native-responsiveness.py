@@ -31,6 +31,18 @@ AUDITS_V2 = AUDITS + (
     "nativeLongDocumentTypingAndNavigationResponsiveness",
 )
 
+AUDITS_V3 = AUDITS_V2 + (
+    "nativeBlankSaveAcknowledgesThenCommitsExactlyOneAndUnchangedSaveExits",
+    "nativeCoverThemeCustomPenOpeningLeadAndReopen",
+    "nativeTemplatesAreEditableAndReplacementRequiresExplicitConfirmation",
+    "nativeEightRecentNotesAndActualHorizontalReturn",
+)
+PERSONALIZATION_FRAMES={
+    "nativeCoverThemeCustomPenOpeningLeadAndReopen":("native-personalized-writing","native-personalized-detail"),
+    "nativeTemplatesAreEditableAndReplacementRequiresExplicitConfirmation":("native-template-checklist",),
+    "nativeEightRecentNotesAndActualHorizontalReturn":("native-recent-first-three","native-recent-next-three","native-recent-final-two"),
+}
+
 def frame_times(path):
     """Read only completed, unflagged frames reported by Android gfxinfo.
 
@@ -110,6 +122,14 @@ def audit_receipts(root,commit=None):
                     path=root/theme/"editor-audit"/filename
                     if not path.is_file() or sha(path)!=palette.get(field):
                         errors.append(f"Missing/mismatched actual palette evidence {theme}/{filename}")
+            if name in PERSONALIZATION_FRAMES and row.get("test_passed") is True:
+                captures=row.get("personalization_frames") or {}
+                if row.get("personalization_frames_complete") is not True:errors.append(f"Missing real personalization capture {theme}/{name}")
+                for frame in PERSONALIZATION_FRAMES[name]:
+                    identity=captures.get(frame) or {}
+                    for field,suffix in (("sha256",".png"),("hierarchy_sha256",".txt")):
+                        path=root/theme/"editor-audit"/(frame+suffix)
+                        if not path.is_file() or sha(path)!=identity.get(field):errors.append(f"Missing/mismatched actual personalization frame {theme}/{frame}{suffix}")
             if name=="nativeLongDocumentTypingAndNavigationResponsiveness" and row.get("test_passed") is True:
                 if row.get("actual_typing_passed") is not True or not row.get("actual_frame_latency_samples"):
                     errors.append(f"Passed typing audit lacks actual timings/frames: {theme}")
@@ -121,7 +141,8 @@ def audit_receipts(root,commit=None):
         if missing:errors.append(f"Missing {kind} receipts: {sorted(missing)}")
         return {"total":len(items),"failed":sorted(failures),"passed":sum(x.get("test_passed") is True for x in items)}
     route_result=review(routes["routes"],"route",ROUTES,ROUTES)
-    audit_names=AUDITS_V2 if editor.get("contract_version",1)>=2 else AUDITS
+    version=editor.get("contract_version",1)
+    audit_names=AUDITS_V3 if version>=3 else AUDITS_V2 if version>=2 else AUDITS
     editor_result=review(editor["audits"],"test",audit_names,audit_names)
     anr=[]
     for path in sorted(root.glob("**/*lastanr.txt")):

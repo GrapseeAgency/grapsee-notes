@@ -12,7 +12,7 @@ class RichTextCoreTest {
     private fun book()=Notebook(temp.root.toPath().resolve("notes.json"))
 
     @Test fun eachCatalogCommandProducesRealStyleOrClearsIt(){
-        assertEquals(267,richCommands.size)
+        assertEquals(268,richCommands.size)
         assertEquals(richCommands.size,richCommands.map{it.id}.distinct().size)
         richCommands.forEach{command->
             val old="Literal ** text"
@@ -281,15 +281,16 @@ class RichTextCoreTest {
         val plain=JSONObject().put("id",id).put("title","Legacy").put("body","**literal**").put("updatedAt",12)
         val folders=org.json.JSONArray().put(JSONObject().put("id","personal").put("name","Personal").put("art",0))
         val rows=org.json.JSONArray().put(plain)
-        for(version in 1..3){
+        for(version in 1..4){
             val root=JSONObject().put("version",version).put("notes",rows)
             if(version>=2)root.put("folders",folders)
-            if(version==3){
+            if(version>=3){
                 plain.put("pinned",false).put("favorite",false).put("archived",false)
                     .put("tags",org.json.JSONArray()).put("attachments",org.json.JSONArray())
                 folders.getJSONObject(0).put("color",0).put("icon",0).put("description","").put("cover",-1)
                 root.put("tags",org.json.JSONArray()).put("collections",org.json.JSONArray()).put("recentSearches",org.json.JSONArray())
             }
+            if(version==4)plain.put("richVersion",JSONObject.NULL).put("runs",org.json.JSONArray())
             val bytes=root.toString().toByteArray()
             Files.write(path,bytes)
             assertEquals("**literal**",n.snapshot().notes.single().body)
@@ -300,16 +301,16 @@ class RichTextCoreTest {
         val old=original.notes.single()
         val migrated=n.commitDraft(original,richEditorDraft(Draft(old,old.title,old.body)).copy(title="New"))
         val file=JSONObject(String(Files.readAllBytes(path)))
-        assertEquals(4,file.getInt("version"))
+        assertEquals(5,file.getInt("version"))
         assertTrue(migrated.notes.single().rich)
         assertEquals(migrated,n.snapshot())
-        for(badVersion in listOf(3,5)){
+        for(badVersion in listOf(3,4,6)){
             val bytes=file.put("version",badVersion).toString().toByteArray()
             Files.write(path,bytes)
             assertThrows(InvalidNotebook::class.java){n.snapshot()}
             assertArrayEquals(bytes,Files.readAllBytes(path))
         }
-        file.put("version",4).getJSONArray("notes").getJSONObject(0).remove("runs")
+        file.put("version",5).getJSONArray("notes").getJSONObject(0).remove("runs")
         val incomplete=file.toString().toByteArray()
         Files.write(path,incomplete)
         assertThrows(InvalidNotebook::class.java){n.snapshot()}
@@ -322,14 +323,20 @@ class RichTextCoreTest {
         val styled=Draft(null,"Draft","Text",runs=listOf(RichRun(0,4,"bold","true")))
         store.write(styled)
         val file=JSONObject(String(Files.readAllBytes(path)))
-        assertEquals(2,file.getInt("version"))
+        assertEquals(3,file.getInt("version"))
         assertEquals(styled,store.load())
-        for(badVersion in listOf(1,3)){
+        for(badVersion in listOf(1,2,4)){
             val bytes=file.put("version",badVersion).toString().toByteArray()
             Files.write(path,bytes)
             assertThrows(IllegalArgumentException::class.java){store.load()}
             assertArrayEquals(bytes,Files.readAllBytes(path))
         }
+        file.put("version",2)
+        listOf("themeIndex","paperColor","penColor").forEach{file.remove(it)}
+        val oldV2=file.toString().toByteArray()
+        Files.write(path,oldV2)
+        assertEquals(styled,store.load())
+        assertArrayEquals(oldV2,Files.readAllBytes(path))
         file.put("version",1)
         listOf("richVersion","runs","initialRichBody","initialRuns").forEach{file.remove(it)}
         val bytes=file.put("body","**legacy draft**").toString().toByteArray()
@@ -339,7 +346,7 @@ class RichTextCoreTest {
         assertEquals("**legacy draft**",legacy.body)
         assertArrayEquals(bytes,Files.readAllBytes(path))
         store.write(richEditorDraft(legacy))
-        assertEquals(2,JSONObject(String(Files.readAllBytes(path))).getInt("version"))
+        assertEquals(3,JSONObject(String(Files.readAllBytes(path))).getInt("version"))
         assertEquals("legacy draft",store.load()!!.body)
         val incomplete=JSONObject(String(Files.readAllBytes(path))).apply{remove("runs")}.toString().toByteArray()
         Files.write(path,incomplete)
@@ -409,7 +416,7 @@ class RichTextCoreTest {
         val legacy=Draft(null,"Recovered",raw,richVersion=null)
         store.write(legacy)
         val file=JSONObject(String(Files.readAllBytes(path))).put("version",1)
-        listOf("richVersion","runs","initialRichBody","initialRuns").forEach{file.remove(it)}
+        listOf("richVersion","runs","initialRichBody","initialRuns","themeIndex","paperColor","penColor").forEach{file.remove(it)}
         Files.write(path,file.toString().toByteArray())
         val projected=richEditorDraft(store.load()!!)
         assertEquals(raw,projected.legacyTextSource)
@@ -779,6 +786,114 @@ class RichTextCoreTest {
         assertNull(replaceRichChecklistProseText(body,body.replace("Task","Changed"),styles,emptyMap()))
         val prose="Text"
         assertNull(replaceRichChecklistProseText(prose,"- [ ] accidental",emptyList(),emptyMap()))
+    }
+
+    @Test fun emptySaveExplainsAndUnchangedExistingIsNotAnotherCommit(){
+        val n=book();val initial=n.snapshot()
+        val empty=Draft(null,"","")
+        assertEquals(DraftSaveDecision.EMPTY,draftSaveDecision(empty,false))
+        assertEquals(DraftSaveDecision.EMPTY,draftSaveDecision(empty.copy(themeIndex=19),false))
+        assertEquals(DraftSaveDecision.EMPTY,draftSaveDecision(Draft(null,"","- [ ] ",checklist=true),false))
+        assertTrue(noteSaveEmptyMessage.contains("before saving"))
+        assertThrows(IllegalArgumentException::class.java){n.commitDraft(initial,empty)}
+        assertEquals(initial,n.snapshot())
+        val actual=empty.copy(title="Real")
+        assertEquals(DraftSaveDecision.COMMIT,draftSaveDecision(actual,false))
+        val saved=n.commitDraft(initial,actual)
+        val note=saved.notes.single()
+        val unchanged=Draft(note,note.title,note.body)
+        assertEquals(DraftSaveDecision.UNCHANGED,draftSaveDecision(unchanged,false))
+        assertEquals(DraftSaveDecision.COMMIT,draftSaveDecision(unchanged,true))
+        assertEquals(saved,n.commitDraft(initial,actual)) // rapid/replayed Save cannot duplicate
+        assertEquals(1,n.snapshot().notes.size)
+    }
+
+    @Test fun twentyAppearanceChoicesPersistThroughDraftHandoffCasAndActualNote(){
+        val n=book();val initial=n.snapshot()
+        val d=Draft(null,"Styled","Body",artIndex=19,themeIndex=18,paperColor="#123456",penColor="#FADBCD")
+        assertTrue(d.changed);assertTrue(validNoteAppearance(d.artIndex,d.themeIndex,d.paperColor,d.penColor))
+        assertEquals("#AABBCC",canonicalNoteColor("#aabbcc"))
+        assertFalse(validNoteAppearance(20,0,null,null))
+        assertFalse(validNoteAppearance(0,20,null,null))
+        assertFalse(validNoteAppearance(0,0,"#abc",null))
+        val explicit=DraftFileStore(temp.root.toPath().resolve("draft.json"))
+        val handoff=DraftFileStore(temp.root.toPath().resolve("handoff.json"))
+        explicit.writeExpected(null,d)
+        val ticket=MediaHandoffTicket(java.util.UUID.randomUUID().toString(),d.draftId,"picker")
+        val record=MediaHandoffRecord(d,ticket)
+        handoff.writeHandoffExpected(null,record)
+        assertEquals(d,explicit.load());assertEquals(record,handoff.loadHandoff())
+        val saved=n.commitDraft(initial,d)
+        val note=n.snapshot().notes.single()
+        assertEquals(19,noteArtworkIndex(note));assertEquals(18,note.themeIndex)
+        assertEquals("#123456",note.paperColor);assertEquals("#FADBCD",note.penColor)
+        assertTrue(committedDraftMatches(note,d))
+        assertFalse(committedDraftMatches(note,d.copy(penColor="#000000")))
+        assertThrows(NotebookChanged::class.java){n.commitDraft(saved,d.copy(penColor="#000000"))}
+        val metadata=n.updateNoteMetadata(saved,note.id,favorite=true)
+        val updated=metadata.notes.single()
+        assertEquals(note.themeIndex,updated.themeIndex);assertEquals(note.paperColor,updated.paperColor);assertEquals(note.penColor,updated.penColor)
+        val reset=Draft(updated,updated.title,updated.body).copy(themeIndex=null,paperColor=null,penColor=null)
+        assertTrue(reset.changed)
+        val cleared=n.commitDraft(metadata,reset).notes.single()
+        assertNull(cleared.themeIndex);assertNull(cleared.paperColor);assertNull(cleared.penColor)
+        assertEquals(19,cleared.artIndex)
+    }
+
+    @Test fun editableTemplateRequiresConfirmationAndPreservesRealMetadata(){
+        val attachment=NoteAttachment("attached","File.pdf","application/pdf",8,"content://real/file")
+        val blank=Draft(null,"","- [ ] ",checklist=true,artIndex=17,themeIndex=6,
+            paperColor="#F0E0D0",penColor="#211B19",favorite=true,attachments=listOf(attachment))
+        val template=NoteTemplate("meeting-notes","Meeting Notes","Capture decisions","Meeting notes","Agenda\nDiscuss",false,
+            listOf(RichRun(0,6,"heading","2")))
+        val applied=applyNoteTemplate(blank,template)!!
+        assertEquals("Meeting notes",applied.title);assertEquals("Agenda\nDiscuss",applied.body)
+        assertEquals(template.runs,applied.runs);assertFalse(applied.checklist)
+        assertEquals(blank.attachments,applied.attachments);assertEquals(blank.themeIndex,applied.themeIndex)
+        assertEquals(blank.paperColor,applied.paperColor);assertEquals(blank.penColor,applied.penColor)
+        assertEquals(blank.artIndex,applied.artIndex);assertTrue(applied.favorite)
+        assertNull(applyNoteTemplate(applied,template))
+        val checklist=NoteTemplate("packing-checklist","Packing","Prepare for a trip","Packing","- [ ] Passport",true)
+        val confirmed=applyNoteTemplate(applied,checklist,replaceConfirmed=true)!!
+        assertEquals(listOf("Passport"),draftChecklistLines(confirmed.body).map{it.second.text})
+        assertTrue(confirmed.checklist);assertEquals(applied.attachments,confirmed.attachments)
+        assertEquals(applied.themeIndex,confirmed.themeIndex)
+        assertNull(applyNoteTemplate(blank,template.copy(runs=listOf(RichRun(0,100,"bold","true")))))
+    }
+
+    @Test fun openingLeadStylesOnlyRealFirstUnicodeWordAndNormalWritingFollows(){
+        val body="✨ বাংলা notes"
+        val applied=applyRichCommandCore(body,emptyList(),emptyMap(),"lead-word",0,body.length)!!
+        val start=body.indexOf("বাংলা");val end=start+"বাংলা".length
+        assertEquals(body,applied.text)
+        assertEquals(listOf(RichRun(start,end,"lead-word","true")),applied.runs)
+        assertFalse(validRichRuns(body,listOf(RichRun(start,body.length,"lead-word","true"))))
+        val changed=replaceRichText(body,body.replace("বাংলা","বাংলা new"),applied.runs,editStart=end,editEnd=end)
+        assertEquals(listOf(RichRun(start,end,"lead-word","true")),changed.runs)
+        val toggled=applyRichCommandCore(body,applied.runs,emptyMap(),"lead-word",start,end)!!
+        assertTrue(toggled.runs.isEmpty())
+        val task="- [x] First task"
+        val taskLead=applyRichCommandCore(task,emptyList(),emptyMap(),"lead-word",task.length,task.length,checklist=true)!!
+        assertEquals(listOf(RichRun(6,11,"lead-word","true")),taskLead.runs)
+        val literal="1. [ ] Text"
+        val ordinary=applyRichCommandCore(literal,emptyList(),emptyMap(),"lead-word",0,literal.length)!!
+        assertEquals(listOf(RichRun(0,1,"lead-word","true")),ordinary.runs)
+        val n=book();val saved=n.commitDraft(n.snapshot(),Draft(null,"Lead",body,runs=applied.runs))
+        assertEquals(applied.runs,n.snapshot().notes.single().runs)
+        val cleared=applyRichCommandCore(body,saved.notes.single().runs,emptyMap(),"clear-formatting",start,start+1)!!
+        assertTrue(cleared.runs.isEmpty())
+    }
+
+    @Test fun openingLeadWithoutActualWordPreservesLiteralSlashAndRequiresWriting(){
+        assertEquals("Type a word first, then apply Opening lead.",openingLeadNeedsWordMessage)
+        assertFalse(hasOpeningLeadWord("",false))
+        assertFalse(hasOpeningLeadWord("✨ …",false))
+        assertFalse(hasOpeningLeadWord("- [x] ",true))
+        assertTrue(hasOpeningLeadWord("- [ ] বাংলা",true))
+        val slash="/lead-word"
+        assertNull(applyRichCommandCore(slash,emptyList(),emptyMap(),"lead-word",slash.length,slash.length,0,slash.length,slash))
+        assertEquals("/lead-word",slash)
+        assertTrue(hasOpeningLeadWord("বাংলা",false))
     }
 
     @Test fun invalidRunsRejectedWithoutReplacingNotebook(){

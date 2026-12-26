@@ -20,10 +20,20 @@ data class Note(val id: String, val title: String, val body: String, val updated
     val pinned:Boolean=false, val favorite:Boolean=false, val archived:Boolean=false,
     val tags:List<String> = emptyList(), val attachments:List<NoteAttachment> = emptyList(), val viewed:Long?=null,val artIndex:Int?=null,val created:Long=updated,val checklist:Boolean=false,val committedDraftId:String?=null,val richVersion:Int?=null,val runs:List<RichRun> = emptyList(),
     // Exact ambiguous legacy bytes retained on first explicit rich migration only.
-    val legacyTextSource:String?=null) {
+    val legacyTextSource:String?=null,
+    val themeIndex:Int?=null,val paperColor:String?=null,val penColor:String?=null) {
     val rich get()=richVersion==1
     val displayTitle get() = title.trim().ifEmpty { "Untitled note" }
 }
+const val noteAppearanceCount=20
+private val noteColorPattern=Regex("^#[0-9A-F]{6}$")
+fun validNoteColor(value:String):Boolean=noteColorPattern.matches(value)
+fun canonicalNoteColor(value:String):String?=value.uppercase(Locale.ROOT).takeIf(::validNoteColor)
+fun validNoteAppearance(artIndex:Int?,themeIndex:Int?,paperColor:String?,penColor:String?):Boolean =
+    (artIndex==null||artIndex in 0 until noteAppearanceCount)&&
+    (themeIndex==null||themeIndex in 0 until noteAppearanceCount)&&
+    (paperColor==null||validNoteColor(paperColor))&&(penColor==null||validNoteColor(penColor))
+
 /** Search and share use displayed content, not the checklist storage escape.
  * Legacy notes remain byte-for-byte as saved until an explicit rich migration. */
 fun visibleNoteBody(note:Note,includeTaskState:Boolean=false):String =
@@ -107,6 +117,7 @@ fun committedDraftMatches(note:Note,draft:Draft):Boolean =
         note.title==draft.title&&note.body==draft.body&&note.folderId==draft.folderId&&
         note.pinned==draft.pinned&&note.favorite==draft.favorite&&note.archived==(draft.original?.archived?:draft.newArchived)&&
         note.tags==draft.tags&&note.attachments==draft.attachments&&note.artIndex==draft.artIndex&&
+        note.themeIndex==draft.themeIndex&&note.paperColor==draft.paperColor&&note.penColor==draft.penColor&&
         note.checklist==draft.checklist&&note.richVersion==draft.richVersion&&note.runs==draft.runs&&
         note.legacyTextSource==draftLegacySource(draft)
 
@@ -166,7 +177,7 @@ private fun validCatalog(snapshot:NotebookSnapshot):Boolean {
     return snapshot.folders.all(::validFolder)&&snapshot.folders.map{it.id}.distinct().size==snapshot.folders.size&&snapshot.folders.map{key(it.name)}.distinct().size==snapshot.folders.size&&
         t.map{it.id}.distinct().size==t.size&&t.map{key(it.name)}.distinct().size==t.size&&t.all {it.id.isNotBlank()&&validName(it.name)&&it.color in 0..31}&&
         c.map{it.id}.distinct().size==c.size&&c.map{key(it.name)}.distinct().size==c.size&&c.all {it.id.isNotBlank()&&smartCollections.none {s->s.id==it.id}&&validName(it.name)&&it.description.length<=1000&&validTags(it.tagIds,t)}&&
-        snapshot.notes.all {validTags(it.tags,t)&&validAttachments(it.attachments)&&(it.artIndex==null||it.artIndex in 0..9)&&(it.richVersion==null&&it.runs.isEmpty()&&it.legacyTextSource==null||it.richVersion==1&&validRichRuns(it.body,it.runs))}&&
+        snapshot.notes.all {validTags(it.tags,t)&&validAttachments(it.attachments)&&validNoteAppearance(it.artIndex,it.themeIndex,it.paperColor,it.penColor)&&(it.richVersion==null&&it.runs.isEmpty()&&it.legacyTextSource==null||it.richVersion==1&&validRichRuns(it.body,it.runs))}&&
         snapshot.recentSearches.size<=20&&snapshot.recentSearches.all {it.isNotBlank()&&it.length<=200}&&snapshot.recentSearches.map(::key).distinct().size==snapshot.recentSearches.size
 }
 val starterFolders = listOf("Personal", "Work", "Study", "Projects", "Ideas", "Reading")
@@ -201,8 +212,8 @@ class Notebook(
         val reader = org.json.JSONTokener(json)
         val root = reader.nextValue() as? JSONObject ?: throw InvalidNotebook()
         val version = root.get("version")
-        if (reader.nextClean() != '\u0000' || (version != 1 && version != 2 && version != 3 && version != 4)) throw InvalidNotebook()
-        val hasCatalog=version==3||version==4
+        if (reader.nextClean() != '\u0000' || (version != 1 && version != 2 && version != 3 && version != 4 && version != 5)) throw InvalidNotebook()
+        val hasCatalog=version==3||version==4||version==5
         val folders = if (version == 1) starterFolders else {
             val entries = root.get("folders") as? JSONArray ?: throw InvalidNotebook()
             List(entries.length()) { index ->
@@ -222,9 +233,17 @@ class Notebook(
         val notes = List(rows.length()) { index ->
             val row = rows.get(index) as? JSONObject ?: throw InvalidNotebook()
             // Never silently accept rich attributes under an old schema.
-            if(version==4){
+            if(version==4||version==5){
                 if(!row.has("richVersion")||!row.has("runs"))throw InvalidNotebook()
             }else if(row.has("richVersion")||row.has("runs")||row.has("legacyTextSource"))throw InvalidNotebook()
+            val appearanceFields=listOf("themeIndex","paperColor","penColor")
+            if(version==5){
+                if(!appearanceFields.all{row.has(it)})throw InvalidNotebook()
+            }else{
+                if(appearanceFields.any{row.has(it)})throw InvalidNotebook()
+                if(!row.isNull("artIndex")&&row.integer("artIndex") !in 0..9)throw InvalidNotebook()
+                if(richRunsFromJson(row).any{it.key=="lead-word"})throw InvalidNotebook()
+            }
             val id = row.get("id") as? String ?: throw InvalidNotebook()
             val title = row.get("title") as? String ?: throw InvalidNotebook()
             val body = row.get("body") as? String ?: throw InvalidNotebook()
@@ -243,7 +262,10 @@ class Notebook(
                 if(row.has("checklist"))row.boolean("checklist") else false,
                 if(row.isNull("committedDraftId"))null else row.string("committedDraftId"),
                 if(row.isNull("richVersion"))null else row.integer("richVersion"),richRunsFromJson(row),
-                if(row.isNull("legacyTextSource"))null else row.string("legacyTextSource"))
+                if(row.isNull("legacyTextSource"))null else row.string("legacyTextSource"),
+                if(row.isNull("themeIndex"))null else row.integer("themeIndex"),
+                if(row.isNull("paperColor"))null else row.string("paperColor"),
+                if(row.isNull("penColor"))null else row.string("penColor"))
             else Note(id, title, body, time, folder)
         }
         val snapshot=if(hasCatalog) NotebookSnapshot(notes,folders,
@@ -307,7 +329,8 @@ class Notebook(
         val saved=Note(target,draft.title,draft.body,now(),draft.folderId,
             pinned=draft.pinned,favorite=draft.favorite,archived=draft.original?.archived?:draft.newArchived,
             tags=draft.tags.toList(),attachments=draft.attachments.toList(),viewed=if(original!=null)current.notes.firstOrNull{it.id==target}?.viewed else null,
-            artIndex=draft.artIndex,created=if(copyAsNew)now() else original?.created?:draft.created,checklist=draft.checklist,committedDraftId=draft.draftId,richVersion=draft.richVersion,runs=draft.runs.toList(),legacyTextSource=source)
+            artIndex=draft.artIndex,created=if(copyAsNew)now() else original?.created?:draft.created,checklist=draft.checklist,committedDraftId=draft.draftId,richVersion=draft.richVersion,runs=draft.runs.toList(),legacyTextSource=source,
+            themeIndex=draft.themeIndex,paperColor=draft.paperColor,penColor=draft.penColor)
         val next=current.copy(notes=if(original==null)current.notes+saved else current.notes.map{if(it.id==target)saved else it})
         require(validCatalog(next))
         writeLocked(next)
@@ -410,6 +433,7 @@ class Notebook(
                 .put("tags",JSONArray(n.tags)).put("attachments",attachments).put("viewedAt",n.viewed?:JSONObject.NULL).put("artIndex",n.artIndex?:JSONObject.NULL)
                 .put("createdAt",n.created).put("checklist",n.checklist).put("committedDraftId",n.committedDraftId?:JSONObject.NULL)
                 .put("richVersion",n.richVersion?:JSONObject.NULL).put("runs",richRunsJson(n.runs))
+                .put("themeIndex",n.themeIndex?:JSONObject.NULL).put("paperColor",n.paperColor?:JSONObject.NULL).put("penColor",n.penColor?:JSONObject.NULL)
                 .apply{n.legacyTextSource?.let{put("legacyTextSource",it)}})
         }
         val folderRows = JSONArray()
@@ -420,8 +444,8 @@ class Notebook(
         val collectionRows=JSONArray()
         snapshot.collections.forEach{collectionRows.put(JSONObject().put("id",it.id).put("name",it.name).put("description",it.description)
             .put("tagIds",JSONArray(it.tagIds)).put("requireAll",it.requireAll).put("hasAttachments",it.hasAttachments))}
-        // A v3 APK must reject rather than silently drop rich attributes.
-        val data = JSONObject().put("version", 4).put("notes", array).put("folders", folderRows)
+        // Older APKs must reject rather than silently drop appearance/lead attributes.
+        val data = JSONObject().put("version", 5).put("notes", array).put("folders", folderRows)
             .put("tags",tagRows).put("collections",collectionRows).put("recentSearches",JSONArray(snapshot.recentSearches))
             .toString().toByteArray(Charsets.UTF_8)
         val dir = file.toAbsolutePath().parent

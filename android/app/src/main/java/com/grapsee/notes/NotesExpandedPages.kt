@@ -180,20 +180,33 @@ internal fun ExpandedIcon(glyph: ExpandedGlyph, color: Color, modifier: Modifier
     }
 }
 
-private class ExpandedStyle(val width:Dp,val dark:Boolean,val compact:Boolean=false) {
+private class ExpandedStyle(val width:Dp,val dark:Boolean,val compact:Boolean=false,val appearance:NoteWritingColors?=null,val personalizedPaper:Boolean=false) {
     fun d(n:Int)=width*(n/934f)
     fun t(n:Int)=(width.value*n/934f).sp
     fun target(n:Int)=if(compact)maxOf(d(n),44.dp)else d(n)
     val railHeight get()=if(compact)maxOf(d(137),68.dp)else d(137)
     val saveHeight get()=if(compact)maxOf(d(104),48.dp)else d(104)
-    val ink=if(dark)Color(0xfff8e8d0)else Color(0xff343021)
-    val muted=if(dark)Color(0xffd1c5b9)else Color(0xff5f5648)
-    val gold=if(dark)Color(0xffffd28d)else Color(0xff9b7844)
-    val edge=if(dark)Color(0xff8c795d)else Color(0xffcfb88a)
-    val bg=if(dark)Color(0xff101b28)else Color(0xfffaf1e5)
-    val panel=if(dark)Color(0xe61a2732)else Color(0xeafdf5ea)
+    val ink=appearance?.takeIf{personalizedPaper}?.ink?:if(dark)Color(0xfff8e8d0)else Color(0xff343021)
+    val muted=appearance?.takeIf{personalizedPaper}?.muted?:if(dark)Color(0xffd1c5b9)else Color(0xff5f5648)
+    val gold=appearance?.takeIf{personalizedPaper}?.accent?:if(dark)Color(0xffffd28d)else Color(0xff9b7844)
+    val edge=appearance?.takeIf{personalizedPaper}?.edge?:if(dark)Color(0xff8c795d)else Color(0xffcfb88a)
+    val bg=appearance?.takeIf{personalizedPaper}?.background?:if(dark)Color(0xff101b28)else Color(0xfffaf1e5)
+    val panel=appearance?.takeIf{personalizedPaper}?.panel?:if(dark)Color(0xe61a2732)else Color(0xeafdf5ea)
     val selected=if(dark)Color(0xff443a29)else Color(0xff6e7337)
     val selectedText=Color(0xffffeed0)
+    val pen=appearance?.pen?:ink
+}
+/** Explicit note personalization belongs only to this note. Other cards,
+ * scene art, selected rail and inherited legacy notes remain unchanged. */
+@Composable
+private fun noteExpandedStyle(base:ExpandedStyle,m:NotesModel,note:Note):ExpandedStyle{
+    val theme=m.noteTheme(note.themeIndex)
+    val customPaper=theme!=null||note.paperColor!=null
+    if(!customPaper&&note.penColor==null)return base
+    return remember(base.width,base.dark,base.compact,theme,note.checklist,note.paperColor,note.penColor){
+        val colors=noteWritingColors(theme,base.dark,note.checklist,note.paperColor,note.penColor)
+        ExpandedStyle(base.width,base.dark,base.compact,colors,customPaper)
+    }
 }
 @Composable
 private fun ExpText(s:ExpandedStyle, text:String, size:Int=27, serif:Boolean=false, color:Color=s.ink, bold:Boolean=false, max:Int=Int.MAX_VALUE, modifier:Modifier=Modifier) {
@@ -207,6 +220,11 @@ private fun Modifier.expPlate(s:ExpandedStyle,selected:Boolean=false,r:Int=24):M
 private enum class ExpFinish(val x:Int,val y:Int,val w:Int,val h:Int) { Rail(0,0,820,138), RailSelected(0,142,196,112), Selected(200,142,216,76), Chip(420,142,190,74), Floating(614,142,132,132), Back(0,278,70,70), Search(74,278,70,70), Options(148,278,70,70) }
 @Composable
 private fun Modifier.expChrome(s:ExpandedStyle,kind:ExpFinish):Modifier {
+    if(s.personalizedPaper){
+        val selected=kind==ExpFinish.Selected||kind==ExpFinish.RailSelected||kind==ExpFinish.Floating
+        val shape=RoundedCornerShape(50)
+        return clip(shape).background(if(selected)s.selected else s.panel).border(s.d(if(selected)2 else 1),s.edge,shape)
+    }
     val atlas=ImageBitmap.imageResource(if(s.dark)R.drawable.dark_folder_finishes else R.drawable.light_folder_finishes)
     return drawBehind {
         val w=size.width.roundToInt();val h=size.height.roundToInt()
@@ -232,11 +250,13 @@ private fun Modifier.expChrome(s:ExpandedStyle,kind:ExpFinish):Modifier {
     }
 }
 @Composable
-private fun ExpArt(s:ExpandedStyle,kind:String,modifier:Modifier,scale:ContentScale=ContentScale.FillBounds) {
+private fun ExpArt(s:ExpandedStyle,kind:String,modifier:Modifier,scale:ContentScale=ContentScale.FillBounds,actualTag:String?=null) {
+    val coverIndex=kind.takeIf{it.startsWith("expand_thumb_")}?.substringAfter("expand_thumb_")?.toIntOrNull()
+    if(coverIndex!=null&&coverIndex in 10..19&&scale==ContentScale.Crop){NoteCoverImage(coverIndex,s.dark,modifier,actualTag=actualTag);return}
     val context=androidx.compose.ui.platform.LocalContext.current
     val prefix=if(s.dark)"dark_" else "light_"
     val resource=remember(kind,s.dark) { context.resources.getIdentifier(prefix+kind,"drawable",context.packageName) }
-    if(resource!=0)Image(painterResource(resource),null,modifier,contentScale=scale)
+    if(resource!=0)Image(painterResource(resource),null,modifier.then(if(actualTag==null)Modifier else Modifier.testTag(actualTag)),contentScale=scale)
 }
 @Composable
 private fun ExpScene(s:ExpandedStyle,kind:String,modifier:Modifier) {
@@ -265,8 +285,9 @@ private fun ExpButton(s:ExpandedStyle,label:String,icon:ExpandedGlyph?=null,sele
 }
 @Composable
 private fun ExpCircle(s:ExpandedStyle,label:String,icon:ExpandedGlyph,tag:String="",enabled:Boolean=true,active:Boolean?=null,action:()->Unit){
-    val finish=when(icon){ExpandedGlyph.Back->ExpFinish.Back;ExpandedGlyph.Search->ExpFinish.Search;ExpandedGlyph.Dots->ExpFinish.Options;else->null}
-    val face=if(finish!=null)Modifier.expChrome(s,finish) else Modifier.drawBehind {
+    val finish=if(s.personalizedPaper)null else when(icon){ExpandedGlyph.Back->ExpFinish.Back;ExpandedGlyph.Search->ExpFinish.Search;ExpandedGlyph.Dots->ExpFinish.Options;else->null}
+    val face=if(s.personalizedPaper)Modifier.clip(RoundedCornerShape(50)).background(s.panel).border(s.d(2),s.edge,RoundedCornerShape(50))
+        else if(finish!=null)Modifier.expChrome(s,finish) else Modifier.drawBehind {
         val radius=size.minDimension/2f;val center=Offset(size.width/2,size.height/2);val q=s.d(1).toPx()
         for(i in 6 downTo 1){drawCircle(Color(0xff463018).copy(alpha=if(s.dark).018f else .015f),radius+i*q,center+Offset(0f,3*q))}
         drawCircle(Brush.radialGradient(if(s.dark)listOf(Color(0xff1d2835),Color(0xff121b26))else listOf(Color(0xfffff9ed),Color(0xfff2e4cf)),center=center,radius=radius),radius,center)
@@ -284,7 +305,7 @@ private fun ExpNotification(s:ExpandedStyle){
     if(explanation)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={explanation=false},title={Text("Notifications")},text={Text("Notes notifications are not available in this version. No reminders have been scheduled.")},confirmButton={TextButton(onClick={explanation=false}){Text("OK")}})
 }
 @Composable
-private fun ExpHeader(s:ExpandedStyle,title:String,subtitle:String,onBack:()->Unit,titleSize:Int=58,titleWidth:Int=810,titleIndent:Int=0,titleIcon:ExpandedGlyph?=null,titleIconGap:Int=12,trailingSpace:Int=14,actions:@Composable RowScope.()->Unit={}){
+private fun ExpHeader(s:ExpandedStyle,title:String,subtitle:String,onBack:()->Unit,titleSize:Int=58,titleWidth:Int=810,titleIndent:Int=0,titleIcon:ExpandedGlyph?=null,titleIconGap:Int=12,trailingSpace:Int=14,titleColor:Color=s.ink,actions:@Composable RowScope.()->Unit={}){
     Column(Modifier.fillMaxWidth()){
         Row(Modifier.fillMaxWidth().then(if(s.compact)Modifier.heightIn(min=s.target(68))else Modifier.height(s.d(68))),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(9))){
             ExpCircle(s,"Back",ExpandedGlyph.Back,"expanded-back",action=onBack)
@@ -297,7 +318,7 @@ private fun ExpHeader(s:ExpandedStyle,title:String,subtitle:String,onBack:()->Un
         Column(Modifier.padding(start=s.d(titleIndent)).widthIn(max=s.d(titleWidth))){
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(titleIconGap))){
                 if(titleIcon!=null)ExpandedIcon(titleIcon,s.gold,Modifier.size(s.d(53)))
-                ExpText(s,title,titleSize,true,bold=true,max=if(s.compact)Int.MAX_VALUE else 2,modifier=Modifier.weight(1f,fill=false).testTag("expanded-heading"))
+                ExpText(s,title,titleSize,true,color=titleColor,bold=true,max=if(s.compact)Int.MAX_VALUE else 2,modifier=Modifier.weight(1f,fill=false).testTag("expanded-heading"))
             }
             if(subtitle.isNotBlank())ExpText(s,subtitle,23,color=s.muted,max=2)
             Spacer(Modifier.height(s.d(15)))
@@ -423,14 +444,15 @@ private fun Modifier.alignForCounter()=this.fillMaxWidth().padding(top=2.dp)
 private fun expAttachmentSize(size:Long):String=when{size<1024L->"$size B";size<1024L*1024->(size/1024L).toString()+" KB";else->String.format(java.util.Locale.getDefault(),"%.1f MB",size/(1024.0*1024.0))}
 private fun expTime(stamp:Long)=DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.SHORT).format(Date(stamp))
 @Composable
-private fun ExpNoteRow(s:ExpandedStyle,n:Note,snap:NotebookSnapshot,m:NotesModel,onOpen:()->Unit,index:Int,pinAction:Boolean?=null,collectionStyle:Boolean=false,searchStyle:Boolean=false){
+private fun ExpNoteRow(base:ExpandedStyle,n:Note,snap:NotebookSnapshot,m:NotesModel,onOpen:()->Unit,index:Int,pinAction:Boolean?=null,collectionStyle:Boolean=false,searchStyle:Boolean=false){
+    val s=noteExpandedStyle(base,m,n)
     var menu by remember{mutableStateOf(false)}
     Row(Modifier.fillMaxWidth().padding(bottom=s.d(10)).expPlate(s,false,23).clickable(role=Role.Button,onClick=onOpen).semantics{contentDescription="Note "+n.displayTitle}.padding(s.d(12)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(15))){
         ExpArt(s,"expand_thumb_"+noteArtworkIndex(n),Modifier.size(s.d(if(collectionStyle)186 else 177),s.d(if(searchStyle)100 else 112)).clip(RoundedCornerShape(s.d(16))),ContentScale.Crop)
         Column(Modifier.weight(1f)){
-            ExpText(s,n.displayTitle,27,true,bold=true,max=1)
-            val excerpt=expandedNoteExcerpt(n)
-            ExpText(s,excerpt,21,color=s.muted,max=2)
+            ExpText(s,n.displayTitle,27,true,color=s.pen,bold=true,max=1)
+            val excerpt=remember(n.body,n.richVersion,n.checklist){expandedNoteExcerpt(n)}
+            ExpText(s,excerpt,21,color=if(n.penColor!=null)s.pen else s.muted,max=2)
             val tags=snap.tags.filter{it.id in n.tags}
             val tagChips:@Composable RowScope.()->Unit={tags.take(2).forEach{tag->ExpText(s,tag.name,18,color=s.ink,max=1,modifier=Modifier.weight(1f,fill=false).clip(RoundedCornerShape(s.d(12))).background(s.gold.copy(alpha=.13f)).padding(horizontal=s.d(8),vertical=s.d(2)))};if(tags.size>2)ExpText(s,"+"+(tags.size-2),18,color=s.gold,max=1)}
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(8))){
@@ -485,25 +507,37 @@ private fun rememberProjectionScroll(scopeKey:String,expectedCount:Int?):LazyLis
     }
     return state
 }
+/** Match inputs isolate unrelated durable history from async UI result work. */
+internal fun searchMatchingSnapshot(snapshot:NotebookSnapshot):NotebookSnapshot =
+    if(snapshot.recentSearches.isEmpty())snapshot else snapshot.copy(recentSearches=emptyList())
 @Composable
 private fun ExpSearch(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,onRoot:(String)->Unit,modifier:Modifier){
     val query=m.query;val focus=androidx.compose.ui.platform.LocalFocusManager.current;val keyboard=androidx.compose.ui.platform.LocalSoftwareKeyboardController.current;val releaseSearchFocus={focus.clearFocus();keyboard?.hide();Unit};var filter by rememberSaveable{mutableIntStateOf(0)};var searchOptions by remember{mutableStateOf(false)};var titleSort by rememberSaveable{mutableStateOf(false)}
-    // Expensive matching runs off the main thread. Never show results
-    // associated with an old query or old snapshot, even during rapid typing.
-    data class SearchProjection(val query:String,val snapshot:NotebookSnapshot,val result:NotebookSearchResult)
-    val projection by produceState<SearchProjection?>(null,query,snap){
+    // Saving a query updates recentSearches asynchronously. That is not a
+    // change to the matching records, so it must not invalidate the same
+    // query's ready results, blank the lazy list, or clamp the result anchor.
+    val matchingInput=remember(snap.notes,snap.folders,snap.tags,snap.collections){searchMatchingSnapshot(snap)}
+    data class SearchProjection(val query:String,val snapshot:NotebookSnapshot,val titleSort:Boolean,val result:NotebookSearchResult,val folderCounts:Map<String,Int>,val tagCounts:Map<String,Int>)
+    val projection by produceState<SearchProjection?>(null,query,titleSort,matchingInput){
         value=null
         if(query.isNotBlank())delay(60)
-        val result=withContext(Dispatchers.Default){searchNotebook(snap,query)}
-        value=SearchProjection(query,snap,result)
+        value=withContext(Dispatchers.Default){
+            val raw=searchNotebook(matchingInput,query)
+            val sorted=if(titleSort)raw.copy(notes=raw.notes.sortedBy{it.displayTitle.lowercase()},folders=raw.folders.sortedBy{it.name.lowercase()},
+                tags=raw.tags.sortedBy{it.name.lowercase()},collections=raw.collections.sortedBy{it.name.lowercase()})else raw
+            val folders=matchingInput.notes.asSequence().filterNot{it.archived}.mapNotNull{it.folderId}.groupingBy{it}.eachCount()
+            val tags=matchingInput.notes.asSequence().filterNot{it.archived}.flatMap{it.tags.asSequence()}.groupingBy{it}.eachCount()
+            SearchProjection(query,matchingInput,titleSort,sorted,folders,tags)
+        }
     }
-    val result=projection?.takeIf{it.query==query&&it.snapshot==snap}?.result
-    val notes=remember(result,filter,titleSort){if(filter==0||filter==1)result?.notes.orEmpty().let{if(titleSort)it.sortedBy{n->n.displayTitle.lowercase()}else it} else emptyList()}
-    val folders=remember(result,filter,titleSort,query.isNotBlank()){if(filter==2||(filter==0&&query.isNotBlank()))result?.folders.orEmpty().let{if(titleSort)it.sortedBy{item->item.name.lowercase()}else it}else emptyList()}
-    val tags=remember(result,filter,titleSort,query.isNotBlank()){if(filter==3||(filter==0&&query.isNotBlank()))result?.tags.orEmpty().let{if(titleSort)it.sortedBy{item->item.name.lowercase()}else it}else emptyList()}
-    val collections=remember(result,filter,titleSort,query.isNotBlank()){if(filter==4||(filter==0&&query.isNotBlank()))result?.collections.orEmpty().let{if(titleSort)it.sortedBy{item->item.name.lowercase()}else it}else emptyList()}
-    val folderCounts=remember(snap.notes){snap.notes.asSequence().filterNot{it.archived}.mapNotNull{it.folderId}.groupingBy{it}.eachCount()}
-    val tagCounts=remember(snap.notes){snap.notes.asSequence().filterNot{it.archived}.flatMap{it.tags.asSequence()}.groupingBy{it}.eachCount()}
+    val ready=projection?.takeIf{it.query==query&&it.snapshot==matchingInput&&it.titleSort==titleSort}
+    val result=ready?.result
+    val notes=if(filter==0||filter==1)result?.notes.orEmpty()else emptyList()
+    val folders=if(filter==2||(filter==0&&query.isNotBlank()))result?.folders.orEmpty()else emptyList()
+    val tags=if(filter==3||(filter==0&&query.isNotBlank()))result?.tags.orEmpty()else emptyList()
+    val collections=if(filter==4||(filter==0&&query.isNotBlank()))result?.collections.orEmpty()else emptyList()
+    val folderCounts=ready?.folderCounts.orEmpty()
+    val tagCounts=ready?.tagCounts.orEmpty()
     val resultCount=notes.size+folders.size+tags.size+collections.size
     val resultScroll=rememberProjectionScroll("$filter:$titleSort:"+query.length+":"+query,
         if(result!=null)3+resultCount.coerceAtLeast(1)else null)
@@ -697,7 +731,14 @@ private fun ExpCollection(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:
         }}
         if(grid){
             items(gridRows,key={"collection-grid-"+it.first().id}){list->
-                Row(horizontalArrangement=Arrangement.spacedBy(s.d(8))){list.forEach{n->Column(Modifier.weight(1f).expPlate(s,false,20).clickable{onNavigate(ExpandedDestination.Detail(n.id))}.padding(s.d(12))){ExpArt(s,"expand_thumb_"+noteArtworkIndex(n),Modifier.fillMaxWidth().height(s.d(105)),ContentScale.Crop);ExpText(s,n.displayTitle,27,true,max=2);ExpText(s,expandedNoteExcerpt(n),22,max=2)}};if(list.size==1)Spacer(Modifier.weight(1f))}
+                Row(horizontalArrangement=Arrangement.spacedBy(s.d(8))){list.forEach{n->
+                    val noteStyle=noteExpandedStyle(s,m,n)
+                    Column(Modifier.weight(1f).expPlate(noteStyle,false,20).clickable{onNavigate(ExpandedDestination.Detail(n.id))}.padding(s.d(12))){
+                        ExpArt(noteStyle,"expand_thumb_"+noteArtworkIndex(n),Modifier.fillMaxWidth().height(s.d(105)),ContentScale.Crop)
+                        ExpText(noteStyle,n.displayTitle,27,true,color=noteStyle.pen,max=2)
+                        ExpText(noteStyle,remember(n.body,n.richVersion,n.checklist){expandedNoteExcerpt(n)},22,color=if(n.penColor!=null)noteStyle.pen else noteStyle.ink,max=2)
+                    }
+                };if(list.size==1)Spacer(Modifier.weight(1f))}
             }
         }else itemsIndexed(visible,key={_,n->"collection-note-"+n.id}){i,n->ExpNoteRow(s,n,snap,m,{onNavigate(ExpandedDestination.Detail(n.id))},i,collectionStyle=true)}
         if(visible.isEmpty())item("collection-empty"){ExpText(s,if(ready==null)"Filtering…" else "No notes in this collection yet.",24,color=s.muted)}
@@ -763,7 +804,7 @@ private fun ExpDetail(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:Stri
     // The model removes the active Detail destination only after disk success.
     // A failed delete remains on this note with the confirmation still shown.
     LaunchedEffect(m.busy,deletePending){if(deletePending&&!m.busy)deletePending=false}
-    ExpHeader(s,note.displayTitle,"",onBack,titleSize=47,titleWidth=488,titleIndent=10){
+    ExpHeader(s,note.displayTitle,"",onBack,titleSize=47,titleWidth=488,titleIndent=10,titleColor=s.pen){
         ExpCircle(s,"Edit note",ExpandedGlyph.Pencil,"detail-edit"){m.open(note)}
         ExpCircle(s,"Share note",ExpandedGlyph.Share,"detail-share"){m.shareNote(id)}
         ExpCircle(s,if(note.favorite)"Remove favorite" else "Favorite",ExpandedGlyph.Star,"detail-favorite",enabled=!m.busy,active=note.favorite){m.setNoteMetadata(id,favorite=!note.favorite)}
@@ -779,6 +820,18 @@ private fun ExpDetail(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:Stri
     Row(Modifier.fillMaxWidth().padding(vertical=s.d(12)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(9))){
         ExpandedIcon(ExpandedGlyph.Note,s.gold,Modifier.size(s.d(25)))
         ExpText(s,expTime(note.updated)+"  ·  "+expandedNoteWordCount(note)+" words",21,color=s.muted,modifier=Modifier.weight(1f))
+    }
+    // Explicit cover choices are visible on the actual detail, not assigned
+    // by list-position. The old default detail remains exactly as accepted.
+    note.artIndex?.let{index->
+        val label=m.noteCatalog?.covers?.firstOrNull{it.index==index}?.title ?: "Selected cover"
+        Row(Modifier.fillMaxWidth().padding(bottom=s.d(14)).expPlate(s,false,18).clickable(role=Role.Button,enabled=!m.busy){m.open(note)}
+            .semantics{contentDescription="Note cover: $label. Edit note to change."}.testTag("detail-cover-$index").padding(s.d(9)),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(14))){
+            ExpArt(s,"expand_thumb_"+index,Modifier.size(s.d(188),s.d(110)).clip(RoundedCornerShape(s.d(14))),ContentScale.Crop,actualTag="detail-cover-art-$index")
+            Column(Modifier.weight(1f)){ExpText(s,label,26,true,bold=true,max=2);ExpText(s,"Note cover",20,color=s.muted)}
+            ExpandedIcon(ExpandedGlyph.Pencil,s.gold,Modifier.size(s.d(28)))
+        }
     }
     Column(Modifier.fillMaxWidth().testTag("detail-body").expPlate(s,false,26).padding(s.d(24))){
         var headingIndex=0
@@ -873,7 +926,9 @@ fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Un
             val railHeight=if(s.compact)maxOf(s.d(railGeometry.first),68.dp)else s.d(railGeometry.first)
             val railBottom=maxOf(s.d(railGeometry.second),WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()+s.d(8))
             val railReserve=if(imeVisible)s.d(12) else railBottom+railHeight+s.d(6)
-            ExpScene(s,kind,Modifier.matchParentSize())
+            val detailStyle=(destination as? ExpandedDestination.Detail)?.let{dest->snap.notes.firstOrNull{it.id==dest.id}?.let{noteExpandedStyle(s,m,it)}}?:s
+            if(detailStyle.personalizedPaper)Box(Modifier.matchParentSize().background(detailStyle.bg).testTag("detail-personalized-paper"))
+            else ExpScene(s,kind,Modifier.matchParentSize())
             var favoriteFilter by rememberSaveable{mutableIntStateOf(0)}
             var favoriteAddChoice by remember{mutableStateOf(false)}
             val pageModifier=Modifier.fillMaxSize().statusBarsPadding().imePadding().padding(horizontal=s.d(if(kind=="collection"||kind=="favorites"||kind=="detail")44 else 60)).padding(bottom=railReserve).testTag("expanded-"+kind)
@@ -886,7 +941,7 @@ fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Un
                     when(destination){
                         ExpandedDestination.Tags->ExpTags(s,m,snap,onBack,onNavigate)
                         ExpandedDestination.More->ExpMore(s,m,snap,onBack,onNavigate,onRoot)
-                        is ExpandedDestination.Detail->ExpDetail(s,m,snap,destination.id,onBack,onPickAttachment,onOpenAttachment)
+                        is ExpandedDestination.Detail->ExpDetail(detailStyle,m,snap,destination.id,onBack,onPickAttachment,onOpenAttachment)
                         else->Unit
                     }
                     Spacer(Modifier.height(s.d(166)))
@@ -903,7 +958,7 @@ fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Un
 
 @Composable
 private fun ExpRichText(s:ExpandedStyle,text:String,size:Int=23,modifier:Modifier=Modifier){
-    Text(renderNoteInline(text),modifier,color=s.ink,fontSize=s.t(size),lineHeight=s.t((size*1.30).toInt()))
+    Text(renderNoteInline(text),modifier,color=s.pen,fontSize=s.t(size),lineHeight=s.t((size*1.30).toInt()))
 }
 
 /** Newly authored rich documents are literal text plus typed run metadata.
@@ -966,7 +1021,7 @@ private fun ExpRichDocumentLine(s:ExpandedStyle,note:Note,line:String,index:Int,
     // text, not the 36px writer nominal size. Explicit saved font-size runs
     // are still absolute user styles; only the default reference scale changes.
     val baseSize=s.t(23)
-    val content=expandedRichLineContent(note,line,sourceStart,if(s.dark)Color(0xffccae68)else Color(0xff8c6d36),baseSize,lineRuns){url->
+    val content=expandedRichLineContent(note,line,sourceStart,if(s.personalizedPaper)s.gold else if(s.dark)Color(0xffccae68)else Color(0xff8c6d36),baseSize,lineRuns){url->
         // Real explicit read-only link tap, never a preview fetch or automatic launch.
         if(validRichLink(url))try{uriHandler.openUri(url)}catch(_:Exception){
             android.widget.Toast.makeText(context,"No app can open this link.",android.widget.Toast.LENGTH_SHORT).show()
@@ -1006,7 +1061,7 @@ private fun ExpRichDocumentLine(s:ExpandedStyle,note:Note,line:String,index:Int,
             else if(number>0)Text("$number.",color=s.gold,fontSize=s.t(24))
             SelectionContainer(Modifier.weight(1f).then(if(callout&&codeBlock)
                 Modifier.clip(RoundedCornerShape(5.dp)).background(writerCodeBlockColor).padding(vertical=3.dp) else Modifier)) {
-                Text(content.text,Modifier.fillMaxWidth().then(if(callout&&content.text.text.isEmpty())Modifier.heightIn(min=18.dp)else Modifier),color=if(task?.checked==true)s.muted else s.ink,
+                Text(content.text,Modifier.fillMaxWidth().then(if(callout&&content.text.text.isEmpty())Modifier.heightIn(min=18.dp)else Modifier),color=if(task?.checked==true)s.muted else s.pen,
                     fontSize=baseSize,fontFamily=if(heading!=null||quoted)FontFamily.Serif else FontFamily.SansSerif,
                     fontStyle=if(quoted&&!codeBlock)FontStyle.Italic else FontStyle.Normal,textAlign=align,textDecoration=content.baseDecoration)
             }
