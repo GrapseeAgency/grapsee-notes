@@ -18,9 +18,21 @@ import org.json.JSONObject
 
 data class Note(val id: String, val title: String, val body: String, val updated: Long, val folderId: String? = null,
     val pinned:Boolean=false, val favorite:Boolean=false, val archived:Boolean=false,
-    val tags:List<String> = emptyList(), val attachments:List<NoteAttachment> = emptyList(), val viewed:Long?=null,val artIndex:Int?=null,val created:Long=updated,val checklist:Boolean=false,val committedDraftId:String?=null) {
+    val tags:List<String> = emptyList(), val attachments:List<NoteAttachment> = emptyList(), val viewed:Long?=null,val artIndex:Int?=null,val created:Long=updated,val checklist:Boolean=false,val committedDraftId:String?=null,val richVersion:Int?=null,val runs:List<RichRun> = emptyList(),
+    // Exact ambiguous legacy bytes retained on first explicit rich migration only.
+    val legacyTextSource:String?=null) {
+    val rich get()=richVersion==1
     val displayTitle get() = title.trim().ifEmpty { "Untitled note" }
 }
+/** Search and share use displayed content, not the checklist storage escape.
+ * Legacy notes remain byte-for-byte as saved until an explicit rich migration. */
+fun visibleNoteBody(note:Note,includeTaskState:Boolean=false):String =
+    if(note.rich&&note.checklist)note.body.split('\n').joinToString("\n"){line->
+        checklistTask(line)?.let{task->
+            (if(includeTaskState)if(task.checked)"☑ " else "☐ " else "")+task.text
+        }?:checklistProseText(line)
+    }else note.body
+
 /** Automatic preserves existing UUID-based thumbnails; explicit choices 0..9. */
 fun noteArtworkIndex(note:Note):Int=note.artIndex?:Math.floorMod(note.id.hashCode(),8)
 
@@ -62,7 +74,7 @@ fun collectionNotes(snapshot:NotebookSnapshot,id:String,now:Long=System.currentT
 fun searchNotebook(snapshot:NotebookSnapshot,query:String):NotebookSearchResult {
     val term=key(query); fun match(s:String)=key(s).contains(term)
     val tagIds=snapshot.tags.filter {match(it.name)}.map {it.id}.toSet()
-    val notes=snapshot.notes.filter { !it.archived && (match(it.title)||match(it.body)||it.tags.any {id->id in tagIds}) }
+    val notes=snapshot.notes.filter { !it.archived && (match(it.title)||match(visibleNoteBody(it))||it.tags.any {id->id in tagIds}) }
         .sortedWith(compareByDescending<Note>{it.updated}.thenBy {it.id})
     return NotebookSearchResult(notes,snapshot.folders.filter {match(it.name)||match(it.description)},
         snapshot.tags.filter {match(it.name)},(smartCollections+snapshot.collections).filter {match(it.name)||match(it.description)})
@@ -98,7 +110,7 @@ private fun validCatalog(snapshot:NotebookSnapshot):Boolean {
     return snapshot.folders.all(::validFolder)&&snapshot.folders.map{it.id}.distinct().size==snapshot.folders.size&&snapshot.folders.map{key(it.name)}.distinct().size==snapshot.folders.size&&
         t.map{it.id}.distinct().size==t.size&&t.map{key(it.name)}.distinct().size==t.size&&t.all {it.id.isNotBlank()&&validName(it.name)&&it.color in 0..31}&&
         c.map{it.id}.distinct().size==c.size&&c.map{key(it.name)}.distinct().size==c.size&&c.all {it.id.isNotBlank()&&smartCollections.none {s->s.id==it.id}&&validName(it.name)&&it.description.length<=1000&&validTags(it.tagIds,t)}&&
-        snapshot.notes.all {validTags(it.tags,t)&&validAttachments(it.attachments)&&(it.artIndex==null||it.artIndex in 0..9)}&&
+        snapshot.notes.all {validTags(it.tags,t)&&validAttachments(it.attachments)&&(it.artIndex==null||it.artIndex in 0..9)&&(it.richVersion==null&&it.runs.isEmpty()&&it.legacyTextSource==null||it.richVersion==1&&validRichRuns(it.body,it.runs))}&&
         snapshot.recentSearches.size<=20&&snapshot.recentSearches.all {it.isNotBlank()&&it.length<=200}&&snapshot.recentSearches.map(::key).distinct().size==snapshot.recentSearches.size
 }
 val starterFolders = listOf("Personal", "Work", "Study", "Projects", "Ideas", "Reading")
@@ -107,7 +119,7 @@ val starterFolders = listOf("Personal", "Work", "Study", "Projects", "Ideas", "R
 fun searchNotes(notes: List<Note>, query: String): List<Note> {
     fun key(s: String) = Normalizer.normalize(s, Normalizer.Form.NFC).lowercase(Locale.ROOT)
     val term = key(query.trim())
-    return notes.filter { term.isEmpty() || key(it.title).contains(term) || key(it.body).contains(term) }
+    return notes.filter { term.isEmpty() || key(it.title).contains(term) || key(visibleNoteBody(it)).contains(term) }
         .sortedWith(compareByDescending<Note> { it.updated }.thenBy { it.id })
 }
 
@@ -133,7 +145,8 @@ class Notebook(
         val reader = org.json.JSONTokener(json)
         val root = reader.nextValue() as? JSONObject ?: throw InvalidNotebook()
         val version = root.get("version")
-        if (reader.nextClean() != '\u0000' || (version != 1 && version != 2 && version != 3)) throw InvalidNotebook()
+        if (reader.nextClean() != '\u0000' || (version != 1 && version != 2 && version != 3 && version != 4)) throw InvalidNotebook()
+        val hasCatalog=version==3||version==4
         val folders = if (version == 1) starterFolders else {
             val entries = root.get("folders") as? JSONArray ?: throw InvalidNotebook()
             List(entries.length()) { index ->
@@ -142,7 +155,7 @@ class Notebook(
                 val name = row.get("name") as? String ?: throw InvalidNotebook()
                 val art = row.get("art") as? Int ?: throw InvalidNotebook()
                 if (id.isBlank() || name.isBlank() || name.length > 120 || art !in 0..5) throw InvalidNotebook()
-                if(version==3) NoteFolder(id,name,art,row.integer("color"),row.integer("icon"),row.string("description"),row.integer("cover")) else NoteFolder(id, name, art)
+                if(hasCatalog) NoteFolder(id,name,art,row.integer("color"),row.integer("icon"),row.string("description"),row.integer("cover")) else NoteFolder(id, name, art)
             }.also { list ->
                 if (list.map { it.id }.toSet().size != list.size ||
                     list.map { it.name.lowercase(Locale.ROOT) }.toSet().size != list.size) throw InvalidNotebook()
@@ -152,26 +165,32 @@ class Notebook(
         val seen = hashSetOf<String>()
         val notes = List(rows.length()) { index ->
             val row = rows.get(index) as? JSONObject ?: throw InvalidNotebook()
+            // Never silently accept rich attributes under an old schema.
+            if(version==4){
+                if(!row.has("richVersion")||!row.has("runs"))throw InvalidNotebook()
+            }else if(row.has("richVersion")||row.has("runs")||row.has("legacyTextSource"))throw InvalidNotebook()
             val id = row.get("id") as? String ?: throw InvalidNotebook()
             val title = row.get("title") as? String ?: throw InvalidNotebook()
             val body = row.get("body") as? String ?: throw InvalidNotebook()
             val stamp = row.get("updatedAt")
             val time = when (stamp) { is Long -> stamp; is Int -> stamp.toLong(); else -> throw InvalidNotebook() }
             if (UUID.fromString(id).toString() != id || !seen.add(id) ||
-                (title.isBlank() && body.isBlank() && (version!=3 || row.objects("attachments").isEmpty()))) throw InvalidNotebook()
+                (title.isBlank() && body.isBlank() && (!hasCatalog || row.objects("attachments").isEmpty()))) throw InvalidNotebook()
             val folder = if (version == 1 || row.isNull("folderId")) null else
                 row.get("folderId") as? String ?: throw InvalidNotebook()
             if (folder != null && folders.none { it.id == folder }) throw InvalidNotebook()
-            if(version==3) Note(id,title,body,time,folder,row.boolean("pinned"),row.boolean("favorite"),row.boolean("archived"),row.strings("tags"),
+            if(hasCatalog) Note(id,title,body,time,folder,row.boolean("pinned"),row.boolean("favorite"),row.boolean("archived"),row.strings("tags"),
                 row.objects("attachments").map {a-> NoteAttachment(a.string("id"),a.string("name"),a.string("mime"),a.long("size"),a.string("uri")) },
                 if(row.isNull("viewedAt"))null else row.long("viewedAt"),
                 if(row.isNull("artIndex"))null else row.integer("artIndex"),
                 if(row.isNull("createdAt"))time else row.long("createdAt"),
                 if(row.has("checklist"))row.boolean("checklist") else false,
-                if(row.isNull("committedDraftId"))null else row.string("committedDraftId"))
+                if(row.isNull("committedDraftId"))null else row.string("committedDraftId"),
+                if(row.isNull("richVersion"))null else row.integer("richVersion"),richRunsFromJson(row),
+                if(row.isNull("legacyTextSource"))null else row.string("legacyTextSource"))
             else Note(id, title, body, time, folder)
         }
-        val snapshot=if(version==3) NotebookSnapshot(notes,folders,
+        val snapshot=if(hasCatalog) NotebookSnapshot(notes,folders,
             root.objects("tags").map{NoteTag(it.string("id"),it.string("name"),it.integer("color"))},
             root.objects("collections").map{NoteCollection(it.string("id"),it.string("name"),it.string("description"),it.strings("tagIds"),it.boolean("requireAll"),if(it.has("hasAttachments"))it.boolean("hasAttachments") else false)},
             root.strings("recentSearches")) else NotebookSnapshot(notes,folders)
@@ -192,7 +211,7 @@ class Notebook(
                 archived=newArchived,tags=newTags.toList(),attachments=newAttachments.toList())
         }
         if(before.none{it.id==id})throw NotebookChanged()
-        return before.map{if(it.id==id)it.copy(title=title,body=body,updated=now(),folderId=folderId)else it}
+        return before.map{if(it.id==id)it.copy(title=title,body=body,updated=now(),folderId=folderId,runs=if(it.rich)replaceRichText(it.body,body,it.runs).runs else emptyList())else it}
     }
 
     // Compatibility API; existing callers compare the note list as before.
@@ -225,10 +244,18 @@ class Notebook(
         if(original!=null&&current.notes.firstOrNull{it.id==original.id}?.let{it.copy(viewed=original.viewed)}!=original)throw NotebookChanged()
         val target=original?.id?:draft.draftId
         if(original==null&&current.notes.any{it.id==target})throw NotebookChanged()
+        // Preserve the source once, based on the original projection, not the
+        // user's subsequent edits. Copies also preserve their source.
+        val source=draft.original?.let { old ->
+            old.legacyTextSource ?: if(!old.rich&&draft.rich){
+                val projected=richEditorDraft(Draft(old,old.title,old.body))
+                old.body.takeIf{projected.body!=it||projected.checklist!=old.checklist}
+            }else null
+        }
         val saved=Note(target,draft.title,draft.body,now(),draft.folderId,
             pinned=draft.pinned,favorite=draft.favorite,archived=draft.original?.archived?:draft.newArchived,
             tags=draft.tags.toList(),attachments=draft.attachments.toList(),viewed=if(original!=null)current.notes.firstOrNull{it.id==target}?.viewed else null,
-            artIndex=draft.artIndex,created=if(copyAsNew)now() else original?.created?:draft.created,checklist=draft.checklist,committedDraftId=draft.draftId)
+            artIndex=draft.artIndex,created=if(copyAsNew)now() else original?.created?:draft.created,checklist=draft.checklist,committedDraftId=draft.draftId,richVersion=draft.richVersion,runs=draft.runs.toList(),legacyTextSource=source)
         val next=current.copy(notes=if(original==null)current.notes+saved else current.notes.map{if(it.id==target)saved else it})
         require(validCatalog(next))
         writeLocked(next)
@@ -299,13 +326,14 @@ class Notebook(
     }
     fun toggleChecklist(expected:NotebookSnapshot,id:String,lineIndex:Int):NotebookSnapshot=mutate(expected){current->
         val note=current.notes.firstOrNull{it.id==id}?:throw NotebookChanged()
+        require(!note.rich||note.checklist){"This text is not a checklist"}
         val lines=note.body.split('\n').toMutableList()
         require(lineIndex in lines.indices)
         val line=lines[lineIndex]
         val match=Regex("""^\s*(?:[-*+] |\d+[.)] )\[([ xX])\]""").find(line)?:throw IllegalArgumentException("Not a checklist item")
         val checkbox=match.groups[1]!!
         lines[lineIndex]=line.replaceRange(checkbox.range,if(checkbox.value==" ") "x" else " ")
-        current.copy(notes=current.notes.map{n->if(n.id==id)n.copy(body=lines.joinToString("\n"),updated=now())else n})
+        current.copy(notes=current.notes.map{n->if(n.id==id)n.copy(body=lines.joinToString("\n"),updated=now(),runs=if(n.rich)replaceRichText(n.body,lines.joinToString("\n"),n.runs).runs else emptyList())else n})
     }
     fun removeAttachment(expected:NotebookSnapshot,noteId:String,attachmentId:String):NotebookSnapshot=mutate(expected){current->
         val note=current.notes.firstOrNull{it.id==noteId}?:throw NotebookChanged()
@@ -328,7 +356,9 @@ class Notebook(
                 .put("body", n.body).put("updatedAt", n.updated).put("folderId", n.folderId ?: JSONObject.NULL)
                 .put("pinned",n.pinned).put("favorite",n.favorite).put("archived",n.archived)
                 .put("tags",JSONArray(n.tags)).put("attachments",attachments).put("viewedAt",n.viewed?:JSONObject.NULL).put("artIndex",n.artIndex?:JSONObject.NULL)
-                .put("createdAt",n.created).put("checklist",n.checklist).put("committedDraftId",n.committedDraftId?:JSONObject.NULL))
+                .put("createdAt",n.created).put("checklist",n.checklist).put("committedDraftId",n.committedDraftId?:JSONObject.NULL)
+                .put("richVersion",n.richVersion?:JSONObject.NULL).put("runs",richRunsJson(n.runs))
+                .apply{n.legacyTextSource?.let{put("legacyTextSource",it)}})
         }
         val folderRows = JSONArray()
         snapshot.folders.forEach { f -> folderRows.put(JSONObject().put("id", f.id).put("name", f.name).put("art", f.art)
@@ -338,7 +368,8 @@ class Notebook(
         val collectionRows=JSONArray()
         snapshot.collections.forEach{collectionRows.put(JSONObject().put("id",it.id).put("name",it.name).put("description",it.description)
             .put("tagIds",JSONArray(it.tagIds)).put("requireAll",it.requireAll).put("hasAttachments",it.hasAttachments))}
-        val data = JSONObject().put("version", 3).put("notes", array).put("folders", folderRows)
+        // A v3 APK must reject rather than silently drop rich attributes.
+        val data = JSONObject().put("version", 4).put("notes", array).put("folders", folderRows)
             .put("tags",tagRows).put("collections",collectionRows).put("recentSearches",JSONArray(snapshot.recentSearches))
             .toString().toByteArray(Charsets.UTF_8)
         val dir = file.toAbsolutePath().parent

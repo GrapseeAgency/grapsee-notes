@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // Keep native custom sheets on the declared iOS 16.0 deployment target.
 private struct ExpandedSheetSurface: ViewModifier {
@@ -377,16 +378,32 @@ struct ExpandedNotesPage: View {
         }
     }
     private func noteArtIndex(_ note: Note) -> Int { note.resolvedArtworkIndex }
-    private func noteExcerpt(_ body: String) -> String {
-        body.components(separatedBy: .newlines)
+    private func noteExcerpt(_ note: Note) -> String {
+        if note.richVersion == 1 {
+            return note.body.components(separatedBy:"\n").map { line in
+                note.kind == .checklist ? (expandedTask(line)?.text ?? RichTextCore.checklistProseText(line)) : line
+            }.map{$0.trimmingCharacters(in:.whitespacesAndNewlines)}.filter{!$0.isEmpty}.joined(separator:" ")
+        }
+        return note.body.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && !$0.hasPrefix("#") }
             .map { line in
                 for prefix in ["- [x] ","- [X] ","- [ ] ","- ","* ","> "] where line.hasPrefix(prefix) {
-                    return String(line.dropFirst(prefix.count))
+                    return RichTextCore.importLegacy(String(line.dropFirst(prefix.count)),kind:.note).body
                 }
-                return line
+                return RichTextCore.importLegacy(line,kind:.note).body
             }.joined(separator:" ")
+    }
+    private func noteShareBody(_ note:Note)->String {
+        guard note.richVersion==1,note.kind == .checklist else{return note.body}
+        return note.body.components(separatedBy:"\n").map { line in
+            if let task=expandedTask(line){return (task.checked ? "☑ ":"☐ ")+task.text}
+            return RichTextCore.checklistProseText(line)
+        }.joined(separator:"\n")
+    }
+    private func noteWordCount(_ note:Note)->Int {
+        let body=note.richVersion == 1 && note.kind == .checklist ? note.body.components(separatedBy:"\n").map{expandedTask($0)?.text ?? RichTextCore.checklistProseText($0)}.joined(separator:" "):note.body
+        return body.split(whereSeparator:{$0.isWhitespace}).count
     }
     private func noteCard(_ note:Note,_ u:CGFloat,_ index:Int,context:String?=nil) -> some View {
         let pinControl=context=="pinned" || (context==nil && note.pinned)
@@ -397,7 +414,7 @@ struct ExpandedNotesPage: View {
                     illustration(noteArtIndex(note),u,wide:context != nil)
                     VStack(alignment:.leading,spacing:5*u) {
                         text(note.displayTitle,29,u,serif:true,bold:true).foregroundColor(dark ? rgb(0xffeed3):rgb(0x11181c)).lineLimit(ampleText ? 3:1)
-                        text(noteExcerpt(note.body),21,u).foregroundColor(dark ? rgb(0xe8e1d6):rgb(0x262a28)).lineLimit(ampleText ? 4:2)
+                        text(noteExcerpt(note),21,u).foregroundColor(dark ? rgb(0xe8e1d6):rgb(0x262a28)).lineLimit(ampleText ? 4:2)
                         if !collectionPage && !note.tags.isEmpty { HStack(spacing:5*u){
                             ForEach(book.tags.filter{note.tags.contains($0.id)}.prefix(2)){tag in text(tag.name,18,u).lineLimit(1).padding(.horizontal,8*u).background(Capsule().fill(gold.opacity(0.15)))}
                             if note.tags.count>2 {text("+"+String(note.tags.count-2),18,u).foregroundColor(gold)}
@@ -662,7 +679,8 @@ struct ExpandedNotesPage: View {
         let needle=Data(collectionFilterText.trimmingCharacters(in:.whitespacesAndNewlines).lowercased().precomposedStringWithCanonicalMapping.utf8)
         if needle.isEmpty { return true }
         let tags=book.tags.filter{note.tags.contains($0.id)}.map(\.name)
-        return ([note.title,note.body]+tags).contains { Data($0.lowercased().precomposedStringWithCanonicalMapping.utf8).range(of:needle) != nil }
+        let visible=note.richVersion==1&&note.kind == .checklist ? RichTextCore.checklistVisibleBody(note.body):note.body
+        return ([note.title,visible]+tags).contains { Data($0.lowercased().precomposedStringWithCanonicalMapping.utf8).range(of:needle) != nil }
     }
     private func collectionSortControl(_ u: CGFloat) -> some View {
         Menu {
@@ -685,7 +703,7 @@ struct ExpandedNotesPage: View {
                     .frame(height:110*u).frame(maxWidth:.infinity).clipped()
                     .clipShape(RoundedRectangle(cornerRadius:12*u)).accessibilityHidden(true)
                 text(note.displayTitle,27,u,serif:true,bold:true).lineLimit(2)
-                text(noteExcerpt(note.body),21,u).lineLimit(2).foregroundColor(muted)
+                text(noteExcerpt(note),21,u).lineLimit(2).foregroundColor(muted)
                 text(noteDate(note.updatedAt),18,u).lineLimit(1).foregroundColor(muted)
             }.padding(12*u).frame(maxWidth:.infinity,alignment:.leading).background(plate(20*u))
         }.buttonStyle(.plain).accessibilityIdentifier("expanded-note-"+note.id.uuidString)
@@ -864,7 +882,7 @@ struct ExpandedNotesPage: View {
                 text("Grapsee Notes",29,u,serif:true)
                 Spacer(minLength:0)
                 circle("pencil",u,"Edit note"){onOpen(note)}.accessibilityIdentifier("detail-edit")
-                ShareLink(item:note.displayTitle+"\n\n"+note.body) {symbol("square.and.arrow.up",u,28).frame(width:61*u,height:61*u).background(Circle().fill(fill))}.buttonStyle(.plain).accessibilityLabel("Share note").accessibilityIdentifier("detail-share")
+                ShareLink(item:note.displayTitle+"\n\n"+noteShareBody(note)) {symbol("square.and.arrow.up",u,28).frame(width:61*u,height:61*u).background(Circle().fill(fill))}.buttonStyle(.plain).accessibilityLabel("Share note").accessibilityIdentifier("detail-share")
                 circle(note.favorite ? "star.fill" : "star",u,note.favorite ? "Remove favorite" : "Favorite"){run{try onMetadata(note.id,nil,!note.favorite,nil,nil)}}.foregroundColor(gold).accessibilityIdentifier("detail-favorite").accessibilityAddTraits(note.favorite ? .isSelected : [])
                 Menu {
                     Button(note.pinned ? "Unpin":"Pin"){run{try onMetadata(note.id,!note.pinned,nil,nil,nil)}}.accessibilityIdentifier("detail-pin")
@@ -902,12 +920,18 @@ struct ExpandedNotesPage: View {
                 HStack {
                     HStack(spacing:8*u){symbol("doc.text",u,25);text(noteDate(note.updatedAt),22,u).lineLimit(1).minimumScaleFactor(0.8)}
                     Spacer()
-                    text(String(note.body.split(whereSeparator:{ $0.isWhitespace }).count)+" words",22,u)
+                    text(String(noteWordCount(note))+" words",22,u)
                 }.foregroundColor(muted)
                 Rectangle().fill(gold.opacity(0.5)).frame(width:90*u,height:1)
                 VStack(alignment:.leading,spacing:13*u) {
-                    ForEach(Array(note.body.components(separatedBy:"\n").enumerated()),id:\.offset) { line in
-                        markdownLine(line.element,u,note.id,line.offset)
+                    if note.richVersion==1 {
+                        ForEach(expandedRichLines(note)) { line in
+                            richDocumentLine(note,line,u)
+                        }
+                    } else {
+                        ForEach(Array(note.body.components(separatedBy:"\n").enumerated()),id:\.offset) { line in
+                            markdownLine(line.element,u,note.id,line.offset)
+                        }
                     }
                     Rectangle().fill(gold.opacity(0.4)).frame(height:0.8).padding(.vertical,7*u)
                     section("Attachments ("+String(note.attachments.count)+")","paperclip",u,trailing:"Add") {onPickAttachment(note.id)}
@@ -920,6 +944,37 @@ struct ExpandedNotesPage: View {
                 }.padding(22*u).background(cardPlate(28*u)).padding(.horizontal,ampleText ? 0:-22*u)
             }
         } else { header("Note not found","This note may have been removed.",u) }
+    }
+    /// Render canonical rich text directly. Prefixes are hidden only for actual
+    /// persisted checklist records, never for a literal '- [ ]' in a note.
+    @ViewBuilder private func richDocumentLine(_ note:Note,_ line:ExpandedRichLine,_ u:CGFloat)->some View {
+        if line.text.isEmpty {
+            Spacer(minLength:9)
+        } else {
+            let task=note.kind == .checklist ? expandedTask(line.text):nil
+            let visible=task?.text ?? (note.kind == .checklist ? RichTextCore.checklistProseText(line.text):line.text)
+            let origin=line.start+(task?.prefixUTF16 ?? (note.kind == .checklist ? RichTextCore.checklistProseOffset(line.text):0))
+            let range=NSRange(location:origin,length:visible.utf16.count)
+            let runs=NotesRichDisplay.project(note.richRuns,onto:range).filter{$0.key != "list"&&$0.key != "quote"}
+            let font=UIFont(name:"Georgia",size:16*typeMultiplier) ?? .systemFont(ofSize:16*typeMultiplier)
+            let styled=NotesRichDisplay.attributed(visible,runs:runs,font:font,ink:UIColor(ink),struck:task?.checked==true)
+            HStack(alignment:.top,spacing:8) {
+                if let task {
+                    Button {run{try onToggleChecklist(note.id,line.id)}} label:{Image(systemName:task.checked ? "checkmark.square.fill":"square").font(.system(size:21)).foregroundColor(gold).frame(width:44,height:44)}
+                        .buttonStyle(.plain).accessibilityLabel(task.checked ? "Mark incomplete":"Mark complete")
+                        .accessibilityAddTraits(task.checked ? .isSelected:[]).accessibilityIdentifier("detail-check-"+String(line.id))
+                } else if line.list == "bullet" {
+                    Text("•").font(.system(size:19)).foregroundColor(gold).accessibilityHidden(true)
+                } else if line.number>0 {
+                    Text(String(line.number)+".").font(.system(size:16)).foregroundColor(gold).accessibilityHidden(true)
+                } else if line.quoted {
+                    Rectangle().fill(gold).frame(width:3,height:24).accessibilityHidden(true)
+                }
+                ExpandedNativeRichText(attributed:styled,identifier:"detail-rich-line-"+String(line.id))
+                    .frame(maxWidth:.infinity,alignment:.leading)
+            }.padding(.vertical,line.heading ? 5:0).padding(line.quoted ? 8:0)
+                .background(line.quoted ? gold.opacity(0.10):Color.clear,in:RoundedRectangle(cornerRadius:8))
+        }
     }
     @ViewBuilder private func markdownLine(_ value:String,_ u:CGFloat,_ noteID:UUID,_ lineIndex:Int) -> some View {
         if value.hasPrefix("#") {
@@ -939,8 +994,14 @@ struct ExpandedNotesPage: View {
         } else if value.hasPrefix("- ") {
             HStack(alignment:.top,spacing:10*u) {text("•",27,u).foregroundColor(gold);text(String(value.dropFirst(2)),25,u)}.padding(.leading,50*u)
         } else {
-            text(value,25,u).textSelection(.enabled).padding(.leading,50*u)
+            legacyInline(value,25,u).padding(.leading,50*u)
         }
+    }
+    private func legacyInline(_ value:String,_ size:CGFloat,_ u:CGFloat)->some View {
+        let projection=RichTextCore.importLegacy(value,kind:.note)
+        let font=UIFont.systemFont(ofSize:max(10,size*u)*typeMultiplier)
+        return ExpandedNativeRichText(attributed:NotesRichDisplay.attributed(projection.body,runs:projection.runs,font:font,ink:UIColor(ink)),identifier:"detail-legacy-text")
+            .frame(maxWidth:.infinity,alignment:.leading)
     }
     private func resetCollection() {
         draftCollectionID=nil;draftName="";chosenTags=[];matchAll=false;requireAttachment=false;collectionDescriptionText="";sheetError=""
@@ -1022,5 +1083,58 @@ struct ExpandedNotesPage: View {
         }.padding(24).foregroundStyle(ink).presentationDetents([.medium,.large]).modifier(ExpandedSheetSurface(color: dark ? rgb(0x17222c) : rgb(0xf8efe2)))
         .alert("Delete tag?",isPresented:$showDeleteTag){Button("Delete",role:.destructive){if let id=pendingDeleteTag{run{try onDeleteTag(id)}}};Button("Cancel",role:.cancel){}} message:{Text("This removes the tag from notes and collection rules. Your notes are preserved.")}
         .alert("Delete collection?",isPresented:$showDeleteCollection){Button("Delete",role:.destructive){if let id=pendingDeleteCollection{run{try onDeleteCollection(id);sheet=nil;if case .collection(let active)=destination,active==id{onBack()}}}};Button("Cancel",role:.cancel){}} message:{Text("This removes the collection, not the notes it contains.")}
+    }
+}
+
+private struct ExpandedRichLine: Identifiable {
+    let id:Int
+    let start:Int
+    let text:String
+    let list:String?
+    let number:Int
+    let heading:Bool
+    let quoted:Bool
+}
+private func expandedRichLines(_ note:Note)->[ExpandedRichLine] {
+    var offset=0,number=0
+    return note.body.components(separatedBy:"\n").enumerated().map { index,line in
+        let end=offset+line.utf16.count
+        let block=note.richRuns.filter{$0.start < min(end+1,note.body.utf16.count) && $0.end>offset}
+        let list=block.first(where:{$0.key=="list"})?.value
+        number=(list=="numbered"||list=="ordered") ? number+1:0
+        let result=ExpandedRichLine(id:index,start:offset,text:line,list:list,number:number,heading:block.contains{$0.key=="heading"},quoted:block.contains{$0.key=="quote"&&$0.value=="true"})
+        offset=end+1
+        return result
+    }
+}
+private let expandedTaskPattern=try! NSRegularExpression(pattern:#"^([ \t]*[-*+] \[)([ xX])(\][ \t]*)(.*)$"#)
+private func expandedTask(_ line:String)->(text:String,checked:Bool,prefixUTF16:Int)? {
+    let value=line.hasSuffix("\r") ? String(line.dropLast()):line
+    let ns=value as NSString
+    guard let match=expandedTaskPattern.firstMatch(in:value,range:NSRange(location:0,length:ns.length)) else{return nil}
+    return (ns.substring(with:match.range(at:4)),ns.substring(with:match.range(at:2)) != " ",match.range(at:4).location)
+}
+/// UIKit's native attributed read-only text is selectable, supports explicit
+/// selected URL links, and lays out with real dynamic width and height. No
+/// editable control, hidden placeholder, or serialized Markdown is displayed.
+private struct ExpandedNativeRichText:UIViewRepresentable {
+    let attributed:NSAttributedString
+    let identifier:String
+    func makeUIView(context:Context)->UITextView {
+        let text=UITextView();text.isEditable=false;text.isSelectable=true;text.isScrollEnabled=false
+        text.backgroundColor = .clear;text.textContainerInset = .zero;text.textContainer.lineFragmentPadding=0
+        text.adjustsFontForContentSizeCategory=true;text.dataDetectorTypes=[]
+        text.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        text.accessibilityIdentifier=identifier
+        return text
+    }
+    func updateUIView(_ text:UITextView,context:Context) {
+        if text.attributedText?.isEqual(to:attributed) != true {text.attributedText=attributed}
+        text.accessibilityIdentifier=identifier
+    }
+    func sizeThatFits(_ proposal:ProposedViewSize,uiView:UITextView,context:Context)->CGSize? {
+        guard let width=proposal.width,width>0,width.isFinite else{return nil}
+        let fit=uiView.sizeThatFits(CGSize(width:width,height:CGFloat.greatestFiniteMagnitude))
+        return CGSize(width:width,height:max(1,ceil(fit.height)))
     }
 }

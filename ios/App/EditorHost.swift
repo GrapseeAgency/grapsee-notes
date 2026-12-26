@@ -219,9 +219,10 @@ struct EditorHost: View {
          onReload: @escaping () -> Void, onCommit: @escaping (EditorDraft)throws->Void,
          onSaveDraft: @escaping (EditorDraft,EditorDraft?)throws->Void, onDiscardDraft: @escaping (EditorDraft?)throws->Void,
          onDelete: @escaping (EditorDraft)throws->Void) {
-        self.initial=initial;self.previousSavedDraft=previousSavedDraft;self.folders=folders;self.tags=tags
+        var working=initial;working.promoteLegacy()
+        self.initial=working;self.previousSavedDraft=previousSavedDraft;self.folders=folders;self.tags=tags
         self.onReload=onReload;self.onCommit=onCommit;self.onSaveDraft=onSaveDraft;self.onDiscardDraft=onDiscardDraft;self.onDelete=onDelete
-        _history=State(initialValue:EditorHistory(initial))
+        _history=State(initialValue:EditorHistory(working))
     }
     private var draft: Binding<EditorDraft> {
         Binding(get: { history.current }, set: { history.replace($0) })
@@ -239,6 +240,12 @@ struct EditorHost: View {
             onViewAttachment: preview, onUndo: { history.undo() }, onRedo: { history.redo() },
             canUndo: history.canUndo, canRedo: history.canRedo,
             onFormat: { format in change { $0.format(format) } },
+            onApplyStyle: { key,value,slashRange in
+                guard !finishing else{return false}
+                var updated=history.current
+                guard updated.applyCommand(key:key,value:value,slashRange:slashRange) else{return false}
+                history.replace(updated);return true
+            },
             onAddTask: { value in change { $0.addTask(value) } },
             onToggleTask: { id in change { $0.toggleTask(id) } },
             onEditTask: { id,value in change { $0.editTask(id,text:value) } },
@@ -328,6 +335,7 @@ struct EditorHost: View {
         var copy=EditorDraft(note:nil,folderId:history.current.folderId,kind:history.current.kind)
         let current=history.current
         copy.title=current.title;copy.body=current.body;copy.artworkIndex=current.artworkIndex
+        copy.richVersion=current.richVersion;copy.richRuns=current.richRuns;copy.typingStyles=current.typingStyles;copy.legacyTextSource=current.legacyTextSource
         copy.tags=current.tags;copy.pinned=current.pinned;copy.favorite=current.favorite;copy.archived=current.archived;copy.attachments=current.attachments
         history=EditorHistory(copy);save()
     }

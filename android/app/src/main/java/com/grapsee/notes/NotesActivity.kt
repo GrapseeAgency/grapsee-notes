@@ -242,8 +242,20 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     private val stagedGrantUris=linkedSetOf<String>()
     val canUndo get()=undoStack.isNotEmpty()&&!busy
     val canRedo get()=redoStack.isNotEmpty()&&!busy
+    var pendingRichStyles by mutableStateOf<Map<String,String>>(emptyMap());private set
+    private var richSelectionStart=-1
+    private var richSelectionEnd=-1
+    val richCommands get()=com.grapsee.notes.richCommands
+    private fun resetRichTyping(){
+        pendingRichStyles=emptyMap();richSelectionStart=-1;richSelectionEnd=-1
+    }
+    fun richSelectionMoved(start:Int,end:Int){
+        if(start!=richSelectionStart||end!=richSelectionEnd){
+            pendingRichStyles=emptyMap();richSelectionStart=start;richSelectionEnd=end
+        }
+    }
     private fun beginDraft(value:Draft){
-        draft=value;undoStack=emptyList();redoStack=emptyList()
+        draft=richEditorDraft(value);undoStack=emptyList();redoStack=emptyList();resetRichTyping()
         stagedGrantUris.clear();stagedGrantUris.addAll(value.attachments.map{it.uri})
         error=null
     }
@@ -252,6 +264,9 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val old=draft?:return
         val next=change(old)
         if(next==old)return
+        if(next.rich&&!validRichRuns(next.body,next.runs)){
+            error="The requested formatting could not be applied. Your draft is unchanged.";return
+        }
         undoStack=(undoStack+old).takeLast(60);redoStack=emptyList()
         stagedGrantUris.addAll(old.attachments.map{it.uri});stagedGrantUris.addAll(next.attachments.map{it.uri})
         draft=next.copy(modified=System.currentTimeMillis())
@@ -261,14 +276,14 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val current=draft?:return
         val previous=undoStack.last()
         undoStack=undoStack.dropLast(1);redoStack=redoStack+current
-        draft=previous.copy(modified=System.currentTimeMillis())
+        draft=previous.copy(modified=System.currentTimeMillis());resetRichTyping()
     }
     fun redoDraft(){
         if(!canRedo)return
         val current=draft?:return
         val next=redoStack.last()
         redoStack=redoStack.dropLast(1);undoStack=undoStack+current
-        draft=next.copy(modified=System.currentTimeMillis())
+        draft=next.copy(modified=System.currentTimeMillis());resetRichTyping()
     }
     private fun offerRecovery():Boolean{
         if(!recoverableDraft)return false
@@ -305,7 +320,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         }
     }
     private fun clearEditorHistory(){
-        undoStack=emptyList();redoStack=emptyList()
+        undoStack=emptyList();redoStack=emptyList();resetRichTyping()
         val uris=stagedGrantUris.toList();stagedGrantUris.clear()
         uris.forEach{releaseIfUnused(it)}
     }
@@ -633,24 +648,64 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         conflict=false
     }
     fun changeTitle(s:String){editDraft{it.copy(title=s)}}
-    fun changeBody(s:String){editDraft{it.copy(body=s)}}
+    fun changeBody(s:String){changeRichBody(s)}
+    fun changeRichBody(text:String){
+        val old=draft?:return
+        if(busy||old.body==text)return
+        val changed=replaceRichText(old.body,text,old.runs,pendingRichStyles)
+        var prefix=0;val bound=minOf(old.body.length,text.length)
+        while(prefix<bound&&old.body[prefix]==text[prefix])prefix++
+        var suffix=0
+        while(suffix<old.body.length-prefix&&suffix<text.length-prefix&&old.body[old.body.length-1-suffix]==text[text.length-1-suffix])suffix++
+        val caret=(text.length-suffix).coerceIn(0,text.length)
+        richSelectionStart=caret;richSelectionEnd=caret
+        editDraft{it.copy(body=changed.text,runs=changed.runs,richVersion=1)}
+    }
     fun changeFolder(id:String?){if(id==null||folders.any{it.id==id})editDraft{it.copy(folderId=id)}}
     fun changeArtwork(index:Int?){if(index==null||index in 0..9)editDraft{it.copy(artIndex=index)}}
     fun changeDraftTags(ids:List<String>){if(ids.all{id->tags.any{it.id==id}})editDraft{it.copy(tags=ids.distinct())}}
     fun toggleDraftFavorite(){editDraft{it.copy(favorite=!it.favorite)}}
     fun toggleDraftPinned(){editDraft{it.copy(pinned=!it.pinned)}}
-    fun formatSelection(start:Int,end:Int,kind:String):IntRange?{
+    fun applyRichCommand(commandId:String,start:Int,end:Int,slashStart:Int?=null,slashEnd:Int?=null):IntRange?{
         val current=draft?:return null
-        val formatted=formatDraftSelection(current.body,start,end,kind)?:return null
-        editDraft{it.copy(body=formatted.body)}
-        return formatted.selectionStart..formatted.selectionEnd
+        if(busy)return null
+        val result=applyRichCommandCore(current.body,current.runs,pendingRichStyles,commandId,start,end,slashStart,slashEnd)?:return null
+        pendingRichStyles=result.pending
+        richSelectionStart=result.selectionStart;richSelectionEnd=result.selectionEnd
+        editDraft{it.copy(body=result.text,runs=result.runs,richVersion=1)}
+        return result.selectionStart..result.selectionEnd
+    }
+    fun consumeRichSlash(start:Int,end:Int):IntRange?{
+        val current=draft?:return null
+        if(busy)return null
+        val result=consumeRichSlashCore(current.body,current.runs,start,end)?:return null
+        resetRichTyping()
+        richSelectionStart=result.selectionStart;richSelectionEnd=result.selectionEnd
+        editDraft{it.copy(body=result.text,runs=result.runs,richVersion=1)}
+        return result.selectionStart..result.selectionEnd
+    }
+    fun formatSelection(start:Int,end:Int,kind:String):IntRange?{
+        if(kind=="checklist"){convertDraftToChecklist();return null}
+        val id=when(kind){"heading"->"heading-2";"strikethrough"->"strike";else->kind}
+        return applyRichCommand(id,start,end)
+    }
+    private fun remapDraftBody(d:Draft,text:String):Draft{
+        val remapped=replaceRichText(d.body,text,d.runs,pendingRichStyles)
+        return d.copy(body=remapped.text,runs=remapped.runs,richVersion=1)
     }
     fun convertDraftToChecklist(){editDraft{d->
-        val text=if(draftChecklistLines(d.body).isEmpty())listOf(d.body.trimEnd('\n'),"- [ ] ").filter{it.isNotEmpty()}.joinToString("\n")else d.body
-        d.copy(body=text,checklist=true)
+        if(d.checklist)d else {
+            val prose=encodeRichChecklistProse(d.body,d.runs)
+            val text=listOf(prose.text.trimEnd('\n'),"- [ ] ").filter{it.isNotEmpty()}.joinToString("\n")
+            val projected=replaceRichText(prose.text,text,prose.runs)
+            d.copy(body=projected.text,runs=projected.runs,checklist=true,richVersion=1)
+        }
     }}
-    fun changeDraftChecklistIntro(text:String){editDraft{it.copy(body=changeChecklistIntro(it.body,text))}}
-    fun toggleDraftChecklist(lineIndex:Int){editDraft{it.copy(body=changeChecklistLine(it.body,lineIndex){task->task.copy(checked=!task.checked)})}}
+    fun changeDraftChecklistIntro(text:String){editDraft{d->
+        val changed=changeRichChecklistIntro(d.body,d.runs,text,pendingRichStyles)
+        d.copy(body=changed.text,runs=changed.runs)
+    }}
+    fun toggleDraftChecklist(lineIndex:Int){editDraft{d->remapDraftBody(d,changeChecklistLine(d.body,lineIndex){task->task.copy(checked=!task.checked)})}}
     fun addDraftChecklist(text:String){
         val clean=text.trim().replace("\n"," ").replace("\r"," ")
         if(clean.isEmpty())return
@@ -658,12 +713,17 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             val placeholder=draftChecklistLines(d.body).firstOrNull{!it.second.checked&&it.second.text.isBlank()}
             val body=if(placeholder!=null)changeChecklistLine(d.body,placeholder.first){it.copy(text=clean)}
                 else listOf(d.body.trimEnd('\n'),"- [ ] "+clean).filter{it.isNotEmpty()}.joinToString("\n")
-            d.copy(body=body)
+            remapDraftBody(d,body)
         }
     }
-    fun editDraftChecklist(lineIndex:Int,text:String){editDraft{it.copy(body=changeChecklistLine(it.body,lineIndex){task->task.copy(text=text)})}}
-    fun moveDraftChecklist(lineIndex:Int,direction:Int){editDraft{it.copy(body=moveChecklistLine(it.body,lineIndex,direction))}}
-    fun removeDraftChecklist(lineIndex:Int){editDraft{it.copy(body=changeChecklistLine(it.body,lineIndex){null})}}
+    fun editDraftChecklist(lineIndex:Int,text:String){editDraft{d->remapDraftBody(d,changeChecklistLine(d.body,lineIndex){task->task.copy(text=text)})}}
+    fun moveDraftChecklist(lineIndex:Int,direction:Int){editDraft{d->
+        val moved=moveRichChecklistLine(d.body,d.runs,lineIndex,direction);d.copy(body=moved.text,runs=moved.runs)
+    }}
+    fun moveDraftChecklistTo(sourceLine:Int,targetLine:Int){editDraft{d->
+        val moved=moveRichChecklistTo(d.body,d.runs,sourceLine,targetLine);d.copy(body=moved.text,runs=moved.runs)
+    }}
+    fun removeDraftChecklist(lineIndex:Int){editDraft{d->remapDraftBody(d,changeChecklistLine(d.body,lineIndex){null})}}
     fun removeDraftAttachment(id:String){editDraft{it.copy(attachments=it.attachments.filterNot{a->a.id==id})}}
     fun addDraftAttachment(draftId:String,attachment:NoteAttachment){
         if(draft?.draftId!=draftId){releaseIfUnused(attachment.uri);return}
@@ -714,9 +774,10 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     fun shareNote(id:String) {
         val note=notes.firstOrNull{it.id==id}?:return
         val context=getApplication<Application>()
+        val shareBody=visibleNoteBody(note,includeTaskState=true)
         val send=Intent(Intent.ACTION_SEND).setType("text/plain")
             .putExtra(Intent.EXTRA_SUBJECT,note.displayTitle)
-            .putExtra(Intent.EXTRA_TEXT,listOf(note.title,note.body).filter{it.isNotBlank()}.joinToString("\n\n"))
+            .putExtra(Intent.EXTRA_TEXT,listOf(note.title,shareBody).filter{it.isNotBlank()}.joinToString("\n\n"))
         try {
             context.startActivity(Intent.createChooser(send,"Share note").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch(_:Exception){Toast.makeText(context,"No sharing app is available.",Toast.LENGTH_SHORT).show()}

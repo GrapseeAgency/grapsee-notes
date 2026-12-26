@@ -6,13 +6,13 @@
  objects = {
   A10000000000000000000001 = {isa = PBXProject; attributes = {LastUpgradeCheck = 1600;}; buildConfigurationList = A1000000000000000000000C; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = A10000000000000000000003; productRefGroup = A10000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (A10000000000000000000002, A10000000000000000000017,);};
   A10000000000000000000002 = {isa = PBXNativeTarget; buildConfigurationList = A1000000000000000000000D; buildPhases = (A10000000000000000000009, A1000000000000000000000A, A1000000000000000000000B,); buildRules = (); dependencies = (); name = GrapseeNotes; productName = GrapseeNotes; productReference = A10000000000000000000007; productType = "com.apple.product-type.application";};
-  A10000000000000000000003 = {isa = PBXGroup; children = (A10000000000000000000005, A10000000000000000000006, A10000000000000000000013, A10000000000000000000015, A10000000000000000000018, A10000000000000000000023, A10000000000000000000025, A10000000000000000000027, A10000000000000000000029, A10000000000000000000004,); sourceTree = "<group>";};
+  A10000000000000000000003 = {isa = PBXGroup; children = (A10000000000000000000005, A10000000000000000000006, A10000000000000000000013, A10000000000000000000015, A10000000000000000000018, A10000000000000000000023, A10000000000000000000025, A10000000000000000000027, A10000000000000000000029, A1000000000000000000002B, A10000000000000000000004,); sourceTree = "<group>";};
   A10000000000000000000004 = {isa = PBXGroup; children = (A10000000000000000000007, A10000000000000000000019,); name = Products; sourceTree = "<group>";};
   A10000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NotesApp.swift; path = App/NotesApp.swift; sourceTree = "<group>";};
   A10000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Notes.swift; path = Sources/NotesCore/Notes.swift; sourceTree = "<group>";};
   A10000000000000000000007 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GrapseeNotes.app; sourceTree = BUILT_PRODUCTS_DIR;};
   A10000000000000000000008 = {isa = PBXBuildFile; fileRef = A10000000000000000000005;};
-  A10000000000000000000009 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000008, A10000000000000000000012, A10000000000000000000014, A10000000000000000000024, A10000000000000000000026, A10000000000000000000028, A1000000000000000000002A,); runOnlyForDeploymentPostprocessing = 0;};
+  A10000000000000000000009 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000008, A10000000000000000000012, A10000000000000000000014, A10000000000000000000024, A10000000000000000000026, A10000000000000000000028, A1000000000000000000002A, A1000000000000000000002C,); runOnlyForDeploymentPostprocessing = 0;};
   A1000000000000000000000A = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
   A1000000000000000000000B = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000016,); runOnlyForDeploymentPostprocessing = 0;};
   A1000000000000000000000C = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000000E, A1000000000000000000000F,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
@@ -45,6 +45,8 @@
   A10000000000000000000028 = {isa = PBXBuildFile; fileRef = A10000000000000000000027;};
   A10000000000000000000029 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NotesEditorViews.swift; path = App/NotesEditorViews.swift; sourceTree = "<group>";};
   A1000000000000000000002A = {isa = PBXBuildFile; fileRef = A10000000000000000000029;};
+  A1000000000000000000002B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RichTextCore.swift; path = Sources/NotesCore/RichTextCore.swift; sourceTree = "<group>";};
+  A1000000000000000000002C = {isa = PBXBuildFile; fileRef = A1000000000000000000002B;};
   A10000000000000000000012 = {isa = PBXBuildFile; fileRef = A10000000000000000000006;};
  };
  rootObject = A10000000000000000000001;

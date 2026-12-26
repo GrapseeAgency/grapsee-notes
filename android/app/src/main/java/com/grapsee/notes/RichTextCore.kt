@@ -1,0 +1,400 @@
+package com.grapsee.notes
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+import java.util.regex.Pattern
+
+/** Ranges are UTF-16, half-open, relative to the stored plain body. */
+data class RichRun(val start:Int,val end:Int,val key:String,val value:String)
+data class RichCommand(val id:String,val label:String,val category:String,val key:String,val value:String)
+data class RichText(val text:String,val runs:List<RichRun>)
+data class RichCommandResult(val text:String,val runs:List<RichRun>,val pending:Map<String,String>,val selectionStart:Int,val selectionEnd:Int)
+
+private val inlineToggles=setOf("bold","italic","underline","strike","code")
+val richParagraphKeys=setOf("heading","align","list","quote")
+private val allKeys=inlineToggles+richParagraphKeys+setOf("font","size","color","highlight")
+private val colorPattern=Regex("^#[0-9A-Fa-f]{6}$")
+private fun validStyle(key:String,value:String):Boolean=when(key){
+    in inlineToggles,"quote"->value=="true"
+    "font"->value in setOf("sans","serif","mono","cursive")
+    "size"->value.toIntOrNull()?.let{it in 12..40&&it.toString()==value}==true
+    "heading"->value.toIntOrNull()?.let{it in 1..6&&it.toString()==value}==true
+    "align"->value in setOf("left","center","right","justify")
+    "list"->value in setOf("bullet","numbered")
+    "color","highlight"->colorPattern.matches(value)
+    else->false
+}
+
+/** 13 named hues with eight distinct real shades. Foreground and highlighting
+ * are separate supported operations, not duplicate placeholder command labels. */
+private val shades=linkedMapOf(
+    "Slate" to "e2e8f0 cbd5e1 94a3b8 64748b 475569 334155 1e293b 0f172a",
+    "Red" to "fecaca fca5a5 f87171 ef4444 dc2626 b91c1c 991b1b 7f1d1d",
+    "Orange" to "fed7aa fdba74 fb923c f97316 ea580c c2410c 9a3412 7c2d12",
+    "Amber" to "fde68a fcd34d fbbf24 f59e0b d97706 b45309 92400e 78350f",
+    "Yellow" to "fef08a fde047 facc15 eab308 ca8a04 a16207 854d0e 713f12",
+    "Lime" to "d9f99d bef264 a3e635 84cc16 65a30d 4d7c0f 3f6212 365314",
+    "Green" to "bbf7d0 86efac 4ade80 22c55e 16a34a 15803d 166534 14532d",
+    "Teal" to "99f6e4 5eead4 2dd4bf 14b8a6 0d9488 0f766e 115e59 134e4a",
+    "Cyan" to "a5f3fc 67e8f9 22d3ee 06b6d4 0891b2 0e7490 155e75 164e63",
+    "Blue" to "bfdbfe 93c5fd 60a5fa 3b82f6 2563eb 1d4ed8 1e40af 1e3a8a",
+    "Indigo" to "c7d2fe a5b4fc 818cf8 6366f1 4f46e5 4338ca 3730a3 312e81",
+    "Violet" to "ddd6fe c4b5fd a78bfa 8b5cf6 7c3aed 6d28d9 5b21b6 4c1d95",
+    "Pink" to "fbcfe8 f9a8d4 f472b6 ec4899 db2777 be185d 9d174d 831843"
+)
+val richCommands:List<RichCommand> = buildList {
+    listOf("bold" to "Bold","italic" to "Italic","underline" to "Underline","strike" to "Strikethrough","code" to "Monospace code")
+        .forEach{(id,label)->add(RichCommand(id,label,"Text style",id,"true"))}
+    listOf("sans" to "Sans-serif","serif" to "Serif","mono" to "Monospace","cursive" to "Cursive").forEach{(id,label)->add(RichCommand("font-"+id,label,"Font","font",id))}
+    (12..40).forEach{add(RichCommand("size-"+it,it.toString()+" pt","Size","size",it.toString()))}
+    (1..6).forEach{add(RichCommand("heading-"+it,"Heading "+it,"Paragraph","heading",it.toString()))}
+    listOf("left","center","right","justify").forEach{add(RichCommand("align-"+it,"Align "+it,"Paragraph","align",it))}
+    add(RichCommand("bullet","Bullet list","Paragraph","list","bullet"))
+    add(RichCommand("numbered","Numbered list","Paragraph","list","numbered"))
+    add(RichCommand("quote","Quote","Paragraph","quote","true"))
+    add(RichCommand("clear-formatting","Clear formatting","Text style","clear",""))
+    shades.forEach{(hue,values)->values.split(' ').forEachIndexed{i,hex->
+        val value="#"+hex.uppercase(Locale.ROOT)
+        val name=hue+" "+((i+2)*100)
+        add(RichCommand("color-"+hex,name,"Text color","color",value))
+        add(RichCommand("highlight-"+hex,name+" highlight","Highlight","highlight",value))
+    }}
+}
+private val commandsById=richCommands.associateBy{it.id}
+/** Java 17 and Android's ICU-backed regex both implement extended graphemes
+ * with \X. Older Unicode tables predate Indic conjunct GB9c; join the common
+ * virama + same-script letter boundary conservatively, without changing text. */
+private val extendedGrapheme=Pattern.compile("\\X")
+private class GraphemeBoundaries(private val text:String){
+    private val points=BooleanArray(text.length+1).apply{
+        this[0]=true;this[text.length]=true
+        val matcher=extendedGrapheme.matcher(text)
+        while(matcher.find()){
+            val edge=matcher.end()
+            if(edge==text.length||!indicConjunct(edge))this[edge]=true
+        }
+    }
+    private fun indicConjunct(edge:Int):Boolean{
+        if(edge<=0||edge>=text.length)return false
+        val next=Character.codePointAt(text,edge)
+        if(!Character.isLetter(next))return false
+        var at=edge
+        var prior=Character.codePointBefore(text,at)
+        if(prior==0x200D){ // joiner after virama; ZWNJ is intentionally not joined
+            at-=Character.charCount(prior)
+            if(at==0)return false
+            prior=Character.codePointBefore(text,at)
+        }
+        if(prior !in indicViramas)return false
+        val before=at-Character.charCount(prior)
+        if(before<=0)return false
+        val base=Character.codePointBefore(text,before)
+        return Character.isLetter(base)&&Character.UnicodeBlock.of(base)==Character.UnicodeBlock.of(next)&&
+            Character.UnicodeBlock.of(prior)==Character.UnicodeBlock.of(next)
+    }
+    fun contains(index:Int)=index in 0..text.length&&points[index]
+    fun start(index:Int):Int{
+        var x=index.coerceIn(0,text.length);while(!points[x])x--;return x
+    }
+    fun end(index:Int):Int{
+        var x=index.coerceIn(0,text.length);while(!points[x])x++;return x
+    }
+    fun selection(start:Int,end:Int):Pair<Int,Int>{
+        val a=minOf(start,end).coerceIn(0,text.length);val b=maxOf(start,end).coerceIn(0,text.length)
+        return if(a==b)this.end(a).let{it to it}else this.start(a) to this.end(b)
+    }
+}
+private val indicViramas=setOf(0x094D,0x09CD,0x0A4D,0x0ACD,0x0B4D,0x0BCD,0x0C4D,0x0CCD,0x0D3B,0x0D3C,0x0D4D,0x0DCA)
+
+/** Return a legal native selection without expanding a collapsed caret. */
+fun richSelectionBounds(text:String,start:Int,end:Int):Pair<Int,Int> = GraphemeBoundaries(text).selection(start,end)
+
+fun validRichRuns(text:String,runs:List<RichRun>):Boolean {
+    if(runs.size>100000)return false
+    val boundaries=GraphemeBoundaries(text)
+    if(runs.any{r->r.start>=r.end||!boundaries.contains(r.start)||!boundaries.contains(r.end)||!validStyle(r.key,r.value)})return false
+    return runs.groupBy{it.key}.values.all{values->values.sortedBy{it.start}.zipWithNext().all{(a,b)->a.end<=b.start}}
+}
+private fun normalize(runs:List<RichRun>):List<RichRun> {
+    val result=mutableListOf<RichRun>()
+    runs.filter{it.start<it.end}.groupBy{it.key}.toSortedMap().values.forEach{group->
+        group.sortedWith(compareBy<RichRun>{it.start}.thenBy{it.end}).forEach{r->
+            val last=result.lastOrNull()
+            if(last!=null&&last.key==r.key&&last.value==r.value&&last.end==r.start)
+                result[result.lastIndex]=last.copy(end=r.end)
+            else result.add(r)
+        }
+    }
+    return result.sortedWith(compareBy<RichRun>{it.start}.thenBy{it.end}.thenBy{it.key})
+}
+private fun normalizeForText(text:String,runs:List<RichRun>):List<RichRun>{
+    val boundaries=GraphemeBoundaries(text)
+    var result=emptyList<RichRun>()
+    runs.forEach{r->result=overlay(result,boundaries.start(r.start),boundaries.end(r.end),r.key,r.value)}
+    return result
+}
+private fun overlay(runs:List<RichRun>,start:Int,end:Int,key:String,value:String?):List<RichRun>{
+    if(start>=end)return runs
+    val next=mutableListOf<RichRun>()
+    runs.forEach{r->
+        if(r.key!=key||r.end<=start||r.start>=end)next.add(r)
+        else {
+            if(r.start<start)next.add(r.copy(end=start))
+            if(r.end>end)next.add(r.copy(start=end))
+        }
+    }
+    if(value!=null&&value.isNotEmpty())next.add(RichRun(start,end,key,value))
+    return normalize(next)
+}
+fun richStylesAt(text:String,runs:List<RichRun>,caret:Int):Map<String,String>{
+    if(text.isEmpty())return emptyMap()
+    val index=if(caret.coerceIn(0,text.length)>0)caret.coerceIn(0,text.length)-1 else 0
+    return runs.filter{index>=it.start&&index<it.end}.associate{it.key to it.value}
+}
+private fun paragraphBounds(text:String,start:Int,end:Int):Pair<Int,Int>{
+    val first=text.lastIndexOf('\n',start-1)+1
+    // A selection that ends at the next line's beginning excludes that line.
+    val last=if(end>start&&end>0&&text[end-1]=='\n')end-1 else end
+    val stop=text.indexOf('\n',last).let{if(it<0)text.length else it+1}
+    return first to stop
+}
+private fun whollyStyled(runs:List<RichRun>,a:Int,b:Int,key:String,value:String):Boolean{
+    var cursor=a
+    runs.filter{it.key==key&&it.value==value&&it.end>a&&it.start<b}.sortedBy{it.start}.forEach{r->
+        if(r.start<=cursor)cursor=maxOf(cursor,r.end)
+    }
+    return cursor>=b
+}
+
+/** Remap a real text replacement. Unchanged prefix/suffix runs survive;
+ * inserted content inherits caret style plus explicitly selected typing marks. */
+fun replaceRichText(old:String,new:String,runs:List<RichRun>,pending:Map<String,String> = emptyMap()):RichText{
+    if(old==new)return RichText(old,runs)
+    val oldBoundaries=GraphemeBoundaries(old);val newBoundaries=GraphemeBoundaries(new)
+    var prefix=0
+    val min=minOf(old.length,new.length)
+    while(prefix<min&&old[prefix]==new[prefix])prefix++
+    val rawPrefix=prefix
+    while(prefix>0&&(!oldBoundaries.contains(prefix)||!newBoundaries.contains(prefix)))prefix--
+    var suffix=0
+    while(suffix<old.length-prefix&&suffix<new.length-prefix&&old[old.length-1-suffix]==new[new.length-1-suffix])suffix++
+    while(suffix>0&&(!oldBoundaries.contains(old.length-suffix)||!newBoundaries.contains(new.length-suffix)))suffix--
+    val oldEnd=old.length-suffix;val newEnd=new.length-suffix;val delta=newEnd-oldEnd
+    var remapped=normalize(runs.flatMap{r->
+        buildList{
+            if(r.start<prefix)add(r.copy(end=minOf(r.end,prefix)))
+            if(r.end>oldEnd)add(r.copy(start=maxOf(r.start,oldEnd)+delta,end=r.end+delta))
+        }
+    })
+    if(newEnd>prefix){
+        val inherited=richStylesAt(old,runs,rawPrefix)+pending
+        inherited.forEach{(key,value)->if(value.isNotEmpty()&&validStyle(key,value))remapped=overlay(remapped,prefix,newEnd,key,value)}
+    }
+    return RichText(new,remapped)
+}
+
+/** Apply true style changes without ever inserting visible markup. An optional
+ * slash token is removed as part of this same transaction. */
+fun applyRichCommandCore(text:String,runs:List<RichRun>,pending:Map<String,String>,id:String,start:Int,end:Int,
+    slashStart:Int?=null,slashEnd:Int?=null):RichCommandResult?{
+    val command=commandsById[id]?:return null
+    var body=text;var styles=runs
+    val initial=richSelectionBounds(body,start,end)
+    var a=initial.first;var b=initial.second
+    if(slashStart!=null&&slashEnd!=null){
+        val (x,y)=richSelectionBounds(body,slashStart,slashEnd)
+        if(x==y||body[x]!='/')return null
+        val updated=replaceRichText(body,body.removeRange(x,y),styles)
+        fun map(index:Int)=when{index<=x->index;index>=y->index-(y-x);else->x}
+        val normalized=richSelectionBounds(updated.text,map(a),map(b))
+        a=normalized.first;b=normalized.second;body=updated.text;styles=updated.runs
+    }
+    val commandKey=command.key
+    var typing=pending.toMutableMap()
+    if(commandKey=="clear"){
+        if(a==b){allKeys.forEach{typing[it]=""}}
+        else{
+            allKeys.forEach{key->
+                val (l,r)=if(key in richParagraphKeys)paragraphBounds(body,a,b)else a to b
+                styles=overlay(styles,l,r,key,null)
+            }
+            typing.clear()
+        }
+        return RichCommandResult(body,styles,typing,a,b)
+    }
+    val paragraph=commandKey in richParagraphKeys
+    val (l,r)=if(paragraph)paragraphBounds(body,a,b)else a to b
+    val toggle=commandKey in inlineToggles||commandKey in setOf("quote","heading","list")
+    if(l==r){
+        val current=typing[commandKey]?:richStylesAt(body,styles,a)[commandKey]
+        typing[commandKey]=if(toggle&&current==command.value)"" else command.value
+    }else{
+        val value=if(toggle&&whollyStyled(styles,l,r,commandKey,command.value))null else command.value
+        styles=overlay(styles,l,r,commandKey,value)
+        typing.remove(commandKey)
+    }
+    return RichCommandResult(body,styles,typing,a,b)
+}
+fun consumeRichSlashCore(text:String,runs:List<RichRun>,start:Int,end:Int):RichCommandResult?{
+    val (a,b)=richSelectionBounds(text,start,end)
+    if(a==b||text[a]!='/')return null
+    val update=replaceRichText(text,text.removeRange(a,b),runs)
+    val caret=richSelectionBounds(update.text,a,a).first
+    return RichCommandResult(update.text,update.runs,emptyMap(),caret,caret)
+}
+
+/** Legacy import occurs only inside an actual edit session. New rich text is
+ * never parsed as Markdown, even if it literally contains these characters. */
+fun importLegacyRich(source:String,checklist:Boolean=false):RichText{
+    val output=StringBuilder();val runs=mutableListOf<RichRun>()
+    data class Mark(val left:String,val right:String,val key:String)
+    val marks=listOf(Mark("**","**","bold"),Mark("<u>","</u>","underline"),Mark("~~","~~","strike"),
+        Mark(96.toChar().toString(),96.toChar().toString(),"code"),Mark("*","*","italic"))
+    fun inline(value:String,depth:Int=0){
+        if(depth>12){output.append(value);return}
+        var i=0
+        while(i<value.length){
+            val mark=marks.firstOrNull{m->value.startsWith(m.left,i)&&value.indexOf(m.right,i+m.left.length)>i+m.left.length}
+            if(mark==null){output.append(value[i]);i++;continue}
+            val end=value.indexOf(mark.right,i+mark.left.length)
+            val start=output.length
+            val inner=value.substring(i+mark.left.length,end)
+            if(mark.key=="code")output.append(inner)else inline(inner,depth+1)
+            if(output.length>start)runs.add(RichRun(start,output.length,mark.key,"true"))
+            i=end+mark.right.length
+        }
+    }
+    val rows=source.split('\n')
+    rows.forEachIndexed{i,raw->
+        val begin=output.length
+        val task=checklist&&checklistTask(raw)!=null
+        var remaining=raw
+        var block:Pair<String,String>?=null
+        if(!task){
+            val heading=Regex("^(#{1,6}) +").find(raw)
+            val quote=Regex("^> +").find(raw)
+            val bullet=Regex("^[-*+] +(?!\\[[ xX]\\])").find(raw)
+            val number=Regex("^\\d+[.)] +").find(raw)
+            when{
+                heading!=null->{block="heading" to heading.groupValues[1].length.toString();remaining=raw.substring(heading.range.last+1)}
+                quote!=null->{block="quote" to "true";remaining=raw.substring(quote.range.last+1)}
+                bullet!=null->{block="list" to "bullet";remaining=raw.substring(bullet.range.last+1)}
+                number!=null->{block="list" to "numbered";remaining=raw.substring(number.range.last+1)}
+            }
+        }
+        if(task){
+            val prefix=Regex("""^\s*(?:[-*+] |\d+[.)] )\[[ xX]\]\s*""").find(remaining)
+            if(prefix!=null){output.append(prefix.value);inline(remaining.substring(prefix.range.last+1))}
+            else inline(remaining)
+        }else {
+            if(checklist&&checklistLiteralNeedsEscape(remaining))output.append('\\')
+            inline(remaining)
+        }
+        if(i<rows.lastIndex)output.append('\n')
+        block?.let{(key,value)->if(output.length>begin)runs.add(RichRun(begin,output.length,key,value))}
+    }
+    // Nested same-key markup can yield overlapping identical styles; union
+    // through overlay instead of storing ambiguous overlapping input ranges.
+    var normalized=emptyList<RichRun>()
+    val projected=output.toString()
+    val boundaries=GraphemeBoundaries(projected)
+    runs.forEach{normalized=overlay(normalized,boundaries.start(it.start),boundaries.end(it.end),it.key,it.value)}
+    return RichText(projected,normalized)
+}
+
+internal fun richRunsJson(runs:List<RichRun>):JSONArray=JSONArray().apply{
+    runs.forEach{r->put(JSONObject().put("start",r.start).put("end",r.end).put("key",r.key).put("value",r.value))}
+}
+internal fun richRunsFromJson(row:JSONObject,key:String="runs"):List<RichRun>{
+    if(!row.has(key))return emptyList()
+    val array=row.get(key) as? JSONArray?:throw InvalidNotebook()
+    return List(array.length()){i->
+        val o=array.get(i) as? JSONObject?:throw InvalidNotebook()
+        RichRun(o.get("start") as? Int?:throw InvalidNotebook(),o.get("end") as? Int?:throw InvalidNotebook(),
+            o.get("key") as? String?:throw InvalidNotebook(),o.get("value") as? String?:throw InvalidNotebook())
+    }
+}
+
+/** Reorder actual checklist task rows while moving their style runs, not
+ * their surrounding prose. Newline positions remain explicit. */
+internal fun moveRichChecklistLine(body:String,runs:List<RichRun>,index:Int,direction:Int):RichText{
+    val lines=body.split('\n')
+    val tasks=lines.indices.filter{checklistTask(lines[it])!=null}
+    val p=tasks.indexOf(index)
+    val target=if(p<0)null else tasks.getOrNull(p+if(direction<0)-1 else 1)
+    return if(target==null)RichText(body,runs)else moveRichChecklistTo(body,runs,index,target)
+}
+internal fun moveRichChecklistTo(body:String,runs:List<RichRun>,source:Int,target:Int):RichText{
+    val lines=body.split('\n')
+    val tasks=lines.indices.filter{checklistTask(lines[it])!=null}
+    val from=tasks.indexOf(source);val to=tasks.indexOf(target)
+    if(from<0||to<0||from==to)return RichText(body,runs)
+    val taskOrder=tasks.toMutableList()
+    val movedTask=taskOrder.removeAt(from);taskOrder.add(to,movedTask)
+    val order=lines.indices.toMutableList()
+    tasks.forEachIndexed{i,line->order[line]=taskOrder[i]}
+    val oldStarts=mutableListOf<Int>();var at=0
+    lines.forEachIndexed{i,line->oldStarts.add(at);at+=line.length+if(i<lines.lastIndex)1 else 0}
+    val text=StringBuilder();val moved=mutableListOf<RichRun>()
+    order.forEachIndexed{newIndex,oldIndex->
+        val l=oldStarts[oldIndex];val r=l+lines[oldIndex].length
+        val offset=text.length-l
+        text.append(lines[oldIndex])
+        if(newIndex<order.lastIndex)text.append('\n')
+        runs.forEach{run->
+            val a=maxOf(l,run.start);val b=minOf(r,run.end)
+            if(a<b)moved.add(run.copy(start=a+offset,end=b+offset))
+        }
+    }
+    return text.toString().let{RichText(it,normalizeForText(it,moved))}
+}
+
+/** Encode literal prose inside checklist storage without turning it into
+ * an unintended task. Every visible UTF-16 run follows its own line. */
+internal fun encodeRichChecklistProse(text:String,runs:List<RichRun>):RichText{
+    val lines=text.split('\n');val encoded=StringBuilder();val styles=mutableListOf<RichRun>();var source=0
+    lines.forEachIndexed{i,line->
+        val end=source+line.length+if(i<lines.lastIndex)1 else 0
+        val raw=encodeChecklistProse(line)
+        val delta=encoded.length+(raw.length-line.length)-source
+        encoded.append(raw)
+        if(i<lines.lastIndex)encoded.append('\n')
+        runs.forEach{r->val a=maxOf(source,r.start);val b=minOf(end,r.end)
+            if(a<b)styles.add(r.copy(start=a+delta,end=b+delta))}
+        source=end
+    }
+    return encoded.toString().let{RichText(it,normalizeForText(it,styles))}
+}
+
+/** The editor exposes a combined introduction field. Preserve both its
+ * unchanged style spans and all independent task spans when it is replaced. */
+internal fun changeRichChecklistIntro(body:String,runs:List<RichRun>,intro:String,pending:Map<String,String>):RichText{
+    val lines=body.split('\n')
+    val prose=StringBuilder();val proseRuns=mutableListOf<RichRun>()
+    val tasks=mutableListOf<Pair<String,List<RichRun>>>()
+    var source=0;var proseCount=0
+    lines.forEachIndexed{i,line->
+        val end=source+line.length
+        val task=checklistTask(line)!=null
+        val offset=if(task)0 else checklistProseOffset(line)
+        val local=runs.mapNotNull{r->val a=maxOf(source+offset,r.start);val b=minOf(end,r.end)
+            if(a<b)r.copy(start=a-source-offset,end=b-source-offset)else null}
+        if(task)tasks.add(line to local)
+        else {
+            if(proseCount++>0)prose.append('\n')
+            val base=prose.length;prose.append(checklistProseText(line))
+            local.forEach{proseRuns.add(it.copy(start=it.start+base,end=it.end+base))}
+        }
+        source=end+if(i<lines.lastIndex)1 else 0
+    }
+    val changed=replaceRichText(prose.toString(),intro.trimEnd('\n'),normalizeForText(prose.toString(),proseRuns),pending)
+    val escaped=encodeRichChecklistProse(changed.text,changed.runs)
+    val text=StringBuilder(escaped.text);val result=escaped.runs.toMutableList()
+    tasks.forEach{(line,local)->
+        if(text.isNotEmpty())text.append('\n')
+        val base=text.length;text.append(line)
+        local.forEach{result.add(it.copy(start=it.start+base,end=it.end+base))}
+    }
+    return text.toString().let{RichText(it,normalizeForText(it,result))}
+}

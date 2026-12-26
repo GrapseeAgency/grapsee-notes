@@ -44,17 +44,21 @@ class DraftEditorTest {
         assertEquals(9,noteArtworkIndex(copied.notes.first{it.id==d.draftId}))
     }
     @Test fun markdownAndChecklistOperationsPreserveProseAndOtherItems(){
-        val bold=formatDraftSelection("selected",0,8,"bold")!!
-        assertEquals("**selected**",bold.body)
-        assertEquals(2,bold.selectionStart);assertEquals(10,bold.selectionEnd)
-        assertEquals("selected",formatDraftSelection(bold.body,2,10,"bold")!!.body)
+        val bold=applyRichCommandCore("selected",emptyList(),emptyMap(),"bold",0,8)!!
+        assertEquals("selected",bold.text)
+        assertEquals(listOf(RichRun(0,8,"bold","true")),bold.runs)
+        assertEquals(0,bold.selectionStart);assertEquals(8,bold.selectionEnd)
+        val off=applyRichCommandCore(bold.text,bold.runs,bold.pending,"bold",0,8)!!
+        assertEquals("selected",off.text);assertTrue(off.runs.isEmpty())
         val body="Intro\n- [ ] One\nProse\n- [x] Two"
         assertEquals("Intro\n- [x] One\nProse\n- [x] Two",changeChecklistLine(body,1){it.copy(checked=true)})
         assertEquals("Intro\n- [x] Two\nProse\n- [ ] One",moveChecklistLine(body,3,-1))
         assertEquals("New intro\n- [ ] One\n- [x] Two",changeChecklistIntro(body,"New intro"))
-        val numbered=formatDraftSelection("A\nB",0,3,"numbered")!!
-        assertEquals("1. A\n2. B",numbered.body)
-        assertEquals("A\nB",formatDraftSelection(numbered.body,0,numbered.body.length,"numbered")!!.body)
+        val numbered=applyRichCommandCore("A\nB",emptyList(),emptyMap(),"numbered",0,3)!!
+        assertEquals("A\nB",numbered.text)
+        assertEquals(listOf(RichRun(0,3,"list","numbered")),numbered.runs)
+        val noList=applyRichCommandCore(numbered.text,numbered.runs,emptyMap(),"numbered",0,3)!!
+        assertEquals("A\nB",noList.text);assertTrue(noList.runs.isEmpty())
     }
     @Test fun privateMediaMetadataAndCreatedDateRoundTripWithoutFileCopy(){
         val att=NoteAttachment("real","Document photo.jpg","image/jpeg",100,"content://com.grapsee.notes.editorfiles/editor_media/real.jpg")

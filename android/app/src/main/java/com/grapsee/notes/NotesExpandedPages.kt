@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
@@ -403,7 +404,7 @@ private fun ExpNoteRow(s:ExpandedStyle,n:Note,snap:NotebookSnapshot,m:NotesModel
         ExpArt(s,"expand_thumb_"+noteArtworkIndex(n),Modifier.size(s.d(if(collectionStyle)186 else 177),s.d(if(searchStyle)100 else 112)).clip(RoundedCornerShape(s.d(16))),ContentScale.Crop)
         Column(Modifier.weight(1f)){
             ExpText(s,n.displayTitle,27,true,bold=true,max=1)
-            val excerpt=n.body.lineSequence().filterNot{it.isBlank()||it.trimStart().startsWith("#")}.joinToString(" "){it.trim().removePrefix("- ").removePrefix("* ")}
+            val excerpt=expandedNoteExcerpt(n)
             ExpText(s,excerpt,21,color=s.muted,max=2)
             val tags=snap.tags.filter{it.id in n.tags}
             val tagChips:@Composable RowScope.()->Unit={tags.take(2).forEach{tag->ExpText(s,tag.name,18,color=s.ink,max=1,modifier=Modifier.weight(1f,fill=false).clip(RoundedCornerShape(s.d(12))).background(s.gold.copy(alpha=.13f)).padding(horizontal=s.d(8),vertical=s.d(2)))};if(tags.size>2)ExpText(s,"+"+(tags.size-2),18,color=s.gold,max=1)}
@@ -605,8 +606,8 @@ private fun ExpCollection(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:
     if(filter)ExpField(s,query,{query=it},"Filter collection...",Modifier.testTag("collection-filter-input"))
     Spacer(Modifier.height(s.d(15)))
     Row(Modifier.fillMaxWidth().padding(vertical=s.d(18)),verticalAlignment=Alignment.CenterVertically){ExpText(s,"Notes in this Collection",32,true,bold=true,modifier=Modifier.weight(1f));Row(horizontalArrangement=Arrangement.spacedBy(s.d(5))){Box(Modifier.size(s.d(72),s.d(47)).expChrome(s,if(!grid)ExpFinish.Selected else ExpFinish.Chip).clickable{grid=false}.testTag("collection-list").semantics{contentDescription="List view";selected=!grid},contentAlignment=Alignment.Center){ExpandedIcon(ExpandedGlyph.ListGlyph,if(!grid)s.selectedText else s.ink,Modifier.size(s.d(28)))};Box(Modifier.size(s.d(55),s.d(47)).testTag("collection-grid").expChrome(s,if(grid)ExpFinish.Selected else ExpFinish.Chip).clickable{grid=true}.semantics{contentDescription="Grid view";selected=grid},contentAlignment=Alignment.Center){ExpandedIcon(ExpandedGlyph.More,if(grid)s.selectedText else s.ink,Modifier.size(s.d(25)))}}}
-    val visible=notes.filter{query.isBlank()||it.displayTitle.contains(query,true)||it.body.contains(query,true)}.let{when(sortMode){1->it.sortedByDescending{n->n.updated};2->it.sortedBy{n->n.displayTitle.lowercase()};else->it}}
-    if(grid)visible.chunked(2).forEachIndexed{r,list->Row(horizontalArrangement=Arrangement.spacedBy(s.d(8))){list.forEachIndexed{i,n->Column(Modifier.weight(1f).expPlate(s,false,20).clickable{onNavigate(ExpandedDestination.Detail(n.id))}.padding(s.d(12))){ExpArt(s,"expand_thumb_"+noteArtworkIndex(n),Modifier.fillMaxWidth().height(s.d(105)),ContentScale.Crop);ExpText(s,n.displayTitle,27,true,max=2);ExpText(s,n.body,22,max=2)}};if(list.size==1)Spacer(Modifier.weight(1f))}}else visible.forEachIndexed{i,n->ExpNoteRow(s,n,snap,m,{onNavigate(ExpandedDestination.Detail(n.id))},i,collectionStyle=true)}
+    val visible=notes.filter{query.isBlank()||it.displayTitle.contains(query,true)||visibleNoteBody(it).contains(query,true)}.let{when(sortMode){1->it.sortedByDescending{n->n.updated};2->it.sortedBy{n->n.displayTitle.lowercase()};else->it}}
+    if(grid)visible.chunked(2).forEachIndexed{r,list->Row(horizontalArrangement=Arrangement.spacedBy(s.d(8))){list.forEachIndexed{i,n->Column(Modifier.weight(1f).expPlate(s,false,20).clickable{onNavigate(ExpandedDestination.Detail(n.id))}.padding(s.d(12))){ExpArt(s,"expand_thumb_"+noteArtworkIndex(n),Modifier.fillMaxWidth().height(s.d(105)),ContentScale.Crop);ExpText(s,n.displayTitle,27,true,max=2);ExpText(s,expandedNoteExcerpt(n),22,max=2)}};if(list.size==1)Spacer(Modifier.weight(1f))}}else visible.forEachIndexed{i,n->ExpNoteRow(s,n,snap,m,{onNavigate(ExpandedDestination.Detail(n.id))},i,collectionStyle=true)}
     if(visible.isEmpty())ExpText(s,"No notes in this collection yet.",24,color=s.muted)
     if(edit)ExpCollectionDialog(s,m,snap,custom){edit=false}
 }
@@ -678,12 +679,23 @@ private fun ExpDetail(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:Stri
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(s.d(10))){selected.forEachIndexed{i,t->ExpText(s,t.name,23,modifier=Modifier.heightIn(min=s.d(44)).expPlate(s,false,22).then(if(i==0)Modifier.testTag("detail-tags")else Modifier).clickable{tags=true}.padding(horizontal=s.d(16),vertical=s.d(7)))};if(selected.isEmpty())ExpButton(s,"Tags",ExpandedGlyph.Add,modifier=Modifier.testTag("detail-tags")){tags=true}}
     Row(Modifier.fillMaxWidth().padding(vertical=s.d(12)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(9))){
         ExpandedIcon(ExpandedGlyph.Note,s.gold,Modifier.size(s.d(25)))
-        ExpText(s,expTime(note.updated)+"  ·  "+note.body.trim().split(Regex("\\s+")).count{it.isNotBlank()}+" words",21,color=s.muted,modifier=Modifier.weight(1f))
+        ExpText(s,expTime(note.updated)+"  ·  "+expandedNoteWordCount(note)+" words",21,color=s.muted,modifier=Modifier.weight(1f))
     }
     Column(Modifier.fillMaxWidth().testTag("detail-body").expPlate(s,false,26).padding(s.d(24))){
         var headingIndex=0
         if(note.body.isBlank())ExpText(s,"This note has no body.",27,color=s.muted)
-        else note.body.split("\n").forEachIndexed{lineIndex,line->
+        else if(note.richVersion == 1) {
+            var offset=0
+            var orderedNumber=0
+            note.body.split("\n").forEachIndexed { lineIndex,line ->
+                val from=offset
+                val to=from+line.length
+                val block=richLineStyles(note.runs,from,(to+1).coerceAtMost(note.body.length))
+                orderedNumber=if(block["list"] in listOf("numbered","ordered")) orderedNumber+1 else 0
+                ExpRichDocumentLine(s,note,line,lineIndex,from,block,orderedNumber,m)
+                offset=to+1
+            }
+        } else note.body.split("\n").forEachIndexed{lineIndex,line->
             val trimmed=line.trim()
             if(Regex("^#{1,6}\\s+").containsMatchIn(trimmed)){
                 val sectionIcon=listOf(ExpandedGlyph.Feather,ExpandedGlyph.Book,ExpandedGlyph.Bloom)[headingIndex%3];headingIndex++
@@ -778,4 +790,52 @@ fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Un
 @Composable
 private fun ExpRichText(s:ExpandedStyle,text:String,size:Int=23,modifier:Modifier=Modifier){
     Text(renderNoteInline(text),modifier,color=s.ink,fontSize=s.t(size),lineHeight=s.t((size*1.30).toInt()))
+}
+
+/** Newly authored rich documents are literal text plus typed run metadata.
+ * Only old, unversioned notes are interpreted as legacy Markdown. Neither
+ * literal leading # nor typed ** delimiters are ever stripped in rich text. */
+internal fun expandedNoteExcerpt(note:Note):String = if(note.richVersion==1) {
+    note.body.lineSequence().map { line ->
+        if(note.checklist) checklistTask(line)?.text ?: checklistProseText(line) else line
+    }.filter{it.isNotBlank()}.joinToString(" "){it.trim()}
+} else note.body.lineSequence().filterNot{it.isBlank()||it.trimStart().startsWith("#")}.joinToString(" "){
+    val line=it.trim()
+    renderNoteInline(checklistTask(line)?.text ?: line.removePrefix("- ").removePrefix("* ").removePrefix("> ")).text
+}
+private fun expandedNoteWordCount(note:Note):Int=(if(note.richVersion==1&&note.checklist)
+    note.body.lineSequence().joinToString(" "){checklistTask(it)?.text?:checklistProseText(it)} else note.body)
+    .split(Regex("\\s+")).count{it.isNotBlank()}
+
+private fun richLineStyles(runs:List<RichRun>,start:Int,end:Int):Map<String,String> =
+    runs.filter { it.start<end&&it.end>start }.associate { it.key to it.value }
+@Composable
+private fun ExpRichDocumentLine(s:ExpandedStyle,note:Note,line:String,index:Int,sourceStart:Int,block:Map<String,String>,number:Int,m:NotesModel){
+    if(line.isEmpty()){Spacer(Modifier.height(10.dp));return}
+    val task=if(note.checklist)checklistTask(line)else null
+    val visible=task?.text?:if(note.checklist)checklistProseText(line)else line
+    val hiddenPrefix=if(task!=null)line.length-(if(line.endsWith('\r'))1 else 0)-visible.length else if(note.checklist)checklistProseOffset(line)else 0
+    val heading=block["heading"]?.toIntOrNull()?.coerceIn(1,6)
+    val size=if(heading!=null)(28-(heading-1)*2).coerceAtLeast(18)else 16
+    val align=when(block["align"]){"center"->TextAlign.Center;"right"->TextAlign.Right;"justify"->TextAlign.Justify;else->TextAlign.Start}
+    val quoted=block["quote"]=="true"
+    val indent=block["indent"]?.toIntOrNull()?.coerceIn(0,8)?:0
+    Row(Modifier.fillMaxWidth().padding(start=(indent*10).dp,top=if(heading!=null)8.dp else 2.dp,bottom=3.dp)
+        .then(if(quoted)Modifier.clip(RoundedCornerShape(8.dp)).background(s.gold.copy(alpha=.10f)).padding(8.dp)else Modifier),
+        verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        when {
+            task!=null -> Box(Modifier.size(48.dp).testTag("detail-check-"+index)
+                .toggleable(value=task.checked,enabled=!m.busy,role=Role.Checkbox,onValueChange={m.toggleChecklist(note.id,index)}),contentAlignment=Alignment.Center){
+                Box(Modifier.size(27.dp).clip(RoundedCornerShape(5.dp)).background(if(task.checked)s.selected else Color.Transparent)
+                    .border(1.dp,s.edge,RoundedCornerShape(5.dp)),contentAlignment=Alignment.Center){if(task.checked)ExpandedIcon(ExpandedGlyph.Tick,s.selectedText,Modifier.size(20.dp))}
+            }
+            block["list"]=="bullet" -> Text("•",color=s.gold,fontSize=18.sp)
+            number>0 -> Text("$number.",color=s.gold,fontSize=16.sp)
+            quoted -> Box(Modifier.width(3.dp).height(24.dp).background(s.gold))
+        }
+        SelectionContainer(Modifier.weight(1f)) {
+            Text(styledWriting(visible,sourceStart+hiddenPrefix,note.runs.filter{it.key!="list"&&it.key!="quote"},16.sp).value,Modifier.fillMaxWidth(),
+                color=s.ink,fontSize=size.sp,fontFamily=FontFamily.Serif,textAlign=align)
+        }
+    }
 }

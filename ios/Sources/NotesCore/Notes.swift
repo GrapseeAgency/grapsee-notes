@@ -111,6 +111,12 @@ struct Note: Codable, Equatable, Identifiable {
     var viewedAt: Date? = nil
     var folderId: String? = nil
     var artworkIndex: Int? = nil
+    var richVersion: Int? = nil
+    // Retain the exact pre-versioned source whenever a real migration changes
+    // ambiguous legacy content. It is never reinterpreted on later edits.
+    private(set) var legacyTextSource: String? = nil
+    private var storedRichRuns: [RichRun]? = nil
+    var richRuns: [RichRun] { get { storedRichRuns ?? [] } set { storedRichRuns = newValue.isEmpty ? nil : newValue } }
     private var storedKind: NoteKind? = nil
     var kind: NoteKind { get { storedKind ?? .note } set { storedKind = newValue == .note ? nil : newValue } }
     var resolvedArtworkIndex: Int {
@@ -130,15 +136,32 @@ struct Note: Codable, Equatable, Identifiable {
 
     init(id: UUID, title: String, body: String, updatedAt: Date, folderId: String? = nil,
          pinned: Bool = false, favorite: Bool = false, archived: Bool = false,
-         tags: [String] = [], attachments: [NoteAttachment] = [], artworkIndex: Int? = nil, kind: NoteKind = .note) {
+         tags: [String] = [], attachments: [NoteAttachment] = [], artworkIndex: Int? = nil, kind: NoteKind = .note, richVersion: Int? = nil, richRuns: [RichRun] = [], legacyTextSource: String? = nil) {
         self.id = id; self.title = title; self.body = body; self.updatedAt = updatedAt; self.folderId = folderId
-        self.pinned = pinned; self.favorite = favorite; self.archived = archived; self.tags = tags; self.attachments = attachments; self.artworkIndex = artworkIndex; self.kind = kind
+        self.pinned = pinned; self.favorite = favorite; self.archived = archived; self.tags = tags; self.attachments = attachments; self.artworkIndex = artworkIndex; self.kind = kind; self.richVersion = richVersion; self.richRuns = richRuns; self.legacyTextSource = legacyTextSource
     }
     private enum CodingKeys: String, CodingKey {
-        case id, title, body, updatedAt, viewedAt, folderId, artworkIndex
+        case id, title, body, updatedAt, viewedAt, folderId, artworkIndex, richVersion, legacyTextSource
+        case storedRichRuns = "richRuns"
         case storedKind = "kind"
         case storedPinned = "pinned", storedFavorite = "favorite", storedArchived = "archived"
         case storedTags = "tags", storedAttachments = "attachments"
+    }
+
+    static func == (lhs:Note,rhs:Note)->Bool {
+        guard lhs.id==rhs.id, Array(lhs.title.utf16)==Array(rhs.title.utf16),
+              Array(lhs.body.utf16)==Array(rhs.body.utf16), lhs.updatedAt==rhs.updatedAt,
+              lhs.viewedAt==rhs.viewedAt, lhs.folderId==rhs.folderId else{return false}
+        guard lhs.artworkIndex==rhs.artworkIndex, lhs.richVersion==rhs.richVersion,
+              lhs.legacyTextSource.map({Array($0.utf16)})==rhs.legacyTextSource.map({Array($0.utf16)}),
+              lhs.storedRichRuns==rhs.storedRichRuns, lhs.storedKind==rhs.storedKind else{return false}
+        return lhs.storedPinned==rhs.storedPinned && lhs.storedFavorite==rhs.storedFavorite &&
+               lhs.storedArchived==rhs.storedArchived && lhs.storedTags==rhs.storedTags &&
+               lhs.storedAttachments==rhs.storedAttachments
+    }
+
+    mutating func preserveLegacySource(_ source:String?) {
+        if legacyTextSource==nil { legacyTextSource=source }
     }
 
     var hasContent: Bool {
@@ -244,7 +267,7 @@ struct FileNotesStore {
     private func decodeSnapshot(_ data: Data) throws -> NotesSnapshot {
         let decoder = JSONDecoder()
         let version = try decoder.decode(Header.self, from: data).version
-        guard version == 1 || version == 2 || version == 3 else {
+        guard [1,2,3,4].contains(version) else {
             throw NotesError.invalidDocument
         }
         let document = try decoder.decode(Document.self, from: data)
@@ -266,7 +289,7 @@ struct FileNotesStore {
               document.notes.allSatisfy({ note in note.folderId == nil || folders.contains { $0.id == note.folderId } }) else {
             throw NotesError.invalidDocument
         }
-        if version == 3 && (document.tags == nil || document.collections == nil || document.recentSearches == nil) {
+        if version >= 3 && (document.tags == nil || document.collections == nil || document.recentSearches == nil) {
             throw NotesError.invalidDocument
         }
         let tags = document.tags ?? []
@@ -283,7 +306,8 @@ struct FileNotesStore {
               folders.allSatisfy({ (0...7).contains($0.color) && (0...15).contains($0.icon) && $0.description.utf16.count <= 160 && (-1...5).contains($0.cover) }),
               recent.count <= 12, uniqueNames(recent, name: { $0 }), recent.allSatisfy({ !$0.isEmpty && $0.utf16.count <= 240 }),
               document.notes.allSatisfy({ note in
-                  (note.artworkIndex.map { (0...9).contains($0) } ?? true) && Set(note.tags).count == note.tags.count && Set(note.tags).isSubset(of: tagIDs)
+                  (note.artworkIndex.map { (0...9).contains($0) } ?? true) && RichTextCore.valid(body:note.body,version:note.richVersion,runs:note.richRuns) &&
+                  (note.legacyTextSource==nil || note.richVersion==1) && Set(note.tags).count == note.tags.count && Set(note.tags).isSubset(of: tagIDs)
                   && Set(note.attachments.map(\.id)).count == note.attachments.count
                   && note.attachments.allSatisfy { !$0.id.isEmpty && validName($0.name) && !$0.data.isEmpty && $0.byteCount <= 10*1024*1024 }
               }) else { throw NotesError.invalidDocument }
@@ -297,7 +321,7 @@ struct FileNotesStore {
         // An idempotent action still checks disk freshness, but never rewrites
         // the notebook and attachment bytes if nothing actually changed.
         guard next != expected else { return }
-        let data = try JSONEncoder().encode(Document(version: 3, notes: next.notes, folders: next.folders, tags: next.tags, collections: next.collections, recentSearches: next.recentSearches))
+        let data = try JSONEncoder().encode(Document(version: 4, notes: next.notes, folders: next.folders, tags: next.tags, collections: next.collections, recentSearches: next.recentSearches))
         // Validate the complete encoded document before touching the on-disk
         // notebook; a malformed mutation must not replace the last valid snapshot.
         guard try decodeSnapshot(data) == next else { throw NotesError.invalidDocument }
@@ -349,7 +373,7 @@ struct NotesBook {
         let matchedTags = tags.filter { matches($0.name) }
         let tagIDs = Set(matchedTags.map(\.id))
         let matchedNotes = notes.filter { note in
-            !note.archived && (term.isEmpty || matches(note.title) || matches(note.body) ||
+            !note.archived && (term.isEmpty || matches(note.title) || matches(note.richVersion==1 && note.kind == .checklist ? RichTextCore.checklistVisibleBody(note.body) : note.body) ||
                                !tagIDs.isDisjoint(with: note.tags))
         }.sorted {
             if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
@@ -372,7 +396,8 @@ struct NotesBook {
         var next = notes
         let targetFolder = assignFolder ? folderId : notes.first(where: { $0.id == id })?.folderId
         guard targetFolder == nil || folders.contains(where: { $0.id == targetFolder }) else { throw NotesError.invalidFolder }
-        var value = notes.first(where: { $0.id == id }) ?? Note(id: id ?? newID, title: title, body: body, updatedAt: now, folderId: targetFolder)
+        var value = notes.first(where: { $0.id == id }) ?? Note(id: id ?? newID, title: title, body: body, updatedAt: now, folderId: targetFolder,richVersion:1)
+        if value.richVersion == 1 {value.richRuns=RichTextCore.remap(old:value.body,new:body,runs:value.richRuns)}
         value.title = title; value.body = body; value.updatedAt = now; value.folderId = targetFolder
         if assignArtwork { value.artworkIndex = artworkIndex }
         // Collection-origin metadata belongs to the initial atomic save. Editing
@@ -447,12 +472,16 @@ struct NotesBook {
         if let current, draft.matchesCommitted(current) { try commit(notes); return current }
         if let original = draft.original {
             guard let current, original.sameEditorVersion(current) else { throw NotesError.changedOnDisk }
+            let baseline=EditorDraft(note:original,folderId:original.folderId,kind:original.kind,origin:draft.origin,id:draft.id)
+            if draft.sameContent(baseline) {try commit(notes);return current}
         } else if current != nil {
             throw NotesError.duplicateNote
         }
         var value = current ?? Note(id: draft.id, title: draft.title, body: draft.body, updatedAt: now)
         value.title = draft.title; value.body = draft.body; value.updatedAt = now
         value.folderId = draft.folderId; value.kind = draft.kind; value.artworkIndex = draft.artworkIndex
+        value.richVersion=draft.richVersion;value.richRuns=draft.richRuns
+        if draft.richVersion==1 { value.preserveLegacySource(draft.effectiveLegacySource) }
         value.tags = draft.tags; value.pinned = draft.pinned; value.favorite = draft.favorite
         value.archived = draft.archived; value.attachments = draft.attachments
         if current == nil, let origin = draft.origin, collections.first(where: { $0.id == origin })?.requireAttachment == true {

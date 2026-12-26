@@ -35,6 +35,15 @@ class ExpandedNotesJourneyTest {
         if(runCatching {element.assertIsDisplayed()}.isFailure)element.performScrollTo()
         element.performTextInput(value)
     }
+    private fun command(id:String){
+        tap("editor-insert");text("editor-command-query",id);tap("editor-command-"+id)
+    }
+    private fun newTask(value:String){
+        val node=screen.onNodeWithContentDescription("New checklist item")
+        if(runCatching {node.assertIsDisplayed()}.isFailure)node.performScrollTo()
+        node.performTextInput(value)
+        awaitDraft {d->draftChecklistLines(d.body).any{it.second.text==value}}
+    }
     private fun tapText(value:String) {
         val row=hasText(value) and hasClickAction() and !hasSetTextAction()
         screen.waitUntil(20_000){screen.onAllNodes(row).fetchSemanticsNodes().size==1}
@@ -71,17 +80,19 @@ class ExpandedNotesJourneyTest {
             val title=rect("editor-title")
             val save=rect("editor-save")
             check(title.top in 150f..330f && title.left in 30f..125f){"$page title registration: $title"}
+            // New product direction: no permanent media or style rows. The
+            // only always-visible input affordance is the discrete insert control.
+            val insert=rect("editor-insert")
+            check(save.top<220f && save.right<=934f && save.bottom<title.bottom)
+            check(insert.bottom<=normalizedHeight&&insert.top>normalizedHeight-320f)
+            for(old in listOf("editor-command-menu","editor-format-bold","editor-attach","editor-voice"))
+                screen.onNodeWithTag(old).assertDoesNotExist()
             if(page=="editor"){
-                val bold=rect("editor-format-bold");val media=rect("editor-attach")
-                rect("editor-body");rect("editor-save-draft")
-                check(bold.top in 350f..520f && media.top>normalizedHeight-460f)
-                check(save.top>normalizedHeight-250f && save.bottom<=normalizedHeight)
-            } else {
-                check(save.top<220f && save.right<=934f)
+                val writing=rect("editor-body")
+                check(writing.top>title.bottom&&writing.bottom<insert.bottom&&writing.width>710f)
+            }else{
                 if(screen.onAllNodesWithTag("checklist-intro").fetchSemanticsNodes().isNotEmpty())rect("checklist-intro")
-                rect("checklist-add")
-                val format=rect("editor-format-bold")
-                check(format.top>normalizedHeight-300f)
+                rect("checklist-add");check(title.bottom<insert.top)
             }
             return out.joinToString("\n")
         }
@@ -188,6 +199,29 @@ class ExpandedNotesJourneyTest {
                 previous=if(after==before)pixels else null
             } finally {bmp.recycle()}
         }
+        // Diagnostics only: preserve the actual foreground window even if
+        // Android put a device/system dialog over the app. Never write these
+        // under the verified screenshot/receipt names.
+        runCatching{
+            val root=ui.rootInActiveWindow
+            val lines=mutableListOf("diagnostic_only=true","route=$name","rootPackage="+root?.packageName,
+                "geometry="+geometry.fold({it},{"failed: "+it.message}))
+            fun collect(node:android.view.accessibility.AccessibilityNodeInfo,depth:Int){
+                if(depth>8||lines.size>=180)return
+                if(node.isVisibleToUser){
+                    val bounds=android.graphics.Rect().also(node::getBoundsInScreen)
+                    lines.add("${node.className}: ${node.text?.toString().orEmpty()} | ${node.contentDescription?.toString().orEmpty()} | $bounds")
+                }
+                for(i in 0 until node.childCount)node.getChild(i)?.let{collect(it,depth+1)}
+            }
+            root?.let{collect(it,0)}
+            File(dir,"$prefix-$name-failure.txt").writeText(lines.joinToString("\n"))
+            ui.takeScreenshot()?.let{raw->
+                val bmp=if(raw.config==Bitmap.Config.HARDWARE)raw.copy(Bitmap.Config.ARGB_8888,false) else raw
+                try{if(bmp!=null)File(dir,"$prefix-$name-failure.png").outputStream().use{bmp.compress(Bitmap.CompressFormat.PNG,100,it)}}
+                finally{if(bmp!==raw)bmp?.recycle();raw.recycle()}
+            }
+        }
         error("No stable actual $name page with the expected accessibility content")
     }
 
@@ -227,25 +261,40 @@ class ExpandedNotesJourneyTest {
         awaitPersisted {it.tags.any {tag->tag.name==name && tag.color==color}}
     }
 
+    /** Enter normal text, then use the real selection, slash palette and task rows.
+     * Return the actual task row and committed canonical text for the toggle round-trip. */
+    @OptIn(ExperimentalTestApi::class)
+    private fun createResearchFixture(referenceTitle:String):Pair<Int,String>{
+        val prose=listOf("Overview","A detailed study of rule-based translation approaches, open resources and evaluation methods.","Key Focus",
+            "Analyse existing rule-based and hybrid translation systems.","Curate high-quality bilingual resources and dictionaries.",
+            "Design an efficient, offline-first translation pipeline.","Define evaluation metrics and test sets for accuracy and coverage.","Current Progress").joinToString("\n")
+        screen.onNodeWithContentDescription("New Note").performClick()
+        text("editor-title",referenceTitle);text("editor-body",prose)
+        val bodyField=screen.onNodeWithTag("editor-body")
+        fun select(a:Int,b:Int){bodyField.performTextInputSelection(androidx.compose.ui.text.TextRange(a,b))}
+        for(heading in listOf("Overview","Key Focus","Current Progress")){
+            val start=prose.indexOf(heading);select(start,start+heading.length);command("heading-2")
+        }
+        select(prose.indexOf("Analyse existing"),prose.indexOf("\nCurrent Progress"));command("bullet")
+        command("insert-checklist");waitTag("checklist-editor")
+        val tasks=listOf("Resource collection and initial cleaning.","Bilingual dictionary integration.","Translation pipeline refinement.","Evaluation on representative test sets.")
+        tasks.forEach{newTask(it)}
+        for(task in tasks.take(2))tap("checklist-toggle-"+taskIndex(task))
+        val pending=taskIndex(tasks[2])
+        screen.onNodeWithTag("checklist-task-"+taskIndex(tasks.last())).performTextInputSelection(androidx.compose.ui.text.TextRange(tasks.last().length))
+        command("insert-paragraph")
+        val paragraph="checklist-paragraph-"+(taskIndex(tasks.last())+1)
+        val quote="Next: run a controlled evaluation and compare results."
+        text(paragraph,quote)
+        screen.onNodeWithTag(paragraph).performTextInputSelection(androidx.compose.ui.text.TextRange(0,quote.length))
+        command("quote");tap("editor-save")
+        awaitPersisted{it.notes.any{n->n.title==referenceTitle&&n.rich&&n.checklist&&n.runs.any{r->r.key=="quote"}&&n.runs.any{r->r.key=="list"}}}
+        val saved=Notebook(InstrumentationRegistry.getInstrumentation().targetContext.filesDir.toPath().resolve("notes-v1.json")).snapshot().notes.single{it.title==referenceTitle}
+        return pending to saved.body
+    }
+
     @Test fun sixRealExpandedReferenceRoutes() {
-        // Synthetic test data entered through the actual editor, never seeded in
-        // the app. The body exercises the same genuine Markdown structures as the design.
-        val body=listOf(
-            "## Overview",
-            "A detailed study of rule-based translation approaches, open resources and evaluation methods.",
-            "## Key Focus",
-            "- Analyse existing rule-based and hybrid translation systems.",
-            "- Curate high-quality bilingual resources and dictionaries.",
-            "- Design an efficient, offline-first translation pipeline.",
-            "- Define evaluation metrics and test sets for accuracy and coverage.",
-            "## Current Progress",
-            "- [x] Resource collection and initial cleaning.",
-            "- [x] Bilingual dictionary integration.",
-            "- [ ] Translation pipeline refinement.",
-            "- [ ] Evaluation on representative test sets.",
-            "> Next: run a controlled evaluation and compare results."
-        ).joinToString("\n")
-        addNote(title,body)
+        val (pending,body)=createResearchFixture(title)
         addNote("Translation Resources","Collected bilingual dictionaries and reference material.")
         addNote("Translation Evaluation","Draft evaluation plan and test notes.")
         // Persist a customized folder through the new real form.
@@ -279,9 +328,9 @@ class ExpandedNotesJourneyTest {
         tap("detail-options");tap("detail-pin")
         awaitPersisted {it.notes.any {n->n.title==title && n.favorite && n.pinned}}
         capture("detail",title,"Attachments")
-        tap("detail-check-10")
+        tap("detail-check-"+pending)
         awaitPersisted {it.notes.any {n->n.title==title && n.body.contains("- [x] Translation pipeline refinement.")}}
-        tap("detail-check-10")
+        tap("detail-check-"+pending)
         awaitPersisted {it.notes.any {n->n.title==title && n.body==body}}
         // Tags & Collections operates on real persistent tags, not illustrative counts.
         tap("tab-tags")
@@ -398,16 +447,28 @@ class ExpandedNotesJourneyTest {
             "editor" -> {
                 screen.onNodeWithContentDescription("New Note").performTouchInput {click()}
                 waitTag("note-editor")
-                capture(route,"Grapsee Notes","Title","Save Draft","Checklist","Attach","Image","Scan","Voice",prefix="notes-entry")
+                capture(route,"Grapsee Notes","Title","Save","Insert or format","Body",prefix="notes-entry")
                 text("editor-title","Durable editor audit")
-                text("editor-body","Write selected text")
+                val plain="Write selected text **literal** বাংলা 👋"
+                val formatted=plain+" deep"
+                text("editor-body",plain)
                 screen.onNodeWithTag("editor-body").performTextInputSelection(androidx.compose.ui.text.TextRange(6,14))
                 tap("editor-format-bold")
-                awaitDraft {it.body=="Write **selected** text"}
-                tap("editor-undo");awaitDraft {it.body=="Write selected text"}
-                tap("editor-redo");awaitDraft {it.body=="Write **selected** text"}
-                tap("editor-favorite");awaitDraft {it.favorite}
-                tap("editor-save-draft")
+                awaitDraft {it.rich&&it.body==plain&&it.runs.any{r->r.key=="bold"&&r.start==6&&r.end==14}}
+                // Inspect the actual display layout, not just expected model flags.
+                screen.onNodeWithTag("editor-body").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult){get->
+                    val layout=mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                    check(get(layout)&&layout.first().layoutInput.text.let{t->t.text==plain&&t.spanStyles.any{it.start==6&&it.end==14&&it.item.fontWeight==androidx.compose.ui.text.font.FontWeight.Bold}})
+                }
+                tap("editor-undo");awaitDraft {it.body==plain&&it.runs.none{r->r.key=="bold"}}
+                tap("editor-redo");awaitDraft {it.body==plain&&it.runs.any{r->r.key=="bold"&&r.start==6}}
+                val field=screen.onNodeWithTag("editor-body")
+                field.performTextInputSelection(androidx.compose.ui.text.TextRange(plain.length))
+                field.performTextInput(" /italic");tap("editor-command-italic")
+                field.performTextInput("deep")
+                awaitDraft {it.body==formatted&&it.runs.any{r->r.key=="italic"&&r.end==formatted.length}}
+                tap("editor-more");tap("editor-favorite");awaitDraft {it.favorite}
+                tap("editor-more");tap("editor-save-draft")
                 screen.waitUntil(15_000){screen.onAllNodesWithTag("note-editor").fetchSemanticsNodes().isEmpty()}
                 awaitPersisted {snap->snap.notes.none{it.title=="Durable editor audit"}}
                 screen.activityRule.scenario.recreate()
@@ -420,13 +481,13 @@ class ExpandedNotesJourneyTest {
                 }
                 tap("editor-resume-draft")
                 waitTag("note-editor")
-                awaitDraft {it.title=="Durable editor audit"&&it.body=="Write **selected** text"&&it.favorite}
+                awaitDraft {it.title=="Durable editor audit"&&it.body==formatted&&it.favorite&&it.runs.any{r->r.key=="bold"&&r.start==6&&r.end==14}&&it.runs.any{r->r.key=="italic"&&r.end==formatted.length}}
                 tap("editor-save")
-                awaitPersisted {snap->snap.notes.count{it.title=="Durable editor audit"&&it.body=="Write **selected** text"&&it.favorite}==1}
+                awaitPersisted {snap->snap.notes.count{it.title=="Durable editor audit"&&it.body==formatted&&it.favorite&&it.runs.any{r->r.key=="bold"&&r.start==6&&r.end==14}&&it.runs.any{r->r.key=="italic"&&r.end==formatted.length}}==1}
                 tapText("Durable editor audit");tap("detail-edit")
                 waitTag("note-editor")
                 screen.onNodeWithTag("editor-title").assertTextContains("Durable editor audit")
-                awaitDraft {it.body=="Write **selected** text"&&it.favorite}
+                awaitDraft {it.body==formatted&&it.favorite&&it.runs.any{r->r.key=="bold"&&r.start==6&&r.end==14}&&it.runs.any{r->r.key=="italic"&&r.end==formatted.length}}
                 tap("editor-back")
                 waitTag("expanded-detail")
             }
@@ -442,7 +503,7 @@ class ExpandedNotesJourneyTest {
                     else listOf("Finalize the app design","Implement the note editor","Integrate cloud sync","Prepare the test build","Review and fix feedback","Publish the release")
                 text("editor-title",title)
                 if(!dark){
-                    tap("editor-more");tap("editor-folder");tap("editor-folder-work")
+                    tap("editor-folder");tap("editor-folder-work")
                     tap("editor-more");tap("editor-tags")
                     val tag=Notebook(instr.targetContext.filesDir.toPath().resolve("notes-v1.json")).snapshot().tags.single{it.name=="Planning"}
                     tap("editor-tag-"+tag.id)
@@ -450,7 +511,7 @@ class ExpandedNotesJourneyTest {
                     text("checklist-intro","Key tasks for the next release.")
                 }
                 for(task in tasks){
-                    text("checklist-new-task",task);tap("checklist-add")
+                    newTask(task)
                     awaitDraft {it.body.contains(task)}
                 }
                 val checked=if(dark)tasks[1] else tasks[0]
@@ -582,21 +643,7 @@ class ExpandedNotesJourneyTest {
                 tap("tab-tags")
                 createTag("Research",0);createTag("Translation",1)
                 tap("tab-notes")
-                addNote(referenceTitle,listOf(
-                    "## Overview",
-                    "A detailed study of rule-based translation approaches, open resources and evaluation methods.",
-                    "## Key Focus",
-                    "- Analyse existing rule-based and hybrid translation systems.",
-                    "- Curate high-quality bilingual resources and dictionaries.",
-                    "- Design an efficient, offline-first translation pipeline.",
-                    "- Define evaluation metrics and test sets for accuracy and coverage.",
-                    "## Current Progress",
-                    "- [x] Resource collection and initial cleaning.",
-                    "- [x] Bilingual dictionary integration.",
-                    "- [ ] Translation pipeline refinement.",
-                    "- [ ] Evaluation on representative test sets.",
-                    "> Next: run a controlled evaluation and compare results."
-                ).joinToString("\n"))
+                val (pending,_)=createResearchFixture(referenceTitle)
                 tapText(referenceTitle);awaitPersisted {it.notes.any{n->n.title==referenceTitle&&(n.viewed?:0L)>0L}}
                 tap("detail-tags");tap("note-tag-Research");tap("note-tag-Translation");tap("save-note-tags")
                 awaitPersisted {snap->snap.notes.any{n->n.title==referenceTitle&&n.tags.size==2}}
@@ -604,9 +651,9 @@ class ExpandedNotesJourneyTest {
                 capture(route,referenceTitle,"Research","Translation","Overview","Key Focus","Current Progress",prefix="notes-entry")
                 // Native checkbox targets must remain accessible below the
                 // fold on compact phones and actually persist their change.
-                tap("detail-check-10")
+                tap("detail-check-"+pending)
                 awaitPersisted {it.notes.any{n->n.title==referenceTitle && n.body.contains("- [x] Translation pipeline refinement.")}}
-                tap("detail-check-10")
+                tap("detail-check-"+pending)
                 awaitPersisted {it.notes.any{n->n.title==referenceTitle && n.body.contains("- [ ] Translation pipeline refinement.")}}
             }
             "more" -> {
@@ -651,7 +698,7 @@ class ExpandedNotesJourneyTest {
                 tap("home-checklist")
                 waitTag("checklist-editor")
                 text("editor-title","Checklist route note")
-                text("checklist-new-task","Real checklist task");tap("checklist-add")
+                newTask("Real checklist task")
                 tap("editor-save")
                 awaitPersisted {it.notes.any{n->n.title=="Checklist route note"&&n.checklist&&n.body.contains("- [ ] Real checklist task")}}
             }
@@ -713,7 +760,7 @@ class ExpandedNotesJourneyTest {
             text("editor-body","Actual draft file picker and unlink audit")
             // The actual new editor stages the chosen file before committing
             // any note. Creating a fake note just to attach is not necessary.
-            tap("editor-attach")
+            command("insert-attachment")
             val ui=instr.uiAutomation
             fun clickLabel(match:(String)->Boolean):Boolean {
                 val root=ui.rootInActiveWindow ?: return false

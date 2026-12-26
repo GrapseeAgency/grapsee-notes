@@ -123,10 +123,11 @@ final class NotesJourneyUITests: XCTestCase {
         if route=="editor"||route=="checklist" {
             XCTAssertTrue((30.0...150.0).contains(Double(left)))
             XCTAssertTrue(element(app,"editor-save").isHittable)
-            XCTAssertTrue(element(app,"format-bold").isHittable)
+            XCTAssertTrue(element(app,"editor-commands").isHittable)
+            XCTAssertFalse(element(app,"bold").exists,"Formatting must not occupy permanent writing space")
             if route=="editor" {
                 XCTAssertTrue(element(app,"editor-save-draft").isHittable)
-                XCTAssertTrue(element(app,"editor-attach").isHittable)
+                XCTAssertFalse(element(app,"editor-attach").exists,"Media must be contextual")
             } else {XCTAssertTrue(element(app,"checklist-add").isHittable)}
             for term in terms {XCTAssertTrue(description.localizedCaseInsensitiveContains(term),"Missing "+term+" on "+route)}
             return
@@ -214,16 +215,7 @@ final class NotesJourneyUITests: XCTestCase {
     func testSixExpandedReferenceRoutes() throws {
         let app=XCUIApplication();app.launch()
         let title="Translation Engine Research"
-        let rich=[
-            "## Overview","A detailed study of rule-based translation approaches, open resources and evaluation methods.",
-            "## Key Focus","- Analyse existing rule-based and hybrid translation systems.",
-            "- Curate high-quality bilingual resources and dictionaries.","- Design an efficient, offline-first translation pipeline.",
-            "- Define evaluation metrics and test sets for accuracy and coverage.",
-            "## Current Progress","- [x] Resource collection and initial cleaning.","- [x] Bilingual dictionary integration.",
-            "- [ ] Translation pipeline refinement.","- [ ] Evaluation on representative test sets.",
-            "> Next: run a controlled evaluation and compare results."
-        ].joined(separator:"\n")
-        create(app,title:title,body:rich)
+        createRichResearch(app,title:title)
         create(app,title:"Translation Resources",body:"Collected bilingual dictionaries and reference material.")
         create(app,title:"Translation Evaluation",body:"Draft evaluation plan and test notes.")
         tap(app,"folders-tab")
@@ -249,10 +241,7 @@ final class NotesJourneyUITests: XCTestCase {
         tapRow(app,title)
         tap(app,"detail-favorite");tap(app,"detail-more");tap(app,"detail-pin")
         expandedCapture(app,"detail",[title,"Attachments"])
-        tap(app,"detail-check-10")
-        XCTAssertEqual(element(app,"detail-check-10").label,"Mark incomplete")
-        tap(app,"detail-check-10")
-        XCTAssertEqual(element(app,"detail-check-10").label,"Mark complete")
+        checkResearchDetail(app)
         tap(app,"tab-tags")
         for (index,name) in ["Work","Study","Project","Idea","Research","Meeting","Personal"].enumerated() {
             tap(app,"add-tag");type(app,"tag-name",name);tap(app,"tag-color-"+String(index));tap(app,"save-tag")
@@ -405,24 +394,12 @@ final class NotesJourneyUITests: XCTestCase {
             tap(app,"add-tag");type(app,"tag-name",name);tap(app,"save-tag")
         }
         tap(app,"tab-notes")
-        let rich=[
-            "## Overview","A detailed study of rule-based translation approaches, open resources and evaluation methods.",
-            "## Key Focus","- Analyse existing rule-based and hybrid translation systems.",
-            "- Curate high-quality bilingual resources and dictionaries.","- Design an efficient, offline-first translation pipeline.",
-            "- Define evaluation metrics and test sets for accuracy and coverage.",
-            "## Current Progress","- [x] Resource collection and initial cleaning.","- [x] Bilingual dictionary integration.",
-            "- [ ] Translation pipeline refinement.","- [ ] Evaluation on representative test sets.",
-            "> Next: run a controlled evaluation and compare results."
-        ].joined(separator:"\n")
-        create(app,title:title,body:rich)
+        createRichResearch(app,title:title)
         tapRow(app,title)
         tap(app,"detail-tags");tap(app,"note-tag-Research");tap(app,"note-tag-Translation");tap(app,"save-note-tags")
         tap(app,"detail-favorite")
         expandedCapture(app,"detail",[title,"Research","Translation","Overview","Key Focus","Current Progress"],prefix:"notes-entry")
-        tap(app,"detail-check-10")
-        XCTAssertEqual(element(app,"detail-check-10").label,"Mark incomplete")
-        tap(app,"detail-check-10")
-        XCTAssertEqual(element(app,"detail-check-10").label,"Mark complete")
+        checkResearchDetail(app)
         // Native document picker must actually open and cancel safely, and
         // the next tap must create a fresh request instead of getting stuck.
         for _ in 0..<2 {
@@ -508,21 +485,25 @@ final class NotesJourneyUITests: XCTestCase {
     func testEntry08Editor() {
         let app=XCUIApplication();entryHome(app)
         tap(app,"new-note")
-        expandedCapture(app,"editor",["Grapsee Notes","Note title","Save Draft","Checklist","Attach","Image","Scan","Voice"],prefix:"notes-entry")
+        expandedCapture(app,"editor",["Grapsee Notes","Note title","Save Draft","Insert or format"],prefix:"notes-entry")
         type(app,"note-title","Durable editor audit")
         let body=app.textViews["note-body"]
         XCTAssertTrue(body.waitForExistence(timeout:10));body.tap();body.typeText("selected")
         body.coordinate(withNormalizedOffset:CGVector(dx:0.10,dy:0.025)).doubleTap()
-        tap(app,"format-bold")
-        let formatted="**selected**"
+        command(app,"Bold","bold")
+        let formatted="selected"
+        XCTAssertEqual(body.value as? String,formatted,"Formatting must not insert Markdown tokens")
+        assertStyle(app,"Bold","bold",selected:true)
+        command(app,"Undo","editor-undo")
         XCTAssertEqual(body.value as? String,formatted)
-        tap(app,"editor-undo")
-        XCTAssertEqual(body.value as? String,"selected")
-        tap(app,"editor-redo")
-        XCTAssertEqual(body.value as? String,formatted)
+        body.coordinate(withNormalizedOffset:CGVector(dx:0.10,dy:0.025)).doubleTap()
+        assertStyle(app,"Bold","bold",selected:false)
+        command(app,"Redo","editor-redo")
+        body.coordinate(withNormalizedOffset:CGVector(dx:0.10,dy:0.025)).doubleTap()
+        assertStyle(app,"Bold","bold",selected:true)
         tap(app,"editor-favorite")
         // Open/cancel the actual native Files picker from the unsaved editor.
-        tap(app,"editor-attach")
+        command(app,"Attach file","editor-attach")
         XCTAssertTrue(app.buttons["Cancel"].firstMatch.waitForExistence(timeout:15))
         app.buttons["Cancel"].firstMatch.tap()
         XCTAssertTrue(app.textViews["note-body"].waitForExistence(timeout:10))
@@ -541,8 +522,97 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
         tapRow(app,"Durable editor audit");tap(app,"detail-edit")
         XCTAssertEqual(app.textViews["note-body"].value as? String,formatted)
+        app.textViews["note-body"].coordinate(withNormalizedOffset:CGVector(dx:0.10,dy:0.025)).doubleTap()
+        assertStyle(app,"Bold","bold",selected:true)
         tap(app,"editor-cancel")
         XCTAssertTrue(element(app,"expanded-detail").waitForExistence(timeout:10))
+    }
+    private func command(_ app:XCUIApplication,_ query:String,_ id:String){
+        tap(app,"editor-commands")
+        type(app,"editor-command-search",query)
+        tap(app,id)
+    }
+    private func assertStyle(_ app:XCUIApplication,_ query:String,_ id:String,selected:Bool){
+        tap(app,"editor-commands")
+        type(app,"editor-command-search",query)
+        let style=element(app,id)
+        XCTAssertTrue(style.waitForExistence(timeout:10))
+        XCTAssertEqual(style.isSelected,selected,"Command selection must reflect actual persisted rich style")
+        tap(app,"editor-commands")
+    }
+    func testSlashFormattingAndLiteralSyntax(){
+        let app=XCUIApplication();entryHome(app)
+        tap(app,"new-note");type(app,"note-title","Slash formatting audit")
+        let body=app.textViews["note-body"]
+        XCTAssertTrue(body.waitForExistence(timeout:10));body.tap();body.typeText("/italic")
+        XCTAssertTrue(element(app,"italic").waitForExistence(timeout:10))
+        tap(app,"italic")
+        command(app,"Undo","editor-undo")
+        XCTAssertEqual(body.value as? String,"/italic","One undo must restore the literal slash token and prior formatting state")
+        command(app,"Redo","editor-redo")
+        body.typeText("written")
+        XCTAssertEqual(body.value as? String,"written")
+        body.coordinate(withNormalizedOffset:CGVector(dx:0.10,dy:0.025)).doubleTap()
+        assertStyle(app,"Italic","italic",selected:true)
+        tap(app,"editor-save")
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:10))
+        create(app,title:"Literal punctuation audit",body:"**literal**")
+        tapRow(app,"Literal punctuation audit");tap(app,"detail-edit")
+        XCTAssertEqual(app.textViews["note-body"].value as? String,"**literal**")
+        tap(app,"editor-cancel")
+        tap(app,"tab-notes");tap(app,"new-note");type(app,"note-title","Slash path and caret audit")
+        let literal=app.textViews["note-body"];literal.tap();literal.typeText("/usr/bin")
+        XCTAssertEqual(literal.value as? String,"/usr/bin")
+        XCTAssertFalse(element(app,"editor-command-search").exists,"A literal path must not trigger slash commands")
+        literal.typeText(" /bold")
+        XCTAssertTrue(element(app,"bold").waitForExistence(timeout:10))
+        literal.coordinate(withNormalizedOffset:CGVector(dx:0.05,dy:0.025)).doubleTap()
+        XCTAssertFalse(element(app,"editor-command-search").exists,"Moving selection must dismiss the stale slash range")
+        XCTAssertEqual(literal.value as? String,"/usr/bin /bold")
+        tap(app,"editor-save")
+    }
+    private func createRichResearch(_ app:XCUIApplication,title:String){
+        tap(app,"new-note");type(app,"note-title",title)
+        let body=app.textViews["note-body"]
+        XCTAssertTrue(body.waitForExistence(timeout:10));body.tap()
+        // Produce real paragraph formats through the contextual command menu,
+        // not by typing legacy Markdown source into a new rich note.
+        body.typeText("Overview")
+        command(app,"Heading 2","heading-2")
+        body.typeText("\n")
+        command(app,"Clear formatting","clear-formatting")
+        body.typeText("A detailed study of rule-based translation approaches, open resources and evaluation methods.\nKey Focus")
+        command(app,"Heading 2","heading-2")
+        body.typeText("\n")
+        command(app,"Clear formatting","clear-formatting")
+        body.typeText("Analyse existing rule-based and hybrid translation systems.\n")
+        command(app,"Bullet list","bullet")
+        body.typeText("Curate high-quality bilingual resources and dictionaries.\n")
+        command(app,"Clear formatting","clear-formatting")
+        body.typeText("Current Progress")
+        command(app,"Heading 2","heading-2")
+        body.typeText("\n")
+        command(app,"Clear formatting","clear-formatting")
+        body.typeText("Next: run a controlled evaluation and compare results.")
+        command(app,"Quote","quote")
+        body.typeText("\n")
+        command(app,"Convert to checklist","editor-checklist")
+        let tasks=["Resource collection and initial cleaning.","Bilingual dictionary integration.","Translation pipeline refinement.","Evaluation on representative test sets."]
+        for task in tasks{type(app,"checklist-task-input",task);tap(app,"checklist-add")}
+        for task in tasks.prefix(2){tap(app,"checklist-toggle-"+checklistTaskID(app,task))}
+        tap(app,"editor-save")
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
+    }
+    private func checkResearchDetail(_ app:XCUIApplication){
+        let toggles=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@","detail-check-"))
+        XCTAssertEqual(toggles.count,4)
+        XCTAssertEqual(toggles.allElementsBoundByIndex.filter{$0.label=="Mark incomplete"}.count,2)
+        let unchecked=toggles.allElementsBoundByIndex.first{$0.label=="Mark complete"}
+        XCTAssertNotNil(unchecked)
+        guard let item=unchecked else{return}
+        let id=item.identifier
+        tap(app,id);XCTAssertEqual(element(app,id).label,"Mark incomplete")
+        tap(app,id);XCTAssertEqual(element(app,id).label,"Mark complete")
     }
     private func dismissNativeKeyboardIfShown(_ app: XCUIApplication) {
         guard app.keyboards.firstMatch.exists else {return}
@@ -599,7 +669,9 @@ final class NotesJourneyUITests: XCTestCase {
         let grip=element(app,"checklist-reorder-"+checklistTaskID(app,moved))
         let above=checklistTask(app,tasks[tasks.count-3])
         reveal(app,grip);XCTAssertTrue(grip.isHittable && above.isHittable)
-        grip.press(forDuration:0.8,thenDragTo:above.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)))
+        let dragStart=grip.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        let dragEnd=above.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        dragStart.press(forDuration:0.8,thenDragTo:dragEnd)
         XCTAssertLessThan(checklistTask(app,moved).frame.minY,checklistTask(app,tasks[tasks.count-3]).frame.minY)
         tap(app,"editor-save")
         XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))

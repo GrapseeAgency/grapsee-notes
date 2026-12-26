@@ -179,39 +179,116 @@ jobs:
             await_boot || return 1
             timeout 8 adb shell input keyevent 82 >/dev/null 2>&1 || true
           }
-          # Match the supplied Android capture aspect and comparable logical width on this disposable AVD.
-          adb shell wm size 720x1604
-          adb shell wm density 280
+          # Avoid repeatedly resizing the system UI between routes. Preserve
+          # exact reference dimensions while minimizing screen reconfiguration.
+          configure_viewport() {
+            local resolution="$1" density="$2"
+            if ! timeout 12 adb shell wm size | tr -d '\r' | grep -Fxq "Override size: $resolution"; then
+              timeout 12 adb shell wm size "$resolution" || return 1
+            fi
+            if ! timeout 12 adb shell wm density | tr -d '\r' | grep -Fxq "Override density: $density"; then
+              timeout 12 adb shell wm density "$density" || return 1
+            fi
+          }
+          configure_night() {
+            if ! timeout 12 adb shell cmd uimode night | tr -d '\r' | grep -Fxq "Night mode: $1"; then
+              timeout 12 adb shell cmd uimode night "$1" || return 1
+            fi
+          }
+          install_exact_apks() {
+            timeout 60 adb install -r android/app/build/outputs/apk/debug/app-debug.apk || return 1
+            timeout 60 adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk || return 1
+          }
+          # fda02f2's platform window proved a System UI ANR, not an app
+          # hierarchy. Keep raw failure evidence separate from valid captures.
+          diagnostic_window() {
+            local diagnostic="$1"
+            timeout 8 adb shell rm -f /sdcard/notes-ci-health.xml >/dev/null 2>&1 || true
+            timeout 12 adb shell uiautomator dump /sdcard/notes-ci-health.xml >"$diagnostic-dump.txt" 2>&1 || true
+            timeout 10 adb exec-out cat /sdcard/notes-ci-health.xml >"$diagnostic-window.xml" 2>/dev/null || true
+            timeout 10 adb exec-out screencap -p >"$diagnostic-screen.png" 2>/dev/null || true
+            timeout 10 adb shell dumpsys activity lastanr >"$diagnostic-lastanr.txt" 2>/dev/null || true
+            timeout 10 adb shell rm -f /sdcard/notes-ci-health.xml >/dev/null 2>&1 || true
+            for suffix in window.xml screen.png lastanr.txt; do [ -s "$diagnostic-$suffix" ] || rm -f "$diagnostic-$suffix"; done
+          }
+          is_system_ui_anr() {
+            local xml="$1"
+            [ -s "$xml" ] || return 1
+            python3 - "$xml" <<'PY_SYSTEM_UI_ANR'
+          import sys, xml.etree.ElementTree as ET
+          try:
+              tree=ET.parse(sys.argv[1])
+              assert any(n.get("package")=="android" and n.get("resource-id")=="android:id/alertTitle" and n.get("text")=="System UI isn't responding" for n in tree.iter("node"))
+          except (OSError, ET.ParseError, AssertionError): sys.exit(1)
+          PY_SYSTEM_UI_ANR
+          }
+          system_restarts=0
+          restart_after_system_ui_anr() {
+            # Only the explicitly created disposable test AVD may be reset.
+            # Never rerun a product assertion merely because it failed.
+            [ "$system_restarts" -eq 0 ] || return 1
+            system_restarts=1
+            printf '%s exact System UI ANR confirmed, one clean disposable AVD restart; prior route evidence retained\n' "$(date -u +%FT%TZ)" >> "$EVIDENCE/transport-events.txt"
+            timeout 20 adb emu kill >> "$EVIDENCE/transport-events.txt" 2>&1 || true
+            if kill -0 "$EMU_PID" 2>/dev/null; then kill "$EMU_PID" 2>/dev/null || true; fi
+            for retry in $(seq 1 10); do kill -0 "$EMU_PID" 2>/dev/null || break; sleep 1; done
+            if kill -0 "$EMU_PID" 2>/dev/null; then return 1; fi
+            wait "$EMU_PID" 2>/dev/null || true
+            launch_emulator -wipe-data
+            await_boot || return 1
+            timeout 10 adb shell input keyevent 82 >/dev/null 2>&1 || return 1
+            install_exact_apks || return 1
+            configure_viewport 934x1684 || return 1
+          }
+          configure_viewport 720x1604
           adb shell wm size > "$EVIDENCE/viewport.txt"
           adb shell wm density >> "$EVIDENCE/viewport.txt"
-          adb install -r android/app/build/outputs/apk/debug/app-debug.apk
-          adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          install_exact_apks
           # Every actual reference route gets its own fresh notebook/test invocation.
           # Capture both themes independently before mutation tests can fail.
+          run_entry_route() {
+            local page="$1" night="$2" log="$3"
+            if ! ensure_device; then
+              printf 'NOT RUN: ADB offline after bounded recovery\n' > "$log"
+              return 1
+            fi
+            if ! configure_viewport 934x1684 || ! configure_night "$night" ||
+               ! timeout 20 adb shell pm clear com.grapsee.notes ||
+               ! timeout 10 adb shell rm -f "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.png" "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.txt" "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page-failure.png" "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page-failure.txt"; then
+              printf 'NOT RUN: fresh-route setup failed\n' > "$log"
+              return 1
+            fi
+            local status=0
+            timeout 220 adb shell am instrument -w -e notesRoute "$page" -e class 'com.grapsee.notes.ExpandedNotesJourneyTest#independentReferenceEntry' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$log" || status=$?
+            [ "$status" -eq 0 ] && grep -F 'OK (1 test)' "$log"
+          }
+          save_failed_route() {
+            local page="$1" prefix="$2"
+            diagnostic_window "$prefix"
+            for suffix in png txt; do
+              timeout 15 adb pull "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page-failure.$suffix" "$prefix-native-test.$suffix" >/dev/null 2>&1 || true
+              [ -s "$prefix-native-test.$suffix" ] || rm -f "$prefix-native-test.$suffix"
+            done
+          }
           entry_failed=0
           for theme in light dark; do
             mkdir -p "$EVIDENCE/$theme/entry"
             if [ "$theme" = dark ]; then night=yes; else night=no; fi
-            # Owner's two new reference editors first, with independent fresh
-            # fixtures for every existing page preserved.
             for page in editor checklist search tags collection favorites detail create-folder more; do
               folder="$EVIDENCE/$theme/entry"
               log="$folder/$page-test.txt"
-              if ! ensure_device; then
-                printf 'NOT RUN: ADB offline after bounded recovery\n' > "$log"
-                entry_failed=1; continue
+              passed=false
+              if run_entry_route "$page" "$night" "$log"; then passed=true
+              else
+                save_failed_route "$page" "$folder/$page-failed-first"
+                if grep -Eq 'No stable actual .* page with the expected accessibility content|NOT RUN:|device offline|device not found' "$log" &&
+                   is_system_ui_anr "$folder/$page-failed-first-window.xml" && [ "$system_restarts" -eq 0 ]; then
+                  cp "$log" "$folder/$page-system-ui-first-attempt.txt"
+                  if restart_after_system_ui_anr && run_entry_route "$page" "$night" "$log"; then passed=true
+                  else save_failed_route "$page" "$folder/$page-failed-recovery"; fi
+                fi
               fi
-              if ! timeout 12 adb shell wm size 934x1684 ||
-                 ! timeout 12 adb shell wm density 360 ||
-                 ! timeout 12 adb shell cmd uimode night "$night" ||
-                 ! timeout 20 adb shell pm clear com.grapsee.notes ||
-                 ! timeout 10 adb shell rm -f "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.png" "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.txt"; then
-                printf 'NOT RUN: fresh-route setup failed\n' > "$log"
-                entry_failed=1; continue
-              fi
-              status=0
-              timeout 220 adb shell am instrument -w -e notesRoute "$page" -e class 'com.grapsee.notes.ExpandedNotesJourneyTest#independentReferenceEntry' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$log" || status=$?
-              if [ "$status" -ne 0 ] || ! grep -F 'OK (1 test)' "$log"; then entry_failed=1; fi
+              if [ "$passed" != true ]; then entry_failed=1; fi
               for suffix in png txt; do
                 source="/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-entry-$page.$suffix"
                 target="$folder/$page.$suffix"
@@ -233,6 +310,7 @@ jobs:
                   png=folder/(page+".png"); txt=folder/(page+".txt"); log=folder/(page+"-test.txt")
                   passed=log.exists() and "OK (1 test)" in log.read_text()
                   row={"theme":theme,"route":page,"test_passed":passed,"captured":False}
+                  if (folder/(page+"-system-ui-first-attempt.txt")).exists(): row["system_ui_anr_recovery_attempted"]=True
                   if png.exists() and txt.exists():
                       b=png.read_bytes()
                       if b[:8]==b"\x89PNG\r\n\x1a\n" and struct.unpack(">II",b[16:24])==(934,1684):
@@ -429,7 +507,8 @@ jobs:
             xcrun simctl bootstatus "$UDID" -b
             xcrun simctl ui "$UDID" appearance "$theme"
             if [ "$ui_built" = false ]; then
-              xcodebuild build-for-testing -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$UI_DERIVED" CODE_SIGNING_ALLOWED=NO
+              mkdir -p "$RUNNER_TEMP/notes-ios-evidence"
+              xcodebuild build-for-testing -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$UI_DERIVED" CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/notes-ios-evidence/build-for-testing.log"
               ui_built=true
             fi
             # Each route starts with an empty app sandbox, not records left
@@ -498,7 +577,7 @@ jobs:
             # The expanded journey starts without records left from the Folders test.
             xcrun simctl uninstall "$UDID" com.grapsee.notes || true
             status=0
-            xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$UI_DERIVED" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSixExpandedReferenceRoutes -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSearchAndDirtyEditorReturn -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testDetailArchiveRestoreAndDelete -resultBundlePath "$RUNNER_TEMP/expanded-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
+            xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$UI_DERIVED" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSixExpandedReferenceRoutes -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSearchAndDirtyEditorReturn -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testDetailArchiveRestoreAndDelete -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSlashFormattingAndLiteralSyntax -resultBundlePath "$RUNNER_TEMP/expanded-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/expanded-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/$theme/expanded" || entry_failed=1
             xcrun simctl shutdown "$UDID"
             xcrun simctl delete "$UDID"

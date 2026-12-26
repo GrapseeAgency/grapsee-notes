@@ -76,9 +76,11 @@ final class EditorCoreTests: XCTestCase {
         let taskRange=draft.taskTextRange(id:first)!
         draft.selection=taskRange
         draft.format(.bold)
-        XCTAssertTrue(draft.body.contains("* [ ] **Edited**"))
+        XCTAssertTrue(draft.body.contains("* [ ] Edited"))
+        XCTAssertTrue(draft.richRuns.contains { $0.key=="bold" && $0.start==taskRange.location && $0.end==NSMaxRange(taskRange) })
         draft.format(.bold)
         XCTAssertTrue(draft.body.contains("* [ ] Edited"))
+        XCTAssertFalse(draft.richRuns.contains { $0.key=="bold" })
         history.replace(draft)
         history.undo()
         XCTAssertEqual(history.current.tasks.first?.text,"Second")
