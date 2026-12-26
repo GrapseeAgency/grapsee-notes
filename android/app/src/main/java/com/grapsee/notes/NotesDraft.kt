@@ -23,7 +23,7 @@ data class Draft(val original:Note?, val title:String, val body:String, val fold
     private val initialBody get()=original?.body ?: if(initialChecklist) "- [ ] " else ""
     val changed get() = title!=original?.title.orEmpty() || body!=initialBody || folderId!=initialFolderId ||
         tags!=(original?.tags?:newTags)||favorite!=(original?.favorite?:newFavorite)||pinned!=(original?.pinned?:newPinned)||
-        attachments!=(original?.attachments?:emptyList())||artIndex!=original?.artIndex||checklist!=initialChecklist
+        attachments!=(original?.attachments?:emptyList<NoteAttachment>())||artIndex!=original?.artIndex||checklist!=initialChecklist
     val valid get() = title.isNotBlank()||attachments.isNotEmpty()||body.lineSequence().any{
         if(checklistTask(it)!=null)checklistTask(it)!!.text.isNotBlank() else it.isNotBlank()
     }
