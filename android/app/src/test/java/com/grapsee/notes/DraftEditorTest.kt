@@ -1,0 +1,69 @@
+package com.grapsee.notes
+
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class DraftEditorTest {
+    @get:Rule val folder=TemporaryFolder()
+    private val book get()=Notebook(folder.root.toPath().resolve("notes.json"))
+    private val drafts get()=DraftFileStore(folder.root.toPath().resolve("editor-draft.json"))
+    @Test fun savedDraftIsNotNoteAndCommittedRetryIsIdempotent(){
+        val book=book
+        val original=book.snapshot()
+        val tag=book.createTag(original,"Research")
+        val draft=Draft(null,"Real title","Real body",tags=listOf(tag.tags.single().id),favorite=true,pinned=true,artIndex=9)
+        drafts.write(draft)
+        assertEquals(draft,drafts.load())
+        assertTrue(book.snapshot().notes.isEmpty())
+        val saved=book.commitDraft(tag,draft)
+        assertEquals(draft.draftId,saved.notes.single().id)
+        assertEquals(draft.draftId,saved.notes.single().committedDraftId)
+        assertEquals(9,noteArtworkIndex(saved.notes.single()))
+        assertTrue(saved.notes.single().favorite&&saved.notes.single().pinned)
+        // Simulate crash after note commit, before checkpoint cleanup.
+        assertEquals(saved,book.commitDraft(tag,drafts.load()!!))
+        assertEquals(1,book.snapshot().notes.size)
+        drafts.remove(draft.draftId)
+        assertNull(drafts.load())
+    }
+    @Test fun originalEditCasAndConflictCopyPreserveActualMetadata(){
+        val n=book
+        val first=n.commitDraft(n.snapshot(),Draft(null,"Original","Body",artIndex=8))
+        val original=first.notes.single()
+        val d=Draft(original,"My draft","Changed",artIndex=9,pinned=true)
+        drafts.write(d)
+        val external=n.saveSnapshot(first,original.id,"External change","External")
+        assertThrows(NotebookChanged::class.java){n.commitDraft(first,d)}
+        assertThrows(NotebookChanged::class.java){n.commitDraft(external,d)}
+        assertEquals(d,drafts.load())
+        val copied=n.commitDraft(external,d,copyAsNew=true)
+        assertEquals(2,copied.notes.size)
+        assertEquals("External change",copied.notes.first{it.id==original.id}.title)
+        assertEquals(9,noteArtworkIndex(copied.notes.first{it.id==d.draftId}))
+    }
+    @Test fun markdownAndChecklistOperationsPreserveProseAndOtherItems(){
+        val bold=formatDraftSelection("selected",0,8,"bold")!!
+        assertEquals("**selected**",bold.body)
+        assertEquals(2,bold.selectionStart);assertEquals(10,bold.selectionEnd)
+        assertEquals("selected",formatDraftSelection(bold.body,2,10,"bold")!!.body)
+        val body="Intro\n- [ ] One\nProse\n- [x] Two"
+        assertEquals("Intro\n- [x] One\nProse\n- [x] Two",changeChecklistLine(body,1){it.copy(checked=true)})
+        assertEquals("Intro\n- [x] Two\nProse\n- [ ] One",moveChecklistLine(body,3,-1))
+        assertEquals("New intro\n- [ ] One\n- [x] Two",changeChecklistIntro(body,"New intro"))
+        val numbered=formatDraftSelection("A\nB",0,3,"numbered")!!
+        assertEquals("1. A\n2. B",numbered.body)
+        assertEquals("A\nB",formatDraftSelection(numbered.body,0,numbered.body.length,"numbered")!!.body)
+    }
+    @Test fun privateMediaMetadataAndCreatedDateRoundTripWithoutFileCopy(){
+        val att=NoteAttachment("real","Document photo.jpg","image/jpeg",100,"content://com.grapsee.notes.editorfiles/editor_media/real.jpg")
+        val d=Draft(null,"","",attachments=listOf(att),created=1234L,modified=5678L)
+        assertTrue(d.valid)
+        drafts.write(d);assertEquals(d,drafts.load())
+        val saved=book.commitDraft(book.snapshot(),d).notes.single()
+        assertEquals(1234L,saved.created)
+        assertEquals(listOf(att),saved.attachments)
+        assertEquals(saved,book.snapshot().notes.single())
+    }
+}

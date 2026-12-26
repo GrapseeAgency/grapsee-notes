@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 // Run on a fresh disposable simulator. All note content is created through the
 // real editor; no launch argument, fixture flag, fake account or production seed.
@@ -7,7 +8,7 @@ final class NotesJourneyUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func create(_ app: XCUIApplication, title: String, body: String) {
+    private func create(_ app: XCUIApplication, title: String, body: String, art: Int? = nil) {
         let add = app.buttons["new-note"]
         XCTAssertTrue(add.waitForExistence(timeout: 10))
         add.tap()
@@ -19,10 +20,21 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue(bodyField.exists)
         bodyField.tap()
         bodyField.typeText(body)
-        app.buttons["editor-save"].tap()
+        if let art = art {chooseArt(app,art)}
+        tap(app,"editor-save")
         XCTAssertTrue(add.waitForExistence(timeout: 5))
     }
 
+    private func chooseArt(_ app: XCUIApplication,_ art:Int) {
+        tap(app,"editor-more");tapRow(app,"Note artwork")
+        let target=element(app,"editor-artwork-"+String(art))
+        for _ in 0..<4 where !target.exists {
+            let scrolls=app.scrollViews.allElementsBoundByIndex.filter{$0.isHittable}
+            guard let scroll=scrolls.max(by:{$0.frame.height<$1.frame.height}) else{break}
+            scroll.swipeUp()
+        }
+        tap(app,"editor-artwork-"+String(art))
+    }
     private func capture(_ app: XCUIApplication, name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
@@ -91,7 +103,7 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue(row.isHittable);row.tap()
     }
     private func expandedCapture(_ app:XCUIApplication,_ route:String,_ terms:[String],prefix:String="notes-expanded") {
-        let heading=element(app,"expanded-"+route)
+        let heading=element(app,(route=="editor"||route=="checklist") ? "note-title" : "expanded-"+route)
         XCTAssertTrue(heading.waitForExistence(timeout:15))
         // Save genuine screenshot and hierarchy before layout assertions, so
         // a failed geometry check still has an inspectable device frame.
@@ -106,8 +118,19 @@ final class NotesJourneyUITests: XCTestCase {
         let width=app.frame.width
         XCTAssertGreaterThan(width,0)
         XCTAssertLessThanOrEqual(frame.maxX,app.frame.maxX+1)
-        XCTAssertLessThan((frame.minY-app.frame.minY)/width*934,290)
+        XCTAssertLessThan((frame.minY-app.frame.minY)/width*934,(route=="editor"||route=="checklist") ? 340:290)
         let left=(frame.minX-app.frame.minX)/width*934
+        if route=="editor"||route=="checklist" {
+            XCTAssertTrue((30.0...150.0).contains(Double(left)))
+            XCTAssertTrue(element(app,"editor-save").isHittable)
+            XCTAssertTrue(element(app,"format-bold").isHittable)
+            if route=="editor" {
+                XCTAssertTrue(element(app,"editor-save-draft").isHittable)
+                XCTAssertTrue(element(app,"editor-attach").isHittable)
+            } else {XCTAssertTrue(element(app,"checklist-add").isHittable)}
+            for term in terms {XCTAssertTrue(description.localizedCaseInsensitiveContains(term),"Missing "+term+" on "+route)}
+            return
+        }
         let expected:ClosedRange<CGFloat>
         switch route {
         case "create-folder": expected=115...180
@@ -178,13 +201,14 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue(app.textViews["note-body"].waitForExistence(timeout:10))
         XCTAssertEqual(app.textViews["note-body"].value as? String,"Edited distinct body")
     }
-    private func fillNewEditor(_ app:XCUIApplication,_ title:String,_ body:String) {
+    private func fillNewEditor(_ app:XCUIApplication,_ title:String,_ body:String,art:Int?=nil) {
         let titleField=app.textFields["note-title"]
         XCTAssertTrue(titleField.waitForExistence(timeout:15))
         titleField.tap();titleField.typeText(title)
         let text=app.textViews["note-body"]
         XCTAssertTrue(text.waitForExistence(timeout:10))
         text.tap();text.typeText(body)
+        if let art=art{chooseArt(app,art)}
         tap(app,"editor-save")
     }
     func testSixExpandedReferenceRoutes() throws {
@@ -285,9 +309,9 @@ final class NotesJourneyUITests: XCTestCase {
     }
     func testEntry01Search() {
         let app=XCUIApplication();entryHome(app)
-        create(app,title:"Ideas & Experiments",body:"A space for raw ideas and early concepts.")
-        create(app,title:"Meeting Notes",body:"Key takeaways and action items.")
-        create(app,title:"Product Roadmap",body:"Next milestones, priorities and key tasks.")
+        create(app,title:"Ideas & Experiments",body:"A space for raw ideas and early concepts.",art:8)
+        create(app,title:"Meeting Notes",body:"Key takeaways and action items.",art:1)
+        create(app,title:"Product Roadmap",body:"Next milestones, priorities and key tasks.",art:0)
         tap(app,"search-notes")
         let field=element(app,"search-input")
         XCTAssertTrue(field.waitForExistence(timeout:10))
@@ -331,13 +355,13 @@ final class NotesJourneyUITests: XCTestCase {
         type(app,"collection-description","A focused collection for your research notes, references and materials.")
         tap(app,"collection-tag-Research");tap(app,"collection-tag-Reference");tap(app,"save-collection")
         tapRow(app,"Research Desk")
-        for (name,body) in [
-            ("Evaluation Plan","Metrics, test sets and comparison results."),
-            ("Dataset & Sources","Curated list of datasets, dictionaries and open resources."),
-            ("Bengali Morphology Notes","Morphological patterns, inflections and examples."),
-            ("Translation Engine Research","Notes on rule-based approaches, resources and evaluation methods.")
+        for (name,body,art) in [
+            ("Evaluation Plan","Metrics, test sets and comparison results.",3),
+            ("Dataset & Sources","Curated list of datasets, dictionaries and open resources.",2),
+            ("Bengali Morphology Notes","Morphological patterns, inflections and examples.",1),
+            ("Translation Engine Research","Notes on rule-based approaches, resources and evaluation methods.",0)
         ] {
-            tap(app,"collection-add-note");fillNewEditor(app,name,body)
+            tap(app,"collection-add-note");fillNewEditor(app,name,body,art:art)
             XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS %@",name)).firstMatch.waitForExistence(timeout:15))
         }
         expandedCapture(app,"collection",["Research Desk","Matching Rules","Notes in this Collection","Translation Engine Research","Bengali Morphology Notes","Dataset & Sources","Evaluation Plan"],prefix:"notes-entry")
@@ -351,8 +375,10 @@ final class NotesJourneyUITests: XCTestCase {
             ("Learning Plan","Study goals, practice schedule and progress notes.",true),
             ("Research References","Collected sources, papers and key readings.",true),
             ("Product Roadmap","Next milestones, priorities and key tasks.",true)]
-        for (name,body,pin) in marks {
-            create(app,title:name,body:body);tapRow(app,name)
+        let fixtureArt=[9,6,5,4,2,0]
+        for (index,mark) in marks.enumerated() {
+            let (name,body,pin)=mark
+            create(app,title:name,body:body,art:fixtureArt[index]);tapRow(app,name)
             if pin {tap(app,"detail-more");tap(app,"detail-pin")} else {tap(app,"detail-favorite")}
             tap(app,"tab-notes")
         }
@@ -446,8 +472,7 @@ final class NotesJourneyUITests: XCTestCase {
         tap(app,"tab-notes")
         XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:10))
         tap(app,"home-checklist")
-        XCTAssertTrue(app.textViews["note-body"].waitForExistence(timeout:10))
-        XCTAssertTrue((app.textViews["note-body"].value as? String ?? "").contains("- [ ]"))
+        XCTAssertTrue(element(app,"checklist-task-input").waitForExistence(timeout:10))
         tap(app,"editor-cancel")
         XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:10))
     }
@@ -478,6 +503,111 @@ final class NotesJourneyUITests: XCTestCase {
         app.terminate();app.launch()
         tap(app,"search-notes");type(app,"search-input",title);tap(app,"search-submit")
         XCTAssertTrue(app.staticTexts["No matching results."].waitForExistence(timeout:10))
+    }
+
+    func testEntry08Editor() {
+        let app=XCUIApplication();entryHome(app)
+        tap(app,"new-note")
+        expandedCapture(app,"editor",["Grapsee Notes","Note title","Save Draft","Checklist","Attach","Image","Scan","Voice"],prefix:"notes-entry")
+        type(app,"note-title","Durable editor audit")
+        let body=app.textViews["note-body"]
+        XCTAssertTrue(body.waitForExistence(timeout:10));body.tap();body.typeText("selected")
+        body.coordinate(withNormalizedOffset:CGVector(dx:0.10,dy:0.025)).doubleTap()
+        tap(app,"format-bold")
+        let formatted="**selected**"
+        XCTAssertEqual(body.value as? String,formatted)
+        tap(app,"editor-undo")
+        XCTAssertEqual(body.value as? String,"selected")
+        tap(app,"editor-redo")
+        XCTAssertEqual(body.value as? String,formatted)
+        tap(app,"editor-favorite")
+        // Open/cancel the actual native Files picker from the unsaved editor.
+        tap(app,"editor-attach")
+        XCTAssertTrue(app.buttons["Cancel"].firstMatch.waitForExistence(timeout:15))
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(app.textViews["note-body"].waitForExistence(timeout:10))
+        XCTAssertEqual(app.textViews["note-body"].value as? String,formatted)
+        tap(app,"editor-save-draft")
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format:"label CONTAINS %@","Durable editor audit")).firstMatch.exists)
+        app.terminate();app.launch()
+        tap(app,"new-note")
+        XCTAssertTrue(app.buttons["Resume draft"].waitForExistence(timeout:10))
+        app.buttons["Resume draft"].tap()
+        XCTAssertTrue(app.textFields["note-title"].waitForExistence(timeout:10))
+        XCTAssertEqual(app.textFields["note-title"].value as? String,"Durable editor audit")
+        XCTAssertEqual(app.textViews["note-body"].value as? String,formatted)
+        tap(app,"editor-save")
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
+        tapRow(app,"Durable editor audit");tap(app,"detail-edit")
+        XCTAssertEqual(app.textViews["note-body"].value as? String,formatted)
+        tap(app,"editor-cancel")
+        XCTAssertTrue(element(app,"expanded-detail").waitForExistence(timeout:10))
+    }
+    private func dismissNativeKeyboardIfShown(_ app: XCUIApplication) {
+        guard app.keyboards.firstMatch.exists else {return}
+        // The real note/checklist scroll view uses interactive dismissal.
+        if let scroll=app.scrollViews.allElementsBoundByIndex.filter({$0.isHittable && $0.frame.height>150}).max(by:{$0.frame.height<$1.frame.height}) {
+            let start=scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.55))
+            let end=scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.98))
+            start.press(forDuration:0.02,thenDragTo:end)
+        }
+        let gone=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:app.keyboards.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for:[gone],timeout:7),.completed,"Dismiss the actual keyboard before capturing the reference")
+    }
+    private func checklistTask(_ app:XCUIApplication,_ value:String)->XCUIElement {
+        let task=app.textViews.matching(NSPredicate(format:"value == %@",value)).firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout:10),"Missing real task "+value)
+        return task
+    }
+    private func checklistTaskID(_ app:XCUIApplication,_ value:String)->String {
+        let ident=checklistTask(app,value).identifier
+        XCTAssertTrue(ident.hasPrefix("checklist-task-"))
+        return String(ident.dropFirst("checklist-task-".count))
+    }
+    func testEntry09Checklist() {
+        let app=XCUIApplication();entryHome(app)
+        // The simulator's appearance is set before launch. Actual data
+        // fills the supplied light/dark examples through native controls.
+        let dark=UIScreen.main.traitCollection.userInterfaceStyle == .dark || ProcessInfo.processInfo.environment["NOTES_EVIDENCE_THEME"]=="dark"
+        if !dark {
+            tap(app,"tags-tab");tap(app,"add-tag");type(app,"tag-name","Planning");tap(app,"save-tag");tap(app,"tab-notes")
+        }
+        tap(app,"home-checklist")
+        let title=dark ? "Reading & Study Plan":"Project Planning"
+        let tasks=dark ? ["Read Chapter 4: Language and Meaning","Take notes and highlight key ideas","Review new vocabulary (20 words)","Complete the practice exercises","Summarise the chapter in my own words","Add important points to the main notes"] : ["Finalize the app design","Implement the note editor","Integrate cloud sync","Prepare the test build","Review and fix feedback","Publish the release"]
+        type(app,"note-title",title)
+        if !dark {
+            tap(app,"editor-folder");tap(app,"editor-folder-work")
+            tap(app,"editor-more");tapRow(app,"Tags");tapRow(app,"Planning");tap(app,"editor-tags-done")
+            type(app,"checklist-intro","Key tasks for the next release.")
+        }
+        for task in tasks {
+            type(app,"checklist-task-input",task);tap(app,"checklist-add")
+            XCTAssertTrue(checklistTask(app,task).exists)
+        }
+        let checked=dark ? tasks[1]:tasks[0]
+        tap(app,"checklist-toggle-"+checklistTaskID(app,checked))
+        XCTAssertTrue(element(app,"checklist-toggle-"+checklistTaskID(app,checked)).isSelected)
+        dismissNativeKeyboardIfShown(app)
+        expandedCapture(app,"checklist",["Checklist",title,tasks.first!,tasks.last!],prefix:"notes-entry")
+        let moved=tasks.last!
+        let id=checklistTaskID(app,moved)
+        tap(app,"checklist-reorder-"+id)
+        tap(app,"checklist-move-up-"+id)
+        XCTAssertLessThan(checklistTask(app,moved).frame.minY,checklistTask(app,tasks[tasks.count-2]).frame.minY)
+        let grip=element(app,"checklist-reorder-"+checklistTaskID(app,moved))
+        let above=checklistTask(app,tasks[tasks.count-3])
+        reveal(app,grip);XCTAssertTrue(grip.isHittable && above.isHittable)
+        grip.press(forDuration:0.8,thenDragTo:above.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)))
+        XCTAssertLessThan(checklistTask(app,moved).frame.minY,checklistTask(app,tasks[tasks.count-3]).frame.minY)
+        tap(app,"editor-save")
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
+        tapRow(app,title);tap(app,"detail-edit")
+        XCTAssertTrue(element(app,"checklist-task-input").waitForExistence(timeout:10))
+        XCTAssertTrue(element(app,"checklist-toggle-"+checklistTaskID(app,checked)).isSelected)
+        XCTAssertLessThan(checklistTask(app,moved).frame.minY,checklistTask(app,tasks[tasks.count-2]).frame.minY)
+        tap(app,"editor-cancel")
     }
 
     func testFoldersReferenceAndPersistence() throws {

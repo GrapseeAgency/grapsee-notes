@@ -51,7 +51,7 @@ struct NotesNavigationState: Equatable {
     }
 }
 
-struct NoteAttachment: Codable, Equatable, Identifiable {
+struct NoteAttachment: Codable, Equatable, Identifiable, Sendable {
     var id: String = UUID().uuidString
     let name: String
     let data: Data
@@ -110,6 +110,12 @@ struct Note: Codable, Equatable, Identifiable {
     var updatedAt: Date
     var viewedAt: Date? = nil
     var folderId: String? = nil
+    var artworkIndex: Int? = nil
+    private var storedKind: NoteKind? = nil
+    var kind: NoteKind { get { storedKind ?? .note } set { storedKind = newValue == .note ? nil : newValue } }
+    var resolvedArtworkIndex: Int {
+        artworkIndex ?? id.uuidString.lowercased().utf8.reduce(0) { ($0 * 31 + Int($1)) % 8 }
+    }
     private var storedPinned: Bool? = nil
     private var storedFavorite: Bool? = nil
     private var storedArchived: Bool? = nil
@@ -124,19 +130,20 @@ struct Note: Codable, Equatable, Identifiable {
 
     init(id: UUID, title: String, body: String, updatedAt: Date, folderId: String? = nil,
          pinned: Bool = false, favorite: Bool = false, archived: Bool = false,
-         tags: [String] = [], attachments: [NoteAttachment] = []) {
+         tags: [String] = [], attachments: [NoteAttachment] = [], artworkIndex: Int? = nil, kind: NoteKind = .note) {
         self.id = id; self.title = title; self.body = body; self.updatedAt = updatedAt; self.folderId = folderId
-        self.pinned = pinned; self.favorite = favorite; self.archived = archived; self.tags = tags; self.attachments = attachments
+        self.pinned = pinned; self.favorite = favorite; self.archived = archived; self.tags = tags; self.attachments = attachments; self.artworkIndex = artworkIndex; self.kind = kind
     }
     private enum CodingKeys: String, CodingKey {
-        case id, title, body, updatedAt, viewedAt, folderId
+        case id, title, body, updatedAt, viewedAt, folderId, artworkIndex
+        case storedKind = "kind"
         case storedPinned = "pinned", storedFavorite = "favorite", storedArchived = "archived"
         case storedTags = "tags", storedAttachments = "attachments"
     }
 
     var hasContent: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-            !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
     }
 
     var displayTitle: String {
@@ -276,7 +283,7 @@ struct FileNotesStore {
               folders.allSatisfy({ (0...7).contains($0.color) && (0...15).contains($0.icon) && $0.description.utf16.count <= 160 && (-1...5).contains($0.cover) }),
               recent.count <= 12, uniqueNames(recent, name: { $0 }), recent.allSatisfy({ !$0.isEmpty && $0.utf16.count <= 240 }),
               document.notes.allSatisfy({ note in
-                  Set(note.tags).count == note.tags.count && Set(note.tags).isSubset(of: tagIDs)
+                  (note.artworkIndex.map { (0...9).contains($0) } ?? true) && Set(note.tags).count == note.tags.count && Set(note.tags).isSubset(of: tagIDs)
                   && Set(note.attachments.map(\.id)).count == note.attachments.count
                   && note.attachments.allSatisfy { !$0.id.isEmpty && validName($0.name) && !$0.data.isEmpty && $0.byteCount <= 10*1024*1024 }
               }) else { throw NotesError.invalidDocument }
@@ -356,16 +363,18 @@ struct NotesBook {
 
     @discardableResult
     mutating func save(id: UUID?, title: String, body: String, now: Date = Date(),
-                       newID: UUID = UUID(), folderId: String? = nil, assignFolder: Bool = false, initialCollectionID: String? = nil, expectedNote: Note? = nil) throws -> Note {
+                       newID: UUID = UUID(), folderId: String? = nil, assignFolder: Bool = false, initialCollectionID: String? = nil, expectedNote: Note? = nil, artworkIndex: Int? = nil, assignArtwork: Bool = false) throws -> Note {
         guard isReadable else { throw NotesError.unreadable }
         if let id, let expectedNote, notes.first(where: { $0.id == id }) != expectedNote {
             throw NotesError.changedOnDisk
         }
+        if assignArtwork, let artworkIndex, !(0...9).contains(artworkIndex) { throw NotesError.invalidMetadata }
         var next = notes
         let targetFolder = assignFolder ? folderId : notes.first(where: { $0.id == id })?.folderId
         guard targetFolder == nil || folders.contains(where: { $0.id == targetFolder }) else { throw NotesError.invalidFolder }
         var value = notes.first(where: { $0.id == id }) ?? Note(id: id ?? newID, title: title, body: body, updatedAt: now, folderId: targetFolder)
         value.title = title; value.body = body; value.updatedAt = now; value.folderId = targetFolder
+        if assignArtwork { value.artworkIndex = artworkIndex }
         // Collection-origin metadata belongs to the initial atomic save. Editing
         // an existing note must not implicitly modify its labels or archive status.
         if id == nil, let collectionID = initialCollectionID {
@@ -398,6 +407,58 @@ struct NotesBook {
             guard !next.contains(where: { $0.id == newID }) else { throw NotesError.duplicateNote }
             next.append(value)
         }
+        try commit(next)
+        return value
+    }
+
+    func makeEditorDraft(note: Note?, folderId: String?, initialCollectionID: String?, kind: NoteKind) throws -> EditorDraft {
+        guard isReadable else { throw NotesError.unreadable }
+        var draft = EditorDraft(note: note, folderId: folderId, kind: kind, origin: initialCollectionID)
+        if note == nil, let origin = initialCollectionID {
+            switch origin {
+            case "favorites": draft.favorite = true
+            case "pinned": draft.pinned = true
+            case "archived": draft.archived = true
+            case "today", "recent": break
+            default:
+                if origin.hasPrefix("tag:") {
+                    let id = String(origin.dropFirst(4))
+                    guard tags.contains(where: { $0.id == id }) else { throw NotesError.invalidMetadata }
+                    draft.tags = [id]
+                } else {
+                    guard let collection = collections.first(where: { $0.id == origin }) else { throw NotesError.invalidMetadata }
+                    draft.tags = collection.tagIDs
+                }
+            }
+        }
+        return draft
+    }
+
+    @discardableResult
+    mutating func saveEditorDraft(_ draft: EditorDraft, now: Date = Date()) throws -> Note {
+        guard isReadable else { throw NotesError.unreadable }
+        guard draft.validContent else { throw NotesError.emptyNote }
+        guard draft.validStructure,
+              draft.folderId == nil || folders.contains(where: { $0.id == draft.folderId }),
+              Set(draft.tags).isSubset(of: Set(tags.map(\.id))) else { throw NotesError.invalidMetadata }
+        let current = notes.first(where: { $0.id == draft.id })
+        // Retry after commit/draft-cleanup interruption must never create a
+        // second identity or replace a newer note.
+        if let current, draft.matchesCommitted(current) { try commit(notes); return current }
+        if let original = draft.original {
+            guard let current, original.sameEditorVersion(current) else { throw NotesError.changedOnDisk }
+        } else if current != nil {
+            throw NotesError.duplicateNote
+        }
+        var value = current ?? Note(id: draft.id, title: draft.title, body: draft.body, updatedAt: now)
+        value.title = draft.title; value.body = draft.body; value.updatedAt = now
+        value.folderId = draft.folderId; value.kind = draft.kind; value.artworkIndex = draft.artworkIndex
+        value.tags = draft.tags; value.pinned = draft.pinned; value.favorite = draft.favorite
+        value.archived = draft.archived; value.attachments = draft.attachments
+        if current == nil, let origin = draft.origin, collections.first(where: { $0.id == origin })?.requireAttachment == true {
+            value.viewedAt = now
+        }
+        let next = current == nil ? notes + [value] : notes.map { $0.id == value.id ? value : $0 }
         try commit(next)
         return value
     }

@@ -18,7 +18,7 @@ class NotesJourneyTest {
         screen.onNode(note).performClick()
         screen.waitUntil(10_000){screen.onAllNodesWithTag("detail-edit").fetchSemanticsNodes().size==1}
         screen.onNodeWithTag("detail-edit").performClick()
-        screen.onNodeWithText("Body").assertExists()
+        screen.onNodeWithTag("editor-body").assertExists()
     }
     private fun returnToSearchFromDetail() {
         screen.waitUntil(10_000){screen.onAllNodesWithTag("expanded-back").fetchSemanticsNodes().size==1}
@@ -32,22 +32,22 @@ class NotesJourneyTest {
         }
         waitText("New Note")
         screen.onNodeWithContentDescription("New Note").performClick()
-        screen.onNodeWithText("Title").performTextInput(title)
-        screen.onNodeWithText("Body").performTextInput("Fictional seed packet")
-        screen.onNodeWithText("Save").performScrollTo().performClick()
+        screen.onNodeWithTag("editor-title").performTextInput(title)
+        screen.onNodeWithTag("editor-body").performTextInput("Fictional seed packet")
+        screen.onNodeWithTag("editor-save").assertIsDisplayed().performTouchInput {click()}
         waitText(title)
         screen.onNodeWithContentDescription("Search notes").performClick()
         screen.onNodeWithTag("search-input").performTextInput(title)
         editResult(title)
-        screen.onNodeWithText("Body").performTextReplacement("Discard this change")
-        screen.onNodeWithText("Cancel").performScrollTo().performClick()
+        screen.onNodeWithTag("editor-body").performTextReplacement("Discard this change")
+        screen.onNodeWithTag("editor-back").assertIsDisplayed().performTouchInput {click()}
         screen.onNodeWithText("Discard").performClick()
         returnToSearchFromDetail()
         editResult(title)
         screen.onNodeWithText("Fictional seed packet").assertExists()
-        screen.onNodeWithText("Delete note").performScrollTo().performClick()
+        screen.onNodeWithTag("editor-more").performTouchInput {click()};screen.onNodeWithTag("editor-delete").performTouchInput {click()}
         screen.onNodeWithText("Keep editing").performClick()
-        screen.onNodeWithText("Delete note").performScrollTo().performClick()
+        screen.onNodeWithTag("editor-more").performTouchInput {click()};screen.onNodeWithTag("editor-delete").performTouchInput {click()}
         screen.onNodeWithText("Delete").performClick()
         waitText("No matching results.")
     }
@@ -61,9 +61,9 @@ class NotesJourneyTest {
         fun add(body:String) {
             waitText("New Note")
             screen.onNodeWithContentDescription("New Note").performClick()
-            screen.onNodeWithText("Title").performTextInput(same)
-            screen.onNodeWithText("Body").performTextInput(body)
-            screen.onNodeWithText("Save").performScrollTo().performClick()
+            screen.onNodeWithTag("editor-title").performTextInput(same)
+            screen.onNodeWithTag("editor-body").performTextInput(body)
+            screen.onNodeWithTag("editor-save").assertIsDisplayed().performTouchInput {click()}
             waitText(same)
         }
         add(bengali)
@@ -76,26 +76,26 @@ class NotesJourneyTest {
         returnToSearchFromDetail()
         screen.onNodeWithTag("search-input").assertTextContains("বসন্ত")
         editResult(same)
-        screen.onNodeWithText("Body").performTextReplacement("Updated fictional content")
+        screen.onNodeWithTag("editor-body").performTextReplacement("Updated fictional content")
         screen.onNodeWithText("Updated fictional content").assertExists()
         screen.waitForIdle()
         screen.activityRule.scenario.onActivity{it.onBackPressedDispatcher.onBackPressed()}
         waitText("Keep editing")
         screen.onNodeWithText("Keep editing").performClick()
         screen.onNodeWithText("Updated fictional content").assertExists()
-        screen.onNodeWithText("Save").performScrollTo().performClick()
+        screen.onNodeWithTag("editor-save").assertIsDisplayed().performTouchInput {click()}
         returnToSearchFromDetail()
         waitText("No matching results.")
         screen.onNodeWithTag("search-input").assertTextContains("বসন্ত")
         screen.onNodeWithTag("search-input").performTextReplacement(other)
         editResult(same)
         screen.onNodeWithText(other).assertExists()
-        screen.onNodeWithText("Delete note").performScrollTo().performClick()
+        screen.onNodeWithTag("editor-more").performTouchInput {click()};screen.onNodeWithTag("editor-delete").performTouchInput {click()}
         screen.onNodeWithText("Delete").performClick()
         waitText("No matching results.")
         screen.onNodeWithTag("search-input").performTextReplacement("Updated fictional content")
         editResult(same)
-        screen.onNodeWithText("Delete note").performScrollTo().performClick()
+        screen.onNodeWithTag("editor-more").performTouchInput {click()};screen.onNodeWithTag("editor-delete").performTouchInput {click()}
         screen.onNodeWithText("Delete").performClick()
         waitText("No matching results.")
     }
@@ -125,16 +125,16 @@ class NotesJourneyTest {
         screen.onNodeWithText("Ideas & Experiments").assertDoesNotExist()
         // The compact empty row is an actual create operation, not a decorative fake note.
         screen.onNodeWithContentDescription("Create your first note").performClick()
-        screen.onNodeWithText("Title").assertExists()
-        screen.onNodeWithText("Cancel").performScrollTo().performClick()
+        screen.onNodeWithTag("editor-title").assertExists()
+        screen.onNodeWithTag("editor-back").assertIsDisplayed().performTouchInput {click()}
         screen.waitUntil(10_000){screen.onAllNodesWithText("No notes yet").fetchSemanticsNodes().isNotEmpty()}
         capture("notes-home-empty")
         val emptyQuickTop=screen.onNodeWithText("Quick Access").fetchSemanticsNode().boundsInRoot.top
         fun add(title:String,body:String) {
             screen.onNodeWithContentDescription("New Note").performClick()
-            screen.onNodeWithText("Title").performTextInput(title)
-            screen.onNodeWithText("Body").performTextInput(body)
-            screen.onNodeWithText("Save").performScrollTo().performClick()
+            screen.onNodeWithTag("editor-title").performTextInput(title)
+            screen.onNodeWithTag("editor-body").performTextInput(body)
+            screen.onNodeWithTag("editor-save").assertIsDisplayed().performTouchInput {click()}
             val realRow=hasText(title) and hasClickAction() and !hasSetTextAction()
             screen.waitUntil(10_000){
                 screen.onAllNodesWithContentDescription("New Note").fetchSemanticsNodes().isNotEmpty() &&
@@ -375,8 +375,8 @@ class NotesJourneyTest {
                 screen.onAllNodes(hasTestTag("folders-heading") and hasText("Personal")).fetchSemanticsNodes().size==1
             }
             screen.onNodeWithContentDescription("Create note").performClick()
-            screen.onNodeWithText("Title").performTextInput("Synthetic folder note")
-            screen.onNodeWithText("Save").performScrollTo().performClick()
+            screen.onNodeWithTag("editor-title").performTextInput("Synthetic folder note")
+            screen.onNodeWithTag("editor-save").assertIsDisplayed().performTouchInput {click()}
             screen.waitUntil(10_000){screen.onAllNodesWithContentDescription("Synthetic folder note").fetchSemanticsNodes().isNotEmpty()}
             screen.onNodeWithContentDescription("Back").performClick()
             screen.onNodeWithContentDescription("Folder Personal, 1 note").assertExists()

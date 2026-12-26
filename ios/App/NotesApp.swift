@@ -35,6 +35,16 @@ private final class NotesState: ObservableObject {
         return try current.save(id: id, title: title, body: body, folderId: folderId, assignFolder: true, initialCollectionID: initialCollectionID, expectedNote: expected)
     }
 
+    var draftStore: EditorDraftStore? {
+        book.map { EditorDraftStore(url: $0.store.url.deletingLastPathComponent().appendingPathComponent("editor-draft.json")) }
+    }
+
+    func saveEditor(_ draft: EditorDraft) throws -> Note {
+        guard var current = book, current.isReadable else { throw NotesError.unreadable }
+        defer { book = current }
+        return try current.saveEditorDraft(draft)
+    }
+
     func createFolder(name: String) throws {
         guard var current = book else { throw NotesError.unreadable }
         defer { book = current }
@@ -107,12 +117,17 @@ private struct EditRoute: Identifiable {
     var folderId: String? = nil
     var initialCollectionID: String? = nil
     var initialText: String = ""
+    var draft: EditorDraft? = nil
+    var previousSavedDraft: EditorDraft? = nil
 }
 
 @MainActor
 private struct NotesList: View {
     @StateObject private var state = NotesState()
     @State private var route: EditRoute?
+    @State private var requestedEditor: EditRoute?
+    @State private var recoveredDraft: EditorDraft?
+    @State private var draftRecoveryError: String?
     @State private var pendingEditorExit: EditorExit?
     @State private var started = false
     @State private var navigation = NotesNavigationState()
@@ -140,9 +155,9 @@ private struct NotesList: View {
                         expandedPage(book, .more)
                     case .notes:
                         NotesHome(notes: book.visible(""), newNote: {
-                            route = EditRoute(note: nil)
+                            openEditor(EditRoute(note: nil))
                         }, checklist: {
-                            route = EditRoute(note: nil, initialText: "- [ ] ")
+                            openEditor(EditRoute(note: nil, initialText: "- [ ] "))
                         }, open: { navigate(.detail($0.id)) }, search: {
                             navigate(.search)
                         }, viewAll: {
@@ -181,25 +196,72 @@ private struct NotesList: View {
             started = true
         }
         .sheet(item: $route, onDismiss: finishEditorExit) { route in
-            NoteEditor(note: route.note, folders: state.book?.folders ?? [], folderId: route.folderId, initialText: route.initialText,
-                reload: reloadNotebook, save: { id, title, body, folderID in
-                let note = try state.save(id: id, title: title, body: body, folderId: folderID, initialCollectionID: route.initialCollectionID,
-                                          expected: id == nil ? nil : route.note)
-                if id == nil, let origin = route.initialCollectionID,
-                   state.book?.collections.first(where: { $0.id == origin })?.requireAttachment == true {
-                    pendingEditorExit = .openDetail(note.id)
-                }
-            }, delete: { id in
-                try state.delete(id: id, expected: route.note)
-                pendingEditorExit = .removedDetail(id)
-            })
+            if let draft = route.draft {
+                EditorHost(initial: draft, previousSavedDraft: route.previousSavedDraft,
+                    folders: state.book?.folders ?? [], tags: state.book?.tags ?? [],
+                    onReload: reloadNotebook,
+                    onCommit: { edited in
+                        let note = try state.saveEditor(edited)
+                        if let store = state.draftStore {
+                            // A cleanup interruption cannot duplicate a committed note.
+                            if let stored = try? store.read(), stored.id == edited.id {
+                                try? store.discard(expected: stored)
+                            }
+                        }
+                        if edited.original == nil, let origin = edited.origin,
+                           state.book?.collections.first(where: { $0.id == origin })?.requireAttachment == true,
+                           edited.attachments.isEmpty {
+                            pendingEditorExit = .openDetail(note.id)
+                        }
+                    },
+                    onSaveDraft: { edited, expected in
+                        guard let store = state.draftStore else { throw NotesError.unreadable }
+                        try store.save(edited, expected: expected)
+                    },
+                    onDiscardDraft: { expected in
+                        guard let store = state.draftStore else { throw NotesError.unreadable }
+                        try store.discard(expected: expected)
+                    },
+                    onDelete: { edited in
+                        guard let original = edited.original else { throw NotesError.missingNote }
+                        try state.delete(id: original.id, expected: original)
+                        if let store = state.draftStore, let stored = try? store.read(), stored.id == original.id {
+                            try? store.discard(expected: stored)
+                        }
+                        pendingEditorExit = .removedDetail(original.id)
+                    })
+            }
         }
         .sheet(item: $attachmentRequest, onDismiss: finishAttachmentPickerDismissal) { request in
             NotesAttachmentPicker { selection in completeAttachmentPicker(request, selection: selection) }
         }
         .quickLookPreview(previewBinding)
         .overlay {
-            if let note = deleteTarget {
+            if let draft = recoveredDraft, let requested = requestedEditor {
+                NotesDecisionCard(title: "Saved draft", message: "A private draft is waiting. Resume it, or discard it and open your requested editor.",
+                    confirm: "Resume draft", cancel: "Cancel", alternative: "Discard draft and continue",
+                    alternativeAction: {
+                        do {
+                            guard let store = state.draftStore else { throw NotesError.unreadable }
+                            try store.discard(expected: draft)
+                            recoveredDraft=nil; requestedEditor=nil; beginEditor(requested)
+                        } catch { recoveredDraft=nil; requestedEditor=nil; draftRecoveryError="The saved draft could not be discarded safely." }
+                    },
+                    action: {
+                        recoveredDraft=nil; requestedEditor=nil
+                        route = EditRoute(note: draft.original, folderId: draft.folderId,
+                                          initialCollectionID: draft.origin, draft: draft, previousSavedDraft: draft)
+                    }, dismiss: { recoveredDraft=nil; requestedEditor=nil })
+            } else if let draftRecoveryError {
+                NotesDecisionCard(title: "Draft unavailable", message: draftRecoveryError, confirm: "OK",
+                    alternative: requestedEditor != nil ? "Open without recovering" : nil,
+                    alternativeAction: {
+                        if let requested=requestedEditor {
+                            requestedEditor=nil;self.draftRecoveryError=nil;beginEditor(requested)
+                        }
+                    },
+                    action: { requestedEditor=nil;self.draftRecoveryError=nil }, dismiss: { requestedEditor=nil;self.draftRecoveryError=nil })
+            } else if let note = deleteTarget {
                 NotesDecisionCard(title: "Delete this note?", message: "Only this local note and its attached copies will be removed.",
                     confirm: "Delete note", cancel: "Cancel", destructive: true,
                     action: {
@@ -227,6 +289,31 @@ private struct NotesList: View {
                 }.padding(.top, 16).allowsHitTesting(false)
             }
         }
+    }
+
+    private func openEditor(_ request: EditRoute) {
+        guard route == nil, recoveredDraft == nil else { return }
+        do {
+            guard let store=state.draftStore, let book=state.book, book.isReadable else { throw NotesError.unreadable }
+            if let saved=try store.read() {
+                if let committed=book.notes.first(where: { $0.id == saved.id }), saved.matchesCommitted(committed) {
+                    try store.discard(expected: saved)
+                    beginEditor(request)
+                } else {
+                    requestedEditor=request; recoveredDraft=saved
+                }
+            } else { beginEditor(request) }
+        } catch { requestedEditor=request;draftRecoveryError="The saved draft could not be read. It has not been replaced. You can open an editor without recovering it; saving a note will not overwrite the damaged draft." }
+    }
+
+    private func beginEditor(_ request: EditRoute) {
+        do {
+            guard let book=state.book else { throw NotesError.unreadable }
+            var next=request
+            next.draft=try book.makeEditorDraft(note: request.note, folderId: request.folderId,
+                initialCollectionID: request.initialCollectionID, kind: request.initialText.isEmpty ? .note : .checklist)
+            route=next
+        } catch { draftRecoveryError="The requested note or collection is no longer available." }
     }
 
     private func finishEditorExit() {
@@ -275,7 +362,7 @@ private struct NotesList: View {
         NotesFoldersView(folders: book.folders, notes: book.visible(""),
             goHome: goHome, goNotesRoot: {goRoot("notes")}, goFoldersRoot: {goRoot("folders")},
             detailBackToCaller: detailBackToCaller, open: { navigate(.detail($0.id)) },
-            newNote: { route = EditRoute(note: nil, folderId: $0) },
+            newNote: { openEditor(EditRoute(note: nil, folderId: $0)) },
             createFolder: { navigate(.createFolder) },
             tags: { goRoot("tags") }, more: { goRoot("more") }, active: active)
     }
@@ -283,7 +370,7 @@ private struct NotesList: View {
     private func expandedPage(_ book: NotesBook, _ page: ExpandedDestination) -> some View {
         ExpandedNotesPage(book: book, destination: page, onBack: pop,
             onNavigate: navigate, onRoot: goRoot,
-            onOpen: { route = EditRoute(note: $0, folderId: $0.folderId) },
+            onOpen: { openEditor(EditRoute(note: $0, folderId: $0.folderId)) },
             onNew: { folderID in
                 let origin: String?
                 switch page {
@@ -291,11 +378,11 @@ private struct NotesList: View {
                 case .favorites: origin = "favorites"
                 default: origin = nil
                 }
-                route = EditRoute(note: nil, folderId: folderID, initialCollectionID: origin)
+                openEditor(EditRoute(note: nil, folderId: folderID, initialCollectionID: origin))
             },
             onNewFavoriteContext: { origin in
                 guard page == .favorites, origin == "pinned" || origin == "favorites" else { return }
-                route = EditRoute(note: nil, initialCollectionID: origin)
+                openEditor(EditRoute(note: nil, initialCollectionID: origin))
             },
             onCreateFolder: { name, color, icon, description, cover in
                 try state.mutate { try $0.createFolder(name: name, color: color, icon: icon, description: description, cover: cover) }
@@ -461,7 +548,7 @@ private struct StackedFolderPage<Content: View>: View {
     var body: some View { content($active) }
 }
 
-private struct NotesEditorPalette {
+struct NotesEditorPalette {
     let dark: Bool
     var background: Color { dark ? Color(red: 0.05, green: 0.09, blue: 0.14) : Color(red: 0.97, green: 0.94, blue: 0.89) }
     var surface: Color { dark ? Color(red: 0.09, green: 0.14, blue: 0.20) : Color(red: 1, green: 0.98, blue: 0.95) }
@@ -472,7 +559,7 @@ private struct NotesEditorPalette {
     var danger: Color { dark ? Color(red: 1, green: 0.62, blue: 0.58) : Color(red: 0.63, green: 0.15, blue: 0.13) }
 }
 
-private struct NotesDecisionCard: View {
+struct NotesDecisionCard: View {
     let title: String
     let message: String
     let confirm: String
@@ -507,131 +594,5 @@ private struct NotesDecisionCard: View {
             .padding(24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-@MainActor
-private struct NoteEditor: View {
-    private enum Confirmation: Equatable { case discard, delete, error }
-    let note: Note?
-    let folders: [NoteFolder]
-    let initialFolderId: String?
-    let initialBody: String
-    let reload: () -> Void
-    let save: (UUID?, String, String, String?) throws -> Void
-    let delete: (UUID) throws -> Void
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
-    @FocusState private var focus: Field?
-    private enum Field: Hashable { case title, body }
-    @State private var title: String
-    @State private var text: String
-    @State private var folderId: String?
-    @State private var confirmation: Confirmation?
-    @State private var finishing = false
-
-    init(note: Note?, folders: [NoteFolder], folderId: String?, initialText: String = "", reload: @escaping () -> Void,
-         save: @escaping (UUID?, String, String, String?) throws -> Void,
-         delete: @escaping (UUID) throws -> Void) {
-        self.note = note; self.folders = folders; self.initialFolderId = folderId
-        self.initialBody = note?.body ?? initialText; self.reload = reload
-        self.save = save; self.delete = delete
-        _folderId = State(initialValue: folderId)
-        _title = State(initialValue: note?.title ?? "")
-        _text = State(initialValue: note?.body ?? initialText)
-    }
-
-    private var changed: Bool { title != (note?.title ?? "") || text != initialBody || folderId != initialFolderId }
-    private var valid: Bool {
-        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let emptyChecklistDraft = note == nil && initialBody == "- [ ] " && body == "- [ ]"
-        return !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!body.isEmpty && !emptyChecklistDraft)
-    }
-    private var p: NotesEditorPalette { NotesEditorPalette(dark: scheme == .dark) }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(note == nil ? (initialBody == "- [ ] " ? "New checklist" : "New note") : "Edit note")
-                        .font(.system(.largeTitle, design: .serif)).foregroundStyle(p.ink).accessibilityAddTraits(.isHeader)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Title").font(.subheadline.weight(.semibold)).foregroundStyle(p.secondary)
-                        TextField("Note title", text: $title)
-                            .font(.title3).foregroundStyle(p.ink).focused($focus, equals: .title)
-                            .accessibilityLabel("Note title").accessibilityIdentifier("note-title")
-                            .padding(14).background(p.surface, in: RoundedRectangle(cornerRadius: 14))
-                            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(p.border.opacity(0.7), lineWidth: 0.7))
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Body").font(.subheadline.weight(.semibold)).foregroundStyle(p.secondary)
-                        TextEditor(text: $text).font(.body).foregroundStyle(p.ink)
-                            .scrollContentBackground(.hidden).frame(minHeight: 200)
-                            .focused($focus, equals: .body).accessibilityLabel("Note body").accessibilityIdentifier("note-body")
-                            .padding(8).background(p.surface, in: RoundedRectangle(cornerRadius: 16))
-                            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(p.border.opacity(0.7), lineWidth: 0.7))
-                        Button {
-                            if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
-                            text += "- [ ] "; focus = .body
-                        } label: {
-                            Label("Add checklist item", systemImage: "checkmark.square").font(.subheadline.weight(.medium))
-                        }.foregroundStyle(p.accent).frame(minHeight: 44).accessibilityIdentifier("editor-add-checklist")
-                    }
-                    HStack {
-                        Label("Folder", systemImage: "folder").foregroundStyle(p.ink)
-                        Spacer()
-                        Picker("Folder", selection: $folderId) {
-                            Text("Unfiled").tag(String?.none)
-                            ForEach(folders) { folder in Text(folder.name).tag(Optional(folder.id)) }
-                        }.pickerStyle(.menu).tint(p.accent).accessibilityIdentifier("editor-folder")
-                    }.padding(12).background(p.surface, in: RoundedRectangle(cornerRadius: 14))
-                    if note != nil {
-                        Button(role: .destructive) { focus=nil; confirmation = .delete } label: {
-                            Label("Delete note", systemImage: "trash").foregroundStyle(p.danger)
-                        }.frame(minHeight: 44)
-                    }
-                }.padding(22)
-            }
-            .background(p.background.ignoresSafeArea())
-            .navigationTitle("Grapsee Notes").navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(p.background, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        focus=nil
-                        if changed { confirmation = .discard } else { dismiss() }
-                    }.foregroundStyle(p.secondary).disabled(finishing).accessibilityIdentifier("editor-cancel")
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { focus=nil; finish { try save(note?.id, title, text, folderId) } }
-                        .foregroundStyle(p.accent).disabled(!valid || !changed || finishing).accessibilityIdentifier("editor-save")
-                }
-            }
-            .accessibilityHidden(confirmation != nil)
-            .overlay {
-                switch confirmation {
-                case .discard:
-                    NotesDecisionCard(title: "Discard changes?", message: "Your unsaved changes will be lost.", confirm: "Discard changes", cancel: "Keep editing", destructive: true,
-                        action: { dismiss() }, dismiss: { confirmation=nil })
-                case .delete:
-                    NotesDecisionCard(title: "Delete this note?", message: "The note and its app-private attachment copies will be permanently removed.", confirm: "Delete note", cancel: "Keep editing", destructive: true,
-                        action: { if let note { finish { try delete(note.id) } } }, dismiss: { confirmation=nil })
-                case .error:
-                    NotesDecisionCard(title: "Couldn’t update notes", message: "Your draft is still here. Reload before retrying. If the original changed, save the text as a separate note rather than replacing it.", confirm: "Reload notebook", cancel: "Keep editing",
-                        alternative: note != nil && valid ? "Save text as new note" : nil,
-                        alternativeAction: { finish { reload(); try save(nil, title, text, folderId) } },
-                        action: { reload(); confirmation=nil }, dismiss: { confirmation=nil })
-                case nil: EmptyView()
-                }
-            }
-        }
-        .interactiveDismissDisabled(changed || confirmation != nil || finishing)
-    }
-
-    private func finish(_ action: () throws -> Void) {
-        guard !finishing else { return }
-        finishing = true
-        do { try action(); confirmation=nil; dismiss() }
-        catch { finishing=false; confirmation = .error }
     }
 }

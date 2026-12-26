@@ -45,17 +45,45 @@ class ExpandedNotesJourneyTest {
     /** Compare native bounds on the actual 934×1684 reference viewport.
      * Audit fixed controls; never compare record-count-dependent rows to fake data. */
     private fun referenceGeometry(page:String):String {
-        val root=screen.onRoot().fetchSemanticsNode().boundsInRoot
-        val scale=934f/root.width
-        val normalizedHeight=root.height*scale
-        val out=mutableListOf<String>()
+        // Native More after recreation physically starts at y173, but its
+        // Compose root started at y95. Measure whole display window bounds.
+        val display=android.util.DisplayMetrics()
+        val origin=IntArray(2)
+        screen.activityRule.scenario.onActivity { activity ->
+            @Suppress("DEPRECATION")
+            activity.windowManager.defaultDisplay.getRealMetrics(display)
+            activity.window.decorView.getLocationOnScreen(origin)
+        }
+        check(display.widthPixels>0&&display.heightPixels>0)
+        val scale=934f/display.widthPixels
+        val normalizedHeight=display.heightPixels*scale
+        val out=mutableListOf("display=${display.widthPixels}x${display.heightPixels} origin=${origin.joinToString(",")}")
         fun rect(tag:String):androidx.compose.ui.geometry.Rect {
             val node=screen.onNodeWithTag(tag)
             node.assertIsDisplayed()
-            val r=node.fetchSemanticsNode().boundsInRoot
-            val normalized=androidx.compose.ui.geometry.Rect(r.left*scale,r.top*scale,r.right*scale,r.bottom*scale)
-            out.add("$tag=$normalized")
+            val semantic=node.fetchSemanticsNode()
+            val r=semantic.boundsInWindow
+            val normalized=androidx.compose.ui.geometry.Rect((r.left+origin[0])*scale,(r.top+origin[1])*scale,(r.right+origin[0])*scale,(r.bottom+origin[1])*scale)
+            out.add("$tag=$normalized (root=${semantic.boundsInRoot})")
             return normalized
+        }
+        if(page=="editor"||page=="checklist") {
+            val title=rect("editor-title")
+            val save=rect("editor-save")
+            check(title.top in 150f..330f && title.left in 30f..125f){"$page title registration: $title"}
+            if(page=="editor"){
+                val bold=rect("editor-format-bold");val media=rect("editor-attach")
+                rect("editor-body");rect("editor-save-draft")
+                check(bold.top in 350f..520f && media.top>normalizedHeight-460f)
+                check(save.top>normalizedHeight-250f && save.bottom<=normalizedHeight)
+            } else {
+                check(save.top<220f && save.right<=934f)
+                if(screen.onAllNodesWithTag("checklist-intro").fetchSemanticsNodes().isNotEmpty())rect("checklist-intro")
+                rect("checklist-add")
+                val format=rect("editor-format-bold")
+                check(format.top>normalizedHeight-300f)
+            }
+            return out.joinToString("\n")
         }
         // Header, form bounds, fixed rail, and all five filter chips must be
         // present and fit the viewport. Permit OS status area/font raster differences.
@@ -106,7 +134,7 @@ class ExpandedNotesJourneyTest {
         return out.joinToString("\n")
     }
     private fun capture(name:String,vararg distinctive:String,prefix:String="notes-expanded") {
-        waitTag(pagePrefix+name)
+        waitTag(when(name){"editor"->"note-editor";"checklist"->"checklist-editor";else->pagePrefix+name})
         // Keep actual route evidence even if a geometry assertion fails. The
         // assertion still fails the test after saving the unedited frame.
         val geometry=runCatching { referenceGeometry(name) }
@@ -174,19 +202,22 @@ class ExpandedNotesJourneyTest {
             ready
         }
     }
-    private fun fillEditor(title:String,body:String) {
-        screen.waitUntil(15_000){screen.onAllNodesWithText("Title").fetchSemanticsNodes().isNotEmpty()}
-        screen.onNodeWithText("Title").performTextInput(title)
-        screen.onNodeWithText("Body").performTextInput(body)
-        screen.onNodeWithText("Save").performScrollTo().performClick()
-        awaitPersisted {it.notes.any {n->n.title==title && n.body==body}}
+    private fun fillEditor(title:String,body:String,art:Int?=null) {
+        screen.waitUntil(15_000){screen.onAllNodesWithTag("editor-title").fetchSemanticsNodes().isNotEmpty()}
+        screen.onNodeWithTag("editor-title").performTextInput(title)
+        screen.onNodeWithTag("editor-body").performTextInput(body)
+        if(art!=null){
+            tap("editor-more");tap("editor-art");tap("editor-art-"+art)
+        }
+        tap("editor-save")
+        awaitPersisted {it.notes.any {n->n.title==title && n.body==body && (art==null||n.artIndex==art)}}
     }
-    private fun addNote(title:String,body:String) {
+    private fun addNote(title:String,body:String,art:Int?=null) {
         screen.waitUntil(20_000) {
             screen.onAllNodes(hasContentDescription("New Note") and hasClickAction() and isEnabled()).fetchSemanticsNodes().size==1
         }
         screen.onNodeWithContentDescription("New Note").performClick()
-        fillEditor(title,body)
+        fillEditor(title,body,art)
     }
     private fun createTag(name:String,color:Int) {
         tap("add-tag")
@@ -269,7 +300,7 @@ class ExpandedNotesJourneyTest {
         tap("save-note-tags")
         awaitPersisted {snap->snap.notes.any {n->n.title==title && snap.tags.filter {t->t.name=="Research"||t.name=="Study"}.all {t->t.id in n.tags}}}
         tap("tab-tags")
-        tap("add-collection")
+        tap("manage-collections");tap("add-collection")
         text("collection-name","Research Desk")
         tap("collection-tag-Research");tap("collection-tag-Study")
         tap("collection-require-all")
@@ -321,12 +352,133 @@ class ExpandedNotesJourneyTest {
             snap.collections.none{study in it.tagIds} && snap.notes.any{it.title==title}}
     }
 
+    private fun awaitDraft(check:(Draft)->Boolean) {
+        screen.waitUntil(15_000) {
+            var ready=false
+            screen.activityRule.scenario.onActivity { activity->
+                val model=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                ready=!model.busy&&model.draft?.let(check)==true
+            }
+            ready
+        }
+    }
+    private fun dismissNativeKeyboardIfShown(){
+        var visible=false
+        screen.activityRule.scenario.onActivity { activity ->
+            if(android.os.Build.VERSION.SDK_INT>=30)visible=activity.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())==true
+        }
+        if(visible){
+            // Real system Back while IME is shown; not an app-level BackHandler call.
+            val ui=InstrumentationRegistry.getInstrumentation().uiAutomation
+            ui.executeShellCommand("input keyevent 4").close()
+            screen.waitUntil(5_000){
+                var hidden=false
+                screen.activityRule.scenario.onActivity { activity ->
+                    hidden=android.os.Build.VERSION.SDK_INT<30||activity.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())!=true
+                };hidden
+            }
+        }
+    }
+    private fun taskIndex(task:String):Int {
+        var index=-1
+        screen.activityRule.scenario.onActivity { activity->
+            val model=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+            index=model.draft?.body?.split('\n')?.indexOfFirst{it.contains(task)}?:-1
+        }
+        check(index>=0) {"Missing actual task "+task}
+        return index
+    }
     /** CI invokes this method once per route on a fresh disposable notebook.
      * A failure on one route cannot prevent the other reference entry captures. */
     @Test fun independentReferenceEntry() {
         val route=InstrumentationRegistry.getArguments().getString("notesRoute") ?: "search"
         val fixture="Reference entry note"
         when(route) {
+            "editor" -> {
+                screen.onNodeWithContentDescription("New Note").performTouchInput {click()}
+                waitTag("note-editor")
+                capture(route,"Grapsee Notes","Title","Save Draft","Checklist","Attach","Image","Scan","Voice",prefix="notes-entry")
+                text("editor-title","Durable editor audit")
+                text("editor-body","Write selected text")
+                screen.onNodeWithTag("editor-body").performTextInputSelection(androidx.compose.ui.text.TextRange(6,14))
+                tap("editor-format-bold")
+                awaitDraft {it.body=="Write **selected** text"}
+                tap("editor-undo");awaitDraft {it.body=="Write selected text"}
+                tap("editor-redo");awaitDraft {it.body=="Write **selected** text"}
+                tap("editor-favorite");awaitDraft {it.favorite}
+                tap("editor-save-draft")
+                screen.waitUntil(15_000){screen.onAllNodesWithTag("note-editor").fetchSemanticsNodes().isEmpty()}
+                awaitPersisted {snap->snap.notes.none{it.title=="Durable editor audit"}}
+                screen.activityRule.scenario.recreate()
+                screen.waitUntil(15_000){
+                    screen.onAllNodesWithTag("editor-resume-draft").fetchSemanticsNodes().isNotEmpty() ||
+                    screen.onAllNodesWithContentDescription("New Note").fetchSemanticsNodes().isNotEmpty()
+                }
+                if(screen.onAllNodesWithTag("editor-resume-draft").fetchSemanticsNodes().isEmpty()){
+                    screen.onNodeWithContentDescription("New Note").performTouchInput {click()}
+                }
+                tap("editor-resume-draft")
+                waitTag("note-editor")
+                awaitDraft {it.title=="Durable editor audit"&&it.body=="Write **selected** text"&&it.favorite}
+                tap("editor-save")
+                awaitPersisted {snap->snap.notes.count{it.title=="Durable editor audit"&&it.body=="Write **selected** text"&&it.favorite}==1}
+                tapText("Durable editor audit");tap("detail-edit")
+                waitTag("note-editor")
+                screen.onNodeWithTag("editor-title").assertTextContains("Durable editor audit")
+                awaitDraft {it.body=="Write **selected** text"&&it.favorite}
+                tap("editor-back")
+                waitTag("expanded-detail")
+            }
+            "checklist" -> {
+                val instr=InstrumentationRegistry.getInstrumentation()
+                val dark=(instr.targetContext.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES
+                if(!dark){
+                    tap("tab-tags");createTag("Planning",0);tap("tab-notes")
+                }
+                tap("home-checklist");waitTag("checklist-editor")
+                val title=if(dark)"Reading & Study Plan" else "Project Planning"
+                val tasks=if(dark)listOf("Read Chapter 4: Language and Meaning","Take notes and highlight key ideas","Review new vocabulary (20 words)","Complete the practice exercises","Summarise the chapter in my own words","Add important points to the main notes")
+                    else listOf("Finalize the app design","Implement the note editor","Integrate cloud sync","Prepare the test build","Review and fix feedback","Publish the release")
+                text("editor-title",title)
+                if(!dark){
+                    tap("editor-more");tap("editor-folder");tap("editor-folder-work")
+                    tap("editor-more");tap("editor-tags")
+                    val tag=Notebook(instr.targetContext.filesDir.toPath().resolve("notes-v1.json")).snapshot().tags.single{it.name=="Planning"}
+                    tap("editor-tag-"+tag.id)
+                    screen.onNodeWithText("Done").performTouchInput {click()}
+                    text("checklist-intro","Key tasks for the next release.")
+                }
+                for(task in tasks){
+                    text("checklist-new-task",task);tap("checklist-add")
+                    awaitDraft {it.body.contains(task)}
+                }
+                val checked=if(dark)tasks[1] else tasks[0]
+                val i=taskIndex(checked)
+                tap("checklist-toggle-"+i)
+                awaitDraft {it.body.lines().any{line->line.contains(checked)&&line.contains("[x]",true)}}
+                dismissNativeKeyboardIfShown()
+                waitTag("checklist-editor")
+                capture(route,"Checklist",title,tasks.first(),tasks.last(),prefix="notes-entry")
+                // Both the visible drag handle and accessible move action share
+                // the same canonical task-order mutation. Check saved order.
+                val moved=tasks.last()
+                tap("checklist-reorder-"+taskIndex(moved));tap("checklist-move-up")
+                awaitDraft {it.body.indexOf(moved)<it.body.indexOf(tasks[tasks.size-2])}
+                val grip=screen.onNodeWithTag("checklist-reorder-"+taskIndex(moved))
+                grip.performTouchInput {
+                    down(center);advanceEventTime(700)
+                    moveBy(androidx.compose.ui.geometry.Offset(0f,-20f));advanceEventTime(120)
+                    moveBy(androidx.compose.ui.geometry.Offset(0f,-115f));up()
+                }
+                awaitDraft {it.body.indexOf(moved)<it.body.indexOf(tasks[tasks.size-3])}
+                tap("editor-save")
+                awaitPersisted {snap->snap.notes.any{n->n.title==title&&n.checklist&&n.body.indexOf(moved)<n.body.indexOf(tasks[tasks.size-2])&&n.body.lines().any{line->line.contains(checked)&&line.contains("[x]",true)}}}
+                tapText(title);tap("detail-edit")
+                waitTag("checklist-editor")
+                awaitDraft {it.checklist&&it.body.lines().any{line->line.contains(checked)&&line.contains("[x]",true)}}
+                screen.onNodeWithTag("checklist-toggle-"+taskIndex(checked)).assertIsSelected()
+                tap("editor-back")
+            }
             "create-folder" -> {
                 tap("tab-folders")
                 screen.onNodeWithContentDescription("Create folder").performTouchInput {click()}
@@ -335,9 +487,9 @@ class ExpandedNotesJourneyTest {
             "search" -> {
                 // Populate the real three-card reference layout through the
                 // normal editor and record all four actual history searches.
-                addNote("Ideas & Experiments","A space for raw ideas and early concepts.")
-                addNote("Meeting Notes","Key takeaways and action items.")
-                addNote("Product Roadmap","Next milestones, priorities and key tasks.")
+                addNote("Ideas & Experiments","A space for raw ideas and early concepts.",8)
+                addNote("Meeting Notes","Key takeaways and action items.",1)
+                addNote("Product Roadmap","Next milestones, priorities and key tasks.",0)
                 screen.onNodeWithContentDescription("Search notes").performTouchInput {click()}
                 waitTag("search-input")
                 for(term in listOf("project","ideas","meeting","roadmap")) {
@@ -362,7 +514,11 @@ class ExpandedNotesJourneyTest {
             }
             "tags" -> {
                 tap("tab-tags")
-                for((index,name) in listOf("Work","Study","Project","Idea","Research","Meeting","Personal").withIndex())createTag(name,index)
+                for((name,color) in listOf("Work" to 0,"Study" to 2,"Project" to 3,"Idea" to 4,"Research" to 5,"Meeting" to 2,"Personal" to 1))createTag(name,color)
+                val app=InstrumentationRegistry.getInstrumentation().targetContext
+                val work=Notebook(app.filesDir.toPath().resolve("notes-v1.json")).snapshot().tags.single{it.name=="Work"}
+                tap("tag-chip-"+work.id);waitTag("expanded-collection");tap("expanded-back");waitTag("expanded-tags")
+                screen.onNodeWithTag("tag-chip-"+work.id).assertIsSelected()
                 capture(route,"Tags & Smart Collections","My Tags","Research","Personal","Today","Favorites",prefix="notes-entry")
             }
             "collection" -> {
@@ -370,20 +526,20 @@ class ExpandedNotesJourneyTest {
                 // rule, with notes created through the collection's own Plus.
                 tap("tab-tags")
                 createTag("Research",0);createTag("Reference",1)
-                tap("add-collection")
+                tap("manage-collections");tap("add-collection")
                 text("collection-name","Research Desk")
                 text("collection-description","A focused collection for your research notes, references and materials.")
                 tap("collection-tag-Research");tap("collection-tag-Reference")
                 tap("save-collection")
                 awaitPersisted {it.collections.any {c->c.name=="Research Desk"&&c.tagIds.size==2&&!c.requireAll}}
                 tapText("Research Desk")
-                for((name,body) in listOf(
-                    "Evaluation Plan" to "Metrics, test sets and comparison results.",
-                    "Dataset & Sources" to "Curated list of datasets, dictionaries and open resources.",
-                    "Bengali Morphology Notes" to "Morphological patterns, inflections and examples.",
-                    "Translation Engine Research" to "Notes on rule-based approaches, resources and evaluation methods."
+                for((name,body,art) in listOf(
+                    Triple("Evaluation Plan","Metrics, test sets and comparison results.",3),
+                    Triple("Dataset & Sources","Curated list of datasets, dictionaries and open resources.",2),
+                    Triple("Bengali Morphology Notes","Morphological patterns, inflections and examples.",1),
+                    Triple("Translation Engine Research","Notes on rule-based approaches, resources and evaluation methods.",0)
                 )) {
-                    tap("collection-add-note");fillEditor(name,body)
+                    tap("collection-add-note");fillEditor(name,body,art)
                     awaitPersisted {snap->collectionNotes(snap,snap.collections.single{it.name=="Research Desk"}.id).any{it.title==name}}
                 }
                 capture(route,"Research Desk","Matching Rules","Notes in this Collection","Translation Engine Research","Bengali Morphology Notes","Dataset & Sources","Evaluation Plan",prefix="notes-entry")
@@ -396,8 +552,10 @@ class ExpandedNotesJourneyTest {
                     Triple("Learning Plan","Study goals, practice schedule and progress notes.",true),
                     Triple("Research References","Collected sources, papers and key readings.",true),
                     Triple("Product Roadmap","Next milestones, priorities and key tasks.",true))
-                for((name,body,pin) in marks){
-                    addNote(name,body);tapText(name)
+                val fixtureArt=listOf(9,6,5,4,2,0)
+                for((index,mark) in marks.withIndex()){
+                    val (name,body,pin)=mark
+                    addNote(name,body,fixtureArt[index]);tapText(name)
                     awaitPersisted {it.notes.any{n->n.title==name&&(n.viewed?:0L)>0L}}
                     if(pin){tap("detail-options");tap("detail-pin")}else tap("detail-favorite")
                     awaitPersisted {it.notes.any{n->n.title==name&&(if(pin)n.pinned else n.favorite)}}
@@ -490,12 +648,11 @@ class ExpandedNotesJourneyTest {
                 awaitPersisted {snap->snap.notes.any{n->n.title=="Personal route note"&&n.folderId=="personal"}}
                 tap("tab-notes")
                 tap("home-checklist")
-                screen.waitUntil(10_000){screen.onAllNodesWithText("Body").fetchSemanticsNodes().isNotEmpty()}
-                screen.onNodeWithText("- [ ] ").assertExists()
-                screen.onNodeWithText("Title").performTextInput("Checklist route note")
-                screen.onNodeWithText("Body").performTextReplacement("- [ ] Real checklist task")
-                screen.onNodeWithText("Save").performScrollTo().performClick()
-                awaitPersisted {it.notes.any{n->n.title=="Checklist route note"&&n.body=="- [ ] Real checklist task"}}
+                waitTag("checklist-editor")
+                text("editor-title","Checklist route note")
+                text("checklist-new-task","Real checklist task");tap("checklist-add")
+                tap("editor-save")
+                awaitPersisted {it.notes.any{n->n.title=="Checklist route note"&&n.checklist&&n.body.contains("- [ ] Real checklist task")}}
             }
             else -> error("Unknown independently requested test route $route")
         }
@@ -549,11 +706,13 @@ class ExpandedNotesJourneyTest {
             requireNotNull(resolver.openOutputStream(media)).use {it.write(contents.toByteArray())}
             resolver.update(media,android.content.ContentValues().apply {put(android.provider.MediaStore.MediaColumns.IS_PENDING,0)},null,null)
             val noteTitle="Attachment audit"
-            addNote(noteTitle,"Actual file picker and unlink audit")
-            tapText(noteTitle)
-            waitTag("expanded-detail")
-            awaitPersisted {it.notes.any {n->n.title==noteTitle&&(n.viewed?:0L)>0L}}
-            tap("detail-add-attachment")
+            screen.onNodeWithContentDescription("New Note").performTouchInput {click()}
+            waitTag("note-editor")
+            text("editor-title",noteTitle)
+            text("editor-body","Actual draft file picker and unlink audit")
+            // The actual new editor stages the chosen file before committing
+            // any note. Creating a fake note just to attach is not necessary.
+            tap("editor-attach")
             val ui=instr.uiAutomation
             fun clickLabel(match:(String)->Boolean):Boolean {
                 val root=ui.rootInActiveWindow ?: return false
@@ -586,7 +745,11 @@ class ExpandedNotesJourneyTest {
                 }
             }
             check(selected) {"Actual Android Files picker did not expose the test document"}
+            awaitDraft {it.attachments.any{a->a.name==fileName}}
+            awaitPersisted {it.notes.none{n->n.title==noteTitle}}
+            tap("editor-save")
             awaitPersisted {it.notes.any{n->n.title==noteTitle&&n.attachments.any{a->a.name==fileName}}}
+            tapText(noteTitle);waitTag("expanded-detail")
             val snap=Notebook(instr.targetContext.filesDir.toPath().resolve("notes-v1.json")).snapshot()
             val attachment=snap.notes.single{it.title==noteTitle}.attachments.single{it.name==fileName}
             // Verify the actual persisted document grant leads to the exact selected bytes.

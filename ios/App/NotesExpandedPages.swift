@@ -89,6 +89,7 @@ struct ExpandedNotesPage: View {
     private enum CreateField: Hashable {case name, description}
     @FocusState private var createField: CreateField?
     @State private var category = 0
+    @State private var selectedBrowseTagID:String?
     @State private var pendingFavoriteContext: String? = nil
     @State private var order = 0
     @State private var grid = false
@@ -247,6 +248,12 @@ struct ExpandedNotesPage: View {
             .overlay(RoundedRectangle(cornerRadius: radius).stroke(gold.opacity(selected ? 1 : 0.38), lineWidth: selected ? 1.5 : 0.8))
             .shadow(color: (dark ? .black : rgb(0xb5a58c)).opacity(0.14), radius: 3, y: 2)
     }
+    private func cardPlate(_ radius:CGFloat)->some View {
+        RoundedRectangle(cornerRadius:radius)
+            .fill(LinearGradient(colors:dark ? [rgb(0x16222c),rgb(0x0d1821)] : [rgb(0xfff8ee),rgb(0xf8ede1)],startPoint:.topLeading,endPoint:.bottomTrailing))
+            .overlay(RoundedRectangle(cornerRadius:radius).stroke(dark ? rgb(0x80796a).opacity(0.58) : Color.white.opacity(0.96),lineWidth:0.9))
+            .shadow(color:(dark ? .black : rgb(0xa88d6c)).opacity(0.18),radius:3,y:2)
+    }
     private func symbol(_ name: String, _ u: CGFloat, _ size: CGFloat = 31) -> some View {
         Image(systemName:name).font(.system(size:max(12,size*u), weight:.regular))
     }
@@ -352,7 +359,7 @@ struct ExpandedNotesPage: View {
         do { try work() } catch { self.error = error.localizedDescription; if sheet != nil {sheetError=error.localizedDescription} else {DispatchQueue.main.async {showError=true}} }
     }
     private func illustration(_ index: Int, _ u: CGFloat,wide:Bool=false) -> some View {
-        Image(prefix + "expand_thumb_" + String(index % 8)).resizable().scaledToFill()
+        Image(prefix + "expand_thumb_" + String((0..<10).contains(index) ? index : 0)).resizable().scaledToFill()
             .frame(width:(ampleText ? 128 : wide ? 204 : 176)*u,height:(wide ? 118 : 104)*u).clipShape(RoundedRectangle(cornerRadius:18*u))
             .overlay(RoundedRectangle(cornerRadius:18*u).stroke(gold.opacity(0.24),lineWidth:0.6)).accessibilityHidden(true)
     }
@@ -369,11 +376,7 @@ struct ExpandedNotesPage: View {
             return lhs.id.uuidString < rhs.id.uuidString
         }
     }
-    private func noteArtIndex(_ note: Note) -> Int {
-        // Stable across list/grid, sorting and relaunch. Never use Swift's
-        // randomized Hashable seed or the current row index.
-        note.id.uuidString.lowercased().utf8.reduce(0) { ($0 * 31 + Int($1)) % 8 }
-    }
+    private func noteArtIndex(_ note: Note) -> Int { note.resolvedArtworkIndex }
     private func noteExcerpt(_ body: String) -> String {
         body.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -387,32 +390,37 @@ struct ExpandedNotesPage: View {
     }
     private func noteCard(_ note:Note,_ u:CGFloat,_ index:Int,context:String?=nil) -> some View {
         let pinControl=context=="pinned" || (context==nil && note.pinned)
+        let collectionPage:Bool = { if case .collection=destination {return true};return false }()
         return HStack(alignment:.top,spacing:14*u) {
             Button { if case .search=destination,!query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {run {try onRememberSearch(query)}}; onNavigate(.detail(note.id)) } label: {
                 HStack(spacing:14*u) {
                     illustration(noteArtIndex(note),u,wide:context != nil)
                     VStack(alignment:.leading,spacing:5*u) {
-                        text(note.displayTitle,29,u,serif:true,bold:true).lineLimit(ampleText ? 3:1)
-                        text(noteExcerpt(note.body),21,u).foregroundColor(muted).lineLimit(ampleText ? 4:2)
-                        if !note.tags.isEmpty { HStack(spacing:5*u){
+                        text(note.displayTitle,29,u,serif:true,bold:true).foregroundColor(dark ? rgb(0xffeed3):rgb(0x11181c)).lineLimit(ampleText ? 3:1)
+                        text(noteExcerpt(note.body),21,u).foregroundColor(dark ? rgb(0xe8e1d6):rgb(0x262a28)).lineLimit(ampleText ? 4:2)
+                        if !collectionPage && !note.tags.isEmpty { HStack(spacing:5*u){
                             ForEach(book.tags.filter{note.tags.contains($0.id)}.prefix(2)){tag in text(tag.name,18,u).lineLimit(1).padding(.horizontal,8*u).background(Capsule().fill(gold.opacity(0.15)))}
                             if note.tags.count>2 {text("+"+String(note.tags.count-2),18,u).foregroundColor(gold)}
                         } }
-                        HStack(spacing:6*u){symbol("doc.text",u,19);text(noteDate(note.updatedAt),20,u).lineLimit(1).minimumScaleFactor(0.8)}.foregroundColor(muted)
+                        HStack(spacing:6*u){
+                            symbol("doc.text",u,19)
+                            text((destination == .search ? "Notes · " : "")+noteDate(note.updatedAt),20,u).lineLimit(1).minimumScaleFactor(0.8)
+                            if collectionPage {ForEach(book.tags.filter{note.tags.contains($0.id)}.prefix(2)){tag in text(tag.name,18,u).lineLimit(1).padding(.horizontal,6*u).background(Capsule().fill(gold.opacity(0.15)))}}
+                        }.foregroundColor(muted)
                     }.frame(maxWidth:.infinity,alignment:.leading)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("expanded-note-"+note.id.uuidString)
             HStack(spacing:14*u) {
-                Button { run { if pinControl { try onMetadata(note.id,!note.pinned,nil,nil,nil) } else { try onMetadata(note.id,nil,!note.favorite,nil,nil) } } } label: {symbol(pinControl ? (note.pinned ? "pin.fill" : "pin") : note.favorite ? "star.fill" : "star",u,28).foregroundColor(gold)}.accessibilityLabel(pinControl ? (note.pinned ? "Unpin" : "Pin") : note.favorite ? "Remove favorite" : "Favorite")
+                if !collectionPage {Button { run { if pinControl { try onMetadata(note.id,!note.pinned,nil,nil,nil) } else { try onMetadata(note.id,nil,!note.favorite,nil,nil) } } } label: {symbol(pinControl ? (note.pinned ? "pin.fill" : "pin") : note.favorite ? "star.fill" : "star",u,28).foregroundColor(gold)}.accessibilityLabel(pinControl ? (note.pinned ? "Unpin" : "Pin") : note.favorite ? "Remove favorite" : "Favorite")}
                 Menu {
                     Button(note.favorite ? "Remove favorite" : "Favorite") { run { try onMetadata(note.id,nil,!note.favorite,nil,nil) } }
                     Button(note.pinned ? "Unpin" : "Pin") {run{try onMetadata(note.id,!note.pinned,nil,nil,nil)}}
                     Button(note.archived ? "Restore" : "Archive") { run { try onMetadata(note.id,nil,nil,!note.archived,nil) } }
                     Button("Edit") { onOpen(note) }
                     Button("Tags") { tagNote=note.id; chosenTags=Set(note.tags); sheet="noteTags" }
-                } label: { symbol("ellipsis",u,27).frame(minWidth:35*u,minHeight:42*u).contentShape(Rectangle()) }
+                } label: { symbol("ellipsis",u,27).frame(minWidth:35*u,minHeight:42*u).contentShape(Rectangle()) }.accessibilityIdentifier("note-options-"+note.id.uuidString)
             }.buttonStyle(.plain).padding(.top,5*u)
-        }.padding(13*u).background(plate(23*u))
+        }.padding(13*u).background(cardPlate(23*u))
     }
     private func createFolder(_ u: CGFloat) -> some View {
         VStack(alignment:.leading,spacing:13*u) {
@@ -454,12 +462,12 @@ struct ExpandedNotesPage: View {
             ZStack(alignment:.topLeading) {
                 TextEditor(text:$description).focused($createField,equals:.description)
                     .font(.system(size:max(12,23*u)*typeMultiplier)).scrollContentBackground(.hidden)
-                    .padding(.horizontal,9*u).padding(.top,4*u).padding(.bottom,30*u)
+                    .padding(.leading,9*u).padding(.trailing,86*u).padding(.top,4*u).padding(.bottom,30*u)
                     .frame(height:ampleText ? max(100,102*u):102*u)
                     .accessibilityIdentifier("create-folder-description")
                 if description.isEmpty {
                     text("Add a short description for this folder…",24,u,serif:true)
-                        .foregroundColor(muted).padding(.leading,23*u).padding(.top,13*u)
+                        .foregroundColor(muted).padding(.leading,23*u).padding(.trailing,86*u).padding(.top,13*u)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
                 VStack {
@@ -469,8 +477,10 @@ struct ExpandedNotesPage: View {
                         Spacer()
                         text(String(description.utf16.count)+" / 160",20,u).foregroundColor(muted)
                     }
-                }.padding(.horizontal,18*u).padding(.bottom,6*u)
-            }.frame(height:ampleText ? max(100,102*u):102*u).background(plate(15*u)).padding(.leading,ampleText ? 20*u:73*u).padding(.trailing,18*u)
+                }.padding(.leading,18*u).padding(.trailing,86*u).padding(.bottom,6*u)
+            }.frame(height:ampleText ? max(100,102*u):102*u).background(alignment:.bottomTrailing){
+                Image(prefix+"expand_description_sprig").resizable().scaledToFit().frame(width:76*u,height:83*u).padding(.trailing,4*u).padding(.bottom,4*u).allowsHitTesting(false).accessibilityHidden(true)
+            }.background(plate(15*u)).padding(.leading,ampleText ? 20*u:73*u).padding(.trailing,18*u)
             section("Cover Artwork (Optional)","photo",u)
             if ampleText {ScrollView(.horizontal,showsIndicators:false){coverChoices(u)}}
             else {coverChoices(u).padding(.leading,59*u).padding(.trailing,18*u)}
@@ -596,13 +606,16 @@ struct ExpandedNotesPage: View {
         }
     }
     private func tagPill(_ tag:NoteTag,_ index:Int,_ u:CGFloat)->some View {
-        return Button {onNavigate(.collection("tag:"+tag.id))} label: {
+        return Button {selectedBrowseTagID=tag.id;onNavigate(.collection("tag:"+tag.id))} label: {
             HStack(spacing:7*u){symbol("tag",u,24); text(tag.name,24,u).lineLimit(1).minimumScaleFactor(0.65)}
                 .frame(maxWidth:.infinity).frame(height:65*u)
-                .foregroundColor(dark ? rgb(0xffedd4) : ink)
-                .background(Capsule().fill(rgb(tagPalette[min(max(tag.color,0),tagPalette.count-1)]).opacity(dark ? 0.6 : 0.35)))
+                .foregroundColor(selectedBrowseTagID==tag.id ? rgb(0xfff0ce) : dark ? rgb(0xffedd4) : ink)
+                .background {
+                    if selectedBrowseTagID==tag.id {ExpandedFinish(asset:prefix+"folder_finishes",rect:CGRect(x:200,y:142,width:216,height:76))}
+                    else {Capsule().fill(rgb(tagPalette[min(max(tag.color,0),tagPalette.count-1)]).opacity(dark ? 0.6 : 0.35))}
+                }
                 .overlay(Capsule().stroke(gold.opacity(0.25),lineWidth:0.8))
-        }.buttonStyle(.plain)
+        }.buttonStyle(.plain).accessibilityIdentifier("browse-tag-"+tag.id).accessibilityAddTraits(selectedBrowseTagID==tag.id ? .isSelected:[])
     }
     private func collectionDescription(_ id:String)->String {
         switch id {case "today":return "Notes created or edited today";case "favorites":return "Your pinned and starred notes";case "recent":return "Recently viewed and updated notes";case "archived":return "Your archived notes and collections";default:return "Notes matching this collection"}
@@ -868,18 +881,23 @@ struct ExpandedNotesPage: View {
         if let note=book.notes.first(where: {$0.id==id}) {
             VStack(alignment:.leading,spacing:22*u) {
                 detailHeader(note,u)
-                HStack(spacing:8*u) {
+                let actualTags=book.tags.filter{note.tags.contains($0.id)}
+                if actualTags.isEmpty {
+                    chip("Add Tag","tag",u){tagNote=note.id;chosenTags=Set(note.tags);sheet="noteTags"}.frame(width:145*u).accessibilityIdentifier("detail-tags")
+                } else {
                     ScrollView(.horizontal,showsIndicators:false) {
                         HStack(spacing:8*u) {
-                            ForEach(book.tags.filter{note.tags.contains($0.id)}) {tag in
-                                Button {onNavigate(.collection("tag:"+tag.id))} label:{
-                                    text(tag.name,24,u).lineLimit(1).padding(.horizontal,17*u).frame(height:55*u)
+                            ForEach(Array(actualTags.enumerated()),id:\.element.id) {item in
+                                Button {
+                                    if item.offset==0 {tagNote=note.id;chosenTags=Set(note.tags);sheet="noteTags"}
+                                    else {onNavigate(.collection("tag:"+item.element.id))}
+                                } label:{
+                                    text(item.element.name,24,u).lineLimit(1).padding(.horizontal,17*u).frame(height:55*u)
                                         .background {ExpandedFinish(asset:prefix+"folder_finishes",rect:CGRect(x:420,y:142,width:190,height:74))}
-                                }.buttonStyle(.plain).accessibilityLabel("Open tag "+tag.name)
+                                }.buttonStyle(.plain).accessibilityLabel(item.offset==0 ? "Manage tags" : "Open tag "+item.element.name).accessibilityIdentifier(item.offset==0 ? "detail-tags" : "detail-tag-"+item.element.id)
                             }
                         }
                     }
-                    chip("Tags","tag",u){tagNote=note.id;chosenTags=Set(note.tags);sheet="noteTags"}.frame(width:125*u).accessibilityIdentifier("detail-tags")
                 }
                 HStack {
                     HStack(spacing:8*u){symbol("doc.text",u,25);text(noteDate(note.updatedAt),22,u).lineLimit(1).minimumScaleFactor(0.8)}
@@ -899,7 +917,7 @@ struct ExpandedNotesPage: View {
                     }
                 }
                     if note.attachments.isEmpty {text("No attachments",23,u).foregroundColor(muted)}
-                }.padding(22*u).background(plate(28*u)).padding(.horizontal,ampleText ? 0:-22*u)
+                }.padding(22*u).background(cardPlate(28*u)).padding(.horizontal,ampleText ? 0:-22*u)
             }
         } else { header("Note not found","This note may have been removed.",u) }
     }

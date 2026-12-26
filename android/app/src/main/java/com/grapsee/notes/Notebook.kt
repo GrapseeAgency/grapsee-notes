@@ -18,9 +18,11 @@ import org.json.JSONObject
 
 data class Note(val id: String, val title: String, val body: String, val updated: Long, val folderId: String? = null,
     val pinned:Boolean=false, val favorite:Boolean=false, val archived:Boolean=false,
-    val tags:List<String> = emptyList(), val attachments:List<NoteAttachment> = emptyList(), val viewed:Long?=null) {
+    val tags:List<String> = emptyList(), val attachments:List<NoteAttachment> = emptyList(), val viewed:Long?=null,val artIndex:Int?=null,val created:Long=updated,val checklist:Boolean=false,val committedDraftId:String?=null) {
     val displayTitle get() = title.trim().ifEmpty { "Untitled note" }
 }
+/** Automatic preserves existing UUID-based thumbnails; explicit choices 0..9. */
+fun noteArtworkIndex(note:Note):Int=note.artIndex?:Math.floorMod(note.id.hashCode(),8)
 
 data class NoteFolder(val id: String, val name: String, val art: Int,
     val color:Int=0, val icon:Int=0, val description:String="", val cover:Int=-1)
@@ -96,7 +98,7 @@ private fun validCatalog(snapshot:NotebookSnapshot):Boolean {
     return snapshot.folders.all(::validFolder)&&snapshot.folders.map{it.id}.distinct().size==snapshot.folders.size&&snapshot.folders.map{key(it.name)}.distinct().size==snapshot.folders.size&&
         t.map{it.id}.distinct().size==t.size&&t.map{key(it.name)}.distinct().size==t.size&&t.all {it.id.isNotBlank()&&validName(it.name)&&it.color in 0..31}&&
         c.map{it.id}.distinct().size==c.size&&c.map{key(it.name)}.distinct().size==c.size&&c.all {it.id.isNotBlank()&&smartCollections.none {s->s.id==it.id}&&validName(it.name)&&it.description.length<=1000&&validTags(it.tagIds,t)}&&
-        snapshot.notes.all {validTags(it.tags,t)&&validAttachments(it.attachments)}&&
+        snapshot.notes.all {validTags(it.tags,t)&&validAttachments(it.attachments)&&(it.artIndex==null||it.artIndex in 0..9)}&&
         snapshot.recentSearches.size<=20&&snapshot.recentSearches.all {it.isNotBlank()&&it.length<=200}&&snapshot.recentSearches.map(::key).distinct().size==snapshot.recentSearches.size
 }
 val starterFolders = listOf("Personal", "Work", "Study", "Projects", "Ideas", "Reading")
@@ -156,13 +158,17 @@ class Notebook(
             val stamp = row.get("updatedAt")
             val time = when (stamp) { is Long -> stamp; is Int -> stamp.toLong(); else -> throw InvalidNotebook() }
             if (UUID.fromString(id).toString() != id || !seen.add(id) ||
-                (title.isBlank() && body.isBlank())) throw InvalidNotebook()
+                (title.isBlank() && body.isBlank() && (version!=3 || row.objects("attachments").isEmpty()))) throw InvalidNotebook()
             val folder = if (version == 1 || row.isNull("folderId")) null else
                 row.get("folderId") as? String ?: throw InvalidNotebook()
             if (folder != null && folders.none { it.id == folder }) throw InvalidNotebook()
             if(version==3) Note(id,title,body,time,folder,row.boolean("pinned"),row.boolean("favorite"),row.boolean("archived"),row.strings("tags"),
                 row.objects("attachments").map {a-> NoteAttachment(a.string("id"),a.string("name"),a.string("mime"),a.long("size"),a.string("uri")) },
-                if(row.isNull("viewedAt"))null else row.long("viewedAt"))
+                if(row.isNull("viewedAt"))null else row.long("viewedAt"),
+                if(row.isNull("artIndex"))null else row.integer("artIndex"),
+                if(row.isNull("createdAt"))time else row.long("createdAt"),
+                if(row.has("checklist"))row.boolean("checklist") else false,
+                if(row.isNull("committedDraftId"))null else row.string("committedDraftId"))
             else Note(id, title, body, time, folder)
         }
         val snapshot=if(version==3) NotebookSnapshot(notes,folders,
@@ -209,6 +215,25 @@ class Notebook(
         newPinned:Boolean=false,newAttachments:List<NoteAttachment> = emptyList()):NotebookSnapshot =
         mutate(expected){current->current.copy(notes=editedNotes(current,id,title,body,folderId,newTags,newFavorite,newArchived,newPinned,newAttachments))}
 
+    fun commitDraft(expected:NotebookSnapshot,draft:Draft,copyAsNew:Boolean=false):NotebookSnapshot=synchronized(writerLock) {
+        val current=readLocked()
+        if(current.notes.any{it.committedDraftId==draft.draftId})return@synchronized current
+        if(current!=expected)throw NotebookChanged()
+        require(draft.valid)
+        require(draft.folderId==null||current.folders.any{it.id==draft.folderId})
+        val original=if(copyAsNew)null else draft.original
+        if(original!=null&&current.notes.firstOrNull{it.id==original.id}?.let{it.copy(viewed=original.viewed)}!=original)throw NotebookChanged()
+        val target=original?.id?:draft.draftId
+        if(original==null&&current.notes.any{it.id==target})throw NotebookChanged()
+        val saved=Note(target,draft.title,draft.body,now(),draft.folderId,
+            pinned=draft.pinned,favorite=draft.favorite,archived=draft.original?.archived?:draft.newArchived,
+            tags=draft.tags.toList(),attachments=draft.attachments.toList(),viewed=if(original!=null)current.notes.firstOrNull{it.id==target}?.viewed else null,
+            artIndex=draft.artIndex,created=if(copyAsNew)now() else original?.created?:draft.created,checklist=draft.checklist,committedDraftId=draft.draftId)
+        val next=current.copy(notes=if(original==null)current.notes+saved else current.notes.map{if(it.id==target)saved else it})
+        require(validCatalog(next))
+        writeLocked(next)
+        next
+    }
     fun remove(expected: List<Note>, id: String): List<Note> = synchronized(writerLock) {
         val document = readLocked()
         val before = document.notes
@@ -302,7 +327,8 @@ class Notebook(
             array.put(JSONObject().put("id", n.id).put("title", n.title)
                 .put("body", n.body).put("updatedAt", n.updated).put("folderId", n.folderId ?: JSONObject.NULL)
                 .put("pinned",n.pinned).put("favorite",n.favorite).put("archived",n.archived)
-                .put("tags",JSONArray(n.tags)).put("attachments",attachments).put("viewedAt",n.viewed?:JSONObject.NULL))
+                .put("tags",JSONArray(n.tags)).put("attachments",attachments).put("viewedAt",n.viewed?:JSONObject.NULL).put("artIndex",n.artIndex?:JSONObject.NULL)
+                .put("createdAt",n.created).put("checklist",n.checklist).put("committedDraftId",n.committedDraftId?:JSONObject.NULL))
         }
         val folderRows = JSONArray()
         snapshot.folders.forEach { f -> folderRows.put(JSONObject().put("id", f.id).put("name", f.name).put("art", f.art)

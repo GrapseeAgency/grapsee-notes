@@ -1,0 +1,395 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import VisionKit
+import AVFoundation
+import QuickLook
+
+@MainActor
+private final class EditorVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
+    @Published private(set) var recording = false
+    @Published private(set) var preparing = false
+    private var recorder: AVAudioRecorder?
+    private var fileURL: URL?
+    private var token: UUID?
+    private var stopping = false
+    private var completion: ((Result<NoteAttachment, Error>) -> Void)?
+
+    func toggle(_ completion: @escaping (Result<NoteAttachment, Error>) -> Void) {
+        if recording {
+            guard !stopping else { return }
+            stopping = true; recorder?.stop()
+            return
+        }
+        guard token == nil else { return }
+        let id = UUID()
+        token = id; preparing=true; self.completion = completion
+        AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
+            DispatchQueue.main.async {
+                guard let self, self.token == id else { return }
+                guard granted else { self.finish(.failure(EditorMediaError.microphoneDenied)); return }
+                self.preparing=false;self.start()
+            }
+        }
+    }
+
+    private func start() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.record, mode: .default)
+            try session.setActive(true)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+            fileURL = url
+            let value = try AVAudioRecorder(url: url, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 22050,
+                AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 48000
+            ])
+            recorder = value; value.delegate = self
+            guard value.record(forDuration: 300) else { throw EditorMediaError.unavailable }
+            recording = true
+        } catch { finish(.failure(error)) }
+    }
+
+    nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+        let identity = ObjectIdentifier(recorder)
+        Task { @MainActor [weak self] in
+            guard let self, self.token != nil, let current=self.recorder, ObjectIdentifier(current)==identity else { return }
+            do {
+                guard flag, let fileURL = self.fileURL else { throw EditorMediaError.unavailable }
+                let bytes = try EditorMedia.readLocal(fileURL)
+                self.finish(.success(NoteAttachment(name: "Voice recording.m4a", data: bytes)))
+            } catch { self.finish(.failure(error)) }
+        }
+    }
+    nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
+        let identity=ObjectIdentifier(recorder)
+        Task { @MainActor [weak self] in
+            guard let self, self.token != nil, let current=self.recorder, ObjectIdentifier(current)==identity else { return }
+            self.finish(.failure(EditorMediaError.unavailable))
+        }
+    }
+    private func finish(_ result: Result<NoteAttachment, Error>) {
+        let callback = completion
+        cancel()
+        callback?(result)
+    }
+    func cancel() {
+        let ownedSession = recorder != nil || fileURL != nil
+        token = nil; completion = nil
+        recorder?.delegate = nil; recorder?.stop(); recorder = nil
+        if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
+        fileURL = nil; recording = false; preparing=false; stopping = false
+        if ownedSession { try? AVAudioSession.sharedInstance().setActive(false) }
+    }
+}
+
+private enum EditorMediaError: LocalizedError {
+    case unavailable, invalidFile, microphoneDenied, cameraUnsupported
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: return "The selected media operation could not finish."
+        case .invalidFile: return "Choose a readable, nonempty file no larger than 10 MB."
+        case .microphoneDenied: return "Microphone access was not granted. You can allow it in Settings."
+        case .cameraUnsupported: return "Document scanning is unavailable on this device."
+        }
+    }
+}
+
+private enum EditorMedia {
+    static func readLocal(_ url: URL) throws -> Data {
+        let resource = try url.resourceValues(forKeys: [.isRegularFileKey,.fileSizeKey])
+        let bound = 10*1024*1024
+        guard resource.isRegularFile == true, let size = resource.fileSize, size > 0, size <= bound else {
+            throw EditorMediaError.invalidFile
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var bytes = Data()
+        while bytes.count <= bound {
+            guard let chunk = try handle.read(upToCount: min(64*1024, bound+1-bytes.count)), !chunk.isEmpty else { break }
+            bytes.append(chunk)
+        }
+        guard bytes.count == size, bytes.count <= bound else { throw EditorMediaError.invalidFile }
+        return bytes
+    }
+    static func readSelected(_ url: URL) throws -> NoteAttachment {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        var error: NSError?
+        var result: Result<Data, Error>?
+        coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &error) { readable in
+            result = Result { try readLocal(readable) }
+        }
+        if let error { throw error }
+        guard let result else { throw EditorMediaError.invalidFile }
+        let name = url.lastPathComponent
+        guard !name.isEmpty, name.utf16.count <= 120 else { throw EditorMediaError.invalidFile }
+        return NoteAttachment(name: name, data: try result.get())
+    }
+}
+
+private struct EditorFileRequest: Identifiable {
+    let id = UUID()
+    let imageOnly: Bool
+}
+private struct EditorFilePicker: UIViewControllerRepresentable {
+    let request: EditorFileRequest
+    let done: (URL?) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(done: done) }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: request.imageOnly ? [.image] : [.data], asCopy: false)
+        picker.allowsMultipleSelection = false; picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let done: (URL?) -> Void
+        var finished = false
+        init(done: @escaping (URL?) -> Void) { self.done = done }
+        private func complete(_ url: URL?) { guard !finished else { return }; finished=true; done(url) }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { complete(urls.first) }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { complete(nil) }
+    }
+}
+
+private struct EditorDocumentScanner: UIViewControllerRepresentable {
+    let done: (Result<NoteAttachment?, Error>) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(done: done) }
+    func makeUIViewController(context: Context) -> VNDocumentCameraViewController {
+        let controller = VNDocumentCameraViewController()
+        controller.delegate = context.coordinator
+        return controller
+    }
+    func updateUIViewController(_ controller: VNDocumentCameraViewController, context: Context) {}
+    final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
+        let done: (Result<NoteAttachment?, Error>) -> Void
+        var finished = false
+        init(done: @escaping (Result<NoteAttachment?, Error>) -> Void) { self.done = done }
+        private func complete(_ result: Result<NoteAttachment?, Error>) { guard !finished else{return}; finished=true;done(result) }
+        func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) { complete(.success(nil)) }
+        func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) { complete(.failure(error)) }
+        func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) {
+            guard scan.pageCount > 0, scan.pageCount <= 24 else { complete(.failure(EditorMediaError.invalidFile)); return }
+            let bounds = CGRect(x:0, y:0, width:612, height:792)
+            let renderer = UIGraphicsPDFRenderer(bounds: bounds)
+            let data = renderer.pdfData { context in
+                for i in 0..<scan.pageCount {
+                    let image = scan.imageOfPage(at: i)
+                    context.beginPage()
+                    let scale = min(bounds.width/image.size.width,bounds.height/image.size.height)
+                    let w=image.size.width*scale,h=image.size.height*scale
+                    image.draw(in:CGRect(x:(bounds.width-w)/2,y:(bounds.height-h)/2,width:w,height:h))
+                }
+            }
+            guard !data.isEmpty, data.count <= 10*1024*1024 else { complete(.failure(EditorMediaError.invalidFile)); return }
+            complete(.success(NoteAttachment(name: "Scanned document.pdf", data: data)))
+        }
+    }
+}
+
+@MainActor
+struct EditorHost: View {
+    let initial: EditorDraft
+    let previousSavedDraft: EditorDraft?
+    let folders: [NoteFolder]
+    let tags: [NoteTag]
+    let onReload: () -> Void
+    let onCommit: (EditorDraft) throws -> Void
+    let onSaveDraft: (EditorDraft,EditorDraft?) throws -> Void
+    let onDiscardDraft: (EditorDraft?) throws -> Void
+    let onDelete: (EditorDraft) throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @State private var history: EditorHistory
+    @StateObject private var voice = EditorVoiceRecorder()
+    @State private var finishing = false
+    @State private var confirmation: Confirmation?
+    @State private var errorText = ""
+    @State private var fileRequest: EditorFileRequest?
+    @State private var activeFileID: UUID?
+    @State private var readingFile = false
+    @State private var showScanner = false
+    @State private var previewURL: URL?
+    @State private var previewDirectory: URL?
+    @State private var active = true
+    private enum Confirmation { case discard, delete, error, mediaError }
+
+    init(initial: EditorDraft, previousSavedDraft: EditorDraft?, folders: [NoteFolder], tags: [NoteTag],
+         onReload: @escaping () -> Void, onCommit: @escaping (EditorDraft)throws->Void,
+         onSaveDraft: @escaping (EditorDraft,EditorDraft?)throws->Void, onDiscardDraft: @escaping (EditorDraft?)throws->Void,
+         onDelete: @escaping (EditorDraft)throws->Void) {
+        self.initial=initial;self.previousSavedDraft=previousSavedDraft;self.folders=folders;self.tags=tags
+        self.onReload=onReload;self.onCommit=onCommit;self.onSaveDraft=onSaveDraft;self.onDiscardDraft=onDiscardDraft;self.onDelete=onDelete
+        _history=State(initialValue:EditorHistory(initial))
+    }
+    private var draft: Binding<EditorDraft> {
+        Binding(get: { history.current }, set: { history.replace($0) })
+    }
+    private var dirty: Bool { !history.current.sameContent(initial) }
+    private var mediaBusy: Bool { readingFile || voice.recording || voice.preparing || showScanner || activeFileID != nil }
+    private var p: NotesEditorPalette { NotesEditorPalette(dark:scheme == .dark) }
+
+    var body: some View {
+        ReferenceNoteEditor(draft: draft, folders: folders, tags: tags,
+            onSave: save, onSaveDraft: saveDraft, onCancel: cancel, onDelete: { confirmation = .delete },
+            onAttach: { openFiles(imageOnly:false) }, onImage: { openFiles(imageOnly:true) },
+            onScan: scan, onVoice: record, recording: voice.recording,
+            onRemoveAttachment: { id in change { $0.attachments.removeAll { $0.id == id } } },
+            onViewAttachment: preview, onUndo: { history.undo() }, onRedo: { history.redo() },
+            canUndo: history.canUndo, canRedo: history.canRedo,
+            onFormat: { format in change { $0.format(format) } },
+            onAddTask: { value in change { $0.addTask(value) } },
+            onToggleTask: { id in change { $0.toggleTask(id) } },
+            onEditTask: { id,value in change { $0.editTask(id,text:value) } },
+            onDeleteTask: { id in change { $0.deleteTask(id) } },
+            onMoveTask: { from,to in change { $0.moveTask(from,to) } })
+            .disabled(finishing)
+            .accessibilityHidden(confirmation != nil)
+            .overlay {
+                switch confirmation {
+                case .discard:
+                    NotesDecisionCard(title: "Discard draft?", message: "Unsaved changes and staged files will be removed. Your saved note will not be changed.",
+                        confirm: "Discard changes", cancel: "Keep editing", destructive:true,
+                        alternative:"Save draft", alternativeAction:saveDraft,
+                        action: discard, dismiss: { confirmation=nil })
+                case .delete:
+                    NotesDecisionCard(title:"Delete this note?",message:"Only the saved local note and its app-private copies will be removed.",
+                        confirm:"Delete note",cancel:"Keep editing",destructive:true,
+                        action: { finish { try onDelete(history.current) } },dismiss:{ confirmation=nil })
+                case .error:
+                    NotesDecisionCard(title:"Editor unavailable",message:errorText,confirm:"Reload notebook",cancel:"Keep editing",
+                        alternative:history.current.isExisting && history.current.validContent ? "Save text as new note" : nil,
+                        alternativeAction:saveCopy,action:{onReload();confirmation=nil},dismiss:{confirmation=nil})
+                case .mediaError:
+                    NotesDecisionCard(title:"Media unavailable",message:errorText,confirm:"OK",
+                        action:{confirmation=nil},dismiss:{confirmation=nil})
+                case nil:
+                    if readingFile || voice.preparing {
+                        VStack { ProgressView(readingFile ? "Importing attachment…" : "Preparing microphone…").padding(12).background(p.surface,in:Capsule()); Spacer() }
+                            .padding(.top,20).allowsHitTesting(false)
+                    }
+                }
+            }
+            .sheet(item:$fileRequest,onDismiss:{ if fileRequest == nil && !readingFile { activeFileID=nil } }) { request in
+                EditorFilePicker(request:request) { selected in picked(request,selected) }
+            }
+            .fullScreenCover(isPresented:$showScanner) {
+                EditorDocumentScanner { result in
+                    showScanner=false
+                    switch result {
+                    case .success(let attachment): if let attachment { stage(attachment) }
+                    case .failure(let error): failMedia(error)
+                    }
+                }.ignoresSafeArea()
+            }
+            .quickLookPreview($previewURL)
+            .onChange(of:previewURL) { url in if url == nil { clearPreview() } }
+            .interactiveDismissDisabled(dirty || previousSavedDraft != nil || finishing || mediaBusy)
+            .onAppear { active=true }
+            .onDisappear {
+                // A full-screen native scanner/preview is a child presentation,
+                // not abandonment of the originating draft.
+                if finishing || (!mediaBusy && previewURL == nil) {
+                    active=false;voice.cancel();clearPreview()
+                }
+            }
+    }
+
+    private func change(_ action: (inout EditorDraft)->Void) {
+        guard !finishing else { return }
+        var value=history.current;action(&value);history.replace(value)
+    }
+    private func fail(_ error: Error) {
+        errorText=(error as? LocalizedError)?.errorDescription ?? "Your draft is still here. The requested change could not be saved."
+        confirmation = .error
+    }
+    private func failMedia(_ error: Error) {
+        errorText=(error as? LocalizedError)?.errorDescription ?? "The selected media could not be attached."
+        confirmation = .mediaError
+    }
+    private func finish(_ action: () throws -> Void) {
+        guard !finishing else { return }
+        guard !mediaBusy else { failMedia(EditorMediaError.unavailable); return }
+        finishing=true
+        do { try action();confirmation=nil;dismiss() }
+        catch { finishing=false;fail(error) }
+    }
+    private func save() {
+        guard history.current.validContent else { return }
+        finish {
+            try onCommit(history.current)
+            if let previousSavedDraft { try? onDiscardDraft(previousSavedDraft) }
+        }
+    }
+    private func saveDraft() { finish { try onSaveDraft(history.current,previousSavedDraft) } }
+    private func saveCopy() {
+        onReload()
+        var copy=EditorDraft(note:nil,folderId:history.current.folderId,kind:history.current.kind)
+        let current=history.current
+        copy.title=current.title;copy.body=current.body;copy.artworkIndex=current.artworkIndex
+        copy.tags=current.tags;copy.pinned=current.pinned;copy.favorite=current.favorite;copy.archived=current.archived;copy.attachments=current.attachments
+        history=EditorHistory(copy);save()
+    }
+    private func cancel() {
+        guard !finishing else { return }
+        if mediaBusy { confirmation = .discard }
+        else if dirty || previousSavedDraft != nil { confirmation = .discard }
+        else { dismiss() }
+    }
+    private func discard() {
+        voice.cancel(); activeFileID=nil; readingFile=false; fileRequest=nil; showScanner=false
+        finish { if let previousSavedDraft { try onDiscardDraft(previousSavedDraft) } }
+    }
+    private func stage(_ attachment:NoteAttachment) {
+        guard active,!finishing else{return}
+        change { $0.attachments.append(attachment) }
+    }
+    private func openFiles(imageOnly:Bool) {
+        guard !mediaBusy, !finishing else{return}
+        let request=EditorFileRequest(imageOnly:imageOnly)
+        activeFileID=request.id;fileRequest=request
+    }
+    private func picked(_ request:EditorFileRequest,_ url:URL?) {
+        guard activeFileID==request.id else{return}
+        fileRequest=nil
+        guard let url else{activeFileID=nil;return}
+        readingFile=true
+        Task {
+            do {
+                let attachment=try await Task.detached(priority:.userInitiated) {try EditorMedia.readSelected(url)}.value
+                guard activeFileID==request.id,active else{return}
+                stage(attachment)
+            } catch { if activeFileID==request.id,active {failMedia(error)} }
+            if activeFileID==request.id { activeFileID=nil;readingFile=false }
+        }
+    }
+    private func scan() {
+        guard !mediaBusy,!finishing else{return}
+        guard VNDocumentCameraViewController.isSupported else{failMedia(EditorMediaError.cameraUnsupported);return}
+        showScanner=true
+    }
+    private func record() {
+        guard !finishing, !readingFile,activeFileID==nil,!showScanner else{return}
+        voice.toggle { result in
+            guard active else{return}
+            switch result {case .success(let attachment):stage(attachment);case .failure(let error):failMedia(error)}
+        }
+    }
+    private func preview(_ attachment:NoteAttachment) {
+        guard previewURL==nil, history.current.attachments.contains(attachment) else{return}
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        do {
+            try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
+            let name=attachment.name.replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"\\",with:"_")
+            guard !name.isEmpty,name != ".",name != "..",!name.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)}) else{throw EditorMediaError.invalidFile}
+            let url=dir.appendingPathComponent(name)
+            try attachment.data.write(to:url,options:[.atomic,.completeFileProtection])
+            previewDirectory=dir;previewURL=url
+        } catch { try? FileManager.default.removeItem(at:dir);failMedia(error) }
+    }
+    private func clearPreview() {
+        if let previewDirectory {try? FileManager.default.removeItem(at:previewDirectory)}
+        previewDirectory=nil;previewURL=nil
+    }
+}

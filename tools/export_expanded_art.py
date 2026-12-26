@@ -121,6 +121,28 @@ for theme,ids in spec.items():
         rgb=np.clip((tile_rgb-matte*(1-alpha[:,:,None]))/np.maximum(alpha[:,:,None],0.03),0,255)
         out=Image.fromarray(np.uint8(np.dstack((rgb,alpha*255))))
         write(theme+'_expand_save_sprig_'+side,out)
+    # A small description-field leaf sprig is independent artwork, not a
+    # screenshot of a text input. The source crop excludes its gold outline
+    # and counters; the low-contrast olive botanical ink is unmatted.
+    desc=crop(images['create'],(777,1136,853,1219)).convert('RGB')
+    a=np.asarray(desc,dtype=np.float32)
+    h,w,_=a.shape; yy,xx=np.meshgrid(np.arange(h),np.arange(w),indexing='ij')
+    # Plain top scanlines give a robust local paper/night background.
+    matte=np.median(a[:5,:,:],axis=0)[None,:,:]
+    matte=np.repeat(matte,h,axis=0)
+    if dark:
+        delta=np.maximum(a-matte,0)
+        strength=.42*delta[:,:,0]+.48*delta[:,:,1]+.10*delta[:,:,2]
+        alpha=smooth((strength-2)/24)
+    else:
+        delta=np.maximum(matte-a,0)
+        strength=.15*delta[:,:,0]+.38*delta[:,:,1]+.47*delta[:,:,2]
+        alpha=smooth((strength-2)/23)
+    alpha*=smooth((w-1-xx)/4)
+    alpha*=np.where((xx<26)&(yy>55),0,1)
+    alpha*=smooth(yy/4)*smooth((h-1-yy)/3)
+    rgb=np.clip((a-matte*(1-alpha[:,:,None]))/np.maximum(alpha[:,:,None],.03),0,255)
+    write(theme+'_expand_description_sprig',Image.fromarray(np.uint8(np.dstack((rgb,alpha*255)))))
     # Swatches use interior art only; selected checkmark is outside the crop.
     c=images['create']
     coverrect=[(278,1343,352,1423),(440,1311,547,1423),(590,1311,695,1423),(738,1311,842,1423)] if not dark else [(275,1343,350,1422),(437,1312,548,1424),(590,1312,694,1424),(737,1312,844,1424)]
@@ -133,6 +155,12 @@ for theme,ids in spec.items():
         cuts=[('collection',(55,750,229,854)),('collection',(55,902,230,1001)),('collection',(55,1042,230,1142)),('collection',(55,1181,230,1284)),
               ('favorites',(60,766,239,856)),('favorites',(60,981,239,1075)),('favorites',(60,1108,239,1200)),('tags',(83,670,254,770))]
     for i,(key,box) in enumerate(cuts):write(theme+f'_expand_thumb_{i}',tile(images[key],box))
+    # Explicit optional note art choices. Preserve legacy automatic indices
+    # 0–7 exactly; the new 8/9 choices retain the same motif in each theme.
+    write(theme+'_expand_thumb_8',tile(images['search'],
+        (116,1084,270,1164) if not dark else (116,1076,270,1159)))
+    write(theme+'_expand_thumb_9',tile(images['favorites'],
+        (61,1256,233,1339) if not dark else (56,1206,232,1290)))
     # Smart Collections use their own reference illustrations; they are not
     # arbitrary note-cover thumbnails. Crop strictly inside each rounded
     # picture so the independent native card draws the border and corners.
@@ -179,8 +207,17 @@ for theme,ids in spec.items():
             sprig=foliage_patch(crop(img,(0,288,156,514)),dark)
             blend_strip(bg,sprig,0,288,top=24,bottom=24,right=33)
         else:
-            deskY={'search':1188,'tags':1174,'collection':1300,'favorites':1366,'detail':1318}[page]
-            railY={'search':1455,'tags':1433,'collection':1508,'favorites':1518,'detail':1508}[page]
+            # Absolute clean artwork boundaries measured on the supplied
+            # reference artboards. Direct source placement means the physical
+            # books, lantern, cup and open notebook are never re-scaled or
+            # lifted relative to their approved 934×1684 positions.
+            bounds = ({'search':(1192,1450),'tags':(1190,1430),
+                       'collection':(1314,1502),'favorites':(1370,1515),
+                       'detail':(1324,1500)} if not dark else
+                      {'search':(1189,1447),'tags':(1183,1440),
+                       'collection':(1288,1497),'favorites':(1318,1493),
+                       'detail':(1295,1501)})
+            deskY,railY=bounds[page]
             if page in ('search','tags'):
                 if dark:
                     # Use a clean continuous dark background for the whole
@@ -199,12 +236,26 @@ for theme,ids in spec.items():
                 blend_strip(bg,cottage,500,y,top=15,bottom=35,left=25)
                 branch=foliage_patch(crop(images['collection'],(486,0,723,88)),dark)
                 blend_strip(bg,branch,486,0,top=0,bottom=16,left=15,right=17)
-            # Desk is a clean actual native-reference motif. Blend scenery
-            # above its horizon, never cut across the tabletop. The footer
-            # then shares the tabletop edge rather than restarting the scene.
-            desk2=resize(desk,(934,railY-deskY+46))
+            # Exactly registered independent desk illustration. No
+            # neighboring row shadows, navigation pills, or FAB pixels.
+            desk2=crop(img,(0,deskY,934,railY))
+            if page=='favorites':
+                # Favorites has a real floating plus at the right, so use its
+                # original left books/desk and a matching clean right-hand
+                # scenery patch from Detail. The crop blend finishes before
+                # the reference FAB begins; it can never contain that button.
+                shift=railY-bounds['detail'][1]
+                right=crop(images['detail'],(655,deskY-shift,934,railY-shift))
+                blend_strip(desk2,right,655,0,top=0,bottom=0,left=75,right=0)
             if not dark:
-                foot2=resize(foot,(934,1684-railY+18))
-                blend_strip(bg,foot2,0,railY-18,top=20,bottom=0)
-            blend_strip(bg,desk2,0,deskY-46,top=65,bottom=0)
+                # The expanded references have clean pale wood under the rail,
+                # not Home's out-of-focus bottom corner foliage. Reuse only
+                # Home's isolated bare mid-panel, with the wood edge intact.
+                foot2=resize(crop(foot,(180,0,873,229)),(934,1684-railY+12))
+                blend_strip(bg,foot2,0,railY-12,top=14,bottom=0)
+            topfade=min(29,(railY-deskY)//5)
+            blend_strip(bg,desk2,0,deskY,top=topfade,bottom=0)
+            if dark:
+                foliage=foliage_patch(crop(desk2,(0,0,934,topfade)),True)
+                blend_strip(bg,foliage,0,deskY,top=0,bottom=4)
         write(theme+'_expanded_'+page+'_scene',bg)
