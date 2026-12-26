@@ -882,11 +882,16 @@ private struct FolderScene: View {
         Canvas { context, size in
             guard size.width > 0, size.height > 0 else { return }
             let art=context.resolve(Image(asset))
-            let fit=min(size.width/934,size.height/1684)
+            let widthScale=size.width/934
+            let fit=min(widthScale,size.height/1684)
+            // Move the intact desk, flowers and books slightly higher on tall
+            // phones. The window and native rail do not move.
+            let lift=min(42*fit,max(0,size.height-1684*widthScale)*0.24)
             func pixel(_ y:CGFloat)->CGFloat { (y*pixels).rounded()/pixels }
-            let src:[CGFloat]=[0,330,1180,1684]
-            let dst:[CGFloat]=[0,pixel(330*fit),pixel(size.height-504*fit),size.height]
-            for i in 0..<3 {
+            let src:[CGFloat]=[0,330,1180,1480,1684]
+            let dst:[CGFloat]=[0,pixel(330*fit),pixel(size.height-504*fit-lift),
+                pixel(size.height-204*fit-lift),size.height]
+            for i in 0..<4 {
                 let h=dst[i+1]-dst[i]
                 guard h>0 else { continue }
                 var layer=context

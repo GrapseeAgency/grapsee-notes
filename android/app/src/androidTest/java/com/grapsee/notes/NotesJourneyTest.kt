@@ -146,7 +146,7 @@ class NotesJourneyTest {
      * actual rendered folder art in the captured pixels. Never save a Home frame
      * just because the intended route was correct in memory.
      */
-    private fun captureFolders() {
+    private fun captureFolders(stem:String="notes-folders-reference") {
         val instr=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
         val ui=instr.uiAutomation
         val names=listOf("Personal","Work","Study","Projects","Ideas","Reading")
@@ -220,10 +220,10 @@ class NotesJourneyTest {
                         stable=if(last==before) stable+1 else 1
                         last=before
                         if(stable>=2) {
-                            java.io.File(dir,"notes-folders-reference.png").outputStream().use {
+                            java.io.File(dir,"$stem.png").outputStream().use {
                                 check(bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
                             }
-                            java.io.File(dir,"notes-folders-reference.txt").writeText(
+                            java.io.File(dir,"$stem.txt").writeText(
                                 "theme="+(if(dark)"dark" else "light")+"\npage=Folders\n"+
                                 "no_home=true\nconfirmed_frames=$stable\nworst_icon_channel_mae=$artError\n"+
                                 labels.zip(before).joinToString("\n") { (label,b)->"$label | ${b.flattenToString()}" })
@@ -236,23 +236,143 @@ class NotesJourneyTest {
         } finally {templates.forEach {it.recycle()} }
     }
 
+    // Failure evidence must not masquerade as a reference screenshot.
+    private fun folderFailureEvidence(failure:Throwable) {
+        val instr=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        val dir=java.io.File(requireNotNull(instr.targetContext.getExternalFilesDir(null)),"notes-evidence")
+        dir.mkdirs()
+        val diagnostics=StringBuilder(failure.stackTraceToString())
+        runCatching {
+            screen.activityRule.scenario.onActivity { activity ->
+                val model=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                diagnostics.append("\n\nReal activity route: foldersOpen=").append(model.foldersOpen)
+                    .append(" activeFolder=").append(model.activeFolder).append(" readable=").append(model.readable)
+                    .append(" busy=").append(model.busy).append(" draftOpen=").append(model.draft!=null)
+            }
+        }
+        for(unmerged in listOf(false,true)) {
+            runCatching {
+                diagnostics.append("\n\nCompose semantics (useUnmergedTree=$unmerged):\n")
+                    .append(screen.onRoot(useUnmergedTree=unmerged).printToString())
+            }
+        }
+        runCatching {
+            diagnostics.append("\n\nAndroid accessibility window:\n")
+            fun visit(node:android.view.accessibility.AccessibilityNodeInfo,depth:Int) {
+                val frame=android.graphics.Rect().also(node::getBoundsInScreen)
+                diagnostics.append(" ".repeat(depth)).append(node.className)
+                    .append(" text=").append(node.text).append(" description=").append(node.contentDescription)
+                    .append(" clickable=").append(node.isClickable).append(" enabled=").append(node.isEnabled)
+                    .append(" shown=").append(node.isVisibleToUser).append(" bounds=").append(frame).append('\n')
+                for(i in 0 until node.childCount) node.getChild(i)?.let { visit(it,depth+1) }
+            }
+            instr.uiAutomation.rootInActiveWindow?.let {visit(it,0)}
+        }
+        java.io.File(dir,"failed-folders-window.txt").writeText(diagnostics.toString())
+        runCatching {
+            val bmp=requireNotNull(instr.uiAutomation.takeScreenshot())
+            try {
+                java.io.File(dir,"failed-folders-window.png").outputStream().use {
+                    check(bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
+                }
+            } finally {bmp.recycle()}
+        }
+    }
+
+    private fun awaitHomeReady() {
+        val ready=hasContentDescription("New Note") and hasClickAction() and isEnabled()
+        screen.waitUntil(20_000){screen.onAllNodes(ready).fetchSemanticsNodes().size==1}
+    }
+
+    private fun awaitFolderList(personalCount:Int=0) {
+        val heading=hasTestTag("folders-heading") and hasText("Folders")
+        screen.waitUntil(20_000) {
+            screen.onAllNodes(heading).fetchSemanticsNodes().size==1 &&
+                screen.onAllNodesWithContentDescription("New Note").fetchSemanticsNodes().isEmpty()
+        }
+        screen.onNode(heading).assertIsDisplayed()
+        screen.onNodeWithTag("tab-folders").assertIsSelected()
+        val labels=listOf("Personal","Work","Study","Projects","Ideas","Reading").map { name->
+            "Folder $name, "+if(name=="Personal" && personalCount==1) "1 note" else "0 notes"
+        }
+        screen.waitUntil(20_000) {
+            labels.all { label->screen.onAllNodesWithContentDescription(label).fetchSemanticsNodes().size==1 }
+        }
+        labels.forEach {label->
+            screen.onNodeWithContentDescription(label).assertExists().assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        }
+    }
+
+    private fun openFoldersFromHome() {
+        // A real enabled action, not merely an icon present during notebook loading.
+        awaitHomeReady()
+        screen.onNodeWithTag("tab-folders").assertIsDisplayed().assertIsNotSelected().performTouchInput {click()}
+        awaitFolderList()
+    }
+
+    /** Physical taps, real elapsed time, and Activity recreation all retain the
+     * destination. Exercise both the rail and Quick Access entry points. */
+    @Test fun testFoldersStayOpenOnTallPhone() {
+        try {
+            openFoldersFromHome()
+            android.os.SystemClock.sleep(1200)
+            awaitFolderList()
+            repeat(2) {
+                screen.onNodeWithTag("tab-folders").performTouchInput {click()}
+                android.os.SystemClock.sleep(700)
+                awaitFolderList()
+            }
+            screen.activityRule.scenario.recreate()
+            awaitFolderList()
+            captureFolders("notes-folders-tall")
+            screen.onNodeWithContentDescription("Folder Personal, 0 notes").performTouchInput {click()}
+            val personal=hasTestTag("folders-heading") and hasText("Personal")
+            screen.waitUntil(10_000){screen.onAllNodes(personal).fetchSemanticsNodes().size==1}
+            screen.activityRule.scenario.recreate()
+            screen.waitUntil(10_000){screen.onAllNodes(personal).fetchSemanticsNodes().size==1}
+            screen.onNode(personal).assertIsDisplayed()
+            screen.onNodeWithContentDescription("Create note").assertIsDisplayed()
+            android.os.SystemClock.sleep(1200)
+            screen.onNode(personal).assertIsDisplayed()
+            screen.onNodeWithContentDescription("Back").performTouchInput {click()}
+            awaitFolderList()
+            screen.onNodeWithTag("tab-notes").performTouchInput {click()}
+            awaitHomeReady()
+            screen.onNodeWithTag("quick-folder-access").performScrollTo().performTouchInput {click()}
+            android.os.SystemClock.sleep(1200)
+            awaitFolderList()
+            // System Back is also intentional; only it or the explicit Notes tab leaves Folders.
+            screen.activityRule.scenario.onActivity {it.onBackPressedDispatcher.onBackPressed()}
+            awaitHomeReady()
+        } catch (failure:Throwable) {
+            runCatching {folderFailureEvidence(failure)}
+            throw failure
+        }
+    }
+
     @Test fun testFoldersReferenceAndPersistence() {
-        screen.waitUntil(10_000){screen.onAllNodesWithContentDescription("New Note").fetchSemanticsNodes().isNotEmpty()}
-        screen.onNodeWithTag("tab-folders").performClick()
-        screen.onNodeWithContentDescription("Folder Personal, 0 notes").assertExists()
-        screen.onNodeWithContentDescription("Folder Reading, 0 notes").assertExists()
-        captureFolders()
-        screen.onNodeWithContentDescription("Folder Personal, 0 notes").performScrollTo().performClick()
-        screen.onNodeWithContentDescription("Create note").performClick()
-        screen.onNodeWithText("Title").performTextInput("Synthetic folder note")
-        screen.onNodeWithText("Save").performScrollTo().performClick()
-        screen.waitUntil(10_000){screen.onAllNodesWithContentDescription("Synthetic folder note").fetchSemanticsNodes().isNotEmpty()}
-        screen.onNodeWithContentDescription("Back").performClick()
-        screen.onNodeWithContentDescription("Folder Personal, 1 note").assertExists()
-        screen.onNodeWithContentDescription("Create folder").performClick()
-        screen.onNodeWithText("Folder name").performTextInput("Research")
-        screen.onNodeWithText("Create").performClick()
-        screen.waitUntil(10_000){screen.onAllNodesWithContentDescription("Folder Research, 0 notes").fetchSemanticsNodes().isNotEmpty()}
+        try {
+            openFoldersFromHome()
+            captureFolders()
+            screen.onNodeWithContentDescription("Folder Personal, 0 notes").performScrollTo().performTouchInput {click()}
+            screen.waitUntil(10_000){
+                screen.onAllNodes(hasTestTag("folders-heading") and hasText("Personal")).fetchSemanticsNodes().size==1
+            }
+            screen.onNodeWithContentDescription("Create note").performClick()
+            screen.onNodeWithText("Title").performTextInput("Synthetic folder note")
+            screen.onNodeWithText("Save").performScrollTo().performClick()
+            screen.waitUntil(10_000){screen.onAllNodesWithContentDescription("Synthetic folder note").fetchSemanticsNodes().isNotEmpty()}
+            screen.onNodeWithContentDescription("Back").performClick()
+            screen.onNodeWithContentDescription("Folder Personal, 1 note").assertExists()
+            screen.onNodeWithContentDescription("Create folder").performClick()
+            screen.onNodeWithText("Folder name").performTextInput("Research")
+            screen.onNodeWithText("Create").performClick()
+            screen.waitUntil(10_000){screen.onAllNodesWithContentDescription("Folder Research, 0 notes").fetchSemanticsNodes().isNotEmpty()}
+        } catch (failure:Throwable) {
+            // Preserve the original assertion failure, even if diagnostics fail.
+            runCatching {folderFailureEvidence(failure)}
+            throw failure
+        }
     }
 
 }

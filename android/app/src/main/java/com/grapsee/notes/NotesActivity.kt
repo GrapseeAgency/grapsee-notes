@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -48,12 +49,35 @@ data class Draft(val original: Note?, val title: String, val body: String, val f
     val valid get() = title.isNotBlank() || body.isNotBlank()
 }
 
-class NotesModel(app: Application) : AndroidViewModel(app) {
+class NotesModel(app: Application, private val savedState:SavedStateHandle) : AndroidViewModel(app) {
     private val book = Notebook(app.filesDir.toPath().resolve("notes-v1.json"))
     var notes by mutableStateOf<List<Note>>(emptyList()); private set
     var folders by mutableStateOf<List<NoteFolder>>(emptyList()); private set
-    var foldersOpen by mutableStateOf(false)
-    var activeFolder by mutableStateOf<String?>(null)
+    private var destination by mutableStateOf(NotesDestination.restore(savedState.get<String>("notes.destination")))
+    val foldersOpen get() = destination != NotesDestination.Home
+    val activeFolder get() = (destination as? NotesDestination.Folder)?.id
+    private fun navigate(event:NotesNavigation) {
+        val next=destination.navigate(event)
+        if(next!=destination) {
+            savedState["notes.destination"]=next.savedValue()
+            destination=next
+        }
+    }
+    fun showFolders() {
+        if(draft!=null) return
+        listOpen=false
+        query=""
+        navigate(NotesNavigation.FoldersTab)
+    }
+    fun showNotes() {
+        if(draft==null && foldersOpen) navigate(NotesNavigation.NotesTab)
+    }
+    fun showFolder(id:String) {
+        if(draft==null && readable && folders.any { it.id==id }) navigate(NotesNavigation.OpenFolder(id))
+    }
+    fun backFromFolders() {
+        if(draft==null && foldersOpen) navigate(NotesNavigation.Back)
+    }
     var busy by mutableStateOf(false); private set
     var readable by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null); private set
@@ -88,6 +112,11 @@ class NotesModel(app: Application) : AndroidViewModel(app) {
         val fresh = withContext(Dispatchers.IO) { book.snapshot() }
         notes = fresh.notes
         folders = fresh.folders
+        // A restored folder might have been removed in a newer notebook.
+        // Recover to the real folder list, never an unexpected Home redirect.
+        if(activeFolder?.let { id -> fresh.folders.none { it.id==id } } == true) {
+            navigate(NotesNavigation.FoldersTab)
+        }
         val original = draft?.original
         conflict = original != null && fresh.notes.firstOrNull { it.id == original.id } != original
         readable = true

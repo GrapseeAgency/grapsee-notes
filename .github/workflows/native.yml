@@ -206,14 +206,31 @@ jobs:
             adb exec-out screencap -p > "$EVIDENCE/$theme/notes-home-reference-populated.png"
             adb shell rm -f /sdcard/notes-home-window.xml
             adb shell pm clear com.grapsee.notes
-            timeout 150 adb shell am instrument -w -e class 'com.grapsee.notes.NotesJourneyTest#testFoldersReferenceAndPersistence' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/notes-android-folders-$theme.txt"
-            grep -F 'OK (1 test)' "$RUNNER_TEMP/notes-android-folders-$theme.txt"
+            test_status=0
+            timeout 150 adb shell am instrument -w -e class 'com.grapsee.notes.NotesJourneyTest#testFoldersReferenceAndPersistence' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$EVIDENCE/$theme/notes-android-folders.txt" || test_status=$?
+            if [ "$test_status" -ne 0 ] || ! grep -F 'OK (1 test)' "$EVIDENCE/$theme/notes-android-folders.txt"; then
+              # A failed native route/capture is not approved reference evidence.
+              adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/failed-folders-window.txt "$EVIDENCE/$theme/failed-folders-window.txt" || true
+              adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/failed-folders-window.png "$EVIDENCE/$theme/failed-folders-window.png" || true
+              exit 1
+            fi
             adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-folders-reference.png "$EVIDENCE/$theme/notes-folders-reference.png"
             adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-folders-reference.txt "$EVIDENCE/$theme/notes-folders-reference.txt"
             adb shell wm size 720x1604
             adb shell wm density 280
+            # Validate the actual owner's taller viewport and both tap routes.
+            adb shell pm clear com.grapsee.notes
+            test_status=0
+            timeout 150 adb shell am instrument -w -e class 'com.grapsee.notes.NotesJourneyTest#testFoldersStayOpenOnTallPhone' com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$EVIDENCE/$theme/notes-folders-tall-test.txt" || test_status=$?
+            if [ "$test_status" -ne 0 ] || ! grep -F 'OK (1 test)' "$EVIDENCE/$theme/notes-folders-tall-test.txt"; then
+              adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/failed-folders-window.txt "$EVIDENCE/$theme/failed-folders-tall-window.txt" || true
+              adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/failed-folders-window.png "$EVIDENCE/$theme/failed-folders-tall-window.png" || true
+              exit 1
+            fi
+            adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-folders-tall.png "$EVIDENCE/$theme/notes-folders-tall.png"
+            adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/notes-folders-tall.txt "$EVIDENCE/$theme/notes-folders-tall.txt"
           done
-          # Persist an exact receipt for all six original native screenshot bytes before the separate journey.
+          # Persist an exact receipt for the native Home and Folders screenshot bytes before the separate journey.
           python3 - <<'PY_RECEIPT'
           import hashlib, json, os, pathlib, struct
           root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "notes-android-evidence"
@@ -225,8 +242,8 @@ jobs:
                     "fixture":"fresh emulator; test-only notes created through normal native editor; populated frame captured by ADB after verified cold normal-launcher relaunch",
                     "apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(), "screens":[]}
           for theme in ("light","dark"):
-              for state in ("empty","populated","reference-populated","folders-reference"):
-                  file_name = "notes-folders-reference.png" if state=="folders-reference" else "notes-home-"+state+".png"
+              for state in ("empty","populated","reference-populated","folders-reference","folders-tall"):
+                  file_name = "notes-"+state+".png" if state.startswith("folders-") else "notes-home-"+state+".png"
                   matches = list((root/theme).rglob(file_name))
                   assert len(matches)==1, (theme,state,matches)
                   f=matches[0]; b=f.read_bytes(); assert b[:8]==b"\x89PNG\r\n\x1a\n"
