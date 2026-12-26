@@ -152,8 +152,7 @@ private fun art(dark: Boolean, kind: String, index: Int = 1): Int = when (kind) 
     "compose_leaf" -> if (dark) R.drawable.dark_compose_leaf else R.drawable.light_compose_leaf
     "thumb" -> if(dark) listOf(R.drawable.dark_thumb1,R.drawable.dark_thumb2,R.drawable.dark_thumb3)[index-1]
                else listOf(R.drawable.light_thumb1,R.drawable.light_thumb2,R.drawable.light_thumb3)[index-1]
-    else -> if(dark) listOf(R.drawable.dark_landscape1,R.drawable.dark_landscape2,R.drawable.dark_landscape3,R.drawable.dark_landscape4)[index-1]
-            else listOf(R.drawable.light_landscape1,R.drawable.light_landscape2,R.drawable.light_landscape3,R.drawable.light_landscape4)[index-1]
+    else -> error("Unknown Home artwork kind: $kind")
 }
 
 @Composable
@@ -164,9 +163,9 @@ private fun Modifier.homeAction(enabled:Boolean, label:String, click:()->Unit):M
     if(enabled) this.semantics { contentDescription=label;role=Role.Button }.clickable(role=Role.Button,onClick=click)
     else this.semantics { contentDescription=label; role=Role.Button;disabled();stateDescription="Not available yet" }
 
-/** The background contains no composited card shapes or replacement image
- * bands. Native feather ground is continuous; artwork is clipped to two
- * independent, width-proportional ornamental plates. */
+/** One continuous UI-free illustration beneath every native element.
+ * Adjacent, full-width source bands tile with exactly shared boundaries. No
+ * separate background color, image matte, opaque deck, or blur is rendered. */
 @Composable
 private fun SceneBackdrop(p:HomePalette, modifier:Modifier) {
     val scene=ImageBitmap.imageResource(art(p.dark,"scene_main"))
@@ -174,20 +173,16 @@ private fun SceneBackdrop(p:HomePalette, modifier:Modifier) {
         val w=size.width.roundToInt()
         val h=size.height.roundToInt()
         if(w>0 && h>0) {
-            val upper=if(p.dark)Color(0xff0b1420) else Color(0xfff9efe7)
-            val lower=if(p.dark)Color(0xff1d2e3c) else Color(0xffefe1d2)
-            drawRect(Brush.verticalGradient(0f to upper,.24f to p.base,.84f to p.base,1f to lower))
             val bands=homeSceneBands(w,h)
-            val head=bands[0]
-            val tail=h-bands[1]
-            // Deliberately no middle image draw: no source UI silhouette,
-            // patched rectangle or ornamental blur can sit behind native rows.
-            if(head>0) drawImage(scene,srcOffset=IntOffset(0,0),
-                srcSize=IntSize(scene.width,550),dstOffset=IntOffset(0,0),
-                dstSize=IntSize(w,head),filterQuality=FilterQuality.Medium)
-            if(tail>0) drawImage(scene,srcOffset=IntOffset(0,1150),
-                srcSize=IntSize(scene.width,305),dstOffset=IntOffset(0,bands[1]),
-                dstSize=IntSize(w,tail),filterQuality=FilterQuality.Medium)
+            val source=intArrayOf(0,520,1190,1300,1455)
+            val destination=intArrayOf(0,bands[0],bands[1],bands[2],h)
+            for(i in 0 until 4) {
+                val dh=destination[i+1]-destination[i]
+                if(dh>0) drawImage(scene,srcOffset=IntOffset(0,source[i]),
+                    srcSize=IntSize(scene.width,source[i+1]-source[i]),
+                    dstOffset=IntOffset(0,destination[i]),
+                    dstSize=IntSize(w,dh),filterQuality=FilterQuality.Medium)
+            }
         }
     }
 }
@@ -310,8 +305,8 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                     Row(Modifier.fillMaxWidth().padding(horizontal=z.d(80)),
                                         horizontalArrangement=Arrangement.spacedBy(z.d(17))) {
                                         listOf("Folders" to HomeGlyph.Folder,"Tags" to HomeGlyph.Tag,
-                                            "Collections" to HomeGlyph.Collection,"Archive" to HomeGlyph.Archive).forEachIndexed { ix,(label,glyph) ->
-                                            QuickArch(p,z,label,glyph,ix+1,archHeight,Modifier.weight(1f))
+                                            "Collections" to HomeGlyph.Collection,"Archive" to HomeGlyph.Archive).forEach { (label,glyph) ->
+                                            QuickArch(p,z,label,glyph,archHeight,Modifier.weight(1f))
                                         }
                                     }
                                     Box(Modifier.align(Alignment.BottomEnd).padding(end=z.d(63),bottom=z.d(48))) {
@@ -378,10 +373,10 @@ private fun DrawScope.paintPlate(p:HomePalette,radius:Dp,kind:Plate) {
             else listOf(Color(0xffd4cc90),Color(0xffa8a767),Color(0xff848a46),Color(0xff747a36))
         Plate.Rail -> if(dark)listOf(Color(0xff29292b),Color(0xff17212d),Color(0xff131b26))
             else listOf(Color(0xfffff9f0),Color(0xfff7ebdc),Color(0xfffff8ef))
-        Plate.Round -> if(dark)listOf(Color(0xff303c46),Color(0xff202936),Color(0xff27323d))
-            else listOf(Color(0xfffff9ef),Color(0xfff3e2ce),Color(0xfff8eddc))
-        Plate.Glass -> if(dark)listOf(Color(0xff273443),Color(0xff192735),Color(0xff14202e),Color(0xff212b38))
-            else listOf(Color(0xfffffaf5),Color(0xfff5e8dc),Color(0xfff9eee3),Color(0xfff7ebdf))
+        Plate.Round -> if(dark)listOf(Color(0xff303c46).copy(alpha=.54f),Color(0xff202936).copy(alpha=.55f),Color(0xff27323d).copy(alpha=.50f))
+            else listOf(Color(0xfffff9ef).copy(alpha=.82f),Color(0xfff3e2ce).copy(alpha=.75f),Color(0xfff8eddc).copy(alpha=.79f))
+        Plate.Glass -> if(dark)listOf(Color(0xff273443).copy(alpha=.39f),Color(0xff152331).copy(alpha=.45f),Color(0xff111d2a).copy(alpha=.53f),Color(0xff202a36).copy(alpha=.43f))
+            else listOf(Color(0xfffffbf5).copy(alpha=.70f),Color(0xfff7ede2).copy(alpha=.63f),Color(0xfffff8f1).copy(alpha=.70f),Color(0xfff8ede4).copy(alpha=.62f))
     }
     rect(if(kind==Plate.Primary&&dark)Brush.verticalGradient(stops)
         else Brush.linearGradient(stops,start=Offset.Zero,end=Offset(size.width,size.height)),baseInset)
@@ -568,26 +563,13 @@ private fun NoteRow(n:Note,p:HomePalette,z:HomeMeasure,onOpen:()->Unit,onDelete:
 }
 
 @Composable
-private fun QuickArch(p:HomePalette,z:HomeMeasure,label:String,glyph:HomeGlyph,index:Int,archHeight:Dp,modifier:Modifier) {
+private fun QuickArch(p:HomePalette,z:HomeMeasure,label:String,glyph:HomeGlyph,archHeight:Dp,modifier:Modifier) {
     val shape=RoundedCornerShape(topStartPercent=50,topEndPercent=50,bottomStartPercent=0,bottomEndPercent=0)
+    // Only a delicate metallic outline and native content, directly over the
+    // same uninterrupted panorama. No new cream/navy arch background, clipped
+    // landscape image, opacity mask, or duplicated ornament strip.
     Box(modifier.heightIn(min=archHeight).clip(shape)
-        .background(Brush.verticalGradient(*(if(p.dark)arrayOf(0f to Color(0xff192633),.54f to Color(0xff192a39),1f to p.base)
-        else arrayOf(0f to Color(0xfffffaf1),.54f to Color(0xfff5e9db),1f to p.base))))
         .semantics { role=Role.Button;disabled();contentDescription=label;stateDescription="Not available yet" }) {
-        // The landscape is an isolated ornament strip, not a card background.
-        // The painted card itself is entirely opaque, even over the shelf.
-        // On larger accessibility type, leave the artwork out rather than
-        // covering or clipping a scaled-up label.
-        if(LocalDensity.current.fontScale<=1.15f) {
-            val landscape=painterResource(art(p.dark,"landscape",index))
-            val sz=landscape.intrinsicSize
-            val ratio=if(sz.width>0f && sz.height>0f) sz.width/sz.height else 1.5f
-            // All four identical-size crop canvases share the original
-            // skyline y; don't align shorter occluded scenes independently.
-            Image(landscape,null,Modifier.fillMaxWidth().align(Alignment.TopCenter)
-                .padding(start=z.d(8),end=z.d(8),top=z.d(if(p.dark)143 else 151))
-                .aspectRatio(ratio),contentScale=ContentScale.Fit)
-        }
         Canvas(Modifier.matchParentSize()) {
             for(inset in listOf(1.dp.toPx(),4.dp.toPx())) {
                 val half=(size.width-inset*2)/2

@@ -30,15 +30,23 @@ internal fun homeQuickArchHeight(width:Int,dark:Boolean):Int {
     return ((if(dark)325 else 315)*width/934.0).roundToInt()
 }
 
-/** Two isolated width-proportional decorative plates. Their middle region is
- * never drawn from a bitmap: it is the clean, native theme ground. */
+/** A single uninterrupted illustration, sampled in adjoining horizontal
+ * bands without any replacement color, masks, or panels. The window and desk
+ * remain width-proportional. Taller displays distribute extra height into
+ * the continuous wall and lower landscape, keeping the skyline in the arches. */
 internal fun homeSceneBands(width: Int, height: Int): IntArray {
     require(width > 0 && height > 0)
-    val top = (550.0 * width / 934).roundToInt()
-    val bottom = (305.0 * width / 934).roundToInt()
-    if (top + bottom >= height) {
-        val split=(550.0 * height / 855).roundToInt()
-        return intArrayOf(split, split)
-    }
-    return intArrayOf(top, height-bottom)
+    val scale=width/934.0
+    val original=(1455*scale).roundToInt()
+    if (height<=original) return intArrayOf(
+        (520.0*height/1455).roundToInt(),
+        (1190.0*height/1455).roundToInt(),
+        (1300.0*height/1455).roundToInt()
+    )
+    val extra=height-original
+    return intArrayOf(
+        (520*scale).roundToInt(),
+        (1190*scale).roundToInt()+(extra*.56).roundToInt(),
+        height-(155*scale).roundToInt()
+    )
 }

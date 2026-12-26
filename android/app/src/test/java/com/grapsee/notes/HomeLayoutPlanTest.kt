@@ -64,11 +64,17 @@ class HomeLayoutPlanTest {
         assertEquals(315,homeQuickArchHeight(934,false))
     }
 
-    @Test fun isolatedDecorationsLeaveCleanMiddleGround() {
-        assertArrayEquals(intArrayOf(550,1150),homeSceneBands(934,1455))
-        assertArrayEquals(intArrayOf(424,1171),homeSceneBands(720,1406))
+    @Test fun artIsContinuousAtReferenceSizeAndAtTallViewport() {
+        assertArrayEquals(intArrayOf(520,1190,1300),homeSceneBands(934,1455))
+        val w=720; val h=1406
+        val bands=homeSceneBands(w,h)
+        assertEquals((520.0*w/934).roundToInt(),bands[0])
+        assertEquals(h-(155.0*w/934).roundToInt(),bands[2])
+        assertTrue(bands[0]<bands[1] && bands[1]<bands[2] && bands[2]<h)
+        // No uncovered pixel or overlay of any other ground between art bands.
+        val all=intArrayOf(0,bands[0],bands[1],bands[2],h)
+        assertEquals(h,(0..3).sumOf { all[it+1]-all[it] })
         val compact=homeSceneBands(720,400)
-        assertEquals(compact[0],compact[1])
-        assertTrue(compact[0] in 1 until 400)
+        assertTrue(compact[0] in 1 until compact[1] && compact[1]<compact[2] && compact[2]<400)
     }
 }

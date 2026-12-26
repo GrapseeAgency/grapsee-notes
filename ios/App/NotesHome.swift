@@ -96,8 +96,9 @@ private struct NotesPress: ButtonStyle {
     }
 }
 
-/// Two isolated, width-proportional ornamental plates. The native feather
-/// ground is the entire middle region, never an old screenshot or a matte.
+/// One continuous UI-free illustration. There is no native cream/navy veil,
+/// replacement backdrop, separate landscape tiles, or other image underlay.
+/// Adjoining source bands cover the canvas, preserving the window and desk.
 private struct IllustratedHomeScene: View {
     let asset: String
     @Environment(\.displayScale) private var displayScale
@@ -107,22 +108,26 @@ private struct IllustratedHomeScene: View {
             guard size.width > 0, size.height > 0 else { return }
             let artwork = context.resolve(Image(asset))
             let scale = size.width / 934
-            let fit = min(scale, size.height / 855)
-            let topHeight = (550 * fit * displayScale).rounded() / displayScale
-            let bottomHeight = (305 * fit * displayScale).rounded() / displayScale
-            let bands: [(sourceY: CGFloat, sourceHeight: CGFloat, y: CGFloat, height: CGFloat)] = [
-                (0, 550, 0, topHeight),
-                (1150, 305, size.height - bottomHeight, bottomHeight)
-            ]
-            // No middle draw at all. Clean controls never sit on a stretched
-            // strip of artwork, old card silhouettes, or inpainted pixels.
-            for band in bands where band.height > 0 {
+            let original = 1455 * scale
+            let extra = max(0, size.height - original)
+            let fit = min(scale, size.height / 1455)
+            func pixel(_ value: CGFloat) -> CGFloat {
+                (value * displayScale).rounded() / displayScale
+            }
+            let a = pixel(520 * fit)
+            let b = pixel(1190 * fit + extra * 0.56)
+            let c = pixel(size.height - 155 * fit)
+            let source: [CGFloat] = [0, 520, 1190, 1300, 1455]
+            let dest: [CGFloat] = [0, a, b, c, size.height]
+            for index in 0..<4 {
+                let height = dest[index+1] - dest[index]
+                guard height > 0 else { continue }
                 var layer = context
-                layer.clip(to: Path(CGRect(x: 0, y: band.y,
-                                          width: size.width, height: band.height)),
+                layer.clip(to: Path(CGRect(x: 0, y: dest[index],
+                                          width: size.width, height: height)),
                            style: FillStyle(antialiased: false))
-                let sy = band.height / band.sourceHeight
-                layer.draw(artwork, in: CGRect(x: 0, y: band.y - band.sourceY * sy,
+                let sy = height / (source[index+1] - source[index])
+                layer.draw(artwork, in: CGRect(x: 0, y: dest[index] - source[index] * sy,
                                                width: size.width, height: 1455 * sy))
             }
         }
@@ -221,15 +226,7 @@ struct NotesHome: View {
                                 quickCards(scale, minimumLastHeight)
                             }
                             .background {
-                                ZStack {
-                                    LinearGradient(stops: [
-                                        .init(color: palette.dark ? Color(red: 11.0/255, green: 20.0/255, blue: 32.0/255) : Color(red: 249.0/255, green: 239.0/255, blue: 231.0/255), location: 0),
-                                        .init(color: palette.ground, location: 0.24),
-                                        .init(color: palette.ground, location: 0.84),
-                                        .init(color: palette.dark ? Color(red: 29.0/255, green: 46.0/255, blue: 60.0/255) : Color(red: 239.0/255, green: 225.0/255, blue: 210.0/255), location: 1)
-                                    ], startPoint: .top, endPoint: .bottom)
-                                    IllustratedHomeScene(asset: palette.prefix + "scene_main")
-                                }
+                                IllustratedHomeScene(asset: palette.prefix + "scene_main")
                                 .accessibilityHidden(true)
                                 .allowsHitTesting(false)
                             }
@@ -314,8 +311,8 @@ struct NotesHome: View {
             .frame(width: diameter, height: diameter)
             .background {
                 Circle().fill(LinearGradient(colors: palette.dark
-                    ? [Color(red: 0.17, green: 0.22, blue: 0.28), palette.surface]
-                    : [Color.white, palette.surface],
+                    ? [Color(red: 0.17, green: 0.22, blue: 0.28).opacity(0.54), palette.surface.opacity(0.54)]
+                    : [Color.white.opacity(0.82), palette.surface.opacity(0.79)],
                     startPoint: .topLeading, endPoint: .bottomTrailing))
             }
             .overlay(Circle().stroke(palette.dark ? palette.outline : .white, lineWidth: 0.8))
@@ -461,8 +458,8 @@ struct NotesHome: View {
             .background {
                 RoundedRectangle(cornerRadius: 35 * scale)
                     .fill(LinearGradient(colors: palette.dark
-                        ? [Color(red: 0.14, green: 0.19, blue: 0.25), palette.surface, palette.surface]
-                        : [Color.white, palette.surface, Color(red: 0.94, green: 0.88, blue: 0.81)],
+                        ? [Color(red: 0.14, green: 0.19, blue: 0.25).opacity(0.39), palette.surface.opacity(0.45), palette.surface.opacity(0.53)]
+                        : [Color.white.opacity(0.70), palette.surface.opacity(0.63), Color(red: 0.94, green: 0.88, blue: 0.81).opacity(0.62)],
                         startPoint: .topLeading, endPoint: .bottomTrailing))
             }
             .overlay(RoundedRectangle(cornerRadius: 35 * scale)
@@ -582,8 +579,8 @@ struct NotesHome: View {
     private func rowMaterial(_ scale: CGFloat) -> some View {
         RoundedRectangle(cornerRadius: 29 * scale)
             .fill(LinearGradient(colors: palette.dark
-                ? [Color(red: 0.14, green: 0.18, blue: 0.23), palette.surface, palette.surface]
-                : [Color.white, palette.surface],
+                ? [Color(red: 0.14, green: 0.18, blue: 0.23).opacity(0.39), palette.surface.opacity(0.45), palette.surface.opacity(0.53)]
+                : [Color.white.opacity(0.70), palette.surface.opacity(0.63)],
                 startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay(RoundedRectangle(cornerRadius: 29 * scale).stroke(palette.rowBorder, lineWidth: 0.8))
             .shadow(color: .black.opacity(palette.dark ? 0.11 : 0.13), radius: 7 * scale, y: 4 * scale)
@@ -709,23 +706,8 @@ struct NotesHome: View {
     private func accessCard(_ icon: String, _ label: String, _ index: Int, _ scale: CGFloat, _ cellWidth: CGFloat, _ archHeight: CGFloat) -> some View {
         Button(action: {}) {
             ZStack(alignment: .top) {
-                // This is the native card surface, drawn *behind* the
-                // authentic artwork. No blur/filter/alpha fog is painted over it.
-                ArchFrame().fill(LinearGradient(colors: palette.dark
-                    ? [Color(red: 0.098, green: 0.149, blue: 0.20), Color(red: 0.098, green: 0.165, blue: 0.224), palette.ground]
-                    : [Color(red: 1, green: 0.98, blue: 0.945), Color(red: 0.961, green: 0.914, blue: 0.859), palette.ground],
-                    startPoint: .top, endPoint: .bottom))
-                if !dynamicType.isAccessibilitySize && textScale <= 1.15 {
-                    Image(palette.prefix + "landscape" + String(index))
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: max(1, cellWidth - 16 * scale))
-                        .fixedSize(horizontal: false, vertical: true)
-                        // Four source-aligned crop canvases share one skyline.
-                        // Native scale and clip preserve natural artwork alpha.
-                        .padding(.top, (palette.dark ? 143 : 151) * scale)
-                        .accessibilityHidden(true)
-                }
+                // Only the real native icons, labels and thin outline on top
+                // of the continuous scene. The panorama is never another card.
                 VStack(spacing: 8 * scale) {
                     Group {
                         if index == 3 {

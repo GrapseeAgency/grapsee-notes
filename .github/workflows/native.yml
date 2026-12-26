@@ -178,8 +178,37 @@ jobs:
             sleep 2
             adb exec-out screencap -p > "$EVIDENCE/$theme/notes-home-populated.png"
             adb shell rm -f /sdcard/notes-home-window.xml
+            # The screenshot reference is 934x1684, unlike the owner's taller
+            # Android handset. Capture a second actual frame at its exact pixel
+            # grid so visual comparisons never confuse aspect-ratio adaptation
+            # with a design mismatch. This changes only the disposable AVD.
+            adb shell wm size 934x1684
+            adb shell wm density 360
+            adb shell am force-stop com.grapsee.notes
+            timeout 20 adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.grapsee.notes/.NotesActivity | tee "$EVIDENCE/$theme/reference-launch.txt"
+            ready=false
+            for attempt in $(seq 1 6); do
+              if timeout 12 adb shell uiautomator dump /sdcard/notes-home-window.xml >/dev/null 2>&1 &&
+                 adb exec-out cat /sdcard/notes-home-window.xml > "$EVIDENCE/$theme/reference-home-window.xml" &&
+                 python3 - "$EVIDENCE/$theme/reference-home-window.xml" <<'PY_REFERENCE_WINDOW'
+          import sys, xml.etree.ElementTree as ET
+          r=ET.parse(sys.argv[1]).getroot()
+          own=[x.attrib for x in r.iter("node") if x.get("package")=="com.grapsee.notes"]
+          labels="\n".join(x.get("text","")+" "+x.get("content-desc","") for x in own)
+          assert own and all(x in labels for x in ("Recent Notes","Product Roadmap","Meeting Notes","Ideas & Experiments")), labels
+          assert not any(x.get("class")=="android.widget.EditText" for x in own), "editor present"
+          PY_REFERENCE_WINDOW
+              then ready=true; break; fi
+              sleep 1
+            done
+            test "$ready" = true
+            sleep 2
+            adb exec-out screencap -p > "$EVIDENCE/$theme/notes-home-reference-populated.png"
+            adb shell rm -f /sdcard/notes-home-window.xml
+            adb shell wm size 720x1604
+            adb shell wm density 280
           done
-          # Persist an exact receipt for the four original native screenshot bytes before the separate journey.
+          # Persist an exact receipt for all six original native screenshot bytes before the separate journey.
           python3 - <<'PY_RECEIPT'
           import hashlib, json, os, pathlib, struct
           root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "notes-android-evidence"
@@ -191,12 +220,12 @@ jobs:
                     "fixture":"fresh emulator; test-only notes created through normal native editor; populated frame captured by ADB after verified cold normal-launcher relaunch",
                     "apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(), "screens":[]}
           for theme in ("light","dark"):
-              for state in ("empty","populated"):
+              for state in ("empty","populated","reference-populated"):
                   matches = list((root/theme).rglob("notes-home-"+state+".png"))
                   assert len(matches)==1, (theme,state,matches)
                   f=matches[0]; b=f.read_bytes(); assert b[:8]==b"\x89PNG\r\n\x1a\n"
                   width,height=struct.unpack(">II",b[16:24])
-                  assert (width,height)==(720,1604), (theme,state,width,height)
+                  assert (width,height)==((934,1684) if state=="reference-populated" else (720,1604)), (theme,state,width,height)
                   result["screens"].append({"theme":theme,"state":state,
                       "path":str(f.relative_to(root)), "width":width,"height":height,
                       "bytes":len(b),"sha256":hashlib.sha256(b).hexdigest()})
