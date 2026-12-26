@@ -93,6 +93,7 @@ struct EditorDraft: Codable, Equatable, Sendable {
     var updatedAt: Date
     var folderId: String?
     var artworkIndex: Int?
+    var customCover:NoteCoverImage?
     var themeIndex:Int?
     var paperColor:String?
     var penColor:String?
@@ -116,7 +117,7 @@ struct EditorDraft: Codable, Equatable, Sendable {
         original = note; self.origin = origin
         title = note?.title ?? ""; body = note?.body ?? ""; updatedAt = note?.updatedAt ?? Date()
         self.folderId = note?.folderId ?? folderId
-        artworkIndex = note?.artworkIndex;themeIndex=note?.themeIndex;paperColor=note?.paperColor;penColor=note?.penColor; tags = note?.tags ?? []; pinned = note?.pinned ?? false
+        artworkIndex = note?.artworkIndex;customCover=note?.customCover;themeIndex=note?.themeIndex;paperColor=note?.paperColor;penColor=note?.penColor; tags = note?.tags ?? []; pinned = note?.pinned ?? false
         favorite = note?.favorite ?? false; archived = note?.archived ?? false
         attachments = note?.attachments ?? []; self.kind = note?.kind ?? kind
         richVersion=note?.richVersion;richRuns=note?.richRuns ?? [];legacyTextSource=note?.legacyTextSource
@@ -124,6 +125,20 @@ struct EditorDraft: Codable, Equatable, Sendable {
         else {promoteLegacy()}
     }
 
+    /// Explicit durable artwork selection. Custom and preset are mutually
+    /// exclusive, so Automatic really restores the decorative default.
+    @discardableResult
+    mutating func selectArtwork(_ index:Int?)->Bool {
+        guard index.map({(0...19).contains($0)}) ?? true else{return false}
+        artworkIndex=index;customCover=nil
+        return true
+    }
+    @discardableResult
+    mutating func setCustomCover(_ image:NoteCoverImage)->Bool {
+        guard image.isValid else{return false}
+        customCover=image;artworkIndex=nil
+        return true
+    }
     @discardableResult
     mutating func applyTheme(_ index:Int?)->Bool {
         guard index.map({(0...19).contains($0)}) ?? true else{return false}
@@ -370,7 +385,7 @@ struct EditorDraft: Codable, Equatable, Sendable {
     }
     var validStructure: Bool {
         (original == nil || original?.id == id) &&
-        (artworkIndex.map { (0...19).contains($0) } ?? true) && (themeIndex.map{(0...19).contains($0)} ?? true) && validNoteColor(paperColor) && validNoteColor(penColor) &&
+        (artworkIndex.map { (0...19).contains($0) } ?? true) && (customCover.map{$0.isValid && artworkIndex==nil} ?? true) && (themeIndex.map{(0...19).contains($0)} ?? true) && validNoteColor(paperColor) && validNoteColor(penColor) &&
         RichTextCore.valid(body:body,version:richVersion,runs:richRuns) &&
         (legacyTextSource==nil || richVersion==1) &&
         typingStyles.allSatisfy { RichTextCore.allKeys.contains($0.key) && ($0.value.isEmpty || RichTextCore.canonicalValue(key:$0.key,value:$0.value)==$0.value) } &&
@@ -395,14 +410,14 @@ struct EditorDraft: Codable, Equatable, Sendable {
     }
     func matchesCommitted(_ note: Note) -> Bool {
         id == note.id && Array(title.utf16)==Array(note.title.utf16) && Array(body.utf16)==Array(note.body.utf16) && folderId == note.folderId &&
-        artworkIndex == note.artworkIndex && themeIndex==note.themeIndex && paperColor==note.paperColor && penColor==note.penColor && tags == note.tags && pinned == note.pinned &&
+        artworkIndex == note.artworkIndex && customCover==note.customCover && themeIndex==note.themeIndex && paperColor==note.paperColor && penColor==note.penColor && tags == note.tags && pinned == note.pinned &&
         favorite == note.favorite && archived == note.archived && attachments == note.attachments && kind == note.kind &&
         richVersion==note.richVersion && richRuns==note.richRuns &&
         effectiveLegacySource.map({Array($0.utf16)})==note.legacyTextSource.map({Array($0.utf16)})
     }
     func sameContent(_ other: EditorDraft) -> Bool {
         Array(title.utf16)==Array(other.title.utf16) && Array(body.utf16)==Array(other.body.utf16) && folderId == other.folderId &&
-        artworkIndex == other.artworkIndex && themeIndex==other.themeIndex && paperColor==other.paperColor && penColor==other.penColor && tags == other.tags && pinned == other.pinned &&
+        artworkIndex == other.artworkIndex && customCover==other.customCover && themeIndex==other.themeIndex && paperColor==other.paperColor && penColor==other.penColor && tags == other.tags && pinned == other.pinned &&
         favorite == other.favorite && archived == other.archived && attachments == other.attachments && kind == other.kind &&
         richVersion==other.richVersion && richRuns==other.richRuns &&
         legacyTextSource.map({Array($0.utf16)})==other.legacyTextSource.map({Array($0.utf16)})
@@ -757,16 +772,16 @@ struct EditorDraftStore: Sendable {
         do { bytes = try Data(contentsOf: url) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
         let document = try JSONDecoder().decode(Document.self, from: bytes)
-        guard [1,2,3].contains(document.version), document.draft.validStructure else { throw NotesError.invalidDocument }
+        guard [1,2,3,4].contains(document.version), document.draft.validStructure else { throw NotesError.invalidDocument }
         return document.draft
     }
     func save(_ draft: EditorDraft, expected: EditorDraft?) throws {
         try NotesPersistence.transaction {
         guard draft.validStructure else { throw NotesError.invalidMetadata }
         guard try read() == expected else { throw NotesError.changedOnDisk }
-        let bytes = try JSONEncoder().encode(Document(version: 3, draft: draft))
+        let bytes = try JSONEncoder().encode(Document(version: 4, draft: draft))
         let verified=try JSONDecoder().decode(Document.self,from:bytes)
-        guard verified.version==3,verified.draft.validStructure,verified.draft==draft else{throw NotesError.invalidDocument}
+        guard verified.version==4,verified.draft.validStructure,verified.draft==draft else{throw NotesError.invalidDocument}
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         #if os(iOS)
         try bytes.write(to: url, options: [.atomic, .completeFileProtection])
@@ -786,7 +801,7 @@ struct EditorDraftStore: Sendable {
 /// Recovery is scoped to an explicitly requested external media handoff.
 /// It is not an autosave or committed note, and does not assert a recovered
 /// attachment: the system callback may be lost when iOS terminates the app.
-enum EditorMediaHandoff: String, Codable, Equatable, Sendable { case file, image, scan }
+enum EditorMediaHandoff: String, Codable, Equatable, Sendable { case file, image, scan, cover }
 struct EditorMediaCheckpoint: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
     let kind: EditorMediaHandoff
@@ -803,7 +818,7 @@ struct EditorMediaCheckpointStore: Sendable {
     private struct Document:Codable {let version:Int;let checkpoint:EditorMediaCheckpoint}
     private func decode(_ bytes:Data)throws->EditorMediaCheckpoint {
         let document=try JSONDecoder().decode(Document.self,from:bytes)
-        guard [1,2].contains(document.version),document.checkpoint.isValid else{throw NotesError.invalidDocument}
+        guard [1,2,3].contains(document.version),document.checkpoint.isValid else{throw NotesError.invalidDocument}
         return document.checkpoint
     }
     func read()throws->EditorMediaCheckpoint? {
@@ -817,7 +832,7 @@ struct EditorMediaCheckpointStore: Sendable {
         try NotesPersistence.transaction {
         guard checkpoint.isValid else{throw NotesError.invalidMetadata}
         guard try read()==expected else{throw NotesError.changedOnDisk}
-        let bytes=try JSONEncoder().encode(Document(version:2,checkpoint:checkpoint))
+        let bytes=try JSONEncoder().encode(Document(version:3,checkpoint:checkpoint))
         guard try decode(bytes)==checkpoint else{throw NotesError.invalidDocument}
         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
         #if os(iOS)

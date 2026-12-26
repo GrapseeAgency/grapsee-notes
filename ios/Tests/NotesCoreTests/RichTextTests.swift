@@ -140,11 +140,11 @@ final class RichTextTests: XCTestCase {
         draft=loaded;draft.promoteLegacy()
         try draftStore.save(draft,expected:loaded)
         let checkpoint=try XCTUnwrap(JSONSerialization.jsonObject(with:Data(contentsOf:draftStore.url)) as? [String:Any])
-        XCTAssertEqual(checkpoint["version"] as? Int,3)
+        XCTAssertEqual(checkpoint["version"] as? Int,4)
         let saved=try book.saveEditorDraft(draft)
         XCTAssertEqual(saved.body,"legacy")
         let written=try XCTUnwrap(JSONSerialization.jsonObject(with:Data(contentsOf:store.url)) as? [String:Any])
-        XCTAssertEqual(written["version"] as? Int,5)
+        XCTAssertEqual(written["version"] as? Int,6)
         XCTAssertEqual(try store.snapshot().notes.first?.richRuns,draft.richRuns)
     }
 

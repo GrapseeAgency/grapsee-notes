@@ -11,9 +11,9 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,6 +64,7 @@ import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 private data class HomePalette(
     val dark: Boolean, val base: Color, val ink: Color, val secondary: Color,
@@ -223,7 +224,10 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
     var availability by rememberSaveable{mutableStateOf<String?>(null)}
     availability?.let{feature ->
         AlertDialog(containerColor=p.surface,titleContentColor=p.ink,textContentColor=p.secondary,shape=RoundedCornerShape(24.dp),onDismissRequest={availability=null},
-            title={Text(feature)},text={Text(when(feature){
+            title={Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                Glyph(when(feature){"Notifications"->HomeGlyph.Bell;"Scan"->HomeGlyph.Scan;else->HomeGlyph.Draw},p.gold,Modifier.size(30.dp))
+                Text(feature,color=p.ink,fontFamily=FontFamily.Serif)
+            }},text={Text(when(feature){
                 "Notifications"->"Notes notifications are not available in this version. No reminders have been scheduled."
                 "Scan"->"Document scanning is not available in this version. You can attach existing files to a saved note."
                 else->"Drawing tools are not available in this version. You can write or attach files to your notes."
@@ -305,20 +309,12 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                             EmptyRecentRow(p,z,!m.busy) {onOpen(null)}
                                         }
                                     } else {
-                                        // The approved first three vertical cards remain the
-                                        // first visible page. Swipe horizontally for actual notes
-                                        // four through eight without displacing Quick Access.
+                                        // The original three-card stack stays unchanged when
+                                        // there are only three notes. With more notes, a genuine
+                                        // continuous strip shows the next real card at its edge,
+                                        // plus visible, independently clickable scroll controls.
                                         if(recent.size<=3)RecentHomePage(recent,p,z,0,onOpen,onDelete,{m.open(it)})
-                                        else {
-                                            val pager=rememberPagerState(pageCount={(recent.size+2)/3})
-                                            val typeScale=LocalDensity.current.fontScale.coerceAtLeast(1f)
-                                            HorizontalPager(state=pager,modifier=Modifier.fillMaxWidth().heightIn(min=z.d(348)*maxOf(1f,typeScale/1.2f))
-                                                .testTag("home-recent-pager").semantics{contentDescription="Recent notes, ${recent.size} available. Swipe horizontally for more."},
-                                                verticalAlignment=Alignment.Top){page->
-                                                val start=page*3
-                                                RecentHomePage(recent.drop(start).take(3),p,z,start,onOpen,onDelete,{m.open(it)})
-                                            }
-                                        }
+                                        else RecentHomeStrip(recent,p,z,onOpen,onDelete,{m.open(it)})
                                     }
                                 }
                                 SectionTitle(p,z,HomeGlyph.Bloom,"Quick Access",false,{})
@@ -371,9 +367,65 @@ internal fun recentHomeNotes(notes:List<Note>):List<Note>{
     }
     return best
 }
+/** Most visible real stack on a continuously scrolling list; there is no
+ * snapped pager or hidden three-note limit. New notes reset to the newest. */
 @Composable
-private fun RecentHomePage(notes:List<Note>,p:HomePalette,z:HomeMeasure,offset:Int,onOpen:(Note?)->Unit,onDelete:(Note)->Unit,onEdit:(Note)->Unit){
-    Column(Modifier.fillMaxWidth().padding(start=z.d(90),end=z.d(66)).drawBehind{
+private fun RecentHomeStrip(notes:List<Note>,p:HomePalette,z:HomeMeasure,onOpen:(Note?)->Unit,onDelete:(Note)->Unit,onEdit:(Note)->Unit){
+    val stacks=remember(notes){notes.chunked(3)}
+    val state=rememberLazyListState()
+    val scope=rememberCoroutineScope()
+    val typeScale=LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val current by remember(state,stacks.size){derivedStateOf{
+        val info=state.layoutInfo
+        (info.visibleItemsInfo.maxByOrNull{item->
+            (minOf(item.offset+item.size,info.viewportEndOffset)-maxOf(item.offset,info.viewportStartOffset)).coerceAtLeast(0)
+        }?.index?:0).coerceIn(0,stacks.lastIndex)
+    }}
+    LaunchedEffect(notes.firstOrNull()?.id){state.scrollToItem(0)}
+    Column(Modifier.fillMaxWidth()){
+        LazyRow(
+            modifier=Modifier.fillMaxWidth().heightIn(min=z.d(348)*maxOf(1f,typeScale/1.2f))
+                .testTag("home-recent-strip").semantics{contentDescription="Recent notes, ${notes.size} available. Scroll horizontally."},
+            state=state,contentPadding=PaddingValues(start=z.d(90),end=z.d(66)),
+            horizontalArrangement=Arrangement.spacedBy(z.d(17)),verticalAlignment=Alignment.Top
+        ){
+            items(stacks.size,key={it}){index->
+                Box(Modifier.width(z.d(778))){
+                    RecentHomePage(stacks[index],p,z,index*3,onOpen,onDelete,onEdit,outerPadding=false)
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(start=z.d(90),end=z.d(66)),
+            horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
+            RecentScrollArrow(p,z,false,current>0,"Previous recent notes","home-recent-previous"){
+                scope.launch{state.animateScrollToItem((current-1).coerceAtLeast(0))}
+            }
+            Column(Modifier.weight(1f).padding(horizontal=4.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                HomeText("${current*3+1}–${minOf(notes.size,current*3+3)} of ${notes.size}",p.ink,
+                    maxOf(13f,z.type(22).value).sp,fontWeight=FontWeight.Medium,modifier=Modifier.testTag("home-recent-range"),
+                    textAlign=TextAlign.Center)
+                HomeText("Swipe to browse notes",p.secondary,maxOf(11f,z.type(18).value).sp,textAlign=TextAlign.Center)
+            }
+            RecentScrollArrow(p,z,true,current<stacks.lastIndex,"Next recent notes","home-recent-next"){
+                scope.launch{state.animateScrollToItem((current+1).coerceAtMost(stacks.lastIndex))}
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentScrollArrow(p:HomePalette,z:HomeMeasure,next:Boolean,enabled:Boolean,label:String,tag:String,action:()->Unit){
+    Box(Modifier.size(48.dp).testTag(tag).homeAction(enabled,label,action),contentAlignment=Alignment.Center){
+        Box(Modifier.size(34.dp).homePlate(p,17.dp,if(enabled)Plate.Round else Plate.Glass,0.dp),
+            contentAlignment=Alignment.Center){
+            Glyph(if(next)HomeGlyph.Arrow else HomeGlyph.Back,if(enabled)p.gold else p.secondary.copy(alpha=.42f),Modifier.size(21.dp))
+        }
+    }
+}
+
+@Composable
+private fun RecentHomePage(notes:List<Note>,p:HomePalette,z:HomeMeasure,offset:Int,onOpen:(Note?)->Unit,onDelete:(Note)->Unit,onEdit:(Note)->Unit,outerPadding:Boolean=true){
+    Column(Modifier.fillMaxWidth().then(if(outerPadding)Modifier.padding(start=z.d(90),end=z.d(66))else Modifier).drawBehind{
         val x=z.d(9).toPx()
         val actualHeight=minOf(size.height,z.d(110*notes.size+9*(notes.size-1)).toPx())
         drawLine(p.goldEdge,Offset(x,0f),Offset(x,actualHeight),1.dp.toPx())
@@ -395,7 +447,9 @@ private fun HomeNoteArtwork(note:Note,p:HomePalette,z:HomeMeasure,slot:Int){
         if(index!=null&&index in 0..19)context.resources.getIdentifier((if(p.dark)"dark_" else "light_")+"expand_thumb_"+index,"drawable",context.packageName)else 0
     }
     val modifier=Modifier.width(z.d(158)).height(z.d(97)).clip(RoundedCornerShape(z.d(23)))
-    if(index!=null&&index in 10..19&&explicit!=0)NoteCoverImage(index,p.dark,modifier,actualTag="home-cover-${note.id}-$index")
+    val custom=note.customCover
+    if(custom!=null)CustomNoteCoverImage(custom,p.dark,modifier,actualTag="home-cover-${note.id}-custom")
+    else if(index!=null&&index in 10..19&&explicit!=0)NoteCoverImage(index,p.dark,modifier,actualTag="home-cover-${note.id}-$index")
     else if(explicit!=0)Image(painterResource(explicit),null,modifier.testTag("home-cover-${note.id}-$index"),contentScale=ContentScale.Crop)
     else Artwork(p,"thumb",modifier,index=slot.coerceIn(1,3),scale=ContentScale.Crop)
 }
@@ -639,8 +693,8 @@ private fun NoteRow(n:Note,p:HomePalette,z:HomeMeasure,onOpen:()->Unit,onDelete:
                         Glyph(HomeGlyph.Dots,p.ink,Modifier.size(z.d(29)).semantics { contentDescription="Actions for ${n.displayTitle}" })
                     }
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
-                        DropdownMenuItem(text={Text("Edit note")},onClick={menu=false;onEdit()})
-                        DropdownMenuItem(text={Text("Delete note")},onClick={menu=false;onDelete()})
+                        DropdownMenuItem(leadingIcon={ExpandedIcon(ExpandedGlyph.Pencil,p.gold,Modifier.size(22.dp))},text={Text("Edit note")},onClick={menu=false;onEdit()})
+                        DropdownMenuItem(leadingIcon={ExpandedIcon(ExpandedGlyph.Trash,MaterialTheme.colorScheme.error,Modifier.size(22.dp))},text={Text("Delete note")},onClick={menu=false;onDelete()})
                     }
                 }
             }

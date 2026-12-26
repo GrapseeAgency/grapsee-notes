@@ -3,15 +3,32 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+// Explicitly opt in only on a disposable native-evidence runner. Ordinary
+// release builds remain unsigned and never consume this temporary certificate.
+val nativeReleaseEvidence = providers.gradleProperty("notesNativeReleaseEvidence").orNull == "true"
+fun evidenceSigningValue(name: String): String =
+    providers.environmentVariable(name).orNull ?: error("Missing disposable native release evidence variable: "+name)
+
 android {
+    if (nativeReleaseEvidence) {
+        testBuildType = "release"
+        // The instrumentation APK and tested optimized app need the same
+        // ephemeral runner-only certificate. No user's signing key is used.
+        signingConfigs.getByName("debug") {
+            storeFile = file(evidenceSigningValue("NOTES_EVIDENCE_KEYSTORE"))
+            storePassword = evidenceSigningValue("NOTES_EVIDENCE_STORE_PASSWORD")
+            keyAlias = evidenceSigningValue("NOTES_EVIDENCE_KEY_ALIAS")
+            keyPassword = evidenceSigningValue("NOTES_EVIDENCE_KEY_PASSWORD")
+        }
+    }
     namespace = "com.grapsee.notes"
     compileSdk = 35
     defaultConfig {
         applicationId = "com.grapsee.notes"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.2.0-personalization"
+        versionCode = 4
+        versionName = "0.2.1-customization"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {
@@ -28,8 +45,10 @@ android {
             // runtime. Do not let a resource shrink pass discard real artwork.
             isShrinkResources = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Distribution signing is deliberately external. Never commit a
-            // key, keystore password or debug signing config as release config.
+            // Distribution signing is deliberately external. The narrowly
+            // opt-in disposable native gate retains R8 and nondebuggable
+            // behavior, changing only the temporary matching certificate.
+            if (nativeReleaseEvidence) signingConfig = signingConfigs.getByName("debug")
         }
     }
 }

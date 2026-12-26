@@ -196,6 +196,13 @@ private struct HomeFlowLayout: Layout {
     }
 }
 
+private struct RecentStackFrames: PreferenceKey {
+    static let defaultValue:[Int:CGRect]=[:]
+    static func reduce(value:inout [Int:CGRect],nextValue:()->[Int:CGRect]){
+        value.merge(nextValue(),uniquingKeysWith:{_,new in new})
+    }
+}
+
 struct NotesHome: View {
     let notes: [Note]
     let newNote: () -> Void
@@ -216,7 +223,9 @@ struct NotesHome: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1.0
+    @State private var recentVisibleStack = 0
 
     private var palette: NotesPalette { NotesPalette(dark: scheme == .dark) }
 
@@ -535,24 +544,94 @@ struct NotesHome: View {
         let recent=Array(notes.prefix(8))
         if recent.count<=3{recentPage(recent,offset:0,scale:scale)}
         else{
-            // The first page keeps the approved three-card vertical stack.
-            // More actual notes are horizontal pages, not new painted slots.
-            ScrollView(.horizontal,showsIndicators:true){
-                HStack(alignment:.top,spacing:0){
-                    ForEach(0..<((recent.count+2)/3),id:\.self){page in
-                        let offset=page*3
-                        recentPage(Array(recent.dropFirst(offset).prefix(3)),offset:offset,scale:scale)
-                            .frame(width:934*scale,alignment:.topLeading)
-                    }
-                }.fixedSize(horizontal:false,vertical:true)
-            }
-            .fixedSize(horizontal:false,vertical:true)
-            .accessibilityIdentifier("home-recent-pager")
-            .accessibilityHint("Swipe horizontally for more recent notes")
+            recentStrip(recent,scale:scale)
         }
     }
 
-    private func recentPage(_ recent:[Note],offset:Int,scale:CGFloat)->some View{
+    // Actual continuous scrolling and next-card peek. No page-snap or
+    // unmarked gesture hides the rest of the owner's recent notes.
+    private func recentStrip(_ recent:[Note],scale:CGFloat)->some View{
+        let stacks=(recent.count+2)/3
+        let current=min(max(0,recentVisibleStack),stacks-1)
+        return ScrollViewReader{reader in
+            VStack(spacing:0){
+                ScrollView(.horizontal,showsIndicators:true){
+                    HStack(alignment:.top,spacing:17*scale){
+                        ForEach(0..<stacks,id:\.self){index in
+                            let offset=index*3
+                            recentPage(Array(recent.dropFirst(offset).prefix(3)),offset:offset,scale:scale,outerPadding:false)
+                                .frame(width:768*scale,alignment:.topLeading)
+                                .background{
+                                    GeometryReader{proxy in
+                                        Color.clear.preference(key:RecentStackFrames.self,
+                                            value:[index:proxy.frame(in:.named("recent-notes-strip"))])
+                                    }
+                                }
+                                .id(index)
+                        }
+                    }
+                    .padding(.leading,89*scale).padding(.trailing,77*scale)
+                    .fixedSize(horizontal:false,vertical:true)
+                }
+                .coordinateSpace(name:"recent-notes-strip")
+                .fixedSize(horizontal:false,vertical:true)
+                .accessibilityIdentifier("home-recent-strip")
+                .accessibilityHint("Scroll horizontally to browse all \(recent.count) recent notes")
+                .onPreferenceChange(RecentStackFrames.self){frames in
+                    let viewport=CGRect(x:0,y:0,width:934*scale,height:10000)
+                    func overlap(_ frame:CGRect)->CGFloat{
+                        let cut=frame.intersection(viewport)
+                        return cut.isNull ? 0:max(0,cut.width)
+                    }
+                    let visible=frames.max{lhs,rhs in
+                        let a=overlap(lhs.value),b=overlap(rhs.value)
+                        return a==b ? lhs.key>rhs.key:a<b
+                    }?.key
+                    if let visible,visible != recentVisibleStack{recentVisibleStack=visible}
+                }
+                .onChange(of:recent.first?.id){_ in
+                    recentVisibleStack=0
+                    reader.scrollTo(0,anchor:.center)
+                }
+                HStack{
+                    recentScrollArrow(next:false,enabled:current>0,identifier:"home-recent-previous"){
+                        withAnimation(reduceMotion ? nil:.easeInOut(duration:0.24)){reader.scrollTo(max(0,current-1),anchor:.center)}
+                    }
+                    Spacer(minLength:4)
+                    VStack(spacing:2){
+                        Text("\(current*3+1)–\(min(recent.count,current*3+3)) of \(recent.count)")
+                            .font(.system(size:max(13,22*scale),weight:.medium))
+                            .accessibilityIdentifier("home-recent-range")
+                        Text("Swipe to browse notes").font(.system(size:max(11,18*scale)))
+                    }.foregroundStyle(palette.title).multilineTextAlignment(.center)
+                    Spacer(minLength:4)
+                    recentScrollArrow(next:true,enabled:current<stacks-1,identifier:"home-recent-next"){
+                        withAnimation(reduceMotion ? nil:.easeInOut(duration:0.24)){reader.scrollTo(min(stacks-1,current+1),anchor:.center)}
+                    }
+                }
+                .padding(.leading,89*scale).padding(.trailing,77*scale)
+            }
+        }
+    }
+
+    private func recentScrollArrow(next:Bool,enabled:Bool,identifier:String,action:@escaping ()->Void)->some View{
+        Button(action:action){
+            Image(systemName:next ? "chevron.right":"chevron.left")
+                .font(.system(size:17,weight:.semibold))
+                .foregroundStyle(enabled ? palette.gold:palette.title.opacity(0.36))
+                .frame(width:34,height:34)
+                .background(Circle().fill(palette.surface.opacity(0.88)))
+                .overlay(Circle().stroke(palette.outline.opacity(enabled ? 0.9:0.35),lineWidth:1))
+                .frame(width:44,height:44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(next ? "Next recent notes":"Previous recent notes")
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func recentPage(_ recent:[Note],offset:Int,scale:CGFloat,outerPadding:Bool=true)->some View{
         VStack(spacing:10*scale){
             if recent.isEmpty{
                 HStack(spacing:24*scale){timeline(scale);emptyRow(scale)}
@@ -565,12 +644,12 @@ struct NotesHome: View {
                 }
             }
         }
-        .padding(.leading,12*scale)
-        .padding(.horizontal,77*scale)
+        .padding(.leading,outerPadding ? 12*scale:0)
+        .padding(.horizontal,outerPadding ? 77*scale:0)
         .background(alignment:.leading){
             Rectangle()
                 .fill(LinearGradient(colors:[palette.gold.opacity(0.77),palette.gold.opacity(0.48)],startPoint:.top,endPoint:.bottom))
-                .frame(width:0.7).offset(x:102.5*scale)
+                .frame(width:0.7).offset(x:(outerPadding ? 102.5:13.5)*scale)
                 .accessibilityHidden(true).allowsHitTesting(false)
         }
     }
@@ -628,8 +707,7 @@ struct NotesHome: View {
                 HStack(spacing: 20 * scale) {
                     // A selected cover is tied to this note, while existing
                     // automatic Home covers retain the accepted slot art.
-                    Image(palette.prefix + (note.artworkIndex.map{"expand_thumb_"+String($0)} ?? "thumb"+String(slot)))
-                        .resizable().scaledToFill()
+                    NotesCoverArtwork(custom:note.customCover,asset:palette.prefix + (note.artworkIndex.map{"expand_thumb_"+String($0)} ?? "thumb"+String(slot)))
                         .frame(width: 157 * scale, height: 98 * scale)
                         .clipShape(RoundedRectangle(cornerRadius: 23 * scale))
                         .accessibilityHidden(true)
@@ -668,8 +746,8 @@ struct NotesHome: View {
             .accessibilityIdentifier("note-" + note.id.uuidString)
 
             Menu {
-                Button("Open note") { open(note) }
-                Button("Delete note", role: .destructive) { delete(note) }
+                Button { open(note) } label:{Label("Open note",systemImage:"doc.text.magnifyingglass")}
+                Button(role:.destructive) { delete(note) } label:{Label("Delete note",systemImage:"trash")}
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 26 * scale, weight: .bold))
@@ -1000,13 +1078,13 @@ struct NotesFoldersView: View {
                             if options {
                                 HStack {
                                     if let folder=current {
-                                        Button(detailSorted ? "Most recent" : "Sort by title"){detailSorted.toggle();options=false}
+                                        Button{detailSorted.toggle();options=false}label:{Label(detailSorted ? "Most recent":"Sort by title",systemImage:detailSorted ? "clock":"arrow.up.arrow.down")}
                                         Spacer()
-                                        Button("New note"){options=false;newNote(folder.id)}
+                                        Button{options=false;newNote(folder.id)}label:{Label("New note",systemImage:"square.and.pencil")}
                                     } else {
-                                        Button(sorted ? "Original order" : "Sort by name") {sorted.toggle();options=false}
+                                        Button{sorted.toggle();options=false}label:{Label(sorted ? "Original order":"Sort by name",systemImage:"arrow.up.arrow.down")}
                                         Spacer()
-                                        Button("New folder"){options=false;createFolder()}
+                                        Button{options=false;createFolder()}label:{Label("New folder",systemImage:"folder.badge.plus")}
                                     }
                                 }.font(font(24,s)).padding(.horizontal,65*s)
                             }

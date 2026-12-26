@@ -29,7 +29,7 @@ jobs:
   android:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,12 +65,43 @@ jobs:
         if: ${{ !cancelled() && steps.app_build.outcome == 'success' }}
         working-directory: android
         run: bash gradlew --no-daemon -Pandroid.builder.sdkDownload=false :app:assembleDebugAndroidTest
+      - name: Prepare matching non-debuggable release APKs for optional native evidence
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-native-release-evidence]') && contains(github.event.head_commit.message, '[notes-home-evidence]')
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          export NOTES_EVIDENCE_KEYSTORE="$RUNNER_TEMP/notes-disposable-native-evidence.p12"
+          export NOTES_EVIDENCE_KEY_ALIAS="notes-native-evidence"
+          export NOTES_EVIDENCE_STORE_PASSWORD="$(openssl rand -hex 24)"
+          export NOTES_EVIDENCE_KEY_PASSWORD="$NOTES_EVIDENCE_STORE_PASSWORD"
+          echo "::add-mask::$NOTES_EVIDENCE_STORE_PASSWORD"
+          trap 'rm -f "$NOTES_EVIDENCE_KEYSTORE"' EXIT
+          "$JAVA_HOME/bin/keytool" -genkeypair -noprompt -storetype PKCS12 -keystore "$NOTES_EVIDENCE_KEYSTORE" -storepass "$NOTES_EVIDENCE_STORE_PASSWORD" -keypass "$NOTES_EVIDENCE_KEY_PASSWORD" -alias "$NOTES_EVIDENCE_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 2 -dname "CN=Disposable Grapsee Notes native evidence"
+          bash gradlew --no-daemon -Pandroid.builder.sdkDownload=false -PnotesNativeReleaseEvidence=true :app:testReleaseUnitTest :app:assembleRelease :app:assembleReleaseAndroidTest
+          app=app/build/outputs/apk/release/app-release.apk
+          testapk=app/build/outputs/apk/androidTest/release/app-release-androidTest.apk
+          test -f "$app" && test -f "$testapk" && test -s app/build/outputs/mapping/release/mapping.txt
+          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
+          mkdir -p "$RUNNER_TEMP/notes-android-evidence"
+          proof="$RUNNER_TEMP/notes-android-evidence/release-binary-verification.txt"
+          "$apksigner" verify --verbose --print-certs "$app" | tee "$proof"
+          "$apksigner" verify --verbose --print-certs "$testapk" | tee -a "$proof"
+          a="$("$apksigner" verify --print-certs "$app" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          b="$("$apksigner" verify --print-certs "$testapk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          test -n "$a" && test "$a" = "$b"
+          "$aapt" dump badging "$app" >> "$proof"
+          if "$aapt" dump badging "$app" | grep -q '^application-debuggable'; then echo 'Release unexpectedly debuggable' >&2; exit 1; fi
+          sha256sum "$app" "$testapk" app/build/outputs/mapping/release/mapping.txt >> "$proof"
+          printf 'Variant: release, R8 mapping present, nondebuggable, matching disposable test certificate; not a distribution-signing claim.\n' >> "$proof"
       - name: Optional native Android Home evidence
         if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens)
-        timeout-minutes: 38
+        timeout-minutes: 58
         shell: bash
         env:
           ALLOW_EVIDENCE_SDK_INSTALL: ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-android-emulator]')) || (github.event_name == 'workflow_dispatch' && inputs.allow_android_evidence_sdk_install) }}
+          USE_RELEASE_EVIDENCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-native-release-evidence]') && contains(github.event.head_commit.message, '[notes-home-evidence]') }}
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -78,6 +109,16 @@ jobs:
           export ANDROID_SERIAL=emulator-5556
           EVIDENCE="$RUNNER_TEMP/notes-android-evidence"
           mkdir -p "$EVIDENCE" "$ANDROID_AVD_HOME"
+          export NOTES_EVIDENCE_VARIANT=debug
+          export NOTES_EVIDENCE_APP_APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          export NOTES_EVIDENCE_TEST_APK="android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+          if [ "$USE_RELEASE_EVIDENCE" = true ]; then
+            export NOTES_EVIDENCE_VARIANT=release
+            export NOTES_EVIDENCE_APP_APK="android/app/build/outputs/apk/release/app-release.apk"
+            export NOTES_EVIDENCE_TEST_APK="android/app/build/outputs/apk/androidTest/release/app-release-androidTest.apk"
+            test -s "$EVIDENCE/release-binary-verification.txt"
+          fi
+          test -f "$NOTES_EVIDENCE_APP_APK" && test -f "$NOTES_EVIDENCE_TEST_APK"
           IMAGE="system-images;android-35;google_apis;x86_64"
           IMAGE_DIR="$ANDROID_HOME/system-images/android-35/google_apis/x86_64"
           skip() { printf 'SKIPPED: %s; no Android native screenshots captured.\n' "$1" | tee "$EVIDENCE/skip.txt"; exit 0; }
@@ -204,8 +245,8 @@ jobs:
             fi
           }
           install_exact_apks() {
-            timeout 60 adb install -r android/app/build/outputs/apk/debug/app-debug.apk || return 1
-            timeout 60 adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk || return 1
+            timeout 60 adb install -r "$NOTES_EVIDENCE_APP_APK" || return 1
+            timeout 60 adb install -r "$NOTES_EVIDENCE_TEST_APK" || return 1
           }
           # fda02f2 proved a System UI ANR; 4659703 proved the runner's
           # Pixel Launcher ANR. Keep raw platform evidence separate from
@@ -320,7 +361,7 @@ jobs:
             local theme="$1" night="$2" method status log
             local folder="$EVIDENCE/$theme/editor-audit"
             mkdir -p "$folder"
-            for method in nativeBlankSaveAcknowledgesThenCommitsExactlyOneAndUnchangedSaveExits nativeCoverThemeCustomPenOpeningLeadAndReopen nativeTemplatesAreEditableAndReplacementRequiresExplicitConfirmation nativeEightRecentNotesAndActualHorizontalReturn nativeCategorizedPreviewsApplyActualSelectedText nativeHeadingBoldReturnAndChecklistExitBecomeNormalProse nativeLongDocumentTypingAndNavigationResponsiveness nativeRepeatedTextSelectionAndWritingViewport nativeChecklistIntroductionBlankTaskRemovalAndFocusContinuation nativeStructuralSlashUndoAndRealListCalloutContinuation nativeLinkPromptIndentAndCodeBlockPersistActualFormatting nativeCaretHeightContractsExpandsAndRepeats; do
+            for method in nativeBlankSaveAcknowledgesThenCommitsExactlyOneAndUnchangedSaveExits nativeChecklistSaveUsesSameWideHitTargetAndActualBlankValidation nativeMoreAndInsertExposeRealPersonalizationIconsAndRoutes nativeCustomCoverSelectionCancelApplyPersist nativeEightRecentNotesAndActualHorizontalReturn nativeAllTwentyCoversThemesAndTemplateIconsAreReachable nativeCoverThemeCustomPenOpeningLeadAndReopen nativeTemplatesAreEditableAndReplacementRequiresExplicitConfirmation nativeCategorizedPreviewsApplyActualSelectedText nativeHeadingBoldReturnAndChecklistExitBecomeNormalProse nativeLongDocumentTypingAndNavigationResponsiveness nativeRepeatedTextSelectionAndWritingViewport nativeChecklistIntroductionBlankTaskRemovalAndFocusContinuation nativeStructuralSlashUndoAndRealListCalloutContinuation nativeLinkPromptIndentAndCodeBlockPersistActualFormatting nativeCaretHeightContractsExpandsAndRepeats; do
               log="$folder/$method.txt"
               if ! ensure_device || ! configure_viewport 720x1604 280 || ! configure_night "$night" ||
                  ! timeout 20 adb shell pm clear com.grapsee.notes; then
@@ -337,9 +378,11 @@ jobs:
               status=0
               local test_class=com.grapsee.notes.ExpandedNotesJourneyTest
               local limit=180
-              if [ "$method" = nativeEightRecentNotesAndActualHorizontalReturn ]; then test_class=com.grapsee.notes.HomePersonalizationJourneyTest; limit=240; fi
+              if [ "$method" = nativeEightRecentNotesAndActualHorizontalReturn ]; then test_class=com.grapsee.notes.HomePersonalizationJourneyTest; limit=300; fi
+              if [ "$method" = nativeAllTwentyCoversThemesAndTemplateIconsAreReachable ]; then test_class=com.grapsee.notes.NoteChooserCompletenessJourneyTest; limit=600; fi
+              if [ "$method" = nativeCustomCoverSelectionCancelApplyPersist ]; then limit=300; fi
               if [ "$method" = nativeCategorizedPreviewsApplyActualSelectedText ]; then test_class=com.grapsee.notes.WriterPaletteJourneyTest; fi
-              if [ "$method" = nativeLongDocumentTypingAndNavigationResponsiveness ]; then limit=240; fi
+              if [ "$method" = nativeLongDocumentTypingAndNavigationResponsiveness ]; then limit=300; fi
               timeout "$limit" adb shell am instrument -w -e class "$test_class#$method" com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner | tee "$log" || status=$?
               if [ "$status" -ne 0 ] || ! grep -F 'OK (1 test)' "$log"; then
                 entry_failed=1
@@ -347,12 +390,19 @@ jobs:
                 # Preserve live synthetic draft diagnostics authored before
                 # instrumentation teardown, when the app is still in front.
                 timeout 15 adb pull /sdcard/Android/data/com.grapsee.notes/files/notes-evidence/native-draft-timeout.txt "$folder/$method-draft-timeout.txt" >/dev/null 2>&1 || true
+                if [ "$method" = nativeEightRecentNotesAndActualHorizontalReturn ]; then
+                  for suffix in png txt; do timeout 15 adb pull "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/native-recent-live-failure.$suffix" "$folder/native-recent-live-failure.$suffix" >/dev/null 2>&1 || true; done
+                fi
               fi
               local new_frames=""
               case "$method" in
                 nativeCoverThemeCustomPenOpeningLeadAndReopen) new_frames="native-personalized-writing native-personalized-detail" ;;
                 nativeTemplatesAreEditableAndReplacementRequiresExplicitConfirmation) new_frames="native-template-checklist" ;;
-                nativeEightRecentNotesAndActualHorizontalReturn) new_frames="native-recent-first-three native-recent-next-three native-recent-final-two" ;;
+                nativeBlankSaveAcknowledgesThenCommitsExactlyOneAndUnchangedSaveExits) new_frames="native-save-blank-note" ;;
+                nativeChecklistSaveUsesSameWideHitTargetAndActualBlankValidation) new_frames="native-save-blank-checklist" ;;
+                nativeMoreAndInsertExposeRealPersonalizationIconsAndRoutes) new_frames="native-editor-more-icons native-add-personalization-icons" ;;
+                nativeCustomCoverSelectionCancelApplyPersist) new_frames="native-custom-cover-preview native-custom-cover-home native-custom-cover-detail" ;;
+                nativeEightRecentNotesAndActualHorizontalReturn) new_frames="native-recent-first-three native-recent-next-three native-recent-final-two native-recent-ninth-detail" ;;
               esac
               for name in $new_frames; do
                 for suffix in png txt; do timeout 20 adb pull "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/$name.$suffix" "$folder/$name.$suffix" || entry_failed=1; done
@@ -403,8 +453,8 @@ jobs:
           python3 - <<'PY_ANDROID_ENTRY_RECEIPT'
           import hashlib,json,os,pathlib,struct
           root=pathlib.Path(os.environ["RUNNER_TEMP"])/"notes-android-evidence"
-          apk=pathlib.Path("android/app/build/outputs/apk/debug/app-debug.apk")
-          result={"commit":os.environ["GITHUB_SHA"],"run":os.environ["GITHUB_RUN_ID"],"apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(),"routes":[]}
+          apk=pathlib.Path(os.environ["NOTES_EVIDENCE_APP_APK"])
+          result={"commit":os.environ["GITHUB_SHA"],"run":os.environ["GITHUB_RUN_ID"],"apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(),"build_variant":os.environ["NOTES_EVIDENCE_VARIANT"],"routes":[]}
           for theme in ("light","dark"):
               for page in ("editor","checklist","search","tags","collection","favorites","detail","create-folder","more"):
                   folder=root/theme/"entry"
@@ -422,11 +472,11 @@ jobs:
           python3 - <<'PY_ANDROID_EDITOR_AUDIT' || entry_failed=1
           import hashlib,json,os,pathlib,struct,sys
           root=pathlib.Path(os.environ["RUNNER_TEMP"])/"notes-android-evidence"
-          apk=pathlib.Path("android/app/build/outputs/apk/debug/app-debug.apk")
-          result={"commit":os.environ["GITHUB_SHA"],"run":os.environ["GITHUB_RUN_ID"],"apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(),"contract_version":3,"audits":[]}
+          apk=pathlib.Path(os.environ["NOTES_EVIDENCE_APP_APK"])
+          result={"commit":os.environ["GITHUB_SHA"],"run":os.environ["GITHUB_RUN_ID"],"apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(),"build_variant":os.environ["NOTES_EVIDENCE_VARIANT"],"contract_version":4,"audits":[]}
           for theme in ("light","dark"):
               folder=root/theme/"editor-audit"
-              for method in ("nativeBlankSaveAcknowledgesThenCommitsExactlyOneAndUnchangedSaveExits","nativeCoverThemeCustomPenOpeningLeadAndReopen","nativeTemplatesAreEditableAndReplacementRequiresExplicitConfirmation","nativeEightRecentNotesAndActualHorizontalReturn","nativeCategorizedPreviewsApplyActualSelectedText","nativeHeadingBoldReturnAndChecklistExitBecomeNormalProse","nativeLongDocumentTypingAndNavigationResponsiveness","nativeRepeatedTextSelectionAndWritingViewport","nativeChecklistIntroductionBlankTaskRemovalAndFocusContinuation","nativeStructuralSlashUndoAndRealListCalloutContinuation","nativeLinkPromptIndentAndCodeBlockPersistActualFormatting","nativeCaretHeightContractsExpandsAndRepeats"):
+              for method in ("nativeBlankSaveAcknowledgesThenCommitsExactlyOneAndUnchangedSaveExits","nativeChecklistSaveUsesSameWideHitTargetAndActualBlankValidation","nativeMoreAndInsertExposeRealPersonalizationIconsAndRoutes","nativeCustomCoverSelectionCancelApplyPersist","nativeEightRecentNotesAndActualHorizontalReturn","nativeAllTwentyCoversThemesAndTemplateIconsAreReachable","nativeCoverThemeCustomPenOpeningLeadAndReopen","nativeTemplatesAreEditableAndReplacementRequiresExplicitConfirmation","nativeCategorizedPreviewsApplyActualSelectedText","nativeHeadingBoldReturnAndChecklistExitBecomeNormalProse","nativeLongDocumentTypingAndNavigationResponsiveness","nativeRepeatedTextSelectionAndWritingViewport","nativeChecklistIntroductionBlankTaskRemovalAndFocusContinuation","nativeStructuralSlashUndoAndRealListCalloutContinuation","nativeLinkPromptIndentAndCodeBlockPersistActualFormatting","nativeCaretHeightContractsExpandsAndRepeats"):
                   log=folder/(method+".txt")
                   row={"theme":theme,"test":method,"test_passed":log.exists() and "OK (1 test)" in log.read_text()}
                   if method=="nativeCategorizedPreviewsApplyActualSelectedText":
@@ -463,7 +513,7 @@ jobs:
                               width,height=struct.unpack(">II",data[16:24])
                               if width>0 and height>0:frames.append({"path":str(frame.relative_to(root)),"sha256":hashlib.sha256(data).hexdigest(),"width":width,"height":height})
                       row["actual_field_crops"]=frames
-                  new_frames={"nativeCoverThemeCustomPenOpeningLeadAndReopen":["native-personalized-writing","native-personalized-detail"],"nativeTemplatesAreEditableAndReplacementRequiresExplicitConfirmation":["native-template-checklist"],"nativeEightRecentNotesAndActualHorizontalReturn":["native-recent-first-three","native-recent-next-three","native-recent-final-two"]}.get(method,[])
+                  new_frames={"nativeCoverThemeCustomPenOpeningLeadAndReopen":["native-personalized-writing","native-personalized-detail"],"nativeTemplatesAreEditableAndReplacementRequiresExplicitConfirmation":["native-template-checklist"],"nativeEightRecentNotesAndActualHorizontalReturn":["native-recent-first-three","native-recent-next-three","native-recent-final-two","native-recent-ninth-detail"],"nativeBlankSaveAcknowledgesThenCommitsExactlyOneAndUnchangedSaveExits":["native-save-blank-note"],"nativeChecklistSaveUsesSameWideHitTargetAndActualBlankValidation":["native-save-blank-checklist"],"nativeMoreAndInsertExposeRealPersonalizationIconsAndRoutes":["native-editor-more-icons","native-add-personalization-icons"],"nativeCustomCoverSelectionCancelApplyPersist":["native-custom-cover-preview","native-custom-cover-home","native-custom-cover-detail"]}.get(method,[])
                   if new_frames:
                       frames={}
                       for name in new_frames:
@@ -589,13 +639,13 @@ jobs:
           python3 - <<'PY_RECEIPT'
           import hashlib, json, os, pathlib, struct
           root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "notes-android-evidence"
-          apk = pathlib.Path("android/app/build/outputs/apk/debug/app-debug.apk")
+          apk = pathlib.Path(os.environ["NOTES_EVIDENCE_APP_APK"])
           result = {"commit":os.environ["GITHUB_SHA"], "run_id":os.environ["GITHUB_RUN_ID"],
                     "run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],
                     "package":"com.grapsee.notes", "sdk":35,
                     "system_image":"system-images;android-35;google_apis;x86_64",
                     "fixture":"fresh emulator; test-only notes created through normal native editor; populated frame captured by ADB after verified cold normal-launcher relaunch",
-                    "apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(), "screens":[]}
+                    "apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(), "build_variant":os.environ["NOTES_EVIDENCE_VARIANT"], "screens":[]}
           for theme in ("light","dark"):
               for state in ("empty","populated","reference-populated","folders-reference","folders-tall",
                             "expanded-create-folder","expanded-search","expanded-tags","expanded-collection","expanded-favorites","expanded-detail","attachment-detail"):
@@ -633,7 +683,7 @@ jobs:
   ios:
     if: github.event.repository.private == false && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-android-evidence-only]'))
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
         with:
@@ -646,7 +696,7 @@ jobs:
         run: xcodebuild -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
       - name: Optional native iPhone Home evidence
         if: (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens)
-        timeout-minutes: 38
+        timeout-minutes: 58
         working-directory: ios
         shell: bash
         run: |
@@ -674,7 +724,7 @@ jobs:
             # Each route starts with an empty app sandbox, not records left
             # by another XCTest case. Keep separate named route receipts.
             if [ "$pass" = personalization ]; then
-              entries='personalization:testNativeNotePersonalizationAndResponsiveSave templates:testNativeTemplatePreviewAndExplicitReplacement recent-pager:testNativeHomeRecentHorizontalEightNoteLimit'
+              entries='discoverable-personalization:testNativeDiscoverablePersonalizationAndManualCoverCancel all-choices:testNativeAllTwentyCoverThemeTemplateChoices personalization:testNativeNotePersonalizationAndResponsiveSave templates:testNativeTemplatePreviewAndExplicitReplacement recent-pager:testNativeHomeRecentHorizontalEightNoteLimit'
             else
               entries='editor:testEntry08Editor checklist:testEntry09Checklist writer-palette:testNativeWriterGroupedPreviewSearchAndNormalEnter mixed-checklist:testNativeChecklistReturnCreatesTaskThenOrderedProse typing-stress:testNativeLongDocumentTypingNavigationResponsiveness checklist-description:testChecklistContextualDescriptionAndSlash live-checklist:testLiveChecklistEntrySurvivesDirectSaveDraftAndHandoff link-block:testNativeLinkPromptIndentAndCodeBlockPersistActualFormatting callout:testNativeCalloutContinuationAndSafeExit search:testEntry01Search tags:testEntry02Tags collection:testEntry03Collection favorites:testEntry04Favorites detail:testEntry05Detail create-folder:testEntry06CreateFolder more:testEntry07More'
             fi
@@ -724,7 +774,7 @@ jobs:
                           row["motion_measurements_sha256"]=hashlib.sha256(measured.read_bytes()).hexdigest()
                       row["motion_frame_count"]=sum(1 for a in attachments if a.get("suggestedHumanReadableName","").startswith("notes-caret-body-frame-") and (folder/a["exportedFileName"]).is_file())
                   result["routes"].append(row)
-              for route,method in (("personalization","testNativeNotePersonalizationAndResponsiveSave"),("templates","testNativeTemplatePreviewAndExplicitReplacement"),("recent-pager","testNativeHomeRecentHorizontalEightNoteLimit"),("writer-palette","testNativeWriterGroupedPreviewSearchAndNormalEnter"),("mixed-checklist","testNativeChecklistReturnCreatesTaskThenOrderedProse"),("typing-stress","testNativeLongDocumentTypingNavigationResponsiveness"),("checklist-description","testChecklistContextualDescriptionAndSlash"),("live-checklist","testLiveChecklistEntrySurvivesDirectSaveDraftAndHandoff"),("link-block","testNativeLinkPromptIndentAndCodeBlockPersistActualFormatting"),("callout","testNativeCalloutContinuationAndSafeExit")):
+              for route,method in (("discoverable-personalization","testNativeDiscoverablePersonalizationAndManualCoverCancel"),("all-choices","testNativeAllTwentyCoverThemeTemplateChoices"),("personalization","testNativeNotePersonalizationAndResponsiveSave"),("templates","testNativeTemplatePreviewAndExplicitReplacement"),("recent-pager","testNativeHomeRecentHorizontalEightNoteLimit"),("writer-palette","testNativeWriterGroupedPreviewSearchAndNormalEnter"),("mixed-checklist","testNativeChecklistReturnCreatesTaskThenOrderedProse"),("typing-stress","testNativeLongDocumentTypingNavigationResponsiveness"),("checklist-description","testChecklistContextualDescriptionAndSlash"),("live-checklist","testLiveChecklistEntrySurvivesDirectSaveDraftAndHandoff"),("link-block","testNativeLinkPromptIndentAndCodeBlockPersistActualFormatting"),("callout","testNativeCalloutContinuationAndSafeExit")):
                   audit_folder=theme_folder/route
                   status=audit_folder/"status.txt"
                   entry={"theme":theme,"test":method,"test_passed":status.exists() and status.read_text().strip()=="0"}
@@ -737,8 +787,8 @@ jobs:
                           matches=[audit_folder/a["exportedFileName"] for a in exported if a.get("suggestedHumanReadableName","").startswith(name+"_") and a.get("exportedFileName","").endswith(suffix)]
                           if len(matches)==1 and matches[0].is_file():
                               entry[key+"_sha256"]=hashlib.sha256(matches[0].read_bytes()).hexdigest()
-                  if route in ("personalization","templates","recent-pager"):
-                      names={"personalization":["notes-custom-paper-pen-preview","notes-personalized-detail"],"templates":["notes-template-real-checklist"],"recent-pager":["notes-recent-first-three","notes-recent-next-three","notes-recent-final-two"]}[route]
+                  if route in ("discoverable-personalization","all-choices","personalization","templates","recent-pager"):
+                      names={"discoverable-personalization":["notes-save-wide-short-keyboard","notes-manual-cover-import-action"],"all-choices":["notes-catalog-20th-cover-preview","notes-catalog-20th-template-preview"],"personalization":["notes-custom-paper-pen-preview","notes-personalized-detail"],"templates":["notes-template-real-checklist"],"recent-pager":["notes-recent-first-three","notes-recent-next-three","notes-recent-final-two"]}[route]
                       audit_manifest=audit_folder/"manifest.json"
                       exported=[a for group in (json.loads(audit_manifest.read_text()) if audit_manifest.exists() else []) for a in group.get("attachments",[])]
                       frames={}

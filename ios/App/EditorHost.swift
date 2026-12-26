@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 import VisionKit
 import AVFoundation
 import QuickLook
+import ImageIO
 
 @MainActor
 private final class EditorVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
@@ -90,11 +91,12 @@ private final class EditorVoiceRecorder: NSObject, ObservableObject, AVAudioReco
 }
 
 private enum EditorMediaError: LocalizedError {
-    case unavailable, invalidFile, microphoneDenied, cameraUnsupported
+    case unavailable, invalidFile, invalidCover, microphoneDenied, cameraUnsupported
     var errorDescription: String? {
         switch self {
         case .unavailable: return "The selected media operation could not finish."
         case .invalidFile: return "Choose a readable, nonempty file no larger than 10 MB."
+        case .invalidCover: return "Choose a readable still image no larger than 10 MB. Very large or damaged images cannot be used as a cover."
         case .microphoneDenied: return "Microphone access was not granted. You can allow it in Settings."
         case .cameraUnsupported: return "Document scanning is unavailable on this device."
         }
@@ -118,27 +120,61 @@ private enum EditorMedia {
         guard bytes.count == size, bytes.count <= bound else { throw EditorMediaError.invalidFile }
         return bytes
     }
-    static func readSelected(_ url: URL) throws -> NoteAttachment {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let coordinator = NSFileCoordinator(filePresenter: nil)
-        var error: NSError?
-        var result: Result<Data, Error>?
-        coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &error) { readable in
-            result = Result { try readLocal(readable) }
+    private static func readSelectedBytes(_ url:URL)throws->Data {
+        let scoped=url.startAccessingSecurityScopedResource()
+        defer{if scoped{url.stopAccessingSecurityScopedResource()}}
+        let coordinator=NSFileCoordinator(filePresenter:nil)
+        var error:NSError?,result:Result<Data,Error>?
+        coordinator.coordinate(readingItemAt:url,options:.withoutChanges,error:&error){readable in
+            result=Result{try readLocal(readable)}
         }
-        if let error { throw error }
-        guard let result else { throw EditorMediaError.invalidFile }
-        let name = url.lastPathComponent
-        guard !name.isEmpty, name.utf16.count <= 120 else { throw EditorMediaError.invalidFile }
-        return NoteAttachment(name: name, data: try result.get())
+        if let error{throw error}
+        guard let result else{throw EditorMediaError.invalidFile}
+        return try result.get()
+    }
+    static func readSelected(_ url: URL) throws -> NoteAttachment {
+        let name=url.lastPathComponent
+        guard !name.isEmpty,name.utf16.count<=120 else{throw EditorMediaError.invalidFile}
+        return NoteAttachment(name:name,data:try readSelectedBytes(url))
+    }
+    // Decode the actual selected image off-main, downsample its still first
+    // frame and encode a new metadata-free bounded PNG. No source URL, name,
+    // EXIF or external photo access is retained in the note.
+    static func readCover(_ url:URL)throws->NoteCoverImage {
+        let bytes=try readSelectedBytes(url)
+        guard let source=CGImageSourceCreateWithData(bytes as CFData,
+                [kCGImageSourceShouldCache:false] as CFDictionary),
+              CGImageSourceGetCount(source)>0,
+              let properties=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+              let width=properties[kCGImagePropertyPixelWidth] as? NSNumber,
+              let height=properties[kCGImagePropertyPixelHeight] as? NSNumber,
+              width.intValue>0,height.intValue>0,width.intValue<=12000,height.intValue<=12000,
+              Int64(width.intValue)*Int64(height.intValue)<=40_000_000 else{throw EditorMediaError.invalidCover}
+        for maximum in [NoteCoverImage.maximumDimension,768,512,384] {
+            let options:[CFString:Any]=[
+                kCGImageSourceCreateThumbnailFromImageAlways:true,
+                kCGImageSourceCreateThumbnailWithTransform:true,
+                kCGImageSourceThumbnailMaxPixelSize:maximum,
+                kCGImageSourceShouldCacheImmediately:true
+            ]
+            guard let image=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else{continue}
+            let output=NSMutableData()
+            guard let destination=CGImageDestinationCreateWithData(output as CFMutableData,UTType.png.identifier as CFString,1,nil) else{continue}
+            CGImageDestinationAddImage(destination,image,nil)
+            guard CGImageDestinationFinalize(destination),output.length<=NoteCoverImage.maximumBytes else{continue}
+            let candidate=NoteCoverImage(data:output as Data,width:image.width,height:image.height)
+            if candidate.isValid{return candidate}
+        }
+        throw EditorMediaError.invalidCover
     }
 }
 
+private enum EditorFilePurpose:Equatable {case file,image,cover}
 private struct EditorFileRequest: Identifiable {
-    let id = UUID()
-    let imageOnly: Bool
-    let checkpointID: UUID
+    let id=UUID()
+    let purpose:EditorFilePurpose
+    var imageOnly:Bool{purpose != .file}
+    let checkpointID:UUID
 }
 private struct EditorFilePicker: UIViewControllerRepresentable {
     let request: EditorFileRequest
@@ -221,6 +257,9 @@ struct EditorHost: View {
     @State private var confirmation: Confirmation?
     @State private var errorText = ""
     @State private var fileRequest: EditorFileRequest?
+    @State private var customCoverCandidate:NoteCoverImage?
+    @State private var pendingCoverCandidate:NoteCoverImage?
+    @State private var importingCover=false
     @State private var activeFileID: UUID?
     @State private var filePresentationPending=false
     @State private var activeFileCheckpointID:UUID?
@@ -260,6 +299,8 @@ struct EditorHost: View {
             onSave: save, onSaveDraft: saveDraft, onCancel: cancel, onDelete: { confirmation = .delete },
             onAttach: { openFiles(imageOnly:false) }, onImage: { openFiles(imageOnly:true) },
             onScan: scan, onVoice: record, recording: voice.recording, mediaBusy:mediaBusy,saving:finishing,
+            customCoverCandidate:customCoverCandidate,onChooseCustomCover:{openFile(.cover)},
+            onClearCustomCoverCandidate:{customCoverCandidate=nil;pendingCoverCandidate=nil},
             onRemoveAttachment: { id in change { $0.attachments.removeAll { $0.id == id } } },
             onViewAttachment: preview, onUndo: { history.undo() }, onRedo: { history.redo() },
             canUndo: history.canUndo, canRedo: history.canRedo,
@@ -300,7 +341,7 @@ struct EditorHost: View {
                         action:{confirmation=nil},dismiss:{confirmation=nil})
                 case nil:
                     if finishing || readingFile || voice.preparing {
-                        VStack { ProgressView(finishing ? finishingLabel : readingFile ? "Importing attachment…" : "Preparing microphone…").padding(12).background(p.surface,in:Capsule()); Spacer() }
+                        VStack { ProgressView(finishing ? finishingLabel : readingFile ? (importingCover ? "Preparing cover…" : "Importing attachment…") : "Preparing microphone…").padding(12).background(p.surface,in:Capsule()); Spacer() }
                             .padding(.top,20).allowsHitTesting(false)
                     }
                 }
@@ -310,6 +351,7 @@ struct EditorHost: View {
                 if fileRequest==nil,!readingFile,let id=activeFileCheckpointID {
                     activeFileID=nil;activeFileCheckpointID=nil;finishMediaHandoff(expectedID:id)
                 }
+                publishPendingCover()
             }) { request in
                 EditorFilePicker(request:request) { selected in picked(request,selected) }
             }
@@ -390,7 +432,7 @@ struct EditorHost: View {
         onReload()
         var copy=EditorDraft(note:nil,folderId:history.current.folderId,kind:history.current.kind)
         let current=history.current
-        copy.title=current.title;copy.body=current.body;copy.artworkIndex=current.artworkIndex;copy.themeIndex=current.themeIndex;copy.paperColor=current.paperColor;copy.penColor=current.penColor
+        copy.title=current.title;copy.body=current.body;copy.artworkIndex=current.artworkIndex;copy.customCover=current.customCover;copy.themeIndex=current.themeIndex;copy.paperColor=current.paperColor;copy.penColor=current.penColor
         copy.richVersion=current.richVersion;copy.richRuns=current.richRuns;copy.typingStyles=current.typingStyles;copy.legacyTextSource=current.effectiveLegacySource
         copy.tags=current.tags;copy.pinned=current.pinned;copy.favorite=current.favorite;copy.archived=current.archived;copy.attachments=current.attachments
         history=EditorHistory(copy);save()
@@ -404,6 +446,7 @@ struct EditorHost: View {
     private func discard() {
         voice.cancel(); activeFileID=nil;activeFileCheckpointID=nil;filePresentationPending=false
         readingFile=false;fileRequest=nil;activeScannerID=nil;scannerResultHandled=false;showScanner=false
+        importingCover=false;customCoverCandidate=nil;pendingCoverCandidate=nil
         finish("Discarding draft…") {
             try await clearCheckpointStrictAsync()
             if let previousSavedDraft {try await onDiscardDraft(previousSavedDraft)}
@@ -453,27 +496,46 @@ struct EditorHost: View {
         guard active,!finishing else{return}
         change { $0.attachments.append(attachment) }
     }
-    private func openFiles(imageOnly:Bool) {
-        guard !mediaBusy, !finishing else{return}
-        guard beginMediaHandoff(imageOnly ? .image : .file) else{return}
-        guard let checkpointID=mediaCheckpoint?.id else{return}
-        let request=EditorFileRequest(imageOnly:imageOnly,checkpointID:checkpointID)
-        activeFileID=request.id;activeFileCheckpointID=checkpointID;filePresentationPending=true;fileRequest=request
+    private func openFiles(imageOnly:Bool) {openFile(imageOnly ? .image:.file)}
+    private func openFile(_ purpose:EditorFilePurpose) {
+        guard !mediaBusy,!finishing else{return}
+        let kind:EditorMediaHandoff=purpose == .cover ? .cover:purpose == .image ? .image:.file
+        guard beginMediaHandoff(kind),let checkpointID=mediaCheckpoint?.id else{return}
+        if purpose == .cover{customCoverCandidate=nil;pendingCoverCandidate=nil}
+        let request=EditorFileRequest(purpose:purpose,checkpointID:checkpointID)
+        activeFileID=request.id;activeFileCheckpointID=checkpointID
+        filePresentationPending=true;fileRequest=request
+    }
+    private func publishPendingCover() {
+        guard !filePresentationPending,!readingFile,active,!finishing,
+              let candidate=pendingCoverCandidate else{return}
+        pendingCoverCandidate=nil
+        // If cleanup failed, don't present another sheet behind the recovery
+        // warning. The untouched draft remains available for a safe retry.
+        guard confirmation==nil else{return}
+        customCoverCandidate=candidate
     }
     private func picked(_ request:EditorFileRequest,_ url:URL?) {
         guard activeFileID==request.id,fileRequest?.id==request.id else{return}
         fileRequest=nil
         guard let url else{finishMediaHandoff(expectedID:request.checkpointID);return}
-        readingFile=true
+        readingFile=true;importingCover=request.purpose == .cover
         Task {
             do {
-                let attachment=try await Task.detached(priority:.userInitiated) {try EditorMedia.readSelected(url)}.value
-                guard activeFileID==request.id,active else{return}
-                stage(attachment)
-            } catch { if activeFileID==request.id,active {failMedia(error)} }
+                if request.purpose == .cover {
+                    let image=try await Task.detached(priority:.userInitiated){try EditorMedia.readCover(url)}.value
+                    guard activeFileID==request.id,active else{return}
+                    pendingCoverCandidate=image
+                } else {
+                    let attachment=try await Task.detached(priority:.userInitiated){try EditorMedia.readSelected(url)}.value
+                    guard activeFileID==request.id,active else{return}
+                    stage(attachment)
+                }
+            } catch {if activeFileID==request.id,active{failMedia(error)}}
             if activeFileID==request.id {
-                activeFileID=nil;readingFile=false;finishMediaHandoff(expectedID:request.checkpointID)
-                if !filePresentationPending {activeFileCheckpointID=nil}
+                activeFileID=nil;readingFile=false;importingCover=false
+                finishMediaHandoff(expectedID:request.checkpointID)
+                if !filePresentationPending {activeFileCheckpointID=nil;publishPendingCover()}
             }
         }
     }

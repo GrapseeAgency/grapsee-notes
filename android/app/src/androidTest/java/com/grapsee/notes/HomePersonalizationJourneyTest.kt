@@ -4,6 +4,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import android.graphics.Bitmap
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.Rule
@@ -19,19 +21,51 @@ class HomePersonalizationJourneyTest {
     private fun waitVisible(text:String){
         screen.waitUntil(20_000){runCatching{screen.onNodeWithText(text).isDisplayed()}.getOrDefault(false)}
     }
-    private fun capture(name:String){
-        screen.waitForIdle()
+    private fun hierarchy():String?{
         val instr=InstrumentationRegistry.getInstrumentation()
+        val root=instr.uiAutomation.rootInActiveWindow?:return null
+        if(root.packageName?.toString()!=instr.targetContext.packageName)return null
+        val lines=mutableListOf<String>()
+        fun visit(node:AccessibilityNodeInfo){
+            if(node.isVisibleToUser){
+                val bounds=android.graphics.Rect().also(node::getBoundsInScreen)
+                lines.add("${node.text?.toString().orEmpty()} | ${node.contentDescription?.toString().orEmpty()} | $bounds")
+            }
+            for(i in 0 until node.childCount)node.getChild(i)?.let(::visit)
+        }
+        visit(root);return lines.joinToString("\n")
+    }
+    private fun actualFrame(name:String,distinctive:List<String>,requireStable:Boolean=true){
+        val instr=InstrumentationRegistry.getInstrumentation()
+        val ui=instr.uiAutomation
         val dir=File(requireNotNull(instr.targetContext.getExternalFilesDir(null)),"notes-evidence")
         check(dir.exists()||dir.mkdirs())
-        val raw=requireNotNull(instr.uiAutomation.takeScreenshot())
-        val bmp=if(raw.config==Bitmap.Config.HARDWARE)requireNotNull(raw.copy(Bitmap.Config.ARGB_8888,false))else raw
-        try{File(dir,"$name.png").outputStream().use{check(bmp.compress(Bitmap.CompressFormat.PNG,100,it))}}
-        finally{if(raw!==bmp)bmp.recycle();raw.recycle()}
-        File(dir,"$name.txt").writeText(screen.onRoot(useUnmergedTree=true).printToString())
+        var previous:List<Int>?=null
+        val deadline=SystemClock.uptimeMillis()+if(requireStable)18_000 else 2_000
+        do{
+            screen.waitForIdle();SystemClock.sleep(240)
+            val before=hierarchy()
+            if(requireStable&&(before==null||distinctive.any{!before.contains(it)})){previous=null;continue}
+            val raw=ui.takeScreenshot()?:continue
+            val bmp=if(raw.config==Bitmap.Config.HARDWARE)requireNotNull(raw.copy(Bitmap.Config.ARGB_8888,false)).also{raw.recycle()}else raw
+            try{
+                val pixels=ArrayList<Int>()
+                for(y in 12..88 step 2)for(x in 6..94 step 3)pixels.add(bmp.getPixel((bmp.width-1)*x/100,(bmp.height-1)*y/100))
+                val after=hierarchy()
+                if(!requireStable||(before==after&&previous==pixels)){
+                    File(dir,"$name.png").outputStream().use{check(bmp.compress(Bitmap.CompressFormat.PNG,100,it))}
+                    File(dir,"$name.txt").writeText("stable_actual_frames="+(if(requireStable)2 else 0)+"\n"+after.orEmpty())
+                    return
+                }
+                previous=if(before==after)pixels else null
+            }finally{bmp.recycle()}
+        }while(SystemClock.uptimeMillis()<deadline)
+        error("No stable actual Home screenshot for $name with $distinctive")
     }
+    private fun capture(name:String,vararg labels:String)=actualFrame(name,labels.toList())
     @OptIn(ExperimentalTestApi::class)
     @Test fun nativeEightRecentNotesAndActualHorizontalReturn(){
+      try {
         repeat(9){index->
             screen.waitUntil(20_000){screen.onAllNodes(hasContentDescription("New Note") and hasClickAction() and isEnabled()).fetchSemanticsNodes().size==1}
             screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
@@ -50,26 +84,60 @@ class HomePersonalizationJourneyTest {
             }
             waitVisible("Recent audit $index")
         }
-        val pager=screen.onNodeWithTag("home-recent-pager")
-        pager.assertIsDisplayed()
+        val strip=screen.onNodeWithTag("home-recent-strip")
+        strip.assertIsDisplayed()
+        val range=screen.onNodeWithTag("home-recent-range")
         val quick=screen.onNodeWithText("Quick Access")
-        val before=quick.fetchSemanticsNode().boundsInRoot.top
-        listOf(8,7,6).forEach{screen.onNodeWithText("Recent audit $it").assertIsDisplayed()}
-        capture("native-recent-first-three")
-        pager.performTouchInput{swipeLeft()}
-        waitVisible("Recent audit 5");listOf(5,4,3).forEach{screen.onNodeWithText("Recent audit $it").assertIsDisplayed()}
-        capture("native-recent-next-three")
-        pager.performTouchInput{swipeLeft()}
-        waitVisible("Recent audit 2");screen.onNodeWithText("Recent audit 1").assertIsDisplayed()
+        fun relativeQuickY()=quick.fetchSemanticsNode().boundsInRoot.top-strip.fetchSemanticsNode().boundsInRoot.top
+        val before=relativeQuickY()
+        fun expectRange(text:String){
+            screen.waitUntil(20_000){runCatching{range.assertTextEquals(text);true}.getOrDefault(false)}
+        }
+        fun visibleNotes(vararg indexes:Int){
+            indexes.forEach{waitVisible("Recent audit $it");screen.onNodeWithText("Recent audit $it").assertIsDisplayed()}
+        }
+        fun touchArrow(tag:String){
+            val button=screen.onNodeWithTag(tag)
+            button.performScrollTo().assertIsDisplayed().assertIsEnabled().performTouchInput{click()}
+        }
+        expectRange("1–3 of 8")
+        visibleNotes(8,7,6)
+        screen.onNodeWithTag("home-recent-previous").assertIsNotEnabled()
+        screen.onNodeWithTag("home-recent-next").assertIsEnabled()
+        capture("native-recent-first-three","Recent Notes","1–3 of 8","Recent audit 8","Recent audit 7","Recent audit 6")
+        // Native drag, not performScrollToIndex/programmatic pager selection.
+        strip.performTouchInput{swipeLeft(startX=width*.92f,endX=width*.09f,durationMillis=750)}
+        expectRange("4–6 of 8");visibleNotes(5,4,3)
+        capture("native-recent-next-three","Recent Notes","4–6 of 8","Recent audit 5","Recent audit 4","Recent audit 3")
+        touchArrow("home-recent-next")
+        expectRange("7–8 of 8");visibleNotes(2,1)
+        screen.onNodeWithTag("home-recent-next").assertIsNotEnabled()
         check(!runCatching{screen.onNodeWithText("Recent audit 0").isDisplayed()}.getOrDefault(false)){"Home displayed more than eight recent notes"}
-        check(abs(quick.fetchSemanticsNode().boundsInRoot.top-before)<=2f){"Horizontal recent navigation displaced the approved Quick Access heading"}
-        capture("native-recent-final-two")
-        pager.performTouchInput{swipeRight()};waitVisible("Recent audit 5")
-        pager.performTouchInput{swipeRight()};waitVisible("Recent audit 8")
-        screen.onNodeWithText("View All").performTouchInput{click()}
+        check(abs(relativeQuickY()-before)<=2f){"Horizontal recent navigation displaced the approved Quick Access heading"}
+        capture("native-recent-final-two","Recent Notes","7–8 of 8","Recent audit 2","Recent audit 1")
+        touchArrow("home-recent-previous");expectRange("4–6 of 8");visibleNotes(5,4)
+        strip.performScrollTo().performTouchInput{swipeRight(startX=width*.09f,endX=width*.92f,durationMillis=750)}
+        expectRange("1–3 of 8");visibleNotes(8,7,6)
+        screen.onNodeWithTag("home-recent-previous").assertIsNotEnabled()
+        screen.onNodeWithText("View All").performScrollTo().assertIsDisplayed().performTouchInput{click()}
         screen.onNodeWithTag("search-input").performTextInput("Recent audit 0")
         screen.onNodeWithTag("search-submit").performTouchInput{click()}
-        waitVisible("Recent audit 0")
+        screen.waitUntil(20_000){
+            runCatching{screen.onNodeWithTag("search-results-ready").isDisplayed()}.getOrDefault(false)
+        }
+        // Search results are real native rows; reveal the actual ninth
+        // record even if a long Recent Searches header precedes it.
+        val ninth=hasContentDescription("Note Recent audit 0") and hasClickAction()
+        screen.onNodeWithTag("expanded-search").performScrollToNode(ninth)
+        screen.onNode(ninth).assertIsDisplayed().performTouchInput{click()}
+        screen.waitUntil(20_000){runCatching{screen.onNodeWithTag("expanded-detail").isDisplayed()}.getOrDefault(false)}
         screen.onNodeWithText("Recent audit 0").assertIsDisplayed()
+        actualFrame("native-recent-ninth-detail",listOf("Recent audit 0","Actual locally saved note 0"))
+      }catch(failure:Throwable){
+        // Capture the live failure before the ActivityRule tears down to
+        // Android Launcher. Diagnostic names are not passing receipts.
+        runCatching{actualFrame("native-recent-live-failure",emptyList(),requireStable=false)}
+        throw failure
+      }
     }
 }

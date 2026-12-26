@@ -37,10 +37,23 @@ AUDITS_V3 = AUDITS_V2 + (
     "nativeTemplatesAreEditableAndReplacementRequiresExplicitConfirmation",
     "nativeEightRecentNotesAndActualHorizontalReturn",
 )
+AUDITS_V4 = AUDITS_V3 + (
+    "nativeChecklistSaveUsesSameWideHitTargetAndActualBlankValidation",
+    "nativeMoreAndInsertExposeRealPersonalizationIconsAndRoutes",
+    "nativeCustomCoverSelectionCancelApplyPersist",
+    "nativeAllTwentyCoversThemesAndTemplateIconsAreReachable",
+)
 PERSONALIZATION_FRAMES={
     "nativeCoverThemeCustomPenOpeningLeadAndReopen":("native-personalized-writing","native-personalized-detail"),
     "nativeTemplatesAreEditableAndReplacementRequiresExplicitConfirmation":("native-template-checklist",),
     "nativeEightRecentNotesAndActualHorizontalReturn":("native-recent-first-three","native-recent-next-three","native-recent-final-two"),
+}
+PERSONALIZATION_FRAMES_V4={**PERSONALIZATION_FRAMES,
+    "nativeEightRecentNotesAndActualHorizontalReturn":PERSONALIZATION_FRAMES["nativeEightRecentNotesAndActualHorizontalReturn"]+("native-recent-ninth-detail",),
+    "nativeBlankSaveAcknowledgesThenCommitsExactlyOneAndUnchangedSaveExits":("native-save-blank-note",),
+    "nativeChecklistSaveUsesSameWideHitTargetAndActualBlankValidation":("native-save-blank-checklist",),
+    "nativeMoreAndInsertExposeRealPersonalizationIconsAndRoutes":("native-editor-more-icons","native-add-personalization-icons"),
+    "nativeCustomCoverSelectionCancelApplyPersist":("native-custom-cover-preview","native-custom-cover-home","native-custom-cover-detail"),
 }
 
 def frame_times(path):
@@ -92,6 +105,13 @@ def audit_receipts(root,commit=None):
     editor=json.loads((root/"native-editor-audit-receipt.json").read_text())
     identity={k:routes.get(k) for k in ("commit","run","apk_sha256")}
     errors=[]
+    version=editor.get("contract_version",1)
+    if version>=4:
+        variant=routes.get("build_variant")
+        identity["build_variant"]=variant
+        if variant not in ("debug","release") or editor.get("build_variant")!=variant:errors.append("Invalid or mismatched actual APK build variant")
+        if variant=="release" and not (root/"release-binary-verification.txt").is_file():errors.append("Missing optimized native release signature/manifest proof")
+    frame_contract=PERSONALIZATION_FRAMES_V4 if version>=4 else PERSONALIZATION_FRAMES
     for key,length in (("commit",40),("apk_sha256",64)):
         if not re.fullmatch(f"[0-9a-f]{{{length}}}",str(identity[key])):errors.append("Invalid "+key)
     if not identity["run"]:errors.append("Missing run ID")
@@ -122,10 +142,10 @@ def audit_receipts(root,commit=None):
                     path=root/theme/"editor-audit"/filename
                     if not path.is_file() or sha(path)!=palette.get(field):
                         errors.append(f"Missing/mismatched actual palette evidence {theme}/{filename}")
-            if name in PERSONALIZATION_FRAMES and row.get("test_passed") is True:
+            if name in frame_contract and row.get("test_passed") is True:
                 captures=row.get("personalization_frames") or {}
                 if row.get("personalization_frames_complete") is not True:errors.append(f"Missing real personalization capture {theme}/{name}")
-                for frame in PERSONALIZATION_FRAMES[name]:
+                for frame in frame_contract[name]:
                     identity=captures.get(frame) or {}
                     for field,suffix in (("sha256",".png"),("hierarchy_sha256",".txt")):
                         path=root/theme/"editor-audit"/(frame+suffix)
@@ -141,8 +161,7 @@ def audit_receipts(root,commit=None):
         if missing:errors.append(f"Missing {kind} receipts: {sorted(missing)}")
         return {"total":len(items),"failed":sorted(failures),"passed":sum(x.get("test_passed") is True for x in items)}
     route_result=review(routes["routes"],"route",ROUTES,ROUTES)
-    version=editor.get("contract_version",1)
-    audit_names=AUDITS_V3 if version>=3 else AUDITS_V2 if version>=2 else AUDITS
+    audit_names=AUDITS_V4 if version>=4 else AUDITS_V3 if version>=3 else AUDITS_V2 if version>=2 else AUDITS
     editor_result=review(editor["audits"],"test",audit_names,audit_names)
     anr=[]
     for path in sorted(root.glob("**/*lastanr.txt")):

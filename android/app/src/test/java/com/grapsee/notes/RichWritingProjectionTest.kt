@@ -9,6 +9,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RichWritingProjectionTest {
+    @Test fun structuralNativeTurnAcceptsOneReturnAndRejectsOldFieldReplays(){
+        val first=NativeStructuralInputGate()
+        assertFalse(first.claim(false)) // closed input connection
+        val body="- [ ] First task"
+        assertTrue(first.claim(true))
+        val next=checkNotNull(enterRichChecklistTask(body,emptyList(),0,body.length,body.length,"First task"))
+        assertEquals("- [ ] First task\n- [ ] ",next.text)
+        assertTrue(first.awaitingTransfer)
+        assertFalse(first.claim(true)) // duplicated old-field onValueChange
+        assertFalse(first.claim(false)) // late delivery after focus left
+        assertEquals(2,draftChecklistLines(next.text).size)
+        val second=NativeStructuralInputGate()
+        assertTrue(second.claim(true)) // real next focused task
+        val plain=checkNotNull(enterRichChecklistTask(next.text,next.runs,1,next.text.length,next.text.length,""))
+        assertEquals("- [ ] First task\n",plain.text)
+        assertFalse(second.claim(true))
+        first.newFocus() // actual deliberate later refocus allows another edit
+        assertTrue(first.claim(true))
+        first.rejected() // model rejected/stale, retry remains possible
+        assertTrue(first.claim(true))
+    }
+
     @Test fun repeatedTextNativeInsertionUsesActualCaretRatherThanLastEqualCharacter(){
         val old=TextFieldValue("aaaa",TextRange(1))
         val new=TextFieldValue("aaaaa",TextRange(2))

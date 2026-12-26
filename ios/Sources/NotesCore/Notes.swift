@@ -51,6 +51,62 @@ struct NotesNavigationState: Equatable {
     }
 }
 
+/// A user-selected cover is a bounded, private raster, not a note attachment,
+/// linked file URL, photo-library identity or remote resource.
+struct NoteCoverImage: Codable, Equatable, Sendable {
+    static let maximumBytes=2*1024*1024
+    static let maximumDimension=1024
+    let data:Data
+    let width:Int
+    let height:Int
+    let mimeType:String
+    init(data:Data,width:Int,height:Int,mimeType:String="image/png") {
+        self.data=data;self.width=width;self.height=height;self.mimeType=mimeType
+    }
+    private static let crcTable:[UInt32]=(0..<256).map{number in
+        var value=UInt32(number)
+        for _ in 0..<8{value=(value&1)==1 ? (value>>1)^0xedb88320:value>>1}
+        return value
+    }
+    var isValid:Bool {
+        guard mimeType=="image/png",width>0,height>0,width<=Self.maximumDimension,height<=Self.maximumDimension,
+              data.count>=45,data.count<=Self.maximumBytes else{return false}
+        return data.withUnsafeBytes{raw in
+            let bytes=raw.bindMemory(to:UInt8.self)
+            let signature:[UInt8]=[137,80,78,71,13,10,26,10]
+            guard bytes.prefix(8).elementsEqual(signature) else{return false}
+            func u32(_ offset:Int)->UInt32 {
+                (UInt32(bytes[offset])<<24)|(UInt32(bytes[offset+1])<<16)|(UInt32(bytes[offset+2])<<8)|UInt32(bytes[offset+3])
+            }
+            var offset=8,first=true,seenData=false
+            while offset<=bytes.count-12 {
+                let size=Int(u32(offset))
+                guard size<=bytes.count-offset-12 else{return false}
+                let type=u32(offset+4),payload=offset+8,end=payload+size
+                var crc=UInt32.max
+                for index in (offset+4)..<end{crc=Self.crcTable[Int((crc^UInt32(bytes[index]))&255)]^(crc>>8)}
+                guard (crc^UInt32.max)==u32(end) else{return false}
+                if first {
+                    guard type==0x49484452,size==13,u32(payload)==UInt32(width),u32(payload+4)==UInt32(height),
+                          bytes[payload+10]==0,bytes[payload+11]==0,bytes[payload+12]<=1 else{return false}
+                    let depth=bytes[payload+8],color=bytes[payload+9]
+                    switch color {
+                    case 0:guard [1,2,4,8,16].contains(depth) else{return false}
+                    case 2,4,6:guard [8,16].contains(depth) else{return false}
+                    case 3:guard [1,2,4,8].contains(depth) else{return false}
+                    default:return false
+                    }
+                    first=false
+                } else if type==0x49484452{return false}
+                if type==0x49444154,size>0{seenData=true}
+                if type==0x49454e44{return seenData && size==0 && end+4==bytes.count}
+                offset=end+4
+            }
+            return false
+        }
+    }
+}
+
 struct NoteAttachment: Codable, Equatable, Identifiable, Sendable {
     var id: String = UUID().uuidString
     let name: String
@@ -111,6 +167,7 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
     var viewedAt: Date? = nil
     var folderId: String? = nil
     var artworkIndex: Int? = nil
+    var customCover:NoteCoverImage? = nil
     var themeIndex: Int? = nil
     var paperColor:String? = nil
     var penColor:String? = nil
@@ -139,12 +196,12 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
 
     init(id: UUID, title: String, body: String, updatedAt: Date, folderId: String? = nil,
          pinned: Bool = false, favorite: Bool = false, archived: Bool = false,
-         tags: [String] = [], attachments: [NoteAttachment] = [], artworkIndex: Int? = nil, themeIndex: Int? = nil,paperColor:String?=nil,penColor:String?=nil,kind: NoteKind = .note, richVersion: Int? = nil, richRuns: [RichRun] = [], legacyTextSource: String? = nil) {
+         tags: [String] = [], attachments: [NoteAttachment] = [], artworkIndex: Int? = nil, customCover:NoteCoverImage?=nil, themeIndex: Int? = nil,paperColor:String?=nil,penColor:String?=nil,kind: NoteKind = .note, richVersion: Int? = nil, richRuns: [RichRun] = [], legacyTextSource: String? = nil) {
         self.id = id; self.title = title; self.body = body; self.updatedAt = updatedAt; self.folderId = folderId
-        self.pinned = pinned; self.favorite = favorite; self.archived = archived; self.tags = tags; self.attachments = attachments; self.artworkIndex = artworkIndex; self.themeIndex=themeIndex;self.paperColor=paperColor;self.penColor=penColor; self.kind = kind; self.richVersion = richVersion; self.richRuns = richRuns; self.legacyTextSource = legacyTextSource
+        self.pinned = pinned; self.favorite = favorite; self.archived = archived; self.tags = tags; self.attachments = attachments; self.artworkIndex = artworkIndex; self.customCover=customCover; self.themeIndex=themeIndex;self.paperColor=paperColor;self.penColor=penColor; self.kind = kind; self.richVersion = richVersion; self.richRuns = richRuns; self.legacyTextSource = legacyTextSource
     }
     private enum CodingKeys: String, CodingKey {
-        case id, title, body, updatedAt, viewedAt, folderId, artworkIndex, themeIndex,paperColor,penColor, richVersion, legacyTextSource
+        case id, title, body, updatedAt, viewedAt, folderId, artworkIndex,customCover, themeIndex,paperColor,penColor, richVersion, legacyTextSource
         case storedRichRuns = "richRuns"
         case storedKind = "kind"
         case storedPinned = "pinned", storedFavorite = "favorite", storedArchived = "archived"
@@ -155,7 +212,7 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
         guard lhs.id==rhs.id, Array(lhs.title.utf16)==Array(rhs.title.utf16),
               Array(lhs.body.utf16)==Array(rhs.body.utf16), lhs.updatedAt==rhs.updatedAt,
               lhs.viewedAt==rhs.viewedAt, lhs.folderId==rhs.folderId else{return false}
-        guard lhs.artworkIndex==rhs.artworkIndex, lhs.themeIndex==rhs.themeIndex,lhs.paperColor==rhs.paperColor,lhs.penColor==rhs.penColor, lhs.richVersion==rhs.richVersion,
+        guard lhs.artworkIndex==rhs.artworkIndex,lhs.customCover==rhs.customCover, lhs.themeIndex==rhs.themeIndex,lhs.paperColor==rhs.paperColor,lhs.penColor==rhs.penColor, lhs.richVersion==rhs.richVersion,
               lhs.legacyTextSource.map({Array($0.utf16)})==rhs.legacyTextSource.map({Array($0.utf16)}),
               lhs.storedRichRuns==rhs.storedRichRuns, lhs.storedKind==rhs.storedKind else{return false}
         return lhs.storedPinned==rhs.storedPinned && lhs.storedFavorite==rhs.storedFavorite &&
@@ -304,7 +361,7 @@ struct FileNotesStore: Sendable {
     private func decodeSnapshot(_ data: Data) throws -> NotesSnapshot {
         let decoder = JSONDecoder()
         let version = try decoder.decode(Header.self, from: data).version
-        guard [1,2,3,4,5].contains(version) else {
+        guard [1,2,3,4,5,6].contains(version) else {
             throw NotesError.invalidDocument
         }
         let document = try decoder.decode(Document.self, from: data)
@@ -343,7 +400,7 @@ struct FileNotesStore: Sendable {
               folders.allSatisfy({ (0...7).contains($0.color) && (0...15).contains($0.icon) && $0.description.utf16.count <= 160 && (-1...5).contains($0.cover) }),
               recent.count <= 12, uniqueNames(recent, name: { $0 }), recent.allSatisfy({ !$0.isEmpty && $0.utf16.count <= 240 }),
               document.notes.allSatisfy({ note in
-                  (note.artworkIndex.map { (0...19).contains($0) } ?? true) && (note.themeIndex.map{(0...19).contains($0)} ?? true) && validNoteColor(note.paperColor) && validNoteColor(note.penColor) && RichTextCore.valid(body:note.body,version:note.richVersion,runs:note.richRuns) &&
+                  (note.artworkIndex.map { (0...19).contains($0) } ?? true) && (note.customCover.map{$0.isValid && note.artworkIndex==nil} ?? true) && (note.themeIndex.map{(0...19).contains($0)} ?? true) && validNoteColor(note.paperColor) && validNoteColor(note.penColor) && RichTextCore.valid(body:note.body,version:note.richVersion,runs:note.richRuns) &&
                   (note.legacyTextSource==nil || note.richVersion==1) && Set(note.tags).count == note.tags.count && Set(note.tags).isSubset(of: tagIDs)
                   && Set(note.attachments.map(\.id)).count == note.attachments.count
                   && note.attachments.allSatisfy { !$0.id.isEmpty && validName($0.name) && !$0.data.isEmpty && $0.byteCount <= 10*1024*1024 }
@@ -359,7 +416,7 @@ struct FileNotesStore: Sendable {
         // An idempotent action still checks disk freshness, but never rewrites
         // the notebook and attachment bytes if nothing actually changed.
         guard next != expected else { return }
-        let data = try JSONEncoder().encode(Document(version: 5, notes: next.notes, folders: next.folders, tags: next.tags, collections: next.collections, recentSearches: next.recentSearches))
+        let data = try JSONEncoder().encode(Document(version: 6, notes: next.notes, folders: next.folders, tags: next.tags, collections: next.collections, recentSearches: next.recentSearches))
         // Validate the complete encoded document before touching the on-disk
         // notebook; a malformed mutation must not replace the last valid snapshot.
         guard try decodeSnapshot(data) == next else { throw NotesError.invalidDocument }
@@ -456,7 +513,7 @@ struct NotesBook: Sendable {
         var value = notes.first(where: { $0.id == id }) ?? Note(id: id ?? newID, title: title, body: body, updatedAt: now, folderId: targetFolder,richVersion:1)
         if value.richVersion == 1 {value.richRuns=RichTextCore.remap(old:value.body,new:body,runs:value.richRuns)}
         value.title = title; value.body = body; value.updatedAt = now; value.folderId = targetFolder
-        if assignArtwork { value.artworkIndex = artworkIndex }
+        if assignArtwork { value.artworkIndex = artworkIndex;value.customCover=nil }
         if assignTheme {value.themeIndex=themeIndex;value.paperColor=nil;value.penColor=nil}
         // Collection-origin metadata belongs to the initial atomic save. Editing
         // an existing note must not implicitly modify its labels or archive status.
@@ -537,7 +594,7 @@ struct NotesBook: Sendable {
         }
         var value = current ?? Note(id: draft.id, title: draft.title, body: draft.body, updatedAt: now)
         value.title = draft.title; value.body = draft.body; value.updatedAt = now
-        value.folderId = draft.folderId; value.kind = draft.kind; value.artworkIndex = draft.artworkIndex;value.themeIndex=draft.themeIndex;value.paperColor=draft.paperColor;value.penColor=draft.penColor
+        value.folderId = draft.folderId; value.kind = draft.kind; value.artworkIndex = draft.artworkIndex;value.customCover=draft.customCover;value.themeIndex=draft.themeIndex;value.paperColor=draft.paperColor;value.penColor=draft.penColor
         value.richVersion=draft.richVersion;value.richRuns=draft.richRuns
         if draft.richVersion==1 { value.preserveLegacySource(draft.effectiveLegacySource) }
         value.tags = draft.tags; value.pinned = draft.pinned; value.favorite = draft.favorite

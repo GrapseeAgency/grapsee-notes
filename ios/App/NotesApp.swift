@@ -75,6 +75,11 @@ private final class NotesState: ObservableObject {
         }
         return try completed.1.get()
     }
+    // Form saves share the same serialized off-main atomic write path as
+    // the editor; the UI never encodes the whole notebook during a tap.
+    func mutateAsync(_ operation:@escaping @Sendable (inout NotesBook)throws->Void) async throws {
+        try await editorWrite(operation)
+    }
     func saveEditor(_ draft: EditorDraft) async throws -> Note {
         try await editorWrite {try $0.saveEditorDraft(draft)}
     }
@@ -287,7 +292,7 @@ private struct NotesList: View {
         .overlay {
             if let checkpoint=recoveredMediaCheckpoint {
                 NotesDecisionCard(title:"Recover unsaved note",
-                    message:"An external file or document scan was interrupted. Your text and previously staged files were preserved. The interrupted item must be selected again.",
+                    message:"An external file, cover selection or document scan was interrupted. Your note, previously applied cover and staged files were preserved. The interrupted item must be selected again.",
                     confirm:"Resume",cancel:"Later",alternative:"Discard recovery copy",
                     alternativeAction:{
                         let requested=requestedEditor
@@ -463,16 +468,33 @@ private struct NotesList: View {
                 openEditor(EditRoute(note: nil, initialCollectionID: origin))
             },
             onCreateFolder: { name, color, icon, description, cover in
-                try state.mutate { try $0.createFolder(name: name, color: color, icon: icon, description: description, cover: cover) }
+                try await state.mutateAsync { try $0.createFolder(name: name, color: color, icon: icon, description: description, cover: cover) }
             },
-            onCreateTag: { name, color in try state.mutate { _ = try $0.createTag(name: name, color: color) } },
-            onEditTag: { id, name, color in try state.mutate { try $0.editTag(id: id, name: name, color: color) } },
+            onCreateTag: { name, color in try await state.mutateAsync { _ = try $0.createTag(name: name, color: color) } },
+            onEditTag: { id, name, color in
+                let expected=book.tags.first{$0.id==id}
+                try await state.mutateAsync{current in
+                    guard let expected,current.tags.first(where:{$0.id==id})==expected else{throw NotesError.changedOnDisk}
+                    try current.editTag(id:id,name:name,color:color)
+                }
+            },
             onDeleteTag: { id in try state.mutate { try $0.deleteTag(id: id) } },
             onCreateCollection: { name, tags, all, attachment, description in
-                try state.mutate { _ = try $0.createCollection(name: name, tagIDs: tags, matchAll: all, requireAttachment: attachment, description: description) }
+                try await state.mutateAsync { _ = try $0.createCollection(name: name, tagIDs: tags, matchAll: all, requireAttachment: attachment, description: description) }
             },
             onEditCollection: { id, name, tags, all, attachment, description in
-                try state.mutate { try $0.updateCollection(id: id, name: name, tagIDs: tags, matchAll: all, requireAttachment: attachment, description: description) }
+                let expected=book.collections.first{$0.id==id}
+                try await state.mutateAsync{current in
+                    guard let expected,current.collections.first(where:{$0.id==id})==expected else{throw NotesError.changedOnDisk}
+                    try current.updateCollection(id:id,name:name,tagIDs:tags,matchAll:all,requireAttachment:attachment,description:description)
+                }
+            },
+            onSaveNoteTags:{id,tags in
+                let expected=book.notes.first{$0.id==id}.map{Set($0.tags)}
+                try await state.mutateAsync{current in
+                    guard let expected,let note=current.notes.first(where:{$0.id==id}),Set(note.tags)==expected else{throw NotesError.changedOnDisk}
+                    try current.setNoteMetadata(id:id,tags:tags)
+                }
             },
             onDeleteCollection: { id in try state.mutate { try $0.deleteCollection(id: id) } },
             onToggleChecklist: { id, line in try state.mutate { try $0.toggleChecklist(id: id, line: line) } },

@@ -1,6 +1,8 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import ImageIO
+import CryptoKit
 
 // Decorative material only. The native controls below own every action and hit target.
 private struct EditorChrome: View {
@@ -601,7 +603,7 @@ private struct WritingCommand:Identifiable{
         case "size":return "Text size"
         case "color":return "Text color"
         case "highlight":return "Highlights"
-        default:return group=="Media" ? "Media":group=="History" ? "History":"Text styles"
+        default:return group=="Media" ? "Media":group=="History" ? "History":group=="Personalize" ? "Personalize":"Text styles"
         }
     }
     private static func aliases(id:String,key:String?,value:String?)->String{
@@ -613,7 +615,7 @@ private struct WritingCommand:Identifiable{
         if key=="highlight"{return "background mark marker highlight colour"}
         if key=="indent"{return value?.isEmpty==true ? "normal indent outdent reset indentation":"nest indent paragraph level "+(value ?? "")}
         if key=="align"{return "alignment paragraph "+(value ?? "")}
-        let aliases=["bold":"b strong emphasis heavy","italic":"i italics slant emphasis","underline":"u underlined","strike":"strike strikethrough cross out","code":"inline code monospace","code-block":"code block preformatted monospaced programming","bullet":"unordered bullet dot list","numbered":"ordered numbers numbered list","quote":"blockquote citation quote","callout":"callout tip info note bulb highlight block","clear-formatting":"plain text normal paragraph reset clear formats","editor-checklist":"checklist to do task todo checkbox","checklist-toolbar-add":"new task checklist item add to do","checklist-description":"plain paragraph description prose intro text","editor-attach":"file document attachment insert","editor-image":"photo picture image gallery","editor-scan":"camera document scan","editor-voice":"voice audio microphone record stop","editor-undo":"undo history back","editor-redo":"redo history forward","format-link":"link hyperlink url website","editor-remove-link":"unlink remove hyperlink url"]
+        let aliases=["bold":"b strong emphasis heavy","italic":"i italics slant emphasis","underline":"u underlined","strike":"strike strikethrough cross out","code":"inline code monospace","code-block":"code block preformatted monospaced programming","bullet":"unordered bullet dot list","numbered":"ordered numbers numbered list","quote":"blockquote citation quote","callout":"callout tip info note bulb highlight block","clear-formatting":"plain text normal paragraph reset clear formats","editor-checklist":"checklist to do task todo checkbox","checklist-toolbar-add":"new task checklist item add to do","checklist-description":"plain paragraph description prose intro text","editor-attach":"file document attachment insert","editor-image":"photo picture image gallery","editor-scan":"camera document scan","editor-voice":"voice audio microphone record stop","editor-undo":"undo history back","editor-redo":"redo history forward","format-link":"link hyperlink url website","editor-remove-link":"unlink remove hyperlink url","editor-cover-command":"cover artwork custom photo image import","editor-theme-command":"theme custom appearance paper background pen color","editor-template-command":"template starter layout checklist"]
         return aliases[id] ?? ""
     }
     func rank(_ query:String)->Int?{
@@ -632,14 +634,14 @@ private struct WritingCommandSection:Identifiable{
     let id:String,commands:[WritingCommand]
 }
 private enum WritingCommands{
-    static let categories=["Basic blocks","Text styles","Paragraph layout","Typefaces","Text size","Text color","Highlights","Media","History"]
+    static let categories=["Basic blocks","Text styles","Paragraph layout","Typefaces","Text size","Text color","Highlights","Media","Personalize","History"]
     static let all:[WritingCommand]={
         let glyphs=["bold":"bold","italic":"italic","underline":"underline","strike":"strikethrough","code":"chevron.left.forwardslash.chevron.right","font":"textformat","size":"textformat.size","heading":"textformat.size","align":"text.alignleft","list":"list.bullet","indent":"increase.indent","code-block":"chevron.left.forwardslash.chevron.right","callout":"lightbulb","quote":"quote.closing","clear":"eraser","color":"paintpalette","highlight":"highlighter"]
         var commands=richCommands.map{cmd in
             let glyph=cmd.id=="numbered" ? "list.number":cmd.key=="align" ? "text.align"+(cmd.value=="justify" ? "left":cmd.value):glyphs[cmd.key] ?? "textformat"
             return WritingCommand(id:cmd.id,title:cmd.label,group:cmd.category,icon:glyph,key:cmd.key,value:cmd.value,sample:["color","highlight"].contains(cmd.key) ? NotesRichDisplay.color(cmd.value):nil)
         }
-        for (id,title,group,glyph) in [("editor-checklist","Convert to checklist","Insert","checklist"),("checklist-toolbar-add","Add checklist task","Insert","plus"),("checklist-description","Add or edit description","Insert","text.alignleft"),("editor-attach","Attach file","Media","paperclip"),("editor-image","Insert image","Media","photo"),("editor-scan","Scan document","Media","viewfinder"),("editor-voice","Record or stop voice","Media","mic"),("editor-undo","Undo","History","arrow.uturn.backward"),("editor-redo","Redo","History","arrow.uturn.forward"),("format-link","Insert link","Text style","link"),("editor-remove-link","Remove link","Text style","link")]{commands.append(.init(id:id,title:title,group:group,icon:glyph))}
+        for (id,title,group,glyph) in [("editor-checklist","Convert to checklist","Insert","checklist"),("checklist-toolbar-add","Add checklist task","Insert","plus"),("checklist-description","Add or edit description","Insert","text.alignleft"),("editor-attach","Attach file","Media","paperclip"),("editor-image","Insert image","Media","photo"),("editor-scan","Scan document","Media","viewfinder"),("editor-voice","Record or stop voice","Media","mic"),("editor-cover-command","Cover artwork","Personalize","photo.on.rectangle"),("editor-theme-command","Paper and pen","Personalize","paintpalette"),("editor-template-command","Templates","Personalize","doc.on.doc"),("editor-undo","Undo","History","arrow.uturn.backward"),("editor-redo","Redo","History","arrow.uturn.forward"),("format-link","Insert link","Text style","link"),("editor-remove-link","Remove link","Text style","link")]{commands.append(.init(id:id,title:title,group:group,icon:glyph))}
         return commands
     }()
 }
@@ -876,6 +878,83 @@ private struct EditorTextSurface:UIViewRepresentable {
     }
 }
 
+// A genuine imported image is decoded only when its source or required
+// pixel budget changes. The bounded process-local cache contains decoded
+// thumbnails keyed by SHA-256 + size, never copies of the original PNG.
+private enum CoverThumbnailCache {
+    private static let cache:NSCache<NSString,UIImage>={
+        let cache=NSCache<NSString,UIImage>()
+        cache.countLimit=48;cache.totalCostLimit=24*1024*1024
+        return cache
+    }()
+    static func image(_ cover:NoteCoverImage,pixels:Int)->UIImage?{
+        let digest=SHA256.hash(data:cover.data).map{String(format:"%02x",$0)}.joined()
+        let key=(digest+"-"+String(pixels)) as NSString
+        if let existing=cache.object(forKey:key){return existing}
+        let sourceOptions:[CFString:Any]=[kCGImageSourceShouldCache:false]
+        let thumbnailOptions:[CFString:Any]=[
+            kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceCreateThumbnailWithTransform:true,
+            kCGImageSourceShouldCacheImmediately:true,
+            kCGImageSourceThumbnailMaxPixelSize:pixels
+        ]
+        guard let source=CGImageSourceCreateWithData(cover.data as CFData,sourceOptions as CFDictionary),
+              let cg=CGImageSourceCreateThumbnailAtIndex(source,0,thumbnailOptions as CFDictionary) else{return nil}
+        let image=UIImage(cgImage:cg)
+        cache.setObject(image,forKey:key,cost:cg.bytesPerRow*cg.height)
+        return image
+    }
+}
+private struct CustomCoverThumbnail:View {
+    let cover:NoteCoverImage
+    @Environment(\.displayScale) private var displayScale
+    @State private var decoded:UIImage?
+    @State private var decodedCover:NoteCoverImage?
+    @State private var decodedPixels=0
+    private struct Request:Equatable {let cover:NoteCoverImage;let pixels:Int}
+    private func desiredPixels(_ size:CGSize)->Int{
+        let width=max(1,CGFloat(cover.width)),height=max(1,CGFloat(cover.height))
+        let multiplier=min(1,max(size.width*displayScale/width,size.height*displayScale/height))
+        let wanted=max(64,ceil(max(width,height)*multiplier))
+        return min(max(cover.width,cover.height),Int(ceil(wanted/64)*64))
+    }
+    var body:some View{
+        GeometryReader{geometry in
+            let pixels=desiredPixels(geometry.size)
+            let request=Request(cover:cover,pixels:pixels)
+            Group{
+                if decodedCover==cover,let decoded{Image(uiImage:decoded).resizable().scaledToFill()}
+                else if decodedCover==cover && decodedPixels==pixels{
+                    ZStack{Color.secondary.opacity(0.08);Image(systemName:"photo").accessibilityLabel("Cover image unavailable")}
+                } else {ZStack{Color.secondary.opacity(0.08);ProgressView()}}
+            }.frame(width:geometry.size.width,height:geometry.size.height).clipped()
+                .task(id:request){
+                    if decodedCover==cover,decoded != nil,decodedPixels>=pixels{return}
+                    let image=await Task.detached(priority:.utility){CoverThumbnailCache.image(request.cover,pixels:request.pixels)}.value
+                    guard !Task.isCancelled else{return}
+                    decoded=image;decodedCover=request.cover;decodedPixels=request.pixels
+                }
+        }
+    }
+}
+struct NotesCoverArtwork:View {
+    let custom:NoteCoverImage?
+    let asset:String
+    var body:some View {
+        Group {
+            if let custom{CustomCoverThumbnail(cover:custom)}
+            else {Image(asset).resizable().scaledToFill()}
+        }
+    }
+}
+private struct EditorPressStyle:ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeBody(configuration:Configuration)->some View {
+        configuration.label.opacity(configuration.isPressed ? 0.76:1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97:1)
+            .animation(reduceMotion ? nil:.easeOut(duration:0.12),value:configuration.isPressed)
+    }
+}
 private struct EditorSceneView:View,Equatable {
     let dark:Bool
     let prefix:String
@@ -964,6 +1043,9 @@ struct ReferenceNoteEditor: View {
     let recording:Bool
     let mediaBusy:Bool
     let saving:Bool
+    let customCoverCandidate:NoteCoverImage?
+    let onChooseCustomCover:()->Void
+    let onClearCustomCoverCandidate:()->Void
     let onRemoveAttachment:(String)->Void
     let onViewAttachment:(NoteAttachment)->Void
     let onUndo:()->Void
@@ -984,6 +1066,12 @@ struct ReferenceNoteEditor: View {
     @StateObject private var blockProjection=EditorViewBlockProjection()
     @State private var sheet:Sheet?
     @State private var stagedArtwork:Int?
+    @State private var stagedCustomCover:NoteCoverImage?
+    @State private var coverPickerRequested=false
+    @State private var queuedSheet:Sheet?
+    private enum DismissedOption {case saveDraft,delete,checklist}
+    @State private var dismissedOption:DismissedOption?
+    @State private var coverError=""
     @State private var stagedTheme:Int?
     @State private var stagedPaper:String?
     @State private var stagedPen:String?
@@ -1024,7 +1112,7 @@ struct ReferenceNoteEditor: View {
     @State private var unsupportedSelection=false
     @State private var titleFocused=false
     @State private var taskFocused=false
-    private enum Sheet:String,Identifiable {case tags,artwork,themes,templates
+    private enum Sheet:String,Identifiable {case tags,artwork,themes,templates,options,folders
         var id:String{rawValue}
     }
     private var checklist:Bool{draft.kind == .checklist}
@@ -1093,15 +1181,17 @@ struct ReferenceNoteEditor: View {
                     ScrollView {
                         VStack(alignment:.leading,spacing:21*u) {
                             titleField(u)
-                            if let cover=draft.artworkIndex,(0..<20).contains(cover){
-                                Image(prefix+"expand_thumb_"+String(cover)).resizable().scaledToFill()
+                            if draft.customCover != nil || draft.artworkIndex != nil {
+                                NotesCoverArtwork(custom:draft.customCover,asset:prefix+"expand_thumb_"+String(draft.artworkIndex ?? 0))
                                     .frame(height:170*u).frame(maxWidth:.infinity).clipped()
                                     .clipShape(RoundedRectangle(cornerRadius:12)).accessibilityLabel("Selected note cover")
                                     .accessibilityIdentifier("editor-selected-cover")
+                                    .accessibilityValue(draft.customCover != nil ? "Custom image":"Artwork "+String((draft.artworkIndex ?? 0)+1))
                             }
-                            if checklist {checklistMetadata(u);checklistContent(u)}
+                            if checklist {checklistMetadata(u);personalizationBar(u);checklistContent(u)}
                             else {
                                 noteMetadata(u)
+                                personalizationBar(u)
                                 divider(u)
                                 noteWriting(u,max(160,g.size.height-(commandOpen ? 640:410)*u))
                             }
@@ -1146,8 +1236,14 @@ struct ReferenceNoteEditor: View {
             if let target=commandTarget,!sameBody(target){closeCommands(restore:false)}
             if let target=linkTarget,!sameBody(target){linkError="The document changed. Cancel and select the text again."}
         }
-        .sheet(item:$sheet) {item in
-            switch item {case .tags:tagSheet;case .artwork:artworkSheet;case .themes:themeSheet;case .templates:templateSheet}
+        .sheet(item:$sheet,onDismiss:afterEditorSheetDismiss){
+            item in
+            switch item {case .tags:tagSheet;case .artwork:artworkSheet;case .themes:themeSheet;case .templates:templateSheet;case .options:optionsSheet;case .folders:folderSheet}
+        }
+        .onChange(of:customCoverCandidate){candidate in
+            guard let candidate else{return}
+            stagedCustomCover=candidate;stagedArtwork=nil;coverError=""
+            DispatchQueue.main.async{sheet = .artwork}
         }
         .overlay {
             if showLink{
@@ -1210,45 +1306,141 @@ struct ReferenceNoteEditor: View {
         finishTaskEntry(refocus:false)
     }
     private func noteHeader(_ u:CGFloat)->some View {
-        HStack(spacing:14*u) {
-            circle("arrow.left",u,"Back",id:"editor-cancel"){endEditing();onCancel()}
-            Image(prefix+"leaf").resizable().scaledToFit().frame(width:60*u,height:75*u).accessibilityHidden(true)
-            txt("Grapsee Notes",32,u,bold:true).lineLimit(1).minimumScaleFactor(0.62)
-            Spacer(minLength:0)
-            saveButton(u,compact:true)
-            moreMenu(u)
+        VStack(spacing:4){
+            HStack(spacing:14*u) {
+                circle("arrow.left",u,"Back",id:"editor-cancel"){endEditing();onCancel()}
+                Image(prefix+"leaf").resizable().scaledToFit().frame(width:60*u,height:75*u).accessibilityHidden(true)
+                txt("Grapsee Notes",32,u,bold:true).lineLimit(1).minimumScaleFactor(0.62)
+                Spacer(minLength:0)
+                if !dynamicType.isAccessibilitySize{saveButton(u,compact:true);moreMenu(u)}
+            }
+            if dynamicType.isAccessibilitySize{
+                HStack{Spacer();saveButton(u,compact:true);moreMenu(u)}
+            }
         }.padding(.horizontal,-16*u)
     }
     private func checklistHeader(_ u:CGFloat)->some View {
-        HStack(spacing:17*u) {
-            circle("arrow.left",u,"Back",id:"editor-cancel"){endEditing();onCancel()}
-            if dark {Rectangle().fill(gold).frame(width:1,height:42*u)}
-            else {icon("checkmark.square",u,47).foregroundColor(gold)}
-            txt("Checklist",36,u,bold:true).lineLimit(1).minimumScaleFactor(0.7)
-            Spacer(minLength:0)
-            if dark {saveButton(u,compact:true);moreMenu(u)}
-            else {moreMenu(u);saveButton(u,compact:true)}
+        VStack(spacing:4){
+            HStack(spacing:17*u) {
+                circle("arrow.left",u,"Back",id:"editor-cancel"){endEditing();onCancel()}
+                if dark {Rectangle().fill(gold).frame(width:1,height:42*u)}
+                else {icon("checkmark.square",u,47).foregroundColor(gold)}
+                txt("Checklist",36,u,bold:true).lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength:0)
+                if !dynamicType.isAccessibilitySize{saveButton(u,compact:true);moreMenu(u)}
+            }
+            if dynamicType.isAccessibilitySize{
+                HStack{Spacer();saveButton(u,compact:true);moreMenu(u)}
+            }
         }.padding(.horizontal,-20*u)
     }
-    private func moreMenu(_ u:CGFloat)->some View {
-        Menu {
-            Button {endEditing();onSaveDraft()} label:{Label("Save Draft",systemImage:"doc")}.disabled(mediaBusy || saving)
-            Button {draft.pinned.toggle()} label:{Label(draft.pinned ? "Unpin":"Pin",systemImage:draft.pinned ? "pin.slash":"pin")}
-            if checklist {Button {draft.favorite.toggle()} label:{Label(draft.favorite ? "Remove favorite":"Favorite",systemImage:"star")}}
-            Button {endEditing();sheet = .tags} label:{Label("Tags",systemImage:"tag")}
-            Menu("Folder") {folderChoices}
-            Button {endEditing();stagedArtwork=draft.artworkIndex;sheet = .artwork} label:{Label("Note artwork",systemImage:"photo")}
-                .accessibilityIdentifier("editor-cover-picker")
-            Button {endEditing();stagedTheme=draft.themeIndex;stagedPaper=draft.paperColor;stagedPen=draft.penColor;sheet = .themes} label:{Label("Note theme",systemImage:"paintpalette")}
-                .accessibilityIdentifier("editor-theme-picker")
-            Button {endEditing();stagedTemplate=nil;templateMessage="";confirmTemplate=false;sheet = .templates} label:{Label("Templates",systemImage:"doc.on.doc")}
-                .accessibilityIdentifier("editor-template-picker")
-            if !checklist {Button {endEditing();onFormat(.checklist)} label:{Label("Edit as checklist",systemImage:"checklist")}}
-            if draft.original != nil {
-                Button(role:.destructive){endEditing();onDelete()}label:{Label("Delete note",systemImage:"trash")}.disabled(mediaBusy)
+    private func showEditorSheet(_ next:Sheet){
+        endEditing()
+        if commandOpen{closeCommands(restore:false)}
+        if sheet != nil{queuedSheet=next;sheet=nil}else{sheet=next}
+    }
+    private func afterEditorSheetDismiss(){
+        if coverPickerRequested {
+            coverPickerRequested=false
+            DispatchQueue.main.async{onChooseCustomCover()}
+        } else if let action=dismissedOption {
+            dismissedOption=nil
+            DispatchQueue.main.async{
+                switch action {case .saveDraft:onSaveDraft();case .delete:onDelete();case .checklist:onFormat(.checklist)}
             }
-        } label:{icon("ellipsis",u,35).frame(width:78*u,height:78*u).background(plate(.circle)).frame(minWidth:44,minHeight:44).contentShape(Rectangle())}
-        .buttonStyle(.plain).accessibilityLabel("More options").accessibilityIdentifier("editor-more")
+        } else if let next=queuedSheet {
+            queuedSheet=nil
+            DispatchQueue.main.async{sheet=next}
+        } else {
+            onClearCustomCoverCandidate()
+        }
+    }
+    private func openArtwork(){
+        stagedArtwork=draft.artworkIndex;stagedCustomCover=draft.customCover;coverError=""
+        onClearCustomCoverCandidate()
+        showEditorSheet(.artwork)
+    }
+    private func openTheme(){
+        stagedTheme=draft.themeIndex;stagedPaper=draft.paperColor;stagedPen=draft.penColor
+        showEditorSheet(.themes)
+    }
+    private func openTemplates(){
+        stagedTemplate=nil;templateMessage="";confirmTemplate=false
+        showEditorSheet(.templates)
+    }
+    private func appearancePill(_ glyph:String,_ title:String,id:String,action:@escaping()->Void)->some View{
+        Button(action:action){
+            HStack(spacing:6){Image(systemName:glyph).font(.system(size:15,weight:.medium)).foregroundStyle(gold)
+                Text(title).font(.subheadline).lineLimit(1).minimumScaleFactor(0.72)}
+                .frame(maxWidth:.infinity,minHeight:44).padding(.horizontal,7)
+                .background(Capsule().fill(surface.opacity(0.68)))
+                .overlay(Capsule().strokeBorder(gold.opacity(0.35),lineWidth:0.8))
+                .contentShape(Rectangle())
+        }.buttonStyle(EditorPressStyle()).accessibilityIdentifier(id).accessibilityLabel(title)
+    }
+    private func personalizationBar(_ u:CGFloat)->some View{
+        let columns=Array(repeating:GridItem(.flexible(),spacing:6),count:dynamicType.isAccessibilitySize ? 1:3)
+        return LazyVGrid(columns:columns,spacing:6){
+            appearancePill("photo.on.rectangle","Cover",id:"editor-direct-cover",action:openArtwork)
+            appearancePill("paintpalette","Theme",id:"editor-direct-theme",action:openTheme)
+            appearancePill("doc.on.doc","Templates",id:"editor-direct-templates",action:openTemplates)
+        }.padding(.horizontal,checklist ? 0:20*u).disabled(mediaBusy || saving)
+    }
+    private func moreMenu(_ u:CGFloat)->some View {
+        circle("ellipsis",u,"More options",id:"editor-more"){showEditorSheet(.options)}
+    }
+    private func optionRow(_ glyph:String,_ title:String,_ subtitle:String,id:String,destructive:Bool=false,action:@escaping()->Void)->some View{
+        Button(action:action){
+            HStack(spacing:12){
+                Image(systemName:UIImage(systemName:glyph)==nil ? "doc":glyph).font(.system(size:22,weight:.medium)).foregroundStyle(destructive ? Color.red:gold)
+                    .frame(width:42,height:42).background(RoundedRectangle(cornerRadius:12).fill(gold.opacity(0.12)))
+                VStack(alignment:.leading,spacing:3){
+                    Text(title).font(.body.weight(.semibold)).foregroundStyle(ink)
+                    Text(subtitle).font(.caption).foregroundStyle(tertiary).fixedSize(horizontal:false,vertical:true)
+                }
+                Spacer(minLength:0);Image(systemName:"chevron.right").font(.caption.weight(.semibold)).foregroundStyle(gold)
+            }.padding(10).frame(maxWidth:.infinity,minHeight:54,alignment:.leading)
+                .background(RoundedRectangle(cornerRadius:13).fill(surface.opacity(0.78)))
+                .overlay(RoundedRectangle(cornerRadius:13).strokeBorder(gold.opacity(0.23),lineWidth:0.8))
+                .contentShape(Rectangle())
+        }.buttonStyle(EditorPressStyle()).accessibilityIdentifier(id).accessibilityLabel(title).accessibilityHint(subtitle)
+    }
+    private var optionsSheet:some View {
+        VStack(alignment:.leading,spacing:12){
+            HStack{
+                Label("More options",systemImage:"ellipsis.circle").font(.system(.title2,design:.serif)).foregroundStyle(ink)
+                Spacer()
+                Button{sheet=nil}label:{Image(systemName:"xmark").font(.system(size:17,weight:.semibold)).frame(width:44,height:44)}
+                    .accessibilityLabel("Close options").accessibilityIdentifier("editor-options-close")
+            }
+            ScrollView{
+                VStack(spacing:9){
+                    optionRow("photo.on.rectangle","Note artwork","Choose a cover or import your own image.",id:"editor-cover-picker",action:openArtwork)
+                    optionRow("paintpalette","Note theme","Choose a theme, custom paper and pen.",id:"editor-theme-picker",action:openTheme)
+                    optionRow("doc.on.doc","Templates","Start from editable writing or checklist blocks.",id:"editor-template-picker",action:openTemplates)
+                    optionRow("doc","Save Draft","Keep your private unpublished changes.",id:"editor-option-save-draft"){dismissedOption = .saveDraft;sheet=nil}.disabled(mediaBusy || saving)
+                    optionRow(draft.pinned ? "pin.slash":"pin",draft.pinned ? "Unpin":"Pin","Manage pinned notes.",id:"editor-option-pin"){draft.pinned.toggle();sheet=nil}
+                    optionRow(draft.favorite ? "star.slash":"star",draft.favorite ? "Remove favorite":"Favorite","Manage favorite notes.",id:"editor-option-favorite"){draft.favorite.toggle();sheet=nil}
+                    optionRow("tag","Tags","Organize this note.",id:"editor-option-tags"){showEditorSheet(.tags)}
+                    optionRow("folder","Folder","Move this note to a folder.",id:"editor-option-folder"){showEditorSheet(.folders)}
+                    if !checklist{optionRow("checklist","Edit as checklist","Convert selected writing to real tasks.",id:"editor-option-checklist"){dismissedOption = .checklist;sheet=nil}}
+                    if draft.original != nil{optionRow("trash","Delete note","Remove this saved note after confirmation.",id:"editor-option-delete",destructive:true){dismissedOption = .delete;sheet=nil}.disabled(mediaBusy || saving)}
+                }
+            }
+        }.padding(20).foregroundStyle(ink).background(backdrop).presentationDetents([.large])
+    }
+    private var folderSheet:some View{
+        VStack(alignment:.leading,spacing:12){
+            pickerBar("Folder","Choose where this note belongs.",doneID:"editor-folder-done"){sheet=nil}
+            ScrollView{
+                VStack(spacing:8){
+                    optionRow(draft.folderId==nil ? "checkmark.circle":"tray","Inbox","Unfiled notes",id:"editor-folder-inbox"){draft.folderId=nil;sheet=nil}
+                    ForEach(folders){folder in
+                        optionRow(draft.folderId==folder.id ? "checkmark.circle":"folder",folder.name,"Move to this folder",id:"editor-folder-"+folder.id){draft.folderId=folder.id;sheet=nil}
+                    }
+                }
+            }
+        }.padding(20).foregroundStyle(ink).background(backdrop).presentationDetents([.large])
     }
     private func titleField(_ u:CGFloat)->some View{
         let size=max(12,(checklist ? 55:60)*u)*scaleText
@@ -1469,7 +1661,17 @@ struct ReferenceNoteEditor: View {
     private func commandTile(_ cmd:WritingCommand,selected:Bool)->some View{
         Button{execute(cmd)}label:{
             HStack(spacing:9){
-                commandPreview(cmd).frame(width:43,height:36).accessibilityHidden(true)
+                Group{
+                    if cmd.key==nil && cmd.id != "format-link" && cmd.id != "editor-remove-link" {
+                        Image(systemName:UIImage(systemName:cmd.icon)==nil ? "textformat":cmd.icon)
+                            .font(.system(size:23,weight:.medium)).foregroundStyle(gold)
+                    } else {
+                        VStack(spacing:2){
+                            Image(systemName:UIImage(systemName:cmd.icon)==nil ? "textformat":cmd.icon).font(.system(size:13,weight:.medium)).foregroundStyle(gold)
+                            commandPreview(cmd).frame(width:39,height:29)
+                        }
+                    }
+                }.frame(width:43,height:46).accessibilityHidden(true)
                 Text(cmd.id=="editor-voice" && recording ? "Stop recording":cmd.title).font(.subheadline).lineLimit(dynamicType.isAccessibilitySize ? nil:2).fixedSize(horizontal:false,vertical:true)
                 Spacer(minLength:0)
                 if selected{Image(systemName:"checkmark").font(.caption.bold()).foregroundStyle(gold)}
@@ -1604,7 +1806,7 @@ struct ReferenceNoteEditor: View {
         }
     }
     private func canInvokeMedia(_ id:String)->Bool{
-        if ["editor-attach","editor-image","editor-scan"].contains(id){return !mediaBusy}
+        if ["editor-attach","editor-image","editor-scan","editor-cover-command","editor-theme-command","editor-template-command"].contains(id){return !mediaBusy && !saving}
         if id=="editor-voice"{return !mediaBusy || recording}
         return true
     }
@@ -1653,6 +1855,9 @@ struct ReferenceNoteEditor: View {
         case "editor-image":endEditing();onImage()
         case "editor-scan":endEditing();onScan()
         case "editor-voice":endEditing();onVoice()
+        case "editor-cover-command":openArtwork()
+        case "editor-theme-command":openTheme()
+        case "editor-template-command":openTemplates()
         default:break
         }
     }
@@ -1674,17 +1879,21 @@ struct ReferenceNoteEditor: View {
     }
     private func saveButton(_ u:CGFloat,compact:Bool=false)->some View {
         let activeInk:Color = customColors.map{NotesPersonalizationUI.contrast(.white,$0.accent)>=NotesPersonalizationUI.contrast(.black,$0.accent) ? .white:.black} ?? (dark ? rgb(0xffedce):.white)
+        // Reference request: broad, shorter capsule. Keep the independent
+        // 44-point native hit target outside its actual visible material.
+        let visualWidth=max(dynamicType.isAccessibilitySize ? 128:78,210*u)
+        let visualHeight=max(dynamicType.isAccessibilitySize ? 44:28,76*u)
         return Button{endEditing();onSave()}label:{
             HStack(spacing:8*u){
                 if saving {ProgressView().tint(activeInk).controlSize(.small)}
-                else {icon("checkmark",u,36)}
-                txt(saving ? "Saving":"Save",35,u,bold:true).lineLimit(1).minimumScaleFactor(0.65)
+                else {icon("checkmark",u,32)}
+                txt(saving ? "Saving":"Save",32,u,bold:true).lineLimit(1).minimumScaleFactor(0.72)
             }
-                .padding(.horizontal,8).frame(minWidth:compact ? 82:44).frame(height:max(44,compact ? 78*u:94*u))
+                .padding(.horizontal,8).frame(width:visualWidth,height:visualHeight)
                 .foregroundColor(valid || saving ? activeInk:tertiary)
                 .background {if valid || saving {plate(.save,true)} else {Capsule().fill(surface).overlay(Capsule().stroke(tertiary.opacity(0.35),lineWidth:0.8))}}
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(mediaBusy || saving).accessibilityIdentifier("editor-save")
+                .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(EditorPressStyle()).disabled(mediaBusy || saving).accessibilityIdentifier("editor-save")
             .accessibilityHint(saving ? "Saving your note":mediaBusy ? "Finish the current media operation first":valid ? "Save your note":"Add a title, text or attachment to save")
     }
     private func proseIdentifier(_ id:Int,in blocks:[EditorBlock])->String{
@@ -1903,7 +2112,7 @@ struct ReferenceNoteEditor: View {
                     Button {
                         if draft.tags.contains(tag.id){draft.tags.removeAll{$0==tag.id}}
                         else{draft.tags.append(tag.id)}
-                    } label:{HStack{Text(tag.name);Spacer();Image(systemName:draft.tags.contains(tag.id) ? "checkmark.square.fill":"square")}}
+                    } label:{HStack{Label(tag.name,systemImage:"tag");Spacer();Image(systemName:draft.tags.contains(tag.id) ? "checkmark.square.fill":"square")}}
                     .buttonStyle(.plain).frame(minHeight:44).padding(.vertical,4).accessibilityIdentifier("editor-tag-"+tag.id)
                 }
             }
@@ -1914,10 +2123,16 @@ struct ReferenceNoteEditor: View {
     private func pickerBar(_ title:String,_ subtitle:String,doneID:String,doneTitle:String="Done",enabled:Bool=true,onDone:@escaping()->Void)->some View {
         VStack(alignment:.leading,spacing:10){
             HStack {
-                Button("Cancel"){sheet=nil}.frame(minHeight:44).accessibilityIdentifier("editor-personalization-cancel")
+                Button{sheet=nil}label:{Label("Cancel",systemImage:"xmark").font(.subheadline).frame(minHeight:44)}
+                    .buttonStyle(EditorPressStyle()).accessibilityIdentifier("editor-personalization-cancel")
                 Spacer()
-                Button(doneTitle,action:onDone).fontWeight(.semibold).frame(minHeight:44)
-                    .disabled(!enabled).accessibilityIdentifier(doneID)
+                Button(action:onDone){
+                    Label(doneTitle,systemImage:"checkmark").font(.subheadline.weight(.semibold))
+                        .padding(.horizontal,14).frame(minWidth:86,minHeight:32)
+                        .foregroundStyle(ink).background(Capsule().fill(gold.opacity(enabled ? 0.20:0.07)))
+                        .overlay(Capsule().strokeBorder(gold.opacity(enabled ? 0.65:0.25),lineWidth:0.8))
+                        .frame(minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(EditorPressStyle()).disabled(!enabled).accessibilityIdentifier(doneID)
             }
             Text(title).font(.system(.title2,design:.serif)).fontWeight(.semibold)
             Text(subtitle).font(.subheadline).foregroundStyle(tertiary).fixedSize(horizontal:false,vertical:true)
@@ -1934,28 +2149,64 @@ struct ReferenceNoteEditor: View {
     private func pickerBorder(_ selected:Bool)->some View {
         RoundedRectangle(cornerRadius:13).strokeBorder(gold.opacity(selected ? 0.95:0.25),lineWidth:selected ? 2:0.7)
     }
+    @ViewBuilder private var selectedCoverPreview:some View {
+        let preset=stagedArtwork.flatMap{index in noteCovers.first{$0.index==index}}
+        if stagedCustomCover != nil || preset != nil{
+            let custom=stagedCustomCover != nil
+            VStack(alignment:.leading,spacing:7){
+                NotesCoverArtwork(custom:stagedCustomCover,asset:preset.map{prefix+"expand_thumb_"+String($0.index)} ?? "")
+                    .frame(height:dynamicType.isAccessibilitySize ? 82:124).frame(maxWidth:.infinity)
+                    .clipped().clipShape(RoundedRectangle(cornerRadius:12))
+                HStack(alignment:.top,spacing:8){
+                    Image(systemName:"photo.on.rectangle").foregroundStyle(gold)
+                    VStack(alignment:.leading,spacing:3){
+                        Text(custom ? "Custom cover preview":preset?.title ?? "Cover preview")
+                            .font(.system(.headline,design:.serif))
+                        Text(custom ? "Your selected image. Tap Done to apply.":preset?.meaning ?? "")
+                            .font(.caption).foregroundStyle(tertiary).lineLimit(2)
+                    }
+                    Spacer(minLength:0);selectedMark(true)
+                }
+            }.padding(9).background(pickerBorder(true))
+                .accessibilityElement(children:.combine)
+                .accessibilityIdentifier(custom ? "editor-custom-cover-preview":"editor-preset-cover-preview")
+                .accessibilityValue(custom ? "Custom image":"Artwork "+String((preset?.index ?? 0)+1))
+        }
+    }
     private var artworkSheet:some View {
         VStack(alignment:.leading,spacing:12) {
-            pickerBar("Cover artwork","Choose a handcrafted cover for your note cards. Automatic uses a stable decorative cover.",doneID:"editor-artwork-done"){
-                draft.artworkIndex=stagedArtwork;sheet=nil
+            pickerBar("Cover artwork","Choose a handcrafted cover or import your own image. Preview before applying.",doneID:"editor-artwork-done"){
+                var copy=draft
+                let accepted:Bool
+                if let selected=stagedCustomCover{accepted=copy.setCustomCover(selected)}
+                else{accepted=copy.selectArtwork(stagedArtwork)}
+                if accepted{draft=copy;onClearCustomCoverCandidate();sheet=nil}
+                else{coverError="This cover could not be applied. Your current note is unchanged."}
             }
-            Button{stagedArtwork=nil}label:{
-                HStack{Text("Automatic");Spacer();selectedMark(stagedArtwork==nil)}.padding(12).frame(minHeight:44)
-                    .background(pickerBorder(stagedArtwork==nil))
-            }.buttonStyle(.plain).accessibilityIdentifier("editor-artwork-automatic").accessibilityAddTraits(stagedArtwork==nil ? .isSelected:[])
-            if noteCovers.isEmpty{Text("Cover collection unavailable.").font(.footnote).foregroundStyle(tertiary)}
+            if !coverError.isEmpty{Label(coverError,systemImage:"exclamationmark.circle").font(.footnote).foregroundStyle(tertiary)}
+            selectedCoverPreview
             ScrollView {
-                LazyVGrid(columns:pickerColumns,spacing:12) {
-                    ForEach(noteCovers,id:\.index){cover in
-                        Button {stagedArtwork=cover.index} label:{
-                            VStack(alignment:.leading,spacing:5) {
-                                Image(prefix+"expand_thumb_"+String(cover.index)).resizable().scaledToFill()
-                                    .frame(height:90).frame(maxWidth:.infinity).clipped().clipShape(RoundedRectangle(cornerRadius:9))
-                                HStack{Text(cover.title).font(.system(.subheadline,design:.serif)).fontWeight(.semibold);Spacer(minLength:0);selectedMark(stagedArtwork==cover.index)}
-                                Text(cover.meaning).font(.caption).foregroundStyle(tertiary).lineLimit(2)
-                            }.padding(8).frame(maxWidth:.infinity,alignment:.leading).background(pickerBorder(stagedArtwork==cover.index))
-                        }.buttonStyle(.plain).accessibilityLabel(cover.title).accessibilityIdentifier("editor-artwork-"+String(cover.index))
-                            .accessibilityAddTraits(stagedArtwork==cover.index ? .isSelected:[])
+                VStack(alignment:.leading,spacing:12){
+                    optionRow("photo.badge.plus","Import your own image","Choose an image from Files, then preview and apply.",id:"editor-custom-cover-import"){
+                        coverPickerRequested=true;sheet=nil
+                    }.disabled(mediaBusy || saving)
+                    Button{stagedArtwork=nil;stagedCustomCover=nil}label:{
+                        HStack{Label("Automatic",systemImage:"sparkles");Spacer();selectedMark(stagedArtwork==nil && stagedCustomCover==nil)}
+                            .padding(12).frame(minHeight:44).background(pickerBorder(stagedArtwork==nil && stagedCustomCover==nil))
+                    }.buttonStyle(EditorPressStyle()).accessibilityIdentifier("editor-artwork-automatic").accessibilityAddTraits(stagedArtwork==nil && stagedCustomCover==nil ? .isSelected:[])
+                    if noteCovers.isEmpty{Text("Cover collection unavailable.").font(.footnote).foregroundStyle(tertiary)}
+                    LazyVGrid(columns:pickerColumns,spacing:12) {
+                        ForEach(noteCovers,id:\.index){cover in
+                            Button {stagedArtwork=cover.index;stagedCustomCover=nil} label:{
+                                VStack(alignment:.leading,spacing:5) {
+                                    Image(prefix+"expand_thumb_"+String(cover.index)).resizable().scaledToFill()
+                                        .frame(height:90).frame(maxWidth:.infinity).clipped().clipShape(RoundedRectangle(cornerRadius:9))
+                                    HStack{Image(systemName:"photo").font(.caption).foregroundStyle(gold);Text(cover.title).font(.system(.subheadline,design:.serif)).fontWeight(.semibold);Spacer(minLength:0);selectedMark(stagedArtwork==cover.index)}
+                                    Text(cover.meaning).font(.caption).foregroundStyle(tertiary).lineLimit(2)
+                                }.padding(8).frame(maxWidth:.infinity,alignment:.leading).background(pickerBorder(stagedArtwork==cover.index))
+                            }.buttonStyle(EditorPressStyle()).accessibilityLabel(cover.title).accessibilityIdentifier("editor-artwork-"+String(cover.index))
+                                .accessibilityAddTraits(stagedArtwork==cover.index ? .isSelected:[])
+                        }
                     }
                 }
             }
@@ -1993,13 +2244,13 @@ struct ReferenceNoteEditor: View {
     private var customColorControls:some View{
         VStack(alignment:.leading,spacing:8){
             HStack{
-                ColorPicker("Paper color",selection:Binding(get:{stagedColors.background},set:{stagedPaper=NotesPersonalizationUI.hex($0)}),supportsOpacity:false)
+                ColorPicker(selection:Binding(get:{stagedColors.background},set:{stagedPaper=NotesPersonalizationUI.hex($0)}),supportsOpacity:false){Label("Custom paper color",systemImage:"doc") }
                     .accessibilityIdentifier("editor-paper-color").frame(minHeight:44)
                 Button("Reset"){stagedPaper=nil}.frame(minHeight:44).disabled(stagedPaper==nil).accessibilityIdentifier("editor-paper-reset")
             }
             quickSwatches([("Cream","#F8EDDB"),("Sage","#E9F0DF"),("Rose","#FBE9E7"),("Slate","#DDE7F0"),("Night","#17251F")],selection:$stagedPaper,kind:"paper")
             HStack{
-                ColorPicker("Default pen",selection:Binding(get:{stagedColors.pen},set:{stagedPen=NotesPersonalizationUI.hex($0)}),supportsOpacity:false)
+                ColorPicker(selection:Binding(get:{stagedColors.pen},set:{stagedPen=NotesPersonalizationUI.hex($0)}),supportsOpacity:false){Label("Custom pen color",systemImage:"pencil") }
                     .accessibilityIdentifier("editor-pen-color").frame(minHeight:44)
                 Button("Reset"){stagedPen=nil}.frame(minHeight:44).disabled(stagedPen==nil).accessibilityIdentifier("editor-pen-reset")
             }
@@ -2014,6 +2265,21 @@ struct ReferenceNoteEditor: View {
             }
         }.padding(.bottom,8)
     }
+    private var selectedThemePreview:some View{
+        let theme=stagedTheme.flatMap{index in noteThemes.first{$0.index==index}}
+        let colors=stagedColors
+        return HStack(spacing:12){
+            Text("Aa").font(.system(size:29,weight:.bold,design:.serif)).foregroundStyle(colors.pen)
+            VStack(alignment:.leading,spacing:2){
+                Label(theme?.title ?? "Original Grapsee",systemImage:"paintpalette").font(.subheadline.weight(.semibold))
+                Text("Preview of your actual paper and pen").font(.caption).foregroundStyle(colors.muted).lineLimit(2)
+            };Spacer(minLength:0);Circle().fill(colors.accent).frame(width:15,height:15)
+        }.foregroundStyle(colors.ink).padding(11).frame(maxWidth:.infinity,alignment:.leading)
+            .background(colors.background,in:RoundedRectangle(cornerRadius:12))
+            .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(colors.accent.opacity(0.48),lineWidth:0.8))
+            .accessibilityElement(children:.combine).accessibilityIdentifier("editor-theme-preview")
+            .accessibilityValue(theme.map{"Theme "+String($0.index+1)} ?? "Original")
+    }
     private var themeSheet:some View {
         VStack(alignment:.leading,spacing:12) {
             pickerBar("Note theme","Choose a paper and ink palette for this note only. Both light and dark appearances are included.",doneID:"editor-theme-done"){
@@ -2021,8 +2287,9 @@ struct ReferenceNoteEditor: View {
                 guard copy.applyTheme(stagedTheme),copy.setPaperColor(stagedPaper),copy.setPenColor(stagedPen) else{return}
                 draft=copy;sheet=nil
             }
+            selectedThemePreview
             Button{selectTheme(nil)}label:{
-                HStack{Text("Original Grapsee").font(.subheadline);Spacer();selectedMark(stagedTheme==nil)}.padding(12).frame(minHeight:44)
+                HStack{Label("Original Grapsee",systemImage:"leaf").font(.subheadline);Spacer();selectedMark(stagedTheme==nil)}.padding(12).frame(minHeight:44)
                     .background(pickerBorder(stagedTheme==nil))
             }.buttonStyle(.plain).accessibilityIdentifier("editor-theme-original").accessibilityAddTraits(stagedTheme==nil ? .isSelected:[])
             if noteThemes.isEmpty{Text("Theme collection unavailable.").font(.footnote).foregroundStyle(tertiary)}
@@ -2036,12 +2303,12 @@ struct ReferenceNoteEditor: View {
                                     HStack(alignment:.top){Text("Aa").font(.system(size:34,weight:.bold,design:.serif));Spacer();selectedMark(stagedTheme==theme.index)}
                                         .foregroundStyle(colors.ink)
                                     Rectangle().fill(colors.accent).frame(height:1)
-                                    Text(theme.title).font(.system(.subheadline,design:.serif)).fontWeight(.semibold).foregroundStyle(colors.ink)
+                                    Label(theme.title,systemImage:"paintpalette").font(.system(.subheadline,design:.serif)).fontWeight(.semibold).foregroundStyle(colors.ink)
                                     Text(theme.meaning).font(.caption).foregroundStyle(colors.muted).lineLimit(2)
                                 }.padding(12).frame(maxWidth:.infinity,minHeight:112,alignment:.leading)
                                     .background(colors.background,in:RoundedRectangle(cornerRadius:13)).overlay(pickerBorder(stagedTheme==theme.index))
                             }
-                        }.buttonStyle(.plain).accessibilityLabel(theme.title).accessibilityIdentifier("editor-theme-"+String(theme.index))
+                        }.buttonStyle(EditorPressStyle()).accessibilityLabel(theme.title).accessibilityIdentifier("editor-theme-"+String(theme.index))
                             .accessibilityAddTraits(stagedTheme==theme.index ? .isSelected:[])
                     }
                 }
@@ -2059,9 +2326,30 @@ struct ReferenceNoteEditor: View {
             confirmTemplate=false;templateMessage="This template could not be applied. Your note is unchanged."
         }
     }
+    private static let templateIcons:[String:String]=["meeting-notes":"person.2","daily-planner":"calendar","weekly-review":"calendar.badge.clock","project-plan":"folder","study-notes":"book","reading-journal":"book.closed","research-brief":"magnifyingglass","brainstorm":"lightbulb","travel-plan":"map","gratitude-journal":"heart","habit-checklist":"checklist","grocery-list":"cart","packing-checklist":"suitcase","event-plan":"calendar.badge.plus","interview-notes":"person.crop.rectangle","budget-plan":"chart.bar","recipe":"fork.knife","workout-log":"figure.walk","learning-roadmap":"graduationcap","decision-record":"checkmark.seal"]
+    private func templateIcon(_ template:NoteTemplate)->String {
+        let fallback=template.kind == .checklist ? "checklist":"doc.richtext"
+        let glyph=Self.templateIcons[template.id] ?? fallback
+        return UIImage(systemName:glyph)==nil ? fallback:glyph
+    }
+    @ViewBuilder private var selectedTemplatePreview:some View{
+        if let template=stagedTemplate{
+            VStack(alignment:.leading,spacing:5){
+                Label(template.noteTitle,systemImage:templateIcon(template)).font(.system(.headline,design:.serif))
+                ForEach(Array(template.body.components(separatedBy:"\n").prefix(2).enumerated()),id:\.offset){line in
+                    if template.kind == .checklist,let task=RichTextCore.parseTaskLine(line.element){
+                        Label(task.text,systemImage:task.checked ? "checkmark.square":"square").font(.caption).foregroundStyle(tertiary)
+                    }else{Text(line.element).font(.caption).foregroundStyle(tertiary).lineLimit(1)}
+                }
+            }.padding(10).frame(maxWidth:.infinity,alignment:.leading).background(pickerBorder(true))
+                .accessibilityElement(children:.combine).accessibilityIdentifier("editor-template-preview")
+                .accessibilityValue(template.id)
+        }
+    }
     private var templateSheet:some View {
         VStack(alignment:.leading,spacing:12){
             pickerBar("Templates","Start with editable prompts or a real checklist. Preview first; nothing is saved until you choose to save.",doneID:"editor-template-apply",doneTitle:"Use template",enabled:stagedTemplate != nil){applyStagedTemplate(false)}
+            selectedTemplatePreview
             if !templateMessage.isEmpty{Text(templateMessage).font(.footnote).foregroundStyle(tertiary)}
             if noteTemplates.isEmpty{Text("Template collection unavailable.").font(.footnote).foregroundStyle(tertiary)}
             ScrollView {
@@ -2069,20 +2357,11 @@ struct ReferenceNoteEditor: View {
                     ForEach(noteTemplates,id:\.id){template in
                         Button{stagedTemplate=template}label:{
                             VStack(alignment:.leading,spacing:8){
-                                HStack{Image(systemName:template.kind == .checklist ? "checklist":"doc.richtext").foregroundStyle(gold);Spacer();selectedMark(stagedTemplate?.id==template.id)}
+                                HStack{Image(systemName:templateIcon(template)).foregroundStyle(gold);Spacer();selectedMark(stagedTemplate?.id==template.id)}
                                 Text(template.title).font(.system(.headline,design:.serif))
                                 Text(template.description).font(.caption).foregroundStyle(tertiary).lineLimit(3)
-                                if stagedTemplate?.id==template.id{
-                                    Divider()
-                                    Text(template.noteTitle).font(.system(.subheadline,design:.serif)).fontWeight(.semibold)
-                                    ForEach(Array(template.body.components(separatedBy:"\n").prefix(3).enumerated()),id:\.offset){line in
-                                        if template.kind == .checklist,let task=RichTextCore.parseTaskLine(line.element){
-                                            Label(task.text,systemImage:task.checked ? "checkmark.square":"square").font(.caption).foregroundStyle(tertiary)
-                                        }else{Text(line.element).font(.caption).foregroundStyle(tertiary).lineLimit(2)}
-                                    }
-                                }
                             }.padding(12).frame(maxWidth:.infinity,minHeight:102,alignment:.leading).background(pickerBorder(stagedTemplate?.id==template.id))
-                        }.buttonStyle(.plain).accessibilityIdentifier("editor-template-"+template.id).accessibilityAddTraits(stagedTemplate?.id==template.id ? .isSelected:[])
+                        }.buttonStyle(EditorPressStyle()).accessibilityLabel(template.title).accessibilityIdentifier("editor-template-"+template.id).accessibilityAddTraits(stagedTemplate?.id==template.id ? .isSelected:[])
                     }
                 }
                 if let template=stagedTemplate{

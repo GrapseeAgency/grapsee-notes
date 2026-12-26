@@ -7,6 +7,7 @@ internal data class WriterItem(val id:String,val label:String,val group:String,v
 internal data class WriterPaletteSection(val title:String,val items:List<WriterItem>)
 
 internal fun writerPaletteGroup(item:WriterItem):String=when {
+    item.id in setOf("note-cover","note-theme")->"Personalize"
     item.id=="insert-template"->"Templates"
     item.id.startsWith("insert-") && item.id !in setOf("insert-checklist","insert-paragraph") -> "Media"
     item.key in setOf("heading","list","quote","callout","code-block") ||
@@ -19,7 +20,7 @@ internal fun writerPaletteGroup(item:WriterItem):String=when {
     else -> "Text style"
 }
 
-private val writerPaletteOrder=listOf("Basic blocks","Templates","Text style","Paragraph layout","Fonts","Text size","Text color","Highlight","Media")
+private val writerPaletteOrder=listOf("Personalize","Basic blocks","Templates","Text style","Paragraph layout","Fonts","Text size","Text color","Highlight","Media")
 private val wordsPattern=Regex("[^\\p{L}\\p{N}]+")
 private fun normalizeWriterQuery(value:String)=value.lowercase(Locale.ROOT).replace(wordsPattern," ").trim()
 private fun writerAliases(item:WriterItem):String=when(item.key){
@@ -43,6 +44,8 @@ private fun writerAliases(item:WriterItem):String=when(item.key){
     "link"->if(item.id=="remove-link")"unlink remove hyperlink" else "hyperlink url web address"
     "clear"->"plain text reset remove formatting normal"
     else->when(item.id){
+        "note-cover"->"custom cover artwork personal illustration gallery"
+        "note-theme"->"paper background pen color palette appearance personalize theme"
         "insert-template"->"template layout ready to edit meeting planner journal"
         "insert-checklist"->"check box checkbox todo to do list task"
         "insert-paragraph"->"text paragraph after task"
@@ -81,7 +84,7 @@ internal fun writerPaletteSections(items:List<WriterItem>,query:String):List<Wri
     return order.mapNotNull{group->grouped[group]?.let{WriterPaletteSection(group,it.map{entry->entry.first})}}
 }
 
-internal enum class WriterPreview { Bold, Italic, Underline, Strike, InlineCode, Font, Size, Heading, Align, Bullet, Numbered, Quote, Indent, CodeBlock, Callout, Color, Highlight, Link, Reset, Checklist, Paragraph, File, Image, Scan, Voice, LeadWord, Template }
+internal enum class WriterPreview { Bold, Italic, Underline, Strike, InlineCode, Font, Size, Heading, Align, Bullet, Numbered, Quote, Indent, CodeBlock, Callout, Color, Highlight, Link, Reset, Checklist, Paragraph, File, Image, Scan, Voice, LeadWord, Template, Cover, Theme }
 
 internal fun writerPreview(item:WriterItem):WriterPreview=when(item.key){
     "lead-word"->WriterPreview.LeadWord
@@ -92,6 +95,8 @@ internal fun writerPreview(item:WriterItem):WriterPreview=when(item.key){
     "code-block"->WriterPreview.CodeBlock;"callout"->WriterPreview.Callout;"color"->WriterPreview.Color;"highlight"->WriterPreview.Highlight
     "link"->WriterPreview.Link;"clear"->WriterPreview.Reset
     else->when(item.id){
+        "note-cover"->WriterPreview.Cover
+        "note-theme"->WriterPreview.Theme
         "insert-template"->WriterPreview.Template
         "insert-checklist"->WriterPreview.Checklist;"insert-paragraph"->WriterPreview.Paragraph
         "insert-attachment"->WriterPreview.File;"insert-image"->WriterPreview.Image;"insert-scan"->WriterPreview.Scan

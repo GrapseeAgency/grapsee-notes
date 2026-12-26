@@ -10,6 +10,8 @@ class WriterPaletteModelTest {
         WriterItem("remove-link","Remove link","Text style","link"),
         WriterItem("insert-checklist","Checklist","Insert"),
         WriterItem("insert-paragraph","Paragraph after task","Insert"),
+        WriterItem("note-cover","Cover artwork","Personalize"),
+        WriterItem("note-theme","Note theme & pen","Personalize"),
         WriterItem("insert-template","Templates","Insert"),
         WriterItem("insert-attachment","Attach file","Insert"),
         WriterItem("insert-image","Image","Insert"),
@@ -20,7 +22,7 @@ class WriterPaletteModelTest {
     @Test fun everyRealPresetHasOneCategorizedVisiblePreview(){
         assertEquals(268,presets.size)
         val sections=writerPaletteSections(presets+actions,"")
-        assertEquals(listOf("Basic blocks","Templates","Text style","Paragraph layout","Fonts","Text size","Text color","Highlight","Media"),sections.map{it.title})
+        assertEquals(listOf("Personalize","Basic blocks","Templates","Text style","Paragraph layout","Fonts","Text size","Text color","Highlight","Media"),sections.map{it.title})
         val all=sections.flatMap{it.items}
         assertEquals(presets.size+actions.size,all.size)
         assertEquals((presets+actions).map{it.id}.toSet(),all.map{it.id}.toSet())
@@ -32,6 +34,10 @@ class WriterPaletteModelTest {
         assertEquals(WriterPreview.InlineCode,writerPreview(all.single{it.id=="code"}))
         assertEquals(WriterPreview.LeadWord,writerPreview(all.single{it.id=="lead-word"}))
         assertEquals(WriterPreview.Template,writerPreview(all.single{it.id=="insert-template"}))
+        assertEquals(WriterPreview.Cover,writerPreview(all.single{it.id=="note-cover"}))
+        assertEquals(WriterPreview.Theme,writerPreview(all.single{it.id=="note-theme"}))
+        assertEquals("note-cover",flattened("custom cover").first().id)
+        assertEquals("note-theme",flattened("paper background").first().id)
     }
     @Test fun exactIdsLeadSearchAndAliasesAreUseful(){
         for(item in presets+actions)assertEquals(item.id,flattened(item.id).first().id)

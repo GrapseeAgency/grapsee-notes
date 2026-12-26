@@ -329,6 +329,10 @@ class ExpandedNotesJourneyTest {
         tap("tab-folders")
         screen.onNodeWithContentDescription("Create folder").performClick()
         capture("create-folder","Create Folder","Folder Name","Folder Colour")
+        val folderSave=screen.onNodeWithTag("save-folder")
+        folderSave.assertIsDisplayed().assertIsEnabled().performTouchInput{click()}
+        screen.onNodeWithTag("folder-save-feedback").assertTextEquals("Enter a folder name to save.")
+        screen.onNodeWithTag("create-folder-name").assertIsFocused()
         text("create-folder-name","Archive research")
         tap("folder-color-3");tap("folder-icon-2");tap("folder-cover-1")
         text("create-folder-description","A real research folder")
@@ -939,7 +943,9 @@ class ExpandedNotesJourneyTest {
         val first=taskIndex("First task")
         val firstField=screen.onNodeWithTag("checklist-task-"+first)
         firstField.performTextInputSelection(androidx.compose.ui.text.TextRange("First task".length));firstField.performTextInput("\n")
-        awaitDraft{d->draftChecklistLines(d.body).size==2&&draftChecklistLines(d.body).last().second.text.isEmpty()}
+        awaitDraft{d->d.body=="- [ ] First task\n- [ ] "&&draftChecklistLines(d.body).size==2}
+        screen.waitForIdle()
+        awaitDraft{d->d.body=="- [ ] First task\n- [ ] "&&draftChecklistLines(d.body).size==2}
         val second=screen.onNodeWithTag("checklist-task-"+(first+1))
         second.assertIsFocused();second.performTextInput("Second task")
         awaitDraft{d->draftChecklistLines(d.body).any{it.second.text=="Second task"}}
@@ -971,50 +977,272 @@ class ExpandedNotesJourneyTest {
     /** Unedited native foreground capture, paired with the real hierarchy.
      * Style/persistence assertions are performed by the caller before capture. */
     private fun capturePersonalizedNative(name:String,route:String,vararg expected:String){
-        waitTag(route);screen.waitForIdle()
+        waitTag(route)
         val instr=InstrumentationRegistry.getInstrumentation()
         val ui=instr.uiAutomation
-        val root=requireNotNull(ui.rootInActiveWindow)
-        check(root.packageName?.toString()==instr.targetContext.packageName){"Unexpected foreground "+root.packageName}
-        val lines=mutableListOf("actual_native_capture=true","route=$route","package="+root.packageName)
-        fun visit(node:android.view.accessibility.AccessibilityNodeInfo){
-            if(node.isVisibleToUser){
-                val bounds=android.graphics.Rect().also(node::getBoundsInScreen)
-                lines.add(node.text?.toString().orEmpty()+" | "+node.contentDescription?.toString().orEmpty()+" | "+bounds)
-            }
-            for(i in 0 until node.childCount)node.getChild(i)?.let(::visit)
-        }
-        visit(root)
-        val hierarchy=lines.joinToString("\n")
-        check(expected.all{hierarchy.contains(it,ignoreCase=true)}){"Actual $name hierarchy missing expected content: "+expected.joinToString()}
         val dir=File(requireNotNull(instr.targetContext.getExternalFilesDir(null)),"notes-evidence")
         check(dir.exists()||dir.mkdirs())
-        val raw=requireNotNull(ui.takeScreenshot())
-        val bitmap=if(raw.config==Bitmap.Config.HARDWARE)requireNotNull(raw.copy(Bitmap.Config.ARGB_8888,false))else raw
-        try{File(dir,"$name.png").outputStream().use{check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}}
-        finally{if(bitmap!==raw)bitmap.recycle();raw.recycle()}
-        File(dir,"$name.txt").writeText(hierarchy)
+        fun foreground():String?{
+            val root=ui.rootInActiveWindow?:return null
+            if(root.packageName?.toString()!=instr.targetContext.packageName)return null
+            val lines=mutableListOf("actual_native_capture=true","route=$route","package="+root.packageName)
+            fun visit(node:android.view.accessibility.AccessibilityNodeInfo){
+                if(node.isVisibleToUser){
+                    val bounds=android.graphics.Rect().also(node::getBoundsInScreen)
+                    lines.add(node.text?.toString().orEmpty()+" | "+node.contentDescription?.toString().orEmpty()+" | "+bounds)
+                }
+                for(i in 0 until node.childCount)node.getChild(i)?.let(::visit)
+            }
+            visit(root)
+            return lines.joinToString("\n").takeIf{hierarchy->expected.all{hierarchy.contains(it,ignoreCase=true)}}
+        }
+        var previous:List<Int>?=null
+        val deadline=SystemClock.uptimeMillis()+18_000
+        while(SystemClock.uptimeMillis()<deadline){
+            screen.waitForIdle();SystemClock.sleep(240)
+            val before=foreground()
+            if(before==null){previous=null;continue}
+            val raw=ui.takeScreenshot()?:continue
+            val bitmap=if(raw.config==Bitmap.Config.HARDWARE)requireNotNull(raw.copy(Bitmap.Config.ARGB_8888,false)).also{raw.recycle()}else raw
+            try{
+                val pixels=ArrayList<Int>()
+                for(y in 12..88 step 2)for(x in 6..94 step 3)pixels.add(bitmap.getPixel((bitmap.width-1)*x/100,(bitmap.height-1)*y/100))
+                val after=foreground()
+                // The settled caret may differ at one or two sampling points;
+                // a stale screen or pending transition changes many pixels.
+                val same=previous?.let{prior->prior.size==pixels.size&&prior.indices.count{prior[it]!=pixels[it]}<=2}==true
+                if(before==after&&same){
+                    File(dir,"$name.png").outputStream().use{check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}
+                    File(dir,"$name.txt").writeText("stable_actual_frames=2\n"+after)
+                    return
+                }
+                previous=if(before==after)pixels else null
+            }finally{bitmap.recycle()}
+        }
+        error("No stable actual $name frame and matching foreground hierarchy")
     }
 
     @OptIn(ExperimentalTestApi::class)
+    private fun assertSaveHitGeometry(){
+        val hit=screen.onNodeWithTag("editor-save",useUnmergedTree=true)
+        val face=screen.onNodeWithTag("editor-save-face",useUnmergedTree=true)
+        hit.assertIsDisplayed().assertIsEnabled()
+        face.assertIsDisplayed()
+        val target=hit.fetchSemanticsNode().boundsInRoot
+        val visible=face.fetchSemanticsNode().boundsInRoot
+        val density=InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
+        check(target.height>=48*density-.75f&&target.width>=48*density-.75f){"Actual Save target too small: "+target}
+        check(visible.width/visible.height>=2.2f&&visible.height<target.height){"Save artwork must be wide and shorter than its hit target: "+visible}
+        check(visible.width>=target.width-1f&&visible.left>=target.left-1f&&visible.right<=target.right+1f&&visible.top>=target.top&&visible.bottom<=target.bottom){"Save face/hit mismatch: "+visible+" / "+target}
+    }
     @Test fun nativeBlankSaveAcknowledgesThenCommitsExactlyOneAndUnchangedSaveExits(){
         screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
         waitTag("note-editor")
-        screen.onNodeWithTag("editor-save",useUnmergedTree=true).assertIsEnabled().performTouchInput{click()}
+        assertSaveHitGeometry()
+        // Real physical pointer in the icon-side hit area, not semantics click.
+        screen.onNodeWithTag("editor-save",useUnmergedTree=true).performTouchInput{
+            click(androidx.compose.ui.geometry.Offset(width*.17f,height*.5f))
+        }
         waitTag("editor-save-message")
-        screen.onNodeWithTag("editor-save-message").assertTextContains(noteSaveEmptyMessage)
+        screen.onNodeWithTag("editor-save-message").assertIsDisplayed().assertTextContains(noteSaveEmptyMessage)
+        screen.onNodeWithText("Nothing to save yet").assertIsDisplayed()
+        capturePersonalizedNative("native-save-blank-note","note-editor","Nothing to save yet",noteSaveEmptyMessage)
         awaitPersisted{it.notes.isEmpty()}
-        tap("editor-save-dismiss")
-        screen.onNodeWithTag("editor-save-message").assertDoesNotExist()
+        tap("editor-save-write")
+        screen.waitUntil(20_000){runCatching{screen.onNodeWithTag("editor-title").assertIsFocused()}.isSuccess}
         text("editor-title","Save action audit")
         text("editor-body","Real writing after the empty Save feedback.")
-        tap("editor-save")
+        screen.waitUntil(20_000){screen.onAllNodesWithTag("editor-save-message").fetchSemanticsNodes().isEmpty()}
+        // Touch the opposite label-side hit area with real native input active.
+        screen.onNodeWithTag("editor-save",useUnmergedTree=true).performTouchInput{
+            click(androidx.compose.ui.geometry.Offset(width*.83f,height*.5f))
+        }
         awaitPersisted{it.notes.count{n->n.title=="Save action audit"&&n.body=="Real writing after the empty Save feedback."}==1}
         tapText("Save action audit");tap("detail-edit")
         waitTag("note-editor")
-        tap("editor-save")
+        assertSaveHitGeometry();tap("editor-save")
         waitTag("expanded-detail")
         awaitPersisted{it.notes.count{n->n.title=="Save action audit"&&n.body=="Real writing after the empty Save feedback."}==1}
+    }
+    @Test fun nativeChecklistSaveUsesSameWideHitTargetAndActualBlankValidation(){
+        tap("home-checklist");waitTag("checklist-editor")
+        assertSaveHitGeometry();tap("editor-save")
+        waitTag("editor-save-message")
+        screen.onNodeWithTag("editor-save-message").assertIsDisplayed().assertTextContains(noteSaveEmptyMessage)
+        capturePersonalizedNative("native-save-blank-checklist","checklist-editor","Nothing to save yet",noteSaveEmptyMessage)
+        awaitPersisted{it.notes.isEmpty()}
+        tap("editor-save-write")
+        screen.waitUntil(20_000){runCatching{screen.onNodeWithTag("editor-title").assertIsFocused()}.isSuccess}
+        text("editor-title","Checklist Save audit");newTask("One actual task")
+        assertSaveHitGeometry();tap("editor-save")
+        awaitPersisted{it.notes.count{n->n.title=="Checklist Save audit"&&n.checklist&&draftChecklistLines(n.body).any{row->row.second.text=="One actual task"}}==1}
+    }
+    @Test fun nativeMoreAndInsertExposeRealPersonalizationIconsAndRoutes(){
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("note-editor");tap("editor-more")
+        for(id in listOf("editor-art","editor-theme","editor-templates")){
+            screen.onNodeWithTag("editor-action-icon-"+id,useUnmergedTree=true).assertIsDisplayed()
+        }
+        capturePersonalizedNative("native-editor-more-icons","editor-art","Cover artwork","Note theme and pen","Templates")
+        tap("editor-art");waitTag("note-cover-chooser");tap("editor-art-cancel")
+        tap("editor-insert");waitTag("editor-command-menu")
+        // The two requested actions must be directly visible on first open,
+        // not discoverable only by a hidden swipe, typing, or semantic search.
+        screen.onNodeWithTag("editor-command-preview-note-cover",useUnmergedTree=true).assertIsDisplayed()
+        screen.onNodeWithTag("editor-command-preview-note-theme",useUnmergedTree=true).assertIsDisplayed()
+        capturePersonalizedNative("native-add-personalization-icons","editor-command-menu","Cover artwork","Note theme & pen")
+        tap("editor-command-note-theme");waitTag("note-theme-chooser");tap("editor-theme-cancel")
+        tap("editor-insert");text("editor-command-query","note-cover")
+        screen.onNodeWithTag("editor-command-preview-note-cover",useUnmergedTree=true).assertIsDisplayed()
+        tap("editor-command-note-cover");waitTag("note-cover-chooser");tap("editor-art-cancel")
+        awaitDraft{it.body.isEmpty()&&it.title.isEmpty()&&it.artIndex==null&&it.themeIndex==null}
+    }
+
+    @Test fun nativeCustomCoverSelectionCancelApplyPersist(){
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=29)
+        val instr=InstrumentationRegistry.getInstrumentation()
+        val resolver=instr.targetContext.contentResolver
+        val fileName="grapsee-cover-"+java.util.UUID.randomUUID()+".png"
+        val values=android.content.ContentValues().apply{
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,fileName)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"image/png")
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,android.os.Environment.DIRECTORY_DOWNLOADS)
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING,1)
+        }
+        val media=requireNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values))
+        val left=android.graphics.Color.rgb(24,89,119)
+        val right=android.graphics.Color.rgb(219,171,76)
+        val noteTitle="Actual custom cover audit"
+        val noteBody="The selected photo must belong to this note only."
+        val ui=instr.uiAutomation
+        try{
+            val fixture=Bitmap.createBitmap(128,80,Bitmap.Config.ARGB_8888)
+            try{
+                val canvas=android.graphics.Canvas(fixture)
+                val paint=android.graphics.Paint()
+                paint.color=left;canvas.drawRect(0f,0f,64f,80f,paint)
+                paint.color=right;canvas.drawRect(64f,0f,128f,80f,paint)
+                requireNotNull(resolver.openOutputStream(media)).use{check(fixture.compress(Bitmap.CompressFormat.PNG,100,it))}
+            }finally{fixture.recycle()}
+            resolver.update(media,android.content.ContentValues().apply{put(android.provider.MediaStore.MediaColumns.IS_PENDING,0)},null,null)
+            fun waitActualPicker(){
+                val deadline=SystemClock.uptimeMillis()+20_000
+                var appeared=false
+                while(SystemClock.uptimeMillis()<deadline&&!appeared){
+                    val root=ui.rootInActiveWindow
+                    appeared=root?.packageName?.toString()?.contains("documentsui",ignoreCase=true)==true
+                    if(!appeared)SystemClock.sleep(250)
+                }
+                check(appeared){"The actual Android Documents picker did not open"}
+            }
+            fun clickExternalLabel(match:(String)->Boolean):Boolean{
+                val root=ui.rootInActiveWindow?:return false
+                if(root.packageName?.toString()?.contains("documentsui",ignoreCase=true)!=true)return false
+                fun visit(node:android.view.accessibility.AccessibilityNodeInfo):Boolean{
+                    if(node.isVisibleToUser&&listOfNotNull(node.text?.toString(),node.contentDescription?.toString()).any(match)){
+                        var current:android.view.accessibility.AccessibilityNodeInfo?=node
+                        repeat(5){
+                            val target=current
+                            if(target!=null){
+                                if(target.isClickable&&target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))return true
+                                current=target.parent
+                            }
+                        }
+                    }
+                    for(i in 0 until node.childCount)if(node.getChild(i)?.let(::visit)==true)return true
+                    return false
+                }
+                return visit(root)
+            }
+            fun waitImportIdle(expectCandidate:Boolean){
+                screen.waitUntil(25_000){
+                    var ready=false
+                    screen.activityRule.scenario.onActivity{activity->
+                        val model=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                        ready=!model.busy&&!model.customCoverImportBusy&&(model.pendingCustomCover!=null)==expectCandidate
+                    }
+                    ready
+                }
+            }
+            fun pickActualFixture(){
+                choosePersonalization("editor-custom-cover-import");waitActualPicker()
+                val deadline=SystemClock.uptimeMillis()+25_000
+                var selected=false;var drawerOpened=false
+                while(SystemClock.uptimeMillis()<deadline&&!selected){
+                    selected=clickExternalLabel{it.contains(fileName)}
+                    if(!selected){
+                        if(!drawerOpened)drawerOpened=clickExternalLabel{it.equals("Show roots",true)||it.equals("Open navigation drawer",true)}
+                        else clickExternalLabel{it.equals("Downloads",true)}
+                        SystemClock.sleep(550)
+                    }
+                }
+                check(selected){"Actual image picker did not expose the synthetic photo"}
+                waitTag("note-cover-chooser");waitImportIdle(true)
+                val list=screen.onNodeWithTag("note-choice-list")
+                list.performScrollToNode(hasTestTag("editor-custom-cover-preview"))
+                screen.waitUntil(20_000){screen.onAllNodesWithTag("editor-custom-cover-image-loaded",useUnmergedTree=true).fetchSemanticsNodes().size==1}
+                screen.onNodeWithTag("editor-custom-cover-image-loaded",useUnmergedTree=true).assertIsDisplayed()
+            }
+            screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+            waitTag("note-editor");text("editor-title",noteTitle);text("editor-body",noteBody)
+            tap("editor-more");tap("editor-art");waitTag("note-cover-chooser")
+            // Actual system Back cancellation must not insert or publish any cover.
+            choosePersonalization("editor-custom-cover-import");waitActualPicker()
+            ui.executeShellCommand("input keyevent 4").close()
+            waitTag("note-cover-chooser");waitImportIdle(false)
+            awaitDraft{it.title==noteTitle&&it.body==noteBody&&it.artIndex==null&&it.customCover==null&&it.attachments.isEmpty()}
+            pickActualFixture()
+            awaitDraft{it.customCover==null&&it.artIndex==null&&it.body==noteBody&&it.attachments.isEmpty()}
+            awaitPersisted{it.notes.none{n->n.title==noteTitle}}
+            capturePersonalizedNative("native-custom-cover-preview","editor-custom-cover-preview","Custom cover preview","Use cover")
+            tap("editor-art-cancel");waitTag("note-editor");waitImportIdle(false)
+            awaitDraft{it.customCover==null&&it.artIndex==null&&it.body==noteBody}
+            // Pick again, deliberate Apply (not merely selecting an image), then real Undo/Redo.
+            tap("editor-more");tap("editor-art");waitTag("note-cover-chooser")
+            pickActualFixture();tap("editor-art-apply");waitTag("note-editor")
+            dismissNativeKeyboardIfShown()
+            awaitDraft{it.customCover!=null&&it.artIndex==null&&it.body==noteBody&&it.attachments.isEmpty()}
+            screen.waitUntil(20_000){screen.onAllNodesWithTag("editor-applied-cover-custom",useUnmergedTree=true).fetchSemanticsNodes().size==1}
+            screen.onNodeWithTag("editor-applied-cover-custom",useUnmergedTree=true).assertIsDisplayed()
+            var actual:CustomNoteCover?=null
+            screen.activityRule.scenario.onActivity{activity->actual=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java].draft?.customCover}
+            val chosen=checkNotNull(actual)
+            val imageBytes=chosen.bytes()
+            val pixels=checkNotNull(android.graphics.BitmapFactory.decodeByteArray(imageBytes,0,imageBytes.size))
+            try{
+                check(pixels.width==chosen.width&&pixels.height==chosen.height)
+                check(kotlin.math.abs(pixels.width.toFloat()/pixels.height-1.6f)<.05f)
+                fun closeColor(a:Int,b:Int)=listOf(android.graphics.Color.red(a) to android.graphics.Color.red(b),android.graphics.Color.green(a) to android.graphics.Color.green(b),android.graphics.Color.blue(a) to android.graphics.Color.blue(b)).all{(x,y)->kotlin.math.abs(x-y)<=2}
+                check(closeColor(pixels.getPixel(pixels.width/4,pixels.height/2),left)&&closeColor(pixels.getPixel(pixels.width*3/4,pixels.height/2),right)){"Actual persisted photo pixels did not match the user-selected fixture"}
+            }finally{pixels.recycle()}
+            tap("editor-undo");awaitDraft{it.customCover==null&&it.body==noteBody}
+            tap("editor-redo");awaitDraft{it.customCover==chosen&&it.artIndex==null&&it.body==noteBody}
+            tap("editor-save")
+            awaitPersisted{it.notes.count{n->n.title==noteTitle&&n.body==noteBody&&n.customCover==chosen&&n.artIndex==null&&n.attachments.isEmpty()}==1}
+            val saved=Notebook(instr.targetContext.filesDir.toPath().resolve("notes-v1.json")).snapshot().notes.single{it.title==noteTitle}
+            // Remove only the synthetic original external file. The saved
+            // private image and all actual previews must remain available.
+            check(resolver.delete(media,null,null)==1)
+            awaitPersisted{it.notes.any{n->n.id==saved.id&&n.customCover==chosen}}
+            val homeTag="home-cover-${saved.id}-custom"
+            screen.waitUntil(20_000){screen.onAllNodesWithTag(homeTag,useUnmergedTree=true).fetchSemanticsNodes().size==1}
+            screen.onNodeWithTag(homeTag,useUnmergedTree=true).assertIsDisplayed()
+            capturePersonalizedNative("native-custom-cover-home","home-note-"+saved.id,"Recent Notes",noteTitle)
+            tapText(noteTitle);waitTag("expanded-detail")
+            screen.waitUntil(20_000){screen.onAllNodesWithTag("detail-cover-art-custom",useUnmergedTree=true).fetchSemanticsNodes().size==1}
+            if(runCatching{screen.onNodeWithTag("detail-cover-art-custom",useUnmergedTree=true).assertIsDisplayed()}.isFailure)screen.onNodeWithTag("detail-cover-custom",useUnmergedTree=true).performScrollTo()
+            screen.onNodeWithTag("detail-cover-art-custom",useUnmergedTree=true).assertIsDisplayed()
+            capturePersonalizedNative("native-custom-cover-detail","expanded-detail",noteTitle)
+            tap("detail-edit");waitTag("note-editor")
+            screen.waitUntil(20_000){screen.onAllNodesWithTag("editor-applied-cover-custom",useUnmergedTree=true).fetchSemanticsNodes().size==1}
+            // Directly editing that actual cover is a visible action; choosing
+            // a preset then Cancel must keep the saved image and exact text.
+            tap("editor-applied-cover");waitTag("note-cover-chooser")
+            choosePersonalization("editor-art-1");tap("editor-art-cancel")
+            awaitDraft{it.customCover==chosen&&it.artIndex==null&&it.body==noteBody}
+        }finally{
+            resolver.delete(media,null,null)
+        }
     }
 
     @OptIn(ExperimentalTestApi::class)
@@ -1201,10 +1429,12 @@ class ExpandedNotesJourneyTest {
             // result anchor when its child is popped. Create all records via
             // the same native entry point, never a synthetic model shortcut.
             tap("tab-notes")
-            repeat(8){addNote("Scroll restoration $it","Native result anchor fixture $it")}
+            repeat(12){addNote("Scroll restoration $it","Native result anchor fixture $it")}
             screen.onNodeWithContentDescription("Search notes").performTouchInput{click()}
             waitTag("expanded-search");text("search-input","Scroll restoration");tap("search-submit")
-            val rowMatch=hasText("Scroll restoration 0") and hasClickAction() and !hasSetTextAction()
+            awaitPersisted{it.recentSearches.firstOrNull()=="Scroll restoration"&&it.notes.count{n->n.title.startsWith("Scroll restoration ")}==12}
+            waitTag("search-results-ready")
+            val rowMatch=hasContentDescription("Note Scroll restoration 0") and hasClickAction()
             val list=screen.onNodeWithTag("expanded-search")
             list.performScrollToNode(rowMatch)
             val row=screen.onNode(rowMatch);row.assertIsDisplayed()

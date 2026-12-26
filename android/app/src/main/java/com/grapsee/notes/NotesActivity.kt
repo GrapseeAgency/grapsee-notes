@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -155,6 +156,11 @@ class NotesActivity : ComponentActivity() {
             if(granted&&id!=null)startVoice(model,id)
             else if(!granted)Toast.makeText(this,"Microphone permission is needed to record audio.",Toast.LENGTH_SHORT).show()
         }
+        // Append this to established result registrations so a pending
+        // attachment/scan/voice result retains its prior launcher identity.
+        val customCoverPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            model.finishCustomCoverPicker(uri)
+        }
         setContent {
             val palette = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xffa1cfbb))
                           else lightColorScheme(primary = Color(0xff285f4d))
@@ -174,6 +180,13 @@ class NotesActivity : ComponentActivity() {
                         model.pendingDraftPickerId=id;model.pendingDraftPickerToken=token
                         try{draftPicker.launch(arrayOf(if(images)"image/*" else "*/*"))}
                         catch(_:Exception){model.pendingDraftPickerId=null;model.pendingDraftPickerToken=null;model.finishMediaHandoff("picker",id,token,null);Toast.makeText(this,"No document picker is available.",Toast.LENGTH_SHORT).show()}
+                    }
+                },
+                onPickCover={
+                    // Explicitly invoked from the cover chooser only. The
+                    // selected image is normalized into a private bounded copy.
+                    model.prepareCustomCoverPicker{
+                        customCoverPicker.launch(arrayOf("image/*"))
                     }
                 },
                 onScan=scanDraft@{
@@ -337,6 +350,9 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         }
     }
     private fun beginDraft(value:Draft){
+        if(customCoverCandidateDraftId!=null&&customCoverCandidateDraftId!=value.draftId ||
+            previousCustomCoverDraftId!=null&&previousCustomCoverDraftId!=value.draftId ||
+            coverRequestDraftId!=null&&coverRequestDraftId!=value.draftId)clearPendingCustomCover()
         draft=richEditorDraft(value);undoStack=emptyList();redoStack=emptyList();resetRichTyping()
         savedCheckpointConflict=false;handoffCheckpointConflict=false
         stagedGrantUris.clear();stagedGrantUris.addAll(value.attachments.map{it.uri})
@@ -424,7 +440,8 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     }
     fun saveDraft(){
         val current=draft?:return
-        if(busy||isRecordingVoice)return
+        if(busy)return
+        if(isRecordingVoice){error="Stop voice recording before saving the draft.";return}
         if(savedCheckpointConflict){error=checkpointConflictMessage;return}
         val expected=savedDraft
         perform("save-draft",current.draftId){
@@ -437,6 +454,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         }
     }
     private fun clearEditorHistory(){
+        clearPendingCustomCover()
         undoStack=emptyList();redoStack=emptyList();resetRichTyping()
         val uris=stagedGrantUris.toList();stagedGrantUris.clear()
         refreshLiveAttachmentReferences()
@@ -489,26 +507,158 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         persistPendingAttachments()
         flushPending()
     }
+    // Custom cover is a separate staged image, not an attachment and not
+    // a replacement for the previously selected artwork until explicit Apply.
+    internal var pendingCustomCover by mutableStateOf<CustomNoteCover?>(null);private set
+    internal var customCoverImportBusy by mutableStateOf(savedState.get<String>("editor.coverRequestToken")!=null);private set
+    internal var customCoverImportError by mutableStateOf<String?>(null);private set
+    private var customCoverCandidateDraftId:String?=null
+    // Keep the actual previous staged image eligible to Apply if a deliberate
+    // replacement picker is cancelled or fails. Do not republish it to the
+    // chooser and override a manually selected preset.
+    private var previousCustomCoverCandidate:CustomNoteCover?=null
+    private var previousCustomCoverDraftId:String?=null
+    private var customCoverGeneration=0L
+    private var customCoverImportJob:Job?=null
+    private var coverRequestDraftId:String?
+        get()=savedState["editor.coverRequestDraft"]
+        set(value){savedState["editor.coverRequestDraft"]=value}
+    private var coverRequestToken:String?
+        get()=savedState["editor.coverRequestToken"]
+        set(value){savedState["editor.coverRequestToken"]=value}
+    private fun clearCoverRequest(){
+        coverRequestDraftId=null;coverRequestToken=null
+    }
+    internal fun clearPendingCustomCover(){
+        customCoverGeneration++
+        customCoverImportJob?.cancel();customCoverImportJob=null
+        val ticket=pendingMediaTicket?.takeIf{it.kind=="cover"}
+        val id=ticket?.draftId;val token=ticket?.token
+        clearCoverRequest()
+        pendingCustomCover=null;customCoverCandidateDraftId=null
+        previousCustomCoverCandidate=null;previousCustomCoverDraftId=null
+        customCoverImportBusy=false;customCoverImportError=null
+        // Cancelled/late image work never becomes an attachment or overwrites
+        // a different draft's transient checkpoint.
+        if(id!=null&&token!=null&&draft?.draftId==id)
+            finishMediaHandoff("cover",id,token,null)
+    }
+    internal fun prepareCustomCoverPicker(launch:()->Unit){
+        val current=draft?:return
+        if(customCoverImportBusy||busy||isRecordingVoice){
+            customCoverImportError="Wait for the current change before choosing a cover.";return
+        }
+        if(pendingCustomCover!=null&&customCoverCandidateDraftId==current.draftId){
+            previousCustomCoverCandidate=pendingCustomCover;previousCustomCoverDraftId=current.draftId
+        }
+        pendingCustomCover=null;customCoverCandidateDraftId=null
+        customCoverImportError=null;customCoverImportBusy=true
+        val generation=++customCoverGeneration
+        val id=current.draftId
+        val accepted=prepareMediaHandoff("cover",id,onFailure={
+            if(customCoverGeneration==generation){
+                customCoverImportBusy=false;customCoverImportError="Could not protect this draft before opening the image picker."
+            }
+        }){token->
+            if(generation!=customCoverGeneration||draft?.draftId!=id){
+                finishMediaHandoff("cover",id,token,null)
+                return@prepareMediaHandoff
+            }
+            coverRequestDraftId=id;coverRequestToken=token
+            try{launch()}catch(_:Exception){
+                finishCustomCoverPicker(null,"No image picker is available.")
+            }
+        }
+        if(!accepted&&generation==customCoverGeneration){
+            customCoverImportBusy=false
+            customCoverImportError=error?:"The draft is not ready for a new cover yet."
+        }
+    }
+    internal fun finishCustomCoverPicker(uri:Uri?,failureMessage:String?=null){
+        val id=coverRequestDraftId?:return
+        val token=coverRequestToken?:return
+        val ticket=pendingMediaTicket
+        if(ticket==null||ticket.token!=token||ticket.draftId!=id||ticket.kind!="cover"||draft?.draftId?.let{it!=id}==true){
+            clearPendingCustomCover();return
+        }
+        if(uri==null){
+            clearCoverRequest();customCoverImportBusy=false;customCoverImportError=failureMessage
+            // Keep the exact pre-picker draft checkpoint while the chooser
+            // remains open. A later Cancel/Apply or Save cleans it.
+            return
+        }
+        if(customCoverImportJob?.isActive==true)return
+        val generation=customCoverGeneration
+        customCoverImportBusy=true
+        customCoverImportJob=viewModelScope.launch{
+            var failure:String?=null
+            val normalized=try{
+                withContext(Dispatchers.IO){
+                    normalizeCustomNoteCover(getApplication<Application>(),uri)
+                }
+            }catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){failure="This image could not be opened. Choose another photo.";null}
+            if(generation!=customCoverGeneration||coverRequestDraftId!=id||coverRequestToken!=token)return@launch
+            if(pendingMediaTicket?.token!=token||draft?.draftId?.let{it!=id}==true){
+                clearCoverRequest();customCoverImportBusy=false
+                customCoverImportError="The selected image no longer belongs to this draft."
+                return@launch
+            }
+            clearCoverRequest()
+            if(normalized!=null){previousCustomCoverCandidate=null;previousCustomCoverDraftId=null}
+            pendingCustomCover=normalized
+            customCoverCandidateDraftId=if(normalized!=null)id else null
+            customCoverImportBusy=false;customCoverImportError=failure
+            // Candidate bytes are staged only in memory, never SavedState.
+            // Retain the exact pre-picker draft checkpoint until explicit
+            // Apply/Cancel; process death cannot lose that protected writing.
+        }
+    }
+    internal fun changeCover(index:Int?,custom:CustomNoteCover?):Boolean{
+        val current=draft?:return false
+        if(busy||customCoverImportBusy)return false
+        // A new custom image must be the actual candidate for this editor,
+        // or identical to the already owned note cover. No bypass to an
+        // external URI or arbitrary unattached payload.
+        val candidateMatches=custom==pendingCustomCover&&customCoverCandidateDraftId==current.draftId ||
+            custom==previousCustomCoverCandidate&&previousCustomCoverDraftId==current.draftId
+        if(custom!=null&&custom!=current.customCover&&!candidateMatches){
+            customCoverImportError="Choose an image for this note before applying it.";return false
+        }
+        val next=current.withCover(index,custom)?:run{
+            customCoverImportError="This cover is not valid. Choose another image.";return false
+        }
+        if(!editDraft{next})return false
+        clearPendingCustomCover()
+        return true
+    }
+
     /** Checkpoint exactly once before launching an external Activity. There
      * is no background autosave and the explicit saved draft is untouched. */
-    fun prepareMediaHandoff(kind:String,draftId:String,launch:(String)->Unit){
-        val current=draft?:return
-        if(busy||!readable||pendingMediaTicket!=null||current.draftId!=draftId)return
+    fun prepareMediaHandoff(kind:String,draftId:String,onFailure:()->Unit={},launch:(String)->Unit):Boolean{
+        val current=draft?:return false
+        val oldTicket=pendingMediaTicket
+        val replaceCoverTicket=kind=="cover"&&oldTicket!=null&&oldTicket.kind=="cover"&&oldTicket.draftId==draftId&&
+            coverRequestToken==null&&pendingMediaResult==null
+        if(busy||!readable||(oldTicket!=null&&!replaceCoverTicket)||current.draftId!=draftId)return false
         if(handoffBroken||handoffCheckpointConflict||savedCheckpointConflict||handoffRecord?.draft?.draftId?.let{it!=draftId}==true){
-            error="A previous media draft needs recovery before another file can be opened.";return
+            error="A previous media draft needs recovery before another file can be opened.";return false
         }
         val selection=if(richSelectionStart<0||richSelectionEnd<0)(-1 to -1)
             else richSelectionBounds(current.body,richSelectionStart,richSelectionEnd)
         val expected=handoffRecord;val expectedSaved=savedDraft
         perform("prepare-editor-media",draftId){
-            val digest=withContext(Dispatchers.IO){draftStore.explicitFingerprint(expectedSaved)}
-            val ticket=MediaHandoffTicket(UUID.randomUUID().toString(),draftId,kind,selection.first,selection.second,digest)
-            val next=MediaHandoffRecord(current,ticket)
-            withContext(Dispatchers.IO){handoffStore.writeHandoffExpected(expected,next)}
-            handoffRecord=next
-            setPendingMedia(ticket)
-            launch(ticket.token)
+            try{
+                val digest=withContext(Dispatchers.IO){draftStore.explicitFingerprint(expectedSaved)}
+                val ticket=MediaHandoffTicket(UUID.randomUUID().toString(),draftId,kind,selection.first,selection.second,digest)
+                val next=MediaHandoffRecord(current,ticket)
+                withContext(Dispatchers.IO){handoffStore.writeHandoffExpected(expected,next)}
+                handoffRecord=next
+                setPendingMedia(ticket)
+                launch(ticket.token)
+            }catch(e:Exception){onFailure();throw e}
         }
+        return true
     }
     fun finishMediaHandoff(kind:String,draftId:String,token:String?,attachment:NoteAttachment?){
         val ticket=pendingMediaTicket
@@ -933,7 +1083,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         return result
     }
     fun changeFolder(id:String?){if(id==null||folders.any{it.id==id})editDraft{it.copy(folderId=id)}}
-    fun changeArtwork(index:Int?){if(index==null||index in 0 until noteAppearanceCount)editDraft{it.copy(artIndex=index)}}
+    fun changeArtwork(index:Int?){changeCover(index,null)}
     fun changeNoteAppearance(themeIndex:Int?,paperColor:String?,penColor:String?):Boolean{
         val paper=paperColor?.let(::canonicalNoteColor);val pen=penColor?.let(::canonicalNoteColor)
         if(paperColor!=null&&paper==null||penColor!=null&&pen==null||!validNoteAppearance(draft?.artIndex,themeIndex,paper,pen)){
@@ -1246,7 +1396,7 @@ private fun Notice(text: String) {
 }
 
 @Composable
-private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraftAttachment:(Boolean)->Unit,onScan:()->Unit,onVoice:()->Unit,onOpenAttachment:(NoteAttachment)->Unit) {
+private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraftAttachment:(Boolean)->Unit,onPickCover:()->Unit,onScan:()->Unit,onVoice:()->Unit,onOpenAttachment:(NoteAttachment)->Unit) {
     var confirmation by rememberSaveable { mutableStateOf("") }
     var directDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
     val d = m.draft
@@ -1288,7 +1438,7 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
                 if(m.readable&&!m.busy&&m.notes.any{it.id==note.id})directDeleteId=note.id
             })
         } else {
-            ReferenceNotesEditor(m,d,close,{if(!m.isRecordingVoice)confirmation="delete"},onPickDraftAttachment,onScan,onVoice,onOpenAttachment)
+            ReferenceNotesEditor(m,d,close,{if(!m.isRecordingVoice)confirmation="delete"},onPickDraftAttachment,onScan,onVoice,onOpenAttachment,onPickCover=onPickCover)
         }
     }
     if(d==null&&m.showRecoveryPrompt&&m.recoverableDraft&&m.readable&&!m.busy){

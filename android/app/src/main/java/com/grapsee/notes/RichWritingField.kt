@@ -53,6 +53,21 @@ internal data class SlashQuery(val start:Int,val end:Int,val query:String)
 /** Recover the *actual* edit from Android's before/after selection and marked
  * range. Only return a range when both unchanged sides prove it. Repeated
  * characters make a raw longest-prefix diff ambiguous, even in simple words. */
+/** A structural Return/paste transfers ownership to a different actual
+ * native field. Android may repeat onValueChange against the old input
+ * connection before the new field focuses. Accept at most one mutation from
+ * that turn; a real refocus or an explicitly restored selection starts a
+ * new turn so a deliberate later Enter still works. */
+internal class NativeStructuralInputGate{
+    var awaitingTransfer:Boolean=false; private set
+    fun claim(focused:Boolean):Boolean{
+        if(!focused||awaitingTransfer)return false
+        awaitingTransfer=true;return true
+    }
+    fun rejected(){awaitingTransfer=false}
+    fun newFocus(){awaitingTransfer=false}
+}
+
 internal data class NativeWriterEdit(val start:Int,val end:Int)
 internal fun nativeWriterEdit(before:TextFieldValue,after:TextFieldValue):NativeWriterEdit?{
     val old=before.text;val new=after.text
@@ -251,7 +266,7 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
     active:(WriterSelection)->Unit={},onEdit:(TextFieldValue,TextFieldValue)->TextFieldValue?,onTypedSelection:(TextFieldValue,TextFieldValue)->Unit={_,_->},
     restore:RestoreWriterSelection?=null,requester:FocusRequester?=null,
     next:(()->Unit)?=null,accessibility:String=hint,allowBreaks:Boolean=true,
-    onMultiline:((TextFieldValue,TextFieldValue)->Unit)?=null,revealCaret:Boolean=false,onLayoutMeasured:((TextLayoutResult)->Unit)?=null,styleOrigin:Int=origin,
+    onMultiline:((TextFieldValue,TextFieldValue)->Boolean)?=null,revealCaret:Boolean=false,onLayoutMeasured:((TextLayoutResult)->Unit)?=null,styleOrigin:Int=origin,
 ) {
     var stored by remember(id){mutableStateOf(TextFieldValue(text))}
     var measuredWidth by remember(id){mutableIntStateOf(0)}
@@ -274,6 +289,7 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
     }}
     var result by remember(id){mutableStateOf<TextLayoutResult?>(null)}
     var focused by remember(id){mutableStateOf(false)}
+    val structuralTurn=remember(id){NativeStructuralInputGate()}
     val focus=requester?:remember{FocusRequester()}
     val keyboard=LocalSoftwareKeyboardController.current
     val windowFocus=LocalWindowInfo.current.isWindowFocused
@@ -300,6 +316,7 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
         if(latestRestore?.generation!=target.generation||!latestEnabled)return@LaunchedEffect
         val a=target.range.start.coerceIn(0,text.length);val b=target.range.end.coerceIn(0,text.length)
         val re=TextFieldValue(text,TextRange(a,b));stored=re;appliedGeneration=target.generation
+        structuralTurn.newFocus()
         focus.requestFocus();latestActive(WriterSelection(id,re.selection,origin))
         if(target.showIme){
             withFrameNanos{}
@@ -337,8 +354,15 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
     BasicTextField(value=value,onValueChange={proposed->
         if(!enabled)return@BasicTextField
         val hasBreaks=!allowBreaks&&('\n' in proposed.text||'\r' in proposed.text)
-        if(hasBreaks&&onMultiline!=null){
-            onMultiline(stored,proposed);return@BasicTextField
+        if(onMultiline!=null){
+            if(structuralTurn.awaitingTransfer)return@BasicTextField
+            if(hasBreaks){
+                if(!structuralTurn.claim(focused))return@BasicTextField
+                // A rejected/stale model transaction must not lock the real
+                // active field. Accepted structural edits own the new target.
+                if(!onMultiline(stored,proposed))structuralTurn.rejected()
+                return@BasicTextField
+            }
         }
         val v=if(!hasBreaks)proposed else proposed.copy(text=proposed.text.replace('\n',' ').replace('\r',' '))
         val prior=stored
@@ -355,6 +379,7 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
         stored=accepted
         active(WriterSelection(id,accepted.selection,origin,accepted.composition!=null));onTypedSelection(prior,accepted)
     },enabled=enabled,modifier=modifier.onSizeChanged{if(measuredWidth!=it.width)measuredWidth=it.width}.focusRequester(focus).onFocusChanged{
+        if(it.isFocused&&!focused)structuralTurn.newFocus()
         focused=it.isFocused
         if(it.isFocused)active(WriterSelection(id,value.selection,origin,value.composition!=null))
     }.testTag(id).semantics{

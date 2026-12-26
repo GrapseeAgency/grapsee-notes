@@ -281,7 +281,7 @@ class RichTextCoreTest {
         val plain=JSONObject().put("id",id).put("title","Legacy").put("body","**literal**").put("updatedAt",12)
         val folders=org.json.JSONArray().put(JSONObject().put("id","personal").put("name","Personal").put("art",0))
         val rows=org.json.JSONArray().put(plain)
-        for(version in 1..4){
+        for(version in 1..5){
             val root=JSONObject().put("version",version).put("notes",rows)
             if(version>=2)root.put("folders",folders)
             if(version>=3){
@@ -290,7 +290,8 @@ class RichTextCoreTest {
                 folders.getJSONObject(0).put("color",0).put("icon",0).put("description","").put("cover",-1)
                 root.put("tags",org.json.JSONArray()).put("collections",org.json.JSONArray()).put("recentSearches",org.json.JSONArray())
             }
-            if(version==4)plain.put("richVersion",JSONObject.NULL).put("runs",org.json.JSONArray())
+            if(version>=4)plain.put("richVersion",JSONObject.NULL).put("runs",org.json.JSONArray())
+            if(version==5)plain.put("themeIndex",JSONObject.NULL).put("paperColor",JSONObject.NULL).put("penColor",JSONObject.NULL)
             val bytes=root.toString().toByteArray()
             Files.write(path,bytes)
             assertEquals("**literal**",n.snapshot().notes.single().body)
@@ -301,16 +302,16 @@ class RichTextCoreTest {
         val old=original.notes.single()
         val migrated=n.commitDraft(original,richEditorDraft(Draft(old,old.title,old.body)).copy(title="New"))
         val file=JSONObject(String(Files.readAllBytes(path)))
-        assertEquals(5,file.getInt("version"))
+        assertEquals(6,file.getInt("version"))
         assertTrue(migrated.notes.single().rich)
         assertEquals(migrated,n.snapshot())
-        for(badVersion in listOf(3,4,6)){
+        for(badVersion in listOf(3,4,5,7)){
             val bytes=file.put("version",badVersion).toString().toByteArray()
             Files.write(path,bytes)
             assertThrows(InvalidNotebook::class.java){n.snapshot()}
             assertArrayEquals(bytes,Files.readAllBytes(path))
         }
-        file.put("version",5).getJSONArray("notes").getJSONObject(0).remove("runs")
+        file.put("version",6).getJSONArray("notes").getJSONObject(0).remove("runs")
         val incomplete=file.toString().toByteArray()
         Files.write(path,incomplete)
         assertThrows(InvalidNotebook::class.java){n.snapshot()}
@@ -323,14 +324,19 @@ class RichTextCoreTest {
         val styled=Draft(null,"Draft","Text",runs=listOf(RichRun(0,4,"bold","true")))
         store.write(styled)
         val file=JSONObject(String(Files.readAllBytes(path)))
-        assertEquals(3,file.getInt("version"))
+        assertEquals(4,file.getInt("version"))
         assertEquals(styled,store.load())
-        for(badVersion in listOf(1,2,4)){
+        for(badVersion in listOf(1,2,3,5)){
             val bytes=file.put("version",badVersion).toString().toByteArray()
             Files.write(path,bytes)
             assertThrows(IllegalArgumentException::class.java){store.load()}
             assertArrayEquals(bytes,Files.readAllBytes(path))
         }
+        file.put("version",3).remove("customCover")
+        val oldV3=file.toString().toByteArray()
+        Files.write(path,oldV3)
+        assertEquals(styled,store.load())
+        assertArrayEquals(oldV3,Files.readAllBytes(path))
         file.put("version",2)
         listOf("themeIndex","paperColor","penColor").forEach{file.remove(it)}
         val oldV2=file.toString().toByteArray()
@@ -346,7 +352,7 @@ class RichTextCoreTest {
         assertEquals("**legacy draft**",legacy.body)
         assertArrayEquals(bytes,Files.readAllBytes(path))
         store.write(richEditorDraft(legacy))
-        assertEquals(3,JSONObject(String(Files.readAllBytes(path))).getInt("version"))
+        assertEquals(4,JSONObject(String(Files.readAllBytes(path))).getInt("version"))
         assertEquals("legacy draft",store.load()!!.body)
         val incomplete=JSONObject(String(Files.readAllBytes(path))).apply{remove("runs")}.toString().toByteArray()
         Files.write(path,incomplete)
@@ -416,7 +422,7 @@ class RichTextCoreTest {
         val legacy=Draft(null,"Recovered",raw,richVersion=null)
         store.write(legacy)
         val file=JSONObject(String(Files.readAllBytes(path))).put("version",1)
-        listOf("richVersion","runs","initialRichBody","initialRuns","themeIndex","paperColor","penColor").forEach{file.remove(it)}
+        listOf("richVersion","runs","initialRichBody","initialRuns","themeIndex","paperColor","penColor","customCover").forEach{file.remove(it)}
         Files.write(path,file.toString().toByteArray())
         val projected=richEditorDraft(store.load()!!)
         assertEquals(raw,projected.legacyTextSource)
