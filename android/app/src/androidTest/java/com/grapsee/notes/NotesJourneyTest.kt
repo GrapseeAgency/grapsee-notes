@@ -113,6 +113,7 @@ class NotesJourneyTest {
         screen.onNodeWithText("Cancel").performScrollTo().performClick()
         screen.waitUntil(10_000){screen.onAllNodesWithText("No notes yet").fetchSemanticsNodes().isNotEmpty()}
         capture("notes-home-empty")
+        val emptyQuickTop=screen.onNodeWithText("Quick Access").fetchSemanticsNode().boundsInRoot.top
         fun add(title:String,body:String) {
             screen.onNodeWithContentDescription("New Note").performClick()
             screen.onNodeWithText("Title").performTextInput(title)
@@ -131,6 +132,10 @@ class NotesJourneyTest {
         listOf("Product Roadmap","Meeting Notes","Ideas & Experiments").forEach { title ->
             screen.onNode(hasText(title) and hasClickAction() and !hasSetTextAction()).assertIsDisplayed()
         }
+        screen.waitForIdle()
+        val populatedQuickTop=screen.onNodeWithText("Quick Access").fetchSemanticsNode().boundsInRoot.top
+        org.junit.Assert.assertEquals("Quick Access must stay registered with the same illustration on a fitting handset",
+            emptyQuickTop,populatedQuickTop,2f)
         // Populated evidence is captured by the runner after a genuine cold
         // normal-launcher relaunch. The UIAutomation screenshot can lag Compose
         // semantics during asynchronous Save; the assertions above stay intact.

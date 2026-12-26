@@ -163,7 +163,18 @@ private struct HomeFlowLayout: Layout {
             var y = bottom + (index < gaps.count ? gaps[index] * scale + surplus * flex[index] : 0)
             if index == 1 { y = max(y, (dark ? 325 : 341) * scale + surplus * 0.16) }
             let isLast = index == subviews.count - 1
-            let height: CGFloat? = isLast ? max(minimumLastHeight, targetHeight - y) : nil
+            if isLast, index > 0 {
+                // The real notes retain their intrinsic measured space. Move
+                // only the Quick Access heading and deck together to register
+                // with the width-proportional skyline and desk. If content
+                // needs more space the natural flow scrolls without overlap.
+                let alignedY = max(y, targetHeight - minimumLastHeight)
+                let shift = alignedY - y
+                let heading = placements[index - 1]
+                placements[index - 1] = Placement(y: heading.y + shift, height: heading.height)
+                y = alignedY
+            }
+            let height: CGFloat? = isLast ? minimumLastHeight : nil
             let measured = child.sizeThatFits(ProposedViewSize(width: width, height: height))
             placements.append(Placement(y: y, height: height))
             bottom = y + measured.height
@@ -535,8 +546,8 @@ struct NotesHome: View {
                 .accessibilityHidden(true)
                 .allowsHitTesting(false)
         }
-        // No slots are fabricated or reserved for absent notes. Quick Access
-        // immediately follows the actual zero/one/two/three-row content.
+        // No slots are fabricated or reserved for absent notes. The lower
+        // ornament/control deck independently registers with the illustration.
     }
 
     private func emptyRow(_ scale: CGFloat) -> some View {

@@ -2,8 +2,8 @@ package com.grapsee.notes
 
 import kotlin.math.roundToInt
 
-/** Reference gaps, not reserved sample rows. The five native sections are
- * measured from actual content; only the decorative final deck fills surplus. */
+/** Live notes keep intrinsic height. The lower decorative deck is registered
+ * to the unwarped skyline and desk, not to an invented number of note rows. */
 internal data class HomeSectionPlan(val positions: IntArray, val height: Int, val deckHeight: Int)
 
 internal fun homeSectionPlan(width: Int, target: Int, dark: Boolean, childHeights: IntArray): HomeSectionPlan {
@@ -19,8 +19,18 @@ internal fun homeSectionPlan(width: Int, target: Int, dark: Boolean, childHeight
     positions[1]=maxOf(childHeights[0],d(if(dark)325 else 341)+flex(.16))
     val gaps=intArrayOf(d(16)+flex(.16),d(8)+flex(.07),d(14)+flex(.32),d(10)+flex(.07))
     for(i in 2..5) positions[i]=Math.addExact(Math.addExact(positions[i-1],childHeights[i-1]),gaps[i-2])
-    val deckHeight=maxOf(d(392),target-positions[5])
-    return HomeSectionPlan(positions,Math.addExact(positions[5],deckHeight),deckHeight)
+    // The illustrated desk and skyline are bottom-anchored in homeSceneBands.
+    // Register the native Quick Access heading and arch deck to the same anchor,
+    // even with zero, one or two notes. Empty space is the uninterrupted wall,
+    // not fake rows, and the measured notes region itself is never enlarged.
+    // When enlarged text or real content consumes the viewport, retain natural
+    // flow and extend the scrolling canvas rather than overlap or clip content.
+    val deckHeight=d(392).coerceAtLeast(1)
+    val deckTop=maxOf(positions[5],target-deckHeight)
+    val shift=deckTop-positions[5]
+    positions[4]=Math.addExact(positions[4],shift)
+    positions[5]=deckTop
+    return HomeSectionPlan(positions,Math.addExact(deckTop,deckHeight),deckHeight)
 }
 
 /** The quick-access card is a width-derived control, not a viewport filler.

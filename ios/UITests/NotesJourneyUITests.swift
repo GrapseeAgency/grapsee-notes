@@ -38,10 +38,16 @@ final class NotesJourneyUITests: XCTestCase {
         // user notebook was altered or populated as part of the production UI.
         XCTAssertTrue(app.staticTexts["No notes yet"].exists)
         capture(app, name: "notes-home-empty")
+        let quickAccess = app.staticTexts["Quick Access"]
+        XCTAssertTrue(quickAccess.exists)
+        let emptyQuickTop = quickAccess.frame.minY
         create(app, title: "Ideas & Experiments", body: "A space for raw ideas and early concepts.")
         create(app, title: "Meeting Notes", body: "Key takeaways and action items.")
         create(app, title: "Product Roadmap", body: "Next milestones, priorities and key tasks.")
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "note-")).count == 3)
+        XCTAssertTrue(quickAccess.exists)
+        XCTAssertEqual(quickAccess.frame.minY, emptyQuickTop, accuracy: 2,
+                       "Quick Access must stay registered with the same illustration on a fitting handset")
         capture(app, name: "notes-home-populated")
     }
 
