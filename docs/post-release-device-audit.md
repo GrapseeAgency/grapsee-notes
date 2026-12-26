@@ -239,3 +239,74 @@ previously prepared optimized non-debuggable runner-only test mode.
 No new release or debug APK was packaged, signed, published or hosted
 during this source-only pass. The final warning remains an acceptance
 gate, not a claim that visual or logical accuracy is 100%.
+
+## User hardware rejection of exact source b74d7f5: changed ordinary entry behavior
+
+The owner confirmed building and reviewing the exact b74d7f5 source,
+not merely the earlier version-three review APK. The earlier source-only
+checks did not satisfy physical acceptance. This local follow-up changes
+the everyday visible entry path rather than requiring owners to discover
+a hidden alternate interaction.
+
+* **Home by default:** when four to eight real active notes are present,
+  the normal Home vertically displays every actual recent row. A new
+  preference key makes all rows the default even if an earlier build
+  remembered the compact mode. There is no prerequisite Show all tap.
+  The real count is visible; horizontal Swipe view is only a deliberate
+  alternative. Native journeys now create nine real notes through the
+  ordinary editor and Save, swipe the normal vertical Home, tap fifth,
+  sixth and eighth records before ever switching modes, and separately
+  test the compact strip, true ninth-note Search and return. Home art,
+  normal three-or-fewer appearance and Quick Access identity remain.
+* **Save must feel responsive:** replace stretched/cropped raster Save
+  faces with actual native wider/shorter material and real icon/label/
+  pressed appearance, independent 48dp/44pt touch bounds. Android
+  accepted Save belongs to the model, settles actual native input
+  without a composition-frame dependency, waits for in-flight notebook/
+  media IO, guards duplicate requests and preserves the exact draft.
+  Empty Save shows direct ways to write, choose one's own photograph,
+  attach a real file, or preserve an explicit recovery draft. Actual
+  committed, unchanged and explicit draft saves produce visible receipts
+  only after verified persistence. A preset alone never invents notes.
+  iPhone Save remains reachable in normal media-pending states, with
+  explicit feedback and guarded native IME flush. A concrete busy
+  Android row Edit that previously dropped silently outside Detail
+  now captures its exact route and opens the latest matching note.
+* **Ordinary personalization:** both Note and Checklist present Cover,
+  Theme/pen, Templates as direct recognizable icon-and-label controls
+  in the normal editor, not hidden behind More or plus/search. Compact
+  keyboard behavior preserves writing room and selection. The chooser
+  first viewport now shows actual selectable cover art with photo/
+  automatic choices, paper/pen preview controls and immediately
+  visible theme options. Direct paper/pen actions reveal the genuine
+  RGB, hex and swatch editors. All twenty templates have live preview,
+  meaningful categories/icons, and explicit use/replacement. Custom
+  photo selection is real, private, cancelable and durable; actual
+  custom-photo-only note saves as Untitled, preset-only does not.
+* **Actual icons and other primary actions:** expanded pages no longer
+  rely on a crop of a screenshot for the only Back/Search/More or
+  Favorites-plus glyph. They use one real vector/native glyph in a
+  branded face with accessible independent hit area and pressed
+  feedback. Create Folder has a compact wide native Save face with
+  check and real blank feedback; management overlays have visible
+  action icons and tactile primary faces.
+* **Remaining genuine logic:** existing Home Scan was misleadingly
+  marked unavailable although the contextual editor scanner works.
+  The explicit Home Scan tap now creates a new note and starts the
+  existing native scanner exactly once; recovery cannot start scanning
+  an unrelated draft. Native unavailable-camera feedback is truthful,
+  and cancel creates no note/attachment. No new permission or art;
+  unavailable drawing remains unavailable. iPhone confirmed deletion
+  accepts harmless last-view timestamp changes but refuses genuine
+  competing content edits, and attachment preview/recorded-file reads
+  no longer execute large IO synchronously on the UI actor. A real
+  incoming cover during a pending-media decision is preserved.
+
+The source-only pass includes stronger direct control, actual blank
+Draft Save, visible receipt, initial real gallery/control and Home Scan
+native methods. Future native evidence contract v6 requires the
+initial all-real-notes Home and actual direct controls/Save frames in
+both themes. The Apple core added two actual deletion-race regressions;
+69/69 passed. Source/core validation cannot settle physical interaction
+or exact artwork acceptance. This local pass does not authorize a new
+package, signing, hosted run or public push.

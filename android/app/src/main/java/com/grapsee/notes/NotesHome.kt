@@ -222,7 +222,7 @@ private fun ReferenceColumn(z:HomeMeasure,p:HomePalette,content:@Composable ()->
 }
 
 @Composable
-fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListState, recentExpanded:Boolean,onRecentExpanded:(Boolean)->Unit,onOpen: (Note?) -> Unit, onDelete: (Note) -> Unit) {
+fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListState, recentExpanded:Boolean,onRecentExpanded:(Boolean)->Unit,onOpen: (Note?) -> Unit, onDelete: (Note) -> Unit,onScan:()->Unit) {
     val p = homePalette(isSystemInDarkTheme())
     var availability by rememberSaveable{mutableStateOf<String?>(null)}
     availability?.let{feature ->
@@ -232,7 +232,6 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                 Text(feature,color=p.ink,fontFamily=FontFamily.Serif)
             }},text={Text(when(feature){
                 "Notifications"->"Notes notifications are not available in this version. No reminders have been scheduled."
-                "Scan"->"Document scanning is not available in this version. You can attach existing files to a saved note."
                 else->"Drawing tools are not available in this version. You can write or attach files to your notes."
             })},confirmButton={NotesOverlayAction("OK",ExpandedGlyph.Tick,p.ink,p.gold,p.surface,primary=false){availability=null}})
     }
@@ -250,7 +249,7 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                 Column(Modifier.fillMaxSize()) {
                     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                         val z=HomeMeasure(width,maxOf(maxHeight,width*(1455f/934f)))
-                        Box(Modifier.fillMaxWidth().verticalScroll(homeScroll)) {
+                        Box(Modifier.fillMaxWidth().testTag("home-scroll").verticalScroll(homeScroll)) {
                             SceneBackdrop(p,Modifier.matchParentSize())
                             ReferenceColumn(z,p) {
                                 Box(Modifier.fillMaxWidth()) {
@@ -295,7 +294,7 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                     horizontalArrangement=Arrangement.spacedBy(z.d(if(p.dark)26 else 19)),verticalAlignment=Alignment.CenterVertically) {
                                     ActionCard(p,z,"New Note",null,m.readable && !m.busy,Modifier.weight(1.42f)){ onOpen(null) }
                                     ActionCard(p,z,"Checklist",HomeGlyph.Check,m.readable&&!m.busy,Modifier.weight(1f).testTag("home-checklist")){m.openChecklist()}
-                                    ActionCard(p,z,"Scan",HomeGlyph.Scan,true,Modifier.weight(1f).testTag("home-scan").semantics{stateDescription="Feature availability"}){availability="Scan"}
+                                    ActionCard(p,z,"Scan",HomeGlyph.Scan,m.readable&&!m.busy,Modifier.weight(1f).testTag("home-scan"),onScan)
                                     ActionCard(p,z,"Draw",HomeGlyph.Draw,true,Modifier.weight(1f).testTag("home-draw").semantics{stateDescription="Feature availability"}){availability="Draw"}
                                 }
                                 SectionTitle(p,z,HomeGlyph.Book,"Recent Notes",true,viewAll)
@@ -312,10 +311,10 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                             EmptyRecentRow(p,z,!m.busy) {onOpen(null)}
                                         }
                                     } else {
-                                        // The original three-card stack stays unchanged when
-                                        // there are only three notes. With more notes, a genuine
-                                        // continuous strip shows the next real card at its edge,
-                                        // plus visible, independently clickable scroll controls.
+                                        // Preserve the original layout for up to three actual
+                                        // notes. For four through eight, the normal Home shows
+                                        // every real recent row vertically with no reveal step.
+                                        // Only an explicit user choice enters the compact strip.
                                         if(recent.size<=3)RecentHomePage(recent,p,z,0,onOpen,onDelete,{m.open(it)})
                                         else RecentHomeStrip(recent,p,z,recentExpanded,onRecentExpanded,onOpen,onDelete,{m.open(it)})
                                     }
@@ -398,9 +397,10 @@ private fun RecentHomeStrip(notes:List<Note>,p:HomePalette,z:HomeMeasure,expande
     val setExpanded:(Boolean)->Unit={value->changeExpanded(value);revealTop=true}
     Column(Modifier.fillMaxWidth()){
         if(expanded){
-            // A deliberate visible alternative to horizontal browsing. All
-            // actual bounded records are one vertical list in Home's existing
-            // scroll container. No cloned notes, no hidden page count.
+            // The normal Home layout shows every actual recent record
+            // in one vertical list, without a "Show all" prerequisite.
+            // Compact swipe browsing is an explicit alternative, never
+            // the default for a notebook with more than three notes.
             Row(Modifier.fillMaxWidth().padding(start=z.d(90),end=z.d(66))
                 .bringIntoViewRequester(anchor),verticalAlignment=Alignment.CenterVertically){
                 HomeText("All ${notes.size} recent notes",p.ink,maxOf(13f,z.type(24).value).sp,
@@ -447,8 +447,8 @@ private fun RecentHomeStrip(notes:List<Note>,p:HomePalette,z:HomeMeasure,expande
 
 @Composable
 private fun RecentModeAction(p:HomePalette,expanded:Boolean,count:Int,tag:String,modifier:Modifier=Modifier,action:()->Unit){
-    val label=if(expanded)"Collapse" else "Show all $count notes"
-    val accessibleLabel=if(expanded)"Collapse to swipe view" else label
+    val label=if(expanded)"Swipe view" else "Show all $count notes"
+    val accessibleLabel=if(expanded)"Switch to horizontal swipe view" else label
     Box(modifier.heightIn(min=48.dp).testTag(tag).homeAction(true,accessibleLabel,action),contentAlignment=Alignment.Center){
         Row(Modifier.clip(RoundedCornerShape(18.dp)).background(p.surface.copy(alpha=.88f))
             .border(1.dp,p.goldEdge,RoundedCornerShape(18.dp)).padding(horizontal=9.dp,vertical=5.dp),

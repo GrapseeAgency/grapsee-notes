@@ -380,9 +380,19 @@ class NotesJourneyTest {
             screen.waitUntil(10_000){screen.onAllNodesWithContentDescription("Synthetic folder note").fetchSemanticsNodes().isNotEmpty()}
             screen.onNodeWithContentDescription("Back").performClick()
             screen.onNodeWithContentDescription("Folder Personal, 1 note").assertExists()
-            screen.onNodeWithContentDescription("Create folder").performClick()
-            screen.onNodeWithTag("create-folder-name").performTextInput("Research")
-            screen.onNodeWithTag("save-folder").assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
+            screen.onNodeWithContentDescription("Create folder").performTouchInput{click()}
+            val folderSave=screen.onNodeWithTag("save-folder",useUnmergedTree=true)
+            val folderFace=screen.onNodeWithTag("save-folder-face",useUnmergedTree=true)
+            folderSave.assertIsDisplayed().assertIsEnabled()
+            screen.onNodeWithTag("save-folder-glyph",useUnmergedTree=true).assertIsDisplayed()
+            val hit=folderSave.fetchSemanticsNode().boundsInRoot
+            val face=folderFace.fetchSemanticsNode().boundsInRoot
+            val density=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
+            check(hit.height>=48*density-.75f&&face.width/face.height>=2.2f&&face.height<hit.height){"Actual Folder Save must be a short, wide face within a real native hit target: $face / $hit"}
+            folderSave.performTouchInput{click(center)}
+            screen.onNodeWithTag("folder-save-feedback").assertIsDisplayed().assertTextContains("Enter a folder name")
+            screen.onNodeWithTag("create-folder-name").assertIsFocused().performTextInput("Research")
+            folderSave.assertIsDisplayed().assertIsEnabled().performTouchInput{click(center)}
             screen.waitUntil(10_000){screen.onAllNodesWithContentDescription("Folder Research, 0 notes").fetchSemanticsNodes().isNotEmpty()}
         } catch (failure:Throwable) {
             // Preserve the original assertion failure, even if diagnostics fail.

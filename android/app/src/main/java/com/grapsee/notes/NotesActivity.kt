@@ -203,8 +203,8 @@ class NotesActivity : ComponentActivity() {
                             scan.launch(mediaUri(target))
                         }catch(_:Exception){
                             model.pendingScanPath=null;model.pendingScanDraftId=null;model.pendingScanToken=null;file?.delete()
-                            model.finishMediaHandoff("scan",id,token,null)
-                            Toast.makeText(this,"No camera is available for a document photo.",Toast.LENGTH_SHORT).show()
+                            model.finishMediaHandoff("scan",id,token,null,
+                                failure="No camera is available for a document photo. Your draft is still here.")
                         }
                     }
                 },
@@ -288,13 +288,14 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     private var handoffCheckpointConflict=false
     private val checkpointConflictMessage="Another editor changed the draft checkpoint. Your active text is kept; the newer recovery draft will not be overwritten."
     private var pendingMediaTicket=MediaHandoffTicket.decode(savedState.get<ArrayList<String>>("editor.mediaHandoff"))
-    private data class PendingMediaResult(val ticket:MediaHandoffTicket,val attachment:NoteAttachment?)
+    private data class PendingMediaResult(val ticket:MediaHandoffTicket,val attachment:NoteAttachment?,val failure:String?=null)
     private var pendingMediaResult:PendingMediaResult?=savedState.get<ArrayList<String>>("editor.mediaHandoffResult")?.let{fields->
         val ticketSize=if(fields.size==6||fields.size==12)6 else 5
         val ticket=MediaHandoffTicket.decode(fields.take(ticketSize))
         if(ticket!=null&&(fields.size==ticketSize||fields.size==ticketSize+6)){
             val attached=decodePendingAttachments(fields.drop(ticketSize)).singleOrNull()
-            if(fields.size==ticketSize||attached?.first==ticket.draftId)PendingMediaResult(ticket,attached?.second)else null
+            val failure=savedState.get<ArrayList<String>>("editor.mediaHandoffResultFailure")?.takeIf{it.size==2&&it[0]==ticket.token}?.get(1)
+            if(fields.size==ticketSize||attached?.first==ticket.draftId)PendingMediaResult(ticket,attached?.second,failure)else null
         }else null
     }
     private val deferredUnusedMediaUris=linkedSetOf<String>()
@@ -322,6 +323,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     }
     private fun setPendingMediaResult(result:PendingMediaResult?){
         pendingMediaResult=result
+        savedState["editor.mediaHandoffResultFailure"]=result?.let{r->r.failure?.let{arrayListOf(r.ticket.token,it)}}
         savedState["editor.mediaHandoffResult"]=result?.let{
             ArrayList(it.ticket.encode()+if(it.attachment==null)emptyList()else encodePendingAttachments(listOf(it.ticket.draftId to it.attachment)))
         }
@@ -356,6 +358,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(customCoverCandidateDraftId!=null&&customCoverCandidateDraftId!=value.draftId ||
             previousCustomCoverDraftId!=null&&previousCustomCoverDraftId!=value.draftId ||
             coverRequestDraftId!=null&&coverRequestDraftId!=value.draftId)clearPendingCustomCover()
+        saveFeedback=null;emptySavePrompt=false
         draft=richEditorDraft(value);undoStack=emptyList();redoStack=emptyList();resetRichTyping()
         savedCheckpointConflict=false;handoffCheckpointConflict=false
         stagedGrantUris.clear();stagedGrantUris.addAll(value.attachments.map{it.uri})
@@ -385,7 +388,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     /** Only clear validation feedback made obsolete by the actual current
      * document. Never erase IO/CAS/conflict errors on a text/history edit. */
     private fun reconcileEditorFeedback(value:Draft){
-        if(value.valid&&error==noteSaveEmptyMessage)error=null
+        if(value.valid){emptySavePrompt=false;if(error==noteSaveEmptyMessage)error=null}
         if(error==openingLeadNeedsWordMessage&&hasOpeningLeadWord(value.body,value.checklist))error=null
     }
     fun undoDraft(){
@@ -459,6 +462,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             draft=null;conflict=false;showRecoveryPrompt=false
             savedCheckpointConflict=false;handoffCheckpointConflict=false
             clearEditorHistory()
+            saveFeedback="Draft saved. Resume it from Notes."
         }
     }
     private fun clearEditorHistory(){
@@ -681,7 +685,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         }
         return true
     }
-    fun finishMediaHandoff(kind:String,draftId:String,token:String?,attachment:NoteAttachment?){
+    fun finishMediaHandoff(kind:String,draftId:String,token:String?,attachment:NoteAttachment?,failure:String?=null){
         val ticket=pendingMediaTicket
         if(ticket==null||ticket.token!=token||ticket.draftId!=draftId||ticket.kind!=kind){
             // Never import a delayed result into a different editor.
@@ -690,7 +694,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             }
             return
         }
-        setPendingMediaResult(PendingMediaResult(ticket,attachment))
+        setPendingMediaResult(PendingMediaResult(ticket,attachment,failure))
         flushPending()
     }
     private fun restoreMediaDraft(record:MediaHandoffRecord){
@@ -730,6 +734,10 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         perform("finish-editor-media",result.ticket.draftId){
             if(result.attachment==null){
                 clearMediaHandoffFor(result.ticket.draftId)
+                // The cleanup itself is a real IO mutation and clears stale
+                // errors at entry. Surface a launch failure only after this
+                // exact handoff is canceled, rather than losing its feedback.
+                if(draft?.draftId==result.ticket.draftId)result.failure?.let{error=it}
             }else{
                 val updated=if(merged!=current)merged.copy(modified=System.currentTimeMillis())else current
                 // Persist the selected attachment before publishing it to the
@@ -779,7 +787,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     private fun setExpanded(stack:List<ExpandedDestination>){
         expandedStack=stack; savedState["notes.expanded"]=ArrayList(stack.map { it.saveValue() })
         pruneSearchQueries()
-        if(pendingEdit!=null && (stack.lastOrNull() as? ExpandedDestination.Detail)?.id!=pendingEdit)pendingEdit=null
+        pendingEdit=null // A popped/replaced page must never launch a delayed editor.
     }
     fun showExpanded(d:ExpandedDestination){
         if(draft!=null||expandedDestination==d)return
@@ -796,6 +804,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(draft!=null)return
         val selected=selectNotesRoot(root,destination,expandedStack,folders.map { it.id }.toSet())?:return
         if(selected.base!=destination){
+            pendingEdit=null
             destination=selected.base
             savedState["notes.destination"]=destination.savedValue()
         }
@@ -808,6 +817,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     private fun navigate(event:NotesNavigation) {
         val next=destination.navigate(event)
         if(next!=destination) {
+            pendingEdit=null
             val oldKeys=expandedStateKeys
             savedState["notes.destination"]=next.savedValue()
             destination=next
@@ -831,6 +841,46 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     var error by mutableStateOf<String?>(null); private set
     private var mutationSequence=0L
     var lastMutation by mutableStateOf<NotesMutationReceipt?>(null); private set
+    // One accepted Save intent is owned by the model, not a composition
+    // frame or screen coroutine. Media checkpoint completion cannot lose it.
+    private var acceptedSave by mutableStateOf<AcceptedDraftSave?>(null)
+    private var acceptedSaveReady=false
+    val saveRequested get()=acceptedSave!=null
+    var emptySavePrompt by mutableStateOf(false);private set
+    fun dismissEmptySavePrompt(){emptySavePrompt=false}
+    var saveFeedback by mutableStateOf<String?>(null);private set
+    fun dismissSaveFeedback(){saveFeedback=null}
+    fun requestSave(asDraft:Boolean=false):Boolean{
+        val running=lastMutation?.takeIf{busy&&it.state==NotesMutationState.RUNNING}?.operation
+        val request=acceptDraftSave(draft,acceptedSave,running,asDraft)?:return false
+        acceptedSave=request;acceptedSaveReady=false
+        saveFeedback=null;emptySavePrompt=false
+        // Focus loss / IME commits are native input events; settle them with
+        // a bounded model-owned delay, independent of composition frames.
+        viewModelScope.launch{
+            kotlinx.coroutines.delay(48)
+            if(acceptedSave===request){acceptedSaveReady=true;drainAcceptedSave()}
+        }
+        return true
+    }
+    private fun drainAcceptedSave():Boolean{
+        val request=acceptedSave?:return false
+        if(busy||!acceptedSaveReady)return false
+        // Any actual returned media result belongs to the draft before Save.
+        if(pendingMediaResult!=null){
+            drainMediaHandoff()
+            if(busy)return true
+            if(error!=null){
+                acceptedSave=null;acceptedSaveReady=false
+                error=error+" Save has not run. Your draft is still here."
+                return true
+            }
+        }
+        acceptedSave=null;acceptedSaveReady=false
+        if(!request.belongsTo(draft))return false
+        if(request.asDraft)saveDraft()else save()
+        return true
+    }
     fun dismissEditorError(){if(readable&&!busy)error=null}
     fun dismissMutationError(){
         if(readable && !busy){error=null;flushPending()}
@@ -869,7 +919,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         pendingViewed[id]=maxOf(stamp,pendingViewed[id]?:Long.MIN_VALUE)
     }
     private var pendingHistory:List<SearchHistoryWrite> = emptyList()
-    private var pendingEdit:String?=null
+    private var pendingEdit:PendingNoteEdit?=null
     private val pendingAttachments=decodePendingAttachments(savedState.get<ArrayList<String>>("notes.pendingAttachments"))
     private fun persistPendingAttachments(){
         savedState["notes.pendingAttachments"]=encodePendingAttachments(pendingAttachments)
@@ -881,6 +931,17 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(busy||!readable)return
         if(drainMediaHandoff())return
         if(draft!=null)return
+        // A real row Edit tap takes precedence over background history/view
+        // writes, after any already accepted media handoff. The route and
+        // selected note must still be current; actual navigation clears it.
+        val edit=pendingEdit
+        if(edit!=null){
+            pendingEdit=null
+            if(edit.matches(destination,expandedStack)){
+                notes.firstOrNull{it.id==edit.noteId}?.let{open(it)}
+                if(draft!=null||showRecoveryPrompt)return
+            }
+        }
         // A picker may return while a search/view write is in progress.
         // Commit its URI metadata against the latest complete notebook.
         while(pendingAttachments.isNotEmpty()){
@@ -937,11 +998,6 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             }
             return
         }
-        val edit=pendingEdit?:return
-        pendingEdit=null
-        if((expandedDestination as? ExpandedDestination.Detail)?.id==edit){
-            notes.firstOrNull{it.id==edit}?.let{open(it)}
-        }
     }
 
     private suspend fun refreshCheckpointConflict(){
@@ -990,7 +1046,21 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 busy = false
                 // Keep the exact failure visible; background history writes
                 // cannot clear it or accidentally make a failed action appear successful.
-                if(success)flushPending()
+                if(success){
+                    if(acceptedSave!=null)drainAcceptedSave()else flushPending()
+                }else{
+                    pendingEdit=null
+                    // Do not let an unrelated failed IO operation silently
+                    // consume an already accepted Save. Preserve the actual
+                    // failure when recovery is required; otherwise run the
+                    // normal guarded save against the still-active draft.
+                    if(acceptedSave!=null){
+                        if(!readable||savedCheckpointConflict||handoffCheckpointConflict){
+                            acceptedSave=null;acceptedSaveReady=false
+                            error=(error?:"The previous change could not be completed.")+" Save has not run. Your draft is still here."
+                        }else drainAcceptedSave()
+                    }
+                }
             }
         }
     }
@@ -1055,9 +1125,9 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(!readable||draft!=null)return
         if(offerRecovery())return
         if(busy){
-            // Preserve a real Edit tap while a history or viewed stamp write
-            // finishes, but never open an editor after the user leaves Detail.
-            if(note!=null&&(expandedDestination as? ExpandedDestination.Detail)?.id==note.id)pendingEdit=note.id
+            // Preserve a real Edit tap from Home, Search, Folders or
+            // Collections just as from Detail, without a stale route launch.
+            if(note!=null&&notes.any{it.id==note.id})pendingEdit=PendingNoteEdit(note.id,destination,expandedStack.toList())
             return
         }
         val latest=if(note==null)null else (notes.firstOrNull{it.id==note.id}?:return)
@@ -1325,8 +1395,8 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             if(expandedDestination==ExpandedDestination.Detail(id))expandedBack()
         }
     }
-    fun close(){
-        if(busy||isRecordingVoice)return
+    fun close(feedback:String?=null){
+        if(busy||isRecordingVoice||saveRequested)return
         val d=draft?:return
         if(savedDraft?.draftId==d.draftId||handoffRecord?.draft?.draftId==d.draftId||savedCheckpointConflict||handoffCheckpointConflict){
             perform("discard-draft",d.draftId){
@@ -1339,11 +1409,12 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 draft=null;conflict=false;clearEditorHistory()
                 savedCheckpointConflict=false;handoffCheckpointConflict=false
                 if(recoverableDraft)showRecoveryPrompt=true
+                saveFeedback=feedback
             }
         }else{
             draft=null;conflict=false
             if(readable)error=null
-            clearEditorHistory();flushPending()
+            clearEditorHistory();saveFeedback=feedback;flushPending()
         }
     }
 
@@ -1354,8 +1425,8 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(!readable){error="Reload the notebook before saving. Your draft is still here.";return}
         if(savedCheckpointConflict){error=checkpointConflictMessage;return}
         when(draftSaveDecision(active,conflict)){
-            DraftSaveDecision.EMPTY->{error=noteSaveEmptyMessage;return}
-            DraftSaveDecision.UNCHANGED->{close();return}
+            DraftSaveDecision.EMPTY->{error=noteSaveEmptyMessage;emptySavePrompt=true;return}
+            DraftSaveDecision.UNCHANGED->{close("Already saved. No changes to publish.");return}
             DraftSaveDecision.COMMIT->Unit
         }
         val expected=snapshot();val copyAsNew=conflict
@@ -1390,6 +1461,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             draft=null;conflict=false;showRecoveryPrompt=recoverableDraft
             savedCheckpointConflict=false;handoffCheckpointConflict=false
             clearEditorHistory()
+            saveFeedback=if(copyAsNew)"Note saved as a separate copy." else "Note saved."
             if(id==null&&d.needsAttachment&&d.attachments.isEmpty()){
                 next.notes.firstOrNull{it.committedDraftId==d.draftId}?.let{showExpanded(ExpandedDestination.Detail(it.id))}
             }
@@ -1474,7 +1546,7 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
     val editorScheme=if(dark)darkColorScheme(primary=editorAccent,onPrimary=editorOnAccent,background=editorBackground,surface=editorSurface,onSurface=editorInk,onSurfaceVariant=editorInk,outline=Color(0xff706044))else lightColorScheme(primary=editorAccent,onPrimary=editorOnAccent,background=editorBackground,surface=editorSurface,onSurface=editorInk,onSurfaceVariant=editorInk,outline=Color(0xffbcaa87))
     val homeScroll = rememberScrollState()
     val resultScroll = rememberLazyListState()
-    var homeRecentExpanded by rememberSaveable{mutableStateOf(false)}
+    var homeRecentCompact by rememberSaveable(key="homeRecentCompactV2"){mutableStateOf(false)}
     val pageState=rememberSaveableStateHolder()
     val livePageKeys=m.livePageStateKeys
     var retainedPageKeys by rememberSaveable {mutableStateOf(arrayListOf<String>())}
@@ -1485,7 +1557,7 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
     // Read current model state at the actual Back/Cancel event. A just-edited
     // draft must never be discarded by a callback captured before recomposition.
     val close = { if(m.isRecordingVoice)onVoice() else if (m.draft?.changed == true) confirmation = "discard" else m.close() }
-    BackHandler(enabled = d != null) { if (!m.busy) close() }
+    BackHandler(enabled = d != null) { if (!m.busy&&!m.saveRequested) close() }
     BackHandler(enabled=d==null&&m.expandedDestination!=null){m.expandedBack()}
     Surface(Modifier.fillMaxSize()) {
         if (d == null) {
@@ -1498,15 +1570,38 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
                 {if(m.visiblePageStateKey==key&&m.expandedDestination==expanded)m.root(it)},
                 {if(m.visiblePageStateKey==key&&m.expandedDestination==expanded)onPickAttachment(it)},
                 {if(m.visiblePageStateKey==key&&m.expandedDestination==expanded)onOpenAttachment(it)})}
-            else if (m.foldersOpen) pageState.SaveableStateProvider(key){NotesFolders(m)} else NotesHome(m, homeScroll, resultScroll, recentExpanded=homeRecentExpanded,onRecentExpanded={homeRecentExpanded=it},onOpen = {
+            else if (m.foldersOpen) pageState.SaveableStateProvider(key){NotesFolders(m)} else NotesHome(m, homeScroll, resultScroll, recentExpanded=!homeRecentCompact,onRecentExpanded={homeRecentCompact=!it},onOpen = {
                 if(it==null)m.open(null) else m.showExpanded(ExpandedDestination.Detail(it.id))
             }, onDelete = { note ->
                 if(m.readable&&!m.busy&&m.notes.any{it.id==note.id})directDeleteId=note.id
+            }, onScan={
+                // This explicit Home action alone authorizes starting the
+                // existing scanner. Recovery/failed open never scans another draft.
+                if(m.draft==null&&m.readable&&!m.busy){
+                    m.open(null)
+                    if(m.draft?.original==null&&m.draft!=null&&!m.busy)onScan()
+                }
             })
         } else {
             ReferenceNotesEditor(m,d,close,{if(!m.isRecordingVoice)confirmation="delete"},onPickDraftAttachment,onScan,onVoice,onOpenAttachment,onPickCover=onPickCover)
         }
+        if(d==null&&m.saveFeedback!=null){
+            Box(Modifier.fillMaxSize().statusBarsPadding().padding(top=5.dp,start=20.dp,end=20.dp),contentAlignment=Alignment.TopCenter){
+                Row(Modifier.widthIn(max=300.dp).clip(RoundedCornerShape(18.dp)).background(editorSurface)
+                    .border(1.dp,editorAccent,RoundedCornerShape(18.dp)).padding(start=14.dp,end=3.dp,top=3.dp,bottom=3.dp)
+                    .testTag("note-save-receipt").semantics{liveRegion=LiveRegionMode.Polite},
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    ExpandedIcon(ExpandedGlyph.Tick,editorAccent,Modifier.size(23.dp))
+                    Text(m.saveFeedback.orEmpty(),Modifier.weight(1f),color=editorInk,fontSize=15.sp,fontWeight=FontWeight.SemiBold)
+                    Box(Modifier.size(48.dp).testTag("note-save-receipt-dismiss").clickable(role=Role.Button,onClick=m::dismissSaveFeedback)
+                        .semantics{contentDescription="Dismiss save confirmation"},contentAlignment=Alignment.Center){
+                        ExpandedIcon(ExpandedGlyph.Close,editorAccent,Modifier.size(20.dp))
+                    }
+                }
+            }
+        }
     }
+    LaunchedEffect(m.saveFeedback){if(m.saveFeedback!=null){kotlinx.coroutines.delay(4300);m.dismissSaveFeedback()}}
     if(d==null&&m.showRecoveryPrompt&&m.recoverableDraft&&m.readable&&!m.busy){
         MaterialTheme(colorScheme=editorScheme){
             AlertDialog(onDismissRequest=m::dismissRecoveryPrompt,shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
@@ -1523,7 +1618,7 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
         val failure=m.error.orEmpty()
         MaterialTheme(colorScheme=editorScheme) {
             AlertDialog(onDismissRequest={if(m.readable)m.dismissMutationError()},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
-                title={NotesOverlayTitle(if(m.readable)"Change not saved" else "Notebook needs attention",ExpandedGlyph.Help,editorInk,editorAccent,editorSurface)},
+                title={NotesOverlayTitle(if(m.saveFeedback!=null)"Recovery needs attention" else if(m.readable)"Change not saved" else "Notebook needs attention",ExpandedGlyph.Help,editorInk,editorAccent,editorSurface)},
                 text={Text(failure)},
                 confirmButton={NotesOverlayAction(if(m.readable)"OK" else "Reload notebook",if(m.readable)ExpandedGlyph.Tick else ExpandedGlyph.Arrow,editorInk,editorAccent,editorSurface){if(m.readable)m.dismissMutationError() else m.reload()}},
                 dismissButton={if(!m.readable)NotesOverlayAction("Return to Notes",ExpandedGlyph.Home,editorInk,editorAccent,editorSurface,primary=false){m.root("notes")}})

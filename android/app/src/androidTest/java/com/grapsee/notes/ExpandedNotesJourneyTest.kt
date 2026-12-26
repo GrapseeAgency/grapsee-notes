@@ -103,9 +103,13 @@ class ExpandedNotesJourneyTest {
         if(page=="editor"||page=="checklist") {
             val title=rect("editor-title")
             val save=rect("editor-save")
-            check(title.top in 150f..330f && title.left in 30f..125f){"$page title registration: $title"}
-            // New product direction: no permanent media or style rows. The
-            // only always-visible input affordance is the discrete insert control.
+            val dock=rect("editor-direct-personalization")
+            val cover=rect("editor-direct-cover");val theme=rect("editor-direct-theme");val templates=rect("editor-direct-templates")
+            // Owner explicitly requested these three visible note-level
+            // actions. Preserve writing-first toolbar absence, but require
+            // the actual personalization dock between the header and title.
+            check(save.bottom<=dock.top+2f&&dock.bottom<=title.top&&title.top-dock.bottom in 0f..90f&&title.left in 30f..125f){"$page direct dock/title registration: $dock $title"}
+            check(cover.right<=theme.left+1f&&theme.right<=templates.left+1f&&cover.left>=dock.left&&templates.right<=dock.right+1f){"$page direct actions overlap or leave viewport"}
             val insert=rect("editor-insert")
             check(save.top<220f && save.right<=934f && save.bottom<title.bottom)
             check(insert.bottom<=normalizedHeight&&insert.top>normalizedHeight-320f)
@@ -417,6 +421,7 @@ class ExpandedNotesJourneyTest {
         screen.onNodeWithText(title).assertExists()
         tap("favorites-filter-favorites")
         screen.onNodeWithText(title).assertExists()
+        screen.onNodeWithTag("favorite-add-glyph",useUnmergedTree=true).assertIsDisplayed()
         tap("favorite-add")
         fillEditor("Favorite memo","A real note made in Favorites.")
         awaitPersisted {it.notes.any {n->n.title=="Favorite memo" && n.favorite}}
@@ -1036,61 +1041,101 @@ class ExpandedNotesJourneyTest {
         val density=InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
         check(target.height>=48*density-.75f&&target.width>=48*density-.75f){"Actual Save target too small: "+target}
         check(visible.width/visible.height>=2.2f&&visible.height<target.height){"Save artwork must be wide and shorter than its hit target: "+visible}
+        val metrics=InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics
+        val scale=720f/metrics.widthPixels
+        if(InstrumentationRegistry.getInstrumentation().targetContext.resources.configuration.fontScale<=1.15f)
+            check(visible.width*scale in 155f..207f&&visible.height*scale in 43f..65f){"Actual 720-scaled Save face must be distinctly wider and shorter: "+visible+" normalized "+visible.width*scale+"x"+visible.height*scale}
         check(visible.width>=target.width-1f&&visible.left>=target.left-1f&&visible.right<=target.right+1f&&visible.top>=target.top&&visible.bottom<=target.bottom){"Save face/hit mismatch: "+visible+" / "+target}
+    }
+    private fun assertPublishedSaveReceipt(expected:String){
+        waitTag("note-save-receipt")
+        screen.onNodeWithText(expected).assertIsDisplayed()
+        tap("note-save-receipt-dismiss")
+    }
+    private fun assertVisibleDirectPersonalization(){
+        screen.onNodeWithTag("editor-direct-personalization").assertIsDisplayed()
+        for(id in listOf("cover","theme","templates")){
+            screen.onNodeWithTag("editor-direct-"+id).assertIsDisplayed().assertIsEnabled()
+            screen.onNodeWithTag("editor-direct-icon-"+id,useUnmergedTree=true).assertIsDisplayed()
+        }
     }
     @Test fun nativeBlankSaveAcknowledgesThenCommitsExactlyOneAndUnchangedSaveExits(){
         screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
         waitTag("note-editor")
-        assertSaveHitGeometry()
+        assertSaveHitGeometry();assertVisibleDirectPersonalization()
         // Real physical pointer in the icon-side hit area, not semantics click.
         screen.onNodeWithTag("editor-save",useUnmergedTree=true).performTouchInput{
             click(androidx.compose.ui.geometry.Offset(width*.17f,height*.5f))
         }
-        waitTag("editor-save-message")
+        waitTag("editor-empty-save-dialog")
         screen.onNodeWithTag("editor-save-message").assertIsDisplayed().assertTextContains(noteSaveEmptyMessage)
         screen.onNodeWithText("Nothing to save yet").assertIsDisplayed()
-        capturePersonalizedNative("native-save-blank-note","note-editor","Nothing to save yet",noteSaveEmptyMessage)
+        capturePersonalizedNative("native-save-blank-note","editor-empty-save-dialog","Nothing to save yet",noteSaveEmptyMessage)
         awaitPersisted{it.notes.isEmpty()}
         tap("editor-save-write")
         screen.waitUntil(20_000){runCatching{screen.onNodeWithTag("editor-title").assertIsFocused()}.isSuccess}
         text("editor-title","Save action audit")
         text("editor-body","Real writing after the empty Save feedback.")
         screen.waitUntil(20_000){screen.onAllNodesWithTag("editor-save-message").fetchSemanticsNodes().isEmpty()}
-        // Touch the opposite label-side hit area with real native input active.
+        // One actual accepted rapid pair of pointer taps must publish once.
         screen.onNodeWithTag("editor-save",useUnmergedTree=true).performTouchInput{
-            click(androidx.compose.ui.geometry.Offset(width*.83f,height*.5f))
+            doubleClick(androidx.compose.ui.geometry.Offset(width*.83f,height*.5f))
         }
         awaitPersisted{it.notes.count{n->n.title=="Save action audit"&&n.body=="Real writing after the empty Save feedback."}==1}
+        capturePersonalizedNative("native-save-actual-confirmation","note-save-receipt","Note saved.")
+        assertPublishedSaveReceipt("Note saved.")
         tapText("Save action audit");tap("detail-edit")
         waitTag("note-editor")
         assertSaveHitGeometry();tap("editor-save")
         waitTag("expanded-detail")
         awaitPersisted{it.notes.count{n->n.title=="Save action audit"&&n.body=="Real writing after the empty Save feedback."}==1}
+        assertPublishedSaveReceipt("Already saved. No changes to publish.")
     }
     @Test fun nativeChecklistSaveUsesSameWideHitTargetAndActualBlankValidation(){
         tap("home-checklist");waitTag("checklist-editor")
-        assertSaveHitGeometry();tap("editor-save")
-        waitTag("editor-save-message")
+        assertSaveHitGeometry();assertVisibleDirectPersonalization()
+        capturePersonalizedNative("native-direct-personalization-checklist","editor-direct-personalization","Cover","Theme","Templates")
+        tap("editor-save");waitTag("editor-empty-save-dialog")
         screen.onNodeWithTag("editor-save-message").assertIsDisplayed().assertTextContains(noteSaveEmptyMessage)
-        capturePersonalizedNative("native-save-blank-checklist","checklist-editor","Nothing to save yet",noteSaveEmptyMessage)
+        capturePersonalizedNative("native-save-blank-checklist","editor-empty-save-dialog","Nothing to save yet",noteSaveEmptyMessage)
         awaitPersisted{it.notes.isEmpty()}
         tap("editor-save-write")
         screen.waitUntil(20_000){runCatching{screen.onNodeWithTag("editor-title").assertIsFocused()}.isSuccess}
         text("editor-title","Checklist Save audit");newTask("One actual task")
         assertSaveHitGeometry();tap("editor-save")
         awaitPersisted{it.notes.count{n->n.title=="Checklist Save audit"&&n.checklist&&draftChecklistLines(n.body).any{row->row.second.text=="One actual task"}}==1}
+        assertPublishedSaveReceipt("Note saved.")
+    }
+    @Test fun nativeBlankSaveDraftKeepsRecoveryAndNoFabricatedNote(){
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("note-editor")
+        tap("editor-save");waitTag("editor-empty-save-dialog")
+        tap("editor-save-keep-draft")
+        awaitPersisted{it.notes.isEmpty()}
+        assertPublishedSaveReceipt("Draft saved. Resume it from Notes.")
+        val instr=InstrumentationRegistry.getInstrumentation()
+        val saved=DraftFileStore(instr.targetContext.filesDir.toPath().resolve("saved-editor-draft.json")).load()
+        check(saved!=null&&saved.title.isEmpty()&&saved.body.isEmpty()&&!saved.valid)
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("editor-resume-draft");tap("editor-resume-draft")
+        waitTag("note-editor");awaitDraft{it.draftId==saved.draftId&&it.title.isEmpty()&&it.body.isEmpty()}
     }
     @Test fun nativeMoreAndInsertExposeRealPersonalizationIconsAndRoutes(){
         screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
-        waitTag("note-editor");tap("editor-more")
+        waitTag("note-editor");assertVisibleDirectPersonalization()
+        capturePersonalizedNative("native-direct-personalization-note","editor-direct-personalization","Cover","Theme","Templates")
+        // All three are physically available and navigate from ordinary entry,
+        // not only through More or the slash command palette.
+        tap("editor-direct-cover");waitTag("note-cover-chooser");tap("editor-art-cancel")
+        tap("editor-direct-theme");waitTag("note-theme-chooser");tap("editor-theme-cancel")
+        tap("editor-direct-templates");waitTag("note-template-chooser");tap("editor-template-cancel")
+        tap("editor-more")
         for(id in listOf("editor-art","editor-theme","editor-templates")){
             screen.onNodeWithTag("editor-action-icon-"+id,useUnmergedTree=true).assertIsDisplayed()
         }
         capturePersonalizedNative("native-editor-more-icons","editor-art","Cover artwork","Note theme and pen","Templates")
         tap("editor-art");waitTag("note-cover-chooser");tap("editor-art-cancel")
         tap("editor-insert");waitTag("editor-command-menu")
-        // The two requested actions must be directly visible on first open,
-        // not discoverable only by a hidden swipe, typing, or semantic search.
         screen.onNodeWithTag("editor-command-preview-note-cover",useUnmergedTree=true).assertIsDisplayed()
         screen.onNodeWithTag("editor-command-preview-note-theme",useUnmergedTree=true).assertIsDisplayed()
         capturePersonalizedNative("native-add-personalization-icons","editor-command-menu","Cover artwork","Note theme & pen")
@@ -1135,6 +1180,7 @@ class ExpandedNotesJourneyTest {
         awaitDraft{it.title.isEmpty()&&it.body.isEmpty()}
         tap("editor-save");waitTag("editor-save-message")
         screen.onNodeWithTag("editor-save-message").assertTextContains(noteSaveEmptyMessage)
+        tap("editor-save-dismiss")
         tap("editor-undo")
         awaitDraft{it.title=="Restored actual title"&&it.body.isEmpty()}
         screen.waitUntil(20_000){screen.onAllNodesWithTag("editor-save-message").fetchSemanticsNodes().isEmpty()}

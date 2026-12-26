@@ -40,6 +40,14 @@ data class Draft(val original:Note?, val title:String, val body:String, val fold
 const val noteSaveEmptyMessage="Add a title, write something, attach a file, or apply your own cover before saving."
 const val openingLeadNeedsWordMessage="Type a word first, then apply Opening lead."
 enum class DraftSaveDecision { EMPTY, UNCHANGED, COMMIT }
+/** Tiny model-owned user intent; never stores note contents or publishes automatically. */
+internal data class AcceptedDraftSave(val draftId:String,val asDraft:Boolean){
+    fun belongsTo(draft:Draft?)=draft?.draftId==draftId
+}
+internal fun acceptDraftSave(current:Draft?,existing:AcceptedDraftSave?,runningOperation:String?,asDraft:Boolean):AcceptedDraftSave?{
+    if(current==null||existing!=null||runningOperation in setOf("create-note","save-note","save-draft","discard-draft","delete-note"))return null
+    return AcceptedDraftSave(current.draftId,asDraft)
+}
 fun draftSaveDecision(draft:Draft,conflict:Boolean):DraftSaveDecision=when{
     !draft.valid->DraftSaveDecision.EMPTY
     !draft.changed&&!conflict->DraftSaveDecision.UNCHANGED

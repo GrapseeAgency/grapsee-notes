@@ -1,4 +1,11 @@
 import SwiftUI
+
+private struct ExpandedPressStyle:ButtonStyle{
+    func makeBody(configuration:Configuration)->some View{
+        configuration.label.opacity(configuration.isPressed ? 0.82:1)
+            .scaleEffect(configuration.isPressed ? 0.97:1)
+    }
+}
 import UIKit
 
 // Keep native custom sheets on the declared iOS 16.0 deployment target.
@@ -195,7 +202,16 @@ struct ExpandedNotesPage: View {
                         .padding(.bottom, create ? 12*unit : 176*unit)
                         .frame(maxWidth: 520)
                     }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
-                    if favoritesPage { HStack {Spacer();Button {addFavoriteNote()} label:{ExpandedFinish(asset:prefix+"folder_finishes",rect:CGRect(x:614,y:142,width:132,height:132)).frame(width:118*unit,height:118*unit)}.buttonStyle(.plain).accessibilityLabel("New note").accessibilityIdentifier("favorite-add")}.padding(.trailing,65*unit).padding(.bottom,12*unit) }
+                    if favoritesPage {
+                        HStack{
+                            Spacer()
+                            Button{addFavoriteNote()}label:{
+                                Image(systemName:"plus").font(.system(size:25,weight:.semibold)).foregroundStyle(dark ? rgb(0xffe9c7):.white)
+                                    .frame(width:max(44,118*unit),height:max(44,118*unit)).background(actionMaterial(true))
+                                    .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                            }.buttonStyle(ExpandedPressStyle()).accessibilityLabel("New note").accessibilityIdentifier("favorite-add")
+                        }.padding(.trailing,65*unit).padding(.bottom,12*unit)
+                    }
                     if create { saveFolder(unit).padding(.horizontal,72*unit).padding(.bottom,9*unit) } else { rail(unit).padding(.horizontal,railInset*unit).padding(.bottom,12*unit) }
                 }
             }
@@ -297,24 +313,20 @@ struct ExpandedNotesPage: View {
     private func symbol(_ name: String, _ u: CGFloat, _ size: CGFloat = 31) -> some View {
         Image(systemName:name).font(.system(size:max(12,size*u), weight:.regular))
     }
+    private func actionMaterial(_ selected:Bool,pressed:Bool=false)->some View{
+        let colors:[Color]=selected ? (dark ? [rgb(0x625037),rgb(0x392e23)] : [rgb(0x69733e),rgb(0x454d29)]) : (dark ? [fill,rgb(0x101c29)]:[fill,rgb(0xefe3d1)])
+        return Capsule().fill(LinearGradient(colors:pressed ? Array(colors.reversed()):colors,startPoint:.top,endPoint:.bottom))
+            .overlay(Capsule().strokeBorder(gold.opacity(0.80),lineWidth:0.8))
+    }
     private func circle(_ symbolName: String, _ u: CGFloat, _ label: String, action: @escaping () -> Void) -> some View {
-        // Back/Search/overflow are the exact accepted Folders circular
-        // ornaments, including their single painted glyph. Other glyphs
-        // remain native, with no duplicated icon layer.
-        let region: CGRect? = symbolName=="arrow.left" ? CGRect(x:0,y:278,width:70,height:70) :
-            symbolName=="magnifyingglass" ? CGRect(x:74,y:278,width:70,height:70) :
-            symbolName=="ellipsis" ? CGRect(x:148,y:278,width:70,height:70) : nil
-        return Button(action: action) {
-            Group {
-                if let region = region {
-                    ExpandedFinish(asset:prefix+"folder_finishes",rect:region)
-                        .frame(width:64*u,height:64*u)
-                } else {
-                    symbol(symbolName,u,29).frame(width:64*u,height:64*u)
-                        .background(Circle().fill(fill)).overlay(Circle().stroke(gold.opacity(0.55),lineWidth:0.8))
-                }
-            }.frame(width:ampleText ? max(44,64*u):64*u,height:ampleText ? max(44,64*u):64*u).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(label)
+        // One unmistakable actual SF Symbol and an independent real
+        // 44-point touch target, not a painted navigation crop.
+        let face=max(30,min(46,70*u))
+        return Button(action:action){
+            Image(systemName:symbolName).font(.system(size:19,weight:.medium)).foregroundStyle(ink)
+                .frame(width:face,height:face).background(actionMaterial(false))
+                .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(ExpandedPressStyle()).accessibilityLabel(label)
     }
     private func header(_ title: String, _ subtitle: String, _ u: CGFloat, leading: String? = nil, trailing: String? = nil, action: (() -> Void)? = nil) -> some View {
         let collectionHeader=pageIdentifier=="expanded-collection"
@@ -613,20 +625,20 @@ struct ExpandedNotesPage: View {
                 }
             } label: {
                 HStack(spacing:8){
-                    Image(prefix+"expand_save_sprig_left").resizable().scaledToFit().frame(width:57*u,height:49*u).accessibilityHidden(true)
+                    Image(prefix+"expand_save_sprig_left").resizable().scaledToFit().frame(width:57*u,height:min(18,39*u)).accessibilityHidden(true)
                     Spacer(minLength:3)
                     if folderSaving{ProgressView().tint(.white).scaleEffect(0.8)}
-                    else { Image(systemName:"folder.badge.plus").font(.system(size:max(15,26*u),weight:.medium)) }
+                    else { Image(systemName:"checkmark").font(.system(size:max(17,26*u),weight:.semibold)) }
                     Text(folderSaving ? "Saving…" : "Save Folder").font(.system(size:max(14,28*u),weight:.semibold,design:.serif))
                         .fixedSize(horizontal:false,vertical:true)
                     Spacer(minLength:3)
-                    Image(prefix+"expand_save_sprig_right").resizable().scaledToFit().frame(width:57*u,height:49*u).accessibilityHidden(true)
+                    Image(prefix+"expand_save_sprig_right").resizable().scaledToFit().frame(width:57*u,height:min(18,39*u)).accessibilityHidden(true)
                 }.padding(.horizontal,26*u).padding(.vertical,3).frame(maxWidth:.infinity)
                     .frame(minHeight:max(30,74*u))
                     .foregroundColor(dark ? rgb(0xffe9c7) : .white)
-                    .background { ExpandedFinish(asset:prefix+"folder_finishes",rect:CGRect(x:200,y:142,width:216,height:76)) }
+                    .background(actionMaterial(true))
                     .frame(minHeight:44).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(folderSaving).accessibilityIdentifier("save-folder")
+            }.buttonStyle(ExpandedPressStyle()).disabled(folderSaving).accessibilityIdentifier("save-folder")
         }
     }
     private func submitSearch() {
@@ -1149,9 +1161,9 @@ struct ExpandedNotesPage: View {
             }
             .foregroundColor(primary ? (dark ? rgb(0xffe9c7):.white):ink)
             .padding(.horizontal,15).padding(.vertical,6)
-            .frame(minWidth:primary ? 96:70,minHeight:34).background(plate(18,primary))
+            .frame(minWidth:primary ? 104:74,minHeight:34).background(actionMaterial(primary))
             .frame(minHeight:44).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(ExpandedPressStyle())
     }
     private func saveEditSheet(){
         guard !sheetSaving,!pageMutationBusy,let kind=sheet else{return}

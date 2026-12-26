@@ -8,6 +8,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -307,17 +309,31 @@ private fun ExpOverlayHeading(s:ExpandedStyle,title:String,glyph:ExpandedGlyph){
         Text(title,Modifier.weight(1f),color=s.ink,fontFamily=FontFamily.Serif,fontWeight=FontWeight.SemiBold,fontSize=21.sp)
     }
 }
+/** A genuine native compact material face, independent of the accessible
+ * hit bounds. Press changes the actual face; no painted button/glyph atlas. */
+private fun Modifier.expActionFace(s:ExpandedStyle,primary:Boolean,pressed:Boolean=false,destructive:Boolean=false,enabled:Boolean=true):Modifier{
+    val shape=RoundedCornerShape(50)
+    val colors=when{
+        primary&&enabled&&!destructive->if(s.dark)
+            listOf(Color(0xff625037),Color(0xff392e23)) else listOf(Color(0xff69733e),Color(0xff454d29))
+        else->if(s.dark)listOf(s.panel,s.bg)else listOf(s.panel,Color(0xffefe3d1))
+    }.let{if(pressed)it.reversed()else it}
+    return clip(shape).background(Brush.verticalGradient(colors)).border(
+        1.dp,(if(destructive)Color(0xffb96a62)else s.gold).copy(alpha=if(enabled).80f else .42f),shape)
+}
 @Composable
 private fun ExpOverlayAction(s:ExpandedStyle,label:String,glyph:ExpandedGlyph,modifier:Modifier=Modifier,
     primary:Boolean=true,enabled:Boolean=true,destructive:Boolean=false,action:()->Unit){
+    val interaction=remember{MutableInteractionSource()}
+    val pressed by interaction.collectIsPressedAsState()
     val fg=if(destructive)MaterialTheme.colorScheme.error else if(primary&&enabled)s.selectedText else s.ink
-    Box(modifier.heightIn(min=48.dp).widthIn(min=if(primary)96.dp else 64.dp)
-        .clickable(enabled=enabled,role=Role.Button,onClick=action),contentAlignment=Alignment.Center){
-        Row(Modifier.heightIn(min=34.dp).then(if(primary&&enabled&&!destructive)Modifier.expChrome(s,ExpFinish.Selected)
-            else Modifier.expPlate(s,r=40)).padding(horizontal=12.dp,vertical=5.dp),
-            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            ExpandedIcon(glyph,fg.copy(alpha=if(enabled)1f else .48f),Modifier.size(16.dp))
-            Text(label,color=fg.copy(alpha=if(enabled)1f else .48f),fontSize=14.sp,fontWeight=FontWeight.Medium)
+    Box(modifier.heightIn(min=48.dp).widthIn(min=if(primary)102.dp else 74.dp)
+        .clickable(interactionSource=interaction,indication=null,enabled=enabled,role=Role.Button,onClick=action),contentAlignment=Alignment.Center){
+        Row(Modifier.widthIn(min=if(primary)102.dp else 74.dp).heightIn(min=34.dp)
+            .expActionFace(s,primary,pressed,destructive,enabled).padding(horizontal=12.dp,vertical=5.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp,Alignment.CenterHorizontally)){
+            ExpandedIcon(glyph,fg.copy(alpha=if(enabled)1f else .48f),Modifier.size(20.dp))
+            Text(label,color=fg.copy(alpha=if(enabled)1f else .48f),fontSize=14.sp,fontWeight=FontWeight.SemiBold)
         }
     }
 }
@@ -347,17 +363,18 @@ private fun ExpManagementRow(s:ExpandedStyle,label:String,glyph:ExpandedGlyph,ic
 }
 @Composable
 private fun ExpCircle(s:ExpandedStyle,label:String,icon:ExpandedGlyph,tag:String="",enabled:Boolean=true,active:Boolean?=null,action:()->Unit){
-    val finish=if(s.personalizedPaper)null else when(icon){ExpandedGlyph.Back->ExpFinish.Back;ExpandedGlyph.Search->ExpFinish.Search;ExpandedGlyph.Dots->ExpFinish.Options;else->null}
-    val face=if(s.personalizedPaper)Modifier.clip(RoundedCornerShape(50)).background(s.panel).border(s.d(2),s.edge,RoundedCornerShape(50))
-        else if(finish!=null)Modifier.expChrome(s,finish) else Modifier.drawBehind {
-        val radius=size.minDimension/2f;val center=Offset(size.width/2,size.height/2);val q=s.d(1).toPx()
-        for(i in 6 downTo 1){drawCircle(Color(0xff463018).copy(alpha=if(s.dark).018f else .015f),radius+i*q,center+Offset(0f,3*q))}
-        drawCircle(Brush.radialGradient(if(s.dark)listOf(Color(0xff1d2835),Color(0xff121b26))else listOf(Color(0xfffff9ed),Color(0xfff2e4cf)),center=center,radius=radius),radius,center)
-        drawCircle(s.edge,radius-q,center,style=Stroke(q))
-        drawCircle(s.gold.copy(alpha=.23f),radius-3*q,center,style=Stroke(q*.65f))
-    }
-    Box(Modifier.size(s.target(68)).then(face).clickable(enabled=enabled,role=Role.Button,onClick=action).semantics{contentDescription=label;active?.let{selected=it}}.then(if(tag.isBlank())Modifier else Modifier.testTag(tag)),contentAlignment=Alignment.Center){
-        if(finish==null)ExpandedIcon(if(icon==ExpandedGlyph.Star&&active==true)ExpandedGlyph.StarFilled else icon,if(active==true)s.gold else s.ink,Modifier.size(s.d(31)))
+    // Small reference ornament and single vector glyph inside a genuinely
+    // tappable native target. Never rely on a painted crop for navigation.
+    val interaction=remember{MutableInteractionSource()}
+    val pressed by interaction.collectIsPressedAsState()
+    val faceSize=s.d(70).coerceIn(32.dp,46.dp)
+    Box(Modifier.size(maxOf(48.dp,faceSize)).clickable(interactionSource=interaction,indication=null,enabled=enabled,role=Role.Button,onClick=action)
+        .semantics{contentDescription=label;active?.let{selected=it}}.then(if(tag.isBlank())Modifier else Modifier.testTag(tag)),contentAlignment=Alignment.Center){
+        Box(Modifier.size(faceSize).expActionFace(s,active==true,pressed,enabled=enabled),contentAlignment=Alignment.Center){
+            ExpandedIcon(if(icon==ExpandedGlyph.Star&&active==true)ExpandedGlyph.StarFilled else icon,
+                (if(active==true)s.selectedText else s.ink).copy(alpha=if(enabled)1f else .48f),Modifier.size(21.dp)
+                    .then(if(tag.isEmpty())Modifier else Modifier.testTag("$tag-glyph")))
+        }
     }
 }
 @Composable
@@ -515,8 +532,10 @@ private fun ExpCreate(s:ExpandedStyle,m:NotesModel,onBack:()->Unit,modifier:Modi
                 .testTag("folder-save-feedback").semantics{liveRegion=LiveRegionMode.Polite},
                 color=MaterialTheme.colorScheme.error,fontSize=13.sp,textAlign=TextAlign.Center)
         }
-        Box(Modifier.fillMaxWidth().heightIn(min=s.saveHeight).testTag("save-folder")
-            .clickable(enabled=pending==null,role=Role.Button){
+        val saveInteraction=remember{MutableInteractionSource()}
+        val savePressed by saveInteraction.collectIsPressedAsState()
+        Box(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("save-folder")
+            .clickable(interactionSource=saveInteraction,indication=null,enabled=pending==null,role=Role.Button){
                 when{
                     name.isBlank()->{validation="Enter a folder name to save.";nameFocus.requestFocus();keyboard?.show()}
                     !valid->{validation="Choose a unique folder name.";nameFocus.requestFocus();keyboard?.show()}
@@ -532,17 +551,17 @@ private fun ExpCreate(s:ExpandedStyle,m:NotesModel,onBack:()->Unit,modifier:Modi
                 }
             },contentAlignment=Alignment.Center){
             Row(Modifier.fillMaxWidth().heightIn(min=s.saveFaceHeight).testTag("save-folder-face")
-                .expChrome(s,ExpFinish.Selected).padding(horizontal=s.d(29),vertical=3.dp),
+                .expActionFace(s,true,savePressed).padding(horizontal=s.d(29),vertical=4.dp),
                 verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=if(s.compact)Arrangement.Center else Arrangement.SpaceBetween){
-                if(!s.compact)ExpArt(s,"expand_save_sprig_left",Modifier.size(s.d(57),s.d(49)),ContentScale.Fit)
+                if(!s.compact)ExpArt(s,"expand_save_sprig_left",Modifier.size(s.d(57),minOf(s.d(39),18.dp)),ContentScale.Fit)
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     if(pending!=null)CircularProgressIndicator(Modifier.size(17.dp),color=s.selectedText,strokeWidth=2.dp)
-                    else ExpandedIcon(ExpandedGlyph.FolderPlus,s.selectedText,Modifier.size(19.dp))
+                    else ExpandedIcon(ExpandedGlyph.Tick,s.selectedText,Modifier.size(19.dp).testTag("save-folder-glyph"))
                     Text(if(pending!=null)"Saving…" else "Save Folder",color=s.selectedText,
                         fontFamily=FontFamily.Serif,fontWeight=FontWeight.SemiBold,fontSize=maxOf(14f,s.t(28).value).sp)
                 }
-                if(!s.compact)ExpArt(s,"expand_save_sprig_right",Modifier.size(s.d(57),s.d(49)),ContentScale.Fit)
+                if(!s.compact)ExpArt(s,"expand_save_sprig_right",Modifier.size(s.d(57),minOf(s.d(39),18.dp)),ContentScale.Fit)
             }
         }
     }
@@ -1190,7 +1209,18 @@ fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Un
             }
             if(kind!="create"&&!imeVisible){
                 ExpRail(s,when(kind){"tags","collection"->"tags";"more"->"more";else->"notes"},onRoot,Modifier.align(Alignment.BottomCenter).padding(start=s.d(railGeometry.third),end=s.d(railGeometry.third),bottom=railBottom),railHeight)
-                if(kind=="favorites")Box(Modifier.align(Alignment.BottomEnd).padding(end=s.d(70),bottom=railBottom+railHeight+s.d(5)).size(s.d(132)).testTag("favorite-add").expChrome(s,ExpFinish.Floating).clickable(role=Role.Button,enabled=!m.busy){when(favoriteFilter){0->m.openInCollection("pinned");1->m.openInCollection("favorites");else->favoriteAddChoice=true}}.semantics{contentDescription=when(favoriteFilter){0->"New pinned note";1->"New favorite note";else->"New pinned or favorite note"}})
+                if(kind=="favorites"){
+                    val interaction=remember{MutableInteractionSource()}
+                    val pressed by interaction.collectIsPressedAsState()
+                    Box(Modifier.align(Alignment.BottomEnd).padding(end=s.d(70),bottom=railBottom+railHeight+s.d(5))
+                        .size(maxOf(48.dp,s.d(132))).testTag("favorite-add")
+                        .clickable(interactionSource=interaction,indication=null,role=Role.Button,enabled=!m.busy){when(favoriteFilter){0->m.openInCollection("pinned");1->m.openInCollection("favorites");else->favoriteAddChoice=true}}
+                        .semantics{contentDescription=when(favoriteFilter){0->"New pinned note";1->"New favorite note";else->"New pinned or favorite note"}},contentAlignment=Alignment.Center){
+                        Box(Modifier.fillMaxSize().expActionFace(s,true,pressed,enabled=!m.busy),contentAlignment=Alignment.Center){
+                            ExpandedIcon(ExpandedGlyph.Add,s.selectedText,Modifier.size(27.dp).testTag("favorite-add-glyph"))
+                        }
+                    }
+                }
                 if(kind=="favorites"&&favoriteAddChoice)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={favoriteAddChoice=false},title={ExpOverlayHeading(s,"New note",ExpandedGlyph.Note)},text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){ExpButton(s,"New pinned note",ExpandedGlyph.Pin,modifier=Modifier.fillMaxWidth().testTag("favorite-add-pinned")){favoriteAddChoice=false;m.openInCollection("pinned")};ExpButton(s,"New favorite note",ExpandedGlyph.Star,modifier=Modifier.fillMaxWidth().testTag("favorite-add-starred")){favoriteAddChoice=false;m.openInCollection("favorites")}}},confirmButton={ExpOverlayAction(s,"Cancel",ExpandedGlyph.Close,primary=false){favoriteAddChoice=false}})
             }
         }

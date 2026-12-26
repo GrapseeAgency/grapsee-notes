@@ -21,4 +21,14 @@ class NoteChooserInteractionTest {
         // A reimport of identical image is still a real fresh revision.
         assertTrue(shouldStageImportedCover(8,9,true))
     }
+
+    @Test fun manualJumpIndicesAndTemplateShelvesUseTheActualTwentyCatalogEntries(){
+        val catalog=parseNotePersonalizationCatalog(java.io.File("src/main/assets/note-personalization.json").readText())
+        assertEquals(14,themeManualItemIndex(catalog.themes.size,2))
+        assertEquals(24,themeManualItemIndex(catalog.themes.size,1))
+        assertEquals(4,themeManualItemIndex(0,2))
+        val shelves=catalog.templates.groupingBy{templateShelf(it.id)}.eachCount()
+        assertEquals(mapOf(TemplateShelf.Plan to 7,TemplateShelf.Learn to 6,TemplateShelf.Life to 7),shelves)
+        assertEquals(catalog.templates.size,shelves.values.sum())
+    }
 }

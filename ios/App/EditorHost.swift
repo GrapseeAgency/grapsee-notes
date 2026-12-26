@@ -61,11 +61,15 @@ private final class EditorVoiceRecorder: NSObject, ObservableObject, AVAudioReco
         let identity = ObjectIdentifier(recorder)
         Task { @MainActor [weak self] in
             guard let self, self.token != nil, let current=self.recorder, ObjectIdentifier(current)==identity else { return }
+            let token=self.token
             do {
                 guard flag, let fileURL = self.fileURL else { throw EditorMediaError.unavailable }
-                let bytes = try EditorMedia.readLocal(fileURL)
+                // The final recording can be 10 MB. Keep the recorder in its
+                // stopping state until the private data is staged off-main.
+                let bytes = try await Task.detached(priority:.userInitiated){try EditorMedia.readLocal(fileURL)}.value
+                guard self.token==token else{return}
                 self.finish(.success(NoteAttachment(name: "Voice recording.m4a", data: bytes)))
-            } catch { self.finish(.failure(error)) }
+            } catch { if self.token==token{self.finish(.failure(error))} }
         }
     }
     nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
@@ -270,11 +274,13 @@ struct EditorHost: View {
     @State private var showScanner = false
     @State private var previewURL: URL?
     @State private var previewDirectory: URL?
+    @State private var preparingPreviewID: UUID?
     @State private var active = true
+    @State private var pendingInitialScan=false
     @State private var mediaCheckpoint:EditorMediaCheckpoint?
-    private enum Confirmation { case discard, delete, error, mediaError, validation }
+    private enum Confirmation:Equatable { case discard, delete, error, mediaError, mediaPending, validation }
 
-    init(initial: EditorDraft, previousSavedDraft: EditorDraft?, previousMediaCheckpoint:EditorMediaCheckpoint?, folders: [NoteFolder], tags: [NoteTag],
+    init(initial: EditorDraft, previousSavedDraft: EditorDraft?, previousMediaCheckpoint:EditorMediaCheckpoint?, initialScan:Bool=false, folders: [NoteFolder], tags: [NoteTag],
          onReload: @escaping () async -> Void, onCommit: @escaping (EditorDraft)async throws->Void,
          onSaveDraft: @escaping (EditorDraft,EditorDraft?)async throws->Void, onDiscardDraft: @escaping (EditorDraft?)async throws->Void,
          onCheckpoint:@escaping (EditorMediaCheckpoint,EditorMediaCheckpoint?)async throws->Void,
@@ -286,12 +292,13 @@ struct EditorHost: View {
         self.onCheckpoint=onCheckpoint;self.onClearCheckpointAsync=onClearCheckpointAsync;self.onCleanupWarning=onCleanupWarning
         _history=State(initialValue:EditorHistory(working))
         _mediaCheckpoint=State(initialValue:previousMediaCheckpoint)
+        _pendingInitialScan=State(initialValue:initialScan && working.original==nil)
     }
     private var draft: Binding<EditorDraft> {
         Binding(get: { history.current }, set: { if !finishing {history.replace($0)} })
     }
     private var dirty: Bool { !history.current.sameContent(initial) }
-    private var mediaBusy: Bool { checkpointBusy || readingFile || voice.recording || voice.preparing || showScanner || activeScannerID != nil || activeFileID != nil || filePresentationPending }
+    private var mediaBusy: Bool { pendingCoverCandidate != nil || preparingPreviewID != nil || checkpointBusy || readingFile || voice.recording || voice.preparing || showScanner || activeScannerID != nil || activeFileID != nil || filePresentationPending }
     private var p: NotesEditorPalette { NotesEditorPalette(dark:scheme == .dark) }
 
     var body: some View {
@@ -336,12 +343,14 @@ struct EditorHost: View {
                 case .validation:
                     NotesDecisionCard(title:"Nothing to save",message:"Add a title, text, checklist task, attachment or your own cover before saving the note.",confirm:"OK",
                         action:{confirmation=nil},dismiss:{confirmation=nil})
+                case .mediaPending:
+                    NotesDecisionCard(title:"Finish media first",message:voice.recording ? "Stop recording to attach your audio, then save the note." : "Wait for the current media operation to finish, then save. Your unsaved note remains here.",confirm:"Keep editing",action:{confirmation=nil},dismiss:{confirmation=nil})
                 case .mediaError:
                     NotesDecisionCard(title:"Media unavailable",message:errorText,confirm:"OK",
                         action:{confirmation=nil},dismiss:{confirmation=nil})
                 case nil:
-                    if finishing || checkpointBusy || readingFile || voice.preparing {
-                        VStack { ProgressView(finishing ? finishingLabel : checkpointBusy ? "Protecting draft…" : readingFile ? (importingCover ? "Preparing cover…" : "Importing attachment…") : "Preparing microphone…").padding(12).background(p.surface,in:Capsule()); Spacer() }
+                    if finishing || checkpointBusy || readingFile || voice.preparing || preparingPreviewID != nil {
+                        VStack { ProgressView(finishing ? finishingLabel : checkpointBusy ? "Protecting draft…" : preparingPreviewID != nil ? "Preparing preview…" : readingFile ? (importingCover ? "Preparing cover…" : "Importing attachment…") : "Preparing microphone…").padding(12).background(p.surface,in:Capsule()); Spacer() }
                             .padding(.top,20).allowsHitTesting(false)
                     }
                 }
@@ -374,6 +383,7 @@ struct EditorHost: View {
             }
             .quickLookPreview($previewURL)
             .onChange(of:previewURL) { url in if url == nil { clearPreview() } }
+            .onChange(of:confirmation){value in if value==nil{publishPendingCover()}}
             .interactiveDismissDisabled(dirty || previousSavedDraft != nil || mediaCheckpoint != nil || finishing || mediaBusy)
             .onChange(of:scenePhase) { phase in
                 if phase == .background {voice.stopForInterruption()}
@@ -382,7 +392,19 @@ struct EditorHost: View {
                 if let type=notice.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                    type==AVAudioSession.InterruptionType.began.rawValue {voice.stopForInterruption()}
             }
-            .onAppear { active=true }
+            .onAppear {
+                active=true
+                // Consume only this explicit Home Scan entry intent, once.
+                // Existing/recovered note editors and later appearances do
+                // not launch a camera.
+                if pendingInitialScan{
+                    pendingInitialScan=false
+                    Task{@MainActor in
+                        await Task.yield()
+                        if active && !finishing{scan()}
+                    }
+                }
+            }
             .onDisappear {
                 // A full-screen native scanner/preview is a child presentation,
                 // not abandonment of the originating draft.
@@ -406,7 +428,7 @@ struct EditorHost: View {
     }
     private func finish(_ label:String="Saving…",_ action:@escaping ()async throws->Void) {
         guard !finishing else { return }
-        guard !mediaBusy else { failMedia(EditorMediaError.unavailable); return }
+        guard !mediaBusy else { confirmation = .mediaPending; return }
         finishingLabel=label;finishing=true;confirmation=nil
         Task { @MainActor in
             do {
@@ -418,6 +440,7 @@ struct EditorHost: View {
     }
     private func save() {
         guard !finishing else{return}
+        guard !mediaBusy else{confirmation = .mediaPending;return}
         guard history.current.validContent else {confirmation = .validation;return}
         let edited=history.current
         finish("Saving note…") {
@@ -454,7 +477,7 @@ struct EditorHost: View {
         else { dismiss() }
     }
     private func discard() {
-        voice.cancel(); activeFileID=nil;activeFileCheckpointID=nil;filePresentationPending=false
+        voice.cancel(); preparingPreviewID=nil;activeFileID=nil;activeFileCheckpointID=nil;filePresentationPending=false
         readingFile=false;fileRequest=nil;activeScannerID=nil;scannerResultHandled=false;showScanner=false
         importingCover=false;customCoverCandidate=nil;pendingCoverCandidate=nil;coverPreviewCheckpointID=nil
         finish("Discarding draft…") {
@@ -534,10 +557,11 @@ struct EditorHost: View {
     private func publishPendingCover() {
         guard !filePresentationPending,!readingFile,active,!finishing,
               let candidate=pendingCoverCandidate else{return}
-        pendingCoverCandidate=nil
-        // If cleanup failed, don't present another sheet behind the recovery
-        // warning. The untouched draft remains available for a safe retry.
+        // A Save tap during import may open the pending-media decision. Keep
+        // the selected image staged until that decision closes; do not silently
+        // throw away an otherwise successful picker result.
         guard confirmation==nil else{return}
+        pendingCoverCandidate=nil
         // Keep the original draft checkpoint through the actual staged
         // preview. If iOS terminates now, recover writing and reselect image.
         coverPreviewCheckpointID=mediaCheckpoint?.id
@@ -582,16 +606,29 @@ struct EditorHost: View {
         }
     }
     private func preview(_ attachment:NoteAttachment) {
-        guard previewURL==nil, history.current.attachments.contains(attachment) else{return}
-        let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
-        do {
-            try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
-            let name=attachment.name.replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"\\",with:"_")
-            guard !name.isEmpty,name != ".",name != "..",!name.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)}) else{throw EditorMediaError.invalidFile}
-            let url=dir.appendingPathComponent(name)
-            try attachment.data.write(to:url,options:[.atomic,.completeFileProtection])
-            previewDirectory=dir;previewURL=url
-        } catch { try? FileManager.default.removeItem(at:dir);failMedia(error) }
+        guard previewURL==nil,!mediaBusy,!finishing,history.current.attachments.contains(attachment) else{return}
+        let token=UUID()
+        preparingPreviewID=token
+        Task { @MainActor in
+            defer{if preparingPreviewID==token{preparingPreviewID=nil}}
+            do {
+                let prepared=try await Task.detached(priority:.userInitiated) { ()throws->(URL,URL) in
+                    let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+                    do{
+                        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
+                        let name=attachment.name.replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"\\",with:"_")
+                        guard !name.isEmpty,name != ".",name != "..",!name.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)}) else{throw EditorMediaError.invalidFile}
+                        let url=dir.appendingPathComponent(name)
+                        try attachment.data.write(to:url,options:[.atomic,.completeFileProtection])
+                        return (dir,url)
+                    }catch{try? FileManager.default.removeItem(at:dir);throw error}
+                }.value
+                guard preparingPreviewID==token,active,!finishing,history.current.attachments.contains(attachment) else{
+                    try? FileManager.default.removeItem(at:prepared.0);return
+                }
+                previewDirectory=prepared.0;previewURL=prepared.1
+            }catch{if preparingPreviewID==token,active{failMedia(error)}}
+        }
     }
     private func clearPreview() {
         if let previewDirectory {try? FileManager.default.removeItem(at:previewDirectory)}

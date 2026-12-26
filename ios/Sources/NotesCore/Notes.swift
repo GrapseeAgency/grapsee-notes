@@ -625,6 +625,21 @@ struct NotesBook: Sendable {
         return value
     }
 
+    /// User-confirmed deletion accepts a view timestamp written after the
+    /// confirmation was shown, but never a changed note, cover or attachment.
+    /// Keep the underlying full-snapshot CAS (including unrelated records).
+    mutating func deleteEditorNote(_ expected: Note) throws {
+        guard isReadable else { throw NotesError.unreadable }
+        guard let latest=notes.first(where:{$0.id==expected.id}) else {
+            // A retry after an already successful deletion remains idempotent,
+            // but still checks the snapshot against the current disk.
+            try commit(notes)
+            return
+        }
+        guard expected.sameEditorVersion(latest) else {throw NotesError.changedOnDisk}
+        try delete(id:latest.id,expectedNote:latest)
+    }
+
     mutating func delete(id: UUID, expectedNote: Note? = nil) throws {
         guard isReadable else { throw NotesError.unreadable }
         if let expectedNote, notes.first(where: { $0.id == id }) != expectedNote {

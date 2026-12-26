@@ -84,7 +84,33 @@ class HomePersonalizationJourneyTest {
             }
             waitVisible("Recent audit $index")
         }
+        // This is the ordinary Home immediately after the ninth actual
+        // Save, not a screen reached via Show all. All eight rows MUST
+        // already belong to the vertical Home. A native swipe, not a
+        // hidden mode button or model query, reveals and opens later rows.
+        val all=screen.onNodeWithTag("home-recent-all")
+        all.assertExists()
+        screen.onNodeWithTag("home-recent-strip").assertDoesNotExist()
+        waitVisible("All 8 recent notes")
+        capture("native-recent-default-expanded","All 8 recent notes","Recent audit 8","Swipe view")
+        fun openDefaultRecent(index:Int){
+            val row=screen.onNodeWithText("Recent audit $index")
+            repeat(10){
+                if(runCatching{row.isDisplayed()}.getOrDefault(false))return@repeat
+                screen.onNodeWithTag("home-scroll").performTouchInput{swipeUp(startY=height*.77f,endY=height*.25f,durationMillis=500)}
+            }
+            row.assertIsDisplayed().performTouchInput{click()}
+            screen.waitUntil(20_000){runCatching{screen.onNodeWithTag("expanded-detail").isDisplayed()}.getOrDefault(false)}
+            screen.onNodeWithText("Recent audit $index").assertIsDisplayed()
+            screen.onNodeWithTag("expanded-back").assertIsDisplayed().performTouchInput{click()}
+            screen.waitUntil(20_000){runCatching{all.assertExists();true}.getOrDefault(false)}
+        }
+        for(index in listOf(4,3,1))openDefaultRecent(index)
+        screen.onNodeWithTag("home-recent-collapse-bottom").performScrollTo().assertIsDisplayed()
+        capture("native-recent-default-bottom","Recent audit 1","Swipe view")
+        screen.onNodeWithTag("home-recent-collapse-bottom").performTouchInput{click()}
         val strip=screen.onNodeWithTag("home-recent-strip")
+        screen.waitUntil(20_000){runCatching{strip.isDisplayed()}.getOrDefault(false)}
         strip.assertIsDisplayed()
         val range=screen.onNodeWithTag("home-recent-range")
         val quick=screen.onNodeWithText("Quick Access")
@@ -125,7 +151,7 @@ class HomePersonalizationJourneyTest {
         screen.onNodeWithTag("home-recent-show-all").performScrollTo().assertIsDisplayed().performTouchInput{click()}
         screen.onNodeWithTag("home-recent-all").assertExists()
         screen.onNodeWithText("All 8 recent notes").assertIsDisplayed()
-        capture("native-recent-all-expanded","All 8 recent notes","Recent audit 8","Collapse")
+        capture("native-recent-all-expanded","All 8 recent notes","Recent audit 8","Swipe view")
         for(index in listOf(4,3,1)){
             val row=screen.onNodeWithText("Recent audit $index")
             row.performScrollTo().assertIsDisplayed().performTouchInput{click()}
@@ -136,7 +162,7 @@ class HomePersonalizationJourneyTest {
         }
         val collapse=screen.onNodeWithTag("home-recent-collapse-bottom")
         collapse.performScrollTo().assertIsDisplayed()
-        capture("native-recent-all-bottom","Recent audit 1","Collapse")
+        capture("native-recent-all-bottom","Recent audit 1","Swipe view")
         collapse.performTouchInput{click()}
         screen.waitUntil(20_000){runCatching{strip.isDisplayed()}.getOrDefault(false)}
         expectRange("1–3 of 8");visibleNotes(8,7,6)
@@ -162,4 +188,47 @@ class HomePersonalizationJourneyTest {
         throw failure
       }
     }
+    @Test fun nativeHomeScanStartsExistingScannerAndCancelKeepsDraft(){
+        lateinit var model:NotesModel
+        screen.activityRule.scenario.onActivity{model=androidx.lifecycle.ViewModelProvider(it)[NotesModel::class.java]}
+        val instr=InstrumentationRegistry.getInstrumentation()
+        val automation=instr.uiAutomation
+        val pkg=instr.targetContext.packageName
+        val before=model.notes.size
+        screen.onNodeWithTag("home-scan").assertIsDisplayed().assertIsEnabled().performTouchInput{click()}
+        var external=false
+        var unavailable=false
+        screen.waitUntil(20_000){
+            val window=automation.rootInActiveWindow?.packageName?.toString()
+            instr.runOnMainSync{
+                external=model.pendingScanDraftId!=null&&window!=null&&window!=pkg
+                unavailable=model.draft!=null&&model.error?.contains("No camera is available")==true
+            }
+            external||unavailable
+        }
+        if(external){
+            // User cancellation of the real native camera handoff, not
+            // injected attachment bytes or an artificial scanner result.
+            repeat(3){
+                if(automation.rootInActiveWindow?.packageName?.toString()==pkg)return@repeat
+                automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                SystemClock.sleep(350)
+            }
+        }
+        screen.waitUntil(20_000){
+            var ready=false
+            instr.runOnMainSync{
+                ready=!model.busy&&model.pendingScanDraftId==null&&model.draft?.original==null&&model.draft!=null
+            }
+            ready&&runCatching{screen.onNodeWithTag("note-editor").isDisplayed()}.getOrDefault(false)
+        }
+        instr.runOnMainSync{
+            check(model.notes.size==before&&requireNotNull(model.draft).attachments.isEmpty()){"Canceled scanner must not fabricate or save a note"}
+        }
+        if(unavailable)screen.onNodeWithText("No camera is available",substring=true).assertIsDisplayed()
+        capture("native-home-scan-return","Grapsee Notes","Save")
+        screen.onNodeWithTag("editor-back").assertIsDisplayed().performTouchInput{click()}
+        screen.waitUntil(20_000){runCatching{screen.onNodeWithContentDescription("New Note").isDisplayed()}.getOrDefault(false)}
+    }
+
 }

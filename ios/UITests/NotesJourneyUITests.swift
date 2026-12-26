@@ -245,6 +245,12 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Create folder"].waitForExistence(timeout:10))
         app.buttons["Create folder"].tap()
         expandedCapture(app,"create-folder",["Create Folder","Folder Name","Folder Colour"])
+        let folderSave=element(app,"save-folder")
+        XCTAssertTrue(folderSave.isHittable)
+        XCTAssertGreaterThanOrEqual(folderSave.frame.height,44)
+        XCTAssertGreaterThan(folderSave.frame.width/folderSave.frame.height,2.2)
+        folderSave.tap()
+        XCTAssertTrue(element(app,"folder-save-feedback").waitForExistence(timeout:5))
         type(app,"create-folder-name","Archive research")
         tap(app,"folder-color-3")
         let keyboardGone=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:app.keyboards.firstMatch)
@@ -1334,6 +1340,29 @@ final class NotesJourneyUITests: XCTestCase {
         tap(app,"editor-cancel")
     }
 
+    func testNativeHomeScanUsesExistingMediaRoute(){
+        let app=XCUIApplication();entryHome(app)
+        let scan=app.buttons["home-scan"]
+        XCTAssertTrue(scan.isHittable)
+        scan.tap()
+        // VisionKit documents whether this environment supports its real
+        // scanner. Simulator may correctly give the existing visible
+        // unsupported-camera dialog; never generate a fake attachment.
+        let unavailable=app.staticTexts["Media unavailable"]
+        if unavailable.waitForExistence(timeout:8){
+            tap(app,"OK")
+        }else{
+            let cancel=app.buttons["Cancel"].firstMatch
+            XCTAssertTrue(cancel.waitForExistence(timeout:10),"Real scanner or explicit unsupported-camera feedback must appear")
+            cancel.tap()
+        }
+        XCTAssertTrue(element(app,"editor-save").waitForExistence(timeout:10))
+        capture(app,name:"notes-home-scan-return")
+        tap(app,"editor-cancel")
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.staticTexts["No notes yet"].exists,"Cancel must not fabricate a saved note")
+    }
+
     func testNativeHomeRecentHorizontalEightNoteLimit(){
         let app=XCUIApplication();entryHome(app)
         XCTAssertTrue(app.staticTexts["No notes yet"].exists,"Run on a fresh disposable notebook")
@@ -1341,6 +1370,28 @@ final class NotesJourneyUITests: XCTestCase {
         for index in 1...9{
             create(app,title:marker+" "+String(index),body:"Real recent note "+String(index),art:index==9 ? 19:nil)
         }
+        // Ordinary Home, with no Show all tap. The initial screen
+        // directly offers eight real vertically scrolling notes.
+        let defaultCount=element(app,"home-recent-all-count")
+        XCTAssertTrue(defaultCount.waitForExistence(timeout:10))
+        XCTAssertEqual(defaultCount.label,"All 8 recent notes")
+        XCTAssertFalse(element(app,"home-recent-strip").exists)
+        capture(app,name:"notes-recent-default-expanded")
+        for number in [5,4,2]{
+            let item=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","note-",marker+" "+String(number))).firstMatch
+            for _ in 0..<8{if item.isHittable{break};app.swipeUp()}
+            XCTAssertTrue(item.isHittable,"Default recent note \(number) must be reachable without revealing anything")
+            item.tap()
+            XCTAssertTrue(element(app,"expanded-detail").waitForExistence(timeout:10))
+            XCTAssertTrue(app.staticTexts[marker+" "+String(number)].exists)
+            tap(app,"expanded-back")
+            XCTAssertTrue(defaultCount.waitForExistence(timeout:10))
+        }
+        let initialSwipeView=app.buttons["home-recent-collapse-bottom"]
+        for _ in 0..<8{if initialSwipeView.isHittable{break};app.swipeUp()}
+        XCTAssertTrue(initialSwipeView.isHittable)
+        capture(app,name:"notes-recent-default-bottom")
+        initialSwipeView.tap()
         let strip=element(app,"home-recent-strip")
         XCTAssertTrue(strip.waitForExistence(timeout:10));XCTAssertTrue(strip.isHittable)
         let quick=app.staticTexts["Quick Access"]
@@ -1517,6 +1568,22 @@ final class NotesJourneyUITests: XCTestCase {
         tap(app,"editor-artwork-automatic");tap(app,"editor-artwork-done")
         XCTAssertFalse(element(app,"editor-selected-cover").exists)
         tap(app,"editor-save")
+        // Same actual provider fixture, but now a blank draft containing
+        // only the user's chosen custom PNG is meaningful saved content.
+        if !app.buttons["new-note"].waitForExistence(timeout:5){
+            tap(app,"expanded-back")
+        }
+        tap(app,"new-note")
+        importFixture();tap(app,"editor-artwork-done")
+        XCTAssertEqual(element(app,"editor-direct-cover").value as? String,"Custom image")
+        XCTAssertFalse(element(app,"editor-save-requirement").exists)
+        tap(app,"editor-save")
+        XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
+        app.terminate();app.launch()
+        tapRow(app,"Untitled note")
+        XCTAssertTrue(element(app,"detail-note-cover").waitForExistence(timeout:10))
+        XCTAssertEqual(element(app,"detail-note-cover").value as? String,"Custom image")
+        capture(app,name:"notes-imported-cover-only-reopened")
     }
 
     /// Every named native choice is tapped in the actual picker. This does
@@ -1661,6 +1728,64 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue(element(app,"editor-paper-swatch-e9f0df").isSelected)
         XCTAssertTrue(element(app,"editor-pen-swatch-31462f").isSelected)
         tap(app,"editor-personalization-cancel");tap(app,"editor-cancel")
+    }
+
+    func testNativeFixedDirectPersonalizationAndSaveFeedback(){
+        let app=XCUIApplication();entryHome(app)
+        tap(app,"new-note")
+        let directIDs=["editor-direct-cover","editor-direct-theme","editor-direct-templates"]
+        func assertFixedAppearance(){
+            let save=element(app,"editor-save"),more=element(app,"editor-more")
+            XCTAssertTrue(save.waitForExistence(timeout:10));XCTAssertTrue(save.isHittable)
+            XCTAssertTrue(more.isHittable)
+            let frames=directIDs.map{id -> CGRect in
+                let button=element(app,id)
+                XCTAssertTrue(button.waitForExistence(timeout:10),"Initial visible control "+id)
+                XCTAssertTrue(button.isHittable,"Fixed appearance control must not require rescue scrolling: "+id)
+                XCTAssertGreaterThanOrEqual(button.frame.height,44)
+                return button.frame
+            }
+            XCTAssertTrue(frames.allSatisfy{$0.minY>=save.frame.minY && $0.maxY<=app.frame.maxY})
+            return
+        }
+        assertFixedAppearance()
+        XCTAssertEqual(element(app,"editor-direct-cover").value as? String,"Automatic")
+        XCTAssertEqual(element(app,"editor-direct-theme").value as? String,"Original")
+        XCTAssertTrue(element(app,"editor-save-requirement").label.contains("your own cover"))
+        capture(app,name:"notes-fixed-personalization-initial")
+        tap(app,"editor-direct-cover");pickerChoice(app,"editor-artwork-0");tap(app,"editor-artwork-done")
+        XCTAssertEqual(element(app,"editor-direct-cover").value as? String,"Alpine Horizon")
+        // A decorative preset alone must never manufacture a blank note.
+        tap(app,"editor-save")
+        XCTAssertTrue(app.staticTexts["Nothing to save"].waitForExistence(timeout:10));tapRow(app,"OK")
+        type(app,"note-title","Fixed appearance audit")
+        type(app,"note-body","The document remains editable")
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        assertFixedAppearance()
+        capture(app,name:"notes-fixed-personalization-keyboard")
+        tap(app,"editor-direct-theme");tap(app,"editor-theme-custom")
+        tap(app,"editor-paper-swatch-e9f0df");tap(app,"editor-pen-swatch-31462f")
+        tap(app,"editor-theme-done")
+        XCTAssertEqual(element(app,"editor-direct-theme").value as? String,"Original · custom")
+        XCTAssertEqual(app.textViews["note-body"].value as? String,"The document remains editable")
+        app.textViews["note-body"].tap();assertFixedAppearance()
+        tap(app,"editor-save");XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@","note-")).count,1)
+        tapRow(app,"Fixed appearance audit");tap(app,"detail-edit")
+        XCTAssertEqual(element(app,"editor-direct-cover").value as? String,"Alpine Horizon")
+        XCTAssertEqual(element(app,"editor-direct-theme").value as? String,"Original · custom")
+        tap(app,"editor-cancel");tap(app,"expanded-back")
+        // The art-free checklist editor has the same visible direct controls,
+        // broad Save, and correct validation of real task/custom-cover content.
+        tap(app,"home-checklist");assertFixedAppearance()
+        XCTAssertTrue(element(app,"editor-save-requirement").label.contains("task"))
+        XCTAssertTrue(element(app,"editor-save-requirement").label.contains("your own cover"))
+        tap(app,"editor-save");XCTAssertTrue(app.staticTexts["Nothing to save"].waitForExistence(timeout:10));tapRow(app,"OK")
+        let task=element(app,"checklist-task-input")
+        XCTAssertTrue(task.waitForExistence(timeout:10));reveal(app,task);task.tap();task.typeText("A real live task")
+        assertFixedAppearance();capture(app,name:"notes-fixed-checklist-keyboard")
+        tap(app,"editor-save");XCTAssertTrue(app.buttons["new-note"].waitForExistence(timeout:15))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@","note-")).count>=2)
     }
 
 }

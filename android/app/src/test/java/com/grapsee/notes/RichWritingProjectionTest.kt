@@ -19,8 +19,8 @@ class RichWritingProjectionTest {
     }
     @Test fun adaptiveSaveFaceKeepsWideShortArtAndAnIndependentRealHitArea(){
         val normal=editorSaveGeometry(411f,34f,18f)
-        assertEquals(411f*214f/934f,normal.width,.01f)
-        assertEquals(411f*74f/934f,normal.height,.01f)
+        assertEquals(411f*232f/934f,normal.width,.01f)
+        assertEquals(411f*68f/934f,normal.height,.01f)
         assertTrue(normal.showLabel)
         assertTrue(normal.hitHeight>=48f&&normal.hitHeight>normal.height)
         val enlarged=editorSaveGeometry(330f,70f,35f)

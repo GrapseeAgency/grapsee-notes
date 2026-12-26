@@ -87,7 +87,7 @@ private final class NotesState: ObservableObject {
         try await editorWrite {try $0.saveEditorDraft(draft)}
     }
     func deleteEditor(_ original:Note) async throws {
-        try await editorWrite {try $0.delete(id:original.id,expectedNote:original)}
+        try await editorWrite {try $0.deleteEditorNote(original)}
     }
 
     func createFolder(name: String) throws {
@@ -117,7 +117,7 @@ private struct PickedAttachment: Sendable {
     let name: String
     let data: Data
 }
-private struct AttachmentPreview: Identifiable {
+private struct AttachmentPreview: Identifiable, Sendable {
     let id = UUID()
     let directory: URL
     let url: URL
@@ -162,6 +162,7 @@ private struct EditRoute: Identifiable {
     var folderId: String? = nil
     var initialCollectionID: String? = nil
     var initialText: String = ""
+    var initialScan=false
     var draft: EditorDraft? = nil
     var previousSavedDraft: EditorDraft? = nil
     var previousMediaCheckpoint: EditorMediaCheckpoint? = nil
@@ -186,6 +187,7 @@ private struct NotesList: View {
     @State private var activeAttachmentRequest: AttachmentPickerRequest?
     @State private var readingAttachment: AttachmentPickerRequest?
     @State private var preview: AttachmentPreview?
+    @State private var preparingPreviewID: UUID?
     @State private var attachmentError: String?
     @State private var metadataError = false
     @State private var deleteTarget: Note?
@@ -209,6 +211,8 @@ private struct NotesList: View {
                             openEditor(EditRoute(note: nil))
                         }, checklist: {
                             openEditor(EditRoute(note: nil, initialText: "- [ ] "))
+                        }, scan:{
+                            openEditor(EditRoute(note:nil,initialScan:true))
                         }, open: { navigate(.detail($0.id)) }, search: {
                             navigate(.search)
                         }, viewAll: {
@@ -254,7 +258,7 @@ private struct NotesList: View {
         }
         .sheet(item: $route, onDismiss: finishEditorExit) { route in
             if let draft = route.draft {
-                EditorHost(initial: draft, previousSavedDraft: route.previousSavedDraft,previousMediaCheckpoint:route.previousMediaCheckpoint,
+                EditorHost(initial: draft, previousSavedDraft: route.previousSavedDraft,previousMediaCheckpoint:route.previousMediaCheckpoint,initialScan:route.initialScan,
                     folders: state.book?.folders ?? [], tags: state.book?.tags ?? [],
                     onReload: reloadNotebook,
                     onCommit: { edited in
@@ -379,9 +383,9 @@ private struct NotesList: View {
             } else if let attachmentError {
                 NotesDecisionCard(title: "Attachment unavailable", message: attachmentError,
                     confirm: "OK", action: { self.attachmentError=nil }, dismiss: { self.attachmentError=nil })
-            } else if readingAttachment != nil || openingEditorID != nil || reloadingNotebook || rootMutation {
+            } else if readingAttachment != nil || preparingPreviewID != nil || openingEditorID != nil || reloadingNotebook || rootMutation {
                 VStack {
-                    ProgressView(readingAttachment != nil ? "Importing attachment…":openingEditorID != nil ? "Opening editor…":reloadingNotebook ? "Loading notes…":"Updating notes…").padding(14)
+                    ProgressView(readingAttachment != nil ? "Importing attachment…":preparingPreviewID != nil ? "Preparing preview…":openingEditorID != nil ? "Opening editor…":reloadingNotebook ? "Loading notes…":"Updating notes…").padding(14)
                         .background(.regularMaterial, in: Capsule())
                         .accessibilityIdentifier("attachment-import-progress")
                     Spacer()
@@ -391,7 +395,7 @@ private struct NotesList: View {
     }
 
     private func openEditor(_ request:EditRoute) {
-        guard route==nil,recoveredDraft==nil,recoveredMediaCheckpoint==nil,openingEditorID==nil else{return}
+        guard route==nil,recoveredDraft==nil,recoveredMediaCheckpoint==nil,openingEditorID==nil,preparingPreviewID==nil,preview==nil else{return}
         guard let media=state.mediaCheckpointStore,let drafts=state.draftStore,
               let book=state.book,book.isReadable else{return}
         let token=UUID(),base=navigation
@@ -613,7 +617,7 @@ private struct NotesList: View {
         return (navigation.root == .tags && page == .tags) || (navigation.root == .more && page == .more)
     }
     private func pickAttachment(_ noteID: UUID) {
-        guard attachmentRequest == nil, activeAttachmentRequest == nil, route == nil, preview == nil else { return }
+        guard attachmentRequest == nil, activeAttachmentRequest == nil, route == nil, preview == nil, preparingPreviewID==nil else { return }
         guard readingAttachment == nil else {
             attachmentError = "A selected file is still being imported. Wait for it to finish before selecting another."
             return
@@ -703,26 +707,38 @@ private struct NotesList: View {
     }
 
     private func previewAttachment(_ attachment: NoteAttachment) {
-        guard preview == nil, route == nil, attachmentRequest == nil else { return }
+        guard preview == nil, preparingPreviewID==nil,route == nil, attachmentRequest == nil else { return }
         guard state.book?.notes.contains(where: { $0.attachments.contains(attachment) }) == true else {
             attachmentError = "This attachment was removed."
             return
         }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-            let safeName = attachment.name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "\\", with: "_")
-            guard !safeName.isEmpty, safeName != ".", safeName != "..",
-                  !safeName.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
-                throw NotesError.invalidMetadata
-            }
-            let url = directory.appendingPathComponent(safeName)
-            try attachment.data.write(to: url, options: [.atomic, .completeFileProtection])
-            preview = AttachmentPreview(directory: directory, url: url)
-        } catch {
-            try? FileManager.default.removeItem(at: directory)
-            attachmentError = "This local attachment could not be previewed."
+        let token=UUID(), origin=navigation
+        preparingPreviewID=token
+        Task { @MainActor in
+            defer{if preparingPreviewID==token{preparingPreviewID=nil}}
+            do {
+                let prepared=try await Task.detached(priority:.userInitiated) {
+                    let directory=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+                    do {
+                        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false)
+                        let url=directory.appendingPathComponent(try Self.safePreviewName(attachment.name))
+                        try attachment.data.write(to:url,options:[.atomic,.completeFileProtection])
+                        return AttachmentPreview(directory:directory,url:url)
+                    }catch{try? FileManager.default.removeItem(at:directory);throw error}
+                }.value
+                guard preparingPreviewID==token,navigation==origin,route==nil,attachmentRequest==nil,
+                      state.book?.notes.contains(where:{$0.attachments.contains(attachment)})==true else {
+                    try? FileManager.default.removeItem(at:prepared.directory);return
+                }
+                preview=prepared
+            }catch{if preparingPreviewID==token,navigation==origin{attachmentError="This local attachment could not be previewed."}}
         }
+    }
+
+    nonisolated private static func safePreviewName(_ name:String)throws->String {
+        let safe=name.replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"\\",with:"_")
+        guard !safe.isEmpty,safe != ".",safe != "..",!safe.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)}) else{throw NotesError.invalidMetadata}
+        return safe
     }
 
     private var unavailable: some View {

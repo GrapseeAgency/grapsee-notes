@@ -9,6 +9,30 @@ class DraftEditorTest {
     @get:Rule val folder=TemporaryFolder()
     private val book get()=Notebook(folder.root.toPath().resolve("notes.json"))
     private val drafts get()=DraftFileStore(folder.root.toPath().resolve("editor-draft.json"))
+    @Test fun saveAcceptanceKeepsOneExactDraftAndUsesLatestNativeText(){
+        val blank=Draft(null,"","")
+        assertEquals(DraftSaveDecision.EMPTY,draftSaveDecision(blank,false))
+        val accepted=acceptDraftSave(blank,null,"finish-editor-media",false)!!
+        assertFalse(accepted.asDraft)
+        assertNull(acceptDraftSave(blank,accepted,null,false))
+        assertNull(acceptDraftSave(blank,null,"save-note",false))
+        assertTrue(accepted.belongsTo(blank.copy(title="Native title",body="Final IME text")))
+        val complete=blank.copy(title="Native title",body="Final IME text")
+        assertEquals(DraftSaveDecision.COMMIT,draftSaveDecision(complete,false))
+        assertFalse(accepted.belongsTo(Draft(null,"Other note","")))
+        assertFalse(accepted.belongsTo(null))
+        val blankTask=Draft(null,"","- [ ] ",checklist=true)
+        assertEquals(DraftSaveDecision.EMPTY,draftSaveDecision(blankTask,false))
+        assertTrue(acceptDraftSave(blankTask,null,null,true)!!.asDraft)
+        val initial=book.snapshot()
+        drafts.writeExpected(null,complete)
+        val saved=book.commitDraft(initial,complete)
+        assertEquals("Final IME text",saved.notes.single().body)
+        assertEquals(saved,book.commitDraft(initial,complete))
+        assertEquals(1,book.snapshot().notes.size)
+        val persisted=saved.notes.single()
+        assertEquals(DraftSaveDecision.UNCHANGED,draftSaveDecision(Draft(persisted,persisted.title,persisted.body),false))
+    }
     @Test fun savedDraftIsNotNoteAndCommittedRetryIsIdempotent(){
         val book=book
         val original=book.snapshot()

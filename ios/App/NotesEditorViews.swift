@@ -1008,6 +1008,28 @@ private final class EditorViewBlockProjection:ObservableObject {
     private var current:Snapshot?
     private var currentRuns:[RichRun]?
     private var runProjection:[NSRange:[RichRun]]=[:]
+    private struct ContentKey{
+        let title:String,body:String,kind:NoteKind,version:Int?
+        let hasAttachments:Bool
+        let cover:NoteCoverImage?
+        func matches(_ other:ContentKey)->Bool{
+            kind==other.kind && version==other.version && hasAttachments==other.hasAttachments && cover==other.cover &&
+                title.utf8.elementsEqual(other.title.utf8) && body.utf8.elementsEqual(other.body.utf8)
+        }
+    }
+    private var contentKey:ContentKey?
+    private var contentValid=false
+    func validContent(_ draft:EditorDraft)->Bool{
+        let key=ContentKey(title:draft.title,body:draft.body,kind:draft.kind,version:draft.richVersion,
+                           hasAttachments:!draft.attachments.isEmpty,cover:draft.customCover)
+        if let contentKey,contentKey.matches(key){return contentValid}
+        // Use the canonical predicate, not an inferred UI duplicate. A
+        // valid private cover can require full PNG CRC validation, so the
+        // fixed header, helper and Save face share one exact immutable read.
+        let value=draft.validContent
+        contentKey=key;contentValid=value
+        return value
+    }
     func snapshot(_ draft:EditorDraft)->Snapshot{
         // String's canonical equality is insufficient for UTF-16 offsets:
         // compare exact bytes and include the rich legacy-escape version.
@@ -1067,6 +1089,8 @@ struct ReferenceNoteEditor: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var blockProjection=EditorViewBlockProjection()
     @State private var sheet:Sheet?
+    private enum PendingCommit:Equatable {case save,draft}
+    @State private var pendingCommit:PendingCommit?
     @State private var stagedArtwork:Int?
     @State private var stagedCustomCover:NoteCoverImage?
     @State private var coverPickerRequested=false
@@ -1134,7 +1158,12 @@ struct ReferenceNoteEditor: View {
     private var surface:Color {customColors?.background ?? (dark ? rgb(checklist ? 0x201f1e:0x202b25):rgb(0xfdf1dd))}
     private var backdrop:Color {((draft.themeIndex != nil || draft.paperColor != nil) ? customColors?.background:nil) ?? (checklist ? (dark ? rgb(0x111111):rgb(0xfbf5ed)) : (dark ? rgb(0x121b17):rgb(0xf9eed9)))}
     private var validURL:Bool{RichTextCore.canonicalValue(key:"link",value:linkText) != nil}
-    private var valid:Bool {draft.validContent && !mediaBusy && !saving}
+    private var hasSavableContent:Bool {blockProjection.validContent(draft)}
+    private var valid:Bool {hasSavableContent && !mediaBusy && !saving}
+    private var commitInProgress:Bool {saving || pendingCommit != nil}
+    private var saveRequirement:String {
+        checklist ? "Add a title, task, text, attachment or your own cover.":"Add a title, text, attachment or your own cover."
+    }
     private var folderName:String{folders.first{$0.id==draft.folderId}?.name ?? "Inbox"}
     private var date:String{draft.updatedAt.formatted(date:.abbreviated,time:.shortened)}
     private var scaleText:CGFloat{min(2.3,max(0.85,typeScale))}
@@ -1170,17 +1199,20 @@ struct ReferenceNoteEditor: View {
     var body:some View {
         GeometryReader {g in
             let u=min(g.size.width,560)/934
+            let condensedCommands=commandOpen && g.size.height<300
             ZStack {
                 backdrop.ignoresSafeArea()
                 if !checklist && draft.themeIndex==nil && draft.paperColor==nil {editorScene(quietDesk:needsQuietDesk(height:g.size.height,unit:u))}
                 VStack(spacing:0) {
-                    Group{if checklist{checklistHeader(u)}else{noteHeader(u)}}
-                        .padding(.horizontal,checklist ? 53*u:61*u).padding(.top,10*u).frame(maxWidth:560)
-                    if !draft.validContent && !saving {
-                        Text("Add a title, text or attachment to save.").font(.caption2).foregroundStyle(tertiary)
-                            .frame(maxWidth:560,alignment:.trailing).padding(.horizontal,24).padding(.top,4)
-                            .accessibilityIdentifier("editor-save-requirement")
-                    }
+                    Group{if condensedCommands{compactCommandHeader(u)}else if checklist{checklistHeader(u)}else{noteHeader(u)}}
+                        .padding(.horizontal,checklist ? 53*u:61*u).padding(.top,10*u).frame(maxWidth:560).layoutPriority(2)
+                    // Cover, theme, and templates are real initial-entry
+                    // controls. Keep them outside the document scroll and
+                    // always above the native keyboard, not behind More.
+                    personalizationBar(u)
+                        .padding(.horizontal,checklist ? 53*u:61*u).padding(.top,3).frame(maxWidth:560).layoutPriority(2)
+                    saveStatusLine
+                        .padding(.horizontal,checklist ? 53*u:61*u).padding(.top,2).frame(maxWidth:560)
                     ScrollViewReader{proxy in
                     ScrollView {
                         VStack(alignment:.leading,spacing:21*u) {
@@ -1192,12 +1224,11 @@ struct ReferenceNoteEditor: View {
                                     .accessibilityIdentifier("editor-selected-cover")
                                     .accessibilityValue(draft.customCover != nil ? "Custom image":"Artwork "+String((draft.artworkIndex ?? 0)+1))
                             }
-                            if checklist {checklistMetadata(u);personalizationBar(u);checklistContent(u)}
+                            if checklist {checklistMetadata(u);checklistContent(u)}
                             else {
                                 noteMetadata(u)
-                                personalizationBar(u)
                                 divider(u)
-                                noteWriting(u,max(160,g.size.height-(commandOpen ? 640:410)*u))
+                                noteWriting(u,max(160,g.size.height-(commandOpen ? 640:410)*u)).id("note-body")
                             }
                             attachmentList(u)
                         }.padding(.horizontal,checklist ? 53*u:61*u).padding(.top,21*u)
@@ -1205,6 +1236,10 @@ struct ReferenceNoteEditor: View {
                     }.scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden)
                         .onChange(of:writingFocusRequest){_ in
                             if checklist{proxy.scrollTo(lastWritingField,anchor:.center)}
+                            else if lastWritingField=="note-body"{proxy.scrollTo("note-body",anchor:.top)}
+                        }
+                        .onChange(of:focusedBody){focused in
+                            if !checklist && focused{proxy.scrollTo("note-body",anchor:.top)}
                         }
                         .onChange(of:taskEntryReveal){_ in
                             if checklist{proxy.scrollTo("checklist-task-input",anchor:.bottom)}
@@ -1217,24 +1252,27 @@ struct ReferenceNoteEditor: View {
                             // FocusState target. Follow its actual trailing
                             // row after the keyboard changes the viewport.
                             if checklist && taskFocused{proxy.scrollTo("checklist-task-input",anchor:.bottom)}
+                            else if !checklist && focusedBody{proxy.scrollTo("note-body",anchor:.top)}
                         }
                     }
                     if commandOpen{
-                        commandPalette(u,height:min(322,max(166,g.size.height*0.45)),width:min(g.size.width,560))
+                        commandPalette(u,height:paletteViewportHeight(g.size.height,u),width:min(g.size.width,560),condensed:condensedCommands)
                             .padding(.horizontal,12).padding(.bottom,4)
                     }
+                    if !condensedCommands{
                     HStack(spacing:12*u){
                         writingControls(u)
                         Spacer(minLength:0)
-                        if !checklist {
+                        if !checklist && !commandOpen {
                             circle("tag",u,"Manage tags",id:"editor-tags"){endEditing();sheet = .tags}
                             circle(draft.favorite ? "star.fill":"star",u,draft.favorite ? "Remove favorite":"Favorite",id:"editor-favorite"){draft.favorite.toggle()}
                                 .foregroundColor(draft.favorite ? gold:ink).accessibilityAddTraits(draft.favorite ? .isSelected:[])
                             if !dynamicType.isAccessibilitySize{saveDraftButton(u)}
                         }
                     }.padding(.horizontal,33*u).padding(.bottom,12*u).frame(maxWidth:560)
-                    if !checklist && dynamicType.isAccessibilitySize {
+                    if !checklist && dynamicType.isAccessibilitySize && !commandOpen {
                         HStack{Spacer();saveDraftButton(u)}.padding(.horizontal,33*u).padding(.bottom,6*u).frame(maxWidth:560)
+                    }
                     }
                 }.foregroundStyle(ink)
             }
@@ -1323,6 +1361,14 @@ struct ReferenceNoteEditor: View {
         finishTaskEntry(refocus:false)
     }
     private func splitHeader(_ u:CGFloat)->Bool {dynamicType.isAccessibilitySize || u*934<340}
+    private func compactCommandHeader(_ u:CGFloat)->some View{
+        HStack(spacing:8){
+            circle("arrow.left",u,"Back",id:"editor-cancel"){endEditing();onCancel()}
+            Spacer(minLength:0)
+            saveButton(u,compact:true).layoutPriority(2)
+            moreMenu(u).layoutPriority(2)
+        }.padding(.horizontal,-12*u)
+    }
     private func noteHeader(_ u:CGFloat)->some View {
         VStack(spacing:4){
             HStack(spacing:14*u) {
@@ -1366,7 +1412,7 @@ struct ReferenceNoteEditor: View {
         } else if let action=dismissedOption {
             dismissedOption=nil
             DispatchQueue.main.async{
-                switch action {case .saveDraft:onSaveDraft();case .delete:onDelete();case .checklist:onFormat(.checklist)}
+                switch action {case .saveDraft:requestCommit(.draft);case .delete:onDelete();case .checklist:onFormat(.checklist)}
             }
         } else if let next=queuedSheet {
             queuedSheet=nil
@@ -1391,23 +1437,64 @@ struct ReferenceNoteEditor: View {
         stagedTemplate=nil;templateMessage="";confirmTemplate=false;templateExpanded=false
         showEditorSheet(.templates)
     }
-    private func appearancePill(_ glyph:String,_ title:String,id:String,action:@escaping()->Void)->some View{
+    private var coverSelectionLabel:String{
+        if draft.customCover != nil{return "Custom image"}
+        return draft.artworkIndex.flatMap{index in noteCovers.first{$0.index==index}?.title} ?? "Automatic"
+    }
+    private var themeSelectionLabel:String{
+        let name=draft.themeIndex.flatMap{index in noteThemes.first{$0.index==index}?.title} ?? "Original"
+        return draft.paperColor != nil || draft.penColor != nil ? name+" · custom":name
+    }
+    private func appearancePill(_ glyph:String,_ title:String,status:String?,id:String,selected:Bool,action:@escaping()->Void)->some View{
         Button(action:action){
-            HStack(spacing:6){Image(systemName:glyph).font(.system(size:15,weight:.medium)).foregroundStyle(gold)
-                Text(title).font(.subheadline).lineLimit(1).minimumScaleFactor(0.72)}
-                .frame(maxWidth:.infinity,minHeight:44).padding(.horizontal,7)
-                .background(Capsule().fill(surface.opacity(0.68)))
-                .overlay(Capsule().strokeBorder(gold.opacity(0.35),lineWidth:0.8))
-                .contentShape(Rectangle())
+            VStack(spacing:3){
+                HStack(spacing:5){
+                    Image(systemName:glyph).font(.system(size:15,weight:.medium)).foregroundStyle(gold)
+                    Text(title).font(.system(.subheadline,design:.serif).weight(.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.68)
+                }
+                if let status{
+                    Text(status).font(.caption2).foregroundStyle(tertiary).lineLimit(1).minimumScaleFactor(0.75)
+                }
+            }.frame(maxWidth:.infinity,minHeight:36).padding(.horizontal,5).padding(.vertical,2)
+                .background(RoundedRectangle(cornerRadius:12).fill(surface.opacity(0.84)))
+                .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(gold.opacity(selected ? 0.72:0.30),lineWidth:selected ? 1:0.7))
+                .frame(minHeight:44).contentShape(Rectangle())
         }.buttonStyle(EditorPressStyle()).accessibilityIdentifier(id).accessibilityLabel(title)
+            .accessibilityValue(status ?? "").accessibilityHint("Open "+title+" choices")
     }
     private func personalizationBar(_ u:CGFloat)->some View{
-        let columns=Array(repeating:GridItem(.flexible(),spacing:6),count:dynamicType.isAccessibilitySize ? 1:3)
-        return LazyVGrid(columns:columns,spacing:6){
-            appearancePill("photo.on.rectangle","Cover",id:"editor-direct-cover",action:openArtwork)
-            appearancePill("paintpalette","Theme",id:"editor-direct-theme",action:openTheme)
-            appearancePill("doc.on.doc","Templates",id:"editor-direct-templates",action:openTemplates)
-        }.padding(.horizontal,checklist ? 0:20*u).disabled(mediaBusy || saving)
+        HStack(spacing:7){
+            appearancePill("photo.on.rectangle","Cover",status:coverSelectionLabel,id:"editor-direct-cover",selected:draft.customCover != nil || draft.artworkIndex != nil,action:openArtwork)
+            appearancePill("paintpalette","Theme",status:themeSelectionLabel,id:"editor-direct-theme",selected:draft.themeIndex != nil || draft.paperColor != nil || draft.penColor != nil,action:openTheme)
+            appearancePill("doc.on.doc","Templates",status:"Choose a layout",id:"editor-direct-templates",selected:false,action:openTemplates)
+        }.disabled(mediaBusy || commitInProgress)
+    }
+    private var saveStatusLine:some View{
+        Group{
+            if commitInProgress{
+                Label(pendingCommit == .draft ? "Saving draft…" : "Saving…",systemImage:"clock")
+                    .accessibilityIdentifier("editor-save-progress")
+            }else if mediaBusy{
+                Label(recording ? "Stop recording before saving.":"Finish the media operation before saving.",systemImage:"exclamationmark.circle")
+                    .accessibilityIdentifier("editor-save-media")
+            }else if !hasSavableContent{
+                Label(saveRequirement,systemImage:"info.circle")
+                    .accessibilityIdentifier("editor-save-requirement")
+            }
+        }.font(.caption2).foregroundStyle(tertiary).frame(maxWidth:.infinity,alignment:.leading)
+            .fixedSize(horizontal:false,vertical:true)
+    }
+    private func paletteViewportHeight(_ height:CGFloat,_ u:CGFloat)->CGFloat{
+        // Keep a usable writing viewport where geometry allows. On very
+        // compact keyboards the palette retains its own scrolling region
+        // and may shrink, but does not swallow the fixed appearance/header.
+        let condensed=commandOpen && height<300
+        let header:CGFloat=condensed ? 46:splitHeader(u) ? 92:46
+        let bottom:CGFloat=condensed ? 0:dynamicType.isAccessibilitySize && !checklist && !commandOpen ? 90:46
+        let status:CGFloat=commitInProgress || mediaBusy || !hasSavableContent ? 30:0
+        let available=height-header-bottom-44-status-(condensed ? 38:58)
+        return max(condensed ? 100:140,min(condensed ? 180:300,min(height*(condensed ? 0.58:0.48),available)))
     }
     private func moreMenu(_ u:CGFloat)->some View {
         circle("ellipsis",u,"More options",id:"editor-more"){showEditorSheet(.options)}
@@ -1441,7 +1528,7 @@ struct ReferenceNoteEditor: View {
                     optionRow("photo.on.rectangle","Note artwork","Choose a cover or import your own image.",id:"editor-cover-picker",action:openArtwork)
                     optionRow("paintpalette","Note theme","Choose a theme, custom paper and pen.",id:"editor-theme-picker",action:openTheme)
                     optionRow("doc.on.doc","Templates","Start from editable writing or checklist blocks.",id:"editor-template-picker",action:openTemplates)
-                    optionRow("doc","Save Draft","Keep your private unpublished changes.",id:"editor-option-save-draft"){dismissedOption = .saveDraft;sheet=nil}.disabled(mediaBusy || saving)
+                    optionRow("doc","Save Draft","Keep your private unpublished changes.",id:"editor-option-save-draft"){dismissedOption = .saveDraft;sheet=nil}.disabled(commitInProgress)
                     optionRow(draft.pinned ? "pin.slash":"pin",draft.pinned ? "Unpin":"Pin","Manage pinned notes.",id:"editor-option-pin"){draft.pinned.toggle();sheet=nil}
                     optionRow(draft.favorite ? "star.slash":"star",draft.favorite ? "Remove favorite":"Favorite","Manage favorite notes.",id:"editor-option-favorite"){draft.favorite.toggle();sheet=nil}
                     optionRow("tag","Tags","Organize this note.",id:"editor-option-tags"){showEditorSheet(.tags)}
@@ -1702,7 +1789,7 @@ struct ReferenceNoteEditor: View {
             .background(dark ? Color.white.opacity(selected ? 0.10:0.035):Color.white.opacity(selected ? 0.72:0.48),in:RoundedRectangle(cornerRadius:9))
             .overlay(RoundedRectangle(cornerRadius:9).stroke(gold.opacity(selected ? 0.75:0.15),lineWidth:selected ? 1:0.6))
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(checklist && unsupportedSelection && (cmd.key != nil || cmd.id=="format-link"))
+        }.buttonStyle(EditorPressStyle()).disabled(checklist && unsupportedSelection && (cmd.key != nil || cmd.id=="format-link"))
         .accessibilityIdentifier(cmd.id).accessibilityLabel(cmd.title).accessibilityAddTraits(selected ? .isSelected:[])
     }
     private func commandIsSelected(_ command:WritingCommand,values:[String:String],link:String?)->Bool{
@@ -1710,7 +1797,39 @@ struct ReferenceNoteEditor: View {
         guard let key=command.key,let value=command.value,!value.isEmpty else{return false}
         return values[key]==value
     }
-    private func commandPalette(_ u:CGFloat,height h:CGFloat,width:CGFloat)->some View{
+    private func commandCategoryIcon(_ category:String)->String{
+        switch category{
+        case "All":return "square.grid.2x2"
+        case "Basic blocks":return "list.bullet.rectangle"
+        case "Text styles":return "textformat"
+        case "Paragraph layout":return "text.alignleft"
+        case "Typefaces":return "textformat.abc"
+        case "Text size":return "textformat.size"
+        case "Text color":return "paintpalette"
+        case "Highlights":return "highlighter"
+        case "Media":return "paperclip"
+        case "Personalize":return "slider.horizontal.3"
+        case "History":return "clock.arrow.circlepath"
+        default:return "square.grid.2x2"
+        }
+    }
+    private func commandCategoryChips(_ categories:[String])->some View{
+        ScrollView(.horizontal,showsIndicators:false){
+            HStack(spacing:6){
+                ForEach(categories,id:\.self){category in
+                    Button{commandCategory=category}label:{
+                        Label(category,systemImage:commandCategoryIcon(category))
+                            .font(.caption.weight(commandCategory==category ? .semibold:.regular)).lineLimit(1)
+                            .padding(.horizontal,11).padding(.vertical,6)
+                            .background(Capsule().fill(gold.opacity(commandCategory==category ? 0.22:0.055)))
+                            .frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(EditorPressStyle()).accessibilityIdentifier("editor-command-category-"+category.lowercased().replacingOccurrences(of:" ",with:"-"))
+                        .accessibilityAddTraits(commandCategory==category ? .isSelected:[])
+                }
+            }
+        }
+    }
+    private func commandPalette(_ u:CGFloat,height h:CGFloat,width:CGFloat,condensed:Bool=false)->some View{
         let link=currentLink()
         let available=availableCommands(link:link)
         let sections=paletteSections(available)
@@ -1722,28 +1841,24 @@ struct ReferenceNoteEditor: View {
                 Image(systemName:"magnifyingglass").foregroundStyle(gold)
                 TextField("Search blocks and formatting",text:$commandQuery).id(commandSession).font(.body).focused($commandFocused).accessibilityIdentifier("editor-command-search")
                     .onChange(of:commandQuery){value in if !value.isEmpty{commandCategory="All"}}
-                Button{closeCommands()}label:{Image(systemName:"xmark.circle").font(.system(size:20)).frame(width:44,height:44)}.buttonStyle(.plain).accessibilityLabel("Close commands")
-            }.padding(.leading,12).background(dark ? Color.white.opacity(0.045):Color.white.opacity(0.45),in:RoundedRectangle(cornerRadius:11))
-            if commandQuery.isEmpty{
-                ScrollView(.horizontal,showsIndicators:false){
-                    HStack(spacing:6){
-                        ForEach(categoryOptions,id:\.self){category in
-                            Button{commandCategory=category}label:{
-                                Text(category).font(.caption.weight(commandCategory==category ? .semibold:.regular)).lineLimit(1)
-                                    .padding(.horizontal,11).padding(.vertical,6)
-                                    .background(Capsule().fill(gold.opacity(commandCategory==category ? 0.22:0.055)))
-                                    .frame(minHeight:38).contentShape(Rectangle())
-                            }.buttonStyle(.plain).accessibilityIdentifier("editor-command-category-"+category.lowercased().replacingOccurrences(of:" ",with:"-"))
-                                .accessibilityAddTraits(commandCategory==category ? .isSelected:[])
-                        }
-                    }
+                if condensed{
+                    Button{
+                        commandFocused=false
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+                    }label:{Image(systemName:"keyboard.chevron.compact.down").font(.system(size:19)).frame(width:44,height:44)}
+                        .buttonStyle(EditorPressStyle()).accessibilityLabel("Hide keyboard").accessibilityIdentifier("editor-command-hide-keyboard")
                 }
-            }
+                Button{closeCommands()}label:{Image(systemName:"xmark.circle").font(.system(size:20)).frame(width:44,height:44)}
+                    .buttonStyle(EditorPressStyle()).accessibilityLabel("Close commands")
+                    .accessibilityIdentifier(condensed ? "editor-commands":"editor-command-close")
+            }.padding(.leading,12).background(dark ? Color.white.opacity(0.045):Color.white.opacity(0.45),in:RoundedRectangle(cornerRadius:11))
+            if commandQuery.isEmpty && h>=170{commandCategoryChips(categoryOptions)}
             if sections.isEmpty{Text("No matching commands").font(.footnote).foregroundStyle(tertiary).padding(12)}
             else{
                 ScrollViewReader{proxy in
                     ScrollView{
                         LazyVStack(alignment:.leading,spacing:12){
+                            if commandQuery.isEmpty && h<170{commandCategoryChips(categoryOptions)}
                             ForEach(sections){section in
                                 VStack(alignment:.leading,spacing:6){
                                     Text(section.id).font(.caption.weight(.semibold)).foregroundStyle(tertiary).accessibilityAddTraits(.isHeader)
@@ -1900,8 +2015,21 @@ struct ReferenceNoteEditor: View {
             }
         }.padding(.horizontal,5*u).padding(.top,15*u)
     }
+    private func requestCommit(_ action:PendingCommit){
+        guard !commitInProgress else{return}
+        pendingCommit=action
+        endEditing()
+        // One main-loop turn allows UIKit's final text/selection delegate
+        // updates to settle before the existing durable host transaction.
+        // The host owns validation, real pending I/O, and success/failure.
+        DispatchQueue.main.async{
+            guard pendingCommit==action else{return}
+            if action == .save {onSave()} else {onSaveDraft()}
+            pendingCommit=nil
+        }
+    }
     private func saveDraftButton(_ u:CGFloat)->some View{
-        Button{endEditing();onSaveDraft()}label:{
+        Button{requestCommit(.draft)}label:{
             HStack(spacing:6){
                 Image(systemName:"doc").font(.system(size:15,weight:.medium)).foregroundStyle(gold)
                 txt("Save Draft",26,u,bold:true).lineLimit(1).minimumScaleFactor(0.70)
@@ -1909,26 +2037,41 @@ struct ReferenceNoteEditor: View {
                 .background(Capsule().fill(surface.opacity(0.78)))
                 .overlay(Capsule().strokeBorder(gold.opacity(0.45),lineWidth:0.8))
                 .frame(minHeight:44).contentShape(Rectangle())
-        }.buttonStyle(EditorPressStyle()).disabled(mediaBusy || saving).accessibilityIdentifier("editor-save-draft")
+        }.buttonStyle(EditorPressStyle()).disabled(commitInProgress).accessibilityIdentifier("editor-save-draft")
+            .accessibilityHint(mediaBusy ? "Finish the media operation first":"Save private draft")
+    }
+    private func saveFace(_ active:Bool)->some View{
+        // Real native short/wide capsule, not the old tall ornamental
+        // atlas crop. Match Grapsee's olive and warm gold surfaces.
+        let defaultTop=dark ? rgb(0x706034):rgb(0x6C7538)
+        let defaultBottom=dark ? rgb(0x4B4224):rgb(0x515924)
+        let outline=dark ? rgb(0xC4A669):rgb(0xAB9149)
+        return Group{
+            if active{
+                if let colors=customColors{Capsule().fill(colors.accent)}
+                else{Capsule().fill(LinearGradient(colors:[defaultTop,defaultBottom],startPoint:.top,endPoint:.bottom))}
+            }else{Capsule().fill(surface.opacity(0.88))}
+        }.overlay(Capsule().strokeBorder(active ? (customColors?.accent ?? outline):gold.opacity(0.45),lineWidth:1.2))
+            .overlay(Capsule().inset(by:2).strokeBorder(active ? Color.white.opacity(dark ? 0.13:0.24):Color.clear,lineWidth:0.6))
+            .shadow(color:active ? Color.black.opacity(dark ? 0.2:0.11):.clear,radius:2,y:1)
     }
     private func saveButton(_ u:CGFloat,compact:Bool=false)->some View {
+        let busy=commitInProgress
+        let active=valid || busy
         let activeInk:Color = customColors.map{NotesPersonalizationUI.contrast(.white,$0.accent)>=NotesPersonalizationUI.contrast(.black,$0.accent) ? .white:.black} ?? (dark ? rgb(0xffedce):.white)
-        // Reference request: broad, shorter capsule. Keep the independent
-        // 44-point native hit target outside its actual visible material.
-        let visualWidth=max(dynamicType.isAccessibilitySize ? 180:78,210*u)
-        let visualHeight=max(dynamicType.isAccessibilitySize ? 44:28,76*u)
-        return Button{endEditing();onSave()}label:{
+        let visualWidth=max(dynamicType.isAccessibilitySize ? 180:84,216*u)
+        let visualHeight=max(dynamicType.isAccessibilitySize ? 44:29,74*u)
+        return Button{requestCommit(.save)}label:{
             HStack(spacing:8*u){
-                if saving {ProgressView().tint(activeInk).controlSize(.small)}
-                else {icon("checkmark",u,32)}
-                txt(saving ? "Saving":"Save",32,u,bold:true).lineLimit(1).minimumScaleFactor(0.72)
-            }
-                .padding(.horizontal,8).frame(width:visualWidth,height:visualHeight)
-                .foregroundColor(valid || saving ? activeInk:tertiary)
-                .background {if valid || saving {plate(.save,true)} else {Capsule().fill(surface).overlay(Capsule().stroke(tertiary.opacity(0.35),lineWidth:0.8))}}
+                if busy {ProgressView().tint(activeInk).controlSize(.small)}
+                else {icon(mediaBusy ? "clock":hasSavableContent ? "checkmark":"exclamationmark.circle",u,32)}
+                txt(busy ? "Saving":"Save",32,u,bold:true).lineLimit(1).minimumScaleFactor(0.72)
+            }.padding(.horizontal,8).frame(width:visualWidth,height:visualHeight)
+                .foregroundColor(active ? activeInk:ink).background(saveFace(active))
                 .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-        }.buttonStyle(EditorPressStyle()).disabled(mediaBusy || saving).accessibilityIdentifier("editor-save")
-            .accessibilityHint(saving ? "Saving your note":mediaBusy ? "Finish the current media operation first":valid ? "Save your note":"Add a title, text or attachment to save")
+        }.buttonStyle(EditorPressStyle()).disabled(busy).accessibilityIdentifier("editor-save")
+            .accessibilityLabel(busy ? "Saving note":"Save")
+            .accessibilityHint(busy ? "Saving your note":mediaBusy ? "Finish the current media operation first":valid ? "Save your note":saveRequirement)
     }
     private func proseIdentifier(_ id:Int,in blocks:[EditorBlock])->String{
         blocks.first(where:{$0.checked==nil})?.id==id ? "checklist-intro":"checklist-prose-"+String(id)
@@ -2379,10 +2522,13 @@ struct ReferenceNoteEditor: View {
     private func applyStagedTemplate(_ confirmed:Bool){
         guard let template=stagedTemplate else{return}
         var copy=draft
+        if !confirmed && draft.hasWrittenContent{
+            confirmTemplate=true;return
+        }
         if copy.applyTemplate(template,replaceConfirmed:confirmed){
             draft=copy;confirmTemplate=false;sheet=nil
         } else if !confirmed {
-            confirmTemplate=true
+            templateMessage="This template could not be applied. Your note is unchanged."
         } else {
             confirmTemplate=false;templateMessage="This template could not be applied. Your note is unchanged."
         }

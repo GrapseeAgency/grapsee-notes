@@ -97,3 +97,9 @@ internal fun enqueueSearchHistory(queue:List<SearchHistoryWrite>,write:SearchHis
         if(last?.query.equals(write.query,true))queue else queue+write
     }
 }
+
+/** An accepted row Edit belongs to the exact visible route at tap time. */
+internal data class PendingNoteEdit(val noteId:String,val base:NotesDestination,val stack:List<ExpandedDestination>){
+    fun matches(currentBase:NotesDestination,currentStack:List<ExpandedDestination>)=
+        base==currentBase&&stack==currentStack
+}

@@ -207,6 +207,7 @@ struct NotesHome: View {
     let notes: [Note]
     let newNote: () -> Void
     let checklist: () -> Void
+    let scan: () -> Void
     let open: (Note) -> Void
     let search: () -> Void
     let viewAll: () -> Void
@@ -226,7 +227,8 @@ struct NotesHome: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1.0
     @State private var recentVisibleStack = 0
-    @SceneStorage("notes.home.showAllRecent") private var recentExpanded=false
+    // New preference meaning: every real recent note is visible by default.
+    @SceneStorage("notes.home.recentCompact.v2") private var recentCompact=false
 
     private var palette: NotesPalette { NotesPalette(dark: scheme == .dark) }
 
@@ -365,7 +367,7 @@ struct NotesHome: View {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     newCard(scale)
                     composerAction("checkmark.square", "Checklist", scale, action:checklist)
-                    composerAction("viewfinder", "Scan", scale)
+                    composerAction("viewfinder", "Scan", scale, action:scan)
                     composerAction("signature", "Draw", scale)
                 }
             } else {
@@ -373,7 +375,7 @@ struct NotesHome: View {
                     newCard(scale)
                         .frame(width: (palette.dark ? 216 : 226) * scale)
                     composerAction("checkmark.square", "Checklist", scale, action:checklist)
-                    composerAction("viewfinder", "Scan", scale)
+                    composerAction("viewfinder", "Scan", scale, action:scan)
                     composerAction("signature", "Draw", scale)
                 }
             }
@@ -505,7 +507,7 @@ struct NotesHome: View {
         }
         .disabled(action == nil)
         .accessibilityLabel(action == nil ? label + ", unavailable" : label)
-        .accessibilityHint(action == nil ? "Not available in this version" : "Create a checklist note")
+        .accessibilityHint(action == nil ? "Not available in this version" : label=="Scan" ? "Create a note and open the document scanner" : "Create a checklist note")
         .accessibilityIdentifier("home-"+label.lowercased())
     }
 
@@ -546,7 +548,7 @@ struct NotesHome: View {
     @ViewBuilder private func recentRows(_ scale: CGFloat,homeReader:ScrollViewProxy) -> some View {
         let recent=Array(notes.prefix(8))
         if recent.count<=3{recentPage(recent,offset:0,scale:scale)}
-        else if recentExpanded{
+        else if !recentCompact{
             VStack(spacing:6*scale){
                 HStack{
                     Text("All \(recent.count) recent notes")
@@ -568,7 +570,7 @@ struct NotesHome: View {
 
     private func changeRecentMode(_ expanded:Bool,reader:ScrollViewProxy){
         recentVisibleStack=0
-        recentExpanded=expanded
+        recentCompact = !expanded
         // The same Home vertical viewport brings the section start back
         // into view even when the user collapses from the eighth real card.
         DispatchQueue.main.async{
@@ -582,14 +584,14 @@ struct NotesHome: View {
         Button(action:action){
             HStack(spacing:5){
                 Image(systemName:expanded ? "arrow.left.and.right":"list.bullet").font(.system(size:15,weight:.medium))
-                Text(expanded ? "Collapse":"Show all \(count) notes").font(.system(size:13,weight:.medium))
+                Text(expanded ? "Swipe view":"Show all \(count) notes").font(.system(size:13,weight:.medium))
                     .fixedSize(horizontal:false,vertical:true)
             }.foregroundStyle(palette.title)
                 .padding(.horizontal,9).padding(.vertical,5)
                 .background(Capsule().fill(palette.surface.opacity(0.88)))
                 .overlay(Capsule().stroke(palette.outline,lineWidth:0.8))
                 .frame(minHeight:44).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(expanded ? "Collapse to swipe view":"Show all \(count) notes").accessibilityIdentifier(id)
+        }.buttonStyle(.plain).accessibilityLabel(expanded ? "Switch to horizontal swipe view":"Show all \(count) notes").accessibilityIdentifier(id)
     }
 
     // Actual continuous scrolling and next-card peek. No page-snap or

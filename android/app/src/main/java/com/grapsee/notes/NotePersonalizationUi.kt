@@ -11,6 +11,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -63,6 +65,7 @@ import kotlin.math.roundToInt
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -384,6 +387,7 @@ internal fun templateArtworkGlyph(id:String):TemplateArtworkGlyph=when(id){
 }
 @Composable private fun PersonalizationFrame(
     title:String,tag:String,colors:NoteWritingColors,onCancel:()->Unit,
+    listState:LazyListState=rememberLazyListState(),
     footer:@Composable ()->Unit,content:androidx.compose.foundation.lazy.LazyListScope.(Int)->Unit
 ){
     Dialog(onDismissRequest=onCancel,properties=DialogProperties(usePlatformDefaultWidth=false)){
@@ -405,7 +409,7 @@ internal fun templateArtworkGlyph(id:String):TemplateArtworkGlyph=when(id){
                     Text(title,Modifier.weight(1f),color=colors.ink,fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,fontSize=22.sp)
                     SecondaryChoice("Close",tag+"-close",ExpandedGlyph.Close,colors,iconOnly=shortHeader,action=onCancel)
                 }
-                LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("note-choice-list"),verticalArrangement=Arrangement.spacedBy(8.dp),
+                LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("note-choice-list"),state=listState,verticalArrangement=Arrangement.spacedBy(8.dp),
                     contentPadding=PaddingValues(vertical=6.dp)){content(count)}
                 if(stackedFooter){
                     Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(3.dp)){footer()}
@@ -445,6 +449,32 @@ internal fun templateArtworkGlyph(id:String):TemplateArtworkGlyph=when(id){
             ExpandedIcon(glyph,tint,Modifier.size(18.dp).testTag("chooser-action-icon-"+tag))
             if(!iconOnly){Spacer(Modifier.width(6.dp));Text(label,color=tint,fontSize=14.sp,fontWeight=FontWeight.Medium)}
         }
+    }
+}
+/** Visible, equal-sized actual mode/shortcut tile, with a real glyph and
+ * readable label rather than a tiny icon-only control. No nested click target. */
+@Composable private fun ChooserModeTile(
+    title:String,subtitle:String,glyph:ExpandedGlyph,tag:String,colors:NoteWritingColors,
+    modifier:Modifier=Modifier,active:Boolean=false,enabled:Boolean=true,loading:Boolean=false,
+    swatch:Color?=null,onClick:()->Unit,
+){
+    val shape=RoundedCornerShape(15.dp)
+    Column(modifier.heightIn(min=82.dp).clip(shape)
+        .background(if(active)lerp(colors.background,colors.accent,.09f)else colors.background)
+        .border(if(active)2.dp else 1.dp,if(active)colors.accent else colors.edge,shape)
+        .clickable(enabled=enabled,role=Role.Button,onClick=onClick)
+        .testTag(tag).then(if(tag=="editor-art-auto"||tag=="editor-custom-cover-import")Modifier.semantics{selected=active}else Modifier).padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(swatch?:colors.panel)
+                .border(.8.dp,colors.edge,RoundedCornerShape(10.dp)),contentAlignment=Alignment.Center){
+                ExpandedIcon(glyph,swatch?.let(::readableNoteInk)?:colors.accent,Modifier.size(25.dp).testTag("chooser-mode-icon-"+tag))
+            }
+            Spacer(Modifier.weight(1f))
+            if(loading)CircularProgressIndicator(Modifier.size(20.dp),color=colors.accent,strokeWidth=2.dp)
+            else ChooserIcon(if(active)ExpandedGlyph.Check else ExpandedGlyph.Arrow,colors,Modifier.size(18.dp))
+        }
+        Text(title,color=colors.ink,fontFamily=FontFamily.Serif,fontSize=15.sp,fontWeight=FontWeight.SemiBold)
+        Text(subtitle,color=colors.muted,fontSize=11.sp,lineHeight=14.sp)
     }
 }
 @Composable private fun SectionLabel(title:String,colors:NoteWritingColors,glyph:ExpandedGlyph=ExpandedGlyph.Note){
@@ -511,70 +541,96 @@ internal fun shouldStageImportedCover(handledRevision:Long,revision:Long,hasCand
             if(!onApply(index,stagedCustom))applyFailed=true
         }
     }){columns->
-        item{
+        item(key="cover-preview"){
             val selected=catalog.covers.firstOrNull{mode==NoteCoverChoiceMode.Preset&&it.index==chosen}
             val custom=stagedCustom
-            Column(Modifier.fillMaxWidth().clip(noteChooserShape).background(colors.background).border(1.dp,colors.edge,noteChooserShape).padding(10.dp).testTag("editor-cover-preview")){
-                if(custom!=null){
-                    Box(Modifier.fillMaxWidth().height(132.dp).clip(RoundedCornerShape(12.dp)).testTag("editor-custom-cover-preview")){
+            val title=if(custom!=null)"Your photo" else if(missingCustom)"Choose your image again" else if(missingPreset)"Choose cover again" else selected?.title?:"Automatic cover"
+            val description=if(custom!=null)"Ready to apply to this note." else if(missingCustom)"Import the missing photo again, or select another cover." else if(missingPreset)"Select another artwork." else selected?.meaning?:"Use the app's original cover choices."
+            Column(Modifier.fillMaxWidth().clip(noteChooserShape)
+                .background(Brush.horizontalGradient(listOf(colors.background,lerp(colors.background,colors.panel,.55f))))
+                .border(1.dp,colors.edge,noteChooserShape).padding(10.dp).testTag("editor-cover-preview")){
+                val art:@Composable (Modifier)->Unit={mod->
+                    if(custom!=null)Box(mod.clip(RoundedCornerShape(10.dp)).testTag("editor-custom-cover-preview")){
                         customPreview(custom,Modifier.fillMaxSize())
+                    }else if(selected!=null)NoteCoverImage(selected.index,dark,mod.clip(RoundedCornerShape(10.dp)),selected.title,actualTag="editor-selected-cover")
+                    else Box(mod.clip(RoundedCornerShape(10.dp)).background(colors.panel).border(.7.dp,colors.edge,RoundedCornerShape(10.dp)),contentAlignment=Alignment.Center){
+                        ChooserIcon(if(missingCustom||missingPreset)ExpandedGlyph.ImageOff else ExpandedGlyph.Bloom,colors,Modifier.size(32.dp))
                     }
-                }else if(selected!=null)NoteCoverImage(selected.index,dark,Modifier.fillMaxWidth().height(132.dp).clip(RoundedCornerShape(12.dp)),selected.title,actualTag="editor-selected-cover")
-                Row(Modifier.fillMaxWidth().padding(top=5.dp),verticalAlignment=Alignment.CenterVertically){
-                    ChooserIcon(ExpandedGlyph.ImageIcon,colors,Modifier.size(20.dp));Spacer(Modifier.width(7.dp))
-                    Text(if(custom!=null)"Custom cover preview" else if(missingCustom)"Choose your image again" else if(missingPreset)"Choose a cover again" else selected?.title?:"Automatic cover",color=colors.ink,fontWeight=FontWeight.Bold,fontFamily=FontFamily.Serif,fontSize=17.sp)
                 }
-                Text(if(custom!=null)"Your image is ready. Tap Use cover to apply it to this note." else if(missingCustom)"The staged photo is no longer available. Import it again or select an illustrated cover." else if(missingPreset)"This artwork selection is no longer available. Choose another cover." else selected?.meaning?:"Keep an automatic cover chosen by Grapsee Notes.",color=colors.muted,fontSize=13.sp)
+                val words:@Composable ()->Unit={
+                    Text(if(missingCustom||missingPreset)"SELECT AGAIN" else "CURRENT SELECTION",color=colors.accent,fontSize=10.sp,fontWeight=FontWeight.SemiBold)
+                    Text(title,color=colors.ink,fontFamily=FontFamily.Serif,fontSize=17.sp,fontWeight=FontWeight.Bold)
+                    Text(description,color=colors.muted,fontSize=12.sp,lineHeight=16.sp)
+                    if(selected!=null)Text("Illustration "+(selected.index+1)+" of "+catalog.covers.size,color=colors.accent,fontSize=11.sp,modifier=Modifier.padding(top=2.dp))
+                }
+                if(columns==2||custom==null&&selected==null){
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        if(custom==null&&selected==null)art(Modifier.size(64.dp))
+                        else art(Modifier.width(118.dp).aspectRatio(768f/450f))
+                        Spacer(Modifier.width(12.dp));Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){words()}
+                    }
+                }else{
+                    Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){
+                        art(Modifier.widthIn(max=190.dp).fillMaxWidth().aspectRatio(768f/450f))
+                    }
+                    Spacer(Modifier.height(7.dp));words()
+                }
                 if(applyFailed)Text("This cover could not be applied. Your note is unchanged.",color=colors.ink,fontSize=13.sp,modifier=Modifier.padding(top=5.dp))
             }
         }
-        item{
-            Column(verticalArrangement=Arrangement.spacedBy(5.dp)){
-                Row(Modifier.fillMaxWidth().heightIn(min=56.dp).clip(noteChooserShape).background(colors.background)
-                    .border(1.dp,colors.accent,noteChooserShape)
-                    .clickable(enabled=!importBusy,role=Role.Button,onClick=onPickCustom)
-                    .testTag("editor-custom-cover-import").padding(10.dp),verticalAlignment=Alignment.CenterVertically){
-                    Box(Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(colors.panel),contentAlignment=Alignment.Center){
-                        ChooserIcon(ExpandedGlyph.ImageIcon,colors,Modifier.size(26.dp))
-                    }
-                    Spacer(Modifier.width(9.dp))
-                    Column(Modifier.weight(1f)){
-                        Text(if(importBusy)"Preparing your image…" else if(stagedCustom!=null)"Replace custom image" else "Import your own image",color=colors.ink,fontWeight=FontWeight.SemiBold,fontSize=15.sp)
-                        Text("Choose a picture, preview it, then apply.",color=colors.muted,fontSize=12.sp)
-                    }
-                    if(importBusy)CircularProgressIndicator(Modifier.size(22.dp),color=colors.accent,strokeWidth=2.dp)
-                    else ChooserIcon(ExpandedGlyph.Add,colors,Modifier.size(23.dp))
+        item(key="cover-modes"){
+            val customChoice:@Composable (Modifier)->Unit={mod->
+                ChooserModeTile(
+                    if(importBusy)"Preparing image…" else if(stagedCustom!=null)"Replace your photo" else "Choose your photo",
+                    if(importBusy)"Please wait" else "Import a picture",
+                    ExpandedGlyph.ImageIcon,"editor-custom-cover-import",colors,mod,
+                    active=stagedCustom!=null,enabled=!importBusy,loading=importBusy,onClick=onPickCustom)
+            }
+            val autoChoice:@Composable (Modifier)->Unit={mod->
+                ChooserModeTile("Automatic","Let Grapsee choose",ExpandedGlyph.Bloom,"editor-art-auto",colors,mod,
+                    active=mode==NoteCoverChoiceMode.Automatic,enabled=!importBusy){
+                    chosen=null;modeValue=NoteCoverChoiceMode.Automatic.ordinal;applyFailed=false
                 }
+            }
+            Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                if(columns==2)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    customChoice(Modifier.weight(1f));autoChoice(Modifier.weight(1f))
+                }else{customChoice(Modifier.fillMaxWidth());autoChoice(Modifier.fillMaxWidth())}
                 if(!importError.isNullOrBlank())Text(importError,color=colors.ink,fontSize=13.sp,modifier=Modifier.padding(horizontal=6.dp).testTag("editor-custom-cover-error"))
             }
         }
-        item{
-            val automatic=mode==NoteCoverChoiceMode.Automatic
-            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clip(noteChooserShape).background(colors.background)
-                .border(if(automatic)2.dp else 1.dp,if(automatic)colors.accent else colors.edge,noteChooserShape)
-                .clickable(enabled=!importBusy){chosen=null;modeValue=NoteCoverChoiceMode.Automatic.ordinal;applyFailed=false}
-                .testTag("editor-art-auto").semantics{selected=automatic}.padding(10.dp),
-                verticalAlignment=Alignment.CenterVertically){
-                ChooserIcon(ExpandedGlyph.Bloom,colors);Spacer(Modifier.width(9.dp))
-                Text("Automatic cover",color=colors.ink,modifier=Modifier.weight(1f))
-                if(automatic)ChooserIcon(ExpandedGlyph.Check,colors)
+        item(key="cover-gallery-heading"){
+            Row(Modifier.fillMaxWidth().padding(vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    SectionLabel(catalog.covers.size.toString()+" illustrated covers",colors,ExpandedGlyph.ImageIcon)
+                    Text("Tap an illustration to preview, then use cover.",color=colors.muted,fontSize=11.sp,modifier=Modifier.padding(top=3.dp))
+                }
+                Box(Modifier.clip(CircleShape).background(colors.background).border(.8.dp,colors.edge,CircleShape).padding(horizontal=9.dp,vertical=5.dp)){
+                    Text(catalog.covers.size.toString(),color=colors.accent,fontSize=12.sp,fontWeight=FontWeight.Bold)
+                }
             }
         }
-        item{SectionLabel("Choose one of 20 illustrated covers",colors,ExpandedGlyph.ImageIcon)}
-        items(catalog.covers.chunked(columns)){row->
+        items(catalog.covers.chunked(columns),key={row->"cover-row-"+row.first().index}){row->
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
                 for(cover in row){
                     val active=mode==NoteCoverChoiceMode.Preset&&chosen==cover.index
-                    Column(Modifier.weight(1f).clip(noteChooserShape).background(colors.background)
+                    Column(Modifier.weight(1f).clip(noteChooserShape)
+                        .background(if(active)lerp(colors.background,colors.accent,.08f)else colors.background)
                         .border(if(active)2.dp else .7.dp,if(active)colors.accent else colors.edge,noteChooserShape)
-                        .clickable(enabled=!importBusy){chosen=cover.index;modeValue=NoteCoverChoiceMode.Preset.ordinal;applyFailed=false}
-                        .testTag("editor-art-"+cover.index).semantics{selected=active;contentDescription=cover.title}.padding(6.dp)){
-                        NoteCoverImage(cover.index,dark,Modifier.fillMaxWidth().height(if(columns==2)88.dp else 125.dp).clip(RoundedCornerShape(10.dp)))
-                        Row(Modifier.fillMaxWidth().padding(top=4.dp),verticalAlignment=Alignment.CenterVertically){
-                            Text(cover.title,Modifier.weight(1f),color=colors.ink,fontSize=13.sp,fontWeight=FontWeight.SemiBold,maxLines=2)
-                            if(active)ChooserIcon(ExpandedGlyph.Check,colors,Modifier.size(17.dp))
+                        .clickable(enabled=!importBusy,role=Role.Button){chosen=cover.index;modeValue=NoteCoverChoiceMode.Preset.ordinal;applyFailed=false}
+                        .testTag("editor-art-"+cover.index).semantics{selected=active;contentDescription=cover.title+". "+cover.meaning}.padding(6.dp)){
+                        Box{
+                            NoteCoverImage(cover.index,dark,Modifier.fillMaxWidth().aspectRatio(768f/450f).clip(RoundedCornerShape(10.dp)))
+                            if(active)Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(24.dp).clip(CircleShape)
+                                .background(colors.background).border(1.dp,colors.accent,CircleShape),contentAlignment=Alignment.Center){
+                                ChooserIcon(ExpandedGlyph.Check,colors,Modifier.size(15.dp))
+                            }
                         }
-                        Text(cover.meaning,color=colors.muted,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        Row(Modifier.fillMaxWidth().padding(top=5.dp),verticalAlignment=Alignment.CenterVertically){
+                            Text(cover.title,Modifier.weight(1f),color=colors.ink,fontFamily=FontFamily.Serif,fontSize=14.sp,fontWeight=FontWeight.SemiBold,maxLines=2)
+                            if(!active)ChooserIcon(ExpandedGlyph.Arrow,colors,Modifier.size(16.dp))
+                        }
+                        Text(cover.meaning,color=colors.muted,fontSize=11.sp,lineHeight=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                     }
                 }
                 repeat(columns-row.size){Spacer(Modifier.weight(1f))}
@@ -674,6 +730,12 @@ internal fun noteRgbHex(red:Int,green:Int,blue:Int):String=
             colors=SliderDefaults.colors(thumbColor=colors.accent,activeTrackColor=colors.accent,inactiveTrackColor=colors.edge))
     }
 }
+/** Four actual content items before the grouped palette rows. Keep this
+ * navigation arithmetic shared with the native direct-control regression. */
+internal fun themeManualItemIndex(themeCount:Int,columns:Int):Int{
+    require(themeCount>=0&&columns in 1..2)
+    return 4+(themeCount+columns-1)/columns
+}
 @Composable internal fun NoteThemeChooser(catalog:NotePersonalizationCatalog,draft:Draft,dark:Boolean,colors:NoteWritingColors,onCancel:()->Unit,onApply:(Int?,String?,String?)->Boolean){
     var choice by rememberSaveable(draft.draftId){mutableStateOf(draft.themeIndex)}
     var paper by rememberSaveable(draft.draftId){mutableStateOf(draft.paperColor.orEmpty())}
@@ -683,70 +745,140 @@ internal fun noteRgbHex(red:Int,green:Int,blue:Int):String=
     val preview=remember(theme,dark,draft.checklist,paper,pen){noteWritingColors(theme,dark,draft.checklist,canonicalNoteColor(paper),canonicalNoteColor(pen))}
     val valid=(paper.isBlank()||canonicalNoteColor(paper)!=null)&&(pen.isBlank()||canonicalNoteColor(pen)!=null)
     fun select(index:Int?){choice=index;paper="";pen="";failed=false}
-    PersonalizationFrame("Personalize note","note-theme-chooser",colors,onCancel,footer={
+    val listState=rememberLazyListState()
+    val scope=rememberCoroutineScope()
+    PersonalizationFrame("Note theme","note-theme-chooser",colors,onCancel,listState=listState,footer={
         SecondaryChoice("Cancel","editor-theme-cancel",ExpandedGlyph.Close,colors,action=onCancel)
         PrimaryChoice("Apply theme","editor-theme-apply",colors,valid){failed=!onApply(choice,canonicalNoteColor(paper),canonicalNoteColor(pen))}
     }){columns->
-        item{
-            Column(Modifier.fillMaxWidth().clip(noteChooserShape).background(preview.background).border(1.dp,preview.edge,noteChooserShape).padding(13.dp).testTag("editor-theme-preview")){
-                Text(theme?.title?:"Grapsee default",color=preview.pen,fontFamily=FontFamily.Serif,fontSize=23.sp,fontWeight=FontWeight.Bold)
-                Box(Modifier.fillMaxWidth().padding(vertical=7.dp).height(1.dp).background(preview.accent))
-                Text("A quiet page of your own.",color=preview.pen,fontFamily=FontFamily.Serif,fontSize=17.sp)
-                Text("Ideas, details and everything worth remembering.",color=preview.pen,fontFamily=FontFamily.Serif,fontSize=14.sp)
+        val rows=catalog.themes.chunked(columns)
+        // Four real list items precede the palette rows. The manual edit
+        // shortcuts target the actual separate paper/pen editor rows, not a
+        // modal within a modal or an invisible color setting.
+        val firstManual=themeManualItemIndex(catalog.themes.size,columns)
+        item(key="theme-preview"){
+            Column(Modifier.fillMaxWidth().clip(noteChooserShape).background(preview.background)
+                .border(1.dp,preview.edge,noteChooserShape).padding(12.dp).testTag("editor-theme-preview")){
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(11.dp),verticalAlignment=Alignment.CenterVertically){
+                    Box(Modifier.size(52.dp).clip(RoundedCornerShape(13.dp)).background(preview.panel).border(.8.dp,preview.edge,RoundedCornerShape(13.dp)),contentAlignment=Alignment.Center){
+                        Text("Aa",color=preview.pen,fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,fontSize=26.sp)
+                    }
+                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                        Text("LIVE WRITING PREVIEW",color=preview.ink,fontSize=10.sp,fontWeight=FontWeight.SemiBold)
+                        Text(if(theme==null&&(paper.isNotBlank()||pen.isNotBlank()))"Custom colors" else theme?.title?:"Grapsee default",color=preview.pen,fontFamily=FontFamily.Serif,fontSize=19.sp,fontWeight=FontWeight.Bold)
+                        Text("A quiet page of your own.",color=preview.pen,fontFamily=FontFamily.Serif,fontSize=14.sp)
+                    }
+                }
+                Box(Modifier.fillMaxWidth().padding(top=9.dp,bottom=6.dp).height(1.dp).background(preview.accent))
+                Text("Paper "+noteRgbHex((preview.background.red*255).roundToInt(),(preview.background.green*255).roundToInt(),(preview.background.blue*255).roundToInt())+
+                    "  ·  Pen "+noteRgbHex((preview.pen.red*255).roundToInt(),(preview.pen.green*255).roundToInt(),(preview.pen.blue*255).roundToInt()),
+                    color=preview.muted,fontSize=11.sp)
                 if(noteContrast(preview.pen,preview.background)<4.5f)
-                    Text("This pen and paper combination may be difficult to read.",color=preview.ink,fontSize=12.sp,modifier=Modifier.padding(top=6.dp))
+                    Text("This paper and pen combination may be difficult to read.",color=preview.ink,fontSize=12.sp,modifier=Modifier.padding(top=4.dp))
                 if(failed)Text("Could not apply these colors. Your note is unchanged.",color=preview.ink,fontSize=12.sp)
             }
         }
-        item{
-            Column(Modifier.fillMaxWidth().clip(noteChooserShape).background(colors.background)
-                .border(1.dp,colors.edge,noteChooserShape).padding(10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                SectionLabel("Manual paper & pen colors",colors,ExpandedGlyph.Palette)
-                Text("Choose a swatch or enter your own hex color. Custom colors override your note theme.",color=colors.muted,fontSize=13.sp)
-                ColorChoices("Paper color","editor-paper",catalog.themes.map{if(dark)it.dark.background else it.light.background}+extraPaperColors,paper,{paper=it;failed=false},colors,preview.background)
-                ColorChoices("Writing pen","editor-pen",catalog.themes.map{if(dark)it.dark.ink else it.light.ink}+extraPenColors,pen,{pen=it;failed=false},colors,preview.pen)
+        item(key="theme-direct-colors"){
+            Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                val paperShortcut:@Composable (Modifier)->Unit={mod->
+                    ChooserModeTile("Paper color","Edit background",ExpandedGlyph.Note,"editor-theme-paper-direct",colors,mod,
+                        swatch=preview.background,onClick={scope.launch{listState.scrollToItem(firstManual)}})
+                }
+                val penShortcut:@Composable (Modifier)->Unit={mod->
+                    ChooserModeTile("Pen color","Edit writing ink",ExpandedGlyph.Pencil,"editor-theme-pen-direct",colors,mod,
+                        swatch=preview.pen,onClick={scope.launch{listState.scrollToItem(firstManual+1)}})
+                }
+                if(columns==2)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    paperShortcut(Modifier.weight(1f));penShortcut(Modifier.weight(1f))
+                }else{paperShortcut(Modifier.fillMaxWidth());penShortcut(Modifier.fillMaxWidth())}
             }
         }
-        item{
-            Column(Modifier.fillMaxWidth()){
-                SectionLabel("Twenty note themes",colors,ExpandedGlyph.Palette)
-                Text("Choosing a preset replaces manual colors with that palette.",color=colors.muted,fontSize=12.sp,modifier=Modifier.padding(top=4.dp))
+        item(key="theme-gallery-heading"){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    SectionLabel(catalog.themes.size.toString()+" note themes",colors,ExpandedGlyph.Palette)
+                    Text("Pick a ready-made palette, or customize paper and ink above.",color=colors.muted,fontSize=12.sp,modifier=Modifier.padding(top=4.dp))
+                }
+                Box(Modifier.clip(CircleShape).background(colors.background).border(.8.dp,colors.edge,CircleShape).padding(horizontal=9.dp,vertical=5.dp)){
+                    Text(catalog.themes.size.toString(),color=colors.accent,fontSize=12.sp,fontWeight=FontWeight.Bold)
+                }
             }
         }
-        item{
+        item(key="theme-automatic"){
+            val original=choice==null&&paper.isBlank()&&pen.isBlank()
             Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clip(noteChooserShape).background(colors.background)
-                .border(if(choice==null)2.dp else 1.dp,if(choice==null)colors.accent else colors.edge,noteChooserShape)
-                .clickable{select(null)}.testTag("editor-theme-default").semantics{selected=choice==null}.padding(10.dp),
+                .border(if(original)2.dp else 1.dp,if(original)colors.accent else colors.edge,noteChooserShape)
+                .clickable(role=Role.Button){select(null)}.testTag("editor-theme-default").semantics{selected=original}.padding(10.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 ChooserIcon(ExpandedGlyph.Bloom,colors);Spacer(Modifier.width(8.dp))
-                Text("Automatic • Grapsee default",Modifier.weight(1f),color=colors.ink)
-                if(choice==null)ChooserIcon(ExpandedGlyph.Check,colors)
+                Column(Modifier.weight(1f)){
+                    Text("Original Grapsee",color=colors.ink,fontFamily=FontFamily.Serif,fontWeight=FontWeight.SemiBold)
+                    Text("Return to the app's original scene",color=colors.muted,fontSize=11.sp)
+                }
+                ChooserIcon(if(original)ExpandedGlyph.Check else ExpandedGlyph.Arrow,colors)
             }
         }
-        items(catalog.themes.chunked(columns)){row->
+        items(rows,key={row->"theme-row-"+row.first().id}){row->
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
                 for(t in row){
                     val active=choice==t.index;val p=remember(t,dark,draft.checklist){noteWritingColors(t,dark,draft.checklist,null,null)}
-                    Column(Modifier.weight(1f).heightIn(min=88.dp).clip(noteChooserShape).background(p.background)
-                        .border(if(active)2.dp else 1.dp,if(active)colors.accent else p.edge,noteChooserShape)
-                        .clickable{select(t.index)}.testTag("editor-theme-choice-"+t.index)
-                        .semantics{selected=active;contentDescription=t.title}.padding(9.dp)){
+                    Column(Modifier.weight(1f).heightIn(min=104.dp).clip(noteChooserShape).background(p.background)
+                        .border(if(active)2.dp else 1.dp,if(active)p.accent else p.edge,noteChooserShape)
+                        .clickable(role=Role.Button){select(t.index)}.testTag("editor-theme-choice-"+t.index)
+                        .semantics{selected=active;contentDescription=t.title+". "+t.meaning}.padding(10.dp)){
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                            Text("Aa",color=p.ink,fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,fontSize=24.sp)
-                            Spacer(Modifier.width(7.dp))
-                            Box(Modifier.size(15.dp).clip(CircleShape).background(p.accent).border(1.dp,p.edge,CircleShape))
+                            Text("Aa",color=p.ink,fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,fontSize=25.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Box(Modifier.size(16.dp).clip(CircleShape).background(p.accent).border(1.dp,p.edge,CircleShape))
                             Spacer(Modifier.weight(1f))
-                            if(active)ExpandedIcon(ExpandedGlyph.Check,p.ink,Modifier.size(18.dp))
+                            ExpandedIcon(if(active)ExpandedGlyph.Check else ExpandedGlyph.Arrow,p.ink,Modifier.size(18.dp))
                         }
+                        Box(Modifier.fillMaxWidth().padding(vertical=5.dp).height(1.dp).background(p.accent.copy(alpha=.6f)))
                         Text(t.title,color=p.ink,fontWeight=FontWeight.SemiBold,fontFamily=FontFamily.Serif,fontSize=16.sp,maxLines=2)
-                        Box(Modifier.width(27.dp).padding(vertical=4.dp).height(2.dp).background(p.accent))
-                        Text(t.meaning,color=p.muted,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        Text(t.meaning,color=p.muted,fontSize=11.sp,lineHeight=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        if(active&&(paper.isNotBlank()||pen.isNotBlank()))Text("Custom colors staged",color=p.accent,fontSize=11.sp,modifier=Modifier.padding(top=4.dp))
                     }
                 }
                 repeat(columns-row.size){Spacer(Modifier.weight(1f))}
             }
         }
+        item(key="theme-manual-paper"){
+            Column(Modifier.fillMaxWidth().clip(noteChooserShape).background(colors.background).border(1.dp,colors.edge,noteChooserShape).padding(11.dp)
+                .testTag("editor-theme-paper-panel"),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Box(Modifier.weight(1f)){SectionLabel("Customize paper",colors,ExpandedGlyph.Note)}
+                    SecondaryChoice("Themes","editor-paper-gallery-return",ExpandedGlyph.Back,colors){scope.launch{listState.scrollToItem(0)}}
+                }
+                Text("Choose a swatch, mix your own color, or enter a hex value.",color=colors.muted,fontSize=12.sp)
+                ColorChoices("Paper color","editor-paper",catalog.themes.map{if(dark)it.dark.background else it.light.background}+extraPaperColors,paper,{paper=it;failed=false},colors,preview.background)
+            }
+        }
+        item(key="theme-manual-pen"){
+            Column(Modifier.fillMaxWidth().clip(noteChooserShape).background(colors.background).border(1.dp,colors.edge,noteChooserShape).padding(11.dp)
+                .testTag("editor-theme-pen-panel"),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Box(Modifier.weight(1f)){SectionLabel("Customize pen",colors,ExpandedGlyph.Pencil)}
+                    SecondaryChoice("Themes","editor-pen-gallery-return",ExpandedGlyph.Back,colors){scope.launch{listState.scrollToItem(0)}}
+                }
+                Text("Set the color used for ordinary writing. Existing explicit rich colors stay intact.",color=colors.muted,fontSize=12.sp)
+                ColorChoices("Writing pen","editor-pen",catalog.themes.map{if(dark)it.dark.ink else it.light.ink}+extraPenColors,pen,{pen=it;failed=false},colors,preview.pen)
+            }
+        }
     }
+}
+
+/** Three real, stable categories for the existing twenty editable templates.
+ * These labels organize the user-visible catalog without adding fake items. */
+internal enum class TemplateShelf(val title:String,val glyph:ExpandedGlyph){
+    Plan("Plan & organize",ExpandedGlyph.CalendarCheck),
+    Learn("Study & create",ExpandedGlyph.Book),
+    Life("Life & habits",ExpandedGlyph.Heart)
+}
+internal fun templateShelf(id:String):TemplateShelf=when(id){
+    "meeting-notes","daily-planner","weekly-review","project-plan","event-plan","budget-plan","decision-record"->TemplateShelf.Plan
+    "study-notes","reading-journal","research-brief","brainstorm","interview-notes","learning-roadmap"->TemplateShelf.Learn
+    "travel-plan","gratitude-journal","habit-checklist","grocery-list","packing-checklist","recipe","workout-log"->TemplateShelf.Life
+    else->error("Unknown template shelf: $id")
 }
 private fun templateExcerpt(template:NoteTemplate):String=template.body.lineSequence().joinToString("\n"){line->
     if(template.checklist)checklistTask(line)?.let{(if(it.checked)"☑ " else "☐ ")+it.text}?:checklistProseText(line) else line
@@ -780,6 +912,11 @@ private fun templateExcerpt(template:NoteTemplate):String=template.body.lineSequ
                         TemplateArtworkIcon(selected.id,colors.accent,Modifier.size(30.dp));Spacer(Modifier.width(10.dp))
                         Text(selected.description,color=colors.muted,fontSize=14.sp)
                     }
+                    Row(Modifier.fillMaxWidth().padding(top=10.dp),verticalAlignment=Alignment.CenterVertically){
+                        ChooserIcon(if(selected.checklist)ExpandedGlyph.ListGlyph else ExpandedGlyph.Pencil,colors,Modifier.size(18.dp))
+                        Spacer(Modifier.width(7.dp));Text("Editable preview",color=colors.accent,fontSize=12.sp,fontWeight=FontWeight.SemiBold)
+                        Spacer(Modifier.weight(1f));Text("Not applied yet",color=colors.muted,fontSize=11.sp)
+                    }
                     Text(selected.noteTitle,color=colors.pen,fontSize=23.sp,fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,modifier=Modifier.padding(vertical=10.dp))
                     Box(Modifier.fillMaxWidth().height(1.dp).background(colors.accent))
                     if(selected.checklist){
@@ -800,24 +937,54 @@ private fun templateExcerpt(template:NoteTemplate):String=template.body.lineSequ
             }
             if(failed)item{Text("The writing changed or this template could not be applied. Your draft is unchanged.",color=colors.ink,fontSize=13.sp)}
         }else{
-            item{Text("Twenty ready-to-edit starting points. Choose one to preview before using it.",color=colors.muted,fontSize=13.sp)}
-            items(catalog.templates.chunked(columns)){row->
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
-                    for(t in row)Column(Modifier.weight(1f).heightIn(min=122.dp).clip(noteChooserShape).background(colors.background)
-                        .border(1.dp,colors.edge,noteChooserShape).clickable{choice=t.id;failed=false;confirming=false}.testTag("editor-template-"+t.id).padding(10.dp)){
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                            Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(colors.panel),contentAlignment=Alignment.Center){
-                                TemplateArtworkIcon(t.id,colors.accent,Modifier.size(25.dp).testTag("editor-template-icon-"+t.id))
-                            }
-                            Spacer(Modifier.weight(1f))
-                            ExpandedIcon(if(t.checklist)ExpandedGlyph.ListGlyph else ExpandedGlyph.Note,colors.muted,Modifier.size(16.dp))
-                        }
-                        Text(t.title,color=colors.ink,fontWeight=FontWeight.Bold,fontFamily=FontFamily.Serif,fontSize=16.sp,maxLines=2,modifier=Modifier.padding(top=7.dp))
-                        Text(if(t.checklist)"CHECKLIST" else "NOTE",color=colors.accent,fontSize=10.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(vertical=3.dp))
-                        Text(t.description,color=colors.muted,fontSize=12.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
-                        Text(templateExcerpt(t),color=colors.pen,fontFamily=FontFamily.Serif,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=5.dp))
+            item(key="template-heading"){
+                Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+                    Column(Modifier.weight(1f)){
+                        SectionLabel(catalog.templates.size.toString()+" editable templates",colors,ExpandedGlyph.Note)
+                        Text("Choose a real starting point, read the preview, then use it.",color=colors.muted,fontSize=12.sp,modifier=Modifier.padding(top=3.dp))
                     }
-                    repeat(columns-row.size){Spacer(Modifier.weight(1f))}
+                    Box(Modifier.clip(CircleShape).background(colors.background).border(.8.dp,colors.edge,CircleShape).padding(horizontal=9.dp,vertical=5.dp)){
+                        Text(catalog.templates.size.toString(),color=colors.accent,fontSize=12.sp,fontWeight=FontWeight.Bold)
+                    }
+                }
+            }
+            for(shelf in TemplateShelf.entries){
+                val group=catalog.templates.filter{templateShelf(it.id)==shelf}
+                if(group.isNotEmpty()){
+                    item(key="template-shelf-"+shelf.name){
+                        Row(Modifier.fillMaxWidth().padding(top=4.dp),verticalAlignment=Alignment.CenterVertically){
+                            SectionLabel(shelf.title,colors,shelf.glyph)
+                            Spacer(Modifier.weight(1f))
+                            Text(group.size.toString()+" templates",color=colors.muted,fontSize=11.sp)
+                        }
+                    }
+                    items(group.chunked(columns),key={row->"template-row-"+row.first().id}){row->
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            for(t in row)Column(Modifier.weight(1f).heightIn(min=130.dp).clip(noteChooserShape)
+                                .background(Brush.verticalGradient(listOf(colors.background,lerp(colors.background,colors.panel,.45f))))
+                                .border(.9.dp,colors.edge,noteChooserShape)
+                                .clickable(role=Role.Button){choice=t.id;failed=false;confirming=false}
+                                .testTag("editor-template-"+t.id).semantics{contentDescription=t.title+". "+t.description+". Preview template."}.padding(10.dp)){
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                    Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(colors.panel)
+                                        .border(.8.dp,colors.edge,RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center){
+                                        TemplateArtworkIcon(t.id,colors.accent,Modifier.size(28.dp).testTag("editor-template-icon-"+t.id))
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    ExpandedIcon(if(t.checklist)ExpandedGlyph.ListGlyph else ExpandedGlyph.Note,colors.muted,Modifier.size(16.dp))
+                                }
+                                Text(t.title,color=colors.ink,fontWeight=FontWeight.Bold,fontFamily=FontFamily.Serif,fontSize=16.sp,maxLines=2,modifier=Modifier.padding(top=7.dp))
+                                Text(if(t.checklist)"CHECKLIST" else "NOTE",color=colors.accent,fontSize=10.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(vertical=3.dp))
+                                Text(t.description,color=colors.muted,fontSize=12.sp,lineHeight=15.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
+                                Text(templateExcerpt(t),color=colors.pen,fontFamily=FontFamily.Serif,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=5.dp))
+                                Row(Modifier.fillMaxWidth().padding(top=7.dp),verticalAlignment=Alignment.CenterVertically){
+                                    Text("Preview",color=colors.accent,fontSize=12.sp,fontWeight=FontWeight.SemiBold)
+                                    Spacer(Modifier.weight(1f));ExpandedIcon(ExpandedGlyph.Arrow,colors.accent,Modifier.size(16.dp))
+                                }
+                            }
+                            repeat(columns-row.size){Spacer(Modifier.weight(1f))}
+                        }
+                    }
                 }
             }
         }

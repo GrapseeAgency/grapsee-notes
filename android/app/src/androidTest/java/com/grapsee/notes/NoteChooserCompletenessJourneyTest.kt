@@ -117,4 +117,47 @@ class NoteChooserCompletenessJourneyTest {
         tap("editor-theme-cancel")
         draftMatches{it.paperColor=="#2A80C8"&&it.penColor=="#0F1E2D"}
     }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun nativeFirstViewportShowsArtworkGalleryAndDirectManualColorEditors(){
+        screen.onNodeWithContentDescription("New Note").performTouchInput{click()}
+        waitTag("note-editor")
+        tap("editor-more");tap("editor-art");waitTag("note-cover-chooser")
+        // Real standard handset viewport: discover actual gallery and private
+        // picture import without a preliminary scroll or hidden tab.
+        screen.onNodeWithTag("editor-custom-cover-import").assertIsDisplayed()
+        screen.onNodeWithTag("editor-art-auto").assertIsDisplayed()
+        screen.onNodeWithTag("editor-art-0").assertIsDisplayed()
+        screen.onNodeWithTag("chooser-mode-icon-editor-custom-cover-import",useUnmergedTree=true).assertIsDisplayed()
+        tap("editor-art-0")
+        screen.onNodeWithTag("editor-art-0").assertIsSelected()
+        reveal("editor-cover-preview")
+        screen.onNodeWithTag("editor-selected-cover",useUnmergedTree=true).assertIsDisplayed()
+        tap("editor-art-cancel")
+        draftMatches{it.artIndex==null}
+
+        tap("editor-more");tap("editor-theme");waitTag("note-theme-chooser")
+        screen.onNodeWithTag("editor-theme-paper-direct").assertIsDisplayed()
+        screen.onNodeWithTag("editor-theme-pen-direct").assertIsDisplayed()
+        screen.onNodeWithTag("editor-theme-choice-0").assertIsDisplayed()
+        screen.onNodeWithTag("chooser-mode-icon-editor-theme-paper-direct",useUnmergedTree=true).assertIsDisplayed()
+        screen.onNodeWithTag("chooser-mode-icon-editor-theme-pen-direct",useUnmergedTree=true).assertIsDisplayed()
+        // No performScrollToNode before assertions: these direct controls
+        // must jump to the actual existing lazy-list editor panel.
+        tap("editor-theme-paper-direct")
+        screen.waitUntil(20_000){runCatching{screen.onNodeWithTag("editor-theme-paper-panel").isDisplayed()}.getOrDefault(false)}
+        screen.onNodeWithTag("editor-theme-paper-panel").assertIsDisplayed()
+        reveal("editor-paper-hex")
+        screen.onNodeWithTag("editor-paper-hex").assertIsDisplayed()
+        reveal("editor-paper-gallery-return");tap("editor-paper-gallery-return")
+        screen.waitUntil(20_000){runCatching{screen.onNodeWithTag("editor-theme-pen-direct").isDisplayed()}.getOrDefault(false)}
+        screen.onNodeWithTag("editor-theme-pen-direct").assertIsDisplayed()
+        tap("editor-theme-pen-direct")
+        screen.waitUntil(20_000){runCatching{screen.onNodeWithTag("editor-theme-pen-panel").isDisplayed()}.getOrDefault(false)}
+        screen.onNodeWithTag("editor-theme-pen-panel").assertIsDisplayed()
+        reveal("editor-pen-hex")
+        screen.onNodeWithTag("editor-pen-hex").assertIsDisplayed()
+        tap("editor-theme-cancel")
+        draftMatches{it.themeIndex==null&&it.paperColor==null&&it.penColor==null}
+    }
 }

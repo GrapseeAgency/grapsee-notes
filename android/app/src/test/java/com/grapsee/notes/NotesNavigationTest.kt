@@ -5,6 +5,22 @@ import org.junit.Test
 import kotlin.math.roundToInt
 
 class NotesNavigationTest {
+    @Test fun deferredRowEditRemainsBoundToActualHomeSearchAndCollectionRoute(){
+        val search=listOf(ExpandedDestination.Search)
+        val collection=search+ExpandedDestination.Collection("today")
+        val homeEdit=PendingNoteEdit("note",NotesDestination.Home,emptyList())
+        assertTrue(homeEdit.matches(NotesDestination.Home,emptyList()))
+        assertFalse(homeEdit.matches(NotesDestination.Folders,emptyList()))
+        assertFalse(homeEdit.matches(NotesDestination.Home,search))
+        val searchEdit=PendingNoteEdit("second",NotesDestination.Home,search)
+        assertTrue(searchEdit.matches(NotesDestination.Home,search))
+        assertEquals("second",searchEdit.noteId)
+        assertFalse(searchEdit.matches(NotesDestination.Home,collection))
+        val collectionEdit=PendingNoteEdit("third",NotesDestination.Home,collection)
+        assertTrue(collectionEdit.matches(NotesDestination.Home,collection))
+        assertFalse(collectionEdit.matches(NotesDestination.Home,search))
+    }
+
     @Test fun foldersSelectionIsIdempotentAndRestorable() {
         var destination:NotesDestination=NotesDestination.Home
         repeat(12) {
