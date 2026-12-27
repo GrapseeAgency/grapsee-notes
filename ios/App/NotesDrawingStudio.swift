@@ -14,11 +14,11 @@ struct DrawingStudioSaved: Identifiable, Sendable {
 
 private struct StudioPalette {
     let dark: Bool
-    var canvas:Color { dark ? Color(red:0.082,green:0.105,blue:0.088) : Color(red:0.98,green:0.95,blue:0.85) }
-    var background:Color { dark ? Color(red:0.025,green:0.050,blue:0.038) : Color(red:0.97,green:0.94,blue:0.85) }
-    var top:Color { dark ? Color(red:0.125,green:0.145,blue:0.105) : Color(red:1,green:0.98,blue:0.92) }
-    var surface:Color { dark ? Color(red:0.050,green:0.075,blue:0.047) : Color(red:0.94,green:0.90,blue:0.77) }
-    var ink:Color { dark ? Color(red:0.99,green:0.95,blue:0.84) : Color(red:0.18,green:0.19,blue:0.09) }
+    var canvas:Color { dark ? Color(red:31.0/255,green:34.0/255,blue:32.0/255) : Color(red:0.98,green:0.95,blue:0.85) }
+    var background:Color { dark ? Color(red:9.0/255,green:13.0/255,blue:12.0/255) : Color(red:0.97,green:0.94,blue:0.85) }
+    var top:Color { dark ? Color(red:32.0/255,green:39.0/255,blue:29.0/255) : Color(red:1,green:0.98,blue:0.92) }
+    var surface:Color { dark ? Color(red:13.0/255,green:19.0/255,blue:15.0/255) : Color(red:0.94,green:0.90,blue:0.77) }
+    var ink:Color { dark ? Color(red:245.0/255,green:235.0/255,blue:208.0/255) : Color(red:0.18,green:0.19,blue:0.09) }
     var glyph:Color { dark ? Color(red:0.99,green:0.92,blue:0.65) : Color(red:0.39,green:0.35,blue:0.11) }
     var secondary:Color { dark ? Color(red:0.80,green:0.77,blue:0.66) : Color(red:0.38,green:0.37,blue:0.29) }
     var outline:Color { dark ? Color(red:0.51,green:0.49,blue:0.34).opacity(0.75) : Color(red:0.63,green:0.56,blue:0.36).opacity(0.8) }
@@ -65,6 +65,86 @@ private struct StudioIllustration: View {
     }
 }
 
+// Reference-derived line art is an atlas of isolated glyphs, never a
+// screenshot of a control. Every button retains its native target and state.
+private struct StudioReferenceGlyph:View {
+    let index:Int
+    let tint:Color
+    var body:some View{
+        Canvas{context,size in
+            guard (0..<38).contains(index),size.width>0,size.height>0 else{return}
+            let side=min(size.width,size.height)
+            let x=(size.width-side)/2,y=(size.height-side)/2
+            var layer=context
+            layer.clip(to:Path(CGRect(x:x,y:y,width:side,height:side)))
+            layer.draw(layer.resolve(Image("drawing_reference_controls")),in:CGRect(x:x-CGFloat(index%7)*side,y:y-CGFloat(index/7)*side,width:7*side,height:6*side))
+        }.colorMultiply(tint).accessibilityHidden(true)
+    }
+}
+private enum StudioReferencePlateKind:Equatable {case chrome,card,shell,chip}
+private struct StudioReferencePlate:ViewModifier {
+    let palette:StudioPalette
+    let kind:StudioReferencePlateKind
+    let selected:Bool
+    let radius:CGFloat
+    let line:CGFloat
+    var glow:Bool=false
+    func body(content:Content)->some View {
+        let colours:[Color]={
+            if selected{return [Color(red:0.43,green:0.51,blue:0.16),Color(red:0.24,green:0.31,blue:0.075),Color(red:0.12,green:0.17,blue:0.04)]}
+            if !palette.dark{return [palette.top,palette.surface]}
+            switch kind{
+            case .shell:return [Color(red:21.0/255,green:28.0/255,blue:22.0/255),Color(red:9.0/255,green:15.0/255,blue:11.0/255)]
+            case .card:return [Color(red:34.0/255,green:39.0/255,blue:29.0/255),Color(red:19.0/255,green:25.0/255,blue:18.0/255)]
+            case .chrome:return [Color(red:31.0/255,green:37.0/255,blue:29.0/255),Color(red:15.0/255,green:21.0/255,blue:16.0/255)]
+            case .chip:return [Color(red:24.0/255,green:30.0/255,blue:22.0/255),Color(red:13.0/255,green:20.0/255,blue:15.0/255)]
+            }
+        }()
+        let border=selected ? palette.glyph:palette.outline.opacity(kind == .shell ? 1:0.72)
+        content.background{
+            RoundedRectangle(cornerRadius:radius).fill(LinearGradient(colors:colours,startPoint:.topLeading,endPoint:.bottomTrailing))
+        }.overlay(RoundedRectangle(cornerRadius:radius).strokeBorder(border,lineWidth:selected ? max(line,0.95):line))
+            .shadow(color:selected && glow ? Color(red:0.62,green:0.68,blue:0.21).opacity(0.32):.clear,radius:selected && glow ? 8:0)
+    }
+}
+private struct StudioRatioSlider:View {
+    let palette:StudioPalette
+    let value:Double
+    let bounds:ClosedRange<Double>
+    let title:String
+    let reading:String
+    let id:String
+    let unit:CGFloat
+    let logarithmic:Bool
+    let onSet:(Double)->Void
+    private var fraction:Double {
+        if logarithmic{return min(1,max(0,log(max(bounds.lowerBound,value)/bounds.lowerBound)/log(bounds.upperBound/bounds.lowerBound)))}
+        return min(1,max(0,(value-bounds.lowerBound)/(bounds.upperBound-bounds.lowerBound)))
+    }
+    private func set(_ position:Double){
+        let f=min(1,max(0,position))
+        onSet(logarithmic ? bounds.lowerBound*pow(bounds.upperBound/bounds.lowerBound,f):bounds.lowerBound+(bounds.upperBound-bounds.lowerBound)*f)
+    }
+    var body:some View{
+        GeometryReader{g in
+            let knob=max(8,21*unit)
+            let available=max(1,g.size.width-knob)
+            let centre=knob/2+CGFloat(fraction)*available
+            ZStack(alignment:.leading){
+                Capsule().fill(palette.dark ? Color(red:0.24,green:0.26,blue:0.19):Color(red:0.72,green:0.70,blue:0.58)).frame(height:max(2,5*unit))
+                Capsule().fill(LinearGradient(colors:[Color(red:0.58,green:0.66,blue:0.21),palette.selected],startPoint:.leading,endPoint:.trailing)).frame(width:max(0,centre),height:max(2,5*unit))
+                Circle().fill(LinearGradient(colors:[Color(red:0.50,green:0.59,blue:0.18),Color(red:0.24,green:0.32,blue:0.07)],startPoint:.topLeading,endPoint:.bottomTrailing))
+                    .overlay(Circle().strokeBorder(palette.glyph.opacity(0.86),lineWidth:max(0.5,1.3*unit))).frame(width:knob,height:knob).offset(x:centre-knob/2)
+            }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading).contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance:0).onChanged{point in set(Double((point.location.x-knob/2)/available))})
+        }.frame(height:max(24,37*unit))
+            .accessibilityElement(children:.ignore).accessibilityLabel(title).accessibilityValue(reading).accessibilityIdentifier(id)
+            .accessibilityAdjustableAction{direction in
+                switch direction{case .increment:set(fraction+0.05);case .decrement:set(fraction-0.05);@unknown default:break}
+            }
+    }
+}
+
 private struct StudioExportFile: FileDocument {
     static var readableContentTypes:[UTType] { [.png,.gif,.svg,.json,.data,UTType(filenameExtension:"psd") ?? .data,UTType(filenameExtension:"gdraw") ?? .data] }
     let bytes:Data
@@ -90,7 +170,7 @@ private struct StudioNativeShare: UIViewControllerRepresentable {
     }
     func updateUIViewController(_ uiViewController:UIActivityViewController,context:Context){}
 }
-private enum StudioPanel:String {case more,rename,category,brushes,shapes,layers,groups,colour,guides,text,transform,anchors,settings,canvas,export,exportPreview,docs,presets,frames,playback,confirmClose,confirmNew,confirmOpen,confirmImport,confirmDeleteLayer,confirmDeleteFrame}
+private enum StudioPanel:String,Equatable {case more,rename,category,brushes,shapes,layers,groups,colour,guides,text,transform,anchors,settings,canvas,export,exportPreview,docs,presets,frames,playback,confirmClose,confirmNew,confirmOpen,confirmImport,confirmDeleteLayer,confirmDeleteFrame}
 private enum StudioTab:String,CaseIterable {case canvas,tools,brushes,layers,colour,settings
     var name:String{rawValue.capitalized}
     var symbol:String{switch self{case .canvas:return "house";case .tools:return "square.grid.2x2";case .brushes:return "paintbrush";case .layers:return "square.3.layers.3d";case .colour:return "paintpalette";case .settings:return "gearshape"}}
@@ -132,6 +212,7 @@ struct DrawingStudioView: View {
     @State private var family="Essential"
     @State private var filter:StudioFilter = .all
     @State private var query=""
+    @FocusState private var librarySearchFocused:Bool
     @State private var textInput=""
     @State private var textStyle="serif"
     @State private var nameInput=""
@@ -195,23 +276,52 @@ struct DrawingStudioView: View {
     private var activeLayer:DrawingLayer? {activeFrame?.layers.first(where:{$0.id==engine.document.activeLayerId})}
     var body:some View {
         GeometryReader{geometry in
-            let compact=geometry.size.width<450
-            let scale=min(1.3,max(0.82,geometry.size.width/410))
+            let width=min(geometry.size.width,700)
+            let u=width/934
+            let dense = !typeSize.isAccessibilitySize && width>=340 && geometry.size.height>=570
             ZStack{
-                p.background.ignoresSafeArea()
-                LinearGradient(colors:[p.top.opacity(0.38),p.background,p.surface.opacity(0.24)],startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea()
-                if library { toolsLibrary(scale:scale,compact:compact) }
-                else { canvasPage(scale:scale,compact:compact) }
+                ZStack{
+                    if p.dark && library{
+                        Color(red:12.0/255,green:18.0/255,blue:13.0/255).ignoresSafeArea()
+                        Canvas{context,size in
+                            guard u>0,size.width>0,size.height>0 else{return}
+                            let sample=context.resolve(Image("drawing_library_texture"))
+                            let tw=max(8,256*u),th=max(3,56*u)
+                            for x in stride(from:CGFloat.zero,to:size.width,by:tw){
+                                for y in stride(from:CGFloat.zero,to:size.height,by:th){context.draw(sample,in:CGRect(x:x,y:y,width:tw,height:th))}
+                            }
+                        }.opacity(0.58).ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+                        LinearGradient(colors:[Color.black.opacity(0.06),Color.clear,Color.black.opacity(0.17)],startPoint:.top,endPoint:.bottom).ignoresSafeArea().allowsHitTesting(false)
+                    } else {
+                        p.background.ignoresSafeArea()
+                        LinearGradient(colors:p.dark ? [Color(red:10.0/255,green:16.0/255,blue:14.0/255),p.background,Color(red:6.0/255,green:11.0/255,blue:10.0/255)] : [p.top,p.background,p.surface],startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea()
+                    }
+                    if library {toolsLibrary(u,dense:dense,safeTop:geometry.safeAreaInsets.top)}
+                    else{canvasPage(u,dense:dense)}
+                }.frame(width:width,height:geometry.size.height)
+                    .frame(maxWidth:.infinity,maxHeight:.infinity)
+                    .accessibilityHidden(panel != nil || busy)
+                    .allowsHitTesting(panel == nil && !busy)
+                if let panel{panelOverlay(panel)}
+                if let feedback{
+                    VStack{Spacer();Text(feedback).font(.system(size:12,weight:.medium)).foregroundStyle(p.ink).padding(10).modifier(StudioSurface(palette:p,selected:false,radius:15)).padding(.bottom,15).accessibilityIdentifier("drawing-feedback")}.allowsHitTesting(false)
+                }
+                if busy{ZStack{Color.black.opacity(0.18).ignoresSafeArea();ProgressView("Working…").padding(18).foregroundStyle(p.ink).modifier(StudioSurface(palette:p,selected:false,radius:16))}.accessibilityIdentifier("drawing-busy")}
             }
-            .accessibilityHidden(panel != nil || busy)
-            .overlay {if let panel{panelOverlay(panel)}}
-            .overlay(alignment:.bottom){if let feedback{Text(feedback).font(.system(size:12,weight:.medium)).foregroundStyle(p.ink).padding(10).modifier(StudioSurface(palette:p,selected:false,radius:15)).padding(.bottom,15).accessibilityIdentifier("drawing-feedback")}}
-            .overlay {if busy{ZStack{Color.black.opacity(0.18).ignoresSafeArea();ProgressView("Working…").padding(18).foregroundStyle(p.ink).modifier(StudioSurface(palette:p,selected:false,radius:16))}.accessibilityIdentifier("drawing-busy")}}
         }
         .foregroundStyle(p.ink).tint(p.selected)
         .buttonStyle(StudioPress())
         .accessibilityIdentifier("drawing-studio")
         .interactiveDismissDisabled()
+        .onChange(of:library){visible in if !visible{librarySearchFocused=false}}
+        .onChange(of:panel){presented in
+            if presented != nil{librarySearchFocused=false}
+            Task{@MainActor in
+                await Task.yield()
+                guard panel==presented else{return}
+                UIAccessibility.post(notification:.screenChanged,argument:nil)
+            }
+        }
         .onAppear {
             guard !touched else{return}
             touched=true
@@ -238,288 +348,500 @@ struct DrawingStudioView: View {
         .alert("Drawing Studio",isPresented:Binding(get:{error != nil},set:{if !$0{error=nil}})){Button("OK"){error=nil}} message:{Text(error ?? "")}
     }
 
-    // MARK: Canvas, exact reference structure
-    private func canvasPage(scale:CGFloat,compact:Bool)->some View{
-        VStack(spacing:5*scale){
+    // MARK: Canvas reference geometry (934 × 1684 source)
+    // Width uses one common source unit. Height above/below the work area is
+    // anchored to its original chrome, while the actual document viewport uses
+    // all remaining portrait height. Standard rail shows all fifteen controls;
+    // accessibility or unusually short geometry has real scrolling, not overlap.
+    private func glyph(_ index:Int,_ side:CGFloat)->some View{
+        StudioReferenceGlyph(index:index,tint:p.dark ? .white:p.glyph).frame(width:side,height:side)
+    }
+    private func referenceButton(_ index:Int,label:String,id:String,u:CGFloat,visualWidth:CGFloat=58,visualHeight:CGFloat=58,slot:CGFloat=72,selected:Bool=false,disabled:Bool=false,large:Bool=false,action:@escaping()->Void)->some View{
+        Button(action:action){
+            glyph(index,32*u)
+                .frame(width:visualWidth*u,height:visualHeight*u)
+                .modifier(StudioReferencePlate(palette:p,kind:.chip,selected:selected,radius:visualHeight*u/2,line:max(0.55,1.45*u),glow:selected))
+                .frame(width:large ? max(44,slot*u):slot*u,height:max(44,visualHeight*u)).contentShape(Rectangle())
+        }.disabled(disabled).opacity(disabled ? 0.48:1)
+            .accessibilityIdentifier(id).accessibilityLabel(label)
+    }
+    private func canvasPage(_ u:CGFloat,dense:Bool)->some View{
+        VStack(spacing:0){
             if !focusCanvas{
-                canvasHeader(scale)
-                canvasTitle(scale)
-            } else {
-                HStack {Button{focusCanvas=false}label:{Label("Return to tools",systemImage:"arrow.down.right.and.arrow.up.left")}.accessibilityIdentifier("drawing-focus-exit");Spacer()
-                    studioIcon("square.and.arrow.down",label:"Save drawing",id:"drawing-save",selected:true,scale:scale,action:save)
+                canvasHeader(u,dense:dense).padding(.top,13*u)
+                canvasTitle(u,dense:dense).padding(.top,max(12,30*u)).padding(.bottom,22*u)
+            }else{
+                HStack{Button{focusCanvas=false}label:{Label("Return to tools",systemImage:"arrow.down.right.and.arrow.up.left").font(.system(size:14))}.accessibilityIdentifier("drawing-focus-exit")
+                    Spacer()
+                    referenceButton(4,label:"Save drawing",id:"drawing-save",u:u,visualWidth:72,visualHeight:55,slot:84,selected:true,large:true,action:save)
+                }.padding(.horizontal,16).frame(minHeight:44)
+            }
+            HStack(spacing:12*u){
+                if !focusCanvas{rail(u,dense:dense)}
+                ZStack{
+                    color(engine.document.background)
+                    DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan)
+                }.clipShape(RoundedRectangle(cornerRadius:26*u))
+                    .overlay(RoundedRectangle(cornerRadius:26*u).strokeBorder(p.dark ? Color(red:0.70,green:0.67,blue:0.57):p.outline,lineWidth:max(0.55,1.3*u)))
+                    .frame(maxWidth:.infinity,maxHeight:.infinity)
+            }.padding(.leading,13*u).padding(.trailing,18*u)
+            if !focusCanvas{
+                brushControls(u,dense:dense).padding(.top,20*u)
+                familyBar(u,dense:dense).padding(.top,12*u)
+            }
+        }.padding(.bottom,12*u)
+    }
+    private func canvasBrand(_ u:CGFloat,large:Bool=false)->some View{
+        HStack(spacing:7*u){
+            StudioIllustration(index:21).frame(width:62*u,height:65*u)
+            VStack(alignment:.leading,spacing:2*u){
+                Text("Grapsee Notes").font(.system(size:large ? max(14,28*u):28*u,weight:.semibold,design:.serif)).lineLimit(1).minimumScaleFactor(0.82)
+                Text("Drawing & Sketch Canvas").font(.system(size:large ? max(11,20*u):20*u,design:.serif)).lineLimit(1).minimumScaleFactor(0.86)
+            }.frame(maxWidth:.infinity,alignment:.leading)
+        }.accessibilityElement(children:.combine)
+    }
+    private func canvasHeader(_ u:CGFloat,dense:Bool)->some View{
+        let h=dense ? max(36,66*u):44
+        return Group{
+            if dense{
+                ZStack(alignment:.topLeading){
+                    referenceButton(0,label:"Back",id:"drawing-back",u:u,visualWidth:61,visualHeight:60,slot:76,action:closeRequest).position(x:64*u,y:h/2)
+                    canvasBrand(u).frame(width:298*u,height:h,alignment:.leading).position(x:264*u,y:h/2)
+                    Rectangle().fill(p.outline).frame(width:max(0.5,1.4*u),height:52*u).position(x:421*u,y:h/2)
+                    referenceButton(1,label:"Undo",id:"drawing-undo",u:u,visualWidth:55,visualHeight:54,slot:70,disabled:!engine.canUndo){engine.undo()}.position(x:486*u,y:h/2)
+                    referenceButton(2,label:"Redo",id:"drawing-redo",u:u,visualWidth:55,visualHeight:54,slot:70,disabled:!engine.canRedo){engine.redo()}.position(x:560*u,y:h/2)
+                    zoomMenu(u).frame(width:143*u,height:h).position(x:674*u,y:h/2)
+                    referenceButton(4,label:"Save drawing",id:"drawing-save",u:u,visualWidth:72,visualHeight:54,slot:79,selected:true,disabled:busy,action:save).position(x:798*u,y:h/2)
+                    referenceButton(5,label:"Drawing options",id:"drawing-more",u:u,visualWidth:60,visualHeight:59,slot:72){panel = .more}.position(x:880*u,y:h/2)
+                }.frame(width:934*u,height:h)
+            }else{
+                VStack(spacing:6){
+                    HStack{referenceButton(0,label:"Back",id:"drawing-back",u:u,large:true,action:closeRequest);canvasBrand(u,large:true);referenceButton(5,label:"Drawing options",id:"drawing-more",u:u,large:true){panel = .more}}
+                    HStack(spacing:8){
+                        referenceButton(1,label:"Undo",id:"drawing-undo",u:u,disabled:!engine.canUndo,large:true){engine.undo()}
+                        referenceButton(2,label:"Redo",id:"drawing-redo",u:u,disabled:!engine.canRedo,large:true){engine.redo()}
+                        zoomMenu(u).frame(minWidth:65)
+                        Spacer()
+                        referenceButton(4,label:"Save drawing",id:"drawing-save",u:u,visualWidth:72,visualHeight:54,selected:true,disabled:busy,large:true,action:save)
+                    }
                 }.padding(.horizontal,12)
             }
-            HStack(spacing:5*scale){
-                if !focusCanvas{rail(scale)}
-                ZStack{
-                    p.canvas
-                    DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan)
-                    // Renderer owns empty paper and artwork, never a scene overlay.
-                }
-                .clipShape(RoundedRectangle(cornerRadius:12*scale))
-                .overlay(RoundedRectangle(cornerRadius:12*scale).strokeBorder(p.ink.opacity(0.65),lineWidth:0.65))
-                .frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
+    }
+    private func titleTools(_ u:CGFloat,large:Bool)->some View{
+        HStack(spacing:0){
+            titleIcon(7,label:"Fit canvas",id:"drawing-fit",u:u,large:large){zoom=1;pan=false}
+            Rectangle().fill(p.outline.opacity(0.65)).frame(width:0.5,height:33*u)
+            titleIcon(8,label:"Toggle drawing grid",id:"drawing-grid",u:u,large:large,selected:engine.document.guide.kind=="grid"){toggleGrid()}
+            Rectangle().fill(p.outline.opacity(0.65)).frame(width:0.5,height:33*u)
+            titleIcon(9,label:"Layers",id:"drawing-layers",u:u,large:large){panel = .layers}
+        }.padding(.horizontal,4*u).modifier(StudioReferencePlate(palette:p,kind:.chip,selected:false,radius:27*u,line:max(0.55,1.3*u)))
+    }
+    private func titleIcon(_ glyphID:Int,label:String,id:String,u:CGFloat,large:Bool,selected:Bool=false,action:@escaping()->Void)->some View{
+        Button(action:action){
+            glyph(glyphID,30*u)
+                .frame(width:large ? 47:68*u,height:max(44,51*u))
+                .background(selected ? p.selected.opacity(0.68):.clear,in:RoundedRectangle(cornerRadius:10*u))
+                .contentShape(Rectangle())
+        }.accessibilityIdentifier(id).accessibilityLabel(label).accessibilityAddTraits(selected ? .isSelected:[])
+    }
+    private func canvasTitle(_ u:CGFloat,dense:Bool)->some View{
+        let title=Button{openRename()}label:{
+            HStack(spacing:9*u){
+                Text(engine.document.title).font(.system(size:dense ? 37*u:max(17,37*u),weight:.semibold,design:.serif)).lineLimit(1).minimumScaleFactor(0.72)
+                glyph(6,27*u)
+            }.frame(minHeight:44).contentShape(Rectangle())
+        }.accessibilityIdentifier("drawing-title")
+        let badge=HStack(spacing:7*u){
+            Circle().fill(p.selected).frame(width:8*u,height:8*u)
+            Text(status).font(.system(size:dense ? 18*u:max(10,18*u),design:.serif)).lineLimit(1)
+        }.padding(.horizontal,14*u).frame(height:35*u)
+            .modifier(StudioReferencePlate(palette:p,kind:.chip,selected:false,radius:18*u,line:max(0.5,1*u)))
+            .accessibilityElement(children:.ignore).accessibilityLabel(status).accessibilityIdentifier("drawing-status")
+        return Group{
+            if dense{
+                HStack(spacing:12*u){
+                    title
+                    badge
+                    Spacer(minLength:8*u)
+                    titleTools(u,large:false)
+                }.padding(.leading,49*u).padding(.trailing,24*u).frame(height:max(32,54*u))
+            } else {
+                VStack(alignment:.leading,spacing:4){
+                    HStack{title;badge;Spacer(minLength:0)}
+                    HStack{Spacer();titleTools(u,large:true)}
+                }.padding(.horizontal,12)
             }
-            .padding(.horizontal,6*scale)
-            if !focusCanvas{
-                brushControls(scale)
-                familyBar(scale)
-            }
-        }.padding(.top,4*scale).padding(.bottom,4*scale)
+        }
     }
-    private func canvasHeader(_ s:CGFloat)->some View{
-        HStack(spacing:4*s){
-            studioIcon("arrow.left",label:"Back",id:"drawing-back",scale:s,action:closeRequest)
-            HStack(spacing:3*s){
-                StudioIllustration(index:21).frame(width:27*s,height:30*s)
-                VStack(alignment:.leading,spacing:1){
-                    Text("Grapsee Notes").font(.system(size:12*s,weight:.semibold,design:.serif)).lineLimit(1).minimumScaleFactor(0.7)
-                    Text("Drawing & Sketch Canvas").font(.system(size:8*s,design:.serif)).lineLimit(1).minimumScaleFactor(0.55)
-                }.frame(maxWidth:.infinity,alignment:.leading)
-            }.accessibilityElement(children:.combine)
-            Rectangle().fill(p.outline).frame(width:0.5,height:23*s)
-            studioIcon("arrow.uturn.backward",label:"Undo",id:"drawing-undo",scale:s,disabled:!engine.canUndo){engine.undo()}
-            studioIcon("arrow.uturn.forward",label:"Redo",id:"drawing-redo",scale:s,disabled:!engine.canRedo){engine.redo()}
-            zoomMenu(s)
-            studioIcon("square.and.arrow.down",label:"Save drawing",id:"drawing-save",selected:true,scale:s,disabled:busy,action:save)
-            studioIcon("ellipsis",label:"Drawing options",id:"drawing-more",scale:s){panel = .more}
-        }.padding(.horizontal,8*s)
-    }
-    private func canvasTitle(_ s:CGFloat)->some View{
-        HStack(spacing:6*s){
-            Button{openRename()}label:{HStack(spacing:5){Text(engine.document.title).font(.system(size:17*s,weight:.semibold,design:.serif)).lineLimit(1).minimumScaleFactor(0.7);Image(systemName:"pencil.line").font(.system(size:12*s))}}.accessibilityIdentifier("drawing-title")
-            HStack(spacing:4){Circle().fill(p.selected).frame(width:4,height:4);Text(status).font(.system(size:9*s,design:.serif))}
-                .padding(.horizontal,7).padding(.vertical,5).modifier(StudioSurface(palette:p,selected:false,radius:18)).accessibilityElement(children:.combine).accessibilityLabel(status).accessibilityIdentifier("drawing-status")
-            Spacer(minLength:2)
-            HStack(spacing:5*s){
-                miniIcon("viewfinder",label:"Fit canvas",id:"drawing-fit"){zoom=1;pan=false}
-                Rectangle().fill(p.outline).frame(width:0.5,height:16*s)
-                miniIcon("grid",label:"Toggle drawing grid",id:"drawing-grid",selected:engine.document.guide.kind=="grid"){toggleGrid()}
-                Rectangle().fill(p.outline).frame(width:0.5,height:16*s)
-                miniIcon("square.3.layers.3d",label:"Layers",id:"drawing-layers"){panel = .layers}
-            }.padding(.horizontal,3*s).modifier(StudioSurface(palette:p,selected:false,radius:18))
-        }.padding(.horizontal,16*s)
-    }
-    private func zoomMenu(_ s:CGFloat)->some View{
+    private func zoomMenu(_ u:CGFloat)->some View{
         Menu{
-            ForEach([0.25,0.5,0.75,1.0,1.28,1.5,2,3,4],id:\.self){factor in Button("\(Int((factor*100).rounded()))%"){zoom=factor}}
+            ForEach([0.25,0.5,0.75,1.0,1.28,1.5,2,3,4],id:.self){factor in Button("(Int((factor*100).rounded()))%"){zoom=factor}}
             Button("Fit canvas"){zoom=1;pan=false}
             Button(pan ? "Return to drawing":"Pan canvas"){pan.toggle()}
             Button(focusCanvas ? "Show controls":"Focus canvas"){focusCanvas.toggle()}
         }label:{
-            HStack(spacing:3){Image(systemName:"magnifyingglass").font(.system(size:12*s));Text("\(Int((zoom*100).rounded()))%").font(.system(size:9*s,weight:.medium));Image(systemName:"chevron.down").font(.system(size:7*s))}
-                .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal,7*s).frame(height:max(44,25*s)).modifier(StudioSurface(palette:p,selected:pan,radius:20))
-        }.accessibilityIdentifier("drawing-zoom").accessibilityLabel("Zoom \(Int((zoom*100).rounded())) percent")
+            HStack(spacing:8*u){glyph(3,29*u);Text("(Int((zoom*100).rounded()))%").font(.system(size:max(9,20*u),weight:.medium));glyph(15,16*u)}
+                .lineLimit(1).minimumScaleFactor(0.85).padding(.horizontal,13*u)
+                .frame(height:54*u).modifier(StudioReferencePlate(palette:p,kind:.chip,selected:pan,radius:28*u,line:max(0.55,1.4*u)))
+                .frame(minHeight:44).contentShape(Rectangle())
+        }.accessibilityIdentifier("drawing-zoom").accessibilityLabel("Zoom (Int((zoom*100).rounded())) percent")
     }
-    private func rail(_ s:CGFloat)->some View{
+    private func rail(_ u:CGFloat,dense:Bool)->some View{
         GeometryReader{g in
             let count=CGFloat(StudioRailItem.items.count+1)
-            let row=max(44,(g.size.height-12*s)/count)
-            ScrollView(.vertical,showsIndicators:false){
-                VStack(spacing:0){
-                    ForEach(StudioRailItem.items){item in
-                        Button {railAction(item)}label:{
-                            VStack(spacing:2*s){
-                                StudioIllustration(index:22+(StudioRailItem.items.firstIndex(where:{$0.id==item.id}) ?? 0))
-                                    .frame(width:16*s,height:16*s).colorMultiply(p.dark ? .white:p.glyph)
-                                Text(item.title).font(.system(size:8.4*s,design:.serif)).foregroundStyle(selectedRail==item.id ? p.selectedInk:p.ink).lineLimit(1).minimumScaleFactor(0.7)
-                            }.frame(maxWidth:.infinity,minHeight:row).contentShape(Rectangle())
-                                .modifier(StudioSurface(palette:p,selected:selectedRail==item.id,radius:10*s))
-                        }.accessibilityIdentifier("drawing-toolbar-"+item.id)
-                            .accessibilityAddTraits(selectedRail==item.id ? .isSelected:[])
+            let padding=6*u
+            let fitted=(g.size.height-padding*2)/count
+            let fitAll=dense && fitted>=28
+            let row=fitAll ? fitted:max(44,77*u)
+            VStack(spacing:0){
+                if fitAll{railRows(u,row:row,large:false).padding(padding)}
+                else{ScrollView(.vertical,showsIndicators:true){railRows(u,row:row,large:true).padding(padding)}.accessibilityIdentifier("drawing-rail-scroll")}
+            }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
+                .modifier(StudioReferencePlate(palette:p,kind:.shell,selected:false,radius:30*u,line:max(0.55,1.25*u)))
+                .accessibilityElement(children:.contain).accessibilityIdentifier("drawing-rail")
+        }.frame(width:dense ? 112*u:max(49,112*u))
+    }
+    private func railRows(_ u:CGFloat,row:CGFloat,large:Bool)->some View{
+        VStack(spacing:0){
+            ForEach(Array(StudioRailItem.items.enumerated()),id:.element.id){entry in
+                let item=entry.element
+                Button{railAction(item)}label:{
+                    VStack(spacing:3*u){
+                        StudioIllustration(index:22+entry.offset).frame(width:large ? max(17,37*u):37*u,height:large ? max(17,37*u):37*u).colorMultiply(p.dark ? .white:p.glyph)
+                        Text(item.title).font(.system(size:large ? max(10,18*u):max(7.6,18*u),design:.serif))
+                            .foregroundStyle(selectedRail==item.id ? p.selectedInk:p.ink).lineLimit(1).minimumScaleFactor(0.78)
+                    }.frame(maxWidth:.infinity,minHeight:row,maxHeight:row).contentShape(Rectangle())
+                        .background{
+                            if selectedRail==item.id{
+                                Color.clear.modifier(StudioReferencePlate(palette:p,kind:.chip,selected:true,radius:23*u,line:max(0.65,1.4*u),glow:true))
+                            }
+                        }
+                }.accessibilityIdentifier("drawing-toolbar-"+item.id).accessibilityLabel(item.title).accessibilityAddTraits(selectedRail==item.id ? .isSelected:[])
+            }
+            Button{library=true;filter = .all;query=""}label:{
+                glyph(5,27*u).frame(width:48*u,height:48*u).modifier(StudioReferencePlate(palette:p,kind:.chip,selected:false,radius:25*u,line:max(0.55,1.2*u)))
+                    .frame(maxWidth:.infinity,minHeight:row,maxHeight:row).contentShape(Rectangle())
+            }.accessibilityLabel("Complete tools library").accessibilityIdentifier("drawing-toolbar-more")
+        }
+    }
+    private func brushControls(_ u:CGFloat,dense:Bool)->some View{
+        VStack(spacing:6*u){
+            Capsule().fill(LinearGradient(colors:[p.outline,p.glyph.opacity(0.55),p.outline],startPoint:.leading,endPoint:.trailing)).frame(width:64*u,height:max(2,4*u)).accessibilityHidden(true)
+            if dense{
+                HStack(spacing:18*u){
+                    brushPreview(u).frame(width:161*u)
+                    brushSeparator(u)
+                    brushSlider("Size",value:engine.brush.size,range:0.5...512,valueLabel:"(Int(engine.brush.size.rounded())) px",id:"drawing-brush-size",u:u,logarithmic:true){engine.setBrush(size:$0)}.frame(width:124*u)
+                    brushSlider("Opacity",value:engine.brush.opacity,range:0...1,valueLabel:"(Int((engine.brush.opacity*100).rounded()))%",id:"drawing-brush-opacity",u:u){engine.setBrush(opacity:$0)}.frame(width:132*u)
+                    brushSlider("Smoothing",value:engine.brush.smoothing,range:0...1,valueLabel:"(Int((engine.brush.smoothing*100).rounded()))%",id:"drawing-brush-smoothing",u:u){engine.setBrush(smoothing:$0)}.frame(width:123*u)
+                    brushSeparator(u)
+                    colourButton(u)
+                    referenceButton(11,label:"Save current brush preset",id:"drawing-add-preset",u:u,visualWidth:53,visualHeight:53,slot:54){nameInput="";panel = .presets}
+                    referenceButton(12,label:"Colour pick",id:"drawing-colour-pick",u:u,visualWidth:53,visualHeight:53,slot:54,selected:engine.toolId=="color.pick"){activate("color.pick")}
+                }.frame(maxWidth:.infinity,minHeight:115*u)
+            }else{
+                VStack(spacing:8){
+                    HStack{brushPreview(u).frame(width:max(62,161*u));Spacer();colourButton(u);referenceButton(11,label:"Save current brush preset",id:"drawing-add-preset",u:u,large:true){nameInput="";panel = .presets};referenceButton(12,label:"Colour pick",id:"drawing-colour-pick",u:u,large:true,selected:engine.toolId=="color.pick"){activate("color.pick")}}
+                    HStack(spacing:8){
+                        brushSlider("Size",value:engine.brush.size,range:0.5...512,valueLabel:"(Int(engine.brush.size.rounded())) px",id:"drawing-brush-size",u:u,logarithmic:true){engine.setBrush(size:$0)}
+                        brushSlider("Opacity",value:engine.brush.opacity,range:0...1,valueLabel:"(Int((engine.brush.opacity*100).rounded()))%",id:"drawing-brush-opacity",u:u){engine.setBrush(opacity:$0)}
+                        brushSlider("Smoothing",value:engine.brush.smoothing,range:0...1,valueLabel:"(Int((engine.brush.smoothing*100).rounded()))%",id:"drawing-brush-smoothing",u:u){engine.setBrush(smoothing:$0)}
                     }
-                    Button{library=true;filter = .all;query=""}label:{Image(systemName:"ellipsis").font(.system(size:15*s)).frame(maxWidth:.infinity,minHeight:row).contentShape(Rectangle())}.accessibilityLabel("Complete tools library").accessibilityIdentifier("drawing-toolbar-more")
-                }.padding(3*s)
-            }.accessibilityIdentifier("drawing-rail-scroll").modifier(StudioSurface(palette:p,selected:false,radius:14*s))
-        }.frame(width:max(45,49*s))
-    }
-    private func brushControls(_ s:CGFloat)->some View{
-        VStack(spacing:2){
-            Capsule().fill(p.outline).frame(width:28*s,height:2).accessibilityHidden(true)
-            HStack(spacing:5*s){
-                Button{panel = .brushes}label:{
-                    VStack(spacing:0){
-                        Image(systemName:"chevron.up").font(.system(size:9*s)).foregroundStyle(p.glyph)
-                        Canvas{ctx,size in
-                            var path=Path();path.move(to:CGPoint(x:4,y:size.height*0.77));path.addCurve(to:CGPoint(x:size.width-4,y:7),control1:CGPoint(x:size.width*0.23,y:3),control2:CGPoint(x:size.width*0.65,y:size.height*0.55))
-                            ctx.stroke(path,with:.color(color(engine.brush.color)),style:StrokeStyle(lineWidth:min(9,max(2,CGFloat(engine.brush.size)*0.26)),lineCap:.round,lineJoin:.round))
-                        }.frame(height:28*s)
-                    }.padding(4*s).frame(width:65*s,height:45*s).modifier(StudioSurface(palette:p,selected:false,radius:11))
-                }.accessibilityIdentifier("drawing-brush-preview").accessibilityLabel(currentTool?.name ?? "Brush preview")
-                Rectangle().fill(p.outline).frame(width:0.5,height:36*s)
-                brushSlider("Size",value:engine.brush.size,range:0.5...512,valueLabel:"\(Int(engine.brush.size.rounded())) px",id:"drawing-brush-size",s:s){engine.setBrush(size:$0)}
-                brushSlider("Opacity",value:engine.brush.opacity,range:0...1,valueLabel:"\(Int(engine.brush.opacity*100))%",id:"drawing-brush-opacity",s:s){engine.setBrush(opacity:$0)}
-                brushSlider("Smoothing",value:engine.brush.smoothing,range:0...1,valueLabel:"\(Int(engine.brush.smoothing*100))%",id:"drawing-brush-smoothing",s:s){engine.setBrush(smoothing:$0)}
-                Rectangle().fill(p.outline).frame(width:0.5,height:36*s)
-                Button{openColour()}label:{Circle().fill(color(engine.brush.color)).overlay(Circle().strokeBorder(p.glyph,lineWidth:1.4)).padding(2).overlay(Circle().strokeBorder(p.outline,lineWidth:1)).frame(width:29*s,height:29*s).frame(minWidth:34,minHeight:40)}.accessibilityLabel("Current pen colour").accessibilityIdentifier("drawing-colour-swatch")
-                studioIcon("plus",label:"Save current brush preset",id:"drawing-add-preset",scale:s){nameInput="";panel = .presets}
-                studioIcon("eyedropper",label:"Colour pick",id:"drawing-colour-pick",selected:engine.toolId=="color.pick",scale:s){activate("color.pick")}
+                }
             }
-        }.padding(6*s).modifier(StudioSurface(palette:p,selected:false,radius:18*s)).padding(.horizontal,6*s)
+        }.padding(.horizontal,13*u).padding(.vertical,8*u)
+            .modifier(StudioReferencePlate(palette:p,kind:.shell,selected:false,radius:39*u,line:max(0.65,1.5*u)))
+            .padding(.leading,14*u).padding(.trailing,15*u)
+            .accessibilityElement(children:.contain).accessibilityIdentifier("drawing-brush-panel")
     }
-    private func brushSlider(_ title:String,value:Double,range:ClosedRange<Double>,valueLabel:String,id:String,s:CGFloat,onSet:@escaping(Double)->Void)->some View{
-        VStack(alignment:.leading,spacing:1){
-            Text(title).font(.system(size:8.2*s,design:.serif)).lineLimit(1).minimumScaleFactor(0.6)
-            Text(valueLabel).font(.system(size:9*s,design:.serif)).lineLimit(1)
-            Slider(value:Binding(get:{value},set:onSet),in:range).tint(p.selected).frame(height:15*s).accessibilityIdentifier(id).accessibilityLabel(title)
-        }.frame(maxWidth:.infinity)
+    private func brushPreview(_ u:CGFloat)->some View{
+        Button{panel = .brushes}label:{
+            VStack(spacing:2*u){
+                glyph(10,22*u)
+                if let sample=DrawingStudioRenderer.brushPreview(brush:engine.brush,toolId:engine.toolId,dark:p.dark){
+                    Image(uiImage:sample).resizable().scaledToFit().frame(height:68*u).accessibilityHidden(true)
+                }else{
+                    Text(currentTool?.name ?? "Brush").font(.system(size:max(9,20*u),design:.serif)).foregroundStyle(p.secondary).lineLimit(2)
+                        .frame(height:68*u)
+                }
+            }.padding(7*u).frame(maxWidth:.infinity,minHeight:max(44,115*u))
+                .modifier(StudioReferencePlate(palette:p,kind:.chrome,selected:false,radius:24*u,line:max(0.55,1.4*u)))
+                .contentShape(Rectangle())
+        }.accessibilityIdentifier("drawing-brush-preview").accessibilityLabel(currentTool?.name ?? "Brush preview")
     }
-    private func familyBar(_ s:CGFloat)->some View{
-        HStack(spacing:3*s){
-            ForEach(DrawingCatalog.families,id:\.self){item in
-                Button{family=item;panel = .brushes}label:{HStack(spacing:2){if item=="Essential"{Image(systemName:"paintbrush").font(.system(size:9*s))};Text(item).font(.system(size:9*s,weight:.medium,design:.serif)).lineLimit(1).minimumScaleFactor(0.62)}
-                    .frame(maxWidth:.infinity,minHeight:max(44,30*s)).padding(.horizontal,2).foregroundStyle(family==item ? p.selectedInk:p.ink).modifier(StudioSurface(palette:p,selected:family==item,radius:18))}
-                    .accessibilityIdentifier("drawing-family-"+item.lowercased()).accessibilityAddTraits(family==item ? .isSelected:[])
+    private func brushSeparator(_ u:CGFloat)->some View{Rectangle().fill(p.outline).frame(width:max(0.55,1.3*u),height:72*u).accessibilityHidden(true)}
+    private func colourButton(_ u:CGFloat)->some View{
+        Button{openColour()}label:{
+            Circle().fill(color(engine.brush.color)).overlay(Circle().strokeBorder(p.glyph.opacity(0.75),lineWidth:max(0.7,1.5*u)))
+                .padding(4*u).overlay(Circle().strokeBorder(p.glyph,lineWidth:max(1,2.3*u))).frame(width:59*u,height:59*u)
+                .frame(minHeight:44).contentShape(Rectangle())
+        }.accessibilityLabel("Current pen colour").accessibilityIdentifier("drawing-colour-swatch")
+    }
+    private func brushSlider(_ title:String,value:Double,range:ClosedRange<Double>,valueLabel:String,id:String,u:CGFloat,logarithmic:Bool=false,onSet:@escaping(Double)->Void)->some View{
+        VStack(alignment:.leading,spacing:2*u){
+            Text(title).font(.system(size:max(8.2,19*u),design:.serif)).lineLimit(1).minimumScaleFactor(0.82)
+            Text(valueLabel).font(.system(size:max(8.3,19*u),design:.serif)).lineLimit(1)
+            StudioRatioSlider(palette:p,value:value,bounds:range,title:title,reading:valueLabel,id:id,unit:u,logarithmic:logarithmic,onSet:onSet)
+        }.frame(maxWidth:.infinity).accessibilityElement(children:.contain)
+    }
+    private func familyBar(_ u:CGFloat,dense:Bool)->some View{
+        Group{
+            if dense{familyRow(u,dense:true)}
+            else{ScrollView(.horizontal,showsIndicators:true){familyRow(max(u,0.5),dense:false)}}
+        }.padding(7*u).modifier(StudioReferencePlate(palette:p,kind:.shell,selected:false,radius:37*u,line:max(0.55,1.25*u)))
+            .padding(.leading,14*u).padding(.trailing,15*u)
+            .accessibilityElement(children:.contain).accessibilityIdentifier("drawing-family-rail")
+    }
+    private func familyRow(_ u:CGFloat,dense:Bool)->some View{
+        let widths:[CGFloat]=[165,117,117,119,119,108]
+        return HStack(spacing:13*u){
+            ForEach(Array(DrawingCatalog.families.enumerated()),id:.element){entry in
+                let item=entry.element
+                Button{family=item;panel = .brushes}label:{
+                    HStack(spacing:6*u){if item=="Essential"{glyph(13,30*u)}
+                        Text(item).font(.system(size:max(8,19*u),weight:family==item ? .semibold:.regular,design:.serif)).lineLimit(1).minimumScaleFactor(0.72)
+                    }.frame(width:widths[min(entry.offset,widths.count-1)]*u,height:54*u)
+                        .foregroundStyle(family==item ? p.selectedInk:p.ink)
+                        .modifier(StudioReferencePlate(palette:p,kind:.chip,selected:family==item,radius:28*u,line:max(0.55,1.35*u),glow:family==item))
+                        .frame(minHeight:dense ? 34:44).contentShape(Rectangle())
+                }.accessibilityIdentifier("drawing-family-"+item.lowercased()).accessibilityAddTraits(family==item ? .isSelected:[])
             }
-            studioIcon("square.grid.2x2",label:"Complete tools library",id:"drawing-tools-grid",scale:s){library=true;filter = .all;query=""}
-        }.padding(4*s).modifier(StudioSurface(palette:p,selected:false,radius:18*s)).padding(.horizontal,6*s)
-    }
-    private func studioIcon(_ symbol:String,label:String,id:String,selected:Bool=false,scale:CGFloat=1,disabled:Bool=false,action:@escaping()->Void)->some View{
-        Button(action:action){Image(systemName:symbol).font(.system(size:14*scale,weight:.medium)).foregroundStyle(selected ? p.selectedInk:p.glyph)
-                .frame(width:27*scale,height:27*scale).modifier(StudioSurface(palette:p,selected:selected,radius:18*scale))
-                .frame(minWidth:44,minHeight:44).contentShape(Rectangle())}
-        .disabled(disabled).opacity(disabled ? 0.38:1).accessibilityIdentifier(id).accessibilityLabel(label)
-    }
-    private func miniIcon(_ symbol:String,label:String,id:String,selected:Bool=false,action:@escaping()->Void)->some View{
-        Button(action:action){Image(systemName:symbol).font(.system(size:14)).foregroundStyle(selected ? p.selected:p.glyph).frame(minWidth:32,minHeight:44)}
-            .accessibilityIdentifier(id).accessibilityLabel(label).accessibilityAddTraits(selected ? .isSelected:[])
+            referenceButton(14,label:"Complete tools library",id:"drawing-tools-grid",u:u,visualWidth:56,visualHeight:56,slot:58,large:!dense){library=true;filter = .all;query=""}
+        }
     }
 
-    // MARK: Complete tools library (native, real filters and actual actions)
-    private func toolsLibrary(scale s:CGFloat,compact:Bool)->some View{
-        VStack(spacing:7*s){
-            libraryHeader(s)
-            HStack(spacing:7*s){
-                Image(systemName:"magnifyingglass").font(.system(size:14*s)).foregroundStyle(p.glyph)
-                TextField("Search tools, brushes, effects, or actions…",text:$query).font(.system(size:12*s,design:.serif)).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("drawing-search")
-                if !query.isEmpty{Button{query=""}label:{Image(systemName:"xmark.circle.fill")}.accessibilityLabel("Clear search")}
-                Button{panel = .settings}label:{Image(systemName:"slider.horizontal.3").font(.system(size:15*s)).foregroundStyle(p.glyph).frame(minWidth:30,minHeight:32)}.accessibilityIdentifier("drawing-search-options").accessibilityLabel("Drawing tool settings")
-            }.padding(.horizontal,10*s).frame(minHeight:36).modifier(StudioSurface(palette:p,selected:false,radius:20*s)).padding(.horizontal,12*s)
-            filterBar(s)
+    // MARK: Complete Tools Library reference geometry
+    private func toolsLibrary(_ u:CGFloat,dense:Bool,safeTop:CGFloat)->some View{
+        VStack(spacing:0){
+            libraryHeader(u,dense:dense).padding(.top,5*u).padding(.bottom,17*u)
+            HStack(spacing:14*u){
+                glyph(20,30*u)
+                TextField("Search tools, brushes, effects, or actions…",text:$query)
+                    .font(.system(size:dense ? max(10,21*u):max(14,21*u),design:.serif)).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .focused($librarySearchFocused).accessibilityIdentifier("drawing-search").submitLabel(.search)
+                if !query.isEmpty{Button{query=""}label:{Image(systemName:"xmark.circle.fill").foregroundStyle(p.glyph).frame(minHeight:36)}.accessibilityLabel("Clear search")}
+                Button{librarySearchFocused=false;panel = .settings}label:{glyph(21,31*u).frame(minWidth:32,minHeight:36)}
+                    .accessibilityIdentifier("drawing-search-options").accessibilityLabel("Drawing tool settings")
+            }.padding(.horizontal,22*u).frame(minHeight:dense ? max(35,55*u):44)
+                .modifier(StudioReferencePlate(palette:p,kind:.chrome,selected:false,radius:29*u,line:max(0.55,1.4*u)))
+                .padding(.horizontal,30*u).padding(.bottom,19*u)
+            filterBar(u,dense:dense).padding(.bottom,22*u)
             ScrollView{
-                VStack(alignment:.leading,spacing:7*s){
+                VStack(alignment:.leading,spacing:12*u){
                     if !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{
                         let matches=DrawingCatalog.tools.filter{toolMatches($0)}
-                        sectionTitle("Search results","magnifyingglass",s)
+                        sectionTitle("Search results",glyphID:20,u:u)
                         if matches.isEmpty{emptyCaption("No matching tools. Try a tool or category name.")}
                         else{toolList(matches)}
-                    }else{
+                    } else {
                         switch filter{
                         case .all:
-                            libraryHighlights(s,compact:compact)
-                            sectionTitle("Tool Categories","square.grid.2x2",s)
-                            categoryGrid(s)
+                            libraryHighlights(u,dense:dense)
+                            sectionTitle("Tool Categories",glyphID:29,u:u).padding(.top,4*u).padding(.horizontal,14*u)
+                            categoryGrid(u,dense:dense).padding(.horizontal,14*u)
                         case .recent:
-                            sectionTitle("Recent Tools","clock",s)
+                            sectionTitle("Recent Tools",glyphID:27,u:u)
                             if recentTools.isEmpty{emptyCaption("Use a drawing tool and it will appear here.")}else{toolList(recentTools)}
                         case .favourites:
-                            sectionTitle("Favourites","star",s)
+                            sectionTitle("Favourites",glyphID:28,u:u)
                             if favoriteTools.isEmpty{emptyCaption("Tap a tool's star to make it a favourite.")}else{toolList(favoriteTools)}
-                        case .custom: presetRows
+                        case .custom:presetRows
                         case .packs:
-                            sectionTitle("Brush Packs","square.3.layers.3d",s)
-                            ForEach(DrawingCatalog.families,id:\.self){group in
+                            sectionTitle("Brush Packs",glyphID:26,u:u)
+                            ForEach(DrawingCatalog.families,id:.self){group in
                                 Button{family=group;panel = .brushes}label:{
-                                    HStack{Image(systemName:"paintbrush").foregroundStyle(p.glyph);VStack(alignment:.leading){Text(group).font(.system(.headline,design:.serif));Text("\(DrawingCatalog.tools.filter{$0.family==group}.count) built-in tools").font(.caption).foregroundStyle(p.secondary)};Spacer();Image(systemName:"chevron.right")}
+                                    HStack{glyph(13,28*u);VStack(alignment:.leading){Text(group).font(.system(.headline,design:.serif));Text("\(DrawingCatalog.brushTools(group).count) built-in tools").font(.caption).foregroundStyle(p.secondary)};Spacer();glyph(37,16*u)}
                                         .padding(11).modifier(StudioSurface(palette:p,selected:family==group,radius:10))
                                 }.accessibilityIdentifier("drawing-pack-"+group.lowercased())
                             }
                         }
                     }
-                }.padding(.horizontal,8*s).padding(.bottom,4*s)
+                }.padding(.leading,11*u).padding(.trailing,9*u).padding(.bottom,20*u)
             }.accessibilityIdentifier("drawing-library-scroll")
-            libraryFooter(s)
-        }.padding(.top,3*s).padding(.bottom,3*s)
-        .background(alignment:.topTrailing){
-            HStack(spacing:-10){StudioIllustration(index:16).frame(width:37,height:35).rotationEffect(.degrees(-36));StudioIllustration(index:16).frame(width:31,height:34).rotationEffect(.degrees(45))}
-                .opacity(0.30).offset(x:-78,y:-10).allowsHitTesting(false).accessibilityHidden(true)
+                .scrollDismissesKeyboard(.interactively)
+            libraryFooter(u,dense:dense)
         }
-        .accessibilityIdentifier("drawing-library")
+        .background(alignment:.topTrailing){
+            Image("drawing_library_canopy").resizable().scaledToFit().frame(width:234*u,height:81*u).offset(x:-249*u,y:-min(safeTop,56*u)).opacity(p.dark ? 0.94:0.65).allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .background(alignment:.bottomLeading){
+            Image("drawing_library_leaves_left").resizable().scaledToFit().frame(width:166*u,height:154*u).offset(x:-3*u,y:-79*u).opacity(p.dark ? 0.86:0.55).allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .background(alignment:.bottomTrailing){
+            Image("drawing_library_leaves_right").resizable().scaledToFit().frame(width:163*u,height:160*u).offset(x:0,y:-79*u).opacity(p.dark ? 0.86:0.55).allowsHitTesting(false).accessibilityHidden(true)
+        }.accessibilityIdentifier("drawing-library")
     }
-    private func libraryHeader(_ s:CGFloat)->some View{
-        HStack(spacing:4*s){
-            studioIcon("arrow.left",label:"Return to canvas",id:"drawing-library-back",scale:s){library=false}
-            StudioIllustration(index:21).frame(width:30*s,height:33*s)
-            VStack(alignment:.leading,spacing:1){
-                Text("Grapsee Drawing Studio").font(.system(size:17*s,weight:.semibold,design:.serif)).lineLimit(1).minimumScaleFactor(0.59)
-                Text("Complete Tools Library").font(.system(size:11*s,design:.serif)).lineLimit(1).minimumScaleFactor(0.65)
+    private func libraryBrand(_ u:CGFloat,large:Bool=false)->some View{
+        HStack(spacing:9*u){
+            StudioIllustration(index:21).frame(width:63*u,height:70*u)
+            VStack(alignment:.leading,spacing:2*u){
+                Text("Grapsee Drawing Studio").font(.system(size:large ? max(17,35*u):35*u,weight:.semibold,design:.serif)).lineLimit(1).minimumScaleFactor(0.83)
+                Text("Complete Tools Library").font(.system(size:large ? max(12,23*u):23*u,design:.serif)).lineLimit(1).minimumScaleFactor(0.84)
             }.frame(maxWidth:.infinity,alignment:.leading)
-            studioIcon("star",label:"Favourites",id:"drawing-library-favourites",selected:filter == .favourites,scale:s){filter = .favourites;query=""}
-            studioIcon("viewfinder",label:"Focus drawing canvas",id:"drawing-library-focus",scale:s){library=false;focusCanvas=true}
-            studioIcon("gearshape",label:"Drawing settings",id:"drawing-library-settings",scale:s){panel = .settings}
-        }.padding(.horizontal,8*s)
+        }.accessibilityElement(children:.combine)
     }
-    private func filterBar(_ s:CGFloat)->some View{
-        HStack(spacing:5*s){
-            ForEach(StudioFilter.allCases,id:\.rawValue){option in
-                Button{filter=option;query=""}label:{
-                    HStack(spacing:3*s){Image(systemName:option.symbol).font(.system(size:11*s));Text(option.name).font(.system(size:9.5*s,design:.serif)).lineLimit(1).minimumScaleFactor(0.65)}
-                        .frame(maxWidth:.infinity,minHeight:34*s).foregroundStyle(filter==option ? p.selectedInk:p.ink).modifier(StudioSurface(palette:p,selected:filter==option,radius:15*s))
+    private func libraryHeader(_ u:CGFloat,dense:Bool)->some View{
+        let h=dense ? max(36,72*u):44
+        return Group{
+            if dense{
+                ZStack(alignment:.topLeading){
+                    referenceButton(16,label:"Return to canvas",id:"drawing-library-back",u:u,visualWidth:56,visualHeight:55,slot:70){library=false}.position(x:55*u,y:h/2)
+                    libraryBrand(u).frame(width:580*u,height:h,alignment:.leading).position(x:390*u,y:h/2)
+                    referenceButton(17,label:"Favourites",id:"drawing-library-favourites",u:u,visualWidth:56,visualHeight:55,slot:68,selected:filter == .favourites){filter = .favourites;query="";librarySearchFocused=false}.position(x:732*u,y:h/2)
+                    referenceButton(18,label:"Focus drawing canvas",id:"drawing-library-focus",u:u,visualWidth:56,visualHeight:55,slot:68){library=false;focusCanvas=true}.position(x:805*u,y:h/2)
+                    referenceButton(19,label:"Drawing settings",id:"drawing-library-settings",u:u,visualWidth:56,visualHeight:55,slot:68){panel = .settings}.position(x:880*u,y:h/2)
+                }.frame(width:934*u,height:h)
+            }else{
+                VStack(spacing:4){
+                    HStack{referenceButton(16,label:"Return to canvas",id:"drawing-library-back",u:u,large:true){library=false};libraryBrand(u,large:true)}
+                    HStack{Spacer();referenceButton(17,label:"Favourites",id:"drawing-library-favourites",u:u,large:true,selected:filter == .favourites){filter = .favourites;query=""};referenceButton(18,label:"Focus drawing canvas",id:"drawing-library-focus",u:u,large:true){library=false;focusCanvas=true};referenceButton(19,label:"Drawing settings",id:"drawing-library-settings",u:u,large:true){panel = .settings}}
+                }.padding(.horizontal,12)
+            }
+        }
+    }
+    private func filterBar(_ u:CGFloat,dense:Bool)->some View{
+        Group{
+            if dense{filterRow(u,dense:true)}
+            else{ScrollView(.horizontal,showsIndicators:true){filterRow(max(u,0.52),dense:false)}}
+        }.padding(.horizontal,27*u).accessibilityElement(children:.contain).accessibilityIdentifier("drawing-library-filters")
+    }
+    private func filterRow(_ u:CGFloat,dense:Bool)->some View{
+        let widths:[CGFloat]=[173,157,190,158,140]
+        return HStack(spacing:14*u){
+            ForEach(Array(StudioFilter.allCases.enumerated()),id:.element.rawValue){entry in
+                let option=entry.element
+                Button{filter=option;query="";librarySearchFocused=false}label:{
+                    HStack(spacing:9*u){glyph(22+entry.offset,30*u);Text(option.name).font(.system(size:max(8.6,20*u),design:.serif)).lineLimit(1).minimumScaleFactor(0.82)}
+                        .frame(width:widths[entry.offset]*u,height:54*u)
+                        .foregroundStyle(filter==option ? p.selectedInk:p.ink)
+                        .modifier(StudioReferencePlate(palette:p,kind:.chip,selected:filter==option,radius:29*u,line:max(0.55,1.35*u),glow:filter==option))
+                        .frame(minHeight:dense ? 34:44).contentShape(Rectangle())
                 }.accessibilityIdentifier("drawing-filter-"+option.rawValue).accessibilityAddTraits(filter==option ? .isSelected:[])
             }
-        }.padding(.horizontal,10*s)
+        }
     }
     private var recentTools:[DrawingTool]{engine.document.recent.compactMap{DrawingCatalog.find($0)}}
     private var favoriteTools:[DrawingTool]{engine.document.favorites.compactMap{DrawingCatalog.find($0)}}
-    private func libraryHighlights(_ s:CGFloat,compact:Bool)->some View{
-        HStack(alignment:.top,spacing:7*s){
-            highlightGroup("Recent Tools",symbol:"clock",tools:Array(recentTools.prefix(5)),destination:.recent,s:s)
-            highlightGroup("Favourites",symbol:"star",tools:Array(favoriteTools.prefix(4)),destination:.favourites,s:s)
+    private var suggestedTools:[DrawingTool]{
+        ["paint.watercolour","layer.manage","select.rect","transform.move","color.pick"].compactMap{DrawingCatalog.find($0)}
+    }
+    private func libraryHighlights(_ u:CGFloat,dense:Bool)->some View{
+        let useSuggestions=recentTools.isEmpty
+        let recent=useSuggestions ? suggestedTools:Array(recentTools.prefix(5))
+        return Group{
+            if dense{
+                HStack(alignment:.top,spacing:18*u){
+                    highlightGroup("Recent Tools",glyphID:27,tools:recent,destination:.recent,u:u,width:527*u,suggestions:useSuggestions)
+                    highlightGroup("Favourites",glyphID:28,tools:Array(favoriteTools.prefix(4)),destination:.favourites,u:u,width:369*u,suggestions:false)
+                }
+            }else{
+                VStack(spacing:8){
+                    highlightGroup("Recent Tools",glyphID:27,tools:recent,destination:.recent,u:max(u,0.5),width:nil,suggestions:useSuggestions)
+                    highlightGroup("Favourites",glyphID:28,tools:Array(favoriteTools.prefix(4)),destination:.favourites,u:max(u,0.5),width:nil,suggestions:false)
+                }
+            }
         }
     }
-    private func highlightGroup(_ title:String,symbol:String,tools:[DrawingTool],destination:StudioFilter,s:CGFloat)->some View{
-        VStack(alignment:.leading,spacing:5*s){
-            HStack(spacing:3*s){Image(systemName:symbol).font(.system(size:12*s)).foregroundStyle(p.glyph);Text(title).font(.system(size:11*s,weight:.semibold,design:.serif)).lineLimit(1).minimumScaleFactor(0.65);Spacer(minLength:1)
-                Button{filter=destination}label:{HStack(spacing:2){Text("View All").font(.system(size:7.8*s));Image(systemName:"chevron.right").font(.system(size:7*s))}}.accessibilityIdentifier("drawing-view-"+destination.rawValue)
-            }
-            if tools.isEmpty {Text(destination == .recent ? "Your used tools appear here.":"Star tools to keep them handy.").font(.system(size:9*s)).foregroundStyle(p.secondary).frame(maxWidth:.infinity,minHeight:44*s,alignment:.leading)}
-            else{ScrollView(.horizontal,showsIndicators:false){
-                HStack(spacing:4*s){
-                    ForEach(tools,id:\.id){tool in
-                        Button{activate(tool.id)}label:{
-                            VStack(spacing:2*s){StudioIllustration(index:artIndex(tool.categoryId)).frame(width:31*s,height:24*s);Text(tool.name).font(.system(size:7.5*s,design:.serif)).lineLimit(1).minimumScaleFactor(0.6)}
-                                .frame(width:41*s,height:45*s).modifier(StudioSurface(palette:p,selected:false,radius:7*s))
-                        }.accessibilityIdentifier("drawing-"+destination.rawValue+"-"+tool.id)
+    private func shelfImage(_ tool:DrawingTool,_ u:CGFloat)->some View{
+        let assets=["paint.watercolour":"drawing_shelf_watercolour","layer.manage":"drawing_shelf_layers","select.rect":"drawing_shelf_selection","transform.move":"drawing_shelf_transform","color.pick":"drawing_shelf_colour_pick","pencil.sketch":"drawing_shelf_sketch","paint.oil":"drawing_shelf_oil","texture.grain":"drawing_shelf_texture","stamp.flower":"drawing_shelf_stamp"]
+        return Group{
+            if let name=assets[tool.id]{Image(name).resizable().scaledToFit().accessibilityHidden(true)}
+            else{StudioIllustration(index:artIndex(tool.categoryId))}
+        }.frame(width:64*u,height:52*u)
+    }
+    private func shelfLabel(_ tool:DrawingTool)->String{
+        ["select.rect":"Selection","transform.move":"Transform","color.pick":"Colour Pick","texture.grain":"Texture","stamp.flower":"Stamp"][tool.id] ?? tool.name
+    }
+    private func highlightGroup(_ title:String,glyphID:Int,tools:[DrawingTool],destination:StudioFilter,u:CGFloat,width:CGFloat?,suggestions:Bool)->some View{
+        let cardWidth:CGFloat=destination == .recent ? 87:76
+        return VStack(alignment:.leading,spacing:9*u){
+            HStack(spacing:7*u){
+                glyph(glyphID,29*u)
+                Text(title).font(.system(size:max(9.8,23*u),weight:.semibold,design:.serif)).lineLimit(1).minimumScaleFactor(0.83)
+                if suggestions{Text("Try these").font(.system(size:max(7,13*u))).foregroundStyle(p.secondary).lineLimit(1).minimumScaleFactor(0.7)}
+                Spacer(minLength:3*u)
+                Button{filter=destination;query="";librarySearchFocused=false}label:{HStack(spacing:5*u){Text("View All").font(.system(size:max(7,16*u)));glyph(37,13*u)}}
+                    .accessibilityIdentifier("drawing-view-"+destination.rawValue)
+            }.frame(minHeight:32*u)
+            if tools.isEmpty{Text(destination == .recent ? "Use a tool first.":"Star tools to keep them handy.").font(.system(size:max(8,18*u),design:.serif)).foregroundStyle(p.secondary).frame(maxWidth:.infinity,minHeight:95*u,alignment:.leading)}
+            else {
+                ScrollView(.horizontal,showsIndicators:false){
+                    HStack(spacing:12*u){
+                        ForEach(tools,id:.id){tool in
+                            Button{activate(tool.id)}label:{
+                                VStack(spacing:5*u){
+                                    shelfImage(tool,u)
+                                    Text(shelfLabel(tool)).font(.system(size:max(7.2,14.5*u),design:.serif)).lineLimit(1).minimumScaleFactor(0.7)
+                                }.frame(width:cardWidth*u,height:95*u)
+                                    .modifier(StudioReferencePlate(palette:p,kind:.card,selected:false,radius:16*u,line:max(0.5,1.1*u)))
+                                    .contentShape(Rectangle())
+                            }.accessibilityIdentifier("drawing-"+(suggestions ? "suggested":destination.rawValue)+"-"+tool.id).accessibilityLabel(tool.name)
+                        }
                     }
                 }
-            }}
-        }.padding(6*s).frame(maxWidth:.infinity,minHeight:67*s,alignment:.topLeading).modifier(StudioSurface(palette:p,selected:false,radius:10*s))
+            }
+        }.padding(13*u).frame(width:width,alignment:.topLeading).frame(maxWidth:width == nil ? .infinity:nil,minHeight:168*u,alignment:.topLeading)
+            .modifier(StudioReferencePlate(palette:p,kind:.shell,selected:false,radius:16*u,line:max(0.5,1.3*u)))
+            .accessibilityElement(children:.contain).accessibilityIdentifier(destination == .recent ? "drawing-library-recent-shelf":"drawing-library-favourites-shelf")
     }
-    private func sectionTitle(_ title:String,_ symbol:String,_ s:CGFloat)->some View{
-        HStack(spacing:5*s){Image(systemName:symbol).foregroundStyle(p.glyph).font(.system(size:12*s));Text(title).font(.system(size:15*s,weight:.semibold,design:.serif));Spacer()}.padding(.vertical,2*s)
+    private func sectionTitle(_ title:String,glyphID:Int,u:CGFloat)->some View{
+        HStack(spacing:11*u){glyph(glyphID,27*u);Text(title).font(.system(size:max(12,28*u),weight:.semibold,design:.serif));Spacer()}.padding(.vertical,3*u)
     }
-    private func categoryGrid(_ s:CGFloat)->some View{
+    private func categoryGrid(_ u:CGFloat,dense:Bool)->some View{
         let categories=DrawingCatalog.categories
-        return VStack(spacing:4*s){
-            ForEach(Array(stride(from:0,to:categories.count,by:2)),id:\.self){index in
-                HStack(spacing:6*s){
-                    categoryCard(categories[index],s)
-                    if index+1<categories.count{categoryCard(categories[index+1],s)}
+        return VStack(spacing:8*u){
+            if dense{
+                ForEach(Array(stride(from:0,to:categories.count,by:2)),id:.self){index in
+                    HStack(spacing:15*u){
+                        categoryCard(categories[index],u,dense:true)
+                        if index+1<categories.count{categoryCard(categories[index+1],u,dense:true)}
+                    }
                 }
+            }else{
+                ForEach(categories,id:.id){category in categoryCard(category,u,dense:false)}
             }
         }
     }
-    private func categoryCard(_ category:DrawingCategory,_ s:CGFloat)->some View{
-        Button{activeCategory=category.id;panel = .category}label:{
-            HStack(spacing:5*s){
-                StudioIllustration(index:artIndex(category.id)).frame(width:35*s,height:30*s)
-                VStack(alignment:.leading,spacing:2*s){
-                    Text(category.name).font(.system(size:11.5*s,weight:.semibold,design:.serif)).lineLimit(1).minimumScaleFactor(0.6)
-                    Text(category.description).font(.system(size:7.2*s,weight:.regular)).foregroundStyle(p.secondary).lineLimit(1).minimumScaleFactor(0.58)
+    private func categoryCard(_ category:DrawingCategory,_ u:CGFloat,dense:Bool)->some View{
+        Button{activeCategory=category.id;panel = .category;librarySearchFocused=false}label:{
+            HStack(spacing:14*u){
+                StudioIllustration(index:artIndex(category.id)).frame(width:78*u,height:60*u)
+                VStack(alignment:.leading,spacing:4*u){
+                    Text(category.name).font(.system(size:dense ? max(10,25*u):max(14,25*u),weight:.semibold,design:.serif))
+                        .lineLimit(dense ? 1:2).minimumScaleFactor(dense ? 0.72:0.9)
+                    Text(category.description).font(.system(size:dense ? max(7.2,16.5*u):max(11,16.5*u)))
+                        .foregroundStyle(p.secondary).lineLimit(dense ? 1:3).minimumScaleFactor(dense ? 0.70:0.88)
                 }.frame(maxWidth:.infinity,alignment:.leading)
-                Image(systemName:"chevron.right").font(.system(size:9*s,weight:.medium)).foregroundStyle(p.glyph)
-            }.padding(.horizontal,5*s).frame(minHeight:max(44,39*s)).modifier(StudioSurface(palette:p,selected:false,radius:7*s))
+                glyph(30,18*u)
+            }.padding(.leading,15*u).padding(.trailing,13*u)
+                .frame(maxWidth:.infinity,minHeight:dense ? max(31,75*u):52,maxHeight:dense ? max(31,75*u):nil)
+                .modifier(StudioReferencePlate(palette:p,kind:.card,selected:false,radius:13*u,line:max(0.5,1.1*u)))
+                .contentShape(Rectangle())
         }.accessibilityIdentifier("drawing-category-"+category.id).accessibilityLabel(category.name).accessibilityHint(category.description)
     }
-    private func libraryFooter(_ s:CGFloat)->some View{
+    private func libraryFooter(_ u:CGFloat,dense:Bool)->some View{
         HStack(spacing:0){
-            ForEach(StudioTab.allCases,id:\.rawValue){tab in
-                Button{switch tab{case .canvas:library=false;case .tools:filter = .all;query="";case .brushes:panel = .brushes;case .layers:panel = .layers;case .colour:openColour();case .settings:panel = .settings}}label:{
-                    VStack(spacing:3*s){Image(systemName:tab.symbol).font(.system(size:18*s)).foregroundStyle(tab == .tools ? p.selectedInk:p.glyph);Text(tab.name).font(.system(size:10*s,design:.serif)).foregroundStyle(tab == .tools ? p.selectedInk:p.ink)}
-                        .frame(maxWidth:.infinity,minHeight:max(44,42*s)).modifier(StudioSurface(palette:p,selected:tab == .tools,radius:10*s))
+            ForEach(Array(StudioTab.allCases.enumerated()),id:.element.rawValue){entry in
+                let tab=entry.element
+                Button{librarySearchFocused=false;switch tab{case .canvas:library=false;case .tools:filter = .all;query="";case .brushes:panel = .brushes;case .layers:panel = .layers;case .colour:openColour();case .settings:panel = .settings}}label:{
+                    VStack(spacing:6*u){
+                        glyph(31+entry.offset,39*u)
+                        Text(tab.name).font(.system(size:dense ? max(9,20*u):max(12,20*u),design:.serif)).foregroundStyle(tab == .tools ? p.selectedInk:p.ink).lineLimit(1).minimumScaleFactor(0.75)
+                    }.frame(maxWidth:.infinity,minHeight:max(44,84*u))
+                        .background{
+                            if tab == .tools{
+                                Color.clear.modifier(StudioReferencePlate(palette:p,kind:.chip,selected:true,radius:20*u,line:max(0.55,1.25*u)))
+                            }
+                        }.contentShape(Rectangle())
                 }.accessibilityIdentifier("drawing-tab-"+tab.rawValue).accessibilityAddTraits(tab == .tools ? .isSelected:[])
+                if entry.offset<StudioTab.allCases.count-1{
+                    Rectangle().fill(p.outline.opacity(0.36)).frame(width:0.5,height:65*u)
+                }
             }
-        }.padding(5*s).modifier(StudioSurface(palette:p,selected:false,radius:19*s))
+        }.padding(.horizontal,14*u).padding(.vertical,9*u)
+            .modifier(StudioReferencePlate(palette:p,kind:.shell,selected:false,radius:40*u,line:max(0.55,1.35*u)))
+            .accessibilityElement(children:.contain).accessibilityIdentifier("drawing-library-footer")
     }
     private func artIndex(_ category:String)->Int {
         let ids=["pencils","ink","painting","textured","erasing","colour","shapes","vector","selection","layers","transform","guides","canvas","text","diagrams","effects","materials","stylus","animation","import-export","presets"]
@@ -615,8 +937,9 @@ struct DrawingStudioView: View {
             if activeCategory=="text"{emptyCaption("Insert serif, sans, bold, italic and curved text; transform it on the canvas.")}
         case .brushes:
             ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(DrawingCatalog.families,id:\.self){item in Button(item){family=item}.padding(8).modifier(StudioSurface(palette:p,selected:item==family,radius:15))}}}
-            let basic=["pencil.graphite","pencil.mechanical","ink.fine","paint.watercolour","erase.hard","blend.smudge","stamp.leaf"]
-            toolList(family=="Essential" ? basic.compactMap{DrawingCatalog.find($0)}:DrawingCatalog.tools.filter{$0.family==family && ["stroke","erase","blend","stamp"].contains($0.kind)})
+            let actualBrushes=DrawingCatalog.brushTools(family)
+            if actualBrushes.isEmpty{emptyCaption("This brush pack has no available tools.")}
+            else{toolList(actualBrushes)}
         case .shapes: toolList(DrawingCatalog.tools.filter{$0.categoryId=="shapes" || $0.categoryId=="vector" || $0.categoryId=="diagrams"})
         case .layers: layerRows
         case .groups: groupRows
@@ -891,7 +1214,7 @@ struct DrawingStudioView: View {
                     do{
                         let data=try await Task.detached(priority:.userInitiated){try DrawingStudioRenderer.pngData(document:document,frameID:frame.id)}.value
                         guard !Task.isCancelled,playbackRunning else{return};playbackImage=UIImage(data:data)
-                    }catch{playbackRunning=false;error="An animation frame could not be rendered.";return}
+                    }catch{playbackRunning=false;self.error="An animation frame could not be rendered.";return}
                     try? await Task.sleep(nanoseconds:UInt64(max(50,frame.durationMs))*1_000_000)
                 }
             }
@@ -1012,7 +1335,7 @@ struct DrawingStudioView: View {
         guard let pendingOpen else{return}
         do{
             let doc=try await onOpen(pendingOpen);engine=DrawingEngine(document:doc);saved=doc;opened=doc;self.pendingOpen=nil;zoom=1.0;pan=false;library=false;dismissPanel()
-        }catch{self.pendingOpen=nil;error="This saved drawing is no longer available."}
+        }catch{self.pendingOpen=nil;self.error="This saved drawing is no longer available."}
     }
     private func save(){save(closeAfter:false)}
     private func save(closeAfter:Bool=false,newAfter:Bool=false,openAfter:Bool=false,importAfter:Bool=false){
@@ -1102,7 +1425,7 @@ struct DrawingStudioView: View {
                     catch{try? FileManager.default.removeItem(at:directory);throw error}
                 }.value
                 shareCleanup=item.directory;shareItem=item
-            }catch{error="The file could not be prepared for sharing."}
+            }catch{self.error="The file could not be prepared for sharing."}
         }
     }
     private func makeExport(_ format:String){

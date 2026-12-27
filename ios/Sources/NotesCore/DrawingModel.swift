@@ -129,7 +129,8 @@ public struct DrawingDocument: Codable, Equatable, Sendable, Identifiable {
     public init(schemaVersion:Int=1,id:String=UUID().uuidString.lowercased(),title:String="Untitled Drawing",
       width:Int=1080,height:Int=1536,background:String="#181B19",frames:[DrawingFrame]=[DrawingFrame()],
       activeFrameId:String?=nil,activeLayerId:String?=nil,onionSkin:Bool=false,guide:DrawingGuide=DrawingGuide(),
-      paperTexture:Bool=true,presets:[DrawingBrushPreset]=[],favorites:[String]=[],recent:[String]=[],
+      paperTexture:Bool=true,presets:[DrawingBrushPreset]=[],
+      favorites:[String]=["pencil.sketch","paint.oil","texture.grain","stamp.flower"],recent:[String]=[],
       brush:DrawingBrushPreset=DrawingBrushPreset(),secondaryColor:String="#FFFFFF"){
         self.schemaVersion=schemaVersion;self.id=id;self.title=title;self.width=width;self.height=height;self.background=background;self.frames=frames
         self.activeFrameId=activeFrameId ?? frames.first?.id ?? "";self.activeLayerId=activeLayerId ?? frames.first?.layers.first?.id ?? ""
@@ -208,12 +209,12 @@ public enum DrawingCatalog {
         DrawingTool("texture.fabric","Fabric Brush","textured","stroke","Textile-grained stroke","Textures"),
         DrawingTool("erase.hard","Hard Eraser","erasing","erase","Clear pixels on active layer"),
         DrawingTool("erase.soft","Soft Eraser","erasing","erase","Gradually clear layer pixels"),
-        DrawingTool("blend.smudge","Smudge","erasing","blend","Mix nearby sampled colour"),
-        DrawingTool("blend.soften","Soften","erasing","blend","Soft sampled colour blending"),
+        DrawingTool("blend.smudge","Smudge","erasing","blend","Drag and mix actual active-layer pixels"),
+        DrawingTool("blend.soften","Soften","erasing","blend","Blur nearby active-layer pixels"),
         DrawingTool("color.pick","Colour Pick","colour","pick","Sample canvas colour"),
         DrawingTool("color.palette","Palette","colour"),
         DrawingTool("color.gradient","Gradient","colour","gradient","Two-colour gradient"),
-        DrawingTool("fill.solid","Fill","colour","fill","Fill closed shape or layer paper"),
+        DrawingTool("fill.solid","Fill","colour","fill","Fill a connected colour region"),
         DrawingTool("shape.line","Line","shapes","shape"),
         DrawingTool("shape.rectangle","Rectangle","shapes","shape"),
         DrawingTool("shape.ellipse","Ellipse","shapes","shape"),
@@ -288,6 +289,10 @@ public enum DrawingCatalog {
         DrawingTool("import.svg","Import SVG (supported shapes)","import-export"),DrawingTool("share.png","Share PNG","import-export"),DrawingTool("color.harmony","Colour Harmony","colour"),DrawingTool("select.all","Select All","selection")]
     private static let byId=Dictionary(uniqueKeysWithValues:tools.map{($0.id,$0)})
     public static func find(_ id:String)->DrawingTool?{byId[id]}
+    private static let essentialBrushIds=["pencil.graphite","pencil.mechanical","ink.fine","ink.brush","erase.hard","erase.soft","paint.watercolour","paint.oil"]
+    public static func brushTools(_ family:String)->[DrawingTool]{
+        family=="Essential" ? essentialBrushIds.compactMap{find($0)}:tools.filter{$0.family==family&&["stroke","stamp","erase","blend"].contains($0.kind)}
+    }
 }
 public enum DrawingDocumentCodec {
     public static let maximumBytes=8*1024*1024
@@ -320,6 +325,12 @@ public struct DrawingEngine {
         self.document=document.isValid ? document : DrawingDocument();self.toolId=self.document.brush.toolId
     }
     public private(set) var lastError:String?
+    public mutating func reportError(_ message:String){lastError=String(message.prefix(240))}
+    public var displayDocument:DrawingDocument{
+        guard DrawingCatalog.find(toolId)?.kind=="transform",gesture.count>=2,!selection.isEmpty,
+          let first=gesture.first,let last=gesture.last else{return document}
+        return translatePreview(dx:last.x-first.x,dy:last.y-first.y) ?? document
+    }
     @discardableResult private mutating func commit(_ value:DrawingDocument)->Bool{
         lastError=nil
         if value==document{return true};guard value.isValid else{lastError="Drawing limit reached or this operation is outside the canvas";return false}
@@ -464,11 +475,34 @@ public struct DrawingEngine {
         let values=document.activeLayer.objects.map{var o=$0;if selection.isEmpty || selection.contains(o.id){o.effect=effect};return o}
         return objects(values)
     }
+    private func snapPoint(_ x:Double,_ y:Double)->(Double,Double){
+        let step=document.guide.spacing,w=Double(document.width),h=Double(document.height)
+        switch document.guide.kind{
+        case "grid":return ((x/step).rounded()*step,(y/step).rounded()*step)
+        case "ruler":return abs(x-0.5)*w<abs(y-0.5)*h ? (0.5,y):(x,0.5)
+        case "perspective":
+            let px=x*w,py=y*h,cx=w/2,cy=h/2
+            var bestX=px,bestY=cy,best=abs(py-cy)
+            for i in 0...12{for edge in [0.0,h]{
+                let dx=w*Double(i)/12-cx,dy=edge-cy
+                let t=min(1,max(0,((px-cx)*dx+(py-cy)*dy)/(dx*dx+dy*dy)))
+                let qx=cx+t*dx,qy=cy+t*dy,distance=hypot(px-qx,py-qy)
+                if distance<best{best=distance;bestX=qx;bestY=qy}
+            }}
+            return (bestX/w,bestY/h)
+        case "isometric":
+            let px=x*w,py=y*h,d=step*h,shift=0.577*px
+            let up=((py-shift+w)/d).rounded()*d-w+shift
+            let down=((py+shift+w)/d).rounded()*d-w-shift
+            return (x,(abs(py-up)<abs(py-down) ? up:down)/h)
+        default:return (x,y)
+        }
+    }
     private func normalized(_ p:DrawingPoint)->DrawingPoint?{
         guard p.x.isFinite,p.y.isFinite,p.pressure.isFinite,p.tilt.isFinite else{return nil}
-        let step=document.guide.spacing
-        func coord(_ v:Double)->Double{min(1,max(0,document.guide.snap && document.guide.kind != "none" ? (v/step).rounded()*step:v))}
-        return DrawingPoint(x:coord(p.x),y:coord(p.y),pressure:brush.pressure ? min(1,max(0,p.pressure)):1,tilt:brush.tilt ? min(1,max(0,p.tilt)):0)
+        let modes=["stroke","shape","path","stamp","gradient","erase","blend"]
+        let (x,y)=document.guide.snap && modes.contains(DrawingCatalog.find(toolId)?.kind ?? "") ? snapPoint(p.x,p.y):(p.x,p.y)
+        return DrawingPoint(x:min(1,max(0,x)),y:min(1,max(0,y)),pressure:brush.pressure ? min(1,max(0,p.pressure)):1,tilt:brush.tilt ? min(1,max(0,p.tilt)):0)
     }
     @discardableResult public mutating func begin(_ point:DrawingPoint,sampledColor:String?=nil)->Bool{
         cancel();lastError=nil;guard let p=normalized(point),let kind=DrawingCatalog.find(toolId)?.kind else{return false}
@@ -480,7 +514,10 @@ public struct DrawingEngine {
         if kind=="select" && toolId=="select.magic"{
             selectionOutline=[];let c=sampleColor(p);selection=Set(document.activeLayer.objects.filter{$0.color==c && $0.shape != "canvas" && !["erase","blend"].contains($0.kind)}.map{$0.id});return true
         }
-        if kind=="transform" && selection.isEmpty{selection=topObject(p,activeOnly:true).flatMap{$0.shape != "canvas" ? Set([$0.id]):nil} ?? []}
+        if kind=="transform" && selection.isEmpty{
+            selection=topObject(p,activeOnly:true).flatMap{$0.shape != "canvas" ? Set([$0.id]):nil} ?? []
+            if selection.isEmpty{lastError="Select artwork to move";return false}
+        }
         blendSample=sampledColor.flatMap{validDrawingColor($0) ? $0:nil};gesture=[p];updatePreview();return true
     }
     public mutating func append(_ point:DrawingPoint){
@@ -499,9 +536,11 @@ public struct DrawingEngine {
         guard let first=gesture.first,let last=gesture.last,let kind=DrawingCatalog.find(toolId)?.kind,!["select","transform"].contains(kind)else{return}
         let pts=["shape","gradient"].contains(kind) ? [first,last]:gesture
         let color=kind=="blend" ? blendSample ?? sampleColor(first) ?? document.background:brush.color
+        let shape:String
+        switch kind{case "stroke":shape="brush-v2";case "blend":shape=toolId=="blend.soften" ? "pixel-blur":"pixel-smudge"
+        case "shape","stamp":shape=shapeFor();default:shape=""}
         preview=DrawingObject(id:preview?.id ?? drawingID(),kind:kind,toolId:toolId,points:pts,color:color,size:brush.size,
-          opacity:brush.opacity,smoothing:brush.smoothing,shape:["shape","stamp"].contains(kind) ? shapeFor():"",
-          secondaryColor:document.secondaryColor)
+          opacity:brush.opacity,smoothing:brush.smoothing,shape:shape,secondaryColor:document.secondaryColor)
     }
     @discardableResult public mutating func end()->Bool{
         guard let first=gesture.first,let last=gesture.last else{preview=nil;return false}
@@ -512,20 +551,77 @@ public struct DrawingEngine {
             let lx=min(first.x,last.x),hx=max(first.x,last.x),ly=min(first.y,last.y),hy=max(first.y,last.y)
             selectionOutline=toolId=="select.lasso" && pts.count>=3 ? pts:[DrawingPoint(x:lx,y:ly),DrawingPoint(x:hx,y:ly),DrawingPoint(x:hx,y:hy),DrawingPoint(x:lx,y:hy)]
             let result=document.activeLayer.objects.filter{o in
-                guard o.kind != "erase",o.shape != "canvas" else{return false}
-                if toolId=="select.lasso"{return o.points.contains{insidePolygon($0,pts)}}
-                let b=bounds(o);return b[0]<=hx && b[2]>=lx && b[1]<=hy && b[3]>=ly
+                o.kind != "erase" && o.shape != "canvas" && intersects(o,selectionOutline)
             }
             selection=Set(result.map{$0.id});return true
         }
-        if kind=="transform"{return transformSelection(dx:last.x-first.x,dy:last.y-first.y)}
+        if kind=="transform"{
+            guard let proposed=translatePreview(dx:last.x-first.x,dy:last.y-first.y)else{return false}
+            return commit(proposed)
+        }
         guard let obj else{return false};return objects(document.activeLayer.objects+[obj])
     }
     public mutating func cancel(){gesture.removeAll();preview=nil;blendSample=nil}
+    private func transformedPoint(_ p:DrawingPoint,cx:Double,cy:Double,_ o:DrawingObject)->DrawingPoint{
+        let w=Double(document.width),h=Double(document.height)
+        let dx=(p.x-cx)*w,dy=(p.y-cy)*h
+        let x=(dx+o.skewX*dy)*o.scaleX,y=(dy+o.skewY*dx)*o.scaleY
+        let angle=o.rotation*Double.pi/180
+        return DrawingPoint(x:cx+(x*cos(angle)-y*sin(angle))/w,y:cy+(x*sin(angle)+y*cos(angle))/h,pressure:p.pressure,tilt:p.tilt)
+    }
+    private func geometry(_ o:DrawingObject)->([DrawingPoint],Bool){
+        if o.shape=="canvas"{return ([DrawingPoint(x:0,y:0),DrawingPoint(x:1,y:0),DrawingPoint(x:1,y:1),DrawingPoint(x:0,y:1)],true)}
+        if ["shape","fill","image","text"].contains(o.kind),let a=o.points.first,let b=o.points.last{
+            let cx=(a.x+b.x)/2,cy=(a.y+b.y)/2,rx=abs(a.x-b.x)/2,ry=abs(a.y-b.y)/2
+            if o.kind=="text"{
+                let lines=o.text.components(separatedBy:.newlines)
+                let line=lines.map{$0.unicodeScalars.count}.max() ?? 1
+                let tw=o.size*Double(max(1,line))*0.56/Double(document.width)
+                let th=o.size*(0.95+1.2*Double(max(0,lines.count-1)))/Double(document.height)
+                let top=a.y-(o.fontStyle=="curve" ? th+o.size/Double(document.height):th)
+                let pts=[DrawingPoint(x:a.x,y:top),DrawingPoint(x:a.x+tw,y:top),
+                         DrawingPoint(x:a.x+tw,y:a.y+th*0.25),DrawingPoint(x:a.x,y:a.y+th*0.25)]
+                return (pts.map{transformedPoint($0,cx:a.x,cy:a.y,o)},true)
+            }
+            if ["line","arrow"].contains(o.shape){return (o.points.map{transformedPoint($0,cx:cx,cy:cy,o)},false)}
+            let points:[DrawingPoint]
+            if ["ellipse","triangle","polygon"].contains(o.shape){
+                let n=o.shape=="triangle" ? 3:(o.shape=="polygon" ? 6:32)
+                points=(0..<n).map{i in let t=Double(i)*2*Double.pi/Double(n)-Double.pi/2
+                    return DrawingPoint(x:cx+cos(t)*rx,y:cy+sin(t)*ry)}
+            }else{points=[DrawingPoint(x:cx-rx,y:cy-ry),DrawingPoint(x:cx+rx,y:cy-ry),
+                DrawingPoint(x:cx+rx,y:cy+ry),DrawingPoint(x:cx-rx,y:cy+ry)]}
+            return (points.map{transformedPoint($0,cx:cx,cy:cy,o)},true)
+        }
+        return (o.points,false)
+    }
     private func bounds(_ o:DrawingObject)->[Double]{
-        if o.shape=="canvas"{return [0,0,1,1]}
-        let x=o.size/Double(document.width)/2,y=o.size/Double(document.height)/2
-        return [(o.points.map{$0.x}.min() ?? 0)-x,(o.points.map{$0.y}.min() ?? 0)-y,(o.points.map{$0.x}.max() ?? 0)+x,(o.points.map{$0.y}.max() ?? 0)+y]
+        let pts=geometry(o).0;let x=o.size/Double(document.width)/2,y=o.size/Double(document.height)/2
+        return [(pts.map{$0.x}.min() ?? 0)-x,(pts.map{$0.y}.min() ?? 0)-y,
+            (pts.map{$0.x}.max() ?? 0)+x,(pts.map{$0.y}.max() ?? 0)+y]
+    }
+    private func intersects(_ o:DrawingObject,_ region:[DrawingPoint])->Bool{
+        guard region.count>=3 else{return false}
+        let (geom,closed)=geometry(o);guard !geom.isEmpty else{return false}
+        if geom.contains(where:{insidePolygon($0,region)}){return true}
+        if region.contains(where:{hit($0,o)}){return true}
+        if closed && region.contains(where:{insidePolygon($0,geom)}){return true}
+        func edges(_ points:[DrawingPoint],_ loop:Bool)->[(DrawingPoint,DrawingPoint)]{
+            let p=loop&&points.count>1 ? points+[points[0]]:points
+            return Array(zip(p,p.dropFirst()))
+        }
+        let boundary=edges(region,true)
+        return edges(geom,closed).contains{(a,b) in boundary.contains{(c,d) in segmentsCross(a,b,c,d)}}
+    }
+    private func segmentsCross(_ a:DrawingPoint,_ b:DrawingPoint,_ c:DrawingPoint,_ d:DrawingPoint)->Bool{
+        let eps=1e-9
+        func side(_ p:DrawingPoint,_ q:DrawingPoint,_ r:DrawingPoint)->Double{(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x)}
+        func on(_ p:DrawingPoint,_ q:DrawingPoint,_ r:DrawingPoint)->Bool{
+            r.x>=min(p.x,q.x)-eps && r.x<=max(p.x,q.x)+eps && r.y>=min(p.y,q.y)-eps && r.y<=max(p.y,q.y)+eps
+        }
+        let u=side(a,b,c),v=side(a,b,d),w=side(c,d,a),z=side(c,d,b)
+        if (abs(u)<=eps&&on(a,b,c))||(abs(v)<=eps&&on(a,b,d))||(abs(w)<=eps&&on(c,d,a))||(abs(z)<=eps&&on(c,d,b)){return true}
+        return ((u>eps&&v < -eps)||(u < -eps&&v>eps)) && ((w>eps&&z < -eps)||(w < -eps&&z>eps))
     }
     private func insidePolygon(_ p:DrawingPoint,_ v:[DrawingPoint])->Bool{
         guard v.count>=3 else{return false};var inside=false;var j=v.count-1
@@ -552,10 +648,14 @@ public struct DrawingEngine {
             return insidePolygon(DrawingPoint(x:u,y:v),vertices)
         }
         guard p.x>=b[0],p.x<=b[2],p.y>=b[1],p.y<=b[3] else{return false}
-        if ["fill","shape","image","text","stamp","gradient"].contains(o.kind){return true}
+        if ["fill","shape","image","text","stamp","gradient"].contains(o.kind),!["line","arrow"].contains(o.shape){
+            let (points,closed)=geometry(o);return closed ? insidePolygon(p,points):true
+        }
         let w=Double(document.width),h=Double(document.height),px=p.x*w,py=p.y*h
-        if o.points.count==1{let a=o.points[0];return hypot(px-a.x*w,py-a.y*h)<=max(5,o.size/2)}
-        for i in 1..<o.points.count{let a=o.points[i-1],c=o.points[i]
+        let geom=geometry(o).0
+        if geom.count==1{let a=geom[0];return hypot(px-a.x*w,py-a.y*h)<=max(5,o.size/2)}
+        guard geom.count>1 else{return false}
+        for i in 1..<geom.count{let a=geom[i-1],c=geom[i]
             let x=a.x*w,y=a.y*h,dx=(c.x-a.x)*w,dy=(c.y-a.y)*h,len=dx*dx+dy*dy
             let t=len==0 ? 0:min(1,max(0,((px-x)*dx+(py-y)*dy)/len))
             if hypot(px-x-t*dx,py-y-t*dy)<=max(5,o.size/2){return true}
@@ -576,6 +676,26 @@ public struct DrawingEngine {
            scaleX:target?.scaleX ?? 1,scaleY:target?.scaleY ?? 1,skewX:target?.skewX ?? 0,skewY:target?.skewY ?? 0)
         var values=document.activeLayer.objects.filter{!(target==nil && $0.kind=="fill" && $0.shape=="canvas")};let i=values.firstIndex{$0.id==target?.id} ?? 0;values.insert(fill,at:i);return objects(values)
     }
+    @discardableResult public mutating func insertFillRegion(_ base64:String,topLeft:DrawingPoint,bottomRight:DrawingPoint)->Bool{
+        let value=DrawingObject(kind:"image",toolId:"fill.solid",points:[topLeft,bottomRight],color:brush.color,size:brush.size,
+            opacity:brush.opacity,shape:"region",imageBase64:base64)
+        guard value.isValid else{lastError="The fill region exceeds the editable image limit or is invalid";return false}
+        return objects(document.activeLayer.objects+[value])
+    }
+    private func translatePreview(dx:Double,dy:Double)->DrawingDocument?{
+        guard dx.isFinite,dy.isFinite,!document.activeLayer.locked,document.activeLayer.visible else{return nil}
+        let selected=document.activeLayer.objects.filter{selection.contains($0.id)}
+        guard !selected.isEmpty else{return nil}
+        let all=selected.flatMap{$0.points}
+        guard let lx=all.map({$0.x}).min(),let hx=all.map({$0.x}).max(),let ly=all.map({$0.y}).min(),let hy=all.map({$0.y}).max()else{return nil}
+        let x=min(1-hx,max(-lx,dx)),y=min(1-hy,max(-ly,dy))
+        var layer=document.activeLayer
+        layer.objects=layer.objects.map{item in var o=item
+            if selection.contains(o.id){o.points=o.points.map{p in DrawingPoint(x:min(1,max(0,p.x+x)),y:min(1,max(0,p.y+y)),pressure:p.pressure,tilt:p.tilt)}}
+            return o
+        }
+        return onLayer(layer)
+    }
     @discardableResult public mutating func insertText(_ text:String,at:DrawingPoint=DrawingPoint(x:0.28,y:0.4),fontStyle:String="serif")->Bool{
         guard let p=normalized(at) else{return false};let o=DrawingObject(kind:"text",toolId:"text.insert",points:[p],color:brush.color,
           size:max(24,min(512,brush.size*2)),opacity:brush.opacity,text:text.trimmingCharacters(in:.whitespacesAndNewlines),fontStyle:fontStyle)
@@ -592,20 +712,31 @@ public struct DrawingEngine {
         let selected=document.activeLayer.objects.filter{selection.contains($0.id)}
         guard !selected.isEmpty else{lastError="Select objects first";return false}
         guard validNumber(scale,0.1,8),validNumber(rotation,-360,360),dx.isFinite,dy.isFinite else{return false}
+        if scale==1 && rotation==0 && !flipX && !flipY{
+            guard let proposed=translatePreview(dx:dx,dy:dy)else{return false};return commit(proposed)
+        }
         let all=selected.flatMap{$0.points}
         guard let lx=all.map({$0.x}).min(),let hx=all.map({$0.x}).max(),let ly=all.map({$0.y}).min(),let hy=all.map({$0.y}).max()else{return false}
-        let cx=(lx+hx)/2,cy=(ly+hy)/2,a=rotation*Double.pi/180
-        func point(_ p:DrawingPoint,_ angle:Bool)->DrawingPoint{
-            let x=(p.x-cx)*scale*(flipX ? -1:1),y=(p.y-cy)*scale*(flipY ? -1:1)
-            return DrawingPoint(x:cx+dx+(angle ? x*cos(a)-y*sin(a):x),y:cy+dy+(angle ? x*sin(a)+y*cos(a):y),pressure:p.pressure,tilt:p.tilt)
+        let cx=(lx+hx)/2,cy=(ly+hy)/2,w=Double(document.width),h=Double(document.height),angle=rotation*Double.pi/180
+        func point(_ p:DrawingPoint)->DrawingPoint{
+            let x=(p.x-cx)*w*scale*(flipX ? -1:1),y=(p.y-cy)*h*scale*(flipY ? -1:1)
+            return DrawingPoint(x:cx+dx+(x*cos(angle)-y*sin(angle))/w,y:cy+dy+(x*sin(angle)+y*cos(angle))/h,pressure:p.pressure,tilt:p.tilt)
         }
         let changed=document.activeLayer.objects.map{item->DrawingObject in
-            guard selection.contains(item.id) else{return item};var o=item
-            let orient=["image","shape","text","fill","stamp"].contains(o.kind)
-            o.points=o.points.map{point($0,!orient)}
-            if o.kind=="image",o.points.count==2{let a=o.points[0],b=o.points[1];o.points=[DrawingPoint(x:min(a.x,b.x),y:min(a.y,b.y)),DrawingPoint(x:max(a.x,b.x),y:max(a.y,b.y))]}
+            guard selection.contains(item.id)else{return item}
+            var o=item;let oriented=["image","shape","text","fill","stamp"].contains(o.kind)
+            let localX=((o.points.map{$0.x}.min() ?? 0)+(o.points.map{$0.x}.max() ?? 0))/2
+            let localY=((o.points.map{$0.y}.min() ?? 0)+(o.points.map{$0.y}.max() ?? 0))/2
+            let center=point(DrawingPoint(x:localX,y:localY))
+            if oriented && o.kind != "stamp"{
+                o.points=o.points.map{p in DrawingPoint(x:center.x+(p.x-localX)*scale,y:center.y+(p.y-localY)*scale,pressure:p.pressure,tilt:p.tilt)}
+            }else{o.points=o.points.map(point)}
             o.size=min(512,max(0.5,o.size*scale))
-            if orient{o.rotation=(o.rotation+rotation).truncatingRemainder(dividingBy:360);if flipX{o.scaleX *= -1};if flipY{o.scaleY *= -1}}
+            if oriented{
+                let mirror:Double=flipX != flipY ? -1:1
+                o.rotation=(o.rotation*mirror+rotation).truncatingRemainder(dividingBy:360)
+                if flipX{o.scaleX *= -1};if flipY{o.scaleY *= -1}
+            }
             return o
         }
         return objects(changed)

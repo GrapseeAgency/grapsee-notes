@@ -58,16 +58,101 @@ final class DrawingStudioUITests: XCTestCase {
         let predicate=NSPredicate(format:"value BEGINSWITH %@",expected)
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:predicate,object:canvas)],timeout:8),.completed)
     }
-    private func stroke(_ app:XCUIApplication,y:CGFloat) {
+    private func gesture(_ app:XCUIApplication,_ x0:CGFloat,_ y0:CGFloat,_ x1:CGFloat,_ y1:CGFloat) {
         let canvas=element(app,"drawing-canvas")
         XCTAssertTrue(canvas.isHittable)
-        let start=canvas.coordinate(withNormalizedOffset:CGVector(dx:0.24,dy:y))
-        let end=canvas.coordinate(withNormalizedOffset:CGVector(dx:0.75,dy:y))
+        let start=canvas.coordinate(withNormalizedOffset:CGVector(dx:x0,dy:y0))
+        let end=canvas.coordinate(withNormalizedOffset:CGVector(dx:x1,dy:y1))
         start.press(forDuration:0.07,thenDragTo:end)
     }
+    private func stroke(_ app:XCUIApplication,y:CGFloat){gesture(app,0.24,y,0.75,y)}
+    private let railIDs=["pencil","brush","ink","eraser","blend","shapes","select","layers","colour","guides","text","transform","import","fill","more"].map{"drawing-toolbar-"+$0}
+    private let familyIDs=["essential","sketch","inking","painting","textures","artistic"].map{"drawing-family-"+$0}
+    private let filterIDs=["all","recent","favourites","custom","packs"].map{"drawing-filter-"+$0}
+    private let categoryIDs=["pencils","ink","painting","textured","erasing","colour","shapes","vector","selection","layers","transform","guides","canvas","text","diagrams","effects","materials","stylus","animation","import-export","presets"].map{"drawing-category-"+$0}
+    private func fitting(_ app:XCUIApplication)->Bool {
+        app.frame.width>=350 && app.frame.height/app.frame.width*934>=1600
+    }
+    private func geometry(_ app:XCUIApplication,library:Bool)->String {
+        let scale=934/max(1,app.frame.width)
+        let ids=library ? ["drawing-library","drawing-search","drawing-library-filters","drawing-library-scroll","drawing-library-recent-shelf","drawing-library-favourites-shelf","drawing-library-footer"]+filterIDs+categoryIDs :
+            ["drawing-studio","drawing-back","drawing-undo","drawing-redo","drawing-zoom","drawing-save","drawing-more","drawing-title","drawing-canvas","drawing-rail","drawing-rail-scroll","drawing-brush-panel","drawing-family-rail","drawing-tools-grid"]+railIDs+familyIDs
+        var lines=["screen=\(app.frame.width)x\(app.frame.height) referenceFitting=\(fitting(app))"]
+        for id in ids {
+            let target=element(app,id)
+            if target.exists {
+                let r=target.frame
+                let normalized=CGRect(x:r.minX*scale,y:r.minY*scale,width:r.width*scale,height:r.height*scale)
+                lines.append(id+"="+NSStringFromCGRect(normalized)+" hittable="+String(target.isHittable))
+            }
+        }
+        return lines.joined(separator:"\n")
+    }
+    private func enforceGeometry(_ app:XCUIApplication,library:Bool) {
+        let scale=934/max(1,app.frame.width),h=app.frame.height*scale
+        func r(_ id:String)->CGRect{
+            let item=element(app,id)
+            XCTAssertTrue(item.exists,"Missing actual reference geometry "+id)
+            let f=item.frame;return CGRect(x:f.minX*scale,y:f.minY*scale,width:f.width*scale,height:f.height*scale)
+        }
+        func contained(_ ids:[String],_ container:String,_ minHeight:CGFloat){
+            let outer=r(container)
+            for id in ids{
+                let item=element(app,id);XCTAssertTrue(item.exists && item.isHittable,"Unreachable visible reference control "+id)
+                let rect=r(id)
+                XCTAssertGreaterThanOrEqual(rect.height,minHeight, id)
+                XCTAssertTrue(outer.insetBy(dx:-4,dy:-4).contains(rect),"Partially clipped control "+id)
+            }
+        }
+        guard fitting(app) else{return}
+        if !library {
+            let canvas=r("drawing-canvas")
+            XCTAssertTrue((113...163).contains(canvas.minX)&&(895...934).contains(canvas.maxX),"Canvas left/right reference")
+            XCTAssertTrue((195...300).contains(canvas.minY)&&abs(canvas.maxY-(h-336))<=68,"Canvas vertical reference")
+            let heads=["drawing-back","drawing-undo","drawing-redo","drawing-zoom","drawing-save","drawing-more"].map(r)
+            XCTAssertLessThanOrEqual((heads.map(\.midY).max() ?? 0)-(heads.map(\.midY).min() ?? 0),46,"Single reference header")
+            for pair in zip(heads,heads.dropFirst()){XCTAssertLessThanOrEqual(pair.0.maxX,pair.1.minX+4,"Header targets overlap")}
+            let railContainer=element(app,"drawing-rail").exists ? "drawing-rail":"drawing-rail-scroll"
+            contained(railIDs,railContainer,48);contained(familyIDs,"drawing-family-rail",42)
+            let rail=railIDs.map(r)
+            for pair in zip(rail,rail.dropFirst()){XCTAssertLessThanOrEqual(pair.0.maxY,pair.1.minY+4,"Rail hit areas overlap")}
+        } else {
+            contained(filterIDs,"drawing-library-filters",36);contained(categoryIDs,"drawing-library-scroll",49)
+            let search=r("drawing-search"),first=r("drawing-category-pencils")
+            XCTAssertTrue((116...210).contains(search.minY)&&search.maxY<=254,"Search reference anchor")
+            XCTAssertTrue((480...605).contains(first.minY)&&(54...105).contains(first.height),"Category rows reference anchor and height")
+            XCTAssertLessThanOrEqual(r("drawing-category-presets").maxY,r("drawing-library-footer").minY+4)
+            XCTAssertLessThanOrEqual(abs(r("drawing-library-footer").minY-(h-174)),75)
+        }
+    }
     private func capture(_ app:XCUIApplication,_ name:String) {
-        let attachment=XCTAttachment(screenshot:app.screenshot())
-        attachment.name="drawing-"+name;attachment.lifetime = .keepAlways;add(attachment)
+        let library=name.contains("tools-library"),preview=name.contains("rendered-preview")
+        let expected=library ? "drawing-library":preview ? "drawing-export-preview":"drawing-canvas"
+        let marker=element(app,expected)
+        let actualAction=element(app,library ? "drawing-search":preview ? "drawing-export-save-file":"drawing-save")
+        XCTAssertTrue(marker.waitForExistence(timeout:10) && !marker.frame.isEmpty && actualAction.waitForExistence(timeout:8) && actualAction.isHittable,
+                      "Actual reference route and real native action not presented "+expected)
+        let route=library ? "tools":preview || name.contains("png-export") ? "export":"canvas"
+        var previous:Pixels?;var previousHierarchy:String?
+        for _ in 0..<12{
+            XCTAssertEqual(app.state,.runningForeground)
+            let before=app.debugDescription
+            guard before.contains(expected),!(element(app,"home-draw").exists && element(app,"home-draw").isHittable) else {Thread.sleep(forTimeInterval:0.22);continue}
+            let screenshot=app.screenshot()
+            let after=app.debugDescription
+            if let sample=try? Pixels(screenshot.image),let old=previous,old.difference(sample)==0,before==after,previousHierarchy==before{
+                let attachment=XCTAttachment(screenshot:screenshot)
+                attachment.name="drawing-"+name;attachment.lifetime = .keepAlways;add(attachment)
+                let receipt=XCTAttachment(string:"route="+route+"\ncapture="+name+"\nstable_frames=2\n"+geometry(app,library:library)+"\n"+after)
+                receipt.name="drawing-"+name+"-hierarchy";receipt.lifetime = .keepAlways;add(receipt)
+                return
+            }
+            previous=try? Pixels(screenshot.image);previousHierarchy=after==before ? before:nil
+            Thread.sleep(forTimeInterval:0.23)
+        }
+        let diagnostic=XCTAttachment(screenshot:app.screenshot())
+        diagnostic.name="drawing-"+name+"-unverified";diagnostic.lifetime = .keepAlways;add(diagnostic)
+        XCTFail("Native drawing route did not present two stable verified frames: "+name)
     }
     private struct Pixels {
         let bytes:[UInt8];let width:Int;let height:Int
@@ -84,12 +169,12 @@ final class DrawingStudioUITests: XCTestCase {
             }
             XCTAssertTrue(success);bytes=data
         }
-        func difference(_ other:Pixels)->Int {
+        func difference(_ other:Pixels,x0:Double=0.1,y0:Double=0.1,x1:Double=0.9,y1:Double=0.9)->Int {
             XCTAssertEqual(width,other.width);XCTAssertEqual(height,other.height)
             guard width==other.width,height==other.height else{return Int.max}
             var changed=0
-            for y in height/10..<(height-height/10) {
-                for x in width/10..<(width-width/10){
+            for y in Int(Double(height)*y0)..<Int(Double(height)*y1) {
+                for x in Int(Double(width)*x0)..<Int(Double(width)*x1){
                     let p=(y*width+x)*4
                     if (0..<3).contains(where:{abs(Int(bytes[p+$0])-Int(other.bytes[p+$0]))>14}){changed+=1}
                 }
@@ -113,14 +198,16 @@ final class DrawingStudioUITests: XCTestCase {
         XCTAssertFalse(element(app,"drawing-undo").isEnabled)
         XCTAssertFalse(element(app,"drawing-redo").isEnabled)
         capture(app,"native-blank-canvas")
-        let rail=element(app,"drawing-rail-scroll")
-        XCTAssertTrue(rail.exists && rail.isHittable)
-        for tool in ["pencil","brush","ink","eraser","blend","shapes","select","layers","colour","guides","text","transform","import","fill","more"]{
-            let target=element(app,"drawing-toolbar-"+tool)
-            reveal(app,target,within:"drawing-rail-scroll")
-            XCTAssertTrue(target.exists && target.isHittable,"Unreachable actual reference rail "+tool)
-            // A native frame can differ by one subpixel at a scaled device.
-            XCTAssertGreaterThanOrEqual(target.frame.height,43.5,"Rail control is too short: "+tool)
+        enforceGeometry(app,library:false)
+        let rail=element(app,element(app,"drawing-rail").exists ? "drawing-rail":"drawing-rail-scroll")
+        XCTAssertTrue(rail.exists && !rail.frame.isEmpty)
+        for id in railIDs{
+            let target=element(app,id)
+            if !fitting(app){ reveal(app,target,within:"drawing-rail-scroll") }
+            XCTAssertTrue(target.exists && target.isHittable,"Unreachable actual reference rail "+id)
+            // Reference normal portrait presents all 15 closely packed rows;
+            // explicit compact/large-type scrolling uses full 44pt controls.
+            XCTAssertGreaterThanOrEqual(target.frame.height,fitting(app) ? 28:43.5,"Rail control is too short: "+id)
         }
         for _ in 0..<18 where !element(app,"drawing-toolbar-pencil").isHittable {rail.swipeDown()}
         XCTAssertTrue(element(app,"drawing-toolbar-pencil").isHittable)
@@ -129,11 +216,14 @@ final class DrawingStudioUITests: XCTestCase {
         let blank=try pixels(app)
         stroke(app,y:0.37);count(app,objects:1,layers:1)
         let drawn=try pixels(app), ink=blank.difference(drawn)
+        capture(app,"native-inked-canvas")
         XCTAssertGreaterThan(ink,60,"Real pencil gesture must alter native canvas pixels")
         tap(app,"drawing-undo");count(app,objects:0,layers:1)
-        XCTAssertLessThan(blank.difference(try pixels(app)),max(15,ink/8))
+        let undone=try pixels(app);capture(app,"native-undone-canvas")
+        XCTAssertLessThan(blank.difference(undone),max(15,ink/8))
         tap(app,"drawing-redo");count(app,objects:1,layers:1)
-        XCTAssertLessThan(drawn.difference(try pixels(app)),max(15,ink/8))
+        let redone=try pixels(app);capture(app,"native-redone-canvas")
+        XCTAssertLessThan(drawn.difference(redone),max(15,ink/8))
         tap(app,"drawing-toolbar-eraser",within:"drawing-rail-scroll")
         let size=element(app,"drawing-brush-size")
         XCTAssertTrue(size.exists);size.coordinate(withNormalizedOffset:CGVector(dx:0.78,dy:0.55)).tap()
@@ -174,6 +264,19 @@ final class DrawingStudioUITests: XCTestCase {
         let app=XCUIApplication();app.launch();open(app);tap(app,"drawing-tools-grid")
         XCTAssertTrue(element(app,"drawing-library").waitForExistence(timeout:10))
         capture(app,"native-tools-library")
+        enforceGeometry(app,library:true)
+        XCTAssertTrue(app.staticTexts["Try these"].exists,"New suggestions must not masquerade as recent use")
+        for id in ["paint.watercolour","layer.manage","select.rect","transform.move","color.pick"] {
+            let card=element(app,"drawing-suggested-"+id);XCTAssertTrue(card.exists)
+            if fitting(app){XCTAssertTrue(card.isHittable)}
+        }
+        for id in ["pencil.sketch","paint.oil","texture.grain","stamp.flower"]{
+            let card=element(app,"drawing-favourites-"+id);XCTAssertTrue(card.exists)
+            if fitting(app){XCTAssertTrue(card.isHittable)}
+        }
+        tap(app,"drawing-filter-recent")
+        XCTAssertTrue(app.staticTexts["Use a drawing tool and it will appear here."].waitForExistence(timeout:8))
+        tap(app,"drawing-filter-all")
         let expected:[(String,String)]=[("pencils","pencil.graphite"),("ink","ink.fine"),("painting","paint.watercolour"),
             ("textured","texture.grain"),("erasing","erase.hard"),("colour","color.pick"),("shapes","shape.rectangle"),
             ("vector","path.pen"),("selection","select.rect"),("layers","layer.manage"),("transform","transform.move"),
@@ -199,6 +302,23 @@ final class DrawingStudioUITests: XCTestCase {
         tap(app,"drawing-tools-grid");tap(app,"drawing-filter-recent")
         XCTAssertTrue(element(app,"drawing-tool-paint.watercolour").waitForExistence(timeout:8))
         tap(app,"drawing-filter-custom");tap(app,"drawing-filter-packs")
+        tap(app,"drawing-tab-canvas");count(app,objects:1,layers:1)
+        // Four overlapping physical ink strokes close a freehand raster
+        // boundary; no vector rectangle or old shape fill is used.
+        tap(app,"drawing-toolbar-ink",within:"drawing-rail-scroll")
+        element(app,"drawing-brush-size").coordinate(withNormalizedOffset:CGVector(dx:0.07,dy:0.55)).tap()
+        gesture(app,0.26,0.20,0.72,0.20);gesture(app,0.71,0.18,0.71,0.41)
+        gesture(app,0.72,0.39,0.26,0.39);gesture(app,0.27,0.41,0.27,0.18)
+        count(app,objects:5,layers:1)
+        let outline=try pixels(app)
+        tap(app,"drawing-toolbar-fill",within:"drawing-rail-scroll")
+        let canvas=element(app,"drawing-canvas")
+        canvas.coordinate(withNormalizedOffset:CGVector(dx:0.49,dy:0.29)).tap()
+        count(app,objects:6,layers:1)
+        let bucket=try pixels(app)
+        XCTAssertGreaterThan(outline.difference(bucket,x0:0.34,y0:0.23,x1:0.64,y1:0.35),80,"Real bucket fills the enclosed polygon")
+        XCTAssertLessThan(outline.difference(bucket,x0:0.76,y0:0.21,x1:0.84,y1:0.37),20,"Bucket preserves unrelated outside pixels")
+        capture(app,"native-bucket-filled")
     }
 
     func testNativePNGExportPresentsRealFilesAndSaves() throws {

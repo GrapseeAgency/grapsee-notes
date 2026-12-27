@@ -9,6 +9,11 @@ final class DrawingEngineTests:XCTestCase {
     func testBlankAndPortableCodec()throws{
         let doc=DrawingDocument();XCTAssertTrue(doc.isValid);XCTAssertTrue(doc.activeLayer.objects.isEmpty)
         XCTAssertEqual(doc.frames.count,1);XCTAssertEqual(doc.activeFrame.layers.count,1)
+        XCTAssertEqual(doc.favorites,["pencil.sketch","paint.oil","texture.grain","stamp.flower"])
+        XCTAssertTrue(doc.recent.isEmpty)
+        var cleared=doc;cleared.favorites=[]
+        XCTAssertTrue(try DrawingDocumentCodec.decode(DrawingDocumentCodec.encode(cleared)).favorites.isEmpty)
+        var e=DrawingEngine(document:doc);e.toggleFavorite("pencil.sketch");XCTAssertFalse(e.document.favorites.contains("pencil.sketch"))
         let bytes=try DrawingDocumentCodec.encode(doc);XCTAssertEqual(try DrawingDocumentCodec.decode(bytes),doc)
         var bad=doc;bad.activeLayerId="no-layer"
         XCTAssertThrowsError(try DrawingDocumentCodec.decode(JSONEncoder().encode(bad)))
@@ -67,7 +72,7 @@ final class DrawingEngineTests:XCTestCase {
         XCTAssertTrue(e.insertText("Manga panel",fontStyle:"curve"));XCTAssertEqual(e.document.activeLayer.objects.last?.fontStyle,"curve")
         e.selectTool("paint.watercolour");e.setBrush(size:36,opacity:0.35,pressure:false);XCTAssertTrue(e.savePreset("Wash"))
         let p=e.document.presets[0];e.selectTool("ink.dip");XCTAssertTrue(e.applyPreset(p.id));XCTAssertEqual(e.toolId,"paint.watercolour")
-        e.toggleFavorite("paint.watercolour");XCTAssertEqual(e.document.favorites,["paint.watercolour"])
+        e.toggleFavorite("paint.watercolour");XCTAssertEqual(e.document.favorites,["pencil.sketch","paint.oil","texture.grain","stamp.flower","paint.watercolour"])
         let encoded=try DrawingDocumentCodec.encode(e.document)
         XCTAssertEqual(try DrawingDocumentCodec.decode(encoded),e.document)
         for _ in 0..<10{XCTAssertEqual(try DrawingDocumentCodec.encode(e.document),encoded)}
@@ -79,6 +84,33 @@ final class DrawingEngineTests:XCTestCase {
         e.selectTool("select.rect");e.begin(dot(0.4,0.53));e.end();XCTAssertEqual(e.selection,Set([id]))
         XCTAssertTrue(e.fillAt(dot(0.4,0.53)));let fill=e.document.activeLayer.objects[0]
         XCTAssertEqual(fill.shape,"ellipse");XCTAssertEqual(fill.rotation,90);XCTAssertEqual(fill.skewX,0.1)
+    }
+    func testLiveMoveIsTransientClampedAndCommitsExactlyOneUndo(){
+        var e=DrawingEngine();e.selectTool("path.pen");e.begin(dot(0.8,0.4));e.append(dot(0.9,0.5));e.end()
+        e.selectAll();e.selectTool("transform.move");let before=e.document
+        XCTAssertTrue(e.begin(dot(0.85,0.45)));e.append(dot(1,0.45))
+        XCTAssertEqual(before,e.document);XCTAssertEqual(e.displayDocument.activeLayer.objects.last!.points.map{$0.x}.max()!,1,accuracy:1e-9)
+        e.cancel();XCTAssertEqual(before,e.displayDocument)
+        e.begin(dot(0.85,0.45));e.append(dot(1,0.45));let proposed=e.displayDocument;XCTAssertTrue(e.end())
+        XCTAssertEqual(proposed,e.document);XCTAssertTrue(e.undo());XCTAssertEqual(before,e.document)
+    }
+    func testLassoCrossingSegmentsAndActualShapeContours(){
+        var e=DrawingEngine();e.selectTool("path.pen");e.begin(dot(0.1,0.5));e.append(dot(0.9,0.5));e.end()
+        let id=e.document.activeLayer.objects.last!.id
+        e.selectTool("select.lasso");e.begin(dot(0.45,0.45));e.append(dot(0.55,0.45));e.append(dot(0.55,0.55));e.append(dot(0.45,0.55));e.end()
+        XCTAssertEqual(Set([id]),e.selection)
+        e.selectTool("select.rect");e.begin(dot(0.1,0.8));e.append(dot(0.2,0.9));e.end();XCTAssertTrue(e.selection.isEmpty)
+    }
+    func testRulerSnapVersionedMarksAndFillRegion(){
+        var e=DrawingEngine();e.setGuide(DrawingGuide(kind:"ruler",snap:true));e.selectTool("pencil.graphite")
+        e.begin(dot(0.7,0.52));e.end();XCTAssertEqual(e.document.activeLayer.objects.last!.points[0].y,0.5,accuracy:1e-9)
+        XCTAssertEqual(e.document.activeLayer.objects.last!.shape,"brush-v2")
+        e.setGuide(DrawingGuide());e.selectTool("blend.soften");e.begin(dot(0.7,0.5));e.end();XCTAssertEqual(e.document.activeLayer.objects.last!.shape,"pixel-blur")
+        let png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+        let before=e.document;XCTAssertTrue(e.insertFillRegion(png,topLeft:dot(0.2,0.2),bottomRight:dot(0.5,0.5)))
+        XCTAssertEqual(e.document.activeLayer.objects.last?.shape,"region");XCTAssertEqual(e.document.activeLayer.objects.last?.toolId,"fill.solid")
+        XCTAssertTrue(e.undo());XCTAssertEqual(e.document,before)
+        XCTAssertFalse(e.insertFillRegion("invalid",topLeft:dot(0.2,0.2),bottomRight:dot(0.5,0.5)));XCTAssertNotNil(e.lastError)
     }
     func testCatalog(){
         XCTAssertEqual(DrawingCatalog.categories.count,21)

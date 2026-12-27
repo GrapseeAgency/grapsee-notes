@@ -128,7 +128,10 @@ data class DrawingDocument(
     val activeFrameId: String = frames.first().id,
     val activeLayerId: String = frames.first().layers.first().id,
     val onionSkin: Boolean = false, val guide: DrawingGuide = DrawingGuide(), val paperTexture: Boolean = true,
-    val presets: List<DrawingBrushPreset> = emptyList(), val favorites: List<String> = emptyList(),
+    val presets: List<DrawingBrushPreset> = emptyList(),
+    // Curated initial pins are real removable favorites. Decoders always
+    // supply the saved favorites array (including empty), never migrate it.
+    val favorites: List<String> = listOf("pencil.sketch","paint.oil","texture.grain","stamp.flower"),
     val recent: List<String> = emptyList(), val brush: DrawingBrushPreset = DrawingBrushPreset(),
     val secondaryColor: String = "#FFFFFF"
 ) {
@@ -201,11 +204,11 @@ object DrawingCatalog {
         t("texture.fabric","Fabric Brush","textured","stroke","Textile-grained stroke","Textures"),
         t("erase.hard","Hard Eraser","erasing","erase","Clear pixels on active layer"),
         t("erase.soft","Soft Eraser","erasing","erase","Gradually clear layer pixels"),
-        t("blend.smudge","Smudge","erasing","blend","Mix nearby sampled colour"),
-        t("blend.soften","Soften","erasing","blend","Soft sampled colour blending"),
+        t("blend.smudge","Smudge","erasing","blend","Drag and mix actual active-layer pixels"),
+        t("blend.soften","Soften","erasing","blend","Blur nearby active-layer pixels"),
         t("color.pick","Colour Pick","colour","pick","Sample canvas colour"),
         t("color.palette","Palette","colour"),t("color.gradient","Gradient","colour","gradient","Two-colour gradient"),
-        t("fill.solid","Fill","colour","fill","Fill closed shape or layer paper"),
+        t("fill.solid","Fill","colour","fill","Fill a connected colour region"),
         t("shape.line","Line","shapes","shape"),t("shape.rectangle","Rectangle","shapes","shape"),
         t("shape.ellipse","Ellipse","shapes","shape"),t("shape.triangle","Triangle","shapes","shape"),
         t("shape.polygon","Polygon","shapes","shape"),t("shape.arrow","Arrow","shapes","shape"),
@@ -255,6 +258,9 @@ object DrawingCatalog {
     )
     private val byId=tools.associateBy { it.id }
     fun find(id:String):DrawingTool?=byId[id]
+    private val essentialBrushIds=listOf("pencil.graphite","pencil.mechanical","ink.fine","ink.brush","erase.hard","erase.soft","paint.watercolour","paint.oil")
+    fun brushTools(family:String):List<DrawingTool> = if(family=="Essential")essentialBrushIds.mapNotNull(::find)
+        else tools.filter{it.family==family&&it.kind in setOf("stroke","stamp","erase","blend")}
 }
 class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     init { require(initial.isValid()) }
@@ -278,6 +284,14 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     val canRedo get()=future.isNotEmpty()
     var lastError:String?=null
         private set
+    fun reportError(message:String){lastError=message.take(240)}
+    /** The transient move is drawn without altering persistence or history.
+     * On release the same clamped translation becomes one Undo operation. */
+    val displayDocument:DrawingDocument get() {
+        if(DrawingCatalog.find(toolId)?.kind!="transform" || gesture.size<2 || selection.isEmpty())return document
+        val first=gesture.first();val last=gesture.last()
+        return translatePreview(last.x-first.x,last.y-first.y) ?: document
+    }
     private fun commit(value:DrawingDocument):Boolean {
         lastError=null
         if(value==document) return true
@@ -427,11 +441,36 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         if(effect !in setOf("none","grayscale","sepia","brightness"))return false
         return objects(document.activeLayer.objects.map { if(it.id in selection || selection.isEmpty())it.copy(effect=effect) else it })
     }
+    private fun snapPoint(x:Double,y:Double):Pair<Double,Double>{
+        val step=document.guide.spacing;val w=document.width.toDouble();val h=document.height.toDouble()
+        return when(document.guide.kind){
+            "grid"->round(x/step)*step to round(y/step)*step
+            "ruler"->if(abs(x-.5)*w<abs(y-.5)*h).5 to y else x to .5
+            "perspective"->{
+                val px=x*w;val py=y*h;val cx=w/2;val cy=h/2
+                var bestX=px;var bestY=cy;var best=abs(py-cy)
+                for(i in 0..12)for(edge in listOf(0.0,h)){
+                    val dx=w*i/12-cx;val dy=edge-cy
+                    val t=(((px-cx)*dx+(py-cy)*dy)/(dx*dx+dy*dy)).coerceIn(0.0,1.0)
+                    val qx=cx+t*dx;val qy=cy+t*dy;val distance=hypot(px-qx,py-qy)
+                    if(distance<best){best=distance;bestX=qx;bestY=qy}
+                }
+                bestX/w to bestY/h
+            }
+            "isometric"->{
+                val px=x*w;val py=y*h;val d=step*h;val shift=.577*px
+                val up=round((py-shift+w)/d)*d-w+shift
+                val down=round((py+shift+w)/d)*d-w-shift
+                x to (if(abs(py-up)<abs(py-down))up else down)/h
+            }
+            else->x to y
+        }
+    }
     private fun normalized(p:DrawingPoint):DrawingPoint? {
         if(!p.x.isFinite() || !p.y.isFinite() || !p.pressure.isFinite() || !p.tilt.isFinite())return null
-        val step=document.guide.spacing
-        fun coord(v:Double)= (if(document.guide.snap && document.guide.kind!="none")round(v/step)*step else v).coerceIn(0.0,1.0)
-        return DrawingPoint(coord(p.x),coord(p.y),if(brush.pressure)p.pressure.coerceIn(0.0,1.0) else 1.0,
+        val (x,y)=if(document.guide.snap && DrawingCatalog.find(toolId)?.kind in setOf("stroke","shape","path","stamp","gradient","erase","blend"))
+            snapPoint(p.x,p.y) else p.x to p.y
+        return DrawingPoint(x.coerceIn(0.0,1.0),y.coerceIn(0.0,1.0),if(brush.pressure)p.pressure.coerceIn(0.0,1.0) else 1.0,
             if(brush.tilt)p.tilt.coerceIn(0.0,1.0) else 0.0)
     }
     fun begin(point:DrawingPoint,sampledColor:String?=null):Boolean {
@@ -447,7 +486,10 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         if(kind=="select" && toolId=="select.magic"){selectionOutline=emptyList();val color=sampleColor(p);selection=document.activeLayer.objects.filter {
             it.color==color && it.shape!="canvas" && it.kind !in setOf("erase","blend")
         }.map { it.id }.toSet();return true}
-        if(kind=="transform" && selection.isEmpty())selection=topObject(p,activeOnly=true)?.takeIf{it.shape!="canvas"}?.let{setOf(it.id)} ?:emptySet()
+        if(kind=="transform" && selection.isEmpty()){
+            selection=topObject(p,activeOnly=true)?.takeIf{it.shape!="canvas"}?.let{setOf(it.id)} ?:emptySet()
+            if(selection.isEmpty()){lastError="Select artwork to move";return false}
+        }
         blendSample=sampledColor?.takeIf(::validDrawingColor);gesture.add(p);updatePreview();return true
     }
     fun append(point:DrawingPoint) {
@@ -473,7 +515,8 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val pts=if(kind in setOf("shape","gradient"))listOf(gesture.first(),gesture.last()) else gesture
         val color=if(kind=="blend") blendSample ?: sampleColor(gesture.first()) ?: document.background else brush.color
         preview=DrawingObject(id=preview?.id ?: drawingId(),kind=kind,toolId=toolId,points=pts,color=color,size=brush.size,
-            opacity=brush.opacity,smoothing=brush.smoothing,shape=if(kind in setOf("shape","stamp"))shapeFor() else "",
+            opacity=brush.opacity,smoothing=brush.smoothing,shape=when(kind){"stroke"->"brush-v2";"blend"->if(toolId=="blend.soften")"pixel-blur" else "pixel-smudge"
+                "shape","stamp"->shapeFor();else->""},
             secondaryColor=document.secondaryColor)
     }
     fun end():Boolean {
@@ -486,20 +529,73 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
             val loX=min(start.x,finish.x);val hiX=max(start.x,finish.x);val loY=min(start.y,finish.y);val hiY=max(start.y,finish.y)
             selectionOutline=if(toolId=="select.lasso" && p.size>=3)p else listOf(DrawingPoint(loX,loY),DrawingPoint(hiX,loY),DrawingPoint(hiX,hiY),DrawingPoint(loX,hiY))
             selection=document.activeLayer.objects.filter { o -> o.kind!="erase" && o.shape!="canvas" &&
-                (o.points.any { pt -> if(toolId=="select.lasso")insidePolygon(pt,p) else pt.x in loX..hiX && pt.y in loY..hiY } ||
-                    (toolId!="select.lasso" && bounds(o).let{it[0]<=hiX && it[2]>=loX && it[1]<=hiY && it[3]>=loY})) }
-                .map { it.id }.toSet();return true
+                intersects(o,selectionOutline) }.map { it.id }.toSet();return true
         }
-        if(kind=="transform")return transformSelection(dx=p.last().x-p.first().x,dy=p.last().y-p.first().y)
+        if(kind=="transform"){
+            val proposed=translatePreview(p.last().x-p.first().x,p.last().y-p.first().y) ?:return false
+            return commit(proposed)
+        }
         if(obj==null)return false
         return objects(document.activeLayer.objects+obj)
     }
     fun cancel(){gesture=ArrayList();preview=null;blendSample=null}
+    private fun transformedPoint(p:DrawingPoint,cx:Double,cy:Double,o:DrawingObject):DrawingPoint {
+        val w=document.width.toDouble();val h=document.height.toDouble()
+        val dx=(p.x-cx)*w;val dy=(p.y-cy)*h
+        val x=(dx+o.skewX*dy)*o.scaleX;val y=(dy+o.skewY*dx)*o.scaleY
+        val angle=o.rotation*PI/180
+        return p.copy(x=cx+(x*cos(angle)-y*sin(angle))/w,y=cy+(x*sin(angle)+y*cos(angle))/h)
+    }
+    /** Actual selectable contour: closed vector geometry, raster/text bounds,
+     * or the real open path. Include transforms in rendering paper pixels. */
+    private fun geometry(o:DrawingObject):Pair<List<DrawingPoint>,Boolean> {
+        if(o.shape=="canvas")return listOf(DrawingPoint(0.0,0.0),DrawingPoint(1.0,0.0),DrawingPoint(1.0,1.0),DrawingPoint(0.0,1.0)) to true
+        if(o.kind in setOf("shape","fill","image","text") && o.points.isNotEmpty()) {
+            val a=o.points.first();val b=o.points.last()
+            val cx=(a.x+b.x)/2;val cy=(a.y+b.y)/2;val rx=abs(a.x-b.x)/2;val ry=abs(a.y-b.y)/2
+            if(o.kind=="text"){
+                val line=o.text.lines().maxOfOrNull{it.codePointCount(0,it.length)} ?:1
+                val tw=o.size*max(1,line)*.56/document.width
+                val th=o.size*(.95+1.2*(o.text.lines().size-1))/document.height
+                val top=a.y-if(o.fontStyle=="curve")th+o.size/document.height else th
+                return listOf(DrawingPoint(a.x,top),DrawingPoint(a.x+tw,top),DrawingPoint(a.x+tw,a.y+th*.25),DrawingPoint(a.x,a.y+th*.25))
+                    .map{transformedPoint(it,a.x,a.y,o)} to true
+            }
+            if(o.shape in setOf("line","arrow"))return o.points.map{transformedPoint(it,cx,cy,o)} to false
+            val shape=when(o.shape){
+                "ellipse","triangle","polygon"->{
+                    val n=when(o.shape){"triangle"->3;"polygon"->6;else->32}
+                    (0 until n).map{i->val t=i*2*PI/n-PI/2;DrawingPoint(cx+cos(t)*rx,cy+sin(t)*ry)}
+                }
+                else->listOf(DrawingPoint(cx-rx,cy-ry),DrawingPoint(cx+rx,cy-ry),DrawingPoint(cx+rx,cy+ry),DrawingPoint(cx-rx,cy+ry))
+            }
+            return shape.map{transformedPoint(it,cx,cy,o)} to true
+        }
+        return o.points to false
+    }
     private fun bounds(o:DrawingObject):DoubleArray {
-        if(o.shape=="canvas")return doubleArrayOf(0.0,0.0,1.0,1.0)
+        val pts=geometry(o).first
         val px=o.size/document.width/2;val py=o.size/document.height/2
-        return doubleArrayOf(o.points.minOf{it.x}-px,o.points.minOf{it.y}-py,
-            o.points.maxOf{it.x}+px,o.points.maxOf{it.y}+py)
+        return doubleArrayOf(pts.minOf{it.x}-px,pts.minOf{it.y}-py,pts.maxOf{it.x}+px,pts.maxOf{it.y}+py)
+    }
+    private fun intersects(o:DrawingObject,region:List<DrawingPoint>):Boolean {
+        if(region.size<3)return false
+        val (geom,closed)=geometry(o);if(geom.isEmpty())return false
+        if(geom.any{insidePolygon(it,region)})return true
+        if(region.any{hit(it,o)})return true
+        if(closed&&region.any{insidePolygon(it,geom)})return true
+        fun edges(points:List<DrawingPoint>,loop:Boolean)=if(loop&&points.size>1)(points+points.first()).zipWithNext()else points.zipWithNext()
+        val boundary=edges(region,true)
+        return edges(geom,closed).any{(a,b)->boundary.any{(c,d)->segmentsCross(a,b,c,d)}}
+    }
+    private fun segmentsCross(a:DrawingPoint,b:DrawingPoint,c:DrawingPoint,d:DrawingPoint):Boolean {
+        val eps=1e-9
+        fun side(p:DrawingPoint,q:DrawingPoint,r:DrawingPoint)=(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x)
+        fun on(p:DrawingPoint,q:DrawingPoint,r:DrawingPoint)=r.x>=min(p.x,q.x)-eps&&r.x<=max(p.x,q.x)+eps&&
+            r.y>=min(p.y,q.y)-eps&&r.y<=max(p.y,q.y)+eps
+        val u=side(a,b,c);val v=side(a,b,d);val w=side(c,d,a);val z=side(c,d,b)
+        if(abs(u)<=eps&&on(a,b,c)||abs(v)<=eps&&on(a,b,d)||abs(w)<=eps&&on(c,d,a)||abs(z)<=eps&&on(c,d,b))return true
+        return (u>eps&&v< -eps||u< -eps&&v>eps)&&(w>eps&&z< -eps||w< -eps&&z>eps)
     }
     private fun insidePolygon(p:DrawingPoint,vertices:List<DrawingPoint>):Boolean {
         if(vertices.size<3)return false
@@ -531,11 +627,15 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
             val sides=if(o.shape=="triangle")3 else 6
             return insidePolygon(DrawingPoint(u,v),(0 until sides).map{i->val t=i*2*PI/sides-PI/2;DrawingPoint(cos(t),sin(t))})
         }
-        if(o.kind in setOf("fill","shape","image","text","stamp","gradient"))return p.x in b[0]..b[2] && p.y in b[1]..b[3]
+        if(o.kind in setOf("fill","shape","image","text","stamp","gradient") && o.shape !in setOf("line","arrow")){
+            val (points,closed)=geometry(o)
+            return if(closed)insidePolygon(p,points) else p.x in b[0]..b[2] && p.y in b[1]..b[3]
+        }
         if(p.x !in b[0]..b[2] || p.y !in b[1]..b[3])return false
         val px=p.x*document.width;val py=p.y*document.height
-        if(o.points.size==1)return hypot(px-o.points[0].x*document.width,py-o.points[0].y*document.height)<=max(5.0,o.size/2)
-        return o.points.zipWithNext().any{(a,c)->
+        val geom=geometry(o).first
+        if(geom.size==1)return hypot(px-geom[0].x*document.width,py-geom[0].y*document.height)<=max(5.0,o.size/2)
+        return geom.zipWithNext().any{(a,c)->
             val x=a.x*document.width;val y=a.y*document.height;val dx=(c.x-a.x)*document.width;val dy=(c.y-a.y)*document.height
             val length=dx*dx+dy*dy;val t=if(length==0.0)0.0 else ((px-x)*dx+(py-y)*dy).div(length).coerceIn(0.0,1.0)
             hypot(px-x-t*dx,py-y-t*dy)<=max(5.0,o.size/2)
@@ -564,6 +664,25 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         list.add(index,fill)
         return objects(list)
     }
+    /** The live renderer supplies the connected-colour region as an actual
+     * alpha PNG crop. It stays an independently editable raster object on
+     * the active layer; no flattening or rewriting unrelated artwork. */
+    fun insertFillRegion(base64:String,topLeft:DrawingPoint,bottomRight:DrawingPoint):Boolean {
+        val value=DrawingObject(kind="image",toolId="fill.solid",shape="region",points=listOf(topLeft,bottomRight),
+            color=brush.color,size=brush.size,opacity=brush.opacity,imageBase64=base64)
+        if(!value.isValid()){lastError="The fill region exceeds the editable image limit or is invalid";return false}
+        return objects(document.activeLayer.objects+value)
+    }
+    private fun translatePreview(dx:Double,dy:Double):DrawingDocument?{
+        if(!dx.isFinite()||!dy.isFinite()||document.activeLayer.locked||!document.activeLayer.visible)return null
+        val selected=document.activeLayer.objects.filter{it.id in selection};if(selected.isEmpty())return null
+        val all=selected.flatMap{it.points}
+        val x=dx.coerceIn(-all.minOf{it.x},1-all.maxOf{it.x})
+        val y=dy.coerceIn(-all.minOf{it.y},1-all.maxOf{it.y})
+        val values=document.activeLayer.objects.map{o->if(o.id in selection)o.copy(points=o.points.map{p->
+            p.copy(x=(p.x+x).coerceIn(0.0,1.0),y=(p.y+y).coerceIn(0.0,1.0))})else o}
+        return onLayer(document.activeLayer.copy(objects=values))
+    }
     fun insertText(text:String,at:DrawingPoint=DrawingPoint(.28,.4),fontStyle:String="serif"):Boolean {
         val p=normalized(at) ?:return false
         return objects(document.activeLayer.objects+DrawingObject(kind="text",toolId="text.insert",points=listOf(p),
@@ -579,21 +698,27 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val selected=document.activeLayer.objects.filter{it.id in selection}
         if(selected.isEmpty()){lastError="Select objects first";return false}
         if(!validNumber(scale,.1,8.0) || !validNumber(rotation,-360.0,360.0) || !dx.isFinite() || !dy.isFinite())return false
+        if(scale==1.0&&rotation==0.0&&!flipX&&!flipY){
+            val proposed=translatePreview(dx,dy) ?:return false
+            return commit(proposed)
+        }
         val all=selected.flatMap{it.points}
         val cx=(all.minOf{it.x}+all.maxOf{it.x})/2;val cy=(all.minOf{it.y}+all.maxOf{it.y})/2
-        val a=rotation*PI/180
-        fun transform(p:DrawingPoint,angle:Boolean):DrawingPoint {
-            val x=(p.x-cx)*scale*(if(flipX)-1 else 1);val y=(p.y-cy)*scale*(if(flipY)-1 else 1)
-            return p.copy(x=cx+dx+if(angle)x*cos(a)-y*sin(a) else x,y=cy+dy+if(angle)x*sin(a)+y*cos(a) else y)
+        val w=document.width.toDouble();val h=document.height.toDouble();val angle=rotation*PI/180
+        fun transform(p:DrawingPoint):DrawingPoint {
+            val x=(p.x-cx)*w*scale*(if(flipX)-1 else 1);val y=(p.y-cy)*h*scale*(if(flipY)-1 else 1)
+            return p.copy(x=cx+dx+(x*cos(angle)-y*sin(angle))/w,y=cy+dy+(x*sin(angle)+y*cos(angle))/h)
         }
         val changed=document.activeLayer.objects.map { o ->
             if(o.id !in selection)o else {
-                val orient=o.kind in setOf("image","shape","text","fill","stamp")
-                var pts=o.points.map{transform(it,!orient)}
-                if(o.kind=="image")pts=listOf(pts[0].copy(x=min(pts[0].x,pts[1].x),y=min(pts[0].y,pts[1].y)),
-                    pts[1].copy(x=max(pts[0].x,pts[1].x),y=max(pts[0].y,pts[1].y)))
-                o.copy(points=pts,size=(o.size*scale).coerceIn(.5,512.0),rotation=if(orient)(o.rotation+rotation)%360 else o.rotation,
-                    scaleX=if(orient&&flipX)-o.scaleX else o.scaleX,scaleY=if(orient&&flipY)-o.scaleY else o.scaleY)
+                val oriented=o.kind in setOf("image","shape","text","fill","stamp")
+                val localX=(o.points.minOf{it.x}+o.points.maxOf{it.x})/2;val localY=(o.points.minOf{it.y}+o.points.maxOf{it.y})/2
+                val center=transform(DrawingPoint(localX,localY))
+                val pts=if(oriented&&o.kind!="stamp")o.points.map{it.copy(x=center.x+(it.x-localX)*scale,y=center.y+(it.y-localY)*scale)}
+                    else o.points.map(::transform)
+                val mirror=if(flipX!=flipY)-1 else 1
+                o.copy(points=pts,size=(o.size*scale).coerceIn(.5,512.0),rotation=if(oriented)(o.rotation*mirror+rotation)%360 else o.rotation,
+                    scaleX=if(oriented&&flipX)-o.scaleX else o.scaleX,scaleY=if(oriented&&flipY)-o.scaleY else o.scaleY)
             }
         }
         return objects(changed)

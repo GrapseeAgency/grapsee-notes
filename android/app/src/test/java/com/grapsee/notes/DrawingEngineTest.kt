@@ -12,6 +12,11 @@ class DrawingEngineTest {
     @Test fun blankAndPortableCodec(){
         val doc=DrawingDocument();assertTrue(doc.isValid());assertTrue(doc.activeLayer.objects.isEmpty())
         assertEquals(1,doc.frames.size);assertEquals(1,doc.activeFrame.layers.size)
+        assertEquals(listOf("pencil.sketch","paint.oil","texture.grain","stamp.flower"),doc.favorites)
+        assertTrue(doc.recent.isEmpty())
+        val cleared=doc.copy(favorites=emptyList())
+        assertTrue(DrawingDocumentCodec.decode(DrawingDocumentCodec.encode(cleared)).favorites.isEmpty())
+        val e=DrawingEngine(doc);e.toggleFavorite("pencil.sketch");assertFalse(e.document.favorites.contains("pencil.sketch"))
         val encoded=DrawingDocumentCodec.encode(doc)
         assertEquals(doc,DrawingDocumentCodec.decode(encoded));assertEquals(1,JSONObject(encoded).getInt("schemaVersion"))
         val broken=JSONObject(encoded).put("activeLayerId","not-a-layer").toString()
@@ -80,7 +85,7 @@ class DrawingEngineTest {
         assertTrue(e.insertText("Manga panel",fontStyle="curve"));assertEquals("curve",e.document.activeLayer.objects.last().fontStyle)
         e.selectTool("paint.watercolour");e.setBrush(size=36.0,opacity=.35,pressure=false);assertTrue(e.savePreset("Wash"))
         val p=e.document.presets.single();e.selectTool("ink.dip");assertTrue(e.applyPreset(p.id));assertEquals("paint.watercolour",e.toolId)
-        e.toggleFavorite("paint.watercolour");assertEquals(listOf("paint.watercolour"),e.document.favorites)
+        e.toggleFavorite("paint.watercolour");assertEquals(listOf("pencil.sketch","paint.oil","texture.grain","stamp.flower","paint.watercolour"),e.document.favorites)
         val encoded=DrawingDocumentCodec.encode(e.document)
         assertEquals(e.document,DrawingDocumentCodec.decode(encoded))
         repeat(10){assertEquals(encoded,DrawingDocumentCodec.encode(e.document))}
@@ -93,6 +98,34 @@ class DrawingEngineTest {
         assertTrue(e.fillAt(dot(.4,.53)))
         val fill=e.document.activeLayer.objects.first();assertEquals("ellipse",fill.shape)
         assertEquals(90.0,fill.rotation,0.0);assertEquals(.1,fill.skewX,0.0)
+    }
+    @Test fun liveMoveIsTransientClampedAndCommitsExactlyOneUndo(){
+        val e=DrawingEngine();e.selectTool("path.pen");e.begin(dot(.8,.4));e.append(dot(.9,.5));assertTrue(e.end())
+        e.selectAll();e.selectTool("transform.move");val before=e.document
+        assertTrue(e.begin(dot(.85,.45)));e.append(dot(1.0,.45))
+        assertEquals(before,e.document);assertEquals(1.0,e.displayDocument.activeLayer.objects.last().points.maxOf{it.x},1e-9)
+        e.cancel();assertEquals(before,e.displayDocument)
+        e.begin(dot(.85,.45));e.append(dot(1.0,.45));val proposed=e.displayDocument;assertTrue(e.end())
+        assertEquals(proposed,e.document);assertTrue(e.undo());assertEquals(before,e.document)
+    }
+    @Test fun lassoCrossingSegmentsAndActualShapeContours(){
+        val e=DrawingEngine();e.selectTool("path.pen");e.begin(dot(.1,.5));e.append(dot(.9,.5));assertTrue(e.end())
+        val id=e.document.activeLayer.objects.last().id
+        e.selectTool("select.lasso");e.begin(dot(.45,.45));e.append(dot(.55,.45));e.append(dot(.55,.55));e.append(dot(.45,.55));assertTrue(e.end())
+        assertEquals(setOf(id),e.selection)
+        e.selectTool("select.rect");e.begin(dot(.1,.8));e.append(dot(.2,.9));e.end();assertTrue(e.selection.isEmpty())
+    }
+    @Test fun rulerSnapAndVersionedRealMarksAndFillRegion(){
+        val e=DrawingEngine();e.setGuide(DrawingGuide("ruler",.08,true));e.selectTool("pencil.graphite")
+        e.begin(dot(.7,.52));e.end();assertEquals(.5,e.document.activeLayer.objects.last().points.first().y,1e-9)
+        assertEquals("brush-v2",e.document.activeLayer.objects.last().shape)
+        e.setGuide(DrawingGuide());e.selectTool("blend.soften");e.begin(dot(.7,.5));e.end()
+        assertEquals("pixel-blur",e.document.activeLayer.objects.last().shape)
+        val png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+        val before=e.document;assertTrue(e.insertFillRegion(png,dot(.2,.2),dot(.5,.5)))
+        assertEquals("region",e.document.activeLayer.objects.last().shape);assertEquals("fill.solid",e.document.activeLayer.objects.last().toolId)
+        assertTrue(e.undo());assertEquals(before,e.document);assertFalse(e.insertFillRegion("invalid",dot(.2,.2),dot(.5,.5)))
+        assertNotNull(e.lastError)
     }
     @Test fun categoriesAndEveryCatalogModeHasStableUniqueIdentity(){
         assertEquals(21,DrawingCatalog.categories.size)

@@ -314,11 +314,11 @@ jobs:
             for theme in light dark; do
               night=no; [ "$theme" = dark ] && night=yes
               for spec in \
-                'canvas|DrawingStudioJourneyTest#nativeCanvasDrawEraseUndoRedoLayersAndSaveReopen|1|native-blank-canvas native-layered-saved' \
-                'tools|DrawingStudioJourneyTest#nativeCompleteToolsLibraryCategoriesSearchAndRealBrushSelection|1|native-tools-library' \
+                'canvas|DrawingStudioJourneyTest#nativeCanvasDrawEraseUndoRedoLayersAndSaveReopen|1|native-blank-canvas native-inked-canvas native-undone-canvas native-redone-canvas native-layered-saved native-reopened-layers' \
+                'tools|DrawingStudioJourneyTest#nativeCompleteToolsLibraryCategoriesSearchAndRealBrushSelection|1|native-tools-library native-bucket-filled' \
                 'export|DrawingStudioJourneyTest#nativePngExportWritesDecodableArtworkThroughSystemPicker|1|native-png-export-confirmed' \
                 'media|DrawingStudioMediaTest|3|' \
-                'pixels|DrawingRasterNativeTest|4|'; do
+                'pixels|DrawingRasterNativeTest|7|'; do
                 IFS='|' read -r name method expected frames <<< "$spec"
                 folder="$EVIDENCE/drawing/$theme/$name"
                 mkdir -p "$folder"
@@ -339,7 +339,14 @@ jobs:
                   timeout 20 adb logcat -d -t 3500 > "$folder/last-logcat.txt" 2>&1 || true
                 fi
                 for frame in $frames; do
-                  if ! timeout 20 adb pull "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/drawing-$frame.png" "$folder/drawing-$frame.png"; then status=1; fi
+                  for suffix in png txt; do
+                    if ! timeout 20 adb pull "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/drawing-$frame.$suffix" "$folder/drawing-$frame.$suffix"; then
+                      status=1
+                      # Retain an explicitly unverified failure diagnostic,
+                      # never promote a stale Home/launcher screenshot.
+                      timeout 10 adb pull "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/drawing-$frame-unverified.$suffix" "$folder/drawing-$frame-unverified.$suffix" || true
+                    fi
+                  done
                 done
                 printf '%s\n' "$status" > "$folder/status.txt"
                 [ "$status" -eq 0 ] || drawing_failed=1

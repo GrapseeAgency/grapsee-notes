@@ -34,12 +34,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -54,8 +58,10 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,12 +73,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
+import kotlin.math.ln
+import kotlin.math.pow
 
 private data class StudioPalette(val dark:Boolean,val background:Color,val lower:Color,val panel:Color,val raised:Color,
     val border:Color,val gold:Color,val ink:Color,val muted:Color,val selectedStart:Color,val selectedEnd:Color,val olive:Color,val track:Color)
-private fun studioPalette(dark:Boolean) = if(dark) StudioPalette(true,Color(0xff0b110e),Color(0xff080e0b),
-    Color(0xff121a14),Color(0xff20271c),Color(0xff67664d),Color(0xfff3e5b6),Color(0xfff6efda),
-    Color(0xffc2bfa8),Color(0xff748727),Color(0xff344317),Color(0xffa4b949),Color(0xff373c2d))
+private fun studioPalette(dark:Boolean) = if(dark) StudioPalette(true,Color(0xff0a100e),Color(0xff060b0a),
+    Color(0xff101711),Color(0xff1b2118),Color(0xff5c5c47),Color(0xfff3e5b6),Color(0xfff6efda),
+    Color(0xffc2bfa8),Color(0xff697525),Color(0xff303b19),Color(0xff9aab44),Color(0xff373c2d))
     else StudioPalette(false,Color(0xfff5edda),Color(0xffe9dfc4),Color(0xfff9f3e3),Color(0xffede6d0),
         Color(0xffa19465),Color(0xff725927),Color(0xff342f20),Color(0xff675e46),Color(0xff849447),
         Color(0xff4b5a25),Color(0xff586b26),Color(0xffd7d1b7))
@@ -223,26 +231,13 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
         }
     }
 }
-@Composable private fun StudioLibraryOrnament(p:StudioPalette,modifier:Modifier=Modifier) {
-    Canvas(modifier) {
-        // Quiet native botanical ornament. Canvas content itself remains blank.
-        val base=if(p.dark)Color(0xff66732d)else Color(0xffa4ad6e)
-        val start=Offset(size.width*.5f,0f)
-        for(i in 0..4){
-            val target=Offset(size.width*(.12f+i*.18f),size.height*(.42f+(i%2)*.28f))
-            drawLine(base.copy(alpha=.8f),start,target,1.3.dp.toPx(),StrokeCap.Round)
-            val leaf=Path().apply{moveTo(target.x,target.y);quadraticBezierTo(target.x-size.width*.12f,target.y-size.height*.18f,target.x-size.width*.06f,target.y-size.height*.35f);quadraticBezierTo(target.x+size.width*.12f,target.y-size.height*.14f,target.x,target.y);close()}
-            drawPath(leaf,Brush.linearGradient(listOf(base.copy(alpha=.25f),base.copy(alpha=.8f)),start,target))
-        }
-    }
-}
-
 /** Actual Drawing Studio session. Both portrait screens share one document,
  * one controller and the exact same tools, not a fixture or a flattened mockup. */
 @Composable internal fun DrawingStudioScreen(engine:DrawingEngine,dark:Boolean,onBack:()->Unit,
     onSave:suspend (DrawingDocument)->Unit,modifier:Modifier=Modifier,saveStatus:String="Draft",baseline:DrawingDocument=engine.document) {
     val p=studioPalette(dark)
     val context=LocalContext.current
+    remember(context.applicationContext){DrawingRaster.initialize(context.applicationContext);true}
     val scope=rememberCoroutineScope()
     var revision by remember(engine){mutableIntStateOf(0)}
     var savedDocument by remember(engine){mutableStateOf(baseline)}
@@ -318,6 +313,7 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                     val encoded=withContext(Dispatchers.IO){readDrawingImage(context,uri)}
                     if(mutate{engine.insertImage(encoded)})message="Image imported"
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(_:OutOfMemoryError){message="This image needs more memory than is available. Choose a smaller image; your drawing is unchanged."}
                 catch(e:Exception){message=e.message?.take(180)?:"Could not read that image."}finally{workingMedia=false}
             }
         }
@@ -335,6 +331,7 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                     pendingImport=imported.copy(id=engine.document.id)
                     panel=StudioPanel.ReplaceDrawing
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(_:OutOfMemoryError){message="This project needs more memory than is available. No drawing was replaced."}
                 catch(e:Exception){message=e.message?.take(180)?:"That drawing file couldn't be imported."}
                 finally{workingMedia=false}
             }
@@ -352,6 +349,7 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                 }
                 if(mutate{engine.insertImage(encoded)})message=if(kind=="psd")"Flattened PSD imported"else"SVG artwork imported as editable image"
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:OutOfMemoryError){message="This file needs more memory than is available. Choose a smaller source; your drawing is unchanged."}
             catch(e:Exception){message=e.message?.take(180)?:"That file format or feature is not supported."}
             finally{workingMedia=false}
         }
@@ -372,6 +370,7 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                 val uri=withContext(Dispatchers.IO){StudioMedia.sharePng(context,snapshot)}
                 context.startActivity(StudioMedia.shareIntent(uri));message="Choose where to share your drawing"
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:OutOfMemoryError){message="Not enough memory to share this drawing. Try a smaller canvas; your artwork is unchanged."}
             catch(e:Exception){message=e.message?.take(180)?:"Couldn't prepare drawing to share."}
             finally{workingMedia=false}
         }
@@ -390,6 +389,7 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                 }
                 message=when(format){"psd"->"Exported flattened PSD (up to 2048 px)";"gif"->"Exported animated GIF (up to 512 px)";else->"Exported ${format.uppercase()} successfully"}
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:OutOfMemoryError){message="Not enough memory to export this drawing. No export success was recorded. Try a smaller canvas or fewer frames."}
             catch(e:Exception){message=e.message?.take(180)?:"Couldn't export drawing. No success was recorded."}
             finally{workingMedia=false}
         }
@@ -487,117 +487,25 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
 
     Box(modifier.fillMaxSize().background(Brush.verticalGradient(listOf(p.background,p.lower))).statusBarsPadding().navigationBarsPadding().testTag("drawing-studio")) {
         if(library){
-            StudioLibrary(p,document,query,{query=it},filter,{filter=it},engine.toolId,
+            ReferenceStudioLibrary(p,document,query,{query=it},filter,{filter=it},engine.toolId,
                 onBack={library=false;query="";filter=StudioFilter.All},
-                onCanvas={library=false;panel=null},
-                onTool={chooseTool(it)},onCategory={category=it;panel=StudioPanel.Category},
-                onFavorite={mutate{engine.toggleFavorite(it)}},
-                onOpenPanel={panel=it},
+                onCanvas={library=false;panel=null},onTool={chooseTool(it)},
+                onCategory={category=it;panel=StudioPanel.Category},
+                onFavorite={mutate{engine.toggleFavorite(it)}},onOpenPanel={panel=it},
                 onApplyPreset={id->mutate{engine.applyPreset(id)};library=false;panel=null},
-                onPack={focusFamily=it;panel=StudioPanel.Brushes},
-                onFullscreen={library=false;focusMode=true})
+                onPack={focusFamily=it;panel=StudioPanel.Brushes},onFullscreen={library=false;focusMode=true})
         }else{
-            Column(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(5.dp)){
-                if(!focusMode){
-                    BoxWithConstraints(Modifier.fillMaxWidth()){
-                        val cramped=maxWidth<400.dp||androidx.compose.ui.platform.LocalDensity.current.fontScale>1.2f
-                        val historyActions:@Composable RowScope.()->Unit = {
-                            StudioIconButton(p,StudioGlyph.Undo,"Undo","drawing-undo",{mutate{engine.undo()}},size=29.dp,hitSize=44.dp,enabled=engine.canUndo&&!saving)
-                            StudioIconButton(p,StudioGlyph.Redo,"Redo","drawing-redo",{mutate{engine.redo()}},size=29.dp,hitSize=44.dp,enabled=engine.canRedo&&!saving)
-                            StudioPill(p,"${(zoom*100).roundToInt()}%",{panel=StudioPanel.Zoom},tag="drawing-zoom",glyph=StudioGlyph.Zoom,small=true)
-                        }
-                        val primaryActions:@Composable RowScope.()->Unit={
-                            StudioIconButton(p,StudioGlyph.Save,"Save drawing","drawing-save",{save()},size=34.dp,hitSize=44.dp,enabled=!saving,selected=true)
-                            StudioIconButton(p,StudioGlyph.More,"Drawing actions","drawing-more",{panel=StudioPanel.More},size=29.dp,hitSize=44.dp)
-                        }
-                        Column {
-                            StudioHeader(p,"Grapsee Notes","Drawing & Sketch Canvas",{requestBack()}){
-                                if(!cramped)historyActions()
-                                primaryActions()
-                            }
-                            if(cramped)Row(Modifier.fillMaxWidth().padding(horizontal=10.dp),horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically){historyActions()}
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth().padding(start=16.dp,end=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                        Row(Modifier.weight(1f).heightIn(min=32.dp).testTag("drawing-title").clickable(role=Role.Button){
-                            titleInput=document.title;panel=StudioPanel.Title
-                        },verticalAlignment=Alignment.CenterVertically){
-                            StudioText(document.title,p,21,Modifier.weight(1f,fill=false),true)
-                            Spacer(Modifier.width(5.dp));StudioGlyphView(StudioGlyph.Edit,p.gold,Modifier.size(17.dp))
-                        }
-                        Row(Modifier.studioSurface(p,RoundedCornerShape(50)).padding(horizontal=7.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)){
-                            Box(Modifier.size(5.dp).background(p.olive,CircleShape))
-                            StudioText(currentStatus,p,10)
-                        }
-                        Row(Modifier.studioSurface(p,RoundedCornerShape(50)).padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically){
-                            for((glyph,label,tag,selected,action) in listOf(
-                                StudioHeaderAction(StudioGlyph.Fit,"Focus canvas","drawing-focus",false){focusMode=true},
-                                StudioHeaderAction(StudioGlyph.Grid,"Toggle grid","drawing-grid",document.guide.kind=="grid"){mutate{engine.setGuide(document.guide.copy(kind=if(document.guide.kind=="grid")"none" else "grid"))}},
-                                StudioHeaderAction(StudioGlyph.Layers,"Open layers","drawing-layers",false){panel=StudioPanel.Layers}
-                            )){
-                                Box(Modifier.size(width=40.dp,height=36.dp).semantics{contentDescription=label;this.selected=selected}.testTag(tag)
-                                    .clickable(role=Role.Button,onClick=action),contentAlignment=Alignment.Center){
-                                    StudioGlyphView(glyph,if(selected)p.olive else p.gold,Modifier.size(20.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth().weight(1f).padding(start=6.dp,end=7.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                    if(!focusMode) BoxWithConstraints(Modifier.width(49.dp).fillMaxHeight().studioSurface(p,RoundedCornerShape(15.dp))){
-                        val cell=(maxHeight/(studioRail.size+1)).coerceIn(44.dp,49.dp)
-                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical=3.dp,horizontal=2.dp),
-                            horizontalAlignment=Alignment.CenterHorizontally){
-                            studioRail.forEach{rail->
-                                val chosen=studioMatchesRail(rail,engine.toolId)
-                                val shape=RoundedCornerShape(10.dp)
-                                Column(Modifier.fillMaxWidth().height(cell).testTag("drawing-toolbar-${rail.tag}")
-                                    .clip(shape).then(if(chosen)Modifier.background(Brush.verticalGradient(listOf(p.selectedStart,p.selectedEnd))).border(.9.dp,p.gold,shape)else Modifier)
-                                    .semantics{selected=chosen;contentDescription=rail.label}
-                                    .clickable(role=Role.Button){chooseRail(rail)},horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-                                    StudioGlyphView(rail.glyph,if(chosen)Color(0xfff7efd1) else p.gold,Modifier.size(20.dp))
-                                    StudioText(rail.label,p,10,strong=chosen,center=true,color=if(chosen)Color(0xfff7efd1)else p.ink)
-                                }
-                            }
-                            Box(Modifier.fillMaxWidth().height(cell),contentAlignment=Alignment.Center){
-                                StudioIconButton(p,StudioGlyph.More,"Complete tools library","drawing-rail-tools",{openTools()},size=27.dp)
-                            }
-                        }
-                    }
-                    Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(13.dp))
-                        .background(studioHex(document.background)).border(.8.dp,p.gold.copy(alpha=.72f),RoundedCornerShape(13.dp)),contentAlignment=Alignment.Center){
-                        DrawingCanvas(engine=engine,modifier=Modifier.fillMaxSize().testTag("drawing-canvas"),zoom=zoom,onChanged={refresh();engine.lastError?.let{message=it}},onZoomChanged={zoom=it})
-                        if(focusMode)StudioIconButton(p,StudioGlyph.Fit,"Exit focus mode","drawing-exit-focus",{focusMode=false},modifier=Modifier.align(Alignment.TopEnd).padding(7.dp),size=38.dp)
-                    }
-                }
-                if(!focusMode){
-                    if(brushExpanded)Row(Modifier.fillMaxWidth().padding(horizontal=6.dp).studioSurface(p,RoundedCornerShape(19.dp))
-                        .padding(horizontal=7.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                        Column(Modifier.width(56.dp).heightIn(min=54.dp).studioSurface(p,RoundedCornerShape(11.dp)).clickable(role=Role.Button){panel=StudioPanel.Brushes}
-                            .testTag("drawing-brush-preview").padding(4.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                            Box(Modifier.fillMaxWidth().height(15.dp).semantics{contentDescription="Collapse brush controls"}.testTag("drawing-collapse-brush").clickable(role=Role.Button){brushExpanded=false},contentAlignment=Alignment.Center){StudioGlyphView(StudioGlyph.Up,p.gold,Modifier.size(12.dp))}
-                            StudioBrushPreview(p,engine.toolId,studioHex(brush.color),brush.size,brush.opacity,Modifier.fillMaxWidth().height(27.dp))
-                        }
-                        StudioSlider(p,"Size",brush.size,1.0..120.0,{mutate{engine.setBrush(size=it)}},Modifier.weight(1f),"drawing-brush-size",format={"${it.roundToInt()} px"})
-                        StudioSlider(p,"Opacity",brush.opacity,.01..1.0,{mutate{engine.setBrush(opacity=it)}},Modifier.weight(1f),"drawing-brush-opacity")
-                        StudioSlider(p,"Smoothing",brush.smoothing,0.0..1.0,{mutate{engine.setBrush(smoothing=it)}},Modifier.weight(1f),"drawing-brush-smoothing")
-                        Box(Modifier.size(30.dp).border(1.5.dp,p.gold,CircleShape).padding(4.dp).clip(CircleShape).background(studioHex(brush.color))
-                            .semantics{contentDescription="Current colour ${brush.color}"}.testTag("drawing-current-colour")
-                            .clickable(role=Role.Button){panel=StudioPanel.Colour})
-                        StudioIconButton(p,StudioGlyph.Plus,"Add or select colour","drawing-add-colour",{panel=StudioPanel.Colour},size=27.dp)
-                        StudioIconButton(p,StudioGlyph.Dropper,"Colour picker","drawing-colour-picker",{chooseTool("color.pick")},size=27.dp,selected=engine.toolId=="color.pick")
-                    }else StudioPill(p,"Brush controls",{brushExpanded=true},Modifier.padding(horizontal=8.dp),glyph=StudioGlyph.Brush,tag="drawing-expand-brush")
-                    Row(Modifier.fillMaxWidth().padding(start=6.dp,end=6.dp,bottom=5.dp).studioSurface(p,RoundedCornerShape(19.dp)).padding(3.dp),
-                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                            DrawingCatalog.families.forEach{family->
-                                StudioPill(p,family,{focusFamily=family;panel=StudioPanel.Brushes},chosen=focusFamily==family,glyph=if(focusFamily==family)StudioGlyph.Brush else null,tag="drawing-family-${studioSlug(family)}",small=true)
-                            }
-                        }
-                        StudioIconButton(p,StudioGlyph.Grid,"Complete tools library","drawing-tools",{openTools()},size=34.dp)
-                    }
-                }
-            }
+            ReferenceStudioCanvas(p,engine,document,brush,revision,zoom,currentStatus,saving,focusMode,brushExpanded,focusFamily,
+                onBack={requestBack()},onUndo={mutate{engine.undo()}},onRedo={mutate{engine.redo()}},
+                onSave={save()},onPanel={panel=it},
+                onRename={titleInput=document.title;panel=StudioPanel.Title},
+                onFocus={focusMode=it},onGrid={mutate{engine.setGuide(document.guide.copy(kind=if(document.guide.kind=="grid")"none" else "grid"))}},
+                onRail={chooseRail(it)},onOpenTools={openTools()},
+                onChanged={refresh();engine.lastError?.let{message=it}},onZoomChanged={zoom=it},
+                onSize={mutate{engine.setBrush(size=it)}},onOpacity={mutate{engine.setBrush(opacity=it)}},
+                onSmoothing={mutate{engine.setBrush(smoothing=it)}},
+                onBrushExpanded={brushExpanded=it},onFamily={focusFamily=it;panel=StudioPanel.Brushes},
+                onPickColour={chooseTool("color.pick")})
         }
         if(message!=null||workingMedia){
             Row(Modifier.align(Alignment.TopCenter).padding(top=63.dp,start=17.dp,end=17.dp).studioSurface(p,RoundedCornerShape(18.dp))
@@ -645,7 +553,7 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                             DrawingCatalog.families.forEach{family->StudioPill(p,family,{focusFamily=family},chosen=focusFamily==family,small=true)}
                         }
-                        val tools=DrawingCatalog.tools.filter{it.family==focusFamily&&it.kind in setOf("stroke","erase","blend","stamp")}
+                        val tools=DrawingCatalog.brushTools(focusFamily)
                         tools.forEach{tool->StudioToolRow(p,tool,engine.toolId==tool.id,tool.id in document.favorites,{chooseTool(tool.id)},{mutate{engine.toggleFavorite(tool.id)}})}
                         StudioPill(p,"Save current brush as preset",{panel=StudioPanel.Presets},Modifier.fillMaxWidth(),glyph=StudioGlyph.Plus)
                     }
@@ -915,7 +823,7 @@ private data class StudioAction(val label:String,val glyph:StudioGlyph,val tag:S
                 document.presets.filter{query.isBlank()||it.name.contains(query,ignoreCase=true)}.forEach{preset->StudioActionRow(p,preset.name,studioToolGlyph(preset.toolId),"drawing-custom-${preset.id}",{onApplyPreset(preset.id)},subtitle="${preset.size.roundToInt()} px · ${(preset.opacity*100).roundToInt()}% opacity")}
             }else if(filter==StudioFilter.Packs){
                 DrawingCatalog.families.filter{query.isBlank()||it.contains(query,ignoreCase=true)}.forEach{family->
-                    val count=DrawingCatalog.tools.count{it.family==family&&it.kind in setOf("stroke","erase","blend","stamp")}
+                    val count=DrawingCatalog.brushTools(family).size
                     StudioActionRow(p,family,StudioGlyph.Brush,"drawing-pack-${studioSlug(family)}",{onPack(family)},"${count} installed tools")
                 }
             }else{
@@ -1069,16 +977,6 @@ private data class StudioAction(val label:String,val glyph:StudioGlyph,val tag:S
         }
     }
 }
-@Composable private fun StudioBrushPreview(p:StudioPalette,tool:String,color:Color,strokeSize:Double,opacity:Double,modifier:Modifier){
-    Canvas(modifier){
-        val ink=if(p.dark&&color.red+color.green+color.blue<.5f)p.gold else color
-        val path=Path().apply{moveTo(size.width*.08f,size.height*.74f);cubicTo(size.width*.35f,size.height*.05f,size.width*.59f,size.height*.78f,size.width*.94f,size.height*.24f)}
-        val width=(size.height*(strokeSize/70.0).coerceIn(.10,.48)).toFloat()
-        if(tool.startsWith("texture.")||tool.startsWith("pencil.")){
-            for(i in 0..65){val x=size.width*(.08f+(i%22)*.04f);val y=size.height*(.70f-.36f*kotlin.math.sin(x/size.width*5f))+((i*37)%5-2)*width*.27f;drawCircle(ink.copy(alpha=opacity.toFloat()*.60f),width*.13f,Offset(x,y))}
-        }else drawPath(path,ink.copy(alpha=opacity.toFloat()),style=Stroke(width,cap=StrokeCap.Round))
-    }
-}
 @Composable private fun StudioPlayback(p:StudioPalette,document:DrawingDocument){
     var index by remember(document){mutableIntStateOf(0)}
     var playing by remember{mutableStateOf(true)}
@@ -1091,6 +989,7 @@ private data class StudioAction(val label:String,val glyph:StudioGlyph,val tag:S
             bitmap=next;error=null
             if(playing&&document.frames.size>1){delay(document.frames[index.coerceIn(0,document.frames.lastIndex)].durationMs.toLong().coerceIn(40L,10000L));index=(index+1)%document.frames.size}
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:OutOfMemoryError){error="Not enough memory to preview this frame. Your drawing is unchanged.";playing=false}
         catch(e:Exception){error=e.message?:"Frame preview unavailable"}
     }
     Box(Modifier.fillMaxWidth().heightIn(min=160.dp,max=330.dp).clip(RoundedCornerShape(12.dp)).background(studioHex(document.background)),contentAlignment=Alignment.Center){
@@ -1132,4 +1031,534 @@ private fun encodeDrawingBitmap(bitmap:Bitmap):String {
         }
         error("This image is too large for an editable drawing. Choose a smaller image.")
     }finally{if(current!==bitmap)current.recycle()}
+}
+
+// The two portrait references share an actual 934-wide artboard. Scale the
+// *visual* chrome from that coordinate system; allocate distinct full slots
+// for the native hit regions. Extra height belongs to the drawing or library
+// body, not giant labels, circles or hidden controls. Large system text uses
+// a separate scroll/reflow layout rather than shrinking accessibility text.
+private class StudioMeasure(val width:Dp,val compact:Boolean,val safeTop:Dp) {
+    val excessTop get()=(safeTop-d(55)).coerceAtLeast(0.dp)
+    val headerCut get()=excessTop.coerceAtMost(d(23))
+    val titleCut get()=(excessTop-headerCut).coerceAtLeast(0.dp).coerceAtMost(d(17))
+    val libraryGapCut get()=(excessTop-headerCut).coerceAtLeast(0.dp).coerceAtMost(d(5))
+    val libraryFilterCut get()=(excessTop-headerCut-libraryGapCut).coerceAtLeast(0.dp).coerceAtMost(d(9))
+    val libraryShelfCut get()=(excessTop-headerCut-libraryGapCut-libraryFilterCut).coerceAtLeast(0.dp).coerceAtMost(d(4))
+    fun d(px:Int)=width*(px/934f)
+    fun d(px:Float)=width*(px/934f)
+    fun font(px:Int):TextUnit=(width.value*px/934f).sp
+}
+@Composable private fun RefText(value:String,p:StudioPalette,m:StudioMeasure,px:Int,modifier:Modifier=Modifier,
+    muted:Boolean=false,serif:Boolean=true,color:Color=if(muted)p.muted else p.ink,
+    center:Boolean=false,weight:FontWeight=FontWeight.Normal,maxLines:Int=1){
+    Text(value,modifier,color=color,style=TextStyle(fontSize=m.font(px),fontFamily=if(serif)FontFamily.Serif else FontFamily.SansSerif,
+        fontWeight=weight,lineHeight=m.font(px+4),platformStyle=PlatformTextStyle(includeFontPadding=false)),
+        maxLines=maxLines,overflow=TextOverflow.Ellipsis,textAlign=if(center)TextAlign.Center else TextAlign.Start)
+}
+private fun Modifier.refFace(p:StudioPalette,radius:Dp,line:Dp,selected:Boolean=false,top:Color?=null,bottom:Color?=null):Modifier {
+    val shape=RoundedCornerShape(radius)
+    return clip(shape).background(Brush.verticalGradient(if(selected)listOf(p.selectedStart,p.selectedEnd)
+        else listOf(top?:p.raised,bottom?:p.panel))).border(line,if(selected)p.gold.copy(alpha=.94f)else p.border,shape)
+}
+@Composable private fun RefAction(p:StudioPalette,m:StudioMeasure,glyph:StudioGlyph,label:String,tag:String,
+    slot:Int,diameter:Int,onClick:()->Unit,selected:Boolean=false,enabled:Boolean=true,visualHeight:Int=diameter){
+    Box(Modifier.width(m.d(slot)).fillMaxHeight().testTag(tag)
+        .semantics{contentDescription=label;this.selected=selected}
+        .clickable(enabled=enabled,role=Role.Button,onClick=onClick),contentAlignment=Alignment.Center){
+        Box(Modifier.size(m.d(diameter),m.d(visualHeight)).refFace(p,m.d(40),m.d(if(selected)1.6f else 1.0f),selected,
+            top=if(p.dark)Color(0xff151c15)else p.raised,bottom=if(p.dark)Color(0xff101610)else p.panel),contentAlignment=Alignment.Center){
+            StudioGlyphView(glyph,if(!enabled)p.muted.copy(alpha=.38f) else p.gold,Modifier.size(m.d(if(glyph==StudioGlyph.More)37 else 32)))
+        }
+    }
+}
+@Composable private fun RefPill(p:StudioPalette,m:StudioMeasure,label:String,tag:String,selected:Boolean,
+    glyph:StudioGlyph?=null,modifier:Modifier=Modifier,onClick:()->Unit,font:Int=20,height:Int=54){
+    Box(modifier.fillMaxHeight().testTag(tag).semantics{this.selected=selected}
+        .clickable(role=Role.Button,onClick=onClick),contentAlignment=Alignment.Center){
+        Row(Modifier.fillMaxWidth().height(m.d(height)).refFace(p,m.d(height/2f),m.d(if(selected)1.8f else 1f),
+            selected,top=if(p.dark)Color(0xff151c14)else p.raised,bottom=if(p.dark)Color(0xff101510)else p.panel)
+            .padding(horizontal=m.d(5)),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
+            glyph?.let{StudioGlyphView(it,if(selected)Color(0xfff6edcb)else p.gold,Modifier.size(m.d(27)));Spacer(Modifier.width(m.d(7)))}
+            RefText(label,p,m,font,color=if(selected)Color(0xfff6edcb)else p.ink,center=true)
+        }
+    }
+}
+@Composable private fun RefCanvasHeader(p:StudioPalette,m:StudioMeasure,zoom:Float,saving:Boolean,canUndo:Boolean,canRedo:Boolean,
+    onBack:()->Unit,onUndo:()->Unit,onRedo:()->Unit,onSave:()->Unit,onPanel:(StudioPanel)->Unit){
+    if(m.compact){
+        Column {
+            StudioHeader(p,"Grapsee Notes","Drawing & Sketch Canvas",onBack){
+                StudioIconButton(p,StudioGlyph.Save,"Save drawing","drawing-save",onSave,size=34.dp,enabled=!saving,selected=true,hitSize=44.dp)
+                StudioIconButton(p,StudioGlyph.More,"Drawing actions","drawing-more",{onPanel(StudioPanel.More)},size=29.dp,hitSize=44.dp)
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically){
+                StudioIconButton(p,StudioGlyph.Undo,"Undo","drawing-undo",onUndo,size=29.dp,hitSize=44.dp,enabled=canUndo&&!saving)
+                StudioIconButton(p,StudioGlyph.Redo,"Redo","drawing-redo",onRedo,size=29.dp,hitSize=44.dp,enabled=canRedo&&!saving)
+                StudioPill(p,"${(zoom*100).roundToInt()}%",{onPanel(StudioPanel.Zoom)},tag="drawing-zoom",glyph=StudioGlyph.Zoom,small=true)
+            }
+        }
+        return
+    }
+    Row(Modifier.fillMaxWidth().height(m.d(89)-m.headerCut).padding(start=m.d(15),end=m.d(15)),verticalAlignment=Alignment.CenterVertically){
+        RefAction(p,m,StudioGlyph.Back,"Back","drawing-back",96,60,onBack)
+        Image(painterResource(R.drawable.drawing_brand_leaf),null,Modifier.width(m.d(62)).height(m.d(67)),contentScale=ContentScale.Fit)
+        Spacer(Modifier.width(m.d(8)))
+        Column(Modifier.weight(1f)){
+            RefText("Grapsee Notes",p,m,27)
+            RefText("Drawing & Sketch Canvas",p,m,20)
+        }
+        Box(Modifier.width(m.d(1)).height(m.d(51)).background(p.gold.copy(alpha=.75f)))
+        Spacer(Modifier.width(m.d(24)))
+        RefAction(p,m,StudioGlyph.Undo,"Undo","drawing-undo",80,55,onUndo,enabled=canUndo&&!saving)
+        RefAction(p,m,StudioGlyph.Redo,"Redo","drawing-redo",70,55,onRedo,enabled=canRedo&&!saving)
+        Box(Modifier.width(m.d(157)).fillMaxHeight().testTag("drawing-zoom").clickable(role=Role.Button){onPanel(StudioPanel.Zoom)},contentAlignment=Alignment.Center){
+            Row(Modifier.width(m.d(141)).height(m.d(51)).refFace(p,m.d(27),m.d(1),top=if(p.dark)Color(0xff151b14)else p.raised)
+                .padding(horizontal=m.d(15)),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
+                StudioGlyphView(StudioGlyph.Zoom,p.gold,Modifier.size(m.d(30)))
+                RefText("${(zoom*100).roundToInt()}%",p,m,20)
+                StudioGlyphView(StudioGlyph.Down,p.gold,Modifier.size(m.d(19)))
+            }
+        }
+        RefAction(p,m,StudioGlyph.Save,"Save drawing","drawing-save",88,71,onSave,selected=true,enabled=!saving,visualHeight=54)
+        RefAction(p,m,StudioGlyph.More,"Drawing actions","drawing-more",77,57,{onPanel(StudioPanel.More)})
+    }
+}
+@Composable private fun RefDocumentHeader(p:StudioPalette,m:StudioMeasure,document:DrawingDocument,status:String,
+    onRename:()->Unit,onFocus:()->Unit,onGrid:()->Unit,onLayers:()->Unit){
+    Row(Modifier.fillMaxWidth().heightIn(min=if(m.compact)64.dp else m.d(89)-m.titleCut).padding(start=m.d(49),end=m.d(24)),
+        verticalAlignment=Alignment.CenterVertically){
+        Row(Modifier.width(m.d(337)).heightIn(min=m.d(65)).testTag("drawing-title").clickable(role=Role.Button,onClick=onRename),
+            verticalAlignment=Alignment.CenterVertically){
+            RefText(document.title,p,m,35,Modifier.weight(1f,fill=false),weight=FontWeight.Medium,maxLines=if(m.compact)2 else 1)
+            Spacer(Modifier.width(m.d(10)));StudioGlyphView(StudioGlyph.Edit,p.gold,Modifier.size(m.d(28)))
+        }
+        Spacer(Modifier.width(m.d(20)))
+        Row(Modifier.height(m.d(35)).widthIn(min=m.d(84)).refFace(p,m.d(20),m.d(1),top=if(p.dark)Color(0xff141b13)else p.raised)
+            .padding(horizontal=m.d(13)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(m.d(7))){
+            Box(Modifier.size(m.d(7)).background(p.olive,CircleShape))
+            RefText(status,p,m,18)
+        }
+        Spacer(Modifier.weight(1f))
+        Row(Modifier.width(m.d(210)).height(m.d(50)).refFace(p,m.d(28),m.d(1),top=if(p.dark)Color(0xff131913)else p.raised),
+            verticalAlignment=Alignment.CenterVertically){
+            listOf(
+                StudioHeaderAction(StudioGlyph.Fit,"Focus canvas","drawing-focus",false,onFocus),
+                StudioHeaderAction(StudioGlyph.Grid,"Toggle grid","drawing-grid",document.guide.kind=="grid",onGrid),
+                StudioHeaderAction(StudioGlyph.Layers,"Open layers","drawing-layers",false,onLayers)
+            ).forEachIndexed{i,a->
+                if(i>0)Box(Modifier.width(m.d(1)).height(m.d(35)).background(p.border))
+                Box(Modifier.weight(1f).fillMaxHeight().testTag(a.tag).semantics{contentDescription=a.label;selected=a.selected}
+                    .clickable(role=Role.Button,onClick=a.action),contentAlignment=Alignment.Center){
+                    if(a.tag=="drawing-grid")Canvas(Modifier.size(m.d(30))){
+                        val edge=size.width*.10f;val end=size.width*.9f;val middle=size.width/2;val ink=if(a.selected)p.olive else p.gold;val w=size.width*.055f
+                        for(x in listOf(edge,middle,end))drawLine(ink,Offset(x,0f),Offset(x,size.height),w)
+                        for(y in listOf(edge,middle,end))drawLine(ink,Offset(0f,y),Offset(size.width,y),w)
+                    }else StudioGlyphView(a.glyph,p.gold,Modifier.size(m.d(32)))
+                }
+            }
+        }
+    }
+}
+@Composable private fun RefRail(p:StudioPalette,m:StudioMeasure,tool:String,onRail:(StudioRail)->Unit,onOpenTools:()->Unit,modifier:Modifier){
+    BoxWithConstraints(modifier.refFace(p,m.d(32),m.d(1),top=if(p.dark)Color(0xff0e1410)else p.raised,
+        bottom=if(p.dark)Color(0xff0d130f)else p.panel).testTag("drawing-rail-scroll")){
+        val scroll=m.compact||maxHeight<m.d(840)
+        val cell=if(scroll)44.dp else (maxHeight-m.d(15))/15
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(vertical=m.d(7),horizontal=m.d(6)),horizontalAlignment=Alignment.CenterHorizontally){
+            studioRail.forEach{rail->
+                val chosen=studioMatchesRail(rail,tool)
+                val shape=RoundedCornerShape(m.d(24))
+                Column(Modifier.fillMaxWidth().height(cell).testTag("drawing-toolbar-${rail.tag}").clip(shape)
+                    .then(if(chosen)Modifier.background(Brush.verticalGradient(listOf(p.selectedStart,p.selectedEnd))).border(m.d(1.5f),p.gold,shape)else Modifier)
+                    .semantics{selected=chosen;contentDescription=rail.label}.clickable(role=Role.Button){onRail(rail)},
+                    horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+                    StudioGlyphView(rail.glyph,p.gold,Modifier.size(m.d(36)))
+                    Spacer(Modifier.height(m.d(2)))
+                    RefText(rail.label,p,m,17,color=if(chosen)Color(0xfff8f0d1)else p.ink,center=true)
+                }
+            }
+            Box(Modifier.fillMaxWidth().height(cell).testTag("drawing-rail-tools").semantics{contentDescription="Complete tools library"}
+                .clickable(role=Role.Button,onClick=onOpenTools),contentAlignment=Alignment.Center){
+                Box(Modifier.size(m.d(45)).refFace(p,m.d(24),m.d(1)),contentAlignment=Alignment.Center){
+                    StudioGlyphView(StudioGlyph.More,p.gold,Modifier.size(m.d(31)))
+                }
+            }
+        }
+    }
+}
+@Composable private fun RefSlider(p:StudioPalette,m:StudioMeasure,label:String,value:Double,range:ClosedFloatingPointRange<Double>,
+    onValue:(Double)->Unit,tag:String,modifier:Modifier,format:(Double)->String={"${(it*100).roundToInt()}%"},logarithmic:Boolean=false){
+    val now=value.coerceIn(range.start,range.endInclusive)
+    val latest by rememberUpdatedState(onValue)
+    Column(modifier.testTag(tag),verticalArrangement=Arrangement.Center){
+        RefText(label,p,m,18)
+        Spacer(Modifier.height(m.d(4)))
+        RefText(format(now),p,m,18)
+        Canvas(Modifier.fillMaxWidth().height(m.d(31)).semantics{
+            contentDescription=label;stateDescription=format(now)
+            progressBarRangeInfo=ProgressBarRangeInfo(now.toFloat(),range.start.toFloat()..range.endInclusive.toFloat())
+            setProgress{latest(it.toDouble().coerceIn(range.start,range.endInclusive));true}
+        }.pointerInput(range.start,range.endInclusive){
+            awaitEachGesture{
+                val down=awaitFirstDown(requireUnconsumed=false)
+                fun update(x:Float){
+                    val fraction=((x-m.d(9).toPx())/(size.width-m.d(18).toPx()).coerceAtLeast(1f)).coerceIn(0f,1f)
+                    latest(if(logarithmic)range.start*(range.endInclusive/range.start).pow(fraction.toDouble()) else range.start+(range.endInclusive-range.start)*fraction)
+                }
+                update(down.position.x);down.consume()
+                do{val event=awaitPointerEvent();val change=event.changes.firstOrNull{it.id==down.id}?:break
+                    if(change.pressed){update(change.position.x);change.consume()}
+                }while(change.pressed)
+            }
+        }){
+            val r=m.d(10).toPx();val start=r;val end=maxOf(start,size.width-r)
+            val fraction=if(logarithmic)ln(now/range.start)/ln(range.endInclusive/range.start)else (now-range.start)/(range.endInclusive-range.start)
+            val current=start+(end-start)*fraction.toFloat()
+            val y=size.height/2f
+            drawLine(p.track,Offset(start,y),Offset(end,y),m.d(5).toPx(),StrokeCap.Round)
+            drawLine(p.olive,Offset(start,y),Offset(current,y),m.d(5).toPx(),StrokeCap.Round)
+            drawCircle(Brush.verticalGradient(listOf(p.selectedStart,p.selectedEnd),y-r,y+r),r,Offset(current,y))
+            drawCircle(p.gold.copy(alpha=.85f),r,Offset(current,y),style=Stroke(m.d(1).toPx()))
+        }
+    }
+}
+@Composable private fun RefBrushSample(p:StudioPalette,m:StudioMeasure,brush:DrawingBrushPreset,onExpand:()->Unit,onCollapse:()->Unit,
+    modifier:Modifier=Modifier){
+    val preview=remember(brush,p.dark){DrawingRaster.brushPreview(brush,sampleColor=if(p.dark)"#E9E2CB" else "#495039")?.asImageBitmap()}
+    Column(modifier.refFace(p,m.d(26),m.d(1),top=if(p.dark)Color(0xff181e16)else p.raised,bottom=p.panel),
+        horizontalAlignment=Alignment.CenterHorizontally){
+        Box(Modifier.fillMaxWidth().height(m.d(35)).testTag("drawing-collapse-brush").semantics{contentDescription="Collapse brush controls"}
+            .clickable(role=Role.Button,onClick=onCollapse),contentAlignment=Alignment.Center){
+            StudioGlyphView(StudioGlyph.Up,p.gold,Modifier.size(m.d(26)))
+        }
+        Box(Modifier.fillMaxWidth().weight(1f).testTag("drawing-brush-preview").semantics{contentDescription="Current brush preview"}
+            .clickable(role=Role.Button,onClick=onExpand).padding(horizontal=m.d(9),vertical=m.d(3)),contentAlignment=Alignment.Center){
+            if(preview!=null)Image(preview,null,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+            else StudioGlyphView(studioToolGlyph(brush.toolId),p.gold,Modifier.size(m.d(44)))
+        }
+    }
+}
+@Composable private fun RefBrushPanel(p:StudioPalette,m:StudioMeasure,brush:DrawingBrushPreset,tool:String,
+    onPanel:(StudioPanel)->Unit,onSize:(Double)->Unit,onOpacity:(Double)->Unit,onSmoothing:(Double)->Unit,
+    onCollapse:()->Unit,onPickColour:()->Unit){
+    if(m.compact){
+        Column(Modifier.fillMaxWidth().padding(horizontal=6.dp).studioSurface(p,RoundedCornerShape(19.dp))
+            .padding(5.dp).testTag("drawing-brush-panel"),verticalArrangement=Arrangement.spacedBy(4.dp)){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically){
+                RefBrushSample(p,m,brush,{onPanel(StudioPanel.Brushes)},onCollapse,Modifier.width(65.dp).height(48.dp))
+                StudioSlider(p,"Size",brush.size,1.0..120.0,onSize,Modifier.weight(1f),"drawing-brush-size",format={"${it.roundToInt()} px"})
+                StudioSlider(p,"Opacity",brush.opacity,.01..1.0,onOpacity,Modifier.weight(1f),"drawing-brush-opacity")
+            }
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                StudioSlider(p,"Smoothing",brush.smoothing,0.0..1.0,onSmoothing,Modifier.weight(1f),"drawing-brush-smoothing")
+                StudioIconButton(p,StudioGlyph.Colour,"Current colour ${brush.color}","drawing-current-colour",{onPanel(StudioPanel.Colour)},size=35.dp)
+                StudioIconButton(p,StudioGlyph.Plus,"Add or select colour","drawing-add-colour",{onPanel(StudioPanel.Colour)},size=35.dp)
+                StudioIconButton(p,StudioGlyph.Dropper,"Colour picker","drawing-colour-picker",onPickColour,size=35.dp,selected=tool=="color.pick")
+            }
+        }
+        return
+    }
+    Box(Modifier.fillMaxWidth().padding(horizontal=m.d(14)).height(m.d(147))
+        .refFace(p,m.d(39),m.d(1.5f),top=if(p.dark)Color(0xff171f17)else p.raised,bottom=if(p.dark)Color(0xff111711)else p.panel)
+        .testTag("drawing-brush-panel")){
+        Box(Modifier.align(Alignment.TopCenter).padding(top=m.d(8)).size(m.d(63),m.d(4)).background(p.gold.copy(alpha=.6f),CircleShape))
+        Row(Modifier.fillMaxSize().padding(start=m.d(14),end=m.d(12),top=m.d(15),bottom=m.d(15)),
+            verticalAlignment=Alignment.CenterVertically){
+            RefBrushSample(p,m,brush,{onPanel(StudioPanel.Brushes)},onCollapse,Modifier.width(m.d(161)).fillMaxHeight())
+            Spacer(Modifier.width(m.d(20)));Box(Modifier.width(m.d(1)).height(m.d(75)).background(p.border))
+            Spacer(Modifier.width(m.d(22)))
+            RefSlider(p,m,"Size",brush.size,1.0..120.0,onSize,"drawing-brush-size",Modifier.weight(123f),format={"${it.roundToInt()} px"},logarithmic=true)
+            Spacer(Modifier.width(m.d(31)))
+            RefSlider(p,m,"Opacity",brush.opacity,.01..1.0,onOpacity,"drawing-brush-opacity",Modifier.weight(132f))
+            Spacer(Modifier.width(m.d(32)))
+            RefSlider(p,m,"Smoothing",brush.smoothing,0.0..1.0,onSmoothing,"drawing-brush-smoothing",Modifier.weight(112f))
+            Spacer(Modifier.width(m.d(22)));Box(Modifier.width(m.d(1)).height(m.d(75)).background(p.border));Spacer(Modifier.width(m.d(20)))
+            Box(Modifier.width(m.d(63)).fillMaxHeight().testTag("drawing-current-colour").semantics{contentDescription="Current colour ${brush.color}"}
+                .clickable(role=Role.Button){onPanel(StudioPanel.Colour)},contentAlignment=Alignment.Center){
+                Box(Modifier.size(m.d(60)).border(m.d(2.3f),p.gold,CircleShape).padding(m.d(5)).clip(CircleShape)
+                    .background(studioHex(brush.color)).border(m.d(1),p.gold.copy(alpha=.68f),CircleShape))
+            }
+            RefAction(p,m,StudioGlyph.Plus,"Add or select colour","drawing-add-colour",69,54,{onPanel(StudioPanel.Colour)})
+            RefAction(p,m,StudioGlyph.Dropper,"Colour picker","drawing-colour-picker",68,54,onPickColour,selected=tool=="color.pick")
+        }
+    }
+}
+@Composable private fun RefFamilyRail(p:StudioPalette,m:StudioMeasure,family:String,onFamily:(String)->Unit,onOpenTools:()->Unit){
+    Row(Modifier.fillMaxWidth().padding(horizontal=m.d(14)).height(if(m.compact)48.dp else m.d(80))
+        .refFace(p,m.d(36),m.d(1),top=if(p.dark)Color(0xff101610)else p.raised)
+        .testTag("drawing-family-rail").padding(start=m.d(7),end=m.d(3)),
+        verticalAlignment=Alignment.CenterVertically){
+        if(m.compact)Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+            DrawingCatalog.families.forEach{f->StudioPill(p,f,{onFamily(f)},chosen=family==f,glyph=if(family==f)StudioGlyph.Brush else null,tag="drawing-family-${studioSlug(f)}",small=true)}
+        }else Row(Modifier.weight(1f).fillMaxHeight(),horizontalArrangement=Arrangement.spacedBy(m.d(14))){
+            DrawingCatalog.families.forEachIndexed{i,f->
+                val chosen=family==f
+                val width=if(i==0)165f else listOf(0f,117f,115f,120f,121f,108f)[i]
+                RefPill(p,m,f,"drawing-family-${studioSlug(f)}",chosen,
+                    if(chosen&&i==0)StudioGlyph.Brush else null,Modifier.weight(width),{onFamily(f)},font=19)
+            }
+        }
+        Spacer(Modifier.width(m.d(7)))
+        RefAction(p,m,StudioGlyph.Grid,"Complete tools library","drawing-tools",57,54,onOpenTools)
+    }
+}
+@Composable private fun ReferenceStudioCanvas(p:StudioPalette,engine:DrawingEngine,document:DrawingDocument,brush:DrawingBrushPreset,
+    revision:Int,zoom:Float,status:String,saving:Boolean,focus:Boolean,expanded:Boolean,family:String,
+    onBack:()->Unit,onUndo:()->Unit,onRedo:()->Unit,onSave:()->Unit,onPanel:(StudioPanel)->Unit,onRename:()->Unit,
+    onFocus:(Boolean)->Unit,onGrid:()->Unit,onRail:(StudioRail)->Unit,onOpenTools:()->Unit,onChanged:()->Unit,
+    onZoomChanged:(Float)->Unit,onSize:(Double)->Unit,onOpacity:(Double)->Unit,onSmoothing:(Double)->Unit,
+    onBrushExpanded:(Boolean)->Unit,onFamily:(String)->Unit,onPickColour:()->Unit){
+    BoxWithConstraints(Modifier.fillMaxSize()){
+        val density=LocalDensity.current
+        val safeTop=with(density){WindowInsets.statusBars.getTop(this).toDp()}
+        val m=StudioMeasure(maxWidth,maxWidth<320.dp||density.fontScale>1.2f||maxHeight<maxWidth*1.32f,safeTop)
+        Column(Modifier.fillMaxSize()){
+            if(!focus){
+                RefCanvasHeader(p,m,zoom,saving,engine.canUndo,engine.canRedo,onBack,onUndo,onRedo,onSave,onPanel)
+                RefDocumentHeader(p,m,document,status,onRename,{onFocus(true)},onGrid,{onPanel(StudioPanel.Layers)})
+                Spacer(Modifier.height(m.d(4)))
+            }
+            Row(Modifier.fillMaxWidth().weight(1f).padding(start=m.d(13),end=m.d(18)),horizontalArrangement=Arrangement.spacedBy(m.d(12))){
+                if(!focus)RefRail(p,m,engine.toolId,onRail,onOpenTools,Modifier.width(m.d(112)).fillMaxHeight().padding(top=m.d(4)))
+                val shape=RoundedCornerShape(m.d(28))
+                Box(Modifier.weight(1f).fillMaxHeight().padding(bottom=if(focus)0.dp else m.d(13))
+                    .clip(shape).background(studioHex(document.background)).border(m.d(1),if(p.dark)Color(0xffb5b5a6)else p.border,shape),
+                    contentAlignment=Alignment.Center){
+                    // The model revision is explicit: Undo/layer edits must invalidate
+                    // the actual native raster even when the controller identity is unchanged.
+                    DrawingCanvas(engine,Modifier.fillMaxSize().testTag("drawing-canvas"),zoom,onChanged,onZoomChanged,modelRevision=revision)
+                    if(focus)StudioIconButton(p,StudioGlyph.Fit,"Exit focus mode","drawing-exit-focus",{onFocus(false)},
+                        modifier=Modifier.align(Alignment.TopEnd).padding(7.dp),size=38.dp)
+                }
+            }
+            if(!focus){
+                Spacer(Modifier.height(m.d(17)))
+                if(expanded)RefBrushPanel(p,m,brush,engine.toolId,onPanel,onSize,onOpacity,onSmoothing,{onBrushExpanded(false)},onPickColour)
+                else StudioPill(p,"Brush controls",{onBrushExpanded(true)},Modifier.padding(horizontal=8.dp),glyph=StudioGlyph.Brush,tag="drawing-expand-brush")
+                Spacer(Modifier.height(m.d(10)))
+                RefFamilyRail(p,m,family,onFamily,onOpenTools)
+                Spacer(Modifier.height(m.d(14)))
+            }
+        }
+    }
+}
+
+private fun studioShelfLabel(tool:DrawingTool)=when(tool.id){
+    "paint.watercolour"->"Watercolour";"layer.manage"->"Layers";"select.rect"->"Selection";"transform.move"->"Transform";
+    "color.pick"->"Colour Pick";"pencil.sketch"->"Sketch Pencil";"paint.oil"->"Oil Brush";"texture.grain"->"Texture";
+    "stamp.flower"->"Stamp";else->tool.name
+}
+private fun studioShelfAsset(id:String)=when(id){
+    "paint.watercolour"->R.drawable.drawing_shelf_watercolour;"layer.manage"->R.drawable.drawing_shelf_layers;
+    "select.rect"->R.drawable.drawing_shelf_selection;"transform.move"->R.drawable.drawing_shelf_transform;
+    "color.pick"->R.drawable.drawing_shelf_colour_pick;"pencil.sketch"->R.drawable.drawing_shelf_sketch;
+    "paint.oil"->R.drawable.drawing_shelf_oil;"texture.grain"->R.drawable.drawing_shelf_texture;"stamp.flower"->R.drawable.drawing_shelf_stamp;
+    else->null
+}
+@Composable private fun RefShelfArt(tool:DrawingTool,p:StudioPalette,modifier:Modifier){
+    val resource=studioShelfAsset(tool.id)
+    if(resource!=null)Image(painterResource(resource),null,modifier,contentScale=ContentScale.Fit)
+    else StudioGlyphView(studioToolGlyph(tool.id),p.gold,modifier,ornament=true)
+}
+@Composable private fun RefShelf(p:StudioPalette,m:StudioMeasure,title:String,glyph:StudioGlyph,tools:List<DrawingTool>,
+    modifier:Modifier,onAll:()->Unit,onTool:(String)->Unit,empty:String){
+    Column(modifier.refFace(p,m.d(17),m.d(1),top=if(p.dark)Color(0xff181f17)else p.raised,
+        bottom=if(p.dark)Color(0xff101711)else p.panel).padding(start=m.d(13),end=m.d(10),top=m.d(9),bottom=m.d(16))){
+        Row(Modifier.fillMaxWidth().height(m.d(36)),verticalAlignment=Alignment.CenterVertically){
+            StudioGlyphView(glyph,p.gold,Modifier.size(m.d(28)));Spacer(Modifier.width(m.d(10)))
+            RefText(title,p,m,22,Modifier.weight(1f),weight=FontWeight.Medium)
+            Row(Modifier.fillMaxHeight().clickable(role=Role.Button,onClick=onAll).padding(horizontal=m.d(3)),verticalAlignment=Alignment.CenterVertically){
+                RefText("View All",p,m,16);StudioGlyphView(StudioGlyph.Chevron,p.gold,Modifier.size(m.d(18)))
+            }
+        }
+        Spacer(Modifier.height(m.d(10)))
+        if(tools.isEmpty())Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center){
+            RefText(empty,p,m,17,muted=true,maxLines=3,center=true)
+        }else Row(Modifier.fillMaxWidth().weight(1f),horizontalArrangement=Arrangement.spacedBy(m.d(12))){
+            tools.forEach{tool->
+                Column(Modifier.weight(1f).fillMaxHeight().refFace(p,m.d(15),m.d(1),top=if(p.dark)Color(0xff23291d)else p.raised,
+                    bottom=if(p.dark)Color(0xff131911)else p.panel).testTag("drawing-shelf-${tool.id}")
+                    .semantics{contentDescription=tool.name}.clickable(role=Role.Button){onTool(tool.id)}
+                    .padding(horizontal=m.d(3),vertical=m.d(6)),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+                    RefShelfArt(tool,p,Modifier.weight(1f).fillMaxWidth().padding(horizontal=m.d(10),vertical=m.d(3)))
+                    RefText(studioShelfLabel(tool),p,m,15,center=true,maxLines=2)
+                }
+            }
+        }
+    }
+}
+@Composable private fun RefCategory(p:StudioPalette,m:StudioMeasure,cat:DrawingCategory,height:Dp,modifier:Modifier,onClick:()->Unit){
+    // Readable labels and real vector/art assets only; the original image is
+    // not rasterized onto a fake button or used as a navigation hitmap.
+    val summary=when(cat.id){
+        "effects"->"Adjust, filters, tone, FX"
+        "selection"->"Select, lasso, magic, mask"
+        else->cat.description
+    }
+    Row(modifier.height(height).refFace(p,m.d(13),m.d(1),top=if(p.dark)Color(0xff25291f)else p.raised,
+        bottom=if(p.dark)Color(0xff181e16)else p.panel).testTag("drawing-category-${cat.id}")
+        .clickable(role=Role.Button,onClick=onClick).padding(start=m.d(19),end=m.d(14)),verticalAlignment=Alignment.CenterVertically){
+        Box(Modifier.width(m.d(81)).fillMaxHeight(),contentAlignment=Alignment.Center){
+            StudioCategoryArtwork(cat,p,Modifier.size(m.d(76),m.d(62)))
+        }
+        Spacer(Modifier.width(m.d(12)))
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.Center){
+            RefText(cat.name,p,m,if(cat.name.length>22)23 else 24,weight=FontWeight.Medium)
+            Spacer(Modifier.height(m.d(4)))
+            RefText(summary,p,m,if(summary.length>35)15 else 16,serif=false)
+        }
+        StudioGlyphView(StudioGlyph.Chevron,p.gold,Modifier.size(m.d(22)))
+    }
+}
+@Composable private fun RefLibraryFooter(p:StudioPalette,m:StudioMeasure,onCanvas:()->Unit,onFilter:(StudioFilter)->Unit,
+    onQuery:(String)->Unit,onOpenPanel:(StudioPanel)->Unit){
+    val actions=listOf(
+        StudioAction("Canvas",StudioGlyph.Home,"drawing-library-canvas",onCanvas),
+        StudioAction("Tools",StudioGlyph.Grid,"drawing-library-tools"){onFilter(StudioFilter.All);onQuery("")},
+        StudioAction("Brushes",StudioGlyph.Brush,"drawing-library-brushes"){onOpenPanel(StudioPanel.Brushes)},
+        StudioAction("Layers",StudioGlyph.Layers,"drawing-library-layers"){onOpenPanel(StudioPanel.Layers)},
+        StudioAction("Colour",StudioGlyph.Colour,"drawing-library-colour"){onOpenPanel(StudioPanel.Colour)},
+        StudioAction("Settings",StudioGlyph.Settings,"drawing-library-settings-tab"){onOpenPanel(StudioPanel.Settings)})
+    Row(Modifier.fillMaxWidth().height(m.d(118)).clip(RoundedCornerShape(topStart=m.d(48),topEnd=m.d(48)))
+        .background(Brush.verticalGradient(if(p.dark)listOf(Color(0xff10170f),Color(0xff0b120d))else listOf(p.raised,p.lower)))
+        .border(m.d(1),p.border,RoundedCornerShape(topStart=m.d(48),topEnd=m.d(48)))
+        .testTag("drawing-library-footer").padding(start=m.d(25),end=m.d(24),top=m.d(8),bottom=m.d(13)),
+        verticalAlignment=Alignment.CenterVertically){
+        actions.forEachIndexed{i,a->
+            if(i in 2..5)Box(Modifier.width(m.d(1)).height(m.d(63)).background(p.border.copy(alpha=.75f)))
+            Box(Modifier.weight(1f).fillMaxHeight().testTag(a.tag).semantics{selected=i==1}.clickable(role=Role.Button,onClick=a.action)
+                .padding(horizontal=m.d(7)),contentAlignment=Alignment.Center){
+                Column(Modifier.fillMaxWidth().height(m.d(85)).then(if(i==1)Modifier.refFace(p,m.d(20),m.d(1),true)else Modifier),
+                    horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+                    StudioGlyphView(a.glyph,p.gold,Modifier.size(m.d(38)))
+                    Spacer(Modifier.height(m.d(6)));RefText(a.label,p,m,20,center=true)
+                }
+            }
+        }
+    }
+}
+@Composable private fun ReferenceStudioLibrary(p:StudioPalette,document:DrawingDocument,query:String,onQuery:(String)->Unit,filter:StudioFilter,
+    onFilter:(StudioFilter)->Unit,currentTool:String,onBack:()->Unit,onCanvas:()->Unit,onTool:(String)->Unit,onCategory:(DrawingCategory)->Unit,
+    onFavorite:(String)->Unit,onOpenPanel:(StudioPanel)->Unit,onApplyPreset:(String)->Unit,onPack:(String)->Unit,onFullscreen:()->Unit){
+    var allExpanded by rememberSaveable(document.id){mutableStateOf(false)}
+    LaunchedEffect(filter,query){if(filter!=StudioFilter.All||query.isNotEmpty())allExpanded=false}
+    BoxWithConstraints(Modifier.fillMaxSize()){
+        val density=LocalDensity.current
+        val safeTop=with(density){WindowInsets.statusBars.getTop(this).toDp()}
+        val m=StudioMeasure(maxWidth,maxWidth<320.dp||density.fontScale>1.2f||maxHeight<maxWidth*1.32f,safeTop)
+        if(m.compact){
+            StudioLibrary(p,document,query,onQuery,filter,onFilter,currentTool,onBack,onCanvas,onTool,onCategory,
+                onFavorite,onOpenPanel,onApplyPreset,onPack,onFullscreen)
+        }else Box(Modifier.fillMaxSize().testTag("drawing-library").background(Brush.verticalGradient(
+            if(p.dark)listOf(Color(0xff101711),Color(0xff0b120d))else listOf(p.background,p.lower)))){
+            if(p.dark)RefLibraryGrain(Modifier.matchParentSize())
+            Image(painterResource(R.drawable.drawing_branches_top),null,Modifier.align(Alignment.TopCenter).offset(x=m.d(106),y=-m.safeTop)
+                .width(m.d(225)).height(m.d(85)),contentScale=ContentScale.Fit)
+            Image(painterResource(R.drawable.drawing_branches_left),null,Modifier.align(Alignment.BottomStart).offset(y=-m.d(83)).size(m.d(185),m.d(205)),contentScale=ContentScale.Fit)
+            Image(painterResource(R.drawable.drawing_branches_right),null,Modifier.align(Alignment.BottomEnd).offset(y=-m.d(83)).size(m.d(145),m.d(183)),contentScale=ContentScale.Fit)
+            Column(Modifier.fillMaxSize()){
+                Row(Modifier.fillMaxWidth().height(m.d(88)-m.headerCut).padding(start=m.d(15),end=m.d(15)),verticalAlignment=Alignment.CenterVertically){
+                    RefAction(p,m,StudioGlyph.Back,"Back","drawing-back",80,55,onBack)
+                    Image(painterResource(R.drawable.drawing_brand_leaf),null,Modifier.width(m.d(64)).height(m.d(68)),contentScale=ContentScale.Fit)
+                    Spacer(Modifier.width(m.d(10)))
+                    Column(Modifier.weight(1f)){
+                        RefText("Grapsee Drawing Studio",p,m,35,weight=FontWeight.Medium)
+                        RefText("Complete Tools Library",p,m,24,muted=true)
+                    }
+                    RefAction(p,m,StudioGlyph.Star,"Favourite tools","drawing-library-favourites",76,55,{onQuery("");onFilter(StudioFilter.Favourites)},selected=filter==StudioFilter.Favourites)
+                    RefAction(p,m,StudioGlyph.Fit,"Full canvas","drawing-library-focus",72,55,onFullscreen)
+                    RefAction(p,m,StudioGlyph.Settings,"Studio settings","drawing-library-settings",76,55,{onOpenPanel(StudioPanel.Settings)})
+                }
+                Spacer(Modifier.height(m.d(9)-m.libraryGapCut))
+                Row(Modifier.fillMaxWidth().padding(horizontal=m.d(30)).height(m.d(56))
+                    .refFace(p,m.d(29),m.d(1.3f),top=if(p.dark)Color(0xff20271e)else p.raised,
+                        bottom=if(p.dark)Color(0xff1a2119)else p.panel).padding(start=m.d(20),end=m.d(10)),
+                    verticalAlignment=Alignment.CenterVertically){
+                    StudioGlyphView(StudioGlyph.Search,p.gold,Modifier.size(m.d(30)));Spacer(Modifier.width(m.d(18)))
+                    BasicTextField(query,onQuery,Modifier.weight(1f).testTag("drawing-search"),singleLine=true,
+                        textStyle=TextStyle(color=p.ink,fontSize=m.font(22),fontFamily=FontFamily.Serif,platformStyle=PlatformTextStyle(includeFontPadding=false)),
+                        cursorBrush=SolidColor(p.gold),decorationBox={inner->Box{if(query.isEmpty())RefText("Search tools, brushes, effects, or actions…",p,m,21);inner()}})
+                    Box(Modifier.width(m.d(51)).fillMaxHeight().testTag(if(query.isEmpty())"drawing-search-filters" else "drawing-clear-search")
+                        .semantics{contentDescription=if(query.isEmpty())"Search filters" else "Clear search"}
+                        .clickable(role=Role.Button){if(query.isEmpty())onOpenPanel(StudioPanel.SearchFilters)else onQuery("")},contentAlignment=Alignment.Center){
+                        StudioGlyphView(if(query.isEmpty())StudioGlyph.Sliders else StudioGlyph.Close,p.gold,Modifier.size(m.d(32)))
+                    }
+                }
+                Spacer(Modifier.height(m.d(19)-m.libraryFilterCut))
+                Row(Modifier.fillMaxWidth().padding(horizontal=m.d(27)).height(m.d(55)).testTag("drawing-library-filters"),
+                    horizontalArrangement=Arrangement.spacedBy(m.d(15))){
+                    StudioFilter.entries.forEachIndexed{i,item->
+                        RefPill(p,m,item.label,"drawing-filter-${item.id}",filter==item,item.glyph,
+                            Modifier.weight(listOf(176f,157f,190f,157f,140f)[i]),{allExpanded=false;onQuery("");onFilter(item)},font=20)
+                    }
+                }
+                Spacer(Modifier.height(m.d(22)-m.libraryShelfCut))
+                val recent=document.recent.mapNotNull{DrawingCatalog.find(it)}.distinctBy{it.id}
+                val favourites=document.favorites.mapNotNull{DrawingCatalog.find(it)}.distinctBy{it.id}
+                if(filter==StudioFilter.All&&query.isBlank()&&!allExpanded){
+                    BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)){
+                        // The original 11 rows plus shelves, heading and bottom
+                        // leaf margin fit at the exact aspect. Scroll only when
+                        // a shorter window cannot accommodate the measured rows.
+                        val rowHeight=m.d(75)+((maxHeight-m.d(1207)).coerceAtLeast(0.dp)/11f).coerceAtMost(m.d(20))
+                        Column(Modifier.fillMaxSize().testTag("drawing-library-scroll").verticalScroll(rememberScrollState())){
+                            val suggestions=listOf("paint.watercolour","layer.manage","select.rect","transform.move","color.pick").mapNotNull{DrawingCatalog.find(it)}
+                            Row(Modifier.fillMaxWidth().height(m.d(168)).padding(start=m.d(11),end=m.d(9)),horizontalArrangement=Arrangement.spacedBy(m.d(18))){
+                                RefShelf(p,m,if(recent.isEmpty())"Try these" else "Recent Tools",StudioGlyph.Clock,
+                                    (if(recent.isEmpty())suggestions else recent).take(5),Modifier.weight(527f).fillMaxHeight().testTag("drawing-library-recent-shelf"),
+                                    {if(recent.isEmpty())allExpanded=true else onFilter(StudioFilter.Recent)},onTool,"No tools used yet.")
+                                RefShelf(p,m,"Favourites",StudioGlyph.Star,favourites.take(4),Modifier.weight(369f).fillMaxHeight().testTag("drawing-library-favourites-shelf"),
+                                    {onFilter(StudioFilter.Favourites)},onTool,"Star tools to keep them here.")
+                            }
+                            Row(Modifier.fillMaxWidth().height(m.d(64)).padding(horizontal=m.d(24)),verticalAlignment=Alignment.CenterVertically){
+                                StudioGlyphView(StudioGlyph.Grid,p.gold,Modifier.size(m.d(27)));Spacer(Modifier.width(m.d(12)))
+                                RefText("Tool Categories",p,m,27,weight=FontWeight.Medium)
+                            }
+                            Column(Modifier.fillMaxWidth().padding(horizontal=m.d(25)),verticalArrangement=Arrangement.spacedBy(m.d(8))){
+                                DrawingCatalog.categories.chunked(2).forEach{pair->
+                                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(m.d(15))){
+                                        pair.forEach{cat->RefCategory(p,m,cat,rowHeight,Modifier.weight(1f)){onCategory(cat)}}
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(m.d(25)))
+                        }
+                    }
+                }else Column(Modifier.fillMaxWidth().weight(1f).testTag("drawing-library-scroll").verticalScroll(rememberScrollState())
+                    .padding(horizontal=m.d(25),vertical=m.d(5)),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                    if(filter==StudioFilter.Custom){
+                        StudioPill(p,"Create a preset",{onOpenPanel(StudioPanel.Presets)},Modifier.fillMaxWidth(),true,StudioGlyph.Plus,"drawing-custom-create")
+                        if(document.presets.isEmpty())StudioText("Save your own brush settings from the canvas.",p,14,muted=true,maxLines=3)
+                        document.presets.filter{query.isBlank()||it.name.contains(query,ignoreCase=true)}.forEach{preset->
+                            StudioActionRow(p,preset.name,studioToolGlyph(preset.toolId),"drawing-custom-${preset.id}",{onApplyPreset(preset.id)},
+                                subtitle="${preset.size.roundToInt()} px · ${(preset.opacity*100).roundToInt()}% opacity")}
+                    }else if(filter==StudioFilter.Packs){
+                        DrawingCatalog.families.filter{query.isBlank()||it.contains(query,ignoreCase=true)}.forEach{family->
+                            val count=DrawingCatalog.brushTools(family).size
+                            StudioActionRow(p,family,StudioGlyph.Brush,"drawing-pack-${studioSlug(family)}",{onPack(family)},"$count installed tools")}
+                    }else{
+                        val source=when(filter){StudioFilter.Recent->recent;StudioFilter.Favourites->favourites;else->DrawingCatalog.tools}
+                        val results=source.filter{tool->query.isBlank()||("${tool.name} ${tool.description} ${tool.family} ${DrawingCatalog.categories.firstOrNull{it.id==tool.categoryId}?.name.orEmpty()}").contains(query.trim(),ignoreCase=true)}
+                        StudioText(if(query.isBlank())filter.label else "${results.size} tools found",p,17,strong=true)
+                        if(results.isEmpty())StudioText("No matching tools. Try another name or category.",p,13,muted=true,maxLines=3)
+                        results.forEach{tool->StudioToolRow(p,tool,currentTool==tool.id,tool.id in document.favorites,{onTool(tool.id)},{onFavorite(tool.id)})}
+                    }
+                }
+                RefLibraryFooter(p,m,onCanvas,{allExpanded=false;onFilter(it)},onQuery,onOpenPanel)
+            }
+        }
+    }
+}
+
+@Composable private fun RefLibraryGrain(modifier:Modifier){
+    val context=LocalContext.current
+    val grain=remember(context){
+        BitmapFactory.decodeResource(context.resources,R.drawable.drawing_studio_chrome_grain,BitmapFactory.Options().apply{inScaled=false})?.asImageBitmap()
+    }
+    if(grain!=null){
+        val brush=remember(grain){ShaderBrush(ImageShader(grain,TileMode.Repeated,TileMode.Repeated))}
+        Canvas(modifier){drawRect(brush)}
+    }
 }

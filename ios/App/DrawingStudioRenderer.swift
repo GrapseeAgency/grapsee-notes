@@ -67,7 +67,7 @@ enum DrawingStudioRenderer {
     }
 
     static func sampleColor(document:DrawingDocument,point:DrawingPoint) -> String? {
-        guard let image = try? raster(document:document,frame:document.activeFrame,transparent:false),
+        guard let image = try? raster(document:document,frame:document.activeFrame,transparent:false,maximumSide:1536),
               let cg = image.cgImage, cg.width>0, cg.height>0 else{return nil}
         let x=min(cg.width-1,max(0,Int(point.x*Double(cg.width))))
         let y=min(cg.height-1,max(0,Int(point.y*Double(cg.height))))
@@ -115,12 +115,12 @@ enum DrawingStudioRenderer {
         CGSize(width: CGFloat(document.width), height: CGFloat(document.height))
     }
 
-    private static func raster(document: DrawingDocument, frame: DrawingFrame, transparent: Bool) throws -> UIImage {
+    private static func raster(document: DrawingDocument, frame: DrawingFrame, transparent: Bool, maximumSide: Int = 4096) throws -> UIImage {
         let s = size(document)
         guard s.width >= 1, s.height >= 1, s.width <= 8192, s.height <= 8192,
               s.width * s.height <= 32_000_000 else { throw RenderError.invalidCanvas }
         let format = UIGraphicsImageRendererFormat()
-        format.scale = 1; format.opaque = !transparent
+        format.scale = min(1,CGFloat(maximumSide)/max(s.width,s.height)); format.opaque = !transparent
         return UIGraphicsImageRenderer(size: s, format: format).image { renderer in
             renderFrame(renderer.cgContext, document: document, frame: frame, transparent: transparent)
         }
@@ -129,6 +129,7 @@ enum DrawingStudioRenderer {
     static func renderFrame(
         _ ctx: CGContext, document: DrawingDocument, frame: DrawingFrame,
         transparent: Bool = false, preview: DrawingObject? = nil, onion: Bool = false,
+        preparedPixelPreview:UIImage?=nil, deferLivePixelPreview:Bool=false,
         cache: ((DrawingLayer) -> UIImage?)? = nil
     ) {
         let s = size(document)
@@ -159,13 +160,24 @@ enum DrawingStudioRenderer {
             ctx.setBlendMode(layerBlend(layer.blendMode))
             ctx.setAlpha(CGFloat(clamp(layer.opacity, 0, 1)))
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            if let image = cache?(layer) {
-                inContext(ctx) { image.draw(in: full) }
+            let live=layer.id == document.activeLayerId ? preview:nil
+            let needsPixels=layer.objects.contains(where:isPixelBlend) || live.map(isPixelBlend)==true
+            if needsPixels {
+                if let live=live,isPixelBlend(live),let ready=preparedPixelPreview {
+                    inContext(ctx){ready.draw(in:full)}
+                }else{
+                    let base=cache?(layer) ?? renderLayerImage(layer,size:s,pixelScale:1)
+                    if let live=live,isPixelBlend(live),!deferLivePixelPreview,let blended=applyPixelBlend(base,object:live,sourceWidth:document.width) {
+                        inContext(ctx){blended.draw(in:full)}
+                    }else{
+                        inContext(ctx){base.draw(in:full)}
+                        if let live=live,!isPixelBlend(live){draw(live,context:ctx,size:s)}
+                    }
+                }
             } else {
-                for object in layer.objects { draw(object, context: ctx, size: s) }
-            }
-            if layer.id == document.activeLayerId, let preview = preview {
-                draw(preview, context: ctx, size: s)
+                if let image=cache?(layer){inContext(ctx){image.draw(in:full)}}
+                else{for object in layer.objects{draw(object,context:ctx,size:s)}}
+                if let live=live{draw(live,context:ctx,size:s)}
             }
             ctx.endTransparencyLayer()
             ctx.restoreGState()
@@ -173,16 +185,160 @@ enum DrawingStudioRenderer {
         ctx.restoreGState()
     }
 
-    static func layerImage(_ layer: DrawingLayer, size s: CGSize) -> UIImage? {
-        guard s.width > 0, s.height > 0 else { return nil }
-        // Viewport-only cache is limited in size. Exports never use this cache;
-        // their pixels come from the full-resolution model.
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = min(1, 1600 / max(s.width, s.height))
-        format.opaque = false
-        return UIGraphicsImageRenderer(size: s, format: format).image { renderer in
-            for object in layer.objects { draw(object, context: renderer.cgContext, size: s) }
+    static func isPixelBlend(_ object:DrawingObject)->Bool {
+        object.kind=="blend" && ["pixel-smudge","pixel-blur"].contains(object.shape)
+    }
+
+    private static func argb(_ image:UIImage)->(pixels:[UInt32],width:Int,height:Int)? {
+        guard let cg=image.cgImage,cg.width>0,cg.height>0 else{return nil}
+        let w=cg.width,h=cg.height
+        guard w <= 4096,h <= 4096,w*h <= 16*1024*1024 else{return nil}
+        var bytes=[UInt8](repeating:0,count:w*h*4)
+        let ok=bytes.withUnsafeMutableBytes{raw -> Bool in
+            guard let pointer=raw.baseAddress,
+                let bitmap=CGContext(data:pointer,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
+                    space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue|CGBitmapInfo.byteOrder32Big.rawValue) else{return false}
+            bitmap.draw(cg,in:CGRect(x:0,y:0,width:CGFloat(w),height:CGFloat(h)));return true
         }
+        guard ok else{return nil}
+        var pixels=[UInt32](repeating:0,count:w*h)
+        for i in pixels.indices {
+            let j=i*4,a=UInt32(bytes[j+3])
+            if a>0 {
+                func straight(_ value:UInt8)->UInt32{min(255,(UInt32(value)*255+a/2)/a)}
+                pixels[i]=(a<<24)|(straight(bytes[j])<<16)|(straight(bytes[j+1])<<8)|straight(bytes[j+2])
+            }
+        }
+        return (pixels,w,h)
+    }
+
+    private static func imageFromARGB(_ pixels:[UInt32],width:Int,height:Int,scale:CGFloat=1)->UIImage? {
+        guard width>0,height>0,width<=4096,height<=4096,pixels.count==width*height else{return nil}
+        var bytes=[UInt8](repeating:0,count:pixels.count*4)
+        for i in pixels.indices {
+            let p=pixels[i],j=i*4
+            bytes[j]=UInt8((p>>16)&255);bytes[j+1]=UInt8((p>>8)&255)
+            bytes[j+2]=UInt8(p&255);bytes[j+3]=UInt8((p>>24)&255)
+        }
+        guard let provider=CGDataProvider(data:Data(bytes) as CFData),
+            let cg=CGImage(width:width,height:height,bitsPerComponent:8,bitsPerPixel:32,
+                         bytesPerRow:width*4,space:CGColorSpaceCreateDeviceRGB(),
+                         bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.last.rawValue|CGBitmapInfo.byteOrder32Big.rawValue),
+                         provider:provider,decode:nil,shouldInterpolate:true,intent:.defaultIntent) else{return nil}
+        return UIImage(cgImage:cg,scale:scale,orientation:.up)
+    }
+
+    private static func applyPixelBlend(_ base:UIImage,object:DrawingObject,sourceWidth:Int)->UIImage? {
+        guard var raster=argb(base) else{return nil}
+        guard DrawingPixelTools.applyBlend(pixels:&raster.pixels,width:raster.width,height:raster.height,sourceWidth:sourceWidth,object:object) else {return nil}
+        return imageFromARGB(raster.pixels,width:raster.width,height:raster.height,scale:base.scale)
+    }
+
+    // Pixel operations consume the previously rendered active layer. Batch
+    // contiguous geometry, materialize only at a real pixel operation, then
+    // continue drawing the rest of the editable layer in document order.
+    private static func renderLayerImage(_ layer:DrawingLayer,size s:CGSize,pixelScale:CGFloat)->UIImage {
+        let format=UIGraphicsImageRendererFormat()
+        format.scale=pixelScale;format.opaque=false
+        let renderer=UIGraphicsImageRenderer(size:s,format:format)
+        var base:UIImage?
+        var batch:[DrawingObject]=[]
+        func flush() {
+            if batch.isEmpty,base != nil{return}
+            let previous=base
+            base=renderer.image{r in
+                if let previous=previous{inContext(r.cgContext){previous.draw(in:CGRect(origin:.zero,size:s))}}
+                for object in batch{draw(object,context:r.cgContext,size:s)}
+            }
+            batch.removeAll(keepingCapacity:true)
+        }
+        for object in layer.objects {
+            if isPixelBlend(object) {
+                autoreleasepool {
+                    flush()
+                    if let previous=base,let blended=applyPixelBlend(previous,object:object,sourceWidth:Int(s.width)){
+                        base=blended
+                    }
+                }
+            }else{batch.append(object)}
+        }
+        flush()
+        return base ?? renderer.image{_ in}
+    }
+
+    static func livePixelPreview(layer:DrawingLayer,width:Int,height:Int,operation:DrawingObject)->Data? {
+        guard width>0,height>0,isPixelBlend(operation) else{return nil}
+        let s=CGSize(width:CGFloat(width),height:CGFloat(height))
+        let scale=min(1,768/max(s.width,s.height))
+        let base=renderLayerImage(layer,size:s,pixelScale:scale)
+        return (applyPixelBlend(base,object:operation,sourceWidth:width) ?? base).pngData()
+    }
+
+    private static let brushPreviewCache:NSCache<NSString,UIImage>={
+        let cache=NSCache<NSString,UIImage>();cache.countLimit=48;cache.totalCostLimit=4*1024*1024
+        return cache
+    }()
+
+    /// The swatch is separate from this neutral educational brush sample. The
+    /// sample uses the real stroke renderer on a tiny disposable transparent
+    /// surface; no artwork is added to the user's document.
+    static func brushPreview(brush:DrawingBrushPreset,toolId:String,dark:Bool=true)->UIImage? {
+        let resolved=DrawingCatalog.find(toolId)?.kind=="stroke" || DrawingCatalog.find(toolId)?.kind=="erase" || DrawingCatalog.find(toolId)?.kind=="blend" ? toolId:brush.toolId
+        let key=[resolved,String(Int(brush.size*10)),String(Int(brush.opacity*100)),String(Int(brush.smoothing*100)),String(brush.pressure),String(brush.tilt),String(dark)].joined(separator:"|") as NSString
+        if let cached=brushPreviewCache.object(forKey:key){return cached}
+        let width:CGFloat=160,height:CGFloat=60
+        let sampleColor=dark ? "#E8E3CD":"#61563D"
+        let demoPoints=(0...34).map{index->DrawingPoint in
+            let q=Double(index)/34
+            // A gently rising pressure-sensitive arc, never document art.
+            return DrawingPoint(x:0.10+q*0.78,y:0.71-0.38*sin(q*Double.pi*0.83)-0.07*q,
+                                pressure:brush.pressure ? 0.52+0.48*sin(q*Double.pi*0.9):1,
+                                tilt:brush.tilt ? 0.28:0)
+        }
+        let previewSize=min(24,max(4,brush.size*0.9))
+        let toolKind=DrawingCatalog.find(resolved)?.kind ?? "stroke"
+        var marks:[DrawingObject]=[]
+        let sampleID="00000000-0000-0000-0000-000000000001"
+        if toolKind=="erase" || toolKind=="blend" {
+            marks.append(DrawingObject(id:sampleID,kind:"stroke",toolId:"pencil.graphite",points:demoPoints,color:sampleColor,
+                          size:previewSize,opacity:brush.opacity,smoothing:brush.smoothing,shape:"brush-v2"))
+            let action=DrawingObject(id:"00000000-0000-0000-0000-000000000002",kind:toolKind,toolId:resolved,
+                points:demoPoints[13...23].map{DrawingPoint(x:$0.x,y:$0.y+0.06)},color:sampleColor,
+                size:previewSize*1.65,opacity:brush.opacity,smoothing:brush.smoothing,
+                shape:toolKind=="blend" ? ((resolved=="blend.blur" || resolved=="blend.soften") ? "pixel-blur":"pixel-smudge"):"")
+            marks.append(action)
+        }else{
+            marks.append(DrawingObject(id:sampleID,kind:"stroke",toolId:resolved,points:demoPoints,
+                color:sampleColor,size:previewSize,opacity:brush.opacity,smoothing:brush.smoothing,shape:"brush-v2"))
+        }
+        let result=renderLayerImage(DrawingLayer(objects:marks),size:CGSize(width:width,height:height),pixelScale:1)
+        brushPreviewCache.setObject(result,forKey:key,cost:Int(width*height*4))
+        return result
+    }
+
+    static func layerImage(_ layer: DrawingLayer, size s: CGSize) -> UIImage? {
+        guard s.width > 0,s.height > 0 else{return nil}
+        return renderLayerImage(layer,size:s,pixelScale:min(1,1600/max(s.width,s.height)))
+    }
+
+    struct FillRegion:Sendable {
+        let base64:String
+        let topLeft:DrawingPoint
+        let bottomRight:DrawingPoint
+    }
+
+    static func fillRegion(document:DrawingDocument,point:DrawingPoint)throws->FillRegion {
+        let merged=try raster(document:document,frame:document.activeFrame,transparent:false,maximumSide:1536)
+        guard let colors=argb(merged),let rgb=UInt32(document.brush.color.dropFirst(),radix:16) else{throw RenderError.encodingFailed}
+        let x=min(colors.width-1,max(0,Int(point.x*Double(colors.width))))
+        let y=min(colors.height-1,max(0,Int(point.y*Double(colors.height))))
+        guard let region=DrawingPixelTools.floodRegion(pixels:colors.pixels,width:colors.width,height:colors.height,seedX:x,seedY:y,color:0xff000000|rgb),
+            region.width>0,region.height>0,
+            let image=imageFromARGB(region.pixels,width:region.width,height:region.height),let bytes=image.pngData() else{throw RenderError.encodingFailed}
+        guard bytes.count<=2*1024*1024 else{throw DrawingRasterFormatError.tooLarge}
+        return FillRegion(base64:bytes.base64EncodedString(),
+            topLeft:DrawingPoint(x:Double(region.left)/Double(colors.width),y:Double(region.top)/Double(colors.height)),
+            bottomRight:DrawingPoint(x:Double(region.left+region.width)/Double(colors.width),y:Double(region.top+region.height)/Double(colors.height)))
     }
 
     private static func layerBlend(_ value: String) -> CGBlendMode {
@@ -260,7 +416,29 @@ enum DrawingStudioRenderer {
     private static func paper(_ ctx: CGContext, document: DrawingDocument, bounds: CGRect) {
         ctx.setFillColor(rgb(document.background).cgColor); ctx.fill(bounds)
         guard document.paperTexture else { return }
-        inContext(ctx) { paperMaterial(document).drawAsPattern(in: bounds) }
+        let tile=paperMaterial(document),tw=max(1,tile.size.width),th=max(1,tile.size.height)
+        // Tile origin stays fixed in document coordinates while zooming/panning.
+        let x=floor(bounds.minX/tw)*tw,y=floor(bounds.minY/th)*th
+        let tiled=CGRect(x:x,y:y,width:ceil((bounds.maxX-x)/tw)*tw,height:ceil((bounds.maxY-y)/th)*th)
+        ctx.saveGState();ctx.clip(to:bounds);inContext(ctx){tile.drawAsPattern(in:tiled)};ctx.restoreGState()
+    }
+
+    static func workspacePaper(_ ctx:CGContext,document:DrawingDocument,viewport:CGRect,documentBounds:CGRect) {
+        paper(ctx,document:document,bounds:viewport)
+        if !documentBounds.contains(viewport) {
+            // Preserve material continuity without representing the non-drawable
+            // margins as artwork. Document touch hit testing remains exact.
+            ctx.saveGState()
+            let outside=CGMutablePath();outside.addRect(viewport);outside.addRect(documentBounds)
+            ctx.addPath(outside);ctx.clip(using:.evenOdd)
+            let dark=document.background.uppercased()=="#181B19"
+            ctx.setFillColor((dark ? UIColor.black : UIColor.white).withAlphaComponent(dark ? 0.09:0.15).cgColor)
+            ctx.fill(viewport);ctx.restoreGState()
+            ctx.saveGState()
+            ctx.setStrokeColor((dark ? UIColor.white:UIColor.black).withAlphaComponent(0.16).cgColor)
+            ctx.setLineWidth(max(0.7,documentBounds.width/1150));ctx.stroke(documentBounds)
+            ctx.restoreGState()
+        }
     }
 
     static func canvasPoint(_ p: DrawingPoint, size: CGSize) -> CGPoint {
@@ -482,8 +660,99 @@ enum DrawingStudioRenderer {
         return path
     }
 
+    private static func profiledStroke(_ ctx:CGContext,object:DrawingObject,pts:[CGPoint],color:UIColor,opacity:CGFloat) {
+        guard let first=pts.first else{return}
+        let profile=DrawingBrushProfiles.profile(object.toolId)
+        let base=CGFloat(object.size)
+        let style=profile.style
+        func width(_ p:DrawingPoint)->CGFloat {
+            let pressure=clamp(p.pressure,0,1),tilt=clamp(p.tilt,0,1)
+            let width=Double(base)*profile.width*(profile.minPressure+(1-profile.minPressure)*pow(pressure,profile.pressureExponent))*(1+tilt*profile.tiltWidth)
+            return CGFloat(max(0.5,width))
+        }
+        func blendPoint(_ a:DrawingPoint,_ b:DrawingPoint,_ t:CGFloat)->DrawingPoint {
+            let q=Double(t)
+            return DrawingPoint(x:a.x+(b.x-a.x)*q,y:a.y+(b.y-a.y)*q,
+                   pressure:a.pressure+(b.pressure-a.pressure)*q,tilt:a.tilt+(b.tilt-a.tilt)*q)
+        }
+        var seed:UInt64=object.id.utf8.reduce(1469598103934665603){($0^UInt64($1)) &* 1099511628211}
+        func random()->CGFloat{seed=seed &* 6364136223846793005 &+ 1;return CGFloat((seed>>33)&0xffff)/65535}
+        let textured=["grain","hatch","thread","bristle"].contains(style)
+        let soft=["wash","matte"].contains(style)
+        ctx.setFillColor(color.cgColor);ctx.setStrokeColor(color.cgColor);ctx.setLineCap(.round);ctx.setLineJoin(.round)
+        func dab(_ p:CGPoint,_ state:DrawingPoint,_ direction:CGFloat,_ progress:CGFloat) {
+            let w=width(state),density=opacity*CGFloat(profile.alpha)
+            if textured {
+                let count=max(1,profile.grainCount)
+                for i in 0..<count {
+                    let angle=random()*2*CGFloat.pi,r=sqrt(random())*w/2
+                    let x=p.x+cos(angle)*r,y=p.y+sin(angle)*r
+                    let grain=max(0.5,w*CGFloat(profile.grainSize)*(0.4+random()*1.3))
+                    ctx.setAlpha(density*(0.18+random()*0.62)*CGFloat(0.35+0.65*state.pressure))
+                    if style=="grain" {
+                        ctx.fillEllipse(in:CGRect(x:x-grain/2,y:y-grain/2,width:grain,height:grain))
+                    } else {
+                        let angle:CGFloat
+                        if style=="hatch"{angle=i%2==0 ? CGFloat.pi/4:-CGFloat.pi/4}
+                        else if style=="thread"{angle=i%2==0 ? 0:CGFloat.pi/2}
+                        else {angle=direction+CGFloat(random()*0.25-0.125)}
+                        ctx.setLineWidth(max(0.5,grain*0.55))
+                        ctx.move(to:CGPoint(x:x,y:y))
+                        ctx.addLine(to:CGPoint(x:x+cos(angle)*grain*(style=="bristle" ? 4:2.5),y:y+sin(angle)*grain*(style=="bristle" ? 4:2.5)))
+                        ctx.strokePath()
+                    }
+                }
+            }else if soft {
+                for layer in 0..<5 {
+                    let d=w*(1-CGFloat(layer)*0.145)
+                    ctx.setAlpha(density*(style=="wash" ? 0.08+CGFloat(layer)*0.10:0.20+CGFloat(layer)*0.12))
+                    ctx.fillEllipse(in:CGRect(x:p.x-d/2,y:p.y-d/2,width:d,height:d))
+                }
+            }else{
+                var d=w
+                if style=="taper"{d*=0.35+0.65*sin(progress*CGFloat.pi)}
+                ctx.setAlpha(density)
+                if style=="nib"{
+                    ctx.saveGState();ctx.translateBy(x:p.x,y:p.y);ctx.rotate(by:CGFloat.pi/4)
+                    ctx.fill(CGRect(x:-d/2,y:-max(0.65,d*0.14),width:d,height:max(1.2,d*0.28)));ctx.restoreGState()
+                }else{
+                    ctx.fillEllipse(in:CGRect(x:p.x-d/2,y:p.y-d/2,width:d,height:d))
+                }
+            }
+        }
+        if pts.count==1 {dab(first,object.points[0],0,0.5);return}
+        let distances=zip(pts,pts.dropFirst()).map{pair in hypot(pair.1.x-pair.0.x,pair.1.y-pair.0.y)}
+        let length=distances.reduce(0,+)
+        // Continuous strokes use the same pressure profile and sample spacing on
+        // both platforms rather than depending on UI touch event frequency.
+        let maxDabs:CGFloat=textured ? 8000:14000
+        let step=max(0.75,base*(textured ? 0.16:(soft ? 0.11:0.13)),length/maxDabs)
+        var distance:CGFloat=0
+        dab(first,object.points[0],atan2(pts[1].y-first.y,pts[1].x-first.x),0)
+        var remaining=step
+        for i in 1..<pts.count {
+            let a=pts[i-1],b=pts[i],segment=distances[i-1]
+            guard segment>0.008 else{continue}
+            let direction=atan2(b.y-a.y,b.x-a.x)
+            while remaining<=segment {
+                let t=remaining/segment,progress=(distance+remaining)/max(1,length)
+                dab(CGPoint(x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t),blendPoint(object.points[i-1],object.points[i],t),direction,progress)
+                remaining+=step
+            }
+            distance+=segment;remaining-=segment
+        }
+        if let last=pts.last,let point=object.points.last {
+            dab(last,point,atan2(last.y-pts[pts.count-2].y,last.x-pts[pts.count-2].x),1)
+        }
+    }
+
     private static func marks(_ ctx:CGContext,object:DrawingObject,pts:[CGPoint],color:UIColor,opacity:CGFloat) {
         guard let start=pts.first else { return }
+        // Previously saved drawings retain their old stroke implementation.
+        // Only new brush-v2 marks use the shared calibrated brush profile.
+        if object.kind=="stroke",object.shape=="brush-v2" {
+            profiledStroke(ctx,object:object,pts:pts,color:color,opacity:opacity);return
+        }
         let tool=object.toolId
         let base=CGFloat(max(0.5,object.size))
         let eraser=object.kind=="erase"
@@ -677,6 +946,17 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     private var panningGesture=false
     private var cached:[String:CacheEntry]=[:]
     private var documentID:String?
+    private var fillingToken:UUID?
+    private struct BlendRequest:Equatable,Sendable {
+        let documentID:String
+        let layer:DrawingLayer
+        let preview:DrawingObject
+        let width:Int
+        let height:Int
+    }
+    private var pendingBlend:BlendRequest?
+    private var runningBlend:BlendRequest?
+    private var readyBlend:(request:BlendRequest,image:UIImage)?
     private var previousZoom:Double=1
     private lazy var pinch:UIPinchGestureRecognizer={
         let g=UIPinchGestureRecognizer(target:self,action:#selector(pinchChanged(_:)));g.delegate=self;return g
@@ -690,6 +970,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         super.init(frame:frame);isOpaque = false; backgroundColor = .clear
         isMultipleTouchEnabled=true;isAccessibilityElement=true
         accessibilityIdentifier="drawing-canvas";accessibilityLabel="Drawing canvas"
+        accessibilityHint="Draw inside the paper. Pinch or pan to reach its edges."
         accessibilityTraits=[.allowsDirectInteraction]
         contentMode = .redraw
         addGestureRecognizer(pinch);addGestureRecognizer(drag)
@@ -699,7 +980,8 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     func configure(engine:Binding<DrawingEngine>,zoom:Binding<Double>,pan:Bool) {
         let document=engine.wrappedValue.document
         if documentID != document.id {
-            viewportOffset = .zero; cached.removeAll();documentID=document.id
+            viewportOffset = .zero; cached.removeAll();fillingToken=nil;documentID=document.id
+            pendingBlend=nil;readyBlend=nil
         }
         if previousZoom != zoom.wrappedValue && !panningGesture { keepOffsetVisible(document:document, zoom:zoom.wrappedValue) }
         previousZoom=zoom.wrappedValue
@@ -712,6 +994,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         // animation frame in the display cache.
         let ids=Set(document.activeFrame.layers.map(\.id))
         cached=cached.filter{ids.contains($0.key)}
+        queueBlend(engine.wrappedValue)
         setNeedsDisplay()
     }
 
@@ -730,15 +1013,57 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         let maxY=max(0,(s.height*f-bounds.height)/2)
         viewportOffset=CGPoint(x:min(maxX,max(-maxX,viewportOffset.x)),y:min(maxY,max(-maxY,viewportOffset.y)))
     }
+    private func queueBlend(_ model:DrawingEngine) {
+        guard let preview=model.preview,DrawingStudioRenderer.isPixelBlend(preview) else {
+            pendingBlend=nil;readyBlend=nil;return
+        }
+        let d=model.document
+        let request=BlendRequest(documentID:d.id,layer:d.activeLayer,preview:preview,width:d.width,height:d.height)
+        if let ready=readyBlend,(ready.request.documentID != request.documentID || ready.request.layer != request.layer || ready.request.preview.id != request.preview.id){
+            readyBlend=nil
+        }
+        if request==pendingBlend || request==runningBlend || request==readyBlend?.request{return}
+        pendingBlend=request;startBlend()
+    }
+
+    // A live blur/smudge is a real pixel operation, not a painted soft line.
+    // Coalesce to the most recent transient point set at a bounded interactive
+    // raster size, off main. The committed document/export render uses full
+    // resolution and never consumes a stale preview.
+    private func startBlend() {
+        guard runningBlend==nil,let request=pendingBlend else{return}
+        pendingBlend=nil;runningBlend=request
+        Task { @MainActor [weak self] in
+            let bytes=await Task.detached(priority:.userInitiated){
+                DrawingStudioRenderer.livePixelPreview(layer:request.layer,width:request.width,height:request.height,operation:request.preview)
+            }.value
+            guard let self=self else{return}
+            self.runningBlend=nil
+            if let current=self.engine?.wrappedValue,current.document.id==request.documentID,
+               current.document.activeLayer==request.layer,current.preview?.id==request.preview.id,
+               let bytes=bytes,let image=UIImage(data:bytes) {
+                self.readyBlend=(request,image);self.setNeedsDisplay()
+            }
+            self.startBlend()
+        }
+    }
+
     override func draw(_ rect:CGRect) {
         guard let ctx=UIGraphicsGetCurrentContext(),let engine=engine?.wrappedValue else{return}
-        let document=engine.document, s=DrawingStudioRenderer.size(document)
+        let document=engine.displayDocument, s=DrawingStudioRenderer.size(document)
         let z=zoom?.wrappedValue ?? 1, r=canvasRect(document:document,zoom:z)
         guard s.width>0,s.height>0,r.width>0,r.height>0 else{return}
         ctx.saveGState();ctx.clip(to:bounds);ctx.translateBy(x:r.minX,y:r.minY)
         ctx.scaleBy(x:r.width/s.width,y:r.height/s.height)
-        ctx.clip(to:CGRect(origin:.zero,size:s))
-        DrawingStudioRenderer.renderFrame(ctx,document:document,frame:document.activeFrame,preview:engine.preview,onion:true) { [weak self] layer in
+        let full=CGRect(origin:.zero,size:s),sx=r.width/s.width,sy=r.height/s.height
+        let workspace=CGRect(x:-r.minX/sx,y:-r.minY/sy,width:bounds.width/sx,height:bounds.height/sy)
+        DrawingStudioRenderer.workspacePaper(ctx,document:document,viewport:workspace,documentBounds:full)
+        ctx.clip(to:full)
+        let ready:UIImage?
+        if let value=readyBlend,value.request.documentID==document.id,value.request.layer==document.activeLayer,
+           value.request.preview.id==engine.preview?.id{ready=value.image}else{ready=nil}
+        DrawingStudioRenderer.renderFrame(ctx,document:document,frame:document.activeFrame,transparent:true,preview:engine.preview,onion:true,
+                           preparedPixelPreview:ready,deferLivePixelPreview:true) { [weak self] layer in
             guard let self=self else{return nil}
             if let hit=self.cached[layer.id],hit.layer==layer,hit.size==s{return hit.image}
             guard let image=DrawingStudioRenderer.layerImage(layer,size:s) else{return nil}
@@ -765,21 +1090,48 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     }
     private func mutate(_ body:(inout DrawingEngine)->Void) {
         guard let binding=engine else{return}
-        var current=binding.wrappedValue;body(&current);binding.wrappedValue=current;setNeedsDisplay()
+        var current=binding.wrappedValue;body(&current);binding.wrappedValue=current;queueBlend(current);setNeedsDisplay()
     }
     override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?) {
         guard !isPan,!panningGesture,tracking==nil,touches.count==1,
               let touch=touches.first,let point=point(touch,insideRequired:true) else{return}
-        if let model=engine?.wrappedValue,model.toolId=="color.pick",
-           let sampled=DrawingStudioRenderer.sampleColor(document:model.document,point:point) {
-            mutate{$0.setBrush(color:sampled)}
+        if let model=engine?.wrappedValue,model.toolId=="fill.solid" {
+            guard fillingToken==nil else{return}
+            let token=UUID(),snapshot=model.document;fillingToken=token
+            Task { @MainActor [weak self] in
+                do {
+                    let patch=try await Task.detached(priority:.userInitiated) {
+                        try DrawingStudioRenderer.fillRegion(document:snapshot,point:point)
+                    }.value
+                    guard let self=self,self.fillingToken==token else{return}
+                    self.fillingToken=nil
+                    guard let current=self.engine?.wrappedValue,current.document==snapshot,current.toolId=="fill.solid" else{return}
+                    self.mutate{_=$0.insertFillRegion(patch.base64,topLeft:patch.topLeft,bottomRight:patch.bottomRight)}
+                }catch {
+                    guard let self=self,self.fillingToken==token else{return}
+                    self.fillingToken=nil
+                    guard self.engine?.wrappedValue.document==snapshot else{return}
+                    self.mutate{$0.reportError((error as? LocalizedError)?.errorDescription ?? "The selected area could not be filled. Try a smaller canvas.")}
+                }
+            }
             return
         }
-        let sampled:String?
-        if let model=engine?.wrappedValue,model.toolId.hasPrefix("blend.") {
-            sampled=DrawingStudioRenderer.sampleColor(document:model.document,point:point)
-        }else{sampled=nil}
-        tracking=touch;mutate{_=$0.begin(point,sampledColor:sampled)}
+        if let model=engine?.wrappedValue,model.toolId=="color.pick" {
+            let token=UUID(),snapshot=model.document;fillingToken=token
+            Task { @MainActor [weak self] in
+                let sampled=await Task.detached(priority:.userInitiated){
+                    DrawingStudioRenderer.sampleColor(document:snapshot,point:point)
+                }.value
+                guard let self=self,self.fillingToken==token else{return}
+                self.fillingToken=nil
+                guard let current=self.engine?.wrappedValue,current.document==snapshot,current.toolId=="color.pick",let sampled=sampled else{return}
+                self.mutate{$0.setBrush(color:sampled)}
+            }
+            return
+        }
+        // New blend-v2 objects use actual active-layer pixels, without an
+        // expensive synchronous merged-canvas color sample on pointer down.
+        tracking=touch;mutate{_=$0.begin(point,sampledColor:nil)}
     }
     override func touchesMoved(_ touches:Set<UITouch>,with event:UIEvent?) {
         guard let touch=tracking,touches.contains(touch) else{return}
@@ -870,6 +1222,7 @@ extension DrawingStudioRenderer {
         }
         func requiresPixels(_ object:DrawingObject)->Bool {
             if ["erase","blend","stamp","image","text"].contains(object.kind) {return true}
+            if object.kind=="stroke",object.shape=="brush-v2"{return true}
             if object.rotation != 0 || object.scaleX != 1 || object.scaleY != 1 || object.skewX != 0 || object.skewY != 0 {return true}
             return object.kind=="stroke" && (object.toolId.hasPrefix("texture.") || ["pencil.charcoal","pencil.sketch","paint.oil","paint.watercolour","paint.gouache","ink.brush","ink.calligraphy","ink.dip"].contains(object.toolId))
         }
@@ -893,10 +1246,7 @@ extension DrawingStudioRenderer {
             let blend=["multiply","screen","overlay","darken","lighten"].contains(layer.blendMode) ? layer.blendMode:"normal"
             body+="<g aria-label=\"\(xml(layer.name))\" opacity=\"\(clamp(layer.opacity,0,1))\" style=\"mix-blend-mode:\(blend)\"\(maskAttribute)>"
             if layer.objects.contains(where:requiresPixels) {
-                let format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=false
-                let image=UIGraphicsImageRenderer(size:s,format:format).image{r in
-                    for object in layer.objects {draw(object,context:r.cgContext,size:s)}
-                }
+                let image=renderLayerImage(layer,size:s,pixelScale:1)
                 guard let data=image.pngData() else {throw RenderError.encodingFailed}
                 body+="<image width=\"\(n(s.width))\" height=\"\(n(s.height))\" href=\"data:image/png;base64,\(data.base64EncodedString())\"/>"
             } else {
