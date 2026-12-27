@@ -222,6 +222,7 @@ struct DrawingStudioView: View {
     @State private var saved:DrawingDocument?
     @State private var opened:DrawingDocument
     @State private var library=false
+    @State private var advancedPage:AdvancedDrawingPage?
     @State private var focusCanvas=false
     @State private var zoom=1.0
     @State private var pan=false
@@ -317,6 +318,13 @@ struct DrawingStudioView: View {
             let u=width/934
             let dense = !typeSize.isAccessibilitySize && width>=340 && geometry.size.height>=570
             ZStack{
+                if let advancedPage{
+                    AdvancedDrawingWorkspace(engine:$engine,page:advancedPage,onPageChange:changeAdvancedWorkspace,
+                                             onClose:closeAdvancedWorkspace,onSave:save)
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                        .accessibilityHidden(panel != nil || busy)
+                        .allowsHitTesting(panel==nil && !busy)
+                }else{
                 ZStack{
                     if p.dark && library{
                         Color(red:12.0/255,green:18.0/255,blue:13.0/255).ignoresSafeArea()
@@ -339,6 +347,7 @@ struct DrawingStudioView: View {
                     .frame(maxWidth:.infinity,maxHeight:.infinity)
                     .accessibilityHidden(panel != nil || busy)
                     .allowsHitTesting(panel == nil && !busy)
+                }
                 if let panel{panelOverlay(panel)}
                 if let feedback{
                     VStack{Spacer();Text(feedback).font(.system(size:12,weight:.medium)).foregroundStyle(p.ink).padding(10).modifier(StudioSurface(palette:p,selected:false,radius:15)).padding(.bottom,15).accessibilityIdentifier("drawing-feedback")}.allowsHitTesting(false)
@@ -349,6 +358,7 @@ struct DrawingStudioView: View {
     }
     var body:some View {
         studioSurface
+        .background(AdvancedWorkspaceOrientationEffect(active:advancedPage != nil).frame(width:0,height:0).accessibilityHidden(true))
         .foregroundStyle(p.ink).tint(p.selected)
         .buttonStyle(StudioPress())
         .accessibilityIdentifier("drawing-studio")
@@ -1100,6 +1110,9 @@ struct DrawingStudioView: View {
             TextField("Drawing title",text:$nameInput).textFieldStyle(.roundedBorder).accessibilityIdentifier("drawing-title-field")
             actionRow("Apply title","checkmark",id:"drawing-title-apply"){let title=nameInput.trimmingCharacters(in:.whitespacesAndNewlines);if engine.setTitle(title.isEmpty ? "Untitled Drawing":String(title.prefix(120))){dismissPanel()}else{check(false,"The drawing title could not be changed.")}}
         case .category:
+            if let destination=AdvancedDrawingPage.forCategory(activeCategory),AdvancedDrawingWorkspace.availablePages.contains(destination){
+                actionRow("Open Advanced Workspace","viewfinder",id:"drawing-open-advanced-"+destination.rawValue){openAdvancedWorkspace(destination)}
+            }
             if let category=DrawingCatalog.categories.first(where:{$0.id==activeCategory}){Text(category.description).font(.subheadline).foregroundStyle(p.secondary)}
             toolList(DrawingCatalog.tools.filter{$0.categoryId==activeCategory})
             if activeCategory=="import-export"{
@@ -1111,6 +1124,7 @@ struct DrawingStudioView: View {
             if activeCategory=="vector"{emptyCaption("Draw editable paths, move actual anchors and transform selected objects.")}
             if activeCategory=="text"{emptyCaption("Insert or edit serif, sans, monospaced, bold, italic and curved text; set the position and size.")}
         case .brushes:
+            actionRow("Open Advanced Brush Library","paintbrush.pointed",id:"drawing-open-advanced-brush-library"){openAdvancedWorkspace(.brushLibrary)}
             ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(DrawingCatalog.families,id:\.self){item in Button(item){family=item}.padding(8).modifier(StudioSurface(palette:p,selected:item==family,radius:15))}}}
             let actualBrushes=DrawingCatalog.brushTools(family)
             if actualBrushes.isEmpty{emptyCaption("This brush pack has no available tools.")}
@@ -1243,6 +1257,7 @@ struct DrawingStudioView: View {
             actionRow("Saved drawings","folder",id:"drawing-documents"){loadSavedDrawings()}
             actionRow("New blank drawing","plus.square",id:"drawing-new"){if dirty{panel = .confirmNew}else{newDocument()}}
             actionRow("Complete tools library","square.grid.2x2",id:"drawing-open-library"){dismissPanel();library=true;filter = .all}
+            actionRow("Advanced landscape workspace","viewfinder",id:"drawing-open-advanced"){openAdvancedWorkspace(.brushLibrary)}
             actionRow("Rename","pencil.line",id:"drawing-rename"){openRename()}
             actionRow("Import & export","square.and.arrow.up",id:"drawing-export"){panel = .export}
             actionRow("Canvas & paper","doc",id:"drawing-paper"){openPaper()}
@@ -1920,6 +1935,38 @@ struct DrawingStudioView: View {
     private func openFrames(){syncFrameInputs();panel = .frames}
     private func openPresets(){nameInput="";panel = .presets}
     private func openPlayback(){playbackImage=nil;playbackFrames=[:];playbackRunning=true;panel = .playback}
+    private func openAdvancedWorkspace(_ page:AdvancedDrawingPage){
+        guard !busy,AdvancedDrawingWorkspace.availablePages.contains(page) else{return}
+        engine.cancel();dismissPanel();librarySearchFocused=false;advancedPage=page
+    }
+    private func changeAdvancedWorkspace(_ page:AdvancedDrawingPage){
+        if AdvancedDrawingWorkspace.availablePages.contains(page){advancedPage=page;return}
+        // The landscape rail can still reach the real accepted portrait
+        // controls until a supplied advanced counterpart is implemented.
+        closeAdvancedWorkspace()
+        switch page{
+        case .brushLibrary,.brushEditor,.colourStudio:return
+        case .layers:openLayers()
+        case .selection:panel = .selection
+        case .shapes:panel = .shapes
+        case .vectorPaths:activeCategory="vector";panel = .category
+        case .transform:panel = .transform
+        case .guides:panel = .guides
+        case .canvasPaper:openPaper()
+        case .typography:openText()
+        case .materials:activeCategory="materials";panel = .category
+        case .effects:panel = .effects
+        case .diagrams:activeCategory="diagrams";panel = .category
+        case .stylus:panel = .settings
+        case .animation:openFrames()
+        case .importExport:panel = .export
+        case .presets:openPresets()
+        }
+    }
+    private func closeAdvancedWorkspace(){
+        advancedPage=nil;library=false;focusCanvas=false;pan=false
+        syncColourInputs()
+    }
     private func dismissPanel(){playbackRunning=false;playbackFrames=[:];panel=nil}
     private func closeRequest(){if busy{return};if dirty{panel = .confirmClose}else{onClose()}}
     private func newDocument(){

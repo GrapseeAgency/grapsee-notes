@@ -6,6 +6,7 @@ import UIKit
 
 @main
 struct GrapseeNotesApp: App {
+    @UIApplicationDelegateAdaptor(AdvancedWorkspaceOrientationDelegate.self) private var orientationDelegate
     var body: some Scene {
         WindowGroup { NotesList() }
     }

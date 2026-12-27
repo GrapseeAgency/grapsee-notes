@@ -97,10 +97,26 @@ object DrawingRaster {
             else bitmap?.recycle()
         }
     }
+    private val materialCache=object:android.util.LruCache<String,Bitmap>(1024*1024){
+        override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount
+    }
+    @Synchronized fun advancedPaperTile(surfaceId:String,backgroundHex:String):Bitmap?{
+        val key="$surfaceId|$backgroundHex";materialCache.get(key)?.let{return it}
+        val pixels=AdvancedPaperTexture.tileArgb(surfaceId,backgroundHex)?:return null
+        return Bitmap.createBitmap(pixels,128,128,Bitmap.Config.ARGB_8888).also{materialCache.put(key,it)}
+    }
     private fun drawPaper(canvas:NativeCanvas,document:DrawingDocument,w:Int,h:Int){
         if(document.transparentPaper==true)return
         canvas.drawColor(color(document.background))
         if(document.paperTexture){
+            val surface=document.advancedPaperSurface
+            if(surface!=null){
+                advancedPaperTile(surface,document.background)?.let{tile->
+                    val shader=BitmapShader(tile,Shader.TileMode.REPEAT,Shader.TileMode.REPEAT)
+                    shader.setLocalMatrix(android.graphics.Matrix().apply{setScale(w.toFloat()/document.width,h.toFloat()/document.height)})
+                    canvas.drawRect(0f,0f,w.toFloat(),h.toFloat(),Paint(Paint.FILTER_BITMAP_FLAG).apply{this.shader=shader})
+                };return
+            }
             val tile=if(document.background.equals("#181B19",ignoreCase=true))referencePaper ?: grain else grain
             val paint=Paint().apply { shader=BitmapShader(tile,Shader.TileMode.REPEAT,Shader.TileMode.REPEAT) }
             canvas.drawRect(0f,0f,w.toFloat(),h.toFloat(),paint)
@@ -170,6 +186,7 @@ object DrawingRaster {
             c.drawPath(path,p);return
         }
         if(o.points.isEmpty())return
+        if(o.kind=="stroke"&&o.advancedBrush!=null){advancedStroke(c,o,w,h,s);return}
         if(o.kind=="stroke"&&o.shape=="brush-v2"){strokeV2(c,o,w,h,s);return}
         if(o.toolId in setOf("erase.soft","paint.watercolour","blend.smudge","blend.soften") || o.kind=="blend"){
             softStroke(c,o,w,h,s,o.kind=="erase");return
@@ -195,6 +212,69 @@ object DrawingRaster {
             if(o.toolId=="ink.calligraphy")width*= (.48+abs(sin(atan2((by-ay).toDouble(),(bx-ax).toDouble())-.65))*.75).toFloat()
             p.strokeWidth=width;c.drawLine(ax,ay,bx,by,p)
         }
+    }
+    private data class AdvancedTipKey(val shape:String,val hardness:Double,val flipX:Boolean,val flipY:Boolean,
+        val textureEnabled:Boolean,val textureKind:String,val textureScale:Double,val textureBlend:String,val grain:Double,val variant:Int,val rgb:Int)
+    private val advancedTipCache=object:android.util.LruCache<AdvancedTipKey,Bitmap>(3*1024*1024){
+        override fun sizeOf(key:AdvancedTipKey,value:Bitmap)=value.allocationByteCount
+    }
+    @Synchronized private fun advancedTip(settings:AdvancedBrushSettings,variant:Int,colour:Int):Bitmap?{
+        val key=AdvancedTipKey(settings.shape,settings.hardness,settings.flipX,settings.flipY,settings.textureEnabled,settings.textureKind,
+            settings.textureScale,settings.textureBlend,settings.grainStrength,variant,colour and 0xffffff)
+        advancedTipCache.get(key)?.let{return it}
+        val mask=AdvancedBrushRaster.tipMask(settings,variant);val side=AdvancedBrushRaster.tipSide
+        if(mask.size!=side*side)return null
+        val pixels=IntArray(mask.size){i->(mask[i] shl 24) or (colour and 0xffffff)}
+        return Bitmap.createBitmap(pixels,side,side,Bitmap.Config.ARGB_8888).also{advancedTipCache.put(key,it)}
+    }
+    /** Native source-over dabs share the pure deterministic tip generator
+     * with iOS. Flow accumulates inside one stroke; opacity is applied once
+     * to the entire stroke, so translucent pens never become opaque simply
+     * by changing spacing. */
+    private fun advancedStroke(c:NativeCanvas,o:DrawingObject,w:Int,h:Int,s:Float){
+        val settings=o.advancedBrush?:return
+        val scale=s.toDouble().coerceAtLeast(.0001)
+        val dabs=AdvancedBrushRaster.dabs(o.points,w/scale,h/scale,o.size,settings,o.id)
+        if(dabs.isEmpty()||o.opacity<=0)return
+        val paint=brushPaint(o).apply{style=Paint.Style.FILL}
+        val tone=color(o.color)
+        val tips=arrayOfNulls<Bitmap>(AdvancedBrushRaster.variants)
+        val left=dabs.minOf{(it.x-it.diameter*.75)*scale}.coerceAtLeast(0.0)
+        val right=dabs.maxOf{(it.x+it.diameter*.75)*scale}.coerceAtMost(w.toDouble())
+        val top=dabs.minOf{(it.y-it.diameter*.75)*scale}.coerceAtLeast(0.0)
+        val bottom=dabs.maxOf{(it.y+it.diameter*.75)*scale}.coerceAtMost(h.toDouble())
+        if(right<=left||bottom<=top)return
+        val saved=if(o.opacity<.99999)c.saveLayerAlpha(RectF(left.toFloat(),top.toFloat(),right.toFloat(),bottom.toFloat()),alpha(o.opacity))else c.save()
+        try{
+            for(dab in dabs){
+                if(dab.alpha<=0)continue
+                val tip=tips[dab.variant]?:advancedTip(settings,dab.variant,tone)?.also{tips[dab.variant]=it}?:continue
+                val x=(dab.x*scale).toFloat();val y=(dab.y*scale).toFloat()
+                val rx=(dab.diameter*scale*.5).toFloat();val ry=(dab.diameter*scale*.5*dab.roundness).toFloat()
+                if(rx<=0||ry<=0)continue
+                paint.alpha=alpha(dab.alpha)
+                c.save();c.rotate(dab.angle.toFloat(),x,y)
+                c.drawBitmap(tip,null,RectF(x-rx,y-ry,x+rx,y+ry),paint);c.restore()
+            }
+        }finally{c.restoreToCount(saved)}
+    }
+    /** Educational swatches are true samples, never appended to artwork. */
+    fun advancedBrushPreview(profile:AdvancedBrushProfile,width:Int,height:Int,mode:String="stroke",color:String="#E9DFC6"):Bitmap?{
+        if(!profile.isValid()||width !in 24..1024||height !in 16..768||!color.matches(Regex("#[0-9A-Fa-f]{6}")))return null
+        val bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);val canvas=NativeCanvas(bitmap)
+        try{
+            for((index,sample) in AdvancedBrushRaster.previewSamples(mode).withIndex()){
+                // Fit educational samples without changing any saved settings.
+                val cap=if(mode=="library")height*.19 else if(mode=="tip")min(width,height)*.72 else height*.62
+                val factor=if(mode=="library")1.35 else 1.0
+                val diameter=(min(profile.settings.size*factor,cap)*sample.sizeMultiplier).coerceIn(.5,512.0)
+                val mark=DrawingObject(id=profile.id+"-sample-"+index,kind="stroke",toolId=profile.baseToolId,points=sample.points,
+                    color=color,size=diameter,opacity=profile.settings.opacity,smoothing=profile.settings.smoothing,
+                    shape="advanced-brush-v1",advancedBrush=profile.settings)
+                advancedStroke(canvas,mark,width,height,1f)
+            }
+            return bitmap
+        }catch(e:Throwable){bitmap.recycle();throw e}
     }
     /** Real, materially distinct marks. Older saved strokes keep their old
      * raster algorithm; this profile is applied only to new brush-v2 objects. */
@@ -266,6 +346,8 @@ object DrawingRaster {
      * A neutral cream shows the texture; current pen colour is a separate
      * swatch. Fit very large sizes to the compact preview, never mutate art. */
     fun brushPreview(brush:DrawingBrushPreset,width:Int=144,height:Int=56,sampleColor:String="#E9E2CB"):Bitmap? {
+        brush.advancedBrush?.let{settings->return advancedBrushPreview(AdvancedBrushProfile("advanced.current",brush.name,"Custom","",
+            brush.toolId,"custom",settings),width,height,"stroke",sampleColor)}
         if(DrawingCatalog.find(brush.toolId)?.kind!="stroke" || !brush.isValid() || !sampleColor.matches(Regex("#[0-9A-Fa-f]{6}")))return null
         require(width in 32..512 && height in 16..256)
         val bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
@@ -606,7 +688,7 @@ object DrawingRaster {
  * favourites or an active editing layer must not restart expensive inference. */
 private data class LearnedRenderKey(
     val documentId:String,val frame:DrawingFrame,val onion:DrawingFrame?,val paperWidth:Int,val paperHeight:Int,
-    val background:String,val textured:Boolean,val transparent:Boolean?,val renderWidth:Int,val renderHeight:Int
+    val background:String,val textured:Boolean,val transparent:Boolean?,val advancedPaperSurface:String?,val renderWidth:Int,val renderHeight:Int
 )
 private data class LearnedRenderResult(val key:LearnedRenderKey,val image:Bitmap)
 private class LastCommittedDrawing {
@@ -619,7 +701,7 @@ private fun learnedRenderKey(doc:DrawingDocument,w:Int,h:Int):LearnedRenderKey?{
     val prior=if(doc.onionSkin)doc.frames.getOrNull(doc.frames.indexOfFirst{it.id==f.id}-1)else null
     fun has(frame:DrawingFrame?)=frame?.layers?.any{it.visible&&it.opacity>0&&it.effect=="learned-denoise"&&(it.effectAmount?:1.0)>0}==true
     if(!has(f)&&!has(prior))return null
-    return LearnedRenderKey(doc.id,f,prior,doc.width,doc.height,doc.background,doc.paperTexture,doc.transparentPaper,w,h)
+    return LearnedRenderKey(doc.id,f,prior,doc.width,doc.height,doc.background,doc.paperTexture,doc.transparentPaper,doc.advancedPaperSurface,w,h)
 }
 private fun withoutLearnedEffects(doc:DrawingDocument):DrawingDocument=doc.copy(frames=doc.frames.map{frame->
     frame.copy(layers=frame.layers.map{layer->if(layer.effect=="learned-denoise")layer.copy(effect=null,effectAmount=null)else layer})
@@ -636,10 +718,10 @@ private fun viewport(doc:DrawingDocument,view:IntSize,zoom:Float,pan:Offset):Dra
     return DrawingViewport(RectF(cx-w/2,cy-h/2,cx+w/2,cy+h/2),
         (doc.width*raster).roundToInt().coerceAtLeast(1),(doc.height*raster).roundToInt().coerceAtLeast(1))
 }
-private fun canvasPoint(x:Float,y:Float,rect:RectF,pressure:Float=1f,tilt:Float=0f):DrawingPoint?{
+private fun canvasPoint(x:Float,y:Float,rect:RectF,pressure:Float=1f,tilt:Float=0f,elapsedMs:Double?=null):DrawingPoint?{
     if(rect.width()<=0 || rect.height()<=0)return null
     return DrawingPoint(((x-rect.left)/rect.width()).toDouble().coerceIn(0.0,1.0),((y-rect.top)/rect.height()).toDouble().coerceIn(0.0,1.0),
-        pressure.toDouble().coerceIn(0.0,1.0),tilt.toDouble().coerceIn(0.0,1.0))
+        pressure.toDouble().coerceIn(0.0,1.0),tilt.toDouble().coerceIn(0.0,1.0),elapsedMs)
 }
 private fun guides(c:NativeCanvas,r:RectF,guide:DrawingGuide){
     if(guide.kind=="none")return
@@ -683,7 +765,7 @@ private fun selectionOverlay(c:NativeCanvas,rect:RectF,doc:DrawingDocument,selec
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,onChanged:()->Unit,
-  onZoomChanged:(Float)->Unit={},modelRevision:Int=0) {
+  onZoomChanged:(Float)->Unit={},modelRevision:Int=0,navigationOnly:Boolean=false) {
     val context=LocalContext.current
     remember(context.applicationContext){DrawingRaster.initialize(context.applicationContext);true}
     var measured by remember{mutableStateOf(IntSize.Zero)}
@@ -692,6 +774,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
     LaunchedEffect(zoom){localZoom=zoom.coerceIn(.25f,8f);if(abs(zoom-1f)<.001f)pan=Offset.Zero}
     var revision by remember{mutableIntStateOf(0)}
     var pointerActive by remember{mutableStateOf(false)}
+    var onePanLast by remember{mutableStateOf<Offset?>(null)}
     var navigating by remember{mutableStateOf(false)}
     var distance by remember{mutableFloatStateOf(0f)}
     var center by remember{mutableStateOf(Offset.Zero)}
@@ -829,11 +912,12 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
             when(event.actionMasked){
                 MotionEvent.ACTION_DOWN->{
                     navigating=false;maxFingers=1;multiMoved=false
+                    onePanLast=if(navigationOnly)Offset(event.x,event.y)else null
                     val stylus=event.getToolType(0) in setOf(MotionEvent.TOOL_TYPE_STYLUS,MotionEvent.TOOL_TYPE_ERASER)
-                    pointerActive=processing==null&&!learningBlocked&&vp.rect.contains(event.x,event.y)&&(stylus||engine.document.fingerDrawing!=false);tapStart=null
+                    pointerActive=!navigationOnly&&processing==null&&!learningBlocked&&vp.rect.contains(event.x,event.y)&&(stylus||engine.document.fingerDrawing!=false);tapStart=null
                     cancelBlendPreview()
                     if(pointerActive){
-                        val p=canvasPoint(event.x,event.y,vp.rect,pressure(0),tilt(0))
+                        val p=canvasPoint(event.x,event.y,vp.rect,pressure(0),tilt(0),(event.eventTime-event.downTime).toDouble().coerceAtLeast(0.0))
                         if(p!=null){
                             if(engine.toolId in setOf("color.pick","fill.solid","select.magic")){
                                 tapStart=Offset(event.x,event.y)
@@ -844,7 +928,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                     }
                 }
                 MotionEvent.ACTION_POINTER_DOWN->{
-                    engine.cancel();cancelBlendPreview();tapStart=null;pointerActive=false;navigating=true
+                    engine.cancel();cancelBlendPreview();tapStart=null;onePanLast=null;pointerActive=false;navigating=true
                     if(event.pointerCount>=2){distance=hypot(event.getX(1)-event.getX(0),event.getY(1)-event.getY(0))
                         center=Offset((event.getX(0)+event.getX(1))/2,(event.getY(0)+event.getY(1))/2)
                         if(event.pointerCount==2){multiStartedAt=event.eventTime;multiStart=center;multiDistance=distance}
@@ -865,12 +949,20 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                             localZoom=newZoom;zoomChanged(newZoom)
                         }
                         distance=nextDistance;center=nextCenter
+                    } else if(navigationOnly&&!navigating&&event.pointerCount==1){
+                        val current=Offset(event.x,event.y);val previous=onePanLast
+                        if(previous!=null){
+                            val value=pan+current-previous
+                            val limitX=vp.rect.width()+measured.width;val limitY=vp.rect.height()+measured.height
+                            pan=Offset(value.x.coerceIn(-limitX,limitX),value.y.coerceIn(-limitY,limitY))
+                        }
+                        onePanLast=current;revision++
                     } else if(pointerActive && !navigating && tapStart==null){
                         for(i in 0 until event.historySize){
                             val historicalPressure=if(event.getToolType(0)==MotionEvent.TOOL_TYPE_STYLUS)event.getHistoricalPressure(0,i) else 1f
-                            canvasPoint(event.getHistoricalX(0,i),event.getHistoricalY(0,i),vp.rect,historicalPressure,tilt(0))?.let(engine::append)
+                            canvasPoint(event.getHistoricalX(0,i),event.getHistoricalY(0,i),vp.rect,historicalPressure,tilt(0),(event.getHistoricalEventTime(i)-event.downTime).toDouble().coerceAtLeast(0.0))?.let(engine::append)
                         }
-                        canvasPoint(event.x,event.y,vp.rect,pressure(0),tilt(0))?.let(engine::append)
+                        canvasPoint(event.x,event.y,vp.rect,pressure(0),tilt(0),(event.eventTime-event.downTime).toDouble().coerceAtLeast(0.0))?.let(engine::append)
                         if(engine.toolId.startsWith("blend.")||engine.document.activeLayer.effect!=null)scheduleBlendPreview()
                         revision++
                     }
@@ -882,7 +974,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                         if(tap!=null&&hypot(event.x-tap.x,event.y-tap.y)<=max(16f,min(vp.rect.width(),vp.rect.height())*.035f)){
                             canvasPoint(event.x,event.y,vp.rect)?.let{startPixelTap(it,engine.toolId)}
                         }else if(tap==null){
-                            canvasPoint(event.x,event.y,vp.rect,pressure(0),tilt(0))?.let(engine::append)
+                            canvasPoint(event.x,event.y,vp.rect,pressure(0),tilt(0),(event.eventTime-event.downTime).toDouble().coerceAtLeast(0.0))?.let(engine::append)
                             engine.end();changed()
                         }
                     }else if(navigating){
@@ -891,9 +983,9 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                             engine.undo();changed()
                         }
                     }
-                    cancelBlendPreview();tapStart=null;pointerActive=false;navigating=false;revision++
+                    cancelBlendPreview();tapStart=null;onePanLast=null;pointerActive=false;navigating=false;revision++
                 }
-                MotionEvent.ACTION_CANCEL->{engine.cancel();cancelBlendPreview();tapStart=null;pointerActive=false;navigating=false;revision++}
+                MotionEvent.ACTION_CANCEL->{engine.cancel();cancelBlendPreview();tapStart=null;onePanLast=null;pointerActive=false;navigating=false;revision++}
             }
             true
         }){

@@ -9,9 +9,9 @@ internal let drawingLayerEffects:Set<String>=["none","grayscale","sepia","bright
 private func validRasterMask(_ value:String)->Bool{value.hasPrefix("iVBORw0KGgo") && DrawingObject.validImage(value)}
 private func validNumber(_ n:Double,_ lo:Double,_ hi:Double)->Bool {n.isFinite && n>=lo && n<=hi}
 public struct DrawingPoint: Codable, Equatable, Sendable {
-    public var x:Double; public var y:Double; public var pressure:Double; public var tilt:Double
-    public init(x:Double,y:Double,pressure:Double=1,tilt:Double=0){self.x=x;self.y=y;self.pressure=pressure;self.tilt=tilt}
-    public var isValid:Bool{validNumber(x,0,1)&&validNumber(y,0,1)&&validNumber(pressure,0,1)&&validNumber(tilt,0,1)}
+    public var x:Double; public var y:Double; public var pressure:Double; public var tilt:Double;public var elapsedMs:Double?
+    public init(x:Double,y:Double,pressure:Double=1,tilt:Double=0,elapsedMs:Double?=nil){self.x=x;self.y=y;self.pressure=pressure;self.tilt=tilt;self.elapsedMs=elapsedMs}
+    public var isValid:Bool{validNumber(x,0,1)&&validNumber(y,0,1)&&validNumber(pressure,0,1)&&validNumber(tilt,0,1)&&(elapsedMs.map{validNumber($0,0,3600000)} ?? true)}
 }
 public struct DrawingGuide: Codable, Equatable, Sendable {
     public var kind:String; public var spacing:Double; public var snap:Bool
@@ -20,15 +20,15 @@ public struct DrawingGuide: Codable, Equatable, Sendable {
 }
 public struct DrawingBrushPreset: Codable, Equatable, Sendable, Identifiable {
     public var id:String;public var name:String;public var toolId:String;public var color:String
-    public var size:Double;public var opacity:Double;public var smoothing:Double;public var pressure:Bool;public var tilt:Bool
+    public var size:Double;public var opacity:Double;public var smoothing:Double;public var pressure:Bool;public var tilt:Bool;public var advancedBrush:AdvancedBrushSettings?
     public init(id:String=UUID().uuidString.lowercased(),name:String="Graphite",toolId:String="pencil.graphite",
-      color:String="#748530",size:Double=12,opacity:Double=1,smoothing:Double=0.75,pressure:Bool=true,tilt:Bool=true){
-        self.id=id;self.name=name;self.toolId=toolId;self.color=color;self.size=size;self.opacity=opacity;self.smoothing=smoothing;self.pressure=pressure;self.tilt=tilt
+      color:String="#748530",size:Double=12,opacity:Double=1,smoothing:Double=0.75,pressure:Bool=true,tilt:Bool=true,advancedBrush:AdvancedBrushSettings?=nil){
+        self.id=id;self.name=name;self.toolId=toolId;self.color=color;self.size=size;self.opacity=opacity;self.smoothing=smoothing;self.pressure=pressure;self.tilt=tilt;self.advancedBrush=advancedBrush
     }
     public var isValid:Bool{
         validDrawingID(id) && (1...120).contains(name.count) &&
         (toolId=="diagram.note" || ["stroke","erase","blend","shape","path","stamp","fill","gradient"].contains(DrawingCatalog.find(toolId)?.kind ?? "")) &&
-        validDrawingColor(color)&&validNumber(size,0.5,512)&&validNumber(opacity,0,1)&&validNumber(smoothing,0,1)
+        validDrawingColor(color)&&validNumber(size,0.5,512)&&validNumber(opacity,0,1)&&validNumber(smoothing,0,1)&&(advancedBrush.map{$0.isValid&&DrawingCatalog.find(toolId)?.kind=="stroke"} ?? true)
     }
 }
 public struct DrawingObject: Codable, Equatable, Sendable, Identifiable {
@@ -36,14 +36,14 @@ public struct DrawingObject: Codable, Equatable, Sendable, Identifiable {
     public var color:String;public var size:Double;public var opacity:Double;public var smoothing:Double
     public var shape:String;public var text:String;public var fontStyle:String;public var imageBase64:String?
     public var rotation:Double;public var scaleX:Double;public var scaleY:Double;public var secondaryColor:String;public var effect:String
-    public var skewX:Double;public var skewY:Double
+    public var skewX:Double;public var skewY:Double;public var advancedBrush:AdvancedBrushSettings?
     public init(id:String=UUID().uuidString.lowercased(),kind:String="stroke",toolId:String="pencil.graphite",
       points:[DrawingPoint]=[],color:String="#D8D4B5",size:Double=12,opacity:Double=1,smoothing:Double=0.75,
       shape:String="",text:String="",fontStyle:String="serif",imageBase64:String?=nil,rotation:Double=0,
-      scaleX:Double=1,scaleY:Double=1,secondaryColor:String="#FFFFFF",effect:String="none",skewX:Double=0,skewY:Double=0){
+      scaleX:Double=1,scaleY:Double=1,secondaryColor:String="#FFFFFF",effect:String="none",skewX:Double=0,skewY:Double=0,advancedBrush:AdvancedBrushSettings?=nil){
         self.id=id;self.kind=kind;self.toolId=toolId;self.points=points;self.color=color;self.size=size;self.opacity=opacity;self.smoothing=smoothing
         self.shape=shape;self.text=text;self.fontStyle=fontStyle;self.imageBase64=imageBase64;self.rotation=rotation
-        self.scaleX=scaleX;self.scaleY=scaleY;self.secondaryColor=secondaryColor;self.effect=effect;self.skewX=skewX;self.skewY=skewY
+        self.scaleX=scaleX;self.scaleY=scaleY;self.secondaryColor=secondaryColor;self.effect=effect;self.skewX=skewX;self.skewY=skewY;self.advancedBrush=advancedBrush
     }
     public var isValid:Bool {
         guard validDrawingID(id),["stroke","erase","blend","shape","path","text","image","stamp","fill","gradient"].contains(kind),
@@ -53,6 +53,7 @@ public struct DrawingObject: Codable, Equatable, Sendable, Identifiable {
           validNumber(scaleX,-16,16),validNumber(scaleY,-16,16),abs(scaleX)>=0.01,abs(scaleY)>=0.01,
           ["serif","sans","bold","italic","curve","mono"].contains(fontStyle),validNumber(skewX,-1,1),validNumber(skewY,-1,1),abs(1-skewX*skewY)>=0.02,["none","grayscale","sepia","brightness"].contains(effect),
           text.utf16.count<=10000 else{return false}
+        if let advancedBrush,kind != "stroke" || !advancedBrush.isValid{return false}
         if kind=="image"{
             guard points.count==2,points[0].x<points[1].x,points[0].y<points[1].y,let imageBase64,Self.validImage(imageBase64) else{return false}
         } else if imageBase64 != nil{return false}
@@ -143,20 +144,20 @@ public struct DrawingDocument: Codable, Equatable, Sendable, Identifiable {
     public var onionSkin:Bool;public var guide:DrawingGuide;public var paperTexture:Bool;public var presets:[DrawingBrushPreset]
     public var favorites:[String];public var recent:[String];public var brush:DrawingBrushPreset;public var secondaryColor:String
     public var resolutionDpi:Int?;public var swatches:[String]?;public var workspacePresets:[DrawingWorkspacePreset]?
-    public var fingerDrawing:Bool?;public var twoFingerUndo:Bool?;public var transparentPaper:Bool?
+    public var fingerDrawing:Bool?;public var twoFingerUndo:Bool?;public var transparentPaper:Bool?;public var advancedBrushState:AdvancedBrushState?;public var advancedColourState:AdvancedColourState?;public var advancedPaperSurface:String?
     public init(schemaVersion:Int=1,id:String=UUID().uuidString.lowercased(),title:String="Untitled Drawing",
       width:Int=1080,height:Int=1536,background:String="#181B19",frames:[DrawingFrame]=[DrawingFrame()],
       activeFrameId:String?=nil,activeLayerId:String?=nil,onionSkin:Bool=false,guide:DrawingGuide=DrawingGuide(),
       paperTexture:Bool=true,presets:[DrawingBrushPreset]=[],
       favorites:[String]=["pencil.sketch","paint.oil","texture.grain","stamp.flower"],recent:[String]=[],
       brush:DrawingBrushPreset=DrawingBrushPreset(),secondaryColor:String="#FFFFFF",resolutionDpi:Int?=nil,
-      swatches:[String]?=nil,workspacePresets:[DrawingWorkspacePreset]?=nil,fingerDrawing:Bool?=nil,twoFingerUndo:Bool?=nil,transparentPaper:Bool?=nil){
+      swatches:[String]?=nil,workspacePresets:[DrawingWorkspacePreset]?=nil,fingerDrawing:Bool?=nil,twoFingerUndo:Bool?=nil,transparentPaper:Bool?=nil,advancedBrushState:AdvancedBrushState?=nil,advancedColourState:AdvancedColourState?=nil,advancedPaperSurface:String?=nil){
         self.schemaVersion=schemaVersion;self.id=id;self.title=title;self.width=width;self.height=height;self.background=background;self.frames=frames
         self.activeFrameId=activeFrameId ?? frames.first?.id ?? "";self.activeLayerId=activeLayerId ?? frames.first?.layers.first?.id ?? ""
         self.onionSkin=onionSkin;self.guide=guide;self.paperTexture=paperTexture;self.presets=presets
         self.favorites=favorites;self.recent=recent;self.brush=brush;self.secondaryColor=secondaryColor
         self.resolutionDpi=resolutionDpi;self.swatches=swatches;self.workspacePresets=workspacePresets
-        self.fingerDrawing=fingerDrawing;self.twoFingerUndo=twoFingerUndo;self.transparentPaper=transparentPaper
+        self.fingerDrawing=fingerDrawing;self.twoFingerUndo=twoFingerUndo;self.transparentPaper=transparentPaper;self.advancedBrushState=advancedBrushState;self.advancedColourState=advancedColourState;self.advancedPaperSurface=advancedPaperSurface
     }
     public var activeFrame:DrawingFrame{frames.first{$0.id==activeFrameId} ?? frames.first ?? DrawingFrame()}
     public var activeLayer:DrawingLayer{activeFrame.layers.first{$0.id==activeLayerId} ?? activeFrame.layers.first ?? DrawingLayer()}
@@ -168,6 +169,8 @@ public struct DrawingDocument: Codable, Equatable, Sendable, Identifiable {
           favorites.count<=128,recent.count<=24,Set(favorites).count==favorites.count,Set(recent).count==recent.count,
           (favorites+recent).allSatisfy({DrawingCatalog.find($0) != nil}),
           let frame=frames.first(where:{$0.id==activeFrameId}),frame.layers.contains(where:{$0.id==activeLayerId}) else{return false}
+        if advancedBrushState?.isValid==false || advancedColourState?.isValid==false{return false}
+        if let surface=advancedPaperSurface,AdvancedPaperSurface(rawValue:surface)==nil{return false}
         if max(width,height)>2048 && frames.contains(where:{$0.layers.contains{$0.effect=="learned-denoise"}}){return false}
         if let dpi=resolutionDpi,!(36...1200).contains(dpi){return false}
         let colors=swatches ?? [],workspaces=workspacePresets ?? []
@@ -179,9 +182,9 @@ public struct DrawingDocument: Codable, Equatable, Sendable, Identifiable {
         let maskBytes=frames.flatMap{$0.layers}.reduce(0){$0+($1.rasterMaskBase64?.utf8.count ?? 0)}
         guard objects.count<=12000,pointCount<=180000,imageBytes+maskBytes<=6*1024*1024 else{return false}
         var estimated=0
-        for o in objects{estimated += 512+o.points.count*120+o.text.utf8.count*6+(o.imageBase64?.utf8.count ?? 0)}
+        for o in objects{estimated += 512+(o.advancedBrush != nil ? 768:0)+o.points.count*120+o.text.utf8.count*6+(o.imageBase64?.utf8.count ?? 0)}
         for f in frames{for l in f.layers{estimated += 512+l.mask.count*120+(l.rasterMaskBase64?.utf8.count ?? 0)}}
-        return estimated<=7*1024*1024
+        return estimated+(advancedBrushState?.editableCount ?? 0)*1024+(advancedColourState?.savedPalettes.count ?? 0)*1024<=7*1024*1024
     }
 }
 public struct DrawingCategory: Equatable, Sendable, Identifiable {
@@ -358,12 +361,135 @@ public struct DrawingEngine {
     public private(set) var selection:Set<String>=[]
     private var gesture:[DrawingPoint]=[]
     private var blendSample:String?
+    private var gestureBrush:DrawingBrushPreset?
+    private var advancedPast:[AdvancedBrushSettings]=[]
+    private var advancedFuture:[AdvancedBrushSettings]=[]
     public private(set) var selectionOutline:[DrawingPoint]=[]
     public var selectionGesture:[DrawingPoint]{DrawingCatalog.find(toolId)?.kind=="select" ? gesture:[]}
     private var past:[DrawingDocument]=[];private var future:[DrawingDocument]=[]
     public var canUndo:Bool{!past.isEmpty};public var canRedo:Bool{!future.isEmpty}
     public init(document:DrawingDocument=DrawingDocument()){
         self.document=document.isValid ? document : DrawingDocument();self.toolId=Self.activeBrushTool(self.document.brush.toolId)
+    }
+    public var advancedBrushState:AdvancedBrushState{document.advancedBrushState ?? AdvancedBrushState()}
+    public var canUndoAdvancedBrushEdit:Bool{!advancedPast.isEmpty}
+    public var canRedoAdvancedBrushEdit:Bool{!advancedFuture.isEmpty}
+    @discardableResult private mutating func applyAdvancedState(_ state:AdvancedBrushState,activate:Bool=true)->Bool{
+        guard state.isValid else{reportError("The advanced brush library limit was reached or a setting is invalid.");return false}
+        var d=document;let profile=state.selectedProfile,settings=profile.settings
+        if activate{
+            d.brush.name=profile.name;d.brush.toolId=profile.baseToolId;d.brush.size=settings.size;d.brush.opacity=settings.opacity
+            d.brush.smoothing=settings.smoothing;d.brush.pressure=true;d.brush.tilt=true;d.brush.advancedBrush=settings
+            guard d.brush.isValid else{return false};cancel();toolId=profile.baseToolId
+        }
+        d.advancedBrushState=state;preferences(d);return true
+    }
+    @discardableResult public mutating func selectAdvancedBrush(_ id:String)->Bool{
+        guard let next=advancedBrushState.selecting(id)else{return false}
+        if next.selectedId != advancedBrushState.selectedId{advancedPast.removeAll();advancedFuture.removeAll()}
+        return applyAdvancedState(next)
+    }
+    @discardableResult public mutating func updateAdvancedBrushSettings(_ settings:AdvancedBrushSettings)->Bool{
+        guard settings.isValid else{reportError("Choose valid advanced brush settings.");return false}
+        var state=advancedBrushState;let old=state.selectedProfile.settings
+        if old==settings{return applyAdvancedState(state)}
+        state.draftSettings=settings;guard applyAdvancedState(state)else{return false}
+        advancedPast.append(old);if advancedPast.count>32{advancedPast.removeFirst()};advancedFuture.removeAll();return true
+    }
+    @discardableResult public mutating func resetAdvancedBrush()->Bool{updateAdvancedBrushSettings(advancedBrushState.savedSelectedProfile.settings)}
+    @discardableResult public mutating func undoAdvancedBrushEdit()->Bool{
+        guard let next=advancedPast.popLast()else{return false}
+        var state=advancedBrushState;let old=state.selectedProfile.settings;state.draftSettings=next
+        guard applyAdvancedState(state)else{advancedPast.append(next);return false};advancedFuture.append(old);return true
+    }
+    @discardableResult public mutating func redoAdvancedBrushEdit()->Bool{
+        guard let next=advancedFuture.popLast()else{return false}
+        var state=advancedBrushState;let old=state.selectedProfile.settings;state.draftSettings=next
+        guard applyAdvancedState(state)else{advancedFuture.append(next);return false};advancedPast.append(old);return true
+    }
+    @discardableResult public mutating func saveAdvancedBrush(_ name:String,asNew:Bool=true)->Bool{
+        guard let state=advancedBrushState.saved(name,asNew:asNew)else{reportError("Name the brush or free a custom brush slot.");return false}
+        guard applyAdvancedState(state)else{return false};advancedPast.removeAll();advancedFuture.removeAll();return true
+    }
+    @discardableResult public mutating func deleteAdvancedBrush(_ id:String)->Bool{
+        let state=advancedBrushState;guard let next=state.removing(id)else{return false}
+        let selected=state.selectedId==id;if selected{advancedPast.removeAll();advancedFuture.removeAll()}
+        return applyAdvancedState(next,activate:selected&&brush.advancedBrush != nil)
+    }
+    @discardableResult public mutating func toggleAdvancedBrushFavorite(_ id:String)->Bool{
+        var state=advancedBrushState;guard state.allProfiles.contains(where:{$0.id==id})else{return false}
+        if state.favorites.contains(id){state.favorites.removeAll{$0==id}}else{state.favorites.append(id)}
+        return applyAdvancedState(state,activate:false)
+    }
+    @discardableResult public mutating func createAdvancedBrushCollection(_ name:String,brushIds:[String])->Bool{
+        guard let next=advancedBrushState.addingCollection(name,brushIds:brushIds)else{return false}
+        return applyAdvancedState(next,activate:false)
+    }
+    @discardableResult public mutating func removeAdvancedBrushCollection(_ id:String)->Bool{
+        var state=advancedBrushState;state.collections.removeAll{$0.id==id};return applyAdvancedState(state,activate:false)
+    }
+    public func exportAdvancedBrushes(_ ids:[String])throws->Data{
+        let s=advancedBrushState,chosen=Set(ids)
+        let profiles=s.allProfiles.filter{chosen.contains($0.id)}.map{$0.id==s.selectedId ? s.selectedProfile:$0}
+        guard !chosen.isEmpty,chosen.count<=128,profiles.count==chosen.count else{throw AdvancedBrushCodec.Failure.invalidPack}
+        let sets=s.collections.filter{$0.brushIds.allSatisfy{chosen.contains($0)}}
+        return try AdvancedBrushCodec.encodePack(AdvancedBrushPack(profiles:profiles,collections:sets))
+    }
+    @discardableResult public mutating func importAdvancedBrushes(_ data:Data)->Bool{
+        guard let pack=try? AdvancedBrushCodec.decodePack(data)else{reportError("This is not a supported Grapsee brush pack.");return false}
+        guard let state=advancedBrushState.importing(pack)else{reportError("The brush pack exceeds the editable library limit.");return false}
+        return applyAdvancedState(state,activate:false)
+    }
+    public var advancedColourState:AdvancedColourState{document.advancedColourState ?? AdvancedColourState()}
+    @discardableResult public mutating func setAdvancedForeground(_ color:String,opacity:Double?=nil)->Bool{
+        guard let c=AdvancedColourMath.canonical(color),validNumber(opacity ?? brush.opacity,0,1)else{return false}
+        setBrush(opacity:opacity,color:c);var d=document;d.advancedColourState=advancedColourState.recording(c);preferences(d);return true
+    }
+    @discardableResult public mutating func setAdvancedBackgroundColor(_ color:String)->Bool{
+        guard let c=AdvancedColourMath.canonical(color)else{return false}
+        var d=document;d.secondaryColor=c;d.advancedColourState=advancedColourState.recording(c);preferences(d);return true
+    }
+    @discardableResult public mutating func swapAdvancedColours()->Bool{
+        guard let fg=AdvancedColourMath.canonical(brush.color),let bg=AdvancedColourMath.canonical(document.secondaryColor)else{return false}
+        setBrush(color:bg);var d=document;d.secondaryColor=fg;d.advancedColourState=advancedColourState.recording(bg);preferences(d);return true
+    }
+    @discardableResult public mutating func saveAdvancedPalette(_ name:String,colors:[String])->Bool{
+        guard let next=advancedColourState.adding(name:name,colors:colors)else{reportError("Choose 2–12 unique valid colours and a palette name.");return false}
+        var d=document;d.advancedColourState=next;preferences(d);return true
+    }
+    @discardableResult public mutating func removeAdvancedPalette(_ id:String)->Bool{
+        guard let next=advancedColourState.removing(id)else{return false}
+        var d=document;d.advancedColourState=next;preferences(d);return true
+    }
+    @discardableResult public mutating func applyAdvancedPalette(_ id:String)->Bool{
+        let state=advancedColourState
+        guard let palette=(state.savedPalettes+AdvancedColourMath.libraryPalettes).first(where:{$0.id==id})else{return false}
+        let next=state.selecting(id) ?? AdvancedColourState(savedPalettes:state.savedPalettes,recentColors:state.recentColors,activePaletteId:nil)
+        setBrush(color:palette.colors[0]);var d=document;d.secondaryColor=palette.colors[1]
+        d.advancedColourState=next.recording(palette.colors[1]).recording(palette.colors[0]);preferences(d);return true
+    }
+    @discardableResult public mutating func clearAdvancedRecentColours()->Bool{
+        let state=advancedColourState;var d=document
+        d.advancedColourState=AdvancedColourState(savedPalettes:state.savedPalettes,recentColors:[],activePaletteId:state.activePaletteId)
+        preferences(d);return true
+    }
+    @discardableResult public mutating func setAdvancedPaperSurface(_ id:String?,useDefaultColor:Bool=false)->Bool{
+        let surface=id.flatMap{AdvancedPaperSurface(rawValue:$0)}
+        if id != nil,surface==nil{reportError("Unknown paper material.");return false}
+        var d=document;d.advancedPaperSurface=id
+        if let surface{d.paperTexture=surface != .smooth;if useDefaultColor{d.background=surface.defaultHex}}
+        return commit(d)
+    }
+    @discardableResult public mutating func setAdvancedPaperDimensions(width:Int,height:Int,dpi:Int)->Bool{
+        guard AdvancedPaperPresets.valid(width:width,height:height),(36...1200).contains(dpi)else{reportError("Paper must be 64–4096 px per side with 36–1200 DPI.");return false}
+        if max(width,height)>2048,document.frames.contains(where:{$0.layers.contains{$0.effect=="learned-denoise"}}){
+            reportError("Remove Learned Denoise from all layers before enlarging beyond 2048 pixels.");return false
+        }
+        var d=document;d.width=width;d.height=height;d.resolutionDpi=dpi;return commit(d)
+    }
+    @discardableResult public mutating func setAdvancedPaperPreset(_ id:String,dpi:Int)->Bool{
+        guard let dimensions=AdvancedPaperPresets.fromId(id,dpi:dpi)else{reportError("The chosen size and print density exceed the supported paper bounds.");return false}
+        return setAdvancedPaperDimensions(width:dimensions.width,height:dimensions.height,dpi:dpi)
     }
     private static func activeBrushTool(_ id:String)->String{id=="diagram.note" ? "shape.rectangle":id}
     public private(set) var lastError:String?
@@ -443,16 +569,16 @@ public struct DrawingEngine {
     }
     private mutating func preferences(_ value:DrawingDocument){
         if value.brush.isValid && validDrawingColor(value.secondaryColor) && value.presets.count<=64 &&
-          value.presets.allSatisfy({$0.isValid}) && value.favorites.count<=128 && value.recent.count<=24 &&
+          value.presets.allSatisfy({$0.isValid}) && value.favorites.count<=128 && value.recent.count<=24 && value.advancedBrushState?.isValid != false && value.advancedColourState?.isValid != false &&
           value.frames.contains(where:{$0.id==value.activeFrameId && $0.layers.contains(where:{$0.id==value.activeLayerId})}){document=value}
     }
     private func preservePreferences(_ value:DrawingDocument)->DrawingDocument{
         var d=value;d.brush=document.brush;d.presets=document.presets;d.favorites=document.favorites
         d.recent=document.recent;d.secondaryColor=document.secondaryColor;d.swatches=document.swatches
-        d.workspacePresets=document.workspacePresets;d.fingerDrawing=document.fingerDrawing;d.twoFingerUndo=document.twoFingerUndo;return d
+        d.workspacePresets=document.workspacePresets;d.fingerDrawing=document.fingerDrawing;d.twoFingerUndo=document.twoFingerUndo;d.advancedBrushState=document.advancedBrushState;d.advancedColourState=document.advancedColourState;return d
     }
     @discardableResult public mutating func replaceDocument(_ value:DrawingDocument)->Bool{
-        guard value.isValid else{return false};document=value;toolId=Self.activeBrushTool(value.brush.toolId);past.removeAll();future.removeAll();clearSelection();cancel();return true
+        guard value.isValid else{return false};document=value;toolId=Self.activeBrushTool(value.brush.toolId);past.removeAll();future.removeAll();advancedPast.removeAll();advancedFuture.removeAll();clearSelection();cancel();return true
     }
     @discardableResult public mutating func undo()->Bool{
         cancel();guard let d=past.popLast() else{return false};future.append(document);document=preservePreferences(d);clearSelection();return true
@@ -464,7 +590,7 @@ public struct DrawingEngine {
         guard let tool=DrawingCatalog.find(id) else{return false};cancel()
         if tool.kind != "action"{toolId=id}
         var d=document
-        if ["stroke","erase","blend","shape","path","stamp","fill","gradient"].contains(tool.kind){d.brush.toolId=id}
+        if ["stroke","erase","blend","shape","path","stamp","fill","gradient"].contains(tool.kind){d.brush.toolId=id;d.brush.advancedBrush=nil}
         d.recent=Array(([id]+d.recent.filter{$0 != id}).prefix(24));preferences(d)
         return true
     }
@@ -475,8 +601,17 @@ public struct DrawingEngine {
     public mutating func setBrush(size:Double?=nil,opacity:Double?=nil,smoothing:Double?=nil,color:String?=nil,
       pressure:Bool?=nil,tilt:Bool?=nil){
         var d=document;d.brush.size=size ?? brush.size;d.brush.opacity=opacity ?? brush.opacity
-        d.brush.smoothing=smoothing ?? brush.smoothing;d.brush.color=color ?? brush.color
-        d.brush.pressure=pressure ?? brush.pressure;d.brush.tilt=tilt ?? brush.tilt;preferences(d)
+        d.brush.smoothing=smoothing ?? brush.smoothing
+        let chosen=d.advancedColourState != nil ? color.flatMap{AdvancedColourMath.canonical($0) ?? $0}:color
+        d.brush.color=chosen ?? brush.color
+        if let chosen,let state=d.advancedColourState,chosen.uppercased() != brush.color.uppercased(){d.advancedColourState=state.recording(chosen)}
+        d.brush.pressure=pressure ?? brush.pressure;d.brush.tilt=tilt ?? brush.tilt
+        if let old=brush.advancedBrush{
+            var next=old;next.size=d.brush.size;next.opacity=d.brush.opacity;next.smoothing=d.brush.smoothing
+            d.brush.advancedBrush=next
+            if var state=d.advancedBrushState,state.selectedProfile.settings==old,next != old{state.draftSettings=next;d.advancedBrushState=state}
+        }
+        preferences(d)
     }
     public mutating func setSecondaryColor(_ color:String){var d=document;d.secondaryColor=color;preferences(d)}
     public mutating func toggleFavorite(_ id:String){
@@ -612,10 +747,14 @@ public struct DrawingEngine {
         guard p.x.isFinite,p.y.isFinite,p.pressure.isFinite,p.tilt.isFinite else{return nil}
         let modes=["stroke","shape","path","stamp","gradient","erase","blend"]
         let (x,y)=document.guide.snap && modes.contains(DrawingCatalog.find(toolId)?.kind ?? "") ? snapPoint(p.x,p.y):(p.x,p.y)
-        return DrawingPoint(x:min(1,max(0,x)),y:min(1,max(0,y)),pressure:brush.pressure ? min(1,max(0,p.pressure)):1,tilt:brush.tilt ? min(1,max(0,p.tilt)):0)
+        let active=gestureBrush ?? brush
+        let time=active.advancedBrush != nil ? p.elapsedMs.flatMap{validNumber($0,0,3600000) ? $0:nil}:nil
+        return DrawingPoint(x:min(1,max(0,x)),y:min(1,max(0,y)),pressure:active.pressure ? min(1,max(0,p.pressure)):1,tilt:active.tilt ? min(1,max(0,p.tilt)):0,elapsedMs:time)
     }
     @discardableResult public mutating func begin(_ point:DrawingPoint,sampledColor:String?=nil)->Bool{
-        cancel();lastError=nil;guard let p=normalized(point),let kind=DrawingCatalog.find(toolId)?.kind else{return false}
+        cancel();lastError=nil;guard let kind=DrawingCatalog.find(toolId)?.kind else{return false}
+        if kind=="stroke",brush.advancedBrush != nil{gestureBrush=brush}
+        guard let p=normalized(point)else{return false}
         if !["pick","select"].contains(kind) && (document.activeLayer.locked || !document.activeLayer.visible){
             lastError=document.activeLayer.locked ? "Unlock the active layer before drawing":"Show the active layer before drawing";return false
         }
@@ -636,7 +775,7 @@ public struct DrawingEngine {
     public mutating func append(_ point:DrawingPoint){
         guard let last=gesture.last,gesture.count<20000,var p=normalized(point)else{return}
         if ["stroke","erase","blend"].contains(DrawingCatalog.find(toolId)?.kind ?? "") && gesture.count>1{
-            let retain=brush.smoothing*0.48;p.x=p.x*(1-retain)+last.x*retain;p.y=p.y*(1-retain)+last.y*retain
+            let retain=(gestureBrush ?? brush).smoothing*0.48;p.x=p.x*(1-retain)+last.x*retain;p.y=p.y*(1-retain)+last.y*retain
         }
         if hypot(p.x-last.x,p.y-last.y)<0.00013 && abs(p.pressure-last.pressure)<0.03{return}
         gesture.append(p);updatePreview()
@@ -648,12 +787,13 @@ public struct DrawingEngine {
     private mutating func updatePreview(){
         guard let first=gesture.first,let last=gesture.last,let kind=DrawingCatalog.find(toolId)?.kind,!["select","transform"].contains(kind)else{return}
         let pts=["shape","gradient"].contains(kind) ? [first,last]:gesture
-        let color=kind=="blend" ? blendSample ?? sampleColor(first) ?? document.background:brush.color
+        let active=gestureBrush ?? brush
+        let color=kind=="blend" ? blendSample ?? sampleColor(first) ?? document.background:active.color
         let shape:String
-        switch kind{case "stroke":shape="brush-v2";case "blend":shape=toolId=="blend.mix" ? "pixel-mix":(["blend.blur","blend.soften"].contains(toolId) ? "pixel-blur":"pixel-smudge")
+        switch kind{case "stroke":shape=active.advancedBrush != nil ? "advanced-brush-v1":"brush-v2";case "blend":shape=toolId=="blend.mix" ? "pixel-mix":(["blend.blur","blend.soften"].contains(toolId) ? "pixel-blur":"pixel-smudge")
         case "shape","stamp":shape=shapeFor();default:shape=""}
-        preview=DrawingObject(id:preview?.id ?? drawingID(),kind:kind,toolId:toolId,points:pts,color:color,size:brush.size,
-          opacity:brush.opacity,smoothing:brush.smoothing,shape:shape,secondaryColor:document.secondaryColor)
+        preview=DrawingObject(id:preview?.id ?? drawingID(),kind:kind,toolId:toolId,points:pts,color:color,size:active.size,
+          opacity:active.opacity,smoothing:active.smoothing,shape:shape,secondaryColor:document.secondaryColor,advancedBrush:kind=="stroke" ? active.advancedBrush:nil)
     }
     @discardableResult public mutating func end()->Bool{
         guard let first=gesture.first,let last=gesture.last else{preview=nil;return false}
@@ -674,13 +814,13 @@ public struct DrawingEngine {
         }
         guard let obj else{return false};return objects(document.activeLayer.objects+[obj])
     }
-    public mutating func cancel(){gesture.removeAll();preview=nil;blendSample=nil}
+    public mutating func cancel(){gesture.removeAll();preview=nil;blendSample=nil;gestureBrush=nil}
     private func transformedPoint(_ p:DrawingPoint,cx:Double,cy:Double,_ o:DrawingObject)->DrawingPoint{
         let w=Double(document.width),h=Double(document.height)
         let dx=(p.x-cx)*w,dy=(p.y-cy)*h
         let x=(dx+o.skewX*dy)*o.scaleX,y=(dy+o.skewY*dx)*o.scaleY
         let angle=o.rotation*Double.pi/180
-        return DrawingPoint(x:cx+(x*cos(angle)-y*sin(angle))/w,y:cy+(x*sin(angle)+y*cos(angle))/h,pressure:p.pressure,tilt:p.tilt)
+        return DrawingPoint(x:cx+(x*cos(angle)-y*sin(angle))/w,y:cy+(x*sin(angle)+y*cos(angle))/h,pressure:p.pressure,tilt:p.tilt,elapsedMs:p.elapsedMs)
     }
     private func geometry(_ o:DrawingObject)->([DrawingPoint],Bool){
         if o.shape=="canvas"{return ([DrawingPoint(x:0,y:0),DrawingPoint(x:1,y:0),DrawingPoint(x:1,y:1),DrawingPoint(x:0,y:1)],true)}
@@ -805,7 +945,7 @@ public struct DrawingEngine {
         let x=min(1-hx,max(-lx,dx)),y=min(1-hy,max(-ly,dy))
         var layer=document.activeLayer
         layer.objects=layer.objects.map{item in var o=item
-            if selection.contains(o.id){o.points=o.points.map{p in DrawingPoint(x:min(1,max(0,p.x+x)),y:min(1,max(0,p.y+y)),pressure:p.pressure,tilt:p.tilt)}}
+            if selection.contains(o.id){o.points=o.points.map{p in DrawingPoint(x:min(1,max(0,p.x+x)),y:min(1,max(0,p.y+y)),pressure:p.pressure,tilt:p.tilt,elapsedMs:p.elapsedMs)}}
             return o
         }
         return onLayer(layer)
@@ -826,7 +966,7 @@ public struct DrawingEngine {
         let result=document.activeLayer.objects.map{item->DrawingObject in var o=item
             if o.id==objectID,let start=o.points.first{
                 o.text=text.trimmingCharacters(in:.whitespacesAndNewlines);o.fontStyle=fontStyle;o.size=fontSize
-                o.points=o.points.map{p in DrawingPoint(x:at.x+(p.x-start.x),y:at.y+(p.y-start.y),pressure:p.pressure,tilt:p.tilt)}
+                o.points=o.points.map{p in DrawingPoint(x:at.x+(p.x-start.x),y:at.y+(p.y-start.y),pressure:p.pressure,tilt:p.tilt,elapsedMs:p.elapsedMs)}
                 o.color=color ?? o.color
             };return o
         }
@@ -851,7 +991,7 @@ public struct DrawingEngine {
         let cx=(lx+hx)/2,cy=(ly+hy)/2,w=Double(document.width),h=Double(document.height),angle=rotation*Double.pi/180
         func point(_ p:DrawingPoint)->DrawingPoint{
             let x=(p.x-cx)*w*scale*(flipX ? -1:1),y=(p.y-cy)*h*scale*(flipY ? -1:1)
-            return DrawingPoint(x:cx+dx+(x*cos(angle)-y*sin(angle))/w,y:cy+dy+(x*sin(angle)+y*cos(angle))/h,pressure:p.pressure,tilt:p.tilt)
+            return DrawingPoint(x:cx+dx+(x*cos(angle)-y*sin(angle))/w,y:cy+dy+(x*sin(angle)+y*cos(angle))/h,pressure:p.pressure,tilt:p.tilt,elapsedMs:p.elapsedMs)
         }
         let changed=document.activeLayer.objects.map{item->DrawingObject in
             guard selection.contains(item.id)else{return item}
@@ -860,7 +1000,7 @@ public struct DrawingEngine {
             let localY=((o.points.map{$0.y}.min() ?? 0)+(o.points.map{$0.y}.max() ?? 0))/2
             let center=point(DrawingPoint(x:localX,y:localY))
             if oriented && o.kind != "stamp"{
-                o.points=o.points.map{p in DrawingPoint(x:center.x+(p.x-localX)*scale,y:center.y+(p.y-localY)*scale,pressure:p.pressure,tilt:p.tilt)}
+                o.points=o.points.map{p in DrawingPoint(x:center.x+(p.x-localX)*scale,y:center.y+(p.y-localY)*scale,pressure:p.pressure,tilt:p.tilt,elapsedMs:p.elapsedMs)}
             }else{o.points=o.points.map(point)}
             o.size=min(512,max(0.5,o.size*scale))
             if oriented{
@@ -943,7 +1083,7 @@ public struct DrawingEngine {
                 guard points.count+steps<=20000 else{reportError("The bent path exceeds the editable point limit.");return false}
                 for n in 1...steps{
                     let t=Double(n)/Double(steps)
-                    points.append(warp(DrawingPoint(x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t,pressure:a.pressure+(b.pressure-a.pressure)*t,tilt:a.tilt+(b.tilt-a.tilt)*t)))
+                    points.append(warp(DrawingPoint(x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t,pressure:a.pressure+(b.pressure-a.pressure)*t,tilt:a.tilt+(b.tilt-a.tilt)*t,elapsedMs:a.elapsedMs.flatMap{start in b.elapsedMs.map{start+($0-start)*t}})))
                 }
             }}
             guard points.allSatisfy({$0.isValid})else{reportError("This bend would move artwork beyond the paper.");return false}

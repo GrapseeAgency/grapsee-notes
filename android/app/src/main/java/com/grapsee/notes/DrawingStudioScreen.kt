@@ -304,6 +304,12 @@ private fun Modifier.studioSliderGesture(trackInsetPx:Float,onFraction:(Double)-
         savedDocument=baseline
         if(saveStatus=="Saved")everSaved=true
     }
+    var advancedRouteId by rememberSaveable(engine.document.id){mutableStateOf<String?>(null)}
+    val advancedPage=AdvancedDrawingPage.fromId(advancedRouteId)?.takeIf{it in readyAdvancedDrawingPages}
+    // Always install this once beside the live editor. Activity recreation
+    // preserves the VM-owned DrawingEngine and the saved route; a true exit
+    // restores the exact previous portrait orientation request.
+    val landscapeReady=AdvancedWorkspaceOrientationEffect(active=advancedPage!=null)
     var library by rememberSaveable(engine.document.id){mutableStateOf(false)}
     var filter by rememberSaveable(engine.document.id){mutableStateOf(StudioFilter.All)}
     var query by rememberSaveable(engine.document.id){mutableStateOf("")}
@@ -362,6 +368,7 @@ private fun Modifier.studioSliderGesture(trackInsetPx:Float,onFraction:(Double)-
     fun dismissPanel(){if(panel==StudioPanel.ReplaceDrawing){pendingMedia.replacement=null};panel=null}
     fun requestBack(){when{
         panel!=null->dismissPanel()
+        advancedRouteId!=null->advancedRouteId=null
         library->{library=false;query="";filter=StudioFilter.All}
         focusMode->focusMode=false
         saving||workingMedia->message="Please wait for the current operation."
@@ -687,10 +694,31 @@ private fun Modifier.studioSliderGesture(trackInsetPx:Float,onFraction:(Double)-
         }
     }
     fun openTools(){library=true;focusMode=false;panel=null;query="";filter=StudioFilter.All}
+    fun returnToPortraitTool(id:String){
+        advancedRouteId=null;panel=null;library=false;focusMode=false;chooseTool(id)
+    }
+    fun openAdvanced(page:AdvancedDrawingPage){
+        if(saving||workingMedia){message="Please wait for the current operation.";return}
+        if(page !in readyAdvancedDrawingPages){returnToPortraitTool(advancedPortraitTool(page));return}
+        panel=null;library=false;focusMode=false;advancedRouteId=page.id
+    }
     LaunchedEffect(message){if(message!=null){delay(4300);message=null}}
 
     Box(modifier.fillMaxSize().background(Brush.verticalGradient(listOf(p.background,p.lower))).statusBarsPadding().navigationBarsPadding().testTag("drawing-studio")) {
-        if(library){
+        if(advancedPage!=null){
+            if(landscapeReady)AdvancedDrawingWorkspace(engine,dark,advancedPage,revision,
+                onMutation={refresh();engine.lastError?.let{message=it}},onPageChange=::openAdvanced,onClose={advancedRouteId=null},
+                onSave={save()},modifier=Modifier.fillMaxSize(),onPortraitTool=::returnToPortraitTool)
+            else Column(Modifier.fillMaxSize().padding(24.dp).testTag("advanced-drawing-orientation-wait"),
+                verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
+                StudioGlyphView(StudioGlyph.Rotate,p.gold,Modifier.size(44.dp))
+                StudioText(advancedPage.title,p,21,strong=true,center=true,maxLines=3)
+                Spacer(Modifier.height(8.dp))
+                StudioText("Opening the landscape workspace. If your device does not rotate, turn it sideways or use a wider window.",p,14,muted=true,maxLines=5,center=true)
+                Spacer(Modifier.height(8.dp))
+                StudioPill(p,"Back to Drawing Studio",{advancedRouteId=null},Modifier.fillMaxWidth(),glyph=StudioGlyph.Back,tag="advanced-drawing-cancel-rotation")
+            }
+        }else if(library){
             ReferenceStudioLibrary(p,document,query,{query=it},filter,{filter=it},engine.toolId,
                 onBack={library=false;query="";filter=StudioFilter.All},
                 onCanvas={library=false;panel=null},onTool={chooseTool(it)},
@@ -753,8 +781,14 @@ private fun Modifier.studioSliderGesture(trackInsetPx:Float,onFraction:(Double)-
                             StudioAction("Custom Presets",StudioGlyph.Sliders,"drawing-open-presets"){panel=StudioPanel.Presets},
                             StudioAction("Studio settings",StudioGlyph.Settings,"drawing-open-settings"){panel=StudioPanel.Settings}
                         ))
+                        StudioText("Advanced landscape workspaces",p,15,strong=true)
+                        readyAdvancedDrawingPages.forEach{page->
+                            StudioActionRow(p,page.title,advancedPageGlyph(page),"drawing-open-advanced-${page.id}",{openAdvanced(page)},"Opens the native landscape workspace")
+                        }
                     }
                     StudioPanel.Brushes->{
+                        StudioPill(p,"Open Brush & Pencil Library",{openAdvanced(AdvancedDrawingPage.BrushLibrary)},Modifier.fillMaxWidth(),glyph=StudioGlyph.Brush,tag="drawing-open-advanced-brush-library")
+                        StudioPill(p,"Open Advanced Brush Editor",{openAdvanced(AdvancedDrawingPage.BrushEditor)},Modifier.fillMaxWidth(),glyph=StudioGlyph.Sliders,tag="drawing-open-advanced-brush-editor")
                         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                             DrawingCatalog.families.forEach{family->StudioPill(p,family,{focusFamily=family},chosen=focusFamily==family,small=true)}
                         }
@@ -784,6 +818,9 @@ private fun Modifier.studioSliderGesture(trackInsetPx:Float,onFraction:(Double)-
                                 else->null
                             }
                             if(detail!=null)StudioText(detail,p,12,muted=true,maxLines=5)
+                            AdvancedDrawingPage.forCategory(cat.id)?.takeIf{it in readyAdvancedDrawingPages}?.let{page->
+                                StudioPill(p,"Open ${page.title}",{openAdvanced(page)},Modifier.fillMaxWidth(),glyph=advancedPageGlyph(page),tag="drawing-open-advanced-${page.id}")
+                            }
                         }
                         DrawingCatalog.tools.filter{it.categoryId==category?.id}.forEach{tool->
                             StudioToolRow(p,tool,engine.toolId==tool.id,tool.id in document.favorites,{chooseTool(tool.id)},{mutate{engine.toggleFavorite(tool.id)}})
@@ -828,6 +865,7 @@ private fun Modifier.studioSliderGesture(trackInsetPx:Float,onFraction:(Double)-
                         }
                     }
                     StudioPanel.Colour->{
+                        StudioPill(p,"Open full Colour Studio",{openAdvanced(AdvancedDrawingPage.ColourStudio)},Modifier.fillMaxWidth(),glyph=StudioGlyph.Colour,tag="drawing-open-advanced-colour-studio")
                         StudioColourEditor(p,brush.color,{hex->mutate{engine.setBrush(color=hex)}},tagPrefix="drawing-colour")
                         StudioPill(p,"Pick from canvas",{panel=null;library=false;chooseTool("color.pick")},Modifier.fillMaxWidth(),glyph=StudioGlyph.Dropper,tag="drawing-eyedropper")
                         StudioText("Saved swatches",p,14,strong=true)

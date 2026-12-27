@@ -14,9 +14,9 @@ internal val drawingLayerEffects=setOf("none","grayscale","sepia","brightness","
 private fun validRasterMask(value:String):Boolean = value.startsWith("iVBORw0KGgo") && DrawingObject.validImage(value)
 private fun validNumber(v: Double, lo: Double, hi: Double) = v.isFinite() && v in lo..hi
 
-data class DrawingPoint(val x: Double, val y: Double, val pressure: Double = 1.0, val tilt: Double = 0.0) {
+data class DrawingPoint(val x: Double, val y: Double, val pressure: Double = 1.0, val tilt: Double = 0.0,val elapsedMs:Double?=null) {
     fun isValid() = validNumber(x, 0.0, 1.0) && validNumber(y, 0.0, 1.0) &&
-        validNumber(pressure, 0.0, 1.0) && validNumber(tilt, 0.0, 1.0)
+        validNumber(pressure, 0.0, 1.0) && validNumber(tilt, 0.0, 1.0) && (elapsedMs==null||validNumber(elapsedMs,0.0,3600000.0))
 }
 data class DrawingGuide(val kind: String = "none", val spacing: Double = .08, val snap: Boolean = false) {
     fun isValid() = kind in listOf("none","grid","ruler","perspective","isometric") &&
@@ -25,12 +25,13 @@ data class DrawingGuide(val kind: String = "none", val spacing: Double = .08, va
 data class DrawingBrushPreset(
     val id: String = drawingId(), val name: String = "Graphite", val toolId: String = "pencil.graphite",
     val color: String = "#748530", val size: Double = 12.0, val opacity: Double = 1.0,
-    val smoothing: Double = .75, val pressure: Boolean = true, val tilt: Boolean = true
+    val smoothing: Double = .75, val pressure: Boolean = true, val tilt: Boolean = true,
+    val advancedBrush:AdvancedBrushSettings?=null
 ) {
     fun isValid() = validDrawingId(id) && name.length in 1..120 && (toolId=="diagram.note"||DrawingCatalog.find(toolId)?.kind in
         setOf("stroke","erase","blend","shape","path","stamp","fill","gradient")) &&
         validDrawingColor(color) && validNumber(size,.5,512.0) && validNumber(opacity,0.0,1.0) &&
-        validNumber(smoothing,0.0,1.0)
+        validNumber(smoothing,0.0,1.0) && (advancedBrush==null||(DrawingCatalog.find(toolId)?.kind=="stroke"&&advancedBrush.isValid()))
 }
 data class DrawingObject(
     val id: String = drawingId(), val kind: String = "stroke", val toolId: String = "pencil.graphite",
@@ -39,7 +40,7 @@ data class DrawingObject(
     val shape: String = "", val text: String = "", val fontStyle: String = "serif",
     val imageBase64: String? = null, val rotation: Double = 0.0, val scaleX: Double = 1.0, val scaleY: Double = 1.0,
     val secondaryColor: String = "#FFFFFF", val effect: String = "none",
-    val skewX:Double=0.0, val skewY:Double=0.0
+    val skewX:Double=0.0, val skewY:Double=0.0,val advancedBrush:AdvancedBrushSettings?=null
 ) {
     private val imageIntegrity: Boolean by lazy { imageBase64?.let(::validImage) ?: false }
     fun isValid(): Boolean {
@@ -50,6 +51,7 @@ data class DrawingObject(
             !validNumber(rotation,-3600.0,3600.0) || !validNumber(scaleX,-16.0,16.0) || !validNumber(scaleY,-16.0,16.0) ||
             abs(scaleX) < .01 || abs(scaleY) < .01 || fontStyle !in setOf("serif","sans","bold","italic","curve","mono") ||
             !validNumber(skewX,-1.0,1.0) || !validNumber(skewY,-1.0,1.0) || abs(1-skewX*skewY)<.02 || effect !in setOf("none","grayscale","sepia","brightness") || text.length > 10000) return false
+        if(advancedBrush!=null&&(kind!="stroke"||!advancedBrush.isValid()))return false
         if (kind == "image") {
             if (points.size != 2 || points[0].x >= points[1].x || points[0].y >= points[1].y ||
                 imageBase64 == null || !imageIntegrity) return false
@@ -148,7 +150,9 @@ data class DrawingDocument(
     val secondaryColor: String = "#FFFFFF",
     val resolutionDpi:Int?=null, val swatches:List<String>?=null,
     val workspacePresets:List<DrawingWorkspacePreset>?=null,
-    val fingerDrawing:Boolean?=null,val twoFingerUndo:Boolean?=null,val transparentPaper:Boolean?=null
+    val fingerDrawing:Boolean?=null,val twoFingerUndo:Boolean?=null,val transparentPaper:Boolean?=null,
+    val advancedBrushState:AdvancedBrushState?=null,val advancedColourState:AdvancedColourState?=null,
+    val advancedPaperSurface:String?=null
 ) {
     val activeFrame get() = frames.first { it.id == activeFrameId }
     val activeLayer get() = activeFrame.layers.first { it.id == activeLayerId }
@@ -160,6 +164,8 @@ data class DrawingDocument(
             presets.size > 64 || presets.map { it.id }.toSet().size != presets.size || presets.any { !it.isValid() } ||
             favorites.size > 128 || recent.size > 24 || favorites.distinct().size != favorites.size ||
             recent.distinct().size != recent.size || (favorites+recent).any { DrawingCatalog.find(it)==null }) return false
+        if(advancedBrushState?.isValid()==false||advancedColourState?.isValid()==false||
+            (advancedPaperSurface!=null&&AdvancedPaperSurface.fromId(advancedPaperSurface)==null))return false
         if(max(width,height)>2048&&frames.any{f->f.layers.any{it.effect=="learned-denoise"}})return false
         if(resolutionDpi!=null&&resolutionDpi !in 36..1200)return false
         if(swatches.orEmpty().size>64||swatches.orEmpty().distinct().size!=swatches.orEmpty().size||swatches.orEmpty().any{!validDrawingColor(it)})return false
@@ -169,8 +175,8 @@ data class DrawingDocument(
         val objects=frames.flatMap { it.layers }.flatMap { it.objects }
         return objects.size <= 12000 && objects.sumOf { it.points.size.toLong() } <= 180000 &&
             objects.sumOf { (it.imageBase64?.length ?: 0).toLong() } + frames.sumOf{f->f.layers.sumOf{(it.rasterMaskBase64?.length?:0).toLong()}} <= 6L*1024*1024 &&
-            objects.sumOf { 512L+it.points.size*120L+it.text.toByteArray(Charsets.UTF_8).size*6L+(it.imageBase64?.length ?: 0) } +
-                frames.sumOf{f->f.layers.sumOf{l->l.mask.size*120L+512L+(l.rasterMaskBase64?.length?:0)}} <= 7L*1024*1024
+            objects.sumOf { 512L+(if(it.advancedBrush!=null)768L else 0L)+it.points.size*120L+it.text.toByteArray(Charsets.UTF_8).size*6L+(it.imageBase64?.length ?: 0) } +
+                frames.sumOf{f->f.layers.sumOf{l->l.mask.size*120L+512L+(l.rasterMaskBase64?.length?:0)}} + (advancedBrushState?.editableCount?:0)*1024L+(advancedColourState?.savedPalettes?.size?:0)*1024L <= 7L*1024*1024
     }
 }
 data class DrawingCategory(val id: String, val name: String, val description: String)
@@ -308,6 +314,9 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         private set
     private var gesture = ArrayList<DrawingPoint>()
     private var blendSample:String?=null
+    private var gestureBrush:DrawingBrushPreset?=null
+    private val advancedPast=ArrayDeque<AdvancedBrushSettings>()
+    private val advancedFuture=ArrayDeque<AdvancedBrushSettings>()
     var selectionOutline:List<DrawingPoint> = emptyList()
         private set
     val selectionGesture:List<DrawingPoint> get() = if(DrawingCatalog.find(toolId)?.kind=="select")gesture.toList() else emptyList()
@@ -317,6 +326,130 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     val canRedo get()=future.isNotEmpty()
     var lastError:String?=null
         private set
+    val advancedBrushState:AdvancedBrushState get()=document.advancedBrushState?:AdvancedBrushState()
+    val canUndoAdvancedBrushEdit get()=advancedPast.isNotEmpty()
+    val canRedoAdvancedBrushEdit get()=advancedFuture.isNotEmpty()
+    private fun applyAdvancedState(state:AdvancedBrushState,activate:Boolean=true):Boolean{
+        if(!state.isValid()){reportError("The advanced brush library limit was reached or a setting is invalid.");return false}
+        val profile=state.selectedProfile;val s=profile.settings
+        val next=if(activate)brush.copy(name=profile.name,toolId=profile.baseToolId,size=s.size,opacity=s.opacity,smoothing=s.smoothing,
+            pressure=true,tilt=true,advancedBrush=s)else brush
+        if(!next.isValid())return false
+        if(activate){cancel();toolId=profile.baseToolId}
+        preferences(document.copy(advancedBrushState=state,brush=next));return true
+    }
+    fun selectAdvancedBrush(id:String):Boolean{
+        val state=advancedBrushState.selecting(id)?:return false
+        if(state.selectedId!=advancedBrushState.selectedId){advancedPast.clear();advancedFuture.clear()}
+        return applyAdvancedState(state)
+    }
+    fun updateAdvancedBrushSettings(settings:AdvancedBrushSettings):Boolean{
+        if(!settings.isValid()){reportError("Choose valid advanced brush settings.");return false}
+        val state=advancedBrushState;val old=state.selectedProfile.settings
+        if(old==settings)return applyAdvancedState(state)
+        val snapshot=settings.copy(pressureCurve=settings.pressureCurve.toList())
+        if(!applyAdvancedState(state.copy(draftSettings=snapshot)))return false
+        advancedPast.addLast(old);while(advancedPast.size>32)advancedPast.removeFirst();advancedFuture.clear();return true
+    }
+    fun resetAdvancedBrush():Boolean=updateAdvancedBrushSettings(advancedBrushState.savedSelectedProfile.settings)
+    fun undoAdvancedBrushEdit():Boolean{
+        if(advancedPast.isEmpty())return false
+        val old=advancedBrushState.selectedProfile.settings;val next=advancedPast.removeLast()
+        if(!applyAdvancedState(advancedBrushState.copy(draftSettings=next))){advancedPast.addLast(next);return false}
+        advancedFuture.addLast(old);return true
+    }
+    fun redoAdvancedBrushEdit():Boolean{
+        if(advancedFuture.isEmpty())return false
+        val old=advancedBrushState.selectedProfile.settings;val next=advancedFuture.removeLast()
+        if(!applyAdvancedState(advancedBrushState.copy(draftSettings=next))){advancedFuture.addLast(next);return false}
+        advancedPast.addLast(old);return true
+    }
+    fun saveAdvancedBrush(name:String,asNew:Boolean=true):Boolean{
+        val saved=advancedBrushState.saved(name,asNew)?:run{reportError("Name the brush or free a custom brush slot.");return false}
+        if(!applyAdvancedState(saved))return false
+        advancedPast.clear();advancedFuture.clear();return true
+    }
+    fun deleteAdvancedBrush(id:String):Boolean{
+        val state=advancedBrushState;val next=state.removing(id)?:return false
+        val selected=state.selectedId==id
+        if(selected){advancedPast.clear();advancedFuture.clear()}
+        return applyAdvancedState(next,activate=selected&&brush.advancedBrush!=null)
+    }
+    fun toggleAdvancedBrushFavorite(id:String):Boolean{
+        val s=advancedBrushState;if(s.allProfiles.none{it.id==id})return false
+        return applyAdvancedState(s.copy(favorites=if(id in s.favorites)s.favorites-id else s.favorites+id),false)
+    }
+    fun createAdvancedBrushCollection(name:String,brushIds:List<String>):Boolean{
+        val next=advancedBrushState.addingCollection(name,brushIds)?:return false;return applyAdvancedState(next,false)
+    }
+    fun removeAdvancedBrushCollection(id:String):Boolean{
+        val s=advancedBrushState;return applyAdvancedState(s.copy(collections=s.collections.filterNot{it.id==id}),false)
+    }
+    fun exportAdvancedBrushes(ids:List<String>):String{
+        val s=advancedBrushState;val chosen=ids.toSet()
+        require(ids.isNotEmpty()&&chosen.size<=128)
+        val p=s.allProfiles.filter{it.id in chosen}.map{if(it.id==s.selectedId)s.selectedProfile else it}
+        require(p.size==chosen.size)
+        val sets=s.collections.filter{it.brushIds.all{b->b in chosen}}
+        return AdvancedBrushCodec.encodePack(AdvancedBrushPack(profiles=p,collections=sets))
+    }
+    fun importAdvancedBrushes(json:String):Boolean{
+        val pack=runCatching{AdvancedBrushCodec.decodePack(json)}.getOrElse{reportError("This is not a supported Grapsee brush pack.");return false}
+        val state=advancedBrushState.importing(pack)?:run{reportError("The brush pack exceeds the editable library limit.");return false}
+        return applyAdvancedState(state,false)
+    }
+    val advancedColourState:AdvancedColourState get()=document.advancedColourState?:AdvancedColourState()
+    fun setAdvancedForeground(color:String,opacity:Double=brush.opacity):Boolean{
+        val c=AdvancedColourMath.canonical(color)?:return false
+        if(!validNumber(opacity,0.0,1.0))return false
+        setBrush(color=c,opacity=opacity)
+        preferences(document.copy(advancedColourState=advancedColourState.recording(c)));return true
+    }
+    fun setAdvancedBackgroundColor(color:String):Boolean{
+        val c=AdvancedColourMath.canonical(color)?:return false
+        preferences(document.copy(secondaryColor=c,advancedColourState=advancedColourState.recording(c)));return true
+    }
+    fun swapAdvancedColours():Boolean{
+        val fg=AdvancedColourMath.canonical(brush.color)?:return false
+        val bg=AdvancedColourMath.canonical(document.secondaryColor)?:return false
+        setBrush(color=bg)
+        preferences(document.copy(secondaryColor=fg,advancedColourState=advancedColourState.recording(bg)));return true
+    }
+    fun saveAdvancedPalette(name:String,colors:List<String>):Boolean{
+        val next=advancedColourState.adding(name,colors)?:run{reportError("Choose 2–12 unique valid colours and a palette name.");return false}
+        preferences(document.copy(advancedColourState=next));return true
+    }
+    fun removeAdvancedPalette(id:String):Boolean{
+        val next=advancedColourState.removing(id)?:return false;preferences(document.copy(advancedColourState=next));return true
+    }
+    fun applyAdvancedPalette(id:String):Boolean{
+        val state=advancedColourState
+        val palette=(state.savedPalettes+AdvancedColourMath.libraryPalettes).find{it.id==id}?:return false
+        val next=state.selecting(id)?:state.copy(activePaletteId=null)
+        setBrush(color=palette.colors.first())
+        preferences(document.copy(secondaryColor=palette.colors[1],advancedColourState=next.recording(palette.colors[1]).recording(palette.colors.first())))
+        return true
+    }
+    fun clearAdvancedRecentColours():Boolean{
+        preferences(document.copy(advancedColourState=advancedColourState.copy(recentColors=emptyList())));return true
+    }
+    fun setAdvancedPaperSurface(id:String?,useDefaultColor:Boolean=false):Boolean{
+        val surface=AdvancedPaperSurface.fromId(id)
+        if(id!=null&&surface==null){reportError("Unknown paper material.");return false}
+        return commit(document.copy(advancedPaperSurface=id,paperTexture=surface?.let{it!=AdvancedPaperSurface.Smooth}?:document.paperTexture,
+            background=if(useDefaultColor&&surface!=null)surface.defaultHex else document.background))
+    }
+    fun setAdvancedPaperDimensions(width:Int,height:Int,dpi:Int):Boolean{
+        if(!AdvancedPaperPresets.valid(width,height)||dpi !in 36..1200){reportError("Paper must be 64–4096 px per side with 36–1200 DPI.");return false}
+        if(max(width,height)>2048&&document.frames.any{f->f.layers.any{it.effect=="learned-denoise"}}){
+            reportError("Remove Learned Denoise from all layers before enlarging beyond 2048 pixels.");return false
+        }
+        return commit(document.copy(width=width,height=height,resolutionDpi=dpi))
+    }
+    fun setAdvancedPaperPreset(id:String,dpi:Int):Boolean{
+        val dimensions=AdvancedPaperPresets.fromId(id,dpi)?:run{reportError("The chosen size and print density exceed the supported paper bounds.");return false}
+        return setAdvancedPaperDimensions(dimensions.width,dimensions.height,dpi)
+    }
     private fun activeBrushTool(id:String)=if(id=="diagram.note")"shape.rectangle" else id
     fun reportError(message:String){lastError=message.take(240)}
     fun clearReportedError(){lastError=null}
@@ -410,13 +543,13 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     }
     private fun preferences(value:DrawingDocument) {
         if(value.brush.isValid()&&validDrawingColor(value.secondaryColor)&&value.presets.size<=64&&value.presets.all{it.isValid()}&&
-            value.favorites.size<=128&&value.recent.size<=24&&value.frames.any{it.id==value.activeFrameId&&it.layers.any{l->l.id==value.activeLayerId}})document=value
+            value.favorites.size<=128&&value.recent.size<=24&&value.advancedBrushState?.isValid()!=false&&value.advancedColourState?.isValid()!=false&&value.frames.any{it.id==value.activeFrameId&&it.layers.any{l->l.id==value.activeLayerId}})document=value
     }
     private fun preservePreferences(value:DrawingDocument)=value.copy(brush=document.brush,presets=document.presets,
         favorites=document.favorites,recent=document.recent,secondaryColor=document.secondaryColor,swatches=document.swatches,
-        workspacePresets=document.workspacePresets,fingerDrawing=document.fingerDrawing,twoFingerUndo=document.twoFingerUndo)
+        workspacePresets=document.workspacePresets,fingerDrawing=document.fingerDrawing,twoFingerUndo=document.twoFingerUndo,advancedBrushState=document.advancedBrushState,advancedColourState=document.advancedColourState)
     fun replaceDocument(value:DrawingDocument) {
-        require(value.isValid()); document=value; toolId=activeBrushTool(value.brush.toolId); past.clear();future.clear();clearSelection();cancel()
+        require(value.isValid()); document=value; toolId=activeBrushTool(value.brush.toolId); past.clear();future.clear();advancedPast.clear();advancedFuture.clear();clearSelection();cancel()
     }
     fun undo():Boolean {
         cancel(); if(past.isEmpty()) return false
@@ -431,7 +564,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         cancel()
         if(tool.kind!="action") toolId=id
         val nextBrush=if(tool.kind in setOf("stroke","erase","blend","shape","path","stamp","fill","gradient"))
-            brush.copy(toolId=id) else brush
+            brush.copy(toolId=id,advancedBrush=null) else brush
         preferences(document.copy(brush=nextBrush,recent=(listOf(id)+document.recent.filter { it!=id }).take(24)))
         return true
     }
@@ -440,9 +573,18 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         preferences(document.copy(recent=(listOf(id)+document.recent.filter { it!=id }).take(24)))
         return true
     }
-    fun setBrush(size:Double?=null,opacity:Double?=null,smoothing:Double?=null,color:String?=null,pressure:Boolean?=null,tilt:Boolean?=null) =
+    fun setBrush(size:Double?=null,opacity:Double?=null,smoothing:Double?=null,color:String?=null,pressure:Boolean?=null,tilt:Boolean?=null) {
+        val old=brush.advancedBrush
+        val advanced=old?.copy(size=size?:old.size,opacity=opacity?:old.opacity,smoothing=smoothing?:old.smoothing)
+        val state=document.advancedBrushState
+        val linked=if(old!=null&&state!=null&&state.selectedProfile.settings==old&&advanced!=old)state.copy(draftSettings=advanced)else state
+        val colourState=document.advancedColourState
+        val canonical=if(colourState!=null&&color!=null)AdvancedColourMath.canonical(color)?:color else color
+        val recorded=if(colourState!=null&&canonical!=null&&!canonical.equals(brush.color,true))colourState.recording(canonical)else colourState
         preferences(document.copy(brush=brush.copy(size=size ?: brush.size,opacity=opacity ?: brush.opacity,
-            smoothing=smoothing ?: brush.smoothing,color=color ?: brush.color,pressure=pressure ?: brush.pressure,tilt=tilt ?: brush.tilt)))
+            smoothing=smoothing ?: brush.smoothing,color=canonical ?: brush.color,pressure=pressure ?: brush.pressure,tilt=tilt ?: brush.tilt,advancedBrush=advanced),
+            advancedBrushState=linked,advancedColourState=recorded))
+    }
     fun setSecondaryColor(color:String)=preferences(document.copy(secondaryColor=color))
     fun toggleFavorite(id:String) {
         if(DrawingCatalog.find(id)==null)return
@@ -582,13 +724,16 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         if(!p.x.isFinite() || !p.y.isFinite() || !p.pressure.isFinite() || !p.tilt.isFinite())return null
         val (x,y)=if(document.guide.snap && DrawingCatalog.find(toolId)?.kind in setOf("stroke","shape","path","stamp","gradient","erase","blend"))
             snapPoint(p.x,p.y) else p.x to p.y
-        return DrawingPoint(x.coerceIn(0.0,1.0),y.coerceIn(0.0,1.0),if(brush.pressure)p.pressure.coerceIn(0.0,1.0) else 1.0,
-            if(brush.tilt)p.tilt.coerceIn(0.0,1.0) else 0.0)
+        val active=gestureBrush?:brush
+        val time=if(active.advancedBrush!=null)p.elapsedMs?.takeIf{validNumber(it,0.0,3600000.0)}else null
+        return DrawingPoint(x.coerceIn(0.0,1.0),y.coerceIn(0.0,1.0),if(active.pressure)p.pressure.coerceIn(0.0,1.0) else 1.0,
+            if(active.tilt)p.tilt.coerceIn(0.0,1.0) else 0.0,time)
     }
     fun begin(point:DrawingPoint,sampledColor:String?=null):Boolean {
         cancel();lastError=null
-        val p=normalized(point) ?: return false
         val kind=DrawingCatalog.find(toolId)?.kind ?: return false
+        if(kind=="stroke"&&brush.advancedBrush!=null)gestureBrush=brush
+        val p=normalized(point) ?: return false
         if(kind !in setOf("pick","select") && (document.activeLayer.locked || !document.activeLayer.visible)){
             lastError=if(document.activeLayer.locked)"Unlock the active layer before drawing" else "Show the active layer before drawing"
             return false
@@ -611,7 +756,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val last=gesture.last()
         val kind=DrawingCatalog.find(toolId)?.kind
         val next=if(kind in setOf("stroke","erase","blend") && gesture.size>1) {
-            val retain=brush.smoothing*.48
+            val retain=(gestureBrush?:brush).smoothing*.48
             p.copy(x=p.x*(1-retain)+last.x*retain,y=p.y*(1-retain)+last.y*retain)
         } else p
         if(hypot(next.x-last.x,next.y-last.y)<.00013 && abs(next.pressure-last.pressure)<.03)return
@@ -626,11 +771,12 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val kind=DrawingCatalog.find(toolId)?.kind ?:return
         if(kind in setOf("select","transform"))return
         val pts=if(kind in setOf("shape","gradient"))listOf(gesture.first(),gesture.last()) else gesture
-        val color=if(kind=="blend") blendSample ?: sampleColor(gesture.first()) ?: document.background else brush.color
-        preview=DrawingObject(id=preview?.id ?: drawingId(),kind=kind,toolId=toolId,points=pts,color=color,size=brush.size,
-            opacity=brush.opacity,smoothing=brush.smoothing,shape=when(kind){"stroke"->"brush-v2";"blend"->when(toolId){"blend.soften","blend.blur"->"pixel-blur";"blend.mix"->"pixel-mix";else->"pixel-smudge"}
+        val active=gestureBrush?:brush
+        val color=if(kind=="blend") blendSample ?: sampleColor(gesture.first()) ?: document.background else active.color
+        preview=DrawingObject(id=preview?.id ?: drawingId(),kind=kind,toolId=toolId,points=pts,color=color,size=active.size,
+            opacity=active.opacity,smoothing=active.smoothing,shape=when(kind){"stroke"->if(active.advancedBrush!=null)"advanced-brush-v1" else "brush-v2";"blend"->when(toolId){"blend.soften","blend.blur"->"pixel-blur";"blend.mix"->"pixel-mix";else->"pixel-smudge"}
                 "shape","stamp"->shapeFor();else->""},
-            secondaryColor=document.secondaryColor)
+            secondaryColor=document.secondaryColor,advancedBrush=if(kind=="stroke")active.advancedBrush else null)
     }
     fun end():Boolean {
         if(gesture.isEmpty()){preview=null;return false}
@@ -651,7 +797,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         if(obj==null)return false
         return objects(document.activeLayer.objects+obj)
     }
-    fun cancel(){gesture=ArrayList();preview=null;blendSample=null}
+    fun cancel(){gesture=ArrayList();preview=null;blendSample=null;gestureBrush=null}
     private fun transformedPoint(p:DrawingPoint,cx:Double,cy:Double,o:DrawingObject):DrawingPoint {
         val w=document.width.toDouble();val h=document.height.toDouble()
         val dx=(p.x-cx)*w;val dy=(p.y-cy)*h
@@ -919,7 +1065,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
                 val a=source[i-1];val b=source[i];val steps=ceil(abs(driver(b)-driver(a))/span*24).toInt().coerceAtLeast(1)
                 if(points.size+steps>20000){reportError("The bent path exceeds the editable point limit.");return false}
                 for(n in 1..steps){val t=n.toDouble()/steps;points.add(warp(DrawingPoint(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,
-                    a.pressure+(b.pressure-a.pressure)*t,a.tilt+(b.tilt-a.tilt)*t)))}
+                    a.pressure+(b.pressure-a.pressure)*t,a.tilt+(b.tilt-a.tilt)*t,if(a.elapsedMs!=null&&b.elapsedMs!=null)a.elapsedMs+(b.elapsedMs-a.elapsedMs)*t else null)))}
             }
             if(points.any{!it.isValid()}){reportError("This bend would move artwork beyond the paper.");return false}
             changed.add(o.copy(points=points))
@@ -941,20 +1087,20 @@ object DrawingDocumentCodec {
         return (0 until a.length()).map{read(a.getJSONObject(it))}
     }
     private fun strings(a:JSONArray,cap:Int):List<String> {require(a.length()<=cap);return (0 until a.length()).map{a.getString(it)}}
-    private fun point(p:DrawingPoint)=obj("x" to p.x,"y" to p.y,"pressure" to p.pressure,"tilt" to p.tilt)
-    private fun point(o:JSONObject)=DrawingPoint(o.getDouble("x"),o.getDouble("y"),o.getDouble("pressure"),o.getDouble("tilt"))
+    private fun point(p:DrawingPoint)=obj("x" to p.x,"y" to p.y,"pressure" to p.pressure,"tilt" to p.tilt).apply{p.elapsedMs?.let{put("elapsedMs",it)}}
+    private fun point(o:JSONObject)=DrawingPoint(o.getDouble("x"),o.getDouble("y"),o.getDouble("pressure"),o.getDouble("tilt"),if(o.isNull("elapsedMs"))null else o.getDouble("elapsedMs"))
     private fun brush(p:DrawingBrushPreset)=obj("id" to p.id,"name" to p.name,"toolId" to p.toolId,"color" to p.color,
-        "size" to p.size,"opacity" to p.opacity,"smoothing" to p.smoothing,"pressure" to p.pressure,"tilt" to p.tilt)
+        "size" to p.size,"opacity" to p.opacity,"smoothing" to p.smoothing,"pressure" to p.pressure,"tilt" to p.tilt).apply{p.advancedBrush?.let{put("advancedBrush",AdvancedBrushCodec.settings(it))}}
     private fun brush(o:JSONObject)=DrawingBrushPreset(o.getString("id"),o.getString("name"),o.getString("toolId"),o.getString("color"),
-        o.getDouble("size"),o.getDouble("opacity"),o.getDouble("smoothing"),o.getBoolean("pressure"),o.getBoolean("tilt"))
+        o.getDouble("size"),o.getDouble("opacity"),o.getDouble("smoothing"),o.getBoolean("pressure"),o.getBoolean("tilt"),if(o.isNull("advancedBrush"))null else AdvancedBrushCodec.settings(o.getJSONObject("advancedBrush")))
     private fun drawing(o:DrawingObject)=obj("id" to o.id,"kind" to o.kind,"toolId" to o.toolId,"points" to arr(o.points.map(::point)),
         "color" to o.color,"size" to o.size,"opacity" to o.opacity,"smoothing" to o.smoothing,"shape" to o.shape,"text" to o.text,
         "fontStyle" to o.fontStyle,"imageBase64" to o.imageBase64,"rotation" to o.rotation,"scaleX" to o.scaleX,"scaleY" to o.scaleY,
-        "secondaryColor" to o.secondaryColor,"effect" to o.effect,"skewX" to o.skewX,"skewY" to o.skewY)
+        "secondaryColor" to o.secondaryColor,"effect" to o.effect,"skewX" to o.skewX,"skewY" to o.skewY).apply{o.advancedBrush?.let{put("advancedBrush",AdvancedBrushCodec.settings(it))}}
     private fun drawing(o:JSONObject)=DrawingObject(o.getString("id"),o.getString("kind"),o.getString("toolId"),parse(o.getJSONArray("points"),20000,::point),
         o.getString("color"),o.getDouble("size"),o.getDouble("opacity"),o.getDouble("smoothing"),o.getString("shape"),o.getString("text"),
         o.getString("fontStyle"),if(o.isNull("imageBase64"))null else o.getString("imageBase64"),o.getDouble("rotation"),o.getDouble("scaleX"),
-        o.getDouble("scaleY"),o.getString("secondaryColor"),o.getString("effect"),o.optDouble("skewX",0.0),o.optDouble("skewY",0.0))
+        o.getDouble("scaleY"),o.getString("secondaryColor"),o.getString("effect"),o.optDouble("skewX",0.0),o.optDouble("skewY",0.0),if(o.isNull("advancedBrush"))null else AdvancedBrushCodec.settings(o.getJSONObject("advancedBrush")))
     private fun layer(l:DrawingLayer)=obj("id" to l.id,"name" to l.name,"visible" to l.visible,"locked" to l.locked,
         "opacity" to l.opacity,"blendMode" to l.blendMode,"objects" to arr(l.objects.map(::drawing)),"group" to l.group,"mask" to arr(l.mask.map(::point)),"rasterMaskBase64" to l.rasterMaskBase64,"effect" to l.effect,"effectAmount" to l.effectAmount)
     private fun layer(o:JSONObject)=DrawingLayer(o.getString("id"),o.getString("name"),o.getBoolean("visible"),o.getBoolean("locked"),
@@ -978,7 +1124,7 @@ object DrawingDocumentCodec {
             "recent" to arr(document.recent),"brush" to brush(document.brush),"secondaryColor" to document.secondaryColor,
             "resolutionDpi" to document.resolutionDpi,"swatches" to document.swatches?.let(::arr),
             "workspacePresets" to document.workspacePresets?.let{arr(it.map(::workspace))},
-            "fingerDrawing" to document.fingerDrawing,"twoFingerUndo" to document.twoFingerUndo,"transparentPaper" to document.transparentPaper).toString()
+            "fingerDrawing" to document.fingerDrawing,"twoFingerUndo" to document.twoFingerUndo,"transparentPaper" to document.transparentPaper).apply{document.advancedBrushState?.let{put("advancedBrushState",AdvancedBrushCodec.state(it))};document.advancedColourState?.let{put("advancedColourState",AdvancedColourCodec.encode(it))};document.advancedPaperSurface?.let{put("advancedPaperSurface",it)}}.toString()
         require(s.toByteArray(Charsets.UTF_8).size<=maximumBytes){"Drawing exceeds the editable document size limit"}
         return s
     }
@@ -992,7 +1138,8 @@ object DrawingDocumentCodec {
             brush(o.getJSONObject("brush")),o.getString("secondaryColor"),
             if(o.isNull("resolutionDpi"))null else o.getInt("resolutionDpi"),
             o.optJSONArray("swatches")?.let{strings(it,64)},o.optJSONArray("workspacePresets")?.let{parse(it,32,::workspace)},
-            if(o.isNull("fingerDrawing"))null else o.getBoolean("fingerDrawing"),if(o.isNull("twoFingerUndo"))null else o.getBoolean("twoFingerUndo"),if(o.isNull("transparentPaper"))null else o.getBoolean("transparentPaper"))
+            if(o.isNull("fingerDrawing"))null else o.getBoolean("fingerDrawing"),if(o.isNull("twoFingerUndo"))null else o.getBoolean("twoFingerUndo"),if(o.isNull("transparentPaper"))null else o.getBoolean("transparentPaper"),if(o.isNull("advancedBrushState"))null else AdvancedBrushCodec.state(o.getJSONObject("advancedBrushState")),
+            if(o.isNull("advancedColourState"))null else AdvancedColourCodec.decode(o.getJSONObject("advancedColourState")),if(o.isNull("advancedPaperSurface"))null else o.getString("advancedPaperSurface"))
         require(document.isValid()){"Invalid drawing document"}
         return document
     }
