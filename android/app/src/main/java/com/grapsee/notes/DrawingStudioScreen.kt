@@ -28,17 +28,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -47,6 +53,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -56,6 +63,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.PlatformTextStyle
@@ -894,7 +903,7 @@ private data class StudioAction(val label:String,val glyph:StudioGlyph,val tag:S
         "animation"->R.drawable.drawing_category_animation;"import-export"->R.drawable.drawing_category_import_export
         "presets"->R.drawable.drawing_category_presets;else->null
     }
-    if(resource!=null)Image(painterResource(resource),contentDescription=null,modifier=modifier,contentScale=ContentScale.Fit)
+    if(resource!=null)RefArtwork(resource,p,modifier,lightContrast=category.id in setOf("shapes","vector","selection","layers","transform","guides","text","diagrams","effects","stylus","animation","import-export","presets"))
     else StudioGlyphView(studioCategoryGlyph(category),p.gold,modifier,ornament=true)
 }
 @Composable private fun StudioCategoryCard(p:StudioPalette,category:DrawingCategory,onClick:()->Unit,modifier:Modifier=Modifier) {
@@ -1056,10 +1065,42 @@ private class StudioMeasure(val width:Dp,val compact:Boolean,val safeTop:Dp) {
         fontWeight=weight,lineHeight=m.font(px+4),platformStyle=PlatformTextStyle(includeFontPadding=false)),
         maxLines=maxLines,overflow=TextOverflow.Ellipsis,textAlign=if(center)TextAlign.Center else TextAlign.Start)
 }
+// Selected controls preserve the same olive family. In the light theme a
+// deeper olive and cream foreground give the actually drawn icon/label enough
+// contrast; ordinary controls still use the established warm gold pigment.
+private val refSelectedInk=Color(0xfffff7de)
+private fun refSelectedFace(p:StudioPalette)=listOf(if(p.dark)p.selectedStart else Color(0xff6a7831),p.selectedEnd)
 private fun Modifier.refFace(p:StudioPalette,radius:Dp,line:Dp,selected:Boolean=false,top:Color?=null,bottom:Color?=null):Modifier {
     val shape=RoundedCornerShape(radius)
-    return clip(shape).background(Brush.verticalGradient(if(selected)listOf(p.selectedStart,p.selectedEnd)
-        else listOf(top?:p.raised,bottom?:p.panel))).border(line,if(selected)p.gold.copy(alpha=.94f)else p.border,shape)
+    val rim=when{
+        selected&&p.dark->listOf(Color(0xffffefbe),Color(0xffa4965b))
+        selected->listOf(Color(0xff8f7545),Color(0xff615024))
+        p.dark->listOf(Color(0xff746d52),Color(0xff454b39))
+        else->listOf(p.border,p.border.copy(alpha=.82f))
+    }
+    return clip(shape).background(Brush.verticalGradient(if(selected)refSelectedFace(p)
+        else listOf(top?:p.raised,bottom?:p.panel))).border(line,Brush.verticalGradient(rim),shape)
+}
+private fun Modifier.refTactile(p:StudioPalette,m:StudioMeasure,radius:Int):Modifier =
+    shadow(m.d(3),RoundedCornerShape(m.d(radius)),clip=false,
+        ambientColor=Color.Black.copy(alpha=if(p.dark).24f else .12f),
+        spotColor=Color.Black.copy(alpha=if(p.dark).5f else .19f))
+@Composable private fun RefArtwork(resource:Int,p:StudioPalette,modifier:Modifier,lightContrast:Boolean=false){
+    val image=ImageBitmap.imageResource(resource)
+    val pigment=remember(p.dark,lightContrast){
+        if(!p.dark&&lightContrast)ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
+            .60f,0f,0f,0f,8f, 0f,.55f,0f,0f,4f, 0f,0f,.45f,0f,0f, 0f,0f,0f,1f,0f)))
+        else null
+    }
+    Image(bitmap=image,contentDescription=null,modifier=modifier,contentScale=ContentScale.Fit,
+        colorFilter=pigment,filterQuality=FilterQuality.High)
+}
+@Composable private fun RefChevron(p:StudioPalette,m:StudioMeasure,px:Int){
+    Canvas(Modifier.size(m.d(px))){
+        val path=Path().apply{moveTo(size.width*.30f,size.height*.18f)
+            lineTo(size.width*.72f,size.height*.5f);lineTo(size.width*.30f,size.height*.82f)}
+        drawPath(path,p.gold,style=Stroke(m.d(2.4f).toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round))
+    }
 }
 @Composable private fun RefAction(p:StudioPalette,m:StudioMeasure,glyph:StudioGlyph,label:String,tag:String,
     slot:Int,diameter:Int,onClick:()->Unit,selected:Boolean=false,enabled:Boolean=true,visualHeight:Int=diameter){
@@ -1068,7 +1109,7 @@ private fun Modifier.refFace(p:StudioPalette,radius:Dp,line:Dp,selected:Boolean=
         .clickable(enabled=enabled,role=Role.Button,onClick=onClick),contentAlignment=Alignment.Center){
         Box(Modifier.size(m.d(diameter),m.d(visualHeight)).refFace(p,m.d(40),m.d(if(selected)1.6f else 1.0f),selected,
             top=if(p.dark)Color(0xff151c15)else p.raised,bottom=if(p.dark)Color(0xff101610)else p.panel),contentAlignment=Alignment.Center){
-            StudioGlyphView(glyph,if(!enabled)p.muted.copy(alpha=.38f) else p.gold,Modifier.size(m.d(if(glyph==StudioGlyph.More)37 else 32)))
+            StudioGlyphView(glyph,if(!enabled)p.muted.copy(alpha=.38f) else if(selected)refSelectedInk else p.gold,Modifier.size(m.d(if(glyph==StudioGlyph.More)37 else 32)))
         }
     }
 }
@@ -1076,11 +1117,11 @@ private fun Modifier.refFace(p:StudioPalette,radius:Dp,line:Dp,selected:Boolean=
     glyph:StudioGlyph?=null,modifier:Modifier=Modifier,onClick:()->Unit,font:Int=20,height:Int=54){
     Box(modifier.fillMaxHeight().testTag(tag).semantics{this.selected=selected}
         .clickable(role=Role.Button,onClick=onClick),contentAlignment=Alignment.Center){
-        Row(Modifier.fillMaxWidth().height(m.d(height)).refFace(p,m.d(height/2f),m.d(if(selected)1.8f else 1f),
+        Row(Modifier.fillMaxWidth().height(m.d(height)).then(if(selected)Modifier.refTactile(p,m,height/2) else Modifier).refFace(p,m.d(height/2f),m.d(if(selected)1.8f else 1f),
             selected,top=if(p.dark)Color(0xff151c14)else p.raised,bottom=if(p.dark)Color(0xff101510)else p.panel)
             .padding(horizontal=m.d(5)),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
-            glyph?.let{StudioGlyphView(it,if(selected)Color(0xfff6edcb)else p.gold,Modifier.size(m.d(27)));Spacer(Modifier.width(m.d(7)))}
-            RefText(label,p,m,font,color=if(selected)Color(0xfff6edcb)else p.ink,center=true)
+            glyph?.let{StudioGlyphView(it,if(selected)refSelectedInk else p.gold,Modifier.size(m.d(27)));Spacer(Modifier.width(m.d(7)))}
+            RefText(label,p,m,font,color=if(selected)refSelectedInk else p.ink,center=true)
         }
     }
 }
@@ -1102,11 +1143,11 @@ private fun Modifier.refFace(p:StudioPalette,radius:Dp,line:Dp,selected:Boolean=
     }
     Row(Modifier.fillMaxWidth().height(m.d(89)-m.headerCut).padding(start=m.d(15),end=m.d(15)),verticalAlignment=Alignment.CenterVertically){
         RefAction(p,m,StudioGlyph.Back,"Back","drawing-back",96,60,onBack)
-        Image(painterResource(R.drawable.drawing_brand_leaf),null,Modifier.width(m.d(62)).height(m.d(67)),contentScale=ContentScale.Fit)
+        RefArtwork(R.drawable.drawing_brand_leaf,p,Modifier.width(m.d(62)).height(m.d(67)))
         Spacer(Modifier.width(m.d(8)))
         Column(Modifier.weight(1f)){
-            RefText("Grapsee Notes",p,m,27)
-            RefText("Drawing & Sketch Canvas",p,m,20)
+            RefText("Grapsee Notes",p,m,24,weight=FontWeight.Medium)
+            RefText("Drawing & Sketch Canvas",p,m,18)
         }
         Box(Modifier.width(m.d(1)).height(m.d(51)).background(p.gold.copy(alpha=.75f)))
         Spacer(Modifier.width(m.d(24)))
@@ -1171,12 +1212,12 @@ private fun Modifier.refFace(p:StudioPalette,radius:Dp,line:Dp,selected:Boolean=
                 val chosen=studioMatchesRail(rail,tool)
                 val shape=RoundedCornerShape(m.d(24))
                 Column(Modifier.fillMaxWidth().height(cell).testTag("drawing-toolbar-${rail.tag}").clip(shape)
-                    .then(if(chosen)Modifier.background(Brush.verticalGradient(listOf(p.selectedStart,p.selectedEnd))).border(m.d(1.5f),p.gold,shape)else Modifier)
+                    .then(if(chosen)Modifier.refFace(p,m.d(24),m.d(1.5f),selected=true)else Modifier)
                     .semantics{selected=chosen;contentDescription=rail.label}.clickable(role=Role.Button){onRail(rail)},
                     horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-                    StudioGlyphView(rail.glyph,p.gold,Modifier.size(m.d(36)))
+                    StudioGlyphView(rail.glyph,if(chosen)refSelectedInk else p.gold,Modifier.size(m.d(36)))
                     Spacer(Modifier.height(m.d(2)))
-                    RefText(rail.label,p,m,17,color=if(chosen)Color(0xfff8f0d1)else p.ink,center=true)
+                    RefText(rail.label,p,m,17,color=if(chosen)refSelectedInk else p.ink,center=true)
                 }
             }
             Box(Modifier.fillMaxWidth().height(cell).testTag("drawing-rail-tools").semantics{contentDescription="Complete tools library"}
@@ -1359,18 +1400,37 @@ private fun studioShelfAsset(id:String)=when(id){
 }
 @Composable private fun RefShelfArt(tool:DrawingTool,p:StudioPalette,modifier:Modifier){
     val resource=studioShelfAsset(tool.id)
-    if(resource!=null)Image(painterResource(resource),null,modifier,contentScale=ContentScale.Fit)
+    if(resource!=null)RefArtwork(resource,p,modifier,lightContrast=tool.id in setOf("layer.manage","select.rect","transform.move","color.pick"))
     else StudioGlyphView(studioToolGlyph(tool.id),p.gold,modifier,ornament=true)
+}
+@Composable private fun RefShelfLabel(label:String,p:StudioPalette,m:StudioMeasure){
+    // Measure the actual device font before choosing a one-line label. This
+    // avoids both the old Watercolou/r split and hiding words with ellipses.
+    // Larger system text or unusually long real tool names may wrap naturally.
+    BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){
+        val measurer=rememberTextMeasurer()
+        val density=LocalDensity.current
+        val widthPx=with(density){maxWidth.toPx()}
+        val fitting=remember(label,widthPx,m.width,density.fontScale,measurer){
+            (15 downTo 12).firstOrNull{px->
+                val width=measurer.measure(AnnotatedString(label),style=TextStyle(fontSize=m.font(px),
+                    fontFamily=FontFamily.Serif,platformStyle=PlatformTextStyle(includeFontPadding=false)),
+                    softWrap=false,maxLines=1).size.width
+                width<=widthPx-1f
+            }
+        }
+        RefText(label,p,m,fitting?:12,center=true,maxLines=if(fitting==null)2 else 1)
+    }
 }
 @Composable private fun RefShelf(p:StudioPalette,m:StudioMeasure,title:String,glyph:StudioGlyph,tools:List<DrawingTool>,
     modifier:Modifier,onAll:()->Unit,onTool:(String)->Unit,empty:String){
-    Column(modifier.refFace(p,m.d(17),m.d(1),top=if(p.dark)Color(0xff181f17)else p.raised,
+    Column(modifier.refTactile(p,m,17).refFace(p,m.d(17),m.d(1),top=if(p.dark)Color(0xff181f17)else p.raised,
         bottom=if(p.dark)Color(0xff101711)else p.panel).padding(start=m.d(13),end=m.d(10),top=m.d(9),bottom=m.d(16))){
         Row(Modifier.fillMaxWidth().height(m.d(36)),verticalAlignment=Alignment.CenterVertically){
             StudioGlyphView(glyph,p.gold,Modifier.size(m.d(28)));Spacer(Modifier.width(m.d(10)))
-            RefText(title,p,m,22,Modifier.weight(1f),weight=FontWeight.Medium)
+            RefText(title,p,m,21,Modifier.weight(1f),weight=FontWeight.SemiBold)
             Row(Modifier.fillMaxHeight().clickable(role=Role.Button,onClick=onAll).padding(horizontal=m.d(3)),verticalAlignment=Alignment.CenterVertically){
-                RefText("View All",p,m,16);StudioGlyphView(StudioGlyph.Chevron,p.gold,Modifier.size(m.d(18)))
+                RefText("View All",p,m,15);RefChevron(p,m,18)
             }
         }
         Spacer(Modifier.height(m.d(10)))
@@ -1378,12 +1438,12 @@ private fun studioShelfAsset(id:String)=when(id){
             RefText(empty,p,m,17,muted=true,maxLines=3,center=true)
         }else Row(Modifier.fillMaxWidth().weight(1f),horizontalArrangement=Arrangement.spacedBy(m.d(12))){
             tools.forEach{tool->
-                Column(Modifier.weight(1f).fillMaxHeight().refFace(p,m.d(15),m.d(1),top=if(p.dark)Color(0xff23291d)else p.raised,
+                Column(Modifier.weight(1f).fillMaxHeight().refTactile(p,m,15).refFace(p,m.d(15),m.d(1),top=if(p.dark)Color(0xff23291d)else p.raised,
                     bottom=if(p.dark)Color(0xff131911)else p.panel).testTag("drawing-shelf-${tool.id}")
                     .semantics{contentDescription=tool.name}.clickable(role=Role.Button){onTool(tool.id)}
-                    .padding(horizontal=m.d(3),vertical=m.d(6)),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+                    .padding(horizontal=m.d(1),vertical=m.d(6)),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                     RefShelfArt(tool,p,Modifier.weight(1f).fillMaxWidth().padding(horizontal=m.d(10),vertical=m.d(3)))
-                    RefText(studioShelfLabel(tool),p,m,15,center=true,maxLines=2)
+                    RefShelfLabel(studioShelfLabel(tool),p,m)
                 }
             }
         }
@@ -1397,7 +1457,7 @@ private fun studioShelfAsset(id:String)=when(id){
         "selection"->"Select, lasso, magic, mask"
         else->cat.description
     }
-    Row(modifier.height(height).refFace(p,m.d(13),m.d(1),top=if(p.dark)Color(0xff25291f)else p.raised,
+    Row(modifier.height(height).refTactile(p,m,13).refFace(p,m.d(13),m.d(1),top=if(p.dark)Color(0xff25291f)else p.raised,
         bottom=if(p.dark)Color(0xff181e16)else p.panel).testTag("drawing-category-${cat.id}")
         .clickable(role=Role.Button,onClick=onClick).padding(start=m.d(19),end=m.d(14)),verticalAlignment=Alignment.CenterVertically){
         Box(Modifier.width(m.d(81)).fillMaxHeight(),contentAlignment=Alignment.Center){
@@ -1405,11 +1465,11 @@ private fun studioShelfAsset(id:String)=when(id){
         }
         Spacer(Modifier.width(m.d(12)))
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.Center){
-            RefText(cat.name,p,m,if(cat.name.length>22)23 else 24,weight=FontWeight.Medium)
+            RefText(cat.name,p,m,if(cat.name.length>22)22 else 23,weight=FontWeight.SemiBold)
             Spacer(Modifier.height(m.d(4)))
             RefText(summary,p,m,if(summary.length>35)15 else 16,serif=false)
         }
-        StudioGlyphView(StudioGlyph.Chevron,p.gold,Modifier.size(m.d(22)))
+        RefChevron(p,m,22)
     }
 }
 @Composable private fun RefLibraryFooter(p:StudioPalette,m:StudioMeasure,onCanvas:()->Unit,onFilter:(StudioFilter)->Unit,
@@ -1432,8 +1492,8 @@ private fun studioShelfAsset(id:String)=when(id){
                 .padding(horizontal=m.d(7)),contentAlignment=Alignment.Center){
                 Column(Modifier.fillMaxWidth().height(m.d(85)).then(if(i==1)Modifier.refFace(p,m.d(20),m.d(1),true)else Modifier),
                     horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-                    StudioGlyphView(a.glyph,p.gold,Modifier.size(m.d(38)))
-                    Spacer(Modifier.height(m.d(6)));RefText(a.label,p,m,20,center=true)
+                    StudioGlyphView(a.glyph,if(i==1)refSelectedInk else p.gold,Modifier.size(m.d(38)))
+                    Spacer(Modifier.height(m.d(6)));RefText(a.label,p,m,19,center=true,color=if(i==1)refSelectedInk else p.ink)
                 }
             }
         }
@@ -1454,18 +1514,18 @@ private fun studioShelfAsset(id:String)=when(id){
         }else Box(Modifier.fillMaxSize().testTag("drawing-library").background(Brush.verticalGradient(
             if(p.dark)listOf(Color(0xff101711),Color(0xff0b120d))else listOf(p.background,p.lower)))){
             if(p.dark)RefLibraryGrain(Modifier.matchParentSize())
-            Image(painterResource(R.drawable.drawing_branches_top),null,Modifier.align(Alignment.TopCenter).offset(x=m.d(106),y=-m.safeTop)
-                .width(m.d(225)).height(m.d(85)),contentScale=ContentScale.Fit)
-            Image(painterResource(R.drawable.drawing_branches_left),null,Modifier.align(Alignment.BottomStart).offset(y=-m.d(83)).size(m.d(185),m.d(205)),contentScale=ContentScale.Fit)
-            Image(painterResource(R.drawable.drawing_branches_right),null,Modifier.align(Alignment.BottomEnd).offset(y=-m.d(83)).size(m.d(145),m.d(183)),contentScale=ContentScale.Fit)
+            RefArtwork(R.drawable.drawing_branches_top,p,Modifier.align(Alignment.TopCenter).offset(x=m.d(106),y=-m.safeTop)
+                .width(m.d(225)).height(m.d(85)))
+            RefArtwork(R.drawable.drawing_branches_left,p,Modifier.align(Alignment.BottomStart).offset(y=-m.d(83)).size(m.d(185),m.d(205)))
+            RefArtwork(R.drawable.drawing_branches_right,p,Modifier.align(Alignment.BottomEnd).offset(y=-m.d(83)).size(m.d(145),m.d(183)))
             Column(Modifier.fillMaxSize()){
                 Row(Modifier.fillMaxWidth().height(m.d(88)-m.headerCut).padding(start=m.d(15),end=m.d(15)),verticalAlignment=Alignment.CenterVertically){
                     RefAction(p,m,StudioGlyph.Back,"Back","drawing-back",80,55,onBack)
-                    Image(painterResource(R.drawable.drawing_brand_leaf),null,Modifier.width(m.d(64)).height(m.d(68)),contentScale=ContentScale.Fit)
+                    RefArtwork(R.drawable.drawing_brand_leaf,p,Modifier.width(m.d(64)).height(m.d(68)))
                     Spacer(Modifier.width(m.d(10)))
                     Column(Modifier.weight(1f)){
-                        RefText("Grapsee Drawing Studio",p,m,35,weight=FontWeight.Medium)
-                        RefText("Complete Tools Library",p,m,24,muted=true)
+                        RefText("Grapsee Drawing Studio",p,m,32,weight=FontWeight.SemiBold)
+                        RefText("Complete Tools Library",p,m,20,muted=true)
                     }
                     RefAction(p,m,StudioGlyph.Star,"Favourite tools","drawing-library-favourites",76,55,{onQuery("");onFilter(StudioFilter.Favourites)},selected=filter==StudioFilter.Favourites)
                     RefAction(p,m,StudioGlyph.Fit,"Full canvas","drawing-library-focus",72,55,onFullscreen)
@@ -1514,7 +1574,7 @@ private fun studioShelfAsset(id:String)=when(id){
                             }
                             Row(Modifier.fillMaxWidth().height(m.d(64)).padding(horizontal=m.d(24)),verticalAlignment=Alignment.CenterVertically){
                                 StudioGlyphView(StudioGlyph.Grid,p.gold,Modifier.size(m.d(27)));Spacer(Modifier.width(m.d(12)))
-                                RefText("Tool Categories",p,m,27,weight=FontWeight.Medium)
+                                RefText("Tool Categories",p,m,26,weight=FontWeight.SemiBold)
                             }
                             Column(Modifier.fillMaxWidth().padding(horizontal=m.d(25)),verticalArrangement=Arrangement.spacedBy(m.d(8))){
                                 DrawingCatalog.categories.chunked(2).forEach{pair->

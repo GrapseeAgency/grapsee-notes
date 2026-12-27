@@ -100,7 +100,7 @@ private struct StudioReferencePlate:ViewModifier {
             case .chip:return [Color(red:24.0/255,green:30.0/255,blue:22.0/255),Color(red:13.0/255,green:20.0/255,blue:15.0/255)]
             }
         }()
-        let border=selected ? palette.glyph:palette.outline.opacity(kind == .shell ? 1:0.72)
+        let border=selected ? palette.selectedInk:palette.outline.opacity(kind == .shell ? 1:0.72)
         content.background{
             RoundedRectangle(cornerRadius:radius).fill(LinearGradient(colors:colours,startPoint:.topLeading,endPoint:.bottomTrailing))
         }.overlay(RoundedRectangle(cornerRadius:radius).strokeBorder(border,lineWidth:selected ? max(line,0.95):line))
@@ -353,12 +353,12 @@ struct DrawingStudioView: View {
     // anchored to its original chrome, while the actual document viewport uses
     // all remaining portrait height. Standard rail shows all fifteen controls;
     // accessibility or unusually short geometry has real scrolling, not overlap.
-    private func glyph(_ index:Int,_ side:CGFloat)->some View{
-        StudioReferenceGlyph(index:index,tint:p.dark ? .white:p.glyph).frame(width:side,height:side)
+    private func glyph(_ index:Int,_ side:CGFloat,selected:Bool=false)->some View{
+        StudioReferenceGlyph(index:index,tint:(p.dark || selected) ? .white:p.glyph).frame(width:side,height:side)
     }
     private func referenceButton(_ index:Int,label:String,id:String,u:CGFloat,visualWidth:CGFloat=58,visualHeight:CGFloat=58,slot:CGFloat=72,selected:Bool=false,disabled:Bool=false,large:Bool=false,action:@escaping()->Void)->some View{
         Button(action:action){
-            glyph(index,32*u)
+            glyph(index,32*u,selected:selected)
                 .frame(width:visualWidth*u,height:visualHeight*u)
                 .modifier(StudioReferencePlate(palette:p,kind:.chip,selected:selected,radius:visualHeight*u/2,line:max(0.55,1.45*u),glow:selected))
                 .frame(width:large ? max(44,slot*u):slot*u,height:max(44,visualHeight*u)).contentShape(Rectangle())
@@ -396,7 +396,7 @@ struct DrawingStudioView: View {
             StudioIllustration(index:21).frame(width:62*u,height:65*u)
             VStack(alignment:.leading,spacing:2*u){
                 Text("Grapsee Notes").font(.system(size:large ? max(14,28*u):28*u,weight:.semibold,design:.serif)).lineLimit(1).minimumScaleFactor(0.82)
-                Text("Drawing & Sketch Canvas").font(.system(size:large ? max(11,20*u):20*u,design:.serif)).lineLimit(1).minimumScaleFactor(0.86)
+                Text("Drawing & Sketch Canvas").font(.system(size:large ? max(11,19.5*u):19.5*u,design:.serif)).lineLimit(1).allowsTightening(true).minimumScaleFactor(0.70).layoutPriority(1)
             }.frame(maxWidth:.infinity,alignment:.leading)
         }.accessibilityElement(children:.combine)
     }
@@ -439,7 +439,7 @@ struct DrawingStudioView: View {
     }
     private func titleIcon(_ glyphID:Int,label:String,id:String,u:CGFloat,large:Bool,selected:Bool=false,action:@escaping()->Void)->some View{
         Button(action:action){
-            glyph(glyphID,30*u)
+            glyph(glyphID,30*u,selected:selected)
                 .frame(width:large ? 47:68*u,height:max(44,51*u))
                 .background(selected ? p.selected.opacity(0.68):.clear,in:RoundedRectangle(cornerRadius:10*u))
                 .contentShape(Rectangle())
@@ -476,16 +476,16 @@ struct DrawingStudioView: View {
     }
     private func zoomMenu(_ u:CGFloat)->some View{
         Menu{
-            ForEach([0.25,0.5,0.75,1.0,1.28,1.5,2,3,4],id:.self){factor in Button("(Int((factor*100).rounded()))%"){zoom=factor}}
+            ForEach([0.25,0.5,0.75,1.0,1.28,1.5,2,3,4],id:.self){factor in Button("\(Int((factor*100).rounded()))%"){zoom=factor}}
             Button("Fit canvas"){zoom=1;pan=false}
             Button(pan ? "Return to drawing":"Pan canvas"){pan.toggle()}
             Button(focusCanvas ? "Show controls":"Focus canvas"){focusCanvas.toggle()}
         }label:{
-            HStack(spacing:8*u){glyph(3,29*u);Text("(Int((zoom*100).rounded()))%").font(.system(size:max(9,20*u),weight:.medium));glyph(15,16*u)}
+            HStack(spacing:8*u){glyph(3,29*u,selected:pan);Text("\(Int((zoom*100).rounded()))%").font(.system(size:max(9,20*u),weight:.medium)).foregroundStyle(pan ? p.selectedInk:p.ink);glyph(15,16*u,selected:pan)}
                 .lineLimit(1).minimumScaleFactor(0.85).padding(.horizontal,13*u)
                 .frame(height:54*u).modifier(StudioReferencePlate(palette:p,kind:.chip,selected:pan,radius:28*u,line:max(0.55,1.4*u)))
                 .frame(minHeight:44).contentShape(Rectangle())
-        }.accessibilityIdentifier("drawing-zoom").accessibilityLabel("Zoom (Int((zoom*100).rounded())) percent")
+        }.accessibilityIdentifier("drawing-zoom").accessibilityLabel("Zoom \(Int((zoom*100).rounded())) percent")
     }
     private func rail(_ u:CGFloat,dense:Bool)->some View{
         GeometryReader{g in
@@ -508,7 +508,7 @@ struct DrawingStudioView: View {
                 let item=entry.element
                 Button{railAction(item)}label:{
                     VStack(spacing:3*u){
-                        StudioIllustration(index:22+entry.offset).frame(width:large ? max(17,37*u):37*u,height:large ? max(17,37*u):37*u).colorMultiply(p.dark ? .white:p.glyph)
+                        StudioIllustration(index:22+entry.offset).frame(width:large ? max(17,37*u):37*u,height:large ? max(17,37*u):37*u).colorMultiply((p.dark || selectedRail==item.id) ? .white:p.glyph)
                         Text(item.title).font(.system(size:large ? max(10,18*u):max(7.6,18*u),design:.serif))
                             .foregroundStyle(selectedRail==item.id ? p.selectedInk:p.ink).lineLimit(1).minimumScaleFactor(0.78)
                     }.frame(maxWidth:.infinity,minHeight:row,maxHeight:row).contentShape(Rectangle())
@@ -532,9 +532,9 @@ struct DrawingStudioView: View {
                 HStack(spacing:18*u){
                     brushPreview(u).frame(width:161*u)
                     brushSeparator(u)
-                    brushSlider("Size",value:engine.brush.size,range:0.5...512,valueLabel:"(Int(engine.brush.size.rounded())) px",id:"drawing-brush-size",u:u,logarithmic:true){engine.setBrush(size:$0)}.frame(width:124*u)
-                    brushSlider("Opacity",value:engine.brush.opacity,range:0...1,valueLabel:"(Int((engine.brush.opacity*100).rounded()))%",id:"drawing-brush-opacity",u:u){engine.setBrush(opacity:$0)}.frame(width:132*u)
-                    brushSlider("Smoothing",value:engine.brush.smoothing,range:0...1,valueLabel:"(Int((engine.brush.smoothing*100).rounded()))%",id:"drawing-brush-smoothing",u:u){engine.setBrush(smoothing:$0)}.frame(width:123*u)
+                    brushSlider("Size",value:engine.brush.size,range:0.5...512,valueLabel:"\(Int(engine.brush.size.rounded())) px",id:"drawing-brush-size",u:u,logarithmic:true){engine.setBrush(size:$0)}.frame(width:124*u)
+                    brushSlider("Opacity",value:engine.brush.opacity,range:0...1,valueLabel:"\(Int((engine.brush.opacity*100).rounded()))%",id:"drawing-brush-opacity",u:u){engine.setBrush(opacity:$0)}.frame(width:132*u)
+                    brushSlider("Smoothing",value:engine.brush.smoothing,range:0...1,valueLabel:"\(Int((engine.brush.smoothing*100).rounded()))%",id:"drawing-brush-smoothing",u:u){engine.setBrush(smoothing:$0)}.frame(width:123*u)
                     brushSeparator(u)
                     colourButton(u)
                     referenceButton(11,label:"Save current brush preset",id:"drawing-add-preset",u:u,visualWidth:53,visualHeight:53,slot:54){nameInput="";panel = .presets}
@@ -544,9 +544,9 @@ struct DrawingStudioView: View {
                 VStack(spacing:8){
                     HStack{brushPreview(u).frame(width:max(62,161*u));Spacer();colourButton(u);referenceButton(11,label:"Save current brush preset",id:"drawing-add-preset",u:u,large:true){nameInput="";panel = .presets};referenceButton(12,label:"Colour pick",id:"drawing-colour-pick",u:u,large:true,selected:engine.toolId=="color.pick"){activate("color.pick")}}
                     HStack(spacing:8){
-                        brushSlider("Size",value:engine.brush.size,range:0.5...512,valueLabel:"(Int(engine.brush.size.rounded())) px",id:"drawing-brush-size",u:u,logarithmic:true){engine.setBrush(size:$0)}
-                        brushSlider("Opacity",value:engine.brush.opacity,range:0...1,valueLabel:"(Int((engine.brush.opacity*100).rounded()))%",id:"drawing-brush-opacity",u:u){engine.setBrush(opacity:$0)}
-                        brushSlider("Smoothing",value:engine.brush.smoothing,range:0...1,valueLabel:"(Int((engine.brush.smoothing*100).rounded()))%",id:"drawing-brush-smoothing",u:u){engine.setBrush(smoothing:$0)}
+                        brushSlider("Size",value:engine.brush.size,range:0.5...512,valueLabel:"\(Int(engine.brush.size.rounded())) px",id:"drawing-brush-size",u:u,logarithmic:true){engine.setBrush(size:$0)}
+                        brushSlider("Opacity",value:engine.brush.opacity,range:0...1,valueLabel:"\(Int((engine.brush.opacity*100).rounded()))%",id:"drawing-brush-opacity",u:u){engine.setBrush(opacity:$0)}
+                        brushSlider("Smoothing",value:engine.brush.smoothing,range:0...1,valueLabel:"\(Int((engine.brush.smoothing*100).rounded()))%",id:"drawing-brush-smoothing",u:u){engine.setBrush(smoothing:$0)}
                     }
                 }
             }
@@ -599,7 +599,7 @@ struct DrawingStudioView: View {
             ForEach(Array(DrawingCatalog.families.enumerated()),id:.element){entry in
                 let item=entry.element
                 Button{family=item;panel = .brushes}label:{
-                    HStack(spacing:6*u){if item=="Essential"{glyph(13,30*u)}
+                    HStack(spacing:6*u){if item=="Essential"{glyph(13,30*u,selected:family==item)}
                         Text(item).font(.system(size:max(8,19*u),weight:family==item ? .semibold:.regular,design:.serif)).lineLimit(1).minimumScaleFactor(0.72)
                     }.frame(width:widths[min(entry.offset,widths.count-1)]*u,height:54*u)
                         .foregroundStyle(family==item ? p.selectedInk:p.ink)
@@ -712,7 +712,7 @@ struct DrawingStudioView: View {
             ForEach(Array(StudioFilter.allCases.enumerated()),id:.element.rawValue){entry in
                 let option=entry.element
                 Button{filter=option;query="";librarySearchFocused=false}label:{
-                    HStack(spacing:9*u){glyph(22+entry.offset,30*u);Text(option.name).font(.system(size:max(8.6,20*u),design:.serif)).lineLimit(1).minimumScaleFactor(0.82)}
+                    HStack(spacing:9*u){glyph(22+entry.offset,30*u,selected:filter==option);Text(option.name).font(.system(size:max(8.6,20*u),design:.serif)).lineLimit(1).minimumScaleFactor(0.82)}
                         .frame(width:widths[entry.offset]*u,height:54*u)
                         .foregroundStyle(filter==option ? p.selectedInk:p.ink)
                         .modifier(StudioReferencePlate(palette:p,kind:.chip,selected:filter==option,radius:29*u,line:max(0.55,1.35*u),glow:filter==option))
@@ -772,7 +772,9 @@ struct DrawingStudioView: View {
                             Button{activate(tool.id)}label:{
                                 VStack(spacing:5*u){
                                     shelfImage(tool,u)
-                                    Text(shelfLabel(tool)).font(.system(size:max(7.2,14.5*u),design:.serif)).lineLimit(1).minimumScaleFactor(0.7)
+                                    Text(shelfLabel(tool)).font(.system(size:max(7.2,(tool.id=="paint.watercolour" || tool.id=="pencil.sketch" ? 13.5:14.5)*u),design:.serif))
+                                        .lineLimit(1).allowsTightening(true).minimumScaleFactor(0.62).padding(.horizontal,3*u)
+                                        .frame(maxWidth:.infinity)
                                 }.frame(width:cardWidth*u,height:95*u)
                                     .modifier(StudioReferencePlate(palette:p,kind:.card,selected:false,radius:16*u,line:max(0.5,1.1*u)))
                                     .contentShape(Rectangle())
@@ -811,9 +813,9 @@ struct DrawingStudioView: View {
                     Text(category.name).font(.system(size:dense ? max(10,25*u):max(14,25*u),weight:.semibold,design:.serif))
                         .lineLimit(dense ? 1:2).minimumScaleFactor(dense ? 0.72:0.9)
                     Text(category.description).font(.system(size:dense ? max(7.2,16.5*u):max(11,16.5*u)))
-                        .foregroundStyle(p.secondary).lineLimit(dense ? 1:3).minimumScaleFactor(dense ? 0.70:0.88)
+                        .foregroundStyle(p.dark ? p.ink.opacity(0.92):p.secondary).lineLimit(dense ? 1:3).minimumScaleFactor(dense ? 0.70:0.88)
                 }.frame(maxWidth:.infinity,alignment:.leading)
-                glyph(30,18*u)
+                glyph(30,26*u).frame(width:18*u,height:26*u)
             }.padding(.leading,15*u).padding(.trailing,13*u)
                 .frame(maxWidth:.infinity,minHeight:dense ? max(31,75*u):52,maxHeight:dense ? max(31,75*u):nil)
                 .modifier(StudioReferencePlate(palette:p,kind:.card,selected:false,radius:13*u,line:max(0.5,1.1*u)))
@@ -826,7 +828,7 @@ struct DrawingStudioView: View {
                 let tab=entry.element
                 Button{librarySearchFocused=false;switch tab{case .canvas:library=false;case .tools:filter = .all;query="";case .brushes:panel = .brushes;case .layers:panel = .layers;case .colour:openColour();case .settings:panel = .settings}}label:{
                     VStack(spacing:6*u){
-                        glyph(31+entry.offset,39*u)
+                        glyph(31+entry.offset,39*u,selected:tab == .tools)
                         Text(tab.name).font(.system(size:dense ? max(9,20*u):max(12,20*u),design:.serif)).foregroundStyle(tab == .tools ? p.selectedInk:p.ink).lineLimit(1).minimumScaleFactor(0.75)
                     }.frame(maxWidth:.infinity,minHeight:max(44,84*u))
                         .background{
