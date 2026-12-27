@@ -1,0 +1,215 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+private enum InputWorkspaceTab:String,CaseIterable,Identifiable{
+    case stylus,gestures,canvas,palm,advanced
+    var id:String{rawValue}
+    var title:String{switch self{case .stylus:return "Stylus & Pen";case .gestures:return "Gestures";case .canvas:return "Canvas Interaction";case .palm:return "Palm Rejection";case .advanced:return "Advanced"}}
+    var subtitle:String{switch self{case .stylus:return "Pressure, tilt, calibration";case .gestures:return "Touch and pen shortcuts";case .canvas:return "Pan, zoom, rotate, navigate";case .palm:return "Avoid unintended touches";case .advanced:return "Application input settings"}}
+    var icon:String{switch self{case .stylus:return "pencil.tip";case .gestures:return "hand.tap";case .canvas:return "arrow.up.and.down.and.arrow.left.and.right";case .palm:return "hand.raised";case .advanced:return "slider.horizontal.3"}}
+}
+private struct StylusReceipt:Equatable{
+    let pencil:Bool,pressure:Double?,tilt:Double?,x:Double,y:Double
+}
+
+/// Real app-level settings. Public iOS touch events can report Pencil force and
+/// altitude when observed, but not an arbitrary hardware brand/battery or OS
+/// calibration. The inspector deliberately never invents those states.
+@MainActor
+struct AdvancedStylusWorkspace:View{
+    @Binding var engine:DrawingEngine
+    @Environment(\.advancedLayoutVisibility) private var layout
+    let metrics:AdvancedMetrics
+    @State private var tab:InputWorkspaceTab = .stylus
+    @State private var sample:StylusReceipt?
+    @State private var lastCalibration:StylusReceipt?
+    @State private var calibrating=false
+    @State private var message=""
+    @State private var showCurve=true
+    private var settings:AdvancedInputSettings{engine.document.advancedInputSettings ?? AdvancedInputSettings()}
+    var body:some View{
+        ZStack{
+            VStack(spacing:metrics.gap){
+                hero
+                HStack(alignment:.top,spacing:metrics.gap){
+                    if layout.left{navigation.frame(width:metrics.x(252))}
+                    ScrollView(.vertical,showsIndicators:true){VStack(spacing:metrics.gap){
+                        profile
+                        if tab == .stylus || tab == .advanced{HStack(alignment:.top,spacing:metrics.gap){pressurePanel;if layout.right{tiltPanel}}}
+                        if tab == .stylus || tab == .gestures || tab == .palm || tab == .canvas{HStack(alignment:.top,spacing:metrics.gap){palmPanel;if layout.right{gesturePanel}}}
+                        if layout.bottom && (tab == .stylus || tab == .advanced){calibrationPanel}
+                        if tab == .canvas{canvasPanel}
+                    }.padding(.bottom,6)}
+                }.frame(maxHeight:.infinity)
+            }
+            if !message.isEmpty{VStack{Spacer();Text(message).font(.caption).padding(10).modifier(ModernStudioPlate(radius:10)).padding(8).accessibilityIdentifier("advanced-stylus-feedback")}.allowsHitTesting(false)}
+        }
+    }
+    private var hero:some View{
+        HStack(spacing:metrics.gap){
+            Image(systemName:"pencil.tip").font(.system(size:metrics.font(42,floor:22))).foregroundStyle(ModernStudioTheme.highlight).frame(width:max(51,metrics.x(80)),height:max(48,metrics.x(72))).modifier(ModernStudioPlate(radius:14))
+            VStack(alignment:.leading,spacing:4){Text("Stylus & Gesture Settings").font(.system(size:metrics.font(35,floor:23),weight:.semibold,design:.serif)).lineLimit(1);Text("Fine-tune your pen, gestures and drawing experience").font(.system(size:metrics.font(19,floor:12))).foregroundStyle(ModernStudioTheme.secondary).lineLimit(2)}
+            Spacer(minLength:0)
+            Image("advanced_modern_stylus_night").resizable().scaledToFill().frame(width:metrics.x(580),height:max(67,metrics.x(105))).clipped().accessibilityHidden(true).allowsHitTesting(false)
+        }.padding(7).modifier(ModernStudioPlate(radius:14))
+    }
+    private var navigation:some View{
+        ModernStudioPanel(metrics:metrics,id:"advanced-stylus-navigation",padding:10){
+            VStack(spacing:6){ForEach(InputWorkspaceTab.allCases){section in
+                Button{tab=section}label:{HStack(spacing:7){Image(systemName:section.icon).font(.system(size:metrics.font(28,floor:16))).foregroundStyle(ModernStudioTheme.highlight);VStack(alignment:.leading,spacing:3){Text(section.title).font(.system(size:metrics.font(19,floor:12),weight:.semibold));Text(section.subtitle).font(.system(size:metrics.font(14,floor:10))).foregroundStyle(ModernStudioTheme.secondary).lineLimit(2)};Spacer(minLength:1)}.padding(7).frame(minHeight:metrics.hit(64)).background{if tab==section{Color.clear.modifier(ModernStudioPlate(selected:true,radius:12))}}.contentShape(Rectangle())}.accessibilityIdentifier("advanced-stylus-tab-"+section.rawValue)
+            };Spacer(minLength:5);Image("advanced_modern_stylus_lantern").resizable().scaledToFit().frame(maxHeight:metrics.x(197)).accessibilityHidden(true).allowsHitTesting(false)}
+        }
+    }
+    private var profile:some View{
+        ModernStudioSection(title:"Stylus Profile",subtitle:"Application input profile · offline",icon:"pencil.tip",metrics:metrics){
+            HStack(alignment:.center,spacing:metrics.gap){
+                VStack(alignment:.leading,spacing:6){
+                    Label("Grapsee custom input settings",systemImage:"slider.horizontal.3").font(.headline)
+                    if let sample{
+                        Label(sample.pencil ? "Apple Pencil input observed":"Touch input observed",systemImage:sample.pencil ? "applepencil":"hand.tap").font(.caption).foregroundStyle(ModernStudioTheme.highlight).accessibilityIdentifier("advanced-stylus-input-observed")
+                        Text("Pressure: "+(sample.pressure.map{String(format:"%.0f%%",$0*100)} ?? "Unavailable")+" · Tilt: "+(sample.tilt.map{String(format:"%.0f°",$0*90)} ?? "Unavailable")).font(.caption).foregroundStyle(ModernStudioTheme.secondary)
+                    }else{Text("No input sample yet. Draw on the test pad to inspect actual touch or Pencil events.").font(.caption).foregroundStyle(ModernStudioTheme.secondary)}
+                    Text("Accessory connection, charge and hardware calibration are managed by iOS.").font(.caption2).foregroundStyle(ModernStudioTheme.secondary)
+                }.frame(maxWidth:.infinity,alignment:.leading)
+                Image("advanced_modern_stylus_pen").resizable().scaledToFill().frame(width:metrics.x(410),height:max(70,metrics.x(128))).clipped().accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }
+    }
+    private var pressurePanel:some View{
+        ModernStudioSection(title:"Pressure Sensitivity",subtitle:"Control pressure response for actual strokes",icon:"waveform.path",metrics:metrics){
+            HStack(alignment:.top,spacing:metrics.gap){
+                PressureCurveGraph(points:settings.pressureCurve,onChange:{points in update{$0.pressureCurve=points}}).frame(height:max(94,metrics.x(145))).modifier(ModernStudioPlate(radius:9)).accessibilityIdentifier("advanced-stylus-pressure-curve")
+                VStack(spacing:6){
+                    ModernStudioMenu(title:"Response",values:["Linear","Soft","Firm","Custom"],selection:curveName,label:{$0},metrics:metrics,id:"advanced-stylus-curve-mode"){name in
+                        switch name{case "Linear":update{$0.pressureCurve=[0,1.0/3,2.0/3,1]};case "Soft":update{$0.pressureCurve=[0,0.5,0.85,1]};case "Firm":update{$0.pressureCurve=[0,0.15,0.48,1]};default:showCurve=true}
+                    }
+                    ModernStudioValue(title:"Sensitivity",value:binding(\.pressureSensitivity),range:0.25...2,step:0.01,metrics:metrics,id:"advanced-stylus-pressure-sensitivity",scale:100)
+                    ModernStudioValue(title:"Minimum pressure",value:binding(\.minimumPressure),range:0...1,step:0.01,metrics:metrics,id:"advanced-stylus-min-pressure",scale:100)
+                }.frame(maxWidth:.infinity)
+            }
+            if showCurve{
+                HStack(spacing:5){ForEach([1,2],id:\.self){index in
+                    ModernStudioValue(title:"Point \(index)",value:curveBinding(index),range:0...1,step:0.01,metrics:metrics,id:"advanced-stylus-curve-point-\(index)",scale:100)
+                }}
+            }
+        }
+    }
+    private var curveName:String{let p=settings.pressureCurve;guard p.count==4 else{return "Custom"};if abs(p[1]-1.0/3)<0.01 && abs(p[2]-2.0/3)<0.01{return "Linear"};if p==[0,0.5,0.85,1]{return "Soft"};if p==[0,0.15,0.48,1]{return "Firm"};return "Custom"}
+    private func curveBinding(_ index:Int)->Binding<Double>{Binding(get:{settings.pressureCurve.indices.contains(index) ? settings.pressureCurve[index]:Double(index)/3},set:{value in update{next in guard next.pressureCurve.count==4 else{return};next.pressureCurve[index]=min(next.pressureCurve[index+1],max(next.pressureCurve[index-1],value))}})}
+    private var tiltPanel:some View{
+        ModernStudioSection(title:"Tilt & Angle",subtitle:"Real altitude mapping when supported by the input",icon:"angle",metrics:metrics){
+            ModernStudioToggle(title:"Enable stylus tilt",value:Binding(get:{settings.tiltEnabled != false},set:{value in update{$0.tiltEnabled=value}}),id:"advanced-stylus-tilt-enabled")
+            HStack(spacing:metrics.gap){
+                TiltAngleDiagram(tilt:sample?.tilt,range:settings.tiltRange).frame(height:max(93,metrics.x(142))).modifier(ModernStudioPlate(radius:9))
+                VStack(spacing:8){ModernStudioValue(title:"Tilt sensitivity",value:binding(\.tiltSensitivity),range:0.25...2,step:0.01,metrics:metrics,id:"advanced-stylus-tilt-sensitivity",scale:100);ModernStudioValue(title:"Tilt range",value:binding(\.tiltRange),range:0.1...1,step:0.01,metrics:metrics,id:"advanced-stylus-tilt-range",scale:90,suffix:"°")}
+            }
+        }
+    }
+    private var palmPanel:some View{
+        ModernStudioSection(title:"Palm Rejection",subtitle:"Avoid unintended touches during drawing",icon:"hand.raised",metrics:metrics){
+            HStack(spacing:metrics.gap){
+                StylusSamplePad(calibrating:false,onSample:{sample=$0}).frame(height:max(86,metrics.x(125))).modifier(ModernStudioPlate(radius:10)).accessibilityIdentifier("advanced-stylus-test-pad")
+                VStack(alignment:.leading,spacing:6){ModernStudioToggle(title:"Enable palm rejection",value:binding(\.palmRejection),id:"advanced-stylus-palm-rejection");ModernStudioToggle(title:"Allow finger drawing",value:binding(\.fingerDrawing),id:"advanced-stylus-finger-drawing");ModernStudioToggle(title:"Allow two-finger pan",value:binding(\.twoFingerPan),id:"advanced-stylus-two-finger-pan")}
+            }
+            Text("Use iOS Pencil/touch filtering; hardware palm classification remains managed by the operating system.").font(.caption2).foregroundStyle(ModernStudioTheme.secondary)
+        }
+    }
+    private var gesturePanel:some View{
+        ModernStudioSection(title:"Gesture Mappings",subtitle:"Real touch and pen shortcuts",icon:"hand.tap",metrics:metrics){
+            ModernStudioToggle(title:"Two-finger pan",value:binding(\.twoFingerPan),id:"advanced-gesture-pan")
+            ModernStudioToggle(title:"Pinch to zoom",value:binding(\.pinchZoom),id:"advanced-gesture-pinch")
+            ModernStudioToggle(title:"Rotate canvas (two fingers)",value:binding(\.twoFingerRotate),id:"advanced-gesture-rotate")
+            ModernStudioMenu(title:"Two-finger tap",values:["none","undo","redo","fit"],selection:settings.twoFingerTap,label:{$0.capitalized},metrics:metrics,id:"advanced-gesture-two-tap"){value in update{$0.twoFingerTap=value}}
+            ModernStudioMenu(title:"Three-finger tap",values:["none","undo","redo","fit"],selection:settings.threeFingerTap,label:{$0.capitalized},metrics:metrics,id:"advanced-gesture-three-tap"){value in update{$0.threeFingerTap=value}}
+            ModernStudioMenu(title:"Three-finger swipe",values:["none","undo","redo","switch-tool"],selection:settings.threeFingerSwipe ?? "none",label:{$0.replacingOccurrences(of:"-",with:" ").capitalized},metrics:metrics,id:"advanced-gesture-three-swipe"){value in update{$0.threeFingerSwipe=value}}
+        }
+    }
+    private var canvasPanel:some View{
+        ModernStudioSection(title:"Canvas Interaction",subtitle:"Navigation gestures apply to the actual drawing view",icon:"square.dashed",metrics:metrics){
+            ModernStudioToggle(title:"Pinch zoom",value:binding(\.pinchZoom),id:"advanced-canvas-gesture-zoom")
+            ModernStudioToggle(title:"Two-finger pan",value:binding(\.twoFingerPan),id:"advanced-canvas-gesture-pan")
+            ModernStudioToggle(title:"Rotate with two fingers",value:binding(\.twoFingerRotate),id:"advanced-canvas-gesture-rotate")
+            StylusSamplePad(calibrating:false,onSample:{sample=$0}).frame(height:100).modifier(ModernStudioPlate(radius:10))
+        }
+    }
+    private var calibrationPanel:some View{
+        ModernStudioSection(title:"Stylus Calibration",subtitle:"Calibrate the application's document-coordinate offset; no hardware change",icon:"scope",metrics:metrics){
+            HStack(spacing:metrics.gap){
+                StylusSamplePad(calibrating:true,onSample:{receipt in sample=receipt;lastCalibration=receipt;if calibrating{applyCalibration(receipt)}}).frame(width:max(90,metrics.x(150)),height:max(88,metrics.x(122))).modifier(ModernStudioPlate(radius:12)).accessibilityIdentifier("advanced-stylus-calibration-pad")
+                VStack(spacing:6){ModernStudioButton(title:calibrating ? "Tap the target":"Calibrate Input",icon:"scope",metrics:metrics,selected:calibrating,id:"advanced-stylus-calibrate"){calibrating.toggle()};ModernStudioButton(title:"Reset offset",icon:"arrow.counterclockwise",metrics:metrics,id:"advanced-stylus-calibration-reset"){update{$0.offsetX=0;$0.offsetY=0};lastCalibration=nil;calibrating=false}}
+                VStack(alignment:.leading,spacing:5){
+                    Text("Application offset").font(.headline)
+                    Text(String(format:"X %.2f px · Y %.2f px",settings.offsetX,settings.offsetY)).font(.caption).accessibilityIdentifier("advanced-stylus-calibration-value")
+                    if lastCalibration != nil{Text("Input sample captured").font(.caption2).foregroundStyle(ModernStudioTheme.highlight)}
+                    ModernStudioValue(title:"X offset",value:binding(\.offsetX),range:-64...64,step:0.5,metrics:metrics,id:"advanced-stylus-offset-x",suffix:" px")
+                    ModernStudioValue(title:"Y offset",value:binding(\.offsetY),range:-64...64,step:0.5,metrics:metrics,id:"advanced-stylus-offset-y",suffix:" px")
+                }.frame(maxWidth:.infinity,alignment:.leading)
+            }
+            ModernStudioButton(title:"Reset application input settings",icon:"arrow.counterclockwise",metrics:metrics,id:"advanced-stylus-reset"){if !engine.setAdvancedInputSettings(AdvancedInputSettings()){toast("Settings could not be reset")}else{toast("Application input settings reset")}}
+        }
+    }
+    private func applyCalibration(_ receipt:StylusReceipt){let dx=(0.5-receipt.x)*Double(engine.document.width),dy=(0.5-receipt.y)*Double(engine.document.height);guard abs(dx)<=64,abs(dy)<=64 else{toast("Tap nearer to the calibration target; no offset changed");return};update{$0.offsetX=dx;$0.offsetY=dy};calibrating=false;toast("Application coordinate offset updated")}
+    private func binding<T>(_ path:WritableKeyPath<AdvancedInputSettings,T>)->Binding<T>{Binding(get:{settings[keyPath:path]},set:{value in update{$0[keyPath:path]=value}})}
+    private func update(_ change:(inout AdvancedInputSettings)->Void){var next=settings;change(&next);if !engine.setAdvancedInputSettings(next){toast(engine.lastError ?? "Input setting could not be applied")}}
+    private func toast(_ value:String){message=value;Task{@MainActor in try? await Task.sleep(nanoseconds:2_400_000_000);if message==value{message=""}}}
+}
+
+private struct PressureCurveGraph:View{
+    let points:[Double]
+    let onChange:([Double])->Void
+    @State private var dragging:Int?
+    var body:some View{GeometryReader{g in
+        let valid=points.count==4 ? points:[0,1.0/3,2.0/3,1]
+        Canvas{context,size in
+            let margin:CGFloat=10,w=max(1,size.width-2*margin),h=max(1,size.height-2*margin)
+            var grid=Path();for i in 0...6{let x=margin+w*CGFloat(i)/6,y=margin+h*CGFloat(i)/6;grid.move(to:CGPoint(x:x,y:margin));grid.addLine(to:CGPoint(x:x,y:margin+h));grid.move(to:CGPoint(x:margin,y:y));grid.addLine(to:CGPoint(x:margin+w,y:y))};context.stroke(grid,with:.color(ModernStudioTheme.border.opacity(0.55)),lineWidth:0.5)
+            let nodes=valid.enumerated().map{CGPoint(x:margin+w*CGFloat($0.offset)/3,y:margin+h*CGFloat(1-$0.element))}
+            var curve=Path();curve.move(to:nodes[0]);for point in nodes.dropFirst(){curve.addLine(to:point)};context.stroke(curve,with:.color(ModernStudioTheme.highlight),style:StrokeStyle(lineWidth:2.5,lineCap:.round,lineJoin:.round))
+            for p in nodes{context.fill(Path(ellipseIn:CGRect(x:p.x-4,y:p.y-4,width:8,height:8)),with:.color(ModernStudioTheme.highlight))}
+        }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged{value in
+            let w=max(1,g.size.width-20),h=max(1,g.size.height-20)
+            let index=dragging ?? min(2,max(1,Int(((value.startLocation.x-10)/w*3).rounded())));dragging=index
+            var next=valid;let y=Double(1-(value.location.y-10)/h);next[index]=max(next[index-1],min(next[index+1],y));onChange(next)
+        }.onEnded{_ in dragging=nil})
+    }}
+}
+private struct TiltAngleDiagram:View{
+    let tilt:Double?
+    let range:Double
+    var body:some View{Canvas{context,size in
+        let start=CGPoint(x:size.width*0.18,y:size.height*0.82),radius=min(size.width,size.height)*0.67
+        let angle=CGFloat(min(1,max(0,tilt ?? range)))*CGFloat.pi/2
+        var axes=Path();axes.move(to:CGPoint(x:start.x,y:start.y-radius));axes.addLine(to:start);axes.addLine(to:CGPoint(x:start.x+radius,y:start.y));context.stroke(axes,with:.color(ModernStudioTheme.secondary),lineWidth:0.8)
+        let end=CGPoint(x:start.x+cos(angle)*radius,y:start.y-sin(angle)*radius)
+        var line=Path();line.move(to:start);line.addLine(to:end);context.stroke(line,with:.color(ModernStudioTheme.highlight),lineWidth:2.5)
+        context.fill(Path(ellipseIn:CGRect(x:end.x-4,y:end.y-4,width:8,height:8)),with:.color(ModernStudioTheme.highlight))
+        context.draw(Text(tilt==nil ? "Range preview":String(format:"%.0f°",(tilt ?? 0)*90)).font(.caption2).foregroundStyle(ModernStudioTheme.secondary),at:CGPoint(x:size.width*0.53,y:size.height*0.16))
+    }.accessibilityHidden(true)}
+}
+private struct StylusSamplePad:UIViewRepresentable{
+    let calibrating:Bool
+    let onSample:(StylusReceipt)->Void
+    func makeUIView(context:Context)->Pad{let view=Pad();view.calibrating=calibrating;view.onSample=onSample;return view}
+    func updateUIView(_ view:Pad,context:Context){view.calibrating=calibrating;view.onSample=onSample;view.setNeedsDisplay()}
+    final class Pad:UIView{
+        var calibrating=false
+        var onSample:((StylusReceipt)->Void)?
+        private var trace:[CGPoint]=[]
+        override init(frame:CGRect){super.init(frame:frame);isMultipleTouchEnabled=false;backgroundColor=UIColor(red:0.05,green:0.045,blue:0.08,alpha:1);isAccessibilityElement=true;accessibilityLabel="Real stylus touch test pad"}
+        required init?(coder:NSCoder){nil}
+        override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?){trace=[];capture(touches)}
+        override func touchesMoved(_ touches:Set<UITouch>,with event:UIEvent?){if !calibrating{capture(touches)}}
+        override func touchesEnded(_ touches:Set<UITouch>,with event:UIEvent?){if !calibrating{capture(touches)}}
+        private func capture(_ touches:Set<UITouch>){guard let touch=touches.first,bounds.width>0,bounds.height>0 else{return};let point=touch.location(in:self);let isPencil=touch.type == .pencil
+            let pressure:Double?=isPencil && touch.maximumPossibleForce>0 ? Double(touch.force/touch.maximumPossibleForce):nil
+            let tilt:Double?=isPencil ? Double(touch.altitudeAngle/(.pi/2)):nil
+            trace.append(point);if trace.count>240{trace.removeFirst(trace.count-240)}
+            onSample?(StylusReceipt(pencil:isPencil,pressure:pressure,tilt:tilt,x:Double(min(1,max(0,point.x/bounds.width))),y:Double(min(1,max(0,point.y/bounds.height)))));setNeedsDisplay()
+        }
+        override func draw(_ rect:CGRect){guard let c=UIGraphicsGetCurrentContext()else{return};let color=UIColor(red:0.77,green:0.48,blue:1,alpha:1);c.setStrokeColor(color.cgColor);c.setLineWidth(1)
+            if calibrating{let center=CGPoint(x:bounds.midX,y:bounds.midY);for radius:CGFloat in [5,14,27,39]{c.strokeEllipse(in:CGRect(x:center.x-radius,y:center.y-radius,width:radius*2,height:radius*2))};c.move(to:CGPoint(x:center.x-46,y:center.y));c.addLine(to:CGPoint(x:center.x+46,y:center.y));c.move(to:CGPoint(x:center.x,y:center.y-46));c.addLine(to:CGPoint(x:center.x,y:center.y+46));c.strokePath()}
+            if let first=trace.first{c.setLineWidth(3);c.setLineCap(.round);c.move(to:first);for p in trace.dropFirst(){c.addLine(to:p)};c.strokePath();if trace.count==1{c.setFillColor(color.cgColor);c.fillEllipse(in:CGRect(x:first.x-3,y:first.y-3,width:6,height:6))}}
+        }
+    }
+}

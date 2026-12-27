@@ -1,0 +1,17 @@
+{
+  "engine": {
+    "artifact": "cz.adaptech.tesseract4android:tesseract4android:4.9.0",
+    "project": "https://github.com/adaptech-cz/Tesseract4Android",
+    "revision": "15c534717b1cb58261b58d4e4c1200c7f81f668c",
+    "repository": "https://jitpack.io",
+    "aarSha256": "bce5d6413a1a5ae3d7240033fbbc851ba3217d0a08d9769400e17a077f42cb2a",
+    "license": "Apache-2.0"
+  },
+  "models": {
+    "repository": "https://github.com/tesseract-ocr/tessdata_fast",
+    "revision": "87416418657359cb625c412a48b6e1d6d41c29bd",
+    "license": "Apache-2.0",
+    "eng": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+    "ben": "31163084c279aaebd376216f0c3d5c17ad4b5fee8db49dae79c20000b5de5964"
+  }
+}

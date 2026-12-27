@@ -10,17 +10,31 @@ import UniformTypeIdentifiers
 struct AdvancedDrawingWorkspace: View {
     // Only reference pages with completed native components are exposed.
     // Later supplied pages are added in source milestones, never fake screens.
-    nonisolated static let availablePages:[AdvancedDrawingPage]=[.brushLibrary,.brushEditor,.colourStudio,.layers,.selection,.shapes,.vectorPaths,.transform,.guides,.canvasPaper,.typography]
+    nonisolated static let availablePages:[AdvancedDrawingPage]=[.brushLibrary,.brushEditor,.colourStudio,.layers,.selection,.shapes,.vectorPaths,.transform,.guides,.canvasPaper,.typography,.materials,.effects,.diagrams,.stylus,.animation,.importExport,.presets]
     @Binding var engine: DrawingEngine
     let page: AdvancedDrawingPage
     let onPageChange: (AdvancedDrawingPage) -> Void
     let onClose: () -> Void
     let onSave: () -> Void
+    let hasChanges:Bool
+    let onNativeImport:(String)->Void
+    @State private var useCompactWorkspace=false
+    @State private var compactScrollLocked=false
+    private var activeLayout:AdvancedWorkspaceLayout?{
+        guard let state=engine.document.advancedToolPresetState,let id=state.activeLayoutId,let layout=state.layoutPresets.first(where:{$0.id==id})?.layout,layout.routeId==page.rawValue else{return nil};return layout
+    }
+    private var visibility:AdvancedLayoutVisibility{
+        guard let layout=activeLayout else{return .init()};return .init(left:layout.showLeftPanel,right:layout.showRightPanel,bottom:layout.showBottomBar,guides:layout.showGuides)
+    }
 
     var body: some View {
+        VStack(spacing:0){
+            if activeLayout != nil{
+                HStack{Text("Custom workspace layout").font(.caption).lineLimit(1);Spacer();Button("Restore default layout"){_ = engine.clearAdvancedLayoutPreset()}.font(.caption.weight(.semibold)).padding(6).modifier(AdvancedPlate(radius:7)) .accessibilityIdentifier("advanced-layout-restore")}.padding(5)
+            }
         GeometryReader { geometry in
             if geometry.size.width < geometry.size.height {
-                rotationWaiting
+                if useCompactWorkspace{compactWorkspace(geometry.size)}else{rotationWaiting}
             } else {
                 let base: CGFloat = referenceWidth(page)
                 let usableWidth = max(geometry.size.width, 790)
@@ -34,7 +48,9 @@ struct AdvancedDrawingWorkspace: View {
                 }
             }
         }
-        .background(AdvancedTheme.background.ignoresSafeArea())
+        }
+        .environment(\.advancedLayoutVisibility,visibility)
+        .background(page.modern ? ModernStudioTheme.background.ignoresSafeArea():AdvancedTheme.background.ignoresSafeArea())
         .foregroundStyle(AdvancedTheme.ink)
         .tint(AdvancedTheme.olive)
         .environment(\.colorScheme, .dark)
@@ -58,15 +74,31 @@ struct AdvancedDrawingWorkspace: View {
         case .colourStudio:
             AdvancedColourWorkspace(engine: $engine, metrics: metrics,
                                     onPageChange: onPageChange, onClose: onClose, onSave: onSave)
-        case .layers,.selection,.shapes,.vectorPaths,.transform,.guides,.canvasPaper,.typography:
+        case .layers,.selection,.shapes,.vectorPaths,.transform,.guides,.canvasPaper,.typography,.materials,.effects,.diagrams:
             AdvancedCanvasWorkspace(engine:$engine,page:page,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onSave:onSave)
-        default:
-            VStack(spacing:14){
-                Text("Return to Drawing Studio").font(.system(size:21,weight:.semibold,design:.serif))
-                Text("Use the existing drawing tool from the Studio.").font(.caption).foregroundStyle(AdvancedTheme.secondary)
-                Button(action:onClose){Label("Back",systemImage:"arrow.left").padding(13).modifier(AdvancedPlate(radius:12))}
-                    .accessibilityIdentifier("advanced-unavailable-return")
-            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        case .stylus,.animation,.importExport,.presets:
+            AdvancedModernWorkspace(engine:$engine,page:page,metrics:metrics,hasChanges:hasChanges,onPageChange:onPageChange,onClose:onClose,onSave:onSave,onNativeImport:onNativeImport)
+        }
+    }
+
+    /// Explicit fallback for an actual portrait window refused landscape by iOS.
+    /// It reuses the real workspace and engine, not an alternate mock interface.
+    private func compactWorkspace(_ viewport:CGSize)->some View{
+        let width=max(790,viewport.width)
+        let height=max(560,min(840,viewport.height-52))
+        let metrics=AdvancedMetrics(width:width,height:height,reference:referenceWidth(page))
+        return VStack(spacing:0){
+            HStack(spacing:5){
+                Button(action:onClose){Image(systemName:"arrow.left").frame(width:40,height:40)}.accessibilityLabel("Back to Drawing Studio").accessibilityIdentifier("advanced-compact-back")
+                Text("Compact workspace").font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.62)
+                Spacer(minLength:2)
+                Button{compactScrollLocked.toggle()}label:{Image(systemName:compactScrollLocked ? "lock.fill":"lock.open").frame(width:40,height:40).modifier(AdvancedPlate(selected:compactScrollLocked,radius:7))}
+                    .accessibilityLabel(compactScrollLocked ? "Unlock workspace scrolling":"Lock scrolling for drawing").accessibilityIdentifier("advanced-compact-lock-scroll").accessibilityAddTraits(compactScrollLocked ? .isSelected:[])
+                Button{useCompactWorkspace=false;compactScrollLocked=false}label:{Image(systemName:"iphone.landscape").frame(width:40,height:40)}.accessibilityLabel("Return to rotation guidance").accessibilityIdentifier("advanced-compact-rotation-wait")
+            }.padding(.horizontal,5).modifier(AdvancedPlate(radius:8))
+            ScrollView([.horizontal,.vertical],showsIndicators:true){
+                workspacePage(metrics).frame(width:width,height:height)
+            }.scrollDisabled(compactScrollLocked).accessibilityIdentifier("advanced-compact-workspace-scroll")
         }
     }
 
@@ -78,11 +110,28 @@ struct AdvancedDrawingWorkspace: View {
             Text("Drawing Studio workspace").font(.system(size: 24, weight: .semibold, design: .serif))
             Text("Rotate to landscape to work with the advanced tools.")
                 .font(.subheadline).multilineTextAlignment(.center).foregroundStyle(AdvancedTheme.secondary)
+            Button{useCompactWorkspace=true;compactScrollLocked=false}label:{
+                Label("Use compact workspace",systemImage:"rectangle.split.2x2").padding(14).modifier(AdvancedPlate(selected:true,radius:14))
+            }.accessibilityIdentifier("advanced-rotation-compact")
+            Text("If the system cannot rotate, scroll the same native tools and lock scrolling when drawing.").font(.caption).multilineTextAlignment(.center).foregroundStyle(AdvancedTheme.secondary)
             Button(action: onClose) {
                 Label("Back to Drawing Studio", systemImage: "arrow.left").padding(14)
                     .modifier(AdvancedPlate(selected: false, radius: 14))
             }.accessibilityIdentifier("advanced-rotation-back")
         }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct AdvancedLayoutVisibility:Equatable{
+    var left=true,right=true,bottom=true,guides=true
+}
+private struct AdvancedLayoutVisibilityKey:EnvironmentKey{
+    static let defaultValue=AdvancedLayoutVisibility()
+}
+extension EnvironmentValues{
+    var advancedLayoutVisibility:AdvancedLayoutVisibility{
+        get{self[AdvancedLayoutVisibilityKey.self]}
+        set{self[AdvancedLayoutVisibilityKey.self]=newValue}
     }
 }
 

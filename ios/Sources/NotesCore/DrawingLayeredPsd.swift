@@ -17,6 +17,7 @@ struct DrawingPsdLayer: Sendable {
     var blendMode = "normal"
     var groups: [String] = []
     var mask: DrawingPsdMask? = nil
+    var clipping=false,alphaLock=false
 }
 struct DrawingLayeredPsd: Sendable {
     let width: Int, height: Int
@@ -58,7 +59,7 @@ enum DrawingLayeredPsdCodec {
     private struct Channel {let id:Int;let length:Int}
     private struct Record {
         let bounds:Bounds,channels:[Channel],name:String,blend:String,opacity:Int,visible:Bool,locked:Bool,divider:Int,groupBlend:String
-        let mask:MaskMeta?,transparencyProtected:Bool
+        let mask:MaskMeta?,transparencyProtected:Bool,clipping:Bool
     }
     private static func decodePlane(_ input:Reader,_ w:Int,_ h:Int)throws->[UInt8]{
         var r=input
@@ -100,14 +101,14 @@ enum DrawingLayeredPsdCodec {
         try check(Set(channels.map{$0.id}).count==count&&channels.allSatisfy{[-2,-1,0,1,2].contains($0.id)&&$0.length>=2})
         try check(try r.text(4)=="8BIM")
         let rawBlend=try r.text(4),opacity=try r.byte(),clipping=try r.byte()
-        try check(clipping==0,"PSD clipping groups are not supported.")
+        try check((0...1).contains(clipping),"Unknown PSD clipping flag.")
         let flags=try r.byte();try r.skip(1)
         let extraLength=try r.size();var extra=try r.section(extraLength)
         let mask=try readMask(&extra,layer:b,w:w,h:h)
         let rangeSize=try extra.size(),ranges=try extra.read(rangeSize)
         try check(ranges.count%4==0&&ranges.indices.allSatisfy{i in Int(ranges[i])==(i%4<2 ? 0:255)},"Custom PSD Blend If ranges cannot be preserved.")
         let n=try extra.byte();var name=try extra.text(n);try extra.skip((4-(n+1)%4)%4)
-        var divider=0,groupBlend="pass",lock=false
+        var divider=0,groupBlend="pass",lock=false,alphaLock=false
         while extra.remaining>=12{
             try check(try extra.text(4)=="8BIM","Invalid PSD additional layer information.")
             let key=try extra.text(4),len=try extra.size();var part=try extra.section(len)
@@ -123,7 +124,7 @@ enum DrawingLayeredPsdCodec {
                 if part.remaining>=8{try check(try part.text(4)=="8BIM");groupBlend=try part.text(4)}
                 if part.remaining>=4{try check(try part.i32()==0,"PSD scene groups are unsupported.")}
             case "lspf":
-                let protection=try part.i32();try check(protection==0||protection==7,"Partial PSD layer locking cannot be preserved.");lock=protection==7
+                let protection=try part.i32();try check([0,1,7].contains(protection),"Other partial PSD layer locking cannot be preserved.");lock=protection==7;alphaLock=protection==1
             case "iOpa":try check(try part.byte()==255,"PSD fill opacity differing from layer opacity is unsupported.")
             case "lyid","lclr","lnsr","fxrp","shmd","lyvr","clbl","infx","knko","lmgm","vmgm","tsly","lspc":break
             default:throw DrawingLayeredPsdError.invalid("PSD layer feature '\(key)' is unsupported; the original file remains unchanged.")
@@ -132,7 +133,7 @@ enum DrawingLayeredPsdCodec {
         try check(try extra.read(extra.remaining).allSatisfy{$0==0})
         try check(name.utf16.count<=120,"PSD layer name is too long.")
         guard let blend=byKey[rawBlend] ?? (divider != 0 && rawBlend=="pass" ? "normal":nil)else{throw DrawingLayeredPsdError.invalid("Unsupported PSD blend mode '\(rawBlend)'.")}
-        return Record(bounds:b,channels:channels,name:name.isEmpty ? "Layer":name,blend:blend,opacity:opacity,visible:flags&2==0,locked:lock,divider:divider,groupBlend:groupBlend,mask:mask,transparencyProtected:flags&1 != 0)
+        return Record(bounds:b,channels:channels,name:name.isEmpty ? "Layer":name,blend:blend,opacity:opacity,visible:flags&2==0,locked:lock,divider:divider,groupBlend:groupBlend,mask:mask,transparencyProtected:alphaLock || flags&1 != 0,clipping:clipping==1)
     }
     static func decode(_ data:Data)throws->DrawingLayeredPsd{
         try check((26...maxBytes).contains(data.count),"PSD file exceeds the bounded 32 MB limit.")
@@ -175,21 +176,35 @@ enum DrawingLayeredPsdCodec {
         try check(layers.remaining<=1);try check(try layers.read(layers.remaining).allSatisfy{$0==0})
         if outer.remaining>=4{try check(try outer.size()==0,"PSD global layer masks are not supported.")}
         try check(try outer.read(outer.remaining).allSatisfy{$0==0},"Unsupported PSD global layer information.")
-        var groupStack=[String](),output=[DrawingPsdLayer]()
+        var groupStack=[String](),groupCounts=[Int](),seenGroups=Set<[String]>(),output=[DrawingPsdLayer]()
         for index in records.indices.reversed(){
             let rec=records[index],(raster,mask)=decoded[index]
             switch rec.divider{
             case 1,2:
-                try check(rec.visible&&rec.opacity==255 && !rec.locked && mask==nil&&rec.groupBlend=="pass","PSD groups with isolated blending, masks, hidden or partially opaque group attributes cannot be preserved.")
-                try check(groupStack.count<12 && !rec.name.isEmpty);groupStack.append(rec.name)
-            case 3:try check(!groupStack.isEmpty,"Unmatched PSD group boundary.");groupStack.removeLast()
+                try check(rec.visible&&rec.opacity==255 && !rec.locked && !rec.clipping && !rec.transparencyProtected && mask==nil&&rec.groupBlend=="pass","PSD groups with isolated blending, masks, hidden or partially opaque group attributes cannot be preserved.")
+                try check(groupStack.count<12 && !rec.name.isEmpty);groupStack.append(rec.name);try check(seenGroups.insert(groupStack).inserted,"Duplicate PSD sibling group paths cannot be preserved.");groupCounts.append(output.count)
+            case 3:try check(!groupStack.isEmpty,"Unmatched PSD group boundary.");try check(output.count>groupCounts.removeLast(),"Empty PSD groups cannot be represented in this bounded layer bridge.");groupStack.removeLast()
             default:
-                try check(!rec.transparencyProtected||rec.locked,"Transparency-only lock is unsupported.")
-                output.append(DrawingPsdLayer(name:rec.name,left:rec.bounds.left,top:rec.bounds.top,raster:raster,visible:rec.visible,locked:rec.locked,opacity:rec.opacity,blendMode:rec.blend,groups:groupStack,mask:mask))
+                output.append(DrawingPsdLayer(name:rec.name,left:rec.bounds.left,top:rec.bounds.top,raster:raster,visible:rec.visible,locked:rec.locked,opacity:rec.opacity,blendMode:rec.blend,groups:groupStack,mask:mask,clipping:rec.clipping,alphaLock:rec.transparencyProtected && !rec.locked))
             }
         }
         try check(groupStack.isEmpty&&(1...24).contains(output.count),"PSD needs 1–24 editable pixel layers and balanced groups.")
-        return DrawingLayeredPsd(width:w,height:h,layers:Array(output.reversed()))
+        let bottomToTop=Array(output.reversed());try validateClips(bottomToTop);return DrawingLayeredPsd(width:w,height:h,layers:bottomToTop)
+    }
+    /// Validate the real editable source stack before optional synthetic PSD paper can mask an orphan clip.
+    static func validatedSourceLayers(_ document:DrawingDocument)throws->[DrawingLayer]{
+        let frame=document.activeFrame,folders=frame.layerFolders ?? []
+        func flatten(_ nodes:[AdvancedLayerNode])->[DrawingLayer]{nodes.flatMap{node in if let id=node.layerId{return frame.layers.filter{$0.id==id}};return flatten(node.children)}}
+        let ordered=flatten(AdvancedLayerTree.nodes(frame));try check(ordered.count==frame.layers.count,"The drawing's layer hierarchy is invalid.")
+        let metadata=ordered.map{l in DrawingPsdLayer(name:l.name,locked:l.locked,groups:l.folderId != nil ? AdvancedLayerTree.ancestors(l.folderId,folders:folders).reversed().map{$0.name}:(l.group.isEmpty ? []:l.group.components(separatedBy:" / ")),clipping:l.clippingMask==true,alphaLock:l.alphaLock==true)}
+        try validateClips(metadata);return ordered
+    }
+    private static func validateClips(_ layers:[DrawingPsdLayer])throws{
+        var seen=Set<[String]>(),open=[String]()
+        for l in layers{var common=0;while common<min(open.count,l.groups.count) && open[common]==l.groups[common]{common+=1};if common<l.groups.count{for n in (common+1)...l.groups.count{try check(seen.insert(Array(l.groups.prefix(n))).inserted,"Non-contiguous duplicate PSD group paths cannot be preserved.")}};open=l.groups}
+        for (i,l) in layers.enumerated(){try check(!l.locked || !l.alphaLock,"PSD full-lock already includes transparency protection.");guard l.clipping else{continue};var base=i-1
+            while base>=0 && layers[base].clipping && layers[base].groups==l.groups{base-=1}
+            try check(base>=0 && !layers[base].clipping && layers[base].groups==l.groups,"PSD clipping crosses a group boundary or has no base layer.")}
     }
     private static func flattened(_ bytes:Data,_ w:Int,_ h:Int)throws->DrawingLayeredPsd{
         let raster=try DrawingPsdCodec.decode(bytes)
@@ -232,7 +247,7 @@ enum DrawingLayeredPsdCodec {
             if let m=l.mask{try check(m.width>0&&m.height>0&&Bounds(left:m.left,top:m.top,right:m.left+m.width,bottom:m.top+m.height).valid(w,h)&&m.values.count==m.width*m.height&&(m.outside==0||m.outside==255));pixels+=m.width*m.height}
         }
         try check(pixels<=maxPixels,"Layered PSD exceeds the bounded pixel budget; reduce layers or canvas size.")
-        let flat=records(doc.layers);try check(flat.count<=72,"PSD has too many group boundaries.")
+        try validateClips(doc.layers);let flat=records(doc.layers);try check(flat.count<=72,"PSD has too many group boundaries.")
         let rgba=Array(merged.rgba),transparent=stride(from:3,to:rgba.count,by:4).contains{rgba[$0]<255},count=transparent ? 4:3
         var info=Writer();info.u16(transparent ? -flat.count:flat.count)
         for rec in flat{
@@ -241,14 +256,14 @@ enum DrawingLayeredPsdCodec {
             info.box(b);info.u16(l.mask==nil ? 4:5)
             for id in [-1,0,1,2]{info.u16(id);info.i32(2+b.pixels)}
             if let m=l.mask{info.u16(-2);info.i32(2+m.values.count)}
-            info.text("8BIM");info.text(blendKeys[l.blendMode]!);info.byte(l.opacity);info.byte(0)
-            info.byte((l.visible ? 0:2)|(l.locked ? 1:0));info.byte(0)
+            info.text("8BIM");info.text(blendKeys[l.blendMode]!);info.byte(l.opacity);info.byte(l.clipping ? 1:0)
+            info.byte((l.visible ? 0:2)|(l.locked || l.alphaLock ? 1:0));info.byte(0)
             var extra=Writer()
             if let m=l.mask{extra.i32(20);extra.box(Bounds(left:m.left,top:m.top,right:m.left+m.width,bottom:m.top+m.height));extra.byte(m.outside);extra.byte(0);extra.u16(0)}
             else{extra.i32(0)}
             extra.i32(0);extra.name(l.name)
             var unicode=Writer();unicode.i32(l.name.utf16.count);for c in l.name.utf16{unicode.u16(Int(c))};extra.tag("luni",unicode.data)
-            if l.locked{var protect=Writer();protect.i32(7);extra.tag("lspf",protect.data)}
+            if l.locked || l.alphaLock{var protect=Writer();protect.i32(l.locked ? 7:1);extra.tag("lspf",protect.data)}
             if rec.divider != 0{var dir=Writer();dir.i32(rec.divider);if rec.divider==1{dir.text("8BIM");dir.text("pass");dir.i32(0)};extra.tag("lsct",dir.data)}
             info.block(extra.data)
         }

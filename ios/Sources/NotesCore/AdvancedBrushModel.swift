@@ -38,6 +38,7 @@ public struct AdvancedBrushSettings:Codable,Equatable,Sendable{
     public var textureScale:Double
     public var textureBlend:String
     public var grainStrength:Double
+    public var stabilization:Double?
     public init(size:Double=24.0,
         opacity:Double=1.0,
         flow:Double=0.92,
@@ -65,7 +66,7 @@ public struct AdvancedBrushSettings:Codable,Equatable,Sendable{
         textureKind:String="paper",
         textureScale:Double=1.0,
         textureBlend:String="multiply",
-        grainStrength:Double=0.0){
+        grainStrength:Double=0.0,stabilization:Double?=nil){
         self.size=size
         self.opacity=opacity
         self.flow=flow
@@ -93,12 +94,12 @@ public struct AdvancedBrushSettings:Codable,Equatable,Sendable{
         self.textureKind=textureKind
         self.textureScale=textureScale
         self.textureBlend=textureBlend
-        self.grainStrength=grainStrength
+        self.grainStrength=grainStrength;self.stabilization=stabilization
     }
     public var isValid:Bool{
         guard finiteBrush(size,0.5,512),finiteBrush(angle,-180,180),finiteBrush(tiltAngle,0,180),finiteBrush(speedCurve,0.25,4),
           finiteBrush(textureScale,0.2,4),spacing>=0.04,roundness>=0.05 else{return false}
-        return [opacity,flow,smoothing,spacing,hardness,roundness,scatter,jitter,pressureSize,pressureOpacity,tiltSize,tiltOpacity,speedSize,speedOpacity,grainStrength].allSatisfy{finiteBrush($0,0,1)} &&
+        return (stabilization.map{finiteBrush($0,0,1)} ?? true) && [opacity,flow,smoothing,spacing,hardness,roundness,scatter,jitter,pressureSize,pressureOpacity,tiltSize,tiltOpacity,speedSize,speedOpacity,grainStrength].allSatisfy{finiteBrush($0,0,1)} &&
           AdvancedBrushCatalog.shapes.contains(shape)&&AdvancedBrushCatalog.textures.contains(textureKind)&&AdvancedBrushCatalog.textureBlends.contains(textureBlend) &&
           pressureCurve.count==4&&pressureCurve.allSatisfy{finiteBrush($0,0,1)}&&zip(pressureCurve,pressureCurve.dropFirst()).allSatisfy{$0.0<=$0.1}
     }

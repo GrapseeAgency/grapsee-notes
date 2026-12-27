@@ -16,4 +16,16 @@ class AdvancedLayerEngineTest{
     @Test fun exactMergePlanAndUndoKeepOtherFramePaper(){
         val e=DrawingEngine(DrawingDocument(width=128,height=128));val original=e.document;assertTrue(e.addFrame("Other"));assertTrue(e.addLayer("Upper"));val before=e.document;val plan=AdvancedLayerTree.mergePlan(before,"down");assertEquals(2,plan.layerIds.size);assertFalse(e.mergeLayers("down",plan.layerIds.reversed(),png));assertEquals(before,e.document);assertTrue(e.mergeLayers("down",plan.layerIds,png));assertEquals(1,e.document.activeFrame.layers.size);assertTrue(e.undo());assertEquals(before,e.document);assertTrue(e.setLayer(e.document.activeLayerId,blendMode="multiply"));assertTrue(runCatching{AdvancedLayerTree.mergePlan(e.document,"visible")}.isFailure);val flatten=AdvancedLayerTree.mergePlan(e.document,"flatten");val previous=e.document;assertTrue(e.mergeLayers("flatten",flatten.layerIds,png));assertEquals(original.frames.first(),e.document.frames.first());assertEquals(previous.transparentPaper,e.document.transparentPaper);assertTrue(e.undo());assertEquals(previous,e.document)
     }
+    @Test fun mergeRenderSubsetNeverRetainsStaleTimelineReferences(){
+        val e=DrawingEngine(DrawingDocument(width=128,height=128));val retained=e.document.activeLayerId
+        assertTrue(e.addLayer("Middle"));assertTrue(e.addLayer("Upper"))
+        val initial=AdvancedAnimationState.fromFrame(e.document.activeFrameId)!!
+        val state=initial.upsertingKeyframe(initial.activeSceneId,retained,"layer","translation-x",0,.2,"linear")!!
+        assertTrue(e.setAdvancedAnimationState(state));val before=e.document
+        val plan=AdvancedLayerTree.mergePlan(before,"down");assertFalse(retained in plan.layerIds)
+        val subset=AdvancedLayerTree.mergeDocument(before,plan);assertTrue(subset.isValid());assertNull(subset.advancedAnimationState)
+        assertEquals(plan.layerIds,subset.activeFrame.layers.map{it.id});assertEquals(before,e.document)
+        assertTrue(e.mergeLayers("down",plan.layerIds,png));assertEquals(state,e.document.advancedAnimationState)
+        assertTrue(e.undo());assertEquals(before,e.document)
+    }
 }

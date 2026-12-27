@@ -21,6 +21,7 @@ private struct GuideSetupFile:FileDocument {
 @MainActor
 struct AdvancedGuidesWorkspace:View{
     @Binding var engine:DrawingEngine
+    @Environment(\.advancedLayoutVisibility) private var layout
     @Binding var zoom:Double
     let pan:Bool
     let metrics:AdvancedMetrics
@@ -47,12 +48,11 @@ struct AdvancedGuidesWorkspace:View{
         ZStack{
             VStack(spacing:metrics.gap){
                 HStack(spacing:metrics.gap){
-                    CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(86))
+                    if layout.left{CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(86))}
                     canvasPanel.frame(maxWidth:.infinity,maxHeight:.infinity)
-                    inspector.frame(width:metrics.x(337))
-                    layerPanel.frame(width:metrics.x(270))
+                    if layout.right{inspector.frame(width:metrics.x(337));layerPanel.frame(width:metrics.x(270))}
                 }.frame(maxHeight:.infinity)
-                footer
+                if layout.bottom{footer}
             }.padding(.horizontal,metrics.edge)
             if busy{Color.black.opacity(0.24).ignoresSafeArea();ProgressView("Reading guide setup…").padding(13).modifier(AdvancedPlate(radius:15))}
             if !message.isEmpty{VStack{Spacer();Text(message).padding(9).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-guides-feedback")}.allowsHitTesting(false)}

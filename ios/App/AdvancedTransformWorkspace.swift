@@ -7,6 +7,7 @@ import UIKit
 @MainActor
 struct AdvancedTransformWorkspace:View{
     @Binding var engine:DrawingEngine
+    @Environment(\.advancedLayoutVisibility) private var layout
     @Binding var zoom:Double
     let pan:Bool
     let metrics:AdvancedMetrics
@@ -42,10 +43,9 @@ struct AdvancedTransformWorkspace:View{
         ZStack{
             VStack(spacing:metrics.gap){
                 HStack(spacing:metrics.gap){
-                    CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(86))
-                    modePanel.frame(width:metrics.x(205))
+                    if layout.left{CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(86));modePanel.frame(width:metrics.x(205))}
                     AdvancedCanvasPaper(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,rulers:false).frame(maxWidth:.infinity,maxHeight:.infinity)
-                    inspector.frame(width:metrics.x(435))
+                    if layout.right{inspector.frame(width:metrics.x(435))}
                 }.frame(maxHeight:.infinity)
                 footer
             }.padding(.horizontal,metrics.edge)

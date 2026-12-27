@@ -45,7 +45,7 @@ object AdvancedLayerTree{
     fun mergeDocument(document:DrawingDocument,plan:AdvancedLayerMergePlan):DrawingDocument{
         if(plan.operation=="flatten")return document;if(plan.operation=="visible")return document.copy(transparentPaper=true)
         val subset=document.activeFrame.layers.filter{it.id in plan.layerIds}.map{it.copy(folderId=null,group="")};val f=document.activeFrame.copy(layers=subset,layerFolders=null)
-        return document.copy(frames=listOf(f),activeFrameId=f.id,activeLayerId=subset.last().id,transparentPaper=true,onionSkin=false)
+        return document.copy(frames=listOf(f),activeFrameId=f.id,activeLayerId=subset.last().id,transparentPaper=true,onionSkin=false,advancedAnimationState=null)
     }
 }
 object AdvancedLayerFolderCodec{

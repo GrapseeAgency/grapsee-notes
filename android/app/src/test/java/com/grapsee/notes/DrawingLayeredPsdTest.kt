@@ -69,4 +69,25 @@ class DrawingLayeredPsdTest {
         val expected=pixel(2,2,intArrayOf(210,40,90,128))
         assertArrayEquals(expected.rgba,decoded.layers.single().raster!!.rgba)
     }
+    @Test fun actualClippingAndTransparencyOnlyLockRecords(){
+        val base=pixel(64,64,intArrayOf(20,40,70,128));val top=pixel(16,16,intArrayOf(255,3,7,255))
+        val stack=listOf(DrawingPsdLayer("Base",raster=base,groups=listOf("Art")),DrawingPsdLayer("Clipped",2,3,top,groups=listOf("Art"),clipping=true,alphaLock=true))
+        val doc=DrawingLayeredPsd(64,64,stack,base);val bytes=DrawingLayeredPsdCodec.encode(doc);val decoded=DrawingLayeredPsdCodec.decode(bytes)
+        assertFalse(decoded.layers[0].clipping);assertTrue(decoded.layers[1].clipping);assertTrue(decoded.layers[1].alphaLock);assertFalse(decoded.layers[1].locked);assertEquals(listOf("Art"),decoded.layers[1].groups)
+        assertArrayEquals(top.rgba,decoded.layers[1].raster!!.rgba);assertArrayEquals(base.rgba,decoded.layers[0].raster!!.rgba)
+        assertArrayEquals(bytes,DrawingLayeredPsdCodec.encode(decoded.copy(composite=base)))
+        assertThrows(IOException::class.java){DrawingLayeredPsdCodec.encode(doc.copy(layers=listOf(stack[1])))}
+        assertThrows(IOException::class.java){DrawingLayeredPsdCodec.encode(doc.copy(layers=listOf(stack[0],stack[1].copy(groups=listOf("Other")))))}
+        assertThrows(IOException::class.java){DrawingLayeredPsdCodec.encode(doc.copy(layers=listOf(stack[0],DrawingPsdLayer("Outside"),stack[1].copy(clipping=false))))}
+    }
+    @Test fun clippingOrphanAfterRealReorderOrDeletionCannotBindToSyntheticPaper(){
+        val e=DrawingEngine(DrawingDocument(width=64,height=64,transparentPaper=false));val base=e.document.activeLayerId
+        assertTrue(e.addLayer("Clipped"));val clip=e.document.activeLayerId;assertTrue(e.setLayerClipping(clip,true));val original=e.document
+        assertEquals(listOf(base,clip),DrawingLayeredPsdCodec.validatedSourceLayers(original).map{it.id})
+        assertTrue(e.reorderLayer(clip,0));val reordered=e.document;assertTrue(reordered.isValid());assertEquals(false,reordered.transparentPaper)
+        assertThrows(IOException::class.java){DrawingLayeredPsdCodec.validatedSourceLayers(reordered)};assertEquals(reordered,e.document)
+        assertTrue(e.undo());assertEquals(original,e.document);assertTrue(e.removeLayer(base));val removed=e.document
+        assertTrue(removed.isValid());assertEquals(false,removed.transparentPaper);assertEquals(true,removed.activeLayer.clippingMask)
+        assertThrows(IOException::class.java){DrawingLayeredPsdCodec.validatedSourceLayers(removed)};assertEquals(removed,e.document);assertTrue(e.undo());assertEquals(original,e.document)
+    }
 }

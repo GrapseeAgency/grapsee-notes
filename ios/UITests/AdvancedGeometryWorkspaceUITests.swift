@@ -70,4 +70,52 @@ final class AdvancedGeometryWorkspaceUITests:XCTestCase{
         XCTAssertTrue(el(app,"advanced-guides-canvas-measure-result").waitForExistence(timeout:10));count(app,1)
         tap(app,"advanced-guides-measure-clear");tap(app,"advanced-guides-clear");tap(app,"advanced-header-back");orient(app,"drawing-canvas",landscape:false);count(app,1);XCTAssertEqual(try pixels(app),marked)
     }
+    private func diagramCounts(_ app:XCUIApplication,_ nodes:Int,_ edges:Int){
+        tap(app,"advanced-diagram-tab-data")
+        XCTAssertTrue(app.staticTexts["Nodes · \(nodes)"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.staticTexts["Connectors · \(edges)"].waitForExistence(timeout:10))
+    }
+    private func addDiagramNode(_ app:XCUIApplication,_ title:String){
+        tap(app,"advanced-diagram-add-data")
+        let field=el(app,"advanced-diagram-create-title");XCTAssertTrue(field.waitForExistence(timeout:10));field.tap();field.typeText(title)
+        if app.keyboards.buttons["Done"].exists{app.keyboards.buttons["Done"].tap()}else if app.keyboards.buttons["Return"].exists{app.keyboards.buttons["Return"].tap()}
+        tap(app,"advanced-diagram-node-create")
+    }
+    private func diagramNode(_ app:XCUIApplication,_ title:String)throws->String{
+        let item=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","advanced-diagram-node-",title)).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout:10));return item.identifier
+    }
+    func testRealDiagramSmartConnectorNodeMotionAndRemovalUndo()throws{
+        let app=XCUIApplication(),marked=try start(app);advanced(app,"diagrams","diagrams")
+        tap(app,"advanced-diagram-kind-flowchart");diagramCounts(app,0,0)
+        addDiagramNode(app,"Native Start");diagramCounts(app,1,0)
+        addDiagramNode(app,"Native Review");diagramCounts(app,2,1)
+        let edge=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","advanced-diagram-edge-","Native Start → Native Review")).firstMatch
+        XCTAssertTrue(edge.waitForExistence(timeout:10))
+        tap(app,"advanced-header-back");orient(app,"drawing-canvas",landscape:false)
+        let connected=try pixels(app);XCTAssertNotEqual(connected,marked,"Actual graph art must render")
+        advanced(app,"diagrams","diagrams");diagramCounts(app,2,1);tap(app,try diagramNode(app,"Native Review"))
+        let field=el(app,"advanced-diagram-node-x");reveal(app,field)
+        func physical(_ id:String)throws->Double{let text=(el(app,id).value as? String ?? "").replacingOccurrences(of:",",with:"");return try XCTUnwrap(Double(text))}
+        let old=try physical("advanced-diagram-node-x"),y=try physical("advanced-diagram-node-y"),w=try physical("advanced-diagram-node-width"),h=try physical("advanced-diagram-node-height")
+        let dx=old+w<950 ? 90.0 : -90.0
+        // Overlay is the actual interactive graph hit region on the same fitted document.
+        let canvas=el(app,"advanced-diagram-node-overlay");XCTAssertTrue(canvas.isHittable)
+        let cw=Double(canvas.frame.width),ch=Double(canvas.frame.height),scale=min(cw/1080,ch/1536)
+        let ax=((cw-1080*scale)/2+(old+w/2)*scale)/cw,ay=((ch-1536*scale)/2+(y+h/2)*scale)/ch
+        canvas.coordinate(withNormalizedOffset:.init(dx:ax,dy:ay)).press(forDuration:0.08,thenDragTo:canvas.coordinate(withNormalizedOffset:.init(dx:ax+dx*scale/cw,dy:ay)))
+        let movedDeadline=Date().addingTimeInterval(12)
+        while Date()<movedDeadline,abs(((try? physical("advanced-diagram-node-x")) ?? old)-old-dx)>5{RunLoop.current.run(until:Date().addingTimeInterval(0.15))}
+        XCTAssertEqual(try physical("advanced-diagram-node-x"),old+dx,accuracy:5)
+        tap(app,"advanced-canvas-undo");XCTAssertEqual(try physical("advanced-diagram-node-x"),old,accuracy:0.2)
+        let moved=old<350 ? "640":"128"
+        number(app,"advanced-diagram-node-x",moved);tap(app,"advanced-diagram-node-update")
+        tap(app,"advanced-header-back");orient(app,"drawing-canvas",landscape:false)
+        XCTAssertNotEqual(try pixels(app),connected,"Actual moved node and connector change pixels")
+        tap(app,"drawing-undo");XCTAssertEqual(try pixels(app),connected)
+        advanced(app,"diagrams","diagrams");diagramCounts(app,2,1);tap(app,try diagramNode(app,"Native Review"));tap(app,"advanced-diagram-node-delete");tap(app,"advanced-diagram-node-delete-confirm")
+        diagramCounts(app,1,0);tap(app,"advanced-canvas-undo");diagramCounts(app,2,1)
+        XCTAssertTrue(edge.waitForExistence(timeout:10));tap(app,"advanced-header-back");orient(app,"drawing-canvas",landscape:false);XCTAssertEqual(try pixels(app),connected)
+    }
+
 }

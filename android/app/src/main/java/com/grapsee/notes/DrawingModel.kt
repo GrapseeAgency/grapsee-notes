@@ -122,11 +122,12 @@ data class DrawingLayer(
     val locked: Boolean = false, val opacity: Double = 1.0, val blendMode: String = "normal",
     val objects: List<DrawingObject> = emptyList(), val group:String="", val mask:List<DrawingPoint> = emptyList(),
     val rasterMaskBase64:String?=null, val effect:String?=null,val effectAmount:Double?=null,
-    val folderId:String?=null,val clippingMask:Boolean?=null,val alphaLock:Boolean?=null
+    val folderId:String?=null,val clippingMask:Boolean?=null,val alphaLock:Boolean?=null,
+    val advancedDiagramGraph:GeometryDiagramGraph?=null,val advancedDiagramStyle:AdvancedDiagramStyle?=null,val advancedMaterial:AdvancedMaterialOverlay?=null,val advancedImageEffects:AdvancedEffectStack?=null
 ) {
     private val rasterMaskValid by lazy { rasterMaskBase64?.let(::validRasterMask) ?: true }
     fun isValid() = validDrawingId(id) && name.length in 1..120 && validNumber(opacity,0.0,1.0) &&
-        rasterMaskValid && (effect==null||effect in drawingLayerEffects) && (effectAmount==null||validNumber(effectAmount,0.0,1.0)) &&
+        rasterMaskValid && advancedDiagramGraph?.isValid(true)!=false&&advancedDiagramStyle?.isValid()!=false&&advancedMaterial?.isValid()!=false&&advancedImageEffects?.isValid()!=false&& (effect==null||effect in drawingLayerEffects) && (effectAmount==null||validNumber(effectAmount,0.0,1.0)) &&
         blendMode in setOf("normal","multiply","screen","overlay","darken","lighten") &&
         group.length <= 120 && (mask.isEmpty() || (mask.size in 3..20000 && mask.all{it.isValid()})) &&
         objects.size <= 4000 && objects.map { it.id }.toSet().size == objects.size && objects.all { it.isValid() }
@@ -161,7 +162,8 @@ data class DrawingDocument(
     val workspacePresets:List<DrawingWorkspacePreset>?=null,
     val fingerDrawing:Boolean?=null,val twoFingerUndo:Boolean?=null,val transparentPaper:Boolean?=null,
     val advancedBrushState:AdvancedBrushState?=null,val advancedColourState:AdvancedColourState?=null,
-    val advancedPaperSurface:String?=null,val advancedGuideState:AdvancedGuideState?=null
+    val advancedPaperSurface:String?=null,val advancedGuideState:AdvancedGuideState?=null,val advancedMaterialFavorites:List<String>?=null,
+    val advancedAnimationState:AdvancedAnimationState?=null,val advancedToolPresetState:AdvancedToolPresetState?=null,val advancedInputSettings:AdvancedInputSettings?=null
 ) {
     val activeFrame get() = frames.first { it.id == activeFrameId }
     val activeLayer get() = activeFrame.layers.first { it.id == activeLayerId }
@@ -174,14 +176,20 @@ data class DrawingDocument(
             favorites.size > 128 || recent.size > 24 || favorites.distinct().size != favorites.size ||
             recent.distinct().size != recent.size || (favorites+recent).any { DrawingCatalog.find(it)==null }) return false
         if(advancedBrushState?.isValid()==false||advancedColourState?.isValid()==false||
-            (advancedPaperSurface!=null&&AdvancedPaperSurface.fromId(advancedPaperSurface)==null)||advancedGuideState?.isValid()==false)return false
-        if(max(width,height)>2048&&frames.any{f->f.layers.any{it.effect=="learned-denoise"}})return false
+            (advancedPaperSurface!=null&&AdvancedPaperSurface.fromId(advancedPaperSurface)==null)||advancedGuideState?.isValid()==false||advancedMaterialFavorites?.let{it.size>64||it.distinct().size!=it.size||it.any{AdvancedMaterialCatalog.profile(it)==null}}==true||advancedToolPresetState?.isValid()==false)return false
+        if(max(width,height)>2048&&frames.any{f->f.layers.any{it.effect=="learned-denoise"||it.advancedMaterial!=null||it.advancedImageEffects!=null}})return false
         if(resolutionDpi!=null&&resolutionDpi !in 36..1200)return false
         if(swatches.orEmpty().size>64||swatches.orEmpty().distinct().size!=swatches.orEmpty().size||swatches.orEmpty().any{!validDrawingColor(it)})return false
         if(workspacePresets.orEmpty().size>32||workspacePresets.orEmpty().map{it.id}.distinct().size!=workspacePresets.orEmpty().size||workspacePresets.orEmpty().any{!it.isValid()})return false
         val frame=frames.find { it.id==activeFrameId } ?: return false
         if (frame.layers.none { it.id==activeLayerId }) return false
-        val objects=frames.flatMap { it.layers }.flatMap { it.objects }
+        val allLayers=frames.flatMap{it.layers}
+        val objects=allLayers.flatMap{it.objects}
+        if(advancedInputSettings?.isValid()==false)return false
+        if(advancedAnimationState?.let{state->allLayers.map{it.id}.distinct().size!=allLayers.size||objects.map{it.id}.distinct().size!=objects.size||!state.referencesExist(frames.map{it.id}.toSet(),objects.map{it.id}.toSet(),allLayers.map{it.id}.toSet())}==true)return false
+        if(advancedToolPresetState?.let{state->val ids=(state.vectorPresets.map{it.id}+state.effectPresets.map{it.id}+state.toolSets.map{it.id}+state.layoutPresets.map{it.id}+(advancedBrushState?:AdvancedBrushState()).allProfiles.map{it.id}).toSet();state.shortcuts?.values?.any{it !in ids}==true||state.tags?.keys?.any{it !in ids}==true}==true)return false
+        if(objects.sumOf{(it.vectorRegion?.contours?.sumOf{p->p.nodes.size}?:0).toLong()+(it.advancedTextPath?.contours?.sumOf{p->p.nodes.size}?:0)} >180000L)return false
+        if(allLayers.sumOf{(it.advancedMaterial?.customImage?.pngBase64?.length?:0).toLong()}+objects.sumOf{(it.imageBase64?.length?:0).toLong()}+allLayers.sumOf{(it.rasterMaskBase64?.length?:0).toLong()}>6L*1024*1024)return false
         return objects.size <= 12000 && objects.sumOf { it.points.size.toLong() } <= 180000 &&
             objects.sumOf { (it.imageBase64?.length ?: 0).toLong() } + frames.sumOf{f->f.layers.sumOf{(it.rasterMaskBase64?.length?:0).toLong()}} <= 6L*1024*1024 &&
             objects.sumOf { 512L+(if(it.advancedBrush!=null)768L else 0L)+it.points.size*120L+it.text.toByteArray(Charsets.UTF_8).size*6L+(it.imageBase64?.length ?: 0) } +
@@ -451,7 +459,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     fun setAdvancedPaperDimensions(width:Int,height:Int,dpi:Int):Boolean{
         if(document.advancedGuideState?.let{runCatching{it.paths(width,height)}.isFailure}==true){reportError("Increase guide spacing before resizing this paper.");return false}
         if(!AdvancedPaperPresets.valid(width,height)||dpi !in 36..1200){reportError("Paper must be 64–4096 px per side with 36–1200 DPI.");return false}
-        if(max(width,height)>2048&&document.frames.any{f->f.layers.any{it.effect=="learned-denoise"}}){
+        if(max(width,height)>2048&&document.frames.any{f->f.layers.any{it.effect=="learned-denoise"||it.advancedMaterial!=null||it.advancedImageEffects!=null}}){
             reportError("Remove Learned Denoise from all layers before enlarging beyond 2048 pixels.");return false
         }
         return commit(document.copy(width=width,height=height,resolutionDpi=dpi))
@@ -512,6 +520,146 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
             val brush=mark.advancedBrush?.let{it.copy(flipX=it.flipX!=x,flipY=it.flipY!=y)}
             mark.copy(id=mirrorIds.getOrNull(i)?:drawingId(),points=pts,advancedBrush=brush)
         }
+    }
+    val advancedInputSettings:AdvancedInputSettings get()=document.advancedInputSettings?:AdvancedInputSettings(fingerDrawing=document.fingerDrawing!=false,twoFingerTap=if(document.twoFingerUndo==true)"undo" else "none",threeFingerTap="none")
+    fun setAdvancedInputSettings(settings:AdvancedInputSettings):Boolean{
+        if(!settings.isValid()){reportError("Invalid stylus calibration or gesture settings.");return false}
+        cancel();preferences(document.copy(advancedInputSettings=settings,fingerDrawing=settings.fingerDrawing,twoFingerUndo=settings.twoFingerTap=="undo"));return true
+    }
+    fun switchAdvancedTool():Boolean{
+        val previous=document.recent.firstOrNull{it!=toolId&&DrawingCatalog.find(it)?.kind in setOf("stroke","erase","blend","shape","path")}
+            ?:if(toolId=="pencil.graphite")"erase.hard" else "pencil.graphite"
+        return selectTool(previous)
+    }
+    private var diagramDrag:Triple<String,DrawingPoint,GeometryDiagramGraph>?=null
+    private var diagramDraft:GeometryDiagramGraph?=null
+    fun beginAdvancedDiagramGesture(point:DrawingPoint):String?{
+        cancel();if(!layerEditable())return null
+        val graph=advancedDiagramGraph?:return null
+        val x=point.x*document.width;val y=point.y*document.height
+        val node=graph.nodes.lastOrNull{n->x in n.rect.x..(n.rect.x+n.rect.width)&&y in n.rect.y..(n.rect.y+n.rect.height)}?:return null
+        diagramDrag=Triple(node.id,point,graph);diagramDraft=graph;return node.id
+    }
+    fun appendAdvancedDiagramGesture(point:DrawingPoint){
+        val (id,start,graph)=diagramDrag?:return;val node=graph.nodes.firstOrNull{it.id==id}?:return
+        val r=node.rect;val x=(r.x+(point.x-start.x)*document.width).coerceIn(0.0,max(0.0,document.width-r.width));val y=(r.y+(point.y-start.y)*document.height).coerceIn(0.0,max(0.0,document.height-r.height))
+        diagramDraft=runCatching{DrawingDiagramLayout.moveNode(graph,id,GeometryRect(x,y,r.width,r.height))}.getOrNull()
+    }
+    fun endAdvancedDiagramGesture():Boolean{
+        val graph=diagramDraft?:return false;val unchanged=diagramDrag?.third==graph;diagramDrag=null;diagramDraft=null
+        return !unchanged&&setAdvancedDiagramGraph(graph)
+    }
+    fun cancelAdvancedDiagramGesture(){diagramDrag=null;diagramDraft=null}
+    val advancedDiagramGraph:GeometryDiagramGraph? get()=document.activeLayer.advancedDiagramGraph?.let{runCatching{AdvancedDiagramState.physical(it,document.width,document.height)}.getOrNull()}
+    fun setAdvancedDiagramGraph(graph:GeometryDiagramGraph?,style:AdvancedDiagramStyle?=null):Boolean{
+        val layer=document.activeLayer;if(!layerEditable()){reportError(layerEditError());return false};val selected=style?:layer.advancedDiagramStyle?:AdvancedDiagramStyle()
+        if(!selected.isValid())return false;val normalized=if(graph==null)null else runCatching{AdvancedDiagramState.normalized(graph,document.width,document.height)}.getOrElse{reportError(it.message?:"Invalid diagram geometry.");return false}
+        return commit(onLayer(layer.copy(advancedDiagramGraph=normalized,advancedDiagramStyle=selected.takeIf{normalized!=null})))
+    }
+    fun setAdvancedDiagramStyle(style:AdvancedDiagramStyle):Boolean{val layer=document.activeLayer;if(layer.advancedDiagramGraph==null||!style.isValid()||!layerEditable())return false;return commit(onLayer(layer.copy(advancedDiagramStyle=style)))}
+    fun setAdvancedMaterial(overlay:AdvancedMaterialOverlay?):Boolean{
+        if(overlay!=null&&(!overlay.isValid()||max(document.width,document.height)>2048)){reportError("Material effects support valid paper up to 2048 pixels per side.");return false}
+        if(!layerEditable()){reportError(layerEditError());return false};return commit(onLayer(document.activeLayer.copy(advancedMaterial=overlay)))
+    }
+    fun setAdvancedImageEffects(stack:AdvancedEffectStack?):Boolean{
+        if(stack!=null&&(!stack.isValid()||max(document.width,document.height)>2048)){reportError("Image effects support valid paper up to 2048 pixels per side.");return false}
+        if(!layerEditable()){reportError(layerEditError());return false};return commit(onLayer(document.activeLayer.copy(advancedImageEffects=stack)))
+    }
+    fun toggleAdvancedMaterialFavorite(id:String):Boolean{
+        if(AdvancedMaterialCatalog.profile(id)==null)return false;val previous=document.advancedMaterialFavorites.orEmpty();val next=if(id in previous)previous-id else previous+id
+        if(next.size>64)return false;preferences(document.copy(advancedMaterialFavorites=next));return true
+    }
+    fun commitAdvancedImageOperation(result:AdvancedImageOperationResult):Boolean{
+        val layer=document.activeLayer;val original=layer.objects.find{it.id==result.objectId}?:return false
+        if(result.documentId!=document.id||result.frameId!=document.activeFrameId||original!=result.original||original.kind!="image"||original.shape=="region-cut"||!layerEditable()||layer.alphaLock==true){reportError("Artwork changed or the layer is locked. Try again.");return false}
+        if(!validRasterMask(result.pngBase64)){reportError("The resulting image exceeds the editable PNG limit.");return false}
+        val points=if(result.topLeft!=null&&result.bottomRight!=null)listOf(result.topLeft,result.bottomRight)else original.points
+        val updated=if(result.resetLegacyTransform)original.copy(imageBase64=result.pngBase64,points=points,advancedAffine=result.cropAffine,rotation=0.0,scaleX=1.0,scaleY=1.0,skewX=0.0,skewY=0.0,liftOrigin=null)else original.copy(imageBase64=result.pngBase64,points=points,liftOrigin=null)
+        if(!updated.isValid())return false;return objects(layer.objects.map{if(it.id==original.id)updated else it})
+    }
+    val advancedAnimationState:AdvancedAnimationState? get()=document.advancedAnimationState
+    fun setAdvancedAnimationState(state:AdvancedAnimationState?):Boolean{
+        if(state!=null&&!animationReferences(state,document)){reportError("Animation references artwork that no longer exists.");return false}
+        return commit(document.copy(advancedAnimationState=state))
+    }
+    fun seekAdvancedAnimation(timeMs:Int):Boolean{val state=document.advancedAnimationState?.seeking(timeMs)?:return false;preferences(document.copy(advancedAnimationState=state));return true}
+    private fun animationReferences(state:AdvancedAnimationState,d:DrawingDocument):Boolean{
+        val layers=d.frames.flatMap{it.layers};return state.referencesExist(d.frames.map{it.id}.toSet(),layers.flatMap{it.objects}.map{it.id}.toSet(),layers.map{it.id}.toSet())
+    }
+    private fun pruneAnimation(d:DrawingDocument):DrawingDocument{
+        val state=d.advancedAnimationState?:return d;if(animationReferences(state,d))return d
+        val frames=d.frames.map{it.id}.toSet();val layers=d.frames.flatMap{it.layers};val layerIds=layers.map{it.id}.toSet();val objectIds=layers.flatMap{it.objects}.map{it.id}.toSet()
+        fun target(id:String,kind:String)=if(kind=="object")id in objectIds else id in layerIds
+        val scenes=state.scenes.mapNotNull{s->val clips=s.clips.filter{it.frameId in frames};if(clips.isEmpty())null else{
+            val first=clips.first();val fixed=listOf(first.copy(startMs=0,durationMs=first.durationMs+first.startMs))+clips.drop(1)
+            s.copy(clips=fixed,tracks=s.tracks.filter{target(it.targetId,it.targetKind)},motionPaths=s.motionPaths.filter{target(it.targetId,it.targetKind)})}}
+        val active=scenes.find{it.id==state.activeSceneId}?:scenes.firstOrNull()
+        return d.copy(advancedAnimationState=active?.let{state.copy(scenes=scenes,activeSceneId=it.id,playheadMs=if(it.id==state.activeSceneId)state.playheadMs.coerceAtMost(it.durationMs)else 0)})
+    }
+    val advancedToolPresetState:AdvancedToolPresetState get()=document.advancedToolPresetState?:AdvancedToolPresetState()
+    private fun toolPresetTargets(state:AdvancedToolPresetState,brushes:AdvancedBrushState=advancedBrushState):Set<String> = (state.vectorPresets.map{it.id}+state.effectPresets.map{it.id}+state.toolSets.map{it.id}+state.layoutPresets.map{it.id}+brushes.allProfiles.map{it.id}).toSet()
+    private fun installToolPresets(state:AdvancedToolPresetState):Boolean{
+        val targets=toolPresetTargets(state)
+        if(!state.isValid()||state.shortcuts?.values?.any{it !in targets}==true||state.tags?.keys?.any{it !in targets}==true||runCatching{AdvancedToolPresetCodec.export(state)}.isFailure){reportError("Preset pack exceeds the bounded library or refers to missing tools.");return false}
+        preferences(document.copy(advancedToolPresetState=state));return true
+    }
+    fun saveAdvancedVectorPreset(name:String,objectId:String):Boolean{
+        val region=advancedVectorRegion(objectId)?:return false;val o=document.activeLayer.objects.first{it.id==objectId};val style=o.advancedVectorStyle?:AdvancedVectorStyle(fillColor=o.color.takeIf{o.shape=="svg-fill"},strokeColor=o.color.takeUnless{o.shape=="svg-fill"},strokeWidth=o.size,opacity=o.opacity)
+        val n=runCatching{AdvancedVector.normalized(region,document.width,document.height)}.getOrNull()?:return false;val state=advancedToolPresetState
+        return installToolPresets(state.copy(vectorPresets=state.vectorPresets+AdvancedVectorPreset(name=name.trim(),region=n,style=style)))
+    }
+    fun applyAdvancedVectorPreset(id:String,at:GeometryPoint?=null):Boolean{
+        val preset=advancedToolPresetState.vectorPresets.find{it.id==id}?:return false
+        val region=runCatching{val p=AdvancedVector.physical(preset.region,document.width,document.height);if(at==null)p else{val c=AdvancedVector.bounds(p).center;GeometryRegion(p.contours.map{DrawingGeometry.transform(it,translation=at-c)})}}.getOrNull()?:return false
+        return insertAdvancedVector(region,preset.style)
+    }
+    fun saveAdvancedEffectPreset(name:String):Boolean{val stack=document.activeLayer.advancedImageEffects?:run{reportError("Choose actual image adjustments or effects first.");return false};val state=advancedToolPresetState;return installToolPresets(state.copy(effectPresets=state.effectPresets+AdvancedEffectPreset(name=name.trim(),stack=stack)))}
+    fun applyAdvancedEffectPreset(id:String):Boolean=advancedToolPresetState.effectPresets.find{it.id==id}?.let{setAdvancedImageEffects(it.stack)}?:false
+    fun saveAdvancedToolSet(name:String,toolIds:List<String>):Boolean{val state=advancedToolPresetState;return installToolPresets(state.copy(toolSets=state.toolSets+AdvancedToolSet(name=name.trim(),toolIds=toolIds.distinct())))}
+    fun applyAdvancedToolSet(id:String):Boolean{val state=advancedToolPresetState;if(state.toolSets.none{it.id==id})return false;return installToolPresets(state.copy(activeToolSetId=id))}
+    fun saveAdvancedLayoutPreset(name:String,layout:AdvancedWorkspaceLayout):Boolean{val s=advancedToolPresetState;return installToolPresets(s.copy(layoutPresets=s.layoutPresets+AdvancedLayoutPreset(name=name.trim(),layout=layout)))}
+    fun applyAdvancedLayoutPreset(id:String):Boolean{val s=advancedToolPresetState;if(s.layoutPresets.none{it.id==id})return false;return installToolPresets(s.copy(activeLayoutId=id))}
+    fun clearAdvancedLayoutPreset():Boolean=installToolPresets(advancedToolPresetState.copy(activeLayoutId=null))
+    fun clearAdvancedToolSet():Boolean=installToolPresets(advancedToolPresetState.copy(activeToolSetId=null))
+    fun advancedToolPresetTags(id:String):List<String> = advancedToolPresetState.tags?.get(id).orEmpty()
+    fun advancedToolPresetIdsMatchingTag(query:String):Set<String>{val state=advancedToolPresetState;return if(query.isBlank())toolPresetTargets(state)else AdvancedPresetTags.matching(state.tags.orEmpty(),query)}
+    fun setAdvancedToolPresetTags(id:String,tags:List<String>):Boolean{
+        val s=advancedToolPresetState;if(id !in toolPresetTargets(s))return false
+        val labels=AdvancedPresetTags.canonical(tags)?:run{reportError("Use up to 12 distinct nonblank tags, each 48 UTF-8 bytes or fewer.");return false}
+        val map=s.tags.orEmpty().toMutableMap();if(labels.isEmpty())map.remove(id)else map[id]=labels
+        return installToolPresets(s.copy(tags=map.takeIf{it.isNotEmpty()}))
+    }
+    fun isAdvancedToolPresetFavorite(id:String):Boolean = id in advancedBrushState.favorites||id in advancedToolPresetState.favorites.orEmpty()
+    fun toggleAdvancedToolPresetFavorite(id:String):Boolean{
+        if(advancedBrushState.allProfiles.any{it.id==id})return toggleAdvancedBrushFavorite(id)
+        val s=advancedToolPresetState;if(id !in toolPresetTargets(s))return false
+        val old=s.favorites.orEmpty();val next=if(id in old)old-id else old+id
+        return installToolPresets(s.copy(favorites=next.takeIf{it.isNotEmpty()}))
+    }
+    fun duplicateAdvancedToolPreset(id:String,name:String):Boolean{
+        val s=advancedToolPresetState;val n=name.trim()
+        fun tagged(next:AdvancedToolPresetState,newId:String):AdvancedToolPresetState{
+            val values=s.tags?.get(id)?:return next;return next.copy(tags=s.tags.orEmpty()+(newId to values))
+        }
+        s.vectorPresets.find{it.id==id}?.let{val item=AdvancedVectorPreset(name=n,region=it.region,style=it.style);return installToolPresets(tagged(s.copy(vectorPresets=s.vectorPresets+item),item.id))}
+        s.effectPresets.find{it.id==id}?.let{val item=AdvancedEffectPreset(name=n,stack=it.stack);return installToolPresets(tagged(s.copy(effectPresets=s.effectPresets+item),item.id))}
+        s.toolSets.find{it.id==id}?.let{val item=AdvancedToolSet(name=n,toolIds=it.toolIds);return installToolPresets(tagged(s.copy(toolSets=s.toolSets+item),item.id))}
+        s.layoutPresets.find{it.id==id}?.let{val item=AdvancedLayoutPreset(name=n,layout=it.layout);return installToolPresets(tagged(s.copy(layoutPresets=s.layoutPresets+item),item.id))}
+        return false
+    }
+    fun deleteAdvancedToolPreset(id:String):Boolean{val s=advancedToolPresetState;return installToolPresets(s.copy(vectorPresets=s.vectorPresets.filterNot{it.id==id},effectPresets=s.effectPresets.filterNot{it.id==id},toolSets=s.toolSets.filterNot{it.id==id},layoutPresets=s.layoutPresets.filterNot{it.id==id},activeLayoutId=s.activeLayoutId?.takeUnless{it==id},activeToolSetId=s.activeToolSetId?.takeUnless{it==id},shortcuts=s.shortcuts?.filterValues{it!=id},tags=s.tags?.filterKeys{it!=id}?.takeIf{it.isNotEmpty()},favorites=s.favorites?.filterNot{it==id}?.takeIf{it.isNotEmpty()}))}
+    fun setAdvancedToolPresetShortcut(id:String,key:String?):Boolean{val s=advancedToolPresetState;if(id !in toolPresetTargets(s))return false;val map=s.shortcuts.orEmpty().filterValues{it!=id}.toMutableMap();if(key!=null){val k=key.trim().lowercase(java.util.Locale.ROOT);if(!k.matches(Regex("[a-z0-9]")))return false;map[k]=id};return installToolPresets(s.copy(shortcuts=map.takeIf{it.isNotEmpty()}))}
+    fun applyAdvancedShortcut(key:String):Boolean{val s=advancedToolPresetState;val id=s.shortcuts?.get(key.lowercase(java.util.Locale.ROOT))?:return false;return when{advancedBrushState.allProfiles.any{it.id==id}->selectAdvancedBrush(id);s.vectorPresets.any{it.id==id}->applyAdvancedVectorPreset(id);s.effectPresets.any{it.id==id}->applyAdvancedEffectPreset(id);s.toolSets.any{it.id==id}->applyAdvancedToolSet(id);else->applyAdvancedLayoutPreset(id)}}
+    fun exportAdvancedToolPresets():ByteArray=AdvancedToolPresetCodec.export(advancedToolPresetState)
+    fun importAdvancedToolPresets(bytes:ByteArray):Boolean{
+        val incoming=runCatching{AdvancedToolPresetCodec.importPack(bytes)}.getOrElse{reportError(it.message?:"Invalid tool pack.");return false};val old=advancedToolPresetState
+        fun <T> merge(a:List<T>,b:List<T>,id:(T)->String):List<T>{val existing=a.associateBy(id);for(value in b){val prior=existing[id(value)];require(prior==null||prior==value){"Imported preset conflicts with an existing record."}};return (a+b).distinctBy(id)}
+        val next=runCatching{
+            val shortcuts=old.shortcuts.orEmpty()+incoming.shortcuts.orEmpty().filterKeys{it !in old.shortcuts.orEmpty()}
+            val tagMap=old.tags.orEmpty().toMutableMap();incoming.tags.orEmpty().forEach{(id,labels)->tagMap[id]=(tagMap[id].orEmpty()+labels).distinctBy{it.lowercase(java.util.Locale.ROOT)}}
+            val favorites=(old.favorites.orEmpty()+incoming.favorites.orEmpty()).distinct()
+            AdvancedToolPresetState(merge(old.vectorPresets,incoming.vectorPresets){it.id},merge(old.effectPresets,incoming.effectPresets){it.id},merge(old.toolSets,incoming.toolSets){it.id},merge(old.layoutPresets,incoming.layoutPresets){it.id},old.activeLayoutId?:incoming.activeLayoutId,old.activeToolSetId?:incoming.activeToolSetId,shortcuts.takeIf{it.isNotEmpty()},tagMap.takeIf{it.isNotEmpty()},favorites.takeIf{it.isNotEmpty()})}.getOrElse{reportError(it.message?:"Preset import conflict.");return false}
+        return installToolPresets(next)
     }
     fun joinAdvancedVectors(ids:List<String>):Boolean{
         if(ids.size!=2||ids.distinct().size!=2)return false;val a=advancedVectorRegion(ids[0])?:return false;val b=advancedVectorRegion(ids[1])?:return false
@@ -707,7 +855,8 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         preferences(document.copy(swatches=document.swatches.orEmpty().filterNot{it.equals(color,true)}));return true
     }
     fun setGestureSettings(fingerDrawing:Boolean?=null,twoFingerUndo:Boolean?=null):Boolean{
-        preferences(document.copy(fingerDrawing=fingerDrawing?:document.fingerDrawing,twoFingerUndo=twoFingerUndo?:document.twoFingerUndo));return true
+        val configured=document.advancedInputSettings?.let{old->old.copy(fingerDrawing=fingerDrawing?:old.fingerDrawing,twoFingerTap=when(twoFingerUndo){true->"undo";false->if(old.twoFingerTap=="undo")"none" else old.twoFingerTap;null->old.twoFingerTap})}
+        preferences(document.copy(fingerDrawing=fingerDrawing?:document.fingerDrawing,twoFingerUndo=twoFingerUndo?:document.twoFingerUndo,advancedInputSettings=configured));return true
     }
     fun saveWorkspacePreset(name:String):Boolean{
         val p=DrawingWorkspacePreset(name=name.trim(),brush=brush,secondaryColor=document.secondaryColor,guide=document.guide,
@@ -721,7 +870,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         // Restore studio settings, not artwork, layer visibility, or canvas dimensions.
         cancel();toolId=activeBrushTool(p.brush.toolId)
         preferences(document.copy(brush=p.brush,secondaryColor=p.secondaryColor,guide=p.guide,
-            fingerDrawing=p.fingerDrawing,twoFingerUndo=p.twoFingerUndo));return true
+            fingerDrawing=p.fingerDrawing,twoFingerUndo=p.twoFingerUndo,advancedInputSettings=document.advancedInputSettings?.let{old->old.copy(fingerDrawing=p.fingerDrawing!=false,twoFingerTap=if(p.twoFingerUndo==true)"undo" else if(old.twoFingerTap=="undo")"none" else old.twoFingerTap)}));return true
     }
     fun deleteWorkspacePreset(id:String):Boolean{
         preferences(document.copy(workspacePresets=document.workspacePresets.orEmpty().filterNot{it.id==id}));return true
@@ -729,13 +878,14 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     /** The transient move is drawn without altering persistence or history.
      * On release the same clamped translation becomes one Undo operation. */
     val displayDocument:DrawingDocument get() {
+        diagramDraft?.let{g->runCatching{AdvancedDiagramState.normalized(g,document.width,document.height)}.getOrNull()?.let{return onLayer(document.activeLayer.copy(advancedDiagramGraph=it))}}
         preview?.let{mark->val copies=mirroredMarks(mark).drop(1);if(copies.isNotEmpty())return onLayer(document.activeLayer.copy(objects=document.activeLayer.objects+copies))}
         if(DrawingCatalog.find(toolId)?.kind!="transform" || gesture.size<2 || selection.isEmpty())return document
         val first=gesture.first();val last=gesture.last()
         return translatePreview(last.x-first.x,last.y-first.y) ?: document
     }
-    private fun commit(value:DrawingDocument):Boolean {
-        lastError=null
+    private fun commit(proposed:DrawingDocument):Boolean {
+        val value=pruneAnimation(proposed);lastError=null
         if(value==document) return true
         if(!value.isValid()){lastError="Drawing limit reached or this operation is outside the canvas";return false}
         val changedLayer=value.activeLayerId!=document.activeLayerId || value.activeFrameId!=document.activeFrameId
@@ -747,11 +897,11 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     }
     private fun preferences(value:DrawingDocument) {
         if(value.brush.isValid()&&validDrawingColor(value.secondaryColor)&&value.presets.size<=64&&value.presets.all{it.isValid()}&&
-            value.favorites.size<=128&&value.recent.size<=24&&value.advancedBrushState?.isValid()!=false&&value.advancedColourState?.isValid()!=false&&value.frames.any{it.id==value.activeFrameId&&it.layers.any{l->l.id==value.activeLayerId}})document=value
+            value.favorites.size<=128&&value.recent.size<=24&&value.advancedBrushState?.isValid()!=false&&value.advancedColourState?.isValid()!=false&&value.frames.any{it.id==value.activeFrameId&&it.layers.any{l->l.id==value.activeLayerId}})document=value.copy(advancedToolPresetState=value.advancedToolPresetState?.let{state->val ids=toolPresetTargets(state,value.advancedBrushState?:AdvancedBrushState());state.copy(shortcuts=state.shortcuts?.filterValues{it in ids},tags=state.tags?.filterKeys{it in ids}?.takeIf{it.isNotEmpty()})})
     }
     private fun preservePreferences(value:DrawingDocument)=value.copy(brush=document.brush,presets=document.presets,
         favorites=document.favorites,recent=document.recent,secondaryColor=document.secondaryColor,swatches=document.swatches,
-        workspacePresets=document.workspacePresets,fingerDrawing=document.fingerDrawing,twoFingerUndo=document.twoFingerUndo,advancedBrushState=document.advancedBrushState,advancedColourState=document.advancedColourState)
+        workspacePresets=document.workspacePresets,fingerDrawing=document.fingerDrawing,twoFingerUndo=document.twoFingerUndo,advancedBrushState=document.advancedBrushState,advancedColourState=document.advancedColourState,advancedMaterialFavorites=document.advancedMaterialFavorites,advancedToolPresetState=document.advancedToolPresetState,advancedInputSettings=document.advancedInputSettings)
     fun replaceDocument(value:DrawingDocument) {
         require(value.isValid()); document=value; toolId=activeBrushTool(value.brush.toolId); advancedSelectionActive=false;clearAdvancedMeasurement();past.clear();future.clear();advancedPast.clear();advancedFuture.clear();clearSelection();cancel()
     }
@@ -808,7 +958,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     fun setBackground(color:String)=commit(document.copy(background=color))
     fun setCanvasSize(width:Int,height:Int):Boolean{
         if(document.advancedGuideState?.let{runCatching{it.paths(width,height)}.isFailure}==true){reportError("Increase guide spacing before resizing this paper.");return false}
-        if(max(width,height)>2048&&document.frames.any{f->f.layers.any{it.effect=="learned-denoise"}}){
+        if(max(width,height)>2048&&document.frames.any{f->f.layers.any{it.effect=="learned-denoise"||it.advancedMaterial!=null||it.advancedImageEffects!=null}}){
             reportError("Remove Learned Denoise from all layers before enlarging beyond 2048 pixels.");return false
         }
         return commit(document.copy(width=width,height=height))
@@ -1025,7 +1175,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         if(obj==null)return false
         return objects(document.activeLayer.objects+marks)
     }
-    fun cancel(){gesture=ArrayList();preview=null;blendSample=null;gestureBrush=null;mirrorIds=emptyList();objectSnapAnchors=emptyList();perspectiveAnchor=null}
+    fun cancel(){cancelAdvancedDiagramGesture();gesture=ArrayList();preview=null;blendSample=null;gestureBrush=null;mirrorIds=emptyList();objectSnapAnchors=emptyList();perspectiveAnchor=null}
     private fun transformedPoint(p:DrawingPoint,cx:Double,cy:Double,o:DrawingObject):DrawingPoint {
         val w=document.width.toDouble();val h=document.height.toDouble()
         val dx=(p.x-cx)*w;val dy=(p.y-cy)*h
@@ -1468,9 +1618,9 @@ object DrawingDocumentCodec {
         o.getString("fontStyle"),if(o.isNull("imageBase64"))null else o.getString("imageBase64"),o.getDouble("rotation"),o.getDouble("scaleX"),
         o.getDouble("scaleY"),o.getString("secondaryColor"),o.getString("effect"),o.optDouble("skewX",0.0),o.optDouble("skewY",0.0),if(o.isNull("advancedBrush"))null else AdvancedBrushCodec.settings(o.getJSONObject("advancedBrush")),if(o.isNull("alphaLocked"))null else o.getBoolean("alphaLocked"),if(o.isNull("liftOrigin"))null else parse(o.getJSONArray("liftOrigin"),2,::point),if(o.isNull("vectorRegion"))null else DrawingGeometryCodec.region(o.getJSONObject("vectorRegion")),if(o.isNull("advancedVectorStyle"))null else AdvancedVectorCodec.decode(o.getJSONObject("advancedVectorStyle")),if(o.isNull("objectVisible"))null else o.getBoolean("objectVisible"),if(o.isNull("advancedAffine"))null else AdvancedAffine.decode(o.getJSONObject("advancedAffine")),if(o.isNull("advancedText"))null else AdvancedTextCodec.decode(o.getJSONObject("advancedText")),if(o.isNull("advancedTextPath"))null else DrawingGeometryCodec.region(o.getJSONObject("advancedTextPath")),if(o.isNull("advancedAssetName"))null else o.getString("advancedAssetName"),if(o.isNull("advancedAssetKind"))null else o.getString("advancedAssetKind"),if(o.isNull("advancedTextPathObjectId"))null else o.getString("advancedTextPathObjectId"))
     private fun layer(l:DrawingLayer)=obj("id" to l.id,"name" to l.name,"visible" to l.visible,"locked" to l.locked,
-        "opacity" to l.opacity,"blendMode" to l.blendMode,"objects" to arr(l.objects.map(::drawing)),"group" to l.group,"mask" to arr(l.mask.map(::point)),"rasterMaskBase64" to l.rasterMaskBase64,"effect" to l.effect,"effectAmount" to l.effectAmount).apply{l.folderId?.let{put("folderId",it)};l.clippingMask?.let{put("clippingMask",it)};l.alphaLock?.let{put("alphaLock",it)}}
+        "opacity" to l.opacity,"blendMode" to l.blendMode,"objects" to arr(l.objects.map(::drawing)),"group" to l.group,"mask" to arr(l.mask.map(::point)),"rasterMaskBase64" to l.rasterMaskBase64,"effect" to l.effect,"effectAmount" to l.effectAmount).apply{l.folderId?.let{put("folderId",it)};l.clippingMask?.let{put("clippingMask",it)};l.alphaLock?.let{put("alphaLock",it)};l.advancedDiagramGraph?.let{put("advancedDiagramGraph",DrawingDiagramCodec.graph(it))};l.advancedDiagramStyle?.let{put("advancedDiagramStyle",AdvancedDiagramCodec.encode(it))};l.advancedMaterial?.let{put("advancedMaterial",AdvancedMaterialEffectCodec.encodeMaterial(it))};l.advancedImageEffects?.let{put("advancedImageEffects",AdvancedMaterialEffectCodec.encodeEffects(it))}}
     private fun layer(o:JSONObject)=DrawingLayer(o.getString("id"),o.getString("name"),o.getBoolean("visible"),o.getBoolean("locked"),
-        o.getDouble("opacity"),o.getString("blendMode"),parse(o.getJSONArray("objects"),4000,::drawing),o.optString("group"),parse(o.optJSONArray("mask") ?: JSONArray(),20000,::point),if(o.isNull("rasterMaskBase64"))null else o.getString("rasterMaskBase64"),if(o.isNull("effect"))null else o.getString("effect"),if(o.isNull("effectAmount"))null else o.getDouble("effectAmount"),if(o.isNull("folderId"))null else o.getString("folderId"),if(o.isNull("clippingMask"))null else o.getBoolean("clippingMask"),if(o.isNull("alphaLock"))null else o.getBoolean("alphaLock"))
+        o.getDouble("opacity"),o.getString("blendMode"),parse(o.getJSONArray("objects"),4000,::drawing),o.optString("group"),parse(o.optJSONArray("mask") ?: JSONArray(),20000,::point),if(o.isNull("rasterMaskBase64"))null else o.getString("rasterMaskBase64"),if(o.isNull("effect"))null else o.getString("effect"),if(o.isNull("effectAmount"))null else o.getDouble("effectAmount"),if(o.isNull("folderId"))null else o.getString("folderId"),if(o.isNull("clippingMask"))null else o.getBoolean("clippingMask"),if(o.isNull("alphaLock"))null else o.getBoolean("alphaLock"),if(o.isNull("advancedDiagramGraph"))null else DrawingDiagramCodec.graph(o.getJSONObject("advancedDiagramGraph")),if(o.isNull("advancedDiagramStyle"))null else AdvancedDiagramCodec.decode(o.getJSONObject("advancedDiagramStyle")),if(o.isNull("advancedMaterial"))null else AdvancedMaterialEffectCodec.decodeMaterial(o.getJSONObject("advancedMaterial")),if(o.isNull("advancedImageEffects"))null else AdvancedMaterialEffectCodec.decodeEffects(o.getJSONObject("advancedImageEffects")))
     private fun frame(f:DrawingFrame)=obj("id" to f.id,"name" to f.name,"durationMs" to f.durationMs,"layers" to arr(f.layers.map(::layer))).apply{f.layerFolders?.let{put("layerFolders",arr(it.map(AdvancedLayerFolderCodec::encode)))}}
     private fun frame(o:JSONObject)=DrawingFrame(o.getString("id"),o.getString("name"),o.getInt("durationMs"),parse(o.getJSONArray("layers"),24,::layer),if(o.isNull("layerFolders"))null else AdvancedLayerFolderCodec.decodeList(o.getJSONArray("layerFolders")))
     private fun workspace(p:DrawingWorkspacePreset)=obj("id" to p.id,"name" to p.name,"brush" to brush(p.brush),"secondaryColor" to p.secondaryColor,
@@ -1490,7 +1640,7 @@ object DrawingDocumentCodec {
             "recent" to arr(document.recent),"brush" to brush(document.brush),"secondaryColor" to document.secondaryColor,
             "resolutionDpi" to document.resolutionDpi,"swatches" to document.swatches?.let(::arr),
             "workspacePresets" to document.workspacePresets?.let{arr(it.map(::workspace))},
-            "fingerDrawing" to document.fingerDrawing,"twoFingerUndo" to document.twoFingerUndo,"transparentPaper" to document.transparentPaper).apply{document.advancedBrushState?.let{put("advancedBrushState",AdvancedBrushCodec.state(it))};document.advancedColourState?.let{put("advancedColourState",AdvancedColourCodec.encode(it))};document.advancedPaperSurface?.let{put("advancedPaperSurface",it)};document.advancedGuideState?.let{put("advancedGuideState",AdvancedGuideCodec.encode(it))}}.toString()
+            "fingerDrawing" to document.fingerDrawing,"twoFingerUndo" to document.twoFingerUndo,"transparentPaper" to document.transparentPaper).apply{document.advancedBrushState?.let{put("advancedBrushState",AdvancedBrushCodec.state(it))};document.advancedColourState?.let{put("advancedColourState",AdvancedColourCodec.encode(it))};document.advancedPaperSurface?.let{put("advancedPaperSurface",it)};document.advancedGuideState?.let{put("advancedGuideState",AdvancedGuideCodec.encode(it))};document.advancedMaterialFavorites?.let{put("advancedMaterialFavorites",JSONArray(it))};document.advancedAnimationState?.let{put("advancedAnimationState",AdvancedAnimationCodec.encode(it))};document.advancedToolPresetState?.let{put("advancedToolPresetState",AdvancedToolPresetCodec.encode(it))};document.advancedInputSettings?.let{put("advancedInputSettings",AdvancedInputCodec.encode(it))}}.toString()
         require(s.toByteArray(Charsets.UTF_8).size<=maximumBytes){"Drawing exceeds the editable document size limit"}
         return s
     }
@@ -1505,7 +1655,7 @@ object DrawingDocumentCodec {
             if(o.isNull("resolutionDpi"))null else o.getInt("resolutionDpi"),
             o.optJSONArray("swatches")?.let{strings(it,64)},o.optJSONArray("workspacePresets")?.let{parse(it,32,::workspace)},
             if(o.isNull("fingerDrawing"))null else o.getBoolean("fingerDrawing"),if(o.isNull("twoFingerUndo"))null else o.getBoolean("twoFingerUndo"),if(o.isNull("transparentPaper"))null else o.getBoolean("transparentPaper"),if(o.isNull("advancedBrushState"))null else AdvancedBrushCodec.state(o.getJSONObject("advancedBrushState")),
-            if(o.isNull("advancedColourState"))null else AdvancedColourCodec.decode(o.getJSONObject("advancedColourState")),if(o.isNull("advancedPaperSurface"))null else o.getString("advancedPaperSurface"),if(o.isNull("advancedGuideState"))null else AdvancedGuideCodec.decode(o.getJSONObject("advancedGuideState")))
+            if(o.isNull("advancedColourState"))null else AdvancedColourCodec.decode(o.getJSONObject("advancedColourState")),if(o.isNull("advancedPaperSurface"))null else o.getString("advancedPaperSurface"),if(o.isNull("advancedGuideState"))null else AdvancedGuideCodec.decode(o.getJSONObject("advancedGuideState")),if(o.isNull("advancedMaterialFavorites"))null else o.getJSONArray("advancedMaterialFavorites").let{a->require(a.length()<=64);(0 until a.length()).map{a.getString(it)}},if(o.isNull("advancedAnimationState"))null else AdvancedAnimationCodec.decode(o.getJSONObject("advancedAnimationState")),if(o.isNull("advancedToolPresetState"))null else AdvancedToolPresetCodec.decode(o.getJSONObject("advancedToolPresetState")),if(o.isNull("advancedInputSettings"))null else AdvancedInputCodec.decode(o.getJSONObject("advancedInputSettings")))
         require(document.isValid()){"Invalid drawing document"}
         return document
     }

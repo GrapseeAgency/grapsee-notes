@@ -14,6 +14,7 @@ private enum SelectionWorkspaceTab:String,CaseIterable,Identifiable {
 @MainActor
 struct AdvancedSelectionWorkspace:View{
     @Binding var engine:DrawingEngine
+    @Environment(\.advancedLayoutVisibility) private var layout
     @Binding var zoom:Double
     let pan:Bool
     let metrics:AdvancedMetrics
@@ -40,13 +41,13 @@ struct AdvancedSelectionWorkspace:View{
         ZStack{
             VStack(spacing:metrics.gap){
                 HStack(spacing:metrics.gap){
-                    CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(85))
+                    if layout.left{CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(85))}
                     VStack(spacing:metrics.gap){
                         AdvancedCanvasPaper(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics)
                             .frame(maxWidth:.infinity,maxHeight:.infinity)
-                        quickRow
+                        if layout.bottom{quickRow}
                     }.frame(maxWidth:.infinity,maxHeight:.infinity)
-                    inspector.frame(width:metrics.x(522))
+                    if layout.right{inspector.frame(width:metrics.x(522))}
                 }.frame(maxHeight:.infinity)
                 footer
             }.padding(.horizontal,metrics.edge)

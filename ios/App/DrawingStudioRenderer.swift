@@ -157,27 +157,43 @@ enum DrawingStudioRenderer {
         guard let data=image.pngData() else{throw RenderError.encodingFailed};return data
     }
 
-    private static func raster(document: DrawingDocument, frame: DrawingFrame, transparent: Bool, maximumSide: Int = 4096) throws -> UIImage {
+    private static func raster(document: DrawingDocument, frame: DrawingFrame, transparent: Bool, maximumSide: Int = 4096,layerAffines:[String:AdvancedAffine]=[:]) throws -> UIImage {
         let s = size(document)
         guard s.width >= 1, s.height >= 1, s.width <= 8192, s.height <= 8192,
               s.width * s.height <= 32_000_000 else { throw RenderError.invalidCanvas }
         let format = UIGraphicsImageRendererFormat()
         format.scale = min(1,CGFloat(maximumSide)/max(s.width,s.height)); format.opaque = !transparent && document.transparentPaper != true
-        if frame.layerFolders?.isEmpty==false || frame.layers.contains(where:{$0.clippingMask==true}){
+        if frame.layerFolders?.isEmpty==false || frame.layers.contains(where:{$0.clippingMask==true}) || !layerAffines.isEmpty{
             func depth(_ nodes:[AdvancedLayerNode])->Int{nodes.map{$0.folderId != nil ? 1+depth($0.children):0}.max() ?? 0}
             let pixels=Double(s.width*format.scale)*Double(s.height*format.scale)
             guard pixels*Double(depth(AdvancedLayerTree.nodes(frame))+3)<=48_000_000 else{throw RenderError.invalidCanvas}
         }
         return UIGraphicsImageRenderer(size: s, format: format).image { renderer in
-            renderFrame(renderer.cgContext, document: document, frame: frame, transparent: transparent,rasterScale:format.scale)
+            renderFrame(renderer.cgContext, document: document, frame: frame, transparent: transparent,rasterScale:format.scale,layerAffines:layerAffines)
         }
+    }
+
+    static func renderAdvancedAnimationPlan(_ plan:AdvancedAnimationRenderPlan,maximumSide:Int=1600)throws->UIImage{
+        let doc=plan.document
+        return try raster(document:doc,frame:doc.activeFrame,transparent:false,maximumSide:min(4096,max(64,maximumSide)),layerAffines:plan.layerAffines)
+    }
+    static func renderAdvancedAnimation(document:DrawingDocument,state:AdvancedAnimationState,sceneId:String,timeMs:Int,maximumSide:Int=1600,onion:Bool=false)throws->UIImage{
+        try renderAdvancedAnimation(projection:AdvancedAnimationMedia.prepare(document:document,state:state),sceneId:sceneId,timeMs:timeMs,maximumSide:maximumSide,onion:onion)
+    }
+    static func renderAdvancedAnimation(projection:AdvancedAnimationProjection,sceneId:String,timeMs:Int,maximumSide:Int=1600,onion:Bool=false)throws->UIImage{
+        let plan=try projection.project(sceneId:sceneId,timeMs:timeMs),doc=plan.document
+        if !onion{return try renderAdvancedAnimationPlan(plan,maximumSide:maximumSide)}
+        let s=size(doc),format=UIGraphicsImageRendererFormat();format.scale=min(1,CGFloat(min(4096,max(64,maximumSide)))/max(s.width,s.height));format.opaque=doc.transparentPaper != true
+        let neighbors=try projection.onionSamples(sceneId:sceneId,timeMs:timeMs).map{sample -> (UIImage,CGFloat) in let p=try projection.project(sceneId:sample.sample.sceneId,timeMs:sample.sample.timeMs);return (try raster(document:p.document,frame:p.document.activeFrame,transparent:true,maximumSide:maximumSide,layerAffines:p.layerAffines),CGFloat(sample.opacity))}
+        let current=try raster(document:doc,frame:doc.activeFrame,transparent:true,maximumSide:maximumSide,layerAffines:plan.layerAffines)
+        return UIGraphicsImageRenderer(size:s,format:format).image{r in let full=CGRect(origin:.zero,size:s);if doc.transparentPaper != true{paper(r.cgContext,document:doc,bounds:full)};inContext(r.cgContext){for (image,alpha) in neighbors{image.draw(in:full,blendMode:.normal,alpha:alpha)};current.draw(in:full)}}
     }
 
     static func renderFrame(
         _ ctx: CGContext, document: DrawingDocument, frame: DrawingFrame,
         transparent: Bool = false, preview: DrawingObject? = nil, onion: Bool = false,
         preparedPixelPreview:UIImage?=nil, deferLivePixelPreview:Bool=false,
-        rasterScale:CGFloat=1,
+        rasterScale:CGFloat=1,layerAffines:[String:AdvancedAffine]=[:],
         cache: ((DrawingLayer) -> UIImage?)? = nil
     ) {
         let s = size(document)
@@ -195,9 +211,9 @@ enum DrawingStudioRenderer {
             ctx.endTransparencyLayer()
             ctx.restoreGState()
         }
-        if frame.layerFolders?.isEmpty==false || frame.layers.contains(where:{$0.clippingMask==true || $0.objects.contains{$0.alphaLocked==true}}) || preview?.alphaLocked==true {
+        if frame.layerFolders?.isEmpty==false || frame.layers.contains(where:{$0.clippingMask==true || $0.objects.contains{$0.alphaLocked==true}}) || preview?.alphaLocked==true || !layerAffines.isEmpty {
             renderAdvancedHierarchy(ctx,document:document,frame:frame,preview:preview,preparedPixelPreview:preparedPixelPreview,
-              deferLivePixelPreview:deferLivePixelPreview,rasterScale:rasterScale,cache:cache)
+              deferLivePixelPreview:deferLivePixelPreview,rasterScale:rasterScale,layerAffines:layerAffines,cache:cache)
             ctx.restoreGState();return
         }
         for layer in frame.layers where layer.visible && layer.opacity > 0 {
@@ -217,11 +233,11 @@ enum DrawingStudioRenderer {
             let needsPixels=layer.objects.contains(where:isPixelBlend) || live.map(isPixelBlend)==true
             // Effects and alpha masks operate on the entire isolated layer,
             // including preview and erasure, before its opacity/blend mode.
-            if layer.rasterMaskBase64 != nil || (layer.effect ?? "none") != "none" {
+            if layer.rasterMaskBase64 != nil || (layer.effect ?? "none") != "none" || heavyEffects(layer) {
                 let interactive=cache != nil
                 let scale=interactive ? min(1,1600/max(s.width,s.height)):rasterScale
                 var image:UIImage
-                if interactive,(layer.effect ?? "none")=="learned-denoise" {
+                if interactive,heavyEffects(layer) {
                     // Heavy local inference is scheduled through the view's
                     // bounded, coalesced cache. Never run it on main while
                     // the user is drawing or scrubbing a strength control.
@@ -264,7 +280,7 @@ enum DrawingStudioRenderer {
                 }
             } else {
                 if let image=cache?(layer){inContext(ctx){image.draw(in:full)}}
-                else{for object in layer.objects{draw(object,context:ctx,size:s)}}
+                else{if layer.advancedDiagramGraph != nil{_ = AdvancedDiagramMedia.draw(context:ctx,layer:layer,size:s,sourceWidth:document.width)};for object in layer.objects{draw(object,context:ctx,size:s)}}
                 if let live=live{draw(live,context:ctx,size:s)}
             }
             ctx.endTransparencyLayer()
@@ -276,7 +292,7 @@ enum DrawingStudioRenderer {
     /// Actual nested isolated folders and base-alpha clipping. Old flat
     /// documents keep the established native compositor exactly.
     private static func renderAdvancedHierarchy(_ ctx:CGContext,document:DrawingDocument,frame:DrawingFrame,preview:DrawingObject?,
-      preparedPixelPreview:UIImage?,deferLivePixelPreview:Bool,rasterScale:CGFloat,cache:((DrawingLayer)->UIImage?)?){
+      preparedPixelPreview:UIImage?,deferLivePixelPreview:Bool,rasterScale:CGFloat,layerAffines:[String:AdvancedAffine],cache:((DrawingLayer)->UIImage?)?){
         let s=size(document),full=CGRect(origin:.zero,size:s)
         let interactive=cache != nil
         let scale=interactive ? min(1,1600/max(s.width,s.height)):rasterScale
@@ -312,15 +328,17 @@ enum DrawingStudioRenderer {
             if let live,isPixelBlend(live),let ready=preparedPixelPreview{image=ready}
             else if let live,isPixelBlend(live),deferLivePixelPreview{
                 if let ready=cache?(layer){image=ready}
-                else if interactive,layer.effect=="learned-denoise"{image=renderLayerRaw(layer,size:s,pixelScale:min(scale,480/max(s.width,s.height)))}
+                else if interactive,heavyEffects(layer){image=renderLayerRaw(layer,size:s,pixelScale:min(scale,480/max(s.width,s.height)))}
                 else{image=renderLayerImage(layer,size:s,pixelScale:scale)}
-            }else if interactive,layer.effect=="learned-denoise"{
+            }else if interactive,heavyEffects(layer){
                 // Keep learned inference on the existing background cache.
                 if let ready=cache?(current){image=ready}
                 else{image=renderLayerRaw(current,size:s,pixelScale:min(scale,480/max(s.width,s.height)))}
             }else if live==nil,let ready=cache?(layer){image=ready}
             else{image=renderLayerImage(current,size:s,pixelScale:scale)}
-            return masked(image,layer:layer)
+            guard let cropped=masked(image,layer:layer)else{return nil}
+            if let a=layerAffines[layer.id]{return imageRenderer(cropped.scale).image{r in r.cgContext.concatenate(CGAffineTransform(a:CGFloat(a.a),b:CGFloat(a.b)*s.height/s.width,c:CGFloat(a.c)*s.width/s.height,d:CGFloat(a.d),tx:CGFloat(a.tx)*s.width,ty:CGFloat(a.ty)*s.height));inContext(r.cgContext){cropped.draw(in:full)}}}
+            return cropped
         }
         func drawNodes(_ nodes:[AdvancedLayerNode],to target:CGContext){
             var clipBase:Held?
@@ -413,7 +431,7 @@ enum DrawingStudioRenderer {
         let format=UIGraphicsImageRendererFormat()
         format.scale=pixelScale;format.opaque=false
         let renderer=UIGraphicsImageRenderer(size:s,format:format)
-        var base:UIImage?
+        var base:UIImage?=layer.advancedDiagramGraph != nil ? renderer.image{r in _ = AdvancedDiagramMedia.draw(context:r.cgContext,layer:layer,size:s,sourceWidth:Int(s.width))}:nil
         var batch:[DrawingObject]=[]
         func flush() {
             if batch.isEmpty,base != nil{return}
@@ -450,6 +468,18 @@ enum DrawingStudioRenderer {
         return base ?? renderer.image{_ in}
     }
 
+    fileprivate static func heavyEffects(_ layer:DrawingLayer)->Bool{(layer.effect=="learned-denoise" && (layer.effectAmount ?? 1)>0) || (layer.advancedMaterial?.strength ?? 0)>0 || layer.advancedImageEffects?.isIdentity==false}
+    private static func styled(_ image:UIImage,layer:DrawingLayer)->UIImage{
+        let base=toned(image,effect:layer.effect ?? "none",amount:layer.effectAmount ?? 1)
+        guard (layer.advancedMaterial?.strength ?? 0)>0 || layer.advancedImageEffects?.isIdentity==false else{return base}
+        guard var raster=argb(base),raster.width<=2048,raster.height<=2048 else{return base}
+        if let stack=layer.advancedImageEffects,!stack.isIdentity{_ = AdvancedMaterialEffects.applyEffects(pixels:&raster.pixels,width:raster.width,height:raster.height,stack:stack)}
+        if let overlay=layer.advancedMaterial,overlay.strength>0{
+            var custom:[UInt32]?=nil
+            if let source=overlay.customImage,let data=Data(base64Encoded:source.pngBase64),let image=UIImage(data:data),let raw=argb(image),raw.width==source.width,raw.height==source.height{custom=raw.pixels}
+            _ = AdvancedMaterialEffects.applyMaterial(pixels:&raster.pixels,width:raster.width,height:raster.height,overlay:overlay,customPixels:custom)
+        };return imageFromARGB(raster.pixels,width:raster.width,height:raster.height,scale:base.scale) ?? base
+    }
     private static func toned(_ image:UIImage,effect:String,amount:Double=1)->UIImage {
         guard effect != "none",amount>0,var raster=argb(image) else{return image}
         let changed:Bool
@@ -477,7 +507,7 @@ enum DrawingStudioRenderer {
     }
 
     private static func renderLayerImage(_ layer:DrawingLayer,size s:CGSize,pixelScale:CGFloat)->UIImage {
-        toned(renderLayerRaw(layer,size:s,pixelScale:pixelScale),effect:layer.effect ?? "none",amount:layer.effectAmount ?? 1)
+        styled(renderLayerRaw(layer,size:s,pixelScale:pixelScale),layer:layer)
     }
 
     private static func maskedRaster(_ image:UIImage,base64:String,size:CGSize)->UIImage? {
@@ -531,7 +561,7 @@ enum DrawingStudioRenderer {
         let scale=min(1,768/max(s.width,s.height))
         let base=renderLayerRaw(layer,size:s,pixelScale:scale)
         let result=applyPixelBlend(base,object:operation,sourceWidth:width) ?? base
-        return toned(result,effect:layer.effect ?? "none",amount:layer.effectAmount ?? 1).pngData()
+        return styled(result,layer:layer).pngData()
     }
 
     private static let brushPreviewCache:NSCache<NSString,UIImage>={
@@ -1500,14 +1530,17 @@ struct DrawingCanvas: UIViewRepresentable {
     @Binding var engine: DrawingEngine
     @Binding var zoom: Double
     var pan: Bool = false
+    var showAdvancedGuides:Bool=true
+    var diagramEditing:Bool=false
+    var onDiagramNodeSelected:(String?)->Void={_ in}
 
     func makeUIView(context:Context) -> DrawingCanvasView {
         let view = DrawingCanvasView(frame:.zero)
-        view.configure(engine:$engine,zoom:$zoom,pan:pan)
+        view.configure(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showAdvancedGuides,diagramEditing:diagramEditing,onDiagramNodeSelected:onDiagramNodeSelected)
         return view
     }
     func updateUIView(_ view:DrawingCanvasView,context:Context) {
-        view.configure(engine:$engine,zoom:$zoom,pan:pan)
+        view.configure(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showAdvancedGuides,diagramEditing:diagramEditing,onDiagramNodeSelected:onDiagramNodeSelected)
     }
 }
 
@@ -1520,6 +1553,10 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     private var engine:Binding<DrawingEngine>?
     private var zoom:Binding<Double>?
     private var isPan=false
+    private var showAdvancedGuides=true
+    private var diagramEditing=false
+    private var onDiagramNodeSelected:(String?)->Void={_ in}
+    private var viewportAngle:CGFloat=0
     private var viewportOffset=CGPoint.zero
     private var tracking:UITouch?
     private var trackingStartTimestamp:TimeInterval?
@@ -1556,12 +1593,21 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         g.numberOfTouchesRequired=2;g.numberOfTapsRequired=1;g.delegate=self
         return g
     }()
+    private lazy var tapThree:UITapGestureRecognizer={
+        let g=UITapGestureRecognizer(target:self,action:#selector(fingerTap(_:)));g.numberOfTouchesRequired=3;g.delegate=self;return g
+    }()
+    private lazy var rotateGesture:UIRotationGestureRecognizer={
+        let g=UIRotationGestureRecognizer(target:self,action:#selector(rotateChanged(_:)));g.delegate=self;return g
+    }()
+    private lazy var swipeGestures:[UISwipeGestureRecognizer]=[UISwipeGestureRecognizer.Direction.left,.right,.up,.down].map{direction in
+        let g=UISwipeGestureRecognizer(target:self,action:#selector(threeFingerSwipe(_:)));g.direction=direction;g.numberOfTouchesRequired=3;g.delegate=self;return g
+    }
     private lazy var pinch:UIPinchGestureRecognizer={
         let g=UIPinchGestureRecognizer(target:self,action:#selector(pinchChanged(_:)));g.delegate=self;return g
     }()
     private lazy var drag:UIPanGestureRecognizer={
         let g=UIPanGestureRecognizer(target:self,action:#selector(panChanged(_:)))
-        g.minimumNumberOfTouches=2;g.delegate=self;return g
+        g.minimumNumberOfTouches=2;g.maximumNumberOfTouches=2;g.delegate=self;return g
     }()
 
     override init(frame:CGRect) {
@@ -1571,39 +1617,65 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         accessibilityHint="Draw inside the paper. Pinch or pan to reach its edges."
         accessibilityTraits=[.allowsDirectInteraction]
         contentMode = .redraw
-        addGestureRecognizer(pinch);addGestureRecognizer(drag);addGestureRecognizer(tapUndo)
+        addGestureRecognizer(pinch);addGestureRecognizer(drag);addGestureRecognizer(tapUndo);addGestureRecognizer(tapThree);addGestureRecognizer(rotateGesture);swipeGestures.forEach{addGestureRecognizer($0)}
     }
     required init?(coder:NSCoder){fatalError("init(coder:) is unsupported")}
 
     override var canBecomeFirstResponder:Bool {true}
     override var keyCommands:[UIKeyCommand]? {
-        [UIKeyCommand(input:"z",modifierFlags:.command,action:#selector(keyUndo)),
-         UIKeyCommand(input:"z",modifierFlags:[.command,.shift],action:#selector(keyRedo))]
+        let standard=[UIKeyCommand(input:"z",modifierFlags:.command,action:#selector(keyUndo)),
+                      UIKeyCommand(input:"z",modifierFlags:[.command,.shift],action:#selector(keyRedo))]
+        return standard+(engine?.wrappedValue.advancedToolPresetState.shortcuts ?? [:]).keys.sorted().map{UIKeyCommand(input:$0,modifierFlags:[],action:#selector(keyPreset(_:)))}
     }
     @objc private func keyUndo(){cancelMark();mutate{_=$0.undo()}}
     @objc private func keyRedo(){cancelMark();mutate{_=$0.redo()}}
+    @objc private func keyPreset(_ command:UIKeyCommand){guard let key=command.input else{return};cancelMark();mutate{_=$0.applyAdvancedShortcut(key)}}
+    private func gestureAction(_ action:String){
+        if action=="none"{return};cancelMark()
+        if action=="fit"{viewportOffset = .zero;viewportAngle=0;zoom?.wrappedValue=1;setNeedsDisplay();return}
+        mutate{m in if action=="undo"{_ = m.undo()}else if action=="redo"{_ = m.redo()}else if action=="switch-tool"{_ = m.switchAdvancedTool()}}
+    }
     @objc private func twoFingerUndo(_ gesture:UITapGestureRecognizer){
-        guard gesture.state == .ended,engine?.wrappedValue.document.twoFingerUndo==true else{return}
-        cancelMark();mutate{_=$0.undo()}
+        guard gesture.state == .ended,let d=engine?.wrappedValue.document else{return}
+        gestureAction(d.advancedInputSettings?.twoFingerTap ?? (d.twoFingerUndo==true ? "undo":"none"))
+    }
+    @objc private func fingerTap(_ gesture:UITapGestureRecognizer){guard gesture.state == .ended else{return};gestureAction(engine?.wrappedValue.document.advancedInputSettings?.threeFingerTap ?? "none")}
+    @objc private func threeFingerSwipe(_ gesture:UISwipeGestureRecognizer){guard gesture.state == .ended else{return};gestureAction(engine?.wrappedValue.document.advancedInputSettings?.threeFingerSwipe ?? "none")}
+    @objc private func rotateChanged(_ gesture:UIRotationGestureRecognizer){
+        switch gesture.state{
+        case .began:cancelMark();panningGesture=true
+        case .changed:viewportAngle=(viewportAngle+gesture.rotation).truncatingRemainder(dividingBy:2*CGFloat.pi);gesture.rotation=0;setNeedsDisplay()
+        case .ended,.cancelled,.failed:panningGesture=false
+        default:break
+        }
     }
     override func layoutSubviews(){
         super.layoutSubviews()
         if let doc=engine?.wrappedValue.document{keepOffsetVisible(document:doc,zoom:zoom?.wrappedValue ?? 1);setNeedsDisplay()}
     }
 
-    func configure(engine:Binding<DrawingEngine>,zoom:Binding<Double>,pan:Bool) {
+    func configure(engine:Binding<DrawingEngine>,zoom:Binding<Double>,pan:Bool,showAdvancedGuides:Bool,diagramEditing:Bool,onDiagramNodeSelected:@escaping(String?)->Void) {
         let document=engine.wrappedValue.document
         if documentID != document.id {
-            viewportOffset = .zero; cached.removeAll();fillingToken=nil;documentID=document.id
+            viewportOffset = .zero;viewportAngle=0; cached.removeAll();fillingToken=nil;documentID=document.id
             pendingBlend=nil;readyBlend=nil;rasterSelectionCache=nil;rasterSelectionPreview=nil
             pendingEffects.removeAll();effectCache.removeAll();failedEffects.removeAll()
         }
         if zoom.wrappedValue==1 && !panningGesture{viewportOffset = .zero}
         if previousZoom != zoom.wrappedValue && !panningGesture { keepOffsetVisible(document:document, zoom:zoom.wrappedValue) }
         previousZoom=zoom.wrappedValue
-        self.engine=engine;self.zoom=zoom;isPan=pan
-        drag.minimumNumberOfTouches=pan ? 1:2
-        tapUndo.isEnabled=document.twoFingerUndo==true
+        self.engine=engine;self.zoom=zoom;isPan=pan;self.showAdvancedGuides=showAdvancedGuides;self.diagramEditing=diagramEditing;self.onDiagramNodeSelected=onDiagramNodeSelected
+        accessibilityIdentifier=diagramEditing ? "advanced-diagram-node-overlay":"drawing-canvas"
+        let settings=document.advancedInputSettings
+        drag.minimumNumberOfTouches=pan ? 1:2;drag.maximumNumberOfTouches=pan ? 2:2
+        drag.isEnabled=pan||settings?.twoFingerPan != false;pinch.isEnabled=settings?.pinchZoom != false
+        rotateGesture.isEnabled=settings?.twoFingerRotate==true
+        tapUndo.isEnabled=(settings?.twoFingerTap ?? (document.twoFingerUndo==true ? "undo":"none")) != "none"
+        tapThree.isEnabled=(settings?.threeFingerTap ?? "none") != "none"
+        for swipe in swipeGestures{swipe.isEnabled=(settings?.threeFingerSwipe ?? "none") != "none"}
+        let direct=NSNumber(value:UITouch.TouchType.direct.rawValue),pencil=NSNumber(value:UITouch.TouchType.pencil.rawValue)
+        let recognizers:[UIGestureRecognizer]=[drag,pinch,rotateGesture,tapUndo,tapThree]+swipeGestures.map{$0 as UIGestureRecognizer}
+        for recognizer in recognizers{recognizer.allowedTouchTypes=settings?.palmRejection==true ? [direct]:[direct,pencil]}
         let selectedRaster=engine.wrappedValue.rasterSelection
         if selectedRaster != rasterSelectionCache {
             rasterSelectionCache=selectedRaster
@@ -1727,7 +1799,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         let document=engine.displayDocument, s=DrawingStudioRenderer.size(document)
         let z=zoom?.wrappedValue ?? 1, r=canvasRect(document:document,zoom:z)
         guard s.width>0,s.height>0,r.width>0,r.height>0 else{return}
-        ctx.saveGState();ctx.clip(to:bounds);ctx.translateBy(x:r.minX,y:r.minY)
+        ctx.saveGState();ctx.clip(to:bounds);ctx.translateBy(x:r.midX,y:r.midY);ctx.rotate(by:viewportAngle);ctx.translateBy(x:-r.midX,y:-r.midY);ctx.translateBy(x:r.minX,y:r.minY)
         ctx.scaleBy(x:r.width/s.width,y:r.height/s.height)
         let full=CGRect(origin:.zero,size:s),sx=r.width/s.width,sy=r.height/s.height
         let workspace=CGRect(x:-r.minX/sx,y:-r.minY/sy,width:bounds.width/sx,height:bounds.height/sy)
@@ -1739,7 +1811,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         DrawingStudioRenderer.renderFrame(ctx,document:document,frame:document.activeFrame,transparent:true,preview:engine.preview,onion:true,
                            preparedPixelPreview:ready,deferLivePixelPreview:true) { [weak self] layer in
             guard let self=self else{return nil}
-            if layer.effect=="learned-denoise" {
+            if DrawingStudioRenderer.heavyEffects(layer) {
                 if let hit=self.effectCache[layer.id],hit.layer==layer,hit.size==s{return hit.image}
                 self.queueEffect(EffectRequest(documentID:document.id,layer:layer,width:document.width,height:document.height))
                 return nil
@@ -1751,14 +1823,16 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
             self.cached[layer.id]=CacheEntry(layer:layer,size:s,image:image)
             return image
         }
-        DrawingStudioRenderer.guides(ctx,document:document)
+        if showAdvancedGuides{DrawingStudioRenderer.guides(ctx,document:document)}
         DrawingStudioRenderer.selection(ctx,engine:engine,rasterPreview:rasterSelectionPreview)
         ctx.restoreGState()
     }
 
     private func point(_ touch:UITouch,insideRequired:Bool) -> DrawingPoint? {
         guard let doc=engine?.wrappedValue.document else{return nil}
-        let r=canvasRect(document:doc,zoom:zoom?.wrappedValue ?? 1), p=touch.location(in:self)
+        let r=canvasRect(document:doc,zoom:zoom?.wrappedValue ?? 1), raw=touch.location(in:self)
+        let dx=raw.x-r.midX,dy=raw.y-r.midY,angle = -viewportAngle
+        let p=CGPoint(x:r.midX+dx*cos(angle)-dy*sin(angle),y:r.midY+dx*sin(angle)+dy*cos(angle))
         guard r.width>0,r.height>0,(!insideRequired || r.contains(p)) else{return nil}
         let x=Double(min(1,max(0,(p.x-r.minX)/r.width))), y=Double(min(1,max(0,(p.y-r.minY)/r.height)))
         let pencil=touch.type == .pencil
@@ -1766,7 +1840,8 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         let pressure=pencil && model?.brush.pressure==true && touch.maximumPossibleForce>0 ? Double(touch.force/touch.maximumPossibleForce):1
         let tilt=pencil && model?.brush.tilt==true ? Double(1-touch.altitudeAngle/(CGFloat.pi/2)):0
         let elapsed=trackingStartTimestamp.map{max(0,(touch.timestamp-$0)*1000)}
-        return DrawingPoint(x:x,y:y,pressure:pressure,tilt:tilt,elapsedMs:elapsed)
+        let point=DrawingPoint(x:x,y:y,pressure:pressure,tilt:tilt,elapsedMs:elapsed)
+        return doc.advancedInputSettings?.calibrated(point,width:doc.width,height:doc.height,stylus:pencil) ?? point
     }
     private func mutate(_ body:(inout DrawingEngine)->Void) {
         guard let binding=engine else{return}
@@ -1774,11 +1849,20 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     }
     override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?) {
         let activeCount=event?.allTouches?.filter{$0.phase != .ended && $0.phase != .cancelled}.count ?? touches.count
-        if activeCount>1{cancelMark();return}
-        guard !isPan,!panningGesture,tracking==nil,touches.count==1,
-              let touch=touches.first,let point=point(touch,insideRequired:true) else{return}
-        if touch.type != .pencil && engine?.wrappedValue.document.fingerDrawing==false {return}
+        let settings=engine?.wrappedValue.document.advancedInputSettings
+        if tracking?.type == .pencil && settings?.palmRejection==true{return}
+        if activeCount>1&&!(settings?.palmRejection==true&&touches.contains(where:{$0.type == .pencil})){cancelMark();return}
+        guard !isPan,!panningGesture else{return}
+        let candidate=touches.first(where:{$0.type == .pencil}) ?? touches.first
+        guard let touch=candidate else{return}
+        if tracking != nil{if touch.type == .pencil&&settings?.palmRejection==true{cancelMark()}else{return}}
+        guard let point=point(touch,insideRequired:true)else{return}
+        if touch.type != .pencil && (settings?.fingerDrawing ?? (engine?.wrappedValue.document.fingerDrawing != false))==false{return}
         if !isFirstResponder{_ = becomeFirstResponder()}
+        if diagramEditing{
+            var id:String?;mutate{id=$0.beginAdvancedDiagramGesture(point)};onDiagramNodeSelected(id)
+            if id != nil{tracking=touch;trackingStartTimestamp=touch.timestamp};return
+        }
         if let model=engine?.wrappedValue,model.advancedSelectionActive{
             guard fillingToken==nil else{return}
             tracking=touch;trackingStartTimestamp=touch.timestamp;mutate{_=$0.begin(point)};return
@@ -1847,12 +1931,13 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         guard let touch=tracking,touches.contains(touch) else{return}
         let samples=event?.coalescedTouches(for:touch) ?? [touch]
         let points=samples.compactMap{point($0,insideRequired:false)}
-        mutate{model in for point in points{model.append(point)}}
+        mutate{model in for point in points{if diagramEditing{model.appendAdvancedDiagramGesture(point)}else{model.append(point)}}}
     }
     override func touchesEnded(_ touches:Set<UITouch>,with event:UIEvent?) {
         guard let touch=tracking,touches.contains(touch) else{return}
         let endpoint=point(touch,insideRequired:false)
         tracking=nil;trackingStartTimestamp=nil
+        if diagramEditing{mutate{model in if let endpoint{model.appendAdvancedDiagramGesture(endpoint)};_ = model.endAdvancedDiagramGesture()};return}
         if let model=engine?.wrappedValue,model.advancedSelectionActive{
             let snapshot=model.document,options=model.advancedSelectionSettings,prior=model.rasterSelection,token=UUID()
             var points:[DrawingPoint]=[];mutate{state in if let endpoint{state.append(endpoint)};points=state.finishAdvancedSelectionGesture()}
@@ -1872,7 +1957,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         mutate{model in if let endpoint=endpoint{model.append(endpoint)};model.end()}
     }
     override func touchesCancelled(_ touches:Set<UITouch>,with event:UIEvent?) {
-        if tracking != nil{tracking=nil;trackingStartTimestamp=nil;mutate{$0.cancel()}}
+        if let touch=tracking,touches.contains(touch){tracking=nil;trackingStartTimestamp=nil;mutate{$0.cancel()}}
     }
     private func cancelMark() {
         if tracking != nil{tracking=nil;trackingStartTimestamp=nil;mutate{$0.cancel()}}
@@ -1909,11 +1994,12 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         }
     }
     func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer)->Bool {
-        if gestureRecognizer===tapUndo { return engine?.wrappedValue.document.twoFingerUndo==true }
-        return true
+        if tracking?.type == .pencil && engine?.wrappedValue.document.advancedInputSettings?.palmRejection==true{return false}
+        return gestureRecognizer.isEnabled
     }
     func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldRecognizeSimultaneouslyWith otherGestureRecognizer:UIGestureRecognizer)->Bool {
-        (gestureRecognizer===pinch && otherGestureRecognizer===drag)||(gestureRecognizer===drag && otherGestureRecognizer===pinch)
+        let viewport:[UIGestureRecognizer]=[pinch,drag,rotateGesture]
+        return viewport.contains(where:{$0===gestureRecognizer})&&viewport.contains(where:{$0===otherGestureRecognizer})
     }
 }
 
@@ -1985,7 +2071,7 @@ extension DrawingStudioRenderer {
             }
             let blend=["multiply","screen","overlay","darken","lighten"].contains(layer.blendMode) ? layer.blendMode:"normal"
             body+="<g aria-label=\"\(xml(layer.name))\" opacity=\"\(clamp(layer.opacity,0,1))\" style=\"mix-blend-mode:\(blend)\"\(maskAttribute)>"
-            if layer.rasterMaskBase64 != nil || (layer.effect ?? "none") != "none" || layer.objects.contains(where:requiresPixels) {
+            if layer.rasterMaskBase64 != nil || (layer.effect ?? "none") != "none" || heavyEffects(layer) || layer.advancedDiagramGraph != nil || layer.objects.contains(where:requiresPixels) {
                 let raw=renderLayerImage(layer,size:s,pixelScale:1)
                 let image:UIImage
                 if let mask=layer.rasterMaskBase64 {

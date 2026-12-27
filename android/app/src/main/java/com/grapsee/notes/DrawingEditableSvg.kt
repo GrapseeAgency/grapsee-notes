@@ -351,7 +351,7 @@ internal object DrawingEditableSvg {
         if(frame.layerFolders.orEmpty().any{it.visible&&it.opacity>0&&it.blendMode!="normal"})return true
         return frame.layers.any{AdvancedLayerTree.visible(it,frame)&&it.opacity>0&&
             (it.blendMode!="normal"||it.clippingMask==true||it.alphaLock==true||it.mask.isNotEmpty()||!it.rasterMaskBase64.isNullOrBlank()||
-                (it.effect!=null&&it.effect!="none")||(max(document.width,document.height)>2048&&it.objects.any{obj->!vector(obj)}))}
+                (it.effect!=null&&it.effect!="none")||it.advancedMaterial!=null||it.advancedImageEffects!=null||it.advancedDiagramGraph!=null||(max(document.width,document.height)>2048&&it.objects.any{obj->!vector(obj)}))}
     }
     fun description(document:DrawingDocument):String{
         if(complex(document))return "Rendered SVG (complex compositing kept intact)"

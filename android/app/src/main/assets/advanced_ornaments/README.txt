@@ -1,0 +1,1 @@
+Noninteractive decorative still life isolated from the user-supplied 30389.png Custom Tool Presets reference. Crop (879,59)-(1672,181), left and horizontal edge alpha fade only. No screenshot controls, labels, document content or user seed artwork. Display in the dark advanced Presets header only.

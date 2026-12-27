@@ -38,5 +38,5 @@ public enum AdvancedLayerTree{
         default:throw MergeError.failure("Unknown layer merge operation.")
         }
     }
-    public static func mergeDocument(_ document:DrawingDocument,plan:AdvancedLayerMergePlan)->DrawingDocument{if plan.operation=="flatten"{return document};var d=document;d.transparentPaper=true;if plan.operation=="visible"{return d};var f=document.activeFrame;f.layers=f.layers.filter{plan.layerIds.contains($0.id)}.map{item in var l=item;l.folderId=nil;l.group="";return l};f.layerFolders=nil;d.frames=[f];d.activeFrameId=f.id;d.activeLayerId=f.layers.last!.id;d.onionSkin=false;return d}
+    public static func mergeDocument(_ document:DrawingDocument,plan:AdvancedLayerMergePlan)->DrawingDocument{if plan.operation=="flatten"{return document};var d=document;d.transparentPaper=true;if plan.operation=="visible"{return d};var f=document.activeFrame;f.layers=f.layers.filter{plan.layerIds.contains($0.id)}.map{item in var l=item;l.folderId=nil;l.group="";return l};f.layerFolders=nil;d.frames=[f];d.activeFrameId=f.id;d.activeLayerId=f.layers.last!.id;d.onionSkin=false;d.advancedAnimationState=nil;return d}
 }

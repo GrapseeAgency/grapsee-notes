@@ -27,10 +27,17 @@ public enum AdvancedBrushRaster{
     public static func dabs(points:[DrawingPoint],paperWidth:Double,paperHeight:Double,size:Double,settings:AdvancedBrushSettings,strokeId:String)->[AdvancedBrushDab]{
         guard !points.isEmpty,points.count<=20000,settings.isValid,paperWidth.isFinite,paperHeight.isFinite,paperWidth>0,paperHeight>0,
           paperWidth<=8192,paperHeight<=8192,size.isFinite,(0.5...512).contains(size),points.allSatisfy({$0.isValid})else{return []}
+        let count=min(8,max(1,Int(1+(settings.stabilization ?? 0)*7)))
+        let samples:[DrawingPoint] = count==1 || points.count<3 ? points:points.enumerated().map{(i,p) in
+            guard i>0,i<points.count-1 else{return p}
+            let start=max(0,i-count+1);var sx=0.0,sy=0.0
+            for j in start...i{sx+=points[j].x;sy+=points[j].y}
+            var q=p;q.x=sx/Double(i-start+1);q.y=sy/Double(i-start+1);return q
+        }
         func x(_ p:DrawingPoint)->Double{p.x*paperWidth}
         func y(_ p:DrawingPoint)->Double{p.y*paperHeight}
         var total=0.0
-        for (a,b) in zip(points,points.dropFirst()){total+=hypot(x(b)-x(a),y(b)-y(a))}
+        for (a,b) in zip(samples,samples.dropFirst()){total+=hypot(x(b)-x(a),y(b)-y(a))}
         let nominal=max(0.45,size*settings.spacing),step=max(nominal,total/Double(maximumDabs-2))
         var rng=Random(state:seed(strokeId)),result:[AdvancedBrushDab]=[]
         result.reserveCapacity(min(maximumDabs,Int(total/step)+2))
@@ -57,12 +64,12 @@ public enum AdvancedBrushRaster{
             result.append(AdvancedBrushDab(x:x+cos(scatterAngle)*scatterRadius,y:y+sin(scatterAngle)*scatterRadius,
               diameter:diameter,roundness:settings.roundness,angle:angle,alpha:alpha,variant:variant))
         }
-        let first=points[0]
-        let firstDirection=points.count>1 ? atan2(y(points[1])-y(first),x(points[1])-x(first))*180/Double.pi:0
-        let firstSpeed=points.count>1 ? speed(first,points[1],hypot(x(points[1])-x(first),y(points[1])-y(first))):0
+        let first=samples[0]
+        let firstDirection=samples.count>1 ? atan2(y(samples[1])-y(first),x(samples[1])-x(first))*180/Double.pi:0
+        let firstSpeed=samples.count>1 ? speed(first,samples[1],hypot(x(samples[1])-x(first),y(samples[1])-y(first))):0
         dab(x(first),y(first),first.pressure,first.tilt,firstSpeed,firstDirection)
         var remaining=step
-        for (a,b) in zip(points,points.dropFirst()){
+        for (a,b) in zip(samples,samples.dropFirst()){
             let dx=x(b)-x(a),dy=y(b)-y(a),distance=hypot(dx,dy)
             if distance<1e-8{continue}
             let direction=atan2(dy,dx)*180/Double.pi,velocity=speed(a,b,distance)
@@ -74,8 +81,8 @@ public enum AdvancedBrushRaster{
             remaining-=distance
             if result.count>=maximumDabs-1{break}
         }
-        if points.count>1,remaining<step-0.01,let b=points.last{
-            let a=points[points.count-2],distance=hypot(x(b)-x(a),y(b)-y(a))
+        if samples.count>1,remaining<step-0.01,let b=samples.last{
+            let a=samples[samples.count-2],distance=hypot(x(b)-x(a),y(b)-y(a))
             if distance>1e-8{dab(x(b),y(b),b.pressure,b.tilt,speed(a,b,distance),atan2(y(b)-y(a),x(b)-x(a))*180/Double.pi)}
         }
         return result

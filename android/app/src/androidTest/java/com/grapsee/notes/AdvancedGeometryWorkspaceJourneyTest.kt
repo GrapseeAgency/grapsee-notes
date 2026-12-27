@@ -122,6 +122,54 @@ class AdvancedGeometryWorkspaceJourneyTest{
         same(marked,pixels())
     }
 
+    private fun assertDiagramCounts(nodes:Int,edges:Int){
+        tap("advanced-diagram-tab-data")
+        screen.onNodeWithText("Real Nodes ($nodes)",useUnmergedTree=true).assertExists()
+        screen.onNodeWithText("Connectors ($edges)",useUnmergedTree=true).assertExists()
+    }
+    private fun addDiagramNode(label:String){
+        tap("advanced-diagram-add-node");node("advanced-diagram-node-title").assertIsDisplayed().performTextInput(label)
+        closeIme();tap("advanced-diagram-node-apply")
+    }
+    private fun diagramNode(label:String):String{
+        val matches=SemanticsMatcher("actual diagram node '$label'"){it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("advanced-diagram-node-")==true}
+        val found=screen.onAllNodes(matches,useUnmergedTree=true).fetchSemanticsNodes().filter{actual->
+            actual.config.getOrNull(SemanticsProperties.Text)?.any{it.text==label}==true||actual.children.any{child->child.config.getOrNull(SemanticsProperties.Text)?.any{it.text==label}==true}
+        }.mapNotNull{it.config.getOrNull(SemanticsProperties.TestTag)}
+        return found.distinct().single()
+    }
+    @Test fun actualDiagramNodesSmartConnectorMoveRemoveUndoRemainOnSamePortraitArtwork(){
+        val (_,marked)=start();open("diagrams");tap("advanced-diagram-kind-flowchart")
+        assertDiagramCounts(0,0)
+        addDiagramNode("Native Start");assertDiagramCounts(1,0)
+        addDiagramNode("Native Review");assertDiagramCounts(2,1)
+        // The actual auto-connected edge is a graph-data record, not a fabricated preview.
+        screen.onNodeWithText("Native Start → Native Review",useUnmergedTree=true).assertExists()
+        tap("advanced-drawing-back");orient("drawing-canvas",Configuration.ORIENTATION_PORTRAIT)
+        val connected=pixels();assertFalse("Actual flowchart nodes and connected edge must render",marked.pixels.contentEquals(connected.pixels))
+        open("diagrams");assertDiagramCounts(2,1);tap(diagramNode("Native Review"));tap("advanced-diagram-tab-layout")
+        val tag="advanced-diagram-node-rect-x"
+        fun physical(id:String)=node(id).fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty().substringBefore(' ').toDouble()
+        val old=physical(tag);val y=physical("advanced-diagram-node-rect-y");val w=physical("advanced-diagram-node-rect-width");val h=physical("advanced-diagram-node-rect-height")
+        val dx=if(old+w<950.0)90.0 else -90.0
+        // Actual default document 1080×1536, real fit viewport (no force/hidden model mutation).
+        node("drawing-canvas").assertIsDisplayed().performTouchInput{
+            val scale=minOf(width/1080f,height/1536f);val x0=(width-1080f*scale)/2+(old+w/2).toFloat()*scale;val y0=(height-1536f*scale)/2+(y+h/2).toFloat()*scale
+            down(Offset(x0,y0));for(i in 1..16){advanceEventTime(12);moveTo(Offset(x0+dx.toFloat()*scale*i/16,y0))};up()
+        }
+        screen.waitUntil(15000){runCatching{abs(physical(tag)-old-dx)<4.0}.getOrDefault(false)}
+        tap("advanced-drawing-undo");screen.waitUntil(15000){runCatching{abs(physical(tag)-old)<.2}.getOrDefault(false)}
+        val moved=if(old<350.0)640 else 128
+        number(tag,moved.toString());node(tag).assertTextEquals("$moved.0 px")
+        tap("advanced-drawing-back");orient("drawing-canvas",Configuration.ORIENTATION_PORTRAIT)
+        val after=pixels();assertFalse("Actual node and attached connector must follow the edit",after.pixels.contentEquals(connected.pixels))
+        tap("drawing-undo");same(connected,pixels())
+        open("diagrams");assertDiagramCounts(2,1);tap(diagramNode("Native Review"));tap("advanced-diagram-remove-node");tap("advanced-diagram-remove-confirm")
+        assertDiagramCounts(1,0);tap("advanced-drawing-undo");assertDiagramCounts(2,1)
+        screen.onNodeWithText("Native Start → Native Review",useUnmergedTree=true).assertExists()
+        tap("advanced-drawing-back");orient("drawing-canvas",Configuration.ORIENTATION_PORTRAIT);same(connected,pixels())
+    }
+
     private fun pickerClick(match:(String)->Boolean):Boolean{
         val root=InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow?:return false
         if(!root.packageName.toString().contains("documentsui",true))return false

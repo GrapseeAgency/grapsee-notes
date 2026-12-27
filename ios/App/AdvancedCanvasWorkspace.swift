@@ -42,6 +42,12 @@ struct AdvancedCanvasWorkspace: View {
                         AdvancedRule()
                         ScrollView{
                             VStack(spacing:6){
+                                if let set=engine.document.advancedToolPresetState.flatMap({state in state.toolSets.first{$0.id==state.activeToolSetId}}){
+                                    Text(set.name).font(.headline)
+                                    ForEach(set.toolIds,id:\.self){id in if let tool=DrawingCatalog.find(id){AdvancedChip(title:tool.name,metrics:metrics,selected:engine.toolId==id,id:"advanced-pinned-tool-"+id){if ["stroke","erase","blend","pick","gradient","shape","path","select","transform","stamp","fill"].contains(tool.kind){_ = engine.selectTool(id);options=false}else if let route=AdvancedDrawingPage.forCategory(tool.categoryId){options=false;onPageChange(route)}}}}
+                                    AdvancedChip(title:"Clear active tool set",symbol:"xmark",metrics:metrics,id:"advanced-pinned-tool-clear"){_ = engine.clearAdvancedToolSet()}
+                                    AdvancedRule()
+                                }
                                 ForEach(AdvancedDrawingWorkspace.availablePages,id:\.rawValue){route in
                                     AdvancedChip(title:route.title,metrics:metrics,selected:route==page,id:"advanced-canvas-route-"+route.rawValue){options=false;onPageChange(route)}
                                 }
@@ -69,6 +75,12 @@ struct AdvancedCanvasWorkspace: View {
             AdvancedGuidesWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
         case .typography:
             AdvancedTypographyWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+        case .materials:
+            AdvancedMaterialsWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+        case .effects:
+            AdvancedImageEffectsWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+        case .diagrams:
+            AdvancedDiagramsWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
         case .canvasPaper:
             AdvancedPaperWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
         default:
@@ -101,6 +113,9 @@ struct CanvasWorkspaceHeader:View {
         case .guides:return "11.11 Rulers, Grids & Perspective"
         case .canvasPaper:return "11.12 — Canvas & Paper Settings"
         case .typography:return "11.13 — Text & Calligraphy Studio"
+        case .materials:return "11.14 Materials, Textures & Stamps"
+        case .effects:return "11.15 Image Editing & Effects"
+        case .diagrams:return "11.16 Diagrams & Mind Maps"
         default:return page.title
         }
     }
@@ -163,16 +178,19 @@ struct AdvancedCanvasPaper:View{
     let pan:Bool
     let metrics:AdvancedMetrics
     var rulers=false
+    var diagramEditing=false
+    var onDiagramNodeSelected:(String?)->Void={_ in}
+    @Environment(\.advancedLayoutVisibility) private var layout
     var body:some View {
         GeometryReader{geometry in
-            let rulerWidth:CGFloat=rulers ? max(23,metrics.x(49)):0
-            let rulerHeight:CGFloat=rulers ? max(19,metrics.x(42)):0
+            let rulerWidth:CGFloat=rulers && layout.guides ? max(23,metrics.x(49)):0
+            let rulerHeight:CGFloat=rulers && layout.guides ? max(19,metrics.x(42)):0
             ZStack(alignment:.topLeading){
-                if rulers {
+                if rulers && layout.guides {
                     NativeDocumentRulers(document:engine.document,zoom:zoom,pan:pan,rulerWidth:rulerWidth,rulerHeight:rulerHeight)
                         .accessibilityHidden(true)
                 }
-                DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan)
+                DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:layout.guides,diagramEditing:diagramEditing,onDiagramNodeSelected:onDiagramNodeSelected)
                     .background(AdvancedTheme.colour(engine.document.background))
                     .clipShape(RoundedRectangle(cornerRadius:max(10,metrics.x(20))))
                     .overlay(RoundedRectangle(cornerRadius:max(10,metrics.x(20))).strokeBorder(AdvancedTheme.ink.opacity(0.7),lineWidth:0.7))
@@ -289,11 +307,13 @@ struct CanvasFooterStrip<Actions:View>:View{
     let metrics:AdvancedMetrics
     let onPageChange:(AdvancedDrawingPage)->Void
     let showFrames:Bool
+    @Environment(\.advancedLayoutVisibility) private var layout
     private let actions:Actions
     init(engine:Binding<DrawingEngine>,metrics:AdvancedMetrics,onPageChange:@escaping(AdvancedDrawingPage)->Void,showFrames:Bool=true,@ViewBuilder actions:()->Actions){
         _engine=engine;self.metrics=metrics;self.onPageChange=onPageChange;self.showFrames=showFrames;self.actions=actions()
     }
-    var body:some View{
+    @ViewBuilder var body:some View{
+        if layout.bottom{
         HStack(spacing:5){
             if showFrames{
                 Button{onPageChange(.animation)}label:{
@@ -311,6 +331,7 @@ struct CanvasFooterStrip<Actions:View>:View{
             }
         }.padding(5).frame(height:max(53,metrics.x(87))).modifier(AdvancedPlate(radius:metrics.x(20),subtle:true))
             .accessibilityIdentifier("advanced-canvas-footer")
+        }
     }
 }
 

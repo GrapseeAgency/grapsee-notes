@@ -13,6 +13,7 @@ private enum VectorWorkspaceTab:String,CaseIterable,Identifiable{
 @MainActor
 struct AdvancedVectorWorkspace:View{
     @Binding var engine:DrawingEngine
+    @Environment(\.advancedLayoutVisibility) private var layout
     @Binding var zoom:Double
     let pan:Bool
     let page:AdvancedDrawingPage
@@ -65,12 +66,11 @@ struct AdvancedVectorWorkspace:View{
         ZStack{
             VStack(spacing:metrics.gap){
                 HStack(spacing:metrics.gap){
-                    CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(76))
-                    if vectorPage {objectPanel.frame(width:metrics.x(225))}
+                    if layout.left{CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(76));if vectorPage{objectPanel.frame(width:metrics.x(225))}}
                     canvasPanel.frame(maxWidth:.infinity,maxHeight:.infinity)
-                    inspector.frame(width:metrics.x(vectorPage ? 420:475))
+                    if layout.right{inspector.frame(width:metrics.x(vectorPage ? 420:475))}
                 }.frame(maxHeight:.infinity)
-                if vectorPage{vectorFooter}else{shapeFooter}
+                if layout.bottom{if vectorPage{vectorFooter}else{shapeFooter}}
             }.padding(.horizontal,metrics.edge)
             if !message.isEmpty{
                 VStack{Spacer();Text(message).padding(9).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-vector-feedback")}.allowsHitTesting(false)

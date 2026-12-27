@@ -106,6 +106,8 @@ internal val commonDrawingRail=listOf(
             }
             AdvIcon(p,m,StudioGlyph.Layers,"Open layers & compositing","advanced-drawing-layers",{onPageChange(AdvancedDrawingPage.Layers)},page==AdvancedDrawingPage.Layers)
             AdvIcon(p,m,StudioGlyph.More,"Open drawing workspaces","advanced-drawing-more",{dialog="pages"})
+            if(engine.advancedToolPresetState.activeToolSetId!=null)AdvIcon(p,m,StudioGlyph.Brush,"Active custom tool set","advanced-drawing-tool-set",{dialog="tool-set"})
+            if(engine.advancedToolPresetState.activeLayoutId!=null)AdvIcon(p,m,StudioGlyph.Fit,"Restore standard workspace layout","advanced-drawing-standard-layout",{session.perform{engine.clearAdvancedLayoutPreset()}})
             AdvButton(p,m,saveLabel,"advanced-drawing-save",{if(onFinish!=null)onFinish()else onSave()},glyph=StudioGlyph.Check,chosen=true)
         },footer=if(footer==null)null else{p,m->if(!focus)footer(p,m,session)}
     ){p,m->
@@ -126,6 +128,13 @@ internal val commonDrawingRail=listOf(
                     AdvButton(p,m,"${(value*100).roundToInt()}%","advanced-drawing-zoom-${(value*100).roundToInt()}",{zoom=value;dialog=null},Modifier.fillMaxWidth(),StudioGlyph.Zoom,zoom==value)
                 }
             }
+            "tool-set"->AdvDialog(p,m,"Active custom tool set","advanced-drawing-toolset-dialog",{dialog=null}){
+                val state=engine.advancedToolPresetState
+                state.toolSets.find{it.id==state.activeToolSetId}?.toolIds?.forEach{id->DrawingCatalog.find(id)?.let{tool->AdvButton(p,m,tool.name,"advanced-drawing-toolset-$id",{
+                    dialog=null;if(tool.kind=="action")onPortraitTool(id)else session.chooseTool(id)
+                },Modifier.fillMaxWidth(),StudioGlyph.Brush)}}
+                AdvButton(p,m,"Clear active tool set","advanced-drawing-toolset-clear",{session.perform{engine.clearAdvancedToolSet()};dialog=null},Modifier.fillMaxWidth())
+            }
             "pages"->AdvDialog(p,m,"Drawing Studio Workspaces","advanced-drawing-page-menu",{dialog=null}){
                 readyAdvancedDrawingPages.forEach{target->AdvButton(p,m,target.title,"advanced-drawing-open-${target.id}",{
                     dialog=null;onPageChange(target)
@@ -135,10 +144,10 @@ internal val commonDrawingRail=listOf(
     }
 }
 @Composable internal fun AdvancedLiveCanvas(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,session:AdvancedCanvasSession,
-    modifier:Modifier=Modifier,tag:String="advanced-live-canvas"){
+    modifier:Modifier=Modifier,tag:String="advanced-live-canvas",diagramEditing:Boolean=false,onDiagramNodeSelected:(String?)->Unit={}){
     Box(modifier.advPanel(p,m.d(19,9f)).padding(.8.dp).testTag(tag),contentAlignment=Alignment.Center){
         DrawingCanvas(session.engine,Modifier.fillMaxSize().clip(RoundedCornerShape(m.d(18,8f))),session.zoom,
-            onChanged={session.onMutation();session.engine.lastError?.let(session.report)},onZoomChanged=session.setZoom,modelRevision=session.revision,navigationOnly=session.panMode)
+            onChanged={session.onMutation();session.engine.lastError?.let(session.report)},onZoomChanged=session.setZoom,modelRevision=session.revision,navigationOnly=session.panMode,showAdvancedGuides=LocalAdvancedWorkspaceLayout.current?.showGuides!=false,diagramEditing=diagramEditing,onDiagramNodeSelected=onDiagramNodeSelected)
     }
 }
 /** Real artwork thumbnails asynchronously rendered for the selected document;

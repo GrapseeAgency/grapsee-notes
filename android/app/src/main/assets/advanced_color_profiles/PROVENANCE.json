@@ -1,0 +1,9 @@
+{
+  "profile": "sRGB2014.icc",
+  "source": "https://registry.color.org/rgb-registry/profiles/sRGB2014.icc",
+  "license_url": "https://registry.color.org/profile-library/",
+  "profile_registry": "https://registry.color.org/rgb-registry/srgbprofiles",
+  "sha256": "384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a",
+  "bytes": 3024,
+  "unmodified": true
+}

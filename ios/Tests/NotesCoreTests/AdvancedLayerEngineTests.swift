@@ -15,4 +15,16 @@ final class AdvancedLayerEngineTests:XCTestCase{
     func testExactMergePlanUndoAndOtherFramePaper()throws{
         var e=DrawingEngine(document:DrawingDocument(width:128,height:128));let original=e.document;XCTAssertTrue(e.addFrame("Other"));XCTAssertTrue(e.addLayer("Upper"));let before=e.document;let plan=try AdvancedLayerTree.mergePlan(before,operation:"down");XCTAssertEqual(plan.layerIds.count,2);XCTAssertFalse(e.mergeLayers(operation:"down",layerIds:Array(plan.layerIds.reversed()),pngBase64:png));XCTAssertEqual(before,e.document);XCTAssertTrue(e.mergeLayers(operation:"down",layerIds:plan.layerIds,pngBase64:png));XCTAssertEqual(e.document.activeFrame.layers.count,1);XCTAssertTrue(e.undo());XCTAssertEqual(before,e.document);XCTAssertTrue(e.setLayer(e.document.activeLayerId,blendMode:"multiply"));XCTAssertThrowsError(try AdvancedLayerTree.mergePlan(e.document,operation:"visible"));let f=try AdvancedLayerTree.mergePlan(e.document,operation:"flatten"),previous=e.document;XCTAssertTrue(e.mergeLayers(operation:"flatten",layerIds:f.layerIds,pngBase64:png));XCTAssertEqual(original.frames.first,e.document.frames.first);XCTAssertEqual(previous.transparentPaper,e.document.transparentPaper);XCTAssertTrue(e.undo());XCTAssertEqual(previous,e.document)
     }
+    func testMergeRenderSubsetNeverRetainsStaleTimelineReferences()throws{
+        var e=DrawingEngine(document:DrawingDocument(width:128,height:128));let retained=e.document.activeLayerId
+        XCTAssertTrue(e.addLayer("Middle"));XCTAssertTrue(e.addLayer("Upper"))
+        let initial=try XCTUnwrap(AdvancedAnimationState.fromFrame(frameId:e.document.activeFrameId))
+        let state=try XCTUnwrap(initial.upsertingKeyframe(sceneId:initial.activeSceneId,targetId:retained,targetKind:"layer",channel:"translation-x",timeMs:0,value:0.2,easing:"linear"))
+        XCTAssertTrue(e.setAdvancedAnimationState(state));let before=e.document
+        let plan=try AdvancedLayerTree.mergePlan(before,operation:"down");XCTAssertFalse(plan.layerIds.contains(retained))
+        let subset=AdvancedLayerTree.mergeDocument(before,plan:plan);XCTAssertTrue(subset.isValid);XCTAssertNil(subset.advancedAnimationState)
+        XCTAssertEqual(plan.layerIds,subset.activeFrame.layers.map{$0.id});XCTAssertEqual(before,e.document)
+        XCTAssertTrue(e.mergeLayers(operation:"down",layerIds:plan.layerIds,pngBase64:png));XCTAssertEqual(state,e.document.advancedAnimationState)
+        XCTAssertTrue(e.undo());XCTAssertEqual(before,e.document)
+    }
 }

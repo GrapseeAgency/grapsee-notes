@@ -199,7 +199,7 @@ internal data class AdvTab(val id:String,val label:String,val icon:StudioGlyph?=
     Column(modifier.fillMaxWidth().testTag(tag).semantics{
         contentDescription=label;stateDescription=format(actual)
         progressBarRangeInfo=ProgressBarRangeInfo(actual.toFloat(),minimum.toFloat()..maximum.toFloat())
-        setProgress{latest(it.toDouble().coerceIn(minimum,maximum));true}
+        setProgress{if(maximum<=minimum)false else {latest(it.toDouble().coerceIn(minimum,maximum));true}}
     },verticalArrangement=Arrangement.spacedBy(m.d(3,1f))){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             AdvText(label,p,m,17,Modifier.weight(1f))
@@ -214,7 +214,7 @@ internal data class AdvTab(val id:String,val label:String,val icon:StudioGlyph?=
                 var drag=false
                 fun apply(x:Float){
                     val fraction=((x-inset)/(size.width-2*inset).coerceAtLeast(1f)).coerceIn(0f,1f)
-                    latest(minimum+(maximum-minimum)*fraction)
+                    if(maximum>minimum)latest(minimum+(maximum-minimum)*fraction)
                 }
                 while(true){
                     val event=awaitPointerEvent()
@@ -228,7 +228,7 @@ internal data class AdvTab(val id:String,val label:String,val icon:StudioGlyph?=
             }
         }){
             val y=size.height/2f;val start=inset;val end=(size.width-inset).coerceAtLeast(start)
-            val knob=start+(end-start)*((actual-minimum)/(maximum-minimum)).toFloat()
+            val knob=start+(end-start)*(if(maximum>minimum)((actual-minimum)/(maximum-minimum)).toFloat()else 0f)
             val thickness=m.d(if(gradient==null)5 else 13,2f).toPx()
             if(gradient!=null)drawLine(Brush.horizontalGradient(gradient,start,end),Offset(start,y),Offset(end,y),thickness,StrokeCap.Round)
             else {drawLine(p.track,Offset(start,y),Offset(end,y),thickness,StrokeCap.Round)
@@ -238,6 +238,12 @@ internal data class AdvTab(val id:String,val label:String,val icon:StudioGlyph?=
         }
     }
 }
+
+internal val advancedLayoutPages=setOf(AdvancedDrawingPage.Layers,AdvancedDrawingPage.Selection,AdvancedDrawingPage.Shapes,
+    AdvancedDrawingPage.VectorPaths,AdvancedDrawingPage.Transform,AdvancedDrawingPage.Guides,AdvancedDrawingPage.CanvasPaper,
+    AdvancedDrawingPage.Typography,AdvancedDrawingPage.Materials,AdvancedDrawingPage.Effects,AdvancedDrawingPage.Diagrams)
+internal val LocalAdvancedWorkspaceLayout=compositionLocalOf<AdvancedWorkspaceLayout?>{null}
+
 
 @Composable internal fun AdvancedStudioFrame(title:String,id:String,dark:Boolean,onClose:()->Unit,
     modifier:Modifier=Modifier,referenceWidth:Int=1672,modern:Boolean=false,actions:@Composable RowScope.(AdvancedStudioPalette,AdvancedStudioMeasure)->Unit={_,_->},
@@ -265,7 +271,7 @@ internal data class AdvTab(val id:String,val label:String,val icon:StudioGlyph?=
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth()){body(p,m)}
-            footer?.invoke(p,m)
+            if(LocalAdvancedWorkspaceLayout.current?.showBottomBar!=false)footer?.invoke(p,m)
         }
     }
 }
@@ -274,6 +280,11 @@ internal data class AdvTab(val id:String,val label:String,val icon:StudioGlyph?=
  * shrinking text and clipping controls when real device aspect/scale differs. */
 @Composable internal fun AdvPane(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,modifier:Modifier=Modifier,
     scroll:Boolean=true,tag:String,content:@Composable ColumnScope.()->Unit){
+    val layout=LocalAdvancedWorkspaceLayout.current
+    // Layout presets hide actual optional side panels, never the main canvas
+    // or the top workspace/back header. The panel tags identify their sides.
+    val left=tag in setOf("advanced-vector-objects","advanced-material-categories","advanced-effects-library","advanced-diagram-tools","advanced-typography-tools","advanced-transform-modes","advanced-guide-mode-menu")
+    if(layout!=null&&((left&&!layout.showLeftPanel)||(!left&&!layout.showRightPanel)))return
     Column(modifier.fillMaxHeight().advPanel(p,m.radius).padding(m.d(10,5f)).testTag(tag)
         .then(if(scroll)Modifier.verticalScroll(rememberScrollState())else Modifier),
         verticalArrangement=Arrangement.spacedBy(m.d(7,4f)),content=content)
@@ -305,6 +316,7 @@ internal data class AdvTab(val id:String,val label:String,val icon:StudioGlyph?=
 }
 @Composable internal fun AdvRail(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,items:List<AdvTab>,selected:String,onSelected:(String)->Unit,
     modifier:Modifier=Modifier,tag:String="advanced-rail"){
+    if(LocalAdvancedWorkspaceLayout.current?.showLeftPanel==false)return
     Column(modifier.fillMaxHeight().advPanel(p,m.radius).padding(m.d(6,3f)).verticalScroll(rememberScrollState()).testTag(tag),
         verticalArrangement=Arrangement.spacedBy(m.d(7,4f)),horizontalAlignment=Alignment.CenterHorizontally){
         items.forEach{item->

@@ -13,6 +13,7 @@ private enum LayerWorkspaceModal:String{
 @MainActor
 struct AdvancedLayersWorkspace:View{
     @Binding var engine:DrawingEngine
+    @Environment(\.advancedLayoutVisibility) private var layout
     @Binding var zoom:Double
     let pan:Bool
     let metrics:AdvancedMetrics
@@ -42,14 +43,13 @@ struct AdvancedLayersWorkspace:View{
     var body: some View{
         ZStack{
             HStack(spacing:metrics.gap){
-                CanvasWorkspaceRail(metrics:metrics,items:railItems,onMore:onMore).frame(width:metrics.x(81))
+                if layout.left{CanvasWorkspaceRail(metrics:metrics,items:railItems,onMore:onMore).frame(width:metrics.x(81))}
                 VStack(spacing:metrics.gap){
                     AdvancedCanvasPaper(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics)
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                     CanvasFooterStrip(engine:$engine,metrics:metrics,onPageChange:onPageChange){footerActions}
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
-                inspector.frame(width:metrics.x(436))
-                actionsRail.frame(width:metrics.x(178))
+                if layout.right{inspector.frame(width:metrics.x(436));actionsRail.frame(width:metrics.x(178))}
             }.padding(.horizontal,metrics.edge)
             if let modal{modalView(modal)}
             if !message.isEmpty{

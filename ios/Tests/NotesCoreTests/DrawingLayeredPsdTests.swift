@@ -62,4 +62,24 @@ final class DrawingLayeredPsdTests:XCTestCase{
         let decoded=try DrawingLayeredPsdCodec.decode(d.data)
         XCTAssertEqual(decoded.layers.first?.name,"RLE");XCTAssertEqual(decoded.layers.first?.raster,pixel(2,2,[210,40,90,128]))
     }
+    func testActualClippingAndTransparencyOnlyLockRecords()throws{
+        let base=pixel(64,64,[20,40,70,128]),top=pixel(16,16,[255,3,7,255])
+        let first=DrawingPsdLayer(name:"Base",raster:base,groups:["Art"]),last=DrawingPsdLayer(name:"Clipped",left:2,top:3,raster:top,groups:["Art"],clipping:true,alphaLock:true)
+        let doc=DrawingLayeredPsd(width:64,height:64,layers:[first,last],composite:base),bytes=try DrawingLayeredPsdCodec.encode(doc)
+        var decoded=try DrawingLayeredPsdCodec.decode(bytes);XCTAssertFalse(decoded.layers[0].clipping);XCTAssertTrue(decoded.layers[1].clipping);XCTAssertTrue(decoded.layers[1].alphaLock);XCTAssertFalse(decoded.layers[1].locked)
+        XCTAssertEqual(decoded.layers[1].groups,["Art"]);XCTAssertEqual(decoded.layers[1].raster,top);XCTAssertEqual(decoded.layers[0].raster,base)
+        decoded.composite=base;XCTAssertEqual(try DrawingLayeredPsdCodec.encode(decoded),bytes)
+        var bad=doc;bad.layers=[last];XCTAssertThrowsError(try DrawingLayeredPsdCodec.encode(bad));var other=last;other.groups=["Other"];bad.layers=[first,other];XCTAssertThrowsError(try DrawingLayeredPsdCodec.encode(bad));other=last;other.clipping=false;bad.layers=[first,.init(name:"Outside"),other];XCTAssertThrowsError(try DrawingLayeredPsdCodec.encode(bad))
+    }
+    func testClippingOrphanAfterRealReorderOrDeletionCannotBindToSyntheticPaper()throws{
+        var drawing=DrawingDocument(width:64,height:64);drawing.transparentPaper=false
+        var e=DrawingEngine(document:drawing);let base=e.document.activeLayerId
+        XCTAssertTrue(e.addLayer("Clipped"));let clip=e.document.activeLayerId;XCTAssertTrue(e.setLayerClipping(clip,enabled:true));let original=e.document
+        XCTAssertEqual(try DrawingLayeredPsdCodec.validatedSourceLayers(original).map{$0.id},[base,clip])
+        XCTAssertTrue(e.reorderLayer(clip,index:0));let reordered=e.document;XCTAssertTrue(reordered.isValid);XCTAssertEqual(reordered.transparentPaper,false)
+        XCTAssertThrowsError(try DrawingLayeredPsdCodec.validatedSourceLayers(reordered));XCTAssertEqual(reordered,e.document)
+        XCTAssertTrue(e.undo());XCTAssertEqual(original,e.document);XCTAssertTrue(e.removeLayer(base));let removed=e.document
+        XCTAssertTrue(removed.isValid);XCTAssertEqual(removed.transparentPaper,false);XCTAssertEqual(removed.activeLayer.clippingMask,true)
+        XCTAssertThrowsError(try DrawingLayeredPsdCodec.validatedSourceLayers(removed));XCTAssertEqual(removed,e.document);XCTAssertTrue(e.undo());XCTAssertEqual(original,e.document)
+    }
 }

@@ -17,6 +17,7 @@ private enum TypographyOverlay:String,Identifiable{
 @MainActor
 struct AdvancedTypographyWorkspace:View{
     @Binding var engine:DrawingEngine
+    @Environment(\.advancedLayoutVisibility) private var layout
     @Binding var zoom:Double
     let pan:Bool
     let metrics:AdvancedMetrics
@@ -45,10 +46,9 @@ struct AdvancedTypographyWorkspace:View{
         ZStack{
             VStack(spacing:metrics.gap){
                 HStack(spacing:metrics.gap){
-                    CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(90))
-                    toolPanel.frame(width:metrics.x(270))
+                    if layout.left{CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(90));toolPanel.frame(width:metrics.x(270))}
                     AdvancedCanvasPaper(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics).frame(maxWidth:.infinity,maxHeight:.infinity)
-                    inspector.frame(width:metrics.x(467))
+                    if layout.right{inspector.frame(width:metrics.x(467))}
                 }.frame(maxHeight:.infinity)
                 footer
             }.padding(.horizontal,metrics.edge)

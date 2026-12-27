@@ -71,6 +71,7 @@ private enum BrushOverlay: String, Identifiable {
 @MainActor
 struct AdvancedBrushWorkspace: View {
     @Binding var engine: DrawingEngine
+    @Environment(\.advancedLayoutVisibility) private var layout
     let page: AdvancedDrawingPage
     let metrics: AdvancedMetrics
     let onPageChange: (AdvancedDrawingPage) -> Void
@@ -172,12 +173,11 @@ struct AdvancedBrushWorkspace: View {
         VStack(spacing:metrics.gap) {
             AdvancedHeader(title:"Brush & Pencil Library",metrics:metrics,onClose:onClose) { libraryHeaderActions }
             HStack(spacing:metrics.gap) {
-                categoryPanel(editor:false).frame(width:metrics.x(264))
-                brushListPanel(editor:false).frame(width:metrics.x(374))
+                if layout.left{categoryPanel(editor:false).frame(width:metrics.x(264));brushListPanel(editor:false).frame(width:metrics.x(374))}
                 libraryPreviewColumn.frame(maxWidth:.infinity)
-                librarySettings.frame(width:metrics.x(374))
+                if layout.right{librarySettings.frame(width:metrics.x(374))}
             }.padding(.horizontal,metrics.edge).frame(maxHeight:.infinity)
-            libraryFooter
+            if layout.bottom{libraryFooter}
         }.padding(.bottom,metrics.edge)
     }
 
@@ -469,11 +469,11 @@ struct AdvancedBrushWorkspace: View {
                 editorHeaderActions
             }
             HStack(spacing:metrics.gap) {
-                editorSidebar.frame(width:metrics.x(442))
+                if layout.left{editorSidebar.frame(width:metrics.x(442))}
                 editorMiddle.frame(maxWidth:.infinity)
-                editorRight.frame(width:metrics.x(463))
+                if layout.right{editorRight.frame(width:metrics.x(463))}
             }.padding(.horizontal,metrics.edge).frame(maxHeight:.infinity)
-            editorFooter
+            if layout.bottom{editorFooter}
         }.padding(.bottom,metrics.edge)
     }
 

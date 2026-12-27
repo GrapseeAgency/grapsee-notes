@@ -702,6 +702,14 @@ private fun Modifier.studioSliderGesture(trackInsetPx:Float,onFraction:(Double)-
         if(page !in readyAdvancedDrawingPages){returnToPortraitTool(advancedPortraitTool(page));return}
         panel=null;library=false;focusMode=false;advancedRouteId=page.id
     }
+    // Layout shortcut applies a genuine workspace route when changed, not
+    // an automatic jump on loading a saved document.
+    val activePresetLayout=engine.advancedToolPresetState.activeLayoutId
+    var observedPresetLayout by remember(engine.document.id){mutableStateOf(activePresetLayout)}
+    LaunchedEffect(activePresetLayout){if(observedPresetLayout!=activePresetLayout){
+        observedPresetLayout=activePresetLayout
+        engine.advancedToolPresetState.layoutPresets.find{it.id==activePresetLayout}?.layout?.routeId?.let{AdvancedDrawingPage.fromId(it)}?.let{target->if(target in advancedLayoutPages&&advancedRouteId!=target.id)openAdvanced(target)}
+    }}
     LaunchedEffect(message){if(message!=null){delay(4300);message=null}}
 
     Box(modifier.fillMaxSize().background(Brush.verticalGradient(listOf(p.background,p.lower))).statusBarsPadding().navigationBarsPadding().testTag("drawing-studio")) {
@@ -709,15 +717,9 @@ private fun Modifier.studioSliderGesture(trackInsetPx:Float,onFraction:(Double)-
             if(landscapeReady)AdvancedDrawingWorkspace(engine,dark,advancedPage,revision,
                 onMutation={refresh();engine.lastError?.let{message=it}},onPageChange=::openAdvanced,onClose={advancedRouteId=null},
                 onSave={save()},modifier=Modifier.fillMaxSize(),onPortraitTool=::returnToPortraitTool)
-            else Column(Modifier.fillMaxSize().padding(24.dp).testTag("advanced-drawing-orientation-wait"),
-                verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
-                StudioGlyphView(StudioGlyph.Rotate,p.gold,Modifier.size(44.dp))
-                StudioText(advancedPage.title,p,21,strong=true,center=true,maxLines=3)
-                Spacer(Modifier.height(8.dp))
-                StudioText("Opening the landscape workspace. If your device does not rotate, turn it sideways or use a wider window.",p,14,muted=true,maxLines=5,center=true)
-                Spacer(Modifier.height(8.dp))
-                StudioPill(p,"Back to Drawing Studio",{advancedRouteId=null},Modifier.fillMaxWidth(),glyph=StudioGlyph.Back,tag="advanced-drawing-cancel-rotation")
-            }
+            else AdvancedCompactWorkspace(advancedPage,engine,dark,revision,
+                onMutation={refresh();engine.lastError?.let{message=it}},onPageChange=::openAdvanced,onClose={advancedRouteId=null},
+                onSave={save()},onPortraitTool=::returnToPortraitTool)
         }else if(library){
             ReferenceStudioLibrary(p,document,query,{query=it},filter,{filter=it},engine.toolId,
                 onBack={library=false;query="";filter=StudioFilter.All},

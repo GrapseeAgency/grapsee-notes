@@ -22,6 +22,7 @@ private enum ColourStudioOverlay:String {
 @MainActor
 struct AdvancedColourWorkspace:View {
     @Binding var engine:DrawingEngine
+    @Environment(\.advancedLayoutVisibility) private var layout
     let metrics:AdvancedMetrics
     let onPageChange:(AdvancedDrawingPage)->Void
     let onClose:()->Void
@@ -72,11 +73,10 @@ struct AdvancedColourWorkspace:View {
                         .padding(.horizontal,metrics.edge)
                 }else{
                     HStack(spacing:metrics.gap){
-                        AdvancedRail(page:.colourStudio,metrics:metrics,onPage:onPageChange,onClose:onClose,
+                        if layout.left{AdvancedRail(page:.colourStudio,metrics:metrics,onPage:onPageChange,onClose:onClose,
                                      onEffects:{onPageChange(.effects)},onMore:{overlay = .more},onPalettes:{tab = .palette},selectedOverride:tab == .harmony ? nil:"palettes")
-                            .frame(width:metrics.x(155))
-                        wheelPanel.frame(width:metrics.x(635))
-                        rightPanel.frame(maxWidth:.infinity)
+                            .frame(width:metrics.x(155))}
+                        if layout.right{wheelPanel.frame(width:metrics.x(635));rightPanel.frame(maxWidth:.infinity)}else{wheelPanel.frame(maxWidth:.infinity)}
                     }.padding(.horizontal,metrics.edge).frame(maxHeight:.infinity)
                 }
             }.padding(.bottom,metrics.edge)

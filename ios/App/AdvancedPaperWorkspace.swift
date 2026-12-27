@@ -13,6 +13,7 @@ private enum PaperWorkspaceTab:String,CaseIterable,Identifiable{
 @MainActor
 struct AdvancedPaperWorkspace:View{
     @Binding var engine:DrawingEngine
+    @Environment(\.advancedLayoutVisibility) private var layout
     @Binding var zoom:Double
     let pan:Bool
     let metrics:AdvancedMetrics
@@ -42,12 +43,11 @@ struct AdvancedPaperWorkspace:View{
         ZStack{
             VStack(spacing:metrics.gap){
                 HStack(spacing:metrics.gap){
-                    CanvasWorkspaceRail(metrics:metrics,items:railItems,onMore:onMore).frame(width:metrics.x(83))
+                    if layout.left{CanvasWorkspaceRail(metrics:metrics,items:railItems,onMore:onMore).frame(width:metrics.x(83))}
                     canvasColumn.frame(maxWidth:.infinity,maxHeight:.infinity)
-                    settingsPanel.frame(width:metrics.x(414))
-                    layersPanel.frame(width:metrics.x(267))
+                    if layout.right{settingsPanel.frame(width:metrics.x(414));layersPanel.frame(width:metrics.x(267))}
                 }.frame(maxHeight:.infinity)
-                bottomNavigation
+                if layout.bottom{bottomNavigation}
             }.padding(.horizontal,metrics.edge)
             if !message.isEmpty{
                 VStack{Spacer();Text(message).font(.caption).padding(10).modifier(AdvancedPlate(radius:12)).padding(8)

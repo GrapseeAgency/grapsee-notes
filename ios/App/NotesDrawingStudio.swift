@@ -186,7 +186,7 @@ private enum StudioImportKind:Sendable,Equatable {
 }
 private enum StudioImportedMedia:Sendable {
     case document(DrawingDocument)
-    case image(Data,Int,Int,Bool)
+    case image(Data,Int,Int,Bool,String,String)
     case vectors([DrawingObject])
 }
 private enum StudioTab:String,CaseIterable {case canvas,tools,brushes,layers,colour,settings
@@ -320,7 +320,7 @@ struct DrawingStudioView: View {
             ZStack{
                 if let advancedPage{
                     AdvancedDrawingWorkspace(engine:$engine,page:advancedPage,onPageChange:changeAdvancedWorkspace,
-                                             onClose:closeAdvancedWorkspace,onSave:save)
+                                             onClose:closeAdvancedWorkspace,onSave:save,hasChanges:dirty,onNativeImport:advancedNativeImport)
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                         .accessibilityHidden(panel != nil || busy)
                         .allowsHitTesting(panel==nil && !busy)
@@ -1935,6 +1935,15 @@ struct DrawingStudioView: View {
     private func openFrames(){syncFrameInputs();panel = .frames}
     private func openPresets(){nameInput="";panel = .presets}
     private func openPlayback(){playbackImage=nil;playbackFrames=[:];playbackRunning=true;panel = .playback}
+    private func advancedNativeImport(_ format:String){
+        switch format{
+        case "image":beginImport(.image)
+        case "svg":beginImport(.svg)
+        case "psd":beginImport(.psd)
+        case "project":beginImport(.project)
+        default:check(false,"Unsupported import format")
+        }
+    }
     private func openAdvancedWorkspace(_ page:AdvancedDrawingPage){
         guard !busy,AdvancedDrawingWorkspace.availablePages.contains(page) else{return}
         engine.cancel();dismissPanel();librarySearchFocused=false;advancedPage=page
@@ -2043,9 +2052,9 @@ struct DrawingStudioView: View {
                 case .vectors(let objects):
                     guard engine.insertObjects(objects) else{check(false,"The vectors could not be inserted. Unlock and show the active layer or reduce the document size.");return}
                     library=false;dismissPanel();showFeedback("SVG imported as editable objects")
-                case .image(let bytes,let pixelWidth,let pixelHeight,let fromSVG):
+                case .image(let bytes,let pixelWidth,let pixelHeight,let fromSVG,let sourceName,let sourceKind):
                     let area=Self.importBounds(pixelWidth:pixelWidth,pixelHeight:pixelHeight,docWidth:snapshot.width,docHeight:snapshot.height)
-                    guard engine.insertImage(bytes.base64EncodedString(),topLeft:area.0,bottomRight:area.1) else{
+                    guard engine.insertAdvancedImage(bytes.base64EncodedString(),name:sourceName,sourceKind:sourceKind,topLeft:area.0,bottomRight:area.1) else{
                         check(false,"The image could not be inserted. Unlock and show the active layer or reduce the document size.");return
                     }
                     library=false;dismissPanel()
@@ -2080,7 +2089,10 @@ struct DrawingStudioView: View {
         if kind == .psd{throw CocoaError(.fileReadCorruptFile)}
         let imageData:Data
         if svg{
-            if let vectors=try DrawingSVGImport.editableObjects(data,canvasWidth:canvasWidth,canvasHeight:canvasHeight),!vectors.isEmpty{return .vectors(vectors)}
+            if let vectors=try DrawingSVGImport.editableObjects(data,canvasWidth:canvasWidth,canvasHeight:canvasHeight),!vectors.isEmpty{
+                let name=String(url.lastPathComponent.prefix(120))
+                return .vectors(vectors.map{value in var object=value;object.advancedAssetName=name;object.advancedAssetKind="svg";return object})
+            }
             imageData=try DrawingSVGImport.pngData(data)
         }else{imageData=data}
         guard let source=CGImageSourceCreateWithData(imageData as CFData,nil) else{throw CocoaError(.fileReadCorruptFile)}
@@ -2088,7 +2100,11 @@ struct DrawingStudioView: View {
             let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:maxSide]
             if let image=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary),
                let png=UIImage(cgImage:image).pngData(),png.count<=2*1024*1024{
-                return .image(png,image.width,image.height,svg)
+                let original=CGImageSourceGetType(source).map{String($0)} ?? ""
+                let type:String
+                if svg{type="svg"}else if original==UTType.jpeg.identifier{type="jpeg"}else if original.contains("heic") || original.contains("heif"){type="heic"}else if original.lowercased().contains("webp"){type="webp"}else{type="png"}
+                let name=String(url.lastPathComponent.prefix(120))+(!svg && type=="png" && original != UTType.png.identifier ? " (normalized PNG)":"")
+                return .image(png,image.width,image.height,svg,name,type)
             }
         }
         throw CocoaError(.fileReadTooLarge)

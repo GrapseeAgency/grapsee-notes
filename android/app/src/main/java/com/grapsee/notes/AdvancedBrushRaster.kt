@@ -32,9 +32,18 @@ object AdvancedBrushRaster{
         if(points.isEmpty()||points.size>20000||!settings.isValid()||!paperWidth.isFinite()||!paperHeight.isFinite()||
             paperWidth<=0||paperHeight<=0||paperWidth>8192||paperHeight>8192||!size.isFinite()||size !in .5..512.0||
             points.any{!it.isValid()})return emptyList()
+        // Stabilization independently averages raw positional jitter over a causal window;
+        // pressure/tilt/timing remain actual samples and the endpoint remains exact.
+        val count=(1+(settings.stabilization?:0.0)*7).toInt().coerceIn(1,8)
+        val samples=if(count==1||points.size<3)points else points.mapIndexed{i,p->
+            if(i==0||i==points.lastIndex)p else{
+                val start=max(0,i-count+1);var sx=0.0;var sy=0.0
+                for(j in start..i){sx+=points[j].x;sy+=points[j].y}
+                p.copy(x=sx/(i-start+1),y=sy/(i-start+1))
+            }}
         fun x(p:DrawingPoint)=p.x*paperWidth
         fun y(p:DrawingPoint)=p.y*paperHeight
-        val total=points.zipWithNext().sumOf{(a,b)->hypot(x(b)-x(a),y(b)-y(a))}
+        val total=samples.zipWithNext().sumOf{(a,b)->hypot(x(b)-x(a),y(b)-y(a))}
         // All user positions are retained in the editable object. Extremely
         // long strokes use a bounded deterministic dab budget, not a fake mark.
         val nominal=max(.45,size*settings.spacing)
@@ -61,13 +70,13 @@ object AdvancedBrushRaster{
             val variant=(rng.next()*variants).toInt().coerceIn(0,variants-1)
             result.add(AdvancedBrushDab(x+cos(scatterAngle)*scatterRadius,y+sin(scatterAngle)*scatterRadius,diameter,settings.roundness,angle,alpha,variant))
         }
-        val first=points.first()
-        val firstDirection=points.getOrNull(1)?.let{atan2(y(it)-y(first),x(it)-x(first))*180/PI}?:0.0
-        val firstSpeed=points.getOrNull(1)?.let{segmentSpeed(first,it,hypot(x(it)-x(first),y(it)-y(first)))}?:0.0
+        val first=samples.first()
+        val firstDirection=samples.getOrNull(1)?.let{atan2(y(it)-y(first),x(it)-x(first))*180/PI}?:0.0
+        val firstSpeed=samples.getOrNull(1)?.let{segmentSpeed(first,it,hypot(x(it)-x(first),y(it)-y(first)))}?:0.0
         dab(x(first),y(first),first.pressure,first.tilt,firstSpeed,firstDirection)
         var remaining=step
-        for(i in 1 until points.size){
-            val a=points[i-1];val b=points[i];val dx=x(b)-x(a);val dy=y(b)-y(a);val distance=hypot(dx,dy)
+        for(i in 1 until samples.size){
+            val a=samples[i-1];val b=samples[i];val dx=x(b)-x(a);val dy=y(b)-y(a);val distance=hypot(dx,dy)
             if(distance<1e-8)continue
             val direction=atan2(dy,dx)*180/PI;val speed=segmentSpeed(a,b,distance)
             while(remaining<=distance&&result.size<maximumDabs-1){
@@ -78,8 +87,8 @@ object AdvancedBrushRaster{
             remaining-=distance
             if(result.size>=maximumDabs-1)break
         }
-        if(points.size>1&&remaining<step-.01){
-            val a=points[points.lastIndex-1];val b=points.last();val distance=hypot(x(b)-x(a),y(b)-y(a))
+        if(samples.size>1&&remaining<step-.01){
+            val a=samples[samples.lastIndex-1];val b=samples.last();val distance=hypot(x(b)-x(a),y(b)-y(a))
             if(distance>1e-8)dab(x(b),y(b),b.pressure,b.tilt,segmentSpeed(a,b,distance),atan2(y(b)-y(a),x(b)-x(a))*180/PI)
         }
         return result

@@ -3,3 +3,7 @@
 # keep, warning suppression or reflective serializer is needed by our model.
 # Keep useful source locations for private release crash retracing.
 -keepattributes SourceFile,LineNumberTable
+
+# Local Tesseract/Leptonica JNI calls retain actual Java bridge names in release.
+-keep class com.googlecode.tesseract.android.** { *; }
+-keep class com.googlecode.leptonica.android.** { *; }

@@ -97,4 +97,34 @@ class DrawingRasterFormatsTest {
             readerClass.getMethod("dispose").invoke(reader)
         }
     }
+    @Test fun asymmetricFullSizeGifPreservesDimensionsTimingAndRejectsOversized(){
+        fun frame(width:Int,height:Int,second:Boolean):DrawingRgbaRaster{
+            val data=ByteArray(width*height*4)
+            for(y in 0 until height)for(x in 0 until width){val i=(y*width+x)*4
+                val inside=y in 100..500&&x in (if(second)480..750 else 80..350)
+                data[i]=if(inside&&!second)255.toByte() else 0
+                data[i+1]=if(inside&&second)255.toByte() else 0
+                data[i+2]=0;data[i+3]=255.toByte()}
+            return DrawingRgbaRaster(width,height,data)
+        }
+        val encoded=DrawingGifCodec.encode(listOf(DrawingGifFrame(frame(1024,640,false),100),DrawingGifFrame(frame(1024,640,true),180)))
+        val io=Class.forName("javax.imageio.ImageIO");val readerClass=Class.forName("javax.imageio.ImageReader")
+        val imageClass=Class.forName("java.awt.image.BufferedImage");val metadataClass=Class.forName("javax.imageio.metadata.IIOMetadata");val integer=Int::class.javaPrimitiveType!!
+        val reader=requireNotNull((io.getMethod("getImageReadersByFormatName",String::class.java).invoke(null,"gif") as Iterator<*>).next())
+        try{(io.getMethod("createImageInputStream",Any::class.java).invoke(null,encoded.inputStream()) as Closeable).use{stream->
+            readerClass.getMethod("setInput",Any::class.java).invoke(reader,stream)
+            assertEquals(2,readerClass.getMethod("getNumImages",Boolean::class.javaPrimitiveType!!).invoke(reader,true))
+            for(index in 0..1){val image=readerClass.getMethod("read",integer).invoke(reader,index);val rgb=imageClass.getMethod("getRGB",integer,integer)
+                assertEquals(1024,imageClass.getMethod("getWidth").invoke(image));assertEquals(640,imageClass.getMethod("getHeight").invoke(image))
+                assertEquals(if(index==0)0xffff0000.toInt() else 0xff00ff00.toInt(),rgb.invoke(image,if(index==0)180 else 580,240));assertEquals(0xff000000.toInt(),rgb.invoke(image,if(index==0)580 else 180,240))
+                val metadata=readerClass.getMethod("getImageMetadata",integer).invoke(reader,index)
+                val tree=metadataClass.getMethod("getAsTree",String::class.java).invoke(metadata,"javax_imageio_gif_image_1.0") as Node
+                val children=tree.childNodes;val control=(0 until children.length).map{children.item(it)}.first{it.nodeName=="GraphicControlExtension"}
+                assertEquals(if(index==0)"10" else "18",control.attributes.getNamedItem("delayTime").nodeValue)
+            }
+        }}finally{readerClass.getMethod("dispose").invoke(reader)}
+        assertThrows(IllegalArgumentException::class.java){DrawingGifCodec.encode(listOf(DrawingGifFrame(frame(2560,1600,false),100)))}
+        val original=DrawingDocument(width=2560,height=1600)
+        assertEquals(original,DrawingDocumentCodec.decode(DrawingDocumentCodec.encode(original)))
+    }
 }

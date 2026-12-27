@@ -38,13 +38,13 @@ data class AdvancedBrushSettings(
     val textureKind:String="paper",
     val textureScale:Double=1.0,
     val textureBlend:String="multiply",
-    val grainStrength:Double=0.0
+    val grainStrength:Double=0.0,val stabilization:Double?=null
 ) {
     fun isValid():Boolean = finite(size,.5,512.0)&&finite(angle,-180.0,180.0)&&finite(tiltAngle,0.0,180.0)&&
         finite(speedCurve,.25,4.0)&&finite(textureScale,.2,4.0)&&spacing>=.04&&roundness>=.05&&
         listOf(opacity,flow,smoothing,spacing,hardness,roundness,scatter,jitter,pressureSize,pressureOpacity,tiltSize,tiltOpacity,speedSize,speedOpacity,grainStrength).all{finite(it,0.0,1.0)}&&
         shape in AdvancedBrushCatalog.shapes&&textureKind in AdvancedBrushCatalog.textures&&textureBlend in AdvancedBrushCatalog.textureBlends&&
-        pressureCurve.size==4&&pressureCurve.all{finite(it,0.0,1.0)}&&pressureCurve.zipWithNext().all{it.first<=it.second}
+        (stabilization==null||finite(stabilization,0.0,1.0))&&pressureCurve.size==4&&pressureCurve.all{finite(it,0.0,1.0)}&&pressureCurve.zipWithNext().all{it.first<=it.second}
 }
 data class AdvancedBrushProfile(
     val id:String,val name:String,val category:String,val subtitle:String,val baseToolId:String,
@@ -210,7 +210,7 @@ object AdvancedBrushCodec{
         "textureScale" to s.textureScale,
         "textureBlend" to s.textureBlend,
         "grainStrength" to s.grainStrength
-    )
+    ).apply{s.stabilization?.let{put("stabilization",it)}}
     fun settings(o:JSONObject):AdvancedBrushSettings=AdvancedBrushSettings(
         size=o.getDouble("size"),
         opacity=o.getDouble("opacity"),
@@ -239,7 +239,7 @@ object AdvancedBrushCodec{
         textureKind=o.getString("textureKind"),
         textureScale=o.getDouble("textureScale"),
         textureBlend=o.getString("textureBlend"),
-        grainStrength=o.getDouble("grainStrength")
+        grainStrength=o.getDouble("grainStrength"),stabilization=if(o.isNull("stabilization"))null else o.getDouble("stabilization")
     ).also{require(it.isValid())}
     fun profile(p:AdvancedBrushProfile)=obj("id" to p.id,"name" to p.name,"category" to p.category,"subtitle" to p.subtitle,
         "baseToolId" to p.baseToolId,"origin" to p.origin,"settings" to settings(p.settings))

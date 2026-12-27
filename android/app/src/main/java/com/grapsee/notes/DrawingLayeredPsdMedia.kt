@@ -43,17 +43,26 @@ internal object DrawingLayeredPsdMedia {
     fun decode(bytes:ByteArray,title:String="Imported PSD"):DrawingDocument{
         val doc=DrawingLayeredPsdCodec.decode(bytes);val w=doc.width;val h=doc.height
         if(w<64||h<64)fail("PSD canvas is smaller than the editable drawing's 64-pixel minimum.")
-        val layers=doc.layers.map{l->
+        // PSD pass-through groups with only normal children can be represented by native isolated normal folders.
+        // Other pass-through groups retain their legacy editable path without changing composite semantics.
+        val actualFolders=doc.layers.filter{it.groups.isNotEmpty()}.all{it.blendMode=="normal"&&it.groups.size<=8&&it.groups.none{n->n.contains('/')}}
+        val folders=linkedMapOf<List<String>,AdvancedLayerFolder>()
+        fun folder(path:List<String>,order:Int):String?{
+            if(!actualFolders||path.isEmpty())return null
+            val parent=folder(path.dropLast(1),order)
+            return folders.getOrPut(path){AdvancedLayerFolder(name=path.last(),parentId=parent,order=order)}.id
+        }
+        val layers=doc.layers.mapIndexed{index,l->
             val group=l.groups.joinToString(GROUP_SEPARATOR)
             if(group.length>120||l.groups.any{GROUP_SEPARATOR in it})fail("PSD group path exceeds the editable group-name budget.")
             val objects=l.raster?.let{r->listOf(DrawingObject(kind="image",toolId="import.image",
                 points=listOf(DrawingPoint(l.left.toDouble()/w,l.top.toDouble()/h),DrawingPoint((l.left+r.width).toDouble()/w,(l.top+r.height).toDouble()/h)),imageBase64=png(r)))}
                 ?:emptyList()
             DrawingLayer(name=l.name,visible=l.visible,locked=l.locked,opacity=l.opacity/255.0,
-                blendMode=l.blendMode,objects=objects,group=group,rasterMaskBase64=l.mask?.let{maskPng(it,w,h)})
+                blendMode=l.blendMode,objects=objects,group=group,rasterMaskBase64=l.mask?.let{maskPng(it,w,h)},folderId=folder(l.groups,index),clippingMask=l.clipping.takeIf{it},alphaLock=l.alphaLock.takeIf{it})
         }
         val active=layers.lastOrNull{it.visible&&!it.locked} ?: layers.last()
-        val frame=DrawingFrame(layers=layers)
+        val frame=DrawingFrame(layers=layers,layerFolders=folders.values.toList().takeIf{it.isNotEmpty()})
         val result=DrawingDocument(title=title.trim().take(240).ifBlank{"Imported PSD"},width=w,height=h,
             frames=listOf(frame),activeFrameId=frame.id,activeLayerId=active.id,paperTexture=false,transparentPaper=true)
         if(!result.isValid())fail("PSD layers exceed this editable project's lossless storage budget. Reduce image sizes/layers and try again.")
@@ -103,21 +112,28 @@ internal object DrawingLayeredPsdMedia {
         if(!document.isValid())fail("The drawing is invalid.")
         val w=document.width;val h=document.height
         if(w>DrawingLayeredPsdCodec.MAX_SIDE||h>DrawingLayeredPsdCodec.MAX_SIDE)fail("Layered PSD export is limited to 2048 pixels per side; no hidden resizing.")
+        val frame=document.activeFrame;val folders=frame.layerFolders.orEmpty()
+        if(frame.layers.any{it.alphaLock==true&&it.locked})fail("PSD full lock already includes alpha protection; export GDRAW to preserve both independent controls.")
+        if(folders.any{!it.visible||it.locked||it.opacity!=1.0||it.blendMode!="normal"||it.name.contains(GROUP_SEPARATOR)})fail("This editable PSD subset cannot preserve non-neutral folder attributes. Export flattened PSD or GDRAW.")
+        if(folders.groupBy{it.parentId to it.name}.values.any{it.size>1}||folders.any{f->frame.layers.none{f.id in AdvancedLayerTree.ancestors(it.folderId,folders).map{a->a.id}}})fail("PSD path representation cannot preserve empty or identically named sibling folders. Use GDRAW.")
+        if(frame.layers.any{it.folderId!=null&&it.blendMode!="normal"})fail("This editable PSD subset cannot preserve isolated folder blending. Export flattened PSD or GDRAW.")
+        val ordered=DrawingLayeredPsdCodec.validatedSourceLayers(document)
+        if(ordered.size+(if(document.transparentPaper==true)0 else 1)>24)fail("Editable PSD supports 24 layers including opaque canvas paper.")
         val layers=ArrayList<DrawingPsdLayer>();var budget=0L
         if(document.transparentPaper!=true){
             val blank=DrawingLayer(name="Canvas paper");val frame=DrawingFrame(layers=listOf(blank))
-            val paper=document.copy(frames=listOf(frame),activeFrameId=frame.id,activeLayerId=blank.id,onionSkin=false,transparentPaper=false)
+            val paper=document.copy(frames=listOf(frame),activeFrameId=frame.id,activeLayerId=blank.id,onionSkin=false,transparentPaper=false,advancedAnimationState=null)
             val bitmap=DrawingRaster.render(paper,maxDimension=DrawingLayeredPsdCodec.MAX_SIDE)
             try{layers.add(DrawingPsdLayer("Canvas paper",raster=raster(bitmap),locked=true));budget+=w.toLong()*h}finally{bitmap.recycle()}
         }
-        for(l in document.activeFrame.layers){
+        for(l in ordered){
             val bitmap=DrawingRaster.renderLayerForPsd(document,l.id)
             val (left,top,pixels)=try{cropped(raster(bitmap))}finally{bitmap.recycle()}
             val mask=exportMask(l,w,h)
             budget+=(pixels?.let{it.width.toLong()*it.height}?:0)+(mask?.let{it.width.toLong()*it.height}?:0)
             if(budget>DrawingLayeredPsdCodec.MAX_PIXELS)fail("Layered PSD export exceeds the bounded pixel budget; reduce layer sizes.")
             layers.add(DrawingPsdLayer(l.name,left,top,pixels,l.visible,l.locked,(l.opacity*255).roundToInt(),l.blendMode,
-                if(l.group.isBlank())emptyList()else l.group.split(GROUP_SEPARATOR),mask))
+                if(l.folderId!=null)AdvancedLayerTree.ancestors(l.folderId,folders).asReversed().map{it.name} else if(l.group.isBlank())emptyList()else l.group.split(GROUP_SEPARATOR),mask,l.clippingMask==true,l.alphaLock==true))
         }
         val composite=DrawingRaster.render(document,maxDimension=DrawingLayeredPsdCodec.MAX_SIDE)
         try{return DrawingLayeredPsdCodec.encode(DrawingLayeredPsd(w,h,layers,raster(composite)))}finally{composite.recycle()}
