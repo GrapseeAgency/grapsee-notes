@@ -8,7 +8,8 @@ public struct DrawingPixelRegion: Sendable {
 public struct DrawingRasterSelection:Equatable,Sendable{
     public let width:Int;public let height:Int;public let pixels:[UInt32]
     public init(width:Int,height:Int,pixels:[UInt32]){self.width=width;self.height=height;self.pixels=pixels}
-    public var isValid:Bool{(1...2048).contains(width)&&(1...2048).contains(height)&&pixels.count==width*height&&pixels.contains{$0 != 0}&&pixels.allSatisfy{$0==0||$0==0xffffffff}}
+    public var isBinary:Bool{pixels.allSatisfy{$0==0||$0==0xffffffff}}
+    public var isValid:Bool{(1...2048).contains(width)&&(1...2048).contains(height)&&pixels.count==width*height&&pixels.contains{$0 != 0}&&pixels.allSatisfy{$0==0||($0>>24 != 0 && ($0&0xffffff)==0xffffff)}}
 }
 public struct DrawingPixelLift:Sendable{
     public let left:Int;public let top:Int;public let width:Int;public let height:Int;public let image:[UInt32];public let cut:[UInt32]
@@ -51,19 +52,20 @@ public enum DrawingPixelTools {
     public static func liftRegion(source:[UInt32],width:Int,height:Int,selection:DrawingRasterSelection,visible:[UInt32]?=nil)->DrawingPixelLift?{
         guard (1...2048).contains(width),(1...2048).contains(height),source.count==width*height,selection.isValid,
           visible==nil || visible?.count==source.count else{return nil}
-        func selected(_ x:Int,_ y:Int)->Bool{
+        func coverage(_ x:Int,_ y:Int)->UInt32{
             let sx=min(selection.width-1,(2*x+1)*selection.width/(2*width))
             let sy=min(selection.height-1,(2*y+1)*selection.height/(2*height))
             let i=y*width+x
-            return selection.pixels[sy*selection.width+sx] != 0 && source[i]>>24 != 0 && (visible.map{$0[i]>>24 != 0} ?? true)
+            return source[i]>>24 != 0 && (visible.map{$0[i]>>24 != 0} ?? true) ? selection.pixels[sy*selection.width+sx]>>24:0
         }
         var left=width,right = -1,top=height,bottom = -1
-        for y in 0..<height{for x in 0..<width where selected(x,y){left=min(left,x);right=max(right,x);top=min(top,y);bottom=max(bottom,y)}}
+        for y in 0..<height{for x in 0..<width where coverage(x,y)>0{left=min(left,x);right=max(right,x);top=min(top,y);bottom=max(bottom,y)}}
         guard right>=left,bottom>=top else{return nil}
         let w=right-left+1,h=bottom-top+1
         var image=[UInt32](repeating:0,count:w*h),cut=[UInt32](repeating:0,count:w*h)
-        for y in 0..<h{for x in 0..<w where selected(x+left,y+top){
-            let i=y*w+x;image[i]=source[(y+top)*width+x+left];cut[i]=0xffffffff
+        for y in 0..<h{for x in 0..<w where coverage(x+left,y+top)>0{
+            let i=y*w+x,p=source[(y+top)*width+x+left],v=coverage(x+left,y+top),a=((p>>24)*v+127)/255
+            image[i]=a==0 ? 0:(a<<24)|(p&0xffffff);cut[i]=(v<<24)|0xffffff
         }}
         return DrawingPixelLift(left:left,top:top,width:w,height:h,image:image,cut:cut)
     }

@@ -163,6 +163,11 @@ enum DrawingStudioRenderer {
               s.width * s.height <= 32_000_000 else { throw RenderError.invalidCanvas }
         let format = UIGraphicsImageRendererFormat()
         format.scale = min(1,CGFloat(maximumSide)/max(s.width,s.height)); format.opaque = !transparent && document.transparentPaper != true
+        if frame.layerFolders?.isEmpty==false || frame.layers.contains(where:{$0.clippingMask==true}){
+            func depth(_ nodes:[AdvancedLayerNode])->Int{nodes.map{$0.folderId != nil ? 1+depth($0.children):0}.max() ?? 0}
+            let pixels=Double(s.width*format.scale)*Double(s.height*format.scale)
+            guard pixels*Double(depth(AdvancedLayerTree.nodes(frame))+3)<=48_000_000 else{throw RenderError.invalidCanvas}
+        }
         return UIGraphicsImageRenderer(size: s, format: format).image { renderer in
             renderFrame(renderer.cgContext, document: document, frame: frame, transparent: transparent,rasterScale:format.scale)
         }
@@ -189,6 +194,11 @@ enum DrawingStudioRenderer {
             renderFrame(ctx, document: document, frame: document.frames[index - 1], transparent: true,rasterScale:rasterScale)
             ctx.endTransparencyLayer()
             ctx.restoreGState()
+        }
+        if frame.layerFolders?.isEmpty==false || frame.layers.contains(where:{$0.clippingMask==true || $0.objects.contains{$0.alphaLocked==true}}) || preview?.alphaLocked==true {
+            renderAdvancedHierarchy(ctx,document:document,frame:frame,preview:preview,preparedPixelPreview:preparedPixelPreview,
+              deferLivePixelPreview:deferLivePixelPreview,rasterScale:rasterScale,cache:cache)
+            ctx.restoreGState();return
         }
         for layer in frame.layers where layer.visible && layer.opacity > 0 {
             ctx.saveGState()
@@ -263,6 +273,83 @@ enum DrawingStudioRenderer {
         ctx.restoreGState()
     }
 
+    /// Actual nested isolated folders and base-alpha clipping. Old flat
+    /// documents keep the established native compositor exactly.
+    private static func renderAdvancedHierarchy(_ ctx:CGContext,document:DrawingDocument,frame:DrawingFrame,preview:DrawingObject?,
+      preparedPixelPreview:UIImage?,deferLivePixelPreview:Bool,rasterScale:CGFloat,cache:((DrawingLayer)->UIImage?)?){
+        let s=size(document),full=CGRect(origin:.zero,size:s)
+        let interactive=cache != nil
+        let scale=interactive ? min(1,1600/max(s.width,s.height)):rasterScale
+        let folders=Dictionary(uniqueKeysWithValues:(frame.layerFolders ?? []).map{($0.id,$0)})
+        let layers=Dictionary(uniqueKeysWithValues:frame.layers.map{($0.id,$0)})
+        struct Held{let image:UIImage;let opacity:Double}
+        func imageRenderer(_ pixelScale:CGFloat)->UIGraphicsImageRenderer{
+            let f=UIGraphicsImageRendererFormat();f.scale=pixelScale;f.opaque=false
+            return UIGraphicsImageRenderer(size:s,format:f)
+        }
+        func drawImage(_ image:UIImage,to target:CGContext,opacity:Double,blend:String){
+            target.saveGState();target.setBlendMode(layerBlend(blend));target.setAlpha(CGFloat(opacity))
+            target.beginTransparencyLayer(auxiliaryInfo:nil);inContext(target){image.draw(in:full)}
+            target.endTransparencyLayer();target.restoreGState()
+        }
+        func masked(_ image:UIImage,layer:DrawingLayer)->UIImage?{
+            var result=image
+            if let first=layer.mask.first,layer.mask.count>=3{
+                let original=result
+                result=imageRenderer(result.scale).image{r in
+                    let path=CGMutablePath();path.move(to:canvasPoint(first,size:s))
+                    for p in layer.mask.dropFirst(){path.addLine(to:canvasPoint(p,size:s))}
+                    path.closeSubpath();r.cgContext.addPath(path);r.cgContext.clip();inContext(r.cgContext){original.draw(in:full)}
+                }
+            }
+            if let mask=layer.rasterMaskBase64{return maskedRaster(result,base64:mask,size:s)}
+            return result
+        }
+        func imageForLayer(_ layer:DrawingLayer)->UIImage?{
+            let live=frame.id==document.activeFrameId && layer.id==document.activeLayerId ? preview:nil
+            var current=layer;if let live{current.objects.append(live)}
+            let image:UIImage
+            if let live,isPixelBlend(live),let ready=preparedPixelPreview{image=ready}
+            else if let live,isPixelBlend(live),deferLivePixelPreview{
+                if let ready=cache?(layer){image=ready}
+                else if interactive,layer.effect=="learned-denoise"{image=renderLayerRaw(layer,size:s,pixelScale:min(scale,480/max(s.width,s.height)))}
+                else{image=renderLayerImage(layer,size:s,pixelScale:scale)}
+            }else if interactive,layer.effect=="learned-denoise"{
+                // Keep learned inference on the existing background cache.
+                if let ready=cache?(current){image=ready}
+                else{image=renderLayerRaw(current,size:s,pixelScale:min(scale,480/max(s.width,s.height)))}
+            }else if live==nil,let ready=cache?(layer){image=ready}
+            else{image=renderLayerImage(current,size:s,pixelScale:scale)}
+            return masked(image,layer:layer)
+        }
+        func drawNodes(_ nodes:[AdvancedLayerNode],to target:CGContext){
+            var clipBase:Held?
+            for node in nodes{
+                if let id=node.folderId,let folder=folders[id]{
+                    clipBase=nil
+                    guard folder.visible,folder.opacity>0 else{continue}
+                    let image=imageRenderer(scale).image{r in drawNodes(node.children,to:r.cgContext)}
+                    drawImage(image,to:target,opacity:folder.opacity,blend:folder.blendMode)
+                    clipBase=Held(image:image,opacity:folder.opacity)
+                    continue
+                }
+                guard let id=node.layerId,let layer=layers[id]else{continue}
+                let clipped=layer.clippingMask==true
+                if !clipped{clipBase=nil}
+                guard layer.visible,layer.opacity>0,(!clipped||clipBase != nil),let image=imageForLayer(layer)else{continue}
+                if clipped,let base=clipBase{
+                    let result=imageRenderer(image.scale).image{r in inContext(r.cgContext){
+                        image.draw(in:full);base.image.draw(in:full,blendMode:.destinationIn,alpha:CGFloat(base.opacity))
+                    }}
+                    drawImage(result,to:target,opacity:layer.opacity,blend:layer.blendMode)
+                }else{
+                    drawImage(image,to:target,opacity:layer.opacity,blend:layer.blendMode);clipBase=Held(image:image,opacity:layer.opacity)
+                }
+            }
+        }
+        drawNodes(AdvancedLayerTree.nodes(frame),to:ctx)
+    }
+
     static func isPixelBlend(_ object:DrawingObject)->Bool {
         object.kind=="blend" && ["pixel-smudge","pixel-blur","pixel-mix"].contains(object.shape)
     }
@@ -308,7 +395,14 @@ enum DrawingStudioRenderer {
 
     private static func applyPixelBlend(_ base:UIImage,object:DrawingObject,sourceWidth:Int)->UIImage? {
         guard var raster=argb(base) else{return nil}
+        let original=object.alphaLocked==true ? raster.pixels:nil
         guard DrawingPixelTools.applyBlend(pixels:&raster.pixels,width:raster.width,height:raster.height,sourceWidth:sourceWidth,object:object) else {return nil}
+        if let old=original{
+            for i in raster.pixels.indices{
+                let alpha=old[i]>>24
+                raster.pixels[i]=alpha==0 ? 0:(raster.pixels[i]>>24==0 ? old[i]:(alpha<<24)|(raster.pixels[i]&0xffffff))
+            }
+        }
         return imageFromARGB(raster.pixels,width:raster.width,height:raster.height,scale:base.scale)
     }
 
@@ -336,6 +430,18 @@ enum DrawingStudioRenderer {
                     flush()
                     if let previous=base,let blended=applyPixelBlend(previous,object:object,sourceWidth:Int(s.width)){
                         base=blended
+                    }
+                }
+            }else if object.alphaLocked==true{
+                if object.kind=="erase" || object.shape=="region-cut"{continue}
+                autoreleasepool{
+                    flush()
+                    if let previous=base{
+                        let mark=renderer.image{r in draw(object,context:r.cgContext,size:s)}
+                        base=renderer.image{r in inContext(r.cgContext){
+                            previous.draw(in:CGRect(origin:.zero,size:s))
+                            mark.draw(in:CGRect(origin:.zero,size:s),blendMode:.sourceAtop,alpha:1)
+                        }}
                     }
                 }
             }else{batch.append(object)}
@@ -393,6 +499,30 @@ enum DrawingStudioRenderer {
         guard document.width>=1,document.height>=1,document.width<=2048,document.height<=2048,
               let layer=document.activeFrame.layers.first(where:{$0.id==layerId}) else {throw RenderError.invalidCanvas}
         return renderLayerImage(layer,size:size(document),pixelScale:1)
+    }
+
+    static func layerThumbnailData(document:DrawingDocument,layerId:String,maximumSide:Int=96)throws->Data{
+        guard document.isValid,(32...256).contains(maximumSide),let layer=document.activeFrame.layers.first(where:{$0.id==layerId})else{throw RenderError.invalidCanvas}
+        let s=size(document),scale=min(1,CGFloat(maximumSide)/max(s.width,s.height))
+        var image=renderLayerImage(layer,size:s,pixelScale:scale)
+        if let first=layer.mask.first,layer.mask.count>=3{
+            let original=image,format=UIGraphicsImageRendererFormat();format.scale=scale;format.opaque=false
+            image=UIGraphicsImageRenderer(size:s,format:format).image{r in
+                let path=CGMutablePath();path.move(to:canvasPoint(first,size:s))
+                for p in layer.mask.dropFirst(){path.addLine(to:canvasPoint(p,size:s))}
+                path.closeSubpath();r.cgContext.addPath(path);r.cgContext.clip()
+                inContext(r.cgContext){original.draw(in:CGRect(origin:.zero,size:s))}
+            }
+        }
+        if let mask=layer.rasterMaskBase64{guard let clipped=maskedRaster(image,base64:mask,size:s)else{throw RenderError.encodingFailed};image=clipped}
+        guard let data=image.pngData()else{throw RenderError.encodingFailed};return data
+    }
+    static func prepareLayerMerge(document:DrawingDocument,operation:String)throws->AdvancedLayerMergeResult{
+        let plan=try AdvancedLayerTree.mergePlan(document,operation:operation)
+        let actual=AdvancedLayerTree.mergeDocument(document,plan:plan)
+        let image=try raster(document:actual,frame:actual.activeFrame,transparent:actual.transparentPaper==true)
+        guard let data=image.pngData(),data.count<=2*1024*1024 else{throw DrawingRasterFormatError.tooLarge}
+        return AdvancedLayerMergeResult(operation:operation,layerIds:plan.layerIds,pngBase64:data.base64EncodedString())
     }
 
     static func livePixelPreview(layer:DrawingLayer,width:Int,height:Int,operation:DrawingObject)->Data? {
@@ -477,6 +607,36 @@ enum DrawingStudioRenderer {
 
     /// Connected magic selection is computed from actual merged visible
     /// pixels. The preview is never committed into the artwork.
+    static func advancedSelection(document:DrawingDocument,settings:AdvancedSelectionSettings,points:[DrawingPoint])throws->DrawingRasterSelection{
+        guard document.isValid,settings.isValid,!points.isEmpty else{throw RenderError.invalidCanvas}
+        let factor=min(1,1024/Double(max(document.width,document.height))),w=max(1,Int((Double(document.width)*factor).rounded())),h=max(1,Int((Double(document.height)*factor).rounded()))
+        if ["rectangle","ellipse","freehand","polygon"].contains(settings.mode){
+            guard let result=AdvancedSelection.shape(width:w,height:h,mode:settings.mode,points:points)else{throw RenderError.encodingFailed};return result
+        }
+        let merged=try raster(document:document,frame:document.activeFrame,transparent:settings.mode=="subject",maximumSide:1024)
+        guard let pixels=argb(merged),let result=AdvancedSelection.pixels(source:pixels.pixels,width:pixels.width,height:pixels.height,settings:settings,points:points)else{throw RenderError.encodingFailed};return result
+    }
+    static func advancedSelectionMaskPNG(_ selection:DrawingRasterSelection,mode:String,existingBase64:String?=nil,existingPolygon:[DrawingPoint]=[])throws->String{
+        guard selection.isValid,["replace","add","subtract","intersect"].contains(mode)else{throw RenderError.invalidCanvas}
+        let w=selection.width,h=selection.height
+        var prior:[UInt32]?
+        if let encoded=existingBase64{
+            guard let bytes=Data(base64Encoded:encoded),let image=UIImage(data:bytes),let raw=argb(image)else{throw RenderError.encodingFailed}
+            prior=(0..<(w*h)).map{i in raw.pixels[min(raw.height-1,(i/w)*raw.height/h)*raw.width+min(raw.width-1,(i%w)*raw.width/w)]}
+        }
+        if !existingPolygon.isEmpty{
+            let polygon=AdvancedSelection.shape(width:w,height:h,mode:"polygon",points:existingPolygon)?.pixels ?? [UInt32](repeating:0,count:w*h),old=prior
+            prior=(0..<(w*h)).map{i in let a=((old?[i] ?? 0xffffffff)>>24)*(polygon[i]>>24)/255;return a==0 ? 0:(a<<24)|0xffffff}
+        }
+        let old=prior
+        let pixels=(0..<(w*h)).map{i -> UInt32 in
+            let a=old.map{$0[i]>>24} ?? (mode=="subtract" ? 255:0),b=selection.pixels[i]>>24,v:UInt32
+            switch mode{case "replace":v=b;case "add":v=max(a,b);case "subtract":v=(a*(255-b)+127)/255;default:v=old==nil ? b:(a*b+127)/255}
+            return v==0 ? 0:(v<<24)|0xffffff
+        }
+        guard let image=imageFromARGB(pixels,width:w,height:h),let data=image.pngData(),data.count<=2*1024*1024 else{throw RenderError.encodingFailed}
+        return data.base64EncodedString()
+    }
     static func magicSelection(document:DrawingDocument,point:DrawingPoint)throws->DrawingRasterSelection {
         let merged=try raster(document:document,frame:document.activeFrame,transparent:false,maximumSide:1536)
         guard let surface=argb(merged) else{throw RenderError.encodingFailed}
@@ -566,7 +726,7 @@ enum DrawingStudioRenderer {
             let edge=x==0 || y==0 || x==w-1 || y==h-1 ||
                 (selection.pixels[i-1]>>24)==0 || (selection.pixels[i+1]>>24)==0 ||
                 (selection.pixels[i-w]>>24)==0 || (selection.pixels[i+w]>>24)==0
-            let alpha:UInt32=edge ? 210:54
+            let alpha:UInt32=(edge ? 210:54)*(selection.pixels[i]>>24)/255
             fill[i]=(alpha<<24)|0x00e8c76a
         }
         return imageFromARGB(fill,width:w,height:h)
@@ -830,6 +990,10 @@ enum DrawingStudioRenderer {
                 // Ordered alpha subtraction is a real cut from this isolated
                 // layer, not a pasted paper-coloured image.
                 inContext(ctx) { image.draw(in:rect,blendMode:.destinationOut,alpha:1) }
+            }else if object.shape=="region-lift",object.liftOrigin==object.points,object.rotation==0,object.scaleX==1,object.scaleY==1,object.skewX==0,object.skewY==0,object.opacity==1,object.effect=="none"{
+                // Complementary feather alpha restores actual initial ink;
+                // moved pixels return to normal source-over compositing.
+                inContext(ctx){image.draw(in:rect,blendMode:.plusLighter,alpha:1)}
             }else{inContext(ctx) { image.draw(in:rect) }}
         case "stamp":
             if let first=pts.first {
@@ -1257,9 +1421,11 @@ enum DrawingStudioRenderer {
         ctx.setLineWidth(max(1,s.width/550));ctx.setLineDash(phase:0,lengths:[8,5])
         let gesture=engine.selectionGesture.map{canvasPoint($0,size:s)}
         if let first=gesture.first,let last=gesture.last,gesture.count>1 {
-            if engine.toolId=="select.lasso" {
+            if engine.advancedSelectionActive && engine.advancedSelectionSettings.mode=="ellipse"{
+                ctx.strokeEllipse(in:CGRect(x:min(first.x,last.x),y:min(first.y,last.y),width:abs(last.x-first.x),height:abs(last.y-first.y)))
+            }else if engine.toolId=="select.lasso" && (!engine.advancedSelectionActive || ["polygon","freehand","quick"].contains(engine.advancedSelectionSettings.mode)) {
                 ctx.move(to:first);for point in gesture.dropFirst(){ctx.addLine(to:point)}
-                ctx.closePath();ctx.strokePath()
+                if !engine.advancedSelectionActive || engine.advancedSelectionSettings.mode=="freehand"{ctx.closePath()};ctx.strokePath()
             }else{
                 ctx.stroke(CGRect(x:min(first.x,last.x),y:min(first.y,last.y),width:abs(last.x-first.x),height:abs(last.y-first.y)))
             }
@@ -1560,6 +1726,10 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
               let touch=touches.first,let point=point(touch,insideRequired:true) else{return}
         if touch.type != .pencil && engine?.wrappedValue.document.fingerDrawing==false {return}
         if !isFirstResponder{_ = becomeFirstResponder()}
+        if let model=engine?.wrappedValue,model.advancedSelectionActive{
+            guard fillingToken==nil else{return}
+            tracking=touch;trackingStartTimestamp=touch.timestamp;mutate{_=$0.begin(point)};return
+        }
         if let model=engine?.wrappedValue,model.toolId=="select.magic" {
             guard fillingToken==nil else{return}
             let token=UUID(),snapshot=model.document;fillingToken=token
@@ -1629,7 +1799,24 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     override func touchesEnded(_ touches:Set<UITouch>,with event:UIEvent?) {
         guard let touch=tracking,touches.contains(touch) else{return}
         let endpoint=point(touch,insideRequired:false)
-        tracking=nil;trackingStartTimestamp=nil;mutate{model in if let endpoint=endpoint{model.append(endpoint)};model.end()}
+        tracking=nil;trackingStartTimestamp=nil
+        if let model=engine?.wrappedValue,model.advancedSelectionActive{
+            let snapshot=model.document,options=model.advancedSelectionSettings,prior=model.rasterSelection,token=UUID()
+            var points:[DrawingPoint]=[];mutate{state in if let endpoint{state.append(endpoint)};points=state.finishAdvancedSelectionGesture()}
+            guard !points.isEmpty,fillingToken==nil else{return};fillingToken=token;let captured=points
+            Task { @MainActor [weak self] in
+                do{
+                    let selected=try await Task.detached(priority:.userInitiated){try AdvancedSelection.prepare(prior:prior,candidate:DrawingStudioRenderer.advancedSelection(document:snapshot,settings:options,points:captured),settings:options)}.value
+                    guard let self,self.fillingToken==token else{return};self.fillingToken=nil
+                    guard let state=self.engine?.wrappedValue,state.document==snapshot,state.advancedSelectionActive,state.advancedSelectionSettings==options else{return}
+                    self.mutate{_=$0.installAdvancedSelection(expected:prior,options:options,result:selected)}
+                }catch{
+                    guard let self,self.fillingToken==token else{return};self.fillingToken=nil
+                    if self.engine?.wrappedValue.document==snapshot{self.mutate{$0.reportError("No matching region was found. Draw a larger selection or adjust tolerance.")}}
+                }
+            };return
+        }
+        mutate{model in if let endpoint=endpoint{model.append(endpoint)};model.end()}
     }
     override func touchesCancelled(_ touches:Set<UITouch>,with event:UIEvent?) {
         if tracking != nil{tracking=nil;trackingStartTimestamp=nil;mutate{$0.cancel()}}
@@ -1687,6 +1874,13 @@ extension DrawingStudioRenderer {
         guard let frame=document.frames.first(where:{$0.id==document.activeFrameId}) else {throw RenderError.missingFrame}
         let s=size(document)
         guard s.width>=1,s.height>=1,s.width<=8192,s.height<=8192,s.width*s.height<=32_000_000 else {throw RenderError.invalidCanvas}
+        if !(frame.layerFolders ?? []).isEmpty || frame.layers.contains(where:{$0.clippingMask == true || $0.objects.contains{$0.alphaLocked == true}}) {
+            // Preserve real isolated groups and clipping in SVG. These pixel
+            // operations cannot be described faithfully as independent paths.
+            let png=try pngData(document:document)
+            let w=Int(s.width),h=Int(s.height)
+            return Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(w)\" height=\"\(h)\" viewBox=\"0 0 \(w) \(h)\"><image width=\"\(w)\" height=\"\(h)\" href=\"data:image/png;base64,\(png.base64EncodedString())\"/></svg>".utf8)
+        }
         func n(_ value:CGFloat)->String { String(Double(value)) }
         func xml(_ value:String)->String {
             value.replacingOccurrences(of:"&",with:"&amp;").replacingOccurrences(of:"<",with:"&lt;").replacingOccurrences(of:">",with:"&gt;").replacingOccurrences(of:"\"",with:"&quot;").replacingOccurrences(of:"'",with:"&apos;")

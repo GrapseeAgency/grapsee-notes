@@ -305,20 +305,24 @@ internal object DrawingEditableSvg {
     private fun esc(s:String)=s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&apos;")
     private fun f(v:Double)=String.format(Locale.ROOT,"%.4f",v).trimEnd('0').trimEnd('.').ifEmpty{"0"}
     private fun xy(p:DrawingPoint,w:Int,h:Int)="${f(p.x*w)},${f(p.y*h)}"
-    private fun vector(o:DrawingObject):Boolean = o.effect=="none"&&when(o.kind){
+    private fun vector(o:DrawingObject):Boolean = o.effect=="none"&&o.advancedBrush==null&&o.alphaLocked!=true&&when(o.kind){
         "path"->o.shape=="svg-fill"||o.shape.startsWith("svg-stroke")||(o.toolId in setOf("path.pen","path.polyline")&&o.points.all{it.pressure==1.0&&it.tilt==0.0})
         "shape","fill"->o.shape in setOf("line","rectangle","ellipse","triangle","polygon","arrow","canvas")
         "text"->o.fontStyle!="curve"&&o.shape!="diagram-note"
         else->false
     }
-    private fun complex(document:DrawingDocument)=document.activeFrame.layers.any{it.visible&&it.opacity>0&&
-        (it.blendMode!="normal"||it.mask.isNotEmpty()||!it.rasterMaskBase64.isNullOrBlank()||(it.effect!=null&&it.effect!="none")||
-            (max(document.width,document.height)>2048&&it.objects.any{obj->!vector(obj)}))}
+    private fun complex(document:DrawingDocument):Boolean {
+        val frame=document.activeFrame
+        if(frame.layerFolders.orEmpty().any{it.visible&&it.opacity>0&&it.blendMode!="normal"})return true
+        return frame.layers.any{AdvancedLayerTree.visible(it,frame)&&it.opacity>0&&
+            (it.blendMode!="normal"||it.clippingMask==true||it.alphaLock==true||it.mask.isNotEmpty()||!it.rasterMaskBase64.isNullOrBlank()||
+                (it.effect!=null&&it.effect!="none")||(max(document.width,document.height)>2048&&it.objects.any{obj->!vector(obj)}))}
+    }
     fun description(document:DrawingDocument):String{
         if(complex(document))return "Rendered SVG (complex compositing kept intact)"
-        val visible=document.activeFrame.layers.filter{it.visible&&it.opacity>0}
+        val visible=document.activeFrame.layers.filter{AdvancedLayerTree.visible(it,document.activeFrame)&&it.opacity>0}
         val v=visible.filter{l->l.objects.all(::vector)}.sumOf{it.objects.size}
-        val r=visible.count{l->l.objects.any{!vector(it)}}+(if(document.paperTexture&&document.transparentPaper!=true)1 else 0)
+        val r=visible.count{l->l.objects.any{!vector(it)}}+(if((document.paperTexture||document.advancedPaperSurface!=null)&&document.transparentPaper!=true)1 else 0)
         return "SVG: $v editable vector object(s), $r raster layer(s)"
     }
     fun export(document:DrawingDocument):ByteArray{
@@ -331,7 +335,7 @@ internal object DrawingEditableSvg {
             sb.append("""<image x="0" y="0" width="$w" height="$h" preserveAspectRatio="none" xlink:href="data:image/png;base64,${Base64.getEncoder().encodeToString(bytes)}"/>""")
         }
         if(document.transparentPaper==true)Unit
-        else if(document.paperTexture)image(DrawingRaster.png(DrawingDocument(width=w,height=h,background=document.background,paperTexture=true)))
+        else if(document.paperTexture||document.advancedPaperSurface!=null)image(DrawingRaster.png(DrawingDocument(width=w,height=h,background=document.background,paperTexture=document.paperTexture,advancedPaperSurface=document.advancedPaperSurface)))
         else sb.append("""<rect x="0" y="0" width="$w" height="$h" fill="${document.background}"/>""")
         fun path(d:String,o:DrawingObject,fill:Boolean){
             val marker=o.shape.removePrefix("svg-stroke-").split('-')
@@ -382,7 +386,9 @@ internal object DrawingEditableSvg {
                 }
             };sb.append("</g>")
         }
-        document.activeFrame.layers.filter{it.visible&&it.opacity>0}.forEach{layer->
+        val frame=document.activeFrame
+        fun emitLayer(layer:DrawingLayer){
+            if(!AdvancedLayerTree.visible(layer,frame)||layer.opacity<=0)return
             sb.append("""<g id="layer-${esc(layer.id)}" opacity="${f(layer.opacity)}">""")
             if(layer.objects.all(::vector))layer.objects.forEach(::element)
             else{
@@ -390,6 +396,19 @@ internal object DrawingEditableSvg {
                 try{image(StudioMedia.png(bitmap))}finally{bitmap.recycle()}
             };sb.append("</g>")
         }
+        fun emitNodes(nodes:List<AdvancedLayerNode>){
+            nodes.forEach{node->
+                node.folderId?.let{id->
+                    val folder=frame.layerFolders.orEmpty().firstOrNull{it.id==id}
+                    if(folder!=null&&folder.visible&&folder.opacity>0){
+                        sb.append("""<g id="folder-${esc(id)}" opacity="${f(folder.opacity)}">""")
+                        emitNodes(node.children);sb.append("</g>")
+                    }
+                }
+                node.layerId?.let{id->frame.layers.firstOrNull{it.id==id}?.let(::emitLayer)}
+            }
+        }
+        emitNodes(AdvancedLayerTree.nodes(frame))
         sb.append("</svg>")
         require(sb.length<=64*1024*1024){"SVG export exceeds the 64 MiB file limit."}
         return sb.toString().toByteArray(Charsets.UTF_8)

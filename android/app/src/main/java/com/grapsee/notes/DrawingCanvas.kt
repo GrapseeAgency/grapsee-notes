@@ -501,6 +501,11 @@ object DrawingRaster {
                 c.save();c.rotate(o.rotation.toFloat(),r.centerX(),r.centerY());c.scale(o.scaleX.toFloat(),o.scaleY.toFloat(),r.centerX(),r.centerY());shear(c,o,r.centerX(),r.centerY())
                 val paint=brushPaint(o)
                 if(o.shape=="region-cut"){paint.xfermode=PorterDuffXfermode(PorterDuff.Mode.DST_OUT);paint.colorFilter=null;paint.alpha=255}
+                else if(o.shape=="region-lift"&&o.liftOrigin==o.points&&o.rotation==0.0&&o.scaleX==1.0&&o.scaleY==1.0&&o.skewX==0.0&&o.skewY==0.0&&o.opacity==1.0&&o.effect=="none"){
+                    // Exact complementary feather alpha at its initial position.
+                    // Once moved/scaled, normal source-over blends the lifted ink.
+                    paint.xfermode=PorterDuffXfermode(PorterDuff.Mode.ADD)
+                }
                 c.drawBitmap(image,null,r,paint);c.restore();image.recycle()
             }
         }
@@ -516,10 +521,24 @@ object DrawingRaster {
         c.drawPath(path,Paint(Paint.ANTI_ALIAS_FLAG).apply{xfermode=PorterDuffXfermode(PorterDuff.Mode.CLEAR)})
     }
     private fun drawLayerMark(bitmap:Bitmap,canvas:NativeCanvas,mark:DrawingObject,sourceWidth:Int){
+        val locked=mark.alphaLocked==true
+        if(locked&&(mark.kind=="erase"||mark.shape=="region-cut"))return
         if(mark.kind=="blend"&&mark.shape in setOf("pixel-smudge","pixel-blur","pixel-mix")){
             val w=bitmap.width;val h=bitmap.height;val pixels=IntArray(w*h)
             bitmap.getPixels(pixels,0,w,0,0,w,h)
-            if(DrawingPixelTools.applyBlend(pixels,w,h,sourceWidth,mark))bitmap.setPixels(pixels,0,w,0,0,w,h)
+            val original=if(locked)pixels.copyOf()else null
+            if(DrawingPixelTools.applyBlend(pixels,w,h,sourceWidth,mark)){
+                original?.let{old->for(i in pixels.indices){
+                    val alpha=old[i] ushr 24
+                    pixels[i]=if(alpha==0)0 else if(pixels[i] ushr 24==0)old[i] else (alpha shl 24) or (pixels[i] and 0xffffff)
+                }}
+                bitmap.setPixels(pixels,0,w,0,0,w,h)
+            }
+        }else if(locked){
+            // Source-atop the preceding actual layer raster; new pigment may
+            // change RGB but can never create or delete destination alpha.
+            val count=canvas.saveLayer(null,Paint().apply{xfermode=PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)})
+            try{drawObject(canvas,mark,bitmap.width,bitmap.height,sourceWidth)}finally{canvas.restoreToCount(count)}
         }else drawObject(canvas,mark,bitmap.width,bitmap.height,sourceWidth)
     }
     private fun renderLayer(layer:DrawingLayer,w:Int,h:Int,sourceWidth:Int):Bitmap{
@@ -552,6 +571,52 @@ object DrawingRaster {
         val layer=document.activeFrame.layers.firstOrNull{it.id==layerId}?:error("Layer not found")
         return renderLayer(layer.copy(mask=emptyList(),rasterMaskBase64=null),document.width,document.height,document.width)
     }
+    /** Actual isolated layer preview; no full-paper thumbnail allocation. */
+    fun layerThumbnailData(document:DrawingDocument,layerId:String,maximumSide:Int=96):ByteArray{
+        require(document.isValid()&&maximumSide in 32..256)
+        val layer=document.activeFrame.layers.firstOrNull{it.id==layerId}?:error("Layer not found")
+        val scale=min(1.0,maximumSide.toDouble()/max(document.width,document.height))
+        val image=renderLayer(layer,max(1,(document.width*scale).roundToInt()),max(1,(document.height*scale).roundToInt()),document.width)
+        try{return ByteArrayOutputStream().use{out->check(image.compress(Bitmap.CompressFormat.PNG,100,out));out.toByteArray()}}finally{image.recycle()}
+    }
+    fun prepareLayerMerge(document:DrawingDocument,operation:String):AdvancedLayerMergeResult{
+        val plan=AdvancedLayerTree.mergePlan(document,operation)
+        val actual=AdvancedLayerTree.mergeDocument(document,plan)
+        val image=render(actual)
+        try{
+            val bytes=ByteArrayOutputStream().use{out->check(image.compress(Bitmap.CompressFormat.PNG,100,out));out.toByteArray()}
+            require(bytes.size<=2*1024*1024){"Merged artwork exceeds the editable 2 MiB PNG budget."}
+            return AdvancedLayerMergeResult(operation,plan.layerIds,Base64.getEncoder().encodeToString(bytes))
+        }finally{image.recycle()}
+    }
+    fun advancedSelection(document:DrawingDocument,settings:AdvancedSelectionSettings,points:List<DrawingPoint>):DrawingRasterSelection{
+        require(document.isValid()&&settings.isValid()&&points.isNotEmpty())
+        val factor=min(1.0,1024.0/max(document.width,document.height));val w=max(1,(document.width*factor).roundToInt());val h=max(1,(document.height*factor).roundToInt())
+        if(settings.mode in setOf("rectangle","ellipse","freehand","polygon"))return AdvancedSelection.shape(w,h,settings.mode,points)?:error("Draw a region with a visible area.")
+        val source=if(settings.mode=="subject")document.copy(transparentPaper=true)else document
+        val image=render(source,maxDimension=1024)
+        try{val pixels=IntArray(image.width*image.height);image.getPixels(pixels,0,image.width,0,0,image.width,image.height)
+            return AdvancedSelection.pixels(pixels,image.width,image.height,settings,points)?:error("No matching region was found.")
+        }finally{image.recycle()}
+    }
+    fun advancedSelectionMaskPng(selection:DrawingRasterSelection,mode:String,existingBase64:String?=null,existingPolygon:List<DrawingPoint> = emptyList()):String{
+        require(selection.isValid()&&mode in setOf("replace","add","subtract","intersect"))
+        val w=selection.width;val h=selection.height
+        var prior:IntArray?=null
+        if(existingBase64!=null){
+            val bytes=Base64.getDecoder().decode(existingBase64);val old=BitmapFactory.decodeByteArray(bytes,0,bytes.size)?:error("Saved mask is invalid")
+            try{val scaled=Bitmap.createScaledBitmap(old,w,h,false);try{prior=IntArray(w*h).also{scaled.getPixels(it,0,w,0,0,w,h)}}finally{if(scaled!==old)scaled.recycle()}}finally{old.recycle()}
+        }
+        if(existingPolygon.isNotEmpty()){
+            val poly=AdvancedSelection.shape(w,h,"polygon",existingPolygon)?.pixels?:IntArray(w*h)
+            val old=prior;prior=IntArray(w*h){i->val a=(old?.get(i)?.ushr(24)?:255)*(poly[i] ushr 24)/255;if(a==0)0 else (a shl 24) or 0xffffff}
+        }
+        val old=prior
+        val pixels=IntArray(w*h){i->val a=old?.get(i)?.ushr(24)?:if(mode=="subtract")255 else 0;val b=selection.pixels[i] ushr 24
+            val v=when(mode){"replace"->b;"add"->max(a,b);"subtract"->(a*(255-b)+127)/255;else->if(old==null)b else (a*b+127)/255};if(v==0)0 else (v shl 24) or 0xffffff}
+        val image=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
+        try{val bytes=ByteArrayOutputStream().use{out->check(image.compress(Bitmap.CompressFormat.PNG,100,out));out.toByteArray()};require(bytes.size<=2*1024*1024){"Selection exceeds the editable mask limit."};return Base64.getEncoder().encodeToString(bytes)}finally{image.recycle()}
+    }
     fun magicSelection(document:DrawingDocument,point:DrawingPoint):DrawingRasterSelection{
         val bitmap=render(document,maxDimension=1024)
         try{
@@ -564,7 +629,7 @@ object DrawingRaster {
     fun prepareRasterLift(document:DrawingDocument,selection:DrawingRasterSelection):RasterLift{
         require(document.isValid()&&max(document.width,document.height)<=2048){"Pixel lift supports paper up to 2048 pixels. Resize paper or select editable objects."}
         val w=document.width;val h=document.height;val layer=document.activeLayer
-        require(layer.visible&&!layer.locked){"Unlock and show the active layer first."}
+        require(AdvancedLayerTree.visible(layer,document.activeFrame)&&!AdvancedLayerTree.locked(layer,document.activeFrame)&&layer.alphaLock!=true){"Unlock and show the active layer and disable Alpha Lock first."}
         fun pixels(l:DrawingLayer):IntArray{
             val bitmap=renderLayer(l,w,h,w);try{return IntArray(w*h).also{bitmap.getPixels(it,0,w,0,0,w,h)}}finally{bitmap.recycle()}
         }
@@ -586,7 +651,7 @@ object DrawingRaster {
     /** Actual mask alpha (or inverse) intersected with existing mask. */
     fun selectionMaskPng(selection:DrawingRasterSelection,invert:Boolean=false,existingBase64:String?=null):String{
         require(selection.isValid())
-        val w=selection.width;val h=selection.height;val pixels=IntArray(w*h){i->if((selection.pixels[i]!=0)!=invert)-1 else 0}
+        val w=selection.width;val h=selection.height;val pixels=IntArray(w*h){i->val source=selection.pixels[i] ushr 24;val a=if(invert)255-source else source;if(a==0)0 else (a shl 24) or 0xffffff}
         val mask=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
         try{
             val mutable=mask.copy(Bitmap.Config.ARGB_8888,true);try{
@@ -608,6 +673,69 @@ object DrawingRaster {
         drawPaper(canvas,document,w,h)
         val frame=document.frames.find{it.id==frameId} ?: document.activeFrame
         fun compositeFrame(f:DrawingFrame,onion:Boolean){
+            if(!f.layerFolders.isNullOrEmpty()||f.layers.any{it.clippingMask==true}){
+                val tree=AdvancedLayerTree.nodes(f)
+                fun depth(nodes:List<AdvancedLayerNode>):Int=nodes.maxOfOrNull{if(it.folderId!=null)1+depth(it.children)else 0}?:0
+                require(w.toLong()*h.toLong()*(depth(tree)+3)<=48_000_000L){"Nested layer compositing exceeds the raster work budget; reduce paper size or group depth."}
+                val folders=f.layerFolders.orEmpty().associateBy{it.id};val layers=f.layers.associateBy{it.id}
+                data class Held(val bitmap:Bitmap,val owned:Boolean,val opacity:Double)
+                fun drawInto(target:NativeCanvas,bitmap:Bitmap,opacity:Double,mode:String){
+                    target.drawBitmap(bitmap,0f,0f,Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply{
+                        alpha=alpha(opacity);xfermode=PorterDuffXfermode(parseBlend(mode))
+                    })
+                }
+                fun composeNodes(nodes:List<AdvancedLayerNode>,target:NativeCanvas){
+                    var clipBase:Held?=null
+                    fun release(){clipBase?.let{if(it.owned)it.bitmap.recycle()};clipBase=null}
+                    try{
+                        for(node in nodes){
+                            val folder=node.folderId?.let{folders[it]}
+                            if(folder!=null){
+                                release()
+                                if(!folder.visible||folder.opacity<=0)continue
+                                val image=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+                                try{composeNodes(node.children,NativeCanvas(image));drawInto(target,image,folder.opacity,folder.blendMode)}
+                                catch(e:Throwable){image.recycle();throw e}
+                                clipBase=Held(image,true,folder.opacity);continue
+                            }
+                            val l=node.layerId?.let{layers[it]}?:continue
+                            val clipped=l.clippingMask==true
+                            if(!clipped)release()
+                            if(!l.visible||l.opacity<=0)continue
+                            if(clipped&&clipBase==null)continue
+                            val base=cache?.get(l,w,h,document.width)?:renderLayer(l,w,h,document.width)
+                            val live=if(!onion&&frameId==document.activeFrameId&&l.id==document.activeLayerId)preview else null
+                            val image=if(live!=null){
+                                try{
+                                    if(l.mask.isNotEmpty()||l.rasterMaskBase64!=null||l.effect!=null)renderLayer(l.copy(objects=l.objects+live),w,h,document.width)
+                                    else base.copy(Bitmap.Config.ARGB_8888,true).also{drawLayerMark(it,NativeCanvas(it),live,document.width)}
+                                }finally{if(cache==null)base.recycle()}
+                            }else base
+                            val owned=live!=null||cache==null
+                            if(clipped){
+                                try{
+                                    val clip=clipBase?:continue
+                                    val content=image.copy(Bitmap.Config.ARGB_8888,true)
+                                    try{
+                                        NativeCanvas(content).drawBitmap(clip.bitmap,0f,0f,Paint(Paint.FILTER_BITMAP_FLAG).apply{
+                                            alpha=alpha(clip.opacity);xfermode=PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                                        })
+                                        drawInto(target,content,l.opacity,l.blendMode)
+                                    }finally{content.recycle()}
+                                }finally{if(owned)image.recycle()}
+                            }else{
+                                try{drawInto(target,image,l.opacity,l.blendMode);clipBase=Held(image,owned,l.opacity)}
+                                catch(e:Throwable){if(owned)image.recycle();throw e}
+                            }
+                        }
+                    }finally{release()}
+                }
+                if(onion){
+                    val temp=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+                    try{composeNodes(tree,NativeCanvas(temp));drawInto(canvas,temp,.20,"normal")}finally{temp.recycle()}
+                }else composeNodes(tree,canvas)
+                return
+            }
             for(l in f.layers) {
                 if(!l.visible||l.opacity<=0)continue
                 val base=cache?.get(l,w,h,document.width) ?:renderLayer(l,w,h,document.width)
@@ -741,14 +869,14 @@ private fun guides(c:NativeCanvas,r:RectF,guide:DrawingGuide){
     }
     c.restore()
 }
-private fun gestureOverlay(c:NativeCanvas,rect:RectF,points:List<DrawingPoint>,lasso:Boolean){
+private fun gestureOverlay(c:NativeCanvas,rect:RectF,points:List<DrawingPoint>,lasso:Boolean,ellipse:Boolean=false){
     if(points.size<2)return
     val p=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=NativeColor.rgb(239,220,132);style=Paint.Style.STROKE;strokeWidth=1.5f
         pathEffect=android.graphics.DashPathEffect(floatArrayOf(7f,5f),0f)}
     fun x(pt:DrawingPoint)=rect.left+pt.x.toFloat()*rect.width()
     fun y(pt:DrawingPoint)=rect.top+pt.y.toFloat()*rect.height()
     if(lasso){val path=Path();path.moveTo(x(points.first()),y(points.first()));points.drop(1).forEach{path.lineTo(x(it),y(it))};c.drawPath(path,p)}
-    else{val a=points.first();val b=points.last();c.drawRect(min(x(a),x(b)),min(y(a),y(b)),max(x(a),x(b)),max(y(a),y(b)),p)}
+    else{val a=points.first();val b=points.last();val r=RectF(min(x(a),x(b)),min(y(a),y(b)),max(x(a),x(b)),max(y(a),y(b)));if(ellipse)c.drawOval(r,p)else c.drawRect(r,p)}
 }
 private fun selectionOverlay(c:NativeCanvas,rect:RectF,doc:DrawingDocument,selection:Set<String>){
     val selected=doc.activeLayer.objects.filter{it.id in selection};if(selected.isEmpty())return
@@ -833,8 +961,21 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
     }
     @Suppress("UNUSED_VARIABLE") val refreshCommitted=modelRevision
     val rasterSelection=engine.rasterSelection
-    val selectionTint=remember(rasterSelection){rasterSelection?.let{v->Bitmap.createBitmap(IntArray(v.pixels.size){if(v.pixels[it]!=0)0x48EEDC84 else 0},v.width,v.height,Bitmap.Config.ARGB_8888)}}
+    val selectionTint=remember(rasterSelection){rasterSelection?.let{v->Bitmap.createBitmap(IntArray(v.pixels.size){if(v.pixels[it]!=0)(((v.pixels[it] ushr 24)*72/255) shl 24) or 0x00EEDC84 else 0},v.width,v.height,Bitmap.Config.ARGB_8888)}}
     val summary="Objects ${actual.activeFrame.layers.sumOf{it.objects.size}}; Layers ${actual.activeFrame.layers.size}; Visible layers ${actual.activeFrame.layers.count{it.visible}}; Frames ${actual.frames.size}; Selected objects ${engine.selection.size}; Raster selection ${if(rasterSelection==null)"none" else "active"}; Selected pixels ${rasterSelection?.pixels?.count{it!=0}?:0}"
+    fun finishAdvancedRegion(points:List<DrawingPoint>){
+        if(points.isEmpty()||processing!=null)return
+        val snapshot=engine.document;val options=engine.advancedSelectionSettings;val prior=engine.rasterSelection
+        processing="Selecting region…"
+        scope.launch{
+            try{val prepared=withContext(Dispatchers.Default){AdvancedSelection.prepare(prior,DrawingRaster.advancedSelection(snapshot,options,points),options)}
+                if(engine.document==snapshot&&engine.advancedSelectionActive&&engine.advancedSelectionSettings==options)engine.installAdvancedSelection(prior,options,prepared)
+                else engine.reportError("Selection settings changed before tracing finished. Try again.")
+            }catch(e:CancellationException){throw e}catch(e:Exception){engine.reportError(e.message?.take(180)?:"Could not trace the selected region.")}
+            catch(_:OutOfMemoryError){engine.reportError("Not enough memory for this selection. Try smaller paper.")}
+            finally{processing=null;revision++;changed()}
+        }
+    }
     fun startPixelTap(point:DrawingPoint,tool:String){
         if(processing!=null||tool !in setOf("fill.solid","color.pick","select.magic"))return
         val snapshot=engine.document
@@ -919,7 +1060,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                     if(pointerActive){
                         val p=canvasPoint(event.x,event.y,vp.rect,pressure(0),tilt(0),(event.eventTime-event.downTime).toDouble().coerceAtLeast(0.0))
                         if(p!=null){
-                            if(engine.toolId in setOf("color.pick","fill.solid","select.magic")){
+                            if(!engine.advancedSelectionActive&&engine.toolId in setOf("color.pick","fill.solid","select.magic")){
                                 tapStart=Offset(event.x,event.y)
                             }else if(!engine.begin(p)){pointerActive=false;changed()}
                             else if(engine.toolId.startsWith("blend.")||engine.document.activeLayer.effect!=null)scheduleBlendPreview()
@@ -975,7 +1116,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                             canvasPoint(event.x,event.y,vp.rect)?.let{startPixelTap(it,engine.toolId)}
                         }else if(tap==null){
                             canvasPoint(event.x,event.y,vp.rect,pressure(0),tilt(0),(event.eventTime-event.downTime).toDouble().coerceAtLeast(0.0))?.let(engine::append)
-                            engine.end();changed()
+                            if(engine.advancedSelectionActive){val points=engine.finishAdvancedSelectionGesture();if(points.isEmpty())changed()else finishAdvancedRegion(points)}else{engine.end();changed()}
                         }
                     }else if(navigating){
                         engine.cancel()
@@ -1027,7 +1168,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                 }
                 c.drawBitmap(bitmap,null,vp.rect,Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
                 selectionTint?.let{c.drawBitmap(it,null,vp.rect,Paint())}
-                guides(c,vp.rect,doc.guide);selectionOverlay(c,vp.rect,doc,engine.selection);gestureOverlay(c,vp.rect,engine.selectionGesture,engine.toolId=="select.lasso");c.restore()
+                guides(c,vp.rect,doc.guide);selectionOverlay(c,vp.rect,doc,engine.selection);gestureOverlay(c,vp.rect,engine.selectionGesture,engine.toolId=="select.lasso"&&!engine.advancedSelectionActive||engine.advancedSelectionActive&&engine.advancedSelectionSettings.mode in setOf("freehand","polygon","quick"),ellipse=engine.advancedSelectionActive&&engine.advancedSelectionSettings.mode=="ellipse");c.restore()
                 // Android hardware display lists can retain the bitmap beyond this call;
                 // permit GC, never recycle the buffer while referenced.
             }

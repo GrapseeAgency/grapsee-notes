@@ -16,7 +16,9 @@ final class AdvancedLandscapeWorkspaceUITests:XCTestCase {
                 // Use actual target geometry when available. Search both
                 // directions if a lazy off-screen pane has no AX frame yet.
                 if element.exists && !element.frame.isEmpty {
-                    if element.frame.midX < scroll.frame.midX{scroll.swipeRight()}
+                    if element.frame.minX>=scroll.frame.minX && element.frame.maxX<=scroll.frame.maxX && (element.frame.maxY>scroll.frame.maxY || element.frame.minY<scroll.frame.minY) {
+                        if element.frame.midY>scroll.frame.midY{scroll.swipeUp()}else{scroll.swipeDown()}
+                    }else if element.frame.midX < scroll.frame.midX{scroll.swipeRight()}
                     else{scroll.swipeLeft()}
                 }else if attempt<6{scroll.swipeLeft()}else{scroll.swipeRight()}
             }else if app.scrollViews.firstMatch.exists{
@@ -41,9 +43,9 @@ final class AdvancedLandscapeWorkspaceUITests:XCTestCase {
         }
         XCTFail("Actual app has not presented "+id+" in requested "+(landscape ? "landscape":"portrait"))
     }
-    private func count(_ app:XCUIApplication,_ n:Int){
+    private func count(_ app:XCUIApplication,_ n:Int,layers:Int=1){
         let item=el(app,"drawing-canvas")
-        let predicate=NSPredicate(format:"value CONTAINS %@","Objects \(n); Layers 1;")
+        let predicate=NSPredicate(format:"value CONTAINS %@","Objects \(n); Layers \(layers);")
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:predicate,object:item)],timeout:15),.completed)
     }
     private struct Frame:Equatable{
@@ -126,4 +128,55 @@ final class AdvancedLandscapeWorkspaceUITests:XCTestCase {
         tap(app,"drawing-undo");count(app,0)
         XCTAssertTrue(try pixels(app)==blank,"Normal portrait Undo still restores original artwork")
     }
+    func testNativeLandscapeLayersSelectionMaskAndPaperPreserveEditableStroke()throws{
+        let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()
+        orient(app,"home-draw",landscape:false);tap(app,"home-draw");orient(app,"drawing-canvas",landscape:false);count(app,0)
+        let blank=try pixels(app),canvas=el(app,"drawing-canvas")
+        func paperPoint(_ item:XCUIElement,_ x:CGFloat,_ y:CGFloat)->XCUICoordinate{
+            let w=item.frame.width,h=item.frame.height,fit=min(w/1080,h/1536),pw=1080*fit,ph=1536*fit
+            let rx=((w-pw)/2+pw*x)/w,ry=((h-ph)/2+ph*y)/h
+            return item.coordinate(withNormalizedOffset:CGVector(dx:rx,dy:ry))
+        }
+        paperPoint(canvas,0.2,0.44).press(forDuration:0.08,thenDragTo:paperPoint(canvas,0.78,0.44))
+        count(app,1);let stroke=try pixels(app);XCTAssertNotEqual(blank,stroke)
+        func open(_ category:String,_ page:String){
+            tap(app,"drawing-tools-grid");tap(app,"drawing-category-"+category);tap(app,"drawing-open-advanced-"+page)
+            orient(app,"advanced-workspace-"+page,landscape:true)
+        }
+        func actualCanvas()->XCUIElement{
+            let direct=el(app,"drawing-canvas")
+            return direct.exists ? direct:el(app,"advanced-native-drawing-canvas")
+        }
+        func advancedCount(_ n:Int,_ layers:Int){
+            let c=actualCanvas(),predicate=NSPredicate(format:"value CONTAINS %@","Objects \(n); Layers \(layers);")
+            XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:predicate,object:c)],timeout:15),.completed)
+        }
+        open("layers","layers")
+        tap(app,"advanced-layer-action-add",horizontal:true);advancedCount(1,2)
+        tap(app,"advanced-canvas-undo",horizontal:true);advancedCount(1,1)
+        tap(app,"advanced-layer-action-group",horizontal:true)
+        setText(app,"advanced-layer-group-name","Landscape proof group")
+        tap(app,"advanced-layer-group-create",horizontal:true);XCTAssertTrue(app.staticTexts["Landscape proof group"].waitForExistence(timeout:15))
+        tap(app,"advanced-canvas-undo",horizontal:true)
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:app.staticTexts["Landscape proof group"])],timeout:15),.completed)
+        tap(app,"advanced-header-back",horizontal:true);orient(app,"drawing-canvas",landscape:false);count(app,1);XCTAssertEqual(try pixels(app),stroke)
+        open("selection","selection")
+        tap(app,"advanced-selection-mode-rectangle",horizontal:true)
+        let selectedCanvas=actualCanvas()
+        paperPoint(selectedCanvas,0.12,0.28).press(forDuration:0.08,thenDragTo:paperPoint(selectedCanvas,0.44,0.60))
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"value CONTAINS %@","Raster selection active"),object:selectedCanvas)],timeout:30),.completed)
+        tap(app,"advanced-selection-tab-masking",horizontal:true);tap(app,"advanced-mask-create",horizontal:true)
+        let clear=el(app,"advanced-mask-clear");XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND enabled == true"),object:clear)],timeout:30),.completed)
+        tap(app,"advanced-selection-clear-quick",horizontal:true)
+        tap(app,"advanced-header-back",horizontal:true);orient(app,"drawing-canvas",landscape:false);count(app,1)
+        let masked=try pixels(app);XCTAssertNotEqual(masked,stroke);XCTAssertNotEqual(masked,blank)
+        tap(app,"drawing-undo");count(app,1);XCTAssertEqual(try pixels(app),stroke)
+        open("canvas","canvas-paper")
+        tap(app,"advanced-paper-tab-paper",horizontal:true);tap(app,"advanced-paper-surface-linen",horizontal:true)
+        tap(app,"advanced-header-back",horizontal:true);orient(app,"drawing-canvas",landscape:false);count(app,1)
+        XCTAssertNotEqual(try pixels(app),stroke)
+        tap(app,"drawing-undo");count(app,1);XCTAssertEqual(try pixels(app),stroke)
+        tap(app,"drawing-undo");count(app,0);XCTAssertEqual(try pixels(app),blank)
+    }
+
 }

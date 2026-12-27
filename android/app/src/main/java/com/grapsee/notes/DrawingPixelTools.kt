@@ -6,7 +6,8 @@ import kotlin.math.*
  * elsewhere) and can be persisted as a lossless editable raster fill object. */
 data class DrawingPixelRegion(val left:Int,val top:Int,val width:Int,val height:Int,val pixels:IntArray)
 data class DrawingRasterSelection(val width:Int,val height:Int,val pixels:IntArray) {
-    fun isValid()=width in 1..2048&&height in 1..2048&&pixels.size==width*height&&pixels.any{it ushr 24 !=0}&&pixels.all{it==0||it==-1}
+    val isBinary get()=pixels.all{it==0||it==-1}
+    fun isValid()=width in 1..2048&&height in 1..2048&&pixels.size==width*height&&pixels.any{it ushr 24 !=0}&&pixels.all{it==0||(it ushr 24!=0&&(it and 0xffffff)==0xffffff)}
 }
 data class DrawingPixelLift(val left:Int,val top:Int,val width:Int,val height:Int,val image:IntArray,val cut:IntArray)
 object DrawingPixelTools {
@@ -59,18 +60,19 @@ object DrawingPixelTools {
     fun liftRegion(source:IntArray,width:Int,height:Int,selection:DrawingRasterSelection,visible:IntArray?=null):DrawingPixelLift?{
         if(width !in 1..2048||height !in 1..2048||source.size!=width*height||!selection.isValid()||
             (visible!=null&&visible.size!=source.size))return null
-        fun selected(x:Int,y:Int):Boolean {
+        fun coverage(x:Int,y:Int):Int {
             val sx=((2*x+1)*selection.width/(2*width)).coerceAtMost(selection.width-1)
             val sy=((2*y+1)*selection.height/(2*height)).coerceAtMost(selection.height-1)
             val i=y*width+x
-            return selection.pixels[sy*selection.width+sx]!=0 && (source[i] ushr 24)!=0 && (visible==null||visible[i] ushr 24!=0)
+            return if((source[i] ushr 24)!=0&&(visible==null||visible[i] ushr 24!=0))selection.pixels[sy*selection.width+sx] ushr 24 else 0
         }
         var left=width;var right=-1;var top=height;var bottom=-1
-        for(y in 0 until height)for(x in 0 until width)if(selected(x,y)){left=min(left,x);right=max(right,x);top=min(top,y);bottom=max(bottom,y)}
+        for(y in 0 until height)for(x in 0 until width)if(coverage(x,y)>0){left=min(left,x);right=max(right,x);top=min(top,y);bottom=max(bottom,y)}
         if(right<left||bottom<top)return null
         val w=right-left+1;val h=bottom-top+1;val image=IntArray(w*h);val cut=IntArray(w*h)
-        for(y in 0 until h)for(x in 0 until w)if(selected(x+left,y+top)){
-            val i=y*w+x;image[i]=source[(y+top)*width+x+left];cut[i]=-1
+        for(y in 0 until h)for(x in 0 until w)if(coverage(x+left,y+top)>0){
+            val i=y*w+x;val pixel=source[(y+top)*width+x+left];val coverage=coverage(x+left,y+top);val a=((pixel ushr 24)*coverage+127)/255
+            image[i]=if(a==0)0 else (a shl 24) or (pixel and 0xffffff);cut[i]=(coverage shl 24) or 0xffffff
         }
         return DrawingPixelLift(left,top,w,h,image,cut)
     }

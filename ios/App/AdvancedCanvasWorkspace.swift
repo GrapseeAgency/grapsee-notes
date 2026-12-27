@@ -1,0 +1,378 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+// Shared native drawing viewport and chrome for references 04–14. Only
+// completed reference-specific pages are registered as landscape routes.
+@MainActor
+struct AdvancedCanvasWorkspace: View {
+    @Binding var engine: DrawingEngine
+    let page: AdvancedDrawingPage
+    let metrics: AdvancedMetrics
+    let onPageChange: (AdvancedDrawingPage)->Void
+    let onClose: ()->Void
+    let onSave: ()->Void
+    @State private var zoom=1.0
+    @State private var pan=false
+    @State private var focused=false
+    @State private var options=false
+
+    var body:some View {
+        ZStack{
+            VStack(spacing:metrics.gap){
+                CanvasWorkspaceHeader(engine:$engine,zoom:$zoom,pan:$pan,focused:$focused,page:page,metrics:metrics,
+                                      onPageChange:onPageChange,onClose:onClose,onSave:onSave,onMore:{options=true})
+                if focused {
+                    AdvancedCanvasPaper(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics)
+                        .padding(.horizontal,metrics.edge).frame(maxWidth:.infinity,maxHeight:.infinity)
+                }else{
+                    workspaceBody
+                }
+            }.padding(.bottom,metrics.edge)
+            if options {
+                ZStack{
+                    Color.black.opacity(0.48).ignoresSafeArea().onTapGesture{options=false}
+                    VStack(alignment:.leading,spacing:8){
+                        HStack{
+                            Text("Drawing workspace").font(.system(size:21,weight:.semibold,design:.serif))
+                            Spacer()
+                            AdvancedIconButton(symbol:"xmark",label:"Close tools",id:"advanced-canvas-more-close",metrics:metrics){options=false}
+                        }
+                        AdvancedRule()
+                        ScrollView{
+                            VStack(spacing:6){
+                                ForEach(AdvancedDrawingWorkspace.availablePages,id:\.rawValue){route in
+                                    AdvancedChip(title:route.title,metrics:metrics,selected:route==page,id:"advanced-canvas-route-"+route.rawValue){options=false;onPageChange(route)}
+                                }
+                                AdvancedChip(title:"Save drawing",symbol:"checkmark",metrics:metrics,id:"advanced-canvas-more-save"){options=false;onSave()}
+                            }
+                        }
+                    }.padding(16).frame(width:min(530,metrics.width*0.66),height:min(440,metrics.height*0.8))
+                        .modifier(AdvancedPlate(radius:21)).accessibilityIdentifier("advanced-canvas-more-panel")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var workspaceBody:some View{
+        switch page {
+        case .layers:
+            AdvancedLayersWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+        case .selection:
+            AdvancedSelectionWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+        case .canvasPaper:
+            AdvancedPaperWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+        default:
+            // Unregistered routes cannot enter here; close safely if a caller
+            // supplies a later page before its real native component exists.
+            Button(action:onClose){Label("Back to Drawing Studio",systemImage:"arrow.left").padding(14).modifier(AdvancedPlate(radius:12))}
+        }
+    }
+}
+
+@MainActor
+struct CanvasWorkspaceHeader:View {
+    @Binding var engine:DrawingEngine
+    @Binding var zoom:Double
+    @Binding var pan:Bool
+    @Binding var focused:Bool
+    let page:AdvancedDrawingPage
+    let metrics:AdvancedMetrics
+    let onPageChange:(AdvancedDrawingPage)->Void
+    let onClose:()->Void
+    let onSave:()->Void
+    let onMore:()->Void
+    private var title:String {
+        switch page{
+        case .layers:return "11.06 Layers & Compositing"
+        case .guides:return "11.11 Rulers, Grids & Perspective"
+        case .canvasPaper:return "11.12 — Canvas & Paper Settings"
+        case .typography:return "11.13 — Text & Calligraphy Studio"
+        default:return page.title
+        }
+    }
+    private var icon:String {
+        switch page{
+        case .layers:return "square.3.layers.3d"
+        case .selection:return "square.dashed"
+        case .shapes:return "square.on.circle"
+        case .vectorPaths:return "point.topleft.down.curvedto.point.bottomright.up"
+        case .transform:return "arrow.up.and.down.and.arrow.left.and.right"
+        case .guides:return "square.grid.3x3"
+        case .canvasPaper:return "doc"
+        case .typography:return "textformat"
+        default:return "paintbrush"
+        }
+    }
+    var body:some View {
+        AdvancedHeader(title:title,symbol:icon,metrics:metrics,onClose:onClose){
+            ScrollView(.horizontal,showsIndicators:false){headerControls}
+                .frame(maxWidth:metrics.width*0.54)
+                .accessibilityIdentifier("advanced-canvas-header-controls")
+        }
+    }
+    private var headerControls:some View{
+        HStack(spacing:max(2,metrics.x(7))){
+                AdvancedIconButton(symbol:"arrow.uturn.backward",label:"Undo drawing",id:"advanced-canvas-undo",metrics:metrics,disabled:!engine.canUndo){engine.undo()}
+                AdvancedIconButton(symbol:"arrow.uturn.forward",label:"Redo drawing",id:"advanced-canvas-redo",metrics:metrics,disabled:!engine.canRedo){engine.redo()}
+                zoomMenu
+                AdvancedIconButton(symbol:focused ? "arrow.down.right.and.arrow.up.left":"viewfinder",label:focused ? "Return to tools":"Focus canvas",id:"advanced-canvas-focus",metrics:metrics,selected:focused){focused.toggle()}
+                AdvancedIconButton(symbol:"hand.raised",label:"Pan canvas",id:"advanced-canvas-pan",metrics:metrics,selected:pan){pan.toggle()}
+                AdvancedIconButton(symbol:"square.3.layers.3d",label:"Layers",id:"advanced-canvas-layers",metrics:metrics,selected:page == .layers){onPageChange(.layers)}
+                AdvancedIconButton(symbol:"square.grid.2x2",label:"Guides and grids",id:"advanced-canvas-guides",metrics:metrics,selected:page == .guides){onPageChange(.guides)}
+                AdvancedIconButton(symbol:"ellipsis",label:"Workspace tools",id:"advanced-canvas-more",metrics:metrics,action:onMore)
+                AdvancedChip(title:page == .selection ? "Done":page == .transform ? "Apply":"Save",symbol:"checkmark",metrics:metrics,selected:true,id:"advanced-canvas-save"){
+                    if page == .selection{onClose()}else{onSave()}
+                }.frame(width:max(66,metrics.x(112)))
+        }
+    }
+    private var zoomMenu:some View{
+        Menu {
+            ForEach([0.25,0.5,0.75,1.0,1.28,1.5,2,3,4],id:\.self){factor in
+                Button("\(Int(factor*100))%"){zoom=factor}
+            }
+            Button("Fit canvas"){zoom=1;pan=false}
+        }label:{
+            HStack(spacing:3){
+                Image(systemName:"magnifyingglass").foregroundStyle(AdvancedTheme.glyph)
+                Text("\(Int((zoom*100).rounded()))%").font(.system(size:metrics.font(17,floor:11),design:.serif))
+                Image(systemName:"chevron.down").font(.system(size:9,weight:.semibold))
+            }.padding(.horizontal,5).frame(minWidth:max(60,metrics.x(112)),minHeight:metrics.hit(42))
+                .modifier(AdvancedPlate(radius:18,subtle:true))
+        }.accessibilityIdentifier("advanced-canvas-zoom").accessibilityLabel("Zoom \(Int((zoom*100).rounded())) percent")
+    }
+}
+
+@MainActor
+struct AdvancedCanvasPaper:View{
+    @Binding var engine:DrawingEngine
+    @Binding var zoom:Double
+    let pan:Bool
+    let metrics:AdvancedMetrics
+    var rulers=false
+    var body:some View {
+        GeometryReader{geometry in
+            let rulerWidth:CGFloat=rulers ? max(23,metrics.x(49)):0
+            let rulerHeight:CGFloat=rulers ? max(19,metrics.x(42)):0
+            ZStack(alignment:.topLeading){
+                if rulers {
+                    NativeDocumentRulers(document:engine.document,zoom:zoom,pan:pan,rulerWidth:rulerWidth,rulerHeight:rulerHeight)
+                        .accessibilityHidden(true)
+                }
+                DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan)
+                    .background(AdvancedTheme.colour(engine.document.background))
+                    .clipShape(RoundedRectangle(cornerRadius:max(10,metrics.x(20))))
+                    .overlay(RoundedRectangle(cornerRadius:max(10,metrics.x(20))).strokeBorder(AdvancedTheme.ink.opacity(0.7),lineWidth:0.7))
+                    .padding(.leading,rulerWidth).padding(.top,rulerHeight)
+            }.frame(width:geometry.size.width,height:geometry.size.height)
+        }.modifier(AdvancedPlate(radius:metrics.x(20),subtle:true))
+            .accessibilityIdentifier("advanced-native-drawing-canvas")
+    }
+}
+
+/// Exact fitted document tick geometry. During zoom/pan the native canvas
+/// remains interactive; use Fit for unambiguous document ruler coordinates.
+private struct NativeDocumentRulers:View {
+    let document:DrawingDocument
+    let zoom:Double
+    let pan:Bool
+    let rulerWidth:CGFloat
+    let rulerHeight:CGFloat
+    var body:some View{
+        Canvas{context,size in
+            let w=size.width-rulerWidth,h=size.height-rulerHeight
+            guard w>0,h>0 else{return}
+            let fit=min(w/CGFloat(document.width),h/CGFloat(document.height))
+            guard fit>0 else{return}
+            let contentW=CGFloat(document.width)*fit,contentH=CGFloat(document.height)*fit
+            let x0=rulerWidth+(w-contentW)/2,y0=rulerHeight+(h-contentH)/2
+            // Pan origin is owned by DrawingCanvas; do not display invented
+            // coordinates when its view is not fitted and centered.
+            if zoom != 1 || pan{
+                context.draw(Text("Fit canvas for exact rulers").font(.system(size:9)).foregroundStyle(AdvancedTheme.secondary),
+                             at:CGPoint(x:rulerWidth+w/2,y:rulerHeight/2))
+                return
+            }
+            let rawStep=max(1,Int(54/fit))
+            let scale=pow(10.0,floor(log10(Double(rawStep))))
+            let major=Int(ceil(Double(rawStep)/scale)*scale)
+            let minor=max(1,major/5)
+            var ticks=Path()
+            for value in stride(from:0,through:document.width,by:minor){
+                let x=x0+CGFloat(value)*fit
+                let isMajor=value%major==0
+                ticks.move(to:CGPoint(x:x,y:rulerHeight-1))
+                ticks.addLine(to:CGPoint(x:x,y:rulerHeight-(isMajor ? 10:4)))
+                if isMajor{context.draw(Text(String(value)).font(.system(size:9)).foregroundStyle(AdvancedTheme.ink),at:CGPoint(x:x,y:rulerHeight/3))}
+            }
+            for value in stride(from:0,through:document.height,by:minor){
+                let y=y0+CGFloat(value)*fit
+                let isMajor=value%major==0
+                ticks.move(to:CGPoint(x:rulerWidth-1,y:y));ticks.addLine(to:CGPoint(x:rulerWidth-(isMajor ? 10:4),y:y))
+                if isMajor{context.draw(Text(String(value)).font(.system(size:8)).foregroundStyle(AdvancedTheme.ink),at:CGPoint(x:rulerWidth*0.34,y:y))}
+            }
+            context.stroke(ticks,with:.color(AdvancedTheme.glyph.opacity(0.76)),lineWidth:0.55)
+        }
+    }
+}
+
+struct CanvasRailAction:Identifiable {
+    let id:String
+    let title:String
+    let icon:String
+    var selected:Bool=false
+    let action:()->Void
+}
+struct CanvasWorkspaceRail:View{
+    let metrics:AdvancedMetrics
+    let items:[CanvasRailAction]
+    let onMore:()->Void
+    var body:some View{
+        AdvancedPanel(metrics:metrics,id:"advanced-workspace-tool-rail",padding:5){
+            ScrollView(.vertical,showsIndicators:false){
+                VStack(spacing:2){
+                    ForEach(items){item in
+                        Button(action:item.action){
+                            VStack(spacing:3){
+                                CanvasRailGlyph(id:item.id,fallback:item.icon).frame(width:metrics.font(28,floor:17),height:metrics.font(28,floor:17))
+                                Text(item.title).font(.system(size:metrics.font(16,floor:10),design:.serif)).lineLimit(1).minimumScaleFactor(0.54)
+                            }.frame(maxWidth:.infinity,minHeight:metrics.hit(64))
+                                .background{
+                                    if item.selected{Color.clear.modifier(AdvancedPlate(selected:true,radius:12,glow:true))}
+                                }.contentShape(Rectangle())
+                        }.accessibilityIdentifier("advanced-tool-"+item.id).accessibilityLabel(item.title)
+                            .accessibilityAddTraits(item.selected ? .isSelected:[])
+                    }
+                    AdvancedIconButton(symbol:"ellipsis",label:"More workspace tools",id:"advanced-tool-more",metrics:metrics,action:onMore)
+                }
+            }
+        }
+    }
+}
+
+// Same isolated original control glyphs as approved portrait, not a screen crop.
+private struct CanvasRailGlyph:View{
+    let id:String
+    let fallback:String
+    private var index:Int?{["pencil":22,"brush":23,"ink":24,"eraser":25,"blend":26,"shapes":27,"select":28,"layers":29,"colour":30,"guides":31,"text":32,"transform":33,"import":34,"fill":35][id]}
+    var body:some View{
+        if let index{
+            Canvas{context,size in
+                let side=min(size.width,size.height)
+                let x=(size.width-side)/2,y=(size.height-side)/2
+                var clipped=context
+                clipped.clip(to:Path(CGRect(x:x,y:y,width:side,height:side)))
+                clipped.draw(clipped.resolve(Image("drawing_reference_controls")),in:CGRect(x:x-CGFloat(index%7)*side,y:y-CGFloat(index/7)*side,width:7*side,height:6*side))
+            }.accessibilityHidden(true)
+        }else{
+            Image(systemName:fallback).resizable().scaledToFit().foregroundStyle(AdvancedTheme.glyph).accessibilityHidden(true)
+        }
+    }
+}
+
+@MainActor
+struct CanvasFooterStrip<Actions:View>:View{
+    @Binding var engine:DrawingEngine
+    let metrics:AdvancedMetrics
+    let onPageChange:(AdvancedDrawingPage)->Void
+    let showFrames:Bool
+    private let actions:Actions
+    init(engine:Binding<DrawingEngine>,metrics:AdvancedMetrics,onPageChange:@escaping(AdvancedDrawingPage)->Void,showFrames:Bool=true,@ViewBuilder actions:()->Actions){
+        _engine=engine;self.metrics=metrics;self.onPageChange=onPageChange;self.showFrames=showFrames;self.actions=actions()
+    }
+    var body:some View{
+        HStack(spacing:5){
+            if showFrames{
+                Button{onPageChange(.animation)}label:{
+                    FrameThumbnail(document:engine.document,frameId:engine.document.activeFrameId)
+                        .frame(width:max(44,metrics.x(76)),height:max(37,metrics.x(62)))
+                        .modifier(AdvancedPlate(selected:true,radius:9))
+                }.accessibilityIdentifier("advanced-active-frame")
+                AdvancedIconButton(symbol:"plus",label:"Add frame",id:"advanced-add-frame",metrics:metrics,disabled:engine.document.frames.count>=60){
+                    if !engine.addFrame(){engine.reportError("The frame limit has been reached.")}
+                }
+                Rectangle().fill(AdvancedTheme.border).frame(width:0.6,height:metrics.x(48))
+            }
+            ScrollView(.horizontal,showsIndicators:false){
+                HStack(spacing:3){actions}
+            }
+        }.padding(5).frame(height:max(53,metrics.x(87))).modifier(AdvancedPlate(radius:metrics.x(20),subtle:true))
+            .accessibilityIdentifier("advanced-canvas-footer")
+    }
+}
+
+struct CanvasFooterAction:View{
+    let title:String
+    let icon:String
+    let id:String
+    let metrics:AdvancedMetrics
+    var selected=false
+    var disabled=false
+    let action:()->Void
+    var body:some View{
+        Button(action:action){
+            VStack(spacing:4){
+                Image(systemName:icon).font(.system(size:metrics.font(27,floor:17))).foregroundStyle(AdvancedTheme.glyph)
+                Text(title).font(.system(size:metrics.font(16,floor:10),design:.serif)).lineLimit(1).minimumScaleFactor(0.62)
+            }.padding(.horizontal,6).frame(minWidth:max(58,metrics.x(92)),minHeight:metrics.hit(62))
+                .background{if selected{Color.clear.modifier(AdvancedPlate(selected:true,radius:12))}}
+                .contentShape(Rectangle())
+        }.disabled(disabled).opacity(disabled ? 0.48:1)
+            .accessibilityIdentifier(id).accessibilityAddTraits(selected ? .isSelected:[])
+    }
+}
+
+private struct FrameThumbnail:View{
+    let document:DrawingDocument
+    let frameId:String
+    @State private var image:UIImage?
+    var body:some View{
+        ZStack{
+            AdvancedTheme.paper
+            if let image{Image(uiImage:image).resizable().scaledToFit().accessibilityHidden(true)}
+        }.clipShape(RoundedRectangle(cornerRadius:5))
+            .task(id:document){
+                let snapshot=document,frame=frameId
+                let data=try? await Task.detached(priority:.utility){
+                    try DrawingStudioRenderer.framePreviewData(document:snapshot,frameId:frame,maximumSide:96)
+                }.value
+                guard !Task.isCancelled else{return}
+                image=data.flatMap{UIImage(data:$0)}
+            }
+    }
+}
+
+/// Small actual isolated layer thumbnails; native renderer can bound output
+/// cost independently of the document resolution. No reference art seeds.
+struct AdvancedLayerThumbnail:View{
+    let document:DrawingDocument
+    let layer:DrawingLayer
+    @State private var image:UIImage?
+    var body:some View{
+        ZStack{
+            CheckerTile()
+            if let image{Image(uiImage:image).resizable().scaledToFit()}
+        }.clipShape(RoundedRectangle(cornerRadius:5)).accessibilityHidden(true)
+            .task(id:layer){
+                let snapshot=document,id=layer.id
+                let data=try? await Task.detached(priority:.utility){
+                    try DrawingStudioRenderer.layerThumbnailData(document:snapshot,layerId:id,maximumSide:96)
+                }.value
+                guard !Task.isCancelled else{return}
+                image=data.flatMap{UIImage(data:$0)}
+            }
+    }
+}
+private struct CheckerTile:View{
+    var body:some View{
+        Canvas{context,size in
+            let cell:CGFloat=5
+            for x in stride(from:CGFloat.zero,to:size.width,by:cell){
+                for y in stride(from:CGFloat.zero,to:size.height,by:cell){
+                    let first=(Int(x/cell)+Int(y/cell))%2==0
+                    context.fill(Path(CGRect(x:x,y:y,width:cell,height:cell)),with:.color(first ? .gray.opacity(0.55):.white.opacity(0.24)))
+                }
+            }
+        }
+    }
+}

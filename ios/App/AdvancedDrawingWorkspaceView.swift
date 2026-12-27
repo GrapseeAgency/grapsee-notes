@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 struct AdvancedDrawingWorkspace: View {
     // Only reference pages with completed native components are exposed.
     // Later supplied pages are added in source milestones, never fake screens.
-    nonisolated static let availablePages:[AdvancedDrawingPage]=[.brushLibrary,.brushEditor,.colourStudio]
+    nonisolated static let availablePages:[AdvancedDrawingPage]=[.brushLibrary,.brushEditor,.colourStudio,.layers,.selection,.canvasPaper]
     @Binding var engine: DrawingEngine
     let page: AdvancedDrawingPage
     let onPageChange: (AdvancedDrawingPage) -> Void
@@ -22,7 +22,7 @@ struct AdvancedDrawingWorkspace: View {
             if geometry.size.width < geometry.size.height {
                 rotationWaiting
             } else {
-                let base: CGFloat = (page == .brushLibrary || page == .brushEditor) ? 1672 : 1448
+                let base: CGFloat = referenceWidth(page)
                 let usableWidth = max(geometry.size.width, 790)
                 let metrics = AdvancedMetrics(width: usableWidth, height: geometry.size.height, reference: base)
                 if usableWidth > geometry.size.width + 1 {
@@ -42,6 +42,14 @@ struct AdvancedDrawingWorkspace: View {
         .accessibilityIdentifier("advanced-workspace-" + page.rawValue)
     }
 
+    private func referenceWidth(_ value:AdvancedDrawingPage)->CGFloat{
+        switch value{
+        case .colourStudio:return 1448
+        case .layers,.shapes:return 1536
+        default:return 1672
+        }
+    }
+
     @ViewBuilder private func workspacePage(_ metrics: AdvancedMetrics) -> some View {
         switch page {
         case .brushLibrary, .brushEditor:
@@ -50,6 +58,8 @@ struct AdvancedDrawingWorkspace: View {
         case .colourStudio:
             AdvancedColourWorkspace(engine: $engine, metrics: metrics,
                                     onPageChange: onPageChange, onClose: onClose, onSave: onSave)
+        case .layers,.selection,.canvasPaper:
+            AdvancedCanvasWorkspace(engine:$engine,page:page,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onSave:onSave)
         default:
             VStack(spacing:14){
                 Text("Return to Drawing Studio").font(.system(size:21,weight:.semibold,design:.serif))

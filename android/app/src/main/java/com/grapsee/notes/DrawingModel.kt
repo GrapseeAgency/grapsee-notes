@@ -40,7 +40,8 @@ data class DrawingObject(
     val shape: String = "", val text: String = "", val fontStyle: String = "serif",
     val imageBase64: String? = null, val rotation: Double = 0.0, val scaleX: Double = 1.0, val scaleY: Double = 1.0,
     val secondaryColor: String = "#FFFFFF", val effect: String = "none",
-    val skewX:Double=0.0, val skewY:Double=0.0,val advancedBrush:AdvancedBrushSettings?=null
+    val skewX:Double=0.0, val skewY:Double=0.0,val advancedBrush:AdvancedBrushSettings?=null,
+    val alphaLocked:Boolean?=null,val liftOrigin:List<DrawingPoint>?=null
 ) {
     private val imageIntegrity: Boolean by lazy { imageBase64?.let(::validImage) ?: false }
     fun isValid(): Boolean {
@@ -52,6 +53,7 @@ data class DrawingObject(
             abs(scaleX) < .01 || abs(scaleY) < .01 || fontStyle !in setOf("serif","sans","bold","italic","curve","mono") ||
             !validNumber(skewX,-1.0,1.0) || !validNumber(skewY,-1.0,1.0) || abs(1-skewX*skewY)<.02 || effect !in setOf("none","grayscale","sepia","brightness") || text.length > 10000) return false
         if(advancedBrush!=null&&(kind!="stroke"||!advancedBrush.isValid()))return false
+        if(liftOrigin!=null&&(kind!="image"||shape!="region-lift"||liftOrigin.size!=2||liftOrigin.any{!it.isValid()}))return false
         if (kind == "image") {
             if (points.size != 2 || points[0].x >= points[1].x || points[0].y >= points[1].y ||
                 imageBase64 == null || !imageIntegrity) return false
@@ -113,7 +115,8 @@ data class DrawingLayer(
     val id: String = drawingId(), val name: String = "Layer 1", val visible: Boolean = true,
     val locked: Boolean = false, val opacity: Double = 1.0, val blendMode: String = "normal",
     val objects: List<DrawingObject> = emptyList(), val group:String="", val mask:List<DrawingPoint> = emptyList(),
-    val rasterMaskBase64:String?=null, val effect:String?=null,val effectAmount:Double?=null
+    val rasterMaskBase64:String?=null, val effect:String?=null,val effectAmount:Double?=null,
+    val folderId:String?=null,val clippingMask:Boolean?=null,val alphaLock:Boolean?=null
 ) {
     private val rasterMaskValid by lazy { rasterMaskBase64?.let(::validRasterMask) ?: true }
     fun isValid() = validDrawingId(id) && name.length in 1..120 && validNumber(opacity,0.0,1.0) &&
@@ -124,10 +127,10 @@ data class DrawingLayer(
 }
 data class DrawingFrame(
     val id: String = drawingId(), val name: String = "Frame 1", val durationMs: Int = 125,
-    val layers: List<DrawingLayer> = listOf(DrawingLayer())
+    val layers: List<DrawingLayer> = listOf(DrawingLayer()),val layerFolders:List<AdvancedLayerFolder>?=null
 ) {
     fun isValid() = validDrawingId(id) && name.length in 1..120 && durationMs in 40..10000 &&
-        layers.size in 1..24 && layers.map { it.id }.toSet().size == layers.size && layers.all { it.isValid() }
+        layers.size in 1..24 && layers.map { it.id }.toSet().size == layers.size && layers.all { it.isValid() } && AdvancedLayerTree.valid(layerFolders.orEmpty(),layers)
 }
 data class DrawingWorkspacePreset(
     val id:String=drawingId(),val name:String,val brush:DrawingBrushPreset,
@@ -319,7 +322,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     private val advancedFuture=ArrayDeque<AdvancedBrushSettings>()
     var selectionOutline:List<DrawingPoint> = emptyList()
         private set
-    val selectionGesture:List<DrawingPoint> get() = if(DrawingCatalog.find(toolId)?.kind=="select")gesture.toList() else emptyList()
+    val selectionGesture:List<DrawingPoint> get() = if(DrawingCatalog.find(toolId)?.kind=="select")advancedPolygonVertices+gesture else emptyList()
     private val past=ArrayDeque<DrawingDocument>()
     private val future=ArrayDeque<DrawingDocument>()
     val canUndo get()=past.isNotEmpty()
@@ -335,7 +338,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val next=if(activate)brush.copy(name=profile.name,toolId=profile.baseToolId,size=s.size,opacity=s.opacity,smoothing=s.smoothing,
             pressure=true,tilt=true,advancedBrush=s)else brush
         if(!next.isValid())return false
-        if(activate){cancel();toolId=profile.baseToolId}
+        if(activate){cancel();toolId=profile.baseToolId;advancedSelectionActive=false;advancedPolygonVertices=emptyList()}
         preferences(document.copy(advancedBrushState=state,brush=next));return true
     }
     fun selectAdvancedBrush(id:String):Boolean{
@@ -450,9 +453,142 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val dimensions=AdvancedPaperPresets.fromId(id,dpi)?:run{reportError("The chosen size and print density exceed the supported paper bounds.");return false}
         return setAdvancedPaperDimensions(dimensions.width,dimensions.height,dpi)
     }
+    private fun layerEditable(layer:DrawingLayer=document.activeLayer)=
+        !AdvancedLayerTree.locked(layer,document.activeFrame)&&AdvancedLayerTree.visible(layer,document.activeFrame)
+    private fun layerEditError(layer:DrawingLayer=document.activeLayer)=
+        if(AdvancedLayerTree.locked(layer,document.activeFrame))"Unlock the active layer or its group before editing" else "Show the active layer and its group before editing"
+    fun createLayerFolder(name:String,parentId:String?=null,moveActiveLayer:Boolean=true):Boolean{
+        val frame=document.activeFrame;val folders=frame.layerFolders.orEmpty()
+        if(parentId!=null&&folders.none{it.id==parentId})return false
+        if(AdvancedLayerTree.ancestors(parentId,folders).any{it.locked}){reportError("Unlock the parent group first.");return false}
+        val active=frame.layers.indexOfFirst{it.id==document.activeLayerId}
+        val folder=AdvancedLayerFolder(name=name.trim(),parentId=parentId,order=active.coerceAtLeast(0))
+        if(!folder.isValid())return false
+        val next=folders+folder
+        if(moveActiveLayer&&AdvancedLayerTree.locked(document.activeLayer,frame)){reportError("Unlock the active layer first.");return false}
+        val layers=if(moveActiveLayer)frame.layers.map{if(it.id==document.activeLayerId)it.copy(folderId=folder.id,group=AdvancedLayerTree.path(folder.id,next))else it}else frame.layers
+        return commit(onFrame(frame.copy(layerFolders=next,layers=layers)))
+    }
+    fun setLayerFolder(id:String,name:String?=null,visible:Boolean?=null,locked:Boolean?=null,opacity:Double?=null,blendMode:String?=null):Boolean{
+        val frame=document.activeFrame;val folders=frame.layerFolders.orEmpty();val target=folders.find{it.id==id}?:return false
+        val changed=target.copy(name=name?.trim()?:target.name,visible=visible?:target.visible,locked=locked?:target.locked,
+            opacity=opacity?:target.opacity,blendMode=blendMode?:target.blendMode)
+        if(!changed.isValid())return false
+        val next=folders.map{if(it.id==id)changed else it}
+        cancel();return commit(onFrame(frame.copy(layerFolders=next,layers=AdvancedLayerTree.rewritePaths(frame.layers,next))))
+    }
+    fun moveLayerToFolder(layerId:String,folderId:String?):Boolean{
+        val frame=document.activeFrame;val folders=frame.layerFolders.orEmpty()
+        val target=frame.layers.find{it.id==layerId}?:return false
+        if(folderId!=null&&folders.none{it.id==folderId})return false
+        if(AdvancedLayerTree.locked(target,frame)||AdvancedLayerTree.ancestors(folderId,folders).any{it.locked}){reportError("Unlock the layer and destination group first.");return false}
+        val remaining=frame.layers.filterNot{it.id==layerId}.toMutableList()
+        val position=if(folderId==null)remaining.size else{
+            val descendants=AdvancedLayerTree.descendants(folderId,folders)
+            val last=remaining.indexOfLast{it.folderId!=null&&it.folderId in descendants}
+            if(last>=0)last+1 else folders.first{it.id==folderId}.order.coerceIn(0,remaining.size)
+        }
+        remaining.add(position,target.copy(folderId=folderId,group=AdvancedLayerTree.path(folderId,folders)))
+        cancel();return commit(onFrame(frame.copy(layers=remaining)))
+    }
+    fun removeLayerFolder(id:String):Boolean{
+        val frame=document.activeFrame;val folders=frame.layerFolders.orEmpty();val f=folders.find{it.id==id}?:return false
+        if(f.locked||AdvancedLayerTree.ancestors(f.parentId,folders).any{it.locked}){reportError("Unlock this group before removing it.");return false}
+        val next=folders.filterNot{it.id==id}.map{if(it.parentId==id)it.copy(parentId=f.parentId)else it}
+        val layers=frame.layers.map{if(it.folderId==id)it.copy(folderId=f.parentId,group=AdvancedLayerTree.path(f.parentId,next))else it}
+        return commit(onFrame(frame.copy(layerFolders=next.takeIf{it.isNotEmpty()},layers=AdvancedLayerTree.rewritePaths(layers,next))))
+    }
+    fun reorderLayerFolder(id:String,index:Int):Boolean{
+        val frame=document.activeFrame;val folders=frame.layerFolders.orEmpty();val f=folders.find{it.id==id}?:return false
+        if(index !in 0..frame.layers.size||f.locked||AdvancedLayerTree.ancestors(f.parentId,folders).any{it.locked})return false
+        val memberIds=AdvancedLayerTree.descendants(id,folders)
+        val moving=frame.layers.filter{it.folderId!=null&&it.folderId in memberIds}
+        val remain=frame.layers.filterNot{it.folderId!=null&&it.folderId in memberIds}.toMutableList()
+        val position=index.coerceIn(0,remain.size);remain.addAll(position,moving)
+        val next=folders.map{if(it.id==id)it.copy(order=position)else it}
+        return commit(onFrame(frame.copy(layers=remain,layerFolders=next)))
+    }
+    fun setLayerClipping(id:String,enabled:Boolean):Boolean{
+        val frame=document.activeFrame;val layer=frame.layers.find{it.id==id}?:return false
+        if(AdvancedLayerTree.locked(layer,frame)){reportError("Unlock the layer first.");return false}
+        if(enabled){
+            val index=frame.layers.indexOfFirst{it.id==id}
+            val siblings=frame.layers.take(index).filter{it.folderId==layer.folderId}
+            if(siblings.none{it.clippingMask!=true}){reportError("A clipping mask needs a lower base layer in the same group.");return false}
+        }
+        return commit(onLayer(layer.copy(clippingMask=enabled.takeIf{it})))
+    }
+    fun setLayerAlphaLock(id:String,enabled:Boolean):Boolean{
+        val layer=document.activeFrame.layers.find{it.id==id}?:return false
+        if(AdvancedLayerTree.locked(layer,document.activeFrame)){reportError("Unlock the layer first.");return false}
+        return commit(onLayer(layer.copy(alphaLock=enabled.takeIf{it})))
+    }
+    /** Native renderer supplies the actual merged PNG for the very same
+     * immutable layer plan. One history entry preserves every original. */
+    fun mergeLayers(operation:String,layerIds:List<String>,pngBase64:String):Boolean{
+        val plan=runCatching{AdvancedLayerTree.mergePlan(document,operation)}.getOrElse{reportError(it.message?:"Cannot merge layers.");return false}
+        if(plan.layerIds!=layerIds||!validRasterMask(pngBase64)){reportError("The layer selection changed or the merged PNG is invalid.");return false}
+        val frame=document.activeFrame
+        val image=DrawingObject(kind="image",toolId="import.image",shape="merged-layer",points=listOf(DrawingPoint(0.0,0.0),DrawingPoint(1.0,1.0)),imageBase64=pngBase64)
+        val merged=DrawingLayer(name=plan.name.take(120),objects=listOf(image),folderId=plan.retainedFolderId,group=AdvancedLayerTree.path(plan.retainedFolderId,frame.layerFolders.orEmpty()))
+        val rest=frame.layers.filterNot{it.id in layerIds}.toMutableList()
+        val position=if(operation=="down")frame.layers.indexOfFirst{it.id==layerIds.first()}.coerceIn(0,rest.size)else rest.size
+        rest.add(position,merged)
+        val next=frame.copy(layers=rest,layerFolders=if(operation=="flatten")null else frame.layerFolders)
+        val proposed=onFrame(next,merged.id)
+        return commit(proposed)
+    }
     private fun activeBrushTool(id:String)=if(id=="diagram.note")"shape.rectangle" else id
     fun reportError(message:String){lastError=message.take(240)}
     fun clearReportedError(){lastError=null}
+    private var advancedPolygonVertices:List<DrawingPoint> = emptyList()
+    var advancedSelectionSettings=AdvancedSelectionSettings()
+        private set
+    var advancedSelectionActive=false
+        private set
+    fun setAdvancedSelection(mode:String?=null,combine:String?=null,tolerance:Int?=null,feather:Double?=null):Boolean{
+        val before=advancedSelectionSettings
+        val next=before.copy(mode=mode?:before.mode,combine=combine?:before.combine,tolerance=tolerance?:before.tolerance,feather=feather?:before.feather)
+        if(!next.isValid()){reportError("Invalid advanced selection settings.");return false}
+        cancel();if(next.mode!=before.mode)advancedPolygonVertices=emptyList();advancedSelectionSettings=next;advancedSelectionActive=true;toolId="select.lasso";return true
+    }
+    fun finishAdvancedSelectionGesture():List<DrawingPoint>{
+        if(!advancedSelectionActive)return emptyList();val points=gesture.toList();cancel()
+        if(advancedSelectionSettings.mode!="polygon"||points.isEmpty())return points
+        if(points.size>2){val polygon=advancedPolygonVertices+points;advancedPolygonVertices=emptyList();return polygon}
+        val point=points.last();val first=advancedPolygonVertices.firstOrNull()
+        if(advancedPolygonVertices.size>=3&&first!=null&&hypot(point.x-first.x,point.y-first.y)<.035){val polygon=advancedPolygonVertices;advancedPolygonVertices=emptyList();return polygon}
+        if(advancedPolygonVertices.size<512)advancedPolygonVertices=advancedPolygonVertices+point
+        return emptyList()
+    }
+    fun applyAdvancedSelection(candidate:DrawingRasterSelection):Boolean{
+        if(!candidate.isValid())return false
+        val options=advancedSelectionSettings
+        if(rasterSelection==null&&options.combine in setOf("subtract","intersect")){reportError("Make an initial selection first.");return false}
+        val next=runCatching{AdvancedSelection.prepare(rasterSelection,candidate,options)}.getOrElse{reportError(it.message?:"Could not refine selection.");return false}
+        return installAdvancedSelection(rasterSelection,options,next)
+    }
+    fun installAdvancedSelection(expected:DrawingRasterSelection?,options:AdvancedSelectionSettings,result:DrawingRasterSelection?):Boolean{
+        if(!advancedSelectionActive||rasterSelection!==expected||advancedSelectionSettings!=options||result?.isValid()==false)return false
+        clearSelection();rasterSelection=result;lastError=null;return true
+    }
+    fun invertAdvancedSelection():Boolean{
+        val current=rasterSelection?:run{reportError("Select a region first.");return false};rasterSelection=AdvancedSelection.invert(current);lastError=null;return true
+    }
+    fun refineAdvancedSelection(feather:Double=0.0,expand:Int=0):Boolean{
+        val current=rasterSelection?:run{reportError("Select a region first.");return false}
+        if(!feather.isFinite()||feather !in 0.0..64.0||expand !in -64..64)return false
+        val expanded=AdvancedSelection.expand(current,expand)
+        if(expanded==null){rasterSelection=null;return true}
+        rasterSelection=AdvancedSelection.feather(expanded,feather.roundToInt());lastError=null;return true
+    }
+    fun setLayerMaskFromAdvancedSelection(base64:String,replacePolygon:Boolean=false):Boolean{
+        val layer=document.activeLayer
+        if(rasterSelection==null){reportError("Select a region before editing the layer mask.");return false}
+        if(!layerEditable(layer)){reportError(layerEditError(layer));return false}
+        if(!validRasterMask(base64)){reportError("Invalid selection alpha mask.");return false}
+        return commit(onLayer(layer.copy(rasterMaskBase64=base64,mask=if(replacePolygon)emptyList()else layer.mask)))
+    }
     var rasterSelection:DrawingRasterSelection?=null
         private set
     fun setRasterSelection(value:DrawingRasterSelection):Boolean {
@@ -461,13 +597,13 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     }
     fun refineRasterSelection(radius:Int):Boolean {
         val current=rasterSelection ?:run{reportError("Select a pixel region with Magic Wand first");return false}
-        val next=DrawingPixelTools.refineSelection(current,radius) ?:run{reportError("The selected area would be empty or exceed the refine limit");return false}
+        val next=if(current.isBinary)DrawingPixelTools.refineSelection(current,radius)else AdvancedSelection.expand(current,radius) ?:run{reportError("The selected area would be empty or exceed the refine limit");return false}
         rasterSelection=next;return true
     }
     fun deleteRasterSelection(base64:String):Boolean{
         if(rasterSelection==null){reportError("Select a pixel region first");return false}
         val layer=document.activeLayer
-        if(layer.locked||!layer.visible){reportError("Unlock and show the active layer first");return false}
+        if(!layerEditable(layer)){reportError(layerEditError(layer));return false}
         if(!validRasterMask(base64)){reportError("Invalid raster selection mask");return false}
         val result=commit(onLayer(layer.copy(rasterMaskBase64=base64)))
         if(result)clearSelection();return result
@@ -477,19 +613,19 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     fun liftRasterSelection(cutBase64:String,imageBase64:String,topLeft:DrawingPoint,bottomRight:DrawingPoint):Boolean{
         if(rasterSelection==null){reportError("Select a pixel region first");return false}
         val layer=document.activeLayer
-        if(layer.locked||!layer.visible){reportError("Unlock and show the active layer first");return false}
+        if(!layerEditable(layer)||layer.alphaLock==true){reportError("Unlock the active layer and its alpha before lifting pixels.");return false}
         if(!validRasterMask(cutBase64)||!validRasterMask(imageBase64)){reportError("The selected artwork exceeds the editable PNG limit");return false}
         val bounds=listOf(topLeft,bottomRight)
         val cut=DrawingObject(kind="image",toolId="select.magic",shape="region-cut",points=bounds,imageBase64=cutBase64)
-        val lifted=DrawingObject(kind="image",toolId="select.magic",shape="region-lift",points=bounds,imageBase64=imageBase64)
+        val lifted=DrawingObject(kind="image",toolId="select.magic",shape="region-lift",points=bounds,imageBase64=imageBase64,liftOrigin=bounds.takeIf{rasterSelection?.isBinary==false})
         if(!cut.isValid()||!lifted.isValid()){reportError("The selected artwork has invalid bounds");return false}
         if(!objects(layer.objects+listOf(cut,lifted)))return false
-        clearSelection();selection=setOf(lifted.id);cancel();toolId="transform.move";return true
+        clearSelection();selection=setOf(lifted.id);cancel();toolId="transform.move";advancedSelectionActive=false;return true
     }
     fun setLayerEffect(effect:String,amount:Double=1.0):Boolean{
         if(effect=="learned-denoise"&&max(document.width,document.height)>2048){reportError("Learned Denoise supports paper up to 2048 pixels. Resize the paper first.");return false}
         val layer=document.activeLayer
-        if(layer.locked||!layer.visible){reportError("Unlock and show the active layer first");return false}
+        if(!layerEditable(layer)){reportError(layerEditError(layer));return false}
         return effect in drawingLayerEffects&&validNumber(amount,0.0,1.0)&&commit(onLayer(layer.copy(effect=effect.takeUnless{it=="none"},effectAmount=amount.takeUnless{effect=="none"})))
     }
     fun setResolution(dpi:Int):Boolean = commit(document.copy(resolutionDpi=dpi))
@@ -549,7 +685,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         favorites=document.favorites,recent=document.recent,secondaryColor=document.secondaryColor,swatches=document.swatches,
         workspacePresets=document.workspacePresets,fingerDrawing=document.fingerDrawing,twoFingerUndo=document.twoFingerUndo,advancedBrushState=document.advancedBrushState,advancedColourState=document.advancedColourState)
     fun replaceDocument(value:DrawingDocument) {
-        require(value.isValid()); document=value; toolId=activeBrushTool(value.brush.toolId); past.clear();future.clear();advancedPast.clear();advancedFuture.clear();clearSelection();cancel()
+        require(value.isValid()); document=value; toolId=activeBrushTool(value.brush.toolId); advancedSelectionActive=false;past.clear();future.clear();advancedPast.clear();advancedFuture.clear();clearSelection();cancel()
     }
     fun undo():Boolean {
         cancel(); if(past.isEmpty()) return false
@@ -562,7 +698,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     fun selectTool(id:String):Boolean {
         val tool=DrawingCatalog.find(id) ?: return false
         cancel()
-        if(tool.kind!="action") toolId=id
+        if(tool.kind!="action"){toolId=id;advancedSelectionActive=false;advancedPolygonVertices=emptyList()}
         val nextBrush=if(tool.kind in setOf("stroke","erase","blend","shape","path","stamp","fill","gradient"))
             brush.copy(toolId=id,advancedBrush=null) else brush
         preferences(document.copy(brush=nextBrush,recent=(listOf(id)+document.recent.filter { it!=id }).take(24)))
@@ -616,14 +752,28 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     private fun onLayer(layer:DrawingLayer) = onFrame(document.activeFrame.copy(layers=document.activeFrame.layers.map {
         if(it.id==layer.id)layer else it }))
     private fun objects(values:List<DrawingObject>):Boolean {
-        if(document.activeLayer.locked || !document.activeLayer.visible){
-            lastError=if(document.activeLayer.locked)"Unlock the active layer before editing" else "Show the active layer before editing"
-            return false
+        val layer=document.activeLayer
+        if(!layerEditable(layer)){lastError=layerEditError(layer);return false}
+        val existing=layer.objects.map{it.id}.toSet()
+        if(layer.alphaLock==true&&values.any{it.id !in existing&&(it.kind=="erase"||it.shape=="region-cut")}){
+            reportError("Turn off Alpha Lock before erasing or cutting pixels.");return false
         }
-        return commit(onLayer(document.activeLayer.copy(objects=values)))
+        val next=if(layer.alphaLock==true)values.map{if(it.id !in existing)it.copy(alphaLocked=true)else it}else values
+        return commit(onLayer(layer.copy(objects=next)))
+    }
+    fun addAdvancedLayer(name:String="Layer",folderId:String?=null):Boolean{
+        val frame=document.activeFrame;val folders=frame.layerFolders.orEmpty()
+        if(folderId!=null&&folders.none{it.id==folderId})return false
+        if(AdvancedLayerTree.ancestors(folderId,folders).any{it.locked}){reportError("Unlock the destination group first.");return false}
+        val layer=DrawingLayer(name=if(name=="Layer")"Layer ${frame.layers.size+1}" else name.trim().take(120),folderId=folderId,group=AdvancedLayerTree.path(folderId,folders))
+        val layers=frame.layers.toMutableList();val members=folderId?.let{AdvancedLayerTree.descendants(it,folders)}.orEmpty()
+        val last=layers.indexOfLast{it.folderId in members};val position=if(folderId==null)layers.size else if(last>=0)last+1 else folders.first{it.id==folderId}.order.coerceIn(0,layers.size)
+        layers.add(position,layer);return commit(onFrame(frame.copy(layers=layers),layer.id))
     }
     fun addLayer(name:String="Layer"):Boolean {
-        val l=DrawingLayer(name=if(name=="Layer") "Layer ${document.activeFrame.layers.size+1}" else name.trim().take(120))
+        val parent=document.activeLayer.folderId
+        if(AdvancedLayerTree.ancestors(parent,document.activeFrame.layerFolders.orEmpty()).any{it.locked}){reportError("Unlock the group before adding a layer.");return false}
+        val l=DrawingLayer(name=if(name=="Layer") "Layer ${document.activeFrame.layers.size+1}" else name.trim().take(120),folderId=parent,group=AdvancedLayerTree.path(parent,document.activeFrame.layerFolders.orEmpty()))
         return commit(onFrame(document.activeFrame.copy(layers=document.activeFrame.layers+l),l.id))
     }
     fun selectLayer(id:String):Boolean {
@@ -634,7 +784,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val ls=document.activeFrame.layers
         if(ls.size<=1){lastError="Keep at least one layer";return false}
         if(ls.none { it.id==id })return false
-        if(ls.first { it.id==id }.locked){lastError="Unlock the layer before deleting";return false}
+        if(AdvancedLayerTree.locked(ls.first { it.id==id },document.activeFrame)){lastError="Unlock the layer or its group before deleting";return false}
         val rest=ls.filterNot { it.id==id }
         return commit(onFrame(document.activeFrame.copy(layers=rest),if(document.activeLayerId==id)rest.last().id else document.activeLayerId))
     }
@@ -684,7 +834,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         if(old<0 || index !in fs.indices)return false
         fs.add(index,fs.removeAt(old));return commit(document.copy(frames=fs))
     }
-    fun clearSelection(){selection=emptySet();selectionOutline=emptyList();rasterSelection=null}
+    fun clearSelection(){selection=emptySet();selectionOutline=emptyList();rasterSelection=null;advancedPolygonVertices=emptyList()}
     fun selectAll(){clearSelection();selection=document.activeLayer.objects.filter { it.kind!="erase" && it.shape !in setOf("canvas","region-cut") }.map{it.id}.toSet()}
     fun deleteSelection():Boolean{
         if(rasterSelection!=null){reportError("Use the raster selection mask operation");return false}
@@ -732,12 +882,11 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     fun begin(point:DrawingPoint,sampledColor:String?=null):Boolean {
         cancel();lastError=null
         val kind=DrawingCatalog.find(toolId)?.kind ?: return false
+        if(advancedSelectionActive){val p=normalized(point)?:return false;gesture.add(p);return true}
         if(kind=="stroke"&&brush.advancedBrush!=null)gestureBrush=brush
         val p=normalized(point) ?: return false
-        if(kind !in setOf("pick","select") && (document.activeLayer.locked || !document.activeLayer.visible)){
-            lastError=if(document.activeLayer.locked)"Unlock the active layer before drawing" else "Show the active layer before drawing"
-            return false
-        }
+        if(kind !in setOf("pick","select") && !layerEditable()){lastError=layerEditError();return false}
+        if(kind=="erase"&&document.activeLayer.alphaLock==true){reportError("Turn off Alpha Lock before erasing.");return false}
         if(kind=="pick"){sampleColor(p)?.let{setBrush(color=it)}; return true}
         if(kind=="fill")return fillAt(p)
         if(kind=="select" && toolId=="select.magic"){reportError("Magic Wand needs rendered pixels");return false}
@@ -776,9 +925,10 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         preview=DrawingObject(id=preview?.id ?: drawingId(),kind=kind,toolId=toolId,points=pts,color=color,size=active.size,
             opacity=active.opacity,smoothing=active.smoothing,shape=when(kind){"stroke"->if(active.advancedBrush!=null)"advanced-brush-v1" else "brush-v2";"blend"->when(toolId){"blend.soften","blend.blur"->"pixel-blur";"blend.mix"->"pixel-mix";else->"pixel-smudge"}
                 "shape","stamp"->shapeFor();else->""},
-            secondaryColor=document.secondaryColor,advancedBrush=if(kind=="stroke")active.advancedBrush else null)
+            secondaryColor=document.secondaryColor,advancedBrush=if(kind=="stroke")active.advancedBrush else null,alphaLocked=document.activeLayer.alphaLock?.takeIf{it})
     }
     fun end():Boolean {
+        if(advancedSelectionActive){reportError("The advanced selection needs the rendered canvas.");cancel();return false}
         if(gesture.isEmpty()){preview=null;return false}
         val p=gesture.toList();val obj=preview?.copy(points=preview!!.points.toList());val kind=DrawingCatalog.find(toolId)?.kind
         cancel()
@@ -919,6 +1069,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val fill=DrawingObject(kind="fill",toolId="fill.solid",points=target?.points ?: listOf(DrawingPoint(0.0,0.0),DrawingPoint(1.0,1.0)),
             color=brush.color,opacity=brush.opacity,size=brush.size,shape=target?.shape ?: "canvas",rotation=target?.rotation ?:0.0,
             scaleX=target?.scaleX ?:1.0,scaleY=target?.scaleY ?:1.0,skewX=target?.skewX ?:0.0,skewY=target?.skewY ?:0.0)
+        if(document.activeLayer.alphaLock==true)return objects(document.activeLayer.objects+fill)
         val list=document.activeLayer.objects.filterNot{target==null&&it.kind=="fill"&&it.shape=="canvas"}.toMutableList()
         val index=if(target==null)0 else list.indexOfFirst{it.id==target.id}.coerceAtLeast(0)
         list.add(index,fill)
@@ -934,7 +1085,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         return objects(document.activeLayer.objects+value)
     }
     private fun translatePreview(dx:Double,dy:Double):DrawingDocument?{
-        if(!dx.isFinite()||!dy.isFinite()||document.activeLayer.locked||!document.activeLayer.visible)return null
+        if(!dx.isFinite()||!dy.isFinite()||!layerEditable())return null
         val selected=document.activeLayer.objects.filter{it.id in selection};if(selected.isEmpty())return null
         val all=selected.flatMap{it.points}
         val x=dx.coerceIn(-all.minOf{it.x},1-all.maxOf{it.x})
@@ -1004,7 +1155,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         return commit(onFrame(document.activeFrame.copy(layers=document.activeFrame.layers.map{if(it.group==group)it.copy(visible=visible)else it})))
     }
     fun maskSelection(rasterMaskBase64:String?=null):Boolean {
-        val layer=document.activeLayer; if(layer.locked || !layer.visible)return false
+        val layer=document.activeLayer;if(!layerEditable(layer))return false
         if(rasterSelection!=null){
             if(rasterMaskBase64==null||!validRasterMask(rasterMaskBase64)){reportError("The raster selection must be encoded as a valid alpha mask");return false}
             val result=commit(onLayer(layer.copy(rasterMaskBase64=rasterMaskBase64)))
@@ -1020,7 +1171,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         return commit(onLayer(layer.copy(mask=mask)))
     }
     fun clearLayerMask():Boolean {
-        val layer=document.activeLayer;if(layer.locked)return false
+        val layer=document.activeLayer;if(AdvancedLayerTree.locked(layer,document.activeFrame))return false
         return commit(onLayer(layer.copy(mask=emptyList(),rasterMaskBase64=null)))
     }
     fun moveAnchor(objectId:String,index:Int,to:DrawingPoint):Boolean {
@@ -1096,17 +1247,17 @@ object DrawingDocumentCodec {
     private fun drawing(o:DrawingObject)=obj("id" to o.id,"kind" to o.kind,"toolId" to o.toolId,"points" to arr(o.points.map(::point)),
         "color" to o.color,"size" to o.size,"opacity" to o.opacity,"smoothing" to o.smoothing,"shape" to o.shape,"text" to o.text,
         "fontStyle" to o.fontStyle,"imageBase64" to o.imageBase64,"rotation" to o.rotation,"scaleX" to o.scaleX,"scaleY" to o.scaleY,
-        "secondaryColor" to o.secondaryColor,"effect" to o.effect,"skewX" to o.skewX,"skewY" to o.skewY).apply{o.advancedBrush?.let{put("advancedBrush",AdvancedBrushCodec.settings(it))}}
+        "secondaryColor" to o.secondaryColor,"effect" to o.effect,"skewX" to o.skewX,"skewY" to o.skewY).apply{o.advancedBrush?.let{put("advancedBrush",AdvancedBrushCodec.settings(it))};o.alphaLocked?.let{put("alphaLocked",it)};o.liftOrigin?.let{put("liftOrigin",arr(it.map(::point)))}}
     private fun drawing(o:JSONObject)=DrawingObject(o.getString("id"),o.getString("kind"),o.getString("toolId"),parse(o.getJSONArray("points"),20000,::point),
         o.getString("color"),o.getDouble("size"),o.getDouble("opacity"),o.getDouble("smoothing"),o.getString("shape"),o.getString("text"),
         o.getString("fontStyle"),if(o.isNull("imageBase64"))null else o.getString("imageBase64"),o.getDouble("rotation"),o.getDouble("scaleX"),
-        o.getDouble("scaleY"),o.getString("secondaryColor"),o.getString("effect"),o.optDouble("skewX",0.0),o.optDouble("skewY",0.0),if(o.isNull("advancedBrush"))null else AdvancedBrushCodec.settings(o.getJSONObject("advancedBrush")))
+        o.getDouble("scaleY"),o.getString("secondaryColor"),o.getString("effect"),o.optDouble("skewX",0.0),o.optDouble("skewY",0.0),if(o.isNull("advancedBrush"))null else AdvancedBrushCodec.settings(o.getJSONObject("advancedBrush")),if(o.isNull("alphaLocked"))null else o.getBoolean("alphaLocked"),if(o.isNull("liftOrigin"))null else parse(o.getJSONArray("liftOrigin"),2,::point))
     private fun layer(l:DrawingLayer)=obj("id" to l.id,"name" to l.name,"visible" to l.visible,"locked" to l.locked,
-        "opacity" to l.opacity,"blendMode" to l.blendMode,"objects" to arr(l.objects.map(::drawing)),"group" to l.group,"mask" to arr(l.mask.map(::point)),"rasterMaskBase64" to l.rasterMaskBase64,"effect" to l.effect,"effectAmount" to l.effectAmount)
+        "opacity" to l.opacity,"blendMode" to l.blendMode,"objects" to arr(l.objects.map(::drawing)),"group" to l.group,"mask" to arr(l.mask.map(::point)),"rasterMaskBase64" to l.rasterMaskBase64,"effect" to l.effect,"effectAmount" to l.effectAmount).apply{l.folderId?.let{put("folderId",it)};l.clippingMask?.let{put("clippingMask",it)};l.alphaLock?.let{put("alphaLock",it)}}
     private fun layer(o:JSONObject)=DrawingLayer(o.getString("id"),o.getString("name"),o.getBoolean("visible"),o.getBoolean("locked"),
-        o.getDouble("opacity"),o.getString("blendMode"),parse(o.getJSONArray("objects"),4000,::drawing),o.optString("group"),parse(o.optJSONArray("mask") ?: JSONArray(),20000,::point),if(o.isNull("rasterMaskBase64"))null else o.getString("rasterMaskBase64"),if(o.isNull("effect"))null else o.getString("effect"),if(o.isNull("effectAmount"))null else o.getDouble("effectAmount"))
-    private fun frame(f:DrawingFrame)=obj("id" to f.id,"name" to f.name,"durationMs" to f.durationMs,"layers" to arr(f.layers.map(::layer)))
-    private fun frame(o:JSONObject)=DrawingFrame(o.getString("id"),o.getString("name"),o.getInt("durationMs"),parse(o.getJSONArray("layers"),24,::layer))
+        o.getDouble("opacity"),o.getString("blendMode"),parse(o.getJSONArray("objects"),4000,::drawing),o.optString("group"),parse(o.optJSONArray("mask") ?: JSONArray(),20000,::point),if(o.isNull("rasterMaskBase64"))null else o.getString("rasterMaskBase64"),if(o.isNull("effect"))null else o.getString("effect"),if(o.isNull("effectAmount"))null else o.getDouble("effectAmount"),if(o.isNull("folderId"))null else o.getString("folderId"),if(o.isNull("clippingMask"))null else o.getBoolean("clippingMask"),if(o.isNull("alphaLock"))null else o.getBoolean("alphaLock"))
+    private fun frame(f:DrawingFrame)=obj("id" to f.id,"name" to f.name,"durationMs" to f.durationMs,"layers" to arr(f.layers.map(::layer))).apply{f.layerFolders?.let{put("layerFolders",arr(it.map(AdvancedLayerFolderCodec::encode)))}}
+    private fun frame(o:JSONObject)=DrawingFrame(o.getString("id"),o.getString("name"),o.getInt("durationMs"),parse(o.getJSONArray("layers"),24,::layer),if(o.isNull("layerFolders"))null else AdvancedLayerFolderCodec.decodeList(o.getJSONArray("layerFolders")))
     private fun workspace(p:DrawingWorkspacePreset)=obj("id" to p.id,"name" to p.name,"brush" to brush(p.brush),"secondaryColor" to p.secondaryColor,
         "guide" to obj("kind" to p.guide.kind,"spacing" to p.guide.spacing,"snap" to p.guide.snap),"fingerDrawing" to p.fingerDrawing,"twoFingerUndo" to p.twoFingerUndo)
     private fun workspace(o:JSONObject):DrawingWorkspacePreset{

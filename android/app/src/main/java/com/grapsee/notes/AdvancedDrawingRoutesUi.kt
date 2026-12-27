@@ -7,7 +7,8 @@ import androidx.compose.ui.Modifier
  * working portrait tool routes remain available while later supplied
  * landscape inspectors are implemented and validated. */
 internal val readyAdvancedDrawingPages=setOf(
-    AdvancedDrawingPage.BrushLibrary,AdvancedDrawingPage.BrushEditor,AdvancedDrawingPage.ColourStudio
+    AdvancedDrawingPage.BrushLibrary,AdvancedDrawingPage.BrushEditor,AdvancedDrawingPage.ColourStudio,
+    AdvancedDrawingPage.Layers,AdvancedDrawingPage.Selection,AdvancedDrawingPage.CanvasPaper
 )
 internal fun advancedPortraitTool(page:AdvancedDrawingPage):String=when(page){
     AdvancedDrawingPage.BrushLibrary,AdvancedDrawingPage.BrushEditor->"pencil.graphite"
@@ -36,6 +37,9 @@ internal fun advancedPortraitTool(page:AdvancedDrawingPage):String=when(page){
             AdvancedBrushWorkspace(engine,dark,page==AdvancedDrawingPage.BrushEditor,revision,onMutation,
                 {onPageChange(AdvancedDrawingPage.BrushLibrary)},{onPageChange(AdvancedDrawingPage.BrushEditor)},onClose,onSave,modifier)
         AdvancedDrawingPage.ColourStudio->AdvancedColourWorkspace(engine,dark,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier)
+        AdvancedDrawingPage.Layers->AdvancedLayersWorkspace(engine,dark,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier)
+        AdvancedDrawingPage.Selection->AdvancedSelectionWorkspace(engine,dark,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier)
+        AdvancedDrawingPage.CanvasPaper->AdvancedPaperWorkspace(engine,dark,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier)
         else->error("An unavailable landscape workspace cannot be opened")
     }
 }
