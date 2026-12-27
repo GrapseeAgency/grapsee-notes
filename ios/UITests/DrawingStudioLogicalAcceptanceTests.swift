@@ -89,6 +89,52 @@ final class DrawingStudioLogicalAcceptanceTests:XCTestCase {
             };return count
         }
     }
+    /// Independent screen-pixel oracle for layer brightness (25 at full
+    /// strength, 10 at 40%). A generic >14 threshold cannot observe the
+    /// intended partial result. Do not weaken other image assertions.
+    private func verifyPartialBrightness(blank:Pixels,original:Pixels,full:Pixels,partial:Pixels){
+        for frame in [blank,full,partial]{
+            XCTAssertEqual(frame.width,original.width);XCTAssertEqual(frame.height,original.height)
+            guard frame.width==original.width,frame.height==original.height else{return}
+        }
+        let inks=[[187,121,93],[54,119,149],[101,115,41]]
+        var samples=[Int](repeating:0,count:3),good=[Int](repeating:0,count:3)
+        var paper=0,badPaper=0,badMaximum=0
+        for y in original.height/12..<original.height-original.height/12{
+            for x in original.width/12..<original.width-original.width/12{
+                let index=(y*original.width+x)*4
+                let source=(0..<3).map{Int(original.data[index+$0])}
+                let untouched=(0..<3).map{Int(blank.data[index+$0])}
+                let complete=(0..<3).map{Int(full.data[index+$0])}
+                let fractional=(0..<3).map{Int(partial.data[index+$0])}
+                let delta=(0..<3).map{fractional[$0]-source[$0]}
+                if source==untouched{
+                    paper+=1
+                    if (0..<3).contains(where:{abs(delta[$0])>1 || abs(complete[$0]-source[$0])>1}){badPaper+=1}
+                    continue
+                }
+                for i in inks.indices {
+                    if (0..<3).allSatisfy({abs(source[$0]-inks[i][$0])<=1}){
+                        samples[i]+=1
+                        let correct=(0..<3).allSatisfy{channel in
+                            let partialDelta=delta[channel],fullDelta=complete[channel]-source[channel]
+                            return abs(partialDelta-10)<=1 && abs(fullDelta-25)<=1 && fractional[channel]<complete[channel]
+                        }
+                        if correct{good[i]+=1}
+                        if delta.contains(where:{$0 < -1 || $0>11}){badMaximum+=1}
+                    }
+                }
+            }
+        }
+        print("Native iOS partial brightness samples \(samples), analytic agreement \(good), paper \(paper), changed \(badPaper), excessive \(badMaximum)")
+        for i in inks.indices{
+            XCTAssertGreaterThan(samples[i],50,"Actual known solid ink interior is required")
+            XCTAssertGreaterThanOrEqual(good[i]*100,samples[i]*98,"Actual +10 partial and +25 full on ink \(i)")
+        }
+        XCTAssertGreaterThan(paper,20_000,"Independent untouched paper pixels required")
+        XCTAssertEqual(badPaper,0,"Layer tone must not modify unrelated paper")
+        XCTAssertEqual(badMaximum,0,"The 40% effect cannot produce full-strength changes on solid ink")
+    }
     private func pixels(_ app:XCUIApplication)throws->Pixels{
         let item=el(app,"drawing-canvas")
         var last=try Pixels(item.screenshot().image)
@@ -172,6 +218,7 @@ final class DrawingStudioLogicalAcceptanceTests:XCTestCase {
     }
     func testNativeLayerToneFiltersAndResetActualOutput()throws{
         let app=open();tool(app,"ink","ink.fine");canvas(app);slider(app,"drawing-brush-size",0.7)
+        let blank=try pixels(app)
         colour(app,"BB795D");gesture(app,0.22,0.28,0.77,0.28)
         colour(app,"367795");gesture(app,0.22,0.48,0.77,0.48)
         colour(app,"657329");gesture(app,0.22,0.68,0.77,0.68)
@@ -182,9 +229,28 @@ final class DrawingStudioLogicalAcceptanceTests:XCTestCase {
             tool(app,"effects","effect.reset");canvas(app)
             XCTAssertLessThan(original.diff(try pixels(app)),20,id+" reset actually restores pixels")
         }
+        // Compare the same whole-layer filter at both actual strengths;
+        // the earlier object-effect shortcut is intentionally a separate
+        // gate. The native control reports the applied value, not a fake
+        // test-only field.
         tool(app,"layers","layer.effect");tap(app,"drawing-layer-effect-brightness")
-        slider(app,"drawing-layer-effect-amount",0.40);canvas(app)
-        XCTAssertGreaterThan(original.diff(try pixels(app)),5)
+        slider(app,"drawing-layer-effect-amount",1)
+        XCTAssertTrue(app.staticTexts["Effect amount 100%"].waitForExistence(timeout:10))
+        canvas(app);state(app,contains:"Objects 3; Layers 1;")
+        let full=try pixels(app)
+        XCTAssertGreaterThan(original.diff(full),5)
+        tool(app,"layers","layer.effect")
+        slider(app,"drawing-layer-effect-amount",0.40)
+        XCTAssertTrue(app.staticTexts["Effect amount 40%"].waitForExistence(timeout:10))
+        canvas(app);state(app,contains:"Objects 3; Layers 1;")
+        let partial=try pixels(app)
+        verifyPartialBrightness(blank:blank,original:original,full:full,partial:partial)
+        // iOS commits the layer effect and subsequent strength adjustment
+        // as two user edits. Undo both through the actual canvas controls.
+        tap(app,"drawing-undo");state(app,contains:"Objects 3; Layers 1;")
+        XCTAssertEqual(full.diff(try pixels(app),threshold:0),0,"Undo strength restores exact full effect")
+        tap(app,"drawing-undo");state(app,contains:"Objects 3; Layers 1;")
+        XCTAssertEqual(original.diff(try pixels(app),threshold:0),0,"Undo effect restores original RGB pixels")
     }
 
     func testNativeGradientSavedSwatchWorkspaceAndFingerPreference()throws{

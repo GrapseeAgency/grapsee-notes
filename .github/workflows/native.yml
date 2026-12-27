@@ -307,6 +307,43 @@ jobs:
           adb shell wm size > "$EVIDENCE/viewport.txt"
           adb shell wm density >> "$EVIDENCE/viewport.txt"
           install_exact_apks
+          # pm clear returns before asynchronous ActivityTaskManager task
+          # removal finishes. Actual run 52079261757 killed the new
+          # instrumentation PID during the old task's destroy timeout.
+          # Require three consecutive quiet observations before launching,
+          # and fail setup (never retry a product test) if they cannot be met.
+          await_drawing_task_quiescence() {
+            local log="$1" clean=0 attempt processes activities windows pending
+            : > "$log"
+            for attempt in $(seq 1 12); do
+              if ! processes="$(timeout 6 adb shell ps -A -o PID,NAME)" ||
+                 ! activities="$(timeout 8 adb shell dumpsys activity activities)" ||
+                 ! windows="$(timeout 8 adb shell dumpsys window windows)" ||
+                 [ -z "$processes" ] || [ -z "$activities" ] || [ -z "$windows" ]; then
+                printf 'NOT RUN: unable to inspect disposable emulator process/task quiescence\n' >> "$log"
+                return 1
+              fi
+              pending="$(
+                # The separate test APK process may legitimately remain
+                # frozen. Instrumentation launches the target app process;
+                # only target-package/child processes can be old-task victims.
+                printf '%s\n' "$processes" | awk '$2 ~ /^com[.]grapsee[.]notes([:]|$)/ {print "process: " $0}'
+                printf '%s\n' "$activities" | grep -E 'Task\{[^}]* (A=[0-9]+:com[.]grapsee[.]notes([/:]|[[:space:]}])|I=com[.]grapsee[.]notes/)|Hist #[0-9]+: ActivityRecord\{[^}]* com[.]grapsee[.]notes/' || true
+                printf '%s\n' "$windows" | grep -E 'Window #[0-9]+ Window\{[^}]* com[.]grapsee[.]notes/' || true
+              )"
+              if [ -z "$pending" ]; then
+                clean=$((clean+1))
+                printf '%s observation=%s quiet=%s/3\n' "$(date -u +%FT%TZ)" "$attempt" "$clean" >> "$log"
+                [ "$clean" -ge 3 ] && return 0
+              else
+                clean=0
+                printf '%s observation=%s still removing prior Notes task/process:\n%s\n' "$(date -u +%FT%TZ)" "$attempt" "$pending" >> "$log"
+              fi
+              sleep 1
+            done
+            printf 'NOT RUN: prior Notes task/process did not quiesce; no instrumentation launched\n' >> "$log"
+            return 1
+          }
           # Explicit drawing-only evidence is independent of the older long
           # Notes route suite. Use the same actual emulator/build and no
           # debug artifact publication unless separately requested.
@@ -355,7 +392,8 @@ jobs:
                 mkdir -p "$folder"
                 if ! ensure_device || ! configure_viewport 934x1684 360 || ! configure_night "$night" ||
                    ! timeout 20 adb shell pm clear com.grapsee.notes ||
-                   ! timeout 10 adb shell rm -rf /sdcard/Android/data/com.grapsee.notes/files/notes-evidence; then
+                   ! timeout 10 adb shell rm -rf /sdcard/Android/data/com.grapsee.notes/files/notes-evidence ||
+                   ! await_drawing_task_quiescence "$folder/quiescence.txt"; then
                   printf 'NOT RUN: fresh drawing evidence setup failed\n' > "$folder/test.log"
                   printf '1\n' > "$folder/status.txt"; drawing_failed=1; continue
                 fi

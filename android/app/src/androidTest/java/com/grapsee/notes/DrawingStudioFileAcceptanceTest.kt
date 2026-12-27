@@ -4,6 +4,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Movie
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.view.WindowInsets
+import android.view.accessibility.AccessibilityWindowInfo
+import android.content.ContentValues
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
@@ -38,7 +45,39 @@ class DrawingStudioFileAcceptanceTest {
     private fun waitTag(id:String)=screen.waitUntil(20000){exists(id)}
     private fun tap(id:String){waitTag(id);if(!node(id).isDisplayed())node(id).performScrollTo();node(id).assertIsDisplayed().performTouchInput{click()}}
     private fun field(id:String,value:String){waitTag(id);if(!node(id).isDisplayed())node(id).performScrollTo();node(id).performTextReplacement(value)}
-    private fun close(){if(exists("drawing-close-panel"))tap("drawing-close-panel")}
+    private fun keyboardVisible():Boolean {
+        val ui=InstrumentationRegistry.getInstrumentation().uiAutomation
+        val info=ui.serviceInfo
+        if(info.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS==0) {
+            info.flags=info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            ui.serviceInfo=info
+        }
+        var shown=false
+        screen.activityRule.scenario.onActivity{activity->
+            if(android.os.Build.VERSION.SDK_INT>=30)
+                shown=activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime())==true
+        }
+        return shown || ui.windows.any{w->
+            w.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD && w.root?.isVisibleToUser==true
+        }
+    }
+    private fun close() {
+        val id="drawing-close-panel"
+        if(!exists(id))return
+        // Header is intentionally outside the dialog's scrolling body. In the
+        // recorded timeline failures Gboard was actually shown at this point.
+        // Dismiss the real keyboard with system Back only if it is visible,
+        // then wait for the unchanged real close button and physically tap it.
+        if(!node(id).isDisplayed()){
+            if(keyboardVisible()){
+                val ui=InstrumentationRegistry.getInstrumentation().uiAutomation
+                ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand("input keyevent 4")).use{it.readBytes()}
+                screen.waitUntil(12000){exists(id)&&node(id).isDisplayed()}
+            }
+            node(id).assertIsDisplayed()
+        }
+        node(id).performTouchInput{click()}
+    }
     private fun canvas(){close();if(exists("drawing-library-canvas"))tap("drawing-library-canvas");waitTag("drawing-canvas")}
     private fun tool(category:String,id:String){
         close();if(!exists("drawing-library"))tap("drawing-tools")
@@ -85,9 +124,24 @@ class DrawingStudioFileAcceptanceTest {
         }
         return visit(root)
     }
+    private fun pickerSnapshot():String {
+        val root=instrumentation.uiAutomation.rootInActiveWindow?:return "(no active window)"
+        val lines=mutableListOf("package="+root.packageName)
+        fun visit(n:AccessibilityNodeInfo){
+            if(n.isVisibleToUser){
+                val values=listOfNotNull(n.text?.toString(),n.contentDescription?.toString()).filter{it.isNotBlank()}
+                if(values.isNotEmpty())lines.add(values.joinToString(" | "))
+            }
+            for(i in 0 until n.childCount)n.getChild(i)?.let(::visit)
+        }
+        visit(root);return lines.joinToString("\n")
+    }
     private fun await(reason:String,action:()->Boolean){
         val deadline=SystemClock.uptimeMillis()+25000
         while(SystemClock.uptimeMillis()<deadline){if(action())return;SystemClock.sleep(250)}
+        // Save the actual still-foreground chooser hierarchy before the test
+        // rule tears the app down. Only disposable emulator test files exist.
+        println("Picker failure evidence: "+pickerSnapshot())
         fail(reason)
     }
     private fun documents(){
@@ -100,12 +154,97 @@ class DrawingStudioFileAcceptanceTest {
         await("System Save was not reachable"){externalClick{it.equals("Save",true)}}
         screen.waitUntil(30000){screen.onAllNodesWithText(expected,substring=true).fetchSemanticsNodes().isNotEmpty()}
         val bytes=shellBytes("cat /sdcard/Download/$title.$extension")
+        if(bytes.size<=100)println("Exact unique destination evidence: "+
+            shellBytes("ls -l /sdcard/Download/$title.*").toString(Charsets.UTF_8))
+        // Never accept .gdraw.json or another provider-renamed destination as
+        // canonical project export. The exact rejected run actually produced
+        // such a suffix because the production CreateDocument MIME was JSON.
         assertTrue("Actual named $extension destination has bytes",bytes.size>100)
         canvas();return bytes
     }
+    private fun filenameMatch(actual:String,name:String):Boolean{
+        // Real DocumentsUI image grid exposes "name.png, 606 kB, 8:29 AM",
+        // not merely the display name. Accept only exact name or a metadata
+        // separator, never the name of a different file with an extra suffix.
+        return actual.equals(name,true) || actual.startsWith("$name, ",ignoreCase=true) ||
+            actual.startsWith("$name\n",ignoreCase=true)
+    }
+    private fun searchPicker(name:String):Boolean{
+        if(!externalClick{it.equals("Search",true)})return false
+        val deadline=SystemClock.uptimeMillis()+5000
+        while(SystemClock.uptimeMillis()<deadline){
+            val root=instrumentation.uiAutomation.rootInActiveWindow
+            if(root?.packageName?.toString()?.contains("documentsui",true)==true){
+                fun enter(n:AccessibilityNodeInfo):Boolean{
+                    if(n.isVisibleToUser&&n.isEditable){
+                        val args=android.os.Bundle().apply{putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,name)}
+                        if(n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args))return true
+                    }
+                    for(i in 0 until n.childCount)if(n.getChild(i)?.let(::enter)==true)return true
+                    return false
+                }
+                if(enter(root))return true
+            }
+            SystemClock.sleep(200)
+        }
+        return false
+    }
     private fun imported(title:String,extension:String,toolId:String){
+        val name="$title.$extension"
         tool("import-export",toolId);documents()
-        await("Actual synthetic file $title.$extension was not selectable"){externalClick{it.equals("$title.$extension",true)}}
+        // Use the chooser's real list presentation if the image grid is
+        // currently active. This is an observable user control, not a bypass.
+        if(externalClick{it.equals("List view",true)})SystemClock.sleep(300)
+        val first=SystemClock.uptimeMillis()+5000
+        while(SystemClock.uptimeMillis()<first){
+            if(externalClick{filenameMatch(it,name)})return
+            SystemClock.sleep(250)
+        }
+        searchPicker(name)
+        await("Actual synthetic file $name was not selectable"){externalClick{filenameMatch(it,name)}}
+    }
+
+    private val ownedSyntheticFixtures=mutableListOf<Uri>()
+    /**
+     * Publish a synthetic, uniquely named test-owned Download using the
+     * actual scoped MediaStore provider. Raw shell copies in the rejected
+     * run were absent from the real Downloads picker. Verify provider name,
+     * MIME, length, pending status and independently read back exact bytes
+     * before the unchanged OpenDocument user route experiences them.
+     */
+    private fun publishFixture(name:String,mime:String,bytes:ByteArray):Uri{
+        assertTrue("MediaStore fixture requires the actual API29+ disposable emulator",android.os.Build.VERSION.SDK_INT>=29)
+        val resolver=instrumentation.targetContext.contentResolver
+        val content=ContentValues().apply{
+            put(MediaStore.MediaColumns.DISPLAY_NAME,name)
+            put(MediaStore.MediaColumns.MIME_TYPE,mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/")
+            put(MediaStore.MediaColumns.IS_PENDING,1)
+        }
+        val uri=requireNotNull(resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),content))
+        ownedSyntheticFixtures.add(uri)
+        try{
+            requireNotNull(resolver.openOutputStream(uri,"w")).use{it.write(bytes);it.flush()}
+            val published=resolver.update(uri,ContentValues().apply{put(MediaStore.MediaColumns.IS_PENDING,0)},null,null)
+            assertEquals("Exactly one synthetic provider row published",1,published)
+            requireNotNull(resolver.query(uri,arrayOf(MediaStore.MediaColumns.DISPLAY_NAME,MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.SIZE,MediaStore.MediaColumns.IS_PENDING),null,null,null)).use{c->
+                assertTrue("Actual published Download provider row exists",c.moveToFirst())
+                assertEquals(name,c.getString(0));assertEquals(mime,c.getString(1));assertEquals(bytes.size.toLong(),c.getLong(2))
+                assertEquals("Fixture must be visible to system picker",0,c.getInt(3))
+            }
+            val stored=requireNotNull(resolver.openInputStream(uri)).use{it.readBytes()}
+            assertArrayEquals("Provider fixture bytes are exact independent input",bytes,stored)
+            println("Published actual test-owned Download $name ($mime, "+stored.size+" bytes)")
+            return uri
+        }catch(failure:Throwable){
+            resolver.delete(uri,null,null);ownedSyntheticFixtures.remove(uri);throw failure
+        }
+    }
+    private fun clearFixtures(){
+        val resolver=instrumentation.targetContext.contentResolver
+        for(uri in ownedSyntheticFixtures)resolver.delete(uri,null,null)
+        ownedSyntheticFixtures.clear()
     }
     private fun shellBytes(command:String):ByteArray=ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use{it.readBytes()}
     private fun unsigned32(bytes:ByteArray,pos:Int)=ByteBuffer.wrap(bytes,pos,4).order(ByteOrder.BIG_ENDIAN).int.toLong() and 0xffffffffL
@@ -185,8 +324,7 @@ class DrawingStudioFileAcceptanceTest {
             // Real editable vector fixture (not the screenshot or a fake
             // in-app seeded document). Both objects must be separately added.
             val svg="""<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48" viewBox="0 0 64 48"><rect x="4" y="4" width="30" height="20" fill="#E7C781"/><ellipse cx="45" cy="28" rx="8" ry="5" fill="#355A31"/></svg>"""
-            val base=android.util.Base64.encodeToString(svg.toByteArray(),android.util.Base64.NO_WRAP)
-            shellBytes("echo $base | base64 -d > /sdcard/Download/$fixture.svg")
+            publishFixture("$fixture.svg","image/svg+xml",svg.toByteArray(Charsets.UTF_8))
             imported(fixture,"svg","import.svg");count(6,3,1)
             screen.waitUntil(15000){screen.onAllNodesWithText("Imported 2 editable SVG object(s)").fetchSemanticsNodes().isNotEmpty()}
             imported(title,"gdraw","import.project");waitTag("drawing-replace-confirm")
@@ -195,7 +333,10 @@ class DrawingStudioFileAcceptanceTest {
             screen.waitUntil(20000){
                 val s=state();Regex("Layers (\\d+)").find(s)?.groupValues?.get(1)?.toInt()?.let{it>=2}==true
             }
-        }finally{shellBytes("rm -f /sdcard/Download/$title.png /sdcard/Download/$title.psd /sdcard/Download/$title.svg /sdcard/Download/$title.gdraw /sdcard/Download/$fixture.svg")}
+        }finally{
+            clearFixtures()
+            shellBytes("rm -f /sdcard/Download/$title.png /sdcard/Download/$title.psd /sdcard/Download/$title.svg /sdcard/Download/$title.gdraw /sdcard/Download/$title.gdraw.json")
+        }
     }
     @Suppress("DEPRECATION")
     @Test fun nativeGifActualMultipleFramesAndShareChooserWithoutSending(){
@@ -232,7 +373,7 @@ class DrawingStudioFileAcceptanceTest {
 
     @Test fun nativeLearnedDenoiseReducesMeasuredNoiseInActualImportedAndExportedImage(){
         val title="NativeNoise-"+UUID.randomUUID().toString().take(8)
-        val beforeName=title+"-before";val afterName=title+"-after";val fixture=title+"-synthetic"
+        val beforeName=title+"-before";val afterName=title+"-after";val undoName=title+"-undo";val fixture=title+"-synthetic"
         try {
             open(beforeName)
             // Known-clean mid-grey illustration patch with deterministic
@@ -240,15 +381,21 @@ class DrawingStudioFileAcceptanceTest {
             // Independent measurement occurs on actual exported PNG bytes.
             val size=102;val rng=java.util.Random(93843)
             val bitmap=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888)
-            val rgb=IntArray(size*size){
-                val gray=(128+rng.nextGaussian()*23).toInt().coerceIn(0,255)
+            val rgb=IntArray(size*size){i->
+                val x=i%size;val y=i/size
+                // Separate clean illustration strip with fine ink and a
+                // small dot from the noisy uniform-patch regression. This
+                // records preservation limitations independently, rather
+                // than assuming denoising perfectly preserves all clean art.
+                val gray=if(y<20){
+                    if((y in 6..8&&x in 12..86)||((x-53)*(x-53)+(y-14)*(y-14)<=9))32 else 128
+                }else (128+rng.nextGaussian()*23).toInt().coerceIn(0,255)
                 android.graphics.Color.rgb(gray,gray,gray)
             }
             bitmap.setPixels(rgb,0,size,0,0,size,size)
             val stream=java.io.ByteArrayOutputStream()
             try{assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,stream))}finally{bitmap.recycle()}
-            val base64=android.util.Base64.encodeToString(stream.toByteArray(),android.util.Base64.NO_WRAP)
-            shellBytes("echo $base64 | base64 -d > /sdcard/Download/$fixture.png")
+            publishFixture("$fixture.png","image/png",stream.toByteArray())
             imported(fixture,"png","import.image");count(1,1,1)
             val before=exported(beforeName,"png","export.png","Exported PNG successfully")
             tap("drawing-title");field("drawing-title-input",afterName);tap("drawing-title-apply")
@@ -257,14 +404,26 @@ class DrawingStudioFileAcceptanceTest {
             val amount=node("drawing-effect-amount")
             if(!amount.isDisplayed())amount.performScrollTo()
             amount.performTouchInput{click(Offset(width*.99f,height*.55f))}
-            tap("drawing-effect-apply");canvas()
+            val strength=amount.fetchSemanticsNode().config.getOrNull(SemanticsProperties.ProgressBarRangeInfo)?.current
+            assertTrue("Actual learned-effect strength touch succeeded",strength!=null&&strength>=.98f)
+            tap("drawing-effect-apply");canvas();count(1,1,1)
+            node("drawing-tools").assertIsDisplayed().assertHasClickAction()
+            // Wait for the actual background preview receipt, not a fixed
+            // synthetic delay or a file export alone hiding a failed view.
+            screen.waitUntil(30000){
+                screen.onAllNodesWithText("Rendering enhancement",substring=true).fetchSemanticsNodes().isEmpty() &&
+                screen.onAllNodesWithText("Enhancement preview failed",substring=true).fetchSemanticsNodes().isEmpty()
+            }
             val after=exported(afterName,"png","export.png","Exported PNG successfully")
             fun mse(data:ByteArray):Double{
                 val decoded=requireNotNull(BitmapFactory.decodeByteArray(data,0,data.size))
                 try {
                     assertEquals(128,decoded.width);assertEquals(128,decoded.height)
                     var error=0L;var count=0
-                    for(y in 28 until 100)for(x in 28 until 100){
+                    // Imported source occupies its actual centered 80% of
+                    // this 128px canvas; below y=38 is safely within the
+                    // noisy source, never the deliberately clean strip.
+                    for(y in 38 until 100)for(x in 28 until 100){
                         val p=decoded.getPixel(x,y)
                         assertEquals("Denoising must preserve true opaque imported image alpha",255,android.graphics.Color.alpha(p))
                         val d=android.graphics.Color.red(p)-128;error+=d.toLong()*d;count++
@@ -274,6 +433,56 @@ class DrawingStudioFileAcceptanceTest {
             }
             val baseline=mse(before);val enhanced=mse(after)
             assertTrue("Actual native exported denoise must reduce measured synthetic noise: $baseline -> $enhanced",enhanced<baseline*.95)
-        }finally{shellBytes("rm -f /sdcard/Download/$fixture.png /sdcard/Download/$beforeName.png /sdcard/Download/$afterName.png")}
+            val cleanBefore=requireNotNull(BitmapFactory.decodeByteArray(before,0,before.size))
+            val cleanAfter=requireNotNull(BitmapFactory.decodeByteArray(after,0,after.size))
+            try {
+                var sum=0L;var maxDelta=0;var n=0;var inkBefore=0;var inkAfter=0
+                var inkBeforeSum=0L;var inkAfterAtOriginalSum=0L;var cleanPaper=0;var paperBeforeSum=0L;var paperAfterSum=0L
+                for(y in 0 until 128)for(x in 0 until 128){
+                    val a=cleanBefore.getPixel(x,y);val b=cleanAfter.getPixel(x,y)
+                    // The supported learned operation preserves alpha; it
+                    // cannot pass by deleting or hiding clean/noisy artwork.
+                    assertEquals(android.graphics.Color.alpha(a),android.graphics.Color.alpha(b))
+                    if(y in 17..31&&x in 25..102){
+                        val first=android.graphics.Color.red(a);val second=android.graphics.Color.red(b)
+                        val delta=kotlin.math.abs(first-second);sum+=delta;maxDelta=maxOf(maxDelta,delta);n++
+                        if(first<80){inkBefore++;inkBeforeSum+=first.toLong();inkAfterAtOriginalSum+=second.toLong()}
+                        if(second<80)inkAfter++
+                        if(first in 115..140){cleanPaper++;paperBeforeSum+=first.toLong();paperAfterSum+=second.toLong()}
+                    }
+                }
+                assertTrue("Known clean fine-ink/dot and background are actually present before inference",inkBefore>10&&cleanPaper>100)
+                val contrastBefore=paperBeforeSum.toDouble()/cleanPaper-inkBeforeSum.toDouble()/inkBefore
+                val contrastAfter=paperAfterSum.toDouble()/cleanPaper-inkAfterAtOriginalSum.toDouble()/inkBefore
+                fun psnr(mse:Double)=if(mse==0.0)Double.POSITIVE_INFINITY else 10*kotlin.math.log10(255.0*255/mse)
+                println("Actual exported learned noise MSE $baseline -> $enhanced, PSNR "+psnr(baseline)+" -> "+psnr(enhanced)+
+                    " dB; separate clean ink/dot ROI mean delta "+sum.toDouble()/n+", max delta $maxDelta, dark ink pixels "+
+                    "$inkBefore -> $inkAfter, original ink/background sample contrast $contrastBefore -> $contrastAfter")
+                // No assertion of mathematically impossible identical clean
+                // pixels: the measured clean-art limitation is retained.
+            }finally{cleanBefore.recycle();cleanAfter.recycle()}
+            // The real user-visible history must undo learned inference,
+            // not simply hide its preview. Export actual restored canvas
+            // through the same system picker and compare *decoded* RGBA.
+            tap("drawing-undo");count(1,1,1)
+            screen.waitUntil(30000){
+                screen.onAllNodesWithText("Rendering enhancement",substring=true).fetchSemanticsNodes().isEmpty() &&
+                screen.onAllNodesWithText("Enhancement preview failed",substring=true).fetchSemanticsNodes().isEmpty()
+            }
+            tap("drawing-title");field("drawing-title-input",undoName);tap("drawing-title-apply")
+            val restored=exported(undoName,"png","export.png","Exported PNG successfully")
+            fun decoded(data:ByteArray):IntArray {
+                val image=requireNotNull(BitmapFactory.decodeByteArray(data,0,data.size))
+                try {
+                    assertEquals(128,image.width);assertEquals(128,image.height)
+                    return IntArray(128*128).also{image.getPixels(it,0,128,0,0,128,128)}
+                }finally{image.recycle()}
+            }
+            assertArrayEquals("Actual learned-filter Undo restores every original exported RGBA pixel",decoded(before),decoded(restored))
+            println("Native learned denoise Undo restored all 16,384 independently decoded RGBA pixels")
+        }finally{
+            clearFixtures()
+            shellBytes("rm -f /sdcard/Download/$beforeName.png /sdcard/Download/$afterName.png /sdcard/Download/$undoName.png")
+        }
     }
 }

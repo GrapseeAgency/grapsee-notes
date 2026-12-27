@@ -13,9 +13,19 @@ public enum DrawingLearnedDenoise {
     public static func apply(pixels:inout [UInt32],width:Int,height:Int,amount:Double)->Bool{
         guard (1...2048).contains(width),(1...2048).contains(height),pixels.count==width*height,amount.isFinite,amount>0,amount<=1 else{return false}
         let strength=Int64(amount*1024+0.5);guard strength>0 else{return false}
-        let luma=pixels.map{p->UInt8 in
-            let r=Int((p>>16)&255),g=Int((p>>8)&255),b=Int(p&255)
-            return UInt8((77*r+150*g+29*b+128)>>8)
+        // Explicit integer intermediates avoid older Swift solver timeout.
+        // Unchanged exact Q12 inference and 8-bit luminance coefficients.
+        var luma = [UInt8](repeating: 0, count: pixels.count)
+        for i in pixels.indices {
+            let argb: UInt32 = pixels[i]
+            let red: Int = Int((argb >> 16) & UInt32(255))
+            let green: Int = Int((argb >> 8) & UInt32(255))
+            let blue: Int = Int(argb & UInt32(255))
+            let weightedRed: Int = red * 77
+            let weightedGreen: Int = green * 150
+            let weightedBlue: Int = blue * 29
+            let weighted: Int = weightedRed + weightedGreen + weightedBlue + 128
+            luma[i] = UInt8(weighted >> 8)
         }
         var sort=[Int](repeating:0,count:9),changed=false
         func at(_ i:Int)->Int{Int(luma[i])}

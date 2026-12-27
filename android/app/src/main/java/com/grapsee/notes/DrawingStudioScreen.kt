@@ -3,6 +3,7 @@ package com.grapsee.notes
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -53,6 +54,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.imageResource
@@ -211,27 +214,52 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
         StudioText(text,p,if(small)12 else 14,strong=chosen,color=ink,center=true)
     }
 }
+// The labelled cell is one accessible slider, not a tiny track sitting below
+// an inert tag. Horizontal drags and taps adjust it; vertical drags remain
+// available to the surrounding scrollable panel, including on compact screens.
+private fun Modifier.studioSliderGesture(trackInsetPx:Float,onFraction:(Double)->Unit):Modifier =
+    pointerInput(trackInsetPx){
+        awaitEachGesture{
+            val down=awaitFirstDown(requireUnconsumed=false)
+            var horizontal=false
+            val slop=viewConfiguration.touchSlop
+            fun update(x:Float){
+                onFraction(((x-trackInsetPx)/(size.width-2*trackInsetPx).coerceAtLeast(1f)).coerceIn(0f,1f).toDouble())
+            }
+            while(true){
+                val event=awaitPointerEvent()
+                val point=event.changes.firstOrNull{it.id==down.id}?:break
+                if(event.changes.any{it.id!=down.id&&it.pressed})break
+                val dx=kotlin.math.abs(point.position.x-down.position.x)
+                val dy=kotlin.math.abs(point.position.y-down.position.y)
+                if(!horizontal){
+                    if(point.isConsumed||dy>slop&&dy>=dx)break
+                    if(dx>slop&&dx>dy)horizontal=true
+                }
+                if(horizontal||!point.pressed){
+                    update(point.position.x);point.consume()
+                }
+                if(!point.pressed)break
+            }
+        }
+    }
+
 @Composable private fun StudioSlider(p:StudioPalette,label:String,value:Double,range:ClosedFloatingPointRange<Double>,onValue:(Double)->Unit,
     modifier:Modifier=Modifier,tag:String,format:(Double)->String={"${(it*100).roundToInt()}%"}) {
     val now=value.coerceIn(range.start,range.endInclusive)
     val update by rememberUpdatedState(onValue)
-    Column(modifier.testTag(tag),verticalArrangement=Arrangement.spacedBy(2.dp)) {
+    val fractionUpdate by rememberUpdatedState<(Double)->Unit> { fraction->
+        update(range.start+(range.endInclusive-range.start)*fraction)
+    }
+    val inset=with(LocalDensity.current){6.dp.toPx()}
+    Column(modifier.testTag(tag).semantics {
+        contentDescription=label
+        stateDescription=format(now)
+        progressBarRangeInfo=ProgressBarRangeInfo(now.toFloat(),range.start.toFloat()..range.endInclusive.toFloat())
+        setProgress{next->update(next.toDouble().coerceIn(range.start,range.endInclusive));true}
+    }.studioSliderGesture(inset){fractionUpdate(it)},verticalArrangement=Arrangement.spacedBy(2.dp)) {
         StudioText(label,p,10);StudioText(format(now),p,11)
-        Canvas(Modifier.fillMaxWidth().height(27.dp).semantics {
-            contentDescription=label
-            stateDescription=format(now)
-            progressBarRangeInfo=ProgressBarRangeInfo(now.toFloat(),range.start.toFloat()..range.endInclusive.toFloat())
-            setProgress{next->update(next.toDouble().coerceIn(range.start,range.endInclusive));true}
-        }.pointerInput(range.start,range.endInclusive){
-            awaitEachGesture {
-                val down=awaitFirstDown(requireUnconsumed=false)
-                fun change(x:Float){val f=(x/size.width.coerceAtLeast(1)).coerceIn(0f,1f);update(range.start+(range.endInclusive-range.start)*f)}
-                change(down.position.x);down.consume()
-                var pressed=true
-                while(pressed){val event=awaitPointerEvent();val point=event.changes.firstOrNull{it.id==down.id}?:break
-                    pressed=point.pressed;if(pressed){change(point.position.x);point.consume()}}
-            }
-        }){
+        Canvas(Modifier.fillMaxWidth().height(27.dp)){
             val inner=(size.width-12.dp.toPx()).coerceAtLeast(1f)
             val start=6.dp.toPx()
             val end=start+inner*((now-range.start)/(range.endInclusive-range.start)).toFloat()
@@ -468,12 +496,20 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
         workingMedia=true
         scope.launch {
             try {
-                withContext(Dispatchers.IO) {
+                val actualName=withContext(Dispatchers.IO) {
                     val bytes=StudioMedia.export(snapshot,format)
                     check(bytes.isNotEmpty()){ "Export produced no data." }
                     context.contentResolver.openOutputStream(uri,"wt")?.use{it.write(bytes);it.flush()}?:error("Couldn't open the export destination.")
+                    // The chosen provider is authoritative: users may rename
+                    // files or receive a non-colliding suffix on Save.
+                    if(format=="gdraw")runCatching{
+                        context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{cursor->
+                            if(cursor.moveToFirst())cursor.getString(0) else null
+                        }
+                    }.getOrNull() else null
                 }
-                message=when(format){"psd"->"Exported editable layered PSD (active frame)";"svg"->DrawingEditableSvg.description(snapshot);"gif"->"Exported animated GIF (up to 512 px)";else->"Exported ${format.uppercase()} successfully"}
+                val receipt=when(format){"psd"->"Exported editable layered PSD (active frame)";"svg"->DrawingEditableSvg.description(snapshot);"gif"->"Exported animated GIF (up to 512 px)";else->"Exported ${format.uppercase()} successfully"}
+                message=if(actualName.isNullOrBlank())receipt else "$receipt · $actualName"
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(_:OutOfMemoryError){message="Not enough memory to export this drawing. No export success was recorded. Try a smaller canvas or fewer frames."}
             catch(e:Exception){message=e.message?.take(180)?:"Couldn't export drawing. No success was recorded."}
@@ -482,7 +518,11 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
     }
     val exportPng=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")){exportResult(it,"png")}
     val exportSvg=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/svg+xml")){exportResult(it,"svg")}
-    val exportJson=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")){exportResult(it,"gdraw")}
+    // Android file providers append .json when CreateDocument requests
+    // application/json with an unregistered .gdraw extension. Use the
+    // platform's unknown-file MIME fallback to preserve the actual project name.
+    val projectMime="application/octet-stream"
+    val exportProject=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(projectMime)){exportResult(it,"gdraw")}
     val exportPsd=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/vnd.adobe.photoshop")){exportResult(it,"psd")}
     val exportGif=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/gif")){exportResult(it,"gif")}
     fun launchExport(format:String) {
@@ -490,7 +530,7 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
         pendingMedia.export=engine.document
         val name=engine.document.title.trim().replace(Regex("[^\\p{L}\\p{N}._ -]"),"_").take(80).ifBlank{"Untitled Drawing"}
         workingMedia=true
-        try{when(format){"png"->exportPng.launch("$name.png");"svg"->exportSvg.launch("$name.svg");"gdraw"->exportJson.launch("$name.gdraw");"psd"->exportPsd.launch("$name.psd");"gif"->exportGif.launch("$name.gif")}}
+        try{when(format){"png"->exportPng.launch("$name.png");"svg"->exportSvg.launch("$name.svg");"gdraw"->exportProject.launch("$name.gdraw");"psd"->exportPsd.launch("$name.psd");"gif"->exportGif.launch("$name.gif")}}
         catch(_:Exception){pendingMedia.export=null;workingMedia=false;message="No document destination is available."}
     }
     fun launchImage(){
@@ -978,6 +1018,9 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                         StudioText("Two fingers pinch/drag the canvas. With shortcut enabled, a stationary two-finger tap undoes one edit.",p,12,muted=true,maxLines=4)
                     }
                     StudioPanel.Frames->{
+                        val sheetFocus=LocalFocusManager.current
+                        val sheetKeyboard=LocalSoftwareKeyboardController.current
+                        fun finishFrameEntry(){sheetFocus.clearFocus();sheetKeyboard?.hide()}
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                             StudioPill(p,"Add frame",{mutate{engine.addFrame()}},Modifier.weight(1f),glyph=StudioGlyph.Plus,tag="drawing-frame-add")
                             StudioPill(p,"Duplicate",{mutate{engine.duplicateFrame()}},Modifier.weight(1f),glyph=StudioGlyph.Duplicate,tag="drawing-frame-duplicate")
@@ -992,7 +1035,7 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                         }
                         var frameName by remember(activeFrame.id){mutableStateOf(activeFrame.name)}
                         StudioField(p,frameName,{frameName=it.take(120)},"Frame name","drawing-frame-name")
-                        StudioPill(p,"Rename frame",{if(frameName.isNotBlank())mutate{engine.setFrameName(frameName)}},small=true,tag="drawing-frame-rename",enabled=frameName.isNotBlank())
+                        StudioPill(p,"Rename frame",{if(frameName.isNotBlank()&&mutate{engine.setFrameName(frameName)})finishFrameEntry()},small=true,tag="drawing-frame-rename",enabled=frameName.isNotBlank())
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                             StudioPill(p,"Earlier",{mutate{engine.reorderFrame(activeFrame.id,(document.frames.indexOf(activeFrame)-1).coerceAtLeast(0))}},
                                 Modifier.weight(1f),small=true,tag="drawing-frame-earlier",enabled=document.frames.indexOf(activeFrame)>0)
@@ -1010,7 +1053,7 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                         var durationInput by remember(activeFrame.id,activeFrame.durationMs){mutableStateOf(activeFrame.durationMs.toString())}
                         StudioField(p,durationInput,{durationInput=it.filter(Char::isDigit).take(5)},"40–10000 ms","drawing-frame-duration-input")
                         val duration=durationInput.toIntOrNull()
-                        StudioPill(p,"Apply exact duration",{if(duration!=null&&duration in 40..10000)mutate{engine.setFrameDuration(duration)}},Modifier.fillMaxWidth(),glyph=StudioGlyph.Check,
+                        StudioPill(p,"Apply exact duration",{if(duration!=null&&duration in 40..10000&&mutate{engine.setFrameDuration(duration)})finishFrameEntry()},Modifier.fillMaxWidth(),glyph=StudioGlyph.Check,
                             tag="drawing-frame-duration-apply",enabled=duration!=null&&duration in 40..10000)
                         StudioPill(p,"Play animation",{panel=StudioPanel.Playback},Modifier.fillMaxWidth(),true,StudioGlyph.Play,"drawing-play")
                         StudioPill(p,"Export GIF (up to 512 px)",{panel=null;launchExport("gif")},Modifier.fillMaxWidth(),glyph=StudioGlyph.Export,tag="drawing-frame-export-gif")
@@ -1647,27 +1690,17 @@ private fun Modifier.refTactile(p:StudioPalette,m:StudioMeasure,radius:Int):Modi
         else split+(1-split)*ln(v/pivot)/ln(range.endInclusive/pivot)
     }else if(logarithmic)ln(v/range.start)/ln(range.endInclusive/range.start)
     else (v-range.start)/(range.endInclusive-range.start)
-    Column(modifier.testTag(tag),verticalArrangement=Arrangement.Center){
+    val fractionUpdate by rememberUpdatedState<(Double)->Unit>{fraction->latest(valueAt(fraction))}
+    val inset=with(LocalDensity.current){m.d(10).toPx()}
+    Column(modifier.testTag(tag).semantics{
+        contentDescription=label;stateDescription=format(now)
+        progressBarRangeInfo=ProgressBarRangeInfo(now.toFloat(),range.start.toFloat()..range.endInclusive.toFloat())
+        setProgress{latest(it.toDouble().coerceIn(range.start,range.endInclusive));true}
+    }.studioSliderGesture(inset){fractionUpdate(it)},verticalArrangement=Arrangement.Center){
         RefText(label,p,m,18)
         Spacer(Modifier.height(m.d(4)))
         RefText(format(now),p,m,18)
-        Canvas(Modifier.fillMaxWidth().height(m.d(31)).semantics{
-            contentDescription=label;stateDescription=format(now)
-            progressBarRangeInfo=ProgressBarRangeInfo(now.toFloat(),range.start.toFloat()..range.endInclusive.toFloat())
-            setProgress{latest(it.toDouble().coerceIn(range.start,range.endInclusive));true}
-        }.pointerInput(range.start,range.endInclusive){
-            awaitEachGesture{
-                val down=awaitFirstDown(requireUnconsumed=false)
-                fun update(x:Float){
-                    val fraction=((x-m.d(9).toPx())/(size.width-m.d(18).toPx()).coerceAtLeast(1f)).coerceIn(0f,1f)
-                    latest(valueAt(fraction.toDouble()))
-                }
-                update(down.position.x);down.consume()
-                do{val event=awaitPointerEvent();val change=event.changes.firstOrNull{it.id==down.id}?:break
-                    if(change.pressed){update(change.position.x);change.consume()}
-                }while(change.pressed)
-            }
-        }){
+        Canvas(Modifier.fillMaxWidth().height(m.d(31))){
             val r=m.d(10).toPx();val start=r;val end=maxOf(start,size.width-r)
             val fraction=fractionAt(now)
             val current=start+(end-start)*fraction.toFloat()

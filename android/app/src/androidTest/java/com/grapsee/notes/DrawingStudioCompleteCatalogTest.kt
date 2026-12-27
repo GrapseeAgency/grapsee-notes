@@ -2,6 +2,11 @@ package com.grapsee.notes
 
 import android.graphics.Bitmap
 import android.os.SystemClock
+import android.os.ParcelFileDescriptor
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.view.WindowInsets
+import android.view.accessibility.AccessibilityWindowInfo
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -43,7 +48,39 @@ class DrawingStudioCompleteCatalogTest {
         if(!n.isDisplayed())n.performScrollTo()
         n.assertIsDisplayed().performClick()
     }
-    private fun close() {if(exists("drawing-close-panel"))tap("drawing-close-panel")}
+    private fun keyboardVisible():Boolean {
+        val ui=InstrumentationRegistry.getInstrumentation().uiAutomation
+        val info=ui.serviceInfo
+        if(info.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS==0) {
+            info.flags=info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            ui.serviceInfo=info
+        }
+        var shown=false
+        screen.activityRule.scenario.onActivity{activity->
+            if(android.os.Build.VERSION.SDK_INT>=30)
+                shown=activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime())==true
+        }
+        return shown || ui.windows.any{w->
+            w.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD && w.root?.isVisibleToUser==true
+        }
+    }
+    private fun close() {
+        val id="drawing-close-panel"
+        if(!exists(id))return
+        // Header is intentionally outside the dialog's scrolling body. In the
+        // recorded timeline failures Gboard was actually shown at this point.
+        // Dismiss the real keyboard with system Back only if it is visible,
+        // then wait for the unchanged real close button and physically tap it.
+        if(!node(id).isDisplayed()){
+            if(keyboardVisible()){
+                val ui=InstrumentationRegistry.getInstrumentation().uiAutomation
+                ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand("input keyevent 4")).use{it.readBytes()}
+                screen.waitUntil(12000){exists(id)&&node(id).isDisplayed()}
+            }
+            node(id).assertIsDisplayed()
+        }
+        node(id).performTouchInput{click()}
+    }
     private fun open() {
         tap("home-draw");waitTag("drawing-canvas")
         screen.onNodeWithText("Untitled Drawing").assertExists()
@@ -124,6 +161,65 @@ class DrawingStudioCompleteCatalogTest {
         repeat(12){SystemClock.sleep(160);val next=one();if(last.diff(next,0)==0)return next;last=next}
         fail("Actual native canvas did not present stable output");return last
     }
+    private fun effectProgress():Float {
+        val tag="drawing-effect-amount"
+        val matcher=(hasTestTag(tag) or hasAnyAncestor(hasTestTag(tag))) and
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
+        val observed=screen.onAllNodes(matcher,useUnmergedTree=true).fetchSemanticsNodes()
+            .mapNotNull{it.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo)?.current}
+        assertTrue("Effect strength exposes actual native progress",observed.isNotEmpty())
+        assertTrue("Effect strength semantics must agree",observed.all{abs(it-observed.first())<.001f})
+        return observed.first()
+    }
+
+    /**
+     * The real brightness filter is +25 per interior RGB channel at 100%.
+     * Forty percent therefore means +10, below the generic >14 screenshot
+     * delta threshold. Test this exact intended signal, not an easier count
+     * of arbitrary small pixel changes. Measure independently from actual
+     * three known solid-color ink interiors and the untouched real paper.
+     */
+    private fun verifyPartialBrightness(blank:Pixels,original:Pixels,full:Pixels,partial:Pixels) {
+        for(frame in listOf(blank,full,partial)){
+            assertEquals(original.width,frame.width);assertEquals(original.height,frame.height)
+        }
+        val inks=intArrayOf(0xB35D45,0x4C9DAD,0x536724)
+        val samples=IntArray(inks.size);val good=IntArray(inks.size)
+        var paper=0;var badPaper=0;var wrongMaximum=0
+        fun channels(pixel:Int)=intArrayOf(pixel shr 16 and 255,pixel shr 8 and 255,pixel and 255)
+        for(y in original.height/12 until original.height-original.height/12)for(x in original.width/12 until original.width-original.width/12){
+            val at=y*original.width+x;val src=original.colors[at];val bg=blank.colors[at]
+            val a=channels(src);val b=channels(partial.colors[at]);val f=channels(full.colors[at])
+            val delta=IntArray(3){b[it]-a[it]}
+            // The maximum mathematical lift is 10. Allow one RGB level of
+            // compositor quantization, but reject a full-strength or wrong-mode edit.
+            if(delta.any{it < -1 || it>11})wrongMaximum++
+            if(src==bg){
+                paper++
+                if((0..2).any{abs(delta[it])>1 || abs(f[it]-a[it])>1})badPaper++
+                continue
+            }
+            for(i in inks.indices){
+                val known=channels(inks[i])
+                if((0..2).all{abs(a[it]-known[it])<=1}){
+                    samples[i]++
+                    if((0..2).all{abs(delta[it]-10)<=1 && abs((f[it]-a[it])-25)<=1 &&
+                              b[it] < f[it]})good[i]++
+                }
+            }
+        }
+        println("Native 40% brightness samples="+samples.contentToString()+" exact="+good.contentToString()+
+            " unrelated paper=$paper changed=$badPaper excessive delta=$wrongMaximum")
+        for(i in inks.indices){
+            assertTrue("Actual known solid ink interior $i must be present",samples[i]>50)
+            assertTrue("Actual partial +10 and full +25 per-channel brightness on ink $i: "+good[i]+"/"+samples[i],
+                good[i]*100>=samples[i]*98)
+        }
+        assertTrue("Substantial unrelated original paper is measured",paper>20_000)
+        assertEquals("Untouched paper must not acquire a brightness effect",0,badPaper)
+        assertEquals("A true 40% brightening must never produce full-strength or unrelated negative deltas",0,wrongMaximum)
+    }
+
     private fun assertChanged(label:String,before:Pixels,minimum:Int=30):Pixels {
         val result=pixels();assertTrue("$label must actually change rendered pixels",before.diff(result)>minimum);return result
     }
@@ -334,19 +430,33 @@ class DrawingStudioCompleteCatalogTest {
     }
     @Test fun allImageEffectsIncludingOfflineAutoToneChangeActualLayerAndReset() {
         open();tool("ink","ink.fine");canvas();slider("drawing-brush-size",.72f)
+        val blank=pixels()
         colour("#B35D45");gesture(.16f to .28f,.80f to .28f)
         colour("#4C9DAD");gesture(.16f to .48f,.80f to .48f)
         colour("#536724");gesture(.16f to .68f,.80f to .68f);count(3)
         val original=pixels()
+        var fullBrightness:Pixels?=null
         for(id in listOf("effect.grayscale","effect.sepia","effect.brightness","effect.contrast","effect.autoTone")) {
-            tool("effects",id);slider("drawing-effect-amount",.99f);tap("drawing-effect-apply");canvas();count(3)
-            assertChanged(id,original,10)
+            tool("effects",id);slider("drawing-effect-amount",.99f)
+            assertTrue("Full-strength filter selection is actual native input",effectProgress()>=.98f)
+            tap("drawing-effect-apply");canvas();count(3)
+            val applied=assertChanged(id,original,10)
+            if(id=="effect.brightness")fullBrightness=applied
             tool("effects","effect.reset");tap("drawing-effect-apply");canvas()
             assertTrue("Clear $id must restore original layer pixels",original.diff(pixels())<20)
         }
         tool("layers","layer.effect");tap("drawing-effect-choice-brightness")
-        slider("drawing-effect-amount",.40f);tap("drawing-effect-apply");canvas()
-        assertChanged("Layer effect with partial intensity",original,10)
+        slider("drawing-effect-amount",.40f)
+        assertEquals("Actual touch must select 40% effect strength",.40f,effectProgress(),.006f)
+        tap("drawing-effect-apply")
+        screen.onNodeWithText("Applied: brightness · 40%").assertExists()
+        canvas();count(3)
+        val partial=pixels()
+        verifyPartialBrightness(blank,original,requireNotNull(fullBrightness),partial)
+        // Generic >14 is deliberately not used for a 10-code-value effect:
+        // even a stale partial preview must fail this exact restoration gate.
+        tap("drawing-undo");count(3)
+        assertEquals("Undo restores every measured original RGB pixel",0,original.diff(pixels(),0))
     }
     @Test fun stylusPreferencesAndActualTwoFingerUndoDoNotCreateStrayArtwork() {
         open();tool("stylus","stylus.pressure");node("drawing-pressure").assertIsNotSelected();canvas()
