@@ -5,7 +5,8 @@ import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.IOException
-import javax.imageio.ImageIO
+import java.io.Closeable
+import org.w3c.dom.Node
 
 class DrawingRasterFormatsTest {
     @Test fun actualPsdPixelsAndStrictBounds(){
@@ -55,20 +56,45 @@ class DrawingRasterFormatsTest {
             return DrawingRgbaRaster(width,1,data)
         }
         val encoded=DrawingGifCodec.encode(listOf(DrawingGifFrame(frame(0xff0000),170),DrawingGifFrame(frame(0x0000ff),350)))
-        val reader=ImageIO.getImageReadersByFormatName("gif").next()
-        ImageIO.createImageInputStream(encoded.inputStream()).use{stream->
-            reader.input=stream
-            assertEquals(2,reader.getNumImages(true))
-            for((index,expected) in listOf(0xffff0000.toInt(),0xff0000ff.toInt()).withIndex()){
-                val image=reader.read(index)
-                assertEquals(width,image.width);assertEquals(expected,image.getRGB(0,0))
-                assertEquals(expected,image.getRGB(250,0));assertEquals(-1,image.getRGB(200,0))
-                val metadata=reader.getImageMetadata(index).getAsTree("javax_imageio_gif_image_1.0")
-                val control=(0 until metadata.childNodes.length).map{metadata.childNodes.item(it)}
-                    .single{it.nodeName=="GraphicControlExtension"}
-                assertEquals(if(index==0)"17" else "35",control.attributes.getNamedItem("delayTime").nodeValue)
+        // Android's Gradle Kotlin compiler only exposes the Android SDK
+        // compile classpath, which omits the host JDK java.desktop module.
+        // The test itself runs on the real host JDK. Resolve the public
+        // ImageIO API there, so the independent GIF decoder and every
+        // original pixel/duration assertion are still exercised.
+        val io=Class.forName("javax.imageio.ImageIO")
+        val readerClass=Class.forName("javax.imageio.ImageReader")
+        val imageClass=Class.forName("java.awt.image.BufferedImage")
+        val metadataClass=Class.forName("javax.imageio.metadata.IIOMetadata")
+        val integer=Int::class.javaPrimitiveType!!
+        val readers=io.getMethod("getImageReadersByFormatName",String::class.java)
+            .invoke(null,"gif") as Iterator<*>
+        val reader=requireNotNull(readers.next())
+        try{
+            val stream=io.getMethod("createImageInputStream",Any::class.java)
+                .invoke(null,encoded.inputStream()) as Closeable
+            stream.use{
+                readerClass.getMethod("setInput",Any::class.java).invoke(reader,it)
+                val frameCount=readerClass.getMethod("getNumImages",Boolean::class.javaPrimitiveType!!)
+                    .invoke(reader,true) as Int
+                assertEquals(2,frameCount)
+                val read=readerClass.getMethod("read",integer)
+                val rgb=imageClass.getMethod("getRGB",integer,integer)
+                for((index,expected) in listOf(0xffff0000.toInt(),0xff0000ff.toInt()).withIndex()){
+                    val image=read.invoke(reader,index)
+                    assertEquals(width,imageClass.getMethod("getWidth").invoke(image) as Int)
+                    assertEquals(expected,rgb.invoke(image,0,0) as Int)
+                    assertEquals(expected,rgb.invoke(image,250,0) as Int)
+                    assertEquals(-1,rgb.invoke(image,200,0) as Int)
+                    val metadata=readerClass.getMethod("getImageMetadata",integer).invoke(reader,index)
+                    val tree=metadataClass.getMethod("getAsTree",String::class.java)
+                        .invoke(metadata,"javax_imageio_gif_image_1.0") as Node
+                    val control=(0 until tree.childNodes.length).map{tree.childNodes.item(it)}
+                        .single{it.nodeName=="GraphicControlExtension"}
+                    assertEquals(if(index==0)"17" else "35",control.attributes.getNamedItem("delayTime").nodeValue)
+                }
             }
+        }finally{
+            readerClass.getMethod("dispose").invoke(reader)
         }
-        reader.dispose()
     }
 }

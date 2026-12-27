@@ -294,7 +294,7 @@ public enum DrawingDocumentCodec {
     public enum Failure:Error{case invalidDocument,tooLarge}
     public static func encode(_ doc:DrawingDocument)throws->Data{
         guard doc.isValid else{throw Failure.invalidDocument}
-        let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys,.withoutEscapingSlashes]
+        let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
         let data=try encoder.encode(doc)
         guard data.count<=maximumBytes else{throw Failure.tooLarge};return data
     }
