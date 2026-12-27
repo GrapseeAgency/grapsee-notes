@@ -741,6 +741,7 @@ jobs:
               status=0
               xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$UI_DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/NotesJourneyUITests/$method" -resultBundlePath "$RUNNER_TEMP/entry-$theme-$page.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
               xcrun xcresulttool export attachments --path "$RUNNER_TEMP/entry-$theme-$page.xcresult" --output-path "$folder" || entry_failed=1
+              python3 ../tools/prune-ios-auto-recordings.py "$folder" || entry_failed=1
               if [ "$status" -ne 0 ]; then entry_failed=1; fi
               printf '%s\n' "$status" > "$folder/status.txt"
             done
@@ -818,17 +819,20 @@ jobs:
             status=0
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$UI_DERIVED" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testHomeReferenceLayout -resultBundlePath "$RUNNER_TEMP/home-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/home-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/$theme/home" || entry_failed=1
+            python3 ../tools/prune-ios-auto-recordings.py "$RUNNER_TEMP/notes-ios-evidence/$theme/home" || entry_failed=1
             if [ "$status" -ne 0 ]; then entry_failed=1; fi
             xcrun simctl uninstall "$UDID" com.grapsee.notes || true
             status=0
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$UI_DERIVED" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testFoldersReferenceAndPersistence -resultBundlePath "$RUNNER_TEMP/notes-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/notes-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/$theme/folders" || entry_failed=1
+            python3 ../tools/prune-ios-auto-recordings.py "$RUNNER_TEMP/notes-ios-evidence/$theme/folders" || entry_failed=1
             if [ "$status" -ne 0 ]; then entry_failed=1; fi
             # The expanded journey starts without records left from the Folders test.
             xcrun simctl uninstall "$UDID" com.grapsee.notes || true
             status=0
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$UI_DERIVED" -parallel-testing-enabled NO -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSixExpandedReferenceRoutes -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSearchAndDirtyEditorReturn -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testDetailArchiveRestoreAndDelete -only-testing:GrapseeNotesUITests/NotesJourneyUITests/testSlashFormattingAndLiteralSyntax -resultBundlePath "$RUNNER_TEMP/expanded-$theme.xcresult" CODE_SIGNING_ALLOWED=NO || status=$?
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/expanded-$theme.xcresult" --output-path "$RUNNER_TEMP/notes-ios-evidence/$theme/expanded" || entry_failed=1
+            python3 ../tools/prune-ios-auto-recordings.py "$RUNNER_TEMP/notes-ios-evidence/$theme/expanded" || entry_failed=1
             xcrun simctl shutdown "$UDID"
             xcrun simctl delete "$UDID"
             trap - EXIT
@@ -846,6 +850,9 @@ jobs:
           (root/"expanded-capture-receipt.json").write_text(json.dumps(result,indent=2)+"\n")
           PY_IOS_RECEIPT
           test "$entry_failed" -eq 0
+      - name: Keep transferable iPhone evidence after a partial native run
+        if: always() && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens))
+        run: python3 tools/prune-ios-auto-recordings.py "$RUNNER_TEMP/notes-ios-evidence"
       - name: Export iPhone reference evidence
         if: always() && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-home-evidence]')) || (github.event_name == 'workflow_dispatch' && inputs.capture_home_screens))
         uses: actions/upload-artifact@v4

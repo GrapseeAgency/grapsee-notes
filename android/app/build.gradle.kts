@@ -63,5 +63,11 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
+    // AndroidX Test carries class-retained Error Prone annotations that the
+    // opt-in R8 instrumentation variant must actually resolve. This stays
+    // off the production and ordinary Debug instrumentation classpaths.
+    if (nativeReleaseEvidence) {
+        androidTestCompileOnly("com.google.errorprone:error_prone_annotations:2.18.0")
+    }
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

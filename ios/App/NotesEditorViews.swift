@@ -1092,6 +1092,10 @@ struct ReferenceNoteEditor: View {
     private enum PendingCommit:Equatable {case save,draft}
     @State private var pendingCommit:PendingCommit?
     @State private var stagedArtwork:Int?
+    @State private var coverCatalogPage=0
+    @State private var themeCatalogPage=0
+    @State private var templateCatalogPage=0
+    private static let catalogPageSize=4
     @State private var stagedCustomCover:NoteCoverImage?
     @State private var coverPickerRequested=false
     @State private var queuedSheet:Sheet?
@@ -1274,7 +1278,7 @@ struct ReferenceNoteEditor: View {
                         HStack{Spacer();saveDraftButton(u)}.padding(.horizontal,33*u).padding(.bottom,6*u).frame(maxWidth:560)
                     }
                     }
-                }.foregroundStyle(ink)
+                }.foregroundStyle(ink).accessibilityHidden(sheet != nil)
             }
         }
         .onChange(of:draft.body){_ in
@@ -1426,15 +1430,17 @@ struct ReferenceNoteEditor: View {
     }
     private func openArtwork(){
         stagedArtwork=draft.artworkIndex;stagedCustomCover=draft.customCover;coverError=""
+        coverCatalogPage=(draft.artworkIndex ?? 0)/Self.catalogPageSize
         onClearCustomCoverCandidate()
         showEditorSheet(.artwork)
     }
     private func openTheme(){
         stagedTheme=draft.themeIndex;stagedPaper=draft.paperColor;stagedPen=draft.penColor;themeError=""
+        themeCatalogPage=(draft.themeIndex ?? 0)/Self.catalogPageSize
         showEditorSheet(.themes)
     }
     private func openTemplates(){
-        stagedTemplate=nil;templateMessage="";confirmTemplate=false;templateExpanded=false
+        stagedTemplate=nil;templateMessage="";confirmTemplate=false;templateExpanded=false;templateCatalogPage=0
         showEditorSheet(.templates)
     }
     private var coverSelectionLabel:String{
@@ -1459,7 +1465,7 @@ struct ReferenceNoteEditor: View {
             }.frame(maxWidth:.infinity,minHeight:36).padding(.horizontal,5).padding(.vertical,2)
                 .background(RoundedRectangle(cornerRadius:12).fill(surface.opacity(0.84)))
                 .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(gold.opacity(selected ? 0.72:0.30),lineWidth:selected ? 1:0.7))
-                .frame(minHeight:44).contentShape(Rectangle())
+                .frame(minHeight:45).contentShape(Rectangle())
         }.buttonStyle(EditorPressStyle()).accessibilityIdentifier(id).accessibilityLabel(title)
             .accessibilityValue(status ?? "").accessibilityHint("Open "+title+" choices")
     }
@@ -2319,8 +2325,57 @@ struct ReferenceNoteEditor: View {
             Text(subtitle).font(.subheadline).foregroundStyle(tertiary).fixedSize(horizontal:false,vertical:true)
         }
     }
-    private var pickerColumns:[GridItem] {
-        Array(repeating:GridItem(.flexible(),spacing:12),count:dynamicType.isAccessibilitySize ? 1:2)
+    private func catalogSlice<Item>(_ items:[Item],page:Int)->[Item]{
+        let offset=max(0,page)*Self.catalogPageSize
+        return Array(items.dropFirst(offset).prefix(Self.catalogPageSize))
+    }
+    private func catalogGrid<Item:Identifiable,Tile:View>(_ items:[Item],@ViewBuilder tile:@escaping (Item)->Tile)->some View{
+        let columns=dynamicType.isAccessibilitySize ? 1:2
+        let rows=(items.count+columns-1)/columns
+        return VStack(spacing:12){
+            ForEach(0..<rows,id:\.self){row in
+                HStack(alignment:.top,spacing:12){
+                    ForEach(0..<columns,id:\.self){column in
+                        let index=row*columns+column
+                        if items.indices.contains(index){tile(items[index]).frame(maxWidth:.infinity).id(items[index].id)}
+                        else{Color.clear.frame(maxWidth:.infinity).accessibilityHidden(true)}
+                    }
+                }
+            }
+        }
+    }
+    private func catalogPager(_ prefix:String,total:Int,page:Binding<Int>)->some View{
+        let pages=max(1,(total+Self.catalogPageSize-1)/Self.catalogPageSize)
+        let current=max(0,min(page.wrappedValue,pages-1))
+        let start=total==0 ? 0:current*Self.catalogPageSize+1
+        let end=min(total,(current+1)*Self.catalogPageSize)
+        return HStack(spacing:8){
+            catalogArrow(next:false,enabled:current>0,id:prefix+"-previous"){
+                page.wrappedValue=max(0,current-1)
+            }
+            Spacer(minLength:2)
+            VStack(spacing:2){
+                Label("\(start)–\(end) of \(total)",systemImage:"square.grid.2x2")
+                    .font(.subheadline.weight(.semibold))
+                Text("Browse choices").font(.caption2).foregroundStyle(tertiary)
+            }.accessibilityElement(children:.combine).accessibilityIdentifier(prefix+"-page")
+                .accessibilityValue(String(current+1))
+            Spacer(minLength:2)
+            catalogArrow(next:true,enabled:current<pages-1,id:prefix+"-next"){
+                page.wrappedValue=min(pages-1,current+1)
+            }
+        }.frame(minHeight:45)
+    }
+    private func catalogArrow(next:Bool,enabled:Bool,id:String,action:@escaping()->Void)->some View{
+        Button(action:action){
+            Image(systemName:next ? "chevron.right":"chevron.left")
+                .font(.system(size:16,weight:.semibold))
+                .foregroundStyle(enabled ? gold:tertiary.opacity(0.45))
+                .frame(width:36,height:32).background(Capsule().fill(gold.opacity(enabled ? 0.16:0.05)))
+                .overlay(Capsule().strokeBorder(gold.opacity(enabled ? 0.50:0.15),lineWidth:0.8))
+                .frame(width:45,height:45).contentShape(Rectangle())
+        }.buttonStyle(EditorPressStyle()).disabled(!enabled)
+            .accessibilityLabel(next ? "Next choices":"Previous choices").accessibilityIdentifier(id)
     }
     private func selectedMark(_ selected:Bool)->some View {
         Image(systemName:selected ? "checkmark.circle.fill":"circle")
@@ -2366,6 +2421,8 @@ struct ReferenceNoteEditor: View {
             }
             if !coverError.isEmpty{Label(coverError,systemImage:"exclamationmark.circle").font(.footnote).foregroundStyle(tertiary)}
             selectedCoverPreview
+            catalogPager("editor-cover-catalog",total:noteCovers.count,page:$coverCatalogPage)
+            ScrollViewReader{reader in
             ScrollView {
                 VStack(alignment:.leading,spacing:12){
                     optionRow("photo.badge.plus","Import your own image","Choose an image from Files, then preview and apply.",id:"editor-custom-cover-import"){
@@ -2376,8 +2433,7 @@ struct ReferenceNoteEditor: View {
                             .padding(12).frame(minHeight:44).background(pickerBorder(stagedArtwork==nil && stagedCustomCover==nil))
                     }.buttonStyle(EditorPressStyle()).accessibilityIdentifier("editor-artwork-automatic").accessibilityAddTraits(stagedArtwork==nil && stagedCustomCover==nil ? .isSelected:[])
                     if noteCovers.isEmpty{Text("Cover collection unavailable.").font(.footnote).foregroundStyle(tertiary)}
-                    LazyVGrid(columns:pickerColumns,spacing:12) {
-                        ForEach(noteCovers,id:\.index){cover in
+                    catalogGrid(catalogSlice(noteCovers,page:coverCatalogPage)){cover in
                             Button {stagedArtwork=cover.index;stagedCustomCover=nil} label:{
                                 VStack(alignment:.leading,spacing:5) {
                                     Image(prefix+"expand_thumb_"+String(cover.index)).resizable().scaledToFill()
@@ -2387,9 +2443,10 @@ struct ReferenceNoteEditor: View {
                                 }.padding(8).frame(maxWidth:.infinity,alignment:.leading).background(pickerBorder(stagedArtwork==cover.index))
                             }.buttonStyle(EditorPressStyle()).accessibilityLabel(cover.title).accessibilityIdentifier("editor-artwork-"+String(cover.index))
                                 .accessibilityAddTraits(stagedArtwork==cover.index ? .isSelected:[])
-                        }
-                    }
+                    }.id("cover-catalog-grid")
                 }
+            }.accessibilityIdentifier("editor-cover-catalog-scroll")
+                .onChange(of:coverCatalogPage){_ in reader.scrollTo("cover-catalog-grid",anchor:.top)}
             }
         }.padding(20).foregroundStyle(ink).background(backdrop).presentationDetents([.large])
     }
@@ -2492,14 +2549,14 @@ struct ReferenceNoteEditor: View {
                     }.buttonStyle(EditorPressStyle()).accessibilityIdentifier("editor-theme-custom")
                         .accessibilityAddTraits(stagedThemeCustomized ? .isSelected:[])
                 }
+                catalogPager("editor-theme-catalog",total:noteThemes.count,page:$themeCatalogPage)
                 if noteThemes.isEmpty{Text("Theme collection unavailable.").font(.footnote).foregroundStyle(tertiary)}
                 ScrollView {
                     VStack(alignment:.leading,spacing:9){
                         Label("Customize your paper and pen",systemImage:"paintpalette").font(.system(.headline,design:.serif))
                         customColorControls
                     }.id("manual-theme-colors")
-                LazyVGrid(columns:pickerColumns,spacing:12){
-                    ForEach(noteThemes,id:\.index){theme in
+                catalogGrid(catalogSlice(noteThemes,page:themeCatalogPage)){theme in
                         Button{selectTheme(theme.index)}label: {
                             if let colors=NotesPersonalizationUI.colors(theme.index,dark:dark) {
                                 VStack(alignment:.leading,spacing:7){
@@ -2513,9 +2570,9 @@ struct ReferenceNoteEditor: View {
                             }
                         }.buttonStyle(EditorPressStyle()).accessibilityLabel(theme.title).accessibilityIdentifier("editor-theme-"+String(theme.index))
                             .accessibilityAddTraits(stagedTheme==theme.index ? .isSelected:[])
-                    }
-                }
-                }
+                }.id("theme-catalog-grid")
+                }.accessibilityIdentifier("editor-theme-catalog-scroll")
+                    .onChange(of:themeCatalogPage){_ in reader.scrollTo("theme-catalog-grid",anchor:.top)}
             }
         }.padding(20).foregroundStyle(ink).background(backdrop).presentationDetents([.large])
     }
@@ -2578,6 +2635,7 @@ struct ReferenceNoteEditor: View {
             selectedTemplatePreview
             if !templateMessage.isEmpty{Text(templateMessage).font(.footnote).foregroundStyle(tertiary)}
             if noteTemplates.isEmpty{Text("Template collection unavailable.").font(.footnote).foregroundStyle(tertiary)}
+            if !templateExpanded{catalogPager("editor-template-catalog",total:noteTemplates.count,page:$templateCatalogPage)}
             ScrollView {
                 if templateExpanded,let template=stagedTemplate{
                     VStack(alignment:.leading,spacing:10){
@@ -2588,8 +2646,7 @@ struct ReferenceNoteEditor: View {
                     }.padding(15).frame(maxWidth:.infinity,alignment:.leading)
                         .background(pickerBorder(false)).accessibilityIdentifier("editor-template-full-content")
                 }else{
-                LazyVGrid(columns:pickerColumns,spacing:12){
-                    ForEach(noteTemplates,id:\.id){template in
+                catalogGrid(catalogSlice(noteTemplates,page:templateCatalogPage)){template in
                         Button{stagedTemplate=template;templateExpanded=false}label:{
                             VStack(alignment:.leading,spacing:8){
                                 HStack{Image(systemName:templateIcon(template)).foregroundStyle(gold);Spacer();selectedMark(stagedTemplate?.id==template.id)}
@@ -2597,10 +2654,10 @@ struct ReferenceNoteEditor: View {
                                 Text(template.description).font(.caption).foregroundStyle(tertiary).lineLimit(3)
                             }.padding(12).frame(maxWidth:.infinity,minHeight:102,alignment:.leading).background(pickerBorder(stagedTemplate?.id==template.id))
                         }.buttonStyle(EditorPressStyle()).accessibilityLabel(template.title).accessibilityIdentifier("editor-template-"+template.id).accessibilityAddTraits(stagedTemplate?.id==template.id ? .isSelected:[])
-                    }
                 }
                 }
-            }.id(templateExpanded)
+            }.id(templateExpanded ? -1:templateCatalogPage)
+                .accessibilityIdentifier("editor-template-catalog-scroll")
         }.padding(20).foregroundStyle(ink).background(backdrop).presentationDetents([.large])
             .accessibilityHidden(confirmTemplate)
             .overlay {

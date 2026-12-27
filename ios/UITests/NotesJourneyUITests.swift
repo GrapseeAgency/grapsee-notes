@@ -26,31 +26,58 @@ final class NotesJourneyUITests: XCTestCase {
     }
 
     private func chooseArt(_ app:XCUIApplication,_ art:Int) {
-        tap(app,"editor-more");tapRow(app,"Note artwork")
-        let target=element(app,"editor-artwork-"+String(art))
-        // Actual full-height picker, and scroll its native visible viewport
-        // until the requested lazy tile is both mounted and reachable.
-        for _ in 0..<14{
-            if target.exists && target.isHittable{break}
-            let scrolls=app.scrollViews.allElementsBoundByIndex.filter{$0.isHittable && $0.frame.height>100}
-            guard let scroll=scrolls.max(by:{$0.frame.height<$1.frame.height}) else{break}
-            scroll.swipeUp()
-        }
-        XCTAssertTrue(target.waitForExistence(timeout:10));XCTAssertTrue(target.isHittable)
-        tap(app,"editor-artwork-"+String(art))
-        XCTAssertTrue(target.isSelected)
+        // Keep the actual keyboard-visible More route under regression.
+        tap(app,"editor-more");tap(app,"editor-cover-picker")
+        pickerChoice(app,"editor-artwork-"+String(art))
         tap(app,"editor-artwork-done")
     }
-    private func pickerChoice(_ app:XCUIApplication,_ id:String){
+    private func catalogLocation(_ id:String)->(prefix:String,index:Int)?{
+        if id.hasPrefix("editor-artwork-"),let index=Int(id.dropFirst("editor-artwork-".count)){
+            return ("editor-cover-catalog",index)
+        }
+        if id.hasPrefix("editor-theme-"),let index=Int(id.dropFirst("editor-theme-".count)){
+            return ("editor-theme-catalog",index)
+        }
+        if id.hasPrefix("editor-template-"){
+            let choices=["meeting-notes","daily-planner","weekly-review","project-plan","study-notes","reading-journal","research-brief","brainstorm","travel-plan","gratitude-journal","habit-checklist","grocery-list","packing-checklist","event-plan","interview-notes","budget-plan","recipe","workout-log","learning-roadmap","decision-record"]
+            if let index=choices.firstIndex(of:String(id.dropFirst("editor-template-".count))){return ("editor-template-catalog",index)}
+        }
+        return nil
+    }
+    private func revealCatalogChoice(_ app:XCUIApplication,_ id:String){
+        guard let location=catalogLocation(id) else{XCTFail("Unknown actual catalog choice "+id);return}
+        let page=element(app,location.prefix+"-page")
+        XCTAssertTrue(page.waitForExistence(timeout:10),"Visible catalog range missing: "+location.prefix)
+        let wanted=location.index/4+1
+        guard var current=Int(page.value as? String ?? "") else{XCTFail("Missing native catalog page value");return}
+        for _ in 0..<5 where current != wanted{
+            let direction=current<wanted ? 1:-1
+            tap(app,location.prefix+(direction>0 ? "-next":"-previous"))
+            let expected=current+direction
+            let receipt=XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@",String(expected)),object:page)
+            XCTAssertEqual(XCTWaiter.wait(for:[receipt],timeout:10),.completed,"Real catalog page did not advance")
+            current=expected
+        }
+        XCTAssertEqual(current,wanted)
         let target=element(app,id)
-        for _ in 0..<14{
+        let scroll=app.scrollViews.matching(identifier:location.prefix+"-scroll").firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout:10),"Missing exact chooser scroll "+location.prefix)
+        // All four bounded rows are real native controls. Move only inside
+        // this sheet's own viewport, using the actual target direction,
+        // never the largest arbitrary editor scroll or a full-screen flick.
+        for _ in 0..<8{
             if target.exists && target.isHittable{break}
-            let scrolls=app.scrollViews.allElementsBoundByIndex.filter{$0.isHittable && $0.frame.height>100}
-            guard let scroll=scrolls.max(by:{$0.frame.height<$1.frame.height}) else{break}
-            scroll.swipeUp()
+            let down=target.exists && !target.frame.isEmpty && target.frame.midY<scroll.frame.midY
+            let start=scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.23:0.77))
+            let end=scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.77:0.23))
+            start.press(forDuration:0.1,thenDragTo:end)
         }
         XCTAssertTrue(target.waitForExistence(timeout:10),"Missing "+id)
         XCTAssertTrue(target.isHittable,"Unreachable "+id)
+    }
+    private func pickerChoice(_ app:XCUIApplication,_ id:String){
+        revealCatalogChoice(app,id)
+        let target=element(app,id)
         target.tap()
         XCTAssertTrue(target.isSelected,"The real choice should show selected")
     }
@@ -1267,16 +1294,16 @@ final class NotesJourneyUITests: XCTestCase {
         assertStyle(app,"Opening lead","lead-word",selected:true)
         chooseArt(app,19)
         XCTAssertTrue(element(app,"editor-selected-cover").exists)
-        tap(app,"editor-more");tapRow(app,"Note theme")
+        tap(app,"editor-more");tap(app,"editor-theme-picker")
         pickerChoice(app,"editor-theme-19");tap(app,"editor-theme-done")
-        tap(app,"editor-more");tapRow(app,"Note theme")
+        tap(app,"editor-more");tap(app,"editor-theme-picker")
         tap(app,"editor-paper-swatch-e9f0df");tap(app,"editor-pen-swatch-31462f")
         XCTAssertTrue(element(app,"editor-paper-swatch-e9f0df").isSelected)
         XCTAssertTrue(element(app,"editor-pen-swatch-31462f").isSelected)
         capture(app,name:"notes-custom-paper-pen-preview")
         tap(app,"editor-theme-done")
         // Cancelling another selection cannot overwrite saved staged values.
-        tap(app,"editor-more");tapRow(app,"Note theme")
+        tap(app,"editor-more");tap(app,"editor-theme-picker")
         tap(app,"editor-paper-swatch-fbe9e7")
         tap(app,"editor-personalization-cancel")
         XCTAssertTrue(save.isEnabled);tap(app,"editor-save")
@@ -1293,16 +1320,14 @@ final class NotesJourneyUITests: XCTestCase {
         assertStyle(app,"Red 700","color-b91c1c",selected:true)
         restored.coordinate(withNormalizedOffset:CGVector(dx:0.36,dy:0.025)).doubleTap()
         assertStyle(app,"Blue 700","color-1d4ed8",selected:true)
-        tap(app,"editor-more");tapRow(app,"Note theme")
+        tap(app,"editor-more");tap(app,"editor-theme-picker")
         let paper=element(app,"editor-paper-swatch-e9f0df"),pen=element(app,"editor-pen-swatch-31462f")
         XCTAssertTrue(paper.waitForExistence(timeout:10));XCTAssertTrue(pen.exists)
         XCTAssertTrue(paper.isSelected,"Actual custom paper must persist")
         XCTAssertTrue(pen.isSelected,"Actual custom default pen must persist")
         XCTAssertFalse(element(app,"editor-paper-swatch-fbe9e7").isSelected,"Cancelled preview must not persist")
+        revealCatalogChoice(app,"editor-theme-19")
         let theme=element(app,"editor-theme-19")
-        for _ in 0..<14 where !(theme.exists && theme.isHittable){
-            if let scroll=app.scrollViews.allElementsBoundByIndex.filter({$0.isHittable && $0.frame.height>100}).max(by:{$0.frame.height<$1.frame.height}){scroll.swipeUp()}
-        }
         XCTAssertTrue(theme.exists);XCTAssertTrue(theme.isSelected,"Saved custom theme must reopen selected")
         tap(app,"editor-personalization-cancel")
         tap(app,"editor-cancel")
@@ -1313,7 +1338,7 @@ final class NotesJourneyUITests: XCTestCase {
         tap(app,"new-note")
         type(app,"note-title","Keep my writing")
         type(app,"note-body","This text must survive cancel.")
-        tap(app,"editor-more");tapRow(app,"Templates")
+        tap(app,"editor-more");tap(app,"editor-template-picker")
         pickerChoice(app,"editor-template-meeting-notes")
         tap(app,"editor-template-apply")
         XCTAssertTrue(app.staticTexts["Replace note content?"].waitForExistence(timeout:10))
@@ -1321,7 +1346,7 @@ final class NotesJourneyUITests: XCTestCase {
         tap(app,"editor-personalization-cancel")
         XCTAssertEqual(app.textFields["note-title"].value as? String,"Keep my writing")
         XCTAssertEqual(app.textViews["note-body"].value as? String,"This text must survive cancel.")
-        tap(app,"editor-more");tapRow(app,"Templates")
+        tap(app,"editor-more");tap(app,"editor-template-picker")
         pickerChoice(app,"editor-template-habit-checklist")
         tap(app,"editor-template-apply")
         XCTAssertTrue(app.staticTexts["Replace note content?"].waitForExistence(timeout:10))
@@ -1612,6 +1637,10 @@ final class NotesJourneyUITests: XCTestCase {
             verifyPreview("editor-preset-cover-preview","Artwork "+String(index+1))
         }
         capture(app,name:"notes-catalog-20th-cover-preview")
+        XCTAssertFalse(element(app,"editor-cover-catalog-next").isEnabled)
+        pickerChoice(app,"editor-artwork-0")
+        verifyPreview("editor-preset-cover-preview","Artwork 1")
+        XCTAssertFalse(element(app,"editor-cover-catalog-previous").isEnabled)
         tap(app,"editor-personalization-cancel")
         XCTAssertFalse(element(app,"editor-selected-cover").exists)
         XCTAssertEqual(body.value as? String,"Preserve before Apply")
@@ -1655,10 +1684,8 @@ final class NotesJourneyUITests: XCTestCase {
         XCTAssertTrue((app.textViews["note-body"].value as? String ?? "").hasPrefix("Agenda\nPurpose: "))
         tap(app,"editor-direct-theme")
         verifyPreview("editor-theme-preview","Theme 20")
+        revealCatalogChoice(app,"editor-theme-19")
         let storedTheme=element(app,"editor-theme-19")
-        for _ in 0..<14 where !(storedTheme.exists && storedTheme.isHittable){
-            if let scroll=app.scrollViews.allElementsBoundByIndex.filter({$0.isHittable && $0.frame.height>100}).max(by:{$0.frame.height<$1.frame.height}){scroll.swipeUp()}
-        }
         XCTAssertTrue(storedTheme.exists)
         XCTAssertTrue(storedTheme.isSelected,"Applied theme must reopen selected without a new tap")
         tap(app,"editor-personalization-cancel")
