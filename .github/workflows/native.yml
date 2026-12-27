@@ -23,7 +23,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: notes-native-${{ github.ref }}${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-android-evidence-only]') && '-android-evidence-only' || '' }}
+  group: notes-native-${{ github.ref }}${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-android-evidence-only]') && '-android-evidence-only' || '' }}${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-drawing-evidence]') && '-drawing-evidence' || '' }}
   cancel-in-progress: true
 jobs:
   android:
@@ -102,6 +102,7 @@ jobs:
         env:
           ALLOW_EVIDENCE_SDK_INSTALL: ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-android-emulator]')) || (github.event_name == 'workflow_dispatch' && inputs.allow_android_evidence_sdk_install) }}
           USE_RELEASE_EVIDENCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-native-release-evidence]') && contains(github.event.head_commit.message, '[notes-home-evidence]') }}
+          DRAWING_ONLY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-drawing-evidence]') }}
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -121,7 +122,7 @@ jobs:
           test -f "$NOTES_EVIDENCE_APP_APK" && test -f "$NOTES_EVIDENCE_TEST_APK"
           IMAGE="system-images;android-35;google_apis;x86_64"
           IMAGE_DIR="$ANDROID_HOME/system-images/android-35/google_apis/x86_64"
-          skip() { printf 'SKIPPED: %s; no Android native screenshots captured.\n' "$1" | tee "$EVIDENCE/skip.txt"; exit 0; }
+          skip() { printf 'SKIPPED: %s; no Android native screenshots captured.\n' "$1" | tee "$EVIDENCE/skip.txt"; if [ "$DRAWING_ONLY" = true ]; then exit 1; fi; exit 0; }
           printf 'run=%s attempt=%s sha=%s opt_in=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$ALLOW_EVIDENCE_SDK_INSTALL" > "$EVIDENCE/preflight.txt"
           if [ ! -c /dev/kvm ]; then skip "hosted runner has no /dev/kvm (software emulation deliberately not attempted)"; fi
           if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
@@ -305,6 +306,48 @@ jobs:
           adb shell wm size > "$EVIDENCE/viewport.txt"
           adb shell wm density >> "$EVIDENCE/viewport.txt"
           install_exact_apks
+          # Explicit drawing-only evidence is independent of the older long
+          # Notes route suite. Use the same actual emulator/build and no
+          # debug artifact publication unless separately requested.
+          if [ "$DRAWING_ONLY" = true ]; then
+            drawing_failed=0
+            for theme in light dark; do
+              night=no; [ "$theme" = dark ] && night=yes
+              for spec in \
+                'canvas|DrawingStudioJourneyTest#nativeCanvasDrawEraseUndoRedoLayersAndSaveReopen|1|native-blank-canvas native-layered-saved' \
+                'tools|DrawingStudioJourneyTest#nativeCompleteToolsLibraryCategoriesSearchAndRealBrushSelection|1|native-tools-library' \
+                'export|DrawingStudioJourneyTest#nativePngExportWritesDecodableArtworkThroughSystemPicker|1|native-png-export-confirmed' \
+                'media|DrawingStudioMediaTest|3|' \
+                'pixels|DrawingRasterNativeTest|4|'; do
+                IFS='|' read -r name method expected frames <<< "$spec"
+                folder="$EVIDENCE/drawing/$theme/$name"
+                mkdir -p "$folder"
+                if ! ensure_device || ! configure_viewport 934x1684 360 || ! configure_night "$night" ||
+                   ! timeout 20 adb shell pm clear com.grapsee.notes ||
+                   ! timeout 10 adb shell rm -rf /sdcard/Android/data/com.grapsee.notes/files/notes-evidence; then
+                  printf 'NOT RUN: fresh drawing evidence setup failed\n' > "$folder/test.log"
+                  printf '1\n' > "$folder/status.txt"; drawing_failed=1; continue
+                fi
+                timeout 10 adb logcat -c >/dev/null 2>&1 || true
+                status=0
+                timeout 300 adb shell am instrument -w -e class "com.grapsee.notes.$method" com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$folder/test.log" || status=$?
+                expected_text="OK ($expected tests)"; [ "$expected" = 1 ] && expected_text="OK (1 test)"
+                if [ "$status" -ne 0 ] || ! grep -F "$expected_text" "$folder/test.log"; then
+                  status=1
+                  diagnostic_window "$folder/failure"
+                  timeout 15 adb logcat -d -b crash > "$folder/crash-logcat.txt" 2>&1 || true
+                  timeout 20 adb logcat -d -t 3500 > "$folder/last-logcat.txt" 2>&1 || true
+                fi
+                for frame in $frames; do
+                  if ! timeout 20 adb pull "/sdcard/Android/data/com.grapsee.notes/files/notes-evidence/drawing-$frame.png" "$folder/drawing-$frame.png"; then status=1; fi
+                done
+                printf '%s\n' "$status" > "$folder/status.txt"
+                [ "$status" -eq 0 ] || drawing_failed=1
+              done
+            done
+            python3 tools/check-drawing-native-evidence.py android "$EVIDENCE/drawing" || drawing_failed=1
+            exit "$drawing_failed"
+          fi
           # Every actual reference route gets its own fresh notebook/test invocation.
           # Capture both themes independently before mutation tests can fail.
           run_entry_route() {
@@ -703,6 +746,8 @@ jobs:
         timeout-minutes: 58
         working-directory: ios
         shell: bash
+        env:
+          DRAWING_ONLY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-drawing-evidence]') }}
         run: |
           set -euo pipefail
           DEVICE_TYPE="$(xcrun simctl list devicetypes --json | python3 -c 'import json,sys; a=json.load(sys.stdin)["devicetypes"]; print(next(x["identifier"] for x in reversed(a) if x["name"].startswith("iPhone 16") or x["name"].startswith("iPhone 15")))')"
@@ -710,6 +755,46 @@ jobs:
           entry_failed=0
           UI_DERIVED="$RUNNER_TEMP/notes-ui-derived"
           ui_built=false
+          # A distinct opt-in run tests exactly the two new drawing routes
+          # through the normal Home entry without the older long route suite.
+          if [ "$DRAWING_ONLY" = true ]; then
+            DRAWING="$RUNNER_TEMP/notes-ios-evidence/drawing"
+            mkdir -p "$DRAWING"
+            drawing_failed=0
+            for theme in light dark; do
+              UDID="$(xcrun simctl create "Notes Drawing $theme" "$DEVICE_TYPE" "$RUNTIME")"
+              trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
+              xcrun simctl boot "$UDID"
+              xcrun simctl bootstatus "$UDID" -b
+              xcrun simctl ui "$UDID" appearance "$theme"
+              if [ "$ui_built" = false ]; then
+                xcodebuild build-for-testing -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$UI_DERIVED" CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$DRAWING/build-for-testing.log"
+                ui_built=true
+              fi
+              for spec in \
+                'canvas:testNativeCanvasDrawUndoRedoEraserLayerAndPersistedReopen' \
+                'tools:testNativeToolsLibraryRealTwentyOneCategoriesAndBrush' \
+                'export:testNativePNGExportPresentsRealFilesAndSaves'; do
+                name="${spec%%:*}"; method="${spec#*:}"
+                folder="$DRAWING/$theme/$name"
+                mkdir -p "$folder"
+                xcrun simctl uninstall "$UDID" com.grapsee.notes || true
+                result="$RUNNER_TEMP/drawing-$theme-$name.xcresult"
+                status=0
+                xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$UI_DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/DrawingStudioUITests/$method" -resultBundlePath "$result" CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$folder/test.log" || status=$?
+                grep -E "Test Case.*$method.*passed" "$folder/test.log" >/dev/null || status=1
+                xcrun xcresulttool export attachments --path "$result" --output-path "$folder" || status=1
+                python3 ../tools/prune-ios-auto-recordings.py "$folder" || status=1
+                printf '%s\n' "$status" > "$folder/status.txt"
+                [ "$status" -eq 0 ] || drawing_failed=1
+              done
+              xcrun simctl shutdown "$UDID"
+              xcrun simctl delete "$UDID"
+              trap - EXIT
+            done
+            python3 ../tools/check-drawing-native-evidence.py ios "$DRAWING" || drawing_failed=1
+            exit "$drawing_failed"
+          fi
           # Both themes' newly requested Save/personalization flows run first.
           # Older comprehensive routes cannot consume the whole wrapper before
           # the new dark-mode flows start; no missing test becomes a pass.

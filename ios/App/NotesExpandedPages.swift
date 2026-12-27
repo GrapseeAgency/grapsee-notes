@@ -1054,7 +1054,16 @@ struct ExpandedNotesPage: View {
                     section("Attachments ("+String(note.attachments.count)+")","paperclip",u,trailing:"Add") {onPickAttachment(note.id)}
                     LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible()),GridItem(.flexible())],spacing:13*u) {
                     ForEach(note.attachments) { attachment in
-                        Button {onViewAttachment(attachment)} label:{ VStack(alignment:.leading,spacing:9*u){symbol(attachment.name.lowercased().hasSuffix(".pdf") ? "doc.richtext" : attachment.name.lowercased().hasSuffix(".csv") ? "tablecells" : "doc.text",u,38).foregroundColor(gold);text(attachment.name,21,u).lineLimit(2);text(ByteCountFormatter.string(fromByteCount:Int64(attachment.byteCount),countStyle:.file),19,u).foregroundColor(muted)}.frame(maxWidth:.infinity,alignment:.leading).padding(13*u).background(plate(15*u))}.buttonStyle(.plain).contextMenu { Button("Remove attachment",role:.destructive){pendingAttachment=attachment;pendingAttachmentNote=note.id;showAttachmentDelete=true}.accessibilityIdentifier("attachment-remove-"+attachment.id) }
+                        let drawing=isDrawingNoteAttachment(attachment)
+                        Button {onViewAttachment(attachment)} label:{
+                            VStack(alignment:.leading,spacing:9*u){
+                                symbol(drawing ? "paintbrush.pointed" : attachment.name.lowercased().hasSuffix(".pdf") ? "doc.richtext" : attachment.name.lowercased().hasSuffix(".csv") ? "tablecells" : "doc.text",u,38).foregroundColor(gold)
+                                text(attachment.name,21,u).lineLimit(2)
+                                if drawing{text("Editable drawing",19,u).foregroundColor(muted)}
+                                text(ByteCountFormatter.string(fromByteCount:Int64(attachment.byteCount),countStyle:.file),19,u).foregroundColor(muted)
+                            }.frame(maxWidth:.infinity,alignment:.leading).padding(13*u).background(plate(15*u))
+                        }.buttonStyle(.plain).accessibilityIdentifier(drawing ? "detail-drawing-"+attachment.id : "detail-attachment-"+attachment.id)
+                            .contextMenu { Button("Remove attachment",role:.destructive){pendingAttachment=attachment;pendingAttachmentNote=note.id;showAttachmentDelete=true}.accessibilityIdentifier("attachment-remove-"+attachment.id) }
                     }
                 }
                     if note.attachments.isEmpty {text("No attachments",23,u).foregroundColor(muted)}

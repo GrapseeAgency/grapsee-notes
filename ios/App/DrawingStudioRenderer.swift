@@ -1,0 +1,950 @@
+import SwiftUI
+import UIKit
+import CoreImage
+import ImageIO
+import UniformTypeIdentifiers
+
+// A single Core Graphics renderer supplies the on-screen artwork and the actual
+// PNG/GIF exports. Guides, onion skins, selection outlines, and viewport chrome
+// are presentation aids; they are deliberately excluded from exported artwork.
+enum DrawingStudioRenderer {
+    enum RenderError: LocalizedError {
+        case invalidCanvas, missingFrame, encodingFailed, animationTooLarge
+        var errorDescription: String? {
+            switch self {
+            case .invalidCanvas: return "The drawing dimensions are unsupported."
+            case .missingFrame: return "The drawing frame no longer exists."
+            case .encodingFailed: return "Grapsee could not encode the drawing."
+            case .animationTooLarge: return "GIF export is limited to 2048 pixels per side and 24 million total frame pixels. Reduce the canvas size or the number of frames, then try again."
+            }
+        }
+    }
+
+    static func pngData(document: DrawingDocument, frameID: String? = nil, transparent: Bool = false) throws -> Data {
+        guard let frame = document.frames.first(where: { $0.id == (frameID ?? document.activeFrameId) }) else {
+            throw RenderError.missingFrame
+        }
+        let image = try raster(document: document, frame: frame, transparent: transparent)
+        guard let data = image.pngData() else { throw RenderError.encodingFailed }
+        return data
+    }
+
+    // PSD's RGB(A) composite uses straight alpha. Core Graphics renders
+    // premultiplied RGBA; undo premultiplication explicitly before encoding.
+    static func psdData(document:DrawingDocument) throws -> Data {
+        guard let frame=document.frames.first(where:{$0.id==document.activeFrameId}) else{throw RenderError.missingFrame}
+        let image=try raster(document:document,frame:frame,transparent:false)
+        guard let cg=image.cgImage else{throw RenderError.encodingFailed}
+        let w=cg.width,h=cg.height
+        guard (1...4096).contains(w),(1...4096).contains(h),w*h<=16*1024*1024 else{throw RenderError.invalidCanvas}
+        var bytes=[UInt8](repeating:0,count:w*h*4)
+        let success=bytes.withUnsafeMutableBytes{raw -> Bool in
+            guard let ptr=raw.baseAddress,
+                  let ctx=CGContext(data:ptr,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
+                      space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue|CGBitmapInfo.byteOrder32Big.rawValue) else{return false}
+            ctx.draw(cg,in:CGRect(x:0,y:0,width:CGFloat(w),height:CGFloat(h)));return true
+        }
+        guard success else{throw RenderError.encodingFailed}
+        for i in stride(from:0,to:bytes.count,by:4) {
+            let a=Int(bytes[i+3])
+            if a==0 {bytes[i]=0;bytes[i+1]=0;bytes[i+2]=0}
+            else if a<255 {for channel in 0..<3{bytes[i+channel]=UInt8(min(255,(Int(bytes[i+channel])*255+a/2)/a))}}
+        }
+        return try DrawingPsdCodec.encode(DrawingRgbaRaster(width:w,height:h,rgba:Data(bytes)))
+    }
+
+    static func pngData(raster:DrawingRgbaRaster) throws -> Data {
+        guard raster.isValid,let provider=CGDataProvider(data:raster.rgba as CFData),
+              let cg=CGImage(width:raster.width,height:raster.height,bitsPerComponent:8,bitsPerPixel:32,
+                  bytesPerRow:raster.width*4,space:CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.last.rawValue|CGBitmapInfo.byteOrder32Big.rawValue),
+                  provider:provider,decode:nil,shouldInterpolate:true,intent:.defaultIntent),
+              let bytes=UIImage(cgImage:cg).pngData() else{throw RenderError.encodingFailed}
+        // The editable project's validated import budget is 2 MiB. Do not
+        // silently resize or flatten away colour/transparency to pass it.
+        guard bytes.count<=2*1024*1024 else{throw DrawingRasterFormatError.tooLarge}
+        return bytes
+    }
+
+    static func sampleColor(document:DrawingDocument,point:DrawingPoint) -> String? {
+        guard let image = try? raster(document:document,frame:document.activeFrame,transparent:false),
+              let cg = image.cgImage, cg.width>0, cg.height>0 else{return nil}
+        let x=min(cg.width-1,max(0,Int(point.x*Double(cg.width))))
+        let y=min(cg.height-1,max(0,Int(point.y*Double(cg.height))))
+        guard let pixel=cg.cropping(to:CGRect(x:CGFloat(x),y:CGFloat(y),width:1,height:1)) else{return nil}
+        var bytes=[UInt8](repeating:0,count:4)
+        let succeeded=bytes.withUnsafeMutableBytes { raw -> Bool in
+            guard let pointer=raw.baseAddress,
+                  let ctx=CGContext(data:pointer,width:1,height:1,bitsPerComponent:8,bytesPerRow:4,
+                      space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue|CGBitmapInfo.byteOrder32Big.rawValue) else{return false}
+            ctx.draw(pixel,in:CGRect(x:0,y:0,width:1,height:1));return true
+        }
+        return succeeded ? String(format:"#%02X%02X%02X",Int(bytes[0]),Int(bytes[1]),Int(bytes[2])):nil
+    }
+
+    static func gifData(document: DrawingDocument) throws -> Data {
+        guard !document.frames.isEmpty else { throw RenderError.missingFrame }
+        // Match Android's explicit export work budget. No unannounced
+        // downsampling of the user's animation or hidden resize.
+        guard (1...2048).contains(document.width),(1...2048).contains(document.height),
+              Int64(document.width)*Int64(document.height)*Int64(document.frames.count)<=24_000_000 else {
+            throw RenderError.animationTooLarge
+        }
+        let bytes = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            bytes as CFMutableData, UTType.gif.identifier as CFString, document.frames.count, nil
+        ) else { throw RenderError.encodingFailed }
+        let properties = [kCGImagePropertyGIFDictionary:
+            [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary
+        CGImageDestinationSetProperties(destination, properties)
+        for frame in document.frames {
+            try autoreleasepool {
+                let image = try raster(document: document, frame: frame, transparent: false)
+                guard let cg = image.cgImage else { throw RenderError.encodingFailed }
+                let seconds = max(0.02, Double(frame.durationMs) / 1000)
+                let frameProperties = [kCGImagePropertyGIFDictionary:
+                    [kCGImagePropertyGIFDelayTime: seconds, kCGImagePropertyGIFUnclampedDelayTime: seconds]] as CFDictionary
+                CGImageDestinationAddImage(destination, cg, frameProperties)
+            }
+        }
+        guard CGImageDestinationFinalize(destination) else { throw RenderError.encodingFailed }
+        return bytes as Data
+    }
+
+    static func size(_ document: DrawingDocument) -> CGSize {
+        CGSize(width: CGFloat(document.width), height: CGFloat(document.height))
+    }
+
+    private static func raster(document: DrawingDocument, frame: DrawingFrame, transparent: Bool) throws -> UIImage {
+        let s = size(document)
+        guard s.width >= 1, s.height >= 1, s.width <= 8192, s.height <= 8192,
+              s.width * s.height <= 32_000_000 else { throw RenderError.invalidCanvas }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1; format.opaque = !transparent
+        return UIGraphicsImageRenderer(size: s, format: format).image { renderer in
+            renderFrame(renderer.cgContext, document: document, frame: frame, transparent: transparent)
+        }
+    }
+
+    static func renderFrame(
+        _ ctx: CGContext, document: DrawingDocument, frame: DrawingFrame,
+        transparent: Bool = false, preview: DrawingObject? = nil, onion: Bool = false,
+        cache: ((DrawingLayer) -> UIImage?)? = nil
+    ) {
+        let s = size(document)
+        let full = CGRect(origin: .zero, size: s)
+        ctx.saveGState()
+        ctx.clip(to: full)
+        if !transparent { paper(ctx, document: document, bounds: full) }
+
+        if onion, document.onionSkin,
+           let index = document.frames.firstIndex(where: { $0.id == frame.id }), index > 0 {
+            ctx.saveGState()
+            ctx.setAlpha(0.24)
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            renderFrame(ctx, document: document, frame: document.frames[index - 1], transparent: true)
+            ctx.endTransparencyLayer()
+            ctx.restoreGState()
+        }
+        for layer in frame.layers where layer.visible && layer.opacity > 0 {
+            ctx.saveGState()
+            // A layer is an isolated transparency group. Erasing affects only
+            // its transparent pixels, never the paper or another layer.
+            if let first=layer.mask.first,layer.mask.count>=3 {
+                let path=CGMutablePath()
+                path.move(to:canvasPoint(first,size:s))
+                for p in layer.mask.dropFirst(){path.addLine(to:canvasPoint(p,size:s))}
+                path.closeSubpath();ctx.addPath(path);ctx.clip()
+            }
+            ctx.setBlendMode(layerBlend(layer.blendMode))
+            ctx.setAlpha(CGFloat(clamp(layer.opacity, 0, 1)))
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            if let image = cache?(layer) {
+                inContext(ctx) { image.draw(in: full) }
+            } else {
+                for object in layer.objects { draw(object, context: ctx, size: s) }
+            }
+            if layer.id == document.activeLayerId, let preview = preview {
+                draw(preview, context: ctx, size: s)
+            }
+            ctx.endTransparencyLayer()
+            ctx.restoreGState()
+        }
+        ctx.restoreGState()
+    }
+
+    static func layerImage(_ layer: DrawingLayer, size s: CGSize) -> UIImage? {
+        guard s.width > 0, s.height > 0 else { return nil }
+        // Viewport-only cache is limited in size. Exports never use this cache;
+        // their pixels come from the full-resolution model.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = min(1, 1600 / max(s.width, s.height))
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: s, format: format).image { renderer in
+            for object in layer.objects { draw(object, context: renderer.cgContext, size: s) }
+        }
+    }
+
+    private static func layerBlend(_ value: String) -> CGBlendMode {
+        switch value.lowercased() {
+        case "multiply": return .multiply
+        case "screen": return .screen
+        case "overlay": return .overlay
+        case "darken": return .darken
+        case "lighten": return .lighten
+        default: return .normal
+        }
+    }
+
+    private static func clamp(_ value: Double, _ low: Double, _ high: Double) -> Double {
+        value.isFinite ? min(max(value, low), high) : low
+    }
+
+    private static func rgb(_ hex: String, effect: String = "none") -> UIColor {
+        let raw = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        let number = UInt32(raw, radix: 16) ?? 0x181B19
+        var r = Double((number >> 16) & 255) / 255
+        var g = Double((number >> 8) & 255) / 255
+        var b = Double(number & 255) / 255
+        switch effect {
+        case "grayscale":
+            let l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            r = l; g = l; b = l
+        case "sepia":
+            let nr = 0.393*r + 0.769*g + 0.189*b
+            let ng = 0.349*r + 0.686*g + 0.168*b
+            let nb = 0.272*r + 0.534*g + 0.131*b
+            r = min(1,nr); g = min(1,ng); b = min(1,nb)
+        case "brightness":
+            r = min(1,r+0.15); g = min(1,g+0.15); b = min(1,b+0.15)
+        default: break
+        }
+        return UIColor(red: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: 1)
+    }
+
+    private static func inContext(_ ctx: CGContext, _ body: () -> Void) {
+        UIGraphicsPushContext(ctx)
+        defer { UIGraphicsPopContext() }
+        body()
+    }
+
+    // Repeating deterministic fine fibre; a paper material, not a fake drawing.
+    private static let paperTile: UIImage = {
+        let side = 96
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = false
+        return UIGraphicsImageRenderer(size: CGSize(width: CGFloat(side), height: CGFloat(side)), format: format).image { renderer in
+            let c = renderer.cgContext
+            var seed: UInt64 = 0x315A3C79
+            func random() -> Double {
+                seed = seed &* 6364136223846793005 &+ 1
+                return Double((seed >> 33) & 0xffff) / 65535
+            }
+            for _ in 0..<3300 {
+                let x = CGFloat(random()) * CGFloat(side), y = CGFloat(random()) * CGFloat(side)
+                let bright = random() > 0.52
+                c.setStrokeColor((bright ? UIColor.white : UIColor.black).withAlphaComponent(0.022 + CGFloat(random()) * 0.025).cgColor)
+                c.setLineWidth(0.5 + CGFloat(random()) * 0.4)
+                c.move(to: CGPoint(x: x, y: y)); c.addLine(to: CGPoint(x: x+0.8, y: y-0.5))
+                c.strokePath()
+            }
+        }
+    }()
+
+    private static let referencePaper = UIImage(named:"drawing_canvas_paper")
+    private static func paperMaterial(_ document:DrawingDocument)->UIImage {
+        // This asset is cropped only from the supplied blank-paper surface.
+        // Never apply its dark colour to a user's chosen custom paper.
+        if document.background.uppercased()=="#181B19",let referencePaper=referencePaper{return referencePaper}
+        return paperTile
+    }
+    private static func paper(_ ctx: CGContext, document: DrawingDocument, bounds: CGRect) {
+        ctx.setFillColor(rgb(document.background).cgColor); ctx.fill(bounds)
+        guard document.paperTexture else { return }
+        inContext(ctx) { paperMaterial(document).drawAsPattern(in: bounds) }
+    }
+
+    static func canvasPoint(_ p: DrawingPoint, size: CGSize) -> CGPoint {
+        CGPoint(x: CGFloat(p.x) * size.width, y: CGFloat(p.y) * size.height)
+    }
+
+    private static func objectRect(_ object: DrawingObject, size: CGSize) -> CGRect {
+        let pts = object.points.map { canvasPoint($0, size: size) }
+        guard let first = pts.first else { return .zero }
+        if pts.count == 1 {
+            return CGRect(x:first.x, y:first.y, width:CGFloat(max(1,object.size)), height:CGFloat(max(1,object.size)))
+        }
+        let last = pts[pts.count - 1]
+        return CGRect(x: min(first.x,last.x), y: min(first.y,last.y),
+                      width: max(1,abs(first.x-last.x)), height: max(1,abs(first.y-last.y)))
+    }
+
+    private static func shapePath(_ shape: String, pts: [CGPoint], bounds r: CGRect) -> CGPath {
+        let path = CGMutablePath()
+        let middle = CGPoint(x:r.midX,y:r.midY)
+        switch shape {
+        case "canvas": path.addRect(r)
+        case "ellipse", "circle": path.addEllipse(in:r)
+        case "line", "arrow":
+            guard let first = pts.first, let last = pts.last else { return path }
+            path.move(to:first); path.addLine(to:last)
+            if shape == "arrow" {
+                let angle = atan2(last.y-first.y,last.x-first.x)
+                let length = min(40,max(10,hypot(last.x-first.x,last.y-first.y)*0.18))
+                for delta in [CGFloat.pi/6, -CGFloat.pi/6] {
+                    let tip = CGPoint(x:last.x-length*cos(angle+delta), y:last.y-length*sin(angle+delta))
+                    path.move(to:last); path.addLine(to:tip)
+                }
+            }
+        case "triangle", "polygon":
+            let n = shape == "triangle" ? 3 : 6
+            for i in 0..<n {
+                let angle = -CGFloat.pi/2 + 2*CGFloat.pi*CGFloat(i)/CGFloat(n)
+                let p = CGPoint(x:middle.x + r.width/2*cos(angle), y:middle.y + r.height/2*sin(angle))
+                if i == 0 { path.move(to:p) } else { path.addLine(to:p) }
+            }
+            path.closeSubpath()
+        default: path.addRect(r)
+        }
+        return path
+    }
+
+    private static func draw(_ object: DrawingObject, context ctx: CGContext, size s: CGSize) {
+        let pts = object.points.map { canvasPoint($0,size:s) }
+        let opacity = CGFloat(clamp(object.opacity,0,1))
+        let color = rgb(object.color,effect:object.effect)
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.setLineCap(.round); ctx.setLineJoin(.round)
+        ctx.setLineWidth(CGFloat(max(0.5,object.size)))
+        ctx.setStrokeColor(color.cgColor); ctx.setFillColor(color.cgColor)
+
+        switch object.kind {
+        case "shape", "fill":
+            let rect = object.shape == "canvas" ? CGRect(origin:.zero,size:s) : objectRect(object,size:s)
+            guard rect.width > 0, rect.height > 0 else { return }
+            let path = shapePath(object.shape,pts:pts,bounds:rect)
+            transformed(ctx,object:object,rect:rect)
+            ctx.setAlpha(opacity); ctx.addPath(path)
+            if object.kind == "fill" { ctx.fillPath() } else { ctx.strokePath() }
+        case "gradient":
+            guard let start = pts.first, let finish = pts.last, start != finish,
+                  let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                     colors: [color.cgColor,rgb(object.secondaryColor,effect:object.effect).cgColor] as CFArray,
+                     locations: [0,1]) else { return }
+            ctx.setAlpha(opacity)
+            ctx.drawLinearGradient(gradient,start:start,end:finish,
+                                   options:[.drawsBeforeStartLocation,.drawsAfterEndLocation])
+        case "text":
+            guard let anchor = pts.first, !object.text.isEmpty else { return }
+            let fontSize = CGFloat(max(1,object.size))
+            let font: UIFont
+            switch object.fontStyle {
+            case "serif", "curve": font = UIFont(name:"Georgia",size:fontSize) ?? UIFont.systemFont(ofSize:fontSize)
+            case "bold": font = UIFont.boldSystemFont(ofSize:fontSize)
+            case "italic": font = UIFont.italicSystemFont(ofSize:fontSize)
+            default: font = UIFont.systemFont(ofSize:fontSize)
+            }
+            let rect: CGRect
+            if pts.count > 1 { rect = objectRect(object,size:s) }
+            else { rect = CGRect(x:anchor.x,y:anchor.y,width:max(1,s.width-anchor.x),height:max(fontSize*1.4,s.height-anchor.y)) }
+            let pivot=pts.count>1 ? rect:CGRect(origin:anchor,size:.zero)
+            transformed(ctx, object:object, rect:pivot)
+            ctx.setAlpha(opacity)
+            inContext(ctx) {
+                let attributes:[NSAttributedString.Key:Any]=[.font:font,.foregroundColor:color]
+                if object.fontStyle=="curve" {
+                    // Editable text follows a real upward arc, with each
+                    // glyph tangentially oriented along its measured advance.
+                    let glyphs=object.text.prefix(240).map{String($0) as NSString}
+                    let widths=glyphs.map{$0.size(withAttributes:attributes).width}
+                    let total=widths.reduce(0,+),radius=max(fontSize*2,total/CGFloat.pi)
+                    var advance:CGFloat=0
+                    for (index,glyph) in glyphs.enumerated() {
+                        let half=widths[index]/2
+                        let angle=(advance+half-total/2)/radius
+                        ctx.saveGState()
+                        ctx.translateBy(x:anchor.x+total/2+sin(angle)*radius,y:anchor.y+radius*(1-cos(angle)))
+                        ctx.rotate(by:angle)
+                        glyph.draw(at:CGPoint(x:-half,y:0),withAttributes:attributes)
+                        ctx.restoreGState();advance+=widths[index]
+                    }
+                } else {
+                    (object.text as NSString).draw(in:rect,withAttributes:attributes)
+                }
+            }
+        case "image":
+            guard let raw = object.imageBase64,
+                  let image = imageFor(raw:raw,id:object.id,effect:object.effect) else { return }
+            let rect = objectRect(object,size:s)
+            transformed(ctx,object:object,rect:rect)
+            ctx.setAlpha(opacity)
+            inContext(ctx) { image.draw(in:rect) }
+        case "stamp":
+            if let first=pts.first {
+                let stampBounds=pts.dropFirst().reduce(CGRect(origin:first,size:.zero)){r,p in r.union(CGRect(origin:p,size:.zero))}
+                transformed(ctx,object:object,rect:stampBounds)
+            }
+            for point in pts {
+                ctx.saveGState()
+                ctx.translateBy(x:point.x,y:point.y)
+                let extent = CGFloat(max(1,object.size))
+                ctx.scaleBy(x:extent,y:extent)
+                ctx.setAlpha(opacity)
+                stamp(ctx,shape:object.shape,color:color)
+                ctx.restoreGState()
+            }
+        case "stroke","path","erase","blend":
+            marks(ctx,object:object,pts:pts,color:color,opacity:opacity)
+        default: break
+        }
+    }
+
+    private static func transformed(_ ctx: CGContext, object: DrawingObject, rect: CGRect) {
+        ctx.translateBy(x:rect.midX,y:rect.midY)
+        ctx.rotate(by:CGFloat(object.rotation) * .pi / 180)
+        ctx.scaleBy(x:CGFloat(object.scaleX),y:CGFloat(object.scaleY))
+        ctx.concatenate(CGAffineTransform(a:1,b:CGFloat(object.skewY),c:CGFloat(object.skewX),d:1,tx:0,ty:0))
+        ctx.translateBy(x:-rect.midX,y:-rect.midY)
+    }
+
+    private static let imageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString,UIImage>(); cache.totalCostLimit = 32*1024*1024
+        return cache
+    }()
+    private static let imageContext = CIContext(options:[.cacheIntermediates:false])
+    private static func imageFor(raw:String,id:String,effect:String) -> UIImage? {
+        let key = "\(id):\(raw.hashValue):\(effect)" as NSString
+        if let cached = imageCache.object(forKey:key) { return cached }
+        guard let bytes = Data(base64Encoded:raw), let source = UIImage(data:bytes) else { return nil }
+        let name: String?
+        switch effect {
+        case "grayscale": name = "CIPhotoEffectMono"
+        case "sepia": name = "CISepiaTone"
+        case "brightness": name = "CIColorControls"
+        default: name = nil
+        }
+        var selected = source
+        if let name = name, let image = CIImage(image:source), let filter=CIFilter(name:name) {
+            filter.setValue(image,forKey:kCIInputImageKey)
+            if effect == "sepia" { filter.setValue(0.9,forKey:kCIInputIntensityKey) }
+            if effect == "brightness" { filter.setValue(0.15,forKey:kCIInputBrightnessKey) }
+            if let output = filter.outputImage, let result=imageContext.createCGImage(output,from:image.extent) { selected=UIImage(cgImage:result) }
+        }
+        let cost = selected.cgImage.map { $0.bytesPerRow * $0.height } ?? bytes.count
+        imageCache.setObject(selected,forKey:key,cost:cost)
+        return selected
+    }
+
+    private static func stamp(_ ctx:CGContext,shape:String,color:UIColor) {
+        ctx.setFillColor(color.cgColor)
+        switch shape {
+        case "leaf":
+            let p=CGMutablePath(); p.move(to:CGPoint(x:-0.43,y:0.30))
+            p.addQuadCurve(to:CGPoint(x:0.46,y:-0.37),control:CGPoint(x:-0.35,y:-0.46))
+            p.addQuadCurve(to:CGPoint(x:-0.43,y:0.30),control:CGPoint(x:0.48,y:0.35))
+            p.closeSubpath(); ctx.addPath(p); ctx.fillPath()
+            ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.4).cgColor); ctx.setLineWidth(0.035)
+            ctx.move(to:CGPoint(x:-0.44,y:0.35)); ctx.addLine(to:CGPoint(x:0.31,y:-0.24)); ctx.strokePath()
+        case "flower":
+            for i in 0..<5 {
+                ctx.saveGState(); ctx.rotate(by:CGFloat(i) * 2 * CGFloat.pi / 5)
+                ctx.fillEllipse(in:CGRect(x:-0.16,y:-0.45,width:0.32,height:0.45)); ctx.restoreGState()
+            }
+            ctx.setFillColor(color.withAlphaComponent(0.9).cgColor); ctx.fillEllipse(in:CGRect(x:-0.13,y:-0.13,width:0.26,height:0.26))
+        case "star":
+            let p=CGMutablePath()
+            for i in 0..<10 {
+                let radius:CGFloat=i%2==0 ? 0.49:0.20, angle = CGFloat(i)*CGFloat.pi/5-CGFloat.pi/2
+                let v=CGPoint(x:radius*cos(angle),y:radius*sin(angle))
+                if i==0 {p.move(to:v)}else{p.addLine(to:v)}
+            }
+            p.closeSubpath();ctx.addPath(p);ctx.fillPath()
+        case "dots":
+            for ix in -1...1 { for iy in -1...1 {
+                let x=CGFloat(ix)*0.29; let y=CGFloat(iy)*0.29
+                ctx.fillEllipse(in:CGRect(x:x-0.07,y:y-0.07,width:0.14,height:0.14))
+            }}
+        default: ctx.fillEllipse(in:CGRect(x:-0.25,y:-0.25,width:0.5,height:0.5))
+        }
+    }
+
+    private static func vectorPath(_ points:[CGPoint],curved:Bool)->CGPath {
+        let path=CGMutablePath()
+        guard let first=points.first else{return path};path.move(to:first)
+        if curved && points.count>=3 {
+            for index in 1..<(points.count-1) {
+                let current=points[index],next=points[index+1]
+                let midpoint=CGPoint(x:(current.x+next.x)/2,y:(current.y+next.y)/2)
+                path.addQuadCurve(to:midpoint,control:current)
+            }
+            if let last=points.last{path.addQuadCurve(to:last,control:points[points.count-2])}
+        }else{for point in points.dropFirst(){path.addLine(to:point)}}
+        return path
+    }
+
+    private static func marks(_ ctx:CGContext,object:DrawingObject,pts:[CGPoint],color:UIColor,opacity:CGFloat) {
+        guard let start=pts.first else { return }
+        let tool=object.toolId
+        let base=CGFloat(max(0.5,object.size))
+        let eraser=object.kind=="erase"
+        let blended=object.kind=="blend"
+        let textured=tool.hasPrefix("texture.") || tool=="pencil.charcoal" || tool=="pencil.sketch" || tool=="paint.oil"
+        let soft=tool=="erase.soft" || blended || tool=="paint.watercolour" || tool=="paint.gouache"
+        let opacityFactor:CGFloat
+        switch tool {
+        case "paint.watercolour":opacityFactor=0.55
+        case "paint.gouache":opacityFactor=0.92
+        case "pencil.graphite","pencil.sketch","pencil.mechanical","pencil.charcoal":opacityFactor=0.86
+        default:opacityFactor=blended ? 0.32:1
+        }
+        if eraser { ctx.setBlendMode(.destinationOut) }
+
+        func width(_ index:Int) -> CGFloat {
+            let point=object.points[min(index,object.points.count-1)]
+            let pressure=CGFloat(clamp(point.pressure,0.05,1))
+            let tilt=CGFloat(clamp(point.tilt,0,1))
+            let nib:CGFloat
+            if tool=="pencil.mechanical" || tool=="ink.fine" { nib=0.65 }
+            else if tool=="ink.calligraphy" {
+                let before=pts[max(0,index-1)], after=pts[min(pts.count-1,index+1)]
+                let angle=atan2(after.y-before.y,after.x-before.x)
+                nib=0.30+0.87*abs(sin(angle-CGFloat.pi/4))+0.30*tilt
+            }
+            else if tool=="ink.brush" {
+                let progress=CGFloat(index)/CGFloat(max(1,pts.count-1))
+                nib=0.50+0.65*sin(progress*CGFloat.pi)
+            }
+            else if tool=="ink.dip" {nib=0.72+0.55*pressure}
+            else if tool=="pencil.graphite" || tool=="pencil.charcoal" { nib=0.75+0.5*tilt }
+            else { nib=1 }
+            return max(0.5,base*nib*(0.22+0.78*pressure))
+        }
+        var seed: UInt64 = object.id.utf8.reduce(1469598103934665603) { ($0 ^ UInt64($1)) &* 1099511628211 }
+        func random() -> CGFloat { seed = seed &* 6364136223846793005 &+ 1; return CGFloat((seed>>33)&0xffff)/65535 }
+        func dab(_ p:CGPoint,_ w:CGFloat) {
+            if soft {
+                // Layer-isolated graduated coverage also produces a genuine
+                // soft eraser rather than painting the paper colour.
+                for ring in 0..<5 {
+                    let fraction=1-CGFloat(ring)*0.14
+                    ctx.setFillColor(color.cgColor)
+                    let density:CGFloat=tool=="paint.gouache" ? 0.20+CGFloat(ring)*0.09:0.07+CGFloat(ring)*0.025
+                    ctx.setAlpha(opacity*opacityFactor*density)
+                    let d=w*fraction;ctx.fillEllipse(in:CGRect(x:p.x-d/2,y:p.y-d/2,width:d,height:d))
+                }
+            } else if textured {
+                let dots=tool=="texture.fabric" || tool=="texture.canvas" ? 8:(tool=="pencil.charcoal" ? 18:12)
+                for index in 0..<dots {
+                    let angle=random()*2*CGFloat.pi, radius=sqrt(random())*w/2
+                    let grain:CGFloat=tool=="texture.grain" || tool=="texture.paper" ? 0.08:(tool=="texture.chalk" ? 0.30:0.17)
+                    let d=max(0.5,w*(0.04+random()*grain)),x=p.x+cos(angle)*radius,y=p.y+sin(angle)*radius
+                    ctx.setFillColor(color.cgColor);ctx.setStrokeColor(color.cgColor)
+                    ctx.setAlpha(opacity*opacityFactor*(0.12+random()*(tool=="paint.oil" ? 0.72:0.4)))
+                    if tool=="texture.fabric" || tool=="texture.canvas" || tool=="texture.paper" || tool=="pencil.sketch" || tool=="paint.oil" {
+                        let strand:CGFloat
+                        if tool=="texture.canvas"{strand=index%2==0 ? 0:CGFloat.pi/2}
+                        else if tool=="texture.fabric"{strand=index%2==0 ? CGFloat.pi/4:-CGFloat.pi/4}
+                        else if tool=="texture.paper"{strand = -CGFloat.pi/6}
+                        else if tool=="paint.oil"{strand = -CGFloat.pi/9}
+                        else{strand = CGFloat.pi*0.33}
+                        ctx.setLineWidth(max(0.5,d*0.42));ctx.move(to:CGPoint(x:x,y:y))
+                        ctx.addLine(to:CGPoint(x:x+cos(strand)*d*2.7,y:y+sin(strand)*d*2.7));ctx.strokePath()
+                    }else{ctx.fillEllipse(in:CGRect(x:x-d/2,y:y-d/2,width:d,height:d))}
+                }
+            } else {
+                ctx.setFillColor(color.cgColor);ctx.setAlpha(opacity*opacityFactor)
+                ctx.fillEllipse(in:CGRect(x:p.x-w/2,y:p.y-w/2,width:w,height:w))
+            }
+        }
+        if pts.count==1 { dab(start,width(0));return }
+        if object.kind=="path" {
+            ctx.setAlpha(opacity*opacityFactor);ctx.setLineWidth(width(0))
+            ctx.addPath(vectorPath(pts,curved:tool=="path.curve"));ctx.strokePath();return
+        }
+        // Draw one continuous pressure-sensitive polyline; sample dabs along
+        // soft/texture segments at bounded spacing instead of depending on the
+        // device's event delivery frequency.
+        var previous=start
+        for index in 1..<pts.count {
+            let point=pts[index], a=width(index-1), b=width(index)
+            if soft || textured {
+                let distance=hypot(point.x-previous.x,point.y-previous.y)
+                let count=max(1,min(256,Int(ceil(distance/max(1,(a+b)*0.11)))))
+                for sample in 0..<count {
+                    let t=CGFloat(sample)/CGFloat(count)
+                    dab(CGPoint(x:previous.x+(point.x-previous.x)*t,y:previous.y+(point.y-previous.y)*t),a+(b-a)*t)
+                }
+            } else {
+                ctx.setStrokeColor(color.cgColor);ctx.setAlpha(opacity*opacityFactor);ctx.setLineWidth((a+b)*0.5)
+                ctx.move(to:previous);ctx.addLine(to:point);ctx.strokePath()
+            }
+            previous=point
+        }
+        dab(previous,width(pts.count-1))
+    }
+
+    static func guides(_ ctx:CGContext, document:DrawingDocument) {
+        let guide=document.guide, s=size(document)
+        guard guide.kind != "none" else { return }
+        let spacing=max(8,min(s.width,s.height)*CGFloat(clamp(guide.spacing,0.015,0.5)))
+        ctx.saveGState();defer{ctx.restoreGState()}
+        ctx.setStrokeColor(UIColor(red:0.88,green:0.80,blue:0.54,alpha:0.25).cgColor)
+        ctx.setLineWidth(max(0.65,s.width/1200));let path=CGMutablePath()
+        switch guide.kind {
+        case "ruler":
+            path.move(to:CGPoint(x:0,y:s.height/2));path.addLine(to:CGPoint(x:s.width,y:s.height/2))
+            path.move(to:CGPoint(x:s.width/2,y:0));path.addLine(to:CGPoint(x:s.width/2,y:s.height))
+            for x in stride(from:CGFloat(0),through:s.width,by:spacing) {
+                path.move(to:CGPoint(x:x,y:s.height/2-7));path.addLine(to:CGPoint(x:x,y:s.height/2+7))
+            }
+            for y in stride(from:CGFloat(0),through:s.height,by:spacing) {
+                path.move(to:CGPoint(x:s.width/2-7,y:y));path.addLine(to:CGPoint(x:s.width/2+7,y:y))
+            }
+        case "perspective":
+            let vanishing=CGPoint(x:s.width/2,y:s.height*0.4)
+            for x in stride(from:CGFloat(0),through:s.width,by:spacing) {
+                path.move(to:vanishing);path.addLine(to:CGPoint(x:x,y:s.height))
+                path.move(to:vanishing);path.addLine(to:CGPoint(x:x,y:0))
+            }
+            path.move(to:CGPoint(x:0,y:vanishing.y));path.addLine(to:CGPoint(x:s.width,y:vanishing.y))
+        case "isometric":
+            for x in stride(from:-s.height,through:s.width+s.height,by:spacing) {
+                path.move(to:CGPoint(x:x,y:0));path.addLine(to:CGPoint(x:x+s.height,y:s.height))
+                path.move(to:CGPoint(x:x,y:0));path.addLine(to:CGPoint(x:x-s.height,y:s.height))
+            }
+        default:
+            for x in stride(from:CGFloat(0),through:s.width,by:spacing) {path.move(to:CGPoint(x:x,y:0));path.addLine(to:CGPoint(x:x,y:s.height))}
+            for y in stride(from:CGFloat(0),through:s.height,by:spacing) {path.move(to:CGPoint(x:0,y:y));path.addLine(to:CGPoint(x:s.width,y:y))}
+        }
+        ctx.addPath(path);ctx.strokePath()
+    }
+
+    static func selection(_ ctx:CGContext,engine:DrawingEngine) {
+        guard !engine.selection.isEmpty || !engine.selectionGesture.isEmpty else { return }
+        let document=engine.document,s=size(document)
+        let selected=document.activeLayer.objects.filter{engine.selection.contains($0.id)}
+        ctx.saveGState();defer{ctx.restoreGState()}
+        ctx.setStrokeColor(UIColor(red:0.98,green:0.89,blue:0.62,alpha:0.9).cgColor)
+        ctx.setLineWidth(max(1,s.width/550));ctx.setLineDash(phase:0,lengths:[8,5])
+        let gesture=engine.selectionGesture.map{canvasPoint($0,size:s)}
+        if let first=gesture.first,let last=gesture.last,gesture.count>1 {
+            if engine.toolId=="select.lasso" {
+                ctx.move(to:first);for point in gesture.dropFirst(){ctx.addLine(to:point)}
+                ctx.closePath();ctx.strokePath()
+            }else{
+                ctx.stroke(CGRect(x:min(first.x,last.x),y:min(first.y,last.y),width:abs(last.x-first.x),height:abs(last.y-first.y)))
+            }
+        }
+        for object in selected {
+            let pts=object.points.map{canvasPoint($0,size:s)}
+            guard let first=pts.first else {continue}
+            let rect=pts.dropFirst().reduce(CGRect(origin:first,size:CGSize(width:1,height:1))) {r,p in r.union(CGRect(origin:p,size:CGSize(width:1,height:1)))}
+            let pad=max(4,CGFloat(object.size)/2)
+            ctx.stroke(rect.insetBy(dx:-pad,dy:-pad))
+        }
+    }
+}
+
+// UIKit touches are used directly: coalesced touch samples and actual Pencil
+// force/altitude arrive from the platform. A two-finger motion moves the
+// viewport, not the document. The model alone owns history and persistence.
+struct DrawingCanvas: UIViewRepresentable {
+    @Binding var engine: DrawingEngine
+    @Binding var zoom: Double
+    var pan: Bool = false
+
+    func makeUIView(context:Context) -> DrawingCanvasView {
+        let view = DrawingCanvasView(frame:.zero)
+        view.configure(engine:$engine,zoom:$zoom,pan:pan)
+        return view
+    }
+    func updateUIView(_ view:DrawingCanvasView,context:Context) {
+        view.configure(engine:$engine,zoom:$zoom,pan:pan)
+    }
+}
+
+final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
+    private struct CacheEntry {
+        let layer:DrawingLayer
+        let size:CGSize
+        let image:UIImage
+    }
+    private var engine:Binding<DrawingEngine>?
+    private var zoom:Binding<Double>?
+    private var isPan=false
+    private var viewportOffset=CGPoint.zero
+    private var tracking:UITouch?
+    private var panningGesture=false
+    private var cached:[String:CacheEntry]=[:]
+    private var documentID:String?
+    private var previousZoom:Double=1
+    private lazy var pinch:UIPinchGestureRecognizer={
+        let g=UIPinchGestureRecognizer(target:self,action:#selector(pinchChanged(_:)));g.delegate=self;return g
+    }()
+    private lazy var drag:UIPanGestureRecognizer={
+        let g=UIPanGestureRecognizer(target:self,action:#selector(panChanged(_:)))
+        g.minimumNumberOfTouches=2;g.delegate=self;return g
+    }()
+
+    override init(frame:CGRect) {
+        super.init(frame:frame);isOpaque = false; backgroundColor = .clear
+        isMultipleTouchEnabled=true;isAccessibilityElement=true
+        accessibilityIdentifier="drawing-canvas";accessibilityLabel="Drawing canvas"
+        accessibilityTraits=[.allowsDirectInteraction]
+        contentMode = .redraw
+        addGestureRecognizer(pinch);addGestureRecognizer(drag)
+    }
+    required init?(coder:NSCoder){fatalError("init(coder:) is unsupported")}
+
+    func configure(engine:Binding<DrawingEngine>,zoom:Binding<Double>,pan:Bool) {
+        let document=engine.wrappedValue.document
+        if documentID != document.id {
+            viewportOffset = .zero; cached.removeAll();documentID=document.id
+        }
+        if previousZoom != zoom.wrappedValue && !panningGesture { keepOffsetVisible(document:document, zoom:zoom.wrappedValue) }
+        previousZoom=zoom.wrappedValue
+        self.engine=engine;self.zoom=zoom;isPan=pan
+        drag.minimumNumberOfTouches=pan ? 1:2
+        let visible=document.activeFrame.layers.filter{$0.visible}
+        let total=document.activeFrame.layers.reduce(0){$0+$1.objects.count}
+        accessibilityValue="Objects \(total); Layers \(document.activeFrame.layers.count); Visible layers \(visible.count); Frames \(document.frames.count)"
+        // Invalidate layers from another frame rather than retaining every
+        // animation frame in the display cache.
+        let ids=Set(document.activeFrame.layers.map(\.id))
+        cached=cached.filter{ids.contains($0.key)}
+        setNeedsDisplay()
+    }
+
+    private func factor(_ document:DrawingDocument,zoom:Double) -> CGFloat {
+        let s=DrawingStudioRenderer.size(document)
+        guard s.width>0,s.height>0 else{return 1}
+        return min(bounds.width/s.width,bounds.height/s.height)*CGFloat(min(4,max(0.25,zoom)))
+    }
+    private func canvasRect(document:DrawingDocument,zoom:Double) -> CGRect {
+        let size=DrawingStudioRenderer.size(document), f=factor(document,zoom:zoom)
+        return CGRect(x:(bounds.width-size.width*f)/2+viewportOffset.x,y:(bounds.height-size.height*f)/2+viewportOffset.y,width:size.width*f,height:size.height*f)
+    }
+    private func keepOffsetVisible(document:DrawingDocument,zoom:Double) {
+        let f=factor(document,zoom:zoom), s=DrawingStudioRenderer.size(document)
+        let maxX=max(0,(s.width*f-bounds.width)/2)
+        let maxY=max(0,(s.height*f-bounds.height)/2)
+        viewportOffset=CGPoint(x:min(maxX,max(-maxX,viewportOffset.x)),y:min(maxY,max(-maxY,viewportOffset.y)))
+    }
+    override func draw(_ rect:CGRect) {
+        guard let ctx=UIGraphicsGetCurrentContext(),let engine=engine?.wrappedValue else{return}
+        let document=engine.document, s=DrawingStudioRenderer.size(document)
+        let z=zoom?.wrappedValue ?? 1, r=canvasRect(document:document,zoom:z)
+        guard s.width>0,s.height>0,r.width>0,r.height>0 else{return}
+        ctx.saveGState();ctx.clip(to:bounds);ctx.translateBy(x:r.minX,y:r.minY)
+        ctx.scaleBy(x:r.width/s.width,y:r.height/s.height)
+        ctx.clip(to:CGRect(origin:.zero,size:s))
+        DrawingStudioRenderer.renderFrame(ctx,document:document,frame:document.activeFrame,preview:engine.preview,onion:true) { [weak self] layer in
+            guard let self=self else{return nil}
+            if let hit=self.cached[layer.id],hit.layer==layer,hit.size==s{return hit.image}
+            guard let image=DrawingStudioRenderer.layerImage(layer,size:s) else{return nil}
+            // Bound live raster cache; uncached layers render directly.
+            if self.cached.count>=8 {self.cached.removeAll(keepingCapacity:true)}
+            self.cached[layer.id]=CacheEntry(layer:layer,size:s,image:image)
+            return image
+        }
+        DrawingStudioRenderer.guides(ctx,document:document)
+        DrawingStudioRenderer.selection(ctx,engine:engine)
+        ctx.restoreGState()
+    }
+
+    private func point(_ touch:UITouch,insideRequired:Bool) -> DrawingPoint? {
+        guard let doc=engine?.wrappedValue.document else{return nil}
+        let r=canvasRect(document:doc,zoom:zoom?.wrappedValue ?? 1), p=touch.location(in:self)
+        guard r.width>0,r.height>0,(!insideRequired || r.contains(p)) else{return nil}
+        let x=Double(min(1,max(0,(p.x-r.minX)/r.width))), y=Double(min(1,max(0,(p.y-r.minY)/r.height)))
+        let pencil=touch.type == .pencil
+        let model=engine?.wrappedValue
+        let pressure=pencil && model?.brush.pressure==true && touch.maximumPossibleForce>0 ? Double(touch.force/touch.maximumPossibleForce):1
+        let tilt=pencil && model?.brush.tilt==true ? Double(1-touch.altitudeAngle/(CGFloat.pi/2)):0
+        return DrawingPoint(x:x,y:y,pressure:pressure,tilt:tilt)
+    }
+    private func mutate(_ body:(inout DrawingEngine)->Void) {
+        guard let binding=engine else{return}
+        var current=binding.wrappedValue;body(&current);binding.wrappedValue=current;setNeedsDisplay()
+    }
+    override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?) {
+        guard !isPan,!panningGesture,tracking==nil,touches.count==1,
+              let touch=touches.first,let point=point(touch,insideRequired:true) else{return}
+        if let model=engine?.wrappedValue,model.toolId=="color.pick",
+           let sampled=DrawingStudioRenderer.sampleColor(document:model.document,point:point) {
+            mutate{$0.setBrush(color:sampled)}
+            return
+        }
+        let sampled:String?
+        if let model=engine?.wrappedValue,model.toolId.hasPrefix("blend.") {
+            sampled=DrawingStudioRenderer.sampleColor(document:model.document,point:point)
+        }else{sampled=nil}
+        tracking=touch;mutate{_=$0.begin(point,sampledColor:sampled)}
+    }
+    override func touchesMoved(_ touches:Set<UITouch>,with event:UIEvent?) {
+        guard let touch=tracking,touches.contains(touch) else{return}
+        let samples=event?.coalescedTouches(for:touch) ?? [touch]
+        let points=samples.compactMap{point($0,insideRequired:false)}
+        mutate{model in for point in points{model.append(point)}}
+    }
+    override func touchesEnded(_ touches:Set<UITouch>,with event:UIEvent?) {
+        guard let touch=tracking,touches.contains(touch) else{return}
+        let endpoint=point(touch,insideRequired:false)
+        tracking=nil;mutate{model in if let endpoint=endpoint{model.append(endpoint)};model.end()}
+    }
+    override func touchesCancelled(_ touches:Set<UITouch>,with event:UIEvent?) {
+        if tracking != nil{tracking=nil;mutate{$0.cancel()}}
+    }
+    private func cancelMark() {
+        if tracking != nil{tracking=nil;mutate{$0.cancel()}}
+    }
+    @objc private func pinchChanged(_ recognizer:UIPinchGestureRecognizer) {
+        guard let zoom=zoom,let doc=engine?.wrappedValue.document else{return}
+        switch recognizer.state {
+        case .began:cancelMark();panningGesture=true
+        case .changed:
+            let old=zoom.wrappedValue, next=min(4,max(0.25,old*Double(recognizer.scale)))
+            let center=recognizer.location(in:self), r=canvasRect(document:doc,zoom:old)
+            if r.width>0,r.height>0,old>0 {
+                let ratio=CGFloat(next/old)
+                let targetOrigin=CGPoint(x:center.x-(center.x-r.minX)*ratio,y:center.y-(center.y-r.minY)*ratio)
+                let s=DrawingStudioRenderer.size(doc),f=factor(doc,zoom:next)
+                viewportOffset=CGPoint(x:targetOrigin.x-(bounds.width-s.width*f)/2,y:targetOrigin.y-(bounds.height-s.height*f)/2)
+            }
+            keepOffsetVisible(document:doc,zoom:next);zoom.wrappedValue=next;recognizer.scale=1;setNeedsDisplay()
+        case .ended,.cancelled,.failed:panningGesture=false
+        default:break
+        }
+    }
+    @objc private func panChanged(_ recognizer:UIPanGestureRecognizer) {
+        guard let doc=engine?.wrappedValue.document else{return}
+        switch recognizer.state {
+        case .began:cancelMark();panningGesture=true
+        case .changed:
+            let delta=recognizer.translation(in:self)
+            viewportOffset.x+=delta.x;viewportOffset.y+=delta.y
+            keepOffsetVisible(document:doc,zoom:zoom?.wrappedValue ?? 1)
+            recognizer.setTranslation(.zero,in:self);setNeedsDisplay()
+        case .ended,.cancelled,.failed:panningGesture=false
+        default:break
+        }
+    }
+    func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldRecognizeSimultaneouslyWith otherGestureRecognizer:UIGestureRecognizer)->Bool {
+        (gestureRecognizer===pinch && otherGestureRecognizer===drag)||(gestureRecognizer===drag && otherGestureRecognizer===pinch)
+    }
+}
+
+
+// SVG preserves editable vector geometry where possible; layers with pixel
+// operations (eraser, textured brushes, image effects, text wrapping, stamps)
+// are embedded as real rendered PNG layers to preserve the actual appearance.
+// This is a mixed-format SVG, not a claim that raster marks are vector paths.
+extension DrawingStudioRenderer {
+    static func svgData(document:DrawingDocument) throws -> Data {
+        guard let frame=document.frames.first(where:{$0.id==document.activeFrameId}) else {throw RenderError.missingFrame}
+        let s=size(document)
+        guard s.width>=1,s.height>=1,s.width<=8192,s.height<=8192,s.width*s.height<=32_000_000 else {throw RenderError.invalidCanvas}
+        func n(_ value:CGFloat)->String { String(Double(value)) }
+        func xml(_ value:String)->String {
+            value.replacingOccurrences(of:"&",with:"&amp;").replacingOccurrences(of:"<",with:"&lt;").replacingOccurrences(of:">",with:"&gt;").replacingOccurrences(of:"\"",with:"&quot;").replacingOccurrences(of:"'",with:"&apos;")
+        }
+        func colour(_ value:String,effect:String)->String {
+            var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=0
+            _=rgb(value,effect:effect).getRed(&r,green:&g,blue:&b,alpha:&a)
+            return String(format:"#%02X%02X%02X",Int(r*255),Int(g*255),Int(b*255))
+        }
+        func pathData(_ path:CGPath)->String {
+            var result=""
+            func point(_ p:CGPoint)->String {n(p.x)+" "+n(p.y)}
+            path.applyWithBlock { element in
+                switch element.pointee.type {
+                case .moveToPoint: result+="M "+point(element.pointee.points[0])+" "
+                case .addLineToPoint: result+="L "+point(element.pointee.points[0])+" "
+                case .addQuadCurveToPoint: result+="Q "+point(element.pointee.points[0])+" "+point(element.pointee.points[1])+" "
+                case .addCurveToPoint: result+="C "+point(element.pointee.points[0])+" "+point(element.pointee.points[1])+" "+point(element.pointee.points[2])+" "
+                case .closeSubpath: result+="Z "
+                @unknown default: break
+                }
+            }
+            return result
+        }
+        func requiresPixels(_ object:DrawingObject)->Bool {
+            if ["erase","blend","stamp","image","text"].contains(object.kind) {return true}
+            if object.rotation != 0 || object.scaleX != 1 || object.scaleY != 1 || object.skewX != 0 || object.skewY != 0 {return true}
+            return object.kind=="stroke" && (object.toolId.hasPrefix("texture.") || ["pencil.charcoal","pencil.sketch","paint.oil","paint.watercolour","paint.gouache","ink.brush","ink.calligraphy","ink.dip"].contains(object.toolId))
+        }
+        var defs="", body="<rect width=\"100%\" height=\"100%\" fill=\"\(colour(document.background,effect:"none"))\"/>"
+        let material=paperMaterial(document)
+        if document.paperTexture,let bytes=material.pngData() {
+            let w=n(material.size.width),h=n(material.size.height)
+            defs+="<pattern id=\"paper\" width=\"\(w)\" height=\"\(h)\" patternUnits=\"userSpaceOnUse\"><image width=\"\(w)\" height=\"\(h)\" href=\"data:image/png;base64,\(bytes.base64EncodedString())\"/></pattern>"
+            body+="<rect width=\"100%\" height=\"100%\" fill=\"url(#paper)\"/>"
+        }
+        var gradientIndex=0, layerIndex=0
+        for layer in frame.layers where layer.visible && layer.opacity>0 {
+            layerIndex+=1
+            var maskAttribute=""
+            if !layer.mask.isEmpty {
+                let id="layer-mask-"+String(layerIndex)
+                let points=layer.mask.map{let p=canvasPoint($0,size:s);return n(p.x)+","+n(p.y)}.joined(separator:" ")
+                defs+="<clipPath id=\"\(id)\"><polygon points=\"\(points)\"/></clipPath>"
+                maskAttribute=" clip-path=\"url(#\(id))\""
+            }
+            let blend=["multiply","screen","overlay","darken","lighten"].contains(layer.blendMode) ? layer.blendMode:"normal"
+            body+="<g aria-label=\"\(xml(layer.name))\" opacity=\"\(clamp(layer.opacity,0,1))\" style=\"mix-blend-mode:\(blend)\"\(maskAttribute)>"
+            if layer.objects.contains(where:requiresPixels) {
+                let format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=false
+                let image=UIGraphicsImageRenderer(size:s,format:format).image{r in
+                    for object in layer.objects {draw(object,context:r.cgContext,size:s)}
+                }
+                guard let data=image.pngData() else {throw RenderError.encodingFailed}
+                body+="<image width=\"\(n(s.width))\" height=\"\(n(s.height))\" href=\"data:image/png;base64,\(data.base64EncodedString())\"/>"
+            } else {
+                for object in layer.objects {
+                    let pts=object.points.map{canvasPoint($0,size:s)}
+                    let color=colour(object.color,effect:object.effect)
+                    let alpha=CGFloat(clamp(object.opacity,0,1)), base=CGFloat(max(0.5,object.size))
+                    switch object.kind {
+                    case "shape","fill":
+                        let rect=object.shape=="canvas" ? CGRect(origin:.zero,size:s):objectRect(object,size:s)
+                        let path=pathData(shapePath(object.shape,pts:pts,bounds:rect))
+                        if object.kind=="fill" {body+="<path d=\"\(path)\" fill=\"\(color)\" opacity=\"\(n(alpha))\"/>"}
+                        else {body+="<path d=\"\(path)\" fill=\"none\" stroke=\"\(color)\" stroke-width=\"\(n(base))\" stroke-linecap=\"round\" stroke-linejoin=\"round\" opacity=\"\(n(alpha))\"/>"}
+                    case "gradient":
+                        guard let start=pts.first,let finish=pts.last,start != finish else {continue}
+                        gradientIndex+=1;let id="gradient"+String(gradientIndex)
+                        defs+="<linearGradient id=\"\(id)\" gradientUnits=\"userSpaceOnUse\" x1=\"\(n(start.x))\" y1=\"\(n(start.y))\" x2=\"\(n(finish.x))\" y2=\"\(n(finish.y))\"><stop offset=\"0\" stop-color=\"\(color)\"/><stop offset=\"1\" stop-color=\"\(colour(object.secondaryColor,effect:object.effect))\"/></linearGradient>"
+                        body+="<rect width=\"100%\" height=\"100%\" fill=\"url(#\(id))\" opacity=\"\(n(alpha))\"/>"
+                    case "stroke","path":
+                        guard let first=pts.first else {continue}
+                        let tool=object.toolId
+                        let opacity=alpha*(tool.hasPrefix("pencil.") ? 0.86:1)
+                        func width(_ index:Int)->CGFloat {
+                            let p=object.points[index],pressure=CGFloat(clamp(p.pressure,0.05,1)),tilt=CGFloat(clamp(p.tilt,0,1))
+                            var nib:CGFloat=1
+                            if tool=="pencil.mechanical" || tool=="ink.fine"{nib=0.65}
+                            else if tool=="ink.calligraphy"{nib=0.55+0.6*tilt}
+                            else if tool=="pencil.graphite"{nib=0.75+0.5*tilt}
+                            return max(0.5,base*nib*(0.22+0.78*pressure))
+                        }
+                        if object.kind=="path",pts.count>1 {
+                            let path=pathData(vectorPath(pts,curved:tool=="path.curve"))
+                            body+="<path d=\"\(path)\" fill=\"none\" stroke=\"\(color)\" stroke-width=\"\(n(width(0)))\" opacity=\"\(n(opacity))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
+                        } else {
+                            if pts.count>1 {
+                                for i in 1..<pts.count {let a=pts[i-1],b=pts[i]
+                                    body+="<line x1=\"\(n(a.x))\" y1=\"\(n(a.y))\" x2=\"\(n(b.x))\" y2=\"\(n(b.y))\" stroke=\"\(color)\" stroke-width=\"\(n((width(i-1)+width(i))/2))\" stroke-linecap=\"round\" opacity=\"\(n(opacity))\"/>"
+                                }
+                            }
+                            if let last=pts.last{body+="<circle cx=\"\(n(last.x))\" cy=\"\(n(last.y))\" r=\"\(n(width(pts.count-1)/2))\" fill=\"\(color)\" opacity=\"\(n(opacity))\"/>"}
+                        }
+                    default:break
+                    }
+                }
+            }
+            body+="</g>"
+        }
+        let result="<?xml version=\"1.0\" encoding=\"UTF-8\"?><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(n(s.width))\" height=\"\(n(s.height))\" viewBox=\"0 0 \(n(s.width)) \(n(s.height))\"><title>\(xml(document.title))</title><defs>\(defs)</defs>\(body)</svg>"
+        return Data(result.utf8)
+    }
+}

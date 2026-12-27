@@ -208,6 +208,7 @@ struct NotesHome: View {
     let newNote: () -> Void
     let checklist: () -> Void
     let scan: () -> Void
+    let draw: () -> Void
     let open: (Note) -> Void
     let search: () -> Void
     let viewAll: () -> Void
@@ -368,7 +369,7 @@ struct NotesHome: View {
                     newCard(scale)
                     composerAction("checkmark.square", "Checklist", scale, action:checklist)
                     composerAction("viewfinder", "Scan", scale, action:scan)
-                    composerAction("signature", "Draw", scale)
+                    composerAction("signature", "Draw", scale, action:draw)
                 }
             } else {
                 HStack(alignment: .center, spacing: (palette.dark ? 24 : 19) * scale) {
@@ -376,7 +377,7 @@ struct NotesHome: View {
                         .frame(width: (palette.dark ? 216 : 226) * scale)
                     composerAction("checkmark.square", "Checklist", scale, action:checklist)
                     composerAction("viewfinder", "Scan", scale, action:scan)
-                    composerAction("signature", "Draw", scale)
+                    composerAction("signature", "Draw", scale, action:draw)
                 }
             }
         }
@@ -507,7 +508,7 @@ struct NotesHome: View {
         }
         .disabled(action == nil)
         .accessibilityLabel(action == nil ? label + ", unavailable" : label)
-        .accessibilityHint(action == nil ? "Not available in this version" : label=="Scan" ? "Create a note and open the document scanner" : "Create a checklist note")
+        .accessibilityHint(action == nil ? "Not available in this version" : label=="Scan" ? "Create a note and open the document scanner" : label=="Draw" ? "Open a blank editable drawing" : "Create a checklist note")
         .accessibilityIdentifier("home-"+label.lowercased())
     }
 

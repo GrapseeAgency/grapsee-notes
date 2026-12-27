@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.media.MediaRecorder
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
@@ -216,7 +218,8 @@ class NotesActivity : ComponentActivity() {
                     else {model.pendingVoiceDraftId=id;try{microphone.launch(Manifest.permission.RECORD_AUDIO)}
                         catch(_:Exception){model.pendingVoiceDraftId=null;Toast.makeText(this,"Microphone permission is unavailable.",Toast.LENGTH_SHORT).show()}}
                 },
-                onOpenAttachment={ attachment->
+                onOpenAttachment=openAttachment@{ attachment->
+                    if(model.openDrawingAttachment(attachment))return@openAttachment
                     try {
                         startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(attachment.uri),attachment.mime)
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
@@ -261,6 +264,11 @@ sealed interface ExpandedDestination {
 
 enum class NotesMutationState { RUNNING, SUCCEEDED, FAILED }
 data class NotesMutationReceipt(val sequence:Long,val operation:String,val target:String?,val state:NotesMutationState)
+internal data class NotesDrawingSession(
+    val engine:DrawingEngine,
+    val original:Note?=null,
+    val baseline:DrawingDocument=engine.document
+)
 class NotesModel(app: Application, private val savedState:SavedStateHandle) : AndroidViewModel(app) {
     private val book = Notebook(app.filesDir.toPath().resolve("notes-v1.json"))
     private val draftStore=DraftFileStore(app.filesDir.toPath().resolve("saved-editor-draft.json"))
@@ -478,6 +486,161 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     var collections by mutableStateOf<List<NoteCollection>>(emptyList()); private set
     var recentSearches by mutableStateOf<List<String>>(emptyList()); private set
     fun snapshot()=NotebookSnapshot(notes,folders,tags,collections,recentSearches)
+    internal var drawingSession by mutableStateOf<NotesDrawingSession?>(null);private set
+    private var drawingOpenPending=false
+
+    /** The actual Home Draw action creates an untouched native canvas. */
+    internal fun openDrawing(dark:Boolean){
+        if(drawingSession!=null||drawingOpenPending)return
+        if(draft!=null){error="Finish or close your current note to open the Drawing Studio.";return}
+        val origin=visiblePageStateKey
+        drawingOpenPending=true
+        viewModelScope.launch {
+            try{
+                var waits=0
+                while(busy&&waits++<200&&visiblePageStateKey==origin)kotlinx.coroutines.delay(25)
+                if(visiblePageStateKey!=origin||draft!=null||drawingSession!=null)return@launch
+                if(busy||!readable){error="Notes are still loading or unavailable. Try Draw again after reloading.";return@launch}
+                error=null
+                val document=if(dark)DrawingDocument() else DrawingDocument(background="#F4E9D2",brush=DrawingBrushPreset(color="#3D4922"))
+                drawingSession=NotesDrawingSession(DrawingEngine(document))
+            }finally{drawingOpenPending=false;flushPending()}
+        }
+    }
+
+    /** Return to the exact underlying Home/detail route. The studio itself
+     * confirms discarding dirty work; a pending durable Save may not close. */
+    internal fun closeDrawing(){
+        if(busy)return
+        drawingSession=null
+        flushPending()
+    }
+
+    private fun readDrawingBytes(attachment:NoteAttachment):ByteArray{
+        require(isDrawingNoteAttachment(attachment)&&attachment.size in 1L..drawingAttachmentMaxBytes.toLong())
+        val resolver=getApplication<Application>().contentResolver
+        val input=resolver.openInputStream(Uri.parse(attachment.uri))?:throw IOException("Drawing file is unavailable.")
+        return input.use{stream->
+            val out=java.io.ByteArrayOutputStream(minOf(attachment.size.toInt(),65536))
+            val chunk=ByteArray(16*1024)
+            while(true){
+                val count=stream.read(chunk)
+                if(count<0)break
+                if(count==0)continue
+                if(out.size()+count>drawingAttachmentMaxBytes)throw IOException("Drawing exceeds the editable size limit.")
+                out.write(chunk,0,count)
+            }
+            val bytes=out.toByteArray()
+            require(bytes.size.toLong()==attachment.size)
+            bytes
+        }
+    }
+
+    /** Recognize only our actual editable attachment. File reading and
+     * decoding stay off the UI thread; no download/provider spoof or
+     * unrelated Note is opened. A harmless pending view write is allowed
+     * to finish without losing the user's real tap. */
+    internal fun openDrawingAttachment(attachment:NoteAttachment):Boolean{
+        if(!isDrawingNoteAttachment(attachment))return false
+        if(drawingSession!=null||drawingOpenPending)return true
+        if(draft!=null){
+            error="Finish saving or close this note, then open its drawing from Note Details. Your current writing is kept."
+            return true
+        }
+        val owner=notes.singleOrNull{it.attachments.contains(attachment)}
+        if(owner==null||!readable){error="This saved drawing is unavailable. Reload Notes before opening it.";return true}
+        val origin=visiblePageStateKey
+        drawingOpenPending=true
+        viewModelScope.launch{
+            try{
+                // Exact current page/attachment must still be present after
+                // any harmless history write.
+                var waits=0
+                while(busy&&waits++<200&&visiblePageStateKey==origin)kotlinx.coroutines.delay(25)
+                if(visiblePageStateKey!=origin||draft!=null||drawingSession!=null)return@launch
+                if(busy||!readable){error="Notebook is still working. Tap the drawing again when it finishes.";return@launch}
+                val latest=notes.singleOrNull{it.id==owner.id&&it.attachments.contains(attachment)}
+                if(latest==null){error="This drawing changed. Reopen its note.";return@launch}
+                busy=true;error=null
+                try{
+                    val document=withContext(Dispatchers.IO){
+                        decodeDrawingNoteAttachment(attachment,readDrawingBytes(attachment))
+                            ?:throw IOException("This attachment is not an editable drawing.")
+                    }
+                    if(visiblePageStateKey==origin&&draft==null&&drawingSession==null){
+                        drawingSession=NotesDrawingSession(DrawingEngine(document),latest)
+                    }
+                }catch(e:CancellationException){throw e}
+                catch(_:Exception){error="Couldn't open this editable drawing. Its original file is kept."}
+                finally{busy=false}
+            }finally{drawingOpenPending=false;flushPending()}
+        }
+        return true
+    }
+
+    /** Actual Save: private source bytes are fsynced first, followed by one
+     * compare-and-swap Notes commit. A drawing remains editable after reopen;
+     * a failed write never creates a fake note, or overwrites existing prose.
+     * Identical source/label is an actual no-op, not a duplicate attachment. */
+    internal suspend fun saveDrawing(document:DrawingDocument):Unit=withContext(kotlinx.coroutines.NonCancellable){
+        // An accepted explicit Save completes its atomic storage/publish even
+        // when the view composition is recreated while the write is running.
+        val session=drawingSession?:throw IOException("This drawing is no longer open.")
+        if(!readable||busy||draft!=null||session.engine.document.id!=document.id)
+            throw IOException("The notebook is busy or this drawing changed. Your work remains open.")
+        busy=true
+        var file:File?=null
+        var attemptedCommit=false
+        var committed=false
+        try{
+            val expected=snapshot()
+            val original=session.original
+            if(original!=null&&expected.notes.none{it.id==original.id&&it.copy(viewed=original.viewed)==original})
+                throw NotebookChanged()
+            val bytes=withContext(Dispatchers.IO){drawingDocumentBytes(document)}
+            val title=document.title.trim().ifBlank{"Untitled Drawing"}
+            val existing=original?.attachments?.firstOrNull{it.id==document.id&&isDrawingNoteAttachment(it)}
+            if(existing!=null){
+                val same=withContext(Dispatchers.IO){readDrawingBytes(existing).contentEquals(bytes)}
+                if(same){
+                    if(drawingSession?.engine===session.engine)drawingSession=session.copy(baseline=document)
+                    return@withContext
+                }
+            }
+            val app=getApplication<Application>()
+            val attachment=withContext(Dispatchers.IO){
+                val dir=File(app.filesDir,"editor-media").apply{mkdirs()}
+                val next=File(dir,UUID.randomUUID().toString()+".$drawingAttachmentExtension")
+                file=next
+                FileOutputStream(next).use{out->out.write(bytes);out.fd.sync()}
+                val uri=FileProvider.getUriForFile(app,app.packageName+".editorfiles",next)
+                NoteAttachment(document.id,drawingAttachmentName(title),drawingAttachmentMime,bytes.size.toLong(),uri.toString())
+            }
+            val edit=withContext(Dispatchers.IO){makeDrawingNoteDraft(document,attachment,original,session.baseline.title)}
+            attemptedCommit=true
+            val next=withContext(Dispatchers.IO){book.commitDraft(expected,edit)}
+            committed=true
+            val saved=next.notes.single{it.id==(original?.id?:document.id)&&it.attachments.any{a->a==attachment}}
+            publish(next)
+            if(drawingSession?.engine===session.engine)drawingSession=session.copy(original=saved,baseline=document)
+        }catch(e:CancellationException){
+            // Before a notebook commit starts, there's no durable reference.
+            if(!attemptedCommit)withContext(kotlinx.coroutines.NonCancellable+Dispatchers.IO){file?.delete()}
+            throw e
+        }catch(e:Exception){
+            // A compare-and-swap/validation rejection occurs before the write.
+            // In ambiguous IO failure keep the private source rather than risk
+            // deleting a file that an actual durable note already references.
+            if(!committed&&(!attemptedCommit||e is NotebookChanged||e is IllegalArgumentException))
+                withContext(Dispatchers.IO){file?.delete()}
+            throw IOException(if(e is NotebookChanged)"This drawing note changed on disk. Close and reopen it before saving. Your drawing is kept open."
+                else "Couldn't save this drawing. Your canvas remains open.",e)
+        }finally{
+            busy=false
+            flushPending()
+        }
+    }
+
     private fun publish(s:NotebookSnapshot) {
         val removedUris=unreferencedAttachmentUris(notes,s.notes)
         notes=s.notes; folders=s.folders; tags=s.tags; collections=s.collections; recentSearches=s.recentSearches
@@ -499,7 +662,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 val parsed=Uri.parse(uri)
                 if(parsed.authority==app.packageName+".editorfiles"&&parsed.pathSegments.firstOrNull()=="editor_media"){
                     val name=parsed.lastPathSegment.orEmpty()
-                    if(name.matches(Regex("[0-9a-f-]{36}\\.(jpg|m4a)"))){
+                    if(name.matches(Regex("[0-9a-f-]{36}\\.(jpg|m4a|gdraw)"))){
                         val privateDir=File(app.filesDir,"editor-media")
                         val file=File(privateDir,name)
                         runCatching{if(file.canonicalFile.parentFile==privateDir.canonicalFile)file.delete()}
@@ -930,7 +1093,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     private fun flushPending(){
         if(busy||!readable)return
         if(drainMediaHandoff())return
-        if(draft!=null)return
+        if(draft!=null||drawingSession!=null||drawingOpenPending)return
         // A real row Edit tap takes precedence over background history/view
         // writes, after any already accepted media handoff. The route and
         // selected note must still be current; actual navigation clears it.
@@ -1554,6 +1717,13 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
         (retainedPageKeys-livePageKeys.toSet()).forEach(pageState::removeState)
         retainedPageKeys=ArrayList(livePageKeys)
     }
+    // Native canvas owns the Back/discard decision, not the underlying
+    // Notes route. Its VM-owned engine survives Activity recreation.
+    m.drawingSession?.let { session ->
+        DrawingStudioScreen(engine=session.engine,dark=dark,onBack=m::closeDrawing,
+            onSave=m::saveDrawing,saveStatus=if(session.original==null)"Draft"else "Saved",baseline=session.baseline)
+        return
+    }
     // Read current model state at the actual Back/Cancel event. A just-edited
     // draft must never be discarded by a callback captured before recomposition.
     val close = { if(m.isRecordingVoice)onVoice() else if (m.draft?.changed == true) confirmation = "discard" else m.close() }
@@ -1581,7 +1751,7 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
                     m.open(null)
                     if(m.draft?.original==null&&m.draft!=null&&!m.busy)onScan()
                 }
-            })
+            }, onDraw={m.openDrawing(dark)})
         } else {
             ReferenceNotesEditor(m,d,close,{if(!m.isRecordingVoice)confirmation="delete"},onPickDraftAttachment,onScan,onVoice,onOpenAttachment,onPickCover=onPickCover)
         }

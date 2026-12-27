@@ -156,6 +156,17 @@ private enum EditorExit {
     case removedDetail(UUID)
 }
 
+@MainActor
+private final class DrawingRoute: Identifiable {
+    let id=UUID()
+    let document:DrawingDocument
+    let alreadySaved:Bool
+    var original:Note?
+    init(document:DrawingDocument,original:Note?=nil){
+        self.document=document;self.original=original;alreadySaved=original != nil
+    }
+}
+
 private struct EditRoute: Identifiable {
     let id = UUID()
     let note: Note?
@@ -172,6 +183,7 @@ private struct EditRoute: Identifiable {
 private struct NotesList: View {
     @StateObject private var state = NotesState()
     @State private var route: EditRoute?
+    @State private var drawingRoute:DrawingRoute?
     @State private var requestedEditor: EditRoute?
     @State private var recoveredDraft: EditorDraft?
     @State private var recoveredMediaCheckpoint:EditorMediaCheckpoint?
@@ -213,7 +225,7 @@ private struct NotesList: View {
                             openEditor(EditRoute(note: nil, initialText: "- [ ] "))
                         }, scan:{
                             openEditor(EditRoute(note:nil,initialScan:true))
-                        }, open: { navigate(.detail($0.id)) }, search: {
+                        }, draw:{openDrawing()}, open: { navigate(.detail($0.id)) }, search: {
                             navigate(.search)
                         }, viewAll: {
                             navigate(.search)
@@ -255,6 +267,52 @@ private struct NotesList: View {
                 catch {draftRecoveryError="An interrupted media recovery copy could not be read. It has not been replaced."}
             }
             started=true
+        }
+        .fullScreenCover(item:$drawingRoute){session in
+            DrawingStudioView(document:session.document,alreadySaved:session.alreadySaved,onClose:{
+                guard drawingRoute?.id==session.id else{return}
+                drawingRoute=nil
+            },onSave:{document in
+                guard drawingRoute?.id==session.id else{throw NotesError.changedOnDisk}
+                let original=session.original
+                let draft=try await Task.detached(priority:.userInitiated){
+                    try makeDrawingNoteDraft(document:document,original:original)
+                }.value
+                guard drawingRoute?.id==session.id,session.original==original else{throw NotesError.changedOnDisk}
+                let committed=try await state.saveEditor(draft)
+                guard drawingRoute?.id==session.id else{throw NotesError.changedOnDisk}
+                session.original=committed
+            },savedDrawings:{
+                guard drawingRoute?.id==session.id,let notes=state.book?.notes else{return []}
+                return await Task.detached(priority:.userInitiated){
+                    var results:[DrawingStudioSaved]=[]
+                    for note in notes where !note.archived {
+                        for attachment in note.attachments where isDrawingNoteAttachment(attachment){
+                            if let document=try? decodeDrawingNoteAttachment(attachment){
+                                results.append(DrawingStudioSaved(ownerID:note.id,document:document))
+                            }
+                        }
+                    }
+                    return results
+                }.value
+            },onOpen:{entry in
+                guard drawingRoute?.id==session.id,
+                      let note=state.book?.notes.first(where:{$0.id==entry.ownerID}),
+                      let attachment=note.attachments.first(where:{$0.id==entry.document.id}),
+                      isDrawingNoteAttachment(attachment) else{throw NotesError.missingNote}
+                let decoded=try await Task.detached(priority:.userInitiated){
+                    try decodeDrawingNoteAttachment(attachment)
+                }.value
+                guard let document=decoded else{throw DrawingNotesBridgeError.invalidDrawing}
+                guard drawingRoute?.id==session.id,document==entry.document,
+                      let latest=state.book?.notes.first(where:{$0.id==note.id}),
+                      latest.attachments.contains(attachment) else{throw NotesError.changedOnDisk}
+                session.original=latest
+                return document
+            },onNew:{
+                session.original=nil
+                return DrawingDocument()
+            })
         }
         .sheet(item: $route, onDismiss: finishEditorExit) { route in
             if let draft = route.draft {
@@ -395,7 +453,7 @@ private struct NotesList: View {
     }
 
     private func openEditor(_ request:EditRoute) {
-        guard route==nil,recoveredDraft==nil,recoveredMediaCheckpoint==nil,openingEditorID==nil,preparingPreviewID==nil,preview==nil else{return}
+        guard route==nil,drawingRoute==nil,recoveredDraft==nil,recoveredMediaCheckpoint==nil,openingEditorID==nil,preparingPreviewID==nil,preview==nil else{return}
         guard let media=state.mediaCheckpointStore,let drafts=state.draftStore,
               let book=state.book,book.isReadable else{return}
         let token=UUID(),base=navigation
@@ -617,7 +675,7 @@ private struct NotesList: View {
         return (navigation.root == .tags && page == .tags) || (navigation.root == .more && page == .more)
     }
     private func pickAttachment(_ noteID: UUID) {
-        guard attachmentRequest == nil, activeAttachmentRequest == nil, route == nil, preview == nil, preparingPreviewID==nil else { return }
+        guard attachmentRequest == nil, activeAttachmentRequest == nil, route == nil,drawingRoute==nil, preview == nil, preparingPreviewID==nil else { return }
         guard readingAttachment == nil else {
             attachmentError = "A selected file is still being imported. Wait for it to finish before selecting another."
             return
@@ -706,11 +764,43 @@ private struct NotesList: View {
         })
     }
 
+    private func openDrawing(){
+        guard drawingRoute==nil,route==nil,requestedEditor==nil,recoveredMediaCheckpoint==nil,
+              openingEditorID==nil,attachmentRequest==nil,readingAttachment==nil,preparingPreviewID==nil,
+              preview==nil,!rootMutation,!reloadingNotebook,state.book?.isReadable==true else{return}
+        drawingRoute=DrawingRoute(document:DrawingDocument())
+    }
+
+    private func openDrawingAttachment(_ attachment:NoteAttachment,owner:Note){
+        let token=UUID(),origin=navigation
+        preparingPreviewID=token
+        Task{@MainActor in
+            defer{if preparingPreviewID==token{preparingPreviewID=nil}}
+            do{
+                let decoded=try await Task.detached(priority:.userInitiated){
+                    try decodeDrawingNoteAttachment(attachment)
+                }.value
+                guard let document=decoded else{throw DrawingNotesBridgeError.invalidDrawing}
+                guard preparingPreviewID==token,navigation==origin,drawingRoute==nil,route==nil,
+                      attachmentRequest==nil,let latest=state.book?.notes.first(where:{$0.id==owner.id}),
+                      latest.attachments.contains(attachment) else{return}
+                drawingRoute=DrawingRoute(document:document,original:latest)
+            }catch{
+                if preparingPreviewID==token,navigation==origin{attachmentError="This editable drawing could not be opened. Its saved file has been preserved."}
+            }
+        }
+    }
+
     private func previewAttachment(_ attachment: NoteAttachment) {
-        guard preview == nil, preparingPreviewID==nil,route == nil, attachmentRequest == nil else { return }
+        guard preview == nil, preparingPreviewID==nil,route == nil,drawingRoute==nil, attachmentRequest == nil else { return }
         guard state.book?.notes.contains(where: { $0.attachments.contains(attachment) }) == true else {
             attachmentError = "This attachment was removed."
             return
+        }
+        if isDrawingNoteAttachment(attachment){
+            let matches=state.book?.notes.filter{$0.attachments.contains(attachment)} ?? []
+            guard matches.count==1,let owner=matches.first else{attachmentError="The saved drawing has an ambiguous owner.";return}
+            openDrawingAttachment(attachment,owner:owner);return
         }
         let token=UUID(), origin=navigation
         preparingPreviewID=token

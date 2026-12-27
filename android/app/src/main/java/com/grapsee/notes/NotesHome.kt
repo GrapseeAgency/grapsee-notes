@@ -222,7 +222,7 @@ private fun ReferenceColumn(z:HomeMeasure,p:HomePalette,content:@Composable ()->
 }
 
 @Composable
-fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListState, recentExpanded:Boolean,onRecentExpanded:(Boolean)->Unit,onOpen: (Note?) -> Unit, onDelete: (Note) -> Unit,onScan:()->Unit) {
+fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListState, recentExpanded:Boolean,onRecentExpanded:(Boolean)->Unit,onOpen: (Note?) -> Unit, onDelete: (Note) -> Unit,onScan:()->Unit,onDraw:()->Unit) {
     val p = homePalette(isSystemInDarkTheme())
     var availability by rememberSaveable{mutableStateOf<String?>(null)}
     availability?.let{feature ->
@@ -231,8 +231,7 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                 Glyph(when(feature){"Notifications"->HomeGlyph.Bell;"Scan"->HomeGlyph.Scan;else->HomeGlyph.Draw},p.gold,Modifier.size(30.dp))
                 Text(feature,color=p.ink,fontFamily=FontFamily.Serif)
             }},text={Text(when(feature){
-                "Notifications"->"Notes notifications are not available in this version. No reminders have been scheduled."
-                else->"Drawing tools are not available in this version. You can write or attach files to your notes."
+                else->"Notes notifications are not available in this version. No reminders have been scheduled."
             })},confirmButton={NotesOverlayAction("OK",ExpandedGlyph.Tick,p.ink,p.gold,p.surface,primary=false){availability=null}})
     }
     val showList = { m.query="";m.showExpanded(ExpandedDestination.Search) }
@@ -295,7 +294,7 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                     ActionCard(p,z,"New Note",null,m.readable && !m.busy,Modifier.weight(1.42f)){ onOpen(null) }
                                     ActionCard(p,z,"Checklist",HomeGlyph.Check,m.readable&&!m.busy,Modifier.weight(1f).testTag("home-checklist")){m.openChecklist()}
                                     ActionCard(p,z,"Scan",HomeGlyph.Scan,m.readable&&!m.busy,Modifier.weight(1f).testTag("home-scan"),onScan)
-                                    ActionCard(p,z,"Draw",HomeGlyph.Draw,true,Modifier.weight(1f).testTag("home-draw").semantics{stateDescription="Feature availability"}){availability="Draw"}
+                                    ActionCard(p,z,"Draw",HomeGlyph.Draw,m.readable&&!m.busy,Modifier.weight(1f).testTag("home-draw"),onDraw)
                                 }
                                 SectionTitle(p,z,HomeGlyph.Book,"Recent Notes",true,viewAll)
                                 if(!m.readable) {
