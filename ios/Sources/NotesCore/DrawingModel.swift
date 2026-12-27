@@ -5,6 +5,8 @@ private func validDrawingID(_ id: String) -> Bool { UUID(uuidString:id)?.uuidStr
 private func validDrawingColor(_ color:String)->Bool {
     color.utf8.count==7 && color.first=="#" && color.dropFirst().utf8.allSatisfy{(48...57).contains($0)||(65...70).contains($0)||(97...102).contains($0)}
 }
+internal let drawingLayerEffects:Set<String>=["none","grayscale","sepia","brightness","contrast","autoTone","learned-denoise"]
+private func validRasterMask(_ value:String)->Bool{value.hasPrefix("iVBORw0KGgo") && DrawingObject.validImage(value)}
 private func validNumber(_ n:Double,_ lo:Double,_ hi:Double)->Bool {n.isFinite && n>=lo && n<=hi}
 public struct DrawingPoint: Codable, Equatable, Sendable {
     public var x:Double; public var y:Double; public var pressure:Double; public var tilt:Double
@@ -25,7 +27,7 @@ public struct DrawingBrushPreset: Codable, Equatable, Sendable, Identifiable {
     }
     public var isValid:Bool{
         validDrawingID(id) && (1...120).contains(name.count) &&
-        ["stroke","erase","blend","shape","path","stamp","fill","gradient"].contains(DrawingCatalog.find(toolId)?.kind ?? "") &&
+        (toolId=="diagram.note" || ["stroke","erase","blend","shape","path","stamp","fill","gradient"].contains(DrawingCatalog.find(toolId)?.kind ?? "")) &&
         validDrawingColor(color)&&validNumber(size,0.5,512)&&validNumber(opacity,0,1)&&validNumber(smoothing,0,1)
     }
 }
@@ -49,7 +51,7 @@ public struct DrawingObject: Codable, Equatable, Sendable, Identifiable {
           validDrawingColor(color),validDrawingColor(secondaryColor),validNumber(size,0.5,512),
           validNumber(opacity,0,1),validNumber(smoothing,0,1),validNumber(rotation,-3600,3600),
           validNumber(scaleX,-16,16),validNumber(scaleY,-16,16),abs(scaleX)>=0.01,abs(scaleY)>=0.01,
-          ["serif","sans","bold","italic","curve"].contains(fontStyle),validNumber(skewX,-1,1),validNumber(skewY,-1,1),abs(1-skewX*skewY)>=0.02,["none","grayscale","sepia","brightness"].contains(effect),
+          ["serif","sans","bold","italic","curve","mono"].contains(fontStyle),validNumber(skewX,-1,1),validNumber(skewY,-1,1),abs(1-skewX*skewY)>=0.02,["none","grayscale","sepia","brightness"].contains(effect),
           text.utf16.count<=10000 else{return false}
         if kind=="image"{
             guard points.count==2,points[0].x<points[1].x,points[0].y<points[1].y,let imageBase64,Self.validImage(imageBase64) else{return false}
@@ -58,11 +60,12 @@ public struct DrawingObject: Codable, Equatable, Sendable, Identifiable {
         if kind=="shape" && (points.count != 2 || !geometry.contains(shape)){return false}
         if kind=="fill" && shape != "canvas" && (points.count != 2 || !geometry.contains(shape)){return false}
         if kind=="gradient" && points.count != 2{return false}
-        if kind=="stamp" && !["leaf","flower","star","dots"].contains(shape){return false}
+        if kind=="path" && shape=="svg-fill" && points.count<3{return false}
+        if kind=="stamp" && !["leaf","flower","star","dots","sticker","pattern"].contains(shape){return false}
         if kind=="text" && text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{return false}
         return true
     }
-    private static func validImage(_ value:String)->Bool{
+    internal static func validImage(_ value:String)->Bool{
         guard (8...3*1024*1024).contains(value.utf8.count),let data=Data(base64Encoded:value),(24...2*1024*1024).contains(data.count) else{return false}
         let b=Array(data)
         func u(_ i:Int)->Int{Int(b[i])}
@@ -102,13 +105,15 @@ public struct DrawingObject: Codable, Equatable, Sendable, Identifiable {
 public struct DrawingLayer: Codable, Equatable, Sendable, Identifiable {
     public var id:String;public var name:String;public var visible:Bool;public var locked:Bool
     public var opacity:Double;public var blendMode:String;public var objects:[DrawingObject];public var group:String;public var mask:[DrawingPoint]
+    public var rasterMaskBase64:String?;public var effect:String?;public var effectAmount:Double?
     public init(id:String=UUID().uuidString.lowercased(),name:String="Layer 1",visible:Bool=true,locked:Bool=false,opacity:Double=1,
-      blendMode:String="normal",objects:[DrawingObject]=[],group:String="",mask:[DrawingPoint]=[]){
-        self.id=id;self.name=name;self.visible=visible;self.locked=locked;self.opacity=opacity;self.blendMode=blendMode;self.objects=objects;self.group=group;self.mask=mask
+      blendMode:String="normal",objects:[DrawingObject]=[],group:String="",mask:[DrawingPoint]=[],rasterMaskBase64:String?=nil,effect:String?=nil,effectAmount:Double?=nil){
+        self.id=id;self.name=name;self.visible=visible;self.locked=locked;self.opacity=opacity;self.blendMode=blendMode;self.objects=objects;self.group=group;self.mask=mask;self.rasterMaskBase64=rasterMaskBase64;self.effect=effect;self.effectAmount=effectAmount
     }
     public var isValid:Bool{
         validDrawingID(id)&&(1...120).contains(name.count)&&validNumber(opacity,0,1) &&
         ["normal","multiply","screen","overlay","darken","lighten"].contains(blendMode)&&group.count<=120 &&
+        (rasterMaskBase64.map(validRasterMask) ?? true) && (effect.map{drawingLayerEffects.contains($0)} ?? true) && (effectAmount.map{validNumber($0,0,1)} ?? true) &&
         (mask.isEmpty || ((3...20000).contains(mask.count)&&mask.allSatisfy{$0.isValid}))&&objects.count<=4000 &&
         Set(objects.map{$0.id}).count==objects.count&&objects.allSatisfy{$0.isValid}
     }
@@ -121,21 +126,37 @@ public struct DrawingFrame: Codable, Equatable, Sendable, Identifiable {
     public var isValid:Bool{validDrawingID(id)&&(1...120).contains(name.count)&&(40...10000).contains(durationMs) &&
         (1...24).contains(layers.count)&&Set(layers.map{$0.id}).count==layers.count&&layers.allSatisfy{$0.isValid}}
 }
+public struct DrawingWorkspacePreset:Codable,Equatable,Sendable,Identifiable{
+    public var id:String;public var name:String;public var brush:DrawingBrushPreset
+    public var secondaryColor:String;public var guide:DrawingGuide
+    public var fingerDrawing:Bool?;public var twoFingerUndo:Bool?
+    public init(id:String=UUID().uuidString.lowercased(),name:String,brush:DrawingBrushPreset,secondaryColor:String,guide:DrawingGuide,
+                fingerDrawing:Bool?=nil,twoFingerUndo:Bool?=nil){
+        self.id=id;self.name=name;self.brush=brush;self.secondaryColor=secondaryColor;self.guide=guide
+        self.fingerDrawing=fingerDrawing;self.twoFingerUndo=twoFingerUndo
+    }
+    public var isValid:Bool{validDrawingID(id)&&(1...120).contains(name.count)&&brush.isValid&&validDrawingColor(secondaryColor)&&guide.isValid}
+}
 public struct DrawingDocument: Codable, Equatable, Sendable, Identifiable {
     public var schemaVersion:Int;public var id:String;public var title:String;public var width:Int;public var height:Int
     public var background:String;public var frames:[DrawingFrame];public var activeFrameId:String;public var activeLayerId:String
     public var onionSkin:Bool;public var guide:DrawingGuide;public var paperTexture:Bool;public var presets:[DrawingBrushPreset]
     public var favorites:[String];public var recent:[String];public var brush:DrawingBrushPreset;public var secondaryColor:String
+    public var resolutionDpi:Int?;public var swatches:[String]?;public var workspacePresets:[DrawingWorkspacePreset]?
+    public var fingerDrawing:Bool?;public var twoFingerUndo:Bool?;public var transparentPaper:Bool?
     public init(schemaVersion:Int=1,id:String=UUID().uuidString.lowercased(),title:String="Untitled Drawing",
       width:Int=1080,height:Int=1536,background:String="#181B19",frames:[DrawingFrame]=[DrawingFrame()],
       activeFrameId:String?=nil,activeLayerId:String?=nil,onionSkin:Bool=false,guide:DrawingGuide=DrawingGuide(),
       paperTexture:Bool=true,presets:[DrawingBrushPreset]=[],
       favorites:[String]=["pencil.sketch","paint.oil","texture.grain","stamp.flower"],recent:[String]=[],
-      brush:DrawingBrushPreset=DrawingBrushPreset(),secondaryColor:String="#FFFFFF"){
+      brush:DrawingBrushPreset=DrawingBrushPreset(),secondaryColor:String="#FFFFFF",resolutionDpi:Int?=nil,
+      swatches:[String]?=nil,workspacePresets:[DrawingWorkspacePreset]?=nil,fingerDrawing:Bool?=nil,twoFingerUndo:Bool?=nil,transparentPaper:Bool?=nil){
         self.schemaVersion=schemaVersion;self.id=id;self.title=title;self.width=width;self.height=height;self.background=background;self.frames=frames
         self.activeFrameId=activeFrameId ?? frames.first?.id ?? "";self.activeLayerId=activeLayerId ?? frames.first?.layers.first?.id ?? ""
         self.onionSkin=onionSkin;self.guide=guide;self.paperTexture=paperTexture;self.presets=presets
         self.favorites=favorites;self.recent=recent;self.brush=brush;self.secondaryColor=secondaryColor
+        self.resolutionDpi=resolutionDpi;self.swatches=swatches;self.workspacePresets=workspacePresets
+        self.fingerDrawing=fingerDrawing;self.twoFingerUndo=twoFingerUndo;self.transparentPaper=transparentPaper
     }
     public var activeFrame:DrawingFrame{frames.first{$0.id==activeFrameId} ?? frames.first ?? DrawingFrame()}
     public var activeLayer:DrawingLayer{activeFrame.layers.first{$0.id==activeLayerId} ?? activeFrame.layers.first ?? DrawingLayer()}
@@ -147,13 +168,19 @@ public struct DrawingDocument: Codable, Equatable, Sendable, Identifiable {
           favorites.count<=128,recent.count<=24,Set(favorites).count==favorites.count,Set(recent).count==recent.count,
           (favorites+recent).allSatisfy({DrawingCatalog.find($0) != nil}),
           let frame=frames.first(where:{$0.id==activeFrameId}),frame.layers.contains(where:{$0.id==activeLayerId}) else{return false}
+        if max(width,height)>2048 && frames.contains(where:{$0.layers.contains{$0.effect=="learned-denoise"}}){return false}
+        if let dpi=resolutionDpi,!(36...1200).contains(dpi){return false}
+        let colors=swatches ?? [],workspaces=workspacePresets ?? []
+        guard colors.count<=64,Set(colors).count==colors.count,colors.allSatisfy(validDrawingColor),
+          workspaces.count<=32,Set(workspaces.map{$0.id}).count==workspaces.count,workspaces.allSatisfy({$0.isValid})else{return false}
         let objects=frames.flatMap{$0.layers}.flatMap{$0.objects}
         let pointCount=objects.reduce(0){$0+$1.points.count}
         let imageBytes=objects.reduce(0){$0+($1.imageBase64?.utf8.count ?? 0)}
-        guard objects.count<=12000,pointCount<=180000,imageBytes<=6*1024*1024 else{return false}
+        let maskBytes=frames.flatMap{$0.layers}.reduce(0){$0+($1.rasterMaskBase64?.utf8.count ?? 0)}
+        guard objects.count<=12000,pointCount<=180000,imageBytes+maskBytes<=6*1024*1024 else{return false}
         var estimated=0
         for o in objects{estimated += 512+o.points.count*120+o.text.utf8.count*6+(o.imageBase64?.utf8.count ?? 0)}
-        for f in frames{for l in f.layers{estimated += 512+l.mask.count*120}}
+        for f in frames{for l in f.layers{estimated += 512+l.mask.count*120+(l.rasterMaskBase64?.utf8.count ?? 0)}}
         return estimated<=7*1024*1024
     }
 }
@@ -226,7 +253,7 @@ public enum DrawingCatalog {
         DrawingTool("path.curve","Curve","vector","path","Smoothed editable path"),
         DrawingTool("select.rect","Rectangle Select","selection","select"),
         DrawingTool("select.lasso","Lasso","selection","select"),
-        DrawingTool("select.magic","Select by Colour","selection","select","Select matching-colour objects"),
+        DrawingTool("select.magic","Magic Wand","selection","select","Select a connected pixel region"),
         DrawingTool("select.clear","Deselect","selection"),
         DrawingTool("select.delete","Delete Selection","selection"),
         DrawingTool("layer.manage","Layers","layers"),
@@ -254,7 +281,7 @@ public enum DrawingCatalog {
         DrawingTool("diagram.connector","Connector","diagrams","shape"),
         DrawingTool("diagram.box","Flowchart Box","diagrams","shape"),
         DrawingTool("diagram.ellipse","Mind Map Node","diagrams","shape"),
-        DrawingTool("diagram.note","Diagram Note","diagrams","shape"),
+        DrawingTool("diagram.note","Diagram Note","diagrams","action","Editable text annotation"),
         DrawingTool("effect.grayscale","Grayscale","effects"),
         DrawingTool("effect.sepia","Sepia","effects"),
         DrawingTool("effect.brightness","Brightness","effects"),
@@ -281,12 +308,26 @@ public enum DrawingCatalog {
         DrawingTool("transform.warp","Warp / Skew","transform","action","Shear selected geometry","Essential"),
         DrawingTool("path.anchor","Edit Anchors","vector","action","Move points along an editable path","Essential"),
         DrawingTool("text.curve","Curved Text","text","action","Text on an arc","Essential"),
-        DrawingTool("import.psd","Import PSD (flattened)","import-export","action","Open compatible flattened RGB PSD","Essential"),
-        DrawingTool("export.psd","Export PSD (flattened)","import-export","action","Export a compatible flattened RGB PSD","Essential"),
+        DrawingTool("import.psd","Import PSD","import-export","action","Open compatible RGB PSD layers","Essential"),
+        DrawingTool("export.psd","Export PSD","import-export","action","Export compatible raster layers","Essential"),
         DrawingTool("import.project","Import Drawing Project","import-export","action","Open editable .gdraw project","Essential"),
         DrawingTool("export.project","Export Drawing Project","import-export","action","Save editable .gdraw project","Essential"),
         DrawingTool("export.gif","Export Animated GIF","import-export","action","Export actual animation frames","Essential"),
-        DrawingTool("import.svg","Import SVG (supported shapes)","import-export"),DrawingTool("share.png","Share PNG","import-export"),DrawingTool("color.harmony","Colour Harmony","colour"),DrawingTool("select.all","Select All","selection")]
+        DrawingTool("import.svg","Import SVG (supported shapes)","import-export"),DrawingTool("share.png","Share PNG","import-export"),DrawingTool("color.harmony","Colour Harmony","colour"),DrawingTool("select.all","Select All","selection"),
+        DrawingTool("blend.mix","Wet Mix","erasing","blend","Mix neighboring actual pixels"),
+        DrawingTool("blend.blur","Gaussian-like Blur","erasing","blend","Diffuse nearby ink with a wider soft kernel"),
+        DrawingTool("select.refine","Refine Selection","selection","action","Grow or shrink a connected pixel selection"),
+        DrawingTool("layer.effect","Layer Effects","layers","action","Reversible whole-layer tone filter"),
+        DrawingTool("effect.contrast","Contrast","effects","action","Adjust pixel contrast"),
+        DrawingTool("effect.autoTone","Smart Auto Tone","effects","action","Local histogram-based enhancement, not AI"),
+        DrawingTool("effect.learned-denoise","Learned Denoise (On-device)","effects","action","Local trained illustration-noise model"),
+        DrawingTool("paper.resolution","Print Resolution","canvas","action","Set print density in DPI"),
+        DrawingTool("color.swatches","Saved Swatches","colour","action","Save and recall personal colors"),
+        DrawingTool("preset.workspace","Workspace Presets","presets","action","Save and restore studio tool settings"),
+        DrawingTool("text.mono","Monospace Text","text","action","Editable fixed-width text"),
+        DrawingTool("material.sticker","Heart Sticker","materials","stamp","Outlined heart motif","Artistic"),
+        DrawingTool("stamp.pattern","Diamond Pattern","materials","stamp","Repeated diamond pattern","Artistic"),
+        DrawingTool("stylus.shortcuts","Stylus & Gestures","stylus","action","Finger drawing and optional two-finger tap undo")]
     private static let byId=Dictionary(uniqueKeysWithValues:tools.map{($0.id,$0)})
     public static func find(_ id:String)->DrawingTool?{byId[id]}
     private static let essentialBrushIds=["pencil.graphite","pencil.mechanical","ink.fine","ink.brush","erase.hard","erase.soft","paint.watercolour","paint.oil"]
@@ -322,10 +363,72 @@ public struct DrawingEngine {
     private var past:[DrawingDocument]=[];private var future:[DrawingDocument]=[]
     public var canUndo:Bool{!past.isEmpty};public var canRedo:Bool{!future.isEmpty}
     public init(document:DrawingDocument=DrawingDocument()){
-        self.document=document.isValid ? document : DrawingDocument();self.toolId=self.document.brush.toolId
+        self.document=document.isValid ? document : DrawingDocument();self.toolId=Self.activeBrushTool(self.document.brush.toolId)
     }
+    private static func activeBrushTool(_ id:String)->String{id=="diagram.note" ? "shape.rectangle":id}
     public private(set) var lastError:String?
     public mutating func reportError(_ message:String){lastError=String(message.prefix(240))}
+    public mutating func clearReportedError(){lastError=nil}
+    public private(set) var rasterSelection:DrawingRasterSelection?
+    @discardableResult public mutating func setRasterSelection(_ value:DrawingRasterSelection)->Bool{
+        guard value.isValid else{return false};clearSelection();rasterSelection=value;return true
+    }
+    @discardableResult public mutating func refineRasterSelection(_ radius:Int)->Bool{
+        guard let current=rasterSelection else{reportError("Select a pixel region with Magic Wand first");return false}
+        guard let next=DrawingPixelTools.refineSelection(current,radius:radius)else{reportError("The selected area would be empty or exceed the refine limit");return false}
+        rasterSelection=next;return true
+    }
+    @discardableResult public mutating func deleteRasterSelection(_ base64:String)->Bool{
+        guard rasterSelection != nil else{reportError("Select a pixel region first");return false}
+        var l=document.activeLayer
+        guard !l.locked,l.visible else{reportError("Unlock and show the active layer first");return false}
+        guard validRasterMask(base64)else{reportError("Invalid raster selection mask");return false}
+        l.rasterMaskBase64=base64;let result=commit(onLayer(l));if result{clearSelection()};return result
+    }
+    @discardableResult public mutating func liftRasterSelection(cutBase64:String,imageBase64:String,topLeft:DrawingPoint,bottomRight:DrawingPoint)->Bool{
+        guard rasterSelection != nil else{reportError("Select a pixel region first");return false}
+        let l=document.activeLayer
+        guard !l.locked,l.visible else{reportError("Unlock and show the active layer first");return false}
+        guard validRasterMask(cutBase64),validRasterMask(imageBase64)else{reportError("The selected artwork exceeds the editable PNG limit");return false}
+        let bounds=[topLeft,bottomRight]
+        let cut=DrawingObject(kind:"image",toolId:"select.magic",points:bounds,shape:"region-cut",imageBase64:cutBase64)
+        let lifted=DrawingObject(kind:"image",toolId:"select.magic",points:bounds,shape:"region-lift",imageBase64:imageBase64)
+        guard cut.isValid,lifted.isValid else{reportError("The selected artwork has invalid bounds");return false}
+        guard objects(l.objects+[cut,lifted])else{return false}
+        clearSelection();selection=[lifted.id];cancel();toolId="transform.move";return true
+    }
+    @discardableResult public mutating func setLayerEffect(_ effect:String,amount:Double=1)->Bool{
+        if effect=="learned-denoise",max(document.width,document.height)>2048{reportError("Learned Denoise supports paper up to 2048 pixels. Resize the paper first.");return false}
+        var l=document.activeLayer
+        guard !l.locked,l.visible else{reportError("Unlock and show the active layer first");return false}
+        guard drawingLayerEffects.contains(effect),validNumber(amount,0,1)else{return false};l.effect=effect=="none" ? nil:effect;l.effectAmount=effect=="none" ? nil:amount;return commit(onLayer(l))
+    }
+    @discardableResult public mutating func setResolution(_ dpi:Int)->Bool{var d=document;d.resolutionDpi=dpi;return commit(d)}
+    @discardableResult public mutating func setTransparentPaper(_ value:Bool)->Bool{var d=document;d.transparentPaper=value;return commit(d)}
+    @discardableResult public mutating func addSwatch(_ color:String)->Bool{
+        guard validDrawingColor(color)else{return false};var d=document;var list=d.swatches ?? [];let c=color.uppercased()
+        if !list.contains(c){list.append(c)};guard list.count<=64 else{return false};d.swatches=list;preferences(d);return true
+    }
+    @discardableResult public mutating func removeSwatch(_ color:String)->Bool{
+        var d=document;d.swatches=(d.swatches ?? []).filter{$0.uppercased() != color.uppercased()};preferences(d);return true
+    }
+    @discardableResult public mutating func setGestureSettings(fingerDrawing:Bool?=nil,twoFingerUndo:Bool?=nil)->Bool{
+        var d=document;d.fingerDrawing=fingerDrawing ?? d.fingerDrawing;d.twoFingerUndo=twoFingerUndo ?? d.twoFingerUndo;preferences(d);return true
+    }
+    @discardableResult public mutating func saveWorkspacePreset(_ name:String)->Bool{
+        let p=DrawingWorkspacePreset(name:name.trimmingCharacters(in:.whitespacesAndNewlines),brush:brush,secondaryColor:document.secondaryColor,
+          guide:document.guide,fingerDrawing:document.fingerDrawing,twoFingerUndo:document.twoFingerUndo)
+        var d=document;var list=d.workspacePresets ?? [];guard p.isValid,list.count<32 else{return false}
+        list.append(p);d.workspacePresets=list;preferences(d);return true
+    }
+    @discardableResult public mutating func applyWorkspacePreset(_ id:String)->Bool{
+        guard let p=(document.workspacePresets ?? []).first(where:{$0.id==id})else{return false}
+        cancel();toolId=Self.activeBrushTool(p.brush.toolId);var d=document;d.brush=p.brush;d.secondaryColor=p.secondaryColor;d.guide=p.guide
+        d.fingerDrawing=p.fingerDrawing;d.twoFingerUndo=p.twoFingerUndo;preferences(d);return true
+    }
+    @discardableResult public mutating func deleteWorkspacePreset(_ id:String)->Bool{
+        var d=document;d.workspacePresets=(d.workspacePresets ?? []).filter{$0.id != id};preferences(d);return true
+    }
     public var displayDocument:DrawingDocument{
         guard DrawingCatalog.find(toolId)?.kind=="transform",gesture.count>=2,!selection.isEmpty,
           let first=gesture.first,let last=gesture.last else{return document}
@@ -345,10 +448,11 @@ public struct DrawingEngine {
     }
     private func preservePreferences(_ value:DrawingDocument)->DrawingDocument{
         var d=value;d.brush=document.brush;d.presets=document.presets;d.favorites=document.favorites
-        d.recent=document.recent;d.secondaryColor=document.secondaryColor;return d
+        d.recent=document.recent;d.secondaryColor=document.secondaryColor;d.swatches=document.swatches
+        d.workspacePresets=document.workspacePresets;d.fingerDrawing=document.fingerDrawing;d.twoFingerUndo=document.twoFingerUndo;return d
     }
     @discardableResult public mutating func replaceDocument(_ value:DrawingDocument)->Bool{
-        guard value.isValid else{return false};document=value;toolId=value.brush.toolId;past.removeAll();future.removeAll();clearSelection();cancel();return true
+        guard value.isValid else{return false};document=value;toolId=Self.activeBrushTool(value.brush.toolId);past.removeAll();future.removeAll();clearSelection();cancel();return true
     }
     @discardableResult public mutating func undo()->Bool{
         cancel();guard let d=past.popLast() else{return false};future.append(document);document=preservePreferences(d);clearSelection();return true
@@ -385,14 +489,19 @@ public struct DrawingEngine {
     }
     @discardableResult public mutating func applyPreset(_ id:String)->Bool{
         guard let p=document.presets.first(where:{$0.id==id})else{return false}
-        toolId=p.toolId;var d=document;d.brush=p;preferences(d);return true
+        toolId=Self.activeBrushTool(p.toolId);var d=document;d.brush=p;preferences(d);return true
     }
     public mutating func deletePreset(_ id:String){var d=document;d.presets.removeAll{$0.id==id};preferences(d)}
     @discardableResult public mutating func setTitle(_ title:String)->Bool{
         var d=document;let t=title.trimmingCharacters(in:.whitespacesAndNewlines);d.title=t.isEmpty ? "Untitled Drawing":String(t.prefix(240));return commit(d)
     }
     @discardableResult public mutating func setBackground(_ color:String)->Bool{var d=document;d.background=color;return commit(d)}
-    @discardableResult public mutating func setCanvasSize(width:Int,height:Int)->Bool{var d=document;d.width=width;d.height=height;return commit(d)}
+    @discardableResult public mutating func setCanvasSize(width:Int,height:Int)->Bool{
+        if max(width,height)>2048,document.frames.contains(where:{$0.layers.contains{$0.effect=="learned-denoise"}}){
+            reportError("Remove Learned Denoise from all layers before enlarging beyond 2048 pixels.");return false
+        }
+        var d=document;d.width=width;d.height=height;return commit(d)
+    }
     @discardableResult public mutating func setPaperTexture(_ enabled:Bool)->Bool{var d=document;d.paperTexture=enabled;return commit(d)}
     @discardableResult public mutating func setGuide(_ guide:DrawingGuide)->Bool{var d=document;d.guide=guide;return commit(d)}
     @discardableResult public mutating func setOnionSkin(_ enabled:Bool)->Bool{var d=document;d.onionSkin=enabled;return commit(d)}
@@ -464,9 +573,10 @@ public struct DrawingEngine {
         var d=document;guard let old=d.frames.firstIndex(where:{$0.id==id}),d.frames.indices.contains(index)else{return false}
         let item=d.frames.remove(at:old);d.frames.insert(item,at:index);return commit(d)
     }
-    public mutating func clearSelection(){selection=[];selectionOutline=[]}
-    public mutating func selectAll(){selectionOutline=[];selection=Set(document.activeLayer.objects.filter{$0.kind != "erase" && $0.shape != "canvas"}.map{$0.id})}
+    public mutating func clearSelection(){selection=[];selectionOutline=[];rasterSelection=nil}
+    public mutating func selectAll(){clearSelection();selection=Set(document.activeLayer.objects.filter{$0.kind != "erase" && !["canvas","region-cut"].contains($0.shape)}.map{$0.id})}
     @discardableResult public mutating func deleteSelection()->Bool{
+        guard rasterSelection==nil else{reportError("Use the raster selection mask operation");return false}
         guard !selection.isEmpty else{lastError="Select objects first";return false}
         return objects(document.activeLayer.objects.filter{!selection.contains($0.id)})
     }
@@ -512,12 +622,15 @@ public struct DrawingEngine {
         if kind=="pick"{if let c=sampleColor(p){setBrush(color:c)};return true}
         if kind=="fill"{return fillAt(p)}
         if kind=="select" && toolId=="select.magic"{
-            selectionOutline=[];let c=sampleColor(p);selection=Set(document.activeLayer.objects.filter{$0.color==c && $0.shape != "canvas" && !["erase","blend"].contains($0.kind)}.map{$0.id});return true
+            reportError("Magic Wand needs rendered pixels");return false
         }
+        if kind=="select"{clearSelection()}
+        if kind=="transform" && rasterSelection != nil{reportError("Select editable objects to transform; use Magic Wand selection for layer masks.");return false}
         if kind=="transform" && selection.isEmpty{
             selection=topObject(p,activeOnly:true).flatMap{$0.shape != "canvas" ? Set([$0.id]):nil} ?? []
             if selection.isEmpty{lastError="Select artwork to move";return false}
         }
+        if !["select","transform"].contains(kind){clearSelection()}
         blendSample=sampledColor.flatMap{validDrawingColor($0) ? $0:nil};gesture=[p];updatePreview();return true
     }
     public mutating func append(_ point:DrawingPoint){
@@ -529,7 +642,7 @@ public struct DrawingEngine {
         gesture.append(p);updatePreview()
     }
     private func shapeFor()->String{
-        switch toolId{case "diagram.connector":return "arrow";case "diagram.box","diagram.note":return "rectangle";case "diagram.ellipse":return "ellipse"
+        switch toolId{case "diagram.connector":return "arrow";case "diagram.box":return "rectangle";case "diagram.ellipse":return "ellipse";case "material.sticker":return "sticker";case "stamp.pattern":return "pattern"
         default:return toolId.split(separator:".").last.map(String.init) ?? ""}
     }
     private mutating func updatePreview(){
@@ -537,7 +650,7 @@ public struct DrawingEngine {
         let pts=["shape","gradient"].contains(kind) ? [first,last]:gesture
         let color=kind=="blend" ? blendSample ?? sampleColor(first) ?? document.background:brush.color
         let shape:String
-        switch kind{case "stroke":shape="brush-v2";case "blend":shape=toolId=="blend.soften" ? "pixel-blur":"pixel-smudge"
+        switch kind{case "stroke":shape="brush-v2";case "blend":shape=toolId=="blend.mix" ? "pixel-mix":(["blend.blur","blend.soften"].contains(toolId) ? "pixel-blur":"pixel-smudge")
         case "shape","stamp":shape=shapeFor();default:shape=""}
         preview=DrawingObject(id:preview?.id ?? drawingID(),kind:kind,toolId:toolId,points:pts,color:color,size:brush.size,
           opacity:brush.opacity,smoothing:brush.smoothing,shape:shape,secondaryColor:document.secondaryColor)
@@ -551,7 +664,7 @@ public struct DrawingEngine {
             let lx=min(first.x,last.x),hx=max(first.x,last.x),ly=min(first.y,last.y),hy=max(first.y,last.y)
             selectionOutline=toolId=="select.lasso" && pts.count>=3 ? pts:[DrawingPoint(x:lx,y:ly),DrawingPoint(x:hx,y:ly),DrawingPoint(x:hx,y:hy),DrawingPoint(x:lx,y:hy)]
             let result=document.activeLayer.objects.filter{o in
-                o.kind != "erase" && o.shape != "canvas" && intersects(o,selectionOutline)
+                o.kind != "erase" && !["canvas","region-cut"].contains(o.shape) && intersects(o,selectionOutline)
             }
             selection=Set(result.map{$0.id});return true
         }
@@ -593,7 +706,7 @@ public struct DrawingEngine {
                 DrawingPoint(x:cx+rx,y:cy+ry),DrawingPoint(x:cx-rx,y:cy+ry)]}
             return (points.map{transformedPoint($0,cx:cx,cy:cy,o)},true)
         }
-        return (o.points,false)
+        return (o.points,o.kind=="path"&&o.shape=="svg-fill")
     }
     private func bounds(_ o:DrawingObject)->[Double]{
         let pts=geometry(o).0;let x=o.size/Double(document.width)/2,y=o.size/Double(document.height)/2
@@ -631,6 +744,7 @@ public struct DrawingEngine {
     }
     private func hit(_ p:DrawingPoint,_ o:DrawingObject)->Bool{
         let b=bounds(o)
+        if o.kind=="path" && o.shape=="svg-fill"{return insidePolygon(p,o.points)}
         if ["fill","shape"].contains(o.kind),o.points.count==2,["rectangle","ellipse","triangle","polygon"].contains(o.shape){
             let aa=o.points[0],bb=o.points[1],cx=(aa.x+bb.x)/2,cy=(aa.y+bb.y)/2
             let rx=abs(bb.x-aa.x)/2,ry=abs(bb.y-aa.y)/2
@@ -664,7 +778,7 @@ public struct DrawingEngine {
     private func topObject(_ p:DrawingPoint,activeOnly:Bool=false)->DrawingObject?{
         let layers=activeOnly ? [document.activeLayer]:Array(document.activeFrame.layers.reversed())
         for l in layers where l.visible && l.opacity>0 && (l.mask.isEmpty || insidePolygon(p,l.mask)){
-            for o in l.objects.reversed() where hit(p,o){if o.kind=="erase"{break};return o}
+            for o in l.objects.reversed() where o.shape != "region-cut" && hit(p,o){if o.kind=="erase"{break};return o}
         };return nil
     }
     public func sampleColor(_ p:DrawingPoint)->String?{topObject(p)?.color ?? document.background}
@@ -696,10 +810,27 @@ public struct DrawingEngine {
         }
         return onLayer(layer)
     }
-    @discardableResult public mutating func insertText(_ text:String,at:DrawingPoint=DrawingPoint(x:0.28,y:0.4),fontStyle:String="serif")->Bool{
-        guard let p=normalized(at) else{return false};let o=DrawingObject(kind:"text",toolId:"text.insert",points:[p],color:brush.color,
-          size:max(24,min(512,brush.size*2)),opacity:brush.opacity,text:text.trimmingCharacters(in:.whitespacesAndNewlines),fontStyle:fontStyle)
+    @discardableResult public mutating func insertText(_ text:String,at:DrawingPoint=DrawingPoint(x:0.28,y:0.4),fontStyle:String="serif",fontSize:Double?=nil,color:String?=nil)->Bool{
+        guard let p=normalized(at) else{return false};let o=DrawingObject(kind:"text",toolId:"text.insert",points:[p],color:color ?? brush.color,
+          size:fontSize ?? max(24,min(512,brush.size*2)),opacity:brush.opacity,text:text.trimmingCharacters(in:.whitespacesAndNewlines),fontStyle:fontStyle)
         return objects(document.activeLayer.objects+[o])
+    }
+    @discardableResult public mutating func insertDiagramNote(_ text:String,at:DrawingPoint=DrawingPoint(x:0.28,y:0.4),fontSize:Double?=nil,color:String?=nil)->Bool{
+        guard let p=normalized(at)else{return false}
+        let o=DrawingObject(kind:"text",toolId:"diagram.note",points:[p],color:color ?? brush.color,size:fontSize ?? max(24,min(512,brush.size*2)),
+           opacity:brush.opacity,shape:"diagram-note",text:text.trimmingCharacters(in:.whitespacesAndNewlines),fontStyle:"sans",secondaryColor:document.secondaryColor)
+        return objects(document.activeLayer.objects+[o])
+    }
+    @discardableResult public mutating func updateText(_ objectID:String,text:String,fontStyle:String,fontSize:Double,at:DrawingPoint,color:String?=nil)->Bool{
+        guard document.activeLayer.objects.contains(where:{$0.id==objectID && $0.kind=="text"})else{return false}
+        let result=document.activeLayer.objects.map{item->DrawingObject in var o=item
+            if o.id==objectID,let start=o.points.first{
+                o.text=text.trimmingCharacters(in:.whitespacesAndNewlines);o.fontStyle=fontStyle;o.size=fontSize
+                o.points=o.points.map{p in DrawingPoint(x:at.x+(p.x-start.x),y:at.y+(p.y-start.y),pressure:p.pressure,tilt:p.tilt)}
+                o.color=color ?? o.color
+            };return o
+        }
+        return objects(result)
     }
     @discardableResult public mutating func insertObjects(_ values:[DrawingObject])->Bool{
         guard !values.isEmpty,values.count<=4000,values.allSatisfy({$0.isValid})else{return false}
@@ -750,8 +881,12 @@ public struct DrawingEngine {
         guard !group.isEmpty,frame.layers.contains(where:{$0.group==group})else{return false}
         frame.layers=frame.layers.map{var l=$0;if l.group==group{l.visible=visible};return l};return commit(onFrame(frame))
     }
-    @discardableResult public mutating func maskSelection()->Bool{
+    @discardableResult public mutating func maskSelection(rasterMaskBase64:String?=nil)->Bool{
         var l=document.activeLayer;guard !l.locked,l.visible else{return false}
+        if rasterSelection != nil{
+            guard let encoded=rasterMaskBase64,validRasterMask(encoded)else{reportError("The raster selection must be encoded as a valid alpha mask");return false}
+            l.rasterMaskBase64=encoded;let result=commit(onLayer(l));if result{clearSelection()};return result
+        }
         let pts=l.objects.filter{selection.contains($0.id)}.flatMap{$0.points}
         let mask:[DrawingPoint]
         if selectionOutline.count>=3{mask=selectionOutline}
@@ -763,7 +898,7 @@ public struct DrawingEngine {
         l.mask=mask;return commit(onLayer(l))
     }
     @discardableResult public mutating func clearLayerMask()->Bool{
-        var l=document.activeLayer;guard !l.locked else{return false};l.mask=[];return commit(onLayer(l))
+        var l=document.activeLayer;guard !l.locked else{return false};l.mask=[];l.rasterMaskBase64=nil;return commit(onLayer(l))
     }
     @discardableResult public mutating func moveAnchor(_ objectId:String,index:Int,to:DrawingPoint)->Bool{
         guard to.isValid,let target=document.activeLayer.objects.first(where:{$0.id==objectId && $0.kind=="path"}),target.points.indices.contains(index)else{return false}
@@ -781,6 +916,40 @@ public struct DrawingEngine {
             return o
         }
         return objects(changed)
+    }
+    @discardableResult public mutating func bendSelection(amount:Double,axis:String)->Bool{
+        guard validNumber(amount,-0.3,0.3),["horizontal","vertical"].contains(axis)else{reportError("Choose a bend between -30% and 30%.");return false}
+        let selected=document.activeLayer.objects.filter{selection.contains($0.id)}
+        guard !selected.isEmpty,selected.allSatisfy({["stroke","path"].contains($0.kind)})else{reportError("Vector Bend requires selected editable strokes or paths.");return false}
+        let vertical=axis=="vertical"
+        func driver(_ p:DrawingPoint)->Double{vertical ? p.x:p.y}
+        let all=selected.flatMap{$0.points};guard let lo=all.map(driver).min(),let hi=all.map(driver).max(),hi-lo>=1e-6 else{
+            reportError("Choose the other bend direction for this geometry.");return false
+        }
+        let span=hi-lo
+        func warp(_ p:DrawingPoint)->DrawingPoint{
+            let t=(driver(p)-lo)/span,displacement=amount*4*t*(1-t)
+            var q=p;if vertical{q.y+=displacement}else{q.x+=displacement};return q
+        }
+        var result:[DrawingObject]=[]
+        for var item in document.activeLayer.objects{
+            if !selection.contains(item.id){result.append(item);continue}
+            var source=item.points
+            if item.shape=="svg-fill",let first=source.first,first != source.last{source.append(first)}
+            guard let first=source.first else{return false}
+            var points=[warp(first)]
+            if source.count>1{for i in 1..<source.count{
+                let a=source[i-1],b=source[i],steps=max(1,Int(ceil(abs(driver(b)-driver(a))/span*24)))
+                guard points.count+steps<=20000 else{reportError("The bent path exceeds the editable point limit.");return false}
+                for n in 1...steps{
+                    let t=Double(n)/Double(steps)
+                    points.append(warp(DrawingPoint(x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t,pressure:a.pressure+(b.pressure-a.pressure)*t,tilt:a.tilt+(b.tilt-a.tilt)*t)))
+                }
+            }}
+            guard points.allSatisfy({$0.isValid})else{reportError("This bend would move artwork beyond the paper.");return false}
+            item.points=points;result.append(item)
+        }
+        return objects(result)
     }
     @discardableResult public mutating func alignSelection()->Bool{
         let pts=document.activeLayer.objects.filter{selection.contains($0.id)}.flatMap{$0.points}

@@ -170,7 +170,25 @@ private struct StudioNativeShare: UIViewControllerRepresentable {
     }
     func updateUIViewController(_ uiViewController:UIActivityViewController,context:Context){}
 }
-private enum StudioPanel:String,Equatable {case more,rename,category,brushes,shapes,layers,groups,colour,guides,text,transform,anchors,settings,canvas,export,exportPreview,docs,presets,frames,playback,confirmClose,confirmNew,confirmOpen,confirmImport,confirmDeleteLayer,confirmDeleteFrame}
+private enum StudioPanel:String,Equatable {case more,rename,category,brushes,shapes,layers,groups,colour,guides,text,transform,anchors,settings,canvas,selection,effects,export,exportPreview,docs,presets,frames,playback,confirmClose,confirmNew,confirmOpen,confirmImport,confirmDeleteLayer,confirmDeleteFrame}
+private enum StudioImportKind:Sendable,Equatable {
+    case media,image,svg,psd,project
+    var contentTypes:[UTType] {
+        switch self {
+        case .media:return [.image,.svg,UTType(filenameExtension:"psd") ?? .data]
+        case .image:return [.image]
+        case .svg:return [.svg]
+        case .psd:return [UTType(filenameExtension:"psd") ?? .data]
+        case .project:return [UTType(filenameExtension:"gdraw") ?? .json,.json,.data]
+        }
+    }
+    var byteLimit:Int {self == .project ? DrawingDocumentCodec.maximumBytes:32*1024*1024}
+}
+private enum StudioImportedMedia:Sendable {
+    case document(DrawingDocument)
+    case image(Data,Int,Int,Bool)
+    case vectors([DrawingObject])
+}
 private enum StudioTab:String,CaseIterable {case canvas,tools,brushes,layers,colour,settings
     var name:String{rawValue.capitalized}
     var symbol:String{switch self{case .canvas:return "house";case .tools:return "square.grid.2x2";case .brushes:return "paintbrush";case .layers:return "square.3.layers.3d";case .colour:return "paintpalette";case .settings:return "gearshape"}}
@@ -215,6 +233,21 @@ struct DrawingStudioView: View {
     @FocusState private var librarySearchFocused:Bool
     @State private var textInput=""
     @State private var textStyle="serif"
+    @State private var textX=0.28
+    @State private var textY=0.4
+    @State private var textSize=24.0
+    @State private var textColour=Color(red:0.40,green:0.47,blue:0.15)
+    @State private var diagramNote=false
+    @State private var editingTextID:String?
+    @State private var layerNameInput=""
+    @State private var frameNameInput=""
+    @State private var frameDurationInput=125
+    @State private var refineRadius=2
+    @State private var moveX=0.0
+    @State private var moveY=0.0
+    @State private var scaleFactor=1.0
+    @State private var rotateDegrees=0.0
+    @State private var resolutionInput=300
     @State private var nameInput=""
     @State private var groupInput=""
     @State private var anchorObjectID=""
@@ -223,13 +256,15 @@ struct DrawingStudioView: View {
     @State private var anchorY=0.5
     @State private var warpX=0.2
     @State private var warpY=0.0
+    @State private var bendAxis="horizontal"
+    @State private var bendAmount=0.12
 
     @State private var widthInput=1080
     @State private var heightInput=1536
     @State private var currentColour=Color(red:0.40,green:0.47,blue:0.15)
     @State private var secondaryColour=Color.white
     @State private var importing=false
-    @State private var importProject=false
+    @State private var importKind:StudioImportKind = .media
     @State private var pendingImported:DrawingDocument?
     @State private var exportPreviewImage:UIImage?
     @State private var exportReceipt=""
@@ -241,11 +276,13 @@ struct DrawingStudioView: View {
     @State private var exportType:UTType = .png
     @State private var exportName="Drawing.png"
     @State private var busy=false
+    @State private var saving=false
     @State private var feedback:String?
     @State private var error:String?
     @State private var pendingOpen:DrawingStudioSaved?
     @State private var deleteID:String?
     @State private var playbackImage:UIImage?
+    @State private var playbackFrames:[String:UIImage]=[:]
     @State private var playbackRunning=false
     @State private var savedItems:[DrawingStudioSaved]=[]
     @State private var touched=false
@@ -258,11 +295,11 @@ struct DrawingStudioView: View {
     }
     private var p:StudioPalette {StudioPalette(dark:scheme == .dark)}
     private var dirty:Bool {engine.document != (saved ?? opened)}
-    private var status:String {busy ? "Saving…" : (saved != nil && !dirty ? "Saved":"Draft")}
+    private var status:String {saving ? "Saving…" : busy ? "Working…" : (saved != nil && !dirty ? "Saved":"Draft")}
     private var currentTool:DrawingTool? {DrawingCatalog.find(engine.toolId)}
     private var selectedRail:String {
         if engine.toolId.hasPrefix("pencil."){return "pencil"}
-        if engine.toolId.hasPrefix("paint.") || engine.toolId.hasPrefix("texture.") || engine.toolId.hasPrefix("stamp."){return "brush"}
+        if engine.toolId.hasPrefix("paint.") || engine.toolId.hasPrefix("texture.") || engine.toolId.hasPrefix("stamp.") || engine.toolId.hasPrefix("material."){return "brush"}
         if engine.toolId.hasPrefix("ink.") {return "ink"}
         if engine.toolId.hasPrefix("erase."){return "eraser"}
         if engine.toolId.hasPrefix("blend."){return "blend"}
@@ -274,7 +311,7 @@ struct DrawingStudioView: View {
     }
     private var activeFrame:DrawingFrame? {engine.document.frames.first(where:{$0.id==engine.document.activeFrameId})}
     private var activeLayer:DrawingLayer? {activeFrame?.layers.first(where:{$0.id==engine.document.activeLayerId})}
-    var body:some View {
+    private var studioSurface:some View {
         GeometryReader{geometry in
             let width=min(geometry.size.width,700)
             let u=width/934
@@ -309,6 +346,9 @@ struct DrawingStudioView: View {
                 if busy{ZStack{Color.black.opacity(0.18).ignoresSafeArea();ProgressView("Working…").padding(18).foregroundStyle(p.ink).modifier(StudioSurface(palette:p,selected:false,radius:16))}.accessibilityIdentifier("drawing-busy")}
             }
         }
+    }
+    var body:some View {
+        studioSurface
         .foregroundStyle(p.ink).tint(p.selected)
         .buttonStyle(StudioPress())
         .accessibilityIdentifier("drawing-studio")
@@ -332,9 +372,17 @@ struct DrawingStudioView: View {
             }
             currentColour=color(engine.brush.color);secondaryColour=color(engine.document.secondaryColor)
         }
-        .fileImporter(isPresented:$importing,allowedContentTypes:importProject ? [.json,.data]:[.image,.svg,UTType(filenameExtension:"psd") ?? .data],allowsMultipleSelection:false,onCompletion:importImage)
+        .onChange(of:engine.lastError){message in
+            if let message {
+                if error == nil{error=message}
+                engine.clearReportedError()
+            }
+        }
+        .onChange(of:engine.document.activeLayerId){_ in syncLayerInputs()}
+        .onChange(of:engine.document.activeFrameId){_ in syncFrameInputs()}
+        .fileImporter(isPresented:$importing,allowedContentTypes:importKind.contentTypes,allowsMultipleSelection:false,onCompletion:importImage)
         .sheet(item:$shareItem,onDismiss:{
-            if let shareCleanup{try? FileManager.default.removeItem(at:shareCleanup);self.shareCleanup=nil}
+            if let shareCleanup{try? FileManager.default.removeItem(at:shareCleanup);self.shareCleanup=nil};if exportFile != nil{panel = .exportPreview}
         }){item in
             StudioNativeShare(item:item){completed in
                 shareItem=nil
@@ -342,8 +390,14 @@ struct DrawingStudioView: View {
             }
         }
         .fileExporter(isPresented:$exporting,document:exportFile,contentType:exportType,defaultFilename:exportName){result in
-            switch result{case .success: showFeedback("Drawing exported");case .failure(let failure): if (failure as NSError).code != NSUserCancelledError{error="The drawing could not be exported."}}
-            exportFile=nil
+            switch result{
+            case .success:
+                exportFile=nil;exportPreviewImage=nil
+                showFeedback("Drawing exported")
+            case .failure(let failure):
+                if (failure as NSError).code != NSUserCancelledError{error="The drawing could not be exported. Choose another location or try again."}
+                if exportFile != nil{panel = .exportPreview}
+            }
         }
         .alert("Drawing Studio",isPresented:Binding(get:{error != nil},set:{if !$0{error=nil}})){Button("OK"){error=nil}} message:{Text(error ?? "")}
     }
@@ -434,7 +488,7 @@ struct DrawingStudioView: View {
             Rectangle().fill(p.outline.opacity(0.65)).frame(width:0.5,height:33*u)
             titleIcon(8,label:"Toggle drawing grid",id:"drawing-grid",u:u,large:large,selected:engine.document.guide.kind=="grid"){toggleGrid()}
             Rectangle().fill(p.outline.opacity(0.65)).frame(width:0.5,height:33*u)
-            titleIcon(9,label:"Layers",id:"drawing-layers",u:u,large:large){panel = .layers}
+            titleIcon(9,label:"Layers",id:"drawing-layers",u:u,large:large){openLayers()}
         }.padding(.horizontal,4*u).modifier(StudioReferencePlate(palette:p,kind:.chip,selected:false,radius:27*u,line:max(0.55,1.3*u)))
     }
     private func titleIcon(_ glyphID:Int,label:String,id:String,u:CGFloat,large:Bool,selected:Bool=false,action:@escaping()->Void)->some View{
@@ -957,7 +1011,7 @@ struct DrawingStudioView: View {
         case .canvas:library=false
         case .tools:filter = .all;query=""
         case .brushes:panel = .brushes
-        case .layers:panel = .layers
+        case .layers:openLayers()
         case .colour:openColour()
         case .settings:panel = .settings
         }
@@ -1018,11 +1072,13 @@ struct DrawingStudioView: View {
         case .groups:return "Layer groups"
         case .colour:return "Colour studio"
         case .guides:return "Rulers & guides"
-        case .text:return "Text & typography"
+        case .text:return diagramNote ? "Diagram note":"Text & typography"
         case .transform:return "Transform & alignment"
         case .anchors:return "Path anchors"
         case .settings:return "Studio settings"
         case .canvas:return "Canvas & paper"
+        case .selection:return "Selection & masking"
+        case .effects:return "Layer effects"
         case .export:return "Import & export"
         case .exportPreview:return "Export preview"
         case .docs:return "Saved drawings"
@@ -1032,7 +1088,7 @@ struct DrawingStudioView: View {
         case .confirmClose:return "Unsaved drawing"
         case .confirmNew:return "Start a new drawing?"
         case .confirmOpen:return "Open another drawing?"
-        case .confirmImport:return "Open imported project?"
+        case .confirmImport:return "Open imported drawing?"
         case .confirmDeleteLayer:return "Delete this layer?"
         case .confirmDeleteFrame:return "Delete this frame?"
         }
@@ -1042,18 +1098,18 @@ struct DrawingStudioView: View {
         case .more: moreRows
         case .rename:
             TextField("Drawing title",text:$nameInput).textFieldStyle(.roundedBorder).accessibilityIdentifier("drawing-title-field")
-            actionRow("Apply title","checkmark",id:"drawing-title-apply"){let title=nameInput.trimmingCharacters(in:.whitespacesAndNewlines);engine.setTitle(title.isEmpty ? "Untitled Drawing":String(title.prefix(120)));dismissPanel()}
+            actionRow("Apply title","checkmark",id:"drawing-title-apply"){let title=nameInput.trimmingCharacters(in:.whitespacesAndNewlines);if engine.setTitle(title.isEmpty ? "Untitled Drawing":String(title.prefix(120))){dismissPanel()}else{check(false,"The drawing title could not be changed.")}}
         case .category:
             if let category=DrawingCatalog.categories.first(where:{$0.id==activeCategory}){Text(category.description).font(.subheadline).foregroundStyle(p.secondary)}
             toolList(DrawingCatalog.tools.filter{$0.categoryId==activeCategory})
             if activeCategory=="import-export"{
-                Text("PSD opens the flattened RGB/RGBA 8-bit raw or PackBits composite, not editable Photoshop layers. Basic SVG import accepts local shapes, paths, fills and strokes; unsupported SVG constructs are rejected. SVG export may mix vector and raster content.").font(.caption).foregroundStyle(p.secondary)
+                Text("PSD opens compatible RGB 8-bit layers and exports the active frame as a layered PSD; unsupported Photoshop features are rejected or reported. SVG imports supported simple vectors as editable objects and other accepted geometry as an image. SVG export may mix vector and raster content.").font(.caption).foregroundStyle(p.secondary)
             }
-            if activeCategory=="effects"{emptyCaption("These effects run locally. AI enhancement is not part of the current tools.")}
+            if activeCategory=="effects"{emptyCaption("Smart Auto Tone uses the image histogram. Learned Denoise uses an on-device model trained on synthetic illustration noise. Neither creates new scene detail or performs generative editing.")}
             if activeCategory=="selection"{emptyCaption("Select by area, lasso or colour; create or remove a clipping mask on the active layer.")}
-            if activeCategory=="transform"{emptyCaption("Move, scale, rotate, flip, centre and skew selected artwork. Full mesh deformation is not represented as skew.")}
+            if activeCategory=="transform"{emptyCaption("Move, scale, rotate, flip, centre and skew selected artwork. Vector Bend curves selected strokes and paths nonlinearly. Mesh deformation of arbitrary images is not supported.")}
             if activeCategory=="vector"{emptyCaption("Draw editable paths, move actual anchors and transform selected objects.")}
-            if activeCategory=="text"{emptyCaption("Insert serif, sans, bold, italic and curved text; transform it on the canvas.")}
+            if activeCategory=="text"{emptyCaption("Insert or edit serif, sans, monospaced, bold, italic and curved text; set the position and size.")}
         case .brushes:
             ScrollView(.horizontal,showsIndicators:false){HStack{ForEach(DrawingCatalog.families,id:\.self){item in Button(item){family=item}.padding(8).modifier(StudioSurface(palette:p,selected:item==family,radius:15))}}}
             let actualBrushes=DrawingCatalog.brushTools(family)
@@ -1064,14 +1120,13 @@ struct DrawingStudioView: View {
         case .groups: groupRows
         case .colour: colourRows
         case .guides: guidesRows
-        case .text:
-            TextField("Text to place on the canvas",text:$textInput,axis:.vertical).lineLimit(2...5).textFieldStyle(.roundedBorder).accessibilityIdentifier("drawing-text-input")
-            Picker("Font",selection:$textStyle){ForEach(["serif","sans","bold","italic","curve"],id:\.self){Text($0.capitalized).tag($0)}}.pickerStyle(.segmented)
-            actionRow("Insert text","textformat",id:"drawing-insert-text",disabled:textInput.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty){guard engine.insertText(String(textInput.prefix(4000)),fontStyle:textStyle) else{error="Text could not be inserted. Unlock and show the active layer.";return};library=false;dismissPanel()}
+        case .text: textRows
         case .transform: transformRows
         case .anchors: anchorRows
         case .settings: settingRows
         case .canvas: paperRows
+        case .selection: selectionRows
+        case .effects: layerEffectRows
         case .export: exportRows
         case .exportPreview: exportPreviewRows
         case .docs:
@@ -1098,17 +1153,90 @@ struct DrawingStudioView: View {
             actionRow("Discard and open","doc",id:"drawing-discard-open"){openPending()}
             actionRow("Cancel","xmark",id:"drawing-cancel-open"){pendingOpen=nil;dismissPanel()}
         case .confirmImport:
-            Text("Open the imported project as a separate editable drawing. Its original file will not change.")
+            Text("Open the imported file as a separate editable drawing. Its original file will not change.")
             actionRow("Save and open imported drawing","square.and.arrow.down",id:"drawing-save-import"){dismissPanel();save(importAfter:true)}
             actionRow("Discard and open imported drawing","doc",id:"drawing-discard-import"){openImported()}
             actionRow("Cancel","xmark",id:"drawing-cancel-import"){pendingImported=nil;dismissPanel()}
         case .confirmDeleteLayer:
             Text("Only this layer and its contents will be removed from the drawing. Undo is available.")
-            actionRow("Delete layer","trash",id:"drawing-delete-layer-confirm"){if let deleteID{check(engine.removeLayer(deleteID),"Unlock the layer before removing it.")};deleteID=nil;panel = .layers}
+            actionRow("Delete layer","trash",id:"drawing-delete-layer-confirm"){if let deleteID{check(engine.removeLayer(deleteID),"Unlock the layer before removing it.")};deleteID=nil;openLayers()}
         case .confirmDeleteFrame:
             Text("Only this animation frame and its contents will be removed. Undo is available.")
-            actionRow("Delete frame","trash",id:"drawing-delete-frame-confirm"){if let deleteID{engine.removeFrame(deleteID)};deleteID=nil;panel = .frames}
+            actionRow("Delete frame","trash",id:"drawing-delete-frame-confirm"){if let deleteID{check(engine.removeFrame(deleteID),"Keep at least one animation frame.")};deleteID=nil;openFrames()}
         }
+    }
+    private var textRows:some View{
+        VStack(alignment:.leading,spacing:10){
+            if !diagramNote{
+                textExistingRows
+            }
+            TextField(diagramNote ? "Note label":"Text to place on the canvas",text:$textInput,axis:.vertical)
+                .lineLimit(2...5).textFieldStyle(.roundedBorder).accessibilityIdentifier("drawing-text-input")
+            if !diagramNote{
+                Picker("Font",selection:$textStyle){
+                    ForEach(["serif","sans","mono","bold","italic","curve"],id:\.self){style in
+                        Text(style.capitalized).tag(style)
+                    }
+                }.pickerStyle(.menu).accessibilityIdentifier("drawing-text-style")
+            }
+            ColorPicker("Text colour",selection:$textColour,supportsOpacity:false).accessibilityIdentifier("drawing-text-colour")
+            textPositionRows
+            actionRow(editingTextID != nil ? "Update text":diagramNote ? "Insert diagram note":"Insert text","textformat",
+                      id:"drawing-insert-text",disabled:textInput.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty){applyText()}
+        }
+    }
+    private var textExistingRows:some View{
+        VStack(alignment:.leading,spacing:6){
+            if editingTextID != nil{
+                actionRow("New text","plus",id:"drawing-text-new"){resetText(style:textStyle,diagram:false)}
+            }
+            let existing=activeLayer?.objects.filter{$0.kind=="text"} ?? []
+            if !existing.isEmpty{
+                Text("Edit text on the active layer").font(.caption).foregroundStyle(p.secondary)
+                ForEach(existing,id:\.id){object in
+                    actionRow(String(object.text.prefix(70)),editingTextID==object.id ? "checkmark.circle.fill":"pencil",id:"drawing-edit-text-"+object.id){loadText(object)}
+                }
+            }
+        }
+    }
+    private var textPositionRows:some View{
+        VStack(alignment:.leading,spacing:4){
+            Text("Font size \(Int(textSize.rounded())) px").font(.caption)
+            Slider(value:$textSize,in:0.5...512,step:0.5).accessibilityIdentifier("drawing-text-size")
+            Text("Position X \(Int(textX*100))%").font(.caption)
+            Slider(value:$textX,in:0...1,step:0.01).accessibilityIdentifier("drawing-text-x")
+            Text("Position Y \(Int(textY*100))%").font(.caption)
+            Slider(value:$textY,in:0...1,step:0.01).accessibilityIdentifier("drawing-text-y")
+        }
+    }
+    private func resetText(style:String,diagram:Bool){
+        textInput="";textStyle=style;diagramNote=diagram;editingTextID=nil
+        textX=0.28;textY=0.4;textSize=max(24,min(512,engine.brush.size*2));textColour=color(engine.brush.color)
+    }
+    private func openText(style:String="serif",diagram:Bool=false){
+        resetText(style:style,diagram:diagram);panel = .text
+    }
+    private func loadText(_ object:DrawingObject){
+        guard let position=object.points.first else{return}
+        textInput=object.text;textStyle=object.fontStyle;textSize=object.size;textColour=color(object.color)
+        textX=position.x;textY=position.y
+        editingTextID=object.id;diagramNote=false
+    }
+    private func applyText(){
+        let text=String(textInput.trimmingCharacters(in:.whitespacesAndNewlines).prefix(4000))
+        guard !text.isEmpty else{return}
+        guard textX<1,textY<1 else{check(false,"Place the text inside the paper, rather than on its outer edge.");return}
+        let at=DrawingPoint(x:textX,y:textY)
+        let success:Bool
+        if let editingTextID{
+            success=engine.updateText(editingTextID,text:text,fontStyle:textStyle,fontSize:textSize,at:at,color:hex(textColour))
+        }else if diagramNote{
+            success=engine.insertDiagramNote(text,at:at,fontSize:textSize,color:hex(textColour))
+        }else{
+            success=engine.insertText(text,at:at,fontStyle:textStyle,fontSize:textSize,color:hex(textColour))
+        }
+        if success{library=false;dismissPanel();showFeedback(diagramNote ? "Diagram note inserted":"Text saved to canvas")}
+        else{check(false,"Text could not be saved. Unlock and show the active layer, or choose a position inside the canvas.")}
     }
     private var moreRows:some View{
         VStack(spacing:8){
@@ -1118,7 +1246,7 @@ struct DrawingStudioView: View {
             actionRow("Rename","pencil.line",id:"drawing-rename"){openRename()}
             actionRow("Import & export","square.and.arrow.up",id:"drawing-export"){panel = .export}
             actionRow("Canvas & paper","doc",id:"drawing-paper"){openPaper()}
-            actionRow("Animation frames","film",id:"drawing-animation"){panel = .frames}
+            actionRow("Animation frames","film",id:"drawing-animation"){openFrames()}
             actionRow("Settings","gearshape",id:"drawing-settings"){panel = .settings}
             actionRow("Focus canvas","viewfinder",id:"drawing-focus"){dismissPanel();library=false;focusCanvas=true}
         }
@@ -1127,34 +1255,69 @@ struct DrawingStudioView: View {
         VStack(alignment:.leading,spacing:8){
             actionRow("Add layer","plus.square",id:"drawing-layer-add",disabled:(activeFrame?.layers.count ?? 0)>=24){check(engine.addLayer("Layer \((activeFrame?.layers.count ?? 0)+1)"),"A new layer could not be created.")}
             actionRow("Duplicate selected layer","plus.square.on.square",id:"drawing-layer-duplicate",disabled:(activeFrame?.layers.count ?? 0)>=24){check(engine.duplicateLayer(),"This layer could not be duplicated.")}
+            actionRow("Layer effect","sparkles",id:"drawing-layer-effect"){panel = .effects}
             actionRow("Layer groups","square.stack.3d.up",id:"drawing-layer-groups"){groupInput=activeLayer?.group ?? "";panel = .groups}
             if let frame=activeFrame{
-                ForEach(Array(frame.layers.enumerated().reversed()),id:\.element.id){indexed in
-                    let index=indexed.offset,layer=indexed.element
-                    VStack(alignment:.leading,spacing:7){
-                        HStack{
-                            Button{engine.selectLayer(layer.id)}label:{HStack{Image(systemName:layer.id==engine.document.activeLayerId ? "checkmark.circle.fill":"square.3.layers.3d");VStack(alignment:.leading,spacing:3){Text(layer.name).font(.headline);if !layer.group.isEmpty{Text(layer.group).font(.caption).foregroundStyle(p.secondary)};if !layer.mask.isEmpty{Text("Masked").font(.caption).foregroundStyle(p.secondary)}};Spacer()}.frame(minHeight:44)}.accessibilityIdentifier("drawing-layer-select-"+layer.id)
-                            Button{engine.setLayer(layer.id,visible:!layer.visible)}label:{Image(systemName:layer.visible ? "eye":"eye.slash").frame(width:40,height:44)}.accessibilityLabel(layer.visible ? "Hide layer":"Show layer")
-                            Button{engine.setLayer(layer.id,locked:!layer.locked)}label:{Image(systemName:layer.locked ? "lock":"lock.open").frame(width:40,height:44)}.accessibilityLabel(layer.locked ? "Unlock layer":"Lock layer")
-                        }
-                        if layer.id==engine.document.activeLayerId{
-                            TextField("Layer name",text:Binding(get:{activeLayer?.name ?? layer.name},set:{engine.setLayer(layer.id,name:String($0.prefix(80)))})).textFieldStyle(.roundedBorder)
-                            Text("Opacity \(Int(layer.opacity*100))%").font(.caption)
-                            Slider(value:Binding(get:{activeLayer?.opacity ?? layer.opacity},set:{engine.setLayer(layer.id,opacity:$0)}),in:0...1).accessibilityIdentifier("drawing-layer-opacity")
-                            Menu{ForEach(["normal","multiply","screen","overlay","darken","lighten"],id:\.self){mode in Button(mode.capitalized){engine.setLayer(layer.id,blendMode:mode)}}}label:{Label("Blend: "+layer.blendMode.capitalized,systemImage:"circle.lefthalf.filled")}.accessibilityIdentifier("drawing-layer-blend")
-                            if !layer.mask.isEmpty{
-                                actionRow("Remove clipping mask","circle.dashed",id:"drawing-layer-unmask"){check(engine.clearLayerMask(),"Unlock the layer before removing its mask.")}
-                            }
-                            HStack{
-                                actionRow("Up","arrow.up",id:"drawing-layer-up",disabled:index==frame.layers.count-1){engine.reorderLayer(layer.id,index:index+1)}
-                                actionRow("Down","arrow.down",id:"drawing-layer-down",disabled:index==0){engine.reorderLayer(layer.id,index:index-1)}
-                                actionRow("Delete","trash",id:"drawing-layer-delete",disabled:frame.layers.count<=1 || layer.locked){deleteID=layer.id;panel = .confirmDeleteLayer}
-                            }
-                        }
-                    }.padding(8).modifier(StudioSurface(palette:p,selected:layer.id==engine.document.activeLayerId,radius:10))
+                let reversed=Array(frame.layers.enumerated().reversed())
+                ForEach(reversed,id:\.element.id){indexed in
+                    layerCard(indexed.element,index:indexed.offset,layerCount:frame.layers.count)
                 }
             }
         }
+    }
+    private func layerCard(_ layer:DrawingLayer,index:Int,layerCount:Int)->some View{
+        let selected=layer.id==engine.document.activeLayerId
+        return VStack(alignment:.leading,spacing:7){
+            layerHeading(layer,selected:selected)
+            if selected{layerDetailControls(layer,index:index,layerCount:layerCount)}
+        }.padding(8).modifier(StudioSurface(palette:p,selected:selected,radius:10))
+    }
+    private func layerHeading(_ layer:DrawingLayer,selected:Bool)->some View{
+        HStack{
+            Button{check(engine.selectLayer(layer.id),"The layer is no longer available.");syncLayerInputs()}label:{
+                HStack{
+                    Image(systemName:selected ? "checkmark.circle.fill":"square.3.layers.3d")
+                    VStack(alignment:.leading,spacing:3){
+                        Text(layer.name).font(.headline)
+                        if !layer.group.isEmpty{Text(layer.group).font(.caption).foregroundStyle(p.secondary)}
+                        if !layer.mask.isEmpty || layer.rasterMaskBase64 != nil{Text("Masked").font(.caption).foregroundStyle(p.secondary)}
+                    }
+                    Spacer()
+                }.frame(minHeight:44)
+            }.accessibilityIdentifier("drawing-layer-select-"+layer.id)
+            Button{check(engine.setLayer(layer.id,visible:!layer.visible),"Layer visibility could not be changed.")}label:{
+                Image(systemName:layer.visible ? "eye":"eye.slash").frame(width:40,height:44)
+            }.accessibilityLabel(layer.visible ? "Hide layer":"Show layer")
+            Button{check(engine.setLayer(layer.id,locked:!layer.locked),"Layer lock could not be changed.")}label:{
+                Image(systemName:layer.locked ? "lock":"lock.open").frame(width:40,height:44)
+            }.accessibilityLabel(layer.locked ? "Unlock layer":"Lock layer")
+        }
+    }
+    private func layerDetailControls(_ layer:DrawingLayer,index:Int,layerCount:Int)->some View{
+        VStack(alignment:.leading,spacing:7){
+            TextField("Layer name",text:$layerNameInput).textFieldStyle(.roundedBorder).accessibilityIdentifier("drawing-layer-name-input")
+            actionRow("Apply layer name","checkmark",id:"drawing-layer-name-apply",disabled:layerNameInput.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty){check(engine.setLayer(layer.id,name:layerNameInput),"Layer name could not be changed.")}
+            Text("Opacity \(Int(layer.opacity*100))%").font(.caption)
+            Slider(value:Binding(get:{activeLayer?.opacity ?? layer.opacity},set:{check(engine.setLayer(layer.id,opacity:$0),"Layer opacity could not be changed.")}),in:0...1).accessibilityIdentifier("drawing-layer-opacity")
+            layerBlendMenu(layer)
+            if !layer.mask.isEmpty || layer.rasterMaskBase64 != nil{
+                actionRow("Remove clipping mask","circle.dashed",id:"drawing-layer-unmask"){check(engine.clearLayerMask(),"Unlock the layer before removing its mask.")}
+            }
+            HStack{
+                actionRow("Up","arrow.up",id:"drawing-layer-up",disabled:index==layerCount-1){check(engine.reorderLayer(layer.id,index:index+1),"The layer could not be reordered.")}
+                actionRow("Down","arrow.down",id:"drawing-layer-down",disabled:index==0){check(engine.reorderLayer(layer.id,index:index-1),"The layer could not be reordered.")}
+                actionRow("Delete","trash",id:"drawing-layer-delete",disabled:layerCount<=1 || layer.locked){deleteID=layer.id;panel = .confirmDeleteLayer}
+            }
+        }
+    }
+    private func layerBlendMenu(_ layer:DrawingLayer)->some View{
+        let modes=["normal","multiply","screen","overlay","darken","lighten"]
+        return Menu{
+            ForEach(modes,id:\.self){mode in
+                Button(mode.capitalized){check(engine.setLayer(layer.id,blendMode:mode),"The blend mode could not be changed.")}
+            }
+        }label:{Label("Blend: "+layer.blendMode.capitalized,systemImage:"circle.lefthalf.filled")}
+            .accessibilityIdentifier("drawing-layer-blend")
     }
     private var groupRows:some View{
         VStack(alignment:.leading,spacing:10){
@@ -1212,11 +1375,45 @@ struct DrawingStudioView: View {
                     }.accessibilityLabel(["Analogous left","Analogous right","Complementary","Triad one","Triad two"][entry.offset]).accessibilityIdentifier("drawing-harmony-"+String(entry.offset))
                 }
             }
-            ColorPicker("Gradient end colour",selection:$secondaryColour,supportsOpacity:false).onChange(of:secondaryColour){value in engine.setSecondaryColor(hex(value))}
-            actionRow("Use gradient","circle.lefthalf.filled",id:"drawing-gradient"){activate("color.gradient")}
+            ColorPicker("Gradient end colour",selection:$secondaryColour,supportsOpacity:false).accessibilityIdentifier("drawing-gradient-end-colour").onChange(of:secondaryColour){value in engine.setSecondaryColor(hex(value))}
+            savedSwatchRows
+            actionRow("Use gradient","circle.lefthalf.filled",id:"drawing-gradient"){chooseGradient()}
             actionRow("Pick colour from artwork","eyedropper",id:"drawing-eyedropper"){activate("color.pick")}
             actionRow("Fill with current colour","paintbrush",id:"drawing-colour-fill"){activate("fill.solid")}
         }
+    }
+    private var savedSwatchRows:some View{
+        VStack(alignment:.leading,spacing:6){
+            Text("Saved swatches").font(.headline)
+            actionRow("Save current pen colour","plus",id:"drawing-swatch-save"){
+                if (engine.document.swatches ?? []).contains(engine.brush.color.uppercased()){showFeedback("Swatch already saved")}
+                else if engine.addSwatch(engine.brush.color){showFeedback("Swatch saved")}
+                else{check(false,"This swatch is already saved or the swatch limit has been reached.")}
+            }
+            ForEach(engine.document.swatches ?? [],id:\.self){value in
+                HStack{
+                    Button{currentColour=color(value);engine.setBrush(color:value)}label:{
+                        HStack{
+                            Circle().fill(color(value)).frame(width:24,height:24)
+                            Text(value);Spacer()
+                        }.frame(minHeight:44)
+                    }.accessibilityIdentifier("drawing-saved-swatch-"+String(value.dropFirst()))
+                    Button{check(engine.removeSwatch(value),"This swatch could not be removed.")}label:{
+                        Image(systemName:"trash").frame(width:44,height:44)
+                    }.accessibilityLabel("Delete swatch "+value).accessibilityIdentifier("drawing-swatch-delete-"+String(value.dropFirst()))
+                }
+            }
+        }
+    }
+    private func syncColourInputs(){
+        currentColour=color(engine.brush.color)
+        secondaryColour=color(engine.document.secondaryColor)
+    }
+    private func chooseGradient(){
+        guard engine.selectTool("color.gradient") else{check(false,"The gradient tool is unavailable.");return}
+        engine.setBrush(color:hex(currentColour));engine.setSecondaryColor(hex(secondaryColour))
+        library=false;pan=false;dismissPanel()
+        showFeedback("Drag on paper to place the two-colour gradient")
     }
     private var harmonyColours:[Color]{
         var hue:CGFloat=0,sat:CGFloat=0,bri:CGFloat=0,alpha:CGFloat=0
@@ -1232,30 +1429,274 @@ struct DrawingStudioView: View {
                 actionRow(kind.capitalized,engine.document.guide.kind==kind ? "checkmark.circle.fill":"ruler",id:"drawing-guide-"+kind){engine.setGuide(DrawingGuide(kind:kind,spacing:engine.document.guide.spacing,snap:engine.document.guide.snap))}
             }
             Text("Spacing \(Int(engine.document.guide.spacing*100))%").font(.caption)
-            Slider(value:Binding(get:{engine.document.guide.spacing},set:{engine.setGuide(DrawingGuide(kind:engine.document.guide.kind,spacing:$0,snap:engine.document.guide.snap))}),in:0.025...0.25).accessibilityIdentifier("drawing-guide-spacing")
+            Slider(value:Binding(get:{engine.document.guide.spacing},set:{engine.setGuide(DrawingGuide(kind:engine.document.guide.kind,spacing:$0,snap:engine.document.guide.snap))}),in:0.01...0.5).accessibilityIdentifier("drawing-guide-spacing")
             Toggle("Snap to guides",isOn:Binding(get:{engine.document.guide.snap},set:{engine.setGuide(DrawingGuide(kind:engine.document.guide.kind,spacing:engine.document.guide.spacing,snap:$0))})).accessibilityIdentifier("drawing-guide-snap")
         }
     }
     private var transformRows:some View{
         VStack(alignment:.leading,spacing:9){
-            Text(engine.selection.isEmpty ? "Select artwork first, then move, scale or rotate it.":"\(engine.selection.count) selected objects").font(.subheadline).foregroundStyle(p.secondary)
+            Text(selectionMessage).font(.subheadline).foregroundStyle(p.secondary)
             actionRow("Select rectangle","square.dashed",id:"drawing-select-rectangle"){activate("select.rect")}
             actionRow("Select lasso","lasso",id:"drawing-select-lasso"){activate("select.lasso")}
             actionRow("Move selected","arrow.up.and.down.and.arrow.left.and.right",id:"drawing-transform-move",disabled:engine.selection.isEmpty){activate("transform.move")}
-            HStack{actionRow("Smaller","minus.magnifyingglass",disabled:engine.selection.isEmpty){check(engine.transformSelection(scale:0.9),"The selected artwork could not be scaled.")};actionRow("Larger","plus.magnifyingglass",disabled:engine.selection.isEmpty){check(engine.transformSelection(scale:1.1),"The selected artwork could not be scaled.")}}
-            HStack{actionRow("Rotate left","rotate.left",disabled:engine.selection.isEmpty){check(engine.transformSelection(rotation:-15),"The selected artwork cannot rotate beyond the canvas.")};actionRow("Rotate right","rotate.right",disabled:engine.selection.isEmpty){check(engine.transformSelection(rotation:15),"The selected artwork cannot rotate beyond the canvas.")}}
-            HStack{actionRow("Flip horizontal","arrow.left.and.right.righttriangle.left.righttriangle.right",disabled:engine.selection.isEmpty){check(engine.transformSelection(flipX:true),"The selected artwork could not be transformed.")};actionRow("Flip vertical","arrow.up.and.down",disabled:engine.selection.isEmpty){check(engine.transformSelection(flipY:true),"The selected artwork could not be transformed.")}}
-            HStack{actionRow("Left","arrow.left",disabled:engine.selection.isEmpty){check(engine.transformSelection(dx:-0.025),"The selected artwork could not be transformed.")};actionRow("Right","arrow.right",disabled:engine.selection.isEmpty){check(engine.transformSelection(dx:0.025),"The selected artwork could not be transformed.")};actionRow("Up","arrow.up",disabled:engine.selection.isEmpty){check(engine.transformSelection(dy:-0.025),"The selected artwork could not be transformed.")};actionRow("Down","arrow.down",disabled:engine.selection.isEmpty){check(engine.transformSelection(dy:0.025),"The selected artwork could not be transformed.")}}
-            actionRow("Delete selection","trash",id:"drawing-selection-delete",disabled:engine.selection.isEmpty){check(engine.deleteSelection(),"Unlock the active layer before editing.")}
+            quickTransformRows
+            if engine.rasterSelection != nil{
+                actionRow("Lift selected pixels to transform","square.on.square",id:"drawing-selection-lift"){liftSelectedPixels()}
+            }
+            exactTransformRows
+            actionRow("Delete selection","trash",id:"drawing-selection-delete",disabled:!hasSelection){applySelectionMask(delete:true)}
             Text("Warp / skew").font(.headline)
             Text("Horizontal \(Int(warpX*100))%").font(.caption);Slider(value:$warpX,in:-0.6...0.6).accessibilityIdentifier("drawing-warp-horizontal")
             Text("Vertical \(Int(warpY*100))%").font(.caption);Slider(value:$warpY,in:-0.6...0.6).accessibilityIdentifier("drawing-warp-vertical")
             actionRow("Apply warp","skew",id:"drawing-transform-warp",disabled:engine.selection.isEmpty){check(engine.warpSelection(horizontal:warpX,vertical:warpY),"The warp would move artwork outside the drawing.")}
+            bendRows
             actionRow("Align to centre","align.horizontal.center",id:"drawing-transform-align",disabled:engine.selection.isEmpty){check(engine.alignSelection(),"The selected objects cannot be centred.") }
-            actionRow("Mask selection","circle.dashed",id:"drawing-mask-selection"){check(engine.maskSelection(),"Select a bounded region on an unlocked layer first.")}
-            actionRow("Remove clipping mask","circle.dashed.inset.filled",id:"drawing-unmask-selection",disabled:activeLayer?.mask.isEmpty ?? true){check(engine.clearLayerMask(),"Unlock the layer before removing the mask.")}
+            actionRow("Mask selection","circle.dashed",id:"drawing-mask-selection"){applySelectionMask(delete:false)}
+            actionRow("Remove clipping mask","circle.dashed.inset.filled",id:"drawing-unmask-selection",disabled:!hasLayerMask){check(engine.clearLayerMask(),"Unlock the layer before removing the mask.")}
             actionRow("Select all objects","selection.pin.in.out",id:"drawing-selection-all"){engine.selectAll()}
-            actionRow("Clear selection","xmark.circle",id:"drawing-selection-clear",disabled:engine.selection.isEmpty){engine.clearSelection()}
+            actionRow("Clear selection","xmark.circle",id:"drawing-selection-clear",disabled:!hasSelection){engine.clearSelection()}
+        }
+    }
+    private var hasLayerMask:Bool{
+        guard let layer=activeLayer else{return false}
+        return !layer.mask.isEmpty || layer.rasterMaskBase64 != nil
+    }
+    private var hasSelection:Bool{
+        !engine.selection.isEmpty || !engine.selectionOutline.isEmpty || engine.rasterSelection != nil
+    }
+    private var selectionMessage:String{
+        if engine.rasterSelection != nil{return "Connected colour region selected. Refine, mask or remove its pixels."}
+        if !engine.selection.isEmpty{return "\(engine.selection.count) selected objects"}
+        return "Select artwork first, then move, scale, rotate or mask it."
+    }
+    private var quickTransformRows:some View{
+        VStack(spacing:9){
+            HStack{actionRow("Smaller","minus.magnifyingglass",disabled:engine.selection.isEmpty){check(engine.transformSelection(scale:0.9),"The selected artwork could not be scaled.")};actionRow("Larger","plus.magnifyingglass",disabled:engine.selection.isEmpty){check(engine.transformSelection(scale:1.1),"The selected artwork could not be scaled.")}}
+            HStack{actionRow("Rotate left","rotate.left",disabled:engine.selection.isEmpty){check(engine.transformSelection(rotation:-15),"The selected artwork cannot rotate beyond the canvas.")};actionRow("Rotate right","rotate.right",disabled:engine.selection.isEmpty){check(engine.transformSelection(rotation:15),"The selected artwork cannot rotate beyond the canvas.")}}
+            HStack{actionRow("Flip horizontal","arrow.left.and.right.righttriangle.left.righttriangle.right",disabled:engine.selection.isEmpty){check(engine.transformSelection(flipX:true),"The selected artwork could not be transformed.")};actionRow("Flip vertical","arrow.up.and.down",disabled:engine.selection.isEmpty){check(engine.transformSelection(flipY:true),"The selected artwork could not be transformed.")}}
+            HStack{actionRow("Left","arrow.left",disabled:engine.selection.isEmpty){check(engine.transformSelection(dx:-0.025),"The selected artwork could not be transformed.")};actionRow("Right","arrow.right",disabled:engine.selection.isEmpty){check(engine.transformSelection(dx:0.025),"The selected artwork could not be transformed.")};actionRow("Up","arrow.up",disabled:engine.selection.isEmpty){check(engine.transformSelection(dy:-0.025),"The selected artwork could not be transformed.")};actionRow("Down","arrow.down",disabled:engine.selection.isEmpty){check(engine.transformSelection(dy:0.025),"The selected artwork could not be transformed.")}}
+        }
+    }
+    private var exactTransformRows:some View{
+        VStack(spacing:8){
+            Text("Exact transform (scale and movement relative to current artwork)").font(.caption).foregroundStyle(p.secondary)
+            Text("Scale \(Int(scaleFactor*100))%").font(.caption)
+            Slider(value:$scaleFactor,in:0.1...8,step:0.01).accessibilityIdentifier("drawing-transform-scale-value")
+            actionRow("Apply exact scale","checkmark",id:"drawing-transform-scale-apply",disabled:engine.selection.isEmpty){
+                if exactScaleAllowed(scaleFactor) && engine.transformSelection(scale:scaleFactor){scaleFactor=1}
+                else{check(false,"The selected artwork cannot be scaled outside the canvas.")}
+            }
+            Text("Rotation \(Int(rotateDegrees))°").font(.caption)
+            Slider(value:$rotateDegrees,in:-360...360,step:1).accessibilityIdentifier("drawing-transform-rotation-value")
+            actionRow("Apply exact rotation","checkmark",id:"drawing-transform-rotation-apply",disabled:engine.selection.isEmpty){
+                if engine.transformSelection(rotation:rotateDegrees){rotateDegrees=0}
+                else{check(false,"The selection cannot be rotated outside the canvas.")}
+            }
+            Text("Move X \(Int(moveX*100))%").font(.caption)
+            Slider(value:$moveX,in:-1...1,step:0.005).accessibilityIdentifier("drawing-transform-move-x")
+            Text("Move Y \(Int(moveY*100))%").font(.caption)
+            Slider(value:$moveY,in:-1...1,step:0.005).accessibilityIdentifier("drawing-transform-move-y")
+            actionRow("Apply exact move","checkmark",id:"drawing-transform-move-apply",disabled:engine.selection.isEmpty){
+                if exactMoveAllowed(dx:moveX,dy:moveY) && engine.transformSelection(dx:moveX,dy:moveY){moveX=0;moveY=0}
+                else{check(false,"The selected artwork could not be moved.")}
+            }
+        }
+    }
+    private var bendRows:some View{
+        let selected=(activeLayer?.objects ?? []).filter{engine.selection.contains($0.id)}
+        let eligible=(!selected.isEmpty && selected.allSatisfy{["stroke","path"].contains($0.kind)})
+        return VStack(alignment:.leading,spacing:6){
+            Text("Vector bend").font(.headline)
+            Text("Bend selected editable strokes or paths nonlinearly, preserving other artwork. Images, text and shapes are not mesh-deformed.").font(.caption).foregroundStyle(p.secondary)
+            Picker("Bend axis",selection:$bendAxis){
+                Text("Horizontal").tag("horizontal")
+                Text("Vertical").tag("vertical")
+            }.pickerStyle(.segmented).accessibilityIdentifier("drawing-transform-bend-axis")
+            Text("Bend amount \(Int((bendAmount*100).rounded()))% of paper").font(.caption)
+            Slider(value:$bendAmount,in:-0.3...0.3,step:0.005).accessibilityIdentifier("drawing-transform-bend-amount")
+            actionRow("Apply vector bend","point.topleft.down.curvedto.point.bottomright.up",id:"drawing-transform-bend-apply",disabled:!eligible || bendAmount==0){
+                if engine.bendSelection(amount:bendAmount,axis:bendAxis){bendAmount=0;showFeedback("Vector bend applied")}
+                else{check(false,"Select strokes or paths whose bent geometry stays within the paper.")}
+            }
+        }
+    }
+    private func effectLabel(_ effect:String)->String{
+        switch effect{
+        case "none":return "Reset layer effects"
+        case "autoTone":return "Smart Auto Tone"
+        case "learned-denoise":return "Learned Denoise (On-device)"
+        default:return effect.capitalized
+        }
+    }
+    private func exactMoveAllowed(dx:Double,dy:Double)->Bool{
+        let points=(activeLayer?.objects ?? []).filter{engine.selection.contains($0.id)}.flatMap{$0.points}
+        guard !points.isEmpty else{return false}
+        return points.allSatisfy{(0...1).contains($0.x+dx) && (0...1).contains($0.y+dy)}
+    }
+    private func exactScaleAllowed(_ factor:Double)->Bool{
+        let objects=(activeLayer?.objects ?? []).filter{engine.selection.contains($0.id)}
+        return !objects.isEmpty && objects.allSatisfy{(0.5...512).contains($0.size*factor)}
+    }
+    private var selectionRows:some View{
+        VStack(alignment:.leading,spacing:8){
+            Text(selectionMessage).font(.subheadline).foregroundStyle(p.secondary)
+            actionRow("Select by colour","wand.and.stars",id:"drawing-select-magic"){activate("select.magic")}
+            actionRow("Rectangle select","square.dashed",id:"drawing-selection-rectangle"){activate("select.rect")}
+            actionRow("Lasso select","lasso",id:"drawing-selection-lasso"){activate("select.lasso")}
+            if engine.rasterSelection != nil{
+                Stepper("Refine radius: \(refineRadius) mask px",value:$refineRadius,in:-24...24,step:1).accessibilityIdentifier("drawing-selection-refine-radius")
+                Text("Positive grows the connected mask; negative shrinks it.").font(.caption).foregroundStyle(p.secondary)
+                actionRow("Apply refinement","checkmark",id:"drawing-selection-refine-apply",disabled:refineRadius==0){
+                    refineSelection()
+                }
+                actionRow("Lift selected pixels to move or scale","square.on.square",id:"drawing-selection-lift"){liftSelectedPixels()}
+            }else{
+                emptyCaption("Tap a connected colour region using Select by Colour to enable pixel refinement.")
+            }
+            actionRow("Mask selection","circle.dashed",id:"drawing-mask-selection",disabled:!hasSelection){applySelectionMask(delete:false)}
+            actionRow("Remove selected region or objects","trash",id:"drawing-selection-delete",disabled:!hasSelection){applySelectionMask(delete:true)}
+            actionRow("Remove clipping mask","circle.dashed.inset.filled",id:"drawing-unmask-selection",disabled:!hasLayerMask){check(engine.clearLayerMask(),"Unlock the layer before removing its mask.")}
+            actionRow("Clear selection","xmark.circle",id:"drawing-selection-clear",disabled:!hasSelection){engine.clearSelection()}
+        }
+    }
+    private func refineSelection(){
+        guard !busy,let selection=engine.rasterSelection else{check(false,"Select a connected colour region first.");return}
+        let snapshot=engine.document,radius=refineRadius
+        busy=true
+        Task{@MainActor in
+            defer{busy=false}
+            let revised=await Task.detached(priority:.userInitiated){
+                DrawingPixelTools.refineSelection(selection,radius:radius)
+            }.value
+            guard engine.document==snapshot,engine.rasterSelection==selection else{
+                check(false,"Selection changed before refinement was ready.");return
+            }
+            guard let revised,engine.setRasterSelection(revised) else{
+                check(false,"The selected area would be empty, or the refine limit was reached.");return
+            }
+            showFeedback("Selection refined")
+        }
+    }
+    private func liftSelectedPixels(){
+        guard !busy,let selection=engine.rasterSelection else{check(false,"Select a connected pixel region first.");return}
+        let snapshot=engine.document
+        guard snapshot.width<=2048,snapshot.height<=2048 else{check(false,"An exact pixel lift requires both canvas sides to be 2048 pixels or smaller. The drawing is unchanged.");return}
+        busy=true
+        Task{@MainActor in
+            defer{busy=false}
+            do{
+                let lift=try await Task.detached(priority:.userInitiated){
+                    try DrawingStudioRenderer.prepareRasterLift(document:snapshot,selection:selection)
+                }.value
+                guard engine.document==snapshot,engine.rasterSelection==selection else{
+                    check(false,"The image or selection changed while preparing the region. Try again.");return
+                }
+                guard engine.liftRasterSelection(cutBase64:lift.cutBase64,imageBase64:lift.imageBase64,topLeft:lift.topLeft,bottomRight:lift.bottomRight) else{
+                    check(false,"The selected pixels could not be lifted. Unlock the layer or choose a smaller region.");return
+                }
+                library=false;pan=false;dismissPanel()
+                showFeedback("Region lifted as editable artwork. Drag to move, or choose Transform to scale or rotate.")
+            }catch{self.error=(error as? LocalizedError)?.errorDescription ?? "The selected pixels could not be lifted without changing the current drawing."}
+        }
+    }
+    private func applySelectionMask(delete:Bool){
+        guard !busy else{return}
+        guard let selection=engine.rasterSelection else{
+            if delete{check(engine.deleteSelection(),"Select objects on an unlocked layer first.")}
+            else{check(engine.maskSelection(),"Select a bounded region on an unlocked layer first.")}
+            return
+        }
+        let snapshot=engine.document
+        let existing=activeLayer?.rasterMaskBase64
+        busy=true
+        Task{@MainActor in
+            defer{busy=false}
+            do{
+                let png=try await Task.detached(priority:.userInitiated){
+                    try DrawingStudioRenderer.selectionMaskPNG(selection,invert:delete,existingBase64:existing)
+                }.value
+                guard engine.document==snapshot,engine.rasterSelection==selection else{
+                    check(false,"Selection changed before the mask was ready. Try again.");return
+                }
+                let success:Bool
+                if delete{success=engine.deleteRasterSelection(png)}
+                else{success=engine.maskSelection(rasterMaskBase64:png)}
+                if success{showFeedback(delete ? "Selected pixels removed by an editable mask":"Selection masked")}
+                else{check(false,"The layer could not be masked. Unlock it and choose a bounded region.")}
+            }catch{self.error=(error as? LocalizedError)?.errorDescription ?? "The selection could not be converted to an editable mask."}
+        }
+    }
+    private var layerEffectRows:some View{
+        VStack(alignment:.leading,spacing:8){
+            Text("Apply a reversible effect to the active layer. Smart Auto Tone is histogram adjustment. Learned Denoise uses an on-device model trained on synthetic illustration noise; it does not generate scene detail.").font(.caption).foregroundStyle(p.secondary)
+            let current=activeLayer?.effect ?? "none"
+            ForEach(["none","grayscale","sepia","brightness","contrast","autoTone","learned-denoise"],id:\.self){effect in
+                let title=effectLabel(effect)
+                actionRow(title,current==effect ? "checkmark.circle.fill":"sparkles",id:"drawing-layer-effect-"+effect){
+                    check(engine.setLayerEffect(effect,amount:activeLayer?.effectAmount ?? 1),"The active layer effect could not be changed.")
+                }
+            }
+            if current != "none"{
+                Text("Effect amount \(Int((activeLayer?.effectAmount ?? 1)*100))%").font(.caption)
+                Slider(value:Binding(get:{activeLayer?.effectAmount ?? 1},set:{amount in
+                    check(engine.setLayerEffect(current,amount:amount),"Effect amount could not be changed.")
+                }),in:0...1,step:0.01).accessibilityIdentifier("drawing-layer-effect-amount")
+            }
+        }
+    }
+    private var gestureSettingsRows:some View{
+        VStack(alignment:.leading,spacing:6){
+            Toggle("Draw with a finger",isOn:Binding(get:{engine.document.fingerDrawing ?? true},set:{check(engine.setGestureSettings(fingerDrawing:$0),"The finger drawing setting could not be changed.")})).accessibilityIdentifier("drawing-finger-drawing")
+            Toggle("Two-finger tap to undo",isOn:Binding(get:{engine.document.twoFingerUndo ?? false},set:{check(engine.setGestureSettings(twoFingerUndo:$0),"The undo shortcut could not be changed.")})).accessibilityIdentifier("drawing-two-finger-undo")
+            Text("Pinch to zoom. Move with two fingers, or enable Pan to move with one. With a connected keyboard and the canvas focused, Command-Z undoes and Shift-Command-Z redoes. Apple Pencil pressure and tilt depend on hardware.").font(.caption).foregroundStyle(p.secondary)
+        }
+    }
+    private func numericInput(_ title:String,value:Binding<Int>,id:String)->some View{
+        HStack{
+            Text(title).font(.caption)
+            TextField(title,value:value,format:.number.grouping(.never))
+                .keyboardType(.numberPad).textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.trailing).frame(maxWidth:110)
+                .accessibilityIdentifier(id)
+        }
+    }
+    private var resolutionRows:some View{
+        VStack(alignment:.leading,spacing:6){
+            Text("Print resolution: \(engine.document.resolutionDpi ?? 300) DPI").font(.caption)
+            numericInput("Exact DPI",value:$resolutionInput,id:"drawing-resolution-dpi")
+            actionRow("Apply resolution metadata","checkmark",id:"drawing-resolution-apply"){
+                check(engine.setResolution(resolutionInput),"Print resolution must be between 36 and 1200 DPI.")
+            }
+            Text("DPI is print metadata. It does not change the canvas pixel dimensions.").font(.caption).foregroundStyle(p.secondary)
+        }
+    }
+    private var frameExactRows:some View{
+        VStack(alignment:.leading,spacing:5){
+            TextField("Frame name",text:$frameNameInput).textFieldStyle(.roundedBorder).accessibilityIdentifier("drawing-frame-name-input")
+            actionRow("Rename frame","checkmark",id:"drawing-frame-name-apply",disabled:frameNameInput.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty){check(engine.setFrameName(frameNameInput),"Frame name could not be changed.")}
+            numericInput("Exact duration (ms)",value:$frameDurationInput,id:"drawing-frame-duration-input")
+            actionRow("Apply frame duration","checkmark",id:"drawing-frame-duration-apply"){check(engine.setFrameDuration(frameDurationInput),"Frame duration must be 40 to 10000 ms.")}
+        }
+    }
+    private var workspacePresetRows:some View{
+        VStack(alignment:.leading,spacing:6){
+            Text("Workspace presets").font(.headline)
+            Text("Save studio settings in this editable drawing. Existing artwork is not replaced.").font(.caption).foregroundStyle(p.secondary)
+            actionRow("Save workspace preset","plus",id:"drawing-workspace-preset-save",disabled:nameInput.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty){
+                if engine.saveWorkspacePreset(String(nameInput.prefix(80))){nameInput="";showFeedback("Workspace preset saved")}
+                else{check(false,"The workspace preset could not be saved.")}
+            }
+            ForEach(engine.document.workspacePresets ?? [],id:\.id){preset in
+                HStack{
+                    actionRow(preset.name,"slider.horizontal.3",id:"drawing-workspace-preset-"+preset.id){
+                        if engine.applyWorkspacePreset(preset.id){syncColourInputs();library=false;dismissPanel();showFeedback("Workspace preset applied")}
+                        else{check(false,"Workspace preset could not be applied.")}
+                    }
+                    Button{check(engine.deleteWorkspacePreset(preset.id),"Workspace preset could not be removed.")}label:{
+                        Image(systemName:"trash").frame(width:44,height:44)
+                    }.accessibilityIdentifier("drawing-workspace-preset-delete-"+preset.id).accessibilityLabel("Delete workspace preset "+preset.name)
+                }
+            }
         }
     }
     private var settingRows:some View{
@@ -1264,19 +1705,24 @@ struct DrawingStudioView: View {
             actionRow("Rulers and guides","ruler",id:"drawing-settings-guides"){panel = .guides}
             Toggle("Stylus pressure",isOn:Binding(get:{engine.brush.pressure},set:{engine.setBrush(pressure:$0)})).accessibilityIdentifier("drawing-pressure")
             Toggle("Stylus tilt",isOn:Binding(get:{engine.brush.tilt},set:{engine.setBrush(tilt:$0)})).accessibilityIdentifier("drawing-tilt")
+            gestureSettingsRows
             Toggle("Pan instead of drawing",isOn:$pan).accessibilityIdentifier("drawing-pan")
             actionRow("Fit canvas","viewfinder",id:"drawing-settings-fit"){zoom=1;pan=false}
-            actionRow("Save brush preset","slider.horizontal.3",id:"drawing-settings-preset"){panel = .presets}
+            actionRow("Save brush preset","slider.horizontal.3",id:"drawing-settings-preset"){openPresets()}
         }
     }
     private var paperRows:some View{
         VStack(alignment:.leading,spacing:12){
             Text("\(engine.document.width) × \(engine.document.height) pixels").font(.subheadline).foregroundStyle(p.secondary)
-            Stepper("Width: \(widthInput) px",value:$widthInput,in:128...4096,step:64).accessibilityIdentifier("drawing-canvas-width")
-            Stepper("Height: \(heightInput) px",value:$heightInput,in:128...4096,step:64).accessibilityIdentifier("drawing-canvas-height")
+            Stepper("Width: \(widthInput) px",value:$widthInput,in:64...4096,step:64).accessibilityIdentifier("drawing-canvas-width")
+            numericInput("Exact width (pixels)",value:$widthInput,id:"drawing-canvas-width-input")
+            Stepper("Height: \(heightInput) px",value:$heightInput,in:64...4096,step:64).accessibilityIdentifier("drawing-canvas-height")
+            numericInput("Exact height (pixels)",value:$heightInput,id:"drawing-canvas-height-input")
             actionRow("Apply canvas size","checkmark",id:"drawing-canvas-size-apply"){check(engine.setCanvasSize(width:widthInput,height:heightInput),"The requested canvas dimensions are invalid.")}
-            ColorPicker("Paper colour",selection:Binding(get:{color(engine.document.background)},set:{engine.setBackground(hex($0))}),supportsOpacity:false).accessibilityIdentifier("drawing-paper-colour")
-            Toggle("Paper texture",isOn:Binding(get:{engine.document.paperTexture},set:{engine.setPaperTexture($0)})).accessibilityIdentifier("drawing-paper-texture")
+            resolutionRows
+            ColorPicker("Paper colour",selection:Binding(get:{color(engine.document.background)},set:{check(engine.setBackground(hex($0)),"Paper colour could not be changed.")}),supportsOpacity:false).accessibilityIdentifier("drawing-paper-colour")
+            Toggle("Paper texture",isOn:Binding(get:{engine.document.paperTexture},set:{check(engine.setPaperTexture($0),"Paper texture could not be changed.")})).accessibilityIdentifier("drawing-paper-texture")
+            Toggle("Transparent paper",isOn:Binding(get:{engine.document.transparentPaper ?? false},set:{check(engine.setTransparentPaper($0),"Paper transparency could not be changed.")})).accessibilityIdentifier("drawing-paper-transparent")
         }
     }
     private var presetRows:some View{
@@ -1285,10 +1731,11 @@ struct DrawingStudioView: View {
             TextField("Preset name",text:$nameInput).textFieldStyle(.roundedBorder).accessibilityIdentifier("drawing-preset-name")
             actionRow("Save brush preset","plus",id:"drawing-preset-save",disabled:nameInput.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty){guard engine.savePreset(String(nameInput.prefix(80))) else{error="The brush preset could not be saved.";return};nameInput="";showFeedback("Preset saved")}
             ForEach(engine.document.presets,id:\.id){preset in
-                HStack{Button{engine.applyPreset(preset.id);library=false;dismissPanel()}label:{HStack{Circle().fill(color(preset.color)).frame(width:21,height:21);Text(preset.name);Spacer();Image(systemName:"chevron.right")}}.accessibilityIdentifier("drawing-preset-"+preset.id)
+                HStack{Button{if engine.applyPreset(preset.id){syncColourInputs();library=false;dismissPanel()}else{check(false,"The brush preset is no longer available.")}}label:{HStack{Circle().fill(color(preset.color)).frame(width:21,height:21);Text(preset.name);Spacer();Image(systemName:"chevron.right")}}.accessibilityIdentifier("drawing-preset-"+preset.id)
                     Button{engine.deletePreset(preset.id)}label:{Image(systemName:"trash").frame(width:42,height:44)}.accessibilityLabel("Delete preset "+preset.name)
                 }.padding(7).modifier(StudioSurface(palette:p,selected:false,radius:9))
             }
+            workspacePresetRows
         }
     }
     private var frameRows:some View{
@@ -1296,10 +1743,10 @@ struct DrawingStudioView: View {
             Text("Draw each frame, set its duration, and export an actual animation.").font(.caption).foregroundStyle(p.secondary)
             actionRow("Add frame","plus.square",id:"drawing-frame-add",disabled:engine.document.frames.count>=60){check(engine.addFrame("Frame \(engine.document.frames.count+1)"),"The frame could not be added.")}
             actionRow("Duplicate frame","plus.square.on.square",id:"drawing-frame-duplicate",disabled:engine.document.frames.count>=60){check(engine.duplicateFrame(),"The frame could not be duplicated.")}
-            Toggle("Onion skin",isOn:Binding(get:{engine.document.onionSkin},set:{engine.setOnionSkin($0)})).accessibilityIdentifier("drawing-onion")
+            Toggle("Onion skin",isOn:Binding(get:{engine.document.onionSkin},set:{check(engine.setOnionSkin($0),"Onion skin could not be changed.")})).accessibilityIdentifier("drawing-onion")
             ForEach(engine.document.frames,id:\.id){frame in
                 HStack{
-                    Button{engine.selectFrame(frame.id)}label:{Label(frame.name,systemImage:frame.id==engine.document.activeFrameId ? "checkmark.circle.fill":"film").frame(maxWidth:.infinity,alignment:.leading)}.accessibilityIdentifier("drawing-frame-"+frame.id)
+                    Button{check(engine.selectFrame(frame.id),"The frame is no longer available.");syncFrameInputs()}label:{Label(frame.name,systemImage:frame.id==engine.document.activeFrameId ? "checkmark.circle.fill":"film").frame(maxWidth:.infinity,alignment:.leading)}.accessibilityIdentifier("drawing-frame-"+frame.id)
                     Text("\(frame.durationMs) ms").font(.caption)
                     Button{deleteID=frame.id;panel = .confirmDeleteFrame}label:{Image(systemName:"trash").frame(width:40,height:44)}.disabled(engine.document.frames.count<=1).accessibilityLabel("Delete frame")
                 }.padding(8).modifier(StudioSurface(palette:p,selected:frame.id==engine.document.activeFrameId,radius:9))
@@ -1313,9 +1760,10 @@ struct DrawingStudioView: View {
                         if let index=engine.document.frames.firstIndex(where:{$0.id==frame.id}){check(engine.reorderFrame(frame.id,index:index+1),"The frame could not be moved.")}
                     }
                 }
-                Stepper("Frame duration: \(frame.durationMs) ms",value:Binding(get:{activeFrame?.durationMs ?? frame.durationMs},set:{engine.setFrameDuration($0)}),in:50...5000,step:50).accessibilityIdentifier("drawing-frame-duration")
+                Stepper("Frame duration: \(frame.durationMs) ms",value:Binding(get:{activeFrame?.durationMs ?? frame.durationMs},set:{check(engine.setFrameDuration($0),"Frame duration must be 40 to 10000 ms.");syncFrameInputs()}),in:40...10000,step:25).accessibilityIdentifier("drawing-frame-duration")
+                frameExactRows
             }
-            actionRow("Play animation","play.fill",id:"drawing-play"){playbackRunning=true;panel = .playback}
+            actionRow("Play animation","play.fill",id:"drawing-play"){openPlayback()}
             actionRow("Export GIF","square.and.arrow.up",id:"drawing-export-gif"){makeExport("gif")}
         }
     }
@@ -1327,26 +1775,39 @@ struct DrawingStudioView: View {
         }.task(id:playbackRunning){
             guard playbackRunning else{return}
             let document=engine.document
-            while !Task.isCancelled,playbackRunning {
-                for frame in document.frames {
-                    guard !Task.isCancelled,playbackRunning else{return}
-                    do{
-                        let data=try await Task.detached(priority:.userInitiated){try DrawingStudioRenderer.pngData(document:document,frameID:frame.id)}.value
-                        guard !Task.isCancelled,playbackRunning else{return};playbackImage=UIImage(data:data)
-                    }catch{playbackRunning=false;self.error="An animation frame could not be rendered.";return}
-                    try? await Task.sleep(nanoseconds:UInt64(max(50,frame.durationMs))*1_000_000)
+            let maximumSide=min(480,max(160,Int(sqrt(12_000_000.0/Double(max(1,document.frames.count))))))
+            do{
+                for frame in document.frames where playbackFrames[frame.id]==nil{
+                    guard !Task.isCancelled,playbackRunning,panel == .playback else{return}
+                    let bytes=try await Task.detached(priority:.userInitiated){
+                        try DrawingStudioRenderer.framePreviewData(document:document,frameId:frame.id,maximumSide:maximumSide)
+                    }.value
+                    guard !Task.isCancelled,playbackRunning,panel == .playback else{return}
+                    guard let image=UIImage(data:bytes) else{throw CocoaError(.fileReadCorruptFile)}
+                    playbackFrames[frame.id]=image
+                }
+            }catch{
+                guard !Task.isCancelled,panel == .playback else{return}
+                playbackRunning=false;self.error="The animation preview could not be rendered.";return
+            }
+            // A frame's hold time no longer includes repeated full-size rendering.
+            while !Task.isCancelled,playbackRunning,panel == .playback{
+                for frame in document.frames{
+                    guard !Task.isCancelled,playbackRunning,panel == .playback else{return}
+                    playbackImage=playbackFrames[frame.id]
+                    try? await Task.sleep(nanoseconds:UInt64(frame.durationMs)*1_000_000)
                 }
             }
         }
     }
     private var exportRows:some View{
         VStack(alignment:.leading,spacing:9){
-            actionRow("Import image, basic SVG or PSD","photo",id:"drawing-import-image"){beginImport(project:false)}
-            actionRow("Open editable drawing project","doc",id:"drawing-import-project"){beginImport(project:true)}
+            actionRow("Import image, SVG or PSD","photo",id:"drawing-import-image"){beginImport(.media)}
+            actionRow("Open editable drawing project","doc",id:"drawing-import-project"){beginImport(.project)}
             actionRow("Export PNG","photo",id:"drawing-export-png"){makeExport("png")}
             actionRow("Export SVG (mixed vector & raster)","curlybraces",id:"drawing-export-svg"){makeExport("svg")}
             actionRow("Export animated GIF","film",id:"drawing-export-gif"){makeExport("gif")}
-            actionRow("Export flattened PSD","photo.on.rectangle",id:"drawing-export-psd"){makeExport("psd")}
+            actionRow("Export layered PSD (active frame)","photo.on.rectangle",id:"drawing-export-psd"){makeExport("psd")}
             actionRow("Export editable drawing project","doc",id:"drawing-export-project"){makeExport("gdraw")}
             Text("Choose where to save your local file. No artwork is uploaded.").font(.caption).foregroundStyle(p.secondary)
         }
@@ -1372,71 +1833,99 @@ struct DrawingStudioView: View {
     private func railAction(_ item:StudioRailItem){
         switch item.id{
         case "shapes":panel = .shapes
-        case "layers":panel = .layers
-        case "colour":openColour()
+        case "layers":activate("layer.manage")
+        case "colour":activate("color.palette")
         case "guides":panel = .guides
-        case "text":textInput="";panel = .text
+        case "text":activate("text.insert")
         case "transform":panel = .transform
         case "import":panel = .export
         default:activate(item.toolID)
         }
     }
     private func activate(_ id:String){
-        guard let tool=DrawingCatalog.find(id) else{return}
-        engine.selectTool(id);pan=false
+        guard let tool=DrawingCatalog.find(id) else{check(false,"This tool is unavailable.");return}
+        if id=="color.gradient"{engine.recordToolUse(id);openColour();return}
+        guard engine.selectTool(id) else{check(false,"This tool is unavailable.");return}
+        pan=false
         switch id{
-        case "layer.manage":panel = .layers
+        case "layer.manage":openLayers()
         case "layer.group":groupInput=activeLayer?.group ?? "";panel = .groups
-        case "layer.add":engine.addLayer("Layer \((activeFrame?.layers.count ?? 0)+1)");panel = .layers
-        case "layer.duplicate":engine.duplicateLayer();panel = .layers
-        case "layer.delete":if let layer=activeLayer,(activeFrame?.layers.count ?? 0)>1{deleteID=layer.id;panel = .confirmDeleteLayer}else{panel = .layers}
-        case "color.palette","color.harmony":openColour()
+        case "layer.effect":panel = .effects
+        case "layer.add":
+            check(engine.addLayer("Layer \((activeFrame?.layers.count ?? 0)+1)"),"The layer limit has been reached.");openLayers()
+        case "layer.duplicate":
+            check(engine.duplicateLayer(),"This layer could not be duplicated.");openLayers()
+        case "layer.delete":
+            if let layer=activeLayer,(activeFrame?.layers.count ?? 0)>1,!layer.locked{deleteID=layer.id;panel = .confirmDeleteLayer}
+            else{openLayers();check(false,"Keep at least one layer and unlock the selected layer before removal.")}
+        case "color.palette","color.harmony","color.swatches":openColour()
         case "guide.grid","guide.ruler","guide.perspective","guide.isometric","guide.none":
-            engine.setGuide(DrawingGuide(kind:String(id.dropFirst("guide.".count)),spacing:engine.document.guide.spacing,snap:engine.document.guide.snap));library=false;dismissPanel()
-        case "paper.size","paper.background","paper.texture":openPaper()
-        case "text.insert","text.serif","text.sans","text.bold","text.italic","text.curve":textStyle=id=="text.insert" ? "serif":String(id.dropFirst(5));textInput="";panel = .text
+            let kind=String(id.dropFirst("guide.".count))
+            check(engine.setGuide(DrawingGuide(kind:kind,spacing:engine.document.guide.spacing,snap:engine.document.guide.snap)),"The guide could not be changed.")
+            library=false;dismissPanel()
+        case "paper.size","paper.background","paper.texture","paper.resolution":openPaper()
+        case "text.insert","text.serif","text.sans","text.mono","text.bold","text.italic","text.curve":
+            openText(style:id=="text.insert" ? "serif":String(id.dropFirst(5)))
+        case "diagram.note":openText(diagram:true)
         case "select.all":engine.selectAll();library=false;dismissPanel()
         case "select.clear":engine.clearSelection();library=false;dismissPanel()
-        case "select.delete":check(engine.deleteSelection(),"Unlock the active layer before editing.");library=false;dismissPanel()
-        case "select.mask":check(engine.maskSelection(),"Select a bounded region on an unlocked layer first.");library=false;dismissPanel()
+        case "select.delete":library=false;dismissPanel();applySelectionMask(delete:true)
+        case "select.mask":library=false;dismissPanel();applySelectionMask(delete:false)
         case "select.unmask":check(engine.clearLayerMask(),"Unlock the layer before removing its mask.");library=false;dismissPanel()
+        case "select.refine":panel = .selection
         case "path.anchor":
             if let path=anchorPaths.first(where:{engine.selection.contains($0.id)}) ?? anchorPaths.first{chooseAnchorPath(path)}
             panel = .anchors
+        case "transform.move":
+            if engine.rasterSelection != nil || engine.selection.isEmpty{panel = .transform}else{library=false;dismissPanel()}
         case "transform.scale","transform.rotate","transform.flip","transform.warp":panel = .transform
-        case "transform.align":check(engine.alignSelection(),"Select the artwork to align first.");library=false;dismissPanel()
-        case "effect.grayscale","effect.sepia","effect.brightness","effect.reset":check(engine.applyEffect(id=="effect.reset" ? "none":String(id.dropFirst(7))),"The effect could not be applied. Unlock the active layer.");library=false;dismissPanel()
-        case "stylus.pressure","stylus.tilt":panel = .settings
-        case "frame.manage":panel = .frames
-        case "frame.add":engine.addFrame("Frame \(engine.document.frames.count+1)");panel = .frames
-        case "frame.duplicate":engine.duplicateFrame();panel = .frames
-        case "frame.onion":engine.setOnionSkin(!engine.document.onionSkin);panel = .frames
-        case "frame.play":playbackRunning=true;panel = .playback
-        case "import.image","import.psd","import.svg":beginImport(project:false)
-        case "import.project":beginImport(project:true)
+        case "transform.align":
+            if engine.rasterSelection != nil{panel = .transform}
+            else{check(engine.alignSelection(),"Select the artwork to align first.");library=false;dismissPanel()}
+        case "effect.grayscale","effect.sepia","effect.brightness":
+            check(engine.applyEffect(String(id.dropFirst(7))),"The effect could not be applied. Unlock the active layer.");library=false;dismissPanel()
+        case "effect.reset":
+            if engine.applyEffect("none"){check(engine.setLayerEffect("none"),"The layer effect could not be reset.")}else{check(false,"Unlock the active layer to reset effects.")};library=false;dismissPanel()
+        case "effect.contrast","effect.autoTone","effect.learned-denoise":
+            if engine.setLayerEffect(String(id.dropFirst(7))){panel = .effects}else{check(false,"The active layer effect could not be applied.")}
+        case "stylus.pressure","stylus.tilt","stylus.shortcuts":panel = .settings
+        case "frame.manage":openFrames()
+        case "frame.add":check(engine.addFrame("Frame \(engine.document.frames.count+1)"),"The frame limit has been reached.");openFrames()
+        case "frame.duplicate":check(engine.duplicateFrame(),"The frame could not be duplicated.");openFrames()
+        case "frame.onion":check(engine.setOnionSkin(!engine.document.onionSkin),"Onion skin could not be changed.");openFrames()
+        case "frame.play":openPlayback()
+        case "import.image":beginImport(.image)
+        case "import.psd":beginImport(.psd)
+        case "import.svg":beginImport(.svg)
+        case "import.project":beginImport(.project)
         case "export.png","share.png":makeExport("png")
         case "export.svg":makeExport("svg")
         case "export.psd":makeExport("psd")
         case "export.gif":makeExport("gif")
         case "export.project":makeExport("gdraw")
-        case "preset.save","preset.manage":panel = .presets
+        case "preset.save","preset.manage","preset.workspace":openPresets()
         default:
-            // All remaining catalog entries are actual point/stroke tools
-            // understood by the core engine's begin/append/end.
-            if ["stroke","erase","blend","pick","gradient","shape","path","select","transform","stamp","fill"].contains(tool.kind){library=false;dismissPanel()}
-            else{error="This action cannot be performed on the current drawing."}
+            if ["stroke","erase","blend","pick","gradient","shape","path","select","transform","stamp","fill"].contains(tool.kind){
+                library=false;dismissPanel()
+            }else{check(false,"This action cannot be performed on the current drawing.")}
         }
     }
-    private func toggleGrid(){engine.setGuide(DrawingGuide(kind:engine.document.guide.kind=="grid" ? "none":"grid",spacing:engine.document.guide.spacing,snap:engine.document.guide.snap))}
+    private func toggleGrid(){check(engine.setGuide(DrawingGuide(kind:engine.document.guide.kind=="grid" ? "none":"grid",spacing:engine.document.guide.spacing,snap:engine.document.guide.snap)),"The grid could not be changed.")}
     private func openRename(){nameInput=engine.document.title;panel = .rename}
-    private func openColour(){currentColour=color(engine.brush.color);panel = .colour}
-    private func openPaper(){widthInput=engine.document.width;heightInput=engine.document.height;panel = .canvas}
-    private func dismissPanel(){playbackRunning=false;panel=nil}
+    private func openColour(){syncColourInputs();panel = .colour}
+    private func openPaper(){widthInput=engine.document.width;heightInput=engine.document.height;resolutionInput=engine.document.resolutionDpi ?? 300;panel = .canvas}
+    private func syncLayerInputs(){layerNameInput=activeLayer?.name ?? ""}
+    private func syncFrameInputs(){frameNameInput=activeFrame?.name ?? "";frameDurationInput=activeFrame?.durationMs ?? 125}
+    private func openLayers(){syncLayerInputs();panel = .layers}
+    private func openFrames(){syncFrameInputs();panel = .frames}
+    private func openPresets(){nameInput="";panel = .presets}
+    private func openPlayback(){playbackImage=nil;playbackFrames=[:];playbackRunning=true;panel = .playback}
+    private func dismissPanel(){playbackRunning=false;playbackFrames=[:];panel=nil}
     private func closeRequest(){if busy{return};if dirty{panel = .confirmClose}else{onClose()}}
     private func newDocument(){
         var doc=onNew()
         if scheme == .light{doc.background="#F4E9D2";doc.brush.color="#3D4922"}
-        engine=DrawingEngine(document:doc);opened=engine.document;saved=nil;pendingOpen=nil;zoom=1.0;pan=false;library=false;dismissPanel()
+        engine=DrawingEngine(document:doc);opened=engine.document;saved=nil;pendingOpen=nil;zoom=1.0;pan=false;library=false;syncColourInputs();dismissPanel()
     }
     private func loadSavedDrawings(){
         guard !busy else{return}
@@ -1453,16 +1942,16 @@ struct DrawingStudioView: View {
     private func openPendingAsync()async{
         guard let pendingOpen else{return}
         do{
-            let doc=try await onOpen(pendingOpen);engine=DrawingEngine(document:doc);saved=doc;opened=doc;self.pendingOpen=nil;zoom=1.0;pan=false;library=false;dismissPanel()
+            let doc=try await onOpen(pendingOpen);engine=DrawingEngine(document:doc);saved=doc;opened=doc;self.pendingOpen=nil;zoom=1.0;pan=false;library=false;syncColourInputs();dismissPanel()
         }catch{self.pendingOpen=nil;self.error="This saved drawing is no longer available."}
     }
     private func save(){save(closeAfter:false)}
     private func save(closeAfter:Bool=false,newAfter:Bool=false,openAfter:Bool=false,importAfter:Bool=false){
         guard !busy else{return}
         let snapshot=engine.document
-        busy=true
+        busy=true;saving=true
         Task{@MainActor in
-            defer{busy=false}
+            defer{busy=false;saving=false}
             do{
                 try await onSave(snapshot)
                 saved=snapshot;opened=snapshot
@@ -1474,15 +1963,15 @@ struct DrawingStudioView: View {
         feedback=message
         Task{@MainActor in try? await Task.sleep(nanoseconds:2_800_000_000);if feedback==message{feedback=nil}}
     }
-    private func check(_ success:Bool,_ message:String){if !success{error=message}}
-    private func beginImport(project:Bool){importProject=project;dismissPanel();importing=true}
+    private func check(_ success:Bool,_ message:String){if !success{error=engine.lastError ?? message}}
+    private func beginImport(_ kind:StudioImportKind){
+        importKind=kind;engine.cancel();dismissPanel();importing=true
+    }
     private func openImported(){
-        guard var document=pendingImported else{return}
+        guard var document=pendingImported,document.isValid else{check(false,"The imported drawing is invalid.");return}
         let fresh=onNew();document.id=fresh.id
-        guard document.isValid else{error="The imported drawing is invalid.";return}
         engine=DrawingEngine(document:document);opened=fresh;saved=nil;pendingImported=nil;library=false;zoom=1;pan=false;dismissPanel()
-        currentColour=color(document.brush.color);secondaryColour=color(document.secondaryColor)
-        showFeedback("Imported as a new editable drawing")
+        syncColourInputs();showFeedback("Imported as a new editable drawing")
     }
     private func importImage(_ result:Result<[URL],Error>){
         guard !busy else{return}
@@ -1490,44 +1979,72 @@ struct DrawingStudioView: View {
             if case .failure(let failure)=result,(failure as NSError).code != NSUserCancelledError{error="The selected file could not be opened."}
             return
         }
-        let project=importProject
+        let kind=importKind
+        let snapshot=engine.document
         busy=true
         Task{@MainActor in
             defer{busy=false}
             do{
-                let bytes=try await Task.detached(priority:.userInitiated){()throws->Data in
-                    let accessed=url.startAccessingSecurityScopedResource()
-                    defer{if accessed{url.stopAccessingSecurityScopedResource()}}
-                    let attributes=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
-                    let byteLimit=project ? DrawingDocumentCodec.maximumBytes:32*1024*1024
-                    guard attributes.isRegularFile==true,let count=attributes.fileSize,count>0,count<=byteLimit else{throw CocoaError(.fileReadTooLarge)}
-                    let data=try Data(contentsOf:url,options:.mappedIfSafe)
-                    guard data.count<=byteLimit else{throw CocoaError(.fileReadTooLarge)}
-                    if project{return data}
-                    let imageData:Data
-                    if data.prefix(4)==Data("8BPS".utf8){
-                        let raster=try DrawingPsdCodec.decode(data)
-                        imageData=try DrawingStudioRenderer.pngData(raster:raster)
-                    }else if url.pathExtension.lowercased()=="svg" {
-                        imageData=try DrawingSVGImport.pngData(data)
-                    }else{imageData=data}
-                    guard let source=CGImageSourceCreateWithData(imageData as CFData,nil) else{throw CocoaError(.fileReadCorruptFile)}
-                    for limit in [1600,1200,900,640,480]{
-                        if let image=CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:limit] as CFDictionary),
-                           let png=UIImage(cgImage:image).pngData(),png.count<=2*1024*1024{return png}
-                    }
-                    throw CocoaError(.fileReadTooLarge)
+                let imported=try await Task.detached(priority:.userInitiated){
+                    try Self.readDrawingMedia(url,kind:kind,canvasWidth:snapshot.width,canvasHeight:snapshot.height)
                 }.value
-                if project{
-                    let drawing=try await Task.detached(priority:.userInitiated){try DrawingDocumentCodec.decode(bytes)}.value
-                    pendingImported=drawing
+                guard engine.document==snapshot else{check(false,"The drawing changed while importing. Try again.");return}
+                switch imported{
+                case .document(let document):
+                    pendingImported=document
                     if dirty{panel = .confirmImport}else{openImported()}
-                }else{
-                    guard engine.insertImage(bytes.base64EncodedString()) else{error="The image could not be inserted. Unlock and show the active layer, or reduce the drawing size.";return}
-                    library=false;dismissPanel();showFeedback("Image imported onto the canvas")
+                case .vectors(let objects):
+                    guard engine.insertObjects(objects) else{check(false,"The vectors could not be inserted. Unlock and show the active layer or reduce the document size.");return}
+                    library=false;dismissPanel();showFeedback("SVG imported as editable objects")
+                case .image(let bytes,let pixelWidth,let pixelHeight,let fromSVG):
+                    let area=Self.importBounds(pixelWidth:pixelWidth,pixelHeight:pixelHeight,docWidth:snapshot.width,docHeight:snapshot.height)
+                    guard engine.insertImage(bytes.base64EncodedString(),topLeft:area.0,bottomRight:area.1) else{
+                        check(false,"The image could not be inserted. Unlock and show the active layer or reduce the document size.");return
+                    }
+                    library=false;dismissPanel()
+                    showFeedback(fromSVG ? "SVG imported as a raster image (geometry not fully editable)":"Image imported with its original proportions")
                 }
-            }catch{self.error=project ? "Choose a valid editable Grapsee drawing project. Your current artwork was not changed.":"Choose a readable image or supported basic SVG / flattened PSD up to 32 MB. The drawing was not changed."}
+            }catch{self.error=(error as? LocalizedError)?.errorDescription ?? "Choose a compatible \(kind == .project ? "editable drawing project":kind == .psd ? "layered PSD":kind == .svg ? "basic SVG":"image, SVG or PSD") file. The current drawing was not changed."}
         }
+    }
+    private nonisolated static func importBounds(pixelWidth:Int,pixelHeight:Int,docWidth:Int,docHeight:Int)->(DrawingPoint,DrawingPoint){
+        let scale=min(Double(docWidth)*0.7/Double(pixelWidth),Double(docHeight)*0.7/Double(pixelHeight))
+        let w=Double(pixelWidth)*scale/Double(docWidth),h=Double(pixelHeight)*scale/Double(docHeight)
+        return (DrawingPoint(x:(1-w)/2,y:(1-h)/2),DrawingPoint(x:(1+w)/2,y:(1+h)/2))
+    }
+    private nonisolated static func readDrawingMedia(_ url:URL,kind:StudioImportKind,canvasWidth:Int,canvasHeight:Int)throws->StudioImportedMedia{
+        let accessed=url.startAccessingSecurityScopedResource()
+        defer{if accessed{url.stopAccessingSecurityScopedResource()}}
+        let attributes=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.contentTypeKey])
+        let limit=kind.byteLimit
+        guard attributes.isRegularFile==true,let count=attributes.fileSize,count>0,count<=limit else{throw CocoaError(.fileReadTooLarge)}
+        let data=try Data(contentsOf:url,options:.mappedIfSafe)
+        guard data.count<=limit else{throw CocoaError(.fileReadTooLarge)}
+        if kind == .project{return .document(try DrawingDocumentCodec.decode(data))}
+        let psd=data.prefix(4)==Data("8BPS".utf8)
+        let svg=kind == .svg || url.pathExtension.lowercased()=="svg" || attributes.contentType?.conforms(to:.svg)==true
+        if kind == .psd && !psd{throw CocoaError(.fileReadCorruptFile)}
+        if kind == .image && (psd || svg){throw CocoaError(.fileReadUnsupportedScheme)}
+        if psd{
+            guard kind == .psd || kind == .media else{throw CocoaError(.fileReadCorruptFile)}
+            let title=String(url.deletingPathExtension().lastPathComponent.prefix(120))
+            return .document(try DrawingLayeredPsdMedia.decode(data,title:title.isEmpty ? "Imported PSD":title))
+        }
+        if kind == .psd{throw CocoaError(.fileReadCorruptFile)}
+        let imageData:Data
+        if svg{
+            if let vectors=try DrawingSVGImport.editableObjects(data,canvasWidth:canvasWidth,canvasHeight:canvasHeight),!vectors.isEmpty{return .vectors(vectors)}
+            imageData=try DrawingSVGImport.pngData(data)
+        }else{imageData=data}
+        guard let source=CGImageSourceCreateWithData(imageData as CFData,nil) else{throw CocoaError(.fileReadCorruptFile)}
+        for maxSide in [1600,1200,900,640,480]{
+            let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:maxSide]
+            if let image=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary),
+               let png=UIImage(cgImage:image).pngData(),png.count<=2*1024*1024{
+                return .image(png,image.width,image.height,svg)
+            }
+        }
+        throw CocoaError(.fileReadTooLarge)
     }
     private func shareExport(){
         guard let exportFile,!busy else{return}
@@ -1558,15 +2075,17 @@ struct DrawingStudioView: View {
                     case "gif":return try DrawingStudioRenderer.gifData(document:snapshot)
                     case "gdraw":return try DrawingDocumentCodec.encode(snapshot)
                     case "svg":return try DrawingStudioRenderer.svgData(document:snapshot)
-                    case "psd":return try DrawingStudioRenderer.psdData(document:snapshot)
+                    case "psd":return try DrawingLayeredPsdMedia.encode(snapshot)
                     default:return try DrawingStudioRenderer.pngData(document:snapshot)
                     }
                 }.value
                 exportType = format=="gif" ? .gif:format=="svg" ? .svg:format=="gdraw" ? (UTType(filenameExtension:"gdraw") ?? .data):format=="psd" ? (UTType(filenameExtension:"psd") ?? .data):.png
                 let stem=String(snapshot.title.trimmingCharacters(in:.whitespacesAndNewlines).map{($0.isLetter || $0.isNumber || $0==" " || $0=="-") ? $0:"_"}.prefix(80))
                 exportName=(stem.isEmpty ? "Drawing":stem)+"."+format
-                let preview=try await Task.detached(priority:.userInitiated){try DrawingStudioRenderer.pngData(document:snapshot)}.value
-                exportPreviewImage=UIImage(data:preview)
+                let preview:Data?
+                if format=="png"{preview=data}
+                else{preview=try? await Task.detached(priority:.userInitiated){try DrawingStudioRenderer.pngData(document:snapshot)}.value}
+                exportPreviewImage=preview.flatMap{UIImage(data:$0)}
                 exportReceipt="\(format.uppercased()) • \(snapshot.width) × \(snapshot.height) px • \(data.count) bytes"
                 exportFile=StudioExportFile(bytes:data);panel = .exportPreview
             }catch{self.error=(error as? LocalizedError)?.errorDescription ?? "The current drawing could not be rendered or exported."}
@@ -1579,6 +2098,10 @@ struct DrawingStudioView: View {
     private func hex(_ color:Color)->String{
         var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=0
         guard UIColor(color).getRed(&r,green:&g,blue:&b,alpha:&a) else{return "#647629"}
-        return String(format:"#%02X%02X%02X",Int((r*255).rounded()),Int((g*255).rounded()),Int((b*255).rounded()))
+        // Canonical document colours are bounded sRGB. Wide-gamut native
+        // picker values can be outside that range; clamp before formatting.
+        guard r.isFinite,g.isFinite,b.isFinite else{return engine.brush.color}
+        func byte(_ value:CGFloat)->Int{Int((min(1,max(0,value))*255).rounded())}
+        return String(format:"#%02X%02X%02X",byte(r),byte(g),byte(b))
     }
 }

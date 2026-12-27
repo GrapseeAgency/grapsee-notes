@@ -25,8 +25,39 @@ enum DrawingStudioRenderer {
             throw RenderError.missingFrame
         }
         let image = try raster(document: document, frame: frame, transparent: transparent)
-        guard let data = image.pngData() else { throw RenderError.encodingFailed }
-        return data
+        // Set the standard PNG pHYs chunk explicitly rather than relying
+        // on implicit UIImage/CGImage metadata (often emitted at 72 dpi).
+        // This changes no decoded raster pixel.
+        guard let data=image.pngData() else{throw RenderError.encodingFailed}
+        return try pngResolution(data,dpi:document.resolutionDpi ?? 300)
+    }
+
+    static func pngResolution(_ bytes:Data,dpi:Int)throws->Data {
+        let signature=Data([137,80,78,71,13,10,26,10])
+        guard bytes.prefix(8)==signature,(36...1200).contains(dpi) else{throw RenderError.encodingFailed}
+        func integer(_ n:UInt32)->Data{Data([UInt8((n>>24)&255),UInt8((n>>16)&255),UInt8((n>>8)&255),UInt8(n&255)])}
+        func read(_ i:Int)->UInt32{bytes[i..<(i+4)].reduce(0){($0<<8)|UInt32($1)}}
+        func crc(_ d:Data)->UInt32 {
+            var c:UInt32=0xffffffff
+            for b in d{c ^= UInt32(b);for _ in 0..<8{c=(c&1)==1 ? (c>>1)^0xedb88320:c>>1}}
+            return c^0xffffffff
+        }
+        let ppm=UInt32((Double(dpi)/0.0254).rounded())
+        var phys=Data("pHYs".utf8);phys.append(integer(ppm));phys.append(integer(ppm));phys.append(1)
+        var result=signature,position=8,header=false,ended=false
+        while position+12<=bytes.count {
+            let length=Int(read(position));guard length<=bytes.count-position-12 else{throw RenderError.encodingFailed}
+            let end=position+12+length,type=String(decoding:bytes[(position+4)..<(position+8)],as:UTF8.self)
+            if type != "pHYs"{result.append(bytes[position..<end])}
+            if type=="IHDR" {
+                guard !header,length==13 else{throw RenderError.encodingFailed}
+                header=true;result.append(integer(9));result.append(phys);result.append(integer(crc(phys)))
+            }
+            position=end
+            if type=="IEND"{ended=true;break}
+        }
+        guard header,ended,position==bytes.count else{throw RenderError.encodingFailed}
+        return result
     }
 
     // PSD's RGB(A) composite uses straight alpha. Core Graphics renders
@@ -79,7 +110,10 @@ enum DrawingStudioRenderer {
                       space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue|CGBitmapInfo.byteOrder32Big.rawValue) else{return false}
             ctx.draw(pixel,in:CGRect(x:0,y:0,width:1,height:1));return true
         }
-        return succeeded ? String(format:"#%02X%02X%02X",Int(bytes[0]),Int(bytes[1]),Int(bytes[2])):nil
+        guard succeeded,bytes[3]>0 else{return nil}
+        let alpha=Int(bytes[3])
+        func unpremultiply(_ b:UInt8)->Int{min(255,(Int(b)*255+alpha/2)/alpha)}
+        return String(format:"#%02X%02X%02X",unpremultiply(bytes[0]),unpremultiply(bytes[1]),unpremultiply(bytes[2]))
     }
 
     static func gifData(document: DrawingDocument) throws -> Data {
@@ -115,14 +149,22 @@ enum DrawingStudioRenderer {
         CGSize(width: CGFloat(document.width), height: CGFloat(document.height))
     }
 
+    /// Actual bounded animation preview; file export never consumes this
+    /// reduced raster. The caller may pre-cache a work-budgeted frame set.
+    static func framePreviewData(document:DrawingDocument,frameId:String,maximumSide:Int=480)throws->Data {
+        guard (64...768).contains(maximumSide),let frame=document.frames.first(where:{$0.id==frameId}) else{throw RenderError.invalidCanvas}
+        let image=try raster(document:document,frame:frame,transparent:false,maximumSide:maximumSide)
+        guard let data=image.pngData() else{throw RenderError.encodingFailed};return data
+    }
+
     private static func raster(document: DrawingDocument, frame: DrawingFrame, transparent: Bool, maximumSide: Int = 4096) throws -> UIImage {
         let s = size(document)
         guard s.width >= 1, s.height >= 1, s.width <= 8192, s.height <= 8192,
               s.width * s.height <= 32_000_000 else { throw RenderError.invalidCanvas }
         let format = UIGraphicsImageRendererFormat()
-        format.scale = min(1,CGFloat(maximumSide)/max(s.width,s.height)); format.opaque = !transparent
+        format.scale = min(1,CGFloat(maximumSide)/max(s.width,s.height)); format.opaque = !transparent && document.transparentPaper != true
         return UIGraphicsImageRenderer(size: s, format: format).image { renderer in
-            renderFrame(renderer.cgContext, document: document, frame: frame, transparent: transparent)
+            renderFrame(renderer.cgContext, document: document, frame: frame, transparent: transparent,rasterScale:format.scale)
         }
     }
 
@@ -130,20 +172,21 @@ enum DrawingStudioRenderer {
         _ ctx: CGContext, document: DrawingDocument, frame: DrawingFrame,
         transparent: Bool = false, preview: DrawingObject? = nil, onion: Bool = false,
         preparedPixelPreview:UIImage?=nil, deferLivePixelPreview:Bool=false,
+        rasterScale:CGFloat=1,
         cache: ((DrawingLayer) -> UIImage?)? = nil
     ) {
         let s = size(document)
         let full = CGRect(origin: .zero, size: s)
         ctx.saveGState()
         ctx.clip(to: full)
-        if !transparent { paper(ctx, document: document, bounds: full) }
+        if !transparent && document.transparentPaper != true { paper(ctx, document: document, bounds: full) }
 
         if onion, document.onionSkin,
            let index = document.frames.firstIndex(where: { $0.id == frame.id }), index > 0 {
             ctx.saveGState()
             ctx.setAlpha(0.24)
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            renderFrame(ctx, document: document, frame: document.frames[index - 1], transparent: true)
+            renderFrame(ctx, document: document, frame: document.frames[index - 1], transparent: true,rasterScale:rasterScale)
             ctx.endTransparencyLayer()
             ctx.restoreGState()
         }
@@ -162,11 +205,46 @@ enum DrawingStudioRenderer {
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
             let live=layer.id == document.activeLayerId ? preview:nil
             let needsPixels=layer.objects.contains(where:isPixelBlend) || live.map(isPixelBlend)==true
-            if needsPixels {
+            // Effects and alpha masks operate on the entire isolated layer,
+            // including preview and erasure, before its opacity/blend mode.
+            if layer.rasterMaskBase64 != nil || (layer.effect ?? "none") != "none" {
+                let interactive=cache != nil
+                let scale=interactive ? min(1,1600/max(s.width,s.height)):rasterScale
+                var image:UIImage
+                if interactive,(layer.effect ?? "none")=="learned-denoise" {
+                    // Heavy local inference is scheduled through the view's
+                    // bounded, coalesced cache. Never run it on main while
+                    // the user is drawing or scrubbing a strength control.
+                    if let live=live,isPixelBlend(live),let ready=preparedPixelPreview{image=ready}
+                    else {
+                        var current=layer;if let live=live{current.objects.append(live)}
+                        if let ready=cache?(current){image=ready}
+                        else if let live=live,!isPixelBlend(live),let base=cache?(layer){
+                            image=previewOnBase(base,operation:live,size:s)
+                        }else{
+                            image=renderLayerRaw(current,size:s,pixelScale:min(1,480/max(s.width,s.height)))
+                        }
+                    }
+                }else if let live=live,isPixelBlend(live) {
+                    if let ready=preparedPixelPreview { image=ready }
+                    else if deferLivePixelPreview {image=cache?(layer) ?? renderLayerImage(layer,size:s,pixelScale:scale)}
+                    else {
+                        var current=layer;current.objects.append(live)
+                        image=renderLayerImage(current,size:s,pixelScale:scale)
+                    }
+                } else if let live=live {
+                    var current=layer;current.objects.append(live)
+                    image=renderLayerImage(current,size:s,pixelScale:interactive ? min(scale,768/max(s.width,s.height)):scale)
+                } else {image=cache?(layer) ?? renderLayerImage(layer,size:s,pixelScale:scale)}
+                if let mask=layer.rasterMaskBase64 {
+                    if let masked=maskedRaster(image,base64:mask,size:s) {inContext(ctx){masked.draw(in:full)}}
+                    // Invalid mask data must not reveal masked pixels.
+                } else {inContext(ctx){image.draw(in:full)}}
+            } else if needsPixels {
                 if let live=live,isPixelBlend(live),let ready=preparedPixelPreview {
                     inContext(ctx){ready.draw(in:full)}
                 }else{
-                    let base=cache?(layer) ?? renderLayerImage(layer,size:s,pixelScale:1)
+                    let base=cache?(layer) ?? renderLayerImage(layer,size:s,pixelScale:rasterScale)
                     if let live=live,isPixelBlend(live),!deferLivePixelPreview,let blended=applyPixelBlend(base,object:live,sourceWidth:document.width) {
                         inContext(ctx){blended.draw(in:full)}
                     }else{
@@ -186,7 +264,7 @@ enum DrawingStudioRenderer {
     }
 
     static func isPixelBlend(_ object:DrawingObject)->Bool {
-        object.kind=="blend" && ["pixel-smudge","pixel-blur"].contains(object.shape)
+        object.kind=="blend" && ["pixel-smudge","pixel-blur","pixel-mix"].contains(object.shape)
     }
 
     private static func argb(_ image:UIImage)->(pixels:[UInt32],width:Int,height:Int)? {
@@ -237,7 +315,7 @@ enum DrawingStudioRenderer {
     // Pixel operations consume the previously rendered active layer. Batch
     // contiguous geometry, materialize only at a real pixel operation, then
     // continue drawing the rest of the editable layer in document order.
-    private static func renderLayerImage(_ layer:DrawingLayer,size s:CGSize,pixelScale:CGFloat)->UIImage {
+    private static func renderLayerRaw(_ layer:DrawingLayer,size s:CGSize,pixelScale:CGFloat)->UIImage {
         let format=UIGraphicsImageRendererFormat()
         format.scale=pixelScale;format.opaque=false
         let renderer=UIGraphicsImageRenderer(size:s,format:format)
@@ -266,12 +344,64 @@ enum DrawingStudioRenderer {
         return base ?? renderer.image{_ in}
     }
 
+    private static func toned(_ image:UIImage,effect:String,amount:Double=1)->UIImage {
+        guard effect != "none",amount>0,var raster=argb(image) else{return image}
+        let changed:Bool
+        if effect=="learned-denoise" {
+            changed=DrawingLearnedDenoise.apply(pixels:&raster.pixels,width:raster.width,height:raster.height,amount:amount)
+        }else{changed=DrawingPixelTools.applyTone(pixels:&raster.pixels,effect:effect,amount:amount)}
+        guard changed,let result=imageFromARGB(raster.pixels,width:raster.width,height:raster.height,scale:image.scale) else{return image}
+        return result
+    }
+
+    private static func previewOnBase(_ image:UIImage,operation:DrawingObject,size:CGSize)->UIImage {
+        let f=UIGraphicsImageRendererFormat();f.scale=image.scale;f.opaque=false
+        return UIGraphicsImageRenderer(size:size,format:f).image{r in
+            inContext(r.cgContext){image.draw(in:CGRect(origin:.zero,size:size))}
+            draw(operation,context:r.cgContext,size:size)
+        }
+    }
+
+    static func effectPreviewData(layer:DrawingLayer,width:Int,height:Int)->Data?{
+        guard (1...2048).contains(width),(1...2048).contains(height) else{return nil}
+        let s=CGSize(width:CGFloat(width),height:CGFloat(height))
+        // At most 512 x 512 working/inference pixels, independent of
+        // device density. Full-resolution exports never use this preview.
+        return renderLayerImage(layer,size:s,pixelScale:min(1,512/max(s.width,s.height))).pngData()
+    }
+
+    private static func renderLayerImage(_ layer:DrawingLayer,size s:CGSize,pixelScale:CGFloat)->UIImage {
+        toned(renderLayerRaw(layer,size:s,pixelScale:pixelScale),effect:layer.effect ?? "none",amount:layer.effectAmount ?? 1)
+    }
+
+    private static func maskedRaster(_ image:UIImage,base64:String,size:CGSize)->UIImage? {
+        guard let bytes=Data(base64Encoded:base64),let mask=UIImage(data:bytes),mask.cgImage != nil else{return nil}
+        let f=UIGraphicsImageRendererFormat();f.scale=image.scale;f.opaque=false
+        let full=CGRect(origin:.zero,size:size)
+        return UIGraphicsImageRenderer(size:size,format:f).image { r in
+            inContext(r.cgContext) {
+                image.draw(in:full)
+                mask.draw(in:full,blendMode:.destinationIn,alpha:1)
+            }
+        }
+    }
+
+    /// PSD stores raw, independently editable layer pixels, not a flattened
+    /// visible layer. Visibility, opacity, blend, polygon and alpha masks are
+    /// separately encoded as metadata by the layered PSD codec.
+    static func layerImageForPsd(document:DrawingDocument,layerId:String)throws->UIImage {
+        guard document.width>=1,document.height>=1,document.width<=2048,document.height<=2048,
+              let layer=document.activeFrame.layers.first(where:{$0.id==layerId}) else {throw RenderError.invalidCanvas}
+        return renderLayerImage(layer,size:size(document),pixelScale:1)
+    }
+
     static func livePixelPreview(layer:DrawingLayer,width:Int,height:Int,operation:DrawingObject)->Data? {
         guard width>0,height>0,isPixelBlend(operation) else{return nil}
         let s=CGSize(width:CGFloat(width),height:CGFloat(height))
         let scale=min(1,768/max(s.width,s.height))
-        let base=renderLayerImage(layer,size:s,pixelScale:scale)
-        return (applyPixelBlend(base,object:operation,sourceWidth:width) ?? base).pngData()
+        let base=renderLayerRaw(layer,size:s,pixelScale:scale)
+        let result=applyPixelBlend(base,object:operation,sourceWidth:width) ?? base
+        return toned(result,effect:layer.effect ?? "none",amount:layer.effectAmount ?? 1).pngData()
     }
 
     private static let brushPreviewCache:NSCache<NSString,UIImage>={
@@ -305,7 +435,7 @@ enum DrawingStudioRenderer {
             let action=DrawingObject(id:"00000000-0000-0000-0000-000000000002",kind:toolKind,toolId:resolved,
                 points:demoPoints[13...23].map{DrawingPoint(x:$0.x,y:$0.y+0.06)},color:sampleColor,
                 size:previewSize*1.65,opacity:brush.opacity,smoothing:brush.smoothing,
-                shape:toolKind=="blend" ? ((resolved=="blend.blur" || resolved=="blend.soften") ? "pixel-blur":"pixel-smudge"):"")
+                shape:toolKind=="blend" ? (resolved=="blend.mix" ? "pixel-mix":((resolved=="blend.blur" || resolved=="blend.soften") ? "pixel-blur":"pixel-smudge")):"")
             marks.append(action)
         }else{
             marks.append(DrawingObject(id:sampleID,kind:"stroke",toolId:resolved,points:demoPoints,
@@ -339,6 +469,103 @@ enum DrawingStudioRenderer {
         return FillRegion(base64:bytes.base64EncodedString(),
             topLeft:DrawingPoint(x:Double(region.left)/Double(colors.width),y:Double(region.top)/Double(colors.height)),
             bottomRight:DrawingPoint(x:Double(region.left+region.width)/Double(colors.width),y:Double(region.top+region.height)/Double(colors.height)))
+    }
+
+    /// Connected magic selection is computed from actual merged visible
+    /// pixels. The preview is never committed into the artwork.
+    static func magicSelection(document:DrawingDocument,point:DrawingPoint)throws->DrawingRasterSelection {
+        let merged=try raster(document:document,frame:document.activeFrame,transparent:false,maximumSide:1536)
+        guard let surface=argb(merged) else{throw RenderError.encodingFailed}
+        let x=min(surface.width-1,max(0,Int(point.x*Double(surface.width))))
+        let y=min(surface.height-1,max(0,Int(point.y*Double(surface.height))))
+        guard let result=DrawingPixelTools.selectRegion(pixels:surface.pixels,width:surface.width,height:surface.height,seedX:x,seedY:y) else {throw RenderError.encodingFailed}
+        return result
+    }
+
+    static func selectionMaskPNG(_ selection:DrawingRasterSelection,invert:Bool=false,existingBase64:String?=nil)throws->String {
+        let w=selection.width,h=selection.height
+        guard w>0,h>0,w<=4096,h<=4096,w*h<=16*1024*1024,selection.pixels.count==w*h else {throw RenderError.invalidCanvas}
+        let existing:(pixels:[UInt32],width:Int,height:Int)?
+        if let raw=existingBase64 {
+            guard let bytes=Data(base64Encoded:raw),let image=UIImage(data:bytes),let raster=argb(image) else{throw RenderError.encodingFailed}
+            existing=raster
+        }else{existing=nil}
+        let pixels=(0..<(w*h)).map { index -> UInt32 in
+            var alpha=(selection.pixels[index]>>24)&255
+            if invert {alpha=255-alpha}
+            if let old=existing {
+                let x=min(old.width-1,(index%w)*old.width/w)
+                let y=min(old.height-1,(index/w)*old.height/h)
+                alpha=(alpha*((old.pixels[y*old.width+x]>>24)&255)+127)/255
+            }
+            return alpha==0 ? 0:(alpha<<24)|0x00ffffff
+        }
+        guard let image=imageFromARGB(pixels,width:w,height:h),let data=image.pngData() else{throw RenderError.encodingFailed}
+        guard data.count<=2*1024*1024 else{throw DrawingRasterFormatError.tooLarge}
+        return data.base64EncodedString()
+    }
+
+    struct RasterLift:Sendable {
+        let cutBase64:String
+        let imageBase64:String
+        let topLeft:DrawingPoint
+        let bottomRight:DrawingPoint
+    }
+
+    /// Lift the selected pixels of the actual active layer at its original
+    /// resolution, before its reversible layer effect. The original editable
+    /// objects are kept: a separate cut and movable raster image constitute
+    /// one atomic undoable edit. Reject oversized/no-art regions explicitly.
+    static func prepareRasterLift(document:DrawingDocument,selection:DrawingRasterSelection)throws->RasterLift {
+        let w=document.width,h=document.height,layer=document.activeLayer
+        guard (1...2048).contains(w),(1...2048).contains(h),selection.isValid,
+              layer.visible,!layer.locked else{throw RenderError.invalidCanvas}
+        let original=renderLayerRaw(layer,size:size(document),pixelScale:1)
+        guard let pixels=argb(original),pixels.width==w,pixels.height==h else{throw RenderError.encodingFailed}
+        // Materialize real masked visibility once, then use the identical
+        // bounded shared pixel-lift kernel as Android (no per-pixel polygon
+        // path loop or platform-dependent nearest sampling).
+        var visible:[UInt32]?=nil
+        if !layer.mask.isEmpty || layer.rasterMaskBase64 != nil {
+            let canvasSize=size(document),full=CGRect(origin:.zero,size:canvasSize)
+            let format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=false
+            var masked=UIGraphicsImageRenderer(size:canvasSize,format:format).image { r in
+                if let first=layer.mask.first,layer.mask.count>=3{
+                    let path=CGMutablePath();path.move(to:canvasPoint(first,size:canvasSize))
+                    for point in layer.mask.dropFirst(){path.addLine(to:canvasPoint(point,size:canvasSize))}
+                    path.closeSubpath();r.cgContext.addPath(path);r.cgContext.clip()
+                }
+                inContext(r.cgContext){original.draw(in:full)}
+            }
+            if let encoded=layer.rasterMaskBase64 {
+                guard let applied=maskedRaster(masked,base64:encoded,size:canvasSize) else{throw RenderError.encodingFailed}
+                masked=applied
+            }
+            guard let colors=argb(masked),colors.width==w,colors.height==h else{throw RenderError.encodingFailed}
+            visible=colors.pixels
+        }
+        guard let lifted=DrawingPixelTools.liftRegion(source:pixels.pixels,width:w,height:h,selection:selection,visible:visible),
+              let image=imageFromARGB(lifted.image,width:lifted.width,height:lifted.height),let imageBytes=image.pngData(),
+              let mask=imageFromARGB(lifted.cut,width:lifted.width,height:lifted.height),let cutBytes=mask.pngData() else{throw RenderError.encodingFailed}
+        guard imageBytes.count<=2*1024*1024,cutBytes.count<=2*1024*1024 else{throw DrawingRasterFormatError.tooLarge}
+        return RasterLift(cutBase64:cutBytes.base64EncodedString(),imageBase64:imageBytes.base64EncodedString(),
+                          topLeft:DrawingPoint(x:Double(lifted.left)/Double(w),y:Double(lifted.top)/Double(h)),
+                          bottomRight:DrawingPoint(x:Double(lifted.left+lifted.width)/Double(w),y:Double(lifted.top+lifted.height)/Double(h)))
+    }
+
+    static func selectionPreview(_ selection:DrawingRasterSelection)->UIImage? {
+        let w=selection.width,h=selection.height
+        guard w>0,h>0,w<=4096,h<=4096,w*h<=16*1024*1024,selection.pixels.count==w*h else{return nil}
+        var fill=[UInt32](repeating:0,count:w*h)
+        for i in fill.indices where (selection.pixels[i]>>24)>0 {
+            let x=i%w,y=i/w
+            let edge=x==0 || y==0 || x==w-1 || y==h-1 ||
+                (selection.pixels[i-1]>>24)==0 || (selection.pixels[i+1]>>24)==0 ||
+                (selection.pixels[i-w]>>24)==0 || (selection.pixels[i+w]>>24)==0
+            let alpha:UInt32=edge ? 210:54
+            fill[i]=(alpha<<24)|0x00e8c76a
+        }
+        return imageFromARGB(fill,width:w,height:h)
     }
 
     private static func layerBlend(_ value: String) -> CGBlendMode {
@@ -423,8 +650,22 @@ enum DrawingStudioRenderer {
         ctx.saveGState();ctx.clip(to:bounds);inContext(ctx){tile.drawAsPattern(in:tiled)};ctx.restoreGState()
     }
 
+    private static let checkerTile:UIImage={
+        let format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=true
+        return UIGraphicsImageRenderer(size:CGSize(width:64,height:64),format:format).image{r in
+            UIColor(white:0.76,alpha:1).setFill();r.fill(CGRect(x:0,y:0,width:64,height:64))
+            UIColor(white:0.92,alpha:1).setFill();r.fill(CGRect(x:0,y:0,width:32,height:32));r.fill(CGRect(x:32,y:32,width:32,height:32))
+        }
+    }()
+
     static func workspacePaper(_ ctx:CGContext,document:DrawingDocument,viewport:CGRect,documentBounds:CGRect) {
-        paper(ctx,document:document,bounds:viewport)
+        if document.transparentPaper==true {
+            // Checkerboard is a presentation aid, never exported.
+            paper(ctx,document:document,bounds:viewport)
+            ctx.saveGState();ctx.clip(to:documentBounds)
+            inContext(ctx){checkerTile.drawAsPattern(in:documentBounds)}
+            ctx.restoreGState()
+        }else{paper(ctx,document:document,bounds:viewport)}
         if !documentBounds.contains(viewport) {
             // Preserve material continuity without representing the non-drawable
             // margins as artwork. Document touch hit testing remains exact.
@@ -520,6 +761,7 @@ enum DrawingStudioRenderer {
             case "serif", "curve": font = UIFont(name:"Georgia",size:fontSize) ?? UIFont.systemFont(ofSize:fontSize)
             case "bold": font = UIFont.boldSystemFont(ofSize:fontSize)
             case "italic": font = UIFont.italicSystemFont(ofSize:fontSize)
+            case "mono": font = UIFont.monospacedSystemFont(ofSize:fontSize,weight:.regular)
             default: font = UIFont.systemFont(ofSize:fontSize)
             }
             let rect: CGRect
@@ -530,7 +772,20 @@ enum DrawingStudioRenderer {
             ctx.setAlpha(opacity)
             inContext(ctx) {
                 let attributes:[NSAttributedString.Key:Any]=[.font:font,.foregroundColor:color]
-                if object.fontStyle=="curve" {
+                if object.shape=="diagram-note" {
+                    // A note is a durable text-backed diagram card, not the
+                    // same free text mark as an ordinary Text tool.
+                    let pad=max(4,fontSize*0.36),available=max(2,rect.width)
+                    let maxWidth=min(available,max(fontSize*9,s.width*0.34))
+                    let measured=(object.text as NSString).boundingRect(with:CGSize(width:max(1,maxWidth-2*pad),height:CGFloat.greatestFiniteMagnitude),
+                        options:[.usesLineFragmentOrigin,.usesFontLeading],attributes:attributes,context:nil)
+                    let box=CGRect(x:anchor.x,y:anchor.y,width:min(available,max(fontSize*3,ceil(measured.width)+2*pad)),
+                                   height:min(max(1,s.height-anchor.y),max(fontSize*1.4,ceil(measured.height)+2*pad)))
+                    let card=UIBezierPath(roundedRect:box,cornerRadius:min(pad,box.height/3))
+                    rgb(object.secondaryColor).setFill();card.fill()
+                    color.withAlphaComponent(0.55).setStroke();card.lineWidth=max(1,fontSize*0.035);card.stroke()
+                    (object.text as NSString).draw(with:box.insetBy(dx:pad,dy:pad),options:[.usesLineFragmentOrigin,.usesFontLeading],attributes:attributes,context:nil)
+                } else if object.fontStyle=="curve" {
                     // Editable text follows a real upward arc, with each
                     // glyph tangentially oriented along its measured advance.
                     let glyphs=object.text.prefix(240).map{String($0) as NSString}
@@ -552,11 +807,15 @@ enum DrawingStudioRenderer {
             }
         case "image":
             guard let raw = object.imageBase64,
-                  let image = imageFor(raw:raw,id:object.id,effect:object.effect) else { return }
+                  let image = imageFor(raw:raw,id:object.id,effect:object.shape=="region-cut" ? "none":object.effect) else { return }
             let rect = objectRect(object,size:s)
             transformed(ctx,object:object,rect:rect)
             ctx.setAlpha(opacity)
-            inContext(ctx) { image.draw(in:rect) }
+            if object.shape=="region-cut" {
+                // Ordered alpha subtraction is a real cut from this isolated
+                // layer, not a pasted paper-coloured image.
+                inContext(ctx) { image.draw(in:rect,blendMode:.destinationOut,alpha:1) }
+            }else{inContext(ctx) { image.draw(in:rect) }}
         case "stamp":
             if let first=pts.first {
                 let stampBounds=pts.dropFirst().reduce(CGRect(origin:first,size:.zero)){r,p in r.union(CGRect(origin:p,size:.zero))}
@@ -571,6 +830,20 @@ enum DrawingStudioRenderer {
                 stamp(ctx,shape:object.shape,color:color)
                 ctx.restoreGState()
             }
+        case "path" where object.shape=="svg-fill" || object.shape.hasPrefix("svg-stroke"):
+            guard let first=pts.first else{return}
+            if object.shape.hasPrefix("svg-stroke-"){
+                let parts=object.shape.split(separator:"-").map(String.init)
+                if parts.count==4 {
+                    ctx.setLineCap(parts[2]=="butt" ? .butt:(parts[2]=="square" ? .square:.round))
+                    ctx.setLineJoin(parts[3]=="miter" ? .miter:(parts[3]=="bevel" ? .bevel:.round))
+                }
+            }
+            let path=CGMutablePath();path.move(to:first)
+            for point in pts.dropFirst(){path.addLine(to:point)}
+            ctx.setAlpha(opacity);ctx.addPath(path)
+            if object.shape=="svg-fill"{ctx.closePath();ctx.fillPath()}
+            else{ctx.strokePath()}
         case "stroke","path","erase","blend":
             marks(ctx,object:object,pts:pts,color:color,opacity:opacity)
         default: break
@@ -637,6 +910,18 @@ enum DrawingStudioRenderer {
                 if i==0 {p.move(to:v)}else{p.addLine(to:v)}
             }
             p.closeSubpath();ctx.addPath(p);ctx.fillPath()
+        case "sticker":
+            let path=CGMutablePath();path.move(to:CGPoint(x:0,y:0.43))
+            path.addCurve(to:CGPoint(x:0,y:-0.12),control1:CGPoint(x:-0.77,y:-0.16),control2:CGPoint(x:-0.27,y:-0.62))
+            path.addCurve(to:CGPoint(x:0,y:0.43),control1:CGPoint(x:0.27,y:-0.62),control2:CGPoint(x:0.77,y:-0.16))
+            path.closeSubpath();ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.92).cgColor);ctx.setLineWidth(0.14)
+            ctx.addPath(path);ctx.strokePath();ctx.addPath(path);ctx.fillPath()
+        case "pattern":
+            for ix in -1...1 {for iy in -1...1 {
+                let x=CGFloat(ix)*0.28,y=CGFloat(iy)*0.28,r:CGFloat=0.11
+                let p=CGMutablePath();p.move(to:CGPoint(x:x,y:y-r));p.addLine(to:CGPoint(x:x+r,y:y))
+                p.addLine(to:CGPoint(x:x,y:y+r));p.addLine(to:CGPoint(x:x-r,y:y));p.closeSubpath();ctx.addPath(p);ctx.fillPath()
+            }}
         case "dots":
             for ix in -1...1 { for iy in -1...1 {
                 let x=CGFloat(ix)*0.29; let y=CGFloat(iy)*0.29
@@ -888,9 +1173,10 @@ enum DrawingStudioRenderer {
         ctx.addPath(path);ctx.strokePath()
     }
 
-    static func selection(_ ctx:CGContext,engine:DrawingEngine) {
-        guard !engine.selection.isEmpty || !engine.selectionGesture.isEmpty else { return }
+    static func selection(_ ctx:CGContext,engine:DrawingEngine,rasterPreview:UIImage?=nil) {
         let document=engine.document,s=size(document)
+        if let preview=rasterPreview{inContext(ctx){preview.draw(in:CGRect(origin:.zero,size:s))}}
+        guard !engine.selection.isEmpty || !engine.selectionGesture.isEmpty else { return }
         let selected=document.activeLayer.objects.filter{engine.selection.contains($0.id)}
         ctx.saveGState();defer{ctx.restoreGState()}
         ctx.setStrokeColor(UIColor(red:0.98,green:0.89,blue:0.62,alpha:0.9).cgColor)
@@ -957,7 +1243,25 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     private var pendingBlend:BlendRequest?
     private var runningBlend:BlendRequest?
     private var readyBlend:(request:BlendRequest,image:UIImage)?
+    private struct EffectRequest:Equatable,Sendable {
+        let documentID:String
+        let layer:DrawingLayer
+        let width:Int
+        let height:Int
+    }
+    private var effectCache:[String:CacheEntry]=[:]
+    private var pendingEffects:[String:EffectRequest]=[:]
+    private var failedEffects:[String:EffectRequest]=[:]
+    private var runningEffect:EffectRequest?
     private var previousZoom:Double=1
+    private var rasterSelectionCache:DrawingRasterSelection?
+    private var rasterSelectionPreview:UIImage?
+    private var selectedPixelCount=0
+    private lazy var tapUndo:UITapGestureRecognizer={
+        let g=UITapGestureRecognizer(target:self,action:#selector(twoFingerUndo(_:)))
+        g.numberOfTouchesRequired=2;g.numberOfTapsRequired=1;g.delegate=self
+        return g
+    }()
     private lazy var pinch:UIPinchGestureRecognizer={
         let g=UIPinchGestureRecognizer(target:self,action:#selector(pinchChanged(_:)));g.delegate=self;return g
     }()
@@ -973,27 +1277,55 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         accessibilityHint="Draw inside the paper. Pinch or pan to reach its edges."
         accessibilityTraits=[.allowsDirectInteraction]
         contentMode = .redraw
-        addGestureRecognizer(pinch);addGestureRecognizer(drag)
+        addGestureRecognizer(pinch);addGestureRecognizer(drag);addGestureRecognizer(tapUndo)
     }
     required init?(coder:NSCoder){fatalError("init(coder:) is unsupported")}
+
+    override var canBecomeFirstResponder:Bool {true}
+    override var keyCommands:[UIKeyCommand]? {
+        [UIKeyCommand(input:"z",modifierFlags:.command,action:#selector(keyUndo)),
+         UIKeyCommand(input:"z",modifierFlags:[.command,.shift],action:#selector(keyRedo))]
+    }
+    @objc private func keyUndo(){cancelMark();mutate{_=$0.undo()}}
+    @objc private func keyRedo(){cancelMark();mutate{_=$0.redo()}}
+    @objc private func twoFingerUndo(_ gesture:UITapGestureRecognizer){
+        guard gesture.state == .ended,engine?.wrappedValue.document.twoFingerUndo==true else{return}
+        cancelMark();mutate{_=$0.undo()}
+    }
+    override func layoutSubviews(){
+        super.layoutSubviews()
+        if let doc=engine?.wrappedValue.document{keepOffsetVisible(document:doc,zoom:zoom?.wrappedValue ?? 1);setNeedsDisplay()}
+    }
 
     func configure(engine:Binding<DrawingEngine>,zoom:Binding<Double>,pan:Bool) {
         let document=engine.wrappedValue.document
         if documentID != document.id {
             viewportOffset = .zero; cached.removeAll();fillingToken=nil;documentID=document.id
-            pendingBlend=nil;readyBlend=nil
+            pendingBlend=nil;readyBlend=nil;rasterSelectionCache=nil;rasterSelectionPreview=nil
+            pendingEffects.removeAll();effectCache.removeAll();failedEffects.removeAll()
         }
+        if zoom.wrappedValue==1 && !panningGesture{viewportOffset = .zero}
         if previousZoom != zoom.wrappedValue && !panningGesture { keepOffsetVisible(document:document, zoom:zoom.wrappedValue) }
         previousZoom=zoom.wrappedValue
         self.engine=engine;self.zoom=zoom;isPan=pan
         drag.minimumNumberOfTouches=pan ? 1:2
+        tapUndo.isEnabled=document.twoFingerUndo==true
+        let selectedRaster=engine.wrappedValue.rasterSelection
+        if selectedRaster != rasterSelectionCache {
+            rasterSelectionCache=selectedRaster
+            selectedPixelCount=selectedRaster?.pixels.reduce(0){$0+($1==0 ? 0:1)} ?? 0
+            rasterSelectionPreview=selectedRaster.flatMap(DrawingStudioRenderer.selectionPreview)
+        }
         let visible=document.activeFrame.layers.filter{$0.visible}
         let total=document.activeFrame.layers.reduce(0){$0+$1.objects.count}
-        accessibilityValue="Objects \(total); Layers \(document.activeFrame.layers.count); Visible layers \(visible.count); Frames \(document.frames.count)"
+        accessibilityValue="Objects \(total); Layers \(document.activeFrame.layers.count); Visible layers \(visible.count); Frames \(document.frames.count); Selected objects \(engine.wrappedValue.selection.count); Raster selection \(selectedRaster != nil ? "active":"none"); Selected pixels \(selectedRaster == nil ? 0:selectedPixelCount)"
         // Invalidate layers from another frame rather than retaining every
         // animation frame in the display cache.
         let ids=Set(document.activeFrame.layers.map(\.id))
         cached=cached.filter{ids.contains($0.key)}
+        effectCache=effectCache.filter{ids.contains($0.key)}
+        pendingEffects=pendingEffects.filter{ids.contains($0.key)}
+        failedEffects=failedEffects.filter{ids.contains($0.key)}
         queueBlend(engine.wrappedValue)
         setNeedsDisplay()
     }
@@ -1048,6 +1380,54 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         }
     }
 
+    private func queueEffect(_ request:EffectRequest) {
+        if request==runningEffect || request==pendingEffects[request.layer.id] || request==failedEffects[request.layer.id] {return}
+        // If a newer live brush sample is already queued, asking for the
+        // committed base must not displace it. An actual changed/undone
+        // committed document without a live preview still replaces stale work.
+        if let model=engine?.wrappedValue,model.preview != nil,
+           request.layer.id==model.document.activeLayerId,
+           request.layer.objects.count==model.document.activeLayer.objects.count {
+            if pendingEffects[request.layer.id]?.layer.objects.count == request.layer.objects.count+1 ||
+                (runningEffect?.layer.id==request.layer.id && runningEffect?.layer.objects.count==request.layer.objects.count+1){return}
+        }
+        pendingEffects[request.layer.id]=request
+        startEffect()
+    }
+
+    private func startEffect() {
+        guard runningEffect==nil,let key=pendingEffects.keys.sorted().first,
+              let request=pendingEffects.removeValue(forKey:key) else{return}
+        runningEffect=request
+        accessibilityHint="Updating the actual local image effect. Your drawing remains editable."
+        Task { @MainActor [weak self] in
+            let bytes=await Task.detached(priority:.userInitiated){
+                DrawingStudioRenderer.effectPreviewData(layer:request.layer,width:request.width,height:request.height)
+            }.value
+            guard let self=self else{return}
+            self.runningEffect=nil
+            if let model=self.engine?.wrappedValue,model.document.id==request.documentID,
+               model.document.width==request.width,model.document.height==request.height,
+               let current=model.document.activeFrame.layers.first(where:{$0.id==request.layer.id}) {
+                var live=current
+                if current.id==model.document.activeLayerId,let preview=model.preview{live.objects.append(preview)}
+                if request.layer==current || request.layer==live {
+                    if let bytes=bytes,let image=UIImage(data:bytes){
+                        let s=CGSize(width:CGFloat(request.width),height:CGFloat(request.height))
+                        self.effectCache[current.id]=CacheEntry(layer:request.layer,size:s,image:image)
+                        self.failedEffects[current.id]=nil
+                        self.setNeedsDisplay()
+                    }else{
+                        self.failedEffects[current.id]=request
+                        self.mutate{$0.reportError("The local image effect preview could not be prepared.")}
+                    }
+                }
+            }
+            if self.pendingEffects.isEmpty{self.accessibilityHint="Draw inside the paper. Pinch or pan to reach its edges."}
+            self.startEffect()
+        }
+    }
+
     override func draw(_ rect:CGRect) {
         guard let ctx=UIGraphicsGetCurrentContext(),let engine=engine?.wrappedValue else{return}
         let document=engine.displayDocument, s=DrawingStudioRenderer.size(document)
@@ -1065,6 +1445,11 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         DrawingStudioRenderer.renderFrame(ctx,document:document,frame:document.activeFrame,transparent:true,preview:engine.preview,onion:true,
                            preparedPixelPreview:ready,deferLivePixelPreview:true) { [weak self] layer in
             guard let self=self else{return nil}
+            if layer.effect=="learned-denoise" {
+                if let hit=self.effectCache[layer.id],hit.layer==layer,hit.size==s{return hit.image}
+                self.queueEffect(EffectRequest(documentID:document.id,layer:layer,width:document.width,height:document.height))
+                return nil
+            }
             if let hit=self.cached[layer.id],hit.layer==layer,hit.size==s{return hit.image}
             guard let image=DrawingStudioRenderer.layerImage(layer,size:s) else{return nil}
             // Bound live raster cache; uncached layers render directly.
@@ -1073,7 +1458,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
             return image
         }
         DrawingStudioRenderer.guides(ctx,document:document)
-        DrawingStudioRenderer.selection(ctx,engine:engine)
+        DrawingStudioRenderer.selection(ctx,engine:engine,rasterPreview:rasterSelectionPreview)
         ctx.restoreGState()
     }
 
@@ -1093,8 +1478,33 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         var current=binding.wrappedValue;body(&current);binding.wrappedValue=current;queueBlend(current);setNeedsDisplay()
     }
     override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?) {
+        let activeCount=event?.allTouches?.filter{$0.phase != .ended && $0.phase != .cancelled}.count ?? touches.count
+        if activeCount>1{cancelMark();return}
         guard !isPan,!panningGesture,tracking==nil,touches.count==1,
               let touch=touches.first,let point=point(touch,insideRequired:true) else{return}
+        if touch.type != .pencil && engine?.wrappedValue.document.fingerDrawing==false {return}
+        if !isFirstResponder{_ = becomeFirstResponder()}
+        if let model=engine?.wrappedValue,model.toolId=="select.magic" {
+            guard fillingToken==nil else{return}
+            let token=UUID(),snapshot=model.document;fillingToken=token
+            Task { @MainActor [weak self] in
+                do {
+                    let selection=try await Task.detached(priority:.userInitiated){
+                        try DrawingStudioRenderer.magicSelection(document:snapshot,point:point)
+                    }.value
+                    guard let self=self,self.fillingToken==token else{return}
+                    self.fillingToken=nil
+                    guard let current=self.engine?.wrappedValue,current.document==snapshot,current.toolId=="select.magic" else{return}
+                    self.mutate{_=$0.setRasterSelection(selection)}
+                }catch {
+                    guard let self=self,self.fillingToken==token else{return}
+                    self.fillingToken=nil
+                    guard self.engine?.wrappedValue.document==snapshot else{return}
+                    self.mutate{$0.reportError("This connected colour selection could not be made. Try a smaller canvas.")}
+                }
+            }
+            return
+        }
         if let model=engine?.wrappedValue,model.toolId=="fill.solid" {
             guard fillingToken==nil else{return}
             let token=UUID(),snapshot=model.document;fillingToken=token
@@ -1181,6 +1591,10 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         default:break
         }
     }
+    func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer)->Bool {
+        if gestureRecognizer===tapUndo { return engine?.wrappedValue.document.twoFingerUndo==true }
+        return true
+    }
     func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldRecognizeSimultaneouslyWith otherGestureRecognizer:UIGestureRecognizer)->Bool {
         (gestureRecognizer===pinch && otherGestureRecognizer===drag)||(gestureRecognizer===drag && otherGestureRecognizer===pinch)
     }
@@ -1226,9 +1640,9 @@ extension DrawingStudioRenderer {
             if object.rotation != 0 || object.scaleX != 1 || object.scaleY != 1 || object.skewX != 0 || object.skewY != 0 {return true}
             return object.kind=="stroke" && (object.toolId.hasPrefix("texture.") || ["pencil.charcoal","pencil.sketch","paint.oil","paint.watercolour","paint.gouache","ink.brush","ink.calligraphy","ink.dip"].contains(object.toolId))
         }
-        var defs="", body="<rect width=\"100%\" height=\"100%\" fill=\"\(colour(document.background,effect:"none"))\"/>"
+        var defs="", body=document.transparentPaper==true ? "":"<rect width=\"100%\" height=\"100%\" fill=\"\(colour(document.background,effect:"none"))\"/>"
         let material=paperMaterial(document)
-        if document.paperTexture,let bytes=material.pngData() {
+        if document.transparentPaper != true,document.paperTexture,let bytes=material.pngData() {
             let w=n(material.size.width),h=n(material.size.height)
             defs+="<pattern id=\"paper\" width=\"\(w)\" height=\"\(h)\" patternUnits=\"userSpaceOnUse\"><image width=\"\(w)\" height=\"\(h)\" href=\"data:image/png;base64,\(bytes.base64EncodedString())\"/></pattern>"
             body+="<rect width=\"100%\" height=\"100%\" fill=\"url(#paper)\"/>"
@@ -1245,8 +1659,13 @@ extension DrawingStudioRenderer {
             }
             let blend=["multiply","screen","overlay","darken","lighten"].contains(layer.blendMode) ? layer.blendMode:"normal"
             body+="<g aria-label=\"\(xml(layer.name))\" opacity=\"\(clamp(layer.opacity,0,1))\" style=\"mix-blend-mode:\(blend)\"\(maskAttribute)>"
-            if layer.objects.contains(where:requiresPixels) {
-                let image=renderLayerImage(layer,size:s,pixelScale:1)
+            if layer.rasterMaskBase64 != nil || (layer.effect ?? "none") != "none" || layer.objects.contains(where:requiresPixels) {
+                let raw=renderLayerImage(layer,size:s,pixelScale:1)
+                let image:UIImage
+                if let mask=layer.rasterMaskBase64 {
+                    guard let masked=maskedRaster(raw,base64:mask,size:s) else{throw RenderError.encodingFailed}
+                    image=masked
+                }else{image=raw}
                 guard let data=image.pngData() else {throw RenderError.encodingFailed}
                 body+="<image width=\"\(n(s.width))\" height=\"\(n(s.height))\" href=\"data:image/png;base64,\(data.base64EncodedString())\"/>"
             } else {
@@ -1277,7 +1696,18 @@ extension DrawingStudioRenderer {
                             else if tool=="pencil.graphite"{nib=0.75+0.5*tilt}
                             return max(0.5,base*nib*(0.22+0.78*pressure))
                         }
-                        if object.kind=="path",pts.count>1 {
+                        if object.kind=="path",(object.shape=="svg-fill" || object.shape.hasPrefix("svg-stroke")) {
+                            let p=CGMutablePath();p.move(to:first);for point in pts.dropFirst(){p.addLine(to:point)}
+                            if object.shape=="svg-fill"{p.closeSubpath()}
+                            let d=pathData(p)
+                            if object.shape=="svg-fill"{body+="<path d=\"\(d)\" fill=\"\(color)\" opacity=\"\(n(alpha))\"/>"}
+                            else{
+                                let parts=object.shape.split(separator:"-").map(String.init)
+                                let cap=parts.count==4 && ["butt","round","square"].contains(parts[2]) ? parts[2]:"round"
+                                let join=parts.count==4 && ["miter","round","bevel"].contains(parts[3]) ? parts[3]:"round"
+                                body+="<path d=\"\(d)\" fill=\"none\" stroke=\"\(color)\" stroke-width=\"\(n(base))\" stroke-linecap=\"\(cap)\" stroke-linejoin=\"\(join)\" opacity=\"\(n(alpha))\"/>"
+                            }
+                        }else if object.kind=="path",pts.count>1 {
                             let path=pathData(vectorPath(pts,curved:tool=="path.curve"))
                             body+="<path d=\"\(path)\" fill=\"none\" stroke=\"\(color)\" stroke-width=\"\(n(width(0)))\" opacity=\"\(n(opacity))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
                         } else {

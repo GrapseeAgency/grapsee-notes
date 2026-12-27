@@ -5,6 +5,14 @@ import Foundation
 public struct DrawingPixelRegion: Sendable {
     public let left:Int;public let top:Int;public let width:Int;public let height:Int;public let pixels:[UInt32]
 }
+public struct DrawingRasterSelection:Equatable,Sendable{
+    public let width:Int;public let height:Int;public let pixels:[UInt32]
+    public init(width:Int,height:Int,pixels:[UInt32]){self.width=width;self.height=height;self.pixels=pixels}
+    public var isValid:Bool{(1...2048).contains(width)&&(1...2048).contains(height)&&pixels.count==width*height&&pixels.contains{$0 != 0}&&pixels.allSatisfy{$0==0||$0==0xffffffff}}
+}
+public struct DrawingPixelLift:Sendable{
+    public let left:Int;public let top:Int;public let width:Int;public let height:Int;public let image:[UInt32];public let cut:[UInt32]
+}
 public enum DrawingPixelTools {
     private static func channel(_ p:UInt32,_ shift:UInt32)->Int{Int((p>>shift)&255)}
     private static func same(_ a:UInt32,_ b:UInt32,_ tolerance:Int)->Bool{
@@ -34,6 +42,90 @@ public enum DrawingPixelTools {
         for i in 0..<tail{let p=queue[i];out[(p/width-top)*w+p%width-left]=fill}
         return DrawingPixelRegion(left:left,top:top,width:w,height:h,pixels:out)
     }
+    public static func selectRegion(pixels:[UInt32],width:Int,height:Int,seedX:Int,seedY:Int,tolerance:Int=18)->DrawingRasterSelection?{
+        guard let crop=floodRegion(pixels:pixels,width:width,height:height,seedX:seedX,seedY:seedY,color:0xffffffff,tolerance:tolerance)else{return nil}
+        var out=[UInt32](repeating:0,count:width*height)
+        for y in 0..<crop.height{let first=(crop.top+y)*width+crop.left;out.replaceSubrange(first..<first+crop.width,with:crop.pixels[y*crop.width..<(y+1)*crop.width])}
+        return DrawingRasterSelection(width:width,height:height,pixels:out)
+    }
+    public static func liftRegion(source:[UInt32],width:Int,height:Int,selection:DrawingRasterSelection,visible:[UInt32]?=nil)->DrawingPixelLift?{
+        guard (1...2048).contains(width),(1...2048).contains(height),source.count==width*height,selection.isValid,
+          visible==nil || visible?.count==source.count else{return nil}
+        func selected(_ x:Int,_ y:Int)->Bool{
+            let sx=min(selection.width-1,(2*x+1)*selection.width/(2*width))
+            let sy=min(selection.height-1,(2*y+1)*selection.height/(2*height))
+            let i=y*width+x
+            return selection.pixels[sy*selection.width+sx] != 0 && source[i]>>24 != 0 && (visible.map{$0[i]>>24 != 0} ?? true)
+        }
+        var left=width,right = -1,top=height,bottom = -1
+        for y in 0..<height{for x in 0..<width where selected(x,y){left=min(left,x);right=max(right,x);top=min(top,y);bottom=max(bottom,y)}}
+        guard right>=left,bottom>=top else{return nil}
+        let w=right-left+1,h=bottom-top+1
+        var image=[UInt32](repeating:0,count:w*h),cut=[UInt32](repeating:0,count:w*h)
+        for y in 0..<h{for x in 0..<w where selected(x+left,y+top){
+            let i=y*w+x;image[i]=source[(y+top)*width+x+left];cut[i]=0xffffffff
+        }}
+        return DrawingPixelLift(left:left,top:top,width:w,height:h,image:image,cut:cut)
+    }
+    public static func refineSelection(_ selection:DrawingRasterSelection,radius:Int)->DrawingRasterSelection?{
+        guard selection.isValid,(-24...24).contains(radius)else{return nil}
+        if radius==0{return selection}
+        let w=selection.width,h=selection.height,r=abs(radius),grow=radius>0,d=2*r+1
+        var temp=[UInt8](repeating:0,count:w*h),out=[UInt32](repeating:0,count:w*h)
+        func present(_ value:UInt32)->Int{value != 0 ? 1:0}
+        for y in 0..<h{
+            let row=y*w;var sum=0
+            for x in 0...min(r,w-1){sum+=present(selection.pixels[row+x])}
+            for x in 0..<w{
+                temp[row+x]=(grow ? sum>0:sum==d) ? 1:0
+                if x-r>=0{sum-=present(selection.pixels[row+x-r])}
+                if x+r+1<w{sum+=present(selection.pixels[row+x+r+1])}
+            }
+        }
+        for x in 0..<w{
+            var sum=0;for y in 0...min(r,h-1){sum+=Int(temp[y*w+x])}
+            for y in 0..<h{
+                if grow ? sum>0:sum==d{out[y*w+x]=0xffffffff}
+                if y-r>=0{sum-=Int(temp[(y-r)*w+x])}
+                if y+r+1<h{sum+=Int(temp[(y+r+1)*w+x])}
+            }
+        }
+        guard out.contains(where:{$0 != 0})else{return nil}
+        return DrawingRasterSelection(width:w,height:h,pixels:out)
+    }
+    @discardableResult public static func applyTone(pixels:inout [UInt32],effect:String,amount:Double=1)->Bool{
+        guard !pixels.isEmpty,amount.isFinite,amount>0,amount<=1,["grayscale","sepia","brightness","contrast","autoTone"].contains(effect)else{return false}
+        func luma(_ p:UInt32)->Int{(54*channel(p,16)+183*channel(p,8)+19*channel(p,0)+128)/256}
+        var low=0,high=255
+        if effect=="autoTone"{
+            var hist=[Int](repeating:0,count:256),n=0
+            for p in pixels where channel(p,24)>0{hist[luma(p)]+=1;n+=1}
+            guard n>0 else{return false}
+            let trim=n/100;var sum=0
+            for i in 0...255{sum+=hist[i];if sum>trim{low=i;break}}
+            sum=0;for i in stride(from:255,through:0,by:-1){sum+=hist[i];if sum>trim{high=i;break}}
+            guard high-low>=12 else{return false}
+        }
+        var changed=false
+        for i in pixels.indices{
+            let p=pixels[i],a=channel(p,24);if a==0{continue}
+            let r=channel(p,16),g=channel(p,8),b=channel(p,0),next:UInt32
+            switch effect{
+            case "grayscale":let y=luma(p);next=argb(a,y,y,y)
+            case "sepia":
+                let sr=(393*r+769*g+189*b+500)/1000
+                let sg=(349*r+686*g+168*b+500)/1000
+                let sb=(272*r+534*g+131*b+500)/1000
+                next=argb(a,sr,sg,sb)
+            case "brightness":next=argb(a,r+25,g+25,b+25)
+            case "contrast":next=argb(a,(r-128)*5/4+128,(g-128)*5/4+128,(b-128)*5/4+128)
+            default:let delta=min(255,max(0,(luma(p)-low)*255/(high-low)))-luma(p);next=argb(a,r+delta,g+delta,b+delta)
+            }
+            let adjusted=amount==1 ? next:mix(p,next,amount)
+            if adjusted != p{pixels[i]=adjusted;changed=true}
+        }
+        return changed
+    }
     private static func argb(_ a:Int,_ r:Int,_ g:Int,_ b:Int)->UInt32{
         func c(_ n:Int)->UInt32{UInt32(min(255,max(0,n)))}
         return (c(a)<<24)|(c(r)<<16)|(c(g)<<8)|c(b)
@@ -47,7 +139,7 @@ public enum DrawingPixelTools {
     }
     @discardableResult public static func applyBlend(pixels:inout [UInt32],width:Int,height:Int,sourceWidth:Int,object o:DrawingObject)->Bool{
         guard (1...4096).contains(width),(1...4096).contains(height),(64...4096).contains(sourceWidth),
-          pixels.count==width*height,o.kind=="blend",["pixel-smudge","pixel-blur"].contains(o.shape),
+          pixels.count==width*height,o.kind=="blend",["pixel-smudge","pixel-blur","pixel-mix"].contains(o.shape),
           !o.points.isEmpty,o.isValid,o.opacity>0 else{return false}
         let scale=Double(width)/Double(sourceWidth)
         func radius(_ p:DrawingPoint)->Double{max(1,o.size*scale*0.5*(0.28+0.72*p.pressure)*(1+p.tilt*0.35))}
@@ -86,7 +178,7 @@ public enum DrawingPixelTools {
             let length=hypot(vx,vy)
             if o.shape=="pixel-smudge" && length<0.0001{return}
             let sx=length>0 ? vx/length*r*0.56:0,sy=length>0 ? vy/length*r*0.56:0
-            let distance=max(1,Int((r*0.22).rounded()))
+            let distance=max(1,Int((r*(o.toolId=="blend.blur" ? 0.48:0.22)).rounded()))
             let lx=max(0,min(width-1,Int(floor(cx-r)))),rx=max(0,min(width-1,Int(ceil(cx+r))))
             let ly=max(0,min(height-1,Int(floor(cy-r)))),ry=max(0,min(height-1,Int(ceil(cy+r))))
             let radius2=r*r
@@ -94,7 +186,8 @@ public enum DrawingPixelTools {
                 let dx=Double(x)-cx,dy=Double(y)-cy,d2=(dx*dx+dy*dy)/radius2
                 if d2>=1{continue}
                 let t=(1-d2)*(1-d2)*o.opacity*0.82
-                let source=o.shape=="pixel-blur" ? blur(x,y,distance):sample(Int((Double(x)-sx).rounded()),Int((Double(y)-sy).rounded()))
+                let shifted=sample(Int((Double(x)-sx).rounded()),Int((Double(y)-sy).rounded()))
+                let source=o.shape=="pixel-blur" ? blur(x,y,distance):(o.shape=="pixel-mix" ? mix(blur(x,y,distance),shifted,0.65):shifted)
                 let i=y*width+x,adjusted=mix(pixels[i],source,t)
                 if adjusted != pixels[i]{pixels[i]=adjusted;changed=true}
             }}

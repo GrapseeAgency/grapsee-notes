@@ -5,6 +5,10 @@ import kotlin.math.*
 /** Straight ARGB pixels. The crop contains only the connected region (transparent
  * elsewhere) and can be persisted as a lossless editable raster fill object. */
 data class DrawingPixelRegion(val left:Int,val top:Int,val width:Int,val height:Int,val pixels:IntArray)
+data class DrawingRasterSelection(val width:Int,val height:Int,val pixels:IntArray) {
+    fun isValid()=width in 1..2048&&height in 1..2048&&pixels.size==width*height&&pixels.any{it ushr 24 !=0}&&pixels.all{it==0||it==-1}
+}
+data class DrawingPixelLift(val left:Int,val top:Int,val width:Int,val height:Int,val image:IntArray,val cut:IntArray)
 object DrawingPixelTools {
     private fun channel(p:Int,shift:Int)=(p ushr shift) and 255
     private fun same(a:Int,b:Int,tolerance:Int)=
@@ -43,6 +47,93 @@ object DrawingPixelTools {
         return DrawingPixelRegion(left,top,w,h,out)
     }
 
+    fun selectRegion(pixels:IntArray,width:Int,height:Int,seedX:Int,seedY:Int,tolerance:Int=18):DrawingRasterSelection?{
+        val crop=floodRegion(pixels,width,height,seedX,seedY,-1,tolerance)?:return null
+        val result=IntArray(width*height)
+        for(y in 0 until crop.height)System.arraycopy(crop.pixels,y*crop.width,result,(crop.top+y)*width+crop.left,crop.width)
+        return DrawingRasterSelection(width,height,result)
+    }
+    /** Copy only real active-layer ink inside the connected selection.
+     * Source pixels remain unchanged. Native destination-out mask and
+     * independently editable PNG share the exact bounding crop. */
+    fun liftRegion(source:IntArray,width:Int,height:Int,selection:DrawingRasterSelection,visible:IntArray?=null):DrawingPixelLift?{
+        if(width !in 1..2048||height !in 1..2048||source.size!=width*height||!selection.isValid()||
+            (visible!=null&&visible.size!=source.size))return null
+        fun selected(x:Int,y:Int):Boolean {
+            val sx=((2*x+1)*selection.width/(2*width)).coerceAtMost(selection.width-1)
+            val sy=((2*y+1)*selection.height/(2*height)).coerceAtMost(selection.height-1)
+            val i=y*width+x
+            return selection.pixels[sy*selection.width+sx]!=0 && (source[i] ushr 24)!=0 && (visible==null||visible[i] ushr 24!=0)
+        }
+        var left=width;var right=-1;var top=height;var bottom=-1
+        for(y in 0 until height)for(x in 0 until width)if(selected(x,y)){left=min(left,x);right=max(right,x);top=min(top,y);bottom=max(bottom,y)}
+        if(right<left||bottom<top)return null
+        val w=right-left+1;val h=bottom-top+1;val image=IntArray(w*h);val cut=IntArray(w*h)
+        for(y in 0 until h)for(x in 0 until w)if(selected(x+left,y+top)){
+            val i=y*w+x;image[i]=source[(y+top)*width+x+left];cut[i]=-1
+        }
+        return DrawingPixelLift(left,top,w,h,image,cut)
+    }
+    /** Two-pass bounded rectangular dilation/erosion. O(pixels), not radius².
+     * Shrinking treats all off-paper pixels as unselected. */
+    fun refineSelection(selection:DrawingRasterSelection,radius:Int):DrawingRasterSelection?{
+        if(!selection.isValid()||radius !in -24..24)return null
+        if(radius==0)return selection
+        val w=selection.width;val h=selection.height;val r=abs(radius);val grow=radius>0
+        val temp=ByteArray(w*h);val out=IntArray(w*h)
+        fun present(v:Int)=if(v!=0)1 else 0
+        val diameter=2*r+1
+        for(y in 0 until h){
+            val row=y*w;var sum=0
+            for(x in 0..min(r,w-1))sum+=present(selection.pixels[row+x])
+            for(x in 0 until w){
+                temp[row+x]=if(if(grow)sum>0 else sum==diameter)1 else 0
+                if(x-r>=0)sum-=present(selection.pixels[row+x-r])
+                if(x+r+1<w)sum+=present(selection.pixels[row+x+r+1])
+            }
+        }
+        for(x in 0 until w){
+            var sum=0;for(y in 0..min(r,h-1))sum+=temp[y*w+x].toInt()
+            for(y in 0 until h){
+                if(if(grow)sum>0 else sum==diameter)out[y*w+x]=-1
+                if(y-r>=0)sum-=temp[(y-r)*w+x].toInt()
+                if(y+r+1<h)sum+=temp[(y+r+1)*w+x].toInt()
+            }
+        }
+        return DrawingRasterSelection(w,h,out).takeIf{it.pixels.any{v->v!=0}}
+    }
+    /** Deterministic local tone enhancement. Percentile-based levels use
+     * actual layer luminance, excluding fully transparent pixels. No ML/network. */
+    fun applyTone(pixels:IntArray,effect:String,amount:Double=1.0):Boolean{
+        if(pixels.isEmpty()||!amount.isFinite()||amount<=0||amount>1||effect !in setOf("grayscale","sepia","brightness","contrast","autoTone"))return false
+        fun luma(p:Int)=(54*channel(p,16)+183*channel(p,8)+19*channel(p,0)+128)/256
+        var low=0;var high=255
+        if(effect=="autoTone"){
+            val hist=IntArray(256);var n=0
+            for(p in pixels)if(channel(p,24)>0){hist[luma(p)]++;n++}
+            if(n==0)return false
+            val trim=n/100;var sum=0
+            for(i in 0..255){sum+=hist[i];if(sum>trim){low=i;break}}
+            sum=0;for(i in 255 downTo 0){sum+=hist[i];if(sum>trim){high=i;break}}
+            if(high-low<12)return false
+        }
+        var changed=false
+        for(i in pixels.indices){
+            val p=pixels[i];val a=channel(p,24);if(a==0)continue
+            val r=channel(p,16);val g=channel(p,8);val b=channel(p,0)
+            val next=when(effect){
+                "grayscale"->{val y=luma(p);argb(a,y,y,y)}
+                "sepia"->argb(a,(393*r+769*g+189*b+500)/1000,(349*r+686*g+168*b+500)/1000,(272*r+534*g+131*b+500)/1000)
+                "brightness"->argb(a,r+25,g+25,b+25)
+                "contrast"->argb(a,(r-128)*5/4+128,(g-128)*5/4+128,(b-128)*5/4+128)
+                else->{val d=((luma(p)-low)*255/(high-low)).coerceIn(0,255)-luma(p);argb(a,r+d,g+d,b+d)}
+            }
+            val adjusted=if(amount==1.0)next else mix(p,next,amount)
+            if(adjusted!=p){pixels[i]=adjusted;changed=true}
+        }
+        return changed
+    }
+
     private fun argb(a:Int,r:Int,g:Int,b:Int)=
         (a.coerceIn(0,255) shl 24) or (r.coerceIn(0,255) shl 16) or (g.coerceIn(0,255) shl 8) or b.coerceIn(0,255)
     /** Premultiplied mixing converted back to straight ARGB to avoid dark
@@ -60,7 +151,7 @@ object DrawingPixelTools {
     fun applyBlend(pixels:IntArray,width:Int,height:Int,sourceWidth:Int,objectValue:DrawingObject):Boolean{
         val o=objectValue
         if(width !in 1..4096 || height !in 1..4096 || sourceWidth !in 64..4096 ||
-            pixels.size!=width*height || o.kind!="blend" || o.shape !in setOf("pixel-smudge","pixel-blur") ||
+            pixels.size!=width*height || o.kind!="blend" || o.shape !in setOf("pixel-smudge","pixel-blur","pixel-mix") ||
             o.points.isEmpty() || !o.isValid() || o.opacity<=0)return false
         val scale=width.toDouble()/sourceWidth
         fun radius(p:DrawingPoint)=(o.size*scale*.5*(.28+.72*p.pressure)*(1+p.tilt*.35)).coerceAtLeast(1.0)
@@ -96,7 +187,7 @@ object DrawingPixelTools {
             val length=hypot(vx,vy)
             if(o.shape=="pixel-smudge"&&length<.0001)return
             val sx=if(length>0)vx/length*r*.56 else 0.0;val sy=if(length>0)vy/length*r*.56 else 0.0
-            val distance=max(1,(r*.22).roundToInt())
+            val distance=max(1,(r*(if(o.toolId=="blend.blur").48 else .22)).roundToInt())
             val lx=floor(cx-r).toInt().coerceIn(0,width-1);val rx=ceil(cx+r).toInt().coerceIn(0,width-1)
             val ly=floor(cy-r).toInt().coerceIn(0,height-1);val ry=ceil(cy+r).toInt().coerceIn(0,height-1)
             val radius2=r*r
@@ -104,7 +195,11 @@ object DrawingPixelTools {
                 val d2=((x-cx)*(x-cx)+(y-cy)*(y-cy))/radius2
                 if(d2>=1)continue
                 val t=(1-d2)*(1-d2)*o.opacity*.82
-                val source=if(o.shape=="pixel-blur")blur(x,y,distance) else sample((x-sx).roundToInt(),(y-sy).roundToInt())
+                val source=when(o.shape){
+                    "pixel-blur"->blur(x,y,distance)
+                    "pixel-mix"->mix(blur(x,y,distance),sample((x-sx).roundToInt(),(y-sy).roundToInt()),.65)
+                    else->sample((x-sx).roundToInt(),(y-sy).roundToInt())
+                }
                 val i=y*width+x;val adjusted=mix(pixels[i],source,t)
                 if(adjusted!=pixels[i]){pixels[i]=adjusted;changed=true}
             }

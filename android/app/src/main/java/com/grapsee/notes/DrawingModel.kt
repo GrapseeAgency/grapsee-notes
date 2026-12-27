@@ -10,6 +10,8 @@ private fun drawingId(): String = UUID.randomUUID().toString()
 private fun validDrawingId(id: String): Boolean = try { UUID.fromString(id).toString() == id } catch (_: IllegalArgumentException) { false }
 private val drawingColorPattern=Regex("#[0-9A-Fa-f]{6}")
 private fun validDrawingColor(c: String) = c.matches(drawingColorPattern)
+internal val drawingLayerEffects=setOf("none","grayscale","sepia","brightness","contrast","autoTone","learned-denoise")
+private fun validRasterMask(value:String):Boolean = value.startsWith("iVBORw0KGgo") && DrawingObject.validImage(value)
 private fun validNumber(v: Double, lo: Double, hi: Double) = v.isFinite() && v in lo..hi
 
 data class DrawingPoint(val x: Double, val y: Double, val pressure: Double = 1.0, val tilt: Double = 0.0) {
@@ -25,8 +27,8 @@ data class DrawingBrushPreset(
     val color: String = "#748530", val size: Double = 12.0, val opacity: Double = 1.0,
     val smoothing: Double = .75, val pressure: Boolean = true, val tilt: Boolean = true
 ) {
-    fun isValid() = validDrawingId(id) && name.length in 1..120 && DrawingCatalog.find(toolId)?.kind in
-        setOf("stroke","erase","blend","shape","path","stamp","fill","gradient") &&
+    fun isValid() = validDrawingId(id) && name.length in 1..120 && (toolId=="diagram.note"||DrawingCatalog.find(toolId)?.kind in
+        setOf("stroke","erase","blend","shape","path","stamp","fill","gradient")) &&
         validDrawingColor(color) && validNumber(size,.5,512.0) && validNumber(opacity,0.0,1.0) &&
         validNumber(smoothing,0.0,1.0)
 }
@@ -46,7 +48,7 @@ data class DrawingObject(
             !validDrawingColor(color) || !validDrawingColor(secondaryColor) ||
             !validNumber(size,.5,512.0) || !validNumber(opacity,0.0,1.0) || !validNumber(smoothing,0.0,1.0) ||
             !validNumber(rotation,-3600.0,3600.0) || !validNumber(scaleX,-16.0,16.0) || !validNumber(scaleY,-16.0,16.0) ||
-            abs(scaleX) < .01 || abs(scaleY) < .01 || fontStyle !in setOf("serif","sans","bold","italic","curve") ||
+            abs(scaleX) < .01 || abs(scaleY) < .01 || fontStyle !in setOf("serif","sans","bold","italic","curve","mono") ||
             !validNumber(skewX,-1.0,1.0) || !validNumber(skewY,-1.0,1.0) || abs(1-skewX*skewY)<.02 || effect !in setOf("none","grayscale","sepia","brightness") || text.length > 10000) return false
         if (kind == "image") {
             if (points.size != 2 || points[0].x >= points[1].x || points[0].y >= points[1].y ||
@@ -56,12 +58,13 @@ data class DrawingObject(
         if (kind == "shape" && (points.size != 2 || shape !in geometry)) return false
         if (kind == "fill" && shape != "canvas" && (points.size != 2 || shape !in geometry)) return false
         if (kind == "gradient" && points.size != 2) return false
-        if (kind == "stamp" && shape !in setOf("leaf","flower","star","dots")) return false
+        if (kind == "path" && shape=="svg-fill" && points.size<3) return false
+        if (kind == "stamp" && shape !in setOf("leaf","flower","star","dots","sticker","pattern")) return false
         if (kind == "text" && text.isBlank()) return false
         return true
     }
     companion object {
-        private fun validImage(value: String): Boolean {
+        internal fun validImage(value: String): Boolean {
             if (value.length !in 8..(3 * 1024 * 1024)) return false
             val b = try { Base64.getDecoder().decode(value) } catch (_: IllegalArgumentException) { return false }
             if (b.size !in 24..(2*1024*1024)) return false
@@ -107,9 +110,12 @@ data class DrawingObject(
 data class DrawingLayer(
     val id: String = drawingId(), val name: String = "Layer 1", val visible: Boolean = true,
     val locked: Boolean = false, val opacity: Double = 1.0, val blendMode: String = "normal",
-    val objects: List<DrawingObject> = emptyList(), val group:String="", val mask:List<DrawingPoint> = emptyList()
+    val objects: List<DrawingObject> = emptyList(), val group:String="", val mask:List<DrawingPoint> = emptyList(),
+    val rasterMaskBase64:String?=null, val effect:String?=null,val effectAmount:Double?=null
 ) {
+    private val rasterMaskValid by lazy { rasterMaskBase64?.let(::validRasterMask) ?: true }
     fun isValid() = validDrawingId(id) && name.length in 1..120 && validNumber(opacity,0.0,1.0) &&
+        rasterMaskValid && (effect==null||effect in drawingLayerEffects) && (effectAmount==null||validNumber(effectAmount,0.0,1.0)) &&
         blendMode in setOf("normal","multiply","screen","overlay","darken","lighten") &&
         group.length <= 120 && (mask.isEmpty() || (mask.size in 3..20000 && mask.all{it.isValid()})) &&
         objects.size <= 4000 && objects.map { it.id }.toSet().size == objects.size && objects.all { it.isValid() }
@@ -120,6 +126,12 @@ data class DrawingFrame(
 ) {
     fun isValid() = validDrawingId(id) && name.length in 1..120 && durationMs in 40..10000 &&
         layers.size in 1..24 && layers.map { it.id }.toSet().size == layers.size && layers.all { it.isValid() }
+}
+data class DrawingWorkspacePreset(
+    val id:String=drawingId(),val name:String,val brush:DrawingBrushPreset,
+    val secondaryColor:String,val guide:DrawingGuide,val fingerDrawing:Boolean?,val twoFingerUndo:Boolean?
+) {
+    fun isValid()=validDrawingId(id)&&name.length in 1..120&&brush.isValid()&&validDrawingColor(secondaryColor)&&guide.isValid()
 }
 data class DrawingDocument(
     val schemaVersion: Int = 1, val id: String = drawingId(), val title: String = "Untitled Drawing",
@@ -133,7 +145,10 @@ data class DrawingDocument(
     // supply the saved favorites array (including empty), never migrate it.
     val favorites: List<String> = listOf("pencil.sketch","paint.oil","texture.grain","stamp.flower"),
     val recent: List<String> = emptyList(), val brush: DrawingBrushPreset = DrawingBrushPreset(),
-    val secondaryColor: String = "#FFFFFF"
+    val secondaryColor: String = "#FFFFFF",
+    val resolutionDpi:Int?=null, val swatches:List<String>?=null,
+    val workspacePresets:List<DrawingWorkspacePreset>?=null,
+    val fingerDrawing:Boolean?=null,val twoFingerUndo:Boolean?=null,val transparentPaper:Boolean?=null
 ) {
     val activeFrame get() = frames.first { it.id == activeFrameId }
     val activeLayer get() = activeFrame.layers.first { it.id == activeLayerId }
@@ -145,13 +160,17 @@ data class DrawingDocument(
             presets.size > 64 || presets.map { it.id }.toSet().size != presets.size || presets.any { !it.isValid() } ||
             favorites.size > 128 || recent.size > 24 || favorites.distinct().size != favorites.size ||
             recent.distinct().size != recent.size || (favorites+recent).any { DrawingCatalog.find(it)==null }) return false
+        if(max(width,height)>2048&&frames.any{f->f.layers.any{it.effect=="learned-denoise"}})return false
+        if(resolutionDpi!=null&&resolutionDpi !in 36..1200)return false
+        if(swatches.orEmpty().size>64||swatches.orEmpty().distinct().size!=swatches.orEmpty().size||swatches.orEmpty().any{!validDrawingColor(it)})return false
+        if(workspacePresets.orEmpty().size>32||workspacePresets.orEmpty().map{it.id}.distinct().size!=workspacePresets.orEmpty().size||workspacePresets.orEmpty().any{!it.isValid()})return false
         val frame=frames.find { it.id==activeFrameId } ?: return false
         if (frame.layers.none { it.id==activeLayerId }) return false
         val objects=frames.flatMap { it.layers }.flatMap { it.objects }
         return objects.size <= 12000 && objects.sumOf { it.points.size.toLong() } <= 180000 &&
-            objects.sumOf { (it.imageBase64?.length ?: 0).toLong() } <= 6L*1024*1024 &&
+            objects.sumOf { (it.imageBase64?.length ?: 0).toLong() } + frames.sumOf{f->f.layers.sumOf{(it.rasterMaskBase64?.length?:0).toLong()}} <= 6L*1024*1024 &&
             objects.sumOf { 512L+it.points.size*120L+it.text.toByteArray(Charsets.UTF_8).size*6L+(it.imageBase64?.length ?: 0) } +
-                frames.sumOf{f->f.layers.sumOf{l->l.mask.size*120L+512L}} <= 7L*1024*1024
+                frames.sumOf{f->f.layers.sumOf{l->l.mask.size*120L+512L+(l.rasterMaskBase64?.length?:0)}} <= 7L*1024*1024
     }
 }
 data class DrawingCategory(val id: String, val name: String, val description: String)
@@ -216,7 +235,7 @@ object DrawingCatalog {
         t("path.polyline","Polyline","vector","path","Straight point joins"),
         t("path.curve","Curve","vector","path","Smoothed editable path"),
         t("select.rect","Rectangle Select","selection","select"),t("select.lasso","Lasso","selection","select"),
-        t("select.magic","Select by Colour","selection","select","Select matching-colour objects"),
+        t("select.magic","Magic Wand","selection","select","Select a connected pixel region"),
         t("select.clear","Deselect","selection"),t("select.delete","Delete Selection","selection"),
         t("layer.manage","Layers","layers"),t("layer.add","New Layer","layers"),
         t("layer.duplicate","Duplicate Layer","layers"),t("layer.delete","Remove Layer","layers"),
@@ -229,7 +248,7 @@ object DrawingCatalog {
         t("text.insert","Text","text"),t("text.serif","Serif Text","text"),t("text.sans","Sans Text","text"),
         t("text.bold","Bold Text","text"),t("text.italic","Italic Text","text"),
         t("diagram.connector","Connector","diagrams","shape"),t("diagram.box","Flowchart Box","diagrams","shape"),
-        t("diagram.ellipse","Mind Map Node","diagrams","shape"),t("diagram.note","Diagram Note","diagrams","shape"),
+        t("diagram.ellipse","Mind Map Node","diagrams","shape"),t("diagram.note","Diagram Note","diagrams","action","Editable text annotation"),
         t("effect.grayscale","Grayscale","effects"),t("effect.sepia","Sepia","effects"),
         t("effect.brightness","Brightness","effects"),t("effect.reset","Reset Effects","effects"),
         t("stamp.leaf","Leaf Stamp","materials","stamp","Leaf motif","Artistic"),
@@ -249,12 +268,26 @@ object DrawingCatalog {
         t("transform.warp","Warp / Skew","transform","action","Shear selected geometry","Essential"),
         t("path.anchor","Edit Anchors","vector","action","Move points along an editable path","Essential"),
         t("text.curve","Curved Text","text","action","Text on an arc","Essential"),
-        t("import.psd","Import PSD (flattened)","import-export","action","Open compatible flattened RGB PSD","Essential"),
-        t("export.psd","Export PSD (flattened)","import-export","action","Export a compatible flattened RGB PSD","Essential"),
+        t("import.psd","Import PSD","import-export","action","Open compatible RGB PSD layers","Essential"),
+        t("export.psd","Export PSD","import-export","action","Export compatible raster layers","Essential"),
         t("import.project","Import Drawing Project","import-export","action","Open editable .gdraw project","Essential"),
         t("export.project","Export Drawing Project","import-export","action","Save editable .gdraw project","Essential"),
         t("export.gif","Export Animated GIF","import-export","action","Export actual animation frames","Essential"),
-        t("import.svg","Import SVG (supported shapes)","import-export"),t("share.png","Share PNG","import-export"),t("color.harmony","Colour Harmony","colour"),t("select.all","Select All","selection")
+        t("import.svg","Import SVG (supported shapes)","import-export"),t("share.png","Share PNG","import-export"),t("color.harmony","Colour Harmony","colour"),t("select.all","Select All","selection"),
+        t("blend.mix","Wet Mix","erasing","blend","Mix neighboring actual pixels"),
+        t("blend.blur","Gaussian-like Blur","erasing","blend","Diffuse nearby ink with a wider soft kernel"),
+        t("select.refine","Refine Selection","selection","action","Grow or shrink a connected pixel selection"),
+        t("layer.effect","Layer Effects","layers","action","Reversible whole-layer tone filter"),
+        t("effect.contrast","Contrast","effects","action","Adjust pixel contrast"),
+        t("effect.autoTone","Smart Auto Tone","effects","action","Local histogram-based enhancement, not AI"),
+        t("effect.learned-denoise","Learned Denoise (On-device)","effects","action","Local trained illustration-noise model"),
+        t("paper.resolution","Print Resolution","canvas","action","Set print density in DPI"),
+        t("color.swatches","Saved Swatches","colour","action","Save and recall personal colors"),
+        t("preset.workspace","Workspace Presets","presets","action","Save and restore studio tool settings"),
+        t("text.mono","Monospace Text","text","action","Editable fixed-width text"),
+        t("material.sticker","Heart Sticker","materials","stamp","Outlined heart motif","Artistic"),
+        t("stamp.pattern","Diamond Pattern","materials","stamp","Repeated diamond pattern","Artistic"),
+        t("stylus.shortcuts","Stylus & Gestures","stylus","action","Finger drawing and optional two-finger tap undo")
     )
     private val byId=tools.associateBy { it.id }
     fun find(id:String):DrawingTool?=byId[id]
@@ -266,7 +299,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     init { require(initial.isValid()) }
     var document: DrawingDocument = initial
         private set
-    var toolId: String = initial.brush.toolId
+    var toolId: String = activeBrushTool(initial.brush.toolId)
         private set
     val brush: DrawingBrushPreset get() = document.brush
     var preview: DrawingObject? = null
@@ -284,7 +317,79 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     val canRedo get()=future.isNotEmpty()
     var lastError:String?=null
         private set
+    private fun activeBrushTool(id:String)=if(id=="diagram.note")"shape.rectangle" else id
     fun reportError(message:String){lastError=message.take(240)}
+    fun clearReportedError(){lastError=null}
+    var rasterSelection:DrawingRasterSelection?=null
+        private set
+    fun setRasterSelection(value:DrawingRasterSelection):Boolean {
+        if(!value.isValid())return false
+        clearSelection();rasterSelection=value;return true
+    }
+    fun refineRasterSelection(radius:Int):Boolean {
+        val current=rasterSelection ?:run{reportError("Select a pixel region with Magic Wand first");return false}
+        val next=DrawingPixelTools.refineSelection(current,radius) ?:run{reportError("The selected area would be empty or exceed the refine limit");return false}
+        rasterSelection=next;return true
+    }
+    fun deleteRasterSelection(base64:String):Boolean{
+        if(rasterSelection==null){reportError("Select a pixel region first");return false}
+        val layer=document.activeLayer
+        if(layer.locked||!layer.visible){reportError("Unlock and show the active layer first");return false}
+        if(!validRasterMask(base64)){reportError("Invalid raster selection mask");return false}
+        val result=commit(onLayer(layer.copy(rasterMaskBase64=base64)))
+        if(result)clearSelection();return result
+    }
+    /** Atomic non-destructive pixel lift. Cut remains an alpha-only erasing
+     * mark beneath the editable image; original vector content is retained. */
+    fun liftRasterSelection(cutBase64:String,imageBase64:String,topLeft:DrawingPoint,bottomRight:DrawingPoint):Boolean{
+        if(rasterSelection==null){reportError("Select a pixel region first");return false}
+        val layer=document.activeLayer
+        if(layer.locked||!layer.visible){reportError("Unlock and show the active layer first");return false}
+        if(!validRasterMask(cutBase64)||!validRasterMask(imageBase64)){reportError("The selected artwork exceeds the editable PNG limit");return false}
+        val bounds=listOf(topLeft,bottomRight)
+        val cut=DrawingObject(kind="image",toolId="select.magic",shape="region-cut",points=bounds,imageBase64=cutBase64)
+        val lifted=DrawingObject(kind="image",toolId="select.magic",shape="region-lift",points=bounds,imageBase64=imageBase64)
+        if(!cut.isValid()||!lifted.isValid()){reportError("The selected artwork has invalid bounds");return false}
+        if(!objects(layer.objects+listOf(cut,lifted)))return false
+        clearSelection();selection=setOf(lifted.id);cancel();toolId="transform.move";return true
+    }
+    fun setLayerEffect(effect:String,amount:Double=1.0):Boolean{
+        if(effect=="learned-denoise"&&max(document.width,document.height)>2048){reportError("Learned Denoise supports paper up to 2048 pixels. Resize the paper first.");return false}
+        val layer=document.activeLayer
+        if(layer.locked||!layer.visible){reportError("Unlock and show the active layer first");return false}
+        return effect in drawingLayerEffects&&validNumber(amount,0.0,1.0)&&commit(onLayer(layer.copy(effect=effect.takeUnless{it=="none"},effectAmount=amount.takeUnless{effect=="none"})))
+    }
+    fun setResolution(dpi:Int):Boolean = commit(document.copy(resolutionDpi=dpi))
+    fun setTransparentPaper(value:Boolean):Boolean = commit(document.copy(transparentPaper=value))
+    fun addSwatch(color:String):Boolean {
+        if(!validDrawingColor(color))return false
+        val c=color.uppercase(java.util.Locale.ROOT);val next=(document.swatches.orEmpty()+c).distinct()
+        if(next.size>64)return false
+        preferences(document.copy(swatches=next));return true
+    }
+    fun removeSwatch(color:String):Boolean{
+        preferences(document.copy(swatches=document.swatches.orEmpty().filterNot{it.equals(color,true)}));return true
+    }
+    fun setGestureSettings(fingerDrawing:Boolean?=null,twoFingerUndo:Boolean?=null):Boolean{
+        preferences(document.copy(fingerDrawing=fingerDrawing?:document.fingerDrawing,twoFingerUndo=twoFingerUndo?:document.twoFingerUndo));return true
+    }
+    fun saveWorkspacePreset(name:String):Boolean{
+        val p=DrawingWorkspacePreset(name=name.trim(),brush=brush,secondaryColor=document.secondaryColor,guide=document.guide,
+            fingerDrawing=document.fingerDrawing,twoFingerUndo=document.twoFingerUndo)
+        val list=document.workspacePresets.orEmpty()
+        if(!p.isValid()||list.size>=32)return false
+        preferences(document.copy(workspacePresets=list+p));return true
+    }
+    fun applyWorkspacePreset(id:String):Boolean{
+        val p=document.workspacePresets.orEmpty().find{it.id==id}?:return false
+        // Restore studio settings, not artwork, layer visibility, or canvas dimensions.
+        cancel();toolId=activeBrushTool(p.brush.toolId)
+        preferences(document.copy(brush=p.brush,secondaryColor=p.secondaryColor,guide=p.guide,
+            fingerDrawing=p.fingerDrawing,twoFingerUndo=p.twoFingerUndo));return true
+    }
+    fun deleteWorkspacePreset(id:String):Boolean{
+        preferences(document.copy(workspacePresets=document.workspacePresets.orEmpty().filterNot{it.id==id}));return true
+    }
     /** The transient move is drawn without altering persistence or history.
      * On release the same clamped translation becomes one Undo operation. */
     val displayDocument:DrawingDocument get() {
@@ -308,9 +413,10 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
             value.favorites.size<=128&&value.recent.size<=24&&value.frames.any{it.id==value.activeFrameId&&it.layers.any{l->l.id==value.activeLayerId}})document=value
     }
     private fun preservePreferences(value:DrawingDocument)=value.copy(brush=document.brush,presets=document.presets,
-        favorites=document.favorites,recent=document.recent,secondaryColor=document.secondaryColor)
+        favorites=document.favorites,recent=document.recent,secondaryColor=document.secondaryColor,swatches=document.swatches,
+        workspacePresets=document.workspacePresets,fingerDrawing=document.fingerDrawing,twoFingerUndo=document.twoFingerUndo)
     fun replaceDocument(value:DrawingDocument) {
-        require(value.isValid()); document=value; toolId=value.brush.toolId; past.clear();future.clear();clearSelection();cancel()
+        require(value.isValid()); document=value; toolId=activeBrushTool(value.brush.toolId); past.clear();future.clear();clearSelection();cancel()
     }
     fun undo():Boolean {
         cancel(); if(past.isEmpty()) return false
@@ -349,12 +455,17 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     }
     fun applyPreset(id:String):Boolean {
         val p=document.presets.find { it.id==id } ?: return false
-        toolId=p.toolId;preferences(document.copy(brush=p));return true
+        toolId=activeBrushTool(p.toolId);preferences(document.copy(brush=p));return true
     }
     fun deletePreset(id:String)=preferences(document.copy(presets=document.presets.filterNot { it.id==id }))
     fun setTitle(title:String)=commit(document.copy(title=title.trim().ifEmpty { "Untitled Drawing" }.take(240)))
     fun setBackground(color:String)=commit(document.copy(background=color))
-    fun setCanvasSize(width:Int,height:Int)=commit(document.copy(width=width,height=height))
+    fun setCanvasSize(width:Int,height:Int):Boolean{
+        if(max(width,height)>2048&&document.frames.any{f->f.layers.any{it.effect=="learned-denoise"}}){
+            reportError("Remove Learned Denoise from all layers before enlarging beyond 2048 pixels.");return false
+        }
+        return commit(document.copy(width=width,height=height))
+    }
     fun setPaperTexture(enabled:Boolean)=commit(document.copy(paperTexture=enabled))
     fun setGuide(guide:DrawingGuide)=commit(document.copy(guide=guide))
     fun setOnionSkin(enabled:Boolean)=commit(document.copy(onionSkin=enabled))
@@ -431,9 +542,10 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         if(old<0 || index !in fs.indices)return false
         fs.add(index,fs.removeAt(old));return commit(document.copy(frames=fs))
     }
-    fun clearSelection(){selection=emptySet();selectionOutline=emptyList()}
-    fun selectAll(){selectionOutline=emptyList();selection=document.activeLayer.objects.filter { it.kind!="erase" && it.shape!="canvas" }.map{it.id}.toSet()}
+    fun clearSelection(){selection=emptySet();selectionOutline=emptyList();rasterSelection=null}
+    fun selectAll(){clearSelection();selection=document.activeLayer.objects.filter { it.kind!="erase" && it.shape !in setOf("canvas","region-cut") }.map{it.id}.toSet()}
     fun deleteSelection():Boolean{
+        if(rasterSelection!=null){reportError("Use the raster selection mask operation");return false}
         if(selection.isEmpty()){lastError="Select objects first";return false}
         return objects(document.activeLayer.objects.filterNot{it.id in selection})
     }
@@ -483,13 +595,14 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         }
         if(kind=="pick"){sampleColor(p)?.let{setBrush(color=it)}; return true}
         if(kind=="fill")return fillAt(p)
-        if(kind=="select" && toolId=="select.magic"){selectionOutline=emptyList();val color=sampleColor(p);selection=document.activeLayer.objects.filter {
-            it.color==color && it.shape!="canvas" && it.kind !in setOf("erase","blend")
-        }.map { it.id }.toSet();return true}
+        if(kind=="select" && toolId=="select.magic"){reportError("Magic Wand needs rendered pixels");return false}
+        if(kind=="select")clearSelection()
+        if(kind=="transform"&&rasterSelection!=null){reportError("Select editable objects to transform; use Magic Wand selection for layer masks.");return false}
         if(kind=="transform" && selection.isEmpty()){
             selection=topObject(p,activeOnly=true)?.takeIf{it.shape!="canvas"}?.let{setOf(it.id)} ?:emptySet()
             if(selection.isEmpty()){lastError="Select artwork to move";return false}
         }
+        if(kind !in setOf("select","transform"))clearSelection()
         blendSample=sampledColor?.takeIf(::validDrawingColor);gesture.add(p);updatePreview();return true
     }
     fun append(point:DrawingPoint) {
@@ -505,7 +618,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         gesture.add(next);updatePreview()
     }
     private fun shapeFor():String=when(toolId) {
-        "diagram.connector"->"arrow";"diagram.box","diagram.note"->"rectangle";"diagram.ellipse"->"ellipse"
+        "diagram.connector"->"arrow";"diagram.box"->"rectangle";"diagram.ellipse"->"ellipse";"material.sticker"->"sticker";"stamp.pattern"->"pattern"
         else->toolId.substringAfter('.')
     }
     private fun updatePreview() {
@@ -515,7 +628,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val pts=if(kind in setOf("shape","gradient"))listOf(gesture.first(),gesture.last()) else gesture
         val color=if(kind=="blend") blendSample ?: sampleColor(gesture.first()) ?: document.background else brush.color
         preview=DrawingObject(id=preview?.id ?: drawingId(),kind=kind,toolId=toolId,points=pts,color=color,size=brush.size,
-            opacity=brush.opacity,smoothing=brush.smoothing,shape=when(kind){"stroke"->"brush-v2";"blend"->if(toolId=="blend.soften")"pixel-blur" else "pixel-smudge"
+            opacity=brush.opacity,smoothing=brush.smoothing,shape=when(kind){"stroke"->"brush-v2";"blend"->when(toolId){"blend.soften","blend.blur"->"pixel-blur";"blend.mix"->"pixel-mix";else->"pixel-smudge"}
                 "shape","stamp"->shapeFor();else->""},
             secondaryColor=document.secondaryColor)
     }
@@ -528,7 +641,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
             if(p.size==1){selectionOutline=emptyList();selection=topObject(start,true)?.takeIf{it.shape!="canvas"}?.let { setOf(it.id) } ?:emptySet();return true}
             val loX=min(start.x,finish.x);val hiX=max(start.x,finish.x);val loY=min(start.y,finish.y);val hiY=max(start.y,finish.y)
             selectionOutline=if(toolId=="select.lasso" && p.size>=3)p else listOf(DrawingPoint(loX,loY),DrawingPoint(hiX,loY),DrawingPoint(hiX,hiY),DrawingPoint(loX,hiY))
-            selection=document.activeLayer.objects.filter { o -> o.kind!="erase" && o.shape!="canvas" &&
+            selection=document.activeLayer.objects.filter { o -> o.kind!="erase" && o.shape !in setOf("canvas","region-cut") &&
                 intersects(o,selectionOutline) }.map { it.id }.toSet();return true
         }
         if(kind=="transform"){
@@ -571,7 +684,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
             }
             return shape.map{transformedPoint(it,cx,cy,o)} to true
         }
-        return o.points to false
+        return o.points to (o.kind=="path"&&o.shape=="svg-fill")
     }
     private fun bounds(o:DrawingObject):DoubleArray {
         val pts=geometry(o).first
@@ -608,6 +721,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     }
     private fun hit(p:DrawingPoint,o:DrawingObject):Boolean {
         val b=bounds(o)
+        if(o.kind=="path"&&o.shape=="svg-fill")return insidePolygon(p,o.points)
         if(o.kind in setOf("fill","shape") && o.points.size==2 && o.shape in setOf("rectangle","ellipse","triangle","polygon")){
             val aa=o.points[0];val bb=o.points[1];val cx=(aa.x+bb.x)/2;val cy=(aa.y+bb.y)/2
             val rx=abs(bb.x-aa.x)/2;val ry=abs(bb.y-aa.y)/2
@@ -646,7 +760,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         for(l in ls) {
             if(!l.visible || l.opacity==0.0 || (l.mask.isNotEmpty() && !insidePolygon(p,l.mask)))continue
             for(o in l.objects.asReversed()) {
-                if(!hit(p,o))continue
+                if(o.shape=="region-cut"||!hit(p,o))continue
                 if(o.kind=="erase")break
                 return o
             }
@@ -683,10 +797,22 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
             p.copy(x=(p.x+x).coerceIn(0.0,1.0),y=(p.y+y).coerceIn(0.0,1.0))})else o}
         return onLayer(document.activeLayer.copy(objects=values))
     }
-    fun insertText(text:String,at:DrawingPoint=DrawingPoint(.28,.4),fontStyle:String="serif"):Boolean {
+    fun insertText(text:String,at:DrawingPoint=DrawingPoint(.28,.4),fontStyle:String="serif",fontSize:Double?=null,color:String?=null):Boolean {
         val p=normalized(at) ?:return false
         return objects(document.activeLayer.objects+DrawingObject(kind="text",toolId="text.insert",points=listOf(p),
-            text=text.trim(),fontStyle=fontStyle,color=brush.color,size=(brush.size*2).coerceIn(24.0,512.0),opacity=brush.opacity))
+            text=text.trim(),fontStyle=fontStyle,color=color?:brush.color,size=fontSize?:(brush.size*2).coerceIn(24.0,512.0),opacity=brush.opacity))
+    }
+    fun insertDiagramNote(text:String,at:DrawingPoint=DrawingPoint(.28,.4),fontSize:Double?=null,color:String?=null):Boolean {
+        val p=normalized(at)?:return false
+        return objects(document.activeLayer.objects+DrawingObject(kind="text",toolId="diagram.note",shape="diagram-note",points=listOf(p),
+            text=text.trim(),fontStyle="sans",color=color?:brush.color,secondaryColor=document.secondaryColor,
+            size=fontSize?:(brush.size*2).coerceIn(24.0,512.0),opacity=brush.opacity))
+    }
+    fun updateText(objectId:String,text:String,fontStyle:String,fontSize:Double,at:DrawingPoint,color:String?=null):Boolean {
+        val target=document.activeLayer.objects.find{it.id==objectId&&it.kind=="text"}?:return false
+        val start=target.points.first()
+        val points=target.points.map{point->point.copy(x=at.x+(point.x-start.x),y=at.y+(point.y-start.y))}
+        return objects(document.activeLayer.objects.map{if(it.id==objectId)target.copy(text=text.trim(),fontStyle=fontStyle,size=fontSize,points=points,color=color?:target.color)else it})
     }
     fun insertObjects(values:List<DrawingObject>):Boolean {
         if(values.isEmpty() || values.size>4000 || values.any{!it.isValid()})return false
@@ -731,8 +857,13 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         if(group.isBlank() || document.activeFrame.layers.none{it.group==group})return false
         return commit(onFrame(document.activeFrame.copy(layers=document.activeFrame.layers.map{if(it.group==group)it.copy(visible=visible)else it})))
     }
-    fun maskSelection():Boolean {
+    fun maskSelection(rasterMaskBase64:String?=null):Boolean {
         val layer=document.activeLayer; if(layer.locked || !layer.visible)return false
+        if(rasterSelection!=null){
+            if(rasterMaskBase64==null||!validRasterMask(rasterMaskBase64)){reportError("The raster selection must be encoded as a valid alpha mask");return false}
+            val result=commit(onLayer(layer.copy(rasterMaskBase64=rasterMaskBase64)))
+            if(result)clearSelection();return result
+        }
         val pts=layer.objects.filter{it.id in selection}.flatMap{it.points}
         val mask=if(selectionOutline.size>=3)selectionOutline else {
             if(pts.isEmpty())return false
@@ -744,7 +875,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     }
     fun clearLayerMask():Boolean {
         val layer=document.activeLayer;if(layer.locked)return false
-        return commit(onLayer(layer.copy(mask=emptyList())))
+        return commit(onLayer(layer.copy(mask=emptyList(),rasterMaskBase64=null)))
     }
     fun moveAnchor(objectId:String,index:Int,to:DrawingPoint):Boolean {
         if(!to.isValid())return false
@@ -762,6 +893,38 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
                 o.copy(skewX=(o.skewX+horizontal).coerceIn(-1.0,1.0),skewY=(o.skewY+vertical).coerceIn(-1.0,1.0))
             else o.copy(points=o.points.map{it.copy(x=it.x+(it.y-cy)*horizontal,y=it.y+(it.x-cx)*vertical)})
         })
+    }
+    /** Non-affine bow on editable freehand/path geometry. Long segments are
+     * subdivided before deformation; endpoints remain unchanged and pressure
+     * samples interpolate. Shape/raster media are not falsely warped. */
+    fun bendSelection(amount:Double,axis:String):Boolean{
+        if(!validNumber(amount,-.3,.3)||axis !in setOf("horizontal","vertical")){reportError("Choose a bend between -30% and 30%.");return false}
+        val selected=document.activeLayer.objects.filter{it.id in selection}
+        if(selected.isEmpty()||selected.any{it.kind !in setOf("stroke","path")}){
+            reportError("Vector Bend requires selected editable strokes or paths.");return false
+        }
+        val vertical=axis=="vertical";fun driver(p:DrawingPoint)=if(vertical)p.x else p.y
+        val all=selected.flatMap{it.points};val lo=all.minOf(::driver);val hi=all.maxOf(::driver)
+        val span=hi-lo;if(span<1e-6){reportError("Choose the other bend direction for this geometry.");return false}
+        fun warp(p:DrawingPoint):DrawingPoint{
+            val t=(driver(p)-lo)/span;val displacement=amount*4*t*(1-t)
+            return if(vertical)p.copy(y=p.y+displacement)else p.copy(x=p.x+displacement)
+        }
+        val changed=ArrayList<DrawingObject>()
+        for(o in document.activeLayer.objects){
+            if(o.id !in selection){changed.add(o);continue}
+            val source=if(o.shape=="svg-fill"&&o.points.first()!=o.points.last())o.points+o.points.first()else o.points
+            val points=ArrayList<DrawingPoint>();points.add(warp(source.first()))
+            for(i in 1 until source.size){
+                val a=source[i-1];val b=source[i];val steps=ceil(abs(driver(b)-driver(a))/span*24).toInt().coerceAtLeast(1)
+                if(points.size+steps>20000){reportError("The bent path exceeds the editable point limit.");return false}
+                for(n in 1..steps){val t=n.toDouble()/steps;points.add(warp(DrawingPoint(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,
+                    a.pressure+(b.pressure-a.pressure)*t,a.tilt+(b.tilt-a.tilt)*t)))}
+            }
+            if(points.any{!it.isValid()}){reportError("This bend would move artwork beyond the paper.");return false}
+            changed.add(o.copy(points=points))
+        }
+        return objects(changed)
     }
     fun alignSelection():Boolean {
         val pts=document.activeLayer.objects.filter{it.id in selection}.flatMap{it.points}
@@ -793,11 +956,18 @@ object DrawingDocumentCodec {
         o.getString("fontStyle"),if(o.isNull("imageBase64"))null else o.getString("imageBase64"),o.getDouble("rotation"),o.getDouble("scaleX"),
         o.getDouble("scaleY"),o.getString("secondaryColor"),o.getString("effect"),o.optDouble("skewX",0.0),o.optDouble("skewY",0.0))
     private fun layer(l:DrawingLayer)=obj("id" to l.id,"name" to l.name,"visible" to l.visible,"locked" to l.locked,
-        "opacity" to l.opacity,"blendMode" to l.blendMode,"objects" to arr(l.objects.map(::drawing)),"group" to l.group,"mask" to arr(l.mask.map(::point)))
+        "opacity" to l.opacity,"blendMode" to l.blendMode,"objects" to arr(l.objects.map(::drawing)),"group" to l.group,"mask" to arr(l.mask.map(::point)),"rasterMaskBase64" to l.rasterMaskBase64,"effect" to l.effect,"effectAmount" to l.effectAmount)
     private fun layer(o:JSONObject)=DrawingLayer(o.getString("id"),o.getString("name"),o.getBoolean("visible"),o.getBoolean("locked"),
-        o.getDouble("opacity"),o.getString("blendMode"),parse(o.getJSONArray("objects"),4000,::drawing),o.optString("group"),parse(o.optJSONArray("mask") ?: JSONArray(),20000,::point))
+        o.getDouble("opacity"),o.getString("blendMode"),parse(o.getJSONArray("objects"),4000,::drawing),o.optString("group"),parse(o.optJSONArray("mask") ?: JSONArray(),20000,::point),if(o.isNull("rasterMaskBase64"))null else o.getString("rasterMaskBase64"),if(o.isNull("effect"))null else o.getString("effect"),if(o.isNull("effectAmount"))null else o.getDouble("effectAmount"))
     private fun frame(f:DrawingFrame)=obj("id" to f.id,"name" to f.name,"durationMs" to f.durationMs,"layers" to arr(f.layers.map(::layer)))
     private fun frame(o:JSONObject)=DrawingFrame(o.getString("id"),o.getString("name"),o.getInt("durationMs"),parse(o.getJSONArray("layers"),24,::layer))
+    private fun workspace(p:DrawingWorkspacePreset)=obj("id" to p.id,"name" to p.name,"brush" to brush(p.brush),"secondaryColor" to p.secondaryColor,
+        "guide" to obj("kind" to p.guide.kind,"spacing" to p.guide.spacing,"snap" to p.guide.snap),"fingerDrawing" to p.fingerDrawing,"twoFingerUndo" to p.twoFingerUndo)
+    private fun workspace(o:JSONObject):DrawingWorkspacePreset{
+        val g=o.getJSONObject("guide");return DrawingWorkspacePreset(o.getString("id"),o.getString("name"),brush(o.getJSONObject("brush")),o.getString("secondaryColor"),
+            DrawingGuide(g.getString("kind"),g.getDouble("spacing"),g.getBoolean("snap")),
+            if(o.isNull("fingerDrawing"))null else o.getBoolean("fingerDrawing"),if(o.isNull("twoFingerUndo"))null else o.getBoolean("twoFingerUndo"))
+    }
     fun encode(document:DrawingDocument):String {
         require(document.isValid())
         val s=obj("schemaVersion" to document.schemaVersion,"id" to document.id,"title" to document.title,"width" to document.width,
@@ -805,7 +975,10 @@ object DrawingDocumentCodec {
             "activeFrameId" to document.activeFrameId,"activeLayerId" to document.activeLayerId,"onionSkin" to document.onionSkin,
             "guide" to obj("kind" to document.guide.kind,"spacing" to document.guide.spacing,"snap" to document.guide.snap),
             "paperTexture" to document.paperTexture,"presets" to arr(document.presets.map(::brush)),"favorites" to arr(document.favorites),
-            "recent" to arr(document.recent),"brush" to brush(document.brush),"secondaryColor" to document.secondaryColor).toString()
+            "recent" to arr(document.recent),"brush" to brush(document.brush),"secondaryColor" to document.secondaryColor,
+            "resolutionDpi" to document.resolutionDpi,"swatches" to document.swatches?.let(::arr),
+            "workspacePresets" to document.workspacePresets?.let{arr(it.map(::workspace))},
+            "fingerDrawing" to document.fingerDrawing,"twoFingerUndo" to document.twoFingerUndo,"transparentPaper" to document.transparentPaper).toString()
         require(s.toByteArray(Charsets.UTF_8).size<=maximumBytes){"Drawing exceeds the editable document size limit"}
         return s
     }
@@ -816,7 +989,10 @@ object DrawingDocumentCodec {
             o.getString("background"),parse(o.getJSONArray("frames"),60,::frame),o.getString("activeFrameId"),o.getString("activeLayerId"),
             o.getBoolean("onionSkin"),DrawingGuide(g.getString("kind"),g.getDouble("spacing"),g.getBoolean("snap")),o.getBoolean("paperTexture"),
             parse(o.getJSONArray("presets"),64,::brush),strings(o.getJSONArray("favorites"),128),strings(o.getJSONArray("recent"),24),
-            brush(o.getJSONObject("brush")),o.getString("secondaryColor"))
+            brush(o.getJSONObject("brush")),o.getString("secondaryColor"),
+            if(o.isNull("resolutionDpi"))null else o.getInt("resolutionDpi"),
+            o.optJSONArray("swatches")?.let{strings(it,64)},o.optJSONArray("workspacePresets")?.let{parse(it,32,::workspace)},
+            if(o.isNull("fingerDrawing"))null else o.getBoolean("fingerDrawing"),if(o.isNull("twoFingerUndo"))null else o.getBoolean("twoFingerUndo"),if(o.isNull("transparentPaper"))null else o.getBoolean("transparentPaper"))
         require(document.isValid()){"Invalid drawing document"}
         return document
     }

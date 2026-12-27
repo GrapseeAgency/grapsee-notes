@@ -103,6 +103,7 @@ jobs:
           ALLOW_EVIDENCE_SDK_INSTALL: ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-android-emulator]')) || (github.event_name == 'workflow_dispatch' && inputs.allow_android_evidence_sdk_install) }}
           USE_RELEASE_EVIDENCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-native-release-evidence]') && contains(github.event.head_commit.message, '[notes-home-evidence]') }}
           DRAWING_ONLY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-drawing-evidence]') }}
+          DRAWING_LOGIC: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-drawing-logical-evidence]') }}
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -311,14 +312,44 @@ jobs:
           # debug artifact publication unless separately requested.
           if [ "$DRAWING_ONLY" = true ]; then
             drawing_failed=0
+            specs=(
+              'canvas|DrawingStudioJourneyTest#nativeCanvasDrawEraseUndoRedoLayersAndSaveReopen|1|native-blank-canvas native-inked-canvas native-undone-canvas native-redone-canvas native-layered-saved native-reopened-layers'
+              'tools|DrawingStudioJourneyTest#nativeCompleteToolsLibraryCategoriesSearchAndRealBrushSelection|1|native-tools-library native-bucket-filled'
+              'export|DrawingStudioJourneyTest#nativePngExportWritesDecodableArtworkThroughSystemPicker|1|native-png-export-confirmed'
+              'media|DrawingStudioMediaTest|3|'
+              'pixels|DrawingRasterNativeTest|10|'
+            )
+            logic_receipt=()
+            if [ "$DRAWING_LOGIC" = true ]; then
+              # The independent file journeys touch only synthetic files on
+              # an explicitly disposable emulator; do not silently skip them.
+              { adb shell getprop ro.build.fingerprint; adb shell getprop ro.product.model; } |
+                grep -Eiq 'generic|sdk_gphone' || { echo 'Logical evidence requires disposable emulator'; exit 1; }
+              logic_receipt=(--logical)
+              specs+=(
+                'logic-allPencilAndInkVariantsActuallyDraw|DrawingStudioCompleteCatalogTest#allPencilAndInkVariantsActuallyDraw|1|'
+                'logic-allPaintAndTextureVariantsActuallyDraw|DrawingStudioCompleteCatalogTest#allPaintAndTextureVariantsActuallyDraw|1|'
+                'logic-everyShapeVectorDiagramAndMaterialMarkActuallyDraws|DrawingStudioCompleteCatalogTest#everyShapeVectorDiagramAndMaterialMarkActuallyDraws|1|'
+                'logic-everyEraserAndBlendChangesRealLayerPixelsWithoutPaintingBrushColour|DrawingStudioCompleteCatalogTest#everyEraserAndBlendChangesRealLayerPixelsWithoutPaintingBrushColour|1|'
+                'logic-paletteHarmonyRealColourPickAndGradientProduceMeaningfulResult|DrawingStudioCompleteCatalogTest#paletteHarmonyRealColourPickAndGradientProduceMeaningfulResult|1|'
+                'logic-realSelectionModesRefineAndLayerMasksHaveObservableResults|DrawingStudioCompleteCatalogTest#realSelectionModesRefineAndLayerMasksHaveObservableResults|1|'
+                'logic-actualVectorAnchorsAndEveryTransformChangeEditableImage|DrawingStudioCompleteCatalogTest#actualVectorAnchorsAndEveryTransformChangeEditableImage|1|'
+                'logic-allGuideKindsAndPaperSettingsAffectActualCanvas|DrawingStudioCompleteCatalogTest#allGuideKindsAndPaperSettingsAffectActualCanvas|1|'
+                'logic-everyTextStyleAndDiagramNoteActuallyRenderEditableText|DrawingStudioCompleteCatalogTest#everyTextStyleAndDiagramNoteActuallyRenderEditableText|1|'
+                'logic-layersDuplicateDeleteGroupVisibilityLockAndOpacityUseActualObjects|DrawingStudioCompleteCatalogTest#layersDuplicateDeleteGroupVisibilityLockAndOpacityUseActualObjects|1|'
+                'logic-allImageEffectsIncludingOfflineAutoToneChangeActualLayerAndReset|DrawingStudioCompleteCatalogTest#allImageEffectsIncludingOfflineAutoToneChangeActualLayerAndReset|1|'
+                'logic-stylusPreferencesAndActualTwoFingerUndoDoNotCreateStrayArtwork|DrawingStudioCompleteCatalogTest#stylusPreferencesAndActualTwoFingerUndoDoNotCreateStrayArtwork|1|'
+                'logic-realFrameTimelineOnionSkinDuplicateAndPlayback|DrawingStudioCompleteCatalogTest#realFrameTimelineOnionSkinDuplicateAndPlayback|1|'
+                'logic-brushAndWorkspacePresetsRestoreActualSavedConfiguration|DrawingStudioCompleteCatalogTest#brushAndWorkspacePresetsRestoreActualSavedConfiguration|1|'
+                'logic-magicWandSelectedPixelsLiftMoveScaleAndUndoWithoutFlattening|DrawingStudioCompleteCatalogTest#magicWandSelectedPixelsLiftMoveScaleAndUndoWithoutFlattening|1|'
+                'logic-file-nativePngDpiEditableSvgLayeredPsdAndProjectActualFileRoundTrips|DrawingStudioFileAcceptanceTest#nativePngDpiEditableSvgLayeredPsdAndProjectActualFileRoundTrips|1|'
+                'logic-file-nativeGifActualMultipleFramesAndShareChooserWithoutSending|DrawingStudioFileAcceptanceTest#nativeGifActualMultipleFramesAndShareChooserWithoutSending|1|'
+                'logic-file-nativeLearnedDenoiseReducesMeasuredNoiseInActualImportedAndExportedImage|DrawingStudioFileAcceptanceTest#nativeLearnedDenoiseReducesMeasuredNoiseInActualImportedAndExportedImage|1|'
+              )
+            fi
             for theme in light dark; do
               night=no; [ "$theme" = dark ] && night=yes
-              for spec in \
-                'canvas|DrawingStudioJourneyTest#nativeCanvasDrawEraseUndoRedoLayersAndSaveReopen|1|native-blank-canvas native-inked-canvas native-undone-canvas native-redone-canvas native-layered-saved native-reopened-layers' \
-                'tools|DrawingStudioJourneyTest#nativeCompleteToolsLibraryCategoriesSearchAndRealBrushSelection|1|native-tools-library native-bucket-filled' \
-                'export|DrawingStudioJourneyTest#nativePngExportWritesDecodableArtworkThroughSystemPicker|1|native-png-export-confirmed' \
-                'media|DrawingStudioMediaTest|3|' \
-                'pixels|DrawingRasterNativeTest|7|'; do
+              for spec in "${specs[@]}"; do
                 IFS='|' read -r name method expected frames <<< "$spec"
                 folder="$EVIDENCE/drawing/$theme/$name"
                 mkdir -p "$folder"
@@ -330,7 +361,9 @@ jobs:
                 fi
                 timeout 10 adb logcat -c >/dev/null 2>&1 || true
                 status=0
-                timeout 300 adb shell am instrument -w -e class "com.grapsee.notes.$method" com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$folder/test.log" || status=$?
+                budget=300
+                case "$name" in logic-file-*) budget=480;; esac
+                timeout "$budget" adb shell am instrument -w -e class "com.grapsee.notes.$method" com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$folder/test.log" || status=$?
                 expected_text="OK ($expected tests)"; [ "$expected" = 1 ] && expected_text="OK (1 test)"
                 if [ "$status" -ne 0 ] || ! grep -F "$expected_text" "$folder/test.log"; then
                   status=1
@@ -352,7 +385,7 @@ jobs:
                 [ "$status" -eq 0 ] || drawing_failed=1
               done
             done
-            python3 tools/check-drawing-native-evidence.py android "$EVIDENCE/drawing" || drawing_failed=1
+            python3 tools/check-drawing-native-evidence.py android "$EVIDENCE/drawing" "${logic_receipt[@]}" || drawing_failed=1
             exit "$drawing_failed"
           fi
           # Every actual reference route gets its own fresh notebook/test invocation.
@@ -755,6 +788,7 @@ jobs:
         shell: bash
         env:
           DRAWING_ONLY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-drawing-evidence]') }}
+          DRAWING_LOGIC: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[notes-drawing-logical-evidence]') }}
         run: |
           set -euo pipefail
           DEVICE_TYPE="$(xcrun simctl list devicetypes --json | python3 -c 'import json,sys; a=json.load(sys.stdin)["devicetypes"]; print(next(x["identifier"] for x in reversed(a) if x["name"].startswith("iPhone 16") or x["name"].startswith("iPhone 15")))')"
@@ -768,6 +802,8 @@ jobs:
             DRAWING="$RUNNER_TEMP/notes-ios-evidence/drawing"
             mkdir -p "$DRAWING"
             drawing_failed=0
+            logic_receipt=()
+            if [ "$DRAWING_LOGIC" = true ]; then logic_receipt=(--logical); fi
             for theme in light dark; do
               UDID="$(xcrun simctl create "Notes Drawing $theme" "$DEVICE_TYPE" "$RUNTIME")"
               trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
@@ -795,11 +831,37 @@ jobs:
                 printf '%s\n' "$status" > "$folder/status.txt"
                 [ "$status" -eq 0 ] || drawing_failed=1
               done
+              if [ "$DRAWING_LOGIC" = true ]; then
+                folder="$DRAWING/$theme/logical"
+                mkdir -p "$folder"
+                xcrun simctl uninstall "$UDID" com.grapsee.notes || true
+                result="$RUNNER_TEMP/drawing-$theme-logical.xcresult"
+                status=0
+                xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$UI_DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/DrawingStudioLogicalAcceptanceTests" -resultBundlePath "$result" CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$folder/test.log" || status=$?
+                # Require each exact actual test to pass; a skipped or absent
+                # case cannot be counted as complete logic evidence.
+                for method in \
+                  testNativeEachPencilAndInkingVariantDrawsAndUndoes \
+                  testNativeEachPaintAndMaterialBrushVariantDrawsAndUndoes \
+                  testNativeEveryShapePathDiagramAndStampProducesRealPixels \
+                  testNativeEraseAndFourPixelBlendModesProduceUndoableOutput \
+                  testNativeMagicWandLiftMoveScaleAndUndoRestoresOriginalPixels \
+                  testNativeAllTextStylesAndDiagramNoteRenderAndUndo \
+                  testNativeLayerToneFiltersAndResetActualOutput \
+                  testNativeGradientSavedSwatchWorkspaceAndFingerPreference \
+                  testNativeLayeredPsdAndGifProjectSvgActualFileReceiptsAndPsdReopen; do
+                  grep -E "Test Case.*$method.*passed" "$folder/test.log" >/dev/null || status=1
+                done
+                xcrun xcresulttool export attachments --path "$result" --output-path "$folder" || status=1
+                python3 ../tools/prune-ios-auto-recordings.py "$folder" || status=1
+                printf '%s\n' "$status" > "$folder/status.txt"
+                [ "$status" -eq 0 ] || drawing_failed=1
+              fi
               xcrun simctl shutdown "$UDID"
               xcrun simctl delete "$UDID"
               trap - EXIT
             done
-            python3 ../tools/check-drawing-native-evidence.py ios "$DRAWING" || drawing_failed=1
+            python3 ../tools/check-drawing-native-evidence.py ios "$DRAWING" "${logic_receipt[@]}" || drawing_failed=1
             exit "$drawing_failed"
           fi
           # Both themes' newly requested Save/personalization flows run first.

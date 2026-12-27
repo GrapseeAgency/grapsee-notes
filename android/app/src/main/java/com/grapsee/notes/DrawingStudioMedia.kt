@@ -39,10 +39,10 @@ internal object StudioMedia {
         return Bitmap.createBitmap(pixels,raster.width,raster.height,Bitmap.Config.ARGB_8888)
     }
     fun export(document:DrawingDocument,format:String):ByteArray=when(format){
-        "png"->DrawingRaster.render(document,maxDimension=4096).let{bitmap->try{png(bitmap)}finally{bitmap.recycle()}}
-        "svg"->DrawingRaster.svg(document).toByteArray(Charsets.UTF_8)
+        "png"->DrawingRaster.render(document,maxDimension=4096).let{bitmap->try{pngWithResolution(png(bitmap),document.resolutionDpi?:300)}finally{bitmap.recycle()}}
+        "svg"->DrawingEditableSvg.export(document)
         "gdraw"->DrawingDocumentCodec.encode(document).toByteArray(Charsets.UTF_8)
-        "psd"->DrawingRaster.render(document,maxDimension=2048).let{bitmap->try{DrawingPsdCodec.encode(toRgba(bitmap))}finally{bitmap.recycle()}}
+        "psd"->DrawingLayeredPsdMedia.encode(document)
         "gif"->{
             // Explicit mobile preview size, preserves actual frame durations.
             val frames=document.frames.map{frame->
@@ -56,6 +56,7 @@ internal object StudioMedia {
     fun png(bitmap:Bitmap):ByteArray=ByteArrayOutputStream().use{output->
         check(bitmap.compress(Bitmap.CompressFormat.PNG,100,output)){"PNG encoding failed."};output.toByteArray()
     }
+    fun pngWithResolution(bytes:ByteArray,dpi:Int):ByteArray=DrawingRaster.withPrintResolution(bytes,dpi)
     fun sharePng(context:Context,document:DrawingDocument):Uri {
         // A separate directory under the app's existing explicitly scoped file
         // provider. It never touches note attachments or grants broad storage.

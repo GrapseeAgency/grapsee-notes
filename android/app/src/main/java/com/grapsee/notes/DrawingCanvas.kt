@@ -21,6 +21,7 @@ import android.view.MotionEvent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
@@ -49,6 +50,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import kotlin.math.*
 
@@ -96,6 +98,7 @@ object DrawingRaster {
         }
     }
     private fun drawPaper(canvas:NativeCanvas,document:DrawingDocument,w:Int,h:Int){
+        if(document.transparentPaper==true)return
         canvas.drawColor(color(document.background))
         if(document.paperTexture){
             val tile=if(document.background.equals("#181B19",ignoreCase=true))referencePaper ?: grain else grain
@@ -152,6 +155,20 @@ object DrawingRaster {
         }
     }
     private fun stroke(c:NativeCanvas,o:DrawingObject,w:Int,h:Int,s:Float){
+        if(o.kind=="path"&&(o.shape=="svg-fill"||o.shape.startsWith("svg-stroke"))){
+            if(o.points.isEmpty())return
+            val path=Path();val first=point(o.points.first(),w,h);path.moveTo(first.first,first.second)
+            o.points.drop(1).forEach{val p=point(it,w,h);path.lineTo(p.first,p.second)}
+            val fill=o.shape=="svg-fill"
+            if(fill)path.close()
+            val parts=o.shape.split('-')
+            val p=brushPaint(o).apply{style=if(fill)Paint.Style.FILL else Paint.Style.STROKE
+                strokeWidth=(o.size*s).toFloat()
+                strokeCap=when(parts.getOrNull(2)){"butt"->Paint.Cap.BUTT;"square"->Paint.Cap.SQUARE;else->Paint.Cap.ROUND}
+                strokeJoin=when(parts.getOrNull(3)){"miter"->Paint.Join.MITER;"bevel"->Paint.Join.BEVEL;else->Paint.Join.ROUND}
+            }
+            c.drawPath(path,p);return
+        }
         if(o.points.isEmpty())return
         if(o.kind=="stroke"&&o.shape=="brush-v2"){strokeV2(c,o,w,h,s);return}
         if(o.toolId in setOf("erase.soft","paint.watercolour","blend.smudge","blend.soften") || o.kind=="blend"){
@@ -311,12 +328,21 @@ object DrawingRaster {
                     val center=Paint(p).apply{color=NativeColor.argb(alpha(o.opacity),228,180,73)}
                     c.drawCircle(x,y,radius*.32f,center)}
                 "star"->{val path=Path();polygon(path,x,y,radius,radius,5,true);c.drawPath(path,p)}
+                "sticker"->{
+                    val path=Path();path.moveTo(x,y+radius*.86f)
+                    path.cubicTo(x-radius*1.45f,y-radius*.2f,x-radius*.6f,y-radius*1.32f,x,y-radius*.4f)
+                    path.cubicTo(x+radius*.6f,y-radius*1.32f,x+radius*1.45f,y-radius*.2f,x,y+radius*.86f);path.close()
+                    c.drawPath(path,p);val border=Paint(p).apply{style=Paint.Style.STROKE;strokeWidth=max(1f,radius*.1f);color=color(o.secondaryColor);alpha=alpha(o.opacity)}
+                    c.drawPath(path,border)
+                }
+                "pattern"->{for(i in -1..1)for(j in -1..1){val path=Path();val px=x+i*radius*.58f;val py=y+j*radius*.58f
+                    polygon(path,px,py,radius*.18f,radius*.26f,4,false);c.drawPath(path,p)}}
                 else->for(i in -1..1)for(j in -1..1)c.drawCircle(x+i*radius*.5f,y+j*radius*.5f,radius*.16f,p)
             };c.restore()
         }
     }
     internal class LayerCache(private val maxBytes:Long=36L*1024*1024){
-        private data class Key(val id:String,val objects:List<DrawingObject>,val mask:List<DrawingPoint>,val width:Int,val height:Int,val sourceWidth:Int)
+        private data class Key(val id:String,val objects:List<DrawingObject>,val mask:List<DrawingPoint>,val rasterMask:String?,val effect:String?,val effectAmount:Double?,val width:Int,val height:Int,val sourceWidth:Int)
         private data class CompositeKey(val document:DrawingDocument,val frameId:String,val width:Int,val height:Int,val onion:Boolean)
         private val values=LinkedHashMap<Key,Bitmap>(16,.75f,true);private var bytes=0L
         private var lastCompositeKey:CompositeKey?=null;private var lastComposite:Bitmap?=null
@@ -326,11 +352,11 @@ object DrawingRaster {
             lastCompositeKey=CompositeKey(document,frameId,w,h,onion);lastComposite=bitmap
         }
         fun get(layer:DrawingLayer,w:Int,h:Int,sourceWidth:Int):Bitmap{
-            val key=Key(layer.id,layer.objects,layer.mask,w,h,sourceWidth);values[key]?.let{return it}
+            val key=Key(layer.id,layer.objects,layer.mask,layer.rasterMaskBase64,layer.effect,layer.effectAmount,w,h,sourceWidth);values[key]?.let{return it}
             // Unmasked layers can append a mark to their exact prior pixels.
             // A mask needs the complete underlying artwork when edited or removed.
-            val previous=if(layer.mask.isEmpty()&&layer.objects.isNotEmpty())
-                values[Key(layer.id,layer.objects.dropLast(1),emptyList(),w,h,sourceWidth)] else null
+            val previous=if(layer.mask.isEmpty()&&layer.rasterMaskBase64==null&&layer.effect==null&&layer.objects.isNotEmpty())
+                values[Key(layer.id,layer.objects.dropLast(1),emptyList(),null,null,null,w,h,sourceWidth)] else null
             val b=if(previous!=null)previous.copy(Bitmap.Config.ARGB_8888,true).also{
                 drawLayerMark(it,NativeCanvas(it),layer.objects.last(),sourceWidth)
             }else renderLayer(layer,w,h,sourceWidth)
@@ -359,10 +385,18 @@ object DrawingRaster {
             "text"->{
                 val (x,y)=point(o.points.first(),w,h);val p=brushPaint(o).apply {
                     textSize=(o.size*s).toFloat().coerceAtLeast(2f);typeface=when(o.fontStyle){
-                        "sans"->Typeface.SANS_SERIF;"bold"->Typeface.create(Typeface.SERIF,Typeface.BOLD)
+                        "sans"->Typeface.SANS_SERIF;"mono"->Typeface.MONOSPACE;"bold"->Typeface.create(Typeface.SERIF,Typeface.BOLD)
                         "italic"->Typeface.create(Typeface.SERIF,Typeface.ITALIC);else->Typeface.SERIF}
                 }
                 c.save();c.rotate(o.rotation.toFloat(),x,y);c.scale(o.scaleX.toFloat(),o.scaleY.toFloat(),x,y);shear(c,o,x,y)
+                if(o.shape=="diagram-note"){
+                    val pad=p.textSize*.38f;val width=o.text.lines().maxOf{p.measureText(it)}+pad*2
+                    val bounds=RectF(x-pad,y+p.ascent()-pad,x-pad+width,y+(o.text.lines().size-1)*p.fontSpacing+p.descent()+pad)
+                    val paper=Paint(p).apply{color=color(o.secondaryColor);alpha=alpha(o.opacity);style=Paint.Style.FILL}
+                    c.drawRoundRect(bounds,pad,pad,paper)
+                    val border=Paint(p).apply{style=Paint.Style.STROKE;strokeWidth=max(1f,pad*.12f)}
+                    c.drawRoundRect(bounds,pad,pad,border)
+                }
                 o.text.lines().forEachIndexed { i,line->
                     val baseline=y+i*p.fontSpacing
                     if(o.fontStyle=="curve"){
@@ -383,7 +417,9 @@ object DrawingRaster {
                 val sample=max(1,min(options.outWidth/max(1,r.width().toInt()),options.outHeight/max(1,r.height().toInt())))
                 val image=BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=sample}) ?:return
                 c.save();c.rotate(o.rotation.toFloat(),r.centerX(),r.centerY());c.scale(o.scaleX.toFloat(),o.scaleY.toFloat(),r.centerX(),r.centerY());shear(c,o,r.centerX(),r.centerY())
-                c.drawBitmap(image,null,r,brushPaint(o));c.restore()
+                val paint=brushPaint(o)
+                if(o.shape=="region-cut"){paint.xfermode=PorterDuffXfermode(PorterDuff.Mode.DST_OUT);paint.colorFilter=null;paint.alpha=255}
+                c.drawBitmap(image,null,r,paint);c.restore();image.recycle()
             }
         }
     }
@@ -398,7 +434,7 @@ object DrawingRaster {
         c.drawPath(path,Paint(Paint.ANTI_ALIAS_FLAG).apply{xfermode=PorterDuffXfermode(PorterDuff.Mode.CLEAR)})
     }
     private fun drawLayerMark(bitmap:Bitmap,canvas:NativeCanvas,mark:DrawingObject,sourceWidth:Int){
-        if(mark.kind=="blend"&&mark.shape in setOf("pixel-smudge","pixel-blur")){
+        if(mark.kind=="blend"&&mark.shape in setOf("pixel-smudge","pixel-blur","pixel-mix")){
             val w=bitmap.width;val h=bitmap.height;val pixels=IntArray(w*h)
             bitmap.getPixels(pixels,0,w,0,0,w,h)
             if(DrawingPixelTools.applyBlend(pixels,w,h,sourceWidth,mark))bitmap.setPixels(pixels,0,w,0,0,w,h)
@@ -406,7 +442,82 @@ object DrawingRaster {
     }
     private fun renderLayer(layer:DrawingLayer,w:Int,h:Int,sourceWidth:Int):Bitmap{
         val b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);val c=NativeCanvas(b)
-        layer.objects.forEach{drawLayerMark(b,c,it,sourceWidth)};applyMask(c,layer.mask,w,h);return b
+        try{
+            layer.objects.forEach{drawLayerMark(b,c,it,sourceWidth)}
+            val effect=layer.effect
+            if(effect!=null&&effect!="none"){
+                val pixels=IntArray(w*h);b.getPixels(pixels,0,w,0,0,w,h)
+                val amount=layer.effectAmount?:1.0
+                val changed=if(effect=="learned-denoise")DrawingLearnedDenoise.apply(pixels,w,h,amount)
+                    else DrawingPixelTools.applyTone(pixels,effect,amount)
+                if(changed)b.setPixels(pixels,0,w,0,0,w,h)
+            }
+            applyMask(c,layer.mask,w,h)
+            layer.rasterMaskBase64?.let{encoded->
+                val data=Base64.getDecoder().decode(encoded);val mask=BitmapFactory.decodeByteArray(data,0,data.size)
+                    ?:error("The saved raster mask could not be decoded.")
+                try{c.drawBitmap(mask,null,RectF(0f,0f,w.toFloat(),h.toFloat()),Paint(Paint.FILTER_BITMAP_FLAG).apply{
+                    xfermode=PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                })}finally{mask.recycle()}
+            }
+            return b
+        }catch(e:Throwable){b.recycle();throw e}
+    }
+    /** Raw active-frame layer: real alpha, object erase/effect pixels, no
+     * paper, masks, layer opacity, blend or visibility. */
+    fun renderLayerForPsd(document:DrawingDocument,layerId:String):Bitmap{
+        require(document.isValid()&&max(document.width,document.height)<=2048){"Layered export supports paper up to 2048 pixels."}
+        val layer=document.activeFrame.layers.firstOrNull{it.id==layerId}?:error("Layer not found")
+        return renderLayer(layer.copy(mask=emptyList(),rasterMaskBase64=null),document.width,document.height,document.width)
+    }
+    fun magicSelection(document:DrawingDocument,point:DrawingPoint):DrawingRasterSelection{
+        val bitmap=render(document,maxDimension=1024)
+        try{
+            val w=bitmap.width;val h=bitmap.height;val pixels=IntArray(w*h);bitmap.getPixels(pixels,0,w,0,0,w,h)
+            return DrawingPixelTools.selectRegion(pixels,w,h,(point.x*(w-1)).roundToInt(),(point.y*(h-1)).roundToInt())
+                ?:error("The tapped region could not be traced")
+        }finally{bitmap.recycle()}
+    }
+    data class RasterLift(val cutBase64:String,val imageBase64:String,val topLeft:DrawingPoint,val bottomRight:DrawingPoint)
+    fun prepareRasterLift(document:DrawingDocument,selection:DrawingRasterSelection):RasterLift{
+        require(document.isValid()&&max(document.width,document.height)<=2048){"Pixel lift supports paper up to 2048 pixels. Resize paper or select editable objects."}
+        val w=document.width;val h=document.height;val layer=document.activeLayer
+        require(layer.visible&&!layer.locked){"Unlock and show the active layer first."}
+        fun pixels(l:DrawingLayer):IntArray{
+            val bitmap=renderLayer(l,w,h,w);try{return IntArray(w*h).also{bitmap.getPixels(it,0,w,0,0,w,h)}}finally{bitmap.recycle()}
+        }
+        // Extract raw pre-effect pixels so the live layer effect is applied
+        // exactly once. Exclude ink completely hidden by existing layer masks.
+        val raw=pixels(layer.copy(mask=emptyList(),rasterMaskBase64=null,effect=null,effectAmount=null))
+        val visible=if(layer.mask.isNotEmpty()||layer.rasterMaskBase64!=null)pixels(layer.copy(effect=null,effectAmount=null))else null
+        val lift=DrawingPixelTools.liftRegion(raw,w,h,selection,visible)?:error("The selected area contains no visible active-layer artwork.")
+        fun encode(pixels:IntArray):String{
+            val bitmap=Bitmap.createBitmap(pixels,lift.width,lift.height,Bitmap.Config.ARGB_8888)
+            try{val bytes=ByteArrayOutputStream().use{out->check(bitmap.compress(Bitmap.CompressFormat.PNG,100,out));out.toByteArray()}
+                require(bytes.size<=2*1024*1024){"Selected artwork exceeds the editable 2 MiB image limit."}
+                return Base64.getEncoder().encodeToString(bytes)
+            }finally{bitmap.recycle()}
+        }
+        return RasterLift(encode(lift.cut),encode(lift.image),DrawingPoint(lift.left.toDouble()/w,lift.top.toDouble()/h),
+            DrawingPoint((lift.left+lift.width).toDouble()/w,(lift.top+lift.height).toDouble()/h))
+    }
+    /** Actual mask alpha (or inverse) intersected with existing mask. */
+    fun selectionMaskPng(selection:DrawingRasterSelection,invert:Boolean=false,existingBase64:String?=null):String{
+        require(selection.isValid())
+        val w=selection.width;val h=selection.height;val pixels=IntArray(w*h){i->if((selection.pixels[i]!=0)!=invert)-1 else 0}
+        val mask=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
+        try{
+            val mutable=mask.copy(Bitmap.Config.ARGB_8888,true);try{
+                existingBase64?.let{encoded->
+                    val data=Base64.getDecoder().decode(encoded);val existing=BitmapFactory.decodeByteArray(data,0,data.size)?:error("Saved mask is invalid")
+                    try{NativeCanvas(mutable).drawBitmap(existing,null,RectF(0f,0f,w.toFloat(),h.toFloat()),Paint(Paint.FILTER_BITMAP_FLAG).apply{
+                        xfermode=PorterDuffXfermode(PorterDuff.Mode.DST_IN)})}finally{existing.recycle()}
+                }
+                val bytes=ByteArrayOutputStream().use{out->check(mutable.compress(Bitmap.CompressFormat.PNG,100,out));out.toByteArray()}
+                require(bytes.size<=2*1024*1024){"Selection exceeds the editable mask limit."}
+                return Base64.getEncoder().encodeToString(bytes)
+            }finally{mutable.recycle()}
+        }finally{mask.recycle()}
     }
     internal fun composite(document:DrawingDocument,frameId:String,w:Int,h:Int,cache:LayerCache?,preview:DrawingObject?=null,
       showOnion:Boolean=false):Bitmap {
@@ -419,7 +530,9 @@ object DrawingRaster {
                 if(!l.visible||l.opacity<=0)continue
                 val base=cache?.get(l,w,h,document.width) ?:renderLayer(l,w,h,document.width)
                 val bitmap=if(!onion && preview!=null && frameId==document.activeFrameId && l.id==document.activeLayerId) {
-                    base.copy(Bitmap.Config.ARGB_8888,true).also{val layerCanvas=NativeCanvas(it);drawLayerMark(it,layerCanvas,preview,document.width);applyMask(layerCanvas,l.mask,w,h)}
+                    if(l.mask.isNotEmpty()||l.rasterMaskBase64!=null||l.effect!=null)
+                        renderLayer(l.copy(objects=l.objects+preview),w,h,document.width)
+                    else base.copy(Bitmap.Config.ARGB_8888,true).also{drawLayerMark(it,NativeCanvas(it),preview,document.width)}
                 }else base
                 val p=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply{
                     alpha=alpha(l.opacity*(if(onion).20 else 1.0));xfermode=PorterDuffXfermode(if(onion)PorterDuff.Mode.SRC_OVER else parseBlend(l.blendMode))
@@ -460,8 +573,27 @@ object DrawingRaster {
     fun png(document:DrawingDocument,frameId:String=document.activeFrameId):ByteArray =
         ByteArrayOutputStream().use { out->
             render(document,frameId).useBitmap{require(it.compress(Bitmap.CompressFormat.PNG,100,out))}
-            out.toByteArray()
+            withPrintResolution(out.toByteArray(),document.resolutionDpi?:300)
         }
+    /** Actual physical pixel density in a PNG pHYs chunk. Preserve all image
+     * bytes and other chunks; replace existing pHYs if present. */
+    fun withPrintResolution(png:ByteArray,dpi:Int):ByteArray{
+        require(dpi in 36..1200&&png.size>=33&&png.copyOfRange(0,8).contentEquals(byteArrayOf(-119,80,78,71,13,10,26,10)))
+        val ppm=(dpi/0.0254).roundToInt()
+        val data=java.nio.ByteBuffer.allocate(13).put("pHYs".toByteArray(Charsets.US_ASCII)).putInt(ppm).putInt(ppm).put(1).array()
+        val crc=java.util.zip.CRC32().apply{update(data)}.value.toInt()
+        val out=ByteArrayOutputStream(png.size+21);out.write(png,0,8)
+        var pos=8;var wrote=false;while(pos+12<=png.size){
+            val len=java.nio.ByteBuffer.wrap(png,pos,4).int
+            require(len>=0&&pos.toLong()+12+len<=png.size)
+            val name=String(png,pos+4,4,Charsets.US_ASCII)
+            if(name!="pHYs")out.write(png,pos,12+len)
+            if(name=="IHDR"&&!wrote){out.write(java.nio.ByteBuffer.allocate(4).putInt(9).array());out.write(data);out.write(java.nio.ByteBuffer.allocate(4).putInt(crc).array());wrote=true}
+            pos+=12+len
+        }
+        require(pos==png.size&&wrote)
+        return out.toByteArray()
+    }
     /** SVG containing the exact rendered artwork, including per-layer erasing,
      * texture and imported pixels. Editable objects stay in the .gdraw file. */
     fun svg(document:DrawingDocument):String {
@@ -470,6 +602,28 @@ object DrawingRaster {
     }
     private inline fun <T> Bitmap.useBitmap(block:(Bitmap)->T):T=try{block(this)}finally{recycle()}
 }
+/** Only artwork-affecting state is keyed. Switching brushes, swatches,
+ * favourites or an active editing layer must not restart expensive inference. */
+private data class LearnedRenderKey(
+    val documentId:String,val frame:DrawingFrame,val onion:DrawingFrame?,val paperWidth:Int,val paperHeight:Int,
+    val background:String,val textured:Boolean,val transparent:Boolean?,val renderWidth:Int,val renderHeight:Int
+)
+private data class LearnedRenderResult(val key:LearnedRenderKey,val image:Bitmap)
+private class LastCommittedDrawing {
+    var documentId:String?=null;var frameId:String?=null;var width:Int=0;var height:Int=0;var image:Bitmap?=null
+    fun save(doc:DrawingDocument,bitmap:Bitmap){documentId=doc.id;frameId=doc.activeFrameId;width=doc.width;height=doc.height;image=bitmap}
+    fun get(doc:DrawingDocument):Bitmap?=image?.takeIf{documentId==doc.id&&frameId==doc.activeFrameId&&width==doc.width&&height==doc.height}
+}
+private fun learnedRenderKey(doc:DrawingDocument,w:Int,h:Int):LearnedRenderKey?{
+    val f=doc.activeFrame
+    val prior=if(doc.onionSkin)doc.frames.getOrNull(doc.frames.indexOfFirst{it.id==f.id}-1)else null
+    fun has(frame:DrawingFrame?)=frame?.layers?.any{it.visible&&it.opacity>0&&it.effect=="learned-denoise"&&(it.effectAmount?:1.0)>0}==true
+    if(!has(f)&&!has(prior))return null
+    return LearnedRenderKey(doc.id,f,prior,doc.width,doc.height,doc.background,doc.paperTexture,doc.transparentPaper,w,h)
+}
+private fun withoutLearnedEffects(doc:DrawingDocument):DrawingDocument=doc.copy(frames=doc.frames.map{frame->
+    frame.copy(layers=frame.layers.map{layer->if(layer.effect=="learned-denoise")layer.copy(effect=null,effectAmount=null)else layer})
+})
 private data class DrawingViewport(val rect:RectF,val renderWidth:Int,val renderHeight:Int)
 private fun viewport(doc:DrawingDocument,view:IntSize,zoom:Float,pan:Offset):DrawingViewport{
     if(view.width<=0||view.height<=0)return DrawingViewport(RectF(),1,1)
@@ -541,6 +695,11 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
     var navigating by remember{mutableStateOf(false)}
     var distance by remember{mutableFloatStateOf(0f)}
     var center by remember{mutableStateOf(Offset.Zero)}
+    var multiStart by remember{mutableStateOf(Offset.Zero)}
+    var multiDistance by remember{mutableFloatStateOf(0f)}
+    var multiMoved by remember{mutableStateOf(false)}
+    var multiStartedAt by remember{mutableLongStateOf(0L)}
+    var maxFingers by remember{mutableIntStateOf(0)}
     val cache=remember(engine){DrawingRaster.LayerCache()}
     val scope=rememberCoroutineScope()
     var processing by remember(engine){mutableStateOf<String?>(null)}
@@ -555,16 +714,52 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
     val changed by rememberUpdatedState(onChanged)
     val zoomChanged by rememberUpdatedState(onZoomChanged)
     val actual=engine.document
+    val lastCommitted=remember(engine){LastCommittedDrawing()}
+    var learnedResult by remember(engine){mutableStateOf<LearnedRenderResult?>(null)}
+    var learnedFailed by remember(engine){mutableStateOf<LearnedRenderKey?>(null)}
+    var retryNonce by remember(engine){mutableIntStateOf(0)}
+    val currentViewport=viewport(actual,measured,localZoom,pan)
+    val learnedKey=if(measured.width>0&&measured.height>0)learnedRenderKey(actual,currentViewport.renderWidth,currentViewport.renderHeight)else null
+    val latestLearnedRequest by rememberUpdatedState(learnedKey to retryNonce)
+    val latestDocument by rememberUpdatedState(actual)
+    val learningPending=learnedKey!=null&&learnedResult?.key!=learnedKey&&learnedFailed!=learnedKey
+    val learningBlocked=learnedKey!=null&&learnedResult?.key!=learnedKey
+    LaunchedEffect(engine){
+        // collectLatest cancels and joins the previous worker before starting
+        // the latest request. Inference itself is bounded CPU work; no queue
+        // of outdated full-paper requests can accumulate.
+        snapshotFlow{latestLearnedRequest}.collectLatest{request->
+            val key=request.first ?:return@collectLatest
+            if(learnedResult?.key==key)return@collectLatest
+            if(latestLearnedRequest!=request)return@collectLatest
+            val snapshot=latestDocument
+            try{
+                val bitmap=withContext(Dispatchers.Default){
+                    DrawingRaster.composite(snapshot,key.frame.id,key.renderWidth,key.renderHeight,null,showOnion=true)
+                }
+                if(latestLearnedRequest==request){
+                    learnedResult=LearnedRenderResult(key,bitmap);learnedFailed=null;revision++
+                }else bitmap.recycle() // never published to a display list
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){
+                if(latestLearnedRequest==request){learnedFailed=key;engine.reportError("Enhancement preview could not render. Your drawing is intact.");changed()}
+            }catch(_:OutOfMemoryError){
+                if(latestLearnedRequest==request){learnedFailed=key;engine.reportError("Not enough memory for the enhancement preview. Try a smaller canvas.");changed()}
+            }
+        }
+    }
     @Suppress("UNUSED_VARIABLE") val refreshCommitted=modelRevision
-    val summary="Objects ${actual.activeFrame.layers.sumOf{it.objects.size}}; Layers ${actual.activeFrame.layers.size}; Visible layers ${actual.activeFrame.layers.count{it.visible}}; Frames ${actual.frames.size}"
+    val rasterSelection=engine.rasterSelection
+    val selectionTint=remember(rasterSelection){rasterSelection?.let{v->Bitmap.createBitmap(IntArray(v.pixels.size){if(v.pixels[it]!=0)0x48EEDC84 else 0},v.width,v.height,Bitmap.Config.ARGB_8888)}}
+    val summary="Objects ${actual.activeFrame.layers.sumOf{it.objects.size}}; Layers ${actual.activeFrame.layers.size}; Visible layers ${actual.activeFrame.layers.count{it.visible}}; Frames ${actual.frames.size}; Selected objects ${engine.selection.size}; Raster selection ${if(rasterSelection==null)"none" else "active"}; Selected pixels ${rasterSelection?.pixels?.count{it!=0}?:0}"
     fun startPixelTap(point:DrawingPoint,tool:String){
-        if(processing!=null||tool !in setOf("fill.solid","color.pick"))return
+        if(processing!=null||tool !in setOf("fill.solid","color.pick","select.magic"))return
         val snapshot=engine.document
         if(tool=="fill.solid"&&(!snapshot.activeLayer.visible||snapshot.activeLayer.locked)){
             engine.reportError(if(snapshot.activeLayer.locked)"Unlock the active layer before filling" else "Show the active layer before filling")
             changed();return
         }
-        processing=if(tool=="fill.solid")"Filling…" else "Sampling colour…"
+        processing=when(tool){"fill.solid"->"Filling…";"select.magic"->"Selecting region…";else->"Sampling colour…"}
         scope.launch {
             try{
                 if(tool=="fill.solid"){
@@ -572,6 +767,10 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                     if(engine.document==snapshot&&engine.toolId==tool){
                         engine.insertFillRegion(fill.pngBase64,fill.topLeft,fill.bottomRight)
                     }else engine.reportError("Drawing changed before the fill finished. Tap again.")
+                }else if(tool=="select.magic"){
+                    val selected=withContext(Dispatchers.Default){DrawingRaster.magicSelection(snapshot,point)}
+                    if(engine.document==snapshot&&engine.toolId==tool)engine.setRasterSelection(selected)
+                    else engine.reportError("Drawing changed before selection finished. Tap again.")
                 }else{
                     val sample=withContext(Dispatchers.Default){
                         val image=DrawingRaster.render(snapshot,maxDimension=1024)
@@ -588,7 +787,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
     }
     fun scheduleBlendPreview(){
         val current=engine.preview ?:return
-        if(current.shape !in setOf("pixel-smudge","pixel-blur")||current.id==failedPreviewId)return
+        if((current.shape !in setOf("pixel-smudge","pixel-blur","pixel-mix")&&engine.document.activeLayer.effect==null)||current.id==failedPreviewId)return
         pendingBlend=current.copy(points=current.points.toList())
         if(previewJob?.isActive==true)return
         val snapshot=engine.document
@@ -616,8 +815,8 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                     }else rendered.recycle()
                 }
             }catch(e:CancellationException){throw e}
-            catch(_:OutOfMemoryError){failed("Not enough memory for the live blend preview. Your drawing is intact.")}
-            catch(e:Exception){failed("Blend preview could not render. Your drawing is intact.")}
+            catch(_:OutOfMemoryError){failed("Not enough memory for the live effect preview. Your drawing is intact.")}
+            catch(e:Exception){failed("Drawing preview could not render. Your drawing is intact.")}
         }
     }
     fun cancelBlendPreview(){pendingBlend=null;previewJob?.cancel();previewJob=null;asyncPreview=null;failedPreviewId=null}
@@ -629,15 +828,17 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                 abs(event.getAxisValue(MotionEvent.AXIS_TILT,index))/(PI.toFloat()/2) else 0f
             when(event.actionMasked){
                 MotionEvent.ACTION_DOWN->{
-                    navigating=false;pointerActive=processing==null&&vp.rect.contains(event.x,event.y);tapStart=null
+                    navigating=false;maxFingers=1;multiMoved=false
+                    val stylus=event.getToolType(0) in setOf(MotionEvent.TOOL_TYPE_STYLUS,MotionEvent.TOOL_TYPE_ERASER)
+                    pointerActive=processing==null&&!learningBlocked&&vp.rect.contains(event.x,event.y)&&(stylus||engine.document.fingerDrawing!=false);tapStart=null
                     cancelBlendPreview()
                     if(pointerActive){
                         val p=canvasPoint(event.x,event.y,vp.rect,pressure(0),tilt(0))
                         if(p!=null){
-                            if(engine.toolId in setOf("color.pick","fill.solid")){
+                            if(engine.toolId in setOf("color.pick","fill.solid","select.magic")){
                                 tapStart=Offset(event.x,event.y)
                             }else if(!engine.begin(p)){pointerActive=false;changed()}
-                            else if(engine.toolId.startsWith("blend."))scheduleBlendPreview()
+                            else if(engine.toolId.startsWith("blend.")||engine.document.activeLayer.effect!=null)scheduleBlendPreview()
                             revision++
                         }
                     }
@@ -645,14 +846,17 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                 MotionEvent.ACTION_POINTER_DOWN->{
                     engine.cancel();cancelBlendPreview();tapStart=null;pointerActive=false;navigating=true
                     if(event.pointerCount>=2){distance=hypot(event.getX(1)-event.getX(0),event.getY(1)-event.getY(0))
-                        center=Offset((event.getX(0)+event.getX(1))/2,(event.getY(0)+event.getY(1))/2)}
+                        center=Offset((event.getX(0)+event.getX(1))/2,(event.getY(0)+event.getY(1))/2)
+                        if(event.pointerCount==2){multiStartedAt=event.eventTime;multiStart=center;multiDistance=distance}
+                        maxFingers=max(maxFingers,event.pointerCount)}
                     revision++
                 }
                 MotionEvent.ACTION_MOVE->{
                     if(navigating && event.pointerCount>=2){
                         val nextDistance=hypot(event.getX(1)-event.getX(0),event.getY(1)-event.getY(0))
                         val nextCenter=Offset((event.getX(0)+event.getX(1))/2,(event.getY(0)+event.getY(1))/2)
-                        if(distance>1 && nextDistance>1){
+                        if(hypot(nextCenter.x-multiStart.x,nextCenter.y-multiStart.y)>12f||abs(nextDistance-multiDistance)>12f)multiMoved=true
+                        if(distance>1 && nextDistance>1&&multiMoved){
                             val oldZoom=localZoom;val newZoom=(oldZoom*nextDistance/distance).coerceIn(.25f,8f)
                             val origin=Offset(measured.width/2f,measured.height/2f)
                             pan=(origin+pan-center)*(newZoom/oldZoom)+nextCenter-origin
@@ -667,7 +871,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                             canvasPoint(event.getHistoricalX(0,i),event.getHistoricalY(0,i),vp.rect,historicalPressure,tilt(0))?.let(engine::append)
                         }
                         canvasPoint(event.x,event.y,vp.rect,pressure(0),tilt(0))?.let(engine::append)
-                        if(engine.toolId.startsWith("blend."))scheduleBlendPreview()
+                        if(engine.toolId.startsWith("blend.")||engine.document.activeLayer.effect!=null)scheduleBlendPreview()
                         revision++
                     }
                 }
@@ -681,7 +885,12 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                             canvasPoint(event.x,event.y,vp.rect,pressure(0),tilt(0))?.let(engine::append)
                             engine.end();changed()
                         }
-                    }else if(navigating)engine.cancel()
+                    }else if(navigating){
+                        engine.cancel()
+                        if(engine.document.twoFingerUndo==true&&maxFingers==2&&!multiMoved&&event.eventTime-multiStartedAt<=320){
+                            engine.undo();changed()
+                        }
+                    }
                     cancelBlendPreview();tapStart=null;pointerActive=false;navigating=false;revision++
                 }
                 MotionEvent.ACTION_CANCEL->{engine.cancel();cancelBlendPreview();tapStart=null;pointerActive=false;navigating=false;revision++}
@@ -696,20 +905,52 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
             val vp=viewport(doc,measured,localZoom,pan)
             if(vp.rect.isEmpty)return@Canvas
             val mark=engine.preview
-            val pixelBlend=mark?.shape in setOf("pixel-smudge","pixel-blur")
-            val bitmap=if(pixelBlend&&asyncPreview!=null)asyncPreview!!
-                else DrawingRaster.composite(doc,doc.activeFrameId,vp.renderWidth,vp.renderHeight,cache,if(pixelBlend)null else mark,true)
+            val pixelBlend=mark!=null&&(mark.shape in setOf("pixel-smudge","pixel-blur","pixel-mix")||doc.activeLayer.effect!=null)
+            val bitmap=when{
+                pixelBlend&&asyncPreview!=null->asyncPreview!!
+                learnedKey!=null->{
+                    // Never execute learned full-paper inference on Canvas/UI.
+                    // During a real gesture, show the actual unfiltered mark or
+                    // moved geometry until the coalesced effect preview arrives.
+                    val truePixelBlend=mark?.shape in setOf("pixel-smudge","pixel-blur","pixel-mix")
+                    val transient=doc!=actual || (mark!=null&&!truePixelBlend)
+                    if(transient&&learnedResult?.key==learnedKey){
+                        DrawingRaster.composite(withoutLearnedEffects(doc),doc.activeFrameId,vp.renderWidth,vp.renderHeight,cache,mark,true)
+                    }else learnedResult?.takeIf{it.key==learnedKey}?.image?.also{lastCommitted.save(actual,it)}
+                        ?:lastCommitted.get(actual)
+                        ?:DrawingRaster.composite(withoutLearnedEffects(actual),actual.activeFrameId,vp.renderWidth,vp.renderHeight,cache,showOnion=true)
+                }
+                else->DrawingRaster.composite(doc,doc.activeFrameId,vp.renderWidth,vp.renderHeight,cache,if(pixelBlend)null else mark,true)
+                    .also{if(mark==null&&doc==actual)lastCommitted.save(actual,it)}
+            }
             drawIntoCanvas { cc->
                 val c=cc.nativeCanvas;c.save();c.clipRect(0f,0f,size.width,size.height)
+                if(doc.transparentPaper==true){
+                    // Checkerboard is viewport-only; transparent export remains transparent.
+                    val tile=12f;val paint=Paint();c.save();c.clipRect(vp.rect)
+                    val cols=ceil(vp.rect.width()/tile).toInt().coerceAtMost(600);val rows=ceil(vp.rect.height()/tile).toInt().coerceAtMost(600)
+                    for(y in 0 until rows)for(x in 0 until cols){paint.color=if((x+y)%2==0)0xFF555A54.toInt() else 0xFF363B36.toInt()
+                        c.drawRect(vp.rect.left+x*tile,vp.rect.top+y*tile,vp.rect.left+(x+1)*tile,vp.rect.top+(y+1)*tile,paint)}
+                    c.restore()
+                }
                 c.drawBitmap(bitmap,null,vp.rect,Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+                selectionTint?.let{c.drawBitmap(it,null,vp.rect,Paint())}
                 guides(c,vp.rect,doc.guide);selectionOverlay(c,vp.rect,doc,engine.selection);gestureOverlay(c,vp.rect,engine.selectionGesture,engine.toolId=="select.lasso");c.restore()
                 // Android hardware display lists can retain the bitmap beyond this call;
                 // permit GC, never recycle the buffer while referenced.
             }
         }
-        processing?.let{label->
+        val feedback=processing ?: when{
+            learningPending->"Rendering enhancement…"
+            learnedKey!=null&&learnedFailed==learnedKey->"Enhancement preview failed • Tap to retry"
+            learnedKey!=null&&pointerActive->"Live artwork • Enhancement updates on release"
+            else->null
+        }
+        feedback?.let{label->
+            val retry=learnedKey!=null&&learnedFailed==learnedKey
             BasicText(label,Modifier.align(Alignment.TopCenter).padding(top=8.dp)
-                .background(Color(0xED171C18)).padding(horizontal=12.dp,vertical=6.dp),
+                .background(Color(0xED171C18)).then(if(retry)Modifier.clickable{learnedFailed=null;retryNonce++}else Modifier)
+                .padding(horizontal=12.dp,vertical=6.dp),
                 style=TextStyle(color=Color(0xFFEAE2C9),fontSize=12.sp))
         }
     }

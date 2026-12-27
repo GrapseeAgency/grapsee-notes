@@ -8,14 +8,8 @@ import CoreGraphics
 enum DrawingSVGImport {
     enum Failure: Error {case unsupported,invalid,tooLarge}
     static func pngData(_ data:Data)throws->Data {
-        guard !data.isEmpty,data.count<=2*1024*1024,let utf8=String(data:data,encoding:.utf8) else{throw Failure.tooLarge}
-        let check=utf8.lowercased()
-        guard !check.contains("<!doctype"),!check.contains("<!entity"),!check.contains("<script"),!check.contains("<?xml-stylesheet") else{throw Failure.unsupported}
-        let delegate=Parser(),parser=XMLParser(data:data)
-        parser.shouldProcessNamespaces=true;parser.shouldReportNamespacePrefixes=false;parser.shouldResolveExternalEntities=false
-        parser.delegate=delegate
-        guard parser.parse(),!delegate.bad,delegate.stack.isEmpty,let viewBox=delegate.viewBox,
-              viewBox.width>0,viewBox.height>0 else{throw Failure.invalid}
+        let delegate=try validatedParser(data)
+        guard let viewBox=delegate.viewBox else{throw Failure.invalid}
         let maxSide:CGFloat=1600
         let outputSize=delegate.requestedSize ?? viewBox.size
         guard outputSize.width>0,outputSize.height>0,outputSize.width<=4096,outputSize.height<=4096 else{throw Failure.tooLarge}
@@ -43,6 +37,113 @@ enum DrawingSVGImport {
         guard let bytes=image.pngData() else{throw Failure.invalid}
         return bytes
     }
+
+    private static func validatedParser(_ data:Data)throws->Parser {
+        guard !data.isEmpty,data.count<=2*1024*1024,let utf8=String(data:data,encoding:.utf8) else{throw Failure.tooLarge}
+        let check=utf8.lowercased()
+        guard !check.contains("<!doctype"),!check.contains("<!entity"),!check.contains("<script"),!check.contains("<?xml-stylesheet") else{throw Failure.unsupported}
+        let delegate=Parser(),parser=XMLParser(data:data)
+        parser.shouldProcessNamespaces=true;parser.shouldReportNamespacePrefixes=false;parser.shouldResolveExternalEntities=false
+        parser.delegate=delegate
+        guard parser.parse(),!delegate.bad,delegate.stack.isEmpty,let viewBox=delegate.viewBox,
+              viewBox.width>0,viewBox.height>0 else{throw Failure.invalid}
+
+        return delegate
+    }
+
+    // Editable import deliberately accepts only shapes whose geometry can be
+    // represented by the document's real object model. Any accepted SVG with
+    // curves, complex fills, clipped geometry or unsupported stroke joins
+    // is rasterized as a whole using pngData (never partially imported).
+    static func editableObjects(_ data:Data,canvasWidth:Int,canvasHeight:Int)throws->[DrawingObject]? {
+        let parsed=try validatedParser(data)
+        guard let viewBox=parsed.viewBox,canvasWidth>0,canvasHeight>0 else{throw Failure.invalid}
+        let requested=parsed.requestedSize ?? viewBox.size
+        guard requested.width>0,requested.height>0,requested.width<=4096,requested.height<=4096 else{throw Failure.tooLarge}
+        let doc=CGSize(width:CGFloat(canvasWidth),height:CGFloat(canvasHeight))
+        let outerScale=min(doc.width*0.7/requested.width,doc.height*0.7/requested.height)
+        let outer=CGSize(width:requested.width*outerScale,height:requested.height*outerScale)
+        let fit=min(outer.width/viewBox.width,outer.height/viewBox.height)
+        let xOffset=(doc.width-viewBox.width*fit)/2-viewBox.minX*fit
+        let yOffset=(doc.height-viewBox.height*fit)/2-viewBox.minY*fit
+        func point(_ p:CGPoint,_ transform:CGAffineTransform)->DrawingPoint? {
+            let mapped=p.applying(transform)
+            guard mapped.x.isFinite,mapped.y.isFinite,viewBox.insetBy(dx:-0.00001,dy:-0.00001).contains(mapped) else{return nil}
+            return DrawingPoint(x:Double(min(1,max(0,(mapped.x*fit+xOffset)/doc.width))),
+                                y:Double(min(1,max(0,(mapped.y*fit+yOffset)/doc.height))))
+        }
+        var objects:[DrawingObject]=[]
+        for node in parsed.nodes {
+            let style=node.style
+            let transform=style.transform
+            // Group opacity and transforms must fit the editable model exactly.
+            let filled=node.tag != "line" && style.fill != nil && style.opacity*style.fillOpacity>0
+            let stroked=style.stroke != nil && style.strokeWidth>0 && style.opacity*style.strokeOpacity>0
+            if !filled && !stroked{continue}
+            let bounds=node.path.boundingBoxOfPath.applying(transform)
+            let axisAligned=abs(transform.b)<0.000001 && abs(transform.c)<0.000001 && transform.a>0 && transform.d>0
+            guard axisAligned else{return nil}
+            let strokeScale=fit*transform.a
+            let strokeSize=Double(style.strokeWidth*strokeScale)
+            if stroked && (abs(transform.a-transform.d)>0.000001 || !(0.5...512).contains(strokeSize)){return nil}
+            let margin=stroked ? style.strokeWidth*max(transform.a,transform.d)/2:0
+            let padded=bounds.insetBy(dx:-margin,dy:-margin)
+            guard viewBox.insetBy(dx:-0.00001,dy:-0.00001).contains(padded) else{return nil}
+            switch node.tag{
+            case "rect","circle","ellipse":
+                if node.tag=="rect",node.rounded{return nil}
+                if stroked && node.tag=="rect" && style.join != .round{return nil}
+                let raw=node.path.boundingBoxOfPath
+                guard raw.width>0,raw.height>0,
+                      let start=point(CGPoint(x:raw.minX,y:raw.minY),transform),
+                      let finish=point(CGPoint(x:raw.maxX,y:raw.maxY),transform) else{return nil}
+                let shape=node.tag=="rect" ? "rectangle":"ellipse"
+                if filled,let fill=style.fill,let hex=hexColour(fill){
+                    objects.append(DrawingObject(kind:"fill",toolId:"fill.solid",points:[start,finish],color:hex,size:1,
+                                                 opacity:Double(style.opacity*style.fillOpacity),smoothing:0,shape:shape))
+                }else if filled{return nil}
+                if stroked,let stroke=style.stroke,let hex=hexColour(stroke){
+                    objects.append(DrawingObject(kind:"shape",toolId:"shape."+shape,points:[start,finish],color:hex,size:strokeSize,
+                                                 opacity:Double(style.opacity*style.strokeOpacity),smoothing:0,shape:shape))
+                }else if stroked{return nil}
+            case "line","polyline","polygon","path":
+                guard !filled,stroked,style.cap == .round,style.join == .round,
+                      let stroke=style.stroke,let hex=hexColour(stroke),
+                      let vertices=straightVertices(node.path) else{return nil}
+                let mapped=vertices.compactMap{point($0,transform)}
+                guard mapped.count==vertices.count,mapped.count>=2,mapped.count<=20_000 else{return nil}
+                objects.append(DrawingObject(kind:"path",toolId:"path.polyline",points:mapped,color:hex,size:strokeSize,
+                                             opacity:Double(style.opacity*style.strokeOpacity),smoothing:0))
+            default:return nil
+            }
+            guard objects.count<=1000 else{throw Failure.tooLarge}
+        }
+        guard !objects.isEmpty,objects.allSatisfy({$0.isValid}) else{return nil}
+        return objects
+    }
+    private static func hexColour(_ color:UIColor)->String?{
+        var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=0
+        guard color.getRed(&r,green:&g,blue:&b,alpha:&a),a>=0.999 else{return nil}
+        return String(format:"#%02X%02X%02X",Int((r*255).rounded()),Int((g*255).rounded()),Int((b*255).rounded()))
+    }
+    private static func straightVertices(_ path:CGPath)->[CGPoint]?{
+        var points:[CGPoint]=[],valid=true
+        path.applyWithBlock{element in
+            guard valid else{return}
+            let item=element.pointee
+            switch item.type{
+            case .moveToPoint:
+                guard points.isEmpty else{valid=false;return};points.append(item.points[0])
+            case .addLineToPoint:
+                guard !points.isEmpty else{valid=false;return};points.append(item.points[0])
+            case .closeSubpath:
+                guard let first=points.first else{valid=false;return};points.append(first)
+            case .addQuadCurveToPoint,.addCurveToPoint:valid=false
+            @unknown default:valid=false
+            }
+        }
+        return valid ? points:nil
+    }
     private struct Style {
         var fill:UIColor? = .black
         var stroke:UIColor?
@@ -55,7 +156,7 @@ enum DrawingSVGImport {
         var evenOdd=false
         var transform=CGAffineTransform.identity
     }
-    private struct Node {let path:CGPath;let style:Style}
+    private struct Node {let path:CGPath;let style:Style;let tag:String;let rounded:Bool}
     private final class Parser:NSObject,XMLParserDelegate {
         var bad=false
         var stack:[Style]=[]
@@ -91,6 +192,7 @@ enum DrawingSVGImport {
                   tags.isEmpty ? tag=="svg":tag != "svg",
                   tags.isEmpty || tags.last=="svg" || tags.last=="g" else{fail(parser);return}
             do{
+                if (tag=="svg" || tag=="g"),let raw=attrs["opacity"],try DrawingSVGImport.length(raw) != 1{throw Failure.unsupported}
                 let style=try apply(attrs,to:stack.last ?? Style())
                 if tag=="svg"{
                     let width=try attrs["width"].map{try DrawingSVGImport.length($0)},height=try attrs["height"].map{try DrawingSVGImport.length($0)}
@@ -102,7 +204,13 @@ enum DrawingSVGImport {
                     }else if let requestedSize{viewBox=CGRect(origin:.zero,size:requestedSize)}
                     else{throw Failure.invalid}
                 }else if tag != "g"{
-                    nodes.append(Node(path:try geometry(tag,attrs),style:style))
+                    let rounded:Bool
+                    if tag=="rect"{
+                        let rx=try attrs["rx"].map{try DrawingSVGImport.length($0)} ?? 0
+                        let ry=try attrs["ry"].map{try DrawingSVGImport.length($0)} ?? 0
+                        rounded=rx>0 || ry>0
+                    }else{rounded=false}
+                    nodes.append(Node(path:try geometry(tag,attrs),style:style,tag:tag,rounded:rounded))
                 }
                 stack.append(style);tags.append(tag)
             }catch{fail(parser)}

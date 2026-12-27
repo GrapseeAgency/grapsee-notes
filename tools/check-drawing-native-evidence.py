@@ -13,6 +13,7 @@ import struct
 parser = argparse.ArgumentParser()
 parser.add_argument("platform", choices=["android", "ios"])
 parser.add_argument("root", type=Path)
+parser.add_argument("--logical", action="store_true", help="require every supplemental actual logical journey")
 args = parser.parse_args()
 root = args.root
 expected = {
@@ -31,6 +32,14 @@ expected = {
         "export": ["native-png-rendered-preview", "native-png-export"],
     },
 }[args.platform]
+
+android_logic = ['logic-allPencilAndInkVariantsActuallyDraw', 'logic-allPaintAndTextureVariantsActuallyDraw', 'logic-everyShapeVectorDiagramAndMaterialMarkActuallyDraws', 'logic-everyEraserAndBlendChangesRealLayerPixelsWithoutPaintingBrushColour', 'logic-paletteHarmonyRealColourPickAndGradientProduceMeaningfulResult', 'logic-realSelectionModesRefineAndLayerMasksHaveObservableResults', 'logic-actualVectorAnchorsAndEveryTransformChangeEditableImage', 'logic-allGuideKindsAndPaperSettingsAffectActualCanvas', 'logic-everyTextStyleAndDiagramNoteActuallyRenderEditableText', 'logic-layersDuplicateDeleteGroupVisibilityLockAndOpacityUseActualObjects', 'logic-allImageEffectsIncludingOfflineAutoToneChangeActualLayerAndReset', 'logic-stylusPreferencesAndActualTwoFingerUndoDoNotCreateStrayArtwork', 'logic-realFrameTimelineOnionSkinDuplicateAndPlayback', 'logic-brushAndWorkspacePresetsRestoreActualSavedConfiguration', 'logic-magicWandSelectedPixelsLiftMoveScaleAndUndoWithoutFlattening', 'logic-file-nativePngDpiEditableSvgLayeredPsdAndProjectActualFileRoundTrips', 'logic-file-nativeGifActualMultipleFramesAndShareChooserWithoutSending', 'logic-file-nativeLearnedDenoiseReducesMeasuredNoiseInActualImportedAndExportedImage']
+ios_logic = ['testNativeEachPencilAndInkingVariantDrawsAndUndoes', 'testNativeEachPaintAndMaterialBrushVariantDrawsAndUndoes', 'testNativeEveryShapePathDiagramAndStampProducesRealPixels', 'testNativeEraseAndFourPixelBlendModesProduceUndoableOutput', 'testNativeMagicWandLiftMoveScaleAndUndoRestoresOriginalPixels', 'testNativeAllTextStylesAndDiagramNoteRenderAndUndo', 'testNativeLayerToneFiltersAndResetActualOutput', 'testNativeGradientSavedSwatchWorkspaceAndFingerPreference', 'testNativeLayeredPsdAndGifProjectSvgActualFileReceiptsAndPsdReopen']
+if args.logical:
+    if args.platform == "android":
+        expected.update({case: [] for case in android_logic})
+    else:
+        expected["logical"] = []
 
 
 def png_receipt(path):
@@ -96,6 +105,15 @@ for theme in ("light", "dark"):
         status = folder / "status.txt"
         log = folder / "test.log"
         test_passed = status.is_file() and status.read_text().strip() == "0" and log.is_file()
+        if test_passed and name in android_logic and args.platform == "android":
+            native_log = log.read_text(errors="replace")
+            test_passed = ("OK (1 test)" in native_log and "AssumptionViolated" not in native_log
+                           and "FAILURES!!!" not in native_log)
+        if test_passed and name == "logical" and args.platform == "ios":
+            import re
+            native_log = log.read_text(errors="replace")
+            test_passed = all(re.search(r"Test Case[^\n]*" + re.escape(method) + r"[^\n]*passed", native_log)
+                              for method in ios_logic)
         attached = []
         manifest = folder / "manifest.json"
         if args.platform == "ios" and manifest.is_file():
@@ -133,6 +151,6 @@ overall = all(r["test_passed"] and r["frames_complete"] for r in rows)
 root.mkdir(parents=True, exist_ok=True)
 (root / "drawing-receipt.json").write_text(json.dumps({
     "platform": args.platform, "commit": os.environ.get("GITHUB_SHA"),
-    "run": os.environ.get("GITHUB_RUN_ID"), "cases": rows, "passed": overall
+    "run": os.environ.get("GITHUB_RUN_ID"), "logical_opt_in": args.logical, "cases": rows, "passed": overall
 }, indent=2) + "\n")
 raise SystemExit(0 if overall else 1)

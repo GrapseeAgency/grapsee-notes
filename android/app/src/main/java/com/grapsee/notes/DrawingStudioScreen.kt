@@ -17,6 +17,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -94,12 +96,28 @@ private fun studioPalette(dark:Boolean) = if(dark) StudioPalette(true,Color(0xff
         Color(0xffa19465),Color(0xff725927),Color(0xff342f20),Color(0xff675e46),Color(0xff849447),
         Color(0xff4b5a25),Color(0xff586b26),Color(0xffd7d1b7))
 private enum class StudioPanel { Title, Zoom, More, Brushes, Layers, Colour, Guides, Text, Transform, Paper,
-    Effects, Stylus, Frames, Playback, ImportExport, Presets, Settings, Category, SearchFilters, Anchors, Discard, ReplaceDrawing, ConfirmLayerDelete, ConfirmFrameDelete }
+    Effects, Stylus, Frames, Playback, ImportExport, Presets, Settings, Category, SearchFilters, Anchors, Selection, Discard, ReplaceDrawing, ConfirmLayerDelete, ConfirmFrameDelete }
 private enum class StudioFilter(val label:String,val glyph:StudioGlyph,val id:String) {
     All("All Tools",StudioGlyph.Grid,"all-tools"), Recent("Recent",StudioGlyph.Clock,"recent"),
     Favourites("Favourites",StudioGlyph.Star,"favourites"), Custom("Custom",StudioGlyph.Sliders,"custom"),
     Packs("Packs",StudioGlyph.Layers,"packs")
 }
+// The VM-owned DrawingEngine survives Activity recreation. Keep only pending
+// user-picked immutable snapshots alongside that engine, not in a saved-state
+// Bundle; callback loss must never export a different drawing silently.
+private data class StudioImportTarget(val frame:String,val layer:String,val width:Int,val height:Int) {
+    fun matches(doc:DrawingDocument)=frame==doc.activeFrameId&&layer==doc.activeLayerId&&width==doc.width&&height==doc.height
+    companion object { fun of(doc:DrawingDocument)=StudioImportTarget(doc.activeFrameId,doc.activeLayerId,doc.width,doc.height) }
+}
+private class StudioPendingMedia {
+    var export:DrawingDocument?=null
+    var replacement:DrawingDocument?=null
+    var replacementLabel:String="Editable drawing"
+    var importTarget:StudioImportTarget?=null
+}
+private val studioPendingMedia=java.util.WeakHashMap<DrawingEngine,StudioPendingMedia>()
+private fun pendingMediaFor(engine:DrawingEngine):StudioPendingMedia=synchronized(studioPendingMedia){studioPendingMedia.getOrPut(engine){StudioPendingMedia()}}
+
 private data class StudioRail(val label:String,val tag:String,val glyph:StudioGlyph,val tool:String?=null,val panel:StudioPanel?=null)
 private val studioRail=listOf(
     StudioRail("Pencil","pencil",StudioGlyph.Pencil,"pencil.graphite"),
@@ -261,14 +279,15 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
     var library by rememberSaveable(engine.document.id){mutableStateOf(false)}
     var filter by rememberSaveable(engine.document.id){mutableStateOf(StudioFilter.All)}
     var query by rememberSaveable(engine.document.id){mutableStateOf("")}
-    var panel by remember{mutableStateOf<StudioPanel?>(null)}
+    val pendingMedia=remember(engine){pendingMediaFor(engine)}
+    var panel by remember{mutableStateOf<StudioPanel?>(if(pendingMedia.replacement!=null)StudioPanel.ReplaceDrawing else null)}
     var category by remember{mutableStateOf<DrawingCategory?>(null)}
     var focusFamily by rememberSaveable(engine.document.id){mutableStateOf("Essential")}
     var focusMode by rememberSaveable(engine.document.id){mutableStateOf(false)}
     var brushExpanded by rememberSaveable(engine.document.id){mutableStateOf(true)}
     var zoom by rememberSaveable(engine.document.id){mutableFloatStateOf(1f)}
     var saving by remember{mutableStateOf(false)}
-    var workingMedia by remember{mutableStateOf(false)}
+    var workingMedia by remember{mutableStateOf(pendingMedia.export!=null)}
     var message by remember{mutableStateOf<String?>(null)}
     var titleInput by remember{mutableStateOf("")}
     var textInput by remember{mutableStateOf("")}
@@ -278,8 +297,27 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
     var heightInput by remember{mutableStateOf("")}
     var layerDelete by remember{mutableStateOf<String?>(null)}
     var frameDelete by remember{mutableStateOf<String?>(null)}
-    var pendingExport by remember { mutableStateOf<DrawingDocument?>(null) }
-    var pendingImport by remember { mutableStateOf<DrawingDocument?>(null) }
+    var textEditId by remember{mutableStateOf<String?>(null)}
+    var diagramText by remember{mutableStateOf(false)}
+    var textSize by remember{mutableDoubleStateOf(24.0)}
+    var textColour by remember{mutableStateOf(engine.brush.color)}
+    var textX by remember{mutableDoubleStateOf(.28)}
+    var textY by remember{mutableDoubleStateOf(.4)}
+    var dpiInput by remember{mutableStateOf("")}
+    var workspaceInput by remember{mutableStateOf("")}
+    var selectionRefine by remember{mutableDoubleStateOf(4.0)}
+    var effectChoice by remember{mutableStateOf("none")}
+    var effectAmount by remember{mutableDoubleStateOf(1.0)}
+    var transformX by remember{mutableDoubleStateOf(0.0)}
+    var transformY by remember{mutableDoubleStateOf(0.0)}
+    var transformScale by remember{mutableDoubleStateOf(1.0)}
+    var transformRotation by remember{mutableDoubleStateOf(0.0)}
+    var transformShearX by remember{mutableDoubleStateOf(0.0)}
+    var transformShearY by remember{mutableDoubleStateOf(0.0)}
+    var transformFlipX by remember{mutableStateOf(false)}
+    var transformFlipY by remember{mutableStateOf(false)}
+    var bendAmount by remember{mutableDoubleStateOf(0.0)}
+    var bendAxis by remember{mutableStateOf("horizontal")}
     var anchorObjectId by remember { mutableStateOf<String?>(null) }
     var anchorIndex by remember { mutableIntStateOf(0) }
 
@@ -292,9 +330,10 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
     val currentStatus=when { saving->"Saving…";dirty||!everSaved->"Draft";else->"Saved" }
     val activeFrame=document.frames.firstOrNull{it.id==document.activeFrameId}?:document.frames.first()
     fun refresh(){revision++}
-    fun mutate(action:()->Any?):Boolean = try{val result=action();refresh();if(result==false){message=engine.lastError?:"That action is not available for this layer, selection, or document limit.";false}else true}catch(e:Exception){message=e.message?.take(180)?:"That drawing action could not be completed.";false}
+    fun mutate(action:()->Any?):Boolean = try{engine.clearReportedError();val result=action();refresh();if(result==false){message=engine.lastError?:"That action is not available for this layer, selection, or document limit.";false}else true}catch(e:Exception){message=e.message?.take(180)?:"That drawing action could not be completed.";false}
+    fun dismissPanel(){if(panel==StudioPanel.ReplaceDrawing){pendingMedia.replacement=null};panel=null}
     fun requestBack(){when{
-        panel!=null->panel=null
+        panel!=null->dismissPanel()
         library->{library=false;query="";filter=StudioFilter.All}
         focusMode->focusMode=false
         saving||workingMedia->message="Please wait for the current operation."
@@ -314,19 +353,31 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
     }
     BackHandler { requestBack() }
 
-    val importImage=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null&&!workingMedia){
-            workingMedia=true
-            scope.launch{
-                try{
-                    val encoded=withContext(Dispatchers.IO){readDrawingImage(context,uri)}
-                    if(mutate{engine.insertImage(encoded)})message="Image imported"
-                }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                catch(_:OutOfMemoryError){message="This image needs more memory than is available. Choose a smaller image; your drawing is unchanged."}
-                catch(e:Exception){message=e.message?.take(180)?:"Could not read that image."}finally{workingMedia=false}
-            }
+    fun stageReplacement(imported:DrawingDocument,label:String){
+        // The existing note identity is retained. Contents only replace the
+        // live draft after a separate confirmation, never merely after picking.
+        pendingMedia.replacement=imported.copy(id=engine.document.id)
+        pendingMedia.replacementLabel=label
+        panel=StudioPanel.ReplaceDrawing
+    }
+    fun importImageResult(uri:Uri?){
+        val target=pendingMedia.importTarget;pendingMedia.importTarget=null
+        if(uri==null||workingMedia)return
+        if(target==null){message="Image import was interrupted. Choose the image again.";return}
+        workingMedia=true
+        scope.launch {
+            try{
+                val image=withContext(Dispatchers.IO){readDrawingImage(context,uri)}
+                require(target.matches(engine.document)){"The drawing layer or size changed. Choose the image again."}
+                val fit=image.fit(target.width,target.height)
+                if(mutate{engine.insertImage(image.base64,fit.first,fit.second)})message="Image imported with its original proportions"
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:OutOfMemoryError){message="This image needs more memory than is available. Choose a smaller image; your drawing is unchanged."}
+            catch(e:Exception){message=e.message?.take(180)?:"Could not read that image."}
+            finally{workingMedia=false}
         }
     }
+    val importImage=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){importImageResult(it)}
     val importDrawing=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null&&!workingMedia){
             workingMedia=true
@@ -335,10 +386,7 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                     val imported=withContext(Dispatchers.IO){context.contentResolver.openInputStream(uri)?.use{stream->
                         DrawingDocumentCodec.decode(readBoundedDrawingBytes(stream,DrawingDocumentCodec.maximumBytes).toString(Charsets.UTF_8))
                     }?:error("Couldn't read drawing file.")}
-                    // The current note's identity stays with its editor. This is
-                    // an explicit import of content, not an overwrite of another note.
-                    pendingImport=imported.copy(id=engine.document.id)
-                    panel=StudioPanel.ReplaceDrawing
+                    stageReplacement(imported,"Editable drawing")
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(_:OutOfMemoryError){message="This project needs more memory than is available. No drawing was replaced."}
                 catch(e:Exception){message=e.message?.take(180)?:"That drawing file couldn't be imported."}
@@ -347,16 +395,42 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
         }
     }
     fun importSpecial(uri:Uri?,kind:String){
+        val target=pendingMedia.importTarget;pendingMedia.importTarget=null
         if(uri==null||workingMedia)return
+        if(kind!="psd"&&target==null){message="Import was interrupted. Choose the file again.";return}
         workingMedia=true
         scope.launch {
             try{
-                val encoded=withContext(Dispatchers.IO){
-                    val bytes=context.contentResolver.openInputStream(uri)?.use{readBoundedDrawingBytes(it,if(kind=="psd")32*1024*1024 else 2*1024*1024)}?:error("Couldn't open selected file.")
-                    val bitmap=if(kind=="psd")StudioMedia.fromRgba(DrawingPsdCodec.decode(bytes))else StudioMedia.simpleSvg(bytes)
-                    try{encodeDrawingBitmap(bitmap)}finally{bitmap.recycle()}
+                when(kind){
+                    "psd"->{
+                        val imported=withContext(Dispatchers.IO){
+                            val bytes=context.contentResolver.openInputStream(uri)?.use{readBoundedDrawingBytes(it,64*1024*1024)}?:error("Couldn't open selected PSD.")
+                            DrawingLayeredPsdMedia.decode(bytes)
+                        }
+                        stageReplacement(imported,"Layered PSD")
+                    }
+                    "svg"->{
+                        val t=requireNotNull(target)
+                        val objects=withContext(Dispatchers.IO){
+                            val bytes=context.contentResolver.openInputStream(uri)?.use{readBoundedDrawingBytes(it,8*1024*1024)}?:error("Couldn't open selected SVG.")
+                            DrawingEditableSvg.decode(bytes,t.width,t.height)
+                        }
+                        require(t.matches(engine.document)){"The drawing layer or size changed. Choose the SVG again."}
+                        if(mutate{engine.insertObjects(objects)})message="Imported ${objects.size} editable SVG object(s)"
+                    }
+                    "svg-raster"->{
+                        val t=requireNotNull(target)
+                        val image=withContext(Dispatchers.IO){
+                            val bytes=context.contentResolver.openInputStream(uri)?.use{readBoundedDrawingBytes(it,2*1024*1024)}?:error("Couldn't open selected SVG.")
+                            val bitmap=StudioMedia.simpleSvg(bytes)
+                            try{StudioImportedImage(encodeDrawingBitmap(bitmap),bitmap.width,bitmap.height)}finally{bitmap.recycle()}
+                        }
+                        require(t.matches(engine.document)){"The drawing layer or size changed. Choose the SVG again."}
+                        val fit=image.fit(t.width,t.height)
+                        if(mutate{engine.insertImage(image.base64,fit.first,fit.second)})message="Raster SVG imported as an image object"
+                    }
+                    else->error("Unknown import format.")
                 }
-                if(mutate{engine.insertImage(encoded)})message=if(kind=="psd")"Flattened PSD imported"else"SVG artwork imported as editable image"
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(_:OutOfMemoryError){message="This file needs more memory than is available. Choose a smaller source; your drawing is unchanged."}
             catch(e:Exception){message=e.message?.take(180)?:"That file format or feature is not supported."}
@@ -365,10 +439,12 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
     }
     val importPsd=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){importSpecial(it,"psd")}
     val importSvg=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){importSpecial(it,"svg")}
+    val importSvgRaster=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){importSpecial(it,"svg-raster")}
     fun launchSpecial(kind:String){
         if(saving||workingMedia)return
-        try{when(kind){"psd"->importPsd.launch(arrayOf("image/vnd.adobe.photoshop","application/octet-stream"));"svg"->importSvg.launch(arrayOf("image/svg+xml","application/xml","text/xml"))}}
-        catch(_:Exception){message="No suitable file picker is available."}
+        pendingMedia.importTarget=if(kind=="psd")null else StudioImportTarget.of(engine.document)
+        try{when(kind){"psd"->importPsd.launch(arrayOf("image/vnd.adobe.photoshop","application/octet-stream"));"svg"->importSvg.launch(arrayOf("image/svg+xml","application/xml","text/xml"));"svg-raster"->importSvgRaster.launch(arrayOf("image/svg+xml","application/xml","text/xml"))}}
+        catch(_:Exception){pendingMedia.importTarget=null;message="No suitable file picker is available."}
     }
     fun sharePng(){
         if(saving||workingMedia)return
@@ -385,9 +461,10 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
         }
     }
     fun exportResult(uri:Uri?,format:String) {
-        val snapshot=pendingExport?:engine.document
-        pendingExport=null
+        val snapshot=pendingMedia.export
+        pendingMedia.export=null
         if(uri==null){workingMedia=false;return}
+        if(snapshot==null){workingMedia=false;message="Export was interrupted. Choose a destination again.";return}
         workingMedia=true
         scope.launch {
             try {
@@ -396,7 +473,7 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                     check(bytes.isNotEmpty()){ "Export produced no data." }
                     context.contentResolver.openOutputStream(uri,"wt")?.use{it.write(bytes);it.flush()}?:error("Couldn't open the export destination.")
                 }
-                message=when(format){"psd"->"Exported flattened PSD (up to 2048 px)";"gif"->"Exported animated GIF (up to 512 px)";else->"Exported ${format.uppercase()} successfully"}
+                message=when(format){"psd"->"Exported editable layered PSD (active frame)";"svg"->DrawingEditableSvg.description(snapshot);"gif"->"Exported animated GIF (up to 512 px)";else->"Exported ${format.uppercase()} successfully"}
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(_:OutOfMemoryError){message="Not enough memory to export this drawing. No export success was recorded. Try a smaller canvas or fewer frames."}
             catch(e:Exception){message=e.message?.take(180)?:"Couldn't export drawing. No success was recorded."}
@@ -410,15 +487,16 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
     val exportGif=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/gif")){exportResult(it,"gif")}
     fun launchExport(format:String) {
         if(saving||workingMedia)return
-        pendingExport=engine.document
+        pendingMedia.export=engine.document
         val name=engine.document.title.trim().replace(Regex("[^\\p{L}\\p{N}._ -]"),"_").take(80).ifBlank{"Untitled Drawing"}
         workingMedia=true
         try{when(format){"png"->exportPng.launch("$name.png");"svg"->exportSvg.launch("$name.svg");"gdraw"->exportJson.launch("$name.gdraw");"psd"->exportPsd.launch("$name.psd");"gif"->exportGif.launch("$name.gif")}}
-        catch(_:Exception){pendingExport=null;workingMedia=false;message="No document destination is available."}
+        catch(_:Exception){pendingMedia.export=null;workingMedia=false;message="No document destination is available."}
     }
     fun launchImage(){
         if(workingMedia||saving)return
-        runCatching{importImage.launch(arrayOf("image/png","image/jpeg","image/webp","image/bmp","image/gif"))}.onFailure{message="No image picker is available."}
+        pendingMedia.importTarget=StudioImportTarget.of(engine.document)
+        runCatching{importImage.launch(arrayOf("image/png","image/jpeg","image/webp","image/bmp","image/gif"))}.onFailure{pendingMedia.importTarget=null;message="No image picker is available."}
     }
     fun launchDrawing(){
         if(workingMedia||saving)return
@@ -428,65 +506,142 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
         category=DrawingCatalog.find(id)?.let{tool->DrawingCatalog.categories.firstOrNull{it.id==tool.categoryId}}
         panel=if(category!=null)StudioPanel.Category else StudioPanel.Brushes
     }
+    fun initialisePaper(){
+        val d=engine.document;widthInput=d.width.toString();heightInput=d.height.toString();dpiInput=(d.resolutionDpi?:300).toString()
+    }
+    fun initialiseText(id:String){
+        textEditId=null;diagramText=id=="diagram.note";textInput=""
+        textStyle=if(id.startsWith("text.")&&id!="text.insert")id.substringAfter('.')else if(diagramText)"sans" else textStyle
+        textSize=(engine.brush.size*2).coerceIn(24.0,512.0);textX=.28;textY=.4;textColour=engine.brush.color
+    }
+    fun initialiseTransform(){
+        transformX=0.0;transformY=0.0;transformScale=1.0;transformRotation=0.0
+        transformShearX=0.0;transformShearY=0.0;transformFlipX=false;transformFlipY=false;bendAmount=0.0;bendAxis="horizontal"
+    }
+    fun initialiseEffect(choice:String?=null){
+        val layer=engine.document.activeLayer;effectChoice=choice?:layer.effect?:"none";effectAmount=layer.effectAmount?:1.0
+        panel=StudioPanel.Effects
+    }
+    fun applySelectionMask(delete:Boolean,showLayers:Boolean=false){
+        val selection=engine.rasterSelection
+        if(selection==null){
+            val ok=mutate{if(delete)engine.deleteSelection() else engine.maskSelection()}
+            if(ok){panel=if(showLayers)StudioPanel.Layers else null;library=false}
+            return
+        }
+        if(workingMedia||saving)return
+        val snapshot=engine.document;workingMedia=true
+        scope.launch {
+            try{
+                val encoded=withContext(Dispatchers.Default){
+                    DrawingRaster.selectionMaskPng(selection,invert=delete,existingBase64=snapshot.activeLayer.rasterMaskBase64)
+                }
+                require(engine.document==snapshot&&engine.rasterSelection==selection){"The selection or active layer changed. Select again."}
+                val ok=mutate{if(delete)engine.deleteRasterSelection(encoded)else engine.maskSelection(rasterMaskBase64=encoded)}
+                if(ok){message=if(delete)"Selected pixels hidden by an editable layer mask"else"Pixel selection applied as layer mask"
+                    panel=if(showLayers)StudioPanel.Layers else null;library=false}
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:OutOfMemoryError){message="Not enough memory for this selection. Artwork is unchanged."}
+            catch(e:Exception){message=e.message?.take(180)?:"Could not apply the selected region."}
+            finally{workingMedia=false}
+        }
+    }
+    fun liftSelectedPixels(openTransform:Boolean){
+        val selection=engine.rasterSelection?:run{message="Select a connected pixel region first.";return}
+        if(saving||workingMedia)return
+        val snapshot=engine.document;workingMedia=true
+        scope.launch {
+            try{
+                val lifted=withContext(Dispatchers.Default){DrawingRaster.prepareRasterLift(snapshot,selection)}
+                require(engine.document==snapshot&&engine.rasterSelection==selection){"The active selection changed. Select the region again."}
+                if(mutate{engine.liftRasterSelection(lifted.cutBase64,lifted.imageBase64,lifted.topLeft,lifted.bottomRight)}){
+                    message="Selected pixels lifted into an editable movable object"
+                    initialiseTransform();panel=if(openTransform)StudioPanel.Transform else null;library=false
+                }
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:OutOfMemoryError){message="Not enough memory to lift this region. Artwork is unchanged."}
+            catch(e:Exception){message=e.message?.take(180)?:"Could not lift the selected pixels."}
+            finally{workingMedia=false}
+        }
+    }
     fun chooseTool(id:String) {
-        val tool=DrawingCatalog.find(id)
-        if(tool==null){message="This tool is not available.";return}
-        if(tool.kind=="action")mutate{engine.recordToolUse(id)} else mutate{engine.selectTool(id)}
-        // Actions and canvas modes have distinct intentional behavior.
-        when(id){
-            "color.palette","color.gradient","color.harmony"->panel=StudioPanel.Colour
-            "select.all"->{mutate{engine.selectAll()};panel=null;library=false}
-            "select.mask"->{mutate{engine.maskSelection()};panel=StudioPanel.Layers}
-            "select.unmask"->{mutate{engine.clearLayerMask()};panel=StudioPanel.Layers}
-            "select.clear"->{mutate{engine.clearSelection()};panel=null}
-            "select.delete"->{mutate{engine.deleteSelection()};panel=null;library=false}
-            "layer.manage","layer.group"->panel=StudioPanel.Layers
-            "layer.add"->{mutate{engine.addLayer()};panel=StudioPanel.Layers}
-            "layer.duplicate"->{mutate{engine.duplicateLayer()};panel=StudioPanel.Layers}
-            "layer.delete"->{layerDelete=document.activeLayerId;panel=StudioPanel.ConfirmLayerDelete}
-            "transform.scale","transform.rotate","transform.flip","transform.warp"->panel=StudioPanel.Transform
-            "path.anchor"->{anchorObjectId=engine.document.activeLayer.objects.firstOrNull{it.id in engine.selection&&it.kind=="path"}?.id?:engine.document.activeLayer.objects.firstOrNull{it.kind=="path"}?.id;anchorIndex=0;panel=StudioPanel.Anchors}
-            "transform.align"->{mutate{engine.alignSelection()};panel=StudioPanel.Transform}
-            "guide.grid","guide.ruler","guide.perspective","guide.isometric","guide.none"->{
-                mutate{engine.setGuide(document.guide.copy(kind=id.substringAfter('.')))};panel=null;library=false
+        val tool=DrawingCatalog.find(id)?:run{message="This tool is not available.";return}
+        val route=DrawingUiRouting.route(tool)?:run{message="No native action is registered for ${tool.name}.";return}
+        val usePointer=route==DrawingUiRoute.Canvas||id=="color.gradient"
+        if(!mutate{if(usePointer)engine.selectTool(id)else engine.recordToolUse(id)})return
+        when(route){
+            DrawingUiRoute.Canvas->{panel=null;library=false;focusFamily=tool.family}
+            DrawingUiRoute.Colour->panel=StudioPanel.Colour
+            DrawingUiRoute.Selection->when(id){
+                "select.all"->{mutate{engine.selectAll()};panel=null;library=false}
+                "select.clear"->{mutate{engine.clearSelection()};panel=null;library=false}
+                "select.delete"->applySelectionMask(delete=true)
+                "select.mask"->applySelectionMask(delete=false,showLayers=true)
+                "select.unmask"->{if(mutate{engine.clearLayerMask()}){panel=StudioPanel.Layers;library=false}}
+                "select.refine"->{selectionRefine=4.0;panel=StudioPanel.Selection}
+                else->error("Invalid selection command")
             }
-            "paper.size"->{widthInput=document.width.toString();heightInput=document.height.toString();panel=StudioPanel.Paper}
-            "paper.background"->{widthInput=document.width.toString();heightInput=document.height.toString();panel=StudioPanel.Paper}
-            "paper.texture"->{mutate{engine.setPaperTexture(!document.paperTexture)};widthInput=document.width.toString();heightInput=document.height.toString();panel=StudioPanel.Paper}
-            "text.insert","text.serif","text.sans","text.bold","text.italic","text.curve","diagram.note"->{
-                textStyle=if(id.startsWith("text.")&&id!="text.insert")id.substringAfter('.')else textStyle
-                panel=StudioPanel.Text
+            DrawingUiRoute.Layers->when(id){
+                "layer.manage","layer.group"->panel=StudioPanel.Layers
+                "layer.add"->{mutate{engine.addLayer()};panel=StudioPanel.Layers}
+                "layer.duplicate"->{mutate{engine.duplicateLayer()};panel=StudioPanel.Layers}
+                "layer.delete"->{val d=engine.document
+                    if(d.activeFrame.layers.size<2||d.activeLayer.locked)message="Keep at least one layer and unlock it before deleting."
+                    else{layerDelete=d.activeLayerId;panel=StudioPanel.ConfirmLayerDelete}}
+                else->error("Invalid layer command")
             }
-            "effect.grayscale","effect.sepia","effect.brightness","effect.reset"->{mutate{engine.applyEffect(if(id=="effect.reset")"none"else id.substringAfter('.'))};panel=null;library=false}
-            "stylus.pressure"->{mutate{engine.setBrush(pressure=!brush.pressure)};panel=StudioPanel.Stylus}
-            "stylus.tilt"->{mutate{engine.setBrush(tilt=!brush.tilt)};panel=StudioPanel.Stylus}
-            "frame.manage"->panel=StudioPanel.Frames
-            "frame.add"->{mutate{engine.addFrame()};panel=StudioPanel.Frames}
-            "frame.duplicate"->{mutate{engine.duplicateFrame()};panel=StudioPanel.Frames}
-            "frame.onion"->{mutate{engine.setOnionSkin(!engine.document.onionSkin)};panel=StudioPanel.Frames}
-            "frame.play"->panel=StudioPanel.Playback
-            "import.image"->{panel=null;library=false;launchImage()}
-            "import.psd"->{panel=null;library=false;launchSpecial("psd")}
-            "import.svg"->{panel=null;library=false;launchSpecial("svg")}
-            "import.project"->{panel=null;library=false;launchDrawing()}
-            "export.png"->{panel=null;launchExport("png")}
-            "export.svg"->{panel=null;launchExport("svg")}
-            "export.psd"->{panel=null;launchExport("psd")}
-            "export.project"->{panel=null;launchExport("gdraw")}
-            "export.gif"->{panel=null;launchExport("gif")}
-            "share.png"->{panel=null;sharePng()}
-            "preset.save","preset.manage"->panel=StudioPanel.Presets
-            else->{
-                if(tool.kind=="action"){message="Choose a setting for ${tool.name}.";panel=StudioPanel.Settings}
-                else{panel=null;library=false;focusFamily=tool.family}
+            DrawingUiRoute.Transform->{
+                if(id=="transform.align")mutate{engine.alignSelection()}
+                initialiseTransform();panel=StudioPanel.Transform
             }
+            DrawingUiRoute.Anchors->{
+                anchorObjectId=engine.document.activeLayer.objects.firstOrNull{it.id in engine.selection&&it.kind=="path"}?.id
+                    ?:engine.document.activeLayer.objects.firstOrNull{it.kind=="path"}?.id
+                anchorIndex=0;panel=StudioPanel.Anchors
+            }
+            DrawingUiRoute.Guides->{
+                if(mutate{engine.setGuide(engine.document.guide.copy(kind=id.substringAfter('.')))}){panel=null;library=false}
+            }
+            DrawingUiRoute.Paper->{initialisePaper();panel=StudioPanel.Paper}
+            DrawingUiRoute.Text->{initialiseText(id);panel=StudioPanel.Text}
+            DrawingUiRoute.Effects->when(id){
+                "layer.effect"->initialiseEffect()
+                "effect.contrast","effect.autoTone","effect.learned-denoise"->initialiseEffect(id.substringAfter('.'))
+                "effect.grayscale","effect.sepia","effect.brightness"->initialiseEffect(id.substringAfter('.'))
+                "effect.reset"->initialiseEffect("none")
+                else->error("Invalid effect command")
+            }
+            DrawingUiRoute.Stylus->{
+                if(id=="stylus.pressure")mutate{engine.setBrush(pressure=!engine.brush.pressure)}
+                if(id=="stylus.tilt")mutate{engine.setBrush(tilt=!engine.brush.tilt)}
+                panel=StudioPanel.Stylus
+            }
+            DrawingUiRoute.Frames->{
+                when(id){
+                    "frame.add"->mutate{engine.addFrame()}
+                    "frame.duplicate"->mutate{engine.duplicateFrame()}
+                    "frame.onion"->mutate{engine.setOnionSkin(!engine.document.onionSkin)}
+                };panel=StudioPanel.Frames
+            }
+            DrawingUiRoute.Playback->panel=StudioPanel.Playback
+            DrawingUiRoute.Import->{
+                panel=null;library=false
+                when(id){"import.image"->launchImage();"import.psd"->launchSpecial("psd");"import.svg"->launchSpecial("svg");"import.project"->launchDrawing()}
+            }
+            DrawingUiRoute.Export->{
+                panel=null
+                if(id=="share.png")sharePng()else launchExport(if(id=="export.project")"gdraw"else id.substringAfter('.'))
+            }
+            DrawingUiRoute.Presets->panel=StudioPanel.Presets
         }
     }
     fun chooseRail(rail:StudioRail){
-        rail.tool?.let{mutate{engine.selectTool(it)}}
+        if(rail.tool!=null&&!mutate{engine.selectTool(rail.tool)})return
         when(rail.panel){
             StudioPanel.Category->openCategoryFor(rail.tool.orEmpty())
-            StudioPanel.ImportExport->{launchImage()}
+            StudioPanel.ImportExport->panel=StudioPanel.ImportExport
+            StudioPanel.Text->{initialiseText("text.insert");panel=StudioPanel.Text}
+            StudioPanel.Transform->{initialiseTransform();panel=StudioPanel.Transform}
             null->{panel=null;rail.tool?.let{DrawingCatalog.find(it)?.family?.let{family->focusFamily=family}}}
             else->panel=rail.panel
         }
@@ -501,7 +656,8 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                 onCanvas={library=false;panel=null},onTool={chooseTool(it)},
                 onCategory={category=it;panel=StudioPanel.Category},
                 onFavorite={mutate{engine.toggleFavorite(it)}},onOpenPanel={panel=it},
-                onApplyPreset={id->mutate{engine.applyPreset(id)};library=false;panel=null},
+                onApplyPreset={id->if(mutate{engine.applyPreset(id)}){focusFamily=DrawingCatalog.find(engine.toolId)?.family?:"Essential";library=false;panel=null}},
+                onApplyWorkspace={id->if(mutate{engine.applyWorkspacePreset(id)}){focusFamily=DrawingCatalog.find(engine.toolId)?.family?:"Essential";library=false;panel=null;message="Workspace restored"}},
                 onPack={focusFamily=it;panel=StudioPanel.Brushes},onFullscreen={library=false;focusMode=true})
         }else{
             ReferenceStudioCanvas(p,engine,document,brush,revision,zoom,currentStatus,saving,focusMode,brushExpanded,focusFamily,
@@ -534,9 +690,9 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                 StudioPanel.Paper->"Canvas & Paper";StudioPanel.Effects->"Image Effects";StudioPanel.Stylus->"Stylus & Gestures"
                 StudioPanel.Frames->"Animation timeline";StudioPanel.Playback->"Animation preview";StudioPanel.ImportExport->"Import & Export"
                 StudioPanel.Presets->"Custom Presets";StudioPanel.Settings->"Studio settings";StudioPanel.Category->category?.name?:"Tools"
-                StudioPanel.SearchFilters->"Tool search filters";StudioPanel.Anchors->"Edit vector anchors";StudioPanel.Discard->"Unsaved drawing";StudioPanel.ReplaceDrawing->"Replace current drawing?";StudioPanel.ConfirmLayerDelete->"Delete layer?";StudioPanel.ConfirmFrameDelete->"Delete frame?"
+                StudioPanel.SearchFilters->"Tool search filters";StudioPanel.Anchors->"Edit vector anchors";StudioPanel.Selection->"Refine selection";StudioPanel.Discard->"Unsaved drawing";StudioPanel.ReplaceDrawing->"Replace current drawing?";StudioPanel.ConfirmLayerDelete->"Delete layer?";StudioPanel.ConfirmFrameDelete->"Delete frame?"
             }
-            StudioDialog(p,heading,{panel=null},"drawing-panel-${studioSlug(heading)}") {
+            StudioDialog(p,heading,{dismissPanel()},"drawing-panel-${studioSlug(heading)}") {
                 when(open){
                     StudioPanel.Title->{
                         StudioField(p,titleInput,{titleInput=it},"Drawing title","drawing-title-input")
@@ -551,7 +707,7 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                     StudioPanel.More->{
                         StudioActionList(p,listOf(
                             StudioAction("Complete Tools Library",StudioGlyph.Grid,"drawing-open-tools"){openTools()},
-                            StudioAction("Canvas & Paper",StudioGlyph.Paper,"drawing-open-paper"){widthInput=document.width.toString();heightInput=document.height.toString();panel=StudioPanel.Paper},
+                            StudioAction("Canvas & Paper",StudioGlyph.Paper,"drawing-open-paper"){initialisePaper();panel=StudioPanel.Paper},
                             StudioAction("Animation timeline",StudioGlyph.Animation,"drawing-open-animation"){panel=StudioPanel.Frames},
                             StudioAction("Import & Export",StudioGlyph.Export,"drawing-export"){panel=StudioPanel.ImportExport},
                             StudioAction("Custom Presets",StudioGlyph.Sliders,"drawing-open-presets"){panel=StudioPanel.Presets},
@@ -564,11 +720,29 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                         }
                         val tools=DrawingCatalog.brushTools(focusFamily)
                         tools.forEach{tool->StudioToolRow(p,tool,engine.toolId==tool.id,tool.id in document.favorites,{chooseTool(tool.id)},{mutate{engine.toggleFavorite(tool.id)}})}
+                        StudioText("Brush response",p,14,strong=true)
+                        StudioSlider(p,"Brush size",brush.size,.5..512.0,{mutate{engine.setBrush(size=it)}},Modifier.fillMaxWidth(),"drawing-advanced-brush-size",format={if(it<1)String.format(java.util.Locale.ROOT,"%.1f px",it)else"${it.roundToInt()} px"})
+                        StudioSlider(p,"Opacity",brush.opacity,0.0..1.0,{mutate{engine.setBrush(opacity=it)}},Modifier.fillMaxWidth(),"drawing-advanced-brush-opacity")
+                        StudioSlider(p,"Smoothing",brush.smoothing,0.0..1.0,{mutate{engine.setBrush(smoothing=it)}},Modifier.fillMaxWidth(),"drawing-advanced-brush-smoothing")
                         StudioPill(p,"Save current brush as preset",{panel=StudioPanel.Presets},Modifier.fillMaxWidth(),glyph=StudioGlyph.Plus)
                     }
                     StudioPanel.Category->{
                         category?.let{cat->StudioText(cat.description,p,13,muted=true,maxLines=4)
-                            val detail=when(cat.id){"import-export"->"Raster images, RGB/RGBA PSD composites and basic local SVG shapes/paths can be imported. PSD layers are flattened; unsupported PSD/SVG features and external resources are rejected. Export PNG, flattened PSD up to 2048 px, animated GIF up to 512 px, rendered SVG or editable Grapsee project.";"selection"->"Rectangle, lasso and matching-colour object selection; mask the layer with selected geometry and clear a layer mask.";"transform"->"Move, scale, rotate, flip, align and shear exposed editable objects.";"layers"->"Editable layers, groups, masks, visibility, locks, blend modes and opacity.";"effects"->"Local image and object effects; AI enhancement is not included.";"vector"->"Editable pen, polyline and curve paths with individual anchor editing.";"text"->"Editable serif, sans, bold, italic and curved text.";"colour"->"Palette, RGB controls, complementary and triadic colour choices, two-colour gradients and real colour pick.";"presets"->"Save and reuse real brush presets in this drawing." ;else->null}
+                            val detail=when(cat.id){
+                                "import-export"->"Editable SVG paths/text and layered RGB8 PSD, image import, exact PNG, hybrid SVG, layered PSD, GIF and lossless Grapsee project. Unsupported SVG/PSD constructs are rejected; raster SVG is an explicit separate choice."
+                                "selection"->"Object rectangle/lasso and connected-pixel Magic Wand. Refine a region, mask it or hide selected pixels reversibly."
+                                "transform"->"Exact move, scale, rotation, flip, alignment and controlled two-axis shear."
+                                "layers"->"Editable layers, groups, vector/raster masks, visibility, locks, blend modes, opacity and reversible layer effects."
+                                "effects"->"Adjust actual layer filters and intensity, Smart Auto Tone, and a locally trained illustration denoiser. All processing stays on device; no generative AI service."
+                                "vector"->"Editable pen, polyline, curve and imported SVG paths with individual anchor editing."
+                                "diagrams"->"Draw free editable connector arrows, flowchart boxes, mind-map nodes and actual text notes. Connectors do not automatically follow moved nodes."
+                                "text"->"Editable serif, sans, monospace, bold, italic, curved text and diagram notes. Set size and position, edit existing text."
+                                "colour"->"Palette, saved personal swatches, manual RGB, colour harmony, actual eyedropper and two editable gradient colours."
+                                "presets"->"Save real brush settings and complete tool workspace preferences in this drawing."
+                                "stylus"->"Real pressure/tilt when supplied by a stylus, finger drawing, pinch/pan and optional two-finger tap Undo."
+                                "canvas"->"Actual pixel dimensions, print DPI metadata, transparent or coloured paper and texture."
+                                else->null
+                            }
                             if(detail!=null)StudioText(detail,p,12,muted=true,maxLines=5)
                         }
                         DrawingCatalog.tools.filter{it.categoryId==category?.id}.forEach{tool->
@@ -590,12 +764,16 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                                 if(chosen){
                                     var name by remember(layer.id){mutableStateOf(layer.name)}
                                     StudioField(p,name,{name=it},"Layer name","drawing-layer-name")
-                                    StudioPill(p,"Rename layer",{if(name.isNotBlank())mutate{engine.setLayer(layer.id,name=name.trim())}},small=true)
+                                    StudioPill(p,"Rename layer",{if(name.isNotBlank())mutate{engine.setLayer(layer.id,name=name.trim())}},small=true,tag="drawing-layer-rename",enabled=name.isNotBlank())
                                     var groupName by remember(layer.id){mutableStateOf(layer.group)}
                                     StudioField(p,groupName,{groupName=it},"Layer group","drawing-layer-group")
-                                    StudioPill(p,if(groupName.isBlank())"Ungroup layer" else "Apply layer group",{mutate{engine.setLayerGroup(layer.id,groupName.trim())}},small=true)
+                                    StudioPill(p,if(groupName.isBlank())"Ungroup layer" else "Apply layer group",{mutate{engine.setLayerGroup(layer.id,groupName.trim())}},small=true,tag="drawing-layer-group-apply")
                                     if(layer.group.isNotBlank())StudioButtonRow(p,listOf("Hide group" to {mutate{engine.setGroupVisibility(layer.group,false)}},"Show group" to {mutate{engine.setGroupVisibility(layer.group,true)}}))
-                                    StudioButtonRow(p,listOf("Mask selection" to {mutate{engine.maskSelection()}},"Clear mask" to {mutate{engine.clearLayerMask()}}))
+                                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                        StudioPill(p,"Mask selection",{applySelectionMask(delete=false,showLayers=true)},Modifier.weight(1f),small=true,tag="drawing-layer-mask")
+                                        StudioPill(p,"Clear mask",{mutate{engine.clearLayerMask()}},Modifier.weight(1f),small=true,tag="drawing-layer-mask-clear")
+                                    }
+                                    StudioPill(p,"Layer effects: ${layer.effect?:"none"}",{initialiseEffect()},Modifier.fillMaxWidth(),glyph=StudioGlyph.Effects,tag="drawing-layer-effects")
                                     StudioSlider(p,"Layer opacity",layer.opacity,0.0..1.0,{mutate{engine.setLayer(layer.id,opacity=it)}},Modifier.fillMaxWidth(),"drawing-layer-opacity")
                                     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
                                         listOf("normal","multiply","screen","overlay","darken","lighten").forEach{mode->
@@ -612,128 +790,291 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                     StudioPanel.Colour->{
                         StudioColourEditor(p,brush.color,{hex->mutate{engine.setBrush(color=hex)}},tagPrefix="drawing-colour")
                         StudioPill(p,"Pick from canvas",{panel=null;library=false;chooseTool("color.pick")},Modifier.fillMaxWidth(),glyph=StudioGlyph.Dropper,tag="drawing-eyedropper")
-                        StudioText("Colour harmony",p,14,strong=true)
-                        StudioHarmony(p,brush.color,{hex->mutate{engine.setBrush(color=hex)}})
-                        StudioText("Gradient second colour: ${document.secondaryColor}",p,14,strong=true)
-                        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                            listOf("#FFFFFF","#17241B","#E7C781","#D77566","#73A6B9","#A38DD0").forEach{hex->
-                                Box(Modifier.size(34.dp).clip(CircleShape).background(studioHex(hex)).border(.8.dp,p.gold,CircleShape)
-                                    .semantics{contentDescription="Gradient colour $hex"}.clickable(role=Role.Button){mutate{engine.setSecondaryColor(hex)}})
+                        StudioText("Saved swatches",p,14,strong=true)
+                        StudioPill(p,"Save current colour ${brush.color}",{if(mutate{engine.addSwatch(engine.brush.color)})message="Colour saved to swatches"},Modifier.fillMaxWidth(),glyph=StudioGlyph.Plus,tag="drawing-swatch-add")
+                        if(document.swatches.orEmpty().isEmpty())StudioText("Save your own colours to reuse them in this drawing.",p,12,muted=true,maxLines=3)
+                        document.swatches.orEmpty().chunked(4).forEach{row->
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                                row.forEach{hex->
+                                    val slug=hex.removePrefix("#").lowercase()
+                                    Column(Modifier.weight(1f).studioSurface(p,RoundedCornerShape(10.dp)).padding(4.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                                        Box(Modifier.size(35.dp).clip(CircleShape).background(studioHex(hex)).border(1.dp,p.gold,CircleShape)
+                                            .testTag("drawing-swatch-$slug").semantics{contentDescription="Use saved colour $hex"}
+                                            .clickable(role=Role.Button){mutate{engine.setBrush(color=hex)}})
+                                        StudioText(hex,p,11,center=true)
+                                        StudioIconButton(p,StudioGlyph.Trash,"Remove saved colour $hex","drawing-swatch-remove-$slug",{mutate{engine.removeSwatch(hex)}},size=26.dp)
+                                    }
+                                }
+                                repeat(4-row.size){Spacer(Modifier.weight(1f))}
                             }
                         }
-                        StudioPill(p,"Use gradient",{mutate{engine.selectTool("color.gradient")};panel=null;library=false},Modifier.fillMaxWidth(),glyph=StudioGlyph.Fill,tag="drawing-gradient")
+                        StudioText("Colour harmony",p,14,strong=true)
+                        StudioHarmony(p,brush.color,{hex->mutate{engine.setBrush(color=hex)}})
+                        StudioText("Gradient second colour",p,14,strong=true)
+                        // Preserve the original gradient-only quick colours
+                        // alongside the new precise RGB editor. White already
+                        // exists in the full palette below.
+                        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            listOf("#17241B","#E7C781","#D77566","#73A6B9","#A38DD0").forEach{hex->
+                                val selected=document.secondaryColor.equals(hex,true)
+                                Box(Modifier.size(36.dp).clip(CircleShape).background(studioHex(hex)).border(if(selected)2.dp else .8.dp,p.gold,CircleShape)
+                                    .testTag("drawing-gradient-secondary-${hex.removePrefix("#").lowercase()}")
+                                    .semantics{contentDescription="Gradient colour $hex";this.selected=selected}
+                                    .clickable(role=Role.Button){mutate{engine.setSecondaryColor(hex)}})
+                            }
+                        }
+                        StudioColourEditor(p,document.secondaryColor,{hex->mutate{engine.setSecondaryColor(hex)}},tagPrefix="drawing-gradient-secondary")
+                        Row(Modifier.fillMaxWidth().height(38.dp).clip(RoundedCornerShape(12.dp))
+                            .background(Brush.horizontalGradient(listOf(studioHex(brush.color),studioHex(document.secondaryColor))))
+                            .border(.7.dp,p.gold,RoundedCornerShape(12.dp)).testTag("drawing-gradient-preview")){}
+                        StudioPill(p,"Use gradient",{if(mutate{engine.selectTool("color.gradient")}){panel=null;library=false}},Modifier.fillMaxWidth(),glyph=StudioGlyph.Fill,tag="drawing-gradient")
                     }
                     StudioPanel.Guides->{
                         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
                             listOf("none","grid","ruler","perspective","isometric").forEach{kind->
-                                StudioPill(p,kind.replaceFirstChar{it.uppercase()},{mutate{engine.setGuide(document.guide.copy(kind=kind))}},chosen=document.guide.kind==kind,small=true)
+                                StudioPill(p,kind.replaceFirstChar{it.uppercase()},{mutate{engine.setGuide(document.guide.copy(kind=kind))}},chosen=document.guide.kind==kind,small=true,tag="drawing-guide-kind-$kind")
                             }
                         }
-                        StudioSlider(p,"Guide spacing",document.guide.spacing,.02..0.25,{mutate{engine.setGuide(document.guide.copy(spacing=it))}},Modifier.fillMaxWidth(),"drawing-guide-spacing")
-                        StudioPill(p,if(document.guide.snap)"Snap to guide: On"else"Snap to guide: Off",{mutate{engine.setGuide(document.guide.copy(snap=!document.guide.snap))}},Modifier.fillMaxWidth(),document.guide.snap,StudioGlyph.Guides,"drawing-snap")
+                        if(document.guide.kind in setOf("grid","ruler","isometric"))StudioSlider(p,"Guide spacing",document.guide.spacing,.01..0.5,{mutate{engine.setGuide(engine.document.guide.copy(spacing=it))}},Modifier.fillMaxWidth(),"drawing-guide-spacing")
+                        else StudioText(if(document.guide.kind=="perspective")"One-point perspective uses a fixed twelve-ray guide."else"Select a guide to adjust spacing or snapping.",p,12,muted=true,maxLines=3)
+                        StudioPill(p,if(document.guide.snap)"Snap to guide: On"else"Snap to guide: Off",{mutate{engine.setGuide(document.guide.copy(snap=!document.guide.snap))}},Modifier.fillMaxWidth(),document.guide.snap,StudioGlyph.Guides,"drawing-snap",enabled=document.guide.kind!="none")
                     }
                     StudioPanel.Text->{
-                        StudioField(p,textInput,{textInput=it},"Write text","drawing-text-input",single=false)
-                        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                            listOf("serif","sans","bold","italic","curve").forEach{style->StudioPill(p,style.replaceFirstChar{it.uppercase()},{textStyle=style},chosen=textStyle==style,small=true)}
+                        val existing=engine.document.activeLayer.objects.filter{it.kind=="text"}
+                        if(existing.isNotEmpty()){
+                            StudioText("Existing text on this layer",p,14,strong=true)
+                            existing.forEachIndexed{index,obj->
+                                StudioActionRow(p,"${index+1}. ${obj.text.take(55)}",StudioGlyph.Text,"drawing-text-edit-${obj.id}",{
+                                    textEditId=obj.id;diagramText=obj.shape=="diagram-note";textInput=obj.text;textStyle=obj.fontStyle
+                                    textSize=obj.size;textX=obj.points.first().x;textY=obj.points.first().y;textColour=obj.color
+                                },subtitle="Edit its actual content, style, size and position")
+                            }
+                            StudioPill(p,"New text object",{initialiseText(if(diagramText)"diagram.note"else"text.insert")},Modifier.fillMaxWidth(),glyph=StudioGlyph.Plus,tag="drawing-text-new")
                         }
-                        StudioPill(p,"Insert text",{if(textInput.isNotBlank()&&mutate{engine.insertText(textInput,fontStyle=textStyle)}){textInput="";panel=null;library=false}},Modifier.fillMaxWidth(),true,StudioGlyph.Text,"drawing-text-apply",enabled=textInput.isNotBlank())
+                        if(textEditId==null)StudioButtonRow(p,listOf("Plain text" to {diagramText=false},"Diagram note" to {diagramText=true;textStyle="sans"}))
+                        StudioText(if(diagramText)"Diagram note"else if(textEditId!=null)"Edit text"else"Insert text",p,15,strong=true)
+                        StudioField(p,textInput,{textInput=it.take(10000)},"Write text","drawing-text-input",single=false)
+                        if(!diagramText||textEditId!=null)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                            listOf("serif","sans","mono","bold","italic","curve").forEach{style->
+                                StudioPill(p,if(style=="mono")"Monospace"else style.replaceFirstChar{it.uppercase()},{textStyle=style},chosen=textStyle==style,small=true,tag="drawing-text-style-$style")
+                            }
+                        }
+                        StudioSlider(p,"Text size",textSize,8.0..512.0,{textSize=it},Modifier.fillMaxWidth(),"drawing-text-size",format={"${it.roundToInt()} px"})
+                        StudioSlider(p,"Position X",textX,0.0..1.0,{textX=it},Modifier.fillMaxWidth(),"drawing-text-x",format={"${(it*document.width).roundToInt()} px"})
+                        StudioSlider(p,"Position Y",textY,0.0..1.0,{textY=it},Modifier.fillMaxWidth(),"drawing-text-y",format={"${(it*document.height).roundToInt()} px"})
+                        StudioText("Text / note colour",p,14,strong=true)
+                        StudioColourEditor(p,textColour,{textColour=it},"drawing-text-colour")
+                        if(diagramText&&textEditId==null){
+                            StudioText("Diagram note background",p,14,strong=true)
+                            StudioColourEditor(p,document.secondaryColor,{mutate{engine.setSecondaryColor(it)}},"drawing-diagram-note-paper")
+                        }
+                        val editId=textEditId
+                        StudioPill(p,if(editId!=null)"Update text"else if(diagramText)"Insert diagram note"else"Insert text",{
+                            val at=DrawingPoint(textX,textY)
+                            val ok=mutate{when{
+                                editId!=null->engine.updateText(editId,textInput,textStyle,textSize,at,textColour)
+                                diagramText->engine.insertDiagramNote(textInput,at,textSize,textColour)
+                                else->engine.insertText(textInput,at,textStyle,textSize,textColour)
+                            }}
+                            if(ok){textInput="";textEditId=null;panel=null;library=false;message=if(editId!=null)"Text updated"else"Editable text inserted"}
+                        },Modifier.fillMaxWidth(),true,StudioGlyph.Text,if(editId!=null)"drawing-text-update"else"drawing-text-apply",enabled=textInput.isNotBlank())
                     }
                     StudioPanel.Transform->{
-                        StudioText(if(engine.selection.isEmpty())"Select objects on the canvas first. Use the move tool to drag the selection."else"${engine.selection.size} selected object(s)",p,13,muted=true,maxLines=4)
-                        StudioPill(p,"Select objects",{chooseTool("select.rect")},Modifier.fillMaxWidth(),glyph=StudioGlyph.Select)
-                        StudioPill(p,"Select all objects",{mutate{engine.selectAll()}},Modifier.fillMaxWidth(),glyph=StudioGlyph.Select)
-                        StudioPill(p,"Align selection to centre",{mutate{engine.alignSelection()}},Modifier.fillMaxWidth(),glyph=StudioGlyph.Transform,enabled=engine.selection.isNotEmpty())
-                        StudioButtonRow(p,listOf("Move left" to {mutate{engine.transformSelection(dx=-.025)}},
-                            "Move right" to {mutate{engine.transformSelection(dx=.025)}}))
-                        StudioButtonRow(p,listOf("Move up" to {mutate{engine.transformSelection(dy=-.025)}},
-                            "Move down" to {mutate{engine.transformSelection(dy=.025)}}))
-                        StudioButtonRow(p,listOf("Scale −" to {mutate{engine.transformSelection(scale=.9)}},
-                            "Scale +" to {mutate{engine.transformSelection(scale=1.1)}}))
-                        StudioButtonRow(p,listOf("Rotate −15°" to {mutate{engine.transformSelection(rotation=-15.0)}},
-                            "Rotate +15°" to {mutate{engine.transformSelection(rotation=15.0)}}))
-                        StudioButtonRow(p,listOf("Flip horizontal" to {mutate{engine.transformSelection(flipX=true)}},
-                            "Flip vertical" to {mutate{engine.transformSelection(flipY=true)}}))
-                        StudioButtonRow(p,listOf("Warp left" to {mutate{engine.warpSelection(horizontal=-.15)}},"Warp right" to {mutate{engine.warpSelection(horizontal=.15)}}))
-                        StudioButtonRow(p,listOf("Warp up" to {mutate{engine.warpSelection(horizontal=0.0,vertical=-.15)}},"Warp down" to {mutate{engine.warpSelection(horizontal=0.0,vertical=.15)}}))
-                        StudioPill(p,"Move selection on canvas",{mutate{engine.selectTool("transform.move")};panel=null;library=false},Modifier.fillMaxWidth(),glyph=StudioGlyph.Transform)
-                        StudioPill(p,"Delete selected objects",{mutate{engine.deleteSelection()};panel=null},Modifier.fillMaxWidth(),glyph=StudioGlyph.Trash,enabled=engine.selection.isNotEmpty())
+                        val hasSelection=engine.selection.isNotEmpty()
+                        StudioText(if(!hasSelection)"Select editable objects first, or lift a selected connected pixel region into a movable object."else"${engine.selection.size} selected object(s)",p,13,muted=true,maxLines=4)
+                        if(engine.rasterSelection!=null)StudioPill(p,"Lift selected pixels to transform",{liftSelectedPixels(true)},Modifier.fillMaxWidth(),glyph=StudioGlyph.Transform,tag="drawing-transform-lift",enabled=!workingMedia)
+                        StudioPill(p,"Select objects",{chooseTool("select.rect")},Modifier.fillMaxWidth(),glyph=StudioGlyph.Select,tag="drawing-transform-select")
+                        StudioPill(p,"Select all objects",{mutate{engine.selectAll()}},Modifier.fillMaxWidth(),glyph=StudioGlyph.Select,tag="drawing-transform-select-all")
+                        StudioPill(p,"Align selection to centre",{mutate{engine.alignSelection()}},Modifier.fillMaxWidth(),glyph=StudioGlyph.Transform,enabled=hasSelection,tag="drawing-transform-align")
+                        StudioSlider(p,"Move X",transformX,-.5..0.5,{transformX=it},Modifier.fillMaxWidth(),"drawing-transform-move-x",format={"${(it*document.width).roundToInt()} px"})
+                        StudioSlider(p,"Move Y",transformY,-.5..0.5,{transformY=it},Modifier.fillMaxWidth(),"drawing-transform-move-y",format={"${(it*document.height).roundToInt()} px"})
+                        StudioSlider(p,"Scale",transformScale,.1..4.0,{transformScale=it},Modifier.fillMaxWidth(),"drawing-transform-scale",format={"${(it*100).roundToInt()}%"})
+                        StudioSlider(p,"Rotation",transformRotation,-180.0..180.0,{transformRotation=it},Modifier.fillMaxWidth(),"drawing-transform-rotation",format={"${it.roundToInt()}°"})
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            StudioPill(p,"Flip horizontal",{transformFlipX=!transformFlipX},Modifier.weight(1f),transformFlipX,StudioGlyph.Flip,"drawing-transform-flip-x",small=true)
+                            StudioPill(p,"Flip vertical",{transformFlipY=!transformFlipY},Modifier.weight(1f),transformFlipY,StudioGlyph.Flip,"drawing-transform-flip-y",small=true)
+                        }
+                        StudioPill(p,"Apply transform",{
+                            if(mutate{engine.transformSelection(dx=transformX,dy=transformY,scale=transformScale,rotation=transformRotation,flipX=transformFlipX,flipY=transformFlipY)}){
+                                initialiseTransform();message="Transform applied"
+                            }
+                        },Modifier.fillMaxWidth(),true,StudioGlyph.Transform,"drawing-transform-apply",enabled=hasSelection)
+                        StudioPill(p,"Reset input values",{initialiseTransform()},Modifier.fillMaxWidth(),tag="drawing-transform-reset")
+                        StudioText("Warp / shear",p,14,strong=true)
+                        StudioSlider(p,"Horizontal shear",transformShearX,-.6..0.6,{transformShearX=it},Modifier.fillMaxWidth(),"drawing-transform-shear-x")
+                        StudioSlider(p,"Vertical shear",transformShearY,-.6..0.6,{transformShearY=it},Modifier.fillMaxWidth(),"drawing-transform-shear-y")
+                        StudioPill(p,"Apply warp",{if(mutate{engine.warpSelection(transformShearX,transformShearY)}){transformShearX=0.0;transformShearY=0.0;message="Warp applied"}},
+                            Modifier.fillMaxWidth(),glyph=StudioGlyph.Transform,tag="drawing-transform-warp-apply",enabled=hasSelection&&(transformShearX!=0.0||transformShearY!=0.0))
+                        StudioText("Vector bend (nonlinear warp)",p,14,strong=true)
+                        StudioText("Bend selected strokes or paths across the paper. Images, text and shapes use affine warp instead.",p,12,muted=true,maxLines=3)
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            StudioPill(p,"Horizontal",{bendAxis="horizontal"},Modifier.weight(1f),bendAxis=="horizontal",tag="drawing-transform-bend-axis-horizontal",small=true)
+                            StudioPill(p,"Vertical",{bendAxis="vertical"},Modifier.weight(1f),bendAxis=="vertical",tag="drawing-transform-bend-axis-vertical",small=true)
+                        }
+                        StudioSlider(p,"Bend amount",bendAmount,-.3..0.3,{bendAmount=it},Modifier.fillMaxWidth(),"drawing-transform-bend-amount")
+                        val vectorSelected=hasSelection&&document.activeLayer.objects.filter{it.id in engine.selection}.all{it.kind in setOf("stroke","path")}
+                        StudioPill(p,"Apply vector bend",{if(mutate{engine.bendSelection(bendAmount,bendAxis)}){bendAmount=0.0;message="Vector bend applied"}},
+                            Modifier.fillMaxWidth(),glyph=StudioGlyph.Transform,tag="drawing-transform-bend-apply",enabled=vectorSelected&&bendAmount!=0.0)
+                        StudioPill(p,"Move selection on canvas",{if(mutate{engine.selectTool("transform.move")}){panel=null;library=false}},Modifier.fillMaxWidth(),glyph=StudioGlyph.Transform,tag="drawing-transform-drag",enabled=hasSelection)
+                        StudioPill(p,"Delete selected objects",{applySelectionMask(delete=true)},Modifier.fillMaxWidth(),glyph=StudioGlyph.Trash,enabled=hasSelection,tag="drawing-transform-delete")
                     }
                     StudioPanel.Paper->{
                         StudioText("Canvas size in pixels",p,14,strong=true)
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                            StudioField(p,widthInput.ifEmpty{document.width.toString()},{widthInput=it.filter(Char::isDigit).take(5)},"Width","drawing-paper-width",Modifier.weight(1f))
-                            StudioField(p,heightInput.ifEmpty{document.height.toString()},{heightInput=it.filter(Char::isDigit).take(5)},"Height","drawing-paper-height",Modifier.weight(1f))
+                            StudioField(p,widthInput,{widthInput=it.filter(Char::isDigit).take(4)},"Width","drawing-paper-width",Modifier.weight(1f))
+                            StudioField(p,heightInput,{heightInput=it.filter(Char::isDigit).take(4)},"Height","drawing-paper-height",Modifier.weight(1f))
                         }
-                        StudioPill(p,"Apply canvas size",{
-                            val w=widthInput.toIntOrNull()?:document.width;val h=heightInput.toIntOrNull()?:document.height
-                            mutate{engine.setCanvasSize(w,h)}
-                        },Modifier.fillMaxWidth(),true,StudioGlyph.Check,"drawing-paper-apply")
+                        val w=widthInput.toIntOrNull();val h=heightInput.toIntOrNull()
+                        val validSize=w!=null&&h!=null&&w in 64..4096&&h in 64..4096&&w.toLong()*h<=16_777_216
+                        StudioText("64–4096 px per side · current ${document.width} × ${document.height}",p,12,muted=true,maxLines=2)
+                        StudioPill(p,"Apply canvas size",{if(validSize&&mutate{engine.setCanvasSize(requireNotNull(w),requireNotNull(h))}){initialisePaper();message="Canvas size updated"}},
+                            Modifier.fillMaxWidth(),true,StudioGlyph.Check,"drawing-paper-apply",enabled=validSize)
+                        StudioText("Print resolution (DPI)",p,14,strong=true)
+                        StudioField(p,dpiInput,{dpiInput=it.filter(Char::isDigit).take(4)},"36–1200 DPI","drawing-paper-dpi")
+                        val dpi=dpiInput.toIntOrNull();StudioPill(p,"Apply print resolution",{
+                            if(dpi!=null&&dpi in 36..1200&&mutate{engine.setResolution(dpi)})message="Print density saved to PNG export"
+                        },Modifier.fillMaxWidth(),true,StudioGlyph.Check,"drawing-paper-dpi-apply",enabled=dpi!=null&&dpi in 36..1200)
+                        StudioText("Effective ${document.resolutionDpi?:300} DPI; changing DPI does not resample your artwork.",p,12,muted=true,maxLines=3)
+                        StudioPill(p,if(document.transparentPaper==true)"Transparent paper: On"else"Transparent paper: Off",
+                            {mutate{engine.setTransparentPaper(engine.document.transparentPaper!=true)}},Modifier.fillMaxWidth(),document.transparentPaper==true,StudioGlyph.Paper,"drawing-paper-transparent")
                         StudioText("Paper colour",p,14,strong=true)
                         StudioColourEditor(p,document.background,{mutate{engine.setBackground(it)}},tagPrefix="drawing-paper-colour")
-                        StudioPill(p,if(document.paperTexture)"Textured paper: On"else"Textured paper: Off",{mutate{engine.setPaperTexture(!document.paperTexture)}},Modifier.fillMaxWidth(),document.paperTexture,StudioGlyph.Paper,"drawing-paper-texture")
+                        StudioPill(p,if(document.paperTexture)"Textured paper: On"else"Textured paper: Off",{mutate{engine.setPaperTexture(!engine.document.paperTexture)}},Modifier.fillMaxWidth(),document.paperTexture,StudioGlyph.Paper,"drawing-paper-texture")
+                        if(document.transparentPaper==true)StudioText("Colour and texture are retained but hidden while the paper is transparent.",p,12,muted=true,maxLines=3)
                     }
                     StudioPanel.Effects->{
-                        DrawingCatalog.tools.filter{it.id.startsWith("effect.")}.forEach{tool->StudioToolRow(p,tool,false,tool.id in document.favorites,{chooseTool(tool.id)},{mutate{engine.toggleFavorite(tool.id)}})}
+                        val layer=engine.document.activeLayer
+                        val effects=listOf("none" to "None","grayscale" to "Grayscale","sepia" to "Sepia","brightness" to "Brightness",
+                            "contrast" to "Contrast","autoTone" to "Smart Auto Tone","learned-denoise" to "Learned Denoise")
+                        StudioText("Active layer: ${layer.name}",p,14,strong=true)
+                        StudioText("Smart Auto Tone uses local histogram analysis. Learned Denoise uses trained illustration-noise kernels on the device; it does not generate artwork or send it to a service.",p,12,muted=true,maxLines=5)
+                        effects.chunked(2).forEach{row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            row.forEach{(id,label)->StudioPill(p,label,{effectChoice=id},Modifier.weight(1f),effectChoice==id,
+                                tag="drawing-effect-choice-${id.lowercase()}",small=true)}
+                        }}
+                        StudioSlider(p,"Effect strength",effectAmount,0.0..1.0,{effectAmount=it},Modifier.fillMaxWidth(),"drawing-effect-amount")
+                        val supported=effectChoice!="learned-denoise"||maxOf(document.width,document.height)<=2048
+                        if(!supported)StudioText("Learned Denoise supports paper up to 2048 px per side. Resize the paper before applying.",p,12,muted=true,maxLines=3)
+                        StudioPill(p,"Apply to active layer",{
+                            if(mutate{engine.setLayerEffect(effectChoice,effectAmount)})message="Reversible layer effect applied"
+                        },Modifier.fillMaxWidth(),true,StudioGlyph.Effects,"drawing-effect-apply",enabled=!layer.locked&&layer.visible&&supported)
+                        StudioPill(p,"Clear layer effect",{if(mutate{engine.setLayerEffect("none")}){effectChoice="none";effectAmount=1.0;message="Layer effect cleared"}},
+                            Modifier.fillMaxWidth(),glyph=StudioGlyph.Close,tag="drawing-effect-clear",enabled=!layer.locked&&layer.visible)
+                        StudioText("Applied: ${layer.effect?:"none"} · ${((layer.effectAmount?:1.0)*100).roundToInt()}%",p,12,muted=true)
+                        if(effectChoice in setOf("none","grayscale","sepia","brightness")){
+                            StudioPill(p,if(effectChoice=="none")"Reset object effects"else"Apply to selected objects / active objects",
+                                {if(mutate{engine.applyEffect(effectChoice)})message="Object effects updated"},Modifier.fillMaxWidth(),glyph=StudioGlyph.Effects,
+                                tag="drawing-effect-objects",enabled=!layer.locked&&layer.visible)
+                        }
                     }
                     StudioPanel.Stylus->{
                         StudioText("These preferences apply when the input device supplies real pressure or tilt. Touch remains available.",p,13,muted=true,maxLines=4)
                         StudioPill(p,if(brush.pressure)"Pressure: On"else"Pressure: Off",{mutate{engine.setBrush(pressure=!brush.pressure)}},Modifier.fillMaxWidth(),brush.pressure,StudioGlyph.Pencil,"drawing-pressure")
                         StudioPill(p,if(brush.tilt)"Tilt: On"else"Tilt: Off",{mutate{engine.setBrush(tilt=!brush.tilt)}},Modifier.fillMaxWidth(),brush.tilt,StudioGlyph.Pencil,"drawing-tilt")
+                        StudioPill(p,if(document.fingerDrawing!=false)"Finger drawing: On"else"Finger drawing: Off (stylus only)",
+                            {mutate{engine.setGestureSettings(fingerDrawing=engine.document.fingerDrawing==false)}},Modifier.fillMaxWidth(),document.fingerDrawing!=false,StudioGlyph.Pencil,"drawing-gesture-finger")
+                        StudioPill(p,if(document.twoFingerUndo==true)"Two-finger tap Undo: On"else"Two-finger tap Undo: Off",
+                            {mutate{engine.setGestureSettings(twoFingerUndo=engine.document.twoFingerUndo!=true)}},Modifier.fillMaxWidth(),document.twoFingerUndo==true,StudioGlyph.Undo,"drawing-gesture-two-finger-undo")
+                        StudioText("Two fingers pinch/drag the canvas. With shortcut enabled, a stationary two-finger tap undoes one edit.",p,12,muted=true,maxLines=4)
                     }
                     StudioPanel.Frames->{
-                        StudioButtonRow(p,listOf("Add frame" to {mutate{engine.addFrame()}},"Duplicate" to {mutate{engine.duplicateFrame()}}))
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            StudioPill(p,"Add frame",{mutate{engine.addFrame()}},Modifier.weight(1f),glyph=StudioGlyph.Plus,tag="drawing-frame-add")
+                            StudioPill(p,"Duplicate",{mutate{engine.duplicateFrame()}},Modifier.weight(1f),glyph=StudioGlyph.Duplicate,tag="drawing-frame-duplicate")
+                        }
+                        StudioText("Timeline · ${document.frames.size} frame(s) · ${document.frames.sumOf{it.durationMs}} ms",p,14,strong=true)
+                        LazyRow(Modifier.fillMaxWidth().height(105.dp).testTag("drawing-frame-timeline"),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            items(document.frames,key={it.id}){frame->
+                                StudioFrameThumb(p,document,frame,document.frames.indexOf(frame)+1,frame.id==document.activeFrameId){
+                                    mutate{engine.selectFrame(frame.id)}
+                                }
+                            }
+                        }
                         var frameName by remember(activeFrame.id){mutableStateOf(activeFrame.name)}
-                        StudioField(p,frameName,{frameName=it},"Frame name","drawing-frame-name")
-                        StudioPill(p,"Rename frame",{if(frameName.isNotBlank())mutate{engine.setFrameName(frameName)}},small=true)
-                        StudioButtonRow(p,listOf("Earlier" to {mutate{engine.reorderFrame(activeFrame.id,(document.frames.indexOf(activeFrame)-1).coerceAtLeast(0))}},"Later" to {mutate{engine.reorderFrame(activeFrame.id,(document.frames.indexOf(activeFrame)+1).coerceAtMost(document.frames.lastIndex))}}))
-                        StudioPill(p,if(document.onionSkin)"Onion skin: On"else"Onion skin: Off",{mutate{engine.setOnionSkin(!document.onionSkin)}},Modifier.fillMaxWidth(),document.onionSkin,StudioGlyph.Layers,"drawing-onion")
+                        StudioField(p,frameName,{frameName=it.take(120)},"Frame name","drawing-frame-name")
+                        StudioPill(p,"Rename frame",{if(frameName.isNotBlank())mutate{engine.setFrameName(frameName)}},small=true,tag="drawing-frame-rename",enabled=frameName.isNotBlank())
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                            StudioPill(p,"Earlier",{mutate{engine.reorderFrame(activeFrame.id,(document.frames.indexOf(activeFrame)-1).coerceAtLeast(0))}},
+                                Modifier.weight(1f),small=true,tag="drawing-frame-earlier",enabled=document.frames.indexOf(activeFrame)>0)
+                            StudioPill(p,"Later",{mutate{engine.reorderFrame(activeFrame.id,(document.frames.indexOf(activeFrame)+1).coerceAtMost(document.frames.lastIndex))}},
+                                Modifier.weight(1f),small=true,tag="drawing-frame-later",enabled=document.frames.indexOf(activeFrame)<document.frames.lastIndex)
+                        }
+                        StudioPill(p,if(document.onionSkin)"Onion skin: On"else"Onion skin: Off",{mutate{engine.setOnionSkin(!engine.document.onionSkin)}},Modifier.fillMaxWidth(),document.onionSkin,StudioGlyph.Layers,"drawing-onion")
                         document.frames.forEachIndexed{index,frame->
                             Row(Modifier.fillMaxWidth().studioSurface(p,RoundedCornerShape(11.dp),document.activeFrameId==frame.id).padding(7.dp),verticalAlignment=Alignment.CenterVertically){
-                                StudioText("${index+1}. ${frame.name} · ${frame.durationMs} ms",p,14,Modifier.weight(1f).clickable(role=Role.Button){mutate{engine.selectFrame(frame.id)}},strong=true,color=if(document.activeFrameId==frame.id)Color(0xfff6efda)else p.ink)
+                                StudioText("${index+1}. ${frame.name} · ${frame.durationMs} ms",p,14,Modifier.weight(1f).testTag("drawing-frame-select-${frame.id}").clickable(role=Role.Button){mutate{engine.selectFrame(frame.id)}},strong=true,color=if(document.activeFrameId==frame.id)Color(0xfff6efda)else p.ink)
                                 StudioIconButton(p,StudioGlyph.Trash,"Delete frame","drawing-frame-delete-${frame.id}",{frameDelete=frame.id;panel=StudioPanel.ConfirmFrameDelete},size=29.dp,enabled=document.frames.size>1)
                             }
                         }
-                        StudioSlider(p,"Frame duration",activeFrame.durationMs.toDouble(),50.0..2000.0,{mutate{engine.setFrameDuration(it.roundToInt())}},Modifier.fillMaxWidth(),"drawing-frame-duration",format={"${it.roundToInt()} ms"})
+                        StudioSlider(p,"Frame duration",activeFrame.durationMs.toDouble(),40.0..10000.0,{mutate{engine.setFrameDuration(it.roundToInt())}},Modifier.fillMaxWidth(),"drawing-frame-duration",format={"${it.roundToInt()} ms"})
+                        var durationInput by remember(activeFrame.id,activeFrame.durationMs){mutableStateOf(activeFrame.durationMs.toString())}
+                        StudioField(p,durationInput,{durationInput=it.filter(Char::isDigit).take(5)},"40–10000 ms","drawing-frame-duration-input")
+                        val duration=durationInput.toIntOrNull()
+                        StudioPill(p,"Apply exact duration",{if(duration!=null&&duration in 40..10000)mutate{engine.setFrameDuration(duration)}},Modifier.fillMaxWidth(),glyph=StudioGlyph.Check,
+                            tag="drawing-frame-duration-apply",enabled=duration!=null&&duration in 40..10000)
                         StudioPill(p,"Play animation",{panel=StudioPanel.Playback},Modifier.fillMaxWidth(),true,StudioGlyph.Play,"drawing-play")
                         StudioPill(p,"Export GIF (up to 512 px)",{panel=null;launchExport("gif")},Modifier.fillMaxWidth(),glyph=StudioGlyph.Export,tag="drawing-frame-export-gif")
                     }
                     StudioPanel.Playback->{StudioPlayback(p,document);StudioPill(p,"Export GIF (up to 512 px)",{panel=null;launchExport("gif")},Modifier.fillMaxWidth(),glyph=StudioGlyph.Export,tag="drawing-playback-export")}
                     StudioPanel.ImportExport->{
-                        StudioText("Import actual content. Images, RGB/RGBA PSD composites and supported basic SVG artwork become editable image objects. PSD layers are flattened; unsupported PSD modes and SVG constructs are rejected. Animated raster images import a still frame; .gdraw retains editable layers and frames.",p,13,muted=true,maxLines=6)
+                        StudioText("Import actual content. Supported RGB8 PSD files preserve editable layer pixels, masks, groups and layer settings. Editable SVG imports supported vector paths, text and embedded local images. Complex SVG may be imported separately as raster artwork. The Grapsee project keeps the full editable drawing and timeline.",p,13,muted=true,maxLines=8)
                         StudioActionList(p,listOf(
                             StudioAction("Import PNG, JPEG or WebP",StudioGlyph.Import,"drawing-import-image"){panel=null;library=false;launchImage()},
-                            StudioAction("Import PSD (RGB composite)",StudioGlyph.Import,"drawing-import-psd"){panel=null;library=false;launchSpecial("psd")},
-                            StudioAction("Import basic SVG artwork",StudioGlyph.Vector,"drawing-import-svg"){panel=null;library=false;launchSpecial("svg")},
+                            StudioAction("Import layered PSD (supported RGB8)",StudioGlyph.Import,"drawing-import-psd"){panel=null;library=false;launchSpecial("psd")},
+                            StudioAction("Import editable SVG objects",StudioGlyph.Vector,"drawing-import-svg"){panel=null;library=false;launchSpecial("svg")},
+                            StudioAction("Import SVG as raster image",StudioGlyph.Import,"drawing-import-svg-raster"){panel=null;library=false;launchSpecial("svg-raster")},
                             StudioAction("Import editable drawing",StudioGlyph.Import,"drawing-import-document"){panel=null;library=false;launchDrawing()},
-                            StudioAction("Export PNG",StudioGlyph.Export,"drawing-export-png"){panel=null;launchExport("png")},
-                            StudioAction("Export SVG artwork (rendered)",StudioGlyph.Vector,"drawing-export-svg"){panel=null;launchExport("svg")},
-                            StudioAction("Export PSD (flattened, up to 2048 px)",StudioGlyph.Export,"drawing-export-psd"){panel=null;launchExport("psd")},
+                            StudioAction("Export PNG with print DPI",StudioGlyph.Export,"drawing-export-png"){panel=null;launchExport("png")},
+                            StudioAction("Export SVG (vector / hybrid)",StudioGlyph.Vector,"drawing-export-svg"){panel=null;launchExport("svg")},
+                            StudioAction("Export layered PSD (active frame, up to 2048 px)",StudioGlyph.Export,"drawing-export-psd"){panel=null;launchExport("psd")},
                             StudioAction("Export animated GIF (up to 512 px)",StudioGlyph.Animation,"drawing-export-gif"){panel=null;launchExport("gif")},
                             StudioAction("Share actual drawing PNG",StudioGlyph.Export,"drawing-share-png"){panel=null;sharePng()},
                             StudioAction("Export editable drawing",StudioGlyph.Save,"drawing-export-editable"){panel=null;launchExport("gdraw")}
                         ))
+                        StudioText(DrawingEditableSvg.description(document),p,12,muted=true,maxLines=3)
                     }
                     StudioPanel.Presets->{
-                        StudioField(p,presetInput,{presetInput=it},"Preset name","drawing-preset-name")
-                        StudioPill(p,"Save current preset",{if(presetInput.isNotBlank()&&mutate{engine.savePreset(presetInput.trim())})presetInput=""},Modifier.fillMaxWidth(),true,StudioGlyph.Plus,"drawing-preset-save",enabled=presetInput.isNotBlank())
+                        StudioText("Brush presets",p,15,strong=true)
+                        StudioField(p,presetInput,{presetInput=it.take(120)},"Brush preset name","drawing-preset-name")
+                        StudioPill(p,"Save current brush preset",{if(presetInput.isNotBlank()&&mutate{engine.savePreset(presetInput.trim())}){presetInput="";message="Brush preset saved"}},Modifier.fillMaxWidth(),true,StudioGlyph.Plus,"drawing-preset-save",enabled=presetInput.isNotBlank())
                         if(document.presets.isEmpty())StudioText("Your saved brushes appear here.",p,13,muted=true,maxLines=3)
                         document.presets.forEach{preset->
                             Row(Modifier.fillMaxWidth().studioSurface(p,RoundedCornerShape(12.dp)).padding(7.dp),verticalAlignment=Alignment.CenterVertically){
                                 StudioGlyphView(studioToolGlyph(preset.toolId),p.gold,Modifier.size(25.dp))
-                                Column(Modifier.weight(1f).clickable(role=Role.Button){mutate{engine.applyPreset(preset.id)};panel=null;library=false}.padding(horizontal=6.dp)){
+                                Column(Modifier.weight(1f).testTag("drawing-preset-apply-${preset.id}").clickable(role=Role.Button){
+                                    if(mutate{engine.applyPreset(preset.id)}){focusFamily=DrawingCatalog.find(engine.toolId)?.family?:"Essential";panel=null;library=false}
+                                }.padding(horizontal=6.dp)){
                                     StudioText(preset.name,p,15,strong=true);StudioText("${preset.size.roundToInt()} px · ${(preset.opacity*100).roundToInt()}%",p,11,muted=true)
                                 }
                                 StudioIconButton(p,StudioGlyph.Trash,"Remove preset","drawing-preset-delete-${preset.id}",{mutate{engine.deletePreset(preset.id)}},size=31.dp)
                             }
                         }
+                        StudioText("Workspace presets",p,15,strong=true)
+                        StudioText("Save brush, colours, guides and gesture preferences. Applying a workspace never replaces artwork or layers.",p,12,muted=true,maxLines=4)
+                        StudioField(p,workspaceInput,{workspaceInput=it.take(120)},"Workspace name","drawing-workspace-name")
+                        StudioPill(p,"Save current workspace",{if(workspaceInput.isNotBlank()&&mutate{engine.saveWorkspacePreset(workspaceInput.trim())}){workspaceInput="";message="Workspace saved"}},
+                            Modifier.fillMaxWidth(),true,StudioGlyph.Plus,"drawing-workspace-save",enabled=workspaceInput.isNotBlank())
+                        document.workspacePresets.orEmpty().forEach{preset->
+                            Row(Modifier.fillMaxWidth().studioSurface(p,RoundedCornerShape(12.dp)).padding(7.dp),verticalAlignment=Alignment.CenterVertically){
+                                StudioGlyphView(StudioGlyph.Sliders,p.gold,Modifier.size(25.dp))
+                                Column(Modifier.weight(1f).testTag("drawing-workspace-apply-${preset.id}").clickable(role=Role.Button){
+                                    if(mutate{engine.applyWorkspacePreset(preset.id)}){focusFamily=DrawingCatalog.find(engine.toolId)?.family?:"Essential";panel=null;library=false;message="Workspace restored"}
+                                }.padding(horizontal=6.dp)){
+                                    StudioText(preset.name,p,15,strong=true)
+                                    StudioText("${preset.brush.name} · ${preset.guide.kind} guide",p,11,muted=true)
+                                }
+                                StudioIconButton(p,StudioGlyph.Trash,"Remove workspace preset","drawing-workspace-delete-${preset.id}",{mutate{engine.deleteWorkspacePreset(preset.id)}},size=31.dp)
+                            }
+                        }
                     }
                     StudioPanel.Settings->StudioActionList(p,listOf(
-                        StudioAction("Canvas & Paper",StudioGlyph.Paper,"drawing-settings-paper"){widthInput=document.width.toString();heightInput=document.height.toString();panel=StudioPanel.Paper},
+                        StudioAction("Canvas & Paper",StudioGlyph.Paper,"drawing-settings-paper"){initialisePaper();panel=StudioPanel.Paper},
                         StudioAction("Rulers & Perspective",StudioGlyph.Guides,"drawing-settings-guides"){panel=StudioPanel.Guides},
                         StudioAction("Stylus & Gestures",StudioGlyph.Pencil,"drawing-settings-stylus"){panel=StudioPanel.Stylus},
-                        StudioAction("Image Effects",StudioGlyph.Effects,"drawing-settings-effects"){panel=StudioPanel.Effects},
-                        StudioAction("Custom Presets",StudioGlyph.Sliders,"drawing-settings-presets"){panel=StudioPanel.Presets}
+                        StudioAction("Image Effects",StudioGlyph.Effects,"drawing-settings-effects"){initialiseEffect()},
+                        StudioAction("Custom Presets",StudioGlyph.Sliders,"drawing-settings-presets"){panel=StudioPanel.Presets},
+                        StudioAction("Refine selection",StudioGlyph.Select,"drawing-settings-selection"){panel=StudioPanel.Selection},
+                        StudioAction("Import & Export",StudioGlyph.Export,"drawing-settings-import-export"){panel=StudioPanel.ImportExport}
                     ))
                     StudioPanel.Anchors->{
                         val paths=engine.document.activeLayer.objects.filter{it.kind=="path"}
@@ -747,14 +1088,51 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
                             StudioSlider(p,"Anchor Y",point.y,0.0..1.0,{value->mutate{engine.moveAnchor(obj.id,i,point.copy(y=value))}},Modifier.fillMaxWidth(),"drawing-anchor-y")
                         }
                     }
+                    StudioPanel.Selection->{
+                        val raster=engine.rasterSelection
+                        val selectedPixels by produceState<Int?>(null,raster){
+                            value=if(raster==null)null else withContext(Dispatchers.Default){raster.pixels.count{it ushr 24 !=0}}
+                        }
+                        StudioText(if(raster!=null)selectedPixels?.let{"Connected region selected: $it preview pixels."}?:"Calculating the selected region…" else "${engine.selection.size} editable object(s) selected. Use Magic Wand to refine connected pixels.",p,13,muted=true,maxLines=4)
+                        StudioPill(p,"Magic Wand: select connected pixels",{chooseTool("select.magic")},Modifier.fillMaxWidth(),glyph=StudioGlyph.Select,tag="drawing-selection-magic")
+                        StudioPill(p,"Rectangle selection",{chooseTool("select.rect")},Modifier.fillMaxWidth(),glyph=StudioGlyph.Select,tag="drawing-selection-rectangle")
+                        StudioPill(p,"Lasso selection",{chooseTool("select.lasso")},Modifier.fillMaxWidth(),glyph=StudioGlyph.Select,tag="drawing-selection-lasso")
+                        if(raster!=null){
+                            StudioSlider(p,"Refine amount",selectionRefine,1.0..24.0,{selectionRefine=it},Modifier.fillMaxWidth(),"drawing-selection-refine-radius",format={"${it.roundToInt()} px"})
+                            fun refine(radius:Int){
+                                if(workingMedia||saving)return
+                                val current=engine.rasterSelection?:return;val snapshot=engine.document;workingMedia=true
+                                scope.launch{
+                                    try{
+                                        val refined=withContext(Dispatchers.Default){DrawingPixelTools.refineSelection(current,radius)}
+                                            ?:error("Refine would remove the entire region or exceed its limit.")
+                                        require(engine.document==snapshot&&engine.rasterSelection==current){"Selection changed. Select the region again."}
+                                        if(mutate{engine.setRasterSelection(refined)})message="Selection refined"
+                                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                                    catch(_:OutOfMemoryError){message="Not enough memory to refine the region."}
+                                    catch(e:Exception){message=e.message?.take(180)?:"Could not refine the region."}
+                                    finally{workingMedia=false}
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                StudioPill(p,"Grow",{refine(selectionRefine.roundToInt())},Modifier.weight(1f),glyph=StudioGlyph.Plus,tag="drawing-selection-refine-grow",enabled=!workingMedia)
+                                StudioPill(p,"Shrink",{refine(-selectionRefine.roundToInt())},Modifier.weight(1f),glyph=StudioGlyph.Minus,tag="drawing-selection-refine-shrink",enabled=!workingMedia)
+                            }
+                        }
+                        val selected=raster!=null||engine.selection.isNotEmpty()
+                        if(raster!=null)StudioPill(p,"Lift selected pixels to move / edit",{liftSelectedPixels(false)},Modifier.fillMaxWidth(),glyph=StudioGlyph.Transform,tag="drawing-selection-lift",enabled=!workingMedia)
+                        StudioPill(p,"Mask selection",{applySelectionMask(delete=false,showLayers=true)},Modifier.fillMaxWidth(),glyph=StudioGlyph.Layers,enabled=selected,tag="drawing-selection-mask")
+                        StudioPill(p,if(raster!=null)"Hide selected pixels (reversible)"else"Delete selected objects",{applySelectionMask(delete=true)},Modifier.fillMaxWidth(),glyph=StudioGlyph.Trash,enabled=selected,tag="drawing-selection-delete")
+                        StudioPill(p,"Deselect",{mutate{engine.clearSelection()};panel=null;library=false},Modifier.fillMaxWidth(),tag="drawing-selection-clear")
+                    }
                     StudioPanel.SearchFilters->{
                         StudioText("Limit your tool search to a real group.",p,13,muted=true)
                         StudioFilter.entries.forEach{item->StudioPill(p,item.label,{filter=item;panel=null},Modifier.fillMaxWidth(),filter==item,item.glyph,"drawing-search-scope-${item.id}")}
                     }
                     StudioPanel.ReplaceDrawing->{
-                        StudioText("Importing this editable file replaces the contents of the current drawing. The current note identity is retained; unsaved changes will be lost.",p,14,maxLines=6)
-                        StudioPill(p,"Replace drawing",{val imported=pendingImport;pendingImport=null;if(imported!=null&&mutate{engine.replaceDocument(imported)})message="Editable drawing imported";panel=null;library=false},Modifier.fillMaxWidth(),true,StudioGlyph.Import,"drawing-replace-confirm")
-                        StudioPill(p,"Cancel",{pendingImport=null;panel=null},Modifier.fillMaxWidth(),tag="drawing-replace-cancel")
+                        StudioText("${pendingMedia.replacementLabel} contains ${pendingMedia.replacement?.frames?.sumOf{it.layers.size}?:0} layer(s). Importing it replaces this live drawing only after you confirm. The original saved note remains unchanged until you explicitly save.",p,14,maxLines=7)
+                        StudioPill(p,"Replace drawing",{val imported=pendingMedia.replacement;pendingMedia.replacement=null;if(imported!=null&&mutate{engine.replaceDocument(imported)})message="${pendingMedia.replacementLabel} imported as editable layers";panel=null;library=false},Modifier.fillMaxWidth(),true,StudioGlyph.Import,"drawing-replace-confirm")
+                        StudioPill(p,"Cancel",{pendingMedia.replacement=null;panel=null},Modifier.fillMaxWidth(),tag="drawing-replace-cancel")
                     }
                     StudioPanel.Discard->{
                         StudioText("You have unsaved changes. Save the editable drawing before leaving, or discard only this unsaved session.",p,14,maxLines=5)
@@ -782,7 +1160,7 @@ private data class StudioAction(val label:String,val glyph:StudioGlyph,val tag:S
 
 @Composable private fun StudioLibrary(p:StudioPalette,document:DrawingDocument,query:String,onQuery:(String)->Unit,filter:StudioFilter,
     onFilter:(StudioFilter)->Unit,currentTool:String,onBack:()->Unit,onCanvas:()->Unit,onTool:(String)->Unit,onCategory:(DrawingCategory)->Unit,
-    onFavorite:(String)->Unit,onOpenPanel:(StudioPanel)->Unit,onApplyPreset:(String)->Unit,onPack:(String)->Unit,onFullscreen:()->Unit) {
+    onFavorite:(String)->Unit,onOpenPanel:(StudioPanel)->Unit,onApplyPreset:(String)->Unit,onApplyWorkspace:(String)->Unit,onPack:(String)->Unit,onFullscreen:()->Unit) {
     Box(Modifier.fillMaxSize().testTag("drawing-library")){
     Image(painterResource(R.drawable.drawing_branches_left),contentDescription=null,modifier=Modifier.align(Alignment.BottomStart).width(88.dp).height(78.dp).padding(bottom=45.dp),contentScale=ContentScale.Fit)
     Image(painterResource(R.drawable.drawing_branches_right),contentDescription=null,modifier=Modifier.align(Alignment.BottomEnd).width(77.dp).height(78.dp).padding(bottom=45.dp),contentScale=ContentScale.Fit)
@@ -828,8 +1206,11 @@ private data class StudioAction(val label:String,val glyph:StudioGlyph,val tag:S
                 }
             }else if(filter==StudioFilter.Custom){
                 StudioPill(p,"Create a preset",{onOpenPanel(StudioPanel.Presets)},Modifier.fillMaxWidth(),true,StudioGlyph.Plus,"drawing-custom-create")
-                if(document.presets.isEmpty())StudioText("Save your own brush settings from the canvas.",p,14,muted=true,maxLines=3)
+                if(document.presets.isEmpty()&&document.workspacePresets.orEmpty().isEmpty())StudioText("Save brush or workspace settings from the canvas.",p,14,muted=true,maxLines=3)
                 document.presets.filter{query.isBlank()||it.name.contains(query,ignoreCase=true)}.forEach{preset->StudioActionRow(p,preset.name,studioToolGlyph(preset.toolId),"drawing-custom-${preset.id}",{onApplyPreset(preset.id)},subtitle="${preset.size.roundToInt()} px · ${(preset.opacity*100).roundToInt()}% opacity")}
+                document.workspacePresets.orEmpty().filter{query.isBlank()||it.name.contains(query,ignoreCase=true)}.forEach{preset->
+                    StudioActionRow(p,preset.name,StudioGlyph.Sliders,"drawing-custom-workspace-${preset.id}",{onApplyWorkspace(preset.id)},"Saved workspace · ${preset.guide.kind} guide")
+                }
             }else if(filter==StudioFilter.Packs){
                 DrawingCatalog.families.filter{query.isBlank()||it.contains(query,ignoreCase=true)}.forEach{family->
                     val count=DrawingCatalog.brushTools(family).size
@@ -986,6 +1367,20 @@ private data class StudioAction(val label:String,val glyph:StudioGlyph,val tag:S
         }
     }
 }
+@Composable private fun StudioFrameThumb(p:StudioPalette,document:DrawingDocument,frame:DrawingFrame,index:Int,chosen:Boolean,onClick:()->Unit){
+    val bitmap by produceState<Bitmap?>(null,document,frame.id){
+        value=try{withContext(Dispatchers.Default){DrawingRaster.render(document,frame.id,112)}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}catch(_:OutOfMemoryError){null}
+    }
+    Column(Modifier.width(82.dp).fillMaxHeight().studioSurface(p,RoundedCornerShape(11.dp),chosen)
+        .testTag("drawing-frame-timeline-${frame.id}").semantics{selected=chosen;contentDescription="Frame $index, ${frame.durationMs} milliseconds"}
+        .clickable(role=Role.Button,onClick=onClick).padding(4.dp),horizontalAlignment=Alignment.CenterHorizontally){
+        Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(6.dp)).background(studioHex(document.background)),contentAlignment=Alignment.Center){
+            bitmap?.let{Image(it.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)}
+                ?:StudioGlyphView(StudioGlyph.Paper,if(chosen)Color(0xfff6efda)else p.gold,Modifier.size(24.dp))
+        }
+        StudioText("$index · ${frame.durationMs} ms",p,10,color=if(chosen)Color(0xfff6efda)else p.ink,center=true)
+    }
+}
 @Composable private fun StudioPlayback(p:StudioPalette,document:DrawingDocument){
     var index by remember(document){mutableIntStateOf(0)}
     var playing by remember{mutableStateOf(true)}
@@ -1002,12 +1397,15 @@ private data class StudioAction(val label:String,val glyph:StudioGlyph,val tag:S
         catch(e:Exception){error=e.message?:"Frame preview unavailable"}
     }
     Box(Modifier.fillMaxWidth().heightIn(min=160.dp,max=330.dp).clip(RoundedCornerShape(12.dp)).background(studioHex(document.background)),contentAlignment=Alignment.Center){
-        bitmap?.let{Image(it.asImageBitmap(),contentDescription="Animation frame ${index+1}",modifier=Modifier.fillMaxWidth().heightIn(max=330.dp),contentScale=ContentScale.Fit)}
+        bitmap?.let{Image(it.asImageBitmap(),contentDescription="Animation frame ${index+1}",modifier=Modifier.fillMaxWidth().heightIn(max=330.dp).testTag("drawing-playback-frame"),contentScale=ContentScale.Fit)}
         if(error!=null)StudioText(error.orEmpty(),p,13,maxLines=3)
     }
-    StudioText("Frame ${index+1} of ${document.frames.size}",p,14,center=true)
-    StudioButtonRow(p,listOf("Previous" to {playing=false;index=(index-1+document.frames.size)%document.frames.size},
-        (if(playing)"Pause"else"Play") to {playing=!playing},"Next" to {playing=false;index=(index+1)%document.frames.size}))
+    StudioText("Frame ${index+1} of ${document.frames.size}",p,14,Modifier.testTag("drawing-playback-state"),center=true)
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+        StudioPill(p,"Previous",{playing=false;index=(index-1+document.frames.size)%document.frames.size},Modifier.weight(1f),tag="drawing-playback-prev",small=true)
+        StudioPill(p,if(playing)"Pause"else"Play",{playing=!playing},Modifier.weight(1f),tag="drawing-playback-play-pause",small=true)
+        StudioPill(p,"Next",{playing=false;index=(index+1)%document.frames.size},Modifier.weight(1f),tag="drawing-playback-next",small=true)
+    }
 }
 private fun readBoundedDrawingBytes(stream:java.io.InputStream,max:Int):ByteArray {
     val out=ByteArrayOutputStream();val buffer=ByteArray(16*1024);var count=0
@@ -1019,7 +1417,10 @@ private fun readBoundedDrawingBytes(stream:java.io.InputStream,max:Int):ByteArra
     val offsets=listOf("Complement" to 180f,"Triad I" to 120f,"Triad II" to 240f,"Analogous" to 30f)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){offsets.forEach{(label,shift)->val shifted=hsv.copyOf();shifted[0]=(shifted[0]+shift)%360f;val rgb=android.graphics.Color.HSVToColor(shifted);val value=studioRgb(android.graphics.Color.red(rgb),android.graphics.Color.green(rgb),android.graphics.Color.blue(rgb));Column(horizontalAlignment=Alignment.CenterHorizontally){Box(Modifier.size(35.dp).clip(CircleShape).background(studioHex(value)).border(.8.dp,p.gold,CircleShape).semantics{contentDescription="$label $value"}.clickable(role=Role.Button){onChange(value)});StudioText(label,p,10,center=true)}}}
 }
-private fun readDrawingImage(context:android.content.Context,uri:Uri):String {
+private data class StudioImportedImage(val base64:String,val width:Int,val height:Int) {
+    fun fit(canvasWidth:Int,canvasHeight:Int):Pair<DrawingPoint,DrawingPoint> = fitDrawingImage(width,height,canvasWidth,canvasHeight)
+}
+private fun readDrawingImage(context:android.content.Context,uri:Uri):StudioImportedImage {
     val bytes=context.contentResolver.openInputStream(uri)?.use{readBoundedDrawingBytes(it,20*1024*1024)}?:error("The selected image could not be opened.")
     val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
     require(bounds.outWidth>0&&bounds.outHeight>0){"Only supported raster images can be imported (PNG, JPEG or WebP)."}
@@ -1027,7 +1428,7 @@ private fun readDrawingImage(context:android.content.Context,uri:Uri):String {
     var sample=1;while(maxOf(bounds.outWidth,bounds.outHeight)/sample>1536)sample*=2
     val bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=sample;inPreferredConfig=Bitmap.Config.ARGB_8888})
         ?:error("The image could not be decoded.")
-    return try{encodeDrawingBitmap(bitmap)}finally{bitmap.recycle()}
+    return try{StudioImportedImage(encodeDrawingBitmap(bitmap),bitmap.width,bitmap.height)}finally{bitmap.recycle()}
 }
 private fun encodeDrawingBitmap(bitmap:Bitmap):String {
     var current=bitmap
@@ -1233,6 +1634,19 @@ private fun Modifier.refTactile(p:StudioPalette,m:StudioMeasure,radius:Int):Modi
     onValue:(Double)->Unit,tag:String,modifier:Modifier,format:(Double)->String={"${(it*100).roundToInt()}%"},logarithmic:Boolean=false){
     val now=value.coerceIn(range.start,range.endInclusive)
     val latest by rememberUpdatedState(onValue)
+    val pivot=12.0
+    val split=ln(12.0)/ln(120.0)
+    val expandedLog=logarithmic&&range.start<pivot&&range.endInclusive>pivot
+    fun valueAt(fraction:Double):Double = if(expandedLog){
+        if(fraction<=split)range.start*(pivot/range.start).pow(fraction/split)
+        else pivot*(range.endInclusive/pivot).pow((fraction-split)/(1-split))
+    }else if(logarithmic)range.start*(range.endInclusive/range.start).pow(fraction)
+    else range.start+(range.endInclusive-range.start)*fraction
+    fun fractionAt(v:Double):Double=if(expandedLog){
+        if(v<=pivot)split*ln(v/range.start)/ln(pivot/range.start)
+        else split+(1-split)*ln(v/pivot)/ln(range.endInclusive/pivot)
+    }else if(logarithmic)ln(v/range.start)/ln(range.endInclusive/range.start)
+    else (v-range.start)/(range.endInclusive-range.start)
     Column(modifier.testTag(tag),verticalArrangement=Arrangement.Center){
         RefText(label,p,m,18)
         Spacer(Modifier.height(m.d(4)))
@@ -1246,7 +1660,7 @@ private fun Modifier.refTactile(p:StudioPalette,m:StudioMeasure,radius:Int):Modi
                 val down=awaitFirstDown(requireUnconsumed=false)
                 fun update(x:Float){
                     val fraction=((x-m.d(9).toPx())/(size.width-m.d(18).toPx()).coerceAtLeast(1f)).coerceIn(0f,1f)
-                    latest(if(logarithmic)range.start*(range.endInclusive/range.start).pow(fraction.toDouble()) else range.start+(range.endInclusive-range.start)*fraction)
+                    latest(valueAt(fraction.toDouble()))
                 }
                 update(down.position.x);down.consume()
                 do{val event=awaitPointerEvent();val change=event.changes.firstOrNull{it.id==down.id}?:break
@@ -1255,7 +1669,7 @@ private fun Modifier.refTactile(p:StudioPalette,m:StudioMeasure,radius:Int):Modi
             }
         }){
             val r=m.d(10).toPx();val start=r;val end=maxOf(start,size.width-r)
-            val fraction=if(logarithmic)ln(now/range.start)/ln(range.endInclusive/range.start)else (now-range.start)/(range.endInclusive-range.start)
+            val fraction=fractionAt(now)
             val current=start+(end-start)*fraction.toFloat()
             val y=size.height/2f
             drawLine(p.track,Offset(start,y),Offset(end,y),m.d(5).toPx(),StrokeCap.Round)
@@ -1289,8 +1703,8 @@ private fun Modifier.refTactile(p:StudioPalette,m:StudioMeasure,radius:Int):Modi
             .padding(5.dp).testTag("drawing-brush-panel"),verticalArrangement=Arrangement.spacedBy(4.dp)){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically){
                 RefBrushSample(p,m,brush,{onPanel(StudioPanel.Brushes)},onCollapse,Modifier.width(65.dp).height(48.dp))
-                StudioSlider(p,"Size",brush.size,1.0..120.0,onSize,Modifier.weight(1f),"drawing-brush-size",format={"${it.roundToInt()} px"})
-                StudioSlider(p,"Opacity",brush.opacity,.01..1.0,onOpacity,Modifier.weight(1f),"drawing-brush-opacity")
+                StudioSlider(p,"Size",brush.size,.5..512.0,onSize,Modifier.weight(1f),"drawing-brush-size",format={"${it.roundToInt()} px"})
+                StudioSlider(p,"Opacity",brush.opacity,0.0..1.0,onOpacity,Modifier.weight(1f),"drawing-brush-opacity")
             }
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
                 StudioSlider(p,"Smoothing",brush.smoothing,0.0..1.0,onSmoothing,Modifier.weight(1f),"drawing-brush-smoothing")
@@ -1310,9 +1724,9 @@ private fun Modifier.refTactile(p:StudioPalette,m:StudioMeasure,radius:Int):Modi
             RefBrushSample(p,m,brush,{onPanel(StudioPanel.Brushes)},onCollapse,Modifier.width(m.d(161)).fillMaxHeight())
             Spacer(Modifier.width(m.d(20)));Box(Modifier.width(m.d(1)).height(m.d(75)).background(p.border))
             Spacer(Modifier.width(m.d(22)))
-            RefSlider(p,m,"Size",brush.size,1.0..120.0,onSize,"drawing-brush-size",Modifier.weight(123f),format={"${it.roundToInt()} px"},logarithmic=true)
+            RefSlider(p,m,"Size",brush.size,.5..512.0,onSize,"drawing-brush-size",Modifier.weight(123f),format={if(it<1)String.format(java.util.Locale.ROOT,"%.1f px",it)else"${it.roundToInt()} px"},logarithmic=true)
             Spacer(Modifier.width(m.d(31)))
-            RefSlider(p,m,"Opacity",brush.opacity,.01..1.0,onOpacity,"drawing-brush-opacity",Modifier.weight(132f))
+            RefSlider(p,m,"Opacity",brush.opacity,0.0..1.0,onOpacity,"drawing-brush-opacity",Modifier.weight(132f))
             Spacer(Modifier.width(m.d(32)))
             RefSlider(p,m,"Smoothing",brush.smoothing,0.0..1.0,onSmoothing,"drawing-brush-smoothing",Modifier.weight(112f))
             Spacer(Modifier.width(m.d(22)));Box(Modifier.width(m.d(1)).height(m.d(75)).background(p.border));Spacer(Modifier.width(m.d(20)))
@@ -1501,7 +1915,7 @@ private fun studioShelfAsset(id:String)=when(id){
 }
 @Composable private fun ReferenceStudioLibrary(p:StudioPalette,document:DrawingDocument,query:String,onQuery:(String)->Unit,filter:StudioFilter,
     onFilter:(StudioFilter)->Unit,currentTool:String,onBack:()->Unit,onCanvas:()->Unit,onTool:(String)->Unit,onCategory:(DrawingCategory)->Unit,
-    onFavorite:(String)->Unit,onOpenPanel:(StudioPanel)->Unit,onApplyPreset:(String)->Unit,onPack:(String)->Unit,onFullscreen:()->Unit){
+    onFavorite:(String)->Unit,onOpenPanel:(StudioPanel)->Unit,onApplyPreset:(String)->Unit,onApplyWorkspace:(String)->Unit,onPack:(String)->Unit,onFullscreen:()->Unit){
     var allExpanded by rememberSaveable(document.id){mutableStateOf(false)}
     LaunchedEffect(filter,query){if(filter!=StudioFilter.All||query.isNotEmpty())allExpanded=false}
     BoxWithConstraints(Modifier.fillMaxSize()){
@@ -1510,7 +1924,7 @@ private fun studioShelfAsset(id:String)=when(id){
         val m=StudioMeasure(maxWidth,maxWidth<320.dp||density.fontScale>1.2f||maxHeight<maxWidth*1.32f,safeTop)
         if(m.compact){
             StudioLibrary(p,document,query,onQuery,filter,onFilter,currentTool,onBack,onCanvas,onTool,onCategory,
-                onFavorite,onOpenPanel,onApplyPreset,onPack,onFullscreen)
+                onFavorite,onOpenPanel,onApplyPreset,onApplyWorkspace,onPack,onFullscreen)
         }else Box(Modifier.fillMaxSize().testTag("drawing-library").background(Brush.verticalGradient(
             if(p.dark)listOf(Color(0xff101711),Color(0xff0b120d))else listOf(p.background,p.lower)))){
             if(p.dark)RefLibraryGrain(Modifier.matchParentSize())
@@ -1590,10 +2004,13 @@ private fun studioShelfAsset(id:String)=when(id){
                     .padding(horizontal=m.d(25),vertical=m.d(5)),verticalArrangement=Arrangement.spacedBy(5.dp)){
                     if(filter==StudioFilter.Custom){
                         StudioPill(p,"Create a preset",{onOpenPanel(StudioPanel.Presets)},Modifier.fillMaxWidth(),true,StudioGlyph.Plus,"drawing-custom-create")
-                        if(document.presets.isEmpty())StudioText("Save your own brush settings from the canvas.",p,14,muted=true,maxLines=3)
+                        if(document.presets.isEmpty()&&document.workspacePresets.orEmpty().isEmpty())StudioText("Save brush or workspace settings from the canvas.",p,14,muted=true,maxLines=3)
                         document.presets.filter{query.isBlank()||it.name.contains(query,ignoreCase=true)}.forEach{preset->
                             StudioActionRow(p,preset.name,studioToolGlyph(preset.toolId),"drawing-custom-${preset.id}",{onApplyPreset(preset.id)},
                                 subtitle="${preset.size.roundToInt()} px · ${(preset.opacity*100).roundToInt()}% opacity")}
+                        document.workspacePresets.orEmpty().filter{query.isBlank()||it.name.contains(query,ignoreCase=true)}.forEach{preset->
+                            StudioActionRow(p,preset.name,StudioGlyph.Sliders,"drawing-custom-workspace-${preset.id}",{onApplyWorkspace(preset.id)},"Saved workspace · ${preset.guide.kind} guide")
+                        }
                     }else if(filter==StudioFilter.Packs){
                         DrawingCatalog.families.filter{query.isBlank()||it.contains(query,ignoreCase=true)}.forEach{family->
                             val count=DrawingCatalog.brushTools(family).size
