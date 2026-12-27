@@ -13,4 +13,37 @@ final class AdvancedVectorEngineTests:XCTestCase{
         let before=e.document;XCTAssertTrue(e.joinAdvancedVectors([a,b]));XCTAssertEqual(e.document.activeLayer.objects.count,1);XCTAssertEqual(e.document.activeLayer.objects.first?.vectorRegion?.contours.count,1)
         XCTAssertTrue(e.undo());XCTAssertEqual(before,e.document)
     }
+
+    func testFreeformPenCornerCurvePlacementPersistenceAndOneUndo()throws{
+        let p:(Double,Double)->GeometryPoint={GeometryPoint(x:$0,y:$1)}
+        var draft=VectorPenDraft()
+        let corner=try XCTUnwrap(VectorPenDraft.anchor(at:p(20,20),draggedTo:p(20.5,21),pixelsPerDocumentPixel:2))
+        XCTAssertEqual(corner.mode,"corner");XCTAssertNil(corner.incoming)
+        let curve=try XCTUnwrap(VectorPenDraft.anchor(at:p(80,50),draggedTo:p(90,40),pixelsPerDocumentPixel:2))
+        XCTAssertEqual(curve.mode,"symmetric");XCTAssertEqual(curve.incoming,p(70,60));XCTAssertEqual(curve.outgoing,p(90,40))
+        var engine=DrawingEngine(document:DrawingDocument(width:240,height:120)),original=engine.document
+        XCTAssertTrue(draft.append(corner,width:240,height:120));XCTAssertNil(draft.path(closed:false))
+        XCTAssertFalse(draft.append(corner,width:240,height:120))
+        XCTAssertTrue(draft.append(curve,width:240,height:120));XCTAssertNotNil(draft.path(closed:false));XCTAssertNil(draft.path(closed:true))
+        let last=GeometryNode(point:p(100,80));XCTAssertTrue(draft.append(last,width:240,height:120));draft.removeLast();XCTAssertEqual(draft.nodes.count,2)
+        XCTAssertTrue(draft.append(last,width:240,height:120));XCTAssertEqual(engine.document,original)
+        let region=GeometryRegion(contours:[try XCTUnwrap(draft.path(closed:true))])
+        XCTAssertTrue(engine.insertAdvancedVector(region,style:AdvancedVectorStyle(strokeColor:"#4B7788",shapeLabel:"Pen Path")))
+        let artwork=engine.document,mark=try XCTUnwrap(artwork.activeLayer.objects.first)
+        let reopened=DrawingEngine(document:try DrawingDocumentCodec.decode(DrawingDocumentCodec.encode(artwork)))
+        let restored=try XCTUnwrap(reopened.advancedVectorRegion(mark.id)?.contours.first)
+        XCTAssertTrue(restored.closed);XCTAssertEqual(restored.nodes.count,3);XCTAssertEqual(restored.nodes[1].mode,"symmetric")
+        XCTAssertEqual(try XCTUnwrap(restored.nodes[1].incoming).x,70,accuracy:1e-8);XCTAssertEqual(try XCTUnwrap(restored.nodes[1].outgoing).y,40,accuracy:1e-8)
+        XCTAssertTrue(engine.undo());XCTAssertEqual(engine.document,original);XCTAssertTrue(engine.redo());XCTAssertEqual(engine.document,artwork)
+    }
+    func testPenBoundsAndViewportScaleAreEnforced(){
+        var draft=VectorPenDraft()
+        XCTAssertNil(VectorPenDraft.anchor(at:.init(x:.infinity,y:0),draggedTo:.init(x:1,y:1),pixelsPerDocumentPixel:1))
+        XCTAssertNil(VectorPenDraft.anchor(at:.init(x:1,y:1),draggedTo:.init(x:1,y:1),pixelsPerDocumentPixel:0))
+        XCTAssertFalse(draft.append(.init(point:.init(x:-0.1,y:1)),width:32,height:32))
+        XCTAssertFalse(draft.append(.init(point:.init(x:1,y:1),incoming:.init(x:400,y:1)),width:32,height:32))
+        for i in 0..<2048{XCTAssertTrue(draft.append(.init(point:.init(x:Double(i%32),y:Double(i/32))),width:32,height:64))}
+        XCTAssertFalse(draft.append(.init(point:.init(x:1,y:1)),width:32,height:64))
+        XCTAssertNotNil(draft.path(closed:false));XCTAssertNotNil(draft.path(closed:true))
+    }
 }

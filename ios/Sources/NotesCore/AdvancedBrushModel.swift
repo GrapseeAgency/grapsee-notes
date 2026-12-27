@@ -8,6 +8,50 @@ private func validAdvancedID(_ value:String)->Bool{
 }
 private func finiteBrush(_ value:Double,_ low:Double,_ high:Double)->Bool{value.isFinite && (low...high).contains(value)}
 
+
+/// Portable area-filtered single channel coverage. No input photograph or URL is kept.
+public struct AdvancedBrushSource:Codable,Equatable,Sendable {
+    public let width,height:Int;private let alpha:Data
+    private enum CodingKeys:String,CodingKey{case width,height,alpha}
+    private init(width:Int,height:Int,alpha:Data){self.width=width;self.height=height;self.alpha=alpha}
+    public init(from decoder:Decoder)throws{
+        let c=try decoder.container(keyedBy:CodingKeys.self),w=try c.decode(Int.self,forKey:.width),h=try c.decode(Int.self,forKey:.height)
+        let raw=try c.decode(String.self,forKey:.alpha)
+        guard (1...96).contains(w),(1...96).contains(h),raw.utf8.count==4*((w*h+2)/3),let b=Data(base64Encoded:raw),b.count==w*h,b.base64EncodedString()==raw,b.contains(where:{$0 != 0})else{throw DrawingGeometryError.invalid("Invalid brush source.")}
+        self.init(width:w,height:h,alpha:b)
+    }
+    public func encode(to encoder:Encoder)throws{var c=encoder.container(keyedBy:CodingKeys.self);try c.encode(width,forKey:.width);try c.encode(height,forKey:.height);try c.encode(alpha.base64EncodedString(),forKey:.alpha)}
+    public var isValid:Bool{(1...96).contains(width)&&(1...96).contains(height)&&alpha.count==width*height}
+    public var coverageBytes:Data{alpha}
+    public var cacheToken:String{"\(width)x\(height):"+alpha.base64EncodedString()}
+    internal func sample(_ u:Double,_ v:Double,repeated:Bool)->Double{
+        let side=Double(max(width,height)),dx=repeated ? u*Double(width)-0.5:(u-0.5)*side+Double(width)*0.5-0.5,dy=repeated ? v*Double(height)-0.5:(v-0.5)*side+Double(height)*0.5-0.5
+        let ix=Int(floor(dx)),iy=Int(floor(dy)),fx=dx-Double(ix),fy=dy-Double(iy)
+        func value(_ x:Int,_ y:Int)->Double{let xx:Int,yy:Int
+            if repeated{xx=(x%width+width)%width;yy=(y%height+height)%height}
+            else{guard x>=0,x<width,y>=0,y<height else{return 0};xx=x;yy=y}
+            return Double(alpha[yy*width+xx])/255}
+        return (value(ix,iy)*(1-fx)+value(ix+1,iy)*fx)*(1-fy)+(value(ix,iy+1)*(1-fx)+value(ix+1,iy+1)*fx)*fy
+    }
+    /// True uses silhouette alpha. False uses alpha times inverse luminance, so white paper disappears.
+    public static func fromPixels(_ pixels:[UInt32],width:Int,height:Int,useAlpha:Bool=false)throws->Self{
+        guard AdvancedEffectLimits.raster(width,height),pixels.count==width*height else{throw DrawingGeometryError.invalid("Image exceeds the four-megapixel brush source limit.")}
+        let ratio=min(1,96/Double(max(width,height))),w=max(1,Int((Double(width)*ratio).rounded())),h=max(1,Int((Double(height)*ratio).rounded()))
+        var out=[UInt8](repeating:0,count:w*h)
+        for y in 0..<h{for x in 0..<w{
+            let x0=Double(x*width)/Double(w),x1=Double((x+1)*width)/Double(w),y0=Double(y*height)/Double(h),y1=Double((y+1)*height)/Double(h);var sum=0.0
+            for j in Int(y0)..<min(height,Int(ceil(y1))){for i in Int(x0)..<min(width,Int(ceil(x1))){
+                let p=pixels[j*width+i],a=Double(p>>24),r=Double((p>>16)&255),g=Double((p>>8)&255),b=Double(p&255)
+                let lum=(54*r+183*g+19*b)/256,coverage=useAlpha ? a:a*(1-lum/255)
+                sum+=coverage*(min(Double(i+1),x1)-max(Double(i),x0))*(min(Double(j+1),y1)-max(Double(j),y0))
+            }}
+            out[y*w+x]=UInt8(max(0,min(255,(sum/((x1-x0)*(y1-y0))).rounded())))
+        }}
+        guard out.contains(where:{$0 != 0})else{throw DrawingGeometryError.invalid("Source has no ink. Choose darker art or a nonempty alpha silhouette.")}
+        return Self(width:w,height:h,alpha:Data(out))
+    }
+}
+
 /// Immutable per-stroke advanced brush settings; nil on legacy artwork.
 public struct AdvancedBrushSettings:Codable,Equatable,Sendable{
     public var size:Double
@@ -38,7 +82,7 @@ public struct AdvancedBrushSettings:Codable,Equatable,Sendable{
     public var textureScale:Double
     public var textureBlend:String
     public var grainStrength:Double
-    public var stabilization:Double?
+    public var stabilization:Double?;public var tipSource,textureSource:AdvancedBrushSource?
     public init(size:Double=24.0,
         opacity:Double=1.0,
         flow:Double=0.92,
@@ -66,7 +110,7 @@ public struct AdvancedBrushSettings:Codable,Equatable,Sendable{
         textureKind:String="paper",
         textureScale:Double=1.0,
         textureBlend:String="multiply",
-        grainStrength:Double=0.0,stabilization:Double?=nil){
+        grainStrength:Double=0.0,stabilization:Double?=nil,tipSource:AdvancedBrushSource?=nil,textureSource:AdvancedBrushSource?=nil){
         self.size=size
         self.opacity=opacity
         self.flow=flow
@@ -94,12 +138,12 @@ public struct AdvancedBrushSettings:Codable,Equatable,Sendable{
         self.textureKind=textureKind
         self.textureScale=textureScale
         self.textureBlend=textureBlend
-        self.grainStrength=grainStrength;self.stabilization=stabilization
+        self.grainStrength=grainStrength;self.stabilization=stabilization;self.tipSource=tipSource;self.textureSource=textureSource
     }
     public var isValid:Bool{
         guard finiteBrush(size,0.5,512),finiteBrush(angle,-180,180),finiteBrush(tiltAngle,0,180),finiteBrush(speedCurve,0.25,4),
           finiteBrush(textureScale,0.2,4),spacing>=0.04,roundness>=0.05 else{return false}
-        return (stabilization.map{finiteBrush($0,0,1)} ?? true) && [opacity,flow,smoothing,spacing,hardness,roundness,scatter,jitter,pressureSize,pressureOpacity,tiltSize,tiltOpacity,speedSize,speedOpacity,grainStrength].allSatisfy{finiteBrush($0,0,1)} &&
+        return tipSource?.isValid != false && textureSource?.isValid != false && (stabilization.map{finiteBrush($0,0,1)} ?? true) && [opacity,flow,smoothing,spacing,hardness,roundness,scatter,jitter,pressureSize,pressureOpacity,tiltSize,tiltOpacity,speedSize,speedOpacity,grainStrength].allSatisfy{finiteBrush($0,0,1)} &&
           AdvancedBrushCatalog.shapes.contains(shape)&&AdvancedBrushCatalog.textures.contains(textureKind)&&AdvancedBrushCatalog.textureBlends.contains(textureBlend) &&
           pressureCurve.count==4&&pressureCurve.allSatisfy{finiteBrush($0,0,1)}&&zip(pressureCurve,pressureCurve.dropFirst()).allSatisfy{$0.0<=$0.1}
     }

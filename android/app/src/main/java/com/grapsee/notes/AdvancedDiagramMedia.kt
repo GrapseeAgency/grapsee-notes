@@ -14,6 +14,7 @@ import kotlin.math.*
 
 /** Render the persisted editable graph underneath the layer's ordered marks. */
 internal object AdvancedDiagramMedia{
+    private val routeCache=DiagramRouteCache()
     private fun color(hex:String,opacity:Double):Int{val rgb=Color.parseColor(hex);return Color.argb((opacity*255).roundToInt().coerceIn(0,255),Color.red(rgb),Color.green(rgb),Color.blue(rgb))}
     private fun path(value:GeometryPath):Path=Path().apply{
         val n=value.nodes;moveTo(n[0].point.x.toFloat(),n[0].point.y.toFloat())
@@ -45,11 +46,12 @@ internal object AdvancedDiagramMedia{
         val stroke=color(style.strokeColor,style.opacity);val fill=color(style.fillColor,style.opacity);val text=color(style.textColor,style.opacity)
         val radius=style.cornerRadius*scale
         val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=stroke;this.style=Paint.Style.STROKE;strokeWidth=max(.5f,(style.connectorWidth*scale).toFloat());strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND}
-        for(edge in physical.edges){
-            val connector=runCatching{DrawingDiagramLayout.connector(physical,edge,radius)}.getOrNull()?:continue
+        val routed=routeCache.resolve(physical,w,h,radius)
+        for((i,edge) in physical.edges.withIndex()){
+            val connector=routed.paths[i]?:continue
             pen.pathEffect=if(edge.style=="dashed")DashPathEffect(floatArrayOf(max(2f,6f*scale),max(2f,4f*scale)),0f)else null
             canvas.drawPath(path(connector),pen);pen.pathEffect=null
-            runCatching{DrawingDiagramLayout.arrowheads(physical,edge,max(6.0,12.0*scale),radius)}.getOrNull()?.forEach{canvas.drawPath(path(it),pen)}
+            runCatching{DrawingDiagramLayout.arrowheads(connector,edge,max(6.0,12.0*scale))}.getOrNull()?.forEach{canvas.drawPath(path(it),pen)}
         }
         val chosenFont=font(style)
         val textPaint=TextPaint(Paint.ANTI_ALIAS_FLAG).apply{color=text;textSize=max(1f,(style.fontSize*scale).toFloat());typeface=chosenFont?:Typeface.SERIF;isUnderlineText=style.underline}

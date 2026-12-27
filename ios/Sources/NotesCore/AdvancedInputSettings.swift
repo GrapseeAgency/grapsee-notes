@@ -15,6 +15,9 @@ public struct AdvancedInputSettings:Codable,Equatable,Sendable{
         self.twoFingerTap=twoFingerTap;self.threeFingerTap=threeFingerTap;self.pressureCurve=pressureCurve;self.offsetX=offsetX;self.offsetY=offsetY
         self.threeFingerSwipe=threeFingerSwipe;self.tiltEnabled=tiltEnabled
     }
+    /// Legacy and brand-new documents have no advanced settings record. Their
+    /// effective policy must match the inspector without forcing a document edit.
+    public static func rejectsPalms(_ stored:Self?)->Bool{stored?.palmRejection ?? true}
     public static let taps:Set<String> = ["none","undo","redo","fit"]
     public static let swipes:Set<String> = ["none","undo","redo","switch-tool"]
     public var isValid:Bool{

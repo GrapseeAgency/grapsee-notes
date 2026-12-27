@@ -65,7 +65,7 @@ public struct AdvancedToolPresetState:Codable,Equatable,Sendable{
     }
 }
 /// Bound recursion, reject duplicate (even escaped) keys and malformed standard JSON before decoding.
-private struct PortablePresetJson{
+struct PortablePresetJson{
     let bytes:[UInt8];var i=0
     init(_ data:Data)throws{guard String(data:data,encoding:.utf8) != nil else{throw DrawingGeometryError.invalid("Tool pack is not valid UTF-8")};bytes=Array(data)}
     private func invalid()->DrawingGeometryError{.invalid("Malformed or excessively nested tool pack JSON")}

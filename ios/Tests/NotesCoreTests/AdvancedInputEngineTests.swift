@@ -1,6 +1,26 @@
 import XCTest
 @testable import NotesCore
 final class AdvancedInputEngineTests:XCTestCase{
+    func testMissingPalmPolicyMatchesInspectorAndExplicitOptOutSurvives()throws{
+        let unconfigured=DrawingDocument()
+        XCTAssertNil(unconfigured.advancedInputSettings)
+        XCTAssertEqual(AdvancedInputSettings.rejectsPalms(unconfigured.advancedInputSettings),AdvancedInputSettings().palmRejection)
+        var engine=DrawingEngine(document:unconfigured)
+        var profile=AdvancedInputSettings();profile.palmRejection=false
+        XCTAssertTrue(engine.setAdvancedInputSettings(profile))
+        let decoded=try DrawingDocumentCodec.decode(DrawingDocumentCodec.encode(engine.document))
+        XCTAssertFalse(AdvancedInputSettings.rejectsPalms(decoded.advancedInputSettings))
+        // Input preferences are intentionally independent of the artwork undo stack.
+        XCTAssertFalse(engine.canUndo)
+        let originalLayers=engine.document.activeFrame.layers
+        XCTAssertTrue(engine.addLayer("Actual edit"))
+        XCTAssertEqual(engine.document.activeFrame.layers.count,originalLayers.count+1)
+        XCTAssertTrue(engine.undo())
+        XCTAssertEqual(engine.document.activeFrame.layers,originalLayers)
+        XCTAssertFalse(AdvancedInputSettings.rejectsPalms(engine.document.advancedInputSettings))
+        XCTAssertEqual(engine.document.advancedInputSettings,profile)
+    }
+
     func testActualCalibratedPenAndPortableProfile()throws{
         var e=DrawingEngine(document:DrawingDocument(width:256,height:200));let options=AdvancedInputSettings(pressureSensitivity:1.5,minimumPressure:0.15,tiltSensitivity:1.2,tiltRange:0.6,offsetX:8,offsetY:-5,threeFingerSwipe:"switch-tool"),p=DrawingPoint(x:0.4,y:0.5,pressure:0.4,tilt:0.3)
         let pen=options.calibrated(p,width:256,height:200,stylus:true)

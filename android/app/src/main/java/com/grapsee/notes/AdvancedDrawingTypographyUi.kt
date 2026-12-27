@@ -22,7 +22,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import kotlin.math.roundToInt
 
-private val advancedTextFamilies=linkedMapOf("cormorant-garamond" to "Cormorant Garamond","fraunces" to "Fraunces",
+private val advancedTextFamilies=linkedMapOf("cormorant-garamond" to "Cormorant Garamond","fraunces" to "Fraunces","noto-serif-bengali" to "Noto Serif Bengali",
     "system-serif" to "Serif","system-sans" to "Sans","system-mono" to "Monospace")
 private fun textWeightRange(family:String)=if(family=="cormorant-garamond")300..700 else 100..900
 @Composable private fun NativeTypefaceSample(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,style:AdvancedTextStyle,modifier:Modifier=Modifier,value:String="Aa"){
@@ -33,7 +33,7 @@ private fun textWeightRange(family:String)=if(family=="cormorant-garamond")300..
     }
     if(face==null)AdvText("Font unavailable",p,m,14,modifier,muted=true,center=true)
     else Canvas(modifier.testTag("advanced-text-font-sample")){
-        val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{typeface=face;color=p.gold.toArgb();textSize=size.height*.56f;textAlign=Paint.Align.CENTER}
+        val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{typeface=face;color=p.gold.toArgb();textSize=size.height*.56f;if(style.family=="noto-serif-bengali"&&style.italic)textSkewX=-.22f;textAlign=Paint.Align.CENTER}
         val shown=style.rendered(value.replace('\n',' ').take(42));val measured=paint.measureText(shown)
         if(measured>size.width*.92f)paint.textSize*=size.width*.92f/measured
         drawContext.canvas.nativeCanvas.drawText(shown,size.width/2,size.height/2-(paint.ascent()+paint.descent())/2,paint)

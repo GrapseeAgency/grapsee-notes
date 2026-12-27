@@ -2,11 +2,7 @@ package com.grapsee.notes
 
 import android.graphics.Color
 import android.graphics.Matrix
-import android.graphics.Path
-import android.graphics.PathMeasure
-import android.graphics.RectF
 import android.util.Xml
-import androidx.core.graphics.PathParser
 import org.xmlpull.v1.XmlPullParser
 import java.util.Base64
 import java.util.Locale
@@ -23,7 +19,7 @@ internal object DrawingEditableSvg {
         val opacity:Float=1f,val fillOpacity:Float=1f,val strokeOpacity:Float=1f,
         val family:String="serif",val fontSize:Float=16f,val weight:String="normal",val italic:Boolean=false,
         val cap:String="butt",val join:String="miter",val fillRule:String="nonzero",val dash:List<Double> = emptyList())
-    private data class State(val tag:String,val matrix:Matrix,val style:Style)
+    private data class State(val tag:String,val matrix:Matrix,val style:Style,val label:String?)
     private data class TextRun(val state:State,val x:Float,val y:Float,val text:StringBuilder=StringBuilder())
     private val allowedStyle=setOf("fill","stroke","stroke-width","opacity","fill-opacity","stroke-opacity","stroke-linecap",
         "stroke-linejoin","fill-rule","stroke-dasharray","font-family","font-size","font-weight","font-style","text-anchor")
@@ -43,6 +39,7 @@ internal object DrawingEditableSvg {
         require(value.substring(end).all{it.isWhitespace()||it==','})
         return result
     }
+    private val svgSolidNames=mapOf("black" to "#000000","white" to "#FFFFFF","red" to "#FF0000","green" to "#008000","blue" to "#0000FF","gray" to "#808080","grey" to "#808080","yellow" to "#FFFF00","cyan" to "#00FFFF","magenta" to "#FF00FF","orange" to "#FFA500","purple" to "#800080","brown" to "#A52A2A","navy" to "#000080","olive" to "#808000","teal" to "#008080","pink" to "#FFC0CB","gold" to "#FFD700","lime" to "#00FF00","aqua" to "#00FFFF","maroon" to "#800000","silver" to "#C0C0C0")
     private fun colour(value:String):String?{
         val v=value.trim()
         if(v.equals("none",true)||v.equals("transparent",true))return null
@@ -52,7 +49,7 @@ internal object DrawingEditableSvg {
             v.startsWith("#")&&v.length==7->Color.parseColor(v)
             v.startsWith("rgb(")&&v.endsWith(")")->numbers(v.substring(4,v.length-1)).let{parts->
                 require(parts.size==3&&parts.all{it in 0f..255f});Color.rgb(parts[0].roundToInt(),parts[1].roundToInt(),parts[2].roundToInt())}
-            v.lowercase() in setOf("black","white","red","green","blue","gray","grey","yellow","cyan","magenta","transparent")->Color.parseColor(v.lowercase())
+            v.lowercase() in svgSolidNames->Color.parseColor(svgSolidNames.getValue(v.lowercase()))
             else->error("Unsupported SVG paint colour. Use a local solid RGB fill or stroke.")
         }
         require(Color.alpha(rgb)==255){"Use SVG opacity attributes for transparent solid colours."}
@@ -91,52 +88,13 @@ internal object DrawingEditableSvg {
         require(p.all{it.isFinite()}&&p[0] in -.01f..(w+.01f)&&p[1] in -.01f..(h+.01f)){"SVG content outside the canvas requires raster import."}
         return DrawingPoint((p[0]/w).toDouble().coerceIn(0.0,1.0),(p[1]/h).toDouble().coerceIn(0.0,1.0))
     }
-    private fun contours(path:Path,matrix:Matrix,w:Int,h:Int):List<List<DrawingPoint>>{
-        val p=Path(path).apply{transform(matrix)};val measure=PathMeasure(p,false);val identity=Matrix()
-        val output=mutableListOf<List<DrawingPoint>>();val pos=FloatArray(2)
-        do{
-            val length=measure.length
-            if(length>.001f){
-                val n=ceil(length/2f).toInt().coerceIn(1,2400)
-                val result=ArrayList<DrawingPoint>(n+2)
-                for(i in 0..n){require(measure.getPosTan(length*i/n,pos,null));result+=mapped(identity,pos[0],pos[1],w,h)}
-                if(measure.isClosed&&result.first()!=result.last())result+=result.first()
-                output+=simplify(result.distinctConsecutive(),w,h)
-            }
-        }while(measure.nextContour())
-        return output
-    }
-    // Keep real editable anchors without thousands of redundant collinear
-    // samples. Bounded Douglas-Peucker error is under one physical pixel.
-    private fun simplify(points:List<DrawingPoint>,w:Int,h:Int):List<DrawingPoint>{
-        if(points.size<=3)return points
-        val keep=BooleanArray(points.size);keep[0]=true;keep[points.lastIndex]=true
-        val pending=ArrayDeque<Pair<Int,Int>>();pending.addLast(0 to points.lastIndex)
-        while(pending.isNotEmpty()){
-            val (a,b)=pending.removeLast();if(b<=a+1)continue
-            val ax=points[a].x*w;val ay=points[a].y*h;val dx=(points[b].x-points[a].x)*w;val dy=(points[b].y-points[a].y)*h
-            val len=dx*dx+dy*dy;var far=-1;var distance=.40*.40
-            for(i in a+1 until b){
-                val x=points[i].x*w-ax;val y=points[i].y*h-ay
-                val t=if(len<1e-9)0.0 else ((x*dx+y*dy)/len).coerceIn(0.0,1.0)
-                val d=(x-dx*t).pow(2)+(y-dy*t).pow(2)
-                if(d>distance){distance=d;far=i}
-            }
-            if(far>=0){keep[far]=true;pending.addLast(a to far);pending.addLast(far to b)}
-        }
-        return points.filterIndexed{i,_->keep[i]}
-    }
-    private fun List<DrawingPoint>.distinctConsecutive():List<DrawingPoint>{
-        val output=ArrayList<DrawingPoint>(size);for(p in this)if(output.lastOrNull()!=p)output+=p
-        return output
-    }
     fun decode(bytes:ByteArray,width:Int,height:Int):List<DrawingObject>{
         require(width in 64..4096&&height in 64..4096&&bytes.size in 1..maxInput){"SVG or canvas is outside the editable import limit."}
         val raw=bytes.toString(Charsets.UTF_8)
         require(!raw.contains("<!DOCTYPE",true)&&!raw.contains("<!ENTITY",true)){"SVG declarations and external entities are forbidden."}
         val parser=Xml.newPullParser();parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES,true)
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL,false);parser.setInput(bytes.inputStream(),"UTF-8")
-        val stack=ArrayDeque<State>();val result=mutableListOf<DrawingObject>()
+        val stack=ArrayDeque<State>();val result=mutableListOf<DrawingObject>();var frameScale=1.0;var frameX=0.0;var frameY=0.0
         var text:TextRun?=null;var pointsCount=0;var elements=0;var rootSeen=false
         fun add(o:DrawingObject){
             require(o.isValid()){ "SVG geometry cannot be represented as editable Grapsee artwork." }
@@ -144,9 +102,9 @@ internal object DrawingEditableSvg {
             require(result.size<maxObjects&&pointsCount<=maxPoints){"SVG has too much editable geometry."};result+=o
         }
         fun attributes(tag:String):Map<String,String>{
-            val valid=allowedStyle+setOf("id","style","transform")+when(tag){
+            val valid=allowedStyle+setOf("id","style","transform","aria-label")+when(tag){
                 "svg"->setOf("width","height","viewBox","version","preserveAspectRatio")
-                "g"->emptySet()
+                "g","title","defs"->emptySet()
                 "rect"->setOf("x","y","width","height","rx","ry")
                 "circle"->setOf("cx","cy","r")
                 "ellipse"->setOf("cx","cy","rx","ry")
@@ -166,7 +124,7 @@ internal object DrawingEditableSvg {
             }
             val inline=map.remove("style")
             if(!inline.isNullOrBlank())inline.split(';').filter{it.isNotBlank()}.forEach{entry->
-                val pair=entry.split(':',limit=2);require(pair.size==2&&pair[0].trim() in allowedStyle){"Unsupported inline SVG style."}
+                val pair=entry.split(':',limit=2);if(tag=="g"&&pair.size==2&&pair[0].trim()=="mix-blend-mode"&&pair[1].trim()=="normal")return@forEach;require(pair.size==2&&pair[0].trim() in allowedStyle){"Unsupported inline SVG style."}
                 map[pair[0].trim()]=pair[1].trim()
             }
             return map
@@ -195,50 +153,35 @@ internal object DrawingEditableSvg {
                 if(a.containsKey("stroke"))colour(a.getValue("stroke"))else parent.stroke,sw,parent.opacity*opacity,
                 unit("fill-opacity",parent.fillOpacity),unit("stroke-opacity",parent.strokeOpacity),family,fs,weight,italic,cap,join,fillRule,dash)
         }
-        fun geometry(path:Path,s:State,allowFill:Boolean=true){
-            val pieces=contours(path,s.matrix,width,height)
-            // Existing basic SVG import keeps its legacy editable markers.
-            // New bounded compound/dashed paths use the actual vector region
-            // engine, preserving even-odd holes and actual dash settings.
-            if(s.style.fillRule=="evenodd"||s.style.dash.isNotEmpty()){
-                val fill=if(allowFill&&s.style.fillOpacity*s.style.opacity>0)s.style.fill else null
-                val stroke=s.style.stroke.takeIf{s.style.strokeOpacity*s.style.opacity>0&&s.style.strokeWidth>0}
-                if(fill!=null){
-                    require(pieces.size<=1||s.style.fillRule=="evenodd"){"Compound nonzero filled paths need raster import."}
-                    val contours=pieces.mapNotNull{points->
-                        val ps=if(points.size>1&&points.first()==points.last())points.dropLast(1)else points
-                        if(ps.size<3)null else GeometryPath(ps.map{GeometryNode(GeometryPoint(it.x,it.y))},true)
-                    }
-                    if(contours.isNotEmpty())add(AdvancedVector.mark(GeometryRegion(contours),AdvancedVectorStyle(fillColor=fill,strokeColor=null,
-                        opacity=(s.style.opacity*s.style.fillOpacity).toDouble())))
-                }
-                if(stroke!=null){
-                    val scale=matrixScale(s.matrix,true).toDouble()
-                    val sw=s.style.strokeWidth*scale
-                    require(sw in .5..512.0){"SVG stroke width exceeds editable limit."}
-                    val contours=pieces.mapNotNull{points->
-                        val closed=points.size>2&&points.first()==points.last()
-                        val ps=if(closed)points.dropLast(1)else points
-                        if(ps.size<(if(closed)3 else 2))null else GeometryPath(ps.map{GeometryNode(GeometryPoint(it.x,it.y))},closed)
-                    }
-                    if(contours.isNotEmpty())add(AdvancedVector.mark(GeometryRegion(contours),AdvancedVectorStyle(fillColor=null,strokeColor=stroke,
-                        strokeWidth=sw,opacity=(s.style.opacity*s.style.strokeOpacity).toDouble(),lineCap=s.style.cap,lineJoin=s.style.join,dash=s.style.dash.map{it*scale})))
-                }
-                return
-            }
-            if(allowFill&&s.style.fill!=null&&s.style.fillOpacity*s.style.opacity>0f){
-                require(pieces.size<=1){"Compound filled paths need raster import; editable single-contour fills are supported."}
-                pieces.firstOrNull()?.takeIf{it.size>=3}?.let{pts->
-                    add(DrawingObject(kind="path",toolId="path.pen",shape="svg-fill",points=pts,
-                        color=requireNotNull(s.style.fill),opacity=(s.style.opacity*s.style.fillOpacity).toDouble(),size=1.0,smoothing=0.0))
-                }
-            }
-            if(s.style.stroke!=null&&s.style.strokeWidth>0f&&s.style.strokeOpacity*s.style.opacity>0f){
-                val sw=s.style.strokeWidth*matrixScale(s.matrix,true)
-                require(sw in .5f..512f){"SVG stroke width exceeds the editable 0.5–512 px limit."}
-                pieces.filter{it.size>=2}.forEach{pts->add(DrawingObject(kind="path",toolId="path.pen",shape="svg-stroke-${s.style.cap}-${s.style.join}",points=pts,
-                    color=requireNotNull(s.style.stroke),size=sw.toDouble(),opacity=(s.style.opacity*s.style.strokeOpacity).toDouble(),smoothing=0.0))}
-            }
+        fun editablePath(input:GeometryRegion,s:State){
+            val m=FloatArray(9);s.matrix.getValues(m)
+            val sx=hypot(m[0],m[3]).toDouble();val sy=hypot(m[1],m[4]).toDouble()
+            val anisotropic=s.style.stroke!=null && s.style.strokeWidth>0 && (abs(sx-sy)>1e-6*max(sx,sy)||abs(m[0]*m[1]+m[3]*m[4])>1e-6*sx*sy)
+            // Preserve a nonuniform/sheared stroke as a true object affine.
+            // Baking just the anchors and averaging its width changes its ink.
+            val residual=if(anisotropic)AdvancedAffine(
+                m[0]/frameScale,m[3]*width/(frameScale*height),m[1]*height/(frameScale*width),m[4]/frameScale,
+                (m[2]-(m[0]*frameX+m[1]*frameY)/frameScale)/width,(m[5]-(m[3]*frameX+m[4]*frameY)/frameScale)/height
+            ).also{require(it.isValid()){"SVG transform exceeds editable bounds"}}else null
+            fun point(p:GeometryPoint)=if(anisotropic)GeometryPoint((p.x*frameScale+frameX)/width,(p.y*frameScale+frameY)/height)
+                else GeometryPoint((m[0]*p.x+m[1]*p.y+m[2])/width,(m[3]*p.x+m[4]*p.y+m[5])/height)
+            val r=GeometryRegion(input.contours.map{c->c.copy(nodes=c.nodes.map{it.copy(point=point(it.point),incoming=it.incoming?.let(::point),outgoing=it.outgoing?.let(::point))})})
+            require(r.isValid(true)){"SVG path exceeds editable bounds"}
+            val st=s.style;val f=st.fill.takeIf{st.fillOpacity*st.opacity>0};val line=st.stroke.takeIf{st.strokeWidth>0f&&st.strokeOpacity*st.opacity>0f}
+            if(f==null&&line==null)return
+            val scale=if(anisotropic)frameScale else if(line!=null)matrixScale(s.matrix,true).toDouble()else 1.0
+            val sw=if(line!=null)st.strokeWidth*scale else 1.0
+            val dash=if(line!=null)st.dash.map{it*scale}else emptyList()
+            require(sw in 0.0..512.0 && dash.all{it in .1..2048.0}){"SVG stroke exceeds editable limits"}
+            val style=AdvancedVectorStyle(fillColor=f,strokeColor=line,strokeWidth=sw,opacity=st.opacity.toDouble(),lineCap=st.cap,lineJoin=st.join,dash=dash,fillOpacity=st.fillOpacity.toDouble(),strokeOpacity=st.strokeOpacity.toDouble(),fillRule=st.fillRule,shapeLabel=s.label?:"Path")
+            require(f==null || line==null || st.opacity==1f){"Combined translucent fill and stroke need raster compositing"}
+            fun addVector(region:GeometryRegion,paint:AdvancedVectorStyle){add(AdvancedVector.mark(region,paint).copy(advancedAffine=residual))}
+            if(f!=null && r.contours.any{!it.closed}){
+                // SVG implicitly closes open contours only for fill, never for stroke.
+                val fillGeometry=r.contours.map{path->val c=if(path.nodes.size==2)DrawingGeometry.insertNode(path,0,.5)else path;c.copy(closed=true)}
+                addVector(GeometryRegion(fillGeometry),style.copy(strokeColor=null))
+                if(line!=null)addVector(r,style.copy(fillColor=null))
+            }else addVector(r,style)
         }
         var event=parser.eventType
         while(event!=XmlPullParser.END_DOCUMENT){
@@ -249,7 +192,7 @@ internal object DrawingEditableSvg {
                     require(name in setOf("amp","lt","gt","quot","apos")||name.matches(Regex("#(?:[0-9]+|x[0-9A-Fa-f]+)"))){"SVG external entities are not allowed."}
                     val value=parser.text?:error("Invalid SVG text entity.")
                     if(text!=null){text!!.text.append(value);require(text!!.text.length<=10000)}
-                    else require(value.isBlank()){"Unexpected SVG text outside a text object."}
+                    else require(stack.lastOrNull()?.tag=="title"||value.isBlank()){"Unexpected SVG text outside a text object."}
                 }
                 XmlPullParser.START_TAG->{
                     require(text==null){"Nested text/tspan is not editable; import as raster if required."}
@@ -257,6 +200,7 @@ internal object DrawingEditableSvg {
                     val tag=parser.name;require(parser.namespace.isNullOrEmpty()||parser.namespace=="http://www.w3.org/2000/svg")
                     val a=attributes(tag)
                     val parent=stack.lastOrNull()
+                    require(parent==null || parent.tag in setOf("svg","g")){"Only group elements may contain SVG graphics."}
                     val matrix=if(tag=="svg"){
                         require(!rootSeen&&parent==null){"Nested SVG documents are unsupported."};rootSeen=true
                         val box=a["viewBox"]?.let(::numbers)
@@ -265,26 +209,30 @@ internal object DrawingEditableSvg {
                         require(vw>0&&vh>0)
                         val ox=box?.get(0)?:0f;val oy=box?.get(1)?:0f
                         require(a["preserveAspectRatio"] in setOf(null,"xMidYMid meet","none")){"Unsupported SVG viewport alignment."}
-                        val fit=min(width/vw,height/vh)
-                        val sx=if(a["preserveAspectRatio"]=="none")width/vw else fit
-                        val sy=if(a["preserveAspectRatio"]=="none")height/vh else fit
+                        val requestedW=numeric(a["width"],vw);val requestedH=numeric(a["height"],vh);require(requestedW>0&&requestedH>0)
+                        val outer=min(width/requestedW,height/requestedH)
+                        val xs=requestedW*outer/vw;val ys=requestedH*outer/vh;val fit=min(xs,ys)
+                        frameScale=fit.toDouble();frameX=(width-frameScale*vw)/2-ox*frameScale;frameY=(height-frameScale*vh)/2-oy*frameScale
+                        val sx=if(a["preserveAspectRatio"]=="none")xs else fit
+                        val sy=if(a["preserveAspectRatio"]=="none")ys else fit
                         Matrix().apply{setValues(floatArrayOf(sx,0f,(width-sx*vw)/2-ox*sx,0f,sy,(height-sy*vh)/2-oy*sy,0f,0f,1f))}
                     }else Matrix(parent?.matrix?:error("SVG root is missing."))
                     matrix.preConcat(transform(a["transform"]))
-                    val state=State(tag,matrix,style(parent?.style?:Style(),a,tag));stack.addLast(state)
+                    val label=(a["aria-label"]?:a["id"]?:parent?.label)?.trim()?.take(120)?.takeIf{it.isNotBlank()}
+                    val state=State(tag,matrix,style(parent?.style?:Style(),a,tag),label);stack.addLast(state)
                     fun n(name:String,default:Float?=null)=numeric(a[name],default)
-                    val path=Path()
                     when(tag){
-                        "svg","g"->Unit
+                        "svg","g","title","defs"->Unit
                         "rect"->{val x=n("x",0f);val y=n("y",0f);val w=n("width");val h=n("height")
-                            require(w>=0&&h>=0);if(w>0&&h>0){val rx=n("rx",n("ry",0f)).coerceIn(0f,w/2);val ry=n("ry",rx).coerceIn(0f,h/2);path.addRoundRect(RectF(x,y,x+w,y+h),rx,ry,Path.Direction.CW);geometry(path,state)}}
+                            val rx=n("rx",n("ry",0f));val ry=n("ry",rx);require(w>=0&&h>=0&&rx>=0&&ry>=0)
+                            if(w>0&&h>0)editablePath(EditableSvgCurves.rectangle(x.toDouble(),y.toDouble(),w.toDouble(),h.toDouble(),rx.toDouble(),ry.toDouble()),state)}
                         "circle","ellipse"->{val x=n("cx",0f);val y=n("cy",0f);val rx=if(tag=="circle")n("r")else n("rx");val ry=if(tag=="circle")rx else n("ry")
-                            require(rx>=0&&ry>=0);if(rx>0&&ry>0){path.addOval(RectF(x-rx,y-ry,x+rx,y+ry),Path.Direction.CW);geometry(path,state)}}
-                        "line"->{path.moveTo(n("x1",0f),n("y1",0f));path.lineTo(n("x2",0f),n("y2",0f));geometry(path,state,false)}
-                        "path"->{val d=a["d"]?:error("SVG path is missing.");require(d.length<=200000)
-                            geometry(PathParser.createPathFromPathData(d)?:error("Invalid SVG path."),state)}
-                        "polyline","polygon"->{val pts=numbers(a["points"]?:error("SVG points missing."));require(pts.size in 4..20000&&pts.size%2==0)
-                            path.moveTo(pts[0],pts[1]);for(i in 2 until pts.size step 2)path.lineTo(pts[i],pts[i+1]);if(tag=="polygon")path.close();geometry(path,state)}
+                            require(rx>=0&&ry>=0);if(rx>0&&ry>0)editablePath(EditableSvgCurves.ellipse(x.toDouble(),y.toDouble(),rx.toDouble(),ry.toDouble()),state)}
+                        "line"->{val line=EditableSvgCurves.parse("M ${n("x1",0f)} ${n("y1",0f)} L ${n("x2",0f)} ${n("y2",0f)}")
+                            editablePath(line,state.copy(style=state.style.copy(fill=null)))}
+                        "path"->editablePath(EditableSvgCurves.parse(a["d"]?:error("SVG path is missing")),state)
+                        "polyline","polygon"->{val pts=numbers(a["points"]?:error("SVG points missing."));require(pts.size in 4..4096&&pts.size%2==0)
+                            editablePath(EditableSvgCurves.parse("M "+pts.joinToString(" ")+(if(tag=="polygon")" Z"else "")),state)}
                         "text"->{require(state.style.stroke==null){"Outlined SVG text requires raster import."};text=TextRun(state,n("x",0f),n("y",0f))}
                         "image"->{
                             val href=a["href"]?:error("SVG image data missing.")
@@ -308,7 +256,7 @@ internal object DrawingEditableSvg {
                 }
                 XmlPullParser.TEXT,XmlPullParser.CDSECT->{
                     if(text!=null){text!!.text.append(parser.text.orEmpty());require(text!!.text.length<=10000)}
-                    else require(parser.text.isNullOrBlank()){"Unexpected SVG text outside a text object."}
+                    else require(stack.lastOrNull()?.tag=="title"||parser.text.isNullOrBlank()){"Unexpected SVG text outside a text object."}
                 }
                 XmlPullParser.END_TAG->{
                     val state=stack.removeLastOrNull()?:error("Invalid SVG nesting.")
@@ -378,20 +326,7 @@ internal object DrawingEditableSvg {
             val join=marker.getOrNull(1)?.takeIf{it in setOf("miter","round","bevel")}?: "round"
             sb.append("""<path d="$d" fill="${if(fill)o.color else "none"}" stroke="${if(fill)"none" else o.color}" stroke-width="${f(o.size)}" stroke-linecap="$cap" stroke-linejoin="$join" opacity="${f(o.opacity)}"/>""")
         }
-        fun geometryPath(contours:List<GeometryPath>):String=contours.joinToString(" "){contour->
-            val nodes=contour.nodes
-            fun xy(p:GeometryPoint)="${f(p.x*w)},${f(p.y*h)}"
-            buildString{
-                append("M ${xy(nodes.first().point)}")
-                val n=if(contour.closed)nodes.size else nodes.size-1
-                for(i in 0 until n){
-                    val a=nodes[i];val b=nodes[(i+1)%nodes.size]
-                    if(a.outgoing==null&&b.incoming==null)append(" L ${xy(b.point)}")
-                    else append(" C ${xy(a.outgoing?:a.point)} ${xy(b.incoming?:b.point)} ${xy(b.point)}")
-                }
-                if(contour.closed)append(" Z")
-            }
-        }
+        fun geometryPath(paths:List<GeometryPath>)=EditableSvgCurves.encode(paths,w.toDouble(),h.toDouble())
         fun element(o:DrawingObject){
             if(o.objectVisible==false)return
             o.advancedAffine?.let{matrix->
@@ -402,13 +337,20 @@ internal object DrawingEditableSvg {
             if(editable!=null&&style!=null){
                 val fill=style.fillColor
                 val closed=editable.contours.filter{it.closed}
-                if(fill!=null&&style.fillOpacity>0&&closed.isNotEmpty()){
-                    sb.append("""<path d="${geometryPath(closed)}" fill="$fill" fill-rule="evenodd" stroke="none" opacity="${f(o.opacity*style.opacity*style.fillOpacity)}"/>""")
-                }
+                // A filled/stroked closed path stays ONE editable object on reimport.
+                // Per-paint alpha (not element opacity) matches the native two-paint renderer.
                 val stroke=style.strokeColor
+                if(fill!=null && stroke!=null && style.fillOpacity>0 && style.strokeOpacity>0 && style.strokeWidth>0 && closed.size==editable.contours.size){
+                    val dash=if(style.dash.isEmpty())""else """ stroke-dasharray="${style.dash.joinToString(" ",transform=::f)}" """
+                    sb.append("""<path aria-label="${esc(style.shapeLabel)}" d="${geometryPath(closed)}" fill="$fill" fill-rule="${style.fillRule}" fill-opacity="${f(o.opacity*style.opacity*style.fillOpacity)}" stroke="$stroke" stroke-opacity="${f(o.opacity*style.opacity*style.strokeOpacity)}" stroke-width="${f(style.strokeWidth)}" stroke-linecap="${style.lineCap}" stroke-linejoin="${style.lineJoin}" $dash/>""")
+                    return
+                }
+                if(fill!=null&&style.fillOpacity>0&&closed.isNotEmpty()){
+                    sb.append("""<path aria-label="${esc(style.shapeLabel)}" d="${geometryPath(closed)}" fill="$fill" fill-rule="${style.fillRule}" stroke="none" opacity="${f(o.opacity*style.opacity*style.fillOpacity)}"/>""")
+                }
                 if(stroke!=null&&style.strokeOpacity>0&&style.strokeWidth>0){
                     val dash=if(style.dash.isEmpty())""else """ stroke-dasharray="${style.dash.joinToString(" ",transform=::f)}" """
-                    sb.append("""<path d="${geometryPath(editable.contours)}" fill="none" stroke="$stroke" stroke-width="${f(style.strokeWidth)}" stroke-linecap="${style.lineCap}" stroke-linejoin="${style.lineJoin}" opacity="${f(o.opacity*style.opacity*style.strokeOpacity)}"$dash/>""")
+                    sb.append("""<path aria-label="${esc(style.shapeLabel)}" d="${geometryPath(editable.contours)}" fill="none" stroke="$stroke" stroke-width="${f(style.strokeWidth)}" stroke-linecap="${style.lineCap}" stroke-linejoin="${style.lineJoin}" opacity="${f(o.opacity*style.opacity*style.strokeOpacity)}"$dash/>""")
                 }
                 return
             }

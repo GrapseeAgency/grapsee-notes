@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import ImageIO
 import UniformTypeIdentifiers
 
 private enum BrushOriginFilter: String, CaseIterable, Identifiable {
@@ -95,6 +96,7 @@ struct AdvancedBrushWorkspace: View {
     @State private var busy = false
     @State private var message = ""
     @State private var importing = false
+    @State private var sourceImport: (tip:Bool,alpha:Bool)?
     @State private var exporting = false
     @State private var exportFile: AdvancedDataFile?
     @State private var exportName = "Drawing Brushes.json"
@@ -158,7 +160,7 @@ struct AdvancedBrushWorkspace: View {
                 ProgressView("Preparing brush file…").padding(20).modifier(AdvancedPlate(radius:16))
                     .accessibilityIdentifier("advanced-brush-busy")
             }
-        }.fileImporter(isPresented:$importing,allowedContentTypes:[.json,.data],allowsMultipleSelection:false,onCompletion:importPack)
+        }.fileImporter(isPresented:$importing,allowedContentTypes:sourceImport == nil ? [.json,.data]:[.image],allowsMultipleSelection:false,onCompletion:finishImport)
             .fileExporter(isPresented:$exporting,document:exportFile,contentType:.json,defaultFilename:exportName){result in
                 switch result {
                 case .success: toast("Brush set exported");exportFile=nil
@@ -429,6 +431,7 @@ struct AdvancedBrushWorkspace: View {
                             AdvancedRule()
                             Text("Shape").font(.system(size:metrics.font(20),weight:.semibold,design:.serif))
                             tipChoices
+                    bitmapSource(true)
                             valueSlider("Spacing",\.spacing,range:0.04...1,step:0.01,id:"spacing",stacked:true)
                             valueSlider("Hardness",\.hardness,id:"hardness",stacked:true)
                             valueSlider("Angle",\.angle,range:-180...180,step:1,id:"angle",scale:1,suffix:"°",stacked:true)
@@ -608,7 +611,7 @@ struct AdvancedBrushWorkspace: View {
             HStack {
                 VStack(alignment:.leading,spacing:4) {
                     Text("Shape Source").font(.system(size:metrics.font(16),design:.serif))
-                    AdvancedMenu(title:"",values:tipKinds,selected:draft.shape,label:{pretty($0)},onPick:{change(\.shape,$0)},metrics:metrics,id:"advanced-brush-shape-source")
+                    AdvancedMenu(title:"",values:tipKinds,selected:draft.shape,label:{pretty($0)},onPick:{var s=draft;s.shape=$0;s.tipSource=nil;update(s)},metrics:metrics,id:"advanced-brush-shape-source")
                     tipChoices
                 }.frame(maxWidth:.infinity)
                 Rectangle().fill(AdvancedTheme.border.opacity(0.6)).frame(width:0.6,height:metrics.x(68))
@@ -775,7 +778,7 @@ struct AdvancedBrushWorkspace: View {
         ScrollView(.horizontal,showsIndicators:false){
             HStack(spacing:4){
                 ForEach(tipKinds,id:\.self){kind in
-                    Button{change(\.shape,kind)} label:{
+                    Button{var s=draft;s.shape=kind;s.tipSource=nil;update(s)} label:{
                         tipPreview(kind).frame(width:max(23,metrics.x(32)),height:max(23,metrics.x(32)))
                             .frame(width:max(34,metrics.x(47)),height:max(34,metrics.x(47)))
                             .modifier(AdvancedPlate(selected:draft.shape==kind,radius:8,subtle:true))
@@ -793,8 +796,9 @@ struct AdvancedBrushWorkspace: View {
     }
     private func textureRows(stacked:Bool)->some View {
         VStack(alignment:.leading,spacing:6) {
+            bitmapSource(false)
             AdvancedToggle(title:"Texture Overlay",value:boolBinding(\.textureEnabled),metrics:metrics,id:"advanced-brush-texture-enabled")
-            AdvancedMenu(title:"Texture",values:textureKinds,selected:draft.textureKind,label:{pretty($0)},onPick:{change(\.textureKind,$0)},metrics:metrics,id:"advanced-brush-texture-kind")
+            AdvancedMenu(title:"Texture",values:textureKinds,selected:draft.textureKind,label:{pretty($0)},onPick:{var s=draft;s.textureKind=$0;s.textureSource=nil;update(s)},metrics:metrics,id:"advanced-brush-texture-kind")
             valueSlider("Texture Scale",\.textureScale,range:0.2...4,step:0.02,id:"texture-scale",stacked:stacked)
             AdvancedMenu(title:"Texture Blend",values:textureBlends,selected:draft.textureBlend,label:{pretty($0)},onPick:{change(\.textureBlend,$0)},metrics:metrics,id:"advanced-brush-texture-blend")
             valueSlider("Grain Strength",\.grainStrength,id:"texture-grain",stacked:stacked)
@@ -934,7 +938,73 @@ struct AdvancedBrushWorkspace: View {
         if engine.saveAdvancedBrush(name,asNew:asNew){overlay=nil;toast("Preset added. Save drawing to keep it.");onPageChange(.brushEditor)}
         else{toast("The brush preset could not be saved")}
     }
-    private func beginImport(){overlay=nil;importing=true}
+    /// ImageIO downsamples + applies EXIF orientation before allocating the 96 px mask.
+    /// The original user's photo and URL are never embedded in a brush or retained.
+    private func bitmapSource(_ tip:Bool)->some View {
+        let target=tip ? "tip":"texture",source=tip ? draft.tipSource : draft.textureSource,hasSource=source != nil
+        return HStack {
+            if let source,let image=Self.previewSource(source){
+                Image(decorative:image,scale:1).resizable().interpolation(.none).aspectRatio(contentMode:.fit)
+                    .frame(width:36,height:36).background(Color.black).clipShape(RoundedRectangle(cornerRadius:5))
+                    .accessibilityLabel("Actual sampled "+target+" mask")
+            }
+            Menu {
+                Button("Dark ink on light paper"){sourceImport=(tip,false);importing=true}
+                Button("Use image transparency"){sourceImport=(tip,true);importing=true}
+            } label: {Label(hasSource ? "Replace image":"Import image",systemImage:"photo.badge.plus")
+                .font(.caption).frame(minHeight:38).padding(.horizontal,5).modifier(AdvancedPlate(radius:8))}
+            .accessibilityIdentifier("advanced-brush-import-"+target)
+            if hasSource {AdvancedIconButton(symbol:"arrow.counterclockwise",label:"Restore built-in "+target,id:"advanced-brush-reset-"+target,metrics:metrics){
+                if tip {change(\.tipSource,nil)} else {change(\.textureSource,nil)}
+            }}
+        }
+    }
+    private static func previewSource(_ sample:AdvancedBrushSource)->CGImage? {
+        guard let provider=CGDataProvider(data:sample.coverageBytes as CFData) else{return nil}
+        return CGImage(width:sample.width,height:sample.height,bitsPerComponent:8,bitsPerPixel:8,
+                       bytesPerRow:sample.width,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.none.rawValue),
+                       provider:provider,decode:nil,shouldInterpolate:false,intent:.defaultIntent)
+    }
+    private func finishImport(_ result:Result<[URL],Error>) {
+        guard let purpose=sourceImport else{importPack(result);return};sourceImport=nil
+        guard case .success(let urls)=result,let url=urls.first else{return}
+        let doc=engine.document.id,brush=state.selectedProfile.id;busy=true
+        Task {@MainActor in defer{busy=false};do {
+            let source=try await Task.detached(priority:.userInitiated){try Self.brushSource(url,alpha:purpose.alpha)}.value
+            guard engine.document.id==doc,state.selectedProfile.id==brush else{toast("Active drawing or brush changed; import again.");return}
+            var settings=draft
+            if purpose.tip {settings.tipSource=source}
+            else {settings.textureSource=source;settings.textureEnabled=true;if settings.grainStrength==0{settings.grainStrength=0.65}}
+            guard engine.updateAdvancedBrushSettings(settings) else{toast("Brush source could not be applied.");return}
+            toast("Image source applied. Save this brush as a preset to reuse it.")
+        } catch{toast(error.localizedDescription)}}
+    }
+    nonisolated private static func brushSource(_ url:URL,alpha:Bool)throws->AdvancedBrushSource {
+        let scoped=url.startAccessingSecurityScopedResource();defer{if scoped{url.stopAccessingSecurityScopedResource()}}
+        let fd=try FileHandle(forReadingFrom:url);defer{try? fd.close()};let limit=20*1024*1024
+        var data=Data()
+        while data.count<=limit,let bytes=try fd.read(upToCount:min(65536,limit+1-data.count)),!bytes.isEmpty {data.append(bytes)}
+        guard (1...limit).contains(data.count) else{throw CocoaError(.fileReadTooLarge)}
+        guard let source=CGImageSourceCreateWithData(data as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
+              let image=CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:96,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceShouldCacheImmediately:true] as CFDictionary)
+        else{throw CocoaError(.fileReadCorruptFile)}
+        let w=image.width,h=image.height;guard (1...96).contains(w),(1...96).contains(h) else{throw CocoaError(.fileReadCorruptFile)}
+        var rgba=[UInt8](repeating:0,count:w*h*4)
+        let ok=rgba.withUnsafeMutableBytes { raw -> Bool in
+            guard let space=CGColorSpace(name:CGColorSpace.sRGB),let context=CGContext(data:raw.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:space,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else{return false}
+            context.draw(image,in:CGRect(x:0,y:0,width:w,height:h));return true
+        }
+        guard ok else{throw CocoaError(.fileReadCorruptFile)}
+        var pixels=[UInt32]();pixels.reserveCapacity(w*h)
+        for i in stride(from:0,to:rgba.count,by:4) {
+            let a=UInt32(rgba[i+3])
+            func channel(_ index:Int)->UInt32 {a==0 ? 0 : min(255,(UInt32(rgba[i+index])*255+a/2)/a)}
+            pixels.append((a<<24) | (channel(0)<<16) | (channel(1)<<8) | channel(2))
+        }
+        return try AdvancedBrushSource.fromPixels(pixels,width:w,height:h,useAlpha:alpha)
+    }
+
+    private func beginImport(){sourceImport=nil;overlay=nil;importing=true}
     private func importPack(_ result:Result<[URL],Error>) {
         guard case .success(let urls)=result,let url=urls.first else{return}
         let documentId=engine.document.id

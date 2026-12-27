@@ -90,3 +90,30 @@ public enum DrawingTechnicalGuides{
         return try .init(length:convert(value:d.length,from:"px",to:unit,dpi:dpi,scale:scale),dx:convert(value:d.x,from:"px",to:unit,dpi:dpi,scale:scale),dy:convert(value:d.y,from:"px",to:unit,dpi:dpi,scale:scale),angle:atan2(d.y,d.x)*180/Double.pi)
     }
 }
+
+public struct DrawingRulerProjection:Equatable,Sendable {
+    public var center:GeometryPoint,pointsPerPixel:Double,angle:Double
+    public var pageWidth:Int,pageHeight:Int
+    public init(center:GeometryPoint,pointsPerPixel:Double,angle:Double,pageWidth:Int,pageHeight:Int){self.center=center;self.pointsPerPixel=pointsPerPixel;self.angle=angle;self.pageWidth=pageWidth;self.pageHeight=pageHeight}
+    /// Values along a screen edge, in the physical paper coordinates actually under that edge.
+    /// Under a quarter turn the horizontal ruler measures Y, not fictitious X.
+    public func edge(horizontal:Bool,span:Double,dpi:Double,unit:String,scale:Double)->(axis:String,ticks:[GeometryRulerTick])? {
+        guard center.valid,pointsPerPixel.isFinite,pointsPerPixel>0,angle.isFinite,span.isFinite,(1...16000).contains(span),(1...8192).contains(pageWidth),(1...8192).contains(pageHeight),
+              let unitPerPixel=try? DrawingTechnicalGuides.convert(value:1,from:"px",to:unit,dpi:dpi,scale:scale),unitPerPixel>0 else{return nil}
+        let c=cos(angle),s=sin(angle),dx=horizontal ? c:s,dy=horizontal ? -s:c,useX=abs(dx)>=abs(dy)
+        let originX=Double(pageWidth)/2+(-c*center.x-s*center.y)/pointsPerPixel
+        let originY=Double(pageHeight)/2+(s*center.x-c*center.y)/pointsPerPixel
+        let from=(useX ? originX:originY)*unitPerPixel,rate=(useX ? dx:dy)*unitPerPixel/pointsPerPixel,end=from+rate*span
+        let low=max(0,min(from,end)),high=min(Double(useX ? pageWidth:pageHeight)*unitPerPixel,max(from,end))
+        guard low<=high else{return (useX ? "X":"Y",[])}
+        let target=abs(rate)*58,base=pow(10,floor(log10(target))),m=target/base
+        let major=(m<=1 ? 1.0:m<=2 ? 2.0:m<=5 ? 5.0:10.0)*base,step=major/5
+        let first=ceil(low/step-1e-9),last=floor(high/step+1e-9)
+        guard first.isFinite,last.isFinite,first>=0,last>=first,last-first<4096,last<Double(Int.max/2) else{return (useX ? "X":"Y",[])}
+        let ticks=(Int(first)...Int(last)).map{n->GeometryRulerTick in
+            let value=Double(n)*step
+            return GeometryRulerTick(position:(value-from)/rate,value:value,major:n%5==0)
+        }
+        return (useX ? "X":"Y",ticks)
+    }
+}

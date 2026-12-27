@@ -239,7 +239,7 @@ private fun readBrushFile(context:android.content.Context,uri:Uri):String {
                     AdvTabs(p,m,editorTabs,editorTab,"advanced-brush-editor-section",{editorTab=it},Modifier.fillMaxWidth(),scrollable=true)
                     Column(Modifier.weight(.53f).fillMaxWidth().advPanel(p,m.d(16,9f)).padding(m.gap).verticalScroll(rememberScrollState()),
                         verticalArrangement=Arrangement.spacedBy(m.d(5,3f))){
-                        BrushEditorSection(p,m,selected.settings,editorTab,::update)
+                        BrushEditorSection(p,m,selected.settings,editorTab,selected.id,::update)
                     }
                 }
                 AdvPane(p,m,Modifier.weight(.28f),tag="advanced-brush-editor-properties"){
@@ -250,7 +250,7 @@ private fun readBrushFile(context:android.content.Context,uri:Uri):String {
                     AdvSectionTitle(p,m,"Properties",glyph=StudioGlyph.Settings)
                     BrushPropertySliders(p,m,selected.settings,::update,listOf("spacing","smoothing","opacity","flow","scatter","jitter"))
                     AdvSectionTitle(p,m,"Advanced",glyph=StudioGlyph.Effects)
-                    BrushTextureSettings(p,m,selected.settings,::update)
+                    BrushTextureSettings(p,m,selected.settings,selected.id,::update)
                 }
             }
         }else{
@@ -319,10 +319,10 @@ private fun readBrushFile(context:android.content.Context,uri:Uri):String {
                     when(inspectorTab){
                         "settings"->{AdvSectionTitle(p,m,"Brush Settings")
                             BrushPropertySliders(p,m,selected.settings,::update,listOf("size","opacity","flow","smoothing"))
-                            AdvSectionTitle(p,m,"Shape");BrushShapePicker(p,m,selected.settings,::update)
+                            AdvSectionTitle(p,m,"Shape");BrushShapePicker(p,m,selected.settings,selected.id,::update)
                             BrushPropertySliders(p,m,selected.settings,::update,listOf("spacing","hardness","angle"))}
                         "dynamics"->BrushDynamicsSettings(p,m,selected.settings,::update)
-                        "texture"->BrushTextureSettings(p,m,selected.settings,::update)
+                        "texture"->BrushTextureSettings(p,m,selected.settings,selected.id,::update)
                     }
                 }
             }
@@ -439,11 +439,12 @@ private val editorTabs=listOf(
 
 private typealias BrushUpdate=( (AdvancedBrushSettings)->AdvancedBrushSettings )->Boolean
 private val brushShapeOptions=AdvancedBrushCatalog.shapes.map{id->id to id.split("-").joinToString(" "){it.replaceFirstChar(Char::uppercase)}}
-@Composable private fun BrushShapePicker(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,s:AdvancedBrushSettings,update:BrushUpdate){
+@Composable private fun BrushShapePicker(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,s:AdvancedBrushSettings,profileId:String,update:BrushUpdate){
+    BrushSourcePicker(p,m,true,profileId,s.tipSource){v->update{it.copy(tipSource=v)}}
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(m.d(5,3f))){
         brushShapeOptions.forEach{(id,name)->
             Box(Modifier.size(m.d(47,33f)).advPanel(p,m.d(11,6f),s.shape==id).testTag("advanced-brush-shape-$id")
-                .semantics{contentDescription=name;selected=s.shape==id}.clickable(role=Role.Button){update{it.copy(shape=id)}},contentAlignment=Alignment.Center){
+                .semantics{contentDescription=name;selected=s.tipSource==null&&s.shape==id}.clickable(role=Role.Button){update{it.copy(shape=id,tipSource=null)}},contentAlignment=Alignment.Center){
                 Canvas(Modifier.size(m.d(25,16f))){
                     val color=if(p.dark)Color(0xfff8ecd4)else Color(0xff494f34)
                     val r=size.minDimension*.43f
@@ -498,12 +499,13 @@ private val brushShapeOptions=AdvancedBrushCatalog.shapes.map{id->id to id.split
         })
     }
 }
-@Composable private fun BrushTextureSettings(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,s:AdvancedBrushSettings,update:BrushUpdate){
+@Composable private fun BrushTextureSettings(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,s:AdvancedBrushSettings,profileId:String,update:BrushUpdate){
     AdvToggle(p,m,"Texture Overlay","advanced-brush-texture-enabled",s.textureEnabled){v->update{it.copy(textureEnabled=v)}}
     if(s.textureEnabled){
         AdvText("Texture source",p,m,17)
+        BrushSourcePicker(p,m,false,profileId,s.textureSource){v->update{it.copy(textureSource=v)}}
         AdvTabs(p,m,AdvancedBrushCatalog.textures.map{AdvTab(it,it.replaceFirstChar(Char::uppercase))},
-            s.textureKind,"advanced-brush-texture-kind",{id->update{it.copy(textureKind=id)}},Modifier.fillMaxWidth(),scrollable=true)
+            s.textureKind,"advanced-brush-texture-kind",{id->update{it.copy(textureKind=id,textureSource=null)}},Modifier.fillMaxWidth(),scrollable=true)
         AdvText("Texture Blend",p,m,17)
         AdvTabs(p,m,AdvancedBrushCatalog.textureBlends.map{AdvTab(it,it.replaceFirstChar(Char::uppercase))},
             s.textureBlend,"advanced-brush-texture-blend",{id->update{it.copy(textureBlend=id)}},Modifier.fillMaxWidth(),scrollable=true)
@@ -532,11 +534,11 @@ private val brushShapeOptions=AdvancedBrushCatalog.shapes.map{id->id to id.split
             update{a->val next=a.pressureCurve.toMutableList();next[i]=value.coerceIn(next.getOrElse(i-1){0.0},next.getOrElse(i+1){1.0});a.copy(pressureCurve=next)}
         })}
 }
-@Composable private fun BrushEditorSection(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,s:AdvancedBrushSettings,tab:String,update:BrushUpdate){
+@Composable private fun BrushEditorSection(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,s:AdvancedBrushSettings,tab:String,profileId:String,update:BrushUpdate){
     AdvSectionTitle(p,m,tab.replaceFirstChar(Char::uppercase))
     when(tab){
         "shape"->{
-            AdvText("Shape Source",p,m,17);BrushShapePicker(p,m,s,update)
+            AdvText("Shape Source",p,m,17);BrushShapePicker(p,m,s,profileId,update)
             AdvToggle(p,m,"Rotate with Stroke","advanced-brush-rotate-with-stroke",s.rotateWithStroke){v->update{it.copy(rotateWithStroke=v)}}
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(m.gap)){
                 AdvButton(p,m,"Flip Horizontal","advanced-brush-flip-x",{update{it.copy(flipX=!it.flipX)}},Modifier.weight(1f),StudioGlyph.Flip,s.flipX)
@@ -544,7 +546,7 @@ private val brushShapeOptions=AdvancedBrushCatalog.shapes.map{id->id to id.split
             }
             BrushPropertySliders(p,m,s,update,listOf("size","roundness","hardness","angle"))
         }
-        "grain","texture"->BrushTextureSettings(p,m,s,update)
+        "grain","texture"->BrushTextureSettings(p,m,s,profileId,update)
         "dynamics"->BrushDynamicsSettings(p,m,s,update)
         "pressure"->PressureCurveControls(p,m,s,update)
         "tilt"->BrushPropertySliders(p,m,s,update,listOf("tilt-size","tilt-opacity","tilt-angle"))

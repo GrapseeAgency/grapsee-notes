@@ -118,4 +118,25 @@ final class AdvancedGeometryWorkspaceUITests:XCTestCase{
         XCTAssertTrue(edge.waitForExistence(timeout:10));tap(app,"advanced-header-back");orient(app,"drawing-canvas",landscape:false);XCTAssertEqual(try pixels(app),connected)
     }
 
+
+    func testActualPenDraftAtZoomFinishUndoAndRedo()throws{
+        let app=XCUIApplication(),marked=try start(app)
+        advanced(app,"vector","vector-paths")
+        tap(app,"advanced-canvas-zoom")
+        let twice=app.buttons["200%"].firstMatch;XCTAssertTrue(twice.waitForExistence(timeout:5));twice.tap()
+        tap(app,"advanced-vector-footer-pen")
+        let paper=el(app,"drawing-canvas")
+        func at(_ x:CGFloat,_ y:CGFloat)->XCUICoordinate{paper.coordinate(withNormalizedOffset:CGVector(dx:x,dy:y))}
+        at(0.32,0.56).tap()
+        at(0.49,0.41).press(forDuration:0.10,thenDragTo:at(0.57,0.35))
+        at(0.70,0.58).tap()
+        XCTAssertTrue(el(app,"advanced-vector-pen-summary").label.contains("3 pen anchors"));count(app,1)
+        tap(app,"advanced-vector-pen-remove");XCTAssertTrue(el(app,"advanced-vector-pen-summary").label.contains("2 pen anchors"))
+        at(0.69,0.57).tap();tap(app,"advanced-vector-pen-close");count(app,2)
+        XCTAssertTrue(objects(app).contains{$0.label.contains("Pen Path")})
+        tap(app,"advanced-header-back");orient(app,"drawing-canvas",landscape:false)
+        let completed=try pixels(app);XCTAssertNotEqual(completed,marked)
+        tap(app,"drawing-undo");count(app,1);XCTAssertEqual(try pixels(app),marked)
+        tap(app,"drawing-redo");count(app,2);XCTAssertEqual(try pixels(app),completed)
+    }
 }

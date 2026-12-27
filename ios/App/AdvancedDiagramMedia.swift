@@ -4,6 +4,7 @@ import UIKit
 
 /// Render the actual persisted graph with attached connectors, node paths and user labels.
 enum AdvancedDiagramMedia{
+    private static let routeCache=DiagramRouteCache()
     private static func color(_ hex:String,_ opacity:Double)->UIColor{
         let value=UInt32(hex.dropFirst(),radix:16) ?? 0
         return UIColor(red:CGFloat((value>>16)&255)/255,green:CGFloat((value>>8)&255)/255,blue:CGFloat(value&255)/255,alpha:CGFloat(opacity))
@@ -44,11 +45,12 @@ enum AdvancedDiagramMedia{
         let stroke=color(style.strokeColor,style.opacity),fill=color(style.fillColor,style.opacity),text=color(style.textColor,style.opacity)
         context.saveGState();defer{context.restoreGState()}
         context.setStrokeColor(stroke.cgColor);context.setLineWidth(CGFloat(max(0.5,style.connectorWidth*scale)));context.setLineCap(.round);context.setLineJoin(.round)
-        for edge in physical.edges{
-            guard let connector=try? DrawingDiagramLayout.connector(graph:physical,edge:edge,cornerRadius:radius)else{continue}
+        let routed=routeCache.resolve(graph:physical,width:w,height:h,radius:radius)
+        for (i,edge) in physical.edges.enumerated(){
+            guard let connector=routed.paths[i]else{continue}
             context.setLineDash(phase:0,lengths:edge.style=="dashed" ? [CGFloat(max(2,6*scale)),CGFloat(max(2,4*scale))]:[])
             context.addPath(path(connector));context.strokePath();context.setLineDash(phase:0,lengths:[])
-            if let arrows=try? DrawingDiagramLayout.arrowheads(graph:physical,edge:edge,size:max(6,12*scale),cornerRadius:radius){
+            if let arrows=try? DrawingDiagramLayout.arrowheads(path:connector,edge:edge,size:max(6,12*scale)){
                 for arrow in arrows{context.addPath(path(arrow));context.strokePath()}
             }
         }

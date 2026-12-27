@@ -197,17 +197,22 @@ internal fun GeometryRegion.mapToRect(rect:GeometryRect):GeometryRegion{
     var nodeIndex by rememberSaveable{mutableIntStateOf(0)};var offset by rememberSaveable{mutableDoubleStateOf(12.0)}
     var tolerance by rememberSaveable{mutableDoubleStateOf(1.5)};var multi by rememberSaveable{mutableStateOf(false)}
     val doc=engine.document
+    val direct=remember(engine){AdvancedDirectPath.forEngine(engine)}
+    fun switchMode(s:AdvancedCanvasSession,mode:AdvancedDirectPath.Mode){
+        if(direct.use(mode)){s.setPanMode(false);onMutation()}else s.report("Finish or cancel the current pen path first.")
+    }
     val vectors=doc.activeLayer.objects.filter{engine.advancedVectorRegion(it.id)!=null}
     val selected=vectors.lastOrNull{it.id in engine.selection}
     val region=selected?.let{engine.advancedVectorRegion(it.id)}
     val contour=region?.contours?.getOrNull(contourIndex.coerceIn(0,(region.contours.lastIndex).coerceAtLeast(0)))
     val node=contour?.nodes?.getOrNull(nodeIndex.coerceIn(0,(contour.nodes.lastIndex).coerceAtLeast(0)))
-    LaunchedEffect(selected?.id){contourIndex=0;nodeIndex=0}
-    AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.VectorPaths,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,
+    LaunchedEffect(selected?.id,direct.cursor){val cursor=direct.cursor?.takeIf{it.id==selected?.id};contourIndex=cursor?.contour?:0;nodeIndex=cursor?.node?:0}
+    LaunchedEffect(contourIndex,nodeIndex){selected?.let{direct.inspect(it.id,contourIndex,nodeIndex)}}
+    AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.VectorPaths,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,vectorDirect=direct,
         footer={p,m,s->AdvArtworkFooter(p,m,s,listOf(AdvTab("select","Select",StudioGlyph.Select),AdvTab("pen","Pen",StudioGlyph.Ink),AdvTab("node","Edit Path",StudioGlyph.Vector),
             AdvTab("simplify","Simplify",StudioGlyph.Vector),AdvTab("smooth","Smooth",StudioGlyph.Vector),AdvTab("offset","Offset",StudioGlyph.Transform),
             AdvTab("boolean","Boolean",StudioGlyph.Duplicate),AdvTab("shape","Convert to Shape",StudioGlyph.Shapes)),includeArtwork=false,
-            onPick={id->when(id){"select"->s.onPageChange(AdvancedDrawingPage.Selection);"pen"->s.chooseTool("path.pen");"shape"->s.onPageChange(AdvancedDrawingPage.Shapes)
+            onPick={id->when(id){"select"->s.onPageChange(AdvancedDrawingPage.Selection);"pen"->switchMode(s,AdvancedDirectPath.Mode.PEN);"node"->{switchMode(s,AdvancedDirectPath.Mode.NODE);tab="path"};"shape"->s.onPageChange(AdvancedDrawingPage.Shapes)
                 "smooth"->{if(selected!=null&&region!=null)s.perform{engine.updateAdvancedVector(selected.id,GeometryRegion(region.contours.map(DrawingGeometry::smooth)))}}
                 "simplify"->{if(selected!=null&&region!=null)s.perform{engine.updateAdvancedVector(selected.id,GeometryRegion(region.contours.map{DrawingGeometry.simplify(it,tolerance)}))}}
                 "offset"->tab="effects";"boolean"->tab="effects";else->tab="path"}})}
@@ -225,7 +230,7 @@ internal fun GeometryRegion.mapToRect(rect:GeometryRect):GeometryRegion{
             AdvRail(p,m,listOf(AdvTab("selection","Select",StudioGlyph.Select),AdvTab("pen","Pen",StudioGlyph.Ink),AdvTab("node","Node",StudioGlyph.Vector),
                 AdvTab("shapes","Shape",StudioGlyph.Shapes),AdvTab("typography","Text",StudioGlyph.Text),AdvTab("vector-paths","Path",StudioGlyph.Vector),
                 AdvTab("layers","Layers",StudioGlyph.Layers),AdvTab("colour-studio","Colour",StudioGlyph.Colour),AdvTab("import-export","Import",StudioGlyph.Import)),
-                "pen",{id->when(id){"pen"->s.chooseTool("path.pen");"node","vector-paths"->tab="path";else->s.navigate(id)}},Modifier.weight(.055f),tag="advanced-vector-rail")
+                if(direct.mode==AdvancedDirectPath.Mode.PEN)"pen" else "node",{id->when(id){"pen"->switchMode(s,AdvancedDirectPath.Mode.PEN);"node","vector-paths"->{switchMode(s,AdvancedDirectPath.Mode.NODE);tab="path"};else->s.navigate(id)}},Modifier.weight(.055f),tag="advanced-vector-rail")
             AdvPane(p,m,Modifier.weight(.195f),scroll=false,tag="advanced-vector-objects"){
                 AdvSectionTitle(p,m,"Paths & Objects",supplement=vectors.size.toString())
                 AdvToggle(p,m,"Multi-select","advanced-vector-multiple",multi){multi=it}
@@ -246,13 +251,24 @@ internal fun GeometryRegion.mapToRect(rect:GeometryRect):GeometryRegion{
                         }
                     }
                 }
-                AdvButton(p,m,"New Path","advanced-vector-new-path",{s.chooseTool("path.pen");s.report("Draw your path on the canvas.")},Modifier.fillMaxWidth(),StudioGlyph.Plus,true)
+                AdvButton(p,m,"New Path","advanced-vector-new-path",{switchMode(s,AdvancedDirectPath.Mode.PEN)},Modifier.fillMaxWidth(),StudioGlyph.Plus,true)
             }
-            AdvancedLiveCanvas(p,m,s,Modifier.weight(.425f).fillMaxHeight())
+            AdvancedLiveCanvas(p,m,s,Modifier.weight(.425f).fillMaxHeight(),vectorDirect=direct)
             AdvPane(p,m,Modifier.weight(.31f),tag="advanced-vector-inspector"){
                 AdvTabs(p,m,listOf(AdvTab("path","Path",StudioGlyph.Vector),AdvTab("shape","Shape",StudioGlyph.Shapes),AdvTab("style","Style",StudioGlyph.Ink),AdvTab("effects","Effects",StudioGlyph.Effects)),
                     tab,"advanced-vector-tab",{tab=it},Modifier.fillMaxWidth(),scrollable=true)
-                if(region==null||selected==null||contour==null){
+                if(direct.mode==AdvancedDirectPath.Mode.PEN){
+                    AdvSectionTitle(p,m,"Pen Construction",supplement=direct.count.toString())
+                    AdvText("Tap for a corner. Drag for curved handles. Tap the first anchor to close.",p,m,15,muted=true,maxLines=3)
+                    Row(horizontalArrangement=Arrangement.spacedBy(m.gap)){
+                        AdvButton(p,m,"Finish open","advanced-pen-finish",{s.perform{direct.finish(engine,false)}},Modifier.weight(1f),StudioGlyph.Check,enabled=direct.count>=2,compact=true)
+                        AdvButton(p,m,"Close path","advanced-pen-close",{s.perform{direct.finish(engine,true)}},Modifier.weight(1f),StudioGlyph.Vector,enabled=direct.count>=3,compact=true)
+                    }
+                    Row(horizontalArrangement=Arrangement.spacedBy(m.gap)){
+                        AdvButton(p,m,"Undo anchor","advanced-pen-undo",{s.perform{direct.undoAnchor()}},Modifier.weight(1f),StudioGlyph.Undo,enabled=direct.pending,compact=true)
+                        AdvButton(p,m,"Cancel","advanced-pen-cancel",{direct.discard();switchMode(s,AdvancedDirectPath.Mode.NODE)},Modifier.weight(1f),StudioGlyph.Close,compact=true)
+                    }
+                }else if(region==null||selected==null||contour==null){
                     AdvText("Choose a real path from the canvas or path list to edit its geometry.",p,m,17,muted=true,maxLines=4)
                     AdvButton(p,m,"Open Shapes & Geometry","advanced-vector-open-shapes",{s.onPageChange(AdvancedDrawingPage.Shapes)},Modifier.fillMaxWidth(),StudioGlyph.Shapes)
                 }else{

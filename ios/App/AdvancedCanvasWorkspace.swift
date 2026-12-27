@@ -16,13 +16,14 @@ struct AdvancedCanvasWorkspace: View {
     @State private var pan=false
     @State private var focused=false
     @State private var options=false
+    @State private var fitGeneration=0
     @State private var applyRequest=0
 
     var body:some View {
         ZStack{
             VStack(spacing:metrics.gap){
                 CanvasWorkspaceHeader(engine:$engine,zoom:$zoom,pan:$pan,focused:$focused,page:page,metrics:metrics,
-                                      onPageChange:onPageChange,onClose:onClose,onSave:{if page == .transform && !focused{applyRequest+=1}else{onSave()}},onMore:{options=true})
+                                      onPageChange:onPageChange,onClose:onClose,onSave:{if page == .transform && !focused{applyRequest+=1}else{onSave()}},onMore:{options=true},onFit:{fitGeneration &+= 1})
                 if focused {
                     AdvancedCanvasPaper(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics)
                         .padding(.horizontal,metrics.edge).frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -58,7 +59,7 @@ struct AdvancedCanvasWorkspace: View {
                         .modifier(AdvancedPlate(radius:21)).accessibilityIdentifier("advanced-canvas-more-panel")
                 }
             }
-        }
+        }.environment(\.advancedViewportFitGeneration,fitGeneration)
     }
 
     @ViewBuilder private var workspaceBody:some View{
@@ -91,6 +92,11 @@ struct AdvancedCanvasWorkspace: View {
     }
 }
 
+private struct AdvancedViewportFitKey:EnvironmentKey{static let defaultValue=0}
+extension EnvironmentValues {
+    var advancedViewportFitGeneration:Int{get{self[AdvancedViewportFitKey.self]}set{self[AdvancedViewportFitKey.self]=newValue}}
+}
+
 @MainActor
 struct CanvasWorkspaceHeader:View {
     @Binding var engine:DrawingEngine
@@ -103,6 +109,7 @@ struct CanvasWorkspaceHeader:View {
     let onClose:()->Void
     let onSave:()->Void
     let onMore:()->Void
+    let onFit:()->Void
     private var title:String {
         switch page{
         case .layers:return "11.06 Layers & Compositing"
@@ -159,7 +166,7 @@ struct CanvasWorkspaceHeader:View {
             ForEach([0.25,0.5,0.75,1.0,1.28,1.5,2,3,4],id:\.self){factor in
                 Button("\(Int(factor*100))%"){zoom=factor}
             }
-            Button("Fit canvas"){zoom=1;pan=false}
+            Button("Fit canvas"){zoom=1;pan=false;onFit()}
         }label:{
             HStack(spacing:3){
                 Image(systemName:"magnifyingglass").foregroundStyle(AdvancedTheme.glyph)
@@ -177,9 +184,11 @@ struct AdvancedCanvasPaper:View{
     @Binding var zoom:Double
     let pan:Bool
     let metrics:AdvancedMetrics
+    @State private var rulerProjection:DrawingRulerProjection?
     var rulers=false
     var diagramEditing=false
     var onDiagramNodeSelected:(String?)->Void={_ in}
+    var vectorControls:NativeVectorControls?=nil
     @Environment(\.advancedLayoutVisibility) private var layout
     var body:some View {
         GeometryReader{geometry in
@@ -187,10 +196,10 @@ struct AdvancedCanvasPaper:View{
             let rulerHeight:CGFloat=rulers && layout.guides ? max(19,metrics.x(42)):0
             ZStack(alignment:.topLeading){
                 if rulers && layout.guides {
-                    NativeDocumentRulers(document:engine.document,zoom:zoom,pan:pan,rulerWidth:rulerWidth,rulerHeight:rulerHeight)
+                    NativeDocumentRulers(document:engine.document,projection:rulerProjection,rulerWidth:rulerWidth,rulerHeight:rulerHeight)
                         .accessibilityHidden(true)
                 }
-                DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:layout.guides,diagramEditing:diagramEditing,onDiagramNodeSelected:onDiagramNodeSelected)
+                DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:layout.guides,diagramEditing:diagramEditing,onDiagramNodeSelected:onDiagramNodeSelected,vectorControls:vectorControls,onViewport:(rulers && layout.guides) ? {rulerProjection=$0}:nil)
                     .background(AdvancedTheme.colour(engine.document.background))
                     .clipShape(RoundedRectangle(cornerRadius:max(10,metrics.x(20))))
                     .overlay(RoundedRectangle(cornerRadius:max(10,metrics.x(20))).strokeBorder(AdvancedTheme.ink.opacity(0.7),lineWidth:0.7))
@@ -201,51 +210,37 @@ struct AdvancedCanvasPaper:View{
     }
 }
 
-/// Exact fitted document tick geometry. During zoom/pan the native canvas
-/// remains interactive; use Fit for unambiguous document ruler coordinates.
+/// Both axes read the native canvas's current world-to-screen transform.
 private struct NativeDocumentRulers:View {
     let document:DrawingDocument
-    let zoom:Double
-    let pan:Bool
-    let rulerWidth:CGFloat
-    let rulerHeight:CGFloat
-    var body:some View{
-        Canvas{context,size in
-            let w=size.width-rulerWidth,h=size.height-rulerHeight
-            guard w>0,h>0 else{return}
-            let fit=min(w/CGFloat(document.width),h/CGFloat(document.height))
-            guard fit>0 else{return}
-            let contentW=CGFloat(document.width)*fit,contentH=CGFloat(document.height)*fit
-            let x0=rulerWidth+(w-contentW)/2,y0=rulerHeight+(h-contentH)/2
-            // Pan origin is owned by DrawingCanvas; do not display invented
-            // coordinates when its view is not fitted and centered.
-            if zoom != 1 || pan{
-                context.draw(Text("Fit canvas for exact rulers").font(.system(size:9)).foregroundStyle(AdvancedTheme.secondary),
-                             at:CGPoint(x:rulerWidth+w/2,y:rulerHeight/2))
-                return
-            }
-            let rawStep=max(1,Int(54/fit))
-            let scale=pow(10.0,floor(log10(Double(rawStep))))
-            let major=Int(ceil(Double(rawStep)/scale)*scale)
-            let minor=max(1,major/5)
+    let projection:DrawingRulerProjection?
+    let rulerWidth:CGFloat,rulerHeight:CGFloat
+    var body:some View {
+        Canvas {context,size in
+            guard let projection else{return}
+            let state=document.advancedGuideState ?? AdvancedGuideState(),unit=state.measurementUnit
             var ticks=Path()
-            for value in stride(from:0,through:document.width,by:minor){
-                let x=x0+CGFloat(value)*fit
-                let isMajor=value%major==0
-                ticks.move(to:CGPoint(x:x,y:rulerHeight-1))
-                ticks.addLine(to:CGPoint(x:x,y:rulerHeight-(isMajor ? 10:4)))
-                if isMajor{context.draw(Text(String(value)).font(.system(size:9)).foregroundStyle(AdvancedTheme.ink),at:CGPoint(x:x,y:rulerHeight/3))}
-            }
-            for value in stride(from:0,through:document.height,by:minor){
-                let y=y0+CGFloat(value)*fit
-                let isMajor=value%major==0
-                ticks.move(to:CGPoint(x:rulerWidth-1,y:y));ticks.addLine(to:CGPoint(x:rulerWidth-(isMajor ? 10:4),y:y))
-                if isMajor{context.draw(Text(String(value)).font(.system(size:8)).foregroundStyle(AdvancedTheme.ink),at:CGPoint(x:rulerWidth*0.34,y:y))}
+            for horizontal in [true,false] {
+                let span=horizontal ? size.width-rulerWidth:size.height-rulerHeight
+                guard let edge=projection.edge(horizontal:horizontal,span:Double(span),dpi:Double(document.resolutionDpi ?? 300),unit:unit,scale:state.measurementScale) else{continue}
+                for tick in edge.ticks {
+                    let position=CGFloat(tick.position),len:CGFloat=tick.major ? 9:4
+                    let a=horizontal ? CGPoint(x:rulerWidth+position,y:rulerHeight-1):CGPoint(x:rulerWidth-1,y:rulerHeight+position)
+                    let b=horizontal ? CGPoint(x:a.x,y:a.y-len):CGPoint(x:a.x-len,y:a.y)
+                    ticks.move(to:a);ticks.addLine(to:b)
+                    if tick.major {
+                        let text=String(format:"%.5g",locale:Locale(identifier:"en_US_POSIX"),tick.value)
+                        let at=horizontal ? CGPoint(x:a.x,y:rulerHeight/3):CGPoint(x:rulerWidth*0.33,y:a.y)
+                        context.draw(Text(text).font(.system(size:8)).foregroundStyle(AdvancedTheme.ink),at:at)
+                    }
+                }
+                if horizontal {context.draw(Text("\(edge.axis)·\(unit)").font(.system(size:7,weight:.semibold)).foregroundStyle(AdvancedTheme.glyph),at:CGPoint(x:rulerWidth/2,y:rulerHeight/2))}
             }
             context.stroke(ticks,with:.color(AdvancedTheme.glyph.opacity(0.76)),lineWidth:0.55)
         }
     }
 }
+
 
 struct CanvasRailAction:Identifiable {
     let id:String

@@ -76,6 +76,31 @@ class AdvancedGeometryWorkspaceJourneyTest{
         val matches=SemanticsMatcher("actual vector object list entry"){it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("advanced-vector-object-")==true}
         return screen.onAllNodes(matches,useUnmergedTree=true).fetchSemanticsNodes().mapNotNull{it.config.getOrNull(SemanticsProperties.TestTag)}.distinct()
     }
+    @Test fun directPenBuildsThreeRealAnchorsAndNodeCommitUndoesAsOne(){
+        start();open("vector-paths");tap("advanced-vector-new-path")
+        draw(.37f,.42f,.37f,.42f);draw(.52f,.46f,.57f,.50f);draw(.61f,.58f,.61f,.58f)
+        count(1);tap("advanced-pen-finish");count(2);selected(1)
+        val before=pixels();draw(.52f,.46f,.46f,.55f);count(2)
+        val moved=pixels();assertFalse(before.pixels.contentEquals(moved.pixels))
+        tap("advanced-drawing-undo");count(2)
+        tap("advanced-drawing-undo");count(1);tap("advanced-drawing-redo");count(2)
+    }
+    @Test fun actualEditableStickerShelfPlacesSelectionThenRemovesShelfEntryWithoutDeletingArtwork(){
+        start();open("shapes");tap("advanced-shape-rectangle");tap("advanced-footer-add");count(2);selected(1)
+        tap("advanced-drawing-more");tap("advanced-drawing-open-materials");tap("advanced-material-kind-stamps")
+        tap("advanced-material-editable-stickers")
+        node("advanced-sticker-name").performTextReplacement("Ink badge");closeIme();tap("advanced-sticker-capture")
+        tap("advanced-sticker-insert");tap("advanced-sticker-remove");tap("advanced-sticker-confirm-remove");tap("advanced-sticker-shelf-close")
+        count(3);tap("advanced-drawing-undo");count(2)
+    }
+    @Test fun realMangaToneInspectorChangesPersistAcrossWorkspaceNavigation(){
+        start();open("effects");tap("advanced-effect-open-search");tap("advanced-effect-choice-manga-screentone")
+        tap("advanced-tone-pattern-0-cross");tap("advanced-tone-cancel-0");node("advanced-tone-pattern-0-dots").performScrollTo().assertIsSelected()
+        tap("advanced-tone-pattern-0-lines");tap("advanced-tone-preserve-0");tap("advanced-tone-apply-0")
+        tap("advanced-drawing-more");tap("advanced-drawing-open-materials")
+        tap("advanced-drawing-more");tap("advanced-drawing-open-effects");tap("advanced-effect-tab-effects")
+        node("advanced-tone-pattern-0-lines").performScrollTo().assertIsSelected()
+    }
     @Test fun actualLandscapeShapesVectorNodesBooleanUndoAndPortraitReturn(){
         val (_,marked)=start();open("shapes")
         tap("advanced-shape-rectangle");tap("advanced-footer-add");count(2)

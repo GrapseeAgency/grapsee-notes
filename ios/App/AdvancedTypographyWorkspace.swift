@@ -33,7 +33,7 @@ struct AdvancedTypographyWorkspace:View{
     @State private var message=""
     @FocusState private var inputFocused:Bool
 
-    private let families=["cormorant-garamond","fraunces","system-serif","system-sans","system-mono"]
+    private let families=["cormorant-garamond","fraunces","noto-serif-bengali","system-serif","system-sans","system-mono"]
     private var textObjects:[DrawingObject]{engine.document.activeLayer.objects.filter{$0.kind=="text" && $0.shape != "diagram-note"}}
     private var selectedObject:DrawingObject?{textObjects.first{$0.id==selectedID}}
     private var vectorObjects:[DrawingObject]{engine.document.activeLayer.objects.filter{$0.vectorRegion != nil}}
@@ -278,10 +278,10 @@ struct AdvancedTypographyWorkspace:View{
     @ViewBuilder private func overlayBody(_ item:TypographyOverlay)->some View{
         switch item{
         case .library:
-            Text("Original SIL OFL Cormorant Garamond and Fraunces fonts are bundled offline. System families use native fonts.").font(.caption).foregroundStyle(AdvancedTheme.secondary)
+            Text("Cormorant Garamond, Fraunces and Noto Serif Bengali are bundled offline under the SIL Open Font License. Bengali uses a variable Roman face; Italic applies a synthetic slant.").font(.caption).foregroundStyle(AdvancedTheme.secondary)
             ForEach(families,id:\.self){family in
                 Button{setFamily(family);tab = .style;overlay=nil}label:{
-                    HStack(spacing:7){TypographySample(style:sampleStyle(family),text:"Aa").frame(width:78,height:49).modifier(AdvancedPlate(radius:8));Text(familyName(family));Spacer();if style.family==family{Image(systemName:"checkmark")}}
+                    HStack(spacing:7){TypographySample(style:sampleStyle(family),text:family=="noto-serif-bengali" ? "বাংলা":"Aa").frame(width:78,height:49).modifier(AdvancedPlate(radius:8));Text(familyName(family));Spacer();if style.family==family{Image(systemName:"checkmark")}}
                         .padding(4).modifier(AdvancedPlate(selected:style.family==family,radius:8,subtle:true))
                 }.accessibilityIdentifier("advanced-typography-font-"+family)
             }
@@ -343,7 +343,7 @@ struct AdvancedTypographyWorkspace:View{
         }else{toast(engine.lastError ?? "Text could not be inserted")}
     }
     private func setFamily(_ value:String){style.family=value;if value=="cormorant-garamond"{style.weight=min(700,max(300,style.weight))}}
-    private func familyName(_ value:String)->String{switch value{case "cormorant-garamond":return "Cormorant Garamond";case "fraunces":return "Fraunces";case "system-serif":return "System Serif";case "system-sans":return "System Sans";default:return "System Mono"}}
+    private func familyName(_ value:String)->String{switch value{case "cormorant-garamond":return "Cormorant Garamond";case "fraunces":return "Fraunces";case "noto-serif-bengali":return "Noto Serif Bengali";case "system-serif":return "System Serif";case "system-sans":return "System Sans";default:return "System Mono"}}
     private func sampleStyle(_ family:String)->AdvancedTextStyle{var value=style;value.family=family;value.fontSize=72;value.weight=400;return value}
     private func number(_ title:String,_ value:Binding<Double>,suffix:String,id:String)->some View{
         HStack(spacing:3){Text(title).font(.caption2);TextField(title,value:value,format:.number.precision(.fractionLength(0...2)).grouping(.never)).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing).accessibilityIdentifier(id);Text(suffix).font(.caption2)}.padding(5).modifier(AdvancedPlate(radius:8,subtle:true))

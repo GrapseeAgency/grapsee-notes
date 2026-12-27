@@ -25,7 +25,7 @@ class AdvancedMaterialEffectsTest{
             assertTrue(e.id,x.indices.all{x[it] ushr 24==f[it] ushr 24});assertFalse(e.id,x.contentEquals(f));hashes+=x.contentHashCode()
             val z=f.copyOf();assertTrue(AdvancedMaterialEffects.applyEffects(z,w,h,AdvancedEffectStack(effects=listOf(AdvancedImageEffect(e.id,0.0)))));assertArrayEquals(f,z)
         }
-        assertEquals(27,hashes.size)
+        assertEquals(28,hashes.size)
     }
     @Test fun orderedStackAndStrictPersistence(){
         val f=fixture();val a=AdvancedEffectStack(AdvancedImageAdjustments(exposure=.3,contrast=.18),listOf(AdvancedImageEffect("grain",.4),AdvancedImageEffect("warm",.8)))

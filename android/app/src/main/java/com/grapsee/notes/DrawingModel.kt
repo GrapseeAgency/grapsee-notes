@@ -43,7 +43,7 @@ data class DrawingObject(
     val skewX:Double=0.0, val skewY:Double=0.0,val advancedBrush:AdvancedBrushSettings?=null,
     val alphaLocked:Boolean?=null,val liftOrigin:List<DrawingPoint>?=null,
     val vectorRegion:GeometryRegion?=null,val advancedVectorStyle:AdvancedVectorStyle?=null,val objectVisible:Boolean?=null,val advancedAffine:AdvancedAffine?=null,
-    val advancedText:AdvancedTextStyle?=null,val advancedTextPath:GeometryRegion?=null,val advancedAssetName:String?=null,val advancedAssetKind:String?=null,val advancedTextPathObjectId:String?=null
+    val advancedText:AdvancedTextStyle?=null,val advancedTextPath:GeometryRegion?=null,val advancedAssetName:String?=null,val advancedAssetKind:String?=null,val advancedTextPathObjectId:String?=null,val sourceStrokeId:String?=null
 ) {
     private val imageIntegrity: Boolean by lazy { imageBase64?.let(::validImage) ?: false }
     fun isValid(): Boolean {
@@ -54,6 +54,7 @@ data class DrawingObject(
             !validNumber(rotation,-3600.0,3600.0) || !validNumber(scaleX,-16.0,16.0) || !validNumber(scaleY,-16.0,16.0) ||
             abs(scaleX) < .01 || abs(scaleY) < .01 || fontStyle !in setOf("serif","sans","bold","italic","curve","mono") ||
             !validNumber(skewX,-1.0,1.0) || !validNumber(skewY,-1.0,1.0) || abs(1-skewX*skewY)<.02 || effect !in setOf("none","grayscale","sepia","brightness") || text.length > 10000) return false
+        if(sourceStrokeId!=null&&(kind!="stroke"||!validDrawingId(sourceStrokeId)))return false
         if(advancedBrush!=null&&(kind!="stroke"||!advancedBrush.isValid()))return false
         if((vectorRegion==null)!=(advancedVectorStyle==null)||vectorRegion!=null&&(kind!="path"||shape!="advanced-vector"||!vectorRegion.isValid(true)||advancedVectorStyle?.isValid()!=true)||advancedAffine?.isValid()==false)return false
         if(advancedText!=null&&(kind!="text"||!advancedText.isValid()||text.length>2000)||advancedTextPath!=null&&(advancedText==null||!advancedTextPath.isValid(true)||advancedTextPath.contours.size!=1))return false
@@ -177,7 +178,7 @@ data class DrawingDocument(
             recent.distinct().size != recent.size || (favorites+recent).any { DrawingCatalog.find(it)==null }) return false
         if(advancedBrushState?.isValid()==false||advancedColourState?.isValid()==false||
             (advancedPaperSurface!=null&&AdvancedPaperSurface.fromId(advancedPaperSurface)==null)||advancedGuideState?.isValid()==false||advancedMaterialFavorites?.let{it.size>64||it.distinct().size!=it.size||it.any{AdvancedMaterialCatalog.profile(it)==null}}==true||advancedToolPresetState?.isValid()==false)return false
-        if(max(width,height)>2048&&frames.any{f->f.layers.any{it.effect=="learned-denoise"||it.advancedMaterial!=null||it.advancedImageEffects!=null}})return false
+        if(frames.any{f->f.layers.any{!AdvancedEffectLimits.layer(width,height,it)}})return false
         if(resolutionDpi!=null&&resolutionDpi !in 36..1200)return false
         if(swatches.orEmpty().size>64||swatches.orEmpty().distinct().size!=swatches.orEmpty().size||swatches.orEmpty().any{!validDrawingColor(it)})return false
         if(workspacePresets.orEmpty().size>32||workspacePresets.orEmpty().map{it.id}.distinct().size!=workspacePresets.orEmpty().size||workspacePresets.orEmpty().any{!it.isValid()})return false
@@ -459,8 +460,8 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     fun setAdvancedPaperDimensions(width:Int,height:Int,dpi:Int):Boolean{
         if(document.advancedGuideState?.let{runCatching{it.paths(width,height)}.isFailure}==true){reportError("Increase guide spacing before resizing this paper.");return false}
         if(!AdvancedPaperPresets.valid(width,height)||dpi !in 36..1200){reportError("Paper must be 64–4096 px per side with 36–1200 DPI.");return false}
-        if(max(width,height)>2048&&document.frames.any{f->f.layers.any{it.effect=="learned-denoise"||it.advancedMaterial!=null||it.advancedImageEffects!=null}}){
-            reportError("Remove Learned Denoise from all layers before enlarging beyond 2048 pixels.");return false
+        if(document.frames.any{f->f.layers.any{!AdvancedEffectLimits.layer(width,height,it)}}){
+            reportError("Remove effects or materials that exceed the new paper’s processing limits before resizing.");return false
         }
         return commit(document.copy(width=width,height=height,resolutionDpi=dpi))
     }
@@ -558,11 +559,11 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     }
     fun setAdvancedDiagramStyle(style:AdvancedDiagramStyle):Boolean{val layer=document.activeLayer;if(layer.advancedDiagramGraph==null||!style.isValid()||!layerEditable())return false;return commit(onLayer(layer.copy(advancedDiagramStyle=style)))}
     fun setAdvancedMaterial(overlay:AdvancedMaterialOverlay?):Boolean{
-        if(overlay!=null&&(!overlay.isValid()||max(document.width,document.height)>2048)){reportError("Material effects support valid paper up to 2048 pixels per side.");return false}
+        if(overlay!=null&&(!overlay.isValid()||!AdvancedEffectLimits.raster(document.width,document.height))){reportError("Materials support up to 4,194,304 paper pixels and 4096 per side.");return false}
         if(!layerEditable()){reportError(layerEditError());return false};return commit(onLayer(document.activeLayer.copy(advancedMaterial=overlay)))
     }
     fun setAdvancedImageEffects(stack:AdvancedEffectStack?):Boolean{
-        if(stack!=null&&(!stack.isValid()||max(document.width,document.height)>2048)){reportError("Image effects support valid paper up to 2048 pixels per side.");return false}
+        if(stack!=null&&(!stack.isValid()||!AdvancedEffectLimits.allows(document.width,document.height,stack))){reportError("Effects support up to 4,194,304 paper pixels; learned restore supports 2048 per side.");return false}
         if(!layerEditable()){reportError(layerEditError());return false};return commit(onLayer(document.activeLayer.copy(advancedImageEffects=stack)))
     }
     fun toggleAdvancedMaterialFavorite(id:String):Boolean{
@@ -958,8 +959,8 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     fun setBackground(color:String)=commit(document.copy(background=color))
     fun setCanvasSize(width:Int,height:Int):Boolean{
         if(document.advancedGuideState?.let{runCatching{it.paths(width,height)}.isFailure}==true){reportError("Increase guide spacing before resizing this paper.");return false}
-        if(max(width,height)>2048&&document.frames.any{f->f.layers.any{it.effect=="learned-denoise"||it.advancedMaterial!=null||it.advancedImageEffects!=null}}){
-            reportError("Remove Learned Denoise from all layers before enlarging beyond 2048 pixels.");return false
+        if(document.frames.any{f->f.layers.any{!AdvancedEffectLimits.layer(width,height,it)}}){
+            reportError("Remove effects or materials that exceed the new paper’s processing limits before resizing.");return false
         }
         return commit(document.copy(width=width,height=height))
     }
@@ -1609,14 +1610,14 @@ object DrawingDocumentCodec {
         "size" to p.size,"opacity" to p.opacity,"smoothing" to p.smoothing,"pressure" to p.pressure,"tilt" to p.tilt).apply{p.advancedBrush?.let{put("advancedBrush",AdvancedBrushCodec.settings(it))}}
     private fun brush(o:JSONObject)=DrawingBrushPreset(o.getString("id"),o.getString("name"),o.getString("toolId"),o.getString("color"),
         o.getDouble("size"),o.getDouble("opacity"),o.getDouble("smoothing"),o.getBoolean("pressure"),o.getBoolean("tilt"),if(o.isNull("advancedBrush"))null else AdvancedBrushCodec.settings(o.getJSONObject("advancedBrush")))
-    private fun drawing(o:DrawingObject)=obj("id" to o.id,"kind" to o.kind,"toolId" to o.toolId,"points" to arr(o.points.map(::point)),
+    internal fun drawing(o:DrawingObject)=obj("id" to o.id,"kind" to o.kind,"toolId" to o.toolId,"points" to arr(o.points.map(::point)),
         "color" to o.color,"size" to o.size,"opacity" to o.opacity,"smoothing" to o.smoothing,"shape" to o.shape,"text" to o.text,
         "fontStyle" to o.fontStyle,"imageBase64" to o.imageBase64,"rotation" to o.rotation,"scaleX" to o.scaleX,"scaleY" to o.scaleY,
-        "secondaryColor" to o.secondaryColor,"effect" to o.effect,"skewX" to o.skewX,"skewY" to o.skewY).apply{o.advancedBrush?.let{put("advancedBrush",AdvancedBrushCodec.settings(it))};o.alphaLocked?.let{put("alphaLocked",it)};o.liftOrigin?.let{put("liftOrigin",arr(it.map(::point)))};o.vectorRegion?.let{put("vectorRegion",DrawingGeometryCodec.region(it))};o.advancedVectorStyle?.let{put("advancedVectorStyle",AdvancedVectorCodec.encode(it))};o.objectVisible?.let{put("objectVisible",it)};o.advancedAffine?.let{put("advancedAffine",AdvancedAffine.encode(it))};o.advancedText?.let{put("advancedText",AdvancedTextCodec.encode(it))};o.advancedTextPath?.let{put("advancedTextPath",DrawingGeometryCodec.region(it))};o.advancedAssetName?.let{put("advancedAssetName",it)};o.advancedAssetKind?.let{put("advancedAssetKind",it)};o.advancedTextPathObjectId?.let{put("advancedTextPathObjectId",it)}}
-    private fun drawing(o:JSONObject)=DrawingObject(o.getString("id"),o.getString("kind"),o.getString("toolId"),parse(o.getJSONArray("points"),20000,::point),
+        "secondaryColor" to o.secondaryColor,"effect" to o.effect,"skewX" to o.skewX,"skewY" to o.skewY).apply{o.advancedBrush?.let{put("advancedBrush",AdvancedBrushCodec.settings(it))};o.alphaLocked?.let{put("alphaLocked",it)};o.liftOrigin?.let{put("liftOrigin",arr(it.map(::point)))};o.vectorRegion?.let{put("vectorRegion",DrawingGeometryCodec.region(it))};o.advancedVectorStyle?.let{put("advancedVectorStyle",AdvancedVectorCodec.encode(it))};o.objectVisible?.let{put("objectVisible",it)};o.advancedAffine?.let{put("advancedAffine",AdvancedAffine.encode(it))};o.advancedText?.let{put("advancedText",AdvancedTextCodec.encode(it))};o.advancedTextPath?.let{put("advancedTextPath",DrawingGeometryCodec.region(it))};o.advancedAssetName?.let{put("advancedAssetName",it)};o.advancedAssetKind?.let{put("advancedAssetKind",it)};o.advancedTextPathObjectId?.let{put("advancedTextPathObjectId",it)};o.sourceStrokeId?.let{put("sourceStrokeId",it)}}
+    internal fun drawing(o:JSONObject)=DrawingObject(o.getString("id"),o.getString("kind"),o.getString("toolId"),parse(o.getJSONArray("points"),20000,::point),
         o.getString("color"),o.getDouble("size"),o.getDouble("opacity"),o.getDouble("smoothing"),o.getString("shape"),o.getString("text"),
         o.getString("fontStyle"),if(o.isNull("imageBase64"))null else o.getString("imageBase64"),o.getDouble("rotation"),o.getDouble("scaleX"),
-        o.getDouble("scaleY"),o.getString("secondaryColor"),o.getString("effect"),o.optDouble("skewX",0.0),o.optDouble("skewY",0.0),if(o.isNull("advancedBrush"))null else AdvancedBrushCodec.settings(o.getJSONObject("advancedBrush")),if(o.isNull("alphaLocked"))null else o.getBoolean("alphaLocked"),if(o.isNull("liftOrigin"))null else parse(o.getJSONArray("liftOrigin"),2,::point),if(o.isNull("vectorRegion"))null else DrawingGeometryCodec.region(o.getJSONObject("vectorRegion")),if(o.isNull("advancedVectorStyle"))null else AdvancedVectorCodec.decode(o.getJSONObject("advancedVectorStyle")),if(o.isNull("objectVisible"))null else o.getBoolean("objectVisible"),if(o.isNull("advancedAffine"))null else AdvancedAffine.decode(o.getJSONObject("advancedAffine")),if(o.isNull("advancedText"))null else AdvancedTextCodec.decode(o.getJSONObject("advancedText")),if(o.isNull("advancedTextPath"))null else DrawingGeometryCodec.region(o.getJSONObject("advancedTextPath")),if(o.isNull("advancedAssetName"))null else o.getString("advancedAssetName"),if(o.isNull("advancedAssetKind"))null else o.getString("advancedAssetKind"),if(o.isNull("advancedTextPathObjectId"))null else o.getString("advancedTextPathObjectId"))
+        o.getDouble("scaleY"),o.getString("secondaryColor"),o.getString("effect"),o.optDouble("skewX",0.0),o.optDouble("skewY",0.0),if(o.isNull("advancedBrush"))null else AdvancedBrushCodec.settings(o.getJSONObject("advancedBrush")),if(o.isNull("alphaLocked"))null else o.getBoolean("alphaLocked"),if(o.isNull("liftOrigin"))null else parse(o.getJSONArray("liftOrigin"),2,::point),if(o.isNull("vectorRegion"))null else DrawingGeometryCodec.region(o.getJSONObject("vectorRegion")),if(o.isNull("advancedVectorStyle"))null else AdvancedVectorCodec.decode(o.getJSONObject("advancedVectorStyle")),if(o.isNull("objectVisible"))null else o.getBoolean("objectVisible"),if(o.isNull("advancedAffine"))null else AdvancedAffine.decode(o.getJSONObject("advancedAffine")),if(o.isNull("advancedText"))null else AdvancedTextCodec.decode(o.getJSONObject("advancedText")),if(o.isNull("advancedTextPath"))null else DrawingGeometryCodec.region(o.getJSONObject("advancedTextPath")),if(o.isNull("advancedAssetName"))null else o.getString("advancedAssetName"),if(o.isNull("advancedAssetKind"))null else o.getString("advancedAssetKind"),if(o.isNull("advancedTextPathObjectId"))null else o.getString("advancedTextPathObjectId"),if(o.isNull("sourceStrokeId"))null else o.getString("sourceStrokeId"))
     private fun layer(l:DrawingLayer)=obj("id" to l.id,"name" to l.name,"visible" to l.visible,"locked" to l.locked,
         "opacity" to l.opacity,"blendMode" to l.blendMode,"objects" to arr(l.objects.map(::drawing)),"group" to l.group,"mask" to arr(l.mask.map(::point)),"rasterMaskBase64" to l.rasterMaskBase64,"effect" to l.effect,"effectAmount" to l.effectAmount).apply{l.folderId?.let{put("folderId",it)};l.clippingMask?.let{put("clippingMask",it)};l.alphaLock?.let{put("alphaLock",it)};l.advancedDiagramGraph?.let{put("advancedDiagramGraph",DrawingDiagramCodec.graph(it))};l.advancedDiagramStyle?.let{put("advancedDiagramStyle",AdvancedDiagramCodec.encode(it))};l.advancedMaterial?.let{put("advancedMaterial",AdvancedMaterialEffectCodec.encodeMaterial(it))};l.advancedImageEffects?.let{put("advancedImageEffects",AdvancedMaterialEffectCodec.encodeEffects(it))}}
     private fun layer(o:JSONObject)=DrawingLayer(o.getString("id"),o.getString("name"),o.getBoolean("visible"),o.getBoolean("locked"),

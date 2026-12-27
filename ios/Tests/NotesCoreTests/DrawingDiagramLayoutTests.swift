@@ -29,3 +29,47 @@ final class DrawingDiagramLayoutTests:XCTestCase{
         XCTAssertThrowsError(try DrawingDiagramLayout.layout(graph:graph,rect:.init(x:0,y:0,width:80,height:60)))
     }
 }
+
+final class SmartElbowRouteTests:XCTestCase {
+    private func node(_ id:String,_ x:Double,_ y:Double,_ w:Double,_ h:Double,_ shape:String="rectangle")->GeometryDiagramNode{
+        .init(id:id,title:id,rect:.init(x:x,y:y,width:w,height:h),shape:shape)
+    }
+    private let e=GeometryDiagramEdge(id:"e",fromId:"ink",toId:"colour",style:"elbow",arrow:"both")
+    private func safe(_ p:GeometryPath,_ g:GeometryDiagramGraph){
+        XCTAssertFalse(p.closed);XCTAssertGreaterThanOrEqual(p.nodes.count,2)
+        for(s,t) in zip(p.nodes.map(\.point),p.nodes.dropFirst().map(\.point)){
+            XCTAssertNotEqual(s,t);XCTAssertTrue(s.x==t.x || s.y==t.y)
+            for n in g.nodes{let r=n.rect;for j in 1...99{let u=Double(j)/100,x=s.x*(1-u)+t.x*u,y=s.y*(1-u)+t.y*u
+                XCTAssertFalse(x>r.x+1e-6 && x<r.x+r.width-1e-6 && y>r.y+1e-6 && y<r.y+r.height-1e-6,"Crossed \(n.id) at \(x),\(y)")}}
+        }
+    }
+    func testObstacleChangesPortsAndRestoresStraightAfterMove()throws{
+        var g=GeometryDiagramGraph(nodes:[node("ink",10,100,40,40,"ellipse"),node("colour",320,100,40,40,"diamond"),node("panel",120,65,80,105)],edges:[e])
+        let route=try DrawingDiagramLayout.connector(graph:g,edge:e);safe(route,g);XCTAssertGreaterThanOrEqual(route.nodes.count,4)
+        g.nodes.reverse();XCTAssertEqual(route,try DrawingDiagramLayout.connector(graph:g,edge:e))
+        let arrows=try DrawingDiagramLayout.arrowheads(graph:g,edge:e);XCTAssertEqual(route.nodes.first!.point,arrows.first!.nodes[1].point);XCTAssertEqual(route.nodes.last!.point,arrows.last!.nodes[1].point)
+        let moved=try DrawingDiagramLayout.moveNode(graph:g,id:"panel",rect:.init(x:120,y:0,width:80,height:40)),direct=try DrawingDiagramLayout.connector(graph:moved,edge:e);safe(direct,moved);XCTAssertEqual(direct.nodes.map(\.point),[.init(x:50,y:120),.init(x:320,y:120)])
+    }
+    func testMultipleObstaclesAndDifferentAxisEndpointStayClear()throws{
+        let g=GeometryDiagramGraph(nodes:[node("ink",10,100,40,40,"ellipse"),node("colour",320,235,40,40,"diamond"),node("panel",120,65,80,105),node("p2",195,128,48,85),node("p3",260,155,30,70)],edges:[e])
+        let p=try DrawingDiagramLayout.connector(graph:g,edge:e);safe(p,g);XCTAssertEqual(p,try DrawingDiagramLayout.connector(graph:g,edge:e))
+    }
+}
+
+final class DiagramRouteCacheTests:XCTestCase {
+    func testUnchangedFrameReusesPlanButMoveResizeRemovalAndEdgeStyleInvalidate()throws{
+        func n(_ id:String,_ x:Double,_ y:Double)->GeometryDiagramNode{.init(id:id,title:id,rect:.init(x:x,y:y,width:35,height:35))}
+        let c=DiagramRouteCache(),e=GeometryDiagramEdge(id:"e",fromId:"a",toId:"b",style:"elbow",arrow:"end")
+        let g=GeometryDiagramGraph(nodes:[n("a",8,60),n("b",205,60),n("wall",95,60)],edges:[e])
+        func plan(_ graph:GeometryDiagramGraph,_ w:Int=300,_ h:Int=180,_ r:Double=5)->DiagramRouteCache.Plan{c.resolve(graph:graph,width:w,height:h,radius:r)}
+        let p=plan(g);XCTAssertGreaterThanOrEqual(try XCTUnwrap(p.paths[0]).nodes.count,4)
+        var label=g;label.nodes[0].title="Edited label";XCTAssertTrue(p===plan(label))
+        let moved=try DrawingDiagramLayout.moveNode(graph:g,id:"wall",rect:.init(x:95,y:10,width:35,height:35)),after=plan(moved)
+        XCTAssertFalse(after===p);XCTAssertEqual(try XCTUnwrap(after.paths[0]).nodes.count,2)
+        let size=plan(moved,600,360);XCTAssertFalse(size===after);XCTAssertFalse(size===plan(moved,600,360,8))
+        var style=g;style.edges[0].style="curve";XCTAssertEqual(try XCTUnwrap(plan(style).paths[0]).nodes.count,2)
+        XCTAssertTrue(plan(try DrawingDiagramLayout.removeNode(graph:g,id:"b")).paths.isEmpty)
+        let tiny=DiagramRouteCache(capacity:1,anchorBudget:1)
+        XCTAssertFalse(tiny.resolve(graph:g,width:300,height:180,radius:5)===tiny.resolve(graph:g,width:300,height:180,radius:5))
+    }
+}

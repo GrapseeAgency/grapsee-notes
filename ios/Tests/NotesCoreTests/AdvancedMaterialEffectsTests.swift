@@ -21,7 +21,7 @@ final class AdvancedMaterialEffectsTests:XCTestCase{
         var outputs=Set<[UInt32]>()
         for e in AdvancedImageCatalog.effects{var x=f;XCTAssertTrue(AdvancedMaterialEffects.applyEffects(pixels:&x,width:w,height:h,stack:.init(effects:[.init(effectId:e.id)])),e.id);XCTAssertTrue(x.indices.allSatisfy{x[$0]>>24==f[$0]>>24},e.id);XCTAssertNotEqual(x,f,e.id);outputs.insert(x)
             var zero=f;XCTAssertTrue(AdvancedMaterialEffects.applyEffects(pixels:&zero,width:w,height:h,stack:.init(effects:[.init(effectId:e.id,amount:0)])));XCTAssertEqual(zero,f)}
-        XCTAssertEqual(outputs.count,27)}
+        XCTAssertEqual(outputs.count,28)}
     func testOrderedStackPersistence()throws{
         let f=fixture(),a=AdvancedEffectStack(adjustments:.init(exposure:0.3,contrast:0.18),effects:[.init(effectId:"grain",amount:0.4),.init(effectId:"warm",amount:0.8)])
         var b=a;b.effects.reverse();var x=f,y=f

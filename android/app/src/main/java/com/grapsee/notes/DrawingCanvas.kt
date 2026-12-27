@@ -160,7 +160,7 @@ object DrawingRaster {
         };p.shader=null;p.xfermode=null
     }
     private fun textured(c:NativeCanvas,o:DrawingObject,w:Int,h:Int,s:Float){
-        val rng=java.util.Random(o.id.hashCode().toLong());val p=brushPaint(o)
+        val rng=java.util.Random((o.sourceStrokeId?:o.id).hashCode().toLong());val p=brushPaint(o)
         val stride=(o.size*s*.17).toFloat().coerceIn(1f,14f)
         val count=when(o.toolId){"pencil.graphite"->14;"pencil.charcoal"->26;"texture.chalk"->24;"texture.fabric"->16;else->12}
         walk(o.points,w,h,stride){x,y,pt->
@@ -220,13 +220,13 @@ object DrawingRaster {
         }
     }
     private data class AdvancedTipKey(val shape:String,val hardness:Double,val flipX:Boolean,val flipY:Boolean,
-        val textureEnabled:Boolean,val textureKind:String,val textureScale:Double,val textureBlend:String,val grain:Double,val variant:Int,val rgb:Int)
+        val textureEnabled:Boolean,val textureKind:String,val textureScale:Double,val textureBlend:String,val grain:Double,val variant:Int,val rgb:Int,val tipSource:AdvancedBrushSource?,val textureSource:AdvancedBrushSource?)
     private val advancedTipCache=object:android.util.LruCache<AdvancedTipKey,Bitmap>(3*1024*1024){
         override fun sizeOf(key:AdvancedTipKey,value:Bitmap)=value.allocationByteCount
     }
     @Synchronized private fun advancedTip(settings:AdvancedBrushSettings,variant:Int,colour:Int):Bitmap?{
         val key=AdvancedTipKey(settings.shape,settings.hardness,settings.flipX,settings.flipY,settings.textureEnabled,settings.textureKind,
-            settings.textureScale,settings.textureBlend,settings.grainStrength,variant,colour and 0xffffff)
+            settings.textureScale,settings.textureBlend,settings.grainStrength,variant,colour and 0xffffff,settings.tipSource,settings.textureSource)
         advancedTipCache.get(key)?.let{return it}
         val mask=AdvancedBrushRaster.tipMask(settings,variant);val side=AdvancedBrushRaster.tipSide
         if(mask.size!=side*side)return null
@@ -240,7 +240,7 @@ object DrawingRaster {
     private fun advancedStroke(c:NativeCanvas,o:DrawingObject,w:Int,h:Int,s:Float){
         val settings=o.advancedBrush?:return
         val scale=s.toDouble().coerceAtLeast(.0001)
-        val dabs=AdvancedBrushRaster.dabs(o.points,w/scale,h/scale,o.size,settings,o.id)
+        val dabs=AdvancedBrushRaster.dabs(o.points,w/scale,h/scale,o.size,settings,o.sourceStrokeId?:o.id)
         if(dabs.isEmpty()||o.opacity<=0)return
         val paint=brushPaint(o).apply{style=Paint.Style.FILL}
         val tone=color(o.color)
@@ -287,7 +287,7 @@ object DrawingRaster {
     private fun strokeV2(c:NativeCanvas,o:DrawingObject,w:Int,h:Int,s:Float){
         val profile=DrawingBrushProfiles.profile(o.toolId)
         val p=brushPaint(o,profile.alpha)
-        val rng=java.util.Random(o.id.hashCode().toLong())
+        val rng=java.util.Random((o.sourceStrokeId?:o.id).hashCode().toLong())
         fun width(pt:DrawingPoint)= (o.size*s*profile.width*(profile.minPressure+(1-profile.minPressure)*pt.pressure.pow(profile.pressureExponent))*
             (1+pt.tilt*profile.tiltWidth)).toFloat().coerceAtLeast(.65f)
         val stride=max(.75,o.size*s*.14).toFloat().coerceAtMost(16f)
@@ -472,7 +472,7 @@ object DrawingRaster {
         val region=o.vectorRegion?:return;val style=o.advancedVectorStyle?:return;val scale=w.toFloat()/sourceWidth
         style.fillColor?.let{color->if(style.fillOpacity>0&&region.contours.any{it.closed}){
             val p=brushPaint(o.copy(color=color,opacity=o.opacity*style.opacity*style.fillOpacity)).apply{this.style=Paint.Style.FILL}
-            c.drawPath(advancedVectorPath(region,w,h,true),p)
+            c.drawPath(advancedVectorPath(region,w,h,true).apply{if(style.fillRule=="nonzero")fillType=Path.FillType.WINDING},p)
         }}
         style.strokeColor?.let{color->if(style.strokeOpacity>0&&style.strokeWidth>0){
             val p=brushPaint(o.copy(color=color,opacity=o.opacity*style.opacity*style.strokeOpacity)).apply{
@@ -598,8 +598,8 @@ object DrawingRaster {
                 if(changed)b.setPixels(pixels,0,w,0,0,w,h)
             }
             if(layer.advancedImageEffects!=null&&!layer.advancedImageEffects.isIdentity||layer.advancedMaterial!=null&&layer.advancedMaterial.strength>0){
-                require(w<=2048&&h<=2048){"Advanced material/effects exceed the raster limit."};val pixels=IntArray(w*h);b.getPixels(pixels,0,w,0,0,w,h)
-                layer.advancedImageEffects?.let{stack->if(!stack.isIdentity)check(AdvancedMaterialEffects.applyEffects(pixels,w,h,stack)){"Image effects could not render."}}
+                require(AdvancedEffectLimits.allows(w,h,layer.advancedImageEffects)){"Advanced material/effects exceed the raster budget."};val pixels=IntArray(w*h);b.getPixels(pixels,0,w,0,0,w,h)
+                layer.advancedImageEffects?.let{stack->if(!stack.isIdentity)check(AdvancedMaterialEffects.applyEffects(pixels,w,h,stack,sourceWidth)){"Image effects could not render."}}
                 layer.advancedMaterial?.let{overlay->if(overlay.strength>0){
                     val custom=overlay.customImage?.let{source->val bytes=Base64.getDecoder().decode(source.pngBase64);val image=BitmapFactory.decodeByteArray(bytes,0,bytes.size)?:error("Custom material is invalid.");try{require(image.width==source.width&&image.height==source.height);IntArray(image.width*image.height).also{image.getPixels(it,0,image.width,0,0,image.width,image.height)}}finally{image.recycle()}}
                     check(AdvancedMaterialEffects.applyMaterial(pixels,w,h,overlay,custom)){"Material could not render."}
@@ -994,8 +994,9 @@ private fun selectionOverlay(c:NativeCanvas,rect:RectF,doc:DrawingDocument,selec
 @Composable
 fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,onChanged:()->Unit,
   onZoomChanged:(Float)->Unit={},modelRevision:Int=0,navigationOnly:Boolean=false,
-  showAdvancedGuides:Boolean=true,diagramEditing:Boolean=false,onDiagramNodeSelected:(String?)->Unit={}) {
+  showAdvancedGuides:Boolean=true,diagramEditing:Boolean=false,onDiagramNodeSelected:(String?)->Unit={},vectorDirect:AdvancedDirectPath?=null) {
     val context=LocalContext.current
+    DisposableEffect(vectorDirect){onDispose{vectorDirect?.cancelPointer()}}
     remember(context.applicationContext){DrawingRaster.initialize(context.applicationContext);true}
     var measured by remember{mutableStateOf(IntSize.Zero)}
     var pan by remember{mutableStateOf(Offset.Zero)}
@@ -1005,7 +1006,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
     var stylusId by remember{mutableIntStateOf(-1)}
     val canvasFocus=remember{FocusRequester()}
     var localZoom by remember{mutableFloatStateOf(zoom.coerceIn(.25f,8f))}
-    LaunchedEffect(zoom){localZoom=zoom.coerceIn(.25f,8f);if(abs(zoom-1f)<.001f)pan=Offset.Zero}
+    LaunchedEffect(zoom){val next=zoom.coerceIn(.25f,8f);if(abs(localZoom-next)>.0001f){localZoom=next;if(abs(next-1f)<.001f)pan=Offset.Zero}}
     var revision by remember{mutableIntStateOf(0)}
     var pointerActive by remember{mutableStateOf(false)}
     var onePanLast by remember{mutableStateOf<Offset?>(null)}
@@ -1153,7 +1154,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
     }
     fun cancelBlendPreview(){pendingBlend=null;previewJob?.cancel();previewJob=null;asyncPreview=null;failedPreviewId=null}
     fun gestureAction(action:String):Boolean=when(action){
-        "undo"->engine.undo();"redo"->engine.redo();"switch-tool"->engine.switchAdvancedTool()
+        "undo"->if(vectorDirect?.pending==true)vectorDirect.undoAnchor() else engine.undo();"redo"->vectorDirect?.pending!=true&&engine.redo();"switch-tool"->engine.switchAdvancedTool()
         "fit"->{pan=Offset.Zero;viewportRotation=0f;localZoom=1f;zoomChanged(1f);true}
         else->false
     }
@@ -1175,8 +1176,13 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                 val theta=-viewportRotation*PI/180.0;val dx=x-vp.rect.centerX();val dy=y-vp.rect.centerY()
                 val xx=vp.rect.centerX()+(dx*cos(theta)-dy*sin(theta)).toFloat()
                 val yy=vp.rect.centerY()+(dx*sin(theta)+dy*cos(theta)).toFloat()
-                if(insideRequired&&!vp.rect.contains(xx,yy))return null
-                return canvasPoint(xx,yy,vp.rect,pressure,tilt,time)?.let{p->settings?.calibrated(p,engine.document.width,engine.document.height,pen)?:p}
+                if(insideRequired&&!vp.rect.contains(xx,yy)&&vectorDirect?.mode!=AdvancedDirectPath.Mode.NODE)return null
+                val raw=canvasPoint(xx,yy,vp.rect,pressure,tilt,time)?:return null
+                val adjusted=settings?.calibrated(raw,engine.document.width,engine.document.height,pen)?:raw
+                if(vectorDirect==null)return adjusted
+                // Bézier controls may legally be outside the paper; raster ink remains clamped.
+                val ex=(xx-vp.rect.left)/vp.rect.width()-raw.x;val ey=(yy-vp.rect.top)/vp.rect.height()-raw.y
+                return adjusted.copy(x=(adjusted.x+ex).coerceIn(-2.0,3.0),y=(adjusted.y+ey).coerceIn(-2.0,3.0))
             }
             fun point(index:Int,history:Int?=null,insideRequired:Boolean=false):DrawingPoint?{
                 if(index<0||index>=event.pointerCount)return null
@@ -1190,7 +1196,8 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
             fun finishPointer(index:Int){
                 if(pointerActive&&!navigating){
                     val tap=tapStart
-                    if(diagramEditing){point(index)?.let(engine::appendAdvancedDiagramGesture);engine.endAdvancedDiagramGesture();changed()}
+                    if(vectorDirect!=null){point(index)?.let{vectorDirect.end(engine,it)};changed()}
+                    else if(diagramEditing){point(index)?.let(engine::appendAdvancedDiagramGesture);engine.endAdvancedDiagramGesture();changed()}
                     else if(tap!=null&&hypot(event.getX(index)-tap.x,event.getY(index)-tap.y)<=max(16f,min(vp.rect.width(),vp.rect.height())*.035f)){
                         point(index)?.let{startPixelTap(it,engine.toolId)}
                     }else if(tap==null){
@@ -1206,7 +1213,8 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                 pointerActive=!navigationOnly&&processing==null&&!learningBlocked&&p!=null&&(stylus||(settings?.fingerDrawing?: (engine.document.fingerDrawing!=false)));tapStart=null
                 cancelBlendPreview()
                 if(pointerActive&&p!=null){
-                    if(diagramEditing){val node=engine.beginAdvancedDiagramGesture(p);onDiagramNodeSelected(node);pointerActive=node!=null}
+                    if(vectorDirect!=null){pointerActive=vectorDirect.begin(engine,p,14.0*context.resources.displayMetrics.density*engine.document.width/vp.rect.width().coerceAtLeast(1f));if(!pointerActive)changed()}
+                    else if(diagramEditing){val node=engine.beginAdvancedDiagramGesture(p);onDiagramNodeSelected(node);pointerActive=node!=null}
                     else if(!engine.advancedSelectionActive&&engine.toolId in setOf("color.pick","fill.solid","select.magic"))tapStart=Offset(event.getX(index),event.getY(index))
                     else if(!engine.begin(p)){pointerActive=false;changed()}
                     else if(engine.toolId.startsWith("blend.")||(engine.document.activeLayer.effect!=null||hasHeavyEffects(engine.document.activeLayer)))scheduleBlendPreview()
@@ -1225,10 +1233,10 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                     if(settings?.palmRejection==true&&stylusId<0&&isPen(event.actionIndex)&&!navigationOnly){
                         // A real pen arriving after a resting finger supersedes
                         // that uncommitted finger mark, rather than starting zoom.
-                        engine.cancel();navigating=false;maxFingers=1;multiMoved=false;onePanLast=null
+                        vectorDirect?.cancelPointer();engine.cancel();navigating=false;maxFingers=1;multiMoved=false;onePanLast=null
                         startPointer(event.actionIndex)
                     }else if(stylusId<0||settings?.palmRejection!=true){
-                        engine.cancel();cancelBlendPreview();tapStart=null;onePanLast=null;pointerActive=false;stylusId=-1;navigating=true
+                        vectorDirect?.cancelPointer();engine.cancel();cancelBlendPreview();tapStart=null;onePanLast=null;pointerActive=false;stylusId=-1;navigating=true
                         if(event.pointerCount>=2){distance=hypot(event.getX(1)-event.getX(0),event.getY(1)-event.getY(0));rotateStart=angle();initialAngle=rotateStart
                             center=Offset((event.getX(0)+event.getX(1))/2,(event.getY(0)+event.getY(1))/2)
                             if(event.pointerCount==2||event.pointerCount==3&&settings?.threeFingerSwipe in setOf("undo","redo","switch-tool")){multiStartedAt=event.eventTime;multiStart=center;multiDistance=distance}
@@ -1246,7 +1254,8 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                         if(!swipe&&distance>1&&nextDistance>1&&multiMoved){
                             val oldZoom=localZoom;val newZoom=if(settings?.pinchZoom!=false)(oldZoom*nextDistance/distance).coerceIn(.25f,8f)else oldZoom
                             val origin=Offset(measured.width/2f,measured.height/2f);val target=if(settings?.twoFingerPan!=false)nextCenter else center
-                            pan=(origin+pan-center)*(newZoom/oldZoom)+target-origin
+                            val off=(origin+pan-center)*(newZoom/oldZoom);val turn=if(settings?.twoFingerRotate==true)rotationDelta*PI/180.0 else 0.0
+                            pan=Offset((off.x*cos(turn)-off.y*sin(turn)).toFloat(),(off.x*sin(turn)+off.y*cos(turn)).toFloat())+target-origin
                             val limitX=vp.rect.width()+measured.width;val limitY=vp.rect.height()+measured.height
                             pan=Offset(pan.x.coerceIn(-limitX,limitX),pan.y.coerceIn(-limitY,limitY))
                             localZoom=newZoom;if(newZoom!=oldZoom)zoomChanged(newZoom)
@@ -1262,7 +1271,8 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                     }else if(pointerActive&&!navigating&&tapStart==null){
                         val index=if(stylusId>=0)event.findPointerIndex(stylusId)else 0
                         if(index>=0){
-                            if(diagramEditing)point(index)?.let(engine::appendAdvancedDiagramGesture)
+                            if(vectorDirect!=null)point(index)?.let{vectorDirect.move(engine,it)}
+                            else if(diagramEditing)point(index)?.let(engine::appendAdvancedDiagramGesture)
                             else{
                                 for(i in 0 until event.historySize){point(index,i)?.let(engine::append)}
                                 point(index)?.let(engine::append)
@@ -1280,7 +1290,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                     if(pointerActive&&!navigating)finishPointer(0)
                     else if(navigating){
                         engine.cancel()
-                        if(settings==null){if(engine.document.twoFingerUndo==true&&maxFingers==2&&!multiMoved&&event.eventTime-multiStartedAt<=320){engine.undo();changed()}}
+                        if(settings==null){if(engine.document.twoFingerUndo==true&&maxFingers==2&&!multiMoved&&event.eventTime-multiStartedAt<=320){if(vectorDirect?.pending==true)vectorDirect.undoAnchor() else engine.undo();changed()}}
                         else if(event.eventTime-multiStartedAt<=600){
                             val action=when{
                                 maxFingers==3&&multiMoved&&hypot(center.x-multiStart.x,center.y-multiStart.y)>40f->settings.threeFingerSwipe?:"none"
@@ -1292,7 +1302,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                     }
                     cancelBlendPreview();tapStart=null;onePanLast=null;pointerActive=false;navigating=false;stylusId=-1;revision++
                 }
-                MotionEvent.ACTION_CANCEL->{engine.cancel();cancelBlendPreview();tapStart=null;onePanLast=null;pointerActive=false;navigating=false;stylusId=-1;revision++}
+                MotionEvent.ACTION_CANCEL->{vectorDirect?.cancelPointer();engine.cancel();cancelBlendPreview();tapStart=null;onePanLast=null;pointerActive=false;navigating=false;stylusId=-1;revision++}
             }
             true
         }){
@@ -1300,7 +1310,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
             // The engine is intentionally a mutable object; a stable identity
             // must not allow Compose to skip Undo/Redo or layer/frame changes.
             @Suppress("UNUSED_VARIABLE") val committedRevision=modelRevision
-            val doc=engine.displayDocument
+            val display=engine.displayDocument;val doc=vectorDirect?.preview(display)?:display
             val vp=viewport(doc,measured,localZoom,pan)
             if(vp.rect.isEmpty)return@Canvas
             val mark=engine.preview
@@ -1336,7 +1346,8 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                 selectionTint?.let{c.drawBitmap(it,null,vp.rect,Paint())}
                 if(showAdvancedGuides){if(advancedGuide!=null)drawAdvancedGuides(c,vp.rect,doc,advancedGuide,advancedGuidePaths)else guides(c,vp.rect,doc.guide)}
                 selectionOverlay(c,vp.rect,doc,engine.selection);if(engine.advancedMeasurementActive||engine.advancedMeasurement!=null)drawGuideMeasurement(c,vp.rect,engine)
-                else gestureOverlay(c,vp.rect,engine.selectionGesture,engine.toolId=="select.lasso"&&!engine.advancedSelectionActive||engine.advancedSelectionActive&&engine.advancedSelectionSettings.mode in setOf("freehand","polygon","quick"),ellipse=engine.advancedSelectionActive&&engine.advancedSelectionSettings.mode=="ellipse");c.restore()
+                else gestureOverlay(c,vp.rect,engine.selectionGesture,engine.toolId=="select.lasso"&&!engine.advancedSelectionActive||engine.advancedSelectionActive&&engine.advancedSelectionSettings.mode in setOf("freehand","polygon","quick"),ellipse=engine.advancedSelectionActive&&engine.advancedSelectionSettings.mode=="ellipse")
+                vectorDirect?.let{drawDirectPathOverlay(c,vp.rect,engine,it,context.resources.displayMetrics.density)};c.restore()
                 // Android hardware display lists can retain the bitmap beyond this call;
                 // permit GC, never recycle the buffer while referenced.
             }

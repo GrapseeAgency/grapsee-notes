@@ -95,14 +95,40 @@ object DrawingDiagramLayout{
                 if(t>1e-9&&u in -1e-8..1.00000001)best=min(best,t)}
             require(best.isFinite()){"Cannot attach connector to node boundary"};return c+d*best
         }
+        if(edge.style=="elbow"){
+            val nominal = .12 * min(min(from.rect.width,from.rect.height),min(to.rect.width,to.rect.height))
+            val dirs = listOf(GeometryPoint(1.0,0.0),GeometryPoint(-1.0,0.0),GeometryPoint(0.0,1.0),GeometryPoint(0.0,-1.0))
+            // A straight unobstructed cardinal link is already globally shortest.
+            if(from.rect.center.x==to.rect.center.x||from.rect.center.y==to.rect.center.y){
+                val a=anchor(from,to.rect.center);val b=anchor(to,from.rect.center)
+                if((b-a).dot(to.rect.center-from.rect.center)>1e-10&&graph.nodes.none{it.id!=from.id&&it.id!=to.id&&DiagramOrthogonalRouter.crosses(a,b,it.rect)})
+                    return GeometryPath(listOf(GeometryNode(a),GeometryNode(b)),false)
+            }
+            for(pad in listOf(nominal,0.0)){
+                val boxes=graph.nodes.map{n->val r=n.rect;GeometryRect(r.x-pad,r.y-pad,r.width+2*pad,r.height+2*pad)}
+                fun ports(n:GeometryDiagramNode):List<DiagramOrthogonalRouter.Port>{
+                    val index=graph.nodes.indexOf(n);val r=boxes[index];val c=n.rect.center
+                    return dirs.mapIndexedNotNull{i,d->
+                        val p=anchor(n,c+d);val q=when(i){0->GeometryPoint(r.x+r.width,c.y);1->GeometryPoint(r.x,c.y);2->GeometryPoint(c.x,r.y+r.height);else->GeometryPoint(c.x,r.y)}
+                        if(boxes.indices.any{it!=index&&DiagramOrthogonalRouter.crosses(p,q,boxes[it])})null else DiagramOrthogonalRouter.Port(p,q,i/2)
+                    }
+                }
+                DiagramOrthogonalRouter.route(ports(from),ports(to),boxes,nominal*2)?.let{
+                    return GeometryPath(it.map{p->GeometryNode(p)},false)
+                }
+            }
+            throw IllegalArgumentException("No clear orthogonal route between these node ports.")
+        }
         val a=anchor(from,to.rect.center);val b=anchor(to,from.rect.center);require((a-b).length()>1e-9){"Touching nodes have no connector length"}
         val mid=(a+b)*.5;val h=abs(b.x-a.x)>=abs(b.y-a.y)
         return when(edge.style){"curve"->GeometryPath(listOf(GeometryNode(a,outgoing=if(h)GeometryPoint(mid.x,a.y)else GeometryPoint(a.x,mid.y)),GeometryNode(b,incoming=if(h)GeometryPoint(mid.x,b.y)else GeometryPoint(b.x,mid.y))),false)
-            "elbow"->GeometryPath((if(h)listOf(a,GeometryPoint(mid.x,a.y),GeometryPoint(mid.x,b.y),b)else listOf(a,GeometryPoint(a.x,mid.y),GeometryPoint(b.x,mid.y),b)).distinct().map{GeometryNode(it)},false)
             else->GeometryPath(listOf(GeometryNode(a),GeometryNode(b)),false)}
     }
     fun arrowheads(graph:GeometryDiagramGraph,edge:GeometryDiagramEdge,size:Double=12.0,cornerRadius:Double?=null):List<GeometryPath>{
-        require(size.isFinite()&&size>0){"Invalid arrow size"};val p=DrawingGeometry.flatten(connector(graph,edge,cornerRadius),.1)
+        require(size.isFinite()&&size>0){"Invalid arrow size"};return arrowheads(connector(graph,edge,cornerRadius),edge,size)
+    }
+    fun arrowheads(path:GeometryPath,edge:GeometryDiagramEdge,size:Double):List<GeometryPath>{
+        require(size.isFinite()&&size>0);val p=DrawingGeometry.flatten(path,.1)
         fun arrow(tip:GeometryPoint,prev:GeometryPoint):GeometryPath{val d=tip-prev;val u=d*(1/d.length());val n=GeometryPoint(-u.y,u.x);val l=min(size,(p.last()-p.first()).length()*.35);return GeometryPath(listOf(GeometryNode(tip-u*l+n*(l*.45)),GeometryNode(tip),GeometryNode(tip-u*l-n*(l*.45))),false)}
         return buildList{if(edge.arrow=="start"||edge.arrow=="both")add(arrow(p.first(),p[1]));if(edge.arrow=="end"||edge.arrow=="both")add(arrow(p.last(),p[p.lastIndex-1]))}
     }

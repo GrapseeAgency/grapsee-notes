@@ -69,7 +69,7 @@ internal val commonDrawingRail=listOf(
     AdvTab("guides","Guides",StudioGlyph.Guides),AdvTab("import-export","Import",StudioGlyph.Import))
 @Composable internal fun AdvancedCanvasFrame(engine:DrawingEngine,dark:Boolean,page:AdvancedDrawingPage,revision:Int,
     onMutation:()->Unit,onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,
-    modifier:Modifier=Modifier,saveLabel:String="Save",onFinish:(()->Unit)?=null,
+    modifier:Modifier=Modifier,saveLabel:String="Save",onFinish:(()->Unit)?=null,vectorDirect:AdvancedDirectPath?=null,
     footer:(@Composable (AdvancedStudioPalette,AdvancedStudioMeasure,AdvancedCanvasSession)->Unit)?=null,
     body:@Composable (AdvancedStudioPalette,AdvancedStudioMeasure,AdvancedCanvasSession)->Unit){
     var zoom by rememberSaveable(engine.document.id){mutableFloatStateOf(1f)}
@@ -77,8 +77,11 @@ internal val commonDrawingRail=listOf(
     var dialog by rememberSaveable{mutableStateOf<String?>(null)}
     var message by remember{mutableStateOf<String?>(null)}
     var focus by rememberSaveable{mutableStateOf(false)}
+    var pendingNavigation by remember(engine){mutableStateOf<(() -> Unit)?>(null)}
+    fun route(action:()->Unit){if(vectorDirect?.pending==true)pendingNavigation=action else action()}
+    androidx.activity.compose.BackHandler(enabled=vectorDirect?.pending==true&&pendingNavigation==null&&dialog==null){route(onClose)}
     val session=AdvancedCanvasSession(engine,revision,zoom,{zoom=it.coerceIn(.25f,8f)},panMode,{panMode=it},onMutation,
-        onPageChange,onClose,onPortraitTool,onSave,{message=it})
+        {page->route{onPageChange(page)}},{route(onClose)},{id->route{onPortraitTool(id)}},{route(onSave)},{message=it})
     val title=when(page){
         AdvancedDrawingPage.Layers->"11.06  Layers & Compositing"
         AdvancedDrawingPage.Guides->"11.11  Rulers, Grids & Perspective"
@@ -93,10 +96,10 @@ internal val commonDrawingRail=listOf(
         AdvancedDrawingPage.Presets->"11.20  Custom Tool Presets"
         else->page.title
     }
-    AdvancedStudioFrame(title,page.id,dark,onClose,modifier,referenceWidth=if(page==AdvancedDrawingPage.Layers)1536 else 1672,modern=page.modern,
+    AdvancedStudioFrame(title,page.id,dark,session.onClose,modifier,referenceWidth=if(page==AdvancedDrawingPage.Layers)1536 else 1672,modern=page.modern,
         actions={p,m->
-            AdvIcon(p,m,StudioGlyph.Undo,"Undo drawing edit","advanced-drawing-undo",{session.perform{engine.undo()}},enabled=engine.canUndo)
-            AdvIcon(p,m,StudioGlyph.Redo,"Redo drawing edit","advanced-drawing-redo",{session.perform{engine.redo()}},enabled=engine.canRedo)
+            AdvIcon(p,m,StudioGlyph.Undo,"Undo drawing edit","advanced-drawing-undo",{session.perform{if(vectorDirect?.pending==true)vectorDirect.undoAnchor() else engine.undo()}},enabled=engine.canUndo||vectorDirect?.pending==true)
+            AdvIcon(p,m,StudioGlyph.Redo,"Redo drawing edit","advanced-drawing-redo",{session.perform{engine.redo()}},enabled=engine.canRedo&&vectorDirect?.pending!=true)
             if(page!=AdvancedDrawingPage.Selection)AdvIcon(p,m,StudioGlyph.Fit,"Focus actual canvas","advanced-drawing-fit",{focus=!focus;zoom=1f},focus)
             AdvButton(p,m,"${(zoom*100).roundToInt()}%","advanced-drawing-zoom",{dialog="zoom"},glyph=StudioGlyph.Zoom,compact=true)
             if(page!=AdvancedDrawingPage.Selection){
@@ -104,21 +107,31 @@ internal val commonDrawingRail=listOf(
                 AdvIcon(p,m,StudioGlyph.Grid,"Toggle canvas grid","advanced-drawing-grid",
                     {session.perform{engine.setGuide(engine.document.guide.copy(kind=if(engine.document.guide.kind=="grid")"none"else"grid"))}},engine.document.guide.kind=="grid")
             }
-            AdvIcon(p,m,StudioGlyph.Layers,"Open layers & compositing","advanced-drawing-layers",{onPageChange(AdvancedDrawingPage.Layers)},page==AdvancedDrawingPage.Layers)
+            AdvIcon(p,m,StudioGlyph.Layers,"Open layers & compositing","advanced-drawing-layers",{session.onPageChange(AdvancedDrawingPage.Layers)},page==AdvancedDrawingPage.Layers)
             AdvIcon(p,m,StudioGlyph.More,"Open drawing workspaces","advanced-drawing-more",{dialog="pages"})
             if(engine.advancedToolPresetState.activeToolSetId!=null)AdvIcon(p,m,StudioGlyph.Brush,"Active custom tool set","advanced-drawing-tool-set",{dialog="tool-set"})
             if(engine.advancedToolPresetState.activeLayoutId!=null)AdvIcon(p,m,StudioGlyph.Fit,"Restore standard workspace layout","advanced-drawing-standard-layout",{session.perform{engine.clearAdvancedLayoutPreset()}})
-            AdvButton(p,m,saveLabel,"advanced-drawing-save",{if(onFinish!=null)onFinish()else onSave()},glyph=StudioGlyph.Check,chosen=true)
+            AdvButton(p,m,saveLabel,"advanced-drawing-save",{route(onFinish?:onSave)},glyph=StudioGlyph.Check,chosen=true)
         },footer=if(footer==null)null else{p,m->if(!focus)footer(p,m,session)}
     ){p,m->
         Box(Modifier.fillMaxSize()){
-            if(focus)AdvancedLiveCanvas(p,m,session,Modifier.fillMaxSize())else body(p,m,session)
+            if(focus)AdvancedLiveCanvas(p,m,session,Modifier.fillMaxSize(),vectorDirect=vectorDirect)else body(p,m,session)
             message?.let{notice->
                 Row(Modifier.align(Alignment.TopCenter).padding(m.gap).widthIn(max=m.width*.62f).advPanel(p,m.radius)
                     .padding(m.gap).testTag("advanced-drawing-feedback"),verticalAlignment=Alignment.CenterVertically){
                     AdvText(notice,p,m,17,Modifier.weight(1f),maxLines=4)
                     AdvIcon(p,m,StudioGlyph.Close,"Dismiss","advanced-drawing-feedback-dismiss",{message=null},px=38)
                 }
+            }
+        }
+        pendingNavigation?.let{action->val pen=vectorDirect
+            if(pen!=null)AdvDialog(p,m,"Unfinished pen path","advanced-pen-navigation",{pendingNavigation=null}){
+                AdvText("Your path has "+pen.count+" anchors. Finish it before continuing, or discard only this draft.",p,m,17,maxLines=3)
+                AdvButton(p,m,"Finish open and continue","advanced-pen-nav-finish",{
+                    if(session.perform{pen.finish(engine,false)}){pendingNavigation=null;action()}
+                },Modifier.fillMaxWidth(),StudioGlyph.Check,enabled=pen.count>=2)
+                AdvButton(p,m,"Discard draft and continue","advanced-pen-nav-discard",{pen.discard();pendingNavigation=null;onMutation();action()},Modifier.fillMaxWidth(),StudioGlyph.Trash)
+                AdvButton(p,m,"Keep editing","advanced-pen-nav-stay",{pendingNavigation=null},Modifier.fillMaxWidth(),StudioGlyph.Edit)
             }
         }
         when(dialog){
@@ -131,23 +144,23 @@ internal val commonDrawingRail=listOf(
             "tool-set"->AdvDialog(p,m,"Active custom tool set","advanced-drawing-toolset-dialog",{dialog=null}){
                 val state=engine.advancedToolPresetState
                 state.toolSets.find{it.id==state.activeToolSetId}?.toolIds?.forEach{id->DrawingCatalog.find(id)?.let{tool->AdvButton(p,m,tool.name,"advanced-drawing-toolset-$id",{
-                    dialog=null;if(tool.kind=="action")onPortraitTool(id)else session.chooseTool(id)
+                    dialog=null;if(tool.kind=="action")session.onPortraitTool(id)else session.chooseTool(id)
                 },Modifier.fillMaxWidth(),StudioGlyph.Brush)}}
                 AdvButton(p,m,"Clear active tool set","advanced-drawing-toolset-clear",{session.perform{engine.clearAdvancedToolSet()};dialog=null},Modifier.fillMaxWidth())
             }
             "pages"->AdvDialog(p,m,"Drawing Studio Workspaces","advanced-drawing-page-menu",{dialog=null}){
                 readyAdvancedDrawingPages.forEach{target->AdvButton(p,m,target.title,"advanced-drawing-open-${target.id}",{
-                    dialog=null;onPageChange(target)
+                    dialog=null;session.onPageChange(target)
                 },Modifier.fillMaxWidth(),advancedPageGlyph(target),target==page)}
             }
         }
     }
 }
 @Composable internal fun AdvancedLiveCanvas(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,session:AdvancedCanvasSession,
-    modifier:Modifier=Modifier,tag:String="advanced-live-canvas",diagramEditing:Boolean=false,onDiagramNodeSelected:(String?)->Unit={}){
+    modifier:Modifier=Modifier,tag:String="advanced-live-canvas",diagramEditing:Boolean=false,onDiagramNodeSelected:(String?)->Unit={},vectorDirect:AdvancedDirectPath?=null){
     Box(modifier.advPanel(p,m.d(19,9f)).padding(.8.dp).testTag(tag),contentAlignment=Alignment.Center){
         DrawingCanvas(session.engine,Modifier.fillMaxSize().clip(RoundedCornerShape(m.d(18,8f))),session.zoom,
-            onChanged={session.onMutation();session.engine.lastError?.let(session.report)},onZoomChanged=session.setZoom,modelRevision=session.revision,navigationOnly=session.panMode,showAdvancedGuides=LocalAdvancedWorkspaceLayout.current?.showGuides!=false,diagramEditing=diagramEditing,onDiagramNodeSelected=onDiagramNodeSelected)
+            onChanged={session.onMutation();session.engine.lastError?.let(session.report)},onZoomChanged=session.setZoom,modelRevision=session.revision,navigationOnly=session.panMode,showAdvancedGuides=LocalAdvancedWorkspaceLayout.current?.showGuides!=false,diagramEditing=diagramEditing,onDiagramNodeSelected=onDiagramNodeSelected,vectorDirect=vectorDirect)
     }
 }
 /** Real artwork thumbnails asynchronously rendered for the selected document;

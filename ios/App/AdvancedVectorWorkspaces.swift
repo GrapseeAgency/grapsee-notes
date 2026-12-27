@@ -39,6 +39,8 @@ struct AdvancedVectorWorkspace:View{
     @State private var pathOffset=10.0,tolerance=1.0
     @State private var multiSelect=false
     @State private var message=""
+    @State private var pen:VectorPenDraft?
+    @State private var penContext: String?
 
     private var vectorPage:Bool{page == .vectorPaths}
     private var objects:[DrawingObject]{engine.document.activeLayer.objects.filter{engine.advancedVectorRegion($0.id) != nil}}
@@ -94,16 +96,52 @@ struct AdvancedVectorWorkspace:View{
         CanvasRailAction(id:"guides",title:"Guides",icon:"ruler",action:{onPageChange(.guides)})
     ]}
     private var canvasPanel:some View{
-        ZStack(alignment:.topLeading){
-            AdvancedCanvasPaper(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,rulers:false)
-            if vectorPage,tab == .path,zoom==1,!pan,let contour{
-                VectorNodeInteraction(path:contour,documentWidth:engine.document.width,documentHeight:engine.document.height,selectedIndex:nodeIndex,onSelect:{index in nodeIndex=index;syncNode()},onMove:{index,point,handle in
-                    nodeIndex=index
-                    if let handle{mutatePath{path in try DrawingGeometry.setHandle(path:path,index:index,incoming:handle,point:point,mode:path.nodes[index].mode)}}
-                    else{mutatePath{try DrawingGeometry.moveNode(path:$0,index:index,point:point)}}
-                }).accessibilityIdentifier("advanced-vector-canvas-nodes")
-            }else if vectorPage,tab == .path,contour != nil{Text("Fit canvas for direct node handles, or use precise node fields.").font(.caption).padding(6).modifier(AdvancedPlate(radius:8)).padding(7).allowsHitTesting(false)}
+        AdvancedCanvasPaper(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,rulers:false,vectorControls:vectorControls)
+            .onChange(of:documentContext){_ in pen=nil;penContext=nil}
+    }
+    private var documentContext:String{
+        let d=engine.document;return [d.id,d.activeFrameId,d.activeLayerId,String(d.width),String(d.height)].joined(separator:"/")
+    }
+    private var vectorControls:NativeVectorControls?{
+        guard vectorPage, tab == .path else{return nil}
+        if let pen,penContext==documentContext{
+            return NativeVectorControls(sourceID:documentContext+"/pen",path:nil,nodeIndex:0,draft:pen.nodes,
+                onSelect:{_ in},onMove:{_,_,_ in},onAdd:{node in
+                    guard self.penContext==self.documentContext,var value=self.pen else{return}
+                    if value.append(node,width:engine.document.width,height:engine.document.height){self.pen=value}
+                    else{toast("Anchor overlaps the last point, exceeds the limit, or is outside the paper")}
+                },onClose:{finishPen(true)})
         }
+        guard let contour,let active else{return nil}
+        return NativeVectorControls(sourceID:documentContext+"/"+active.id+"/\(contourIndex)",path:contour,nodeIndex:nodeIndex,draft:nil,
+            onSelect:{index in nodeIndex=index;syncNode()},onMove:{index,point,handle in
+                nodeIndex=index
+                if let handle{mutatePath{p in try DrawingGeometry.setHandle(path:p,index:index,incoming:handle,point:point,mode:p.nodes[index].mode)}}
+                else{mutatePath{try DrawingGeometry.moveNode(path:$0,index:index,point:point)}}
+            },onAdd:{_ in},onClose:{})
+    }
+    private func beginPen(){
+        guard !engine.document.activeLayer.locked,engine.document.activeLayer.visible else{toast("Select a visible, unlocked layer");return}
+        tab = .path
+        if pen==nil || penContext != documentContext{pen=VectorPenDraft();penContext=documentContext}
+    }
+    private func finishPen(_ closed:Bool){
+        guard let pen,penContext==documentContext,let path=pen.path(closed:closed) else{toast(closed ? "Place at least three anchors to close":"Place at least two anchors to finish");return}
+        var style=draftStyle;style.shapeLabel="Pen Path"
+        if !closed && style.strokeColor==nil{toast("Enable a visible stroke for an open path");return}
+        guard engine.insertAdvancedVector(GeometryRegion(contours:[path]),style:style) else{toast(engine.lastError ?? "Could not add this path");return}
+        self.pen=nil;penContext=nil;syncSelection()
+    }
+    @ViewBuilder private var penTools:some View{
+        if let pen{
+            Text("\(pen.nodes.count) pen anchors · Tap for a corner, drag for a curve. Tap the first anchor to close.")
+                .font(.caption).accessibilityIdentifier("advanced-vector-pen-summary")
+            HStack{AdvancedChip(title:"Finish Open",symbol:"checkmark",metrics:metrics,selected:true,id:"advanced-vector-pen-finish"){finishPen(false)}.disabled(pen.nodes.count<2)
+                AdvancedChip(title:"Close Path",symbol:"point.3.connected.trianglepath.dotted",metrics:metrics,id:"advanced-vector-pen-close"){finishPen(true)}.disabled(pen.nodes.count<3)}
+            HStack{AdvancedChip(title:"Undo Anchor",symbol:"arrow.uturn.backward",metrics:metrics,id:"advanced-vector-pen-remove"){self.pen?.removeLast()}.disabled(pen.nodes.isEmpty)
+                AdvancedChip(title:"Cancel Draft",symbol:"xmark",metrics:metrics,id:"advanced-vector-pen-cancel"){self.pen=nil;penContext=nil}}
+            styleInputs
+        }else{AdvancedChip(title:"Draw with Pen",symbol:"pencil.tip",metrics:metrics,id:"advanced-vector-pen-start"){beginPen()}}
     }
     private var objectPanel:some View{
         AdvancedPanel(metrics:metrics,id:"advanced-vector-object-panel",padding:10){
@@ -131,7 +169,7 @@ struct AdvancedVectorWorkspace:View{
                         if objects.isEmpty{Text("No vector paths yet. Add a shape or path to this layer.").font(.caption).foregroundStyle(AdvancedTheme.secondary).padding(6)}
                     }
                 }
-                AdvancedChip(title:"Add a path",symbol:"plus",metrics:metrics,selected:true,id:"advanced-vector-create-open"){shape="curve";tab = .shape}
+                AdvancedChip(title:"Add a path",symbol:"plus",metrics:metrics,selected:true,id:"advanced-vector-create-open"){beginPen()}
                 AdvancedChip(title:"Clear selection",symbol:"xmark",metrics:metrics,id:"advanced-vector-clear-selection"){engine.clearSelection();syncSelection()}
             }
         }
@@ -208,12 +246,13 @@ struct AdvancedVectorWorkspace:View{
                 AdvancedMenu(title:"Stroke",values:["Solid","Dashed","Dotted"],selected:dashStyle,label:{$0},onPick:{dashStyle=$0},metrics:metrics,id:"advanced-vector-dash-style")
             }
             AdvancedValueSlider(title:"Opacity",value:$opacity,bounds:0...1,step:0.01,metrics:metrics,id:"advanced-vector-opacity",displayScale:100)
-            if active != nil{AdvancedChip(title:"Apply Style",symbol:"checkmark",metrics:metrics,selected:true,id:"advanced-vector-style-apply"){applyStyle()}}
+            if active != nil && pen==nil{AdvancedChip(title:"Apply Style",symbol:"checkmark",metrics:metrics,selected:true,id:"advanced-vector-style-apply"){applyStyle()}}
         }.padding(6).modifier(AdvancedPlate(radius:10,subtle:true))
     }
     private var pathInputs:some View{
         VStack(alignment:.leading,spacing:7){
-            if let contour,let region{
+            penTools
+            if pen==nil,let contour,let region{
                 Text("\(region.contours.count) contours · \(contour.nodes.count) nodes").font(.caption).foregroundStyle(AdvancedTheme.secondary)
                 AdvancedMenu(title:"Contour",values:Array(region.contours.indices),selected:contourIndex,label:{"\($0+1)"},onPick:{contourIndex=$0;nodeIndex=0;syncNode()},metrics:metrics,id:"advanced-vector-contour")
                 AdvancedToggle(title:"Closed path",value:Binding(get:{contour.closed},set:{closed in mutatePath{p in var q=p;q.closed=closed;return q}}),metrics:metrics,id:"advanced-vector-path-closed")
@@ -239,9 +278,9 @@ struct AdvancedVectorWorkspace:View{
                 }
                 AdvancedChip(title:"Join Open Contours",symbol:"link",metrics:metrics,id:"advanced-vector-join"){joinContours()}
                 styleInputs
-            }else{
+            }else if pen==nil{
                 Text("Choose an actual path in this layer, or insert a new editable path.").font(.caption).foregroundStyle(AdvancedTheme.secondary)
-                AdvancedChip(title:"New Editable Path",symbol:"plus",metrics:metrics,selected:true,id:"advanced-vector-new-path"){shape="curve";tab = .shape}
+                AdvancedChip(title:"New Editable Path",symbol:"plus",metrics:metrics,selected:true,id:"advanced-vector-new-path"){beginPen()}
             }
         }
     }
@@ -308,6 +347,7 @@ struct AdvancedVectorWorkspace:View{
     private var vectorFooter:some View{
         CanvasFooterStrip(engine:$engine,metrics:metrics,onPageChange:onPageChange,showFrames:false){
             HStack(spacing:3){
+                CanvasFooterAction(title:"Pen",icon:"pencil.tip",id:"advanced-vector-footer-pen",metrics:metrics,selected:pen != nil){beginPen()}
                 CanvasFooterAction(title:"Edit Nodes",icon:"point.topleft.down.curvedto.point.bottomright.up",id:"advanced-vector-footer-edit",metrics:metrics,selected:tab == .path){tab = .path}
                 CanvasFooterAction(title:"Simplify",icon:"line.3.horizontal.decrease",id:"advanced-vector-footer-simplify",metrics:metrics){tab = .effects;mutatePath{try DrawingGeometry.simplify(path:$0,tolerance:tolerance)}}
                 CanvasFooterAction(title:"Smooth",icon:"waveform.path",id:"advanced-vector-footer-smooth",metrics:metrics){mutatePath{try DrawingGeometry.smooth(path:$0)}}
@@ -424,36 +464,103 @@ struct VectorRegionPreview:View{
     }
 }
 
-/// Selection controls are real document-pixel nodes and handles. The native
-/// canvas draws the path; this overlay only edits its live geometry.
-private struct VectorNodeInteraction:View{
-    let path:GeometryPath,documentWidth:Int,documentHeight:Int,selectedIndex:Int,onSelect:(Int)->Void,onMove:(Int,GeometryPoint,Bool?)->Void
-    @State private var dragIndex:Int?
-    @State private var dragHandle:Bool?
-    @State private var position:GeometryPoint?
-    var body:some View{GeometryReader{g in
-        let scale=min(Double(g.size.width)/Double(max(1,documentWidth)),Double(g.size.height)/Double(max(1,documentHeight))),ox=(Double(g.size.width)-Double(documentWidth)*scale)/2,oy=(Double(g.size.height)-Double(documentHeight)*scale)/2
-        Canvas{context,size in
-            func screen(_ p:GeometryPoint)->CGPoint{CGPoint(x:ox+p.x*scale,y:oy+p.y*scale)}
-            for (i,node) in path.nodes.enumerated(){
-                let current=dragIndex==i && dragHandle==nil ? position ?? node.point:node.point,p=screen(current)
-                if i==selectedIndex || i==dragIndex{
-                    for (incoming,handle) in [(true,node.incoming),(false,node.outgoing)]{if let handle{let q=screen(dragIndex==i && dragHandle==incoming ? position ?? handle:handle);var line=Path();line.move(to:p);line.addLine(to:q);context.stroke(line,with:.color(AdvancedTheme.glyph.opacity(0.8)),lineWidth:1);context.stroke(Path(ellipseIn:CGRect(x:q.x-4,y:q.y-4,width:8,height:8)),with:.color(AdvancedTheme.glyph),lineWidth:1.4)}}
+/// The UIKit canvas projects both the original artwork and these controls with
+/// the very same fit/zoom/pan/rotation. Touches come through its inverse mapping.
+/// Controls are not rasterized into thumbnails, exports, or the document.
+struct NativeVectorGesture {
+    enum Kind { case place, close, edit(Int,Bool?) }
+    let kind:Kind
+    let sourceID:String
+    let originalPath:GeometryPath?
+    let draftCount:Int?
+    let start:GeometryPoint
+    let startTarget:GeometryPoint
+    var end:GeometryPoint
+    let scale:Double
+    var target:GeometryPoint{startTarget+(end-start)}
+    var moved:Bool{(end-start).length*scale>=2}
+}
+
+@MainActor struct NativeVectorControls {
+    let sourceID:String
+    let path:GeometryPath?
+    let nodeIndex:Int
+    let draft:[GeometryNode]?
+    let onSelect:(Int)->Void
+    let onMove:(Int,GeometryPoint,Bool?)->Void
+    let onAdd:(GeometryNode)->Void
+    let onClose:()->Void
+
+    func start(at p:GeometryPoint,scale:Double)->NativeVectorGesture?{
+        guard scale.isFinite,scale>0 else{return nil}
+        func result(_ kind:NativeVectorGesture.Kind,_ anchor:GeometryPoint)->NativeVectorGesture{
+            NativeVectorGesture(kind:kind,sourceID:sourceID,originalPath:path,draftCount:draft?.count,start:p,startTarget:anchor,end:p,scale:scale)
+        }
+        if let draft{
+            if draft.count>=3,let first=draft.first,(first.point-p).length*scale<=12{return result(.close,first.point)}
+            return result(.place,p)
+        }
+        guard let path else{return nil}
+        var candidates:[(Int,Bool?,GeometryPoint)]=[]
+        if path.nodes.indices.contains(nodeIndex){
+            let n=path.nodes[nodeIndex]
+            if let h=n.incoming{candidates.append((nodeIndex,true,h))}
+            if let h=n.outgoing{candidates.append((nodeIndex,false,h))}
+        }
+        candidates.append(contentsOf:path.nodes.enumerated().map{($0.offset,nil,$0.element.point)})
+        guard let best=candidates.min(by:{($0.2-p).length<($1.2-p).length}),(best.2-p).length*scale<=22 else{return nil}
+        return result(.edit(best.0,best.1),best.2)
+    }
+    func finish(_ g:NativeVectorGesture){
+        switch g.kind{
+        case .place:if let n=VectorPenDraft.anchor(at:g.start,draggedTo:g.end,pixelsPerDocumentPixel:g.scale){onAdd(n)}
+        case .close:if !g.moved{onClose()}
+        case .edit(let index,let handle):if g.moved{onMove(index,g.target,handle)}
+        }
+    }
+    func draw(in ctx:CGContext,scale:Double,gesture:NativeVectorGesture?){
+        guard scale>0,scale.isFinite else{return}
+        let unit=CGFloat(1/scale),accent=UIColor(red:0.91,green:0.78,blue:0.37,alpha:1),ink=UIColor(red:0.14,green:0.18,blue:0.16,alpha:1)
+        var nodes=draft ?? path?.nodes ?? []
+        var selected=nodeIndex
+        var closed=path?.closed ?? false
+        if let g=gesture,g.sourceID==sourceID{
+            switch g.kind{
+            case .place:
+                if let n=VectorPenDraft.anchor(at:g.start,draggedTo:g.end,pixelsPerDocumentPixel:g.scale){nodes.append(n);selected=nodes.count-1}
+            case .close:closed=true
+            case .edit(let i,let h):
+                if let path,path.nodes.indices.contains(i),g.moved{
+                    let next:GeometryPath?
+                    if let h{next=try? DrawingGeometry.setHandle(path:path,index:i,incoming:h,point:g.target,mode:path.nodes[i].mode)}
+                    else{next=try? DrawingGeometry.moveNode(path:path,index:i,point:g.target)}
+                    if let next{nodes=next.nodes};selected=i
                 }
-                let r:CGFloat=i==selectedIndex ? 5:3.5
-                context.fill(Path(roundedRect:CGRect(x:p.x-r,y:p.y-r,width:2*r,height:2*r),cornerRadius:2),with:.color(i==selectedIndex ? AdvancedTheme.glyph:AdvancedTheme.ink))
             }
-        }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged{event in
-            guard scale>0 else{return}
-            func source(_ point:CGPoint)->GeometryPoint{GeometryPoint(x:(Double(point.x)-ox)/scale,y:(Double(point.y)-oy)/scale)}
-            let start=source(event.startLocation),p=source(event.location)
-            if dragIndex==nil{
-                var options:[(Int,Bool?,GeometryPoint)]=path.nodes.enumerated().map{($0.offset,nil,$0.element.point)}
-                if path.nodes.indices.contains(selectedIndex){let node=path.nodes[selectedIndex];if let handle=node.incoming{options.append((selectedIndex,true,handle))};if let handle=node.outgoing{options.append((selectedIndex,false,handle))}}
-                guard let nearest=options.min(by:{($0.2-start).length<($1.2-start).length}),(nearest.2-start).length*scale<24 else{return}
-                dragIndex=nearest.0;dragHandle=nearest.1;onSelect(nearest.0)
+        }else if draft != nil{selected=nodes.count-1}
+        guard let first=nodes.first else{return}
+        func cg(_ p:GeometryPoint)->CGPoint{CGPoint(x:p.x,y:p.y)}
+        ctx.saveGState();defer{ctx.restoreGState()}
+        ctx.setLineDash(phase:0,lengths:[]);ctx.setLineWidth(unit*1.5);ctx.setLineCap(.round)
+        ctx.setStrokeColor(accent.cgColor)
+        if draft != nil || gesture?.moved==true {
+            let preview=CGMutablePath();preview.move(to:cg(first.point))
+            for (a,b) in zip(nodes,nodes.dropFirst()){preview.addCurve(to:cg(b.point),control1:cg(a.outgoing ?? a.point),control2:cg(b.incoming ?? b.point))}
+            if closed,let last=nodes.last{preview.addCurve(to:cg(first.point),control1:cg(last.outgoing ?? last.point),control2:cg(first.incoming ?? first.point));preview.closeSubpath()}
+            ctx.addPath(preview);ctx.strokePath()
+        }
+        for (i,n) in nodes.enumerated(){
+            let p=cg(n.point),chosen=i==selected
+            if chosen{
+                for h in [n.incoming,n.outgoing].compactMap({$0}){
+                    let q=cg(h);ctx.move(to:p);ctx.addLine(to:q);ctx.strokePath()
+                    let r=unit*4,rect=CGRect(x:q.x-r,y:q.y-r,width:r*2,height:r*2)
+                    ctx.setFillColor(ink.cgColor);ctx.fillEllipse(in:rect);ctx.strokeEllipse(in:rect)
+                }
             }
-            position=GeometryPoint(x:min(Double(documentWidth)*3,max(-Double(documentWidth)*2,p.x)),y:min(Double(documentHeight)*3,max(-Double(documentHeight)*2,p.y)))
-        }.onEnded{event in if let index=dragIndex,let position,abs(event.translation.width)+abs(event.translation.height)>1{onMove(index,position,dragHandle)};dragIndex=nil;dragHandle=nil;position=nil})
-    }}
+            let r=unit*(chosen ? 5:3.5),rect=CGRect(x:p.x-r,y:p.y-r,width:r*2,height:r*2)
+            ctx.setFillColor((chosen ? accent:ink).cgColor)
+            if draft != nil && i==0{ctx.fillEllipse(in:rect);ctx.strokeEllipse(in:rect)}else{ctx.fill(rect);ctx.stroke(rect)}
+        }
+    }
 }

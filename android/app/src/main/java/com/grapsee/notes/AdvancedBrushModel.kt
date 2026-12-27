@@ -8,6 +8,46 @@ private fun advancedId(prefix:String)=prefix+"."+UUID.randomUUID().toString()
 private fun validAdvancedId(id:String)=id.matches(Regex("[A-Za-z0-9._-]{1,100}"))
 private fun finite(value:Double,min:Double,max:Double)=value.isFinite()&&value in min..max
 
+
+// A shape/texture source is a bounded raster coverage map, not a photo URI or an encoded screenshot.
+data class AdvancedBrushSource(val width:Int,val height:Int,val alpha:String) {
+    private val samples:ByteArray? by lazy {
+        if(width !in 1..96 || height !in 1..96 || alpha.length!=4*((width*height+2)/3)) null else
+            runCatching{java.util.Base64.getDecoder().decode(alpha)}.getOrNull()?.takeIf{it.size==width*height && it.any{v->v.toInt()!=0} && java.util.Base64.getEncoder().encodeToString(it)==alpha}
+    }
+    fun isValid()=samples!=null
+    internal fun sample(u:Double,v:Double,repeat:Boolean):Double{
+        val bytes=samples?:return 0.0;val dx:Double;val dy:Double
+        if(repeat){dx=u*width-.5;dy=v*height-.5}
+        else{val side=maxOf(width,height);dx=(u-.5)*side+width*.5-.5;dy=(v-.5)*side+height*.5-.5}
+        val ix=kotlin.math.floor(dx).toInt();val iy=kotlin.math.floor(dy).toInt();val fx=dx-ix;val fy=dy-iy
+        fun value(x:Int,y:Int):Double{val xx:Int;val yy:Int
+            if(repeat){xx=Math.floorMod(x,width);yy=Math.floorMod(y,height)}
+            else{if(x !in 0 until width||y !in 0 until height)return 0.0;xx=x;yy=y}
+            return (bytes[yy*width+xx].toInt() and 255)/255.0}
+        return (value(ix,iy)*(1-fx)+value(ix+1,iy)*fx)*(1-fy)+(value(ix,iy+1)*(1-fx)+value(ix+1,iy+1)*fx)*fy
+    }
+    companion object{
+        /** True reads alpha directly. False maps black to full ink, white to clear and retains input alpha. */
+        fun fromPixels(pixels:IntArray,width:Int,height:Int,useAlpha:Boolean=false):AdvancedBrushSource{
+            require(AdvancedEffectLimits.raster(width,height)&&pixels.size==width*height){"Image must be at most 4 megapixels and 4096 pixels on either side."}
+            val ratio=minOf(1.0,96.0/maxOf(width,height));val w=maxOf(1,kotlin.math.floor(width*ratio+.5).toInt());val h=maxOf(1,kotlin.math.floor(height*ratio+.5).toInt())
+            val out=ByteArray(w*h)
+            for(y in 0 until h)for(x in 0 until w){
+                val x0=x.toDouble()*width/w;val x1=(x+1.0)*width/w;val y0=y.toDouble()*height/h;val y1=(y+1.0)*height/h;var sum=0.0
+                for(j in y0.toInt() until minOf(height,kotlin.math.ceil(y1).toInt()))for(i in x0.toInt() until minOf(width,kotlin.math.ceil(x1).toInt())){
+                    val p=pixels[j*width+i];val a=p ushr 24
+                    val lum=(54*((p ushr 16) and 255)+183*((p ushr 8) and 255)+19*(p and 255))/256.0
+                    val coverage=if(useAlpha)a.toDouble() else a*(1-lum/255.0)
+                    sum+=coverage*(minOf(i+1.0,x1)-maxOf(i.toDouble(),x0))*(minOf(j+1.0,y1)-maxOf(j.toDouble(),y0))
+                }
+                out[y*w+x]=kotlin.math.floor(sum/((x1-x0)*(y1-y0))+.5).toInt().coerceIn(0,255).toByte()
+            }
+            val item=AdvancedBrushSource(w,h,java.util.Base64.getEncoder().encodeToString(out));require(item.isValid()){"Source has no ink. Choose darker art or a nonempty alpha silhouette."};return item
+        }
+    }
+}
+
 /** Immutable, document-portable advanced brush configuration. Legacy marks
  * have no advanced snapshot and retain their original renderer. */
 data class AdvancedBrushSettings(
@@ -38,13 +78,13 @@ data class AdvancedBrushSettings(
     val textureKind:String="paper",
     val textureScale:Double=1.0,
     val textureBlend:String="multiply",
-    val grainStrength:Double=0.0,val stabilization:Double?=null
+    val grainStrength:Double=0.0,val stabilization:Double?=null, val tipSource:AdvancedBrushSource?=null,val textureSource:AdvancedBrushSource?=null
 ) {
     fun isValid():Boolean = finite(size,.5,512.0)&&finite(angle,-180.0,180.0)&&finite(tiltAngle,0.0,180.0)&&
         finite(speedCurve,.25,4.0)&&finite(textureScale,.2,4.0)&&spacing>=.04&&roundness>=.05&&
         listOf(opacity,flow,smoothing,spacing,hardness,roundness,scatter,jitter,pressureSize,pressureOpacity,tiltSize,tiltOpacity,speedSize,speedOpacity,grainStrength).all{finite(it,0.0,1.0)}&&
         shape in AdvancedBrushCatalog.shapes&&textureKind in AdvancedBrushCatalog.textures&&textureBlend in AdvancedBrushCatalog.textureBlends&&
-        (stabilization==null||finite(stabilization,0.0,1.0))&&pressureCurve.size==4&&pressureCurve.all{finite(it,0.0,1.0)}&&pressureCurve.zipWithNext().all{it.first<=it.second}
+        (tipSource?.isValid()!=false && textureSource?.isValid()!=false) && (stabilization==null||finite(stabilization,0.0,1.0))&&pressureCurve.size==4&&pressureCurve.all{finite(it,0.0,1.0)}&&pressureCurve.zipWithNext().all{it.first<=it.second}
 }
 data class AdvancedBrushProfile(
     val id:String,val name:String,val category:String,val subtitle:String,val baseToolId:String,
@@ -210,7 +250,16 @@ object AdvancedBrushCodec{
         "textureScale" to s.textureScale,
         "textureBlend" to s.textureBlend,
         "grainStrength" to s.grainStrength
-    ).apply{s.stabilization?.let{put("stabilization",it)}}
+     ).apply{
+        s.stabilization?.let{put("stabilization",it)}
+        fun source(v:AdvancedBrushSource)=obj("width" to v.width,"height" to v.height,"alpha" to v.alpha)
+        s.tipSource?.let{put("tipSource",source(it))};s.textureSource?.let{put("textureSource",source(it))}
+    }
+    private fun source(o:JSONObject,k:String):AdvancedBrushSource?{
+        if(o.isNull(k))return null
+        val v=o.getJSONObject(k);require(v.keys().asSequence().toSet()==setOf("width","height","alpha") && v.get("width") is Int && v.get("height") is Int && v.get("alpha") is String)
+        return AdvancedBrushSource(v.getInt("width"),v.getInt("height"),v.getString("alpha")).also{require(it.isValid())}
+    }
     fun settings(o:JSONObject):AdvancedBrushSettings=AdvancedBrushSettings(
         size=o.getDouble("size"),
         opacity=o.getDouble("opacity"),
@@ -239,7 +288,7 @@ object AdvancedBrushCodec{
         textureKind=o.getString("textureKind"),
         textureScale=o.getDouble("textureScale"),
         textureBlend=o.getString("textureBlend"),
-        grainStrength=o.getDouble("grainStrength"),stabilization=if(o.isNull("stabilization"))null else o.getDouble("stabilization")
+        grainStrength=o.getDouble("grainStrength"),stabilization=if(o.isNull("stabilization"))null else o.getDouble("stabilization"),tipSource=source(o,"tipSource"),textureSource=source(o,"textureSource")
     ).also{require(it.isValid())}
     fun profile(p:AdvancedBrushProfile)=obj("id" to p.id,"name" to p.name,"category" to p.category,"subtitle" to p.subtitle,
         "baseToolId" to p.baseToolId,"origin" to p.origin,"settings" to settings(p.settings))

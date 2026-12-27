@@ -51,6 +51,35 @@ final class AdvancedCreativeControlsUITests:XCTestCase{
         for _ in 0..<10{if let actual=matches.allElementsBoundByIndex.first(where:{$0.isHittable}){actual.tap();return};let item=matches.firstMatch;reveal(app,item)}
         XCTFail("Actual card not hittable: "+id)
     }
+    func testEditableStickerCapturePlacementUndoAndShelfReopen()throws {
+        let app=XCUIApplication(),marked=try start(app),name="Sticker-"+String(UUID().uuidString.prefix(6))
+        advanced(app,"materials","materials");tap(app,"advanced-material-tab-stamps");tap(app,"advanced-material-sticker-shelf")
+        tap(app,"advanced-sticker-create")
+        let object=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@","advanced-sticker-source-")).firstMatch
+        XCTAssertTrue(object.waitForExistence(timeout:8));object.tap()
+        let field=el(app,"advanced-sticker-name");field.tap();field.typeText(name+"\n")
+        tap(app,"advanced-sticker-save")
+        let item=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","advanced-sticker-entry-",name)).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout:10));item.tap()
+        tap(app,"advanced-sticker-insert");tap(app,"advanced-sticker-close");count(app,2)
+        portrait(app);count(app,2);XCTAssertNotEqual(try pixels(app),marked)
+        tap(app,"drawing-undo");count(app,1);XCTAssertEqual(try pixels(app),marked)
+        advanced(app,"materials","materials");tap(app,"advanced-material-tab-stamps");tap(app,"advanced-material-sticker-shelf")
+        XCTAssertTrue(item.waitForExistence(timeout:10));item.tap();tap(app,"advanced-sticker-remove");tap(app,"advanced-sticker-remove-confirm")
+        let absent=NSPredicate(format:"exists == false")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:absent,object:item)],timeout:8),.completed)
+    }
+    func testPhysicalMangaToneChangesPixelsAndUndo()throws {
+        let app=XCUIApplication(),marked=try start(app);advanced(app,"effects","effects")
+        tap(app,"advanced-effects-category-artistic");tap(app,"advanced-effects-add-manga-screentone")
+        tap(app,"advanced-tone-pattern-0");XCTAssertTrue(app.buttons["Lines"].waitForExistence(timeout:8));app.buttons["Lines"].tap()
+        let period=app.sliders["advanced-tone-period-0"]
+        reveal(app,period);XCTAssertTrue(period.isHittable);period.adjust(toNormalizedSliderPosition:0.3)
+        tap(app,"advanced-tone-preserve-0");tap(app,"advanced-effects-stack-apply");portrait(app)
+        count(app,1);try awaitRenderedChange(app,marked)
+        tap(app,"drawing-undo");XCTAssertEqual(try pixels(app),marked)
+    }
+
     func testRealMaterialLayerTextureChangesActualPixelsAndUndo()throws{
         let app=XCUIApplication(),marked=try start(app);advanced(app,"materials","materials")
         actualCard(app,"advanced-material-profile-watercolour-paper");tap(app,"advanced-material-apply")

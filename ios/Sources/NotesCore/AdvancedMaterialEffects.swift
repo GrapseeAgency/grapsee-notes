@@ -102,7 +102,7 @@ public enum AdvancedImageCatalog{
         p("warm","Warm",1),
         p("moody","Moody",1),
         p("pastel","Pastel",1),
-        p("paint","Paint",2),
+        p("manga-screentone","Manga Screentone",2),p("paint","Paint",2),
         p("sketch","Sketch",2),
         p("texture","Texture",2),
         p("glow","Glow",3),
@@ -124,9 +124,9 @@ public enum AdvancedImageCatalog{
     public static func effect(_ id:String)->AdvancedImageEffectProfile?{effects.first{$0.id==id}}
 }
 public struct AdvancedImageEffect:Codable,Equatable,Sendable{
-    public var effectId:String;public var amount:Double
-    public init(effectId:String,amount:Double=1){self.effectId=effectId;self.amount=amount}
-    public var isValid:Bool{AdvancedImageCatalog.effect(effectId) != nil&&amount.isFinite&&(0...1).contains(amount)}
+    public var effectId:String;public var amount:Double;public var screenTone:AdvancedScreenTone?
+    public init(effectId:String,amount:Double=1,screenTone:AdvancedScreenTone?=nil){self.effectId=effectId;self.amount=amount;self.screenTone=screenTone}
+    public var isValid:Bool{(screenTone==nil || (effectId=="manga-screentone" && screenTone?.isValid==true)) && AdvancedImageCatalog.effect(effectId) != nil&&amount.isFinite&&(0...1).contains(amount)}
 }
 public struct AdvancedEffectStack:Codable,Equatable,Sendable{
     public var adjustments:AdvancedImageAdjustments;public var effects:[AdvancedImageEffect]
@@ -192,7 +192,7 @@ public enum AdvancedMaterialEffects{
         var s=settings ?? .init(materialId:materialId);s.materialId=materialId;s.customImage=nil;guard s.isValid else{return nil}
         return .init(width:size,height:size,pixels:(0..<size*size).map{i in let k=0.52+0.85*texture(p,i%size,i/size,s);return pack(255,c(color,16)*k,c(color,8)*k,c(color,0)*k)})}
     public static func applyMaterial(pixels:inout [UInt32],width:Int,height:Int,overlay:AdvancedMaterialOverlay,customPixels:[UInt32]?=nil)->Bool{
-        guard valid(pixels,width,height),overlay.isValid else{return false}
+        guard AdvancedEffectLimits.raster(width,height),pixels.count==width*height,overlay.isValid else{return false}
         let p=AdvancedMaterialCatalog.profile(overlay.materialId),custom=overlay.customImage
         if p==nil{guard let ci=custom,customPixels?.count==ci.width*ci.height else{return false}}
         if overlay.strength==0{return true};let color=p.flatMap{UInt32($0.baseColor.dropFirst(),radix:16)} ?? 0
@@ -265,10 +265,10 @@ public enum AdvancedMaterialEffects{
             default:return false}
             p[i]=pack(a,mix(r,clamp(rgb.0),e.amount),mix(g,clamp(rgb.1),e.amount),mix(b,clamp(rgb.2),e.amount))}
         return true}
-    public static func applyEffects(pixels:inout [UInt32],width:Int,height:Int,stack:AdvancedEffectStack)->Bool{
-        guard valid(pixels,width,height),stack.isValid else{return false};if stack.isIdentity{return true}
+    public static func applyEffects(pixels:inout [UInt32],width:Int,height:Int,stack:AdvancedEffectStack,sourceWidth:Int?=nil)->Bool{
+        guard AdvancedEffectLimits.allows(width,height,stack),pixels.count==width*height,(1...4096).contains(sourceWidth ?? width),stack.isValid else{return false};if stack.isIdentity{return true}
         adjust(&pixels,stack.adjustments);detail(&pixels,width,height,stack.adjustments.clarity,2);detail(&pixels,width,height,stack.adjustments.detail,1)
-        for e in stack.effects{if !effect(&pixels,width,height,e){return false}};return true}
+        for e in stack.effects{if e.effectId=="manga-screentone"{if !(e.screenTone ?? AdvancedScreenTone()).apply(pixels:&pixels,width:width,height:height,sourceWidth:sourceWidth,amount:e.amount){return false}} else if !effect(&pixels,width,height,e){return false}};return true}
     /// Actual alpha-correct 2x resample, not semantic detail generation.
     public static func upscale2x(pixels:[UInt32],width:Int,height:Int)->AdvancedRasterResult?{
         guard valid(pixels,width,height),width<=1024,height<=1024 else{return nil};let w=width*2,h=height*2

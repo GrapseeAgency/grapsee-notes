@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <path id="leaf" fill="#487763" stroke="#152f25" stroke-width="2.25" fill-rule="nonzero" d="M13 66 C22 14 62 8 91 11 S110 53 91 76 Q68 110 35 100 T13 66Z M29 67 Q51 44 67 43 Q52 53 45 78Z"/>
+  <path id="ribbon" fill="none" stroke="#bd723d" stroke-dasharray="5 2" stroke-width="3.5" transform="matrix(1.15 .13 -.08 .73 6 18)" d="M5 75 C16 20 34 36 43 68 S66 95 74 53 T91 44"/>
+  <path id="lens" fill="#d8a74d" fill-opacity=".86" stroke="#735522" stroke-width="1.5" d="M57 96 a21 12 30 0119-15 A20 9 30 0 1 57 96z"/>
+</svg>

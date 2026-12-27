@@ -15,8 +15,26 @@ class AdvancedDrawingSvgVectorsTest{
         val source=doc.copy(frames=listOf(doc.activeFrame.copy(layers=listOf(layer))))
         assertTrue(source.isValid())
         val xml=DrawingEditableSvg.export(source).toString(Charsets.UTF_8)
-        assertTrue(xml.contains(" C "));assertTrue(xml.contains("fill-rule=\"evenodd\""));assertTrue(xml.contains("stroke-dasharray=\"7 3\""))
-        assertTrue(xml.contains("matrix(1 0 0 1 50 15)"));assertTrue(xml.contains("opacity=\"0.8\""));assertTrue(xml.contains("opacity=\"0.6\""))
-        assertEquals(2,Regex("<path ").findAll(xml).count());assertFalse(xml.contains("<image"))
+        // Fill and stroke are distinct SVG paint operations on the same editable contour.
+        // Emitting two copies loses the single compound path on import; counting two XML nodes is not a paint check.
+        val factory=javax.xml.parsers.DocumentBuilderFactory.newInstance().apply{isNamespaceAware=true}
+        val root=factory.newDocumentBuilder().parse(xml.byteInputStream()).documentElement
+        val ns="http://www.w3.org/2000/svg"
+        val paths=root.getElementsByTagNameNS(ns,"path")
+        assertEquals("only the visible object is exported",1,paths.length)
+        assertEquals(0,root.getElementsByTagNameNS(ns,"image").length)
+        val path=paths.item(0) as org.w3c.dom.Element
+        assertEquals("#112233",path.getAttribute("fill"));assertEquals("0.8",path.getAttribute("fill-opacity"))
+        assertEquals("#CCAA88",path.getAttribute("stroke"));assertEquals("0.6",path.getAttribute("stroke-opacity"))
+        assertEquals("evenodd",path.getAttribute("fill-rule"));assertEquals("3",path.getAttribute("stroke-width"));assertEquals("7 3",path.getAttribute("stroke-dasharray"))
+        assertEquals("matrix(1 0 0 1 50 15)",(path.parentNode as org.w3c.dom.Element).getAttribute("transform"))
+        val d=path.getAttribute("d")
+        assertEquals(2,Regex("\\bM\\b").findAll(d).count());assertEquals(2,Regex("\\bZ\\b").findAll(d).count())
+        val restored=EditableSvgCurves.parse(d)
+        assertEquals(2,restored.contours.size);assertTrue(restored.contours.all{it.closed})
+        assertEquals(GeometryPoint(110.0,12.0),restored.contours[0].nodes[0].outgoing)
+        assertEquals(GeometryPoint(250.0,12.0),restored.contours[0].nodes[1].incoming)
+        assertEquals(GeometryPoint(150.0,90.0),restored.contours[1].nodes.first().point)
+
     }
 }

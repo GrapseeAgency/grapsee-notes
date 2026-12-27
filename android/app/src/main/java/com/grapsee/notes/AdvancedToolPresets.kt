@@ -58,7 +58,7 @@ data class AdvancedToolPresetState(
     }
 }
 /** Validate standard JSON before the permissive Android parser sees an imported pack. */
-private class PortablePresetJson(private val text:String){
+internal class PortablePresetJson(private val text:String){
     private var i=0
     private fun invalid():Nothing=throw IllegalArgumentException("Malformed or excessively nested tool pack JSON")
     private fun need(ok:Boolean){if(!ok)invalid()}

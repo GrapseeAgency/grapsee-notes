@@ -34,6 +34,7 @@ struct AdvancedMaterialsWorkspace:View{
     @State private var draft:AdvancedMaterialOverlay?
     @State private var search=""
     @State private var message=""
+    @State private var showingStickers=false
     @State private var showingPacks=false
     @State private var importingTexture=false
     @State private var textureBusy=false
@@ -54,6 +55,7 @@ struct AdvancedMaterialsWorkspace:View{
                 if layout.bottom{footer}
             }.padding(.horizontal,metrics.edge)
             if showingPacks{packsOverlay}
+            if showingStickers {AdvancedStickerShelfView(engine:$engine,metrics:metrics,close:{showingStickers=false})}
             if !message.isEmpty{VStack{Spacer();Text(message).padding(9).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-material-feedback")}.allowsHitTesting(false)}
             if textureBusy{Color.black.opacity(0.25).ignoresSafeArea();ProgressView("Preparing selected texture…").padding(12).modifier(AdvancedPlate(radius:12))}
         }.fileImporter(isPresented:$importingTexture,allowedContentTypes:[.image]){readTexture($0)}
@@ -91,7 +93,7 @@ struct AdvancedMaterialsWorkspace:View{
         VStack(spacing:5){TextField("Search textures",text:$search).textFieldStyle(.roundedBorder).accessibilityIdentifier("advanced-material-search");AdvancedToggle(title:"Favourites only",value:$favoritesOnly,metrics:metrics,id:"advanced-material-favorites-filter");ScrollView(.vertical,showsIndicators:true){LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:4){ForEach(filtered,id:\.id){item in materialTile(item)}}};if filtered.isEmpty{Text("No matching textures").font(.caption).foregroundStyle(AdvancedTheme.secondary)}}
     }
     private var stampList:some View{
-        ScrollView(.vertical,showsIndicators:true){LazyVStack(spacing:5){ForEach(stampTools,id:\.id){item in AdvancedChip(title:item.name,symbol:stampIcon(item.id),metrics:metrics,selected:engine.toolId==item.id,id:"advanced-material-stamp-"+item.id){if engine.selectTool(item.id){toast("\(item.name) selected; tap or draw on the canvas")}}};AdvancedChip(title:"Import your own image stamp",symbol:"photo",metrics:metrics,id:"advanced-material-stamp-import"){onPageChange(.importExport)}}}
+        ScrollView(.vertical,showsIndicators:true){LazyVStack(spacing:5){AdvancedChip(title:"My Stickers",symbol:"square.on.square.dashed",metrics:metrics,id:"advanced-material-sticker-shelf"){showingStickers=true};ForEach(stampTools,id:\.id){item in AdvancedChip(title:item.name,symbol:stampIcon(item.id),metrics:metrics,selected:engine.toolId==item.id,id:"advanced-material-stamp-"+item.id){if engine.selectTool(item.id){toast("\(item.name) selected; tap or draw on the canvas")}}};AdvancedChip(title:"Import your own image stamp",symbol:"photo",metrics:metrics,id:"advanced-material-stamp-import"){onPageChange(.importExport)}}}
     }
     private func materialTile(_ item:AdvancedMaterialProfile)->some View{
         Button{selectMaterial(item.id)}label:{VStack(spacing:3){MaterialTilePreview(overlay:AdvancedMaterialOverlay(materialId:item.id),colour:item.baseColor).frame(height:max(43,metrics.x(66))).modifier(AdvancedPlate(selected:draft?.materialId==item.id,radius:8,glow:draft?.materialId==item.id));Text(item.name).font(.system(size:metrics.font(15,floor:10),design:.serif)).lineLimit(1).minimumScaleFactor(0.65)}.padding(3)}.accessibilityIdentifier("advanced-material-profile-"+item.id).accessibilityAddTraits(draft?.materialId==item.id ? .isSelected:[])

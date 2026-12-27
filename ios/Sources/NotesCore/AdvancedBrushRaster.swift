@@ -121,24 +121,26 @@ public enum AdvancedBrushRaster{
             default:d=radius
             }
             let hardness=settings.shape=="round-soft" ? settings.hardness*0.83:settings.hardness
-            var a=edge(d,hardness)
+            var a=settings.tipSource?.sample((px+1)*0.5,(py+1)*0.5,repeated:false) ?? edge(d,hardness)
             if a<=0{continue}
+            if settings.tipSource != nil && a<1{a=pow(a,pow(2,1-2*settings.hardness))}
             let tx=Int(floor((px+1)*resolution*0.5/settings.textureScale))
             let ty=Int(floor((py+1)*resolution*0.5/settings.textureScale))
             let n=noise(tx,ty,variant)
-            if settings.shape=="grain"{a*=0.10+0.90*n*n}
-            if settings.shape=="speckle"{a*=n>0.74 ? 0.66+0.34*n:0}
-            if settings.shape=="bristle"{let strand=noise(0,ty/2,variant);a*=strand<0.18 ? 0.12:0.27+0.73*strand}
-            if settings.shape=="leaf"{a*=abs(py)<0.035 ? 0.58:0.82+0.18*n}
+            if settings.tipSource == nil && settings.shape=="grain"{a*=0.10+0.90*n*n}
+            if settings.tipSource == nil && settings.shape=="speckle"{a*=n>0.74 ? 0.66+0.34*n:0}
+            if settings.tipSource == nil && settings.shape=="bristle"{let strand=noise(0,ty/2,variant);a*=strand<0.18 ? 0.12:0.27+0.73*strand}
+            if settings.tipSource == nil && settings.shape=="leaf"{a*=abs(py)<0.035 ? 0.58:0.82+0.18*n}
             if settings.grainStrength>0{let grain=0.11+0.89*noise(tx*3+1,ty*3+2,variant);a*=1-settings.grainStrength+settings.grainStrength*grain}
             if settings.textureEnabled{
                 let texture:Double
-                switch settings.textureKind{
+                if let source=settings.textureSource{texture=source.sample((px+1)*0.5/settings.textureScale,(py+1)*0.5/settings.textureScale,repeated:true)}else{switch settings.textureKind{
                 case "canvas":texture=0.22+0.78*(0.5+0.5*sin(Double(tx)*Double.pi/2))*(0.5+0.5*sin(Double(ty)*Double.pi/2))
                 case "fabric":texture=0.27+0.73*(0.55+0.45*cos(Double(tx+ty)*Double.pi/3))*(0.55+0.45*cos(Double(tx-ty)*Double.pi/3))
                 case "grain":texture=0.12+0.88*noise(tx/3,ty/3,variant+17)
                 case "chalk":texture=noise(tx/2,ty/2,variant+31)>0.45 ? 0.88:0.18
                 default:texture=0.45+0.38*noise(tx,ty,variant+11)+0.17*noise(tx/4,ty/4,variant+5)
+                }
                 }
                 let f:Double
                 switch settings.textureBlend{

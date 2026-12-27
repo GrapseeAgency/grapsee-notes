@@ -117,7 +117,35 @@ private fun effectPreviewDocument(doc:DrawingDocument,id:String):DrawingDocument
                             },enabled=index<stack.effects.lastIndex,px=33)
                             AdvIcon(p,m,StudioGlyph.Trash,"Remove effect","advanced-effect-remove-$index",{update(stack.copy(effects=stack.effects.filterIndexed{i,_->i!=index}))},px=33)
                         }
-                        AdvSlider(p,m,"Intensity","advanced-effect-strength-$index",effect.amount,0.0..1.0,{value->update(stack.copy(effects=stack.effects.mapIndexed{i,e->if(i==index)e.copy(amount=value)else e}))})
+                        if(effect.effectId=="manga-screentone"){
+                            val saved=effect.screenTone?:AdvancedScreenTone()
+                            var tone by remember(doc.id,layer.id,index,effect){mutableStateOf(saved)}
+                            var amount by remember(doc.id,layer.id,index,effect){mutableDoubleStateOf(effect.amount)}
+                            val draft=effect.copy(amount=amount,screenTone=tone)
+                            val changed=tone!=saved||amount!=effect.amount
+                            fun withDraft():AdvancedEffectStack=stack.copy(effects=stack.effects.mapIndexed{i,e->if(i==index)draft else e})
+                            // Preview the user's real layer stack; do not enqueue an undo or render a
+                            // new document for each pixel of a slider drag.
+                            var preview by remember(doc,index){mutableStateOf(doc)}
+                            LaunchedEffect(doc,index,draft){kotlinx.coroutines.delay(110)
+                                val replacement=layer.copy(advancedImageEffects=withDraft())
+                                val frame=doc.activeFrame.copy(layers=doc.activeFrame.layers.map{if(it.id==layer.id)replacement else it})
+                                preview=doc.copy(frames=doc.frames.map{if(it.id==frame.id)frame else it})
+                            }
+                            AdvSectionTitle(p,m,"Tone preview")
+                            AdvancedArtworkThumb(p,m,preview,Modifier.fillMaxWidth().height(m.d(112,55f)),"advanced-tone-preview-$index",maxDimension=192)
+                            AdvTabs(p,m,listOf("dots","lines","cross").map{AdvTab(it,geometryLabel(it))},tone.pattern,"advanced-tone-pattern-$index",{tone=tone.copy(pattern=it)},Modifier.fillMaxWidth())
+                            AdvSlider(p,m,"Paper period","advanced-tone-period-$index",tone.period,2.0..96.0,{tone=tone.copy(period=it)},format={"%.1f px".format(java.util.Locale.ROOT,it)})
+                            AdvSlider(p,m,"Angle","advanced-tone-angle-$index",tone.angle,-180.0..180.0,{tone=tone.copy(angle=it)},format={"%.1f°".format(java.util.Locale.ROOT,it)})
+                            VectorColourField(p,m,"Ink","advanced-tone-ink-$index",tone.ink){tone=tone.copy(ink=it)}
+                            VectorColourField(p,m,"Paper","advanced-tone-paper-$index",tone.paper){tone=tone.copy(paper=it)}
+                            AdvToggle(p,m,"Preserve ink lines","advanced-tone-preserve-$index",tone.preserveInk){tone=tone.copy(preserveInk=it)}
+                            AdvSlider(p,m,"Intensity","advanced-effect-strength-$index",amount,0.0..1.0,{amount=it})
+                            Row(horizontalArrangement=Arrangement.spacedBy(m.gap)){
+                                AdvButton(p,m,"Apply tone","advanced-tone-apply-$index",{update(withDraft())},Modifier.weight(1f),StudioGlyph.Check,enabled=changed)
+                                AdvButton(p,m,"Discard changes","advanced-tone-cancel-$index",{tone=saved;amount=effect.amount},Modifier.weight(1f),StudioGlyph.Undo,enabled=changed)
+                            }
+                        }else AdvSlider(p,m,"Intensity","advanced-effect-strength-$index",effect.amount,0.0..1.0,{value->update(stack.copy(effects=stack.effects.mapIndexed{i,e->if(i==index)e.copy(amount=value)else e}))})
                     }
                     AdvButton(p,m,"Add Effect","advanced-effect-add",{browsing=true},Modifier.fillMaxWidth(),StudioGlyph.Plus,true)
                     AdvButton(p,m,"Remove All Effects","advanced-effect-clear",{s.perform{engine.setAdvancedImageEffects(null)}},Modifier.fillMaxWidth(),StudioGlyph.Trash,enabled=!stack.isIdentity)

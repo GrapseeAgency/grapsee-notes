@@ -24,6 +24,7 @@ struct AdvancedStylusWorkspace:View{
     @State private var tab:InputWorkspaceTab = .stylus
     @State private var sample:StylusReceipt?
     @State private var lastCalibration:StylusReceipt?
+    @State private var offsetSamples:[CGPoint]=[]
     @State private var calibrating=false
     @State private var message=""
     @State private var showCurve=true
@@ -109,7 +110,7 @@ struct AdvancedStylusWorkspace:View{
     private var palmPanel:some View{
         ModernStudioSection(title:"Palm Rejection",subtitle:"Avoid unintended touches during drawing",icon:"hand.raised",metrics:metrics){
             HStack(spacing:metrics.gap){
-                StylusSamplePad(calibrating:false,onSample:{sample=$0}).frame(height:max(86,metrics.x(125))).modifier(ModernStudioPlate(radius:10)).accessibilityIdentifier("advanced-stylus-test-pad")
+                StylusSamplePad(calibrating:false,settings:settings,onSample:{sample=$0}).frame(height:max(86,metrics.x(125))).modifier(ModernStudioPlate(radius:10)).accessibilityIdentifier("advanced-stylus-test-pad")
                 VStack(alignment:.leading,spacing:6){ModernStudioToggle(title:"Enable palm rejection",value:binding(\.palmRejection),id:"advanced-stylus-palm-rejection");ModernStudioToggle(title:"Allow finger drawing",value:binding(\.fingerDrawing),id:"advanced-stylus-finger-drawing");ModernStudioToggle(title:"Allow two-finger pan",value:binding(\.twoFingerPan),id:"advanced-stylus-two-finger-pan")}
             }
             Text("Use iOS Pencil/touch filtering; hardware palm classification remains managed by the operating system.").font(.caption2).foregroundStyle(ModernStudioTheme.secondary)
@@ -130,14 +131,14 @@ struct AdvancedStylusWorkspace:View{
             ModernStudioToggle(title:"Pinch zoom",value:binding(\.pinchZoom),id:"advanced-canvas-gesture-zoom")
             ModernStudioToggle(title:"Two-finger pan",value:binding(\.twoFingerPan),id:"advanced-canvas-gesture-pan")
             ModernStudioToggle(title:"Rotate with two fingers",value:binding(\.twoFingerRotate),id:"advanced-canvas-gesture-rotate")
-            StylusSamplePad(calibrating:false,onSample:{sample=$0}).frame(height:100).modifier(ModernStudioPlate(radius:10))
+            StylusSamplePad(calibrating:false,settings:settings,onSample:{sample=$0}).frame(height:100).modifier(ModernStudioPlate(radius:10))
         }
     }
     private var calibrationPanel:some View{
         ModernStudioSection(title:"Stylus Calibration",subtitle:"Calibrate the application's document-coordinate offset; no hardware change",icon:"scope",metrics:metrics){
             HStack(spacing:metrics.gap){
-                StylusSamplePad(calibrating:true,onSample:{receipt in sample=receipt;lastCalibration=receipt;if calibrating{applyCalibration(receipt)}}).frame(width:max(90,metrics.x(150)),height:max(88,metrics.x(122))).modifier(ModernStudioPlate(radius:12)).accessibilityIdentifier("advanced-stylus-calibration-pad")
-                VStack(spacing:6){ModernStudioButton(title:calibrating ? "Tap the target":"Calibrate Input",icon:"scope",metrics:metrics,selected:calibrating,id:"advanced-stylus-calibrate"){calibrating.toggle()};ModernStudioButton(title:"Reset offset",icon:"arrow.counterclockwise",metrics:metrics,id:"advanced-stylus-calibration-reset"){update{$0.offsetX=0;$0.offsetY=0};lastCalibration=nil;calibrating=false}}
+                StylusSamplePad(calibrating:true,settings:settings,target:target,onSample:{receipt in sample=receipt;lastCalibration=receipt;if calibrating{applyCalibration(receipt)}}).frame(width:max(90,metrics.x(150)),height:max(88,metrics.x(122))).modifier(ModernStudioPlate(radius:12)).accessibilityIdentifier("advanced-stylus-calibration-pad")
+                VStack(spacing:6){ModernStudioButton(title:calibrating ? "Target \(min(3,offsetSamples.count+1)) of 3":"Calibrate Input",icon:"scope",metrics:metrics,selected:calibrating,id:"advanced-stylus-calibrate"){offsetSamples=[];calibrating.toggle()};ModernStudioButton(title:"Reset offset",icon:"arrow.counterclockwise",metrics:metrics,id:"advanced-stylus-calibration-reset"){update{$0.offsetX=0;$0.offsetY=0};lastCalibration=nil;offsetSamples=[];calibrating=false}}
                 VStack(alignment:.leading,spacing:5){
                     Text("Application offset").font(.headline)
                     Text(String(format:"X %.2f px · Y %.2f px",settings.offsetX,settings.offsetY)).font(.caption).accessibilityIdentifier("advanced-stylus-calibration-value")
@@ -149,7 +150,20 @@ struct AdvancedStylusWorkspace:View{
             ModernStudioButton(title:"Reset application input settings",icon:"arrow.counterclockwise",metrics:metrics,id:"advanced-stylus-reset"){if !engine.setAdvancedInputSettings(AdvancedInputSettings()){toast("Settings could not be reset")}else{toast("Application input settings reset")}}
         }
     }
-    private func applyCalibration(_ receipt:StylusReceipt){let dx=(0.5-receipt.x)*Double(engine.document.width),dy=(0.5-receipt.y)*Double(engine.document.height);guard abs(dx)<=64,abs(dy)<=64 else{toast("Tap nearer to the calibration target; no offset changed");return};update{$0.offsetX=dx;$0.offsetY=dy};calibrating=false;toast("Application coordinate offset updated")}
+    private let targets=[CGPoint(x:0.30,y:0.34),CGPoint(x:0.68,y:0.35),CGPoint(x:0.50,y:0.68)]
+    private var target:CGPoint{calibrating ? targets[min(offsetSamples.count,targets.count-1)] : CGPoint(x:0.5,y:0.5)}
+    private func applyCalibration(_ receipt:StylusReceipt){
+        guard receipt.pencil else{toast("Use Apple Pencil for calibration. Touch does not change the stylus offset.");return}
+        let dx=(Double(target.x)-receipt.x)*Double(engine.document.width),dy=(Double(target.y)-receipt.y)*Double(engine.document.height)
+        guard abs(dx)<=64,abs(dy)<=64 else{toast("Tap nearer the highlighted target; this sample was not kept.");return}
+        offsetSamples.append(.init(x:dx,y:dy))
+        guard offsetSamples.count==targets.count else{return}
+        let xs=offsetSamples.map(\.x).sorted(),ys=offsetSamples.map(\.y).sorted()
+        guard xs.last!-xs.first!<=40,ys.last!-ys.first!<=40 else{offsetSamples=[];toast("Samples varied too much. Try the three targets again; your old offset is unchanged.");return}
+        update{$0.offsetX=Double(xs[1]);$0.offsetY=Double(ys[1])};offsetSamples=[];calibrating=false
+        toast("Three-point application offset saved. Hardware calibration was not changed.")
+    }
+
     private func binding<T>(_ path:WritableKeyPath<AdvancedInputSettings,T>)->Binding<T>{Binding(get:{settings[keyPath:path]},set:{value in update{$0[keyPath:path]=value}})}
     private func update(_ change:(inout AdvancedInputSettings)->Void){var next=settings;change(&next);if !engine.setAdvancedInputSettings(next){toast(engine.lastError ?? "Input setting could not be applied")}}
     private func toast(_ value:String){message=value;Task{@MainActor in try? await Task.sleep(nanoseconds:2_400_000_000);if message==value{message=""}}}
@@ -179,7 +193,7 @@ private struct TiltAngleDiagram:View{
     let range:Double
     var body:some View{Canvas{context,size in
         let start=CGPoint(x:size.width*0.18,y:size.height*0.82),radius=min(size.width,size.height)*0.67
-        let angle=CGFloat(min(1,max(0,tilt ?? range)))*CGFloat.pi/2
+        let angle=CGFloat(1-min(1,max(0,tilt ?? range)))*CGFloat.pi/2
         var axes=Path();axes.move(to:CGPoint(x:start.x,y:start.y-radius));axes.addLine(to:start);axes.addLine(to:CGPoint(x:start.x+radius,y:start.y));context.stroke(axes,with:.color(ModernStudioTheme.secondary),lineWidth:0.8)
         let end=CGPoint(x:start.x+cos(angle)*radius,y:start.y-sin(angle)*radius)
         var line=Path();line.move(to:start);line.addLine(to:end);context.stroke(line,with:.color(ModernStudioTheme.highlight),lineWidth:2.5)
@@ -189,27 +203,39 @@ private struct TiltAngleDiagram:View{
 }
 private struct StylusSamplePad:UIViewRepresentable{
     let calibrating:Bool
+    let settings:AdvancedInputSettings
+    var target=CGPoint(x:0.5,y:0.5)
     let onSample:(StylusReceipt)->Void
-    func makeUIView(context:Context)->Pad{let view=Pad();view.calibrating=calibrating;view.onSample=onSample;return view}
-    func updateUIView(_ view:Pad,context:Context){view.calibrating=calibrating;view.onSample=onSample;view.setNeedsDisplay()}
+    func makeUIView(context:Context)->Pad{let view=Pad();view.calibrating=calibrating;view.settings=settings;view.target=target;view.onSample=onSample;return view}
+    func updateUIView(_ view:Pad,context:Context){view.calibrating=calibrating;view.settings=settings;view.target=target;view.onSample=onSample;view.setNeedsDisplay()}
     final class Pad:UIView{
         var calibrating=false
         var onSample:((StylusReceipt)->Void)?
-        private var trace:[CGPoint]=[]
+        var settings=AdvancedInputSettings()
+        var target=CGPoint(x:0.5,y:0.5)
+        private var trace:[(point:CGPoint,width:CGFloat)]=[]
         override init(frame:CGRect){super.init(frame:frame);isMultipleTouchEnabled=false;backgroundColor=UIColor(red:0.05,green:0.045,blue:0.08,alpha:1);isAccessibilityElement=true;accessibilityLabel="Real stylus touch test pad"}
         required init?(coder:NSCoder){nil}
         override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?){trace=[];capture(touches)}
-        override func touchesMoved(_ touches:Set<UITouch>,with event:UIEvent?){if !calibrating{capture(touches)}}
-        override func touchesEnded(_ touches:Set<UITouch>,with event:UIEvent?){if !calibrating{capture(touches)}}
-        private func capture(_ touches:Set<UITouch>){guard let touch=touches.first,bounds.width>0,bounds.height>0 else{return};let point=touch.location(in:self);let isPencil=touch.type == .pencil
+        override func touchesMoved(_ touches:Set<UITouch>,with event:UIEvent?){if !calibrating,let touch=touches.first{captureSamples(event?.coalescedTouches(for:touch) ?? [touch])}}
+        override func touchesEnded(_ touches:Set<UITouch>,with event:UIEvent?){if !calibrating,let touch=touches.first{captureSamples(event?.coalescedTouches(for:touch) ?? [touch])}}
+        private func capture(_ touches:Set<UITouch>){captureSamples(Array(touches))}
+        private func captureSamples(_ samples:[UITouch]){guard bounds.width>0,bounds.height>0 else{return};for (i,touch) in samples.enumerated() {let point=touch.preciseLocation(in:self);let isPencil=touch.type == .pencil
             let pressure:Double?=isPencil && touch.maximumPossibleForce>0 ? Double(touch.force/touch.maximumPossibleForce):nil
-            let tilt:Double?=isPencil ? Double(touch.altitudeAngle/(.pi/2)):nil
-            trace.append(point);if trace.count>240{trace.removeFirst(trace.count-240)}
-            onSample?(StylusReceipt(pencil:isPencil,pressure:pressure,tilt:tilt,x:Double(min(1,max(0,point.x/bounds.width))),y:Double(min(1,max(0,point.y/bounds.height)))));setNeedsDisplay()
+            let tilt:Double?=isPencil ? min(1,max(0,1-Double(touch.altitudeAngle/(.pi/2)))):nil
+            let raw=DrawingPoint(x:0.5,y:0.5,pressure:pressure ?? 1,tilt:tilt ?? 0)
+            let mapped=settings.calibrated(raw,width:1,height:1,stylus:isPencil)
+            let weight=CGFloat(isPencil ? 0.75+7*mapped.pressure+mapped.tilt*2:3)
+            trace.append((point,weight));if trace.count>384{trace.removeFirst(trace.count-384)}
+            if i==samples.count-1 {onSample?(StylusReceipt(pencil:isPencil,pressure:pressure,tilt:tilt,x:Double(min(1,max(0,point.x/bounds.width))),y:Double(min(1,max(0,point.y/bounds.height)))))}};setNeedsDisplay()
         }
         override func draw(_ rect:CGRect){guard let c=UIGraphicsGetCurrentContext()else{return};let color=UIColor(red:0.77,green:0.48,blue:1,alpha:1);c.setStrokeColor(color.cgColor);c.setLineWidth(1)
-            if calibrating{let center=CGPoint(x:bounds.midX,y:bounds.midY);for radius:CGFloat in [5,14,27,39]{c.strokeEllipse(in:CGRect(x:center.x-radius,y:center.y-radius,width:radius*2,height:radius*2))};c.move(to:CGPoint(x:center.x-46,y:center.y));c.addLine(to:CGPoint(x:center.x+46,y:center.y));c.move(to:CGPoint(x:center.x,y:center.y-46));c.addLine(to:CGPoint(x:center.x,y:center.y+46));c.strokePath()}
-            if let first=trace.first{c.setLineWidth(3);c.setLineCap(.round);c.move(to:first);for p in trace.dropFirst(){c.addLine(to:p)};c.strokePath();if trace.count==1{c.setFillColor(color.cgColor);c.fillEllipse(in:CGRect(x:first.x-3,y:first.y-3,width:6,height:6))}}
+            if calibrating{let center=CGPoint(x:bounds.width*target.x,y:bounds.height*target.y);for radius:CGFloat in [5,14,27,39]{c.strokeEllipse(in:CGRect(x:center.x-radius,y:center.y-radius,width:radius*2,height:radius*2))};c.move(to:CGPoint(x:center.x-46,y:center.y));c.addLine(to:CGPoint(x:center.x+46,y:center.y));c.move(to:CGPoint(x:center.x,y:center.y-46));c.addLine(to:CGPoint(x:center.x,y:center.y+46));c.strokePath()}
+            if let first=trace.first {
+                c.setLineCap(.round);c.setFillColor(color.cgColor)
+                for (a,b) in zip(trace,trace.dropFirst()) {c.setLineWidth((a.width+b.width)/2);c.move(to:a.point);c.addLine(to:b.point);c.strokePath()}
+                if trace.count==1{let r=first.width/2;c.fillEllipse(in:CGRect(x:first.point.x-r,y:first.point.y-r,width:2*r,height:2*r))}
+            }
         }
     }
 }

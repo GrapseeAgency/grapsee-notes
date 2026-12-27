@@ -36,7 +36,7 @@ public struct DrawingObject: Codable, Equatable, Sendable, Identifiable {
     public var color:String;public var size:Double;public var opacity:Double;public var smoothing:Double
     public var shape:String;public var text:String;public var fontStyle:String;public var imageBase64:String?
     public var rotation:Double;public var scaleX:Double;public var scaleY:Double;public var secondaryColor:String;public var effect:String
-    public var skewX:Double;public var skewY:Double;public var advancedBrush:AdvancedBrushSettings?;public var alphaLocked:Bool?;public var liftOrigin:[DrawingPoint]?;public var vectorRegion:GeometryRegion?;public var advancedVectorStyle:AdvancedVectorStyle?;public var objectVisible:Bool?;public var advancedAffine:AdvancedAffine?;public var advancedText:AdvancedTextStyle?;public var advancedTextPath:GeometryRegion?;public var advancedAssetName:String?;public var advancedAssetKind:String?;public var advancedTextPathObjectId:String?
+    public var skewX:Double;public var skewY:Double;public var advancedBrush:AdvancedBrushSettings?;public var alphaLocked:Bool?;public var liftOrigin:[DrawingPoint]?;public var vectorRegion:GeometryRegion?;public var advancedVectorStyle:AdvancedVectorStyle?;public var objectVisible:Bool?;public var advancedAffine:AdvancedAffine?;public var advancedText:AdvancedTextStyle?;public var advancedTextPath:GeometryRegion?;public var advancedAssetName:String?;public var advancedAssetKind:String?;public var advancedTextPathObjectId:String?;public var sourceStrokeId:String?
     public init(id:String=UUID().uuidString.lowercased(),kind:String="stroke",toolId:String="pencil.graphite",
       points:[DrawingPoint]=[],color:String="#D8D4B5",size:Double=12,opacity:Double=1,smoothing:Double=0.75,
       shape:String="",text:String="",fontStyle:String="serif",imageBase64:String?=nil,rotation:Double=0,
@@ -53,6 +53,7 @@ public struct DrawingObject: Codable, Equatable, Sendable, Identifiable {
           validNumber(scaleX,-16,16),validNumber(scaleY,-16,16),abs(scaleX)>=0.01,abs(scaleY)>=0.01,
           ["serif","sans","bold","italic","curve","mono"].contains(fontStyle),validNumber(skewX,-1,1),validNumber(skewY,-1,1),abs(1-skewX*skewY)>=0.02,["none","grayscale","sepia","brightness"].contains(effect),
           text.utf16.count<=10000 else{return false}
+        if let sourceStrokeId,kind != "stroke" || !validDrawingID(sourceStrokeId){return false}
         if let advancedBrush,kind != "stroke" || !advancedBrush.isValid{return false}
         if (vectorRegion==nil) != (advancedVectorStyle==nil) || advancedAffine?.isValid==false{return false}
         if let vectorRegion,kind != "path" || shape != "advanced-vector" || !vectorRegion.isValid(normalized:true) || advancedVectorStyle?.isValid != true{return false}
@@ -182,7 +183,7 @@ public struct DrawingDocument: Codable, Equatable, Sendable, Identifiable {
         if let state=advancedGuideState,!state.isValid(){return false}
         if let favorites=advancedMaterialFavorites,favorites.count>64 || Set(favorites).count != favorites.count || favorites.contains(where:{AdvancedMaterialCatalog.profile($0)==nil}){return false}
         if let presets=advancedToolPresetState,!presets.isValid{return false}
-        if max(width,height)>2048 && frames.contains(where:{$0.layers.contains{$0.effect=="learned-denoise" || $0.advancedMaterial != nil || $0.advancedImageEffects != nil}}){return false}
+        if frames.contains(where:{$0.layers.contains{!AdvancedEffectLimits.layer(width,height,$0)}}){return false}
         if let dpi=resolutionDpi,!(36...1200).contains(dpi){return false}
         let colors=swatches ?? [],workspaces=workspacePresets ?? []
         guard colors.count<=64,Set(colors).count==colors.count,colors.allSatisfy(validDrawingColor),
@@ -500,8 +501,8 @@ public struct DrawingEngine {
     }
     @discardableResult public mutating func setAdvancedPaperDimensions(width:Int,height:Int,dpi:Int)->Bool{
         guard AdvancedPaperPresets.valid(width:width,height:height),(36...1200).contains(dpi)else{reportError("Paper must be 64–4096 px per side with 36–1200 DPI.");return false}
-        if max(width,height)>2048,document.frames.contains(where:{$0.layers.contains{$0.effect=="learned-denoise" || $0.advancedMaterial != nil || $0.advancedImageEffects != nil}}){
-            reportError("Remove Learned Denoise from all layers before enlarging beyond 2048 pixels.");return false
+        if document.frames.contains(where:{$0.layers.contains{!AdvancedEffectLimits.layer(width,height,$0)}}){
+            reportError("Remove effects or materials that exceed the new paper’s processing limits before resizing.");return false
         }
         var d=document;d.width=width;d.height=height;d.resolutionDpi=dpi;return commit(d)
     }
@@ -584,11 +585,11 @@ public struct DrawingEngine {
     }
     @discardableResult public mutating func setAdvancedDiagramStyle(_ style:AdvancedDiagramStyle)->Bool{var l=document.activeLayer;guard l.advancedDiagramGraph != nil,style.isValid,layerEditable(l)else{return false};l.advancedDiagramStyle=style;return commit(onLayer(l))}
     @discardableResult public mutating func setAdvancedMaterial(_ overlay:AdvancedMaterialOverlay?)->Bool{
-        if let overlay,!overlay.isValid || max(document.width,document.height)>2048{reportError("Material effects support valid paper up to 2048 pixels per side.");return false}
+        if let overlay,!overlay.isValid || !AdvancedEffectLimits.raster(document.width,document.height){reportError("Materials support up to 4,194,304 paper pixels and 4096 per side.");return false}
         var layer=document.activeLayer;guard layerEditable(layer)else{reportError(layerEditError(layer));return false};layer.advancedMaterial=overlay;return commit(onLayer(layer))
     }
     @discardableResult public mutating func setAdvancedImageEffects(_ stack:AdvancedEffectStack?)->Bool{
-        if let stack,!stack.isValid || max(document.width,document.height)>2048{reportError("Image effects support valid paper up to 2048 pixels per side.");return false}
+        if let stack,!stack.isValid || !AdvancedEffectLimits.allows(document.width,document.height,stack){reportError("Effects support up to 4,194,304 paper pixels; learned restore supports 2048 per side.");return false}
         var layer=document.activeLayer;guard layerEditable(layer)else{reportError(layerEditError(layer));return false};layer.advancedImageEffects=stack;return commit(onLayer(layer))
     }
     @discardableResult public mutating func toggleAdvancedMaterialFavorite(_ id:String)->Bool{
@@ -949,8 +950,8 @@ public struct DrawingEngine {
     }
     @discardableResult public mutating func setBackground(_ color:String)->Bool{var d=document;d.background=color;return commit(d)}
     @discardableResult public mutating func setCanvasSize(width:Int,height:Int)->Bool{
-        if max(width,height)>2048,document.frames.contains(where:{$0.layers.contains{$0.effect=="learned-denoise"}}){
-            reportError("Remove Learned Denoise from all layers before enlarging beyond 2048 pixels.");return false
+        if document.frames.contains(where:{$0.layers.contains{!AdvancedEffectLimits.layer(width,height,$0)}}){
+            reportError("Remove effects or materials that exceed the new paper’s processing limits before resizing.");return false
         }
         var d=document;d.width=width;d.height=height;return commit(d)
     }

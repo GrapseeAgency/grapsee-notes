@@ -2,12 +2,12 @@ package com.grapsee.notes
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.*
-data class AdvancedVectorStyle(val fillColor:String?=null,val strokeColor:String?="#748530",val strokeWidth:Double=2.0,val opacity:Double=1.0,val lineCap:String="round",val lineJoin:String="round",val dash:List<Double> = emptyList(),val shapeLabel:String="Path",val fillOpacity:Double=1.0,val strokeOpacity:Double=1.0){
-    fun isValid()=(fillColor==null||fillColor.matches(Regex("#[0-9A-Fa-f]{6}")))&&(strokeColor==null||strokeColor.matches(Regex("#[0-9A-Fa-f]{6}")))&&(fillColor!=null||strokeColor!=null)&&strokeWidth.isFinite()&&strokeWidth in 0.0..512.0&&listOf(opacity,fillOpacity,strokeOpacity).all{it.isFinite()&&it in 0.0..1.0}&&lineCap in setOf("round","butt","square")&&lineJoin in setOf("round","miter","bevel")&&dash.size<=16&&dash.size%2==0&&dash.all{it.isFinite()&&it in .1..2048.0}&&shapeLabel.isNotBlank()&&shapeLabel.length<=120
+data class AdvancedVectorStyle(val fillColor:String?=null,val strokeColor:String?="#748530",val strokeWidth:Double=2.0,val opacity:Double=1.0,val lineCap:String="round",val lineJoin:String="round",val dash:List<Double> = emptyList(),val shapeLabel:String="Path",val fillOpacity:Double=1.0,val strokeOpacity:Double=1.0,val fillRule:String="evenodd"){
+    fun isValid()=fillRule in setOf("evenodd","nonzero")&&(fillColor==null||fillColor.matches(Regex("#[0-9A-Fa-f]{6}")))&&(strokeColor==null||strokeColor.matches(Regex("#[0-9A-Fa-f]{6}")))&&(fillColor!=null||strokeColor!=null)&&strokeWidth.isFinite()&&strokeWidth in 0.0..512.0&&listOf(opacity,fillOpacity,strokeOpacity).all{it.isFinite()&&it in 0.0..1.0}&&lineCap in setOf("round","butt","square")&&lineJoin in setOf("round","miter","bevel")&&dash.size<=16&&dash.size%2==0&&dash.all{it.isFinite()&&it in .1..2048.0}&&shapeLabel.isNotBlank()&&shapeLabel.length<=120
 }
 object AdvancedVectorCodec{
-    fun encode(s:AdvancedVectorStyle)=JSONObject().put("fillColor",s.fillColor?:JSONObject.NULL).put("strokeColor",s.strokeColor?:JSONObject.NULL).put("strokeWidth",s.strokeWidth).put("opacity",s.opacity).put("lineCap",s.lineCap).put("lineJoin",s.lineJoin).put("dash",JSONArray(s.dash)).put("shapeLabel",s.shapeLabel).put("fillOpacity",s.fillOpacity).put("strokeOpacity",s.strokeOpacity)
-    fun decode(o:JSONObject):AdvancedVectorStyle{val a=o.getJSONArray("dash");require(a.length()<=16);return AdvancedVectorStyle(if(o.isNull("fillColor"))null else o.getString("fillColor"),if(o.isNull("strokeColor"))null else o.getString("strokeColor"),o.getDouble("strokeWidth"),o.getDouble("opacity"),o.getString("lineCap"),o.getString("lineJoin"),(0 until a.length()).map{a.getDouble(it)},o.getString("shapeLabel"),o.getDouble("fillOpacity"),o.getDouble("strokeOpacity")).also{require(it.isValid())}}
+    fun encode(s:AdvancedVectorStyle)=JSONObject().put("fillColor",s.fillColor?:JSONObject.NULL).put("strokeColor",s.strokeColor?:JSONObject.NULL).put("strokeWidth",s.strokeWidth).put("opacity",s.opacity).put("lineCap",s.lineCap).put("lineJoin",s.lineJoin).put("dash",JSONArray(s.dash)).put("shapeLabel",s.shapeLabel).put("fillOpacity",s.fillOpacity).put("strokeOpacity",s.strokeOpacity).apply{if(s.fillRule!="evenodd")put("fillRule",s.fillRule)}
+    fun decode(o:JSONObject):AdvancedVectorStyle{val a=o.getJSONArray("dash");require(a.length()<=16);return AdvancedVectorStyle(if(o.isNull("fillColor"))null else o.getString("fillColor"),if(o.isNull("strokeColor"))null else o.getString("strokeColor"),o.getDouble("strokeWidth"),o.getDouble("opacity"),o.getString("lineCap"),o.getString("lineJoin"),(0 until a.length()).map{a.getDouble(it)},o.getString("shapeLabel"),o.getDouble("fillOpacity"),o.getDouble("strokeOpacity"),if(o.has("fillRule"))o.getString("fillRule")else "evenodd").also{require(it.isValid())}}
 }
 object AdvancedVector{
     fun bounds(region:GeometryRegion):GeometryRect{val rects=region.contours.map(DrawingGeometry::bounds);val x=rects.minOf{it.x};val y=rects.minOf{it.y};return GeometryRect(x,y,rects.maxOf{it.x+it.width}-x,rects.maxOf{it.y+it.height}-y)}
@@ -19,8 +19,12 @@ object AdvancedVector{
     fun contours(region:GeometryRegion,documentWidth:Int,documentHeight:Int):List<Pair<List<DrawingPoint>,Boolean>> = physical(region,documentWidth,documentHeight).contours.map{path->DrawingGeometry.flatten(path,.5).map{DrawingPoint(it.x/documentWidth,it.y/documentHeight)} to path.closed}
     fun hit(region:GeometryRegion,style:AdvancedVectorStyle,p:DrawingPoint,w:Int,h:Int):Boolean{
         val paths=runCatching{contours(region,w,h)}.getOrNull()?:return false
-        fun inside(points:List<DrawingPoint>):Boolean{var yes=false;var j=points.lastIndex;for(i in points.indices){val a=points[i];val b=points[j];if((a.y>p.y)!=(b.y>p.y)&&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x)yes=!yes;j=i};return yes}
-        if(style.fillColor!=null&&style.fillOpacity>0&&paths.count{it.second&&inside(it.first)}%2==1)return true;if(style.strokeColor==null||style.strokeOpacity<=0||style.strokeWidth<=0)return false;val tolerance=max(3.0,style.strokeWidth/2)
+        fun winding(ps:List<DrawingPoint>):Int{var n=0;var a=ps.last()
+            for(b in ps){val orient=(b.x-a.x)*(p.y-a.y)-(p.x-a.x)*(b.y-a.y)
+                if(a.y<=p.y && b.y>p.y && orient>0)n++ else if(a.y>p.y && b.y<=p.y && orient<0)n--
+                a=b};return n}
+        val wsum=paths.filter{it.second}.sumOf{winding(it.first)}
+        if(style.fillColor!=null && style.fillOpacity>0 && (if(style.fillRule=="nonzero")wsum!=0 else abs(wsum)%2==1))return true;if(style.strokeColor==null||style.strokeOpacity<=0||style.strokeWidth<=0)return false;val tolerance=max(3.0,style.strokeWidth/2)
         fun distance(a:DrawingPoint,b:DrawingPoint):Double{val x=(b.x-a.x)*w;val y=(b.y-a.y)*h;val px=(p.x-a.x)*w;val py=(p.y-a.y)*h;val t=if(x*x+y*y==0.0)0.0 else ((px*x+py*y)/(x*x+y*y)).coerceIn(0.0,1.0);return hypot(px-t*x,py-t*y)}
         return paths.any{(pts,closed)->val vertices=if(closed)pts+pts.first()else pts;vertices.zipWithNext().any{distance(it.first,it.second)<=tolerance}}
     }

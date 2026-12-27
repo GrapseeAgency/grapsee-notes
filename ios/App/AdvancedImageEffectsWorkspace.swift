@@ -99,8 +99,42 @@ struct AdvancedImageEffectsWorkspace:View{
     }
     private func effectRow(_ index:Int)->some View{
         let effect=draft.effects[index]
-        return VStack(spacing:4){HStack(spacing:3){Text(AdvancedImageCatalog.effect(effect.effectId)?.name ?? pretty(effect.effectId)).font(.caption);Spacer(minLength:1);AdvancedIconButton(symbol:"arrow.up",label:"Move effect earlier",id:"advanced-effects-order-up-\(index)",metrics:metrics,disabled:index==0){if draft.effects.indices.contains(index-1){draft.effects.swapAt(index,index-1)}};AdvancedIconButton(symbol:"arrow.down",label:"Move effect later",id:"advanced-effects-order-down-\(index)",metrics:metrics,disabled:index+1>=draft.effects.count){if draft.effects.indices.contains(index+1){draft.effects.swapAt(index,index+1)}};AdvancedIconButton(symbol:"trash",label:"Remove effect",id:"advanced-effects-remove-\(index)",metrics:metrics){if draft.effects.indices.contains(index){draft.effects.remove(at:index)}}};AdvancedValueSlider(title:"Amount",value:Binding(get:{draft.effects.indices.contains(index) ? draft.effects[index].amount:0},set:{value in if draft.effects.indices.contains(index){draft.effects[index].amount=value}}),bounds:0...1,step:0.01,metrics:metrics,id:"advanced-effects-amount-\(index)",displayScale:100)}.padding(5).modifier(AdvancedPlate(radius:8,subtle:true))
+        return VStack(spacing:4){HStack(spacing:3){Text(AdvancedImageCatalog.effect(effect.effectId)?.name ?? pretty(effect.effectId)).font(.caption);Spacer(minLength:1);AdvancedIconButton(symbol:"arrow.up",label:"Move effect earlier",id:"advanced-effects-order-up-\(index)",metrics:metrics,disabled:index==0){if draft.effects.indices.contains(index-1){draft.effects.swapAt(index,index-1)}};AdvancedIconButton(symbol:"arrow.down",label:"Move effect later",id:"advanced-effects-order-down-\(index)",metrics:metrics,disabled:index+1>=draft.effects.count){if draft.effects.indices.contains(index+1){draft.effects.swapAt(index,index+1)}};AdvancedIconButton(symbol:"trash",label:"Remove effect",id:"advanced-effects-remove-\(index)",metrics:metrics){if draft.effects.indices.contains(index){draft.effects.remove(at:index)}}};AdvancedValueSlider(title:"Amount",value:Binding(get:{draft.effects.indices.contains(index) ? draft.effects[index].amount:0},set:{value in if draft.effects.indices.contains(index){draft.effects[index].amount=value}}),bounds:0...1,step:0.01,metrics:metrics,id:"advanced-effects-amount-\(index)",displayScale:100);if effect.effectId=="manga-screentone"{screenToneRow(index)}}.padding(5).modifier(AdvancedPlate(radius:8,subtle:true))
     }
+    private func toneBinding<T>(_ i:Int,_ key:WritableKeyPath<AdvancedScreenTone,T>) -> Binding<T> {
+        Binding(get:{
+            guard draft.effects.indices.contains(i),draft.effects[i].effectId=="manga-screentone" else{return AdvancedScreenTone()[keyPath:key]}
+            return (draft.effects[i].screenTone ?? AdvancedScreenTone())[keyPath:key]
+        },set:{value in
+            guard draft.effects.indices.contains(i),draft.effects[i].effectId=="manga-screentone" else{return}
+            var settings=draft.effects[i].screenTone ?? AdvancedScreenTone();settings[keyPath:key]=value
+            if settings.isValid {draft.effects[i].screenTone=settings}
+        })
+    }
+    private func toneColour(_ title:String,_ colour:Binding<String>,id:String)->some View {
+        ColorPicker(title,selection:Binding(get:{AdvancedTheme.colour(colour.wrappedValue)},set:{newValue in
+            var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=0
+            let ui=UIColor(newValue)
+            if ui.getRed(&r,green:&g,blue:&b,alpha:&a) {
+                let clamped:(CGFloat)->Int={max(0,min(255,Int(($0*255).rounded())))}
+                if let hex=AdvancedColourMath.fromRGB(red:clamped(r),green:clamped(g),blue:clamped(b)) {colour.wrappedValue=hex}
+            }
+        }),supportsOpacity:false).font(.caption).accessibilityIdentifier(id)
+    }
+    private func screenToneRow(_ i:Int)->some View {
+        let pattern=toneBinding(i,\.pattern)
+        return VStack(alignment:.leading,spacing:6) {
+            Text("Manga screen").font(.caption.bold())
+            AdvancedMenu(title:"Pattern",values:["dots","lines","cross"],selected:pattern.wrappedValue,label:{$0.capitalized},onPick:{pattern.wrappedValue=$0},metrics:metrics,id:"advanced-tone-pattern-\(i)")
+            AdvancedValueSlider(title:"Spacing",value:toneBinding(i,\.period),bounds:2...96,step:0.25,metrics:metrics,id:"advanced-tone-period-\(i)",suffix:" px",stacked:true)
+            AdvancedValueSlider(title:"Angle",value:toneBinding(i,\.angle),bounds:-180...180,step:1,metrics:metrics,id:"advanced-tone-angle-\(i)",suffix:"°",stacked:true)
+            toneColour("Screen ink",toneBinding(i,\.ink),id:"advanced-tone-ink-\(i)")
+            toneColour("Paper colour",toneBinding(i,\.paper),id:"advanced-tone-paper-\(i)")
+            AdvancedToggle(title:"Preserve dark line art",value:toneBinding(i,\.preserveInk),metrics:metrics,id:"advanced-tone-preserve-\(i)")
+            Text("Spacing is measured in the original artwork’s pixels. Apply to the active layer; Undo restores it.").font(.caption2)
+        }
+    }
+
     private var filterControls:some View{
         VStack(alignment:.leading,spacing:6){AdvancedTitle(title:"Filters",metrics:metrics){EmptyView()};LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible()),GridItem(.flexible())],spacing:4){ForEach(["original","vivid","cinematic","warm","moody","pastel"],id:\.self){id in filterTile(id)}};Text("Each preview renders the current drawing. Filters remain reversible layer settings.").font(.caption).foregroundStyle(AdvancedTheme.secondary)}
     }

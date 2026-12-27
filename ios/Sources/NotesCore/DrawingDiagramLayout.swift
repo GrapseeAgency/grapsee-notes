@@ -96,15 +96,137 @@ public enum DrawingDiagramLayout{
                 if t>1e-9 && (-1e-8...1.00000001).contains(u){best=min(best,t)}}
             guard best.isFinite else{throw DrawingGeometryError.invalid("Cannot attach connector to node boundary")};return c+d*best
         }
+        if edge.style=="elbow"{
+            let nominal=0.12*min(min(from.rect.width,from.rect.height),min(to.rect.width,to.rect.height))
+            let dirs=[GeometryPoint(x:1,y:0),GeometryPoint(x:-1,y:0),GeometryPoint(x:0,y:1),GeometryPoint(x:0,y:-1)]
+            if from.rect.center.x==to.rect.center.x || from.rect.center.y==to.rect.center.y{
+                let a=try anchor(from,to.rect.center),b=try anchor(to,from.rect.center)
+                if (b-a).dot(to.rect.center-from.rect.center)>1e-10 && !graph.nodes.contains(where:{$0.id != from.id && $0.id != to.id && DiagramOrthogonalRouter.crosses(a,b,$0.rect)}){
+                    return .init(nodes:[.init(point:a),.init(point:b)],closed:false)
+                }
+            }
+            for pad in [nominal,0]{
+                let boxes=graph.nodes.map{n->GeometryRect in let r=n.rect;return .init(x:r.x-pad,y:r.y-pad,width:r.width+2*pad,height:r.height+2*pad)}
+                func ports(_ n:GeometryDiagramNode)throws->[DiagramOrthogonalRouter.Port]{
+                    let index=graph.nodes.firstIndex(where:{$0.id==n.id})!,r=boxes[index],c=n.rect.center
+                    return try dirs.enumerated().compactMap{i,d in
+                        let p=try anchor(n,c+d),q:GeometryPoint
+                        switch i{case 0:q = .init(x:r.x+r.width,y:c.y);case 1:q = .init(x:r.x,y:c.y);case 2:q = .init(x:c.x,y:r.y+r.height);default:q = .init(x:c.x,y:r.y)}
+                        if boxes.indices.contains(where:{$0 != index && DiagramOrthogonalRouter.crosses(p,q,boxes[$0])}){return nil}
+                        return .init(point:p,lead:q,axis:i/2)
+                    }
+                }
+                if let result=try DiagramOrthogonalRouter.route(from:ports(from),to:ports(to),boxes:boxes,bend:nominal*2){return .init(nodes:result.map{.init(point:$0)},closed:false)}
+            }
+            throw DrawingGeometryError.invalid("No clear orthogonal route between these node ports")
+        }
         let a=try anchor(from,to.rect.center),b=try anchor(to,from.rect.center);guard (a-b).length>1e-9 else{throw DrawingGeometryError.invalid("Touching nodes have no connector length")}
         let mid=(a+b)*0.5,h=abs(b.x-a.x)>=abs(b.y-a.y)
         switch edge.style{case "curve":return .init(nodes:[.init(point:a,outgoing:h ? .init(x:mid.x,y:a.y):.init(x:a.x,y:mid.y)),.init(point:b,incoming:h ? .init(x:mid.x,y:b.y):.init(x:b.x,y:mid.y))],closed:false)
-        case "elbow":let p=h ? [a,.init(x:mid.x,y:a.y),.init(x:mid.x,y:b.y),b]:[a,.init(x:a.x,y:mid.y),.init(x:b.x,y:mid.y),b];var seen=Set<GeometryPoint>();return .init(nodes:p.filter{seen.insert($0).inserted}.map{.init(point:$0)},closed:false)
         default:return .init(nodes:[.init(point:a),.init(point:b)],closed:false)}
     }
     public static func arrowheads(graph:GeometryDiagramGraph,edge:GeometryDiagramEdge,size:Double=12,cornerRadius:Double?=nil)throws->[GeometryPath]{
-        guard size.isFinite,size>0 else{throw DrawingGeometryError.invalid("Invalid arrow size")};let p=try DrawingGeometry.flatten(path:connector(graph:graph,edge:edge,cornerRadius:cornerRadius),tolerance:0.1)
+        guard size.isFinite,size>0 else{throw DrawingGeometryError.invalid("Invalid arrow size")};return try arrowheads(path:connector(graph:graph,edge:edge,cornerRadius:cornerRadius),edge:edge,size:size)
+    }
+    public static func arrowheads(path:GeometryPath,edge:GeometryDiagramEdge,size:Double)throws->[GeometryPath]{
+        guard size.isFinite,size>0 else{throw DrawingGeometryError.invalid("Invalid arrow size")};let p=try DrawingGeometry.flatten(path:path,tolerance:0.1)
         func arrow(_ tip:GeometryPoint,_ prev:GeometryPoint)->GeometryPath{let d=tip-prev,u=d*(1/d.length),n=GeometryPoint(x:-u.y,y:u.x),l=min(size,(p.last!-p[0]).length*0.35);return .init(nodes:[.init(point:tip-u*l+n*(l*0.45)),.init(point:tip),.init(point:tip-u*l-n*(l*0.45))],closed:false)}
         var r:[GeometryPath]=[];if edge.arrow=="start" || edge.arrow=="both"{r.append(arrow(p[0],p[1]))};if edge.arrow=="end" || edge.arrow=="both"{r.append(arrow(p.last!,p[p.count-2]))};return r
+    }
+}
+
+
+// Rectilinear shortest path in physical document coordinates. Four shape ports
+// per endpoint, conservative node envelopes, deterministic length+bend cost.
+// Edge masks are built by rectangle difference updates (bounded to 128 nodes).
+enum DiagramOrthogonalRouter {
+    struct Port { let point: GeometryPoint; let lead: GeometryPoint; let axis: Int }
+    private struct Step {let state:Int;let cost:Double
+        func precedes(_ b:Self)->Bool {cost < b.cost || (cost == b.cost && state < b.state)}
+    }
+    private static let eps = 1e-10
+    static func route(from: [Port], to: [Port], boxes:[GeometryRect], bend:Double) -> [GeometryPoint]? {
+        guard !from.isEmpty && !to.isEmpty else{return nil}
+        let ports=from+to
+        let xs=Set(ports.map{$0.lead.x}+boxes.flatMap{[$0.x,$0.x+$0.width]}).sorted()
+        let ys=Set(ports.map{$0.lead.y}+boxes.flatMap{[$0.y,$0.y+$0.height]}).sorted()
+        let nx=xs.count,ny=ys.count,n=nx*ny,stride=nx+1
+        guard n<=72000 else{return nil}
+        let ix=Dictionary(uniqueKeysWithValues:xs.enumerated().map{($0.element,$0.offset)})
+        let iy=Dictionary(uniqueKeysWithValues:ys.enumerated().map{($0.element,$0.offset)})
+        func cell(_ p:GeometryPoint)->Int{iy[p.y]!*nx+ix[p.x]!}
+        var h=[Int](repeating:0,count:stride*(ny+1)),v=h
+        func block(_ d:inout[Int],_ x0:Int,_ y0:Int,_ x1:Int,_ y1:Int){
+            guard x0<x1 && y0<y1 else{return}
+            d[y0*stride+x0]+=1;d[y0*stride+x1]-=1;d[y1*stride+x0]-=1;d[y1*stride+x1]+=1
+        }
+        for r in boxes{
+            let l=ix[r.x]!,t=iy[r.y]!,rr=ix[r.x+r.width]!,b=iy[r.y+r.height]!
+            block(&h,l,t+1,rr,b);block(&v,l+1,t,rr,b)
+        }
+        func prefix(_ d:inout[Int]){for y in ys.indices {var row=0;for x in xs.indices {
+            let i=y*stride+x;row+=d[i];d[i]=row + (y>0 ? d[i-stride]:0)
+        }}}
+        prefix(&h);prefix(&v)
+        var costs=[Double](repeating:.infinity,count:n*2),prev=[Int](repeating:-1,count:n*2),heap=[Step]()
+        func push(_ e:Step){var i=heap.count;heap.append(e);while i>0{let p=(i-1)/2;if !e.precedes(heap[p]){break};heap[i]=heap[p];i=p};heap[i]=e}
+        func pop()->Step{let first=heap[0],tail=heap.removeLast();if !heap.isEmpty{var i=0
+            while 2*i+1<heap.count{var c=2*i+1;if c+1<heap.count && heap[c+1].precedes(heap[c]){c+=1};if !heap[c].precedes(tail){break};heap[i]=heap[c];i=c};heap[i]=tail};return first}
+        for (i,p) in from.enumerated(){let s=cell(p.lead)*2+p.axis,cost=(p.point-p.lead).length
+            if cost<costs[s]{costs[s]=cost;prev[s] = -2-i;push(.init(state:s,cost:cost))}}
+        let targets=Dictionary(grouping:to.indices,by:{cell(to[$0].lead)})
+        var best=Double.infinity,last = -1,target = -1
+        while !heap.isEmpty {
+            let item=pop(),s=item.state,cost=item.cost
+            if cost != costs[s]{continue};if cost>best+eps{break}
+            let c=s/2,axis=s%2,x=c%nx,y=c/nx,k=y*stride+x
+            for i in targets[c] ?? []{let p=to[i],total=cost+(p.point-p.lead).length+(axis==p.axis ? 0:bend)
+                if total<best-eps{best=total;last=s;target=i}}
+            func go(_ next:Int,_ a:Int,_ d:Double){let t=next*2+a,newCost=cost+d+(axis==a ? 0:bend)
+                if newCost<costs[t]-eps{costs[t]=newCost;prev[t]=s;push(.init(state:t,cost:newCost))}}
+            if x>0 && h[k-1]==0{go(c-1,0,xs[x]-xs[x-1])}
+            if x+1<nx && h[k]==0{go(c+1,0,xs[x+1]-xs[x])}
+            if y>0 && v[k-stride]==0{go(c-nx,1,ys[y]-ys[y-1])}
+            if y+1<ny && v[k]==0{go(c+nx,1,ys[y+1]-ys[y])}
+        }
+        guard last>=0 else{return nil}
+        var reverse=[to[target].point],s=last
+        while s>=0{let c=s/2;reverse.append(.init(x:xs[c%nx],y:ys[c/nx]));s=prev[s]}
+        reverse.append(from[-s-2].point)
+        var out:[GeometryPoint]=[]
+        for p in reverse.reversed(){if out.last==p{continue}
+            if out.count>=2 {let a=out[out.count-2],b=out[out.count-1];if (a.x==b.x && b.x==p.x) || (a.y==b.y && b.y==p.y){out.removeLast()}}
+            out.append(p)
+        }
+        return out.count>=2 ? out:nil
+    }
+    static func crosses(_ a:GeometryPoint,_ b:GeometryPoint,_ r:GeometryRect)->Bool {
+        if a.x==b.x{return a.x>r.x+eps && a.x<r.x+r.width-eps && max(min(a.y,b.y),r.y)<min(max(a.y,b.y),r.y+r.height)-eps}
+        return a.y>r.y+eps && a.y<r.y+r.height-eps && max(min(a.x,b.x),r.x)<min(max(a.x,b.x),r.x+r.width)-eps
+    }
+}
+
+/// Bounded route geometry cache shared by repeated native displays/exports.
+/// No text/paint data retained. Width/height + exact shape, port and edge inputs
+/// are compared rather than trusting an integer digest to identify geometry.
+public final class DiagramRouteCache:@unchecked Sendable {
+    public final class Plan:Sendable {public let paths:[GeometryPath?];fileprivate init(_ paths:[GeometryPath?]){self.paths=paths}}
+    private struct NodeKey:Equatable{let id:String;let rect:GeometryRect;let shape:String}
+    private struct Key:Equatable{let nodes:[NodeKey];let edges:[GeometryDiagramEdge];let width:Int;let height:Int;let radius:Double}
+    private struct Entry{let key:Key;let plan:Plan;let anchors:Int}
+    private let capacity:Int,anchorBudget:Int,lock=NSLock()
+    private var entries=[Entry](),retained=0
+    public init(capacity:Int=3,anchorBudget:Int=8192){self.capacity=min(16,max(1,capacity));self.anchorBudget=min(65536,max(1,anchorBudget))}
+    private func take(_ key:Key)->Plan?{guard let at=entries.firstIndex(where:{$0.key==key})else{return nil};let e=entries.remove(at:at);entries.append(e);return e.plan}
+    public func resolve(graph:GeometryDiagramGraph,width:Int,height:Int,radius:Double)->Plan{
+        guard graph.isValid(),width>0,height>0,radius.isFinite,radius>=0 else{return Plan(Array(repeating:nil,count:graph.edges.count))}
+        let key=Key(nodes:graph.nodes.map{.init(id:$0.id,rect:$0.rect,shape:$0.shape)},edges:graph.edges,width:width,height:height,radius:radius)
+        lock.lock();let cached=take(key);lock.unlock();if let cached{return cached}
+        let plan=Plan(graph.edges.map{try? DrawingDiagramLayout.connector(graph:graph,edge:$0,cornerRadius:radius)})
+        let n=plan.paths.reduce(0){$0+($1?.nodes.count ?? 0)}
+        guard n<=anchorBudget,graph.nodes.count<=128,graph.edges.count<=512 else{return plan}
+        lock.lock();defer{lock.unlock()};if let cached=take(key){return cached}
+        while !entries.isEmpty && (entries.count>=capacity || retained+n>anchorBudget){retained-=entries.removeFirst().anchors}
+        entries.append(.init(key:key,plan:plan,anchors:n));retained+=n;return plan
     }
 }

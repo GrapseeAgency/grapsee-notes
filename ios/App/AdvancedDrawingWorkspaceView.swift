@@ -87,19 +87,31 @@ struct AdvancedDrawingWorkspace: View {
         let width=max(790,viewport.width)
         let height=max(560,min(840,viewport.height-52))
         let metrics=AdvancedMetrics(width:width,height:height,reference:referenceWidth(page))
-        return VStack(spacing:0){
-            HStack(spacing:5){
-                Button(action:onClose){Image(systemName:"arrow.left").frame(width:40,height:40)}.accessibilityLabel("Back to Drawing Studio").accessibilityIdentifier("advanced-compact-back")
-                Text("Compact workspace").font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.62)
-                Spacer(minLength:2)
-                Button{compactScrollLocked.toggle()}label:{Image(systemName:compactScrollLocked ? "lock.fill":"lock.open").frame(width:40,height:40).modifier(AdvancedPlate(selected:compactScrollLocked,radius:7))}
-                    .accessibilityLabel(compactScrollLocked ? "Unlock workspace scrolling":"Lock scrolling for drawing").accessibilityIdentifier("advanced-compact-lock-scroll").accessibilityAddTraits(compactScrollLocked ? .isSelected:[])
-                Button{useCompactWorkspace=false;compactScrollLocked=false}label:{Image(systemName:"iphone.landscape").frame(width:40,height:40)}.accessibilityLabel("Return to rotation guidance").accessibilityIdentifier("advanced-compact-rotation-wait")
-            }.padding(.horizontal,5).modifier(AdvancedPlate(radius:8))
-            ScrollView([.horizontal,.vertical],showsIndicators:true){
-                workspacePage(metrics).frame(width:width,height:height)
-            }.scrollDisabled(compactScrollLocked).accessibilityIdentifier("advanced-compact-workspace-scroll")
+        return ScrollViewReader{proxy in
+            VStack(spacing:0){
+                HStack(spacing:3){
+                    Button(action:onClose){Image(systemName:"arrow.left").frame(width:40,height:42)}.accessibilityLabel("Back to Drawing Studio").accessibilityIdentifier("advanced-compact-back")
+                    ForEach(["Tools","Canvas","Inspector"],id:\.self){target in
+                        Button {
+                            if UIAccessibility.isReduceMotionEnabled {proxy.scrollTo("compact-"+target,anchor:.center)}
+                            else {withAnimation(.easeOut(duration:0.18)){proxy.scrollTo("compact-"+target,anchor:.center)}}
+                        } label:{Image(systemName:target=="Tools" ? "paintbrush":target=="Canvas" ? "rectangle.inset.filled":"slider.horizontal.3").frame(width:42,height:42)}
+                        .accessibilityLabel("Show "+target).accessibilityIdentifier("advanced-compact-jump-"+target.lowercased())
+                    }
+                    Spacer(minLength:1)
+                    Button{compactScrollLocked.toggle()}label:{Image(systemName:compactScrollLocked ? "lock.fill":"lock.open").frame(width:42,height:42).modifier(AdvancedPlate(selected:compactScrollLocked,radius:7))}
+                        .accessibilityLabel(compactScrollLocked ? "Unlock workspace scrolling":"Lock scrolling for drawing").accessibilityIdentifier("advanced-compact-lock-scroll").accessibilityAddTraits(compactScrollLocked ? .isSelected:[])
+                    Button{useCompactWorkspace=false;compactScrollLocked=false}label:{Image(systemName:"iphone.landscape").frame(width:42,height:42)}
+                        .accessibilityLabel("Return to rotation guidance").accessibilityIdentifier("advanced-compact-rotation-wait")
+                }.padding(.horizontal,5).modifier(AdvancedPlate(radius:8))
+                ScrollView([.horizontal,.vertical],showsIndicators:true){
+                    workspacePage(metrics).frame(width:width,height:height)
+                        .background{HStack(spacing:0){ForEach(["Tools","Canvas","Inspector"],id:\.self){target in Color.clear.frame(maxWidth:.infinity).id("compact-"+target)}}.accessibilityHidden(true)}
+                        .background{CompactScrollGate(locked:compactScrollLocked).frame(width:1,height:1).allowsHitTesting(false)}
+                }.accessibilityIdentifier("advanced-compact-workspace-scroll")
+            }
         }
+
     }
 
     private var rotationWaiting: some View {
@@ -121,6 +133,36 @@ struct AdvancedDrawingWorkspace: View {
         }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
+
+
+/// Lock only the oversized workspace's pan recognizer. Environment scrollDisabled
+/// would also disable every nested layer list and inspector, stranding short screens.
+private struct CompactScrollGate:UIViewRepresentable {
+    let locked:Bool
+    final class Probe:UIView {
+        weak var owned:UIScrollView?
+        var desired=false,original=true
+        override func didMoveToWindow(){super.didMoveToWindow();apply()}
+        override func didMoveToSuperview(){super.didMoveToSuperview();apply()}
+        func apply(){
+            var candidate=superview
+            while let view=candidate {
+                if let scroll=view as? UIScrollView {
+                    if owned !== scroll {releaseLock();if desired {owned=scroll;original=scroll.panGestureRecognizer.isEnabled}}
+                    if desired {scroll.panGestureRecognizer.isEnabled=false} else {releaseLock()}
+                    return
+                }
+                candidate=view.superview
+            }
+            releaseLock()
+        }
+        func releaseLock(){if let owned {owned.panGestureRecognizer.isEnabled=original};owned=nil}
+    }
+    func makeUIView(context:Context)->Probe{let p=Probe();p.isUserInteractionEnabled=false;p.isAccessibilityElement=false;return p}
+    func updateUIView(_ probe:Probe,context:Context){probe.desired=locked;probe.apply();DispatchQueue.main.async{[weak probe] in probe?.apply()}}
+    static func dismantleUIView(_ view:Probe,coordinator:()){view.releaseLock()}
+}
+
 
 struct AdvancedLayoutVisibility:Equatable{
     var left=true,right=true,bottom=true,guides=true

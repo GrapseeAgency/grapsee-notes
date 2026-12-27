@@ -65,13 +65,13 @@ object AdvancedImageCatalog{
     val categories=listOf("enhance","colour-grade","artistic","lighting","atmosphere","vintage","creative","ai-assist","frame","nature")
     private fun p(id:String,name:String,c:Int)=AdvancedImageEffectProfile(id,name,categories[c])
     val effects=listOf(p("auto-tone","Auto Tone",0),p("clarity","Clarity",0),p("detail","Detail",0),p("vivid","Vivid",1),p("cinematic","Cinematic",1),p("warm","Warm",1),
-        p("moody","Moody",1),p("pastel","Pastel",1),p("paint","Paint",2),p("sketch","Sketch",2),p("texture","Texture",2),p("glow","Glow",3),p("rays","Rays",3),
+        p("moody","Moody",1),p("pastel","Pastel",1),p("manga-screentone","Manga Screentone",2),p("paint","Paint",2),p("sketch","Sketch",2),p("texture","Texture",2),p("glow","Glow",3),p("rays","Rays",3),
         p("hdr","HDR",3),p("fog","Fog",4),p("mist","Mist",4),p("haze","Haze",4),p("film","Film",5),p("grain","Grain",5),p("fade","Fade",5),
         p("glitch","Glitch",6),p("neon","Neon",6),p("duotone","Duotone",6),p("restore-learned","Learned Denoise Restore",7),p("vignette","Vignette",8),
         p("frame","Border Frame",8),p("botanical","Botanical Tone",9))
     fun effect(id:String)=effects.firstOrNull{it.id==id}
 }
-data class AdvancedImageEffect(val effectId:String,val amount:Double=1.0){fun isValid()=AdvancedImageCatalog.effect(effectId)!=null&&amount.isFinite()&&amount in 0.0..1.0}
+data class AdvancedImageEffect(val effectId:String,val amount:Double=1.0,val screenTone:AdvancedScreenTone?=null){fun isValid()=(screenTone==null || (effectId=="manga-screentone" && screenTone.isValid()))&&AdvancedImageCatalog.effect(effectId)!=null&&amount.isFinite()&&amount in 0.0..1.0}
 data class AdvancedEffectStack(val adjustments:AdvancedImageAdjustments=AdvancedImageAdjustments(),val effects:List<AdvancedImageEffect> = emptyList()){
     fun isValid()=adjustments.isValid()&&effects.size<=12&&effects.all{it.isValid()}
     val isIdentity get()=adjustments==AdvancedImageAdjustments()&&effects.all{it.amount==0.0}
@@ -115,7 +115,7 @@ object AdvancedMaterialEffects{
         return AdvancedRasterResult(size,size,IntArray(size*size){i->val k=.52+.85*texture(p,i%size,i/size,s);pack(255,c(color,16)*k,c(color,8)*k,c(color,0)*k)})
     }
     fun applyMaterial(pixels:IntArray,width:Int,height:Int,overlay:AdvancedMaterialOverlay,customPixels:IntArray?=null):Boolean{
-        if(!valid(pixels,width,height)||!overlay.isValid())return false;val p=AdvancedMaterialCatalog.profile(overlay.materialId);val custom=overlay.customImage
+        if(!AdvancedEffectLimits.raster(width,height)||pixels.size!=width*height||!overlay.isValid())return false;val p=AdvancedMaterialCatalog.profile(overlay.materialId);val custom=overlay.customImage
         if(p==null&&(custom==null||customPixels?.size!=custom.width*custom.height))return false
         if(overlay.strength==0.0)return true;val color=p?.baseColor?.drop(1)?.toInt(16)?:0
         for(i in pixels.indices){val old=pixels[i];val a=old ushr 24;if(a==0)continue;val x=i%width;val y=i/width;var strength=overlay.strength
@@ -176,10 +176,10 @@ object AdvancedMaterialEffects{
             p[i]=pack(a,mix(r,clamp(rgb[0]),e.amount),mix(g,clamp(rgb[1]),e.amount),mix(b,clamp(rgb[2]),e.amount))}
         return true
     }
-    fun applyEffects(pixels:IntArray,width:Int,height:Int,stack:AdvancedEffectStack):Boolean{
-        if(!valid(pixels,width,height)||!stack.isValid())return false;if(stack.isIdentity)return true
+    fun applyEffects(pixels:IntArray,width:Int,height:Int,stack:AdvancedEffectStack,sourceWidth:Int=width):Boolean{
+        if(!AdvancedEffectLimits.allows(width,height,stack)||pixels.size!=width*height||sourceWidth !in 1..4096||!stack.isValid())return false;if(stack.isIdentity)return true
         adjust(pixels,stack.adjustments);detail(pixels,width,height,stack.adjustments.clarity,2);detail(pixels,width,height,stack.adjustments.detail,1)
-        return stack.effects.all{effect(pixels,width,height,it)}}
+        return stack.effects.all{if(it.effectId=="manga-screentone")(it.screenTone?:AdvancedScreenTone()).apply(pixels,width,height,sourceWidth,it.amount) else effect(pixels,width,height,it)}}
     /** Real alpha-correct local 2x resample, not advertised as invented ML detail. */
     fun upscale2x(pixels:IntArray,width:Int,height:Int):AdvancedRasterResult?{
         if(!valid(pixels,width,height)||width>1024||height>1024)return null;val w=width*2;val h=height*2
@@ -208,6 +208,6 @@ object AdvancedMaterialEffectCodec{
     private fun obj(vararg p:Pair<String,Any?>)=JSONObject().apply{p.forEach{(k,v)->put(k,v)}}
     fun encodeMaterial(m:AdvancedMaterialOverlay):JSONObject{require(m.isValid());return obj("materialId" to m.materialId,"strength" to m.strength,"scale" to m.scale,"blendMode" to m.blendMode,"grain" to m.grain,"roughness" to m.roughness,"height" to m.height,"detail" to m.detail,"customImage" to m.customImage?.let{obj("name" to it.name,"width" to it.width,"height" to it.height,"pngBase64" to it.pngBase64)})}
     fun decodeMaterial(o:JSONObject)=AdvancedMaterialOverlay(o.getString("materialId"),o.getDouble("strength"),o.getDouble("scale"),o.getString("blendMode"),o.getDouble("grain"),o.getDouble("roughness"),o.getDouble("height"),o.getDouble("detail"),o.optJSONObject("customImage")?.let{AdvancedMaterialImage(it.getString("name"),it.getInt("width"),it.getInt("height"),it.getString("pngBase64"))}).also{require(it.isValid())}
-    fun encodeEffects(s:AdvancedEffectStack):JSONObject{require(s.isValid());val a=s.adjustments;return obj("adjustments" to obj("exposure" to a.exposure,"contrast" to a.contrast,"highlights" to a.highlights,"shadows" to a.shadows,"saturation" to a.saturation,"temperature" to a.temperature,"tint" to a.tint,"clarity" to a.clarity,"detail" to a.detail),"effects" to JSONArray(s.effects.map{obj("effectId" to it.effectId,"amount" to it.amount)}))}
-    fun decodeEffects(o:JSONObject):AdvancedEffectStack{val a=o.getJSONObject("adjustments");val e=o.getJSONArray("effects");require(e.length()<=12);return AdvancedEffectStack(AdvancedImageAdjustments(a.getDouble("exposure"),a.getDouble("contrast"),a.getDouble("highlights"),a.getDouble("shadows"),a.getDouble("saturation"),a.getDouble("temperature"),a.getDouble("tint"),a.getDouble("clarity"),a.getDouble("detail")),(0 until e.length()).map{val v=e.getJSONObject(it);AdvancedImageEffect(v.getString("effectId"),v.getDouble("amount"))}).also{require(it.isValid())}}
+    fun encodeEffects(s:AdvancedEffectStack):JSONObject{require(s.isValid());val a=s.adjustments;return obj("adjustments" to obj("exposure" to a.exposure,"contrast" to a.contrast,"highlights" to a.highlights,"shadows" to a.shadows,"saturation" to a.saturation,"temperature" to a.temperature,"tint" to a.tint,"clarity" to a.clarity,"detail" to a.detail),"effects" to JSONArray(s.effects.map{obj("effectId" to it.effectId,"amount" to it.amount).apply{it.screenTone?.let{t->put("screenTone",t.encode())}}}))}
+    fun decodeEffects(o:JSONObject):AdvancedEffectStack{val a=o.getJSONObject("adjustments");val e=o.getJSONArray("effects");require(e.length()<=12);return AdvancedEffectStack(AdvancedImageAdjustments(a.getDouble("exposure"),a.getDouble("contrast"),a.getDouble("highlights"),a.getDouble("shadows"),a.getDouble("saturation"),a.getDouble("temperature"),a.getDouble("tint"),a.getDouble("clarity"),a.getDouble("detail")),(0 until e.length()).map{val v=e.getJSONObject(it);AdvancedImageEffect(v.getString("effectId"),v.getDouble("amount"),if(v.isNull("screenTone"))null else AdvancedScreenTone.decode(v.getJSONObject("screenTone")))}).also{require(it.isValid())}}
 }

@@ -153,6 +153,7 @@ private val stampCatalog=listOf("stamp.leaf" to "Leaf","stamp.flower" to "Flower
             AdvPane(p,m,Modifier.weight(.185f),tag="advanced-material-categories"){
                 AdvTabs(p,m,listOf(AdvTab("materials","Materials"),AdvTab("textures","Textures"),AdvTab("stamps","Stamps")),kind,"advanced-material-kind",{kind=it},Modifier.fillMaxWidth())
                 if(kind=="stamps"){
+                    EditableStickerShelf(p,m,s)
                     stampCatalog.chunked(2).forEach{row->Row(horizontalArrangement=Arrangement.spacedBy(m.gap)){row.forEach{(id,label)->
                         Column(Modifier.weight(1f).advPanel(p,m.radius,engine.toolId==id).padding(m.gap).testTag("advanced-material-stamp-$id").clickable{s.chooseTool(id)},horizontalAlignment=Alignment.CenterHorizontally){
                             StampCatalogPreview(p,m,id,Modifier.fillMaxWidth().aspectRatio(1.2f));AdvText(label,p,m,15,center=true)

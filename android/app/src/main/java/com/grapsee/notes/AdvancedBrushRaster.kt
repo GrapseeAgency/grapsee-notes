@@ -127,25 +127,26 @@ object AdvancedBrushRaster{
                 "cross"->min(max(abs(px)/.24,abs(py)),max(abs(px),abs(py)/.24))
                 else->radius
             }
-            val hardness=if(settings.shape=="round-soft")settings.hardness*.83 else settings.hardness
-            var a=edge(d,hardness)
+            val hardness=if(settings.tipSource==null && settings.shape=="round-soft")settings.hardness*.83 else settings.hardness
+            var a=settings.tipSource?.sample((px+1)*.5,(py+1)*.5,false)?:edge(d,hardness)
             if(a<=0)continue
+            if(settings.tipSource!=null && a<1)a=a.pow(2.0.pow(1.0-2.0*settings.hardness))
             val tx=floor((px+1)*side*.5/settings.textureScale).toInt()
             val ty=floor((py+1)*side*.5/settings.textureScale).toInt()
             val n=noise(tx,ty,variant)
-            if(settings.shape=="grain")a*=.10+.90*n*n
-            if(settings.shape=="speckle")a*=if(n>.74) .66+.34*n else 0.0
-            if(settings.shape=="bristle"){
+            if(settings.tipSource==null && settings.shape=="grain")a*=.10+.90*n*n
+            if(settings.tipSource==null && settings.shape=="speckle")a*=if(n>.74) .66+.34*n else 0.0
+            if(settings.tipSource==null && settings.shape=="bristle"){
                 val strand=noise(0,ty/2,variant)
                 a*=if(strand<.18).12 else .27+.73*strand
             }
-            if(settings.shape=="leaf")a*=if(abs(py)<.035).58 else .82+.18*n
+            if(settings.tipSource==null && settings.shape=="leaf")a*=if(abs(py)<.035).58 else .82+.18*n
             if(settings.grainStrength>0){
                 val grain=.11+.89*noise(tx*3+1,ty*3+2,variant)
                 a*=1-settings.grainStrength+settings.grainStrength*grain
             }
             if(settings.textureEnabled){
-                val texture=when(settings.textureKind){
+                val texture=settings.textureSource?.sample((px+1)*.5/settings.textureScale,(py+1)*.5/settings.textureScale,true)?:when(settings.textureKind){
                     "canvas"->.22+.78*(.5+.5*sin(tx*PI/2))*(.5+.5*sin(ty*PI/2))
                     "fabric"->.27+.73*(.55+.45*cos((tx+ty)*PI/3))*(.55+.45*cos((tx-ty)*PI/3))
                     "grain"->.12+.88*noise(tx/3,ty/3,variant+17)

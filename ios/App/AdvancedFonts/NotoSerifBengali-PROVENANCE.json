@@ -1,0 +1,23 @@
+{
+  "family": "Noto Serif Bengali",
+  "source": "https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/notoserifbengali",
+  "revision": "d50d12f162efc7bde4ce60f64b03949c56c9f317",
+  "upstreamFile": "NotoSerifBengali[wdth,wght].ttf",
+  "fontFile": "NotoSerifBengali.ttf",
+  "fontSha256": "083180a7b47cf3b101ed55a8724aa1b38869daa9baf23b7cf198f9d225365aba",
+  "license": "SIL Open Font License 1.1",
+  "licenseSha256": "754f0e221aa7d5a915489f3bf1f20fe53ddc35ab2834a4d91656d78f9622de70",
+  "copyright": "The Noto Project Authors",
+  "unmodified": true,
+  "axes": {
+    "wght": [
+      100,
+      900
+    ],
+    "wdth": [
+      62.5,
+      100
+    ]
+  },
+  "italic": "Roman source only; any italic styling is synthetic oblique, not a separately bundled italic font."
+}

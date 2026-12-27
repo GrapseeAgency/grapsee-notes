@@ -469,11 +469,11 @@ enum DrawingStudioRenderer {
     }
 
     fileprivate static func heavyEffects(_ layer:DrawingLayer)->Bool{(layer.effect=="learned-denoise" && (layer.effectAmount ?? 1)>0) || (layer.advancedMaterial?.strength ?? 0)>0 || layer.advancedImageEffects?.isIdentity==false}
-    private static func styled(_ image:UIImage,layer:DrawingLayer)->UIImage{
+    private static func styled(_ image:UIImage,layer:DrawingLayer,sourceWidth:Int)->UIImage{
         let base=toned(image,effect:layer.effect ?? "none",amount:layer.effectAmount ?? 1)
         guard (layer.advancedMaterial?.strength ?? 0)>0 || layer.advancedImageEffects?.isIdentity==false else{return base}
-        guard var raster=argb(base),raster.width<=2048,raster.height<=2048 else{return base}
-        if let stack=layer.advancedImageEffects,!stack.isIdentity{_ = AdvancedMaterialEffects.applyEffects(pixels:&raster.pixels,width:raster.width,height:raster.height,stack:stack)}
+        guard var raster=argb(base),AdvancedEffectLimits.allows(raster.width,raster.height,layer.advancedImageEffects) else{return base}
+        if let stack=layer.advancedImageEffects,!stack.isIdentity{_ = AdvancedMaterialEffects.applyEffects(pixels:&raster.pixels,width:raster.width,height:raster.height,stack:stack,sourceWidth:sourceWidth)}
         if let overlay=layer.advancedMaterial,overlay.strength>0{
             var custom:[UInt32]?=nil
             if let source=overlay.customImage,let data=Data(base64Encoded:source.pngBase64),let image=UIImage(data:data),let raw=argb(image),raw.width==source.width,raw.height==source.height{custom=raw.pixels}
@@ -499,7 +499,7 @@ enum DrawingStudioRenderer {
     }
 
     static func effectPreviewData(layer:DrawingLayer,width:Int,height:Int)->Data?{
-        guard (1...2048).contains(width),(1...2048).contains(height) else{return nil}
+        guard (1...4096).contains(width),(1...4096).contains(height),AdvancedEffectLimits.layer(width,height,layer) else{return nil}
         let s=CGSize(width:CGFloat(width),height:CGFloat(height))
         // At most 512 x 512 working/inference pixels, independent of
         // device density. Full-resolution exports never use this preview.
@@ -507,7 +507,7 @@ enum DrawingStudioRenderer {
     }
 
     private static func renderLayerImage(_ layer:DrawingLayer,size s:CGSize,pixelScale:CGFloat)->UIImage {
-        styled(renderLayerRaw(layer,size:s,pixelScale:pixelScale),layer:layer)
+        styled(renderLayerRaw(layer,size:s,pixelScale:pixelScale),layer:layer,sourceWidth:Int(s.width.rounded()))
     }
 
     private static func maskedRaster(_ image:UIImage,base64:String,size:CGSize)->UIImage? {
@@ -561,7 +561,7 @@ enum DrawingStudioRenderer {
         let scale=min(1,768/max(s.width,s.height))
         let base=renderLayerRaw(layer,size:s,pixelScale:scale)
         let result=applyPixelBlend(base,object:operation,sourceWidth:width) ?? base
-        return styled(result,layer:layer).pngData()
+        return styled(result,layer:layer,sourceWidth:width).pngData()
     }
 
     private static let brushPreviewCache:NSCache<NSString,UIImage>={
@@ -946,7 +946,7 @@ enum DrawingStudioRenderer {
     private static func advancedVectorMark(_ o:DrawingObject,context ctx:CGContext,size s:CGSize){
         guard let r=o.vectorRegion,let style=o.advancedVectorStyle else{return}
         if let color=style.fillColor,style.fillOpacity>0,r.contours.contains(where:{$0.closed}){
-            ctx.setAlpha(CGFloat(o.opacity*style.opacity*style.fillOpacity));ctx.setFillColor(rgb(color,effect:o.effect).cgColor);ctx.addPath(advancedVectorPath(r,size:s,closedOnly:true));ctx.drawPath(using:.eoFill)
+            ctx.setAlpha(CGFloat(o.opacity*style.opacity*style.fillOpacity));ctx.setFillColor(rgb(color,effect:o.effect).cgColor);ctx.addPath(advancedVectorPath(r,size:s,closedOnly:true));ctx.drawPath(using:style.fillRule=="nonzero" ? .fill:.eoFill)
         }
         if let color=style.strokeColor,style.strokeOpacity>0,style.strokeWidth>0{
             ctx.setAlpha(CGFloat(o.opacity*style.opacity*style.strokeOpacity));ctx.setStrokeColor(rgb(color,effect:o.effect).cgColor);ctx.setLineWidth(CGFloat(style.strokeWidth))
@@ -1199,7 +1199,7 @@ enum DrawingStudioRenderer {
             return DrawingPoint(x:a.x+(b.x-a.x)*q,y:a.y+(b.y-a.y)*q,
                    pressure:a.pressure+(b.pressure-a.pressure)*q,tilt:a.tilt+(b.tilt-a.tilt)*q)
         }
-        var seed:UInt64=object.id.utf8.reduce(1469598103934665603){($0^UInt64($1)) &* 1099511628211}
+        var seed:UInt64=(object.sourceStrokeId ?? object.id).utf8.reduce(1469598103934665603){($0^UInt64($1)) &* 1099511628211}
         func random()->CGFloat{seed=seed &* 6364136223846793005 &+ 1;return CGFloat((seed>>33)&0xffff)/65535}
         let textured=["grain","hatch","thread","bristle"].contains(style)
         let soft=["wash","matte"].contains(style)
@@ -1279,7 +1279,7 @@ enum DrawingStudioRenderer {
         let r=UInt32((clamp(Double(red),0,1)*255).rounded()),g=UInt32((clamp(Double(green),0,1)*255).rounded()),b=UInt32((clamp(Double(blue),0,1)*255).rounded())
         let rgb=(r<<16)|(g<<8)|b
         let key=[settings.shape,String(settings.hardness),String(settings.flipX),String(settings.flipY),String(settings.textureEnabled),
-                 settings.textureKind,String(settings.textureScale),settings.textureBlend,String(settings.grainStrength),String(variant),String(rgb)].joined(separator:"|") as NSString
+                 settings.textureKind,String(settings.textureScale),settings.textureBlend,String(settings.grainStrength),String(variant),String(rgb),settings.tipSource?.cacheToken ?? "",settings.textureSource?.cacheToken ?? ""].joined(separator:"|") as NSString
         if let cached=advancedTipCache.object(forKey:key){return cached}
         let mask=AdvancedBrushRaster.tipMask(settings:settings,variant:variant),side=AdvancedBrushRaster.tipSide
         guard mask.count==side*side else{return nil}
@@ -1293,7 +1293,7 @@ enum DrawingStudioRenderer {
     private static func advancedStroke(_ ctx:CGContext,object:DrawingObject,size:CGSize,color:UIColor,opacity:CGFloat){
         guard let settings=object.advancedBrush,opacity>0 else{return}
         let dabs=AdvancedBrushRaster.dabs(points:object.points,paperWidth:Double(size.width),paperHeight:Double(size.height),
-            size:object.size,settings:settings,strokeId:object.id)
+            size:object.size,settings:settings,strokeId:object.sourceStrokeId ?? object.id)
         guard !dabs.isEmpty else{return}
         var tips:[Int:UIImage]=[:]
         ctx.saveGState()
@@ -1370,7 +1370,7 @@ enum DrawingStudioRenderer {
             else { nib=1 }
             return max(0.5,base*nib*(0.22+0.78*pressure))
         }
-        var seed: UInt64 = object.id.utf8.reduce(1469598103934665603) { ($0 ^ UInt64($1)) &* 1099511628211 }
+        var seed: UInt64 = (object.sourceStrokeId ?? object.id).utf8.reduce(1469598103934665603) { ($0 ^ UInt64($1)) &* 1099511628211 }
         func random() -> CGFloat { seed = seed &* 6364136223846793005 &+ 1; return CGFloat((seed>>33)&0xffff)/65535 }
         func dab(_ p:CGPoint,_ w:CGFloat) {
             if soft {
@@ -1527,20 +1527,23 @@ enum DrawingStudioRenderer {
 // force/altitude arrive from the platform. A two-finger motion moves the
 // viewport, not the document. The model alone owns history and persistence.
 struct DrawingCanvas: UIViewRepresentable {
+    @Environment(\.advancedViewportFitGeneration) var fitGeneration
     @Binding var engine: DrawingEngine
     @Binding var zoom: Double
     var pan: Bool = false
     var showAdvancedGuides:Bool=true
     var diagramEditing:Bool=false
     var onDiagramNodeSelected:(String?)->Void={_ in}
+    var vectorControls:NativeVectorControls?=nil
+    var onViewport:((DrawingRulerProjection)->Void)?=nil
 
     func makeUIView(context:Context) -> DrawingCanvasView {
         let view = DrawingCanvasView(frame:.zero)
-        view.configure(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showAdvancedGuides,diagramEditing:diagramEditing,onDiagramNodeSelected:onDiagramNodeSelected)
+        view.configure(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showAdvancedGuides,diagramEditing:diagramEditing,onDiagramNodeSelected:onDiagramNodeSelected,vectorControls:vectorControls,onViewport:onViewport,fitGeneration:fitGeneration)
         return view
     }
     func updateUIView(_ view:DrawingCanvasView,context:Context) {
-        view.configure(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showAdvancedGuides,diagramEditing:diagramEditing,onDiagramNodeSelected:onDiagramNodeSelected)
+        view.configure(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showAdvancedGuides,diagramEditing:diagramEditing,onDiagramNodeSelected:onDiagramNodeSelected,vectorControls:vectorControls,onViewport:onViewport,fitGeneration:fitGeneration)
     }
 }
 
@@ -1556,6 +1559,10 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     private var showAdvancedGuides=true
     private var diagramEditing=false
     private var onDiagramNodeSelected:(String?)->Void={_ in}
+    private var vectorControls:NativeVectorControls?
+    private var onViewport:((DrawingRulerProjection)->Void)?
+    private var lastViewport:DrawingRulerProjection?
+    private var vectorGesture:NativeVectorGesture?
     private var viewportAngle:CGFloat=0
     private var viewportOffset=CGPoint.zero
     private var tracking:UITouch?
@@ -1585,6 +1592,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     private var failedEffects:[String:EffectRequest]=[:]
     private var runningEffect:EffectRequest?
     private var previousZoom:Double=1
+    private var lastFitGeneration=0
     private var rasterSelectionCache:DrawingRasterSelection?
     private var rasterSelectionPreview:UIImage?
     private var selectedPixelCount=0
@@ -1644,7 +1652,14 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     @objc private func rotateChanged(_ gesture:UIRotationGestureRecognizer){
         switch gesture.state{
         case .began:cancelMark();panningGesture=true
-        case .changed:viewportAngle=(viewportAngle+gesture.rotation).truncatingRemainder(dividingBy:2*CGFloat.pi);gesture.rotation=0;setNeedsDisplay()
+        case .changed:
+            guard let doc=engine?.wrappedValue.document else{return}
+            let anchor=gesture.location(in:self),r=canvasRect(document:doc,zoom:zoom?.wrappedValue ?? 1)
+            let delta=gesture.rotation,dx=r.midX-anchor.x,dy=r.midY-anchor.y
+            viewportOffset.x += anchor.x+cos(delta)*dx-sin(delta)*dy-r.midX
+            viewportOffset.y += anchor.y+sin(delta)*dx+cos(delta)*dy-r.midY
+            viewportAngle=(viewportAngle+delta).truncatingRemainder(dividingBy:2*CGFloat.pi);gesture.rotation=0
+            keepOffsetVisible(document:doc,zoom:zoom?.wrappedValue ?? 1);setNeedsDisplay()
         case .ended,.cancelled,.failed:panningGesture=false
         default:break
         }
@@ -1654,17 +1669,22 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         if let doc=engine?.wrappedValue.document{keepOffsetVisible(document:doc,zoom:zoom?.wrappedValue ?? 1);setNeedsDisplay()}
     }
 
-    func configure(engine:Binding<DrawingEngine>,zoom:Binding<Double>,pan:Bool,showAdvancedGuides:Bool,diagramEditing:Bool,onDiagramNodeSelected:@escaping(String?)->Void) {
+    func configure(engine:Binding<DrawingEngine>,zoom:Binding<Double>,pan:Bool,showAdvancedGuides:Bool,diagramEditing:Bool,onDiagramNodeSelected:@escaping(String?)->Void,vectorControls:NativeVectorControls?,onViewport:((DrawingRulerProjection)->Void)?,fitGeneration:Int) {
         let document=engine.wrappedValue.document
         if documentID != document.id {
             viewportOffset = .zero;viewportAngle=0; cached.removeAll();fillingToken=nil;documentID=document.id
             pendingBlend=nil;readyBlend=nil;rasterSelectionCache=nil;rasterSelectionPreview=nil
             pendingEffects.removeAll();effectCache.removeAll();failedEffects.removeAll()
         }
-        if zoom.wrappedValue==1 && !panningGesture{viewportOffset = .zero}
+        if lastFitGeneration != fitGeneration {viewportOffset = .zero;viewportAngle=0;lastFitGeneration=fitGeneration}
         if previousZoom != zoom.wrappedValue && !panningGesture { keepOffsetVisible(document:document, zoom:zoom.wrappedValue) }
         previousZoom=zoom.wrappedValue
         self.engine=engine;self.zoom=zoom;isPan=pan;self.showAdvancedGuides=showAdvancedGuides;self.diagramEditing=diagramEditing;self.onDiagramNodeSelected=onDiagramNodeSelected
+        if let gesture=vectorGesture,gesture.sourceID != vectorControls?.sourceID || gesture.originalPath != vectorControls?.path || gesture.draftCount != vectorControls?.draft?.count {
+            tracking=nil;trackingStartTimestamp=nil;vectorGesture=nil
+        }
+        if onViewport==nil {lastViewport=nil};self.onViewport=onViewport
+        self.vectorControls=vectorControls
         accessibilityIdentifier=diagramEditing ? "advanced-diagram-node-overlay":"drawing-canvas"
         let settings=document.advancedInputSettings
         drag.minimumNumberOfTouches=pan ? 1:2;drag.maximumNumberOfTouches=pan ? 2:2
@@ -1675,7 +1695,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         for swipe in swipeGestures{swipe.isEnabled=(settings?.threeFingerSwipe ?? "none") != "none"}
         let direct=NSNumber(value:UITouch.TouchType.direct.rawValue),pencil=NSNumber(value:UITouch.TouchType.pencil.rawValue)
         let recognizers:[UIGestureRecognizer]=[drag,pinch,rotateGesture,tapUndo,tapThree]+swipeGestures.map{$0 as UIGestureRecognizer}
-        for recognizer in recognizers{recognizer.allowedTouchTypes=settings?.palmRejection==true ? [direct]:[direct,pencil]}
+        for recognizer in recognizers{recognizer.allowedTouchTypes=AdvancedInputSettings.rejectsPalms(settings) ? [direct]:[direct,pencil]}
         let selectedRaster=engine.wrappedValue.rasterSelection
         if selectedRaster != rasterSelectionCache {
             rasterSelectionCache=selectedRaster
@@ -1707,8 +1727,9 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     }
     private func keepOffsetVisible(document:DrawingDocument,zoom:Double) {
         let f=factor(document,zoom:zoom), s=DrawingStudioRenderer.size(document)
-        let maxX=max(0,(s.width*f-bounds.width)/2)
-        let maxY=max(0,(s.height*f-bounds.height)/2)
+        let c=abs(cos(viewportAngle)),r=abs(sin(viewportAngle))
+        let maxX=max(0,((s.width*c+s.height*r)*f-bounds.width)/2)
+        let maxY=max(0,((s.width*r+s.height*c)*f-bounds.height)/2)
         viewportOffset=CGPoint(x:min(maxX,max(-maxX,viewportOffset.x)),y:min(maxY,max(-maxY,viewportOffset.y)))
     }
     private func queueBlend(_ model:DrawingEngine) {
@@ -1799,6 +1820,10 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         let document=engine.displayDocument, s=DrawingStudioRenderer.size(document)
         let z=zoom?.wrappedValue ?? 1, r=canvasRect(document:document,zoom:z)
         guard s.width>0,s.height>0,r.width>0,r.height>0 else{return}
+        if onViewport != nil {
+            let projection=DrawingRulerProjection(center:.init(x:Double(r.midX),y:Double(r.midY)),pointsPerPixel:Double(r.width/s.width),angle:Double(viewportAngle),pageWidth:document.width,pageHeight:document.height)
+            if lastViewport != projection {lastViewport=projection;DispatchQueue.main.async{[weak self] in guard let self,self.lastViewport==projection else{return};self.onViewport?(projection)}}
+        }
         ctx.saveGState();ctx.clip(to:bounds);ctx.translateBy(x:r.midX,y:r.midY);ctx.rotate(by:viewportAngle);ctx.translateBy(x:-r.midX,y:-r.midY);ctx.translateBy(x:r.minX,y:r.minY)
         ctx.scaleBy(x:r.width/s.width,y:r.height/s.height)
         let full=CGRect(origin:.zero,size:s),sx=r.width/s.width,sy=r.height/s.height
@@ -1825,12 +1850,13 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         }
         if showAdvancedGuides{DrawingStudioRenderer.guides(ctx,document:document)}
         DrawingStudioRenderer.selection(ctx,engine:engine,rasterPreview:rasterSelectionPreview)
+        vectorControls?.draw(in:ctx,scale:Double(sx),gesture:vectorGesture)
         ctx.restoreGState()
     }
 
     private func point(_ touch:UITouch,insideRequired:Bool) -> DrawingPoint? {
         guard let doc=engine?.wrappedValue.document else{return nil}
-        let r=canvasRect(document:doc,zoom:zoom?.wrappedValue ?? 1), raw=touch.location(in:self)
+        let r=canvasRect(document:doc,zoom:zoom?.wrappedValue ?? 1), raw=touch.type == .pencil ? touch.preciseLocation(in:self):touch.location(in:self)
         let dx=raw.x-r.midX,dy=raw.y-r.midY,angle = -viewportAngle
         let p=CGPoint(x:r.midX+dx*cos(angle)-dy*sin(angle),y:r.midY+dx*sin(angle)+dy*cos(angle))
         guard r.width>0,r.height>0,(!insideRequired || r.contains(p)) else{return nil}
@@ -1850,15 +1876,26 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?) {
         let activeCount=event?.allTouches?.filter{$0.phase != .ended && $0.phase != .cancelled}.count ?? touches.count
         let settings=engine?.wrappedValue.document.advancedInputSettings
-        if tracking?.type == .pencil && settings?.palmRejection==true{return}
-        if activeCount>1&&!(settings?.palmRejection==true&&touches.contains(where:{$0.type == .pencil})){cancelMark();return}
+        let rejectPalms=AdvancedInputSettings.rejectsPalms(settings)
+        if tracking?.type == .pencil && rejectPalms{return}
+        if activeCount > 1 && !(rejectPalms && touches.contains(where:{$0.type == .pencil})){cancelMark();return}
         guard !isPan,!panningGesture else{return}
         let candidate=touches.first(where:{$0.type == .pencil}) ?? touches.first
         guard let touch=candidate else{return}
-        if tracking != nil{if touch.type == .pencil&&settings?.palmRejection==true{cancelMark()}else{return}}
+        if tracking != nil{if touch.type == .pencil && rejectPalms{cancelMark()}else{return}}
         guard let point=point(touch,insideRequired:true)else{return}
         if touch.type != .pencil && (settings?.fingerDrawing ?? (engine?.wrappedValue.document.fingerDrawing != false))==false{return}
         if !isFirstResponder{_ = becomeFirstResponder()}
+        if let control=vectorControls,let d=engine?.wrappedValue.document{
+            let p=GeometryPoint(x:point.x*Double(d.width),y:point.y*Double(d.height))
+            let scale=Double(factor(d,zoom:zoom?.wrappedValue ?? 1))
+            if let g=control.start(at:p,scale:scale){
+                vectorGesture=g;tracking=touch;trackingStartTimestamp=touch.timestamp
+                if case .edit(let i,_)=g.kind{control.onSelect(i)}
+                setNeedsDisplay()
+            }
+            return
+        }
         if diagramEditing{
             var id:String?;mutate{id=$0.beginAdvancedDiagramGesture(point)};onDiagramNodeSelected(id)
             if id != nil{tracking=touch;trackingStartTimestamp=touch.timestamp};return
@@ -1929,6 +1966,9 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     }
     override func touchesMoved(_ touches:Set<UITouch>,with event:UIEvent?) {
         guard let touch=tracking,touches.contains(touch) else{return}
+        if var g=vectorGesture,let d=engine?.wrappedValue.document,let p=point(touch,insideRequired:false){
+            g.end=GeometryPoint(x:p.x*Double(d.width),y:p.y*Double(d.height));vectorGesture=g;setNeedsDisplay();return
+        }
         let samples=event?.coalescedTouches(for:touch) ?? [touch]
         let points=samples.compactMap{point($0,insideRequired:false)}
         mutate{model in for point in points{if diagramEditing{model.appendAdvancedDiagramGesture(point)}else{model.append(point)}}}
@@ -1937,6 +1977,12 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         guard let touch=tracking,touches.contains(touch) else{return}
         let endpoint=point(touch,insideRequired:false)
         tracking=nil;trackingStartTimestamp=nil
+        if var g=vectorGesture{
+            vectorGesture=nil
+            if let d=engine?.wrappedValue.document,let endpoint{g.end=GeometryPoint(x:endpoint.x*Double(d.width),y:endpoint.y*Double(d.height))}
+            if let control=vectorControls,g.sourceID==control.sourceID,g.originalPath==control.path,g.draftCount==control.draft?.count{control.finish(g)}
+            setNeedsDisplay();return
+        }
         if diagramEditing{mutate{model in if let endpoint{model.appendAdvancedDiagramGesture(endpoint)};_ = model.endAdvancedDiagramGesture()};return}
         if let model=engine?.wrappedValue,model.advancedSelectionActive{
             let snapshot=model.document,options=model.advancedSelectionSettings,prior=model.rasterSelection,token=UUID()
@@ -1957,10 +2003,10 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         mutate{model in if let endpoint=endpoint{model.append(endpoint)};model.end()}
     }
     override func touchesCancelled(_ touches:Set<UITouch>,with event:UIEvent?) {
-        if let touch=tracking,touches.contains(touch){tracking=nil;trackingStartTimestamp=nil;mutate{$0.cancel()}}
+        if let touch=tracking,touches.contains(touch){cancelMark()}
     }
     private func cancelMark() {
-        if tracking != nil{tracking=nil;trackingStartTimestamp=nil;mutate{$0.cancel()}}
+        if tracking != nil{tracking=nil;trackingStartTimestamp=nil;if vectorGesture != nil{vectorGesture=nil;setNeedsDisplay()}else{mutate{$0.cancel()}}}
     }
     @objc private func pinchChanged(_ recognizer:UIPinchGestureRecognizer) {
         guard let zoom=zoom,let doc=engine?.wrappedValue.document else{return}
@@ -1994,7 +2040,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         }
     }
     func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer)->Bool {
-        if tracking?.type == .pencil && engine?.wrappedValue.document.advancedInputSettings?.palmRejection==true{return false}
+        if tracking?.type == .pencil && AdvancedInputSettings.rejectsPalms(engine?.wrappedValue.document.advancedInputSettings){return false}
         return gestureRecognizer.isEnabled
     }
     func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldRecognizeSimultaneouslyWith otherGestureRecognizer:UIGestureRecognizer)->Bool {
@@ -2046,18 +2092,18 @@ extension DrawingStudioRenderer {
         }
         func requiresPixels(_ object:DrawingObject)->Bool {
             if object.objectVisible==false{return false}
-            if object.advancedAffine != nil{return true}
+            if object.advancedAffine != nil && object.vectorRegion==nil{return true}
             if ["erase","blend","stamp","image","text"].contains(object.kind) {return true}
             if object.kind=="stroke",object.shape=="brush-v2" || object.advancedBrush != nil{return true}
             if object.rotation != 0 || object.scaleX != 1 || object.scaleY != 1 || object.skewX != 0 || object.skewY != 0 {return true}
             return object.kind=="stroke" && (object.toolId.hasPrefix("texture.") || ["pencil.charcoal","pencil.sketch","paint.oil","paint.watercolour","paint.gouache","ink.brush","ink.calligraphy","ink.dip"].contains(object.toolId))
         }
-        var defs="", body=document.transparentPaper==true ? "":"<rect width=\"100%\" height=\"100%\" fill=\"\(colour(document.background,effect:"none"))\"/>"
+        var defs="", body=document.transparentPaper==true ? "":"<rect width=\"\(n(s.width))\" height=\"\(n(s.height))\" fill=\"\(colour(document.background,effect:"none"))\"/>"
         let material=paperMaterial(document)
         if document.transparentPaper != true,document.paperTexture,let bytes=material.pngData() {
             let w=n(material.size.width),h=n(material.size.height)
             defs+="<pattern id=\"paper\" width=\"\(w)\" height=\"\(h)\" patternUnits=\"userSpaceOnUse\"><image width=\"\(w)\" height=\"\(h)\" href=\"data:image/png;base64,\(bytes.base64EncodedString())\"/></pattern>"
-            body+="<rect width=\"100%\" height=\"100%\" fill=\"url(#paper)\"/>"
+            body+="<rect width=\"\(n(s.width))\" height=\"\(n(s.height))\" fill=\"url(#paper)\"/>"
         }
         var gradientIndex=0, layerIndex=0
         for layer in frame.layers where layer.visible && layer.opacity>0 {
@@ -2083,15 +2129,25 @@ extension DrawingStudioRenderer {
             } else {
                 for object in layer.objects where object.objectVisible != false {
                     if let region=object.vectorRegion,let style=object.advancedVectorStyle{
+                        if let m=object.advancedAffine{
+                            let w=Double(s.width),h=Double(s.height)
+                            body+="<g transform=\"matrix(\(m.a) \(m.b*h/w) \(m.c*w/h) \(m.d) \(m.tx*w) \(m.ty*h))\">"
+                        }
+                        if let fill=style.fillColor,let stroke=style.strokeColor,style.fillOpacity>0,style.strokeOpacity>0,style.strokeWidth>0,region.contours.allSatisfy({$0.closed}){
+                            let path=EditableSvgCurves.encode(region.contours,width:Double(s.width),height:Double(s.height)),alpha=object.opacity*style.opacity
+                            let dash=style.dash.isEmpty ? "":" stroke-dasharray=\"\(style.dash.map{String($0)}.joined(separator:" "))\""
+                            body+="<path aria-label=\"\(xml(style.shapeLabel))\" d=\"\(path)\" fill=\"\(colour(fill,effect:object.effect))\" fill-rule=\"\(style.fillRule ?? "evenodd")\" fill-opacity=\"\(alpha*style.fillOpacity)\" stroke=\"\(colour(stroke,effect:object.effect))\" stroke-opacity=\"\(alpha*style.strokeOpacity)\" stroke-width=\"\(style.strokeWidth)\" stroke-linecap=\"\(style.lineCap)\" stroke-linejoin=\"\(style.lineJoin)\"\(dash)/>"
+                            if object.advancedAffine != nil{body+="</g>"};continue
+                        }
                         if let fill=style.fillColor,style.fillOpacity>0,region.contours.contains(where:{$0.closed}){
-                            let path=pathData(advancedVectorPath(region,size:s,closedOnly:true));let alpha=object.opacity*style.opacity*style.fillOpacity
-                            body+="<path d=\"\(path)\" fill=\"\(colour(fill,effect:object.effect))\" fill-rule=\"evenodd\" fill-opacity=\"\(alpha)\"/>"
+                            let path=EditableSvgCurves.encode(region.contours.filter{$0.closed},width:Double(s.width),height:Double(s.height));let alpha=object.opacity*style.opacity*style.fillOpacity
+                            body+="<path aria-label=\"\(xml(style.shapeLabel))\" d=\"\(path)\" fill=\"\(colour(fill,effect:object.effect))\" fill-rule=\"\(style.fillRule ?? "evenodd")\" fill-opacity=\"\(alpha)\"/>"
                         }
                         if let stroke=style.strokeColor,style.strokeOpacity>0,style.strokeWidth>0{
-                            let path=pathData(advancedVectorPath(region,size:s));let alpha=object.opacity*style.opacity*style.strokeOpacity
+                            let path=EditableSvgCurves.encode(region.contours,width:Double(s.width),height:Double(s.height));let alpha=object.opacity*style.opacity*style.strokeOpacity
                             let dash=style.dash.isEmpty ? "":" stroke-dasharray=\"\(style.dash.map{String($0)}.joined(separator:" "))\""
-                            body+="<path d=\"\(path)\" fill=\"none\" stroke=\"\(colour(stroke,effect:object.effect))\" stroke-width=\"\(style.strokeWidth)\" stroke-opacity=\"\(alpha)\" stroke-linecap=\"\(style.lineCap)\" stroke-linejoin=\"\(style.lineJoin)\"\(dash)/>"
-                        };continue
+                            body+="<path aria-label=\"\(xml(style.shapeLabel))\" d=\"\(path)\" fill=\"none\" stroke=\"\(colour(stroke,effect:object.effect))\" stroke-width=\"\(style.strokeWidth)\" stroke-opacity=\"\(alpha)\" stroke-linecap=\"\(style.lineCap)\" stroke-linejoin=\"\(style.lineJoin)\"\(dash)/>"
+                        };if object.advancedAffine != nil{body+="</g>"};continue
                     }
                     let pts=object.points.map{canvasPoint($0,size:s)}
                     let color=colour(object.color,effect:object.effect)
@@ -2106,7 +2162,7 @@ extension DrawingStudioRenderer {
                         guard let start=pts.first,let finish=pts.last,start != finish else {continue}
                         gradientIndex+=1;let id="gradient"+String(gradientIndex)
                         defs+="<linearGradient id=\"\(id)\" gradientUnits=\"userSpaceOnUse\" x1=\"\(n(start.x))\" y1=\"\(n(start.y))\" x2=\"\(n(finish.x))\" y2=\"\(n(finish.y))\"><stop offset=\"0\" stop-color=\"\(color)\"/><stop offset=\"1\" stop-color=\"\(colour(object.secondaryColor,effect:object.effect))\"/></linearGradient>"
-                        body+="<rect width=\"100%\" height=\"100%\" fill=\"url(#\(id))\" opacity=\"\(n(alpha))\"/>"
+                        body+="<rect width=\"\(n(s.width))\" height=\"\(n(s.height))\" fill=\"url(#\(id))\" opacity=\"\(n(alpha))\"/>"
                     case "stroke","path":
                         guard let first=pts.first else {continue}
                         let tool=object.toolId
