@@ -1,0 +1,124 @@
+[
+  {
+    "family": "Cormorant Garamond",
+    "file": "CormorantGaramond-Roman.ttf",
+    "original": "CormorantGaramond[wght].ttf",
+    "url": "https://raw.githubusercontent.com/google/fonts/5fcfd99f2/ofl/cormorantgaramond/CormorantGaramond%5Bwght%5D.ttf",
+    "revision": "5fcfd99f2",
+    "bytes": 1195560,
+    "sha256": "b20b7d9626dd956b2c5e558692ad328b1f19e3275e2782db4fa07670d83f35e0",
+    "postscript": "CormorantGaramond-Light",
+    "axes": {
+      "wght": [
+        300.0,
+        300.0,
+        700.0
+      ]
+    },
+    "cmap_count": 974
+  },
+  {
+    "family": "Cormorant Garamond",
+    "file": "CormorantGaramond-Italic.ttf",
+    "original": "CormorantGaramond-Italic[wght].ttf",
+    "url": "https://raw.githubusercontent.com/google/fonts/5fcfd99f2/ofl/cormorantgaramond/CormorantGaramond-Italic%5Bwght%5D.ttf",
+    "revision": "5fcfd99f2",
+    "bytes": 715644,
+    "sha256": "0f48ea6abb2084537854f7174c470991a463b13036309e3b50a81511611c530d",
+    "postscript": "CormorantGaramond-LightItalic",
+    "axes": {
+      "wght": [
+        300.0,
+        300.0,
+        700.0
+      ]
+    },
+    "cmap_count": 979
+  },
+  {
+    "family": "cormorant-garamond",
+    "file": "OFL.txt",
+    "original": "OFL.txt",
+    "url": "https://raw.githubusercontent.com/google/fonts/5fcfd99f2/ofl/cormorantgaramond/OFL.txt",
+    "revision": "5fcfd99f2",
+    "bytes": 4387,
+    "sha256": "60700d351cac4650c51f3f9db318d2a420f8b45052dba2715eb5fec41f0f6956",
+    "license": "SIL OFL 1.1"
+  },
+  {
+    "family": "Fraunces",
+    "file": "Fraunces-Roman.ttf",
+    "original": "Fraunces[SOFT,WONK,opsz,wght].ttf",
+    "url": "https://raw.githubusercontent.com/google/fonts/ac502d8ef/ofl/fraunces/Fraunces%5BSOFT%2CWONK%2Copsz%2Cwght%5D.ttf",
+    "revision": "ac502d8ef",
+    "bytes": 360440,
+    "sha256": "177ff6c0f14e5550a3c624247cd1189611d4eb65d000b14944c63d967958abbb",
+    "postscript": "Fraunces-9ptBlack",
+    "axes": {
+      "opsz": [
+        9.0,
+        9.0,
+        144.0
+      ],
+      "wght": [
+        100.0,
+        900.0,
+        900.0
+      ],
+      "SOFT": [
+        0.0,
+        0.0,
+        100.0
+      ],
+      "WONK": [
+        0.0,
+        1.0,
+        1.0
+      ]
+    },
+    "cmap_count": 624
+  },
+  {
+    "family": "Fraunces",
+    "file": "Fraunces-Italic.ttf",
+    "original": "Fraunces-Italic[SOFT,WONK,opsz,wght].ttf",
+    "url": "https://raw.githubusercontent.com/google/fonts/ac502d8ef/ofl/fraunces/Fraunces-Italic%5BSOFT%2CWONK%2Copsz%2Cwght%5D.ttf",
+    "revision": "ac502d8ef",
+    "bytes": 414904,
+    "sha256": "b24448c43702fac4ee856781d461a0dfba8d8e594b6e8e190234b75fed2c0e01",
+    "postscript": "Fraunces-9ptBlackItalic",
+    "axes": {
+      "opsz": [
+        9.0,
+        9.0,
+        144.0
+      ],
+      "wght": [
+        100.0,
+        900.0,
+        900.0
+      ],
+      "SOFT": [
+        0.0,
+        0.0,
+        100.0
+      ],
+      "WONK": [
+        0.0,
+        1.0,
+        1.0
+      ]
+    },
+    "cmap_count": 624
+  },
+  {
+    "family": "fraunces",
+    "file": "OFL.txt",
+    "original": "OFL.txt",
+    "url": "https://raw.githubusercontent.com/google/fonts/ac502d8ef/ofl/fraunces/OFL.txt",
+    "revision": "ac502d8ef",
+    "bytes": 4391,
+    "sha256": "bdf4c22802eaf804f998195871c6b8938aac2ac14b2d78a8bd66a6f1eced833b",
+    "license": "SIL OFL 1.1"
+  }
+]

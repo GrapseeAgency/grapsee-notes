@@ -8,7 +8,8 @@ import androidx.compose.ui.Modifier
  * landscape inspectors are implemented and validated. */
 internal val readyAdvancedDrawingPages=setOf(
     AdvancedDrawingPage.BrushLibrary,AdvancedDrawingPage.BrushEditor,AdvancedDrawingPage.ColourStudio,
-    AdvancedDrawingPage.Layers,AdvancedDrawingPage.Selection,AdvancedDrawingPage.CanvasPaper
+    AdvancedDrawingPage.Layers,AdvancedDrawingPage.Selection,AdvancedDrawingPage.CanvasPaper,
+    AdvancedDrawingPage.Shapes,AdvancedDrawingPage.VectorPaths,AdvancedDrawingPage.Transform,AdvancedDrawingPage.Guides,AdvancedDrawingPage.Typography
 )
 internal fun advancedPortraitTool(page:AdvancedDrawingPage):String=when(page){
     AdvancedDrawingPage.BrushLibrary,AdvancedDrawingPage.BrushEditor->"pencil.graphite"
@@ -40,6 +41,11 @@ internal fun advancedPortraitTool(page:AdvancedDrawingPage):String=when(page){
         AdvancedDrawingPage.Layers->AdvancedLayersWorkspace(engine,dark,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier)
         AdvancedDrawingPage.Selection->AdvancedSelectionWorkspace(engine,dark,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier)
         AdvancedDrawingPage.CanvasPaper->AdvancedPaperWorkspace(engine,dark,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier)
+        AdvancedDrawingPage.Shapes->AdvancedShapeWorkspace(engine,dark,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier)
+        AdvancedDrawingPage.VectorPaths->AdvancedVectorWorkspace(engine,dark,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier)
+        AdvancedDrawingPage.Transform->AdvancedTransformWorkspace(engine,dark,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier)
+        AdvancedDrawingPage.Guides->AdvancedGuidesWorkspace(engine,dark,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier)
+        AdvancedDrawingPage.Typography->AdvancedTypographyWorkspace(engine,dark,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier)
         else->error("An unavailable landscape workspace cannot be opened")
     }
 }

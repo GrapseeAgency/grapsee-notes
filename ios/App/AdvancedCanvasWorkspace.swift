@@ -16,12 +16,13 @@ struct AdvancedCanvasWorkspace: View {
     @State private var pan=false
     @State private var focused=false
     @State private var options=false
+    @State private var applyRequest=0
 
     var body:some View {
         ZStack{
             VStack(spacing:metrics.gap){
                 CanvasWorkspaceHeader(engine:$engine,zoom:$zoom,pan:$pan,focused:$focused,page:page,metrics:metrics,
-                                      onPageChange:onPageChange,onClose:onClose,onSave:onSave,onMore:{options=true})
+                                      onPageChange:onPageChange,onClose:onClose,onSave:{if page == .transform && !focused{applyRequest+=1}else{onSave()}},onMore:{options=true})
                 if focused {
                     AdvancedCanvasPaper(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics)
                         .padding(.horizontal,metrics.edge).frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -60,6 +61,14 @@ struct AdvancedCanvasWorkspace: View {
             AdvancedLayersWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
         case .selection:
             AdvancedSelectionWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+        case .shapes,.vectorPaths:
+            AdvancedVectorWorkspace(engine:$engine,zoom:$zoom,pan:pan,page:page,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+        case .transform:
+            AdvancedTransformWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true},applyRequest:applyRequest)
+        case .guides:
+            AdvancedGuidesWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+        case .typography:
+            AdvancedTypographyWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
         case .canvasPaper:
             AdvancedPaperWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
         default:
@@ -85,6 +94,10 @@ struct CanvasWorkspaceHeader:View {
     private var title:String {
         switch page{
         case .layers:return "11.06 Layers & Compositing"
+        case .selection:return "11.07 Select & Mask"
+        case .shapes:return "11.08 Shapes & Geometry"
+        case .vectorPaths:return "11.09 Vector Paths"
+        case .transform:return "11.10 Transform"
         case .guides:return "11.11 Rulers, Grids & Perspective"
         case .canvasPaper:return "11.12 — Canvas & Paper Settings"
         case .typography:return "11.13 — Text & Calligraphy Studio"
@@ -121,7 +134,7 @@ struct CanvasWorkspaceHeader:View {
                 AdvancedIconButton(symbol:"square.3.layers.3d",label:"Layers",id:"advanced-canvas-layers",metrics:metrics,selected:page == .layers){onPageChange(.layers)}
                 AdvancedIconButton(symbol:"square.grid.2x2",label:"Guides and grids",id:"advanced-canvas-guides",metrics:metrics,selected:page == .guides){onPageChange(.guides)}
                 AdvancedIconButton(symbol:"ellipsis",label:"Workspace tools",id:"advanced-canvas-more",metrics:metrics,action:onMore)
-                AdvancedChip(title:page == .selection ? "Done":page == .transform ? "Apply":"Save",symbol:"checkmark",metrics:metrics,selected:true,id:"advanced-canvas-save"){
+                AdvancedChip(title:page == .selection ? "Done":page == .transform && !focused ? "Apply":"Save",symbol:"checkmark",metrics:metrics,selected:true,id:"advanced-canvas-save"){
                     if page == .selection{onClose()}else{onSave()}
                 }.frame(width:max(66,metrics.x(112)))
         }

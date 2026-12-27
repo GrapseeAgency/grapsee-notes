@@ -41,7 +41,9 @@ data class DrawingObject(
     val imageBase64: String? = null, val rotation: Double = 0.0, val scaleX: Double = 1.0, val scaleY: Double = 1.0,
     val secondaryColor: String = "#FFFFFF", val effect: String = "none",
     val skewX:Double=0.0, val skewY:Double=0.0,val advancedBrush:AdvancedBrushSettings?=null,
-    val alphaLocked:Boolean?=null,val liftOrigin:List<DrawingPoint>?=null
+    val alphaLocked:Boolean?=null,val liftOrigin:List<DrawingPoint>?=null,
+    val vectorRegion:GeometryRegion?=null,val advancedVectorStyle:AdvancedVectorStyle?=null,val objectVisible:Boolean?=null,val advancedAffine:AdvancedAffine?=null,
+    val advancedText:AdvancedTextStyle?=null,val advancedTextPath:GeometryRegion?=null,val advancedAssetName:String?=null,val advancedAssetKind:String?=null,val advancedTextPathObjectId:String?=null
 ) {
     private val imageIntegrity: Boolean by lazy { imageBase64?.let(::validImage) ?: false }
     fun isValid(): Boolean {
@@ -53,6 +55,10 @@ data class DrawingObject(
             abs(scaleX) < .01 || abs(scaleY) < .01 || fontStyle !in setOf("serif","sans","bold","italic","curve","mono") ||
             !validNumber(skewX,-1.0,1.0) || !validNumber(skewY,-1.0,1.0) || abs(1-skewX*skewY)<.02 || effect !in setOf("none","grayscale","sepia","brightness") || text.length > 10000) return false
         if(advancedBrush!=null&&(kind!="stroke"||!advancedBrush.isValid()))return false
+        if((vectorRegion==null)!=(advancedVectorStyle==null)||vectorRegion!=null&&(kind!="path"||shape!="advanced-vector"||!vectorRegion.isValid(true)||advancedVectorStyle?.isValid()!=true)||advancedAffine?.isValid()==false)return false
+        if(advancedText!=null&&(kind!="text"||!advancedText.isValid()||text.length>2000)||advancedTextPath!=null&&(advancedText==null||!advancedTextPath.isValid(true)||advancedTextPath.contours.size!=1))return false
+        if(advancedTextPathObjectId!=null&&(!validDrawingId(advancedTextPathObjectId)||advancedTextPath==null))return false
+        if(advancedAssetName!=null&&(advancedAssetName.isBlank()||advancedAssetName.length>180)||advancedAssetKind!=null&&advancedAssetKind !in setOf("png","jpeg","webp","heic","svg","psd","pdf","camera","scan","clipboard","project","3d-render"))return false
         if(liftOrigin!=null&&(kind!="image"||shape!="region-lift"||liftOrigin.size!=2||liftOrigin.any{!it.isValid()}))return false
         if (kind == "image") {
             if (points.size != 2 || points[0].x >= points[1].x || points[0].y >= points[1].y ||
@@ -155,7 +161,7 @@ data class DrawingDocument(
     val workspacePresets:List<DrawingWorkspacePreset>?=null,
     val fingerDrawing:Boolean?=null,val twoFingerUndo:Boolean?=null,val transparentPaper:Boolean?=null,
     val advancedBrushState:AdvancedBrushState?=null,val advancedColourState:AdvancedColourState?=null,
-    val advancedPaperSurface:String?=null
+    val advancedPaperSurface:String?=null,val advancedGuideState:AdvancedGuideState?=null
 ) {
     val activeFrame get() = frames.first { it.id == activeFrameId }
     val activeLayer get() = activeFrame.layers.first { it.id == activeLayerId }
@@ -168,7 +174,7 @@ data class DrawingDocument(
             favorites.size > 128 || recent.size > 24 || favorites.distinct().size != favorites.size ||
             recent.distinct().size != recent.size || (favorites+recent).any { DrawingCatalog.find(it)==null }) return false
         if(advancedBrushState?.isValid()==false||advancedColourState?.isValid()==false||
-            (advancedPaperSurface!=null&&AdvancedPaperSurface.fromId(advancedPaperSurface)==null))return false
+            (advancedPaperSurface!=null&&AdvancedPaperSurface.fromId(advancedPaperSurface)==null)||advancedGuideState?.isValid()==false)return false
         if(max(width,height)>2048&&frames.any{f->f.layers.any{it.effect=="learned-denoise"}})return false
         if(resolutionDpi!=null&&resolutionDpi !in 36..1200)return false
         if(swatches.orEmpty().size>64||swatches.orEmpty().distinct().size!=swatches.orEmpty().size||swatches.orEmpty().any{!validDrawingColor(it)})return false
@@ -338,7 +344,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val next=if(activate)brush.copy(name=profile.name,toolId=profile.baseToolId,size=s.size,opacity=s.opacity,smoothing=s.smoothing,
             pressure=true,tilt=true,advancedBrush=s)else brush
         if(!next.isValid())return false
-        if(activate){cancel();toolId=profile.baseToolId;advancedSelectionActive=false;advancedPolygonVertices=emptyList()}
+        if(activate){clearAdvancedMeasurement();toolId=profile.baseToolId;advancedSelectionActive=false;advancedPolygonVertices=emptyList()}
         preferences(document.copy(advancedBrushState=state,brush=next));return true
     }
     fun selectAdvancedBrush(id:String):Boolean{
@@ -443,6 +449,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
             background=if(useDefaultColor&&surface!=null)surface.defaultHex else document.background))
     }
     fun setAdvancedPaperDimensions(width:Int,height:Int,dpi:Int):Boolean{
+        if(document.advancedGuideState?.let{runCatching{it.paths(width,height)}.isFailure}==true){reportError("Increase guide spacing before resizing this paper.");return false}
         if(!AdvancedPaperPresets.valid(width,height)||dpi !in 36..1200){reportError("Paper must be 64–4096 px per side with 36–1200 DPI.");return false}
         if(max(width,height)>2048&&document.frames.any{f->f.layers.any{it.effect=="learned-denoise"}}){
             reportError("Remove Learned Denoise from all layers before enlarging beyond 2048 pixels.");return false
@@ -452,6 +459,66 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     fun setAdvancedPaperPreset(id:String,dpi:Int):Boolean{
         val dimensions=AdvancedPaperPresets.fromId(id,dpi)?:run{reportError("The chosen size and print density exceed the supported paper bounds.");return false}
         return setAdvancedPaperDimensions(dimensions.width,dimensions.height,dpi)
+    }
+    val advancedGuideState:AdvancedGuideState get()=document.advancedGuideState?:AdvancedGuideState()
+    var advancedMeasurementActive=false
+        private set
+    var advancedMeasurement:GeometryMeasurement?=null
+        private set
+    private var measuredGuidePoints:List<DrawingPoint> = emptyList()
+    val advancedMeasurementPoints:List<DrawingPoint> get()=if(advancedMeasurementActive&&gesture.isNotEmpty())listOf(gesture.first(),gesture.last())else measuredGuidePoints
+    fun setAdvancedGuideState(state:AdvancedGuideState):Boolean{
+        if(!state.isValid())return false
+        if(runCatching{state.paths(document.width,document.height)}.isFailure){reportError("Guide spacing is too dense for this paper.");return false}
+        return commit(document.copy(advancedGuideState=state))
+    }
+    fun clearAdvancedGuideState():Boolean=commit(document.copy(advancedGuideState=null))
+    fun measureAdvancedGuide(from:GeometryPoint,to:GeometryPoint):GeometryMeasurement?=runCatching{advancedGuideState.measurement(from,to,(document.resolutionDpi?:300).toDouble())}.getOrNull()
+    fun beginAdvancedMeasurement():Boolean{
+        cancel();clearSelection();advancedSelectionActive=false;advancedMeasurementActive=true;advancedMeasurement=null;measuredGuidePoints=emptyList();toolId="select.lasso";return true
+    }
+    fun clearAdvancedMeasurement(){advancedMeasurementActive=false;advancedMeasurement=null;measuredGuidePoints=emptyList();cancel()}
+    private var objectSnapAnchors:List<GeometryPoint> = emptyList()
+    private var perspectiveAnchor:GeometryPoint?=null
+    private fun prepareObjectSnap(){
+        if(document.advancedGuideState?.snapObjects!=true){objectSnapAnchors=emptyList();return}
+        val w=document.width.toDouble();val h=document.height.toDouble()
+        objectSnapAnchors=document.activeFrame.layers.filter{AdvancedLayerTree.visible(it,document.activeFrame)}.flatMap{it.objects}.filter{it.objectVisible!=false&&it.kind !in setOf("erase","blend")&&it.shape !in setOf("canvas","region-cut")}.takeLast(192).flatMap{o->
+            val rect=if(o.vectorRegion!=null)runCatching{AdvancedVector.bounds(AdvancedVector.physical(o.vectorRegion,document.width,document.height))}.getOrNull()else{val pts=geometry(o).first;if(pts.isEmpty())null else{val x=pts.minOf{it.x}*w;val y=pts.minOf{it.y}*h;GeometryRect(x,y,pts.maxOf{it.x}*w-x,pts.maxOf{it.y}*h-y)}}
+            rect?.let{listOf(GeometryPoint(it.x,it.y),GeometryPoint(it.x+it.width,it.y),GeometryPoint(it.x+it.width,it.y+it.height),GeometryPoint(it.x,it.y+it.height),it.center)}.orEmpty()
+        }
+    }
+    private fun advancedSnap(point:DrawingPoint,state:AdvancedGuideState):GeometryPoint{
+        val w=document.width.toDouble();val h=document.height.toDouble();val p=GeometryPoint(point.x*w,point.y*h);val tolerance=max(4.0,min(w,h)*.012)
+        if(state.dynamicPerspective==true&&state.mode=="perspective"&&state.perspectiveKind!="curved"&&gesture.isNotEmpty()){
+            val start=GeometryPoint(gesture.first().x*w,gesture.first().y*h)
+            fun project(v:GeometryPoint):GeometryPoint{val dx=start.x-v.x;val dy=start.y-v.y;val denom=dx*dx+dy*dy;if(denom<1e-9)return p;val t=((p.x-v.x)*dx+(p.y-v.y)*dy)/denom;return GeometryPoint(v.x+t*dx,v.y+t*dy)}
+            if(hypot(p.x-start.x,p.y-start.y)>2&&perspectiveAnchor==null){perspectiveAnchor=state.vanishingPoints.map{GeometryPoint(it.x*w,it.y*h)}.filter{hypot(it.x-start.x,it.y-start.y)>1e-6}.minByOrNull{val q=project(it);hypot(q.x-p.x,q.y-p.y)}}
+            perspectiveAnchor?.let{return project(it)}
+        }
+        val guide=if(state.dynamicPerspective==true&&state.mode=="perspective")state.copy(guideSnap=true)else state
+        val q=runCatching{guide.snap(p,document.width,document.height,tolerance)}.getOrDefault(p)
+        if(state.snapObjects==true){val anchor=objectSnapAnchors.minByOrNull{hypot(it.x-p.x,it.y-p.y)};if(anchor!=null){val distance=hypot(anchor.x-p.x,anchor.y-p.y);if(distance<=tolerance&&(q==p||distance<hypot(q.x-p.x,q.y-p.y)))return anchor}}
+        return q
+    }
+    private var mirrorIds:List<String> = emptyList()
+    private fun mirroredMarks(mark:DrawingObject):List<DrawingObject>{
+        val symmetry=document.advancedGuideState?.symmetry?:"none"
+        if(symmetry=="none"||mark.kind !in setOf("stroke","erase","blend","path","shape","stamp"))return listOf(mark)
+        val flips=ArrayList<Pair<Boolean,Boolean>>();if(symmetry=="horizontal"||symmetry=="both")flips.add(false to true);if(symmetry=="vertical"||symmetry=="both")flips.add(true to false);if(symmetry=="both")flips.add(true to true)
+        return listOf(mark)+flips.mapIndexedNotNull{i,(x,y)->
+            val pts=mark.points.map{it.copy(x=if(x)1-it.x else it.x,y=if(y)1-it.y else it.y)}
+            if(pts==mark.points)return@mapIndexedNotNull null
+            val brush=mark.advancedBrush?.let{it.copy(flipX=it.flipX!=x,flipY=it.flipY!=y)}
+            mark.copy(id=mirrorIds.getOrNull(i)?:drawingId(),points=pts,advancedBrush=brush)
+        }
+    }
+    fun joinAdvancedVectors(ids:List<String>):Boolean{
+        if(ids.size!=2||ids.distinct().size!=2)return false;val a=advancedVectorRegion(ids[0])?:return false;val b=advancedVectorRegion(ids[1])?:return false
+        if(a.contours.size!=1||b.contours.size!=1||a.contours[0].closed||b.contours[0].closed){reportError("Select two open paths to join.");return false}
+        val old=document.activeLayer.objects;val template=old.last{it.id in ids};val style=template.advancedVectorStyle?:AdvancedVectorStyle(strokeColor=template.color,strokeWidth=template.size)
+        val mark=runCatching{AdvancedVector.mark(AdvancedVector.normalized(GeometryRegion(listOf(DrawingGeometry.joinPaths(a.contours[0],b.contours[0]))),document.width,document.height),style.copy(shapeLabel="Joined path"))}.getOrElse{reportError(it.message?:"Paths cannot be joined.");return false}
+        val rest=old.filterNot{it.id in ids}.toMutableList();rest.add(old.indexOfFirst{it.id in ids}.coerceAtMost(rest.size),mark);if(!objects(rest))return false;clearSelection();selection=setOf(mark.id);return true
     }
     private fun layerEditable(layer:DrawingLayer=document.activeLayer)=
         !AdvancedLayerTree.locked(layer,document.activeFrame)&&AdvancedLayerTree.visible(layer,document.activeFrame)
@@ -550,7 +617,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val before=advancedSelectionSettings
         val next=before.copy(mode=mode?:before.mode,combine=combine?:before.combine,tolerance=tolerance?:before.tolerance,feather=feather?:before.feather)
         if(!next.isValid()){reportError("Invalid advanced selection settings.");return false}
-        cancel();if(next.mode!=before.mode)advancedPolygonVertices=emptyList();advancedSelectionSettings=next;advancedSelectionActive=true;toolId="select.lasso";return true
+        clearAdvancedMeasurement();if(next.mode!=before.mode)advancedPolygonVertices=emptyList();advancedSelectionSettings=next;advancedSelectionActive=true;toolId="select.lasso";return true
     }
     fun finishAdvancedSelectionGesture():List<DrawingPoint>{
         if(!advancedSelectionActive)return emptyList();val points=gesture.toList();cancel()
@@ -662,6 +729,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     /** The transient move is drawn without altering persistence or history.
      * On release the same clamped translation becomes one Undo operation. */
     val displayDocument:DrawingDocument get() {
+        preview?.let{mark->val copies=mirroredMarks(mark).drop(1);if(copies.isNotEmpty())return onLayer(document.activeLayer.copy(objects=document.activeLayer.objects+copies))}
         if(DrawingCatalog.find(toolId)?.kind!="transform" || gesture.size<2 || selection.isEmpty())return document
         val first=gesture.first();val last=gesture.last()
         return translatePreview(last.x-first.x,last.y-first.y) ?: document
@@ -685,7 +753,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         favorites=document.favorites,recent=document.recent,secondaryColor=document.secondaryColor,swatches=document.swatches,
         workspacePresets=document.workspacePresets,fingerDrawing=document.fingerDrawing,twoFingerUndo=document.twoFingerUndo,advancedBrushState=document.advancedBrushState,advancedColourState=document.advancedColourState)
     fun replaceDocument(value:DrawingDocument) {
-        require(value.isValid()); document=value; toolId=activeBrushTool(value.brush.toolId); advancedSelectionActive=false;past.clear();future.clear();advancedPast.clear();advancedFuture.clear();clearSelection();cancel()
+        require(value.isValid()); document=value; toolId=activeBrushTool(value.brush.toolId); advancedSelectionActive=false;clearAdvancedMeasurement();past.clear();future.clear();advancedPast.clear();advancedFuture.clear();clearSelection();cancel()
     }
     fun undo():Boolean {
         cancel(); if(past.isEmpty()) return false
@@ -698,7 +766,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     fun selectTool(id:String):Boolean {
         val tool=DrawingCatalog.find(id) ?: return false
         cancel()
-        if(tool.kind!="action"){toolId=id;advancedSelectionActive=false;advancedPolygonVertices=emptyList()}
+        if(tool.kind!="action"){toolId=id;advancedSelectionActive=false;advancedPolygonVertices=emptyList();clearAdvancedMeasurement()}
         val nextBrush=if(tool.kind in setOf("stroke","erase","blend","shape","path","stamp","fill","gradient"))
             brush.copy(toolId=id,advancedBrush=null) else brush
         preferences(document.copy(brush=nextBrush,recent=(listOf(id)+document.recent.filter { it!=id }).take(24)))
@@ -739,13 +807,14 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     fun setTitle(title:String)=commit(document.copy(title=title.trim().ifEmpty { "Untitled Drawing" }.take(240)))
     fun setBackground(color:String)=commit(document.copy(background=color))
     fun setCanvasSize(width:Int,height:Int):Boolean{
+        if(document.advancedGuideState?.let{runCatching{it.paths(width,height)}.isFailure}==true){reportError("Increase guide spacing before resizing this paper.");return false}
         if(max(width,height)>2048&&document.frames.any{f->f.layers.any{it.effect=="learned-denoise"}}){
             reportError("Remove Learned Denoise from all layers before enlarging beyond 2048 pixels.");return false
         }
         return commit(document.copy(width=width,height=height))
     }
     fun setPaperTexture(enabled:Boolean)=commit(document.copy(paperTexture=enabled))
-    fun setGuide(guide:DrawingGuide)=commit(document.copy(guide=guide))
+    fun setGuide(guide:DrawingGuide)=commit(document.copy(guide=guide,advancedGuideState=null))
     fun setOnionSkin(enabled:Boolean)=commit(document.copy(onionSkin=enabled))
     private fun onFrame(frame:DrawingFrame,newLayerId:String=document.activeLayerId)=document.copy(
         frames=document.frames.map { if(it.id==frame.id)frame else it },activeLayerId=newLayerId)
@@ -759,7 +828,11 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
             reportError("Turn off Alpha Lock before erasing or cutting pixels.");return false
         }
         val next=if(layer.alphaLock==true)values.map{if(it.id !in existing)it.copy(alphaLocked=true)else it}else values
-        return commit(onLayer(layer.copy(objects=next)))
+        val paths=next.filter{it.kind=="path"}.associateBy{it.id}
+        val linked=next.map{o->val id=o.advancedTextPathObjectId?:return@map o;val source=paths[id]?:return@map o.copy(advancedTextPathObjectId=null)
+            val region=source.vectorRegion?:if(source.points.size>=2&&source.toolId!="path.curve")GeometryRegion(listOf(GeometryPath(source.points.map{GeometryNode(GeometryPoint(it.x,it.y))},source.shape=="svg-fill")))else null
+            if(region!=null)o.copy(advancedTextPath=GeometryRegion(listOf(region.contours.first())))else o}
+        return commit(onLayer(layer.copy(objects=linked)))
     }
     fun addAdvancedLayer(name:String="Layer",folderId:String?=null):Boolean{
         val frame=document.activeFrame;val folders=frame.layerFolders.orEmpty()
@@ -835,7 +908,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         fs.add(index,fs.removeAt(old));return commit(document.copy(frames=fs))
     }
     fun clearSelection(){selection=emptySet();selectionOutline=emptyList();rasterSelection=null;advancedPolygonVertices=emptyList()}
-    fun selectAll(){clearSelection();selection=document.activeLayer.objects.filter { it.kind!="erase" && it.shape !in setOf("canvas","region-cut") }.map{it.id}.toSet()}
+    fun selectAll(){clearSelection();selection=document.activeLayer.objects.filter { it.objectVisible!=false&&it.kind!="erase" && it.shape !in setOf("canvas","region-cut") }.map{it.id}.toSet()}
     fun deleteSelection():Boolean{
         if(rasterSelection!=null){reportError("Use the raster selection mask operation");return false}
         if(selection.isEmpty()){lastError="Select objects first";return false}
@@ -872,7 +945,10 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     }
     private fun normalized(p:DrawingPoint):DrawingPoint? {
         if(!p.x.isFinite() || !p.y.isFinite() || !p.pressure.isFinite() || !p.tilt.isFinite())return null
-        val (x,y)=if(document.guide.snap && DrawingCatalog.find(toolId)?.kind in setOf("stroke","shape","path","stamp","gradient","erase","blend"))
+        val guide=document.advancedGuideState
+        val useAdvanced=guide!=null&&!advancedMeasurementActive&&DrawingCatalog.find(toolId)?.kind in setOf("stroke","shape","path","stamp","gradient","erase","blend")
+        val snapped=if(useAdvanced)runCatching{advancedSnap(p,guide!!)}.getOrNull()else null
+        val (x,y)=if(snapped!=null)snapped.x/document.width to snapped.y/document.height else if(guide==null&&document.guide.snap && DrawingCatalog.find(toolId)?.kind in setOf("stroke","shape","path","stamp","gradient","erase","blend"))
             snapPoint(p.x,p.y) else p.x to p.y
         val active=gestureBrush?:brush
         val time=if(active.advancedBrush!=null)p.elapsedMs?.takeIf{validNumber(it,0.0,3600000.0)}else null
@@ -882,7 +958,8 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     fun begin(point:DrawingPoint,sampledColor:String?=null):Boolean {
         cancel();lastError=null
         val kind=DrawingCatalog.find(toolId)?.kind ?: return false
-        if(advancedSelectionActive){val p=normalized(point)?:return false;gesture.add(p);return true}
+        if(advancedMeasurementActive||advancedSelectionActive){val p=normalized(point)?:return false;gesture.add(p);return true}
+        prepareObjectSnap();if(document.advancedGuideState?.symmetry?.let{it!="none"}==true)mirrorIds=List(3){drawingId()}
         if(kind=="stroke"&&brush.advancedBrush!=null)gestureBrush=brush
         val p=normalized(point) ?: return false
         if(kind !in setOf("pick","select") && !layerEditable()){lastError=layerEditError();return false}
@@ -928,9 +1005,10 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
             secondaryColor=document.secondaryColor,advancedBrush=if(kind=="stroke")active.advancedBrush else null,alphaLocked=document.activeLayer.alphaLock?.takeIf{it})
     }
     fun end():Boolean {
+        if(advancedMeasurementActive){val first=gesture.firstOrNull()?:return false;val last=gesture.last();measuredGuidePoints=listOf(first,last);advancedMeasurement=measureAdvancedGuide(GeometryPoint(first.x*document.width,first.y*document.height),GeometryPoint(last.x*document.width,last.y*document.height));cancel();return advancedMeasurement!=null}
         if(advancedSelectionActive){reportError("The advanced selection needs the rendered canvas.");cancel();return false}
         if(gesture.isEmpty()){preview=null;return false}
-        val p=gesture.toList();val obj=preview?.copy(points=preview!!.points.toList());val kind=DrawingCatalog.find(toolId)?.kind
+        val p=gesture.toList();val obj=preview?.copy(points=preview!!.points.toList());val marks=obj?.let(::mirroredMarks).orEmpty();val kind=DrawingCatalog.find(toolId)?.kind
         cancel()
         if(kind=="select") {
             val start=p.first();val finish=p.last()
@@ -945,9 +1023,9 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
             return commit(proposed)
         }
         if(obj==null)return false
-        return objects(document.activeLayer.objects+obj)
+        return objects(document.activeLayer.objects+marks)
     }
-    fun cancel(){gesture=ArrayList();preview=null;blendSample=null;gestureBrush=null}
+    fun cancel(){gesture=ArrayList();preview=null;blendSample=null;gestureBrush=null;mirrorIds=emptyList();objectSnapAnchors=emptyList();perspectiveAnchor=null}
     private fun transformedPoint(p:DrawingPoint,cx:Double,cy:Double,o:DrawingObject):DrawingPoint {
         val w=document.width.toDouble();val h=document.height.toDouble()
         val dx=(p.x-cx)*w;val dy=(p.y-cy)*h
@@ -958,6 +1036,8 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     /** Actual selectable contour: closed vector geometry, raster/text bounds,
      * or the real open path. Include transforms in rendering paper pixels. */
     private fun geometry(o:DrawingObject):Pair<List<DrawingPoint>,Boolean> {
+        o.advancedAffine?.let{affine->val raw=geometry(o.copy(advancedAffine=null));return raw.first.map(affine::map) to raw.second}
+        o.vectorRegion?.let{region->val paths=runCatching{AdvancedVector.contours(region,document.width,document.height)}.getOrNull()?:return o.points to false;return paths.flatMap{it.first} to (paths.size==1&&paths.first().second)}
         if(o.shape=="canvas")return listOf(DrawingPoint(0.0,0.0),DrawingPoint(1.0,0.0),DrawingPoint(1.0,1.0),DrawingPoint(0.0,1.0)) to true
         if(o.kind in setOf("shape","fill","image","text") && o.points.isNotEmpty()) {
             val a=o.points.first();val b=o.points.last()
@@ -988,7 +1068,13 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         return doubleArrayOf(pts.minOf{it.x}-px,pts.minOf{it.y}-py,pts.maxOf{it.x}+px,pts.maxOf{it.y}+py)
     }
     private fun intersects(o:DrawingObject,region:List<DrawingPoint>):Boolean {
-        if(region.size<3)return false
+        if(region.size<3||o.objectVisible==false)return false
+        o.vectorRegion?.let{vector->
+            val paths=runCatching{AdvancedVector.contours(vector,document.width,document.height)}.getOrNull()?:return false
+            val boundary=(region+region.first()).zipWithNext()
+            if(region.any{hit(it,o)})return true
+            return paths.any{(pts,closed)->pts.any{insidePolygon(it,region)}||(if(closed)pts+pts.first()else pts).zipWithNext().any{(a,b)->boundary.any{(c,d)->segmentsCross(a,b,c,d)}}}
+        }
         val (geom,closed)=geometry(o);if(geom.isEmpty())return false
         if(geom.any{insidePolygon(it,region)})return true
         if(region.any{hit(it,o)})return true
@@ -1016,6 +1102,9 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         return inside
     }
     private fun hit(p:DrawingPoint,o:DrawingObject):Boolean {
+        if(o.objectVisible==false)return false
+        o.advancedAffine?.let{return hit(it.inverse().map(p),o.copy(advancedAffine=null))}
+        if(o.vectorRegion!=null&&o.advancedVectorStyle!=null)return AdvancedVector.hit(o.vectorRegion,o.advancedVectorStyle,p,document.width,document.height)
         val b=bounds(o)
         if(o.kind=="path"&&o.shape=="svg-fill")return insidePolygon(p,o.points)
         if(o.kind in setOf("fill","shape") && o.points.size==2 && o.shape in setOf("rectangle","ellipse","triangle","polygon")){
@@ -1087,12 +1176,133 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     private fun translatePreview(dx:Double,dy:Double):DrawingDocument?{
         if(!dx.isFinite()||!dy.isFinite()||!layerEditable())return null
         val selected=document.activeLayer.objects.filter{it.id in selection};if(selected.isEmpty())return null
+        if(selected.any{it.vectorRegion!=null||it.advancedAffine!=null}){
+            val move=GeometryPoint(dx*document.width,dy*document.height)
+            val changed=runCatching{document.activeLayer.objects.map{if(it.id in selection)advancedTransform(it,move,1.0,1.0,0.0,0.0,0.0,GeometryPoint(0.0,0.0))else it}}.getOrNull()?:return null
+            return onLayer(document.activeLayer.copy(objects=changed))
+        }
         val all=selected.flatMap{it.points}
         val x=dx.coerceIn(-all.minOf{it.x},1-all.maxOf{it.x})
         val y=dy.coerceIn(-all.minOf{it.y},1-all.maxOf{it.y})
         val values=document.activeLayer.objects.map{o->if(o.id in selection)o.copy(points=o.points.map{p->
             p.copy(x=(p.x+x).coerceIn(0.0,1.0),y=(p.y+y).coerceIn(0.0,1.0))})else o}
         return onLayer(document.activeLayer.copy(objects=values))
+    }
+    /** Actual object selection, independent of the current UI inspector. */
+    fun selectAdvancedObject(objectId:String,additive:Boolean=false):Boolean{
+        val target=document.activeLayer.objects.find{it.id==objectId&&it.objectVisible!=false&&it.kind !in setOf("erase","blend")&&it.shape !in setOf("canvas","region-cut")}?:return false
+        val before=selection;clearSelection();selection=if(additive)before+target.id else setOf(target.id);cancel();return true
+    }
+    fun setAdvancedObjectVisibility(objectId:String,visible:Boolean):Boolean{
+        if(document.activeLayer.objects.none{it.id==objectId})return false
+        val result=objects(document.activeLayer.objects.map{if(it.id==objectId)it.copy(objectVisible=if(visible)null else false)else it})
+        if(result&&!visible)selection=selection-objectId;return result
+    }
+    fun selectAdvancedVector(objectId:String,additive:Boolean=false):Boolean=advancedVectorRegion(objectId)!=null&&selectAdvancedObject(objectId,additive)
+    fun advancedVectorRegion(objectId:String):GeometryRegion?{
+        val o=document.activeLayer.objects.find{it.id==objectId&&it.kind=="path"}?:return null
+        return runCatching{
+            val normalized=o.vectorRegion?:run{
+                require(o.points.size>=2&&o.toolId!="path.curve"){"Convert this legacy curved path using editable vector tools first."}
+                GeometryRegion(listOf(GeometryPath(o.points.map{GeometryNode(GeometryPoint(it.x,it.y))},o.shape=="svg-fill")))
+            }
+            AdvancedVector.physical(normalized,document.width,document.height)
+        }.getOrNull()
+    }
+    fun commitAdvancedRasterWarp(result:AdvancedRasterWarpResult):Boolean{
+        val layer=document.activeLayer;val original=layer.objects.find{it.id==result.objectId}?:return false
+        if(original!=result.original||original.kind!="image"||original.shape=="region-cut"||!layerEditable()||layer.alphaLock==true){reportError("Artwork or selection changed; unlock the active layer and try again.");return false}
+        if(!validRasterMask(result.pngBase64)||result.pngBase64==original.imageBase64){reportError("Invalid or unchanged raster warp.");return false}
+        return objects(layer.objects.map{if(it.id==original.id)it.copy(imageBase64=result.pngBase64,liftOrigin=null)else it})
+    }
+    fun insertAdvancedVector(region:GeometryRegion,style:AdvancedVectorStyle):Boolean{
+        if(!region.isValid()||!style.isValid())return false
+        val value=runCatching{AdvancedVector.mark(AdvancedVector.normalized(region,document.width,document.height),style)}.getOrElse{reportError(it.message?:"Invalid vector path.");return false}
+        if(!objects(document.activeLayer.objects+value))return false
+        clearSelection();selection=setOf(value.id);return true
+    }
+    fun updateAdvancedVector(objectId:String,region:GeometryRegion,style:AdvancedVectorStyle?=null):Boolean{
+        val target=document.activeLayer.objects.find{it.id==objectId&&it.kind=="path"}?:return false
+        val chosen=style?:target.advancedVectorStyle?:AdvancedVectorStyle(fillColor=target.color.takeIf{target.shape=="svg-fill"},strokeColor=target.color.takeUnless{target.shape=="svg-fill"},strokeWidth=target.size,opacity=target.opacity)
+        if(!region.isValid()||!chosen.isValid())return false
+        val changed=runCatching{val normalized=AdvancedVector.normalized(region,document.width,document.height);AdvancedVector.change(target.copy(shape="advanced-vector",advancedAffine=null,rotation=0.0,scaleX=1.0,scaleY=1.0,skewX=0.0,skewY=0.0,opacity=1.0),normalized,chosen)}.getOrElse{reportError(it.message?:"Invalid vector path.");return false}
+        return objects(document.activeLayer.objects.map{if(it.id==objectId)changed else it})
+    }
+    fun combineAdvancedVectors(ids:List<String>,operation:String):Boolean{
+        if(ids.size!=2||ids.distinct().size!=2){reportError("Select exactly two closed vector paths.");return false}
+        val first=advancedVectorRegion(ids[0]);val second=advancedVectorRegion(ids[1]);if(first==null||second==null)return false
+        val old=document.activeLayer.objects;val template=old.lastOrNull{it.id in ids}?:return false
+        val style=template.advancedVectorStyle?:AdvancedVectorStyle(fillColor=template.color,strokeColor=null,shapeLabel="Combined path")
+        val marks=runCatching{DrawingGeometry.combine(first,second,operation).map{AdvancedVector.mark(AdvancedVector.normalized(it,document.width,document.height),style.copy(shapeLabel="Combined path"))}}.getOrElse{reportError(it.message?:"Cannot combine these paths.");return false}
+        val position=old.indexOfFirst{it.id in ids};val remaining=old.filterNot{it.id in ids}.toMutableList();remaining.addAll(position.coerceIn(0,remaining.size),marks)
+        if(!objects(remaining))return false;clearSelection();selection=marks.map{it.id}.toSet();return true
+    }
+    fun offsetAdvancedVector(objectId:String,distance:Double):Boolean{
+        val region=advancedVectorRegion(objectId)?:return false
+        if(region.contours.size!=1){reportError("Offset one simple contour at a time.");return false}
+        val result=runCatching{GeometryRegion(listOf(DrawingGeometry.offset(region.contours.single(),distance)))}.getOrElse{reportError(it.message?:"Offset exceeds path bounds.");return false}
+        return updateAdvancedVector(objectId,result)
+    }
+    fun advancedObjectBounds(objectId:String):GeometryRect?{
+        val o=document.activeLayer.objects.find{it.id==objectId}?:return null
+        val region=o.vectorRegion
+        if(region!=null)return runCatching{AdvancedVector.bounds(AdvancedVector.physical(region,document.width,document.height))}.getOrNull()
+        val pts=geometry(o).first;if(pts.isEmpty())return null
+        val x=pts.minOf{it.x}*document.width;val y=pts.minOf{it.y}*document.height
+        return GeometryRect(x,y,pts.maxOf{it.x}*document.width-x,pts.maxOf{it.y}*document.height-y)
+    }
+    val advancedSelectionBounds:GeometryRect? get(){
+        val rects=selection.mapNotNull(::advancedObjectBounds);if(rects.isEmpty())return null
+        val x=rects.minOf{it.x};val y=rects.minOf{it.y};return GeometryRect(x,y,rects.maxOf{it.x+it.width}-x,rects.maxOf{it.y+it.height}-y)
+    }
+    private fun advancedTransform(o:DrawingObject,translation:GeometryPoint,scaleX:Double,scaleY:Double,rotation:Double,skewX:Double,skewY:Double,pivot:GeometryPoint):DrawingObject{
+        if(o.kind in setOf("erase","blend")||o.shape in setOf("canvas","region-cut"))error("Select editable artwork or lift actual pixels before transforming a raster operation.")
+        if(o.vectorRegion!=null){
+            val physical=AdvancedVector.physical(o.vectorRegion,document.width,document.height)
+            val changed=GeometryRegion(physical.contours.map{DrawingGeometry.transform(it,translation,scaleX,scaleY,rotation,pivot,skewX,skewY)})
+            return AdvancedVector.change(o,AdvancedVector.normalized(changed,document.width,document.height))
+        }
+        val next=AdvancedAffine.physical(document.width,document.height,translation,scaleX,scaleY,rotation,skewX,skewY,pivot).after(o.advancedAffine?:AdvancedAffine())
+        require(next.isValid()&&o.points.map(next::map).all{it.x in -2.0..3.0&&it.y in -2.0..3.0}){"Transform exceeds editable paper bounds."}
+        return o.copy(advancedAffine=next,liftOrigin=null)
+    }
+    fun transformAdvancedSelection(translation:GeometryPoint=GeometryPoint(0.0,0.0),scaleX:Double=1.0,scaleY:Double=1.0,rotation:Double=0.0,skewX:Double=0.0,skewY:Double=0.0,pivot:GeometryPoint?=null):Boolean{
+        val bounds=advancedSelectionBounds?:run{reportError("Select artwork first.");return false};val origin=pivot?:bounds.center
+        if(!translation.valid()||!origin.valid()||listOf(scaleX,scaleY,rotation,skewX,skewY).any{!it.isFinite()}||abs(scaleX)<.01||abs(scaleY)<.01||abs(scaleX)>16||abs(scaleY)>16||abs(skewX)>4||abs(skewY)>4||abs(1-skewX*skewY)<1e-6)return false
+        val values=runCatching{document.activeLayer.objects.map{if(it.id in selection)advancedTransform(it,translation,scaleX,scaleY,rotation,skewX,skewY,origin)else it}}.getOrElse{reportError(it.message?:"Cannot transform selection.");return false}
+        return objects(values)
+    }
+    private fun arrangeAdvanced(mode:String,distribute:Boolean,equalGaps:Boolean=true):Boolean{
+        val selected=document.activeLayer.objects.filter{it.id in selection};if(selected.size<2){reportError("Select at least two objects.");return false}
+        val rects=selected.map{advancedObjectBounds(it.id)?:return false}
+        val offsets=runCatching{if(distribute)DrawingGeometry.distribute(rects,mode,equalGaps)else DrawingGeometry.align(rects,mode)}.getOrElse{reportError(it.message?:"Cannot arrange objects.");return false}
+        val moves=selected.mapIndexed{i,o->o.id to offsets[i]}.toMap()
+        val values=runCatching{document.activeLayer.objects.map{o->moves[o.id]?.let{advancedTransform(o,it,1.0,1.0,0.0,0.0,0.0,GeometryPoint(0.0,0.0))}?:o}}.getOrElse{reportError(it.message?:"Cannot arrange objects.");return false}
+        return objects(values)
+    }
+    fun alignAdvancedSelection(mode:String)=arrangeAdvanced(mode,false)
+    fun distributeAdvancedSelection(axis:String,equalGaps:Boolean=true)=arrangeAdvanced(axis,true,equalGaps)
+    fun insertAdvancedText(text:String,at:GeometryPoint,style:AdvancedTextStyle):Boolean{
+        if(!style.isValid()||text.isBlank()||text.length>2000||!at.valid()||at.x !in 0.0..document.width.toDouble()||at.y !in 0.0..document.height.toDouble()){reportError("Choose valid text, font settings and paper position.");return false}
+        val mark=DrawingObject(kind="text",toolId="text.insert",points=listOf(DrawingPoint(at.x/document.width,at.y/document.height)),color=style.fillColor,size=style.fontSize,text=text,advancedText=style)
+        if(!objects(document.activeLayer.objects+mark))return false;clearSelection();selection=setOf(mark.id);return true
+    }
+    fun updateAdvancedText(objectId:String,text:String,at:GeometryPoint,style:AdvancedTextStyle):Boolean{
+        val o=document.activeLayer.objects.find{it.id==objectId&&it.kind=="text"}?:return false
+        if(!style.isValid()||text.isBlank()||text.length>2000||!at.valid()||at.x !in 0.0..document.width.toDouble()||at.y !in 0.0..document.height.toDouble())return false
+        val point=DrawingPoint(at.x/document.width,at.y/document.height);val old=o.points.first()
+        val path=o.advancedTextPath?.let{r->runCatching{GeometryRegion(r.contours.map{DrawingGeometry.transform(it,translation=GeometryPoint(point.x-old.x,point.y-old.y))})}.getOrNull()?:return false}
+        val updated=o.copy(points=listOf(point),text=text,size=style.fontSize,color=style.fillColor,advancedText=style,advancedTextPath=path,opacity=1.0)
+        return objects(document.activeLayer.objects.map{if(it.id==objectId)updated else it})
+    }
+    fun setAdvancedTextPath(objectId:String,pathObjectId:String?):Boolean{
+        val text=document.activeLayer.objects.find{it.id==objectId&&it.advancedText!=null}?:return false
+        val path=if(pathObjectId==null)null else{val region=advancedVectorRegion(pathObjectId)?:return false;runCatching{AdvancedVector.normalized(GeometryRegion(listOf(region.contours.first())),document.width,document.height)}.getOrNull()?:return false}
+        return objects(document.activeLayer.objects.map{if(it.id==text.id)it.copy(advancedTextPath=path,advancedTextPathObjectId=pathObjectId)else it})
+    }
+    fun insertAdvancedImage(base64:String,name:String,sourceKind:String,topLeft:DrawingPoint=DrawingPoint(.15,.2),bottomRight:DrawingPoint=DrawingPoint(.85,.8)):Boolean{
+        val mark=DrawingObject(kind="image",toolId="import.image",points=listOf(topLeft,bottomRight),imageBase64=base64,advancedAssetName=name.trim().take(180),advancedAssetKind=sourceKind)
+        if(!mark.isValid())return false;if(!objects(document.activeLayer.objects+mark))return false;clearSelection();selection=setOf(mark.id);return true
     }
     fun insertText(text:String,at:DrawingPoint=DrawingPoint(.28,.4),fontStyle:String="serif",fontSize:Double?=null,color:String?=null):Boolean {
         val p=normalized(at) ?:return false
@@ -1121,6 +1331,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val selected=document.activeLayer.objects.filter{it.id in selection}
         if(selected.isEmpty()){lastError="Select objects first";return false}
         if(!validNumber(scale,.1,8.0) || !validNumber(rotation,-360.0,360.0) || !dx.isFinite() || !dy.isFinite())return false
+        if(selected.any{it.vectorRegion!=null||it.advancedAffine!=null})return transformAdvancedSelection(GeometryPoint(dx*document.width,dy*document.height),scale*(if(flipX)-1 else 1),scale*(if(flipY)-1 else 1),rotation)
         if(scale==1.0&&rotation==0.0&&!flipX&&!flipY){
             val proposed=translatePreview(dx,dy) ?:return false
             return commit(proposed)
@@ -1177,12 +1388,16 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     fun moveAnchor(objectId:String,index:Int,to:DrawingPoint):Boolean {
         if(!to.isValid())return false
         val target=document.activeLayer.objects.find{it.id==objectId && it.kind=="path"} ?: return false
+        if(target.vectorRegion!=null){val region=advancedVectorRegion(objectId)?:return false;val contour=region.contours.first();if(index !in contour.nodes.indices)return false
+            val moved=runCatching{DrawingGeometry.moveNode(contour,index,GeometryPoint(to.x*document.width,to.y*document.height))}.getOrNull()?:return false
+            return updateAdvancedVector(objectId,GeometryRegion(listOf(moved)+region.contours.drop(1)))}
         if(index !in target.points.indices)return false
         val pts=target.points.toMutableList();pts[index]=to
         return objects(document.activeLayer.objects.map{if(it.id==objectId)it.copy(points=pts) else it})
     }
     fun warpSelection(horizontal:Double=.2,vertical:Double=0.0):Boolean {
         if(!validNumber(horizontal,-.6,.6)||!validNumber(vertical,-.6,.6)||selection.isEmpty())return false
+        if(document.activeLayer.objects.any{it.id in selection&&(it.vectorRegion!=null||it.advancedAffine!=null)})return transformAdvancedSelection(skewX=horizontal,skewY=vertical)
         val selected=document.activeLayer.objects.filter{it.id in selection}.flatMap{it.points};if(selected.isEmpty())return false
         val cx=selected.map{it.x}.average();val cy=selected.map{it.y}.average()
         return objects(document.activeLayer.objects.map{o->
@@ -1247,11 +1462,11 @@ object DrawingDocumentCodec {
     private fun drawing(o:DrawingObject)=obj("id" to o.id,"kind" to o.kind,"toolId" to o.toolId,"points" to arr(o.points.map(::point)),
         "color" to o.color,"size" to o.size,"opacity" to o.opacity,"smoothing" to o.smoothing,"shape" to o.shape,"text" to o.text,
         "fontStyle" to o.fontStyle,"imageBase64" to o.imageBase64,"rotation" to o.rotation,"scaleX" to o.scaleX,"scaleY" to o.scaleY,
-        "secondaryColor" to o.secondaryColor,"effect" to o.effect,"skewX" to o.skewX,"skewY" to o.skewY).apply{o.advancedBrush?.let{put("advancedBrush",AdvancedBrushCodec.settings(it))};o.alphaLocked?.let{put("alphaLocked",it)};o.liftOrigin?.let{put("liftOrigin",arr(it.map(::point)))}}
+        "secondaryColor" to o.secondaryColor,"effect" to o.effect,"skewX" to o.skewX,"skewY" to o.skewY).apply{o.advancedBrush?.let{put("advancedBrush",AdvancedBrushCodec.settings(it))};o.alphaLocked?.let{put("alphaLocked",it)};o.liftOrigin?.let{put("liftOrigin",arr(it.map(::point)))};o.vectorRegion?.let{put("vectorRegion",DrawingGeometryCodec.region(it))};o.advancedVectorStyle?.let{put("advancedVectorStyle",AdvancedVectorCodec.encode(it))};o.objectVisible?.let{put("objectVisible",it)};o.advancedAffine?.let{put("advancedAffine",AdvancedAffine.encode(it))};o.advancedText?.let{put("advancedText",AdvancedTextCodec.encode(it))};o.advancedTextPath?.let{put("advancedTextPath",DrawingGeometryCodec.region(it))};o.advancedAssetName?.let{put("advancedAssetName",it)};o.advancedAssetKind?.let{put("advancedAssetKind",it)};o.advancedTextPathObjectId?.let{put("advancedTextPathObjectId",it)}}
     private fun drawing(o:JSONObject)=DrawingObject(o.getString("id"),o.getString("kind"),o.getString("toolId"),parse(o.getJSONArray("points"),20000,::point),
         o.getString("color"),o.getDouble("size"),o.getDouble("opacity"),o.getDouble("smoothing"),o.getString("shape"),o.getString("text"),
         o.getString("fontStyle"),if(o.isNull("imageBase64"))null else o.getString("imageBase64"),o.getDouble("rotation"),o.getDouble("scaleX"),
-        o.getDouble("scaleY"),o.getString("secondaryColor"),o.getString("effect"),o.optDouble("skewX",0.0),o.optDouble("skewY",0.0),if(o.isNull("advancedBrush"))null else AdvancedBrushCodec.settings(o.getJSONObject("advancedBrush")),if(o.isNull("alphaLocked"))null else o.getBoolean("alphaLocked"),if(o.isNull("liftOrigin"))null else parse(o.getJSONArray("liftOrigin"),2,::point))
+        o.getDouble("scaleY"),o.getString("secondaryColor"),o.getString("effect"),o.optDouble("skewX",0.0),o.optDouble("skewY",0.0),if(o.isNull("advancedBrush"))null else AdvancedBrushCodec.settings(o.getJSONObject("advancedBrush")),if(o.isNull("alphaLocked"))null else o.getBoolean("alphaLocked"),if(o.isNull("liftOrigin"))null else parse(o.getJSONArray("liftOrigin"),2,::point),if(o.isNull("vectorRegion"))null else DrawingGeometryCodec.region(o.getJSONObject("vectorRegion")),if(o.isNull("advancedVectorStyle"))null else AdvancedVectorCodec.decode(o.getJSONObject("advancedVectorStyle")),if(o.isNull("objectVisible"))null else o.getBoolean("objectVisible"),if(o.isNull("advancedAffine"))null else AdvancedAffine.decode(o.getJSONObject("advancedAffine")),if(o.isNull("advancedText"))null else AdvancedTextCodec.decode(o.getJSONObject("advancedText")),if(o.isNull("advancedTextPath"))null else DrawingGeometryCodec.region(o.getJSONObject("advancedTextPath")),if(o.isNull("advancedAssetName"))null else o.getString("advancedAssetName"),if(o.isNull("advancedAssetKind"))null else o.getString("advancedAssetKind"),if(o.isNull("advancedTextPathObjectId"))null else o.getString("advancedTextPathObjectId"))
     private fun layer(l:DrawingLayer)=obj("id" to l.id,"name" to l.name,"visible" to l.visible,"locked" to l.locked,
         "opacity" to l.opacity,"blendMode" to l.blendMode,"objects" to arr(l.objects.map(::drawing)),"group" to l.group,"mask" to arr(l.mask.map(::point)),"rasterMaskBase64" to l.rasterMaskBase64,"effect" to l.effect,"effectAmount" to l.effectAmount).apply{l.folderId?.let{put("folderId",it)};l.clippingMask?.let{put("clippingMask",it)};l.alphaLock?.let{put("alphaLock",it)}}
     private fun layer(o:JSONObject)=DrawingLayer(o.getString("id"),o.getString("name"),o.getBoolean("visible"),o.getBoolean("locked"),
@@ -1275,7 +1490,7 @@ object DrawingDocumentCodec {
             "recent" to arr(document.recent),"brush" to brush(document.brush),"secondaryColor" to document.secondaryColor,
             "resolutionDpi" to document.resolutionDpi,"swatches" to document.swatches?.let(::arr),
             "workspacePresets" to document.workspacePresets?.let{arr(it.map(::workspace))},
-            "fingerDrawing" to document.fingerDrawing,"twoFingerUndo" to document.twoFingerUndo,"transparentPaper" to document.transparentPaper).apply{document.advancedBrushState?.let{put("advancedBrushState",AdvancedBrushCodec.state(it))};document.advancedColourState?.let{put("advancedColourState",AdvancedColourCodec.encode(it))};document.advancedPaperSurface?.let{put("advancedPaperSurface",it)}}.toString()
+            "fingerDrawing" to document.fingerDrawing,"twoFingerUndo" to document.twoFingerUndo,"transparentPaper" to document.transparentPaper).apply{document.advancedBrushState?.let{put("advancedBrushState",AdvancedBrushCodec.state(it))};document.advancedColourState?.let{put("advancedColourState",AdvancedColourCodec.encode(it))};document.advancedPaperSurface?.let{put("advancedPaperSurface",it)};document.advancedGuideState?.let{put("advancedGuideState",AdvancedGuideCodec.encode(it))}}.toString()
         require(s.toByteArray(Charsets.UTF_8).size<=maximumBytes){"Drawing exceeds the editable document size limit"}
         return s
     }
@@ -1290,7 +1505,7 @@ object DrawingDocumentCodec {
             if(o.isNull("resolutionDpi"))null else o.getInt("resolutionDpi"),
             o.optJSONArray("swatches")?.let{strings(it,64)},o.optJSONArray("workspacePresets")?.let{parse(it,32,::workspace)},
             if(o.isNull("fingerDrawing"))null else o.getBoolean("fingerDrawing"),if(o.isNull("twoFingerUndo"))null else o.getBoolean("twoFingerUndo"),if(o.isNull("transparentPaper"))null else o.getBoolean("transparentPaper"),if(o.isNull("advancedBrushState"))null else AdvancedBrushCodec.state(o.getJSONObject("advancedBrushState")),
-            if(o.isNull("advancedColourState"))null else AdvancedColourCodec.decode(o.getJSONObject("advancedColourState")),if(o.isNull("advancedPaperSurface"))null else o.getString("advancedPaperSurface"))
+            if(o.isNull("advancedColourState"))null else AdvancedColourCodec.decode(o.getJSONObject("advancedColourState")),if(o.isNull("advancedPaperSurface"))null else o.getString("advancedPaperSurface"),if(o.isNull("advancedGuideState"))null else AdvancedGuideCodec.decode(o.getJSONObject("advancedGuideState")))
         require(document.isValid()){"Invalid drawing document"}
         return document
     }

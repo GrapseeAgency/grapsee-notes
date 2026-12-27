@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 struct AdvancedDrawingWorkspace: View {
     // Only reference pages with completed native components are exposed.
     // Later supplied pages are added in source milestones, never fake screens.
-    nonisolated static let availablePages:[AdvancedDrawingPage]=[.brushLibrary,.brushEditor,.colourStudio,.layers,.selection,.canvasPaper]
+    nonisolated static let availablePages:[AdvancedDrawingPage]=[.brushLibrary,.brushEditor,.colourStudio,.layers,.selection,.shapes,.vectorPaths,.transform,.guides,.canvasPaper,.typography]
     @Binding var engine: DrawingEngine
     let page: AdvancedDrawingPage
     let onPageChange: (AdvancedDrawingPage) -> Void
@@ -58,7 +58,7 @@ struct AdvancedDrawingWorkspace: View {
         case .colourStudio:
             AdvancedColourWorkspace(engine: $engine, metrics: metrics,
                                     onPageChange: onPageChange, onClose: onClose, onSave: onSave)
-        case .layers,.selection,.canvasPaper:
+        case .layers,.selection,.shapes,.vectorPaths,.transform,.guides,.canvasPaper,.typography:
             AdvancedCanvasWorkspace(engine:$engine,page:page,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onSave:onSave)
         default:
             VStack(spacing:14){

@@ -86,6 +86,7 @@ object DrawingRaster {
     // default dark canvas, never repaint a user's custom paper colour.
     @Volatile private var referencePaper:Bitmap?=null
     fun initialize(context:Context) {
+        AdvancedTextRaster.initialize(context)
         if(referencePaper!=null)return
         synchronized(this) {
             if(referencePaper!=null)return
@@ -450,7 +451,43 @@ object DrawingRaster {
         }
         fun clear(){values.clear();bytes=0;lastCompositeKey=null;lastComposite=null}
     }
+    internal fun advancedVectorPath(region:GeometryRegion,w:Int,h:Int,closedOnly:Boolean=false):Path=Path().apply{
+        fillType=Path.FillType.EVEN_ODD
+        for(contour in region.contours){if(closedOnly&&!contour.closed)continue
+            val nodes=contour.nodes;val first=nodes.first().point;moveTo((first.x*w).toFloat(),(first.y*h).toFloat())
+            val count=if(contour.closed)nodes.size else nodes.size-1
+            for(i in 0 until count){val a=nodes[i];val b=nodes[(i+1)%nodes.size];val end=b.point
+                if(a.outgoing==null&&b.incoming==null)lineTo((end.x*w).toFloat(),(end.y*h).toFloat())else{
+                    val c1=a.outgoing?:a.point;val c2=b.incoming?:end;cubicTo((c1.x*w).toFloat(),(c1.y*h).toFloat(),(c2.x*w).toFloat(),(c2.y*h).toFloat(),(end.x*w).toFloat(),(end.y*h).toFloat())
+                }
+            };if(contour.closed)close()
+        }
+    }
+    private fun advancedVectorMark(c:NativeCanvas,o:DrawingObject,w:Int,h:Int,sourceWidth:Int){
+        val region=o.vectorRegion?:return;val style=o.advancedVectorStyle?:return;val scale=w.toFloat()/sourceWidth
+        style.fillColor?.let{color->if(style.fillOpacity>0&&region.contours.any{it.closed}){
+            val p=brushPaint(o.copy(color=color,opacity=o.opacity*style.opacity*style.fillOpacity)).apply{this.style=Paint.Style.FILL}
+            c.drawPath(advancedVectorPath(region,w,h,true),p)
+        }}
+        style.strokeColor?.let{color->if(style.strokeOpacity>0&&style.strokeWidth>0){
+            val p=brushPaint(o.copy(color=color,opacity=o.opacity*style.opacity*style.strokeOpacity)).apply{
+                this.style=Paint.Style.STROKE;strokeWidth=(style.strokeWidth*scale).toFloat();strokeCap=when(style.lineCap){"butt"->Paint.Cap.BUTT;"square"->Paint.Cap.SQUARE;else->Paint.Cap.ROUND}
+                strokeJoin=when(style.lineJoin){"miter"->Paint.Join.MITER;"bevel"->Paint.Join.BEVEL;else->Paint.Join.ROUND}
+                if(style.dash.isNotEmpty())pathEffect=android.graphics.DashPathEffect(style.dash.map{(it*scale).toFloat().coerceAtLeast(.1f)}.toFloatArray(),0f)
+            };c.drawPath(advancedVectorPath(region,w,h),p)
+        }}
+    }
+    fun advancedTypeface(family:String,weight:Int,italic:Boolean):Typeface?=AdvancedTextRaster.typeface(family,weight,italic)
+    internal fun advancedTextColorFilter(effect:String)=filter(effect)
     internal fun drawObject(c:NativeCanvas,o:DrawingObject,w:Int,h:Int,sourceWidth:Int){
+        if(o.objectVisible==false)return
+        o.advancedAffine?.let{a->
+            val m=android.graphics.Matrix().apply{setValues(floatArrayOf(a.a.toFloat(),(a.c*w/h).toFloat(),(a.tx*w).toFloat(),(a.b*h/w).toFloat(),a.d.toFloat(),(a.ty*h).toFloat(),0f,0f,1f))}
+            c.save();try{c.concat(m);drawObject(c,o.copy(advancedAffine=null),w,h,sourceWidth)}finally{c.restore()};return
+        }
+        if(o.vectorRegion!=null){advancedVectorMark(c,o,w,h,sourceWidth);return}
+        if(o.advancedText!=null){AdvancedTextRaster.draw(c,o,w,h,sourceWidth);return}
+
         val s=w.toFloat()/sourceWidth
         when(o.kind){
             "stroke","path","erase","blend"->stroke(c,o,w,h,s)
@@ -521,6 +558,7 @@ object DrawingRaster {
         c.drawPath(path,Paint(Paint.ANTI_ALIAS_FLAG).apply{xfermode=PorterDuffXfermode(PorterDuff.Mode.CLEAR)})
     }
     private fun drawLayerMark(bitmap:Bitmap,canvas:NativeCanvas,mark:DrawingObject,sourceWidth:Int){
+        if(mark.objectVisible==false)return
         val locked=mark.alphaLocked==true
         if(locked&&(mark.kind=="erase"||mark.shape=="region-cut"))return
         if(mark.kind=="blend"&&mark.shape in setOf("pixel-smudge","pixel-blur","pixel-mix")){
@@ -851,6 +889,27 @@ private fun canvasPoint(x:Float,y:Float,rect:RectF,pressure:Float=1f,tilt:Float=
     return DrawingPoint(((x-rect.left)/rect.width()).toDouble().coerceIn(0.0,1.0),((y-rect.top)/rect.height()).toDouble().coerceIn(0.0,1.0),
         pressure.toDouble().coerceIn(0.0,1.0),tilt.toDouble().coerceIn(0.0,1.0),elapsedMs)
 }
+private fun drawAdvancedGuides(c:NativeCanvas,r:RectF,doc:DrawingDocument,state:AdvancedGuideState,paths:List<GeometryPath>){
+    if(state.opacity<=0||paths.isEmpty())return
+    val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=NativeColor.parseColor(state.color);alpha=(state.opacity*255).roundToInt().coerceIn(0,255);style=Paint.Style.STROKE;strokeWidth=1f}
+    fun x(p:GeometryPoint)=r.left+(p.x/doc.width*r.width()).toFloat()
+    fun y(p:GeometryPoint)=r.top+(p.y/doc.height*r.height()).toFloat()
+    c.save();c.clipRect(r)
+    try{for(guide in paths){val nodes=guide.nodes;val first=nodes.firstOrNull()?:continue;val path=Path();path.moveTo(x(first.point),y(first.point));val count=if(guide.closed)nodes.size else nodes.size-1
+        for(i in 0 until count){val a=nodes[i];val b=nodes[(i+1)%nodes.size];if(a.outgoing==null&&b.incoming==null)path.lineTo(x(b.point),y(b.point))else{val c1=a.outgoing?:a.point;val c2=b.incoming?:b.point;path.cubicTo(x(c1),y(c1),x(c2),y(c2),x(b.point),y(b.point))}}
+        if(guide.closed)path.close();c.drawPath(path,paint)
+    }}finally{c.restore()}
+}
+private fun drawGuideMeasurement(c:NativeCanvas,r:RectF,engine:DrawingEngine){
+    val points=engine.advancedMeasurementPoints;if(points.size<2)return;val a=points.first();val b=points.last()
+    val x=r.left+a.x.toFloat()*r.width();val y=r.top+a.y.toFloat()*r.height();val xx=r.left+b.x.toFloat()*r.width();val yy=r.top+b.y.toFloat()*r.height()
+    val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=NativeColor.rgb(244,221,144);strokeWidth=2f;style=Paint.Style.STROKE}
+    c.drawLine(x,y,xx,yy,paint);c.drawCircle(x,y,4f,paint);c.drawCircle(xx,yy,4f,paint)
+    val result=engine.measureAdvancedGuide(GeometryPoint(a.x*engine.document.width,a.y*engine.document.height),GeometryPoint(b.x*engine.document.width,b.y*engine.document.height))?:return
+    val label=String.format(java.util.Locale.US,"%.2f %s • %.1f°",result.length,engine.advancedGuideState.measurementUnit,result.angle)
+    paint.style=Paint.Style.FILL;paint.textSize=14f;val tx=((x+xx)/2).coerceIn(r.left+3,r.right-3);val ty=((y+yy)/2-9).coerceIn(r.top+16,r.bottom-3)
+    val w=paint.measureText(label);val bg=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=0xE9232924.toInt()};c.drawRoundRect(RectF(tx-5,ty-15,tx+w+5,ty+4),4f,4f,bg);c.drawText(label,tx,ty,paint)
+}
 private fun guides(c:NativeCanvas,r:RectF,guide:DrawingGuide){
     if(guide.kind=="none")return
     val p=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=NativeColor.argb(85,215,202,131);strokeWidth=1f}
@@ -882,7 +941,9 @@ private fun selectionOverlay(c:NativeCanvas,rect:RectF,doc:DrawingDocument,selec
     val selected=doc.activeLayer.objects.filter{it.id in selection};if(selected.isEmpty())return
     val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=NativeColor.rgb(239,220,132);style=Paint.Style.STROKE;strokeWidth=1.5f
         pathEffect=android.graphics.DashPathEffect(floatArrayOf(7f,5f),0f)}
-    val points=selected.flatMap{it.points};if(points.isEmpty())return
+    val points=selected.flatMap{o->
+        if(o.advancedAffine!=null){val x=o.points.minOf{it.x};val y=o.points.minOf{it.y};val xx=o.points.maxOf{it.x};val yy=o.points.maxOf{it.y};listOf(DrawingPoint(x,y),DrawingPoint(xx,y),DrawingPoint(xx,yy),DrawingPoint(x,yy)).map(o.advancedAffine::map)}else o.points
+    };if(points.isEmpty())return
     val pad=6f;val l=rect.left+points.minOf{it.x}.toFloat()*rect.width()-pad;val r=rect.left+points.maxOf{it.x}.toFloat()*rect.width()+pad
     val t=rect.top+points.minOf{it.y}.toFloat()*rect.height()-pad;val b=rect.top+points.maxOf{it.y}.toFloat()*rect.height()+pad
     c.drawRect(l,t,r,b,paint)
@@ -960,6 +1021,8 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
         }
     }
     @Suppress("UNUSED_VARIABLE") val refreshCommitted=modelRevision
+    val advancedGuide=actual.advancedGuideState
+    val advancedGuidePaths=remember(advancedGuide,actual.width,actual.height){advancedGuide?.let{runCatching{it.paths(actual.width,actual.height)}.getOrDefault(emptyList())}.orEmpty()}
     val rasterSelection=engine.rasterSelection
     val selectionTint=remember(rasterSelection){rasterSelection?.let{v->Bitmap.createBitmap(IntArray(v.pixels.size){if(v.pixels[it]!=0)(((v.pixels[it] ushr 24)*72/255) shl 24) or 0x00EEDC84 else 0},v.width,v.height,Bitmap.Config.ARGB_8888)}}
     val summary="Objects ${actual.activeFrame.layers.sumOf{it.objects.size}}; Layers ${actual.activeFrame.layers.size}; Visible layers ${actual.activeFrame.layers.count{it.visible}}; Frames ${actual.frames.size}; Selected objects ${engine.selection.size}; Raster selection ${if(rasterSelection==null)"none" else "active"}; Selected pixels ${rasterSelection?.pixels?.count{it!=0}?:0}"
@@ -1168,7 +1231,9 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                 }
                 c.drawBitmap(bitmap,null,vp.rect,Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
                 selectionTint?.let{c.drawBitmap(it,null,vp.rect,Paint())}
-                guides(c,vp.rect,doc.guide);selectionOverlay(c,vp.rect,doc,engine.selection);gestureOverlay(c,vp.rect,engine.selectionGesture,engine.toolId=="select.lasso"&&!engine.advancedSelectionActive||engine.advancedSelectionActive&&engine.advancedSelectionSettings.mode in setOf("freehand","polygon","quick"),ellipse=engine.advancedSelectionActive&&engine.advancedSelectionSettings.mode=="ellipse");c.restore()
+                if(advancedGuide!=null)drawAdvancedGuides(c,vp.rect,doc,advancedGuide,advancedGuidePaths)else guides(c,vp.rect,doc.guide)
+                selectionOverlay(c,vp.rect,doc,engine.selection);if(engine.advancedMeasurementActive||engine.advancedMeasurement!=null)drawGuideMeasurement(c,vp.rect,engine)
+                else gestureOverlay(c,vp.rect,engine.selectionGesture,engine.toolId=="select.lasso"&&!engine.advancedSelectionActive||engine.advancedSelectionActive&&engine.advancedSelectionSettings.mode in setOf("freehand","polygon","quick"),ellipse=engine.advancedSelectionActive&&engine.advancedSelectionSettings.mode=="ellipse");c.restore()
                 // Android hardware display lists can retain the bitmap beyond this call;
                 // permit GC, never recycle the buffer while referenced.
             }

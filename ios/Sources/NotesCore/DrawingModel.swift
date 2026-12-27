@@ -36,14 +36,14 @@ public struct DrawingObject: Codable, Equatable, Sendable, Identifiable {
     public var color:String;public var size:Double;public var opacity:Double;public var smoothing:Double
     public var shape:String;public var text:String;public var fontStyle:String;public var imageBase64:String?
     public var rotation:Double;public var scaleX:Double;public var scaleY:Double;public var secondaryColor:String;public var effect:String
-    public var skewX:Double;public var skewY:Double;public var advancedBrush:AdvancedBrushSettings?;public var alphaLocked:Bool?;public var liftOrigin:[DrawingPoint]?
+    public var skewX:Double;public var skewY:Double;public var advancedBrush:AdvancedBrushSettings?;public var alphaLocked:Bool?;public var liftOrigin:[DrawingPoint]?;public var vectorRegion:GeometryRegion?;public var advancedVectorStyle:AdvancedVectorStyle?;public var objectVisible:Bool?;public var advancedAffine:AdvancedAffine?;public var advancedText:AdvancedTextStyle?;public var advancedTextPath:GeometryRegion?;public var advancedAssetName:String?;public var advancedAssetKind:String?;public var advancedTextPathObjectId:String?
     public init(id:String=UUID().uuidString.lowercased(),kind:String="stroke",toolId:String="pencil.graphite",
       points:[DrawingPoint]=[],color:String="#D8D4B5",size:Double=12,opacity:Double=1,smoothing:Double=0.75,
       shape:String="",text:String="",fontStyle:String="serif",imageBase64:String?=nil,rotation:Double=0,
-      scaleX:Double=1,scaleY:Double=1,secondaryColor:String="#FFFFFF",effect:String="none",skewX:Double=0,skewY:Double=0,advancedBrush:AdvancedBrushSettings?=nil,alphaLocked:Bool?=nil,liftOrigin:[DrawingPoint]?=nil){
+      scaleX:Double=1,scaleY:Double=1,secondaryColor:String="#FFFFFF",effect:String="none",skewX:Double=0,skewY:Double=0,advancedBrush:AdvancedBrushSettings?=nil,alphaLocked:Bool?=nil,liftOrigin:[DrawingPoint]?=nil,vectorRegion:GeometryRegion?=nil,advancedVectorStyle:AdvancedVectorStyle?=nil,objectVisible:Bool?=nil,advancedAffine:AdvancedAffine?=nil,advancedText:AdvancedTextStyle?=nil,advancedTextPath:GeometryRegion?=nil,advancedAssetName:String?=nil,advancedAssetKind:String?=nil,advancedTextPathObjectId:String?=nil){
         self.id=id;self.kind=kind;self.toolId=toolId;self.points=points;self.color=color;self.size=size;self.opacity=opacity;self.smoothing=smoothing
         self.shape=shape;self.text=text;self.fontStyle=fontStyle;self.imageBase64=imageBase64;self.rotation=rotation
-        self.scaleX=scaleX;self.scaleY=scaleY;self.secondaryColor=secondaryColor;self.effect=effect;self.skewX=skewX;self.skewY=skewY;self.advancedBrush=advancedBrush;self.alphaLocked=alphaLocked;self.liftOrigin=liftOrigin
+        self.scaleX=scaleX;self.scaleY=scaleY;self.secondaryColor=secondaryColor;self.effect=effect;self.skewX=skewX;self.skewY=skewY;self.advancedBrush=advancedBrush;self.alphaLocked=alphaLocked;self.liftOrigin=liftOrigin;self.vectorRegion=vectorRegion;self.advancedVectorStyle=advancedVectorStyle;self.objectVisible=objectVisible;self.advancedAffine=advancedAffine;self.advancedText=advancedText;self.advancedTextPath=advancedTextPath;self.advancedAssetName=advancedAssetName;self.advancedAssetKind=advancedAssetKind;self.advancedTextPathObjectId=advancedTextPathObjectId
     }
     public var isValid:Bool {
         guard validDrawingID(id),["stroke","erase","blend","shape","path","text","image","stamp","fill","gradient"].contains(kind),
@@ -54,6 +54,13 @@ public struct DrawingObject: Codable, Equatable, Sendable, Identifiable {
           ["serif","sans","bold","italic","curve","mono"].contains(fontStyle),validNumber(skewX,-1,1),validNumber(skewY,-1,1),abs(1-skewX*skewY)>=0.02,["none","grayscale","sepia","brightness"].contains(effect),
           text.utf16.count<=10000 else{return false}
         if let advancedBrush,kind != "stroke" || !advancedBrush.isValid{return false}
+        if (vectorRegion==nil) != (advancedVectorStyle==nil) || advancedAffine?.isValid==false{return false}
+        if let vectorRegion,kind != "path" || shape != "advanced-vector" || !vectorRegion.isValid(normalized:true) || advancedVectorStyle?.isValid != true{return false}
+        if let advancedText,kind != "text" || !advancedText.isValid || text.utf16.count>2000{return false}
+        if let advancedTextPath,advancedText==nil || !advancedTextPath.isValid(normalized:true) || advancedTextPath.contours.count != 1{return false}
+        if let id=advancedTextPathObjectId,!validDrawingID(id) || advancedTextPath==nil{return false}
+        if let name=advancedAssetName,name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || name.utf16.count>180{return false}
+        if let source=advancedAssetKind,!["png","jpeg","webp","heic","svg","psd","pdf","camera","scan","clipboard","project","3d-render"].contains(source){return false}
         if let liftOrigin,kind != "image" || shape != "region-lift" || liftOrigin.count != 2 || !liftOrigin.allSatisfy({$0.isValid}){return false}
         if kind=="image"{
             guard points.count==2,points[0].x<points[1].x,points[0].y<points[1].y,let imageBase64,Self.validImage(imageBase64) else{return false}
@@ -145,20 +152,20 @@ public struct DrawingDocument: Codable, Equatable, Sendable, Identifiable {
     public var onionSkin:Bool;public var guide:DrawingGuide;public var paperTexture:Bool;public var presets:[DrawingBrushPreset]
     public var favorites:[String];public var recent:[String];public var brush:DrawingBrushPreset;public var secondaryColor:String
     public var resolutionDpi:Int?;public var swatches:[String]?;public var workspacePresets:[DrawingWorkspacePreset]?
-    public var fingerDrawing:Bool?;public var twoFingerUndo:Bool?;public var transparentPaper:Bool?;public var advancedBrushState:AdvancedBrushState?;public var advancedColourState:AdvancedColourState?;public var advancedPaperSurface:String?
+    public var fingerDrawing:Bool?;public var twoFingerUndo:Bool?;public var transparentPaper:Bool?;public var advancedBrushState:AdvancedBrushState?;public var advancedColourState:AdvancedColourState?;public var advancedPaperSurface:String?;public var advancedGuideState:AdvancedGuideState?
     public init(schemaVersion:Int=1,id:String=UUID().uuidString.lowercased(),title:String="Untitled Drawing",
       width:Int=1080,height:Int=1536,background:String="#181B19",frames:[DrawingFrame]=[DrawingFrame()],
       activeFrameId:String?=nil,activeLayerId:String?=nil,onionSkin:Bool=false,guide:DrawingGuide=DrawingGuide(),
       paperTexture:Bool=true,presets:[DrawingBrushPreset]=[],
       favorites:[String]=["pencil.sketch","paint.oil","texture.grain","stamp.flower"],recent:[String]=[],
       brush:DrawingBrushPreset=DrawingBrushPreset(),secondaryColor:String="#FFFFFF",resolutionDpi:Int?=nil,
-      swatches:[String]?=nil,workspacePresets:[DrawingWorkspacePreset]?=nil,fingerDrawing:Bool?=nil,twoFingerUndo:Bool?=nil,transparentPaper:Bool?=nil,advancedBrushState:AdvancedBrushState?=nil,advancedColourState:AdvancedColourState?=nil,advancedPaperSurface:String?=nil){
+      swatches:[String]?=nil,workspacePresets:[DrawingWorkspacePreset]?=nil,fingerDrawing:Bool?=nil,twoFingerUndo:Bool?=nil,transparentPaper:Bool?=nil,advancedBrushState:AdvancedBrushState?=nil,advancedColourState:AdvancedColourState?=nil,advancedPaperSurface:String?=nil,advancedGuideState:AdvancedGuideState?=nil){
         self.schemaVersion=schemaVersion;self.id=id;self.title=title;self.width=width;self.height=height;self.background=background;self.frames=frames
         self.activeFrameId=activeFrameId ?? frames.first?.id ?? "";self.activeLayerId=activeLayerId ?? frames.first?.layers.first?.id ?? ""
         self.onionSkin=onionSkin;self.guide=guide;self.paperTexture=paperTexture;self.presets=presets
         self.favorites=favorites;self.recent=recent;self.brush=brush;self.secondaryColor=secondaryColor
         self.resolutionDpi=resolutionDpi;self.swatches=swatches;self.workspacePresets=workspacePresets
-        self.fingerDrawing=fingerDrawing;self.twoFingerUndo=twoFingerUndo;self.transparentPaper=transparentPaper;self.advancedBrushState=advancedBrushState;self.advancedColourState=advancedColourState;self.advancedPaperSurface=advancedPaperSurface
+        self.fingerDrawing=fingerDrawing;self.twoFingerUndo=twoFingerUndo;self.transparentPaper=transparentPaper;self.advancedBrushState=advancedBrushState;self.advancedColourState=advancedColourState;self.advancedPaperSurface=advancedPaperSurface;self.advancedGuideState=advancedGuideState
     }
     public var activeFrame:DrawingFrame{frames.first{$0.id==activeFrameId} ?? frames.first ?? DrawingFrame()}
     public var activeLayer:DrawingLayer{activeFrame.layers.first{$0.id==activeLayerId} ?? activeFrame.layers.first ?? DrawingLayer()}
@@ -172,6 +179,7 @@ public struct DrawingDocument: Codable, Equatable, Sendable, Identifiable {
           let frame=frames.first(where:{$0.id==activeFrameId}),frame.layers.contains(where:{$0.id==activeLayerId}) else{return false}
         if advancedBrushState?.isValid==false || advancedColourState?.isValid==false{return false}
         if let surface=advancedPaperSurface,AdvancedPaperSurface(rawValue:surface)==nil{return false}
+        if let state=advancedGuideState,!state.isValid(){return false}
         if max(width,height)>2048 && frames.contains(where:{$0.layers.contains{$0.effect=="learned-denoise"}}){return false}
         if let dpi=resolutionDpi,!(36...1200).contains(dpi){return false}
         let colors=swatches ?? [],workspaces=workspacePresets ?? []
@@ -492,6 +500,53 @@ public struct DrawingEngine {
         guard let dimensions=AdvancedPaperPresets.fromId(id,dpi:dpi)else{reportError("The chosen size and print density exceed the supported paper bounds.");return false}
         return setAdvancedPaperDimensions(width:dimensions.width,height:dimensions.height,dpi:dpi)
     }
+    public var advancedGuideState:AdvancedGuideState{document.advancedGuideState ?? AdvancedGuideState()}
+    public private(set) var advancedMeasurementActive=false
+    public private(set) var advancedMeasurement:GeometryMeasurement?
+    private var measuredGuidePoints:[DrawingPoint]=[]
+    public var advancedMeasurementPoints:[DrawingPoint]{if advancedMeasurementActive,let first=gesture.first,let last=gesture.last{return [first,last]};return measuredGuidePoints}
+    @discardableResult public mutating func setAdvancedGuideState(_ state:AdvancedGuideState)->Bool{
+        guard state.isValid(),(try? state.paths(width:document.width,height:document.height)) != nil else{reportError("Guide spacing is too dense for this paper.");return false};var d=document;d.advancedGuideState=state;return commit(d)
+    }
+    @discardableResult public mutating func clearAdvancedGuideState()->Bool{var d=document;d.advancedGuideState=nil;return commit(d)}
+    public func measureAdvancedGuide(from:GeometryPoint,to:GeometryPoint)->GeometryMeasurement?{try? advancedGuideState.measurement(a:from,b:to,dpi:Double(document.resolutionDpi ?? 300))}
+    @discardableResult public mutating func beginAdvancedMeasurement()->Bool{cancel();clearSelection();advancedSelectionActive=false;advancedMeasurementActive=true;advancedMeasurement=nil;measuredGuidePoints=[];toolId="select.lasso";return true}
+    public mutating func clearAdvancedMeasurement(){advancedMeasurementActive=false;advancedMeasurement=nil;measuredGuidePoints=[];cancel()}
+    private var objectSnapAnchors:[GeometryPoint]=[]
+    private var perspectiveAnchor:GeometryPoint?
+    private mutating func prepareObjectSnap(){
+        guard document.advancedGuideState?.snapObjects==true else{objectSnapAnchors=[];return};let w=Double(document.width),h=Double(document.height)
+        let all=document.activeFrame.layers.filter{AdvancedLayerTree.visible($0,frame:document.activeFrame)}.flatMap{$0.objects}.filter{$0.objectVisible != false && !["erase","blend"].contains($0.kind) && !["canvas","region-cut"].contains($0.shape)}.suffix(192)
+        objectSnapAnchors=all.flatMap{o -> [GeometryPoint] in
+            let rect:GeometryRect?
+            if let region=o.vectorRegion{rect=try? AdvancedVector.bounds(AdvancedVector.physical(region,width:document.width,height:document.height))}else{let pts=geometry(o).0;if let x=pts.map({$0.x}).min(),let y=pts.map({$0.y}).min(){rect=GeometryRect(x:x*w,y:y*h,width:(pts.map{$0.x}.max()!-x)*w,height:(pts.map{$0.y}.max()!-y)*h)}else{rect=nil}}
+            guard let r=rect else{return []};return [GeometryPoint(x:r.x,y:r.y),GeometryPoint(x:r.x+r.width,y:r.y),GeometryPoint(x:r.x+r.width,y:r.y+r.height),GeometryPoint(x:r.x,y:r.y+r.height),r.center]
+        }
+    }
+    private mutating func advancedSnap(_ point:DrawingPoint,state:AdvancedGuideState)->GeometryPoint{
+        let w=Double(document.width),h=Double(document.height),p=GeometryPoint(x:point.x*w,y:point.y*h),tolerance=max(4,min(w,h)*0.012)
+        if state.dynamicPerspective==true,state.mode=="perspective",state.perspectiveKind != "curved",let first=gesture.first{
+            let start=GeometryPoint(x:first.x*w,y:first.y*h)
+            func project(_ v:GeometryPoint)->GeometryPoint{let dx=start.x-v.x,dy=start.y-v.y,denom=dx*dx+dy*dy;guard denom>=1e-9 else{return p};let t=((p.x-v.x)*dx+(p.y-v.y)*dy)/denom;return GeometryPoint(x:v.x+t*dx,y:v.y+t*dy)}
+            if hypot(p.x-start.x,p.y-start.y)>2,perspectiveAnchor==nil{perspectiveAnchor=state.vanishingPoints.map{GeometryPoint(x:$0.x*w,y:$0.y*h)}.filter{hypot($0.x-start.x,$0.y-start.y)>1e-6}.min{a,b in let aa=project(a),bb=project(b);return hypot(aa.x-p.x,aa.y-p.y)<hypot(bb.x-p.x,bb.y-p.y)}}
+            if let perspectiveAnchor{return project(perspectiveAnchor)}
+        }
+        var guide=state;if state.dynamicPerspective==true,state.mode=="perspective"{guide.guideSnap=true}
+        let q=(try? guide.snap(point:p,width:document.width,height:document.height,tolerance:tolerance)) ?? p
+        if state.snapObjects==true,let anchor=objectSnapAnchors.min(by:{hypot($0.x-p.x,$0.y-p.y)<hypot($1.x-p.x,$1.y-p.y)}){let distance=hypot(anchor.x-p.x,anchor.y-p.y);if distance<=tolerance && (q==p || distance<hypot(q.x-p.x,q.y-p.y)){return anchor}}
+        return q
+    }
+    private var mirrorIds:[String]=[]
+    private func mirroredMarks(_ mark:DrawingObject)->[DrawingObject]{
+        let symmetry=document.advancedGuideState?.symmetry ?? "none";guard symmetry != "none",["stroke","erase","blend","path","shape","stamp"].contains(mark.kind)else{return [mark]}
+        var flips:[(Bool,Bool)]=[];if symmetry=="horizontal" || symmetry=="both"{flips.append((false,true))};if symmetry=="vertical" || symmetry=="both"{flips.append((true,false))};if symmetry=="both"{flips.append((true,true))}
+        return [mark]+flips.enumerated().compactMap{index,flip in let (x,y)=flip;let points=mark.points.map{p in var q=p;if x{q.x=1-p.x};if y{q.y=1-p.y};return q};guard points != mark.points else{return nil};var value=mark;value.id=index<mirrorIds.count ? mirrorIds[index]:drawingID();value.points=points;if var brush=value.advancedBrush{brush.flipX=brush.flipX != x;brush.flipY=brush.flipY != y;value.advancedBrush=brush};return value}
+    }
+    @discardableResult public mutating func joinAdvancedVectors(_ ids:[String])->Bool{
+        guard ids.count==2,Set(ids).count==2,let a=advancedVectorRegion(ids[0]),let b=advancedVectorRegion(ids[1]),a.contours.count==1,b.contours.count==1,!a.contours[0].closed,!b.contours[0].closed else{reportError("Select two open paths to join.");return false}
+        let old=document.activeLayer.objects;guard let template=old.last(where:{ids.contains($0.id)}),let position=old.firstIndex(where:{ids.contains($0.id)})else{return false};var style=template.advancedVectorStyle ?? AdvancedVectorStyle(strokeColor:template.color,strokeWidth:template.size);style.shapeLabel="Joined path"
+        do{let joined=try DrawingGeometry.joinPaths(a:a.contours[0],b:b.contours[0]);let mark=try AdvancedVector.mark(AdvancedVector.normalized(GeometryRegion(contours:[joined]),width:document.width,height:document.height),style:style);var rest=old.filter{!ids.contains($0.id)};rest.insert(mark,at:min(position,rest.count));guard objects(rest)else{return false};clearSelection();selection=[mark.id];return true}catch{reportError(error.localizedDescription);return false}
+    }
     private func layerEditable(_ layer:DrawingLayer)->Bool{
         !AdvancedLayerTree.locked(layer,frame:document.activeFrame)&&AdvancedLayerTree.visible(layer,frame:document.activeFrame)
     }
@@ -584,7 +639,7 @@ public struct DrawingEngine {
         let old=advancedSelectionSettings
         let next=AdvancedSelectionSettings(mode:mode ?? old.mode,combine:combine ?? old.combine,tolerance:tolerance ?? old.tolerance,feather:feather ?? old.feather)
         guard next.isValid else{reportError("Invalid advanced selection settings.");return false}
-        cancel();if old.mode != next.mode{advancedPolygonVertices=[]};advancedSelectionSettings=next;advancedSelectionActive=true;toolId="select.lasso";return true
+        clearAdvancedMeasurement();if old.mode != next.mode{advancedPolygonVertices=[]};advancedSelectionSettings=next;advancedSelectionActive=true;toolId="select.lasso";return true
     }
     public mutating func finishAdvancedSelectionGesture()->[DrawingPoint]{
         guard advancedSelectionActive else{return []};let points=gesture;cancel()
@@ -681,6 +736,7 @@ public struct DrawingEngine {
         var d=document;d.workspacePresets=(d.workspacePresets ?? []).filter{$0.id != id};preferences(d);return true
     }
     public var displayDocument:DrawingDocument{
+        if let preview{let copies=Array(mirroredMarks(preview).dropFirst());if !copies.isEmpty{var layer=document.activeLayer;layer.objects += copies;return onLayer(layer)}}
         guard DrawingCatalog.find(toolId)?.kind=="transform",gesture.count>=2,!selection.isEmpty,
           let first=gesture.first,let last=gesture.last else{return document}
         return translatePreview(dx:last.x-first.x,dy:last.y-first.y) ?? document
@@ -703,7 +759,7 @@ public struct DrawingEngine {
         d.workspacePresets=document.workspacePresets;d.fingerDrawing=document.fingerDrawing;d.twoFingerUndo=document.twoFingerUndo;d.advancedBrushState=document.advancedBrushState;d.advancedColourState=document.advancedColourState;return d
     }
     @discardableResult public mutating func replaceDocument(_ value:DrawingDocument)->Bool{
-        guard value.isValid else{return false};document=value;toolId=Self.activeBrushTool(value.brush.toolId);advancedSelectionActive=false;past.removeAll();future.removeAll();advancedPast.removeAll();advancedFuture.removeAll();clearSelection();cancel();return true
+        guard value.isValid else{return false};document=value;toolId=Self.activeBrushTool(value.brush.toolId);advancedSelectionActive=false;clearAdvancedMeasurement();past.removeAll();future.removeAll();advancedPast.removeAll();advancedFuture.removeAll();clearSelection();cancel();return true
     }
     @discardableResult public mutating func undo()->Bool{
         cancel();guard let d=past.popLast() else{return false};future.append(document);document=preservePreferences(d);clearSelection();return true
@@ -713,7 +769,7 @@ public struct DrawingEngine {
     }
     @discardableResult public mutating func selectTool(_ id:String)->Bool{
         guard let tool=DrawingCatalog.find(id) else{return false};cancel()
-        if tool.kind != "action"{toolId=id;advancedSelectionActive=false;advancedPolygonVertices=[]}
+        if tool.kind != "action"{toolId=id;advancedSelectionActive=false;advancedPolygonVertices=[];clearAdvancedMeasurement()}
         var d=document
         if ["stroke","erase","blend","shape","path","stamp","fill","gradient"].contains(tool.kind){d.brush.toolId=id;d.brush.advancedBrush=nil}
         d.recent=Array(([id]+d.recent.filter{$0 != id}).prefix(24));preferences(d)
@@ -763,7 +819,7 @@ public struct DrawingEngine {
         var d=document;d.width=width;d.height=height;return commit(d)
     }
     @discardableResult public mutating func setPaperTexture(_ enabled:Bool)->Bool{var d=document;d.paperTexture=enabled;return commit(d)}
-    @discardableResult public mutating func setGuide(_ guide:DrawingGuide)->Bool{var d=document;d.guide=guide;return commit(d)}
+    @discardableResult public mutating func setGuide(_ guide:DrawingGuide)->Bool{var d=document;d.guide=guide;d.advancedGuideState=nil;return commit(d)}
     @discardableResult public mutating func setOnionSkin(_ enabled:Bool)->Bool{var d=document;d.onionSkin=enabled;return commit(d)}
     private func onFrame(_ f:DrawingFrame,layerID:String?=nil)->DrawingDocument{
         var d=document;d.frames=d.frames.map{$0.id==f.id ? f:$0};d.activeLayerId=layerID ?? d.activeLayerId;return d
@@ -778,6 +834,11 @@ public struct DrawingEngine {
             reportError("Turn off Alpha Lock before erasing or cutting pixels.");return false
         }
         layer.objects=layer.alphaLock==true ? list.map{item in var o=item;if !existing.contains(o.id){o.alphaLocked=true};return o}:list
+        let paths=Dictionary(grouping:layer.objects.filter{$0.kind=="path"},by:{$0.id})
+        layer.objects=layer.objects.map{item in var o=item;guard let id=o.advancedTextPathObjectId else{return o};guard let source=paths[id]?.first else{o.advancedTextPathObjectId=nil;return o}
+            let region:GeometryRegion?
+            if let r=source.vectorRegion{region=r}else if source.points.count>=2,source.toolId != "path.curve"{region=GeometryRegion(contours:[GeometryPath(nodes:source.points.map{GeometryNode(point:GeometryPoint(x:$0.x,y:$0.y))},closed:source.shape=="svg-fill")])}else{region=nil}
+            if let first=region?.contours.first{o.advancedTextPath=GeometryRegion(contours:[first])};return o}
         return commit(onLayer(layer))
     }
     @discardableResult public mutating func addAdvancedLayer(_ name:String="Layer",folderId:String?=nil)->Bool{
@@ -850,7 +911,7 @@ public struct DrawingEngine {
         let item=d.frames.remove(at:old);d.frames.insert(item,at:index);return commit(d)
     }
     public mutating func clearSelection(){selection=[];selectionOutline=[];rasterSelection=nil;advancedPolygonVertices=[]}
-    public mutating func selectAll(){clearSelection();selection=Set(document.activeLayer.objects.filter{$0.kind != "erase" && !["canvas","region-cut"].contains($0.shape)}.map{$0.id})}
+    public mutating func selectAll(){clearSelection();selection=Set(document.activeLayer.objects.filter{$0.objectVisible != false && $0.kind != "erase" && !["canvas","region-cut"].contains($0.shape)}.map{$0.id})}
     @discardableResult public mutating func deleteSelection()->Bool{
         guard rasterSelection==nil else{reportError("Use the raster selection mask operation");return false}
         guard !selection.isEmpty else{lastError="Select objects first";return false}
@@ -884,17 +945,20 @@ public struct DrawingEngine {
         default:return (x,y)
         }
     }
-    private func normalized(_ p:DrawingPoint)->DrawingPoint?{
+    private mutating func normalized(_ p:DrawingPoint)->DrawingPoint?{
         guard p.x.isFinite,p.y.isFinite,p.pressure.isFinite,p.tilt.isFinite else{return nil}
         let modes=["stroke","shape","path","stamp","gradient","erase","blend"]
-        let (x,y)=document.guide.snap && modes.contains(DrawingCatalog.find(toolId)?.kind ?? "") ? snapPoint(p.x,p.y):(p.x,p.y)
+        let guide=document.advancedGuideState,useAdvanced=guide != nil && !advancedMeasurementActive && modes.contains(DrawingCatalog.find(toolId)?.kind ?? "")
+        let snapped=useAdvanced ? advancedSnap(p,state:guide!):nil
+        let (x,y)=snapped.map{($0.x/Double(document.width),$0.y/Double(document.height))} ?? (guide==nil && document.guide.snap && modes.contains(DrawingCatalog.find(toolId)?.kind ?? "") ? snapPoint(p.x,p.y):(p.x,p.y))
         let active=gestureBrush ?? brush
         let time=active.advancedBrush != nil ? p.elapsedMs.flatMap{validNumber($0,0,3600000) ? $0:nil}:nil
         return DrawingPoint(x:min(1,max(0,x)),y:min(1,max(0,y)),pressure:active.pressure ? min(1,max(0,p.pressure)):1,tilt:active.tilt ? min(1,max(0,p.tilt)):0,elapsedMs:time)
     }
     @discardableResult public mutating func begin(_ point:DrawingPoint,sampledColor:String?=nil)->Bool{
         cancel();lastError=nil;guard let kind=DrawingCatalog.find(toolId)?.kind else{return false}
-        if advancedSelectionActive{guard let p=normalized(point)else{return false};gesture=[p];return true}
+        if advancedMeasurementActive || advancedSelectionActive{guard let p=normalized(point)else{return false};gesture=[p];return true}
+        prepareObjectSnap();if let symmetry=document.advancedGuideState?.symmetry,symmetry != "none"{mirrorIds=(0..<3).map{_ in drawingID()}}
         if kind=="stroke",brush.advancedBrush != nil{gestureBrush=brush}
         guard let p=normalized(point)else{return false}
         if !["pick","select"].contains(kind),!layerEditable(document.activeLayer){lastError=layerEditError(document.activeLayer);return false}
@@ -937,9 +1001,10 @@ public struct DrawingEngine {
           opacity:active.opacity,smoothing:active.smoothing,shape:shape,secondaryColor:document.secondaryColor,advancedBrush:kind=="stroke" ? active.advancedBrush:nil,alphaLocked:document.activeLayer.alphaLock==true ? true:nil)
     }
     @discardableResult public mutating func end()->Bool{
+        if advancedMeasurementActive{guard let first=gesture.first,let last=gesture.last else{return false};measuredGuidePoints=[first,last];advancedMeasurement=measureAdvancedGuide(from:GeometryPoint(x:first.x*Double(document.width),y:first.y*Double(document.height)),to:GeometryPoint(x:last.x*Double(document.width),y:last.y*Double(document.height)));cancel();return advancedMeasurement != nil}
         if advancedSelectionActive{reportError("The advanced selection needs the rendered canvas.");cancel();return false}
         guard let first=gesture.first,let last=gesture.last else{preview=nil;return false}
-        let pts=gesture;let obj=preview;let kind=DrawingCatalog.find(toolId)?.kind
+        let pts=gesture;let obj=preview;let marks=obj.map(mirroredMarks) ?? [];let kind=DrawingCatalog.find(toolId)?.kind
         cancel()
         if kind=="select"{
             if pts.count==1{selectionOutline=[];selection=topObject(first,activeOnly:true).flatMap{$0.shape != "canvas" ? Set([$0.id]):nil} ?? [];return true}
@@ -954,9 +1019,9 @@ public struct DrawingEngine {
             guard let proposed=translatePreview(dx:last.x-first.x,dy:last.y-first.y)else{return false}
             return commit(proposed)
         }
-        guard let obj else{return false};return objects(document.activeLayer.objects+[obj])
+        guard obj != nil else{return false};return objects(document.activeLayer.objects+marks)
     }
-    public mutating func cancel(){gesture.removeAll();preview=nil;blendSample=nil;gestureBrush=nil}
+    public mutating func cancel(){gesture.removeAll();preview=nil;blendSample=nil;gestureBrush=nil;mirrorIds=[];objectSnapAnchors=[];perspectiveAnchor=nil}
     private func transformedPoint(_ p:DrawingPoint,cx:Double,cy:Double,_ o:DrawingObject)->DrawingPoint{
         let w=Double(document.width),h=Double(document.height)
         let dx=(p.x-cx)*w,dy=(p.y-cy)*h
@@ -965,6 +1030,8 @@ public struct DrawingEngine {
         return DrawingPoint(x:cx+(x*cos(angle)-y*sin(angle))/w,y:cy+(x*sin(angle)+y*cos(angle))/h,pressure:p.pressure,tilt:p.tilt,elapsedMs:p.elapsedMs)
     }
     private func geometry(_ o:DrawingObject)->([DrawingPoint],Bool){
+        if let affine=o.advancedAffine{var copy=o;copy.advancedAffine=nil;let r=geometry(copy);return(r.0.map(affine.map),r.1)}
+        if let vector=o.vectorRegion,let paths=try? AdvancedVector.contours(vector,width:document.width,height:document.height){return(paths.flatMap{$0.0},paths.count==1 && paths[0].1)}
         if o.shape=="canvas"{return ([DrawingPoint(x:0,y:0),DrawingPoint(x:1,y:0),DrawingPoint(x:1,y:1),DrawingPoint(x:0,y:1)],true)}
         if ["shape","fill","image","text"].contains(o.kind),let a=o.points.first,let b=o.points.last{
             let cx=(a.x+b.x)/2,cy=(a.y+b.y)/2,rx=abs(a.x-b.x)/2,ry=abs(a.y-b.y)/2
@@ -996,6 +1063,16 @@ public struct DrawingEngine {
             (pts.map{$0.x}.max() ?? 0)+x,(pts.map{$0.y}.max() ?? 0)+y]
     }
     private func intersects(_ o:DrawingObject,_ region:[DrawingPoint])->Bool{
+        guard o.objectVisible != false else{return false}
+        if let vector=o.vectorRegion,let paths=try? AdvancedVector.contours(vector,width:document.width,height:document.height){
+            if region.contains(where:{hit($0,o)}){return true}
+            let boundary=Array(zip(region,Array(region.dropFirst())+Array(region.prefix(1))))
+            for (points,closed) in paths where !points.isEmpty{
+                if points.contains(where:{insidePolygon($0,region)}){return true}
+                let pts=closed ? points+[points[0]]:points
+                if zip(pts,pts.dropFirst()).contains(where:{edge in boundary.contains{segmentsCross(edge.0,edge.1,$0.0,$0.1)}}){return true}
+            };return false
+        }
         guard region.count>=3 else{return false}
         let (geom,closed)=geometry(o);guard !geom.isEmpty else{return false}
         if geom.contains(where:{insidePolygon($0,region)}){return true}
@@ -1025,6 +1102,9 @@ public struct DrawingEngine {
         };return inside
     }
     private func hit(_ p:DrawingPoint,_ o:DrawingObject)->Bool{
+        if o.objectVisible==false{return false}
+        if let affine=o.advancedAffine,let inverse=affine.inverse(){var copy=o;copy.advancedAffine=nil;return hit(inverse.map(p),copy)}
+        if let region=o.vectorRegion,let style=o.advancedVectorStyle{return AdvancedVector.hit(region,style:style,p:p,width:document.width,height:document.height)}
         let b=bounds(o)
         if o.kind=="path" && o.shape=="svg-fill"{return insidePolygon(p,o.points)}
         if ["fill","shape"].contains(o.kind),o.points.count==2,["rectangle","ellipse","triangle","polygon"].contains(o.shape){
@@ -1083,6 +1163,11 @@ public struct DrawingEngine {
         guard dx.isFinite,dy.isFinite,layerEditable(document.activeLayer)else{return nil}
         let selected=document.activeLayer.objects.filter{selection.contains($0.id)}
         guard !selected.isEmpty else{return nil}
+        if selected.contains(where:{$0.vectorRegion != nil || $0.advancedAffine != nil}){
+            let move=GeometryPoint(x:dx*Double(document.width),y:dy*Double(document.height))
+            guard let changed=try? document.activeLayer.objects.map({selection.contains($0.id) ? try advancedTransform($0,translation:move,scaleX:1,scaleY:1,rotation:0,skewX:0,skewY:0,pivot:GeometryPoint(x:0,y:0)):$0})else{return nil}
+            var l=document.activeLayer;l.objects=changed;return onLayer(l)
+        }
         let all=selected.flatMap{$0.points}
         guard let lx=all.map({$0.x}).min(),let hx=all.map({$0.x}).max(),let ly=all.map({$0.y}).min(),let hy=all.map({$0.y}).max()else{return nil}
         let x=min(1-hx,max(-lx,dx)),y=min(1-hy,max(-ly,dy))
@@ -1092,6 +1177,119 @@ public struct DrawingEngine {
             return o
         }
         return onLayer(layer)
+    }
+    @discardableResult public mutating func selectAdvancedObject(_ objectId:String,additive:Bool=false)->Bool{
+        guard let target=document.activeLayer.objects.first(where:{$0.id==objectId && $0.objectVisible != false && !["erase","blend"].contains($0.kind) && !["canvas","region-cut"].contains($0.shape)})else{return false}
+        let before=selection;clearSelection();selection=additive ? before.union([target.id]):[target.id];cancel();return true
+    }
+    @discardableResult public mutating func setAdvancedObjectVisibility(_ objectId:String,visible:Bool)->Bool{
+        guard document.activeLayer.objects.contains(where:{$0.id==objectId})else{return false}
+        let result=objects(document.activeLayer.objects.map{item in var o=item;if o.id==objectId{o.objectVisible=visible ? nil:false};return o})
+        if result && !visible{selection.remove(objectId)};return result
+    }
+    @discardableResult public mutating func selectAdvancedVector(_ objectId:String,additive:Bool=false)->Bool{
+        guard advancedVectorRegion(objectId) != nil else{return false};return selectAdvancedObject(objectId,additive:additive)
+    }
+    public func advancedVectorRegion(_ objectId:String)->GeometryRegion?{
+        guard let o=document.activeLayer.objects.first(where:{$0.id==objectId && $0.kind=="path"})else{return nil}
+        let normalized:GeometryRegion
+        if let r=o.vectorRegion{normalized=r}else{
+            guard o.points.count>=2,o.toolId != "path.curve" else{return nil}
+            normalized=GeometryRegion(contours:[GeometryPath(nodes:o.points.map{GeometryNode(point:GeometryPoint(x:$0.x,y:$0.y))},closed:o.shape=="svg-fill")])
+        }
+        return try? AdvancedVector.physical(normalized,width:document.width,height:document.height)
+    }
+    @discardableResult public mutating func commitAdvancedRasterWarp(_ result:AdvancedRasterWarpResult)->Bool{
+        let layer=document.activeLayer;guard let original=layer.objects.first(where:{$0.id==result.objectId}),original==result.original,original.kind=="image",original.shape != "region-cut",layerEditable(layer),layer.alphaLock != true else{reportError("Artwork or selection changed; unlock the active layer and try again.");return false}
+        guard validRasterMask(result.pngBase64),result.pngBase64 != original.imageBase64 else{reportError("Invalid or unchanged raster warp.");return false}
+        return objects(layer.objects.map{item in var o=item;if o.id==original.id{o.imageBase64=result.pngBase64;o.liftOrigin=nil};return o})
+    }
+    @discardableResult public mutating func insertAdvancedVector(_ region:GeometryRegion,style:AdvancedVectorStyle)->Bool{
+        guard region.isValid(),style.isValid else{return false}
+        do{let value=try AdvancedVector.mark(AdvancedVector.normalized(region,width:document.width,height:document.height),style:style)
+            guard objects(document.activeLayer.objects+[value])else{return false};clearSelection();selection=[value.id];return true
+        }catch{reportError(error.localizedDescription);return false}
+    }
+    @discardableResult public mutating func updateAdvancedVector(_ objectId:String,region:GeometryRegion,style:AdvancedVectorStyle?=nil)->Bool{
+        guard var target=document.activeLayer.objects.first(where:{$0.id==objectId && $0.kind=="path"})else{return false}
+        let chosen=style ?? target.advancedVectorStyle ?? AdvancedVectorStyle(fillColor:target.shape=="svg-fill" ? target.color:nil,strokeColor:target.shape=="svg-fill" ? nil:target.color,strokeWidth:target.size,opacity:target.opacity)
+        guard region.isValid(),chosen.isValid else{return false}
+        do{let normalized=try AdvancedVector.normalized(region,width:document.width,height:document.height)
+            target.shape="advanced-vector";target.advancedAffine=nil;target.rotation=0;target.scaleX=1;target.scaleY=1;target.skewX=0;target.skewY=0;target.opacity=1
+            let changed=try AdvancedVector.change(target,region:normalized,style:chosen)
+            return objects(document.activeLayer.objects.map{$0.id==objectId ? changed:$0})
+        }catch{reportError(error.localizedDescription);return false}
+    }
+    @discardableResult public mutating func combineAdvancedVectors(_ ids:[String],operation:String)->Bool{
+        guard ids.count==2,Set(ids).count==2,let a=advancedVectorRegion(ids[0]),let b=advancedVectorRegion(ids[1])else{reportError("Select exactly two closed vector paths.");return false}
+        let old=document.activeLayer.objects;guard let template=old.last(where:{ids.contains($0.id)}),let position=old.firstIndex(where:{ids.contains($0.id)})else{return false}
+        var style=template.advancedVectorStyle ?? AdvancedVectorStyle(fillColor:template.color,strokeColor:nil);style.shapeLabel="Combined path"
+        do{let marks=try DrawingGeometry.combine(a:a,b:b,operation:operation).map{try AdvancedVector.mark(AdvancedVector.normalized($0,width:document.width,height:document.height),style:style)}
+            var rest=old.filter{!ids.contains($0.id)};rest.insert(contentsOf:marks,at:min(position,rest.count));guard objects(rest)else{return false};clearSelection();selection=Set(marks.map{$0.id});return true
+        }catch{reportError(error.localizedDescription);return false}
+    }
+    @discardableResult public mutating func offsetAdvancedVector(_ objectId:String,distance:Double)->Bool{
+        guard let r=advancedVectorRegion(objectId),r.contours.count==1 else{reportError("Offset one simple contour at a time.");return false}
+        do{return updateAdvancedVector(objectId,region:GeometryRegion(contours:[try DrawingGeometry.offset(path:r.contours[0],distance:distance)]))}catch{reportError(error.localizedDescription);return false}
+    }
+    public func advancedObjectBounds(_ objectId:String)->GeometryRect?{
+        guard let o=document.activeLayer.objects.first(where:{$0.id==objectId})else{return nil}
+        if let region=o.vectorRegion{return try? AdvancedVector.bounds(AdvancedVector.physical(region,width:document.width,height:document.height))}
+        let pts=geometry(o).0,w=Double(document.width),h=Double(document.height)
+        guard let x=pts.map({$0.x}).min(),let y=pts.map({$0.y}).min()else{return nil}
+        return GeometryRect(x:x*w,y:y*h,width:(pts.map{$0.x}.max()!-x)*w,height:(pts.map{$0.y}.max()!-y)*h)
+    }
+    public var advancedSelectionBounds:GeometryRect?{
+        let rects=selection.compactMap(advancedObjectBounds);guard let x=rects.map({$0.x}).min(),let y=rects.map({$0.y}).min()else{return nil}
+        return GeometryRect(x:x,y:y,width:rects.map{$0.x+$0.width}.max()!-x,height:rects.map{$0.y+$0.height}.max()!-y)
+    }
+    private func advancedTransform(_ o:DrawingObject,translation:GeometryPoint,scaleX:Double,scaleY:Double,rotation:Double,skewX:Double,skewY:Double,pivot:GeometryPoint)throws->DrawingObject{
+        guard !["erase","blend"].contains(o.kind),!["canvas","region-cut"].contains(o.shape)else{throw AdvancedVector.VectorError.invalid}
+        if let region=o.vectorRegion{
+            let physical=try AdvancedVector.physical(region,width:document.width,height:document.height)
+            let transformed=GeometryRegion(contours:try physical.contours.map{try DrawingGeometry.transform(path:$0,translation:translation,scaleX:scaleX,scaleY:scaleY,rotation:rotation,origin:pivot,skewX:skewX,skewY:skewY)})
+            return try AdvancedVector.change(o,region:AdvancedVector.normalized(transformed,width:document.width,height:document.height))
+        }
+        let next=try AdvancedAffine.physical(width:document.width,height:document.height,translation:translation,scaleX:scaleX,scaleY:scaleY,rotation:rotation,skewX:skewX,skewY:skewY,pivot:pivot).after(o.advancedAffine ?? AdvancedAffine())
+        guard next.isValid,o.points.map(next.map).allSatisfy({(-2...3).contains($0.x) && (-2...3).contains($0.y)})else{throw AdvancedVector.VectorError.invalid}
+        var changed=o;changed.advancedAffine=next;changed.liftOrigin=nil;return changed
+    }
+    @discardableResult public mutating func transformAdvancedSelection(translation:GeometryPoint=GeometryPoint(x:0,y:0),scaleX:Double=1,scaleY:Double=1,rotation:Double=0,skewX:Double=0,skewY:Double=0,pivot:GeometryPoint?=nil)->Bool{
+        guard let bounds=advancedSelectionBounds else{reportError("Select artwork first.");return false};let origin=pivot ?? bounds.center
+        guard translation.valid,origin.valid,[scaleX,scaleY,rotation,skewX,skewY].allSatisfy({$0.isFinite}),abs(scaleX)>=0.01,abs(scaleY)>=0.01,abs(scaleX)<=16,abs(scaleY)<=16,abs(skewX)<=4,abs(skewY)<=4,abs(1-skewX*skewY)>=1e-6 else{return false}
+        do{let values=try document.activeLayer.objects.map{selection.contains($0.id) ? try advancedTransform($0,translation:translation,scaleX:scaleX,scaleY:scaleY,rotation:rotation,skewX:skewX,skewY:skewY,pivot:origin):$0};return objects(values)}catch{reportError(error.localizedDescription);return false}
+    }
+    private mutating func arrangeAdvanced(_ mode:String,distribute:Bool,equalGaps:Bool=true)->Bool{
+        let selected=document.activeLayer.objects.filter{selection.contains($0.id)};guard selected.count>=2 else{reportError("Select at least two objects.");return false}
+        let rects=selected.compactMap{advancedObjectBounds($0.id)};guard rects.count==selected.count else{return false}
+        do{let offsets=try distribute ? DrawingGeometry.distribute(rects:rects,axis:mode,equalGaps:equalGaps):DrawingGeometry.align(rects:rects,mode:mode)
+            let moves=Dictionary(uniqueKeysWithValues:zip(selected.map{$0.id},offsets));let values=try document.activeLayer.objects.map{o in
+                guard let m=moves[o.id]else{return o};return try advancedTransform(o,translation:m,scaleX:1,scaleY:1,rotation:0,skewX:0,skewY:0,pivot:GeometryPoint(x:0,y:0))}
+            return objects(values)
+        }catch{reportError(error.localizedDescription);return false}
+    }
+    @discardableResult public mutating func alignAdvancedSelection(_ mode:String)->Bool{arrangeAdvanced(mode,distribute:false)}
+    @discardableResult public mutating func distributeAdvancedSelection(axis:String,equalGaps:Bool=true)->Bool{arrangeAdvanced(axis,distribute:true,equalGaps:equalGaps)}
+    @discardableResult public mutating func insertAdvancedText(_ text:String,at:GeometryPoint,style:AdvancedTextStyle)->Bool{
+        guard style.isValid,!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,text.utf16.count<=2000,at.valid,(0...Double(document.width)).contains(at.x),(0...Double(document.height)).contains(at.y)else{reportError("Choose valid text, font settings and paper position.");return false}
+        let value=DrawingObject(kind:"text",toolId:"text.insert",points:[DrawingPoint(x:at.x/Double(document.width),y:at.y/Double(document.height))],color:style.fillColor,size:style.fontSize,text:text,advancedText:style)
+        guard objects(document.activeLayer.objects+[value])else{return false};clearSelection();selection=[value.id];return true
+    }
+    @discardableResult public mutating func updateAdvancedText(_ objectId:String,text:String,at:GeometryPoint,style:AdvancedTextStyle)->Bool{
+        guard var o=document.activeLayer.objects.first(where:{$0.id==objectId && $0.kind=="text"}),style.isValid,!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,text.utf16.count<=2000,at.valid,(0...Double(document.width)).contains(at.x),(0...Double(document.height)).contains(at.y)else{return false}
+        let point=DrawingPoint(x:at.x/Double(document.width),y:at.y/Double(document.height)),old=o.points[0]
+        if let path=o.advancedTextPath{guard let updated=try? path.contours.map({try DrawingGeometry.transform(path:$0,translation:GeometryPoint(x:point.x-old.x,y:point.y-old.y))})else{return false};o.advancedTextPath=GeometryRegion(contours:updated)}
+        o.points=[point];o.text=text;o.size=style.fontSize;o.color=style.fillColor;o.advancedText=style;o.opacity=1;return objects(document.activeLayer.objects.map{$0.id==objectId ? o:$0})
+    }
+    @discardableResult public mutating func setAdvancedTextPath(_ objectId:String,pathObjectId:String?)->Bool{
+        guard let target=document.activeLayer.objects.first(where:{$0.id==objectId && $0.advancedText != nil})else{return false}
+        var path:GeometryRegion?=nil
+        if let id=pathObjectId{guard let region=advancedVectorRegion(id),let first=region.contours.first,let normalized=try? AdvancedVector.normalized(GeometryRegion(contours:[first]),width:document.width,height:document.height)else{return false};path=normalized}
+        return objects(document.activeLayer.objects.map{item in var o=item;if o.id==target.id{o.advancedTextPath=path;o.advancedTextPathObjectId=pathObjectId};return o})
+    }
+    @discardableResult public mutating func insertAdvancedImage(_ base64:String,name:String,sourceKind:String,topLeft:DrawingPoint=DrawingPoint(x:0.15,y:0.2),bottomRight:DrawingPoint=DrawingPoint(x:0.85,y:0.8))->Bool{
+        let value=DrawingObject(kind:"image",toolId:"import.image",points:[topLeft,bottomRight],imageBase64:base64,advancedAssetName:String(name.trimmingCharacters(in:.whitespacesAndNewlines).prefix(180)),advancedAssetKind:sourceKind)
+        guard value.isValid,objects(document.activeLayer.objects+[value])else{return false};clearSelection();selection=[value.id];return true
     }
     @discardableResult public mutating func insertText(_ text:String,at:DrawingPoint=DrawingPoint(x:0.28,y:0.4),fontStyle:String="serif",fontSize:Double?=nil,color:String?=nil)->Bool{
         guard let p=normalized(at) else{return false};let o=DrawingObject(kind:"text",toolId:"text.insert",points:[p],color:color ?? brush.color,
@@ -1126,6 +1324,7 @@ public struct DrawingEngine {
         let selected=document.activeLayer.objects.filter{selection.contains($0.id)}
         guard !selected.isEmpty else{lastError="Select objects first";return false}
         guard validNumber(scale,0.1,8),validNumber(rotation,-360,360),dx.isFinite,dy.isFinite else{return false}
+        if selected.contains(where:{$0.vectorRegion != nil || $0.advancedAffine != nil}){return transformAdvancedSelection(translation:GeometryPoint(x:dx*Double(document.width),y:dy*Double(document.height)),scaleX:scale*(flipX ? -1:1),scaleY:scale*(flipY ? -1:1),rotation:rotation)}
         if scale==1 && rotation==0 && !flipX && !flipY{
             guard let proposed=translatePreview(dx:dx,dy:dy)else{return false};return commit(proposed)
         }

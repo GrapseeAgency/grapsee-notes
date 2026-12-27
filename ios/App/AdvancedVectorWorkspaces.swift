@@ -1,0 +1,459 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+private enum VectorWorkspaceTab:String,CaseIterable,Identifiable{
+    case path,shape,style,geometry,advanced,effects
+    var id:String{rawValue}
+    var title:String{rawValue.capitalized}
+}
+
+/// Reference 06 & 07. New geometry is constructed from explicit user inputs;
+/// the artwork canvas is the same document editor, never a reference bitmap.
+@MainActor
+struct AdvancedVectorWorkspace:View{
+    @Binding var engine:DrawingEngine
+    @Binding var zoom:Double
+    let pan:Bool
+    let page:AdvancedDrawingPage
+    let metrics:AdvancedMetrics
+    let onPageChange:(AdvancedDrawingPage)->Void
+    let onClose:()->Void
+    let onMore:()->Void
+    @State private var tab:VectorWorkspaceTab = .shape
+    @State private var shape="rectangle"
+    @State private var category="Shapes"
+    @State private var x=120.0,y=120.0,w=400.0,h=300.0,rotation=0.0
+    @State private var sides=6
+    @State private var radius=20.0,innerRatio=0.48
+    @State private var lockAspect=false
+    @State private var aspect=4.0/3
+    @State private var fillEnabled=false,strokeEnabled=true
+    @State private var fillColor="#748530",strokeColor="#F0E4C4"
+    @State private var strokeWidth=3.0,opacity=1.0,fillOpacity=1.0,strokeOpacity=1.0
+    @State private var lineCap="round",lineJoin="round",dashStyle="Solid"
+    @State private var nodeIndex=0,contourIndex=0
+    @State private var nodeX=0.0,nodeY=0.0,handleX=0.0,handleY=0.0
+    @State private var handleIncoming=true
+    @State private var pathOffset=10.0,tolerance=1.0
+    @State private var multiSelect=false
+    @State private var message=""
+
+    private var vectorPage:Bool{page == .vectorPaths}
+    private var objects:[DrawingObject]{engine.document.activeLayer.objects.filter{engine.advancedVectorRegion($0.id) != nil}}
+    private var selected:[DrawingObject]{objects.filter{engine.selection.contains($0.id)}}
+    private var active:DrawingObject?{selected.last}
+    private var region:GeometryRegion?{active.flatMap{engine.advancedVectorRegion($0.id)}}
+    private var contour:GeometryPath?{region.flatMap{$0.contours.indices.contains(contourIndex) ? $0.contours[contourIndex]:nil}}
+    private var node:GeometryNode?{contour.flatMap{$0.nodes.indices.contains(nodeIndex) ? $0.nodes[nodeIndex]:nil}}
+    private var tabs:[VectorWorkspaceTab]{vectorPage ? [.path,.shape,.style,.effects]:[.shape,.style,.geometry,.advanced]}
+    private var draftStyle:AdvancedVectorStyle{
+        let dash:[Double] = dashStyle=="Dashed" ? [12,7]:dashStyle=="Dotted" ? [2,5]:[]
+        return AdvancedVectorStyle(fillColor:fillEnabled ? fillColor:nil,strokeColor:strokeEnabled ? strokeColor:nil,strokeWidth:strokeWidth,opacity:opacity,lineCap:lineCap,lineJoin:lineJoin,dash:dash,shapeLabel:pretty(shape),fillOpacity:fillOpacity,strokeOpacity:strokeOpacity)
+    }
+    private var draftPath:GeometryPath?{
+        guard let p=try? DrawingGeometry.shape(id:shape,rect:GeometryRect(x:x,y:y,width:w,height:h),sides:sides,innerRatio:innerRatio,radius:radius) else{return nil}
+        return try? DrawingGeometry.transform(path:p,rotation:rotation,origin:GeometryPoint(x:x+w/2,y:y+h/2))
+    }
+    private var shapeGroups:[String:[String]]{[
+        "Shapes":["rectangle","rounded-rectangle","circle","ellipse","triangle","diamond","heart","cloud","crescent"],
+        "Lines":["line","arrow","double-arrow","arc","curve"],
+        "Polygons":["pentagon","hexagon","octagon","polygon"],
+        "Stars":["star","burst"],"Curves":["curve","arc","heart","cloud","crescent"],"Custom":["polygon","star","rounded-rectangle"]
+    ]}
+    var body:some View{
+        ZStack{
+            VStack(spacing:metrics.gap){
+                HStack(spacing:metrics.gap){
+                    CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(76))
+                    if vectorPage {objectPanel.frame(width:metrics.x(225))}
+                    canvasPanel.frame(maxWidth:.infinity,maxHeight:.infinity)
+                    inspector.frame(width:metrics.x(vectorPage ? 420:475))
+                }.frame(maxHeight:.infinity)
+                if vectorPage{vectorFooter}else{shapeFooter}
+            }.padding(.horizontal,metrics.edge)
+            if !message.isEmpty{
+                VStack{Spacer();Text(message).padding(9).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-vector-feedback")}.allowsHitTesting(false)
+            }
+        }.onAppear{tab=vectorPage ? .path:.shape;setInitialDraft();syncSelection()}
+            .onChange(of:engine.selection){_ in syncSelection()}
+            .onChange(of:contourIndex){_ in nodeIndex=0;syncNode()}
+            .onChange(of:nodeIndex){_ in syncNode()}
+    }
+    private var rail:[CanvasRailAction]{[
+        CanvasRailAction(id:"brush",title:"Brush",icon:"paintbrush",action:{onPageChange(.brushLibrary)}),
+        CanvasRailAction(id:"erase",title:"Eraser",icon:"eraser",action:{_ = engine.selectTool("erase.hard")}),
+        CanvasRailAction(id:"blend",title:"Blend",icon:"drop",action:{_ = engine.selectTool("blend.smudge")}),
+        CanvasRailAction(id:"select",title:"Select",icon:"square.dashed",action:{_ = engine.selectTool("select.rect")}),
+        CanvasRailAction(id:"shapes",title:"Shapes",icon:"square.on.circle",selected:!vectorPage,action:{onPageChange(.shapes)}),
+        CanvasRailAction(id:"paths",title:"Paths",icon:"point.topleft.down.curvedto.point.bottomright.up",selected:vectorPage,action:{onPageChange(.vectorPaths)}),
+        CanvasRailAction(id:"text",title:"Text",icon:"textformat",action:{onPageChange(.typography)}),
+        CanvasRailAction(id:"colour",title:"Colour",icon:"paintpalette",action:{onPageChange(.colourStudio)}),
+        CanvasRailAction(id:"layers",title:"Layers",icon:"square.3.layers.3d",action:{onPageChange(.layers)}),
+        CanvasRailAction(id:"transform",title:"Transform",icon:"arrow.up.and.down.and.arrow.left.and.right",action:{onPageChange(.transform)}),
+        CanvasRailAction(id:"guides",title:"Guides",icon:"ruler",action:{onPageChange(.guides)})
+    ]}
+    private var canvasPanel:some View{
+        ZStack(alignment:.topLeading){
+            AdvancedCanvasPaper(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,rulers:false)
+            if vectorPage,tab == .path,zoom==1,!pan,let contour{
+                VectorNodeInteraction(path:contour,documentWidth:engine.document.width,documentHeight:engine.document.height,selectedIndex:nodeIndex,onSelect:{index in nodeIndex=index;syncNode()},onMove:{index,point,handle in
+                    nodeIndex=index
+                    if let handle{mutatePath{path in try DrawingGeometry.setHandle(path:path,index:index,incoming:handle,point:point,mode:path.nodes[index].mode)}}
+                    else{mutatePath{try DrawingGeometry.moveNode(path:$0,index:index,point:point)}}
+                }).accessibilityIdentifier("advanced-vector-canvas-nodes")
+            }else if vectorPage,tab == .path,contour != nil{Text("Fit canvas for direct node handles, or use precise node fields.").font(.caption).padding(6).modifier(AdvancedPlate(radius:8)).padding(7).allowsHitTesting(false)}
+        }
+    }
+    private var objectPanel:some View{
+        AdvancedPanel(metrics:metrics,id:"advanced-vector-object-panel",padding:10){
+            VStack(spacing:metrics.gap){
+                AdvancedTitle(title:"Paths & Objects",symbol:"square.3.layers.3d",metrics:metrics){Text("\(objects.count)").font(.caption)}
+                AdvancedToggle(title:"Select multiple",value:$multiSelect,metrics:metrics,id:"advanced-vector-multi-select")
+                ScrollView{
+                    LazyVStack(spacing:4){
+                        ForEach(Array(objects.reversed())){object in
+                            Button{
+                                apply(engine.selectAdvancedVector(object.id,additive:multiSelect),"Path could not be selected")
+                                syncSelection()
+                            }label:{
+                                HStack(spacing:5){
+                                    VectorRegionPreview(region:engine.advancedVectorRegion(object.id),fill:object.advancedVectorStyle?.fillColor,stroke:object.advancedVectorStyle?.strokeColor).frame(width:36,height:36)
+                                    VStack(alignment:.leading,spacing:3){
+                                        Text(object.advancedVectorStyle?.shapeLabel ?? "Path").font(.system(size:metrics.font(17,floor:11),design:.serif)).lineLimit(1)
+                                        Text("\(engine.advancedVectorRegion(object.id)?.contours.reduce(0){$0+$1.nodes.count} ?? 0) nodes").font(.caption2).foregroundStyle(AdvancedTheme.secondary)
+                                    }
+                                    Spacer(minLength:0)
+                                    if engine.selection.contains(object.id){Image(systemName:"checkmark.circle.fill").foregroundStyle(AdvancedTheme.glyph)}
+                                }.padding(5).modifier(AdvancedPlate(selected:engine.selection.contains(object.id),radius:9,subtle:true))
+                            }.accessibilityIdentifier("advanced-vector-object-"+object.id)
+                        }
+                        if objects.isEmpty{Text("No vector paths yet. Add a shape or path to this layer.").font(.caption).foregroundStyle(AdvancedTheme.secondary).padding(6)}
+                    }
+                }
+                AdvancedChip(title:"Add a path",symbol:"plus",metrics:metrics,selected:true,id:"advanced-vector-create-open"){shape="curve";tab = .shape}
+                AdvancedChip(title:"Clear selection",symbol:"xmark",metrics:metrics,id:"advanced-vector-clear-selection"){engine.clearSelection();syncSelection()}
+            }
+        }
+    }
+    private var inspector:some View{
+        AdvancedPanel(metrics:metrics,id:"advanced-vector-inspector",padding:12){
+            VStack(spacing:5){
+                AdvancedTitle(title:vectorPage ? "Vector Paths":"Shapes & Geometry",symbol:vectorPage ? "point.topleft.down.curvedto.point.bottomright.up":"square.on.circle",metrics:metrics){
+                    AdvancedIconButton(symbol:"xmark",label:"Back to Drawing Studio",id:"advanced-vector-back",metrics:metrics,action:onClose)
+                }
+                HStack(spacing:2){
+                    ForEach(tabs){item in AdvancedChip(title:item.title,metrics:metrics,selected:tab==item,id:"advanced-vector-tab-"+item.rawValue){tab=item}}
+                }
+                ScrollView(.vertical,showsIndicators:true){
+                    VStack(alignment:.leading,spacing:metrics.gap){
+                        switch tab{
+                        case .shape:shapeInputs
+                        case .style:styleInputs
+                        case .path:pathInputs
+                        case .geometry:geometryInputs
+                        case .advanced,.effects:advancedInputs
+                        }
+                    }.padding(.vertical,4)
+                }
+            }
+        }
+    }
+    private var shapeInputs:some View{
+        VStack(alignment:.leading,spacing:7){
+            AdvancedMenu(title:"Shape",values:["rectangle","rounded-rectangle","circle","ellipse","triangle","diamond","pentagon","hexagon","octagon","polygon","star","burst","cloud","heart","crescent","line","arrow","double-arrow","curve","arc"],selected:shape,label:pretty,onPick:{shape=$0},metrics:metrics,id:"advanced-shape-kind")
+            VectorRegionPreview(region:draftPath.map{GeometryRegion(contours:[$0])},fill:fillEnabled ? fillColor:nil,stroke:strokeEnabled ? strokeColor:nil).frame(height:max(62,metrics.x(95))).modifier(AdvancedPlate(radius:9,subtle:true))
+            geometryFields
+            if ["polygon","star","burst"].contains(shape){
+                AdvancedValueSlider(title:"Sides",value:Binding(get:{Double(sides)},set:{sides=Int($0)}),bounds:3...32,step:1,metrics:metrics,id:"advanced-shape-sides",suffix:"")
+            }
+            if ["star","burst"].contains(shape){AdvancedValueSlider(title:"Inner ratio",value:$innerRatio,bounds:0.05...0.95,step:0.01,metrics:metrics,id:"advanced-shape-inner-ratio",displayScale:100)}
+            if shape=="rounded-rectangle"{AdvancedValueSlider(title:"Corner radius",value:$radius,bounds:0...2048,step:1,metrics:metrics,id:"advanced-shape-radius",suffix:"px")}
+            AdvancedChip(title:"Insert Shape",symbol:"plus",metrics:metrics,selected:true,id:"advanced-shape-insert"){insertDraft()}
+            if active != nil{
+                AdvancedChip(title:"Replace Selected Geometry",symbol:"checkmark",metrics:metrics,id:"advanced-shape-replace"){replaceGeometry()}
+            }
+            styleInputs
+        }
+    }
+    private var geometryFields:some View{
+        VStack(spacing:4){
+            HStack(spacing:4){number("X",$x,id:"advanced-shape-x");number("Y",$y,id:"advanced-shape-y")}
+            HStack(spacing:4){number("W",widthBinding,id:"advanced-shape-width");number("H",heightBinding,id:"advanced-shape-height")}
+            AdvancedToggle(title:"Lock aspect",value:Binding(get:{lockAspect},set:{value in lockAspect=value;if h>0,w>0{aspect=w/h}}),metrics:metrics,id:"advanced-shape-lock-ratio")
+            AdvancedValueSlider(title:"Rotation",value:$rotation,bounds:-180...180,step:1,metrics:metrics,id:"advanced-shape-rotation",suffix:"°")
+        }
+    }
+    private var widthBinding:Binding<Double>{Binding(get:{w},set:{value in w=value;if lockAspect,aspect>0,value.isFinite{h=value/aspect}})}
+    private var heightBinding:Binding<Double>{Binding(get:{h},set:{value in h=value;if lockAspect,value.isFinite{w=value*aspect}})}
+    private func number(_ label:String,_ value:Binding<Double>,id:String)->some View{
+        HStack(spacing:3){
+            Text(label).font(.caption).foregroundStyle(AdvancedTheme.secondary)
+            TextField(label,value:value,format:.number.precision(.fractionLength(0...2)).grouping(.never)).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing).accessibilityIdentifier(id)
+            Text("px").font(.caption2)
+        }.padding(6).modifier(AdvancedPlate(radius:8,subtle:true))
+    }
+    private var styleInputs:some View{
+        VStack(alignment:.leading,spacing:6){
+            Text("Appearance").font(.system(size:metrics.font(22,floor:15),weight:.semibold,design:.serif))
+            AdvancedToggle(title:"Fill",value:$fillEnabled,metrics:metrics,id:"advanced-vector-fill-enabled")
+            if fillEnabled{ColorPicker("Fill colour",selection:colourBinding($fillColor),supportsOpacity:false).accessibilityIdentifier("advanced-vector-fill-colour");AdvancedValueSlider(title:"Fill opacity",value:$fillOpacity,bounds:0...1,step:0.01,metrics:metrics,id:"advanced-vector-fill-opacity",displayScale:100)}
+            AdvancedToggle(title:"Stroke",value:$strokeEnabled,metrics:metrics,id:"advanced-vector-stroke-enabled")
+            if strokeEnabled{
+                ColorPicker("Stroke colour",selection:colourBinding($strokeColor),supportsOpacity:false).accessibilityIdentifier("advanced-vector-stroke-colour")
+                AdvancedValueSlider(title:"Stroke opacity",value:$strokeOpacity,bounds:0...1,step:0.01,metrics:metrics,id:"advanced-vector-stroke-opacity",displayScale:100)
+                AdvancedValueSlider(title:"Width",value:$strokeWidth,bounds:0.5...100,step:0.5,metrics:metrics,id:"advanced-vector-stroke-width",suffix:"px")
+                AdvancedMenu(title:"Cap",values:["butt","round","square"],selected:lineCap,label:pretty,onPick:{lineCap=$0},metrics:metrics,id:"advanced-vector-line-cap")
+                AdvancedMenu(title:"Join",values:["miter","round","bevel"],selected:lineJoin,label:pretty,onPick:{lineJoin=$0},metrics:metrics,id:"advanced-vector-line-join")
+                AdvancedMenu(title:"Stroke",values:["Solid","Dashed","Dotted"],selected:dashStyle,label:{$0},onPick:{dashStyle=$0},metrics:metrics,id:"advanced-vector-dash-style")
+            }
+            AdvancedValueSlider(title:"Opacity",value:$opacity,bounds:0...1,step:0.01,metrics:metrics,id:"advanced-vector-opacity",displayScale:100)
+            if active != nil{AdvancedChip(title:"Apply Style",symbol:"checkmark",metrics:metrics,selected:true,id:"advanced-vector-style-apply"){applyStyle()}}
+        }.padding(6).modifier(AdvancedPlate(radius:10,subtle:true))
+    }
+    private var pathInputs:some View{
+        VStack(alignment:.leading,spacing:7){
+            if let contour,let region{
+                Text("\(region.contours.count) contours · \(contour.nodes.count) nodes").font(.caption).foregroundStyle(AdvancedTheme.secondary)
+                AdvancedMenu(title:"Contour",values:Array(region.contours.indices),selected:contourIndex,label:{"\($0+1)"},onPick:{contourIndex=$0;nodeIndex=0;syncNode()},metrics:metrics,id:"advanced-vector-contour")
+                AdvancedToggle(title:"Closed path",value:Binding(get:{contour.closed},set:{closed in mutatePath{p in var q=p;q.closed=closed;return q}}),metrics:metrics,id:"advanced-vector-path-closed")
+                AdvancedMenu(title:"Node",values:Array(contour.nodes.indices),selected:nodeIndex,label:{"Node \($0+1)"},onPick:{nodeIndex=$0;syncNode()},metrics:metrics,id:"advanced-vector-node")
+                HStack(spacing:4){number("X",$nodeX,id:"advanced-vector-node-x");number("Y",$nodeY,id:"advanced-vector-node-y")}
+                AdvancedChip(title:"Move Node",symbol:"arrow.up.and.down.and.arrow.left.and.right",metrics:metrics,id:"advanced-vector-move-node"){mutatePath{try DrawingGeometry.moveNode(path:$0,index:nodeIndex,point:GeometryPoint(x:nodeX,y:nodeY))}}
+                HStack(spacing:4){
+                    AdvancedChip(title:"Add Node",symbol:"plus",metrics:metrics,id:"advanced-vector-add-node"){mutatePath{try DrawingGeometry.insertNode(path:$0,segment:min(nodeIndex,$0.nodes.count-($0.closed ? 1:2)))}}
+                    AdvancedChip(title:"Remove",symbol:"minus",metrics:metrics,id:"advanced-vector-remove-node"){mutatePath{try DrawingGeometry.removeNode(path:$0,index:nodeIndex)}}
+                }
+                Text("Node Type").font(.headline)
+                HStack(spacing:3){ForEach(["corner","smooth","symmetric"],id:\.self){mode in
+                    AdvancedChip(title:pretty(mode),metrics:metrics,selected:node?.mode==mode,id:"advanced-vector-node-"+mode){mutatePath{try DrawingGeometry.convertNode(path:$0,index:nodeIndex,mode:mode)}}
+                }}
+                AdvancedToggle(title:"Incoming handle",value:Binding(get:{handleIncoming},set:{handleIncoming=$0;syncHandle()}),metrics:metrics,id:"advanced-vector-handle-incoming")
+                HStack(spacing:4){number("X",$handleX,id:"advanced-vector-handle-x");number("Y",$handleY,id:"advanced-vector-handle-y")}
+                AdvancedChip(title:"Apply Handle",symbol:"point.topleft.down.curvedto.point.bottomright.up",metrics:metrics,id:"advanced-vector-handle-apply"){
+                    mutatePath{try DrawingGeometry.setHandle(path:$0,index:nodeIndex,incoming:handleIncoming,point:GeometryPoint(x:handleX,y:handleY),mode:node?.mode ?? "corner")}
+                }
+                HStack(spacing:3){
+                    AdvancedChip(title:"Break",symbol:"scissors",metrics:metrics,id:"advanced-vector-break"){breakContour()}
+                    AdvancedChip(title:"Reverse",symbol:"arrow.left.arrow.right",metrics:metrics,id:"advanced-vector-reverse"){mutatePath{try DrawingGeometry.reverse(path:$0)}}
+                }
+                AdvancedChip(title:"Join Open Contours",symbol:"link",metrics:metrics,id:"advanced-vector-join"){joinContours()}
+                styleInputs
+            }else{
+                Text("Choose an actual path in this layer, or insert a new editable path.").font(.caption).foregroundStyle(AdvancedTheme.secondary)
+                AdvancedChip(title:"New Editable Path",symbol:"plus",metrics:metrics,selected:true,id:"advanced-vector-new-path"){shape="curve";tab = .shape}
+            }
+        }
+    }
+    private var geometryInputs:some View{
+        VStack(alignment:.leading,spacing:6){
+            geometryFields
+            AdvancedChip(title:"Insert Shape",symbol:"plus",metrics:metrics,selected:true,id:"advanced-shape-geometry-insert"){insertDraft()}
+            AdvancedChip(title:"Apply to Existing Path",symbol:"checkmark",metrics:metrics,id:"advanced-shape-geometry-apply"){transformExistingGeometry()}
+            AdvancedRule()
+            AdvancedChip(title:"Align & Distribute",symbol:"align.horizontal.center",metrics:metrics,id:"advanced-shape-align"){onPageChange(.transform)}
+            AdvancedChip(title:"Snapping & Measurements",symbol:"ruler",metrics:metrics,id:"advanced-shape-guides"){onPageChange(.guides)}
+        }
+    }
+    private var advancedInputs:some View{
+        VStack(alignment:.leading,spacing:7){
+            Text("Boolean Operations").font(.headline)
+            Text("Select exactly two closed vector paths in this layer.").font(.caption).foregroundStyle(AdvancedTheme.secondary)
+            booleanButtons
+            AdvancedRule()
+            AdvancedValueSlider(title:"Path offset",value:$pathOffset,bounds:-200...200,step:1,metrics:metrics,id:"advanced-vector-offset",suffix:"px")
+            AdvancedChip(title:"Apply Offset",symbol:"square.dashed.inset.filled",metrics:metrics,id:"advanced-vector-apply-offset"){
+                guard let active else{toast("Select a closed path first");return};apply(engine.offsetAdvancedVector(active.id,distance:pathOffset),"Offset cannot be applied to this contour")
+            }
+            AdvancedValueSlider(title:"Tolerance",value:$tolerance,bounds:0.1...20,step:0.1,metrics:metrics,id:"advanced-vector-simplify-tolerance",suffix:"px")
+            AdvancedChip(title:"Simplify",symbol:"line.3.horizontal.decrease",metrics:metrics,id:"advanced-vector-simplify"){mutatePath{try DrawingGeometry.simplify(path:$0,tolerance:tolerance)}}
+            AdvancedChip(title:"Smooth",symbol:"waveform.path",metrics:metrics,id:"advanced-vector-smooth"){mutatePath{try DrawingGeometry.smooth(path:$0)}}
+            AdvancedChip(title:"Convert / Edit as Path",symbol:"point.topleft.down.curvedto.point.bottomright.up",metrics:metrics,id:"advanced-shape-to-path"){onPageChange(.vectorPaths)}
+        }
+    }
+    private var booleanButtons:some View{
+        LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:3){
+            ForEach(["union","subtract","intersect","exclude","divide"],id:\.self){operation in
+                AdvancedChip(title:pretty(operation),symbol:"square.on.circle",metrics:metrics,id:"advanced-vector-boolean-"+operation){
+                    apply(engine.combineAdvancedVectors(selected.map(\.id),operation:operation),"Select compatible closed paths for this operation")
+                }
+            }
+        }
+    }
+    private var shapeFooter:some View{
+        VStack(spacing:4){
+            HStack(spacing:3){
+                ForEach(["Shapes","Lines","Polygons","Stars","Curves","Custom"],id:\.self){name in
+                    AdvancedChip(title:name,metrics:metrics,selected:category==name,id:"advanced-shape-category-"+name.lowercased()){category=name}
+                }
+            }
+            HStack(spacing:5){
+                ScrollView(.horizontal,showsIndicators:false){
+                    HStack(spacing:5){
+                        ForEach(shapeGroups[category] ?? [],id:\.self){id in
+                            Button{shape=id;tab = .shape}label:{
+                                VStack(spacing:2){
+                                    VectorRegionPreview(region:preview(id),fill:nil,stroke:"#F4E9C5").frame(width:metrics.hit(50),height:metrics.hit(40))
+                                    Text(pretty(id)).font(.system(size:metrics.font(15,floor:10),design:.serif)).lineLimit(1).minimumScaleFactor(0.65)
+                                }.frame(width:max(57,metrics.x(104))).padding(3).modifier(AdvancedPlate(selected:shape==id,radius:9,subtle:true))
+                            }.accessibilityIdentifier("advanced-shape-card-"+id)
+                        }
+                    }
+                }
+                AdvancedChip(title:"Insert",symbol:"plus",metrics:metrics,selected:true,id:"advanced-shape-footer-insert"){insertDraft()}.frame(width:max(80,metrics.x(120)))
+                AdvancedChip(title:"Edit Path",symbol:"point.topleft.down.curvedto.point.bottomright.up",metrics:metrics,id:"advanced-shape-footer-path"){onPageChange(.vectorPaths)}.frame(width:max(80,metrics.x(130)))
+            }
+        }.padding(6).modifier(AdvancedPlate(radius:15,subtle:true)).accessibilityIdentifier("advanced-shape-gallery")
+    }
+    private var vectorFooter:some View{
+        CanvasFooterStrip(engine:$engine,metrics:metrics,onPageChange:onPageChange,showFrames:false){
+            HStack(spacing:3){
+                CanvasFooterAction(title:"Edit Nodes",icon:"point.topleft.down.curvedto.point.bottomright.up",id:"advanced-vector-footer-edit",metrics:metrics,selected:tab == .path){tab = .path}
+                CanvasFooterAction(title:"Simplify",icon:"line.3.horizontal.decrease",id:"advanced-vector-footer-simplify",metrics:metrics){tab = .effects;mutatePath{try DrawingGeometry.simplify(path:$0,tolerance:tolerance)}}
+                CanvasFooterAction(title:"Smooth",icon:"waveform.path",id:"advanced-vector-footer-smooth",metrics:metrics){mutatePath{try DrawingGeometry.smooth(path:$0)}}
+                CanvasFooterAction(title:"Offset",icon:"square.dashed",id:"advanced-vector-footer-offset",metrics:metrics){tab = .effects}
+                CanvasFooterAction(title:"Boolean",icon:"square.on.circle",id:"advanced-vector-footer-boolean",metrics:metrics){tab = .effects}
+                CanvasFooterAction(title:"Shapes",icon:"square.on.circle",id:"advanced-vector-footer-shapes",metrics:metrics){onPageChange(.shapes)}
+                CanvasFooterAction(title:"Transform",icon:"arrow.up.and.down.and.arrow.left.and.right",id:"advanced-vector-footer-transform",metrics:metrics){onPageChange(.transform)}
+            }
+        }
+    }
+    private func preview(_ id:String)->GeometryRegion?{
+        guard let p=try? DrawingGeometry.shape(id:id,rect:GeometryRect(x:0,y:0,width:100,height:80),sides:6,radius:14)else{return nil}
+        return GeometryRegion(contours:[p])
+    }
+    private func setInitialDraft(){
+        let dw=Double(engine.document.width),dh=Double(engine.document.height)
+        w=dw*0.45;h=dh*0.31;x=(dw-w)/2;y=(dh-h)/2;aspect=w/h;fillColor=engine.brush.color;strokeColor=engine.brush.color
+    }
+    private func insertDraft(){
+        guard let draftPath,fillEnabled || strokeEnabled else{toast("Enter valid shape dimensions and enable fill or stroke");return}
+        apply(engine.insertAdvancedVector(GeometryRegion(contours:[draftPath]),style:draftStyle),"Shape could not be inserted")
+        syncSelection()
+    }
+    private func replaceGeometry(){
+        guard let active,let draftPath else{toast("Select a vector path and enter valid geometry");return}
+        apply(engine.updateAdvancedVector(active.id,region:GeometryRegion(contours:[draftPath]),style:draftStyle),"Geometry could not be applied")
+    }
+    private func transformExistingGeometry(){
+        guard let active,let region,let old=try? AdvancedVector.bounds(region),old.width>0.0001,old.height>0.0001,w>0,h>0,[x,y,w,h,rotation].allSatisfy(\.isFinite)else{toast("Choose a path with real width and height");return}
+        do{
+            let next=GeometryRegion(contours:try region.contours.map{path in
+                let scaled=try DrawingGeometry.transform(path:path,translation:GeometryPoint(x:x-old.x,y:y-old.y),scaleX:w/old.width,scaleY:h/old.height,origin:GeometryPoint(x:old.x,y:old.y))
+                return try DrawingGeometry.transform(path:scaled,rotation:rotation,origin:GeometryPoint(x:x+w/2,y:y+h/2))
+            })
+            if engine.updateAdvancedVector(active.id,region:next){syncSelection()}else{toast(engine.lastError ?? "Geometry could not be applied")}
+        }catch{toast(error.localizedDescription)}
+    }
+    private func applyStyle(){
+        guard let active,let region,fillEnabled || strokeEnabled else{toast("Select a path and enable fill or stroke");return}
+        var updated=draftStyle;updated.shapeLabel=active.advancedVectorStyle?.shapeLabel ?? "Path"
+        apply(engine.updateAdvancedVector(active.id,region:region,style:updated),"Style could not be applied")
+    }
+    private func syncSelection(){
+        guard let active,let region=engine.advancedVectorRegion(active.id) else{return}
+        let style=active.advancedVectorStyle ?? AdvancedVectorStyle(fillColor:active.shape=="svg-fill" ? active.color:nil,strokeColor:active.shape=="svg-fill" ? nil:active.color,strokeWidth:active.size,opacity:active.opacity)
+        if let bounds=try? AdvancedVector.bounds(region){x=bounds.x;y=bounds.y;w=max(0.01,bounds.width);h=max(0.01,bounds.height);aspect=w/h;rotation=0}
+        contourIndex=min(contourIndex,max(0,region.contours.count-1));nodeIndex=0
+        fillEnabled=style.fillColor != nil;strokeEnabled=style.strokeColor != nil
+        if let c=style.fillColor{fillColor=c};if let c=style.strokeColor{strokeColor=c}
+        strokeWidth=style.strokeWidth;opacity=style.opacity;fillOpacity=style.fillOpacity;strokeOpacity=style.strokeOpacity;lineCap=style.lineCap;lineJoin=style.lineJoin;dashStyle=style.dash.isEmpty ? "Solid":(style.dash.first ?? 0)<4 ? "Dotted":"Dashed"
+        syncNode()
+    }
+    private func syncNode(){guard let node else{return};nodeX=node.point.x;nodeY=node.point.y;syncHandle()}
+    private func syncHandle(){guard let node else{return};let point=(handleIncoming ? node.incoming:node.outgoing) ?? node.point;handleX=point.x;handleY=point.y}
+    private func mutatePath(_ operation:(GeometryPath)throws->GeometryPath){
+        guard let active,var region,region.contours.indices.contains(contourIndex) else{toast("Select a path first");return}
+        do{
+            region.contours[contourIndex]=try operation(region.contours[contourIndex]);guard engine.updateAdvancedVector(active.id,region:region) else{toast(engine.lastError ?? "Path edit could not be applied");return}
+            nodeIndex=min(nodeIndex,max(0,region.contours[contourIndex].nodes.count-1));syncNode()
+        }catch{toast((error as? LocalizedError)?.errorDescription ?? "Path geometry was rejected")}
+    }
+    private func breakContour(){
+        guard let active,var region,let contour else{toast("Select a path first");return}
+        do{let parts=try DrawingGeometry.breakPath(path:contour,index:nodeIndex);region.contours.replaceSubrange(contourIndex...contourIndex,with:parts)
+            if engine.updateAdvancedVector(active.id,region:region){nodeIndex=0;syncNode()}else{toast(engine.lastError ?? "Path break could not be applied")}
+        }catch{toast((error as? LocalizedError)?.errorDescription ?? "Cannot break path here")}
+    }
+    private func joinContours(){
+        if selected.count==2 {apply(engine.joinAdvancedVectors(selected.map(\.id)),"Two open paths could not be joined");syncSelection();return}
+        guard let active,var region,region.contours.indices.contains(contourIndex),let other=region.contours.indices.first(where:{$0 != contourIndex && !region.contours[$0].closed}) else{toast("Select a path containing two open contours");return}
+        do{let joined=try DrawingGeometry.joinPaths(a:region.contours[contourIndex],b:region.contours[other]);let first=min(contourIndex,other),last=max(contourIndex,other);region.contours.remove(at:last);region.contours[first]=joined
+            if engine.updateAdvancedVector(active.id,region:region){contourIndex=first;nodeIndex=0;syncNode()}else{toast(engine.lastError ?? "Paths could not be joined")}
+        }catch{toast((error as? LocalizedError)?.errorDescription ?? "Cannot join paths")}
+    }
+    private func colourBinding(_ value:Binding<String>)->Binding<Color>{
+        Binding(get:{AdvancedTheme.colour(value.wrappedValue)},set:{color in
+            var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=0
+            guard UIColor(color).getRed(&r,green:&g,blue:&b,alpha:&a),r.isFinite,g.isFinite,b.isFinite else{return}
+            value.wrappedValue=String(format:"#%02X%02X%02X",Int((min(1,max(0,r))*255).rounded()),Int((min(1,max(0,g))*255).rounded()),Int((min(1,max(0,b))*255).rounded()))
+        })
+    }
+    private func pretty(_ id:String)->String{id.replacingOccurrences(of:"-",with:" ").capitalized}
+    private func apply(_ success:Bool,_ failure:String){if !success{toast(engine.lastError ?? failure)}}
+    private func toast(_ text:String){message=text;Task{@MainActor in try? await Task.sleep(nanoseconds:2_400_000_000);if message==text{message=""}}}
+}
+
+/// Preview of the real vector contour, preserving its Bézier handles. This
+/// simple preview does not alter the drawing and is not seeded artwork.
+struct VectorRegionPreview:View{
+    let region:GeometryRegion?
+    let fill:String?
+    let stroke:String?
+    var body:some View{
+        Canvas{context,size in
+            guard let region,size.width>12,size.height>12 else{return}
+            let bounds=region.contours.compactMap{try? DrawingGeometry.bounds(path:$0)}
+            guard let x=bounds.map(\.x).min(),let y=bounds.map(\.y).min(),let maxX=bounds.map({$0.x+$0.width}).max(),let maxY=bounds.map({$0.y+$0.height}).max()else{return}
+            let w=max(1,maxX-x),h=max(1,maxY-y),scale=min((Double(size.width)-12)/w,(Double(size.height)-12)/h)
+            let ox=(Double(size.width)-w*scale)/2,oy=(Double(size.height)-h*scale)/2
+            func project(_ p:GeometryPoint)->CGPoint{CGPoint(x:ox+(p.x-x)*scale,y:oy+(p.y-y)*scale)}
+            var path=Path()
+            for contour in region.contours{
+                guard let first=contour.nodes.first else{continue}
+                path.move(to:project(first.point))
+                for i in 1..<contour.nodes.count{
+                    let a=contour.nodes[i-1],b=contour.nodes[i]
+                    path.addCurve(to:project(b.point),control1:project(a.outgoing ?? a.point),control2:project(b.incoming ?? b.point))
+                }
+                if contour.closed,let last=contour.nodes.last{path.addCurve(to:project(first.point),control1:project(last.outgoing ?? last.point),control2:project(first.incoming ?? first.point));path.closeSubpath()}
+            }
+            if let fill{context.fill(path,with:.color(AdvancedTheme.colour(fill)),style:FillStyle(eoFill:true))}
+            if let stroke{context.stroke(path,with:.color(AdvancedTheme.colour(stroke)),style:StrokeStyle(lineWidth:1.6,lineCap:.round,lineJoin:.round))}
+        }.accessibilityHidden(true)
+    }
+}
+
+/// Selection controls are real document-pixel nodes and handles. The native
+/// canvas draws the path; this overlay only edits its live geometry.
+private struct VectorNodeInteraction:View{
+    let path:GeometryPath,documentWidth:Int,documentHeight:Int,selectedIndex:Int,onSelect:(Int)->Void,onMove:(Int,GeometryPoint,Bool?)->Void
+    @State private var dragIndex:Int?
+    @State private var dragHandle:Bool?
+    @State private var position:GeometryPoint?
+    var body:some View{GeometryReader{g in
+        let scale=min(Double(g.size.width)/Double(max(1,documentWidth)),Double(g.size.height)/Double(max(1,documentHeight))),ox=(Double(g.size.width)-Double(documentWidth)*scale)/2,oy=(Double(g.size.height)-Double(documentHeight)*scale)/2
+        Canvas{context,size in
+            func screen(_ p:GeometryPoint)->CGPoint{CGPoint(x:ox+p.x*scale,y:oy+p.y*scale)}
+            for (i,node) in path.nodes.enumerated(){
+                let current=dragIndex==i && dragHandle==nil ? position ?? node.point:node.point,p=screen(current)
+                if i==selectedIndex || i==dragIndex{
+                    for (incoming,handle) in [(true,node.incoming),(false,node.outgoing)]{if let handle{let q=screen(dragIndex==i && dragHandle==incoming ? position ?? handle:handle);var line=Path();line.move(to:p);line.addLine(to:q);context.stroke(line,with:.color(AdvancedTheme.glyph.opacity(0.8)),lineWidth:1);context.stroke(Path(ellipseIn:CGRect(x:q.x-4,y:q.y-4,width:8,height:8)),with:.color(AdvancedTheme.glyph),lineWidth:1.4)}}
+                }
+                let r:CGFloat=i==selectedIndex ? 5:3.5
+                context.fill(Path(roundedRect:CGRect(x:p.x-r,y:p.y-r,width:2*r,height:2*r),cornerRadius:2),with:.color(i==selectedIndex ? AdvancedTheme.glyph:AdvancedTheme.ink))
+            }
+        }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged{event in
+            guard scale>0 else{return}
+            func source(_ point:CGPoint)->GeometryPoint{GeometryPoint(x:(Double(point.x)-ox)/scale,y:(Double(point.y)-oy)/scale)}
+            let start=source(event.startLocation),p=source(event.location)
+            if dragIndex==nil{
+                var options:[(Int,Bool?,GeometryPoint)]=path.nodes.enumerated().map{($0.offset,nil,$0.element.point)}
+                if path.nodes.indices.contains(selectedIndex){let node=path.nodes[selectedIndex];if let handle=node.incoming{options.append((selectedIndex,true,handle))};if let handle=node.outgoing{options.append((selectedIndex,false,handle))}}
+                guard let nearest=options.min(by:{($0.2-start).length<($1.2-start).length}),(nearest.2-start).length*scale<24 else{return}
+                dragIndex=nearest.0;dragHandle=nearest.1;onSelect(nearest.0)
+            }
+            position=GeometryPoint(x:min(Double(documentWidth)*3,max(-Double(documentWidth)*2,p.x)),y:min(Double(documentHeight)*3,max(-Double(documentHeight)*2,p.y)))
+        }.onEnded{event in if let index=dragIndex,let position,abs(event.translation.width)+abs(event.translation.height)>1{onMove(index,position,dragHandle)};dragIndex=nil;dragHandle=nil;position=nil})
+    }}
+}

@@ -424,7 +424,7 @@ enum DrawingStudioRenderer {
             }
             batch.removeAll(keepingCapacity:true)
         }
-        for object in layer.objects {
+        for object in layer.objects where object.objectVisible != false {
             if isPixelBlend(object) {
                 autoreleasepool {
                     flush()
@@ -902,12 +902,41 @@ enum DrawingStudioRenderer {
         return path
     }
 
+    static func advancedVectorPath(_ region:GeometryRegion,size s:CGSize,closedOnly:Bool=false)->CGPath{
+        let path=CGMutablePath()
+        func pt(_ p:GeometryPoint)->CGPoint{CGPoint(x:p.x*Double(s.width),y:p.y*Double(s.height))}
+        for contour in region.contours where !closedOnly || contour.closed{
+            let nodes=contour.nodes;guard let first=nodes.first else{continue};path.move(to:pt(first.point))
+            let count=contour.closed ? nodes.count:nodes.count-1
+            for i in 0..<count{let a=nodes[i],b=nodes[(i+1)%nodes.count]
+                if a.outgoing==nil && b.incoming==nil{path.addLine(to:pt(b.point))}else{path.addCurve(to:pt(b.point),control1:pt(a.outgoing ?? a.point),control2:pt(b.incoming ?? b.point))}
+            };if contour.closed{path.closeSubpath()}
+        };return path
+    }
+    private static func advancedVectorMark(_ o:DrawingObject,context ctx:CGContext,size s:CGSize){
+        guard let r=o.vectorRegion,let style=o.advancedVectorStyle else{return}
+        if let color=style.fillColor,style.fillOpacity>0,r.contours.contains(where:{$0.closed}){
+            ctx.setAlpha(CGFloat(o.opacity*style.opacity*style.fillOpacity));ctx.setFillColor(rgb(color,effect:o.effect).cgColor);ctx.addPath(advancedVectorPath(r,size:s,closedOnly:true));ctx.drawPath(using:.eoFill)
+        }
+        if let color=style.strokeColor,style.strokeOpacity>0,style.strokeWidth>0{
+            ctx.setAlpha(CGFloat(o.opacity*style.opacity*style.strokeOpacity));ctx.setStrokeColor(rgb(color,effect:o.effect).cgColor);ctx.setLineWidth(CGFloat(style.strokeWidth))
+            ctx.setLineCap(style.lineCap=="butt" ? .butt:style.lineCap=="square" ? .square:.round);ctx.setLineJoin(style.lineJoin=="miter" ? .miter:style.lineJoin=="bevel" ? .bevel:.round)
+            if !style.dash.isEmpty{ctx.setLineDash(phase:0,lengths:style.dash.map{CGFloat($0)})}
+            ctx.addPath(advancedVectorPath(r,size:s));ctx.strokePath()
+        }
+    }
+    static func advancedUIFont(family:String,weight:Int,italic:Bool,size:CGFloat)->UIFont?{AdvancedTextRenderer.uiFont(family:family,weight:weight,italic:italic,size:size)}
     private static func draw(_ object: DrawingObject, context ctx: CGContext, size s: CGSize) {
+        guard object.objectVisible != false else{return}
+
         let pts = object.points.map { canvasPoint($0,size:s) }
         let opacity = CGFloat(clamp(object.opacity,0,1))
         let color = rgb(object.color,effect:object.effect)
         ctx.saveGState()
         defer { ctx.restoreGState() }
+        if let a=object.advancedAffine{ctx.concatenate(CGAffineTransform(a:CGFloat(a.a),b:CGFloat(a.b)*s.height/s.width,c:CGFloat(a.c)*s.width/s.height,d:CGFloat(a.d),tx:CGFloat(a.tx)*s.width,ty:CGFloat(a.ty)*s.height))}
+        if object.vectorRegion != nil{advancedVectorMark(object,context:ctx,size:s);return}
+        if object.advancedText != nil{AdvancedTextRenderer.draw(object,context:ctx,size:s);return}
         ctx.setLineCap(.round); ctx.setLineJoin(.round)
         ctx.setLineWidth(CGFloat(max(0.5,object.size)))
         ctx.setStrokeColor(color.cgColor); ctx.setFillColor(color.cgColor)
@@ -1375,7 +1404,27 @@ enum DrawingStudioRenderer {
         dab(previous,width(pts.count-1))
     }
 
+    private static func advancedGuides(_ ctx:CGContext,document:DrawingDocument,state:AdvancedGuideState){
+        guard state.opacity>0,let paths=try? state.paths(width:document.width,height:document.height)else{return}
+        let s=size(document);ctx.saveGState();defer{ctx.restoreGState()};ctx.clip(to:CGRect(origin:.zero,size:s));ctx.setStrokeColor(rgb(state.color).cgColor);ctx.setAlpha(CGFloat(state.opacity));ctx.setLineWidth(max(0.5,s.width/1300))
+        func pt(_ p:GeometryPoint)->CGPoint{CGPoint(x:p.x,y:p.y)}
+        for guide in paths{let nodes=guide.nodes;guard let first=nodes.first else{continue};let path=CGMutablePath();path.move(to:pt(first.point));let count=guide.closed ? nodes.count:nodes.count-1
+            for i in 0..<count{let a=nodes[i],b=nodes[(i+1)%nodes.count];if a.outgoing==nil && b.incoming==nil{path.addLine(to:pt(b.point))}else{path.addCurve(to:pt(b.point),control1:pt(a.outgoing ?? a.point),control2:pt(b.incoming ?? b.point))}};if guide.closed{path.closeSubpath()};ctx.addPath(path);ctx.strokePath()
+        }
+    }
+    private static func guideMeasurement(_ ctx:CGContext,engine:DrawingEngine){
+        let points=engine.advancedMeasurementPoints;guard let first=points.first,let last=points.last,points.count>=2 else{return}
+        let s=size(engine.document),a=canvasPoint(first,size:s),b=canvasPoint(last,size:s);ctx.saveGState();defer{ctx.restoreGState()}
+        let color=UIColor(red:0.96,green:0.87,blue:0.57,alpha:1);ctx.setStrokeColor(color.cgColor);ctx.setLineWidth(max(1,s.width/500));ctx.move(to:a);ctx.addLine(to:b);ctx.strokePath()
+        for q in [a,b]{ctx.strokeEllipse(in:CGRect(x:q.x-4,y:q.y-4,width:8,height:8))}
+        guard let result=engine.measureAdvancedGuide(from:GeometryPoint(x:Double(a.x),y:Double(a.y)),to:GeometryPoint(x:Double(b.x),y:Double(b.y)))else{return}
+        let label=String(format:"%.2f %@ • %.1f°",result.length,engine.advancedGuideState.measurementUnit,result.angle) as NSString
+        let attrs:[NSAttributedString.Key:Any]=[.font:UIFont.systemFont(ofSize:max(12,s.width/70)),.foregroundColor:color];let measured=label.size(withAttributes:attrs);let q=CGPoint(x:max(4,min(s.width-measured.width-4,(a.x+b.x)/2)),y:max(4,min(s.height-measured.height-4,(a.y+b.y)/2-measured.height-6)))
+        ctx.setFillColor(UIColor(red:0.14,green:0.17,blue:0.15,alpha:0.92).cgColor);ctx.fill(CGRect(origin:q,size:measured).insetBy(dx:-5,dy:-3));inContext(ctx){label.draw(at:q,withAttributes:attrs)}
+    }
     static func guides(_ ctx:CGContext, document:DrawingDocument) {
+        if let state=document.advancedGuideState{advancedGuides(ctx,document:document,state:state);return}
+
         let guide=document.guide, s=size(document)
         guard guide.kind != "none" else { return }
         let spacing=max(8,min(s.width,s.height)*CGFloat(clamp(guide.spacing,0.015,0.5)))
@@ -1414,6 +1463,7 @@ enum DrawingStudioRenderer {
     static func selection(_ ctx:CGContext,engine:DrawingEngine,rasterPreview:UIImage?=nil) {
         let document=engine.document,s=size(document)
         if let preview=rasterPreview{inContext(ctx){preview.draw(in:CGRect(origin:.zero,size:s))}}
+        if engine.advancedMeasurementActive || engine.advancedMeasurement != nil{guideMeasurement(ctx,engine:engine);return}
         guard !engine.selection.isEmpty || !engine.selectionGesture.isEmpty else { return }
         let selected=document.activeLayer.objects.filter{engine.selection.contains($0.id)}
         ctx.saveGState();defer{ctx.restoreGState()}
@@ -1432,6 +1482,9 @@ enum DrawingStudioRenderer {
         }
         for object in selected {
             let pts=object.points.map{canvasPoint($0,size:s)}
+            if let bounds=engine.advancedObjectBounds(object.id),(object.vectorRegion != nil || object.advancedAffine != nil){
+                ctx.stroke(CGRect(x:bounds.x,y:bounds.y,width:bounds.width,height:bounds.height).insetBy(dx:-4,dy:-4));continue
+            }
             guard let first=pts.first else {continue}
             let rect=pts.dropFirst().reduce(CGRect(origin:first,size:CGSize(width:1,height:1))) {r,p in r.union(CGRect(origin:p,size:CGSize(width:1,height:1)))}
             let pad=max(4,CGFloat(object.size)/2)
@@ -1906,6 +1959,8 @@ extension DrawingStudioRenderer {
             return result
         }
         func requiresPixels(_ object:DrawingObject)->Bool {
+            if object.objectVisible==false{return false}
+            if object.advancedAffine != nil{return true}
             if ["erase","blend","stamp","image","text"].contains(object.kind) {return true}
             if object.kind=="stroke",object.shape=="brush-v2" || object.advancedBrush != nil{return true}
             if object.rotation != 0 || object.scaleX != 1 || object.scaleY != 1 || object.skewX != 0 || object.skewY != 0 {return true}
@@ -1940,7 +1995,18 @@ extension DrawingStudioRenderer {
                 guard let data=image.pngData() else {throw RenderError.encodingFailed}
                 body+="<image width=\"\(n(s.width))\" height=\"\(n(s.height))\" href=\"data:image/png;base64,\(data.base64EncodedString())\"/>"
             } else {
-                for object in layer.objects {
+                for object in layer.objects where object.objectVisible != false {
+                    if let region=object.vectorRegion,let style=object.advancedVectorStyle{
+                        if let fill=style.fillColor,style.fillOpacity>0,region.contours.contains(where:{$0.closed}){
+                            let path=pathData(advancedVectorPath(region,size:s,closedOnly:true));let alpha=object.opacity*style.opacity*style.fillOpacity
+                            body+="<path d=\"\(path)\" fill=\"\(colour(fill,effect:object.effect))\" fill-rule=\"evenodd\" fill-opacity=\"\(alpha)\"/>"
+                        }
+                        if let stroke=style.strokeColor,style.strokeOpacity>0,style.strokeWidth>0{
+                            let path=pathData(advancedVectorPath(region,size:s));let alpha=object.opacity*style.opacity*style.strokeOpacity
+                            let dash=style.dash.isEmpty ? "":" stroke-dasharray=\"\(style.dash.map{String($0)}.joined(separator:" "))\""
+                            body+="<path d=\"\(path)\" fill=\"none\" stroke=\"\(colour(stroke,effect:object.effect))\" stroke-width=\"\(style.strokeWidth)\" stroke-opacity=\"\(alpha)\" stroke-linecap=\"\(style.lineCap)\" stroke-linejoin=\"\(style.lineJoin)\"\(dash)/>"
+                        };continue
+                    }
                     let pts=object.points.map{canvasPoint($0,size:s)}
                     let color=colour(object.color,effect:object.effect)
                     let alpha=CGFloat(clamp(object.opacity,0,1)), base=CGFloat(max(0.5,object.size))
