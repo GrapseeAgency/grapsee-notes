@@ -534,11 +534,14 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     }
     private var diagramDrag:Triple<String,DrawingPoint,GeometryDiagramGraph>?=null
     private var diagramDraft:GeometryDiagramGraph?=null
-    fun beginAdvancedDiagramGesture(point:DrawingPoint):String?{
+    fun beginAdvancedDiagramGesture(point:DrawingPoint):String?=beginAdvancedDiagramGesture(point,null)
+    /** A prepared native hit map supplies the topmost actually visible outline, not its bounding box. */
+    fun beginAdvancedDiagramGesture(point:DrawingPoint,validatedNodeId:String?):String?{
         cancel();if(!layerEditable())return null
         val graph=advancedDiagramGraph?:return null
         val x=point.x*document.width;val y=point.y*document.height
-        val node=graph.nodes.lastOrNull{n->x in n.rect.x..(n.rect.x+n.rect.width)&&y in n.rect.y..(n.rect.y+n.rect.height)}?:return null
+        val node=if(validatedNodeId!=null)graph.nodes.firstOrNull{it.id==validatedNodeId} else graph.nodes.lastOrNull{n->x in n.rect.x..(n.rect.x+n.rect.width)&&y in n.rect.y..(n.rect.y+n.rect.height)}
+        if(node==null)return null
         diagramDrag=Triple(node.id,point,graph);diagramDraft=graph;return node.id
     }
     fun appendAdvancedDiagramGesture(point:DrawingPoint){
@@ -558,6 +561,26 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         return commit(onLayer(layer.copy(advancedDiagramGraph=normalized,advancedDiagramStyle=selected.takeIf{normalized!=null})))
     }
     fun setAdvancedDiagramStyle(style:AdvancedDiagramStyle):Boolean{val layer=document.activeLayer;if(layer.advancedDiagramGraph==null||!style.isValid()||!layerEditable())return false;return commit(onLayer(layer.copy(advancedDiagramStyle=style)))}
+    fun setDiagramNodePaint(id:String,paint:AdvancedDiagramNodePaint?):Boolean{
+        val layer=document.activeLayer
+        if(!layerEditable()){reportError(layerEditError());return false}
+        val graph=layer.advancedDiagramGraph?:return false
+        if(paint?.isValid()==false)return false
+        val i=graph.nodes.indexOfFirst{it.id==id};if(i<0)return false
+        val next=paint?.takeUnless{it.isEmpty};if(next==graph.nodes[i].paint)return false
+        val items=graph.nodes.toMutableList();items[i]=items[i].copy(paint=next)
+        return commit(onLayer(layer.copy(advancedDiagramGraph=graph.copy(nodes=items))))
+    }
+    fun setDiagramEdgePaint(id:String,paint:AdvancedDiagramEdgePaint?):Boolean{
+        val layer=document.activeLayer
+        if(!layerEditable()){reportError(layerEditError());return false}
+        val graph=layer.advancedDiagramGraph?:return false
+        if(paint?.isValid()==false)return false
+        val i=graph.edges.indexOfFirst{it.id==id};if(i<0)return false
+        val next=paint?.takeUnless{it.isEmpty};if(next==graph.edges[i].paint)return false
+        val items=graph.edges.toMutableList();items[i]=items[i].copy(paint=next)
+        return commit(onLayer(layer.copy(advancedDiagramGraph=graph.copy(edges=items))))
+    }
     fun setAdvancedMaterial(overlay:AdvancedMaterialOverlay?):Boolean{
         if(overlay!=null&&(!overlay.isValid()||!AdvancedEffectLimits.raster(document.width,document.height))){reportError("Materials support up to 4,194,304 paper pixels and 4096 per side.");return false}
         if(!layerEditable()){reportError(layerEditError());return false};return commit(onLayer(document.activeLayer.copy(advancedMaterial=overlay)))

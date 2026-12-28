@@ -978,7 +978,7 @@ private fun selectionOverlay(c:NativeCanvas,rect:RectF,doc:DrawingDocument,selec
 @Composable
 fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,onChanged:()->Unit,
   onZoomChanged:(Float)->Unit={},modelRevision:Int=0,navigationOnly:Boolean=false,
-  showAdvancedGuides:Boolean=true,diagramEditing:Boolean=false,onDiagramNodeSelected:(String?)->Unit={},vectorDirect:AdvancedDirectPath?=null) {
+  showAdvancedGuides:Boolean=true,diagramEditing:Boolean=false,onDiagramNodeSelected:(String?)->Unit={},vectorDirect:AdvancedDirectPath?=null,onDiagramEdgeSelected:(String)->Unit={},selectedDiagramEdgeId:String?=null) {
     val context=LocalContext.current
     DisposableEffect(vectorDirect){onDispose{vectorDirect?.cancelPointer()}}
     remember(context.applicationContext){DrawingRaster.initialize(context.applicationContext);true}
@@ -1021,6 +1021,10 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
     var learnedFailed by remember(engine){mutableStateOf<LearnedRenderKey?>(null)}
     var retryNonce by remember(engine){mutableIntStateOf(0)}
     val currentViewport=viewport(actual,measured,localZoom,pan)
+    val diagramProjection=rememberDiagramProjection(diagramEditing,actual,currentViewport.renderWidth,currentViewport.renderHeight)
+    val diagramInput=remember(engine,diagramEditing){DiagramPointerState()}
+    val pickNode by rememberUpdatedState(onDiagramNodeSelected);val pickEdge by rememberUpdatedState(onDiagramEdgeSelected)
+    DisposableEffect(diagramInput){onDispose{diagramInput.interrupt()}}
     val learnedKey=if(measured.width>0&&measured.height>0)learnedRenderKey(actual,currentViewport.renderWidth,currentViewport.renderHeight)else null
     val latestLearnedRequest by rememberUpdatedState(learnedKey to retryNonce)
     val latestDocument by rememberUpdatedState(actual)
@@ -1190,7 +1194,23 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                 if(pointerActive&&!navigating){
                     val tap=tapStart
                     if(vectorDirect!=null){point(index)?.let{vectorDirect.end(engine,it)};changed()}
-                    else if(diagramEditing){point(index)?.let(engine::appendAdvancedDiagramGesture);engine.endAdvancedDiagramGesture();changed()}
+                    else if(diagramEditing){
+                        val press=diagramInput.pending;diagramInput.pending=null
+                        if(press==null){point(index)?.let(engine::appendAdvancedDiagramGesture);engine.endAdvancedDiagramGesture();changed()}
+                        else{
+                            press.sample(event.getX(index),event.getY(index));val end=point(index)?:press.start
+                            val tolerance=8.0*context.resources.displayMetrics.density*press.projection.w/vp.rect.width().coerceAtLeast(1f)
+                            scope.launch{
+                                val hit=press.projection.complete.await()?:return@launch
+                                if(diagramInput.serial!=press.serial||engine.document!==press.doc)return@launch
+                                val start=press.projection.xy(press.start);val node=hit.nodeAt(start)
+                                if(node!=null){
+                                    pickNode(node)
+                                    if(press.moved&&engine.beginAdvancedDiagramGesture(press.start,node)!=null){engine.appendAdvancedDiagramGesture(end);engine.endAdvancedDiagramGesture();changed()}
+                                }else if(!press.moved){val edge=hit.connectorAt(start,tolerance);if(edge!=null)pickEdge(edge)else pickNode(null)}
+                            }
+                        }
+                    }
                     else if(tap!=null&&hypot(event.getX(index)-tap.x,event.getY(index)-tap.y)<=max(16f,min(vp.rect.width(),vp.rect.height())*.035f)){
                         point(index)?.let{startPixelTap(it,engine.toolId)}
                     }else if(tap==null){
@@ -1201,13 +1221,22 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                 cancelBlendPreview();tapStart=null;onePanLast=null;pointerActive=false;stylusId=-1
             }
             fun startPointer(index:Int){
+                diagramInput.interrupt()
                 val stylus=isPen(index);stylusId=if(stylus)event.getPointerId(index)else -1
                 val p=point(index,insideRequired=true)
                 pointerActive=!navigationOnly&&processing==null&&!learningBlocked&&p!=null&&(stylus||(settings?.fingerDrawing?: (engine.document.fingerDrawing!=false)));tapStart=null
                 cancelBlendPreview()
                 if(pointerActive&&p!=null){
                     if(vectorDirect!=null){pointerActive=vectorDirect.begin(engine,p,14.0*context.resources.displayMetrics.density*engine.document.width/vp.rect.width().coerceAtLeast(1f));if(!pointerActive)changed()}
-                    else if(diagramEditing){val node=engine.beginAdvancedDiagramGesture(p);onDiagramNodeSelected(node);pointerActive=node!=null}
+                    else if(diagramEditing){
+                        val projection=diagramProjection
+                        if(projection==null){pickNode(null);pointerActive=false}
+                        else{
+                            val id=projection.ready?.nodeAt(projection.xy(p))
+                            if(id!=null){val actualId=engine.beginAdvancedDiagramGesture(p,id);pickNode(actualId);pointerActive=actualId!=null}
+                            else diagramInput.pending=DiagramDeferredPress(projection,engine.document,p,diagramInput.serial,event.getX(index),event.getY(index),android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat())
+                        }
+                    }
                     else if(!engine.advancedSelectionActive&&engine.toolId in setOf("color.pick","fill.solid","select.magic"))tapStart=Offset(event.getX(index),event.getY(index))
                     else if(!engine.begin(p)){pointerActive=false;changed()}
                     else if(engine.toolId.startsWith("blend.")||(engine.document.activeLayer.effect!=null||hasHeavyEffects(engine.document.activeLayer)))scheduleBlendPreview()
@@ -1229,7 +1258,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                         vectorDirect?.cancelPointer();engine.cancel();navigating=false;maxFingers=1;multiMoved=false;onePanLast=null
                         startPointer(event.actionIndex)
                     }else if(stylusId<0||settings?.palmRejection!=true){
-                        vectorDirect?.cancelPointer();engine.cancel();cancelBlendPreview();tapStart=null;onePanLast=null;pointerActive=false;stylusId=-1;navigating=true
+                        diagramInput.interrupt();vectorDirect?.cancelPointer();engine.cancel();cancelBlendPreview();tapStart=null;onePanLast=null;pointerActive=false;stylusId=-1;navigating=true
                         if(event.pointerCount>=2){distance=hypot(event.getX(1)-event.getX(0),event.getY(1)-event.getY(0));rotateStart=angle();initialAngle=rotateStart
                             center=Offset((event.getX(0)+event.getX(1))/2,(event.getY(0)+event.getY(1))/2)
                             if(event.pointerCount==2||event.pointerCount==3&&settings?.threeFingerSwipe in setOf("undo","redo","switch-tool")){multiStartedAt=event.eventTime;multiStart=center;multiDistance=distance}
@@ -1265,7 +1294,9 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                         val index=if(stylusId>=0)event.findPointerIndex(stylusId)else 0
                         if(index>=0){
                             if(vectorDirect!=null)point(index)?.let{vectorDirect.move(engine,it)}
-                            else if(diagramEditing)point(index)?.let(engine::appendAdvancedDiagramGesture)
+                            else if(diagramEditing){val press=diagramInput.pending
+                                if(press==null)point(index)?.let(engine::appendAdvancedDiagramGesture)
+                                else{for(h in 0 until event.historySize)press.sample(event.getHistoricalX(index,h),event.getHistoricalY(index,h));press.sample(event.getX(index),event.getY(index))}}
                             else{
                                 for(i in 0 until event.historySize){point(index,i)?.let(engine::append)}
                                 point(index)?.let(engine::append)
@@ -1295,7 +1326,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                     }
                     cancelBlendPreview();tapStart=null;onePanLast=null;pointerActive=false;navigating=false;stylusId=-1;revision++
                 }
-                MotionEvent.ACTION_CANCEL->{vectorDirect?.cancelPointer();engine.cancel();cancelBlendPreview();tapStart=null;onePanLast=null;pointerActive=false;navigating=false;stylusId=-1;revision++}
+                MotionEvent.ACTION_CANCEL->{diagramInput.interrupt();vectorDirect?.cancelPointer();engine.cancel();cancelBlendPreview();tapStart=null;onePanLast=null;pointerActive=false;navigating=false;stylusId=-1;revision++}
             }
             true
         }){
@@ -1340,6 +1371,7 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
                 if(showAdvancedGuides){if(advancedGuide!=null)drawAdvancedGuides(c,vp.rect,doc,advancedGuide,advancedGuidePaths)else guides(c,vp.rect,doc.guide)}
                 selectionOverlay(c,vp.rect,doc,engine.selection);if(engine.advancedMeasurementActive||engine.advancedMeasurement!=null)drawGuideMeasurement(c,vp.rect,engine)
                 else gestureOverlay(c,vp.rect,engine.selectionGesture,engine.toolId=="select.lasso"&&!engine.advancedSelectionActive||engine.advancedSelectionActive&&engine.advancedSelectionSettings.mode in setOf("freehand","polygon","quick"),ellipse=engine.advancedSelectionActive&&engine.advancedSelectionSettings.mode=="ellipse")
+                if(diagramEditing&&selectedDiagramEdgeId!=null&&diagramProjection!=null)drawDiagramConnectorHalo(c,vp.rect,diagramProjection,selectedDiagramEdgeId,context.resources.displayMetrics.density)
                 vectorDirect?.let{drawDirectPathOverlay(c,vp.rect,engine,it,context.resources.displayMetrics.density)};c.restore()
                 // Android hardware display lists can retain the bitmap beyond this call;
                 // permit GC, never recycle the buffer while referenced.

@@ -44,12 +44,25 @@ internal object StudioMedia {
         "gdraw"->DrawingDocumentCodec.encode(document).toByteArray(Charsets.UTF_8)
         "psd"->DrawingLayeredPsdMedia.encode(document)
         "gif"->{
-            // Explicit mobile preview size, preserves actual frame durations.
-            val frames=document.frames.map{frame->
+            // Storyboard preview, distinct from timeline/keyframe export. Render
+            // each real frame once rather than keeping the entire RGBA artwork.
+            require(document.frames.size in 1..120){"Choose 1–120 frames to export."}
+            val output=ByteArrayOutputStream()
+            var writer:DrawingGifCodec.Writer?=null;var pixels=IntArray(0);var w=0;var h=0
+            for(frame in document.frames){
                 val bitmap=DrawingRaster.render(document,frame.id,512)
-                try{DrawingGifFrame(toRgba(bitmap),frame.durationMs)}finally{bitmap.recycle()}
+                try{
+                    if(writer==null){
+                        w=bitmap.width;h=bitmap.height
+                        require(w.toLong()*h*document.frames.size<=24L*1024*1024){"Reduce GIF frame size or count."}
+                        writer=DrawingGifCodec.Writer(output,w,h);pixels=IntArray(w*h)
+                    }
+                    require(bitmap.width==w&&bitmap.height==h){"Storyboard frame size changed."}
+                    bitmap.getPixels(pixels,0,w,0,0,w,h)
+                }finally{bitmap.recycle()}
+                requireNotNull(writer).appendArgb(pixels,frame.durationMs)
             }
-            DrawingGifCodec.encode(frames)
+            requireNotNull(writer).finish();output.toByteArray()
         }
         else->error("Unsupported export format")
     }

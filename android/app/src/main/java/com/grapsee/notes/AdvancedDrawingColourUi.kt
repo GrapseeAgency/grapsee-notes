@@ -34,6 +34,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -171,6 +174,31 @@ internal fun advancedPageGlyph(page:AdvancedDrawingPage)=when(page){
     var paletteName by rememberSaveable{mutableStateOf("")}
     var toSave by remember{mutableStateOf<List<String>>(emptyList())}
     var message by remember{mutableStateOf<String?>(null)}
+    val extractionScope=rememberCoroutineScope()
+    var extracted by remember{mutableStateOf<List<String>>(emptyList())}
+    var extractionCount by rememberSaveable{mutableIntStateOf(5)}
+    var includePaper by rememberSaveable{mutableStateOf(false)}
+    var extracting by remember{mutableStateOf(false)}
+    fun extractArtwork(){
+        if(extracting)return
+        val original=engine.document;val render=if(includePaper)original else original.copy(transparentPaper=true)
+        val wanted=extractionCount;val paper=includePaper;extracting=true;extracted=emptyList()
+        extractionScope.launch{
+            try{
+                val colors=withContext(Dispatchers.Default){
+                    val bitmap=DrawingRaster.render(render,maxDimension=512)
+                    try{val pixels=IntArray(bitmap.width*bitmap.height);bitmap.getPixels(pixels,0,bitmap.width,0,0,bitmap.width,bitmap.height)
+                        AdvancedArtworkPalette.extract(pixels,bitmap.width,bitmap.height,wanted)
+                    }finally{bitmap.recycle()}
+                }
+                val current=engine.document
+                if(current.id!=original.id||current.width!=original.width||current.height!=original.height||current.activeFrame!=original.activeFrame||current.background!=original.background||current.transparentPaper!=original.transparentPaper||current.paperTexture!=original.paperTexture||current.advancedPaperSurface!=original.advancedPaperSurface||extractionCount!=wanted||includePaper!=paper){message="Artwork or extraction settings changed; extract again."}
+                else{extracted=colors;message=if(colors.isEmpty())"No visible artwork colors. Draw something or include paper." else "Extracted ${colors.size} actual colors from the current artwork preview."}
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){message=e.message?:"Could not extract artwork colors."}
+            finally{extracting=false}
+        }
+    }
     var manualHex by remember(target,foreground,background){mutableStateOf(if(target=="foreground")foreground else background)}
     val selectedHex=if(target=="foreground")foreground else background
     val resolvedHsb=AdvancedColourMath.toHSB(selectedHex)?:AdvancedHsb(0.0,0.0,0.0)
@@ -359,6 +387,13 @@ internal fun advancedPageGlyph(page:AdvancedDrawingPage)=when(page){
                         }}
                         AdvButton(p,m,"Add foreground colour","advanced-colour-swatch-add",{operation{engine.addSwatch(engine.brush.color)}},Modifier.fillMaxWidth(),StudioGlyph.Plus,true)
                         AdvButton(p,m,"Save custom palette","advanced-colour-custom-save",{savePalette(swatches)},Modifier.fillMaxWidth(),StudioGlyph.Star,enabled=swatches.isNotEmpty())
+                        AdvSectionTitle(p,m,"From artwork",glyph=StudioGlyph.Dropper)
+                        AdvText("Extract real visible colors from a 512px preview of this frame. Your original artwork stays unchanged.",p,m,16,muted=true,maxLines=3)
+                        AdvTabs(p,m,listOf(5,8,12).map{AdvTab(it.toString(),it.toString())},extractionCount.toString(),"advanced-colour-extraction-count",{extractionCount=it.toInt();extracted=emptyList()},Modifier.fillMaxWidth())
+                        AdvToggle(p,m,"Include paper","advanced-colour-extraction-paper",includePaper){includePaper=it;extracted=emptyList()}
+                        AdvButton(p,m,if(extracting)"Extracting…"else "Extract artwork palette","advanced-colour-extract-artwork",{extractArtwork()},Modifier.fillMaxWidth(),StudioGlyph.Dropper,true,enabled=!extracting)
+                        extracted.chunked(6).forEachIndexed{row,colors->ColourSwatchLine(p,m,colors,"advanced-colour-extracted-$row",foreground,::pickForeground,null)}
+                        if(extracted.isNotEmpty())AdvButton(p,m,"Save extracted palette","advanced-colour-extracted-save",{savePalette(extracted)},Modifier.fillMaxWidth(),StudioGlyph.Star,enabled=extracted.size>=2)
                     }
                     "library"->{
                         AdvSectionTitle(p,m,"Palette Library",glyph=StudioGlyph.Paper)

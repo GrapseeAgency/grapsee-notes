@@ -2,20 +2,20 @@ package com.grapsee.notes
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.*
-data class GeometryDiagramNode(val id:String,val title:String,val rect:GeometryRect,val shape:String="rounded-rectangle")
-data class GeometryDiagramEdge(val id:String,val fromId:String,val toId:String,val style:String="curve",val arrow:String="end")
+data class GeometryDiagramNode(val id:String,val title:String,val rect:GeometryRect,val shape:String="rounded-rectangle",val paint:AdvancedDiagramNodePaint?=null)
+data class GeometryDiagramEdge(val id:String,val fromId:String,val toId:String,val style:String="curve",val arrow:String="end",val paint:AdvancedDiagramEdgePaint?=null)
 data class GeometryDiagramGraph(val nodes:List<GeometryDiagramNode>,val edges:List<GeometryDiagramEdge>,val kind:String="mind-map",val rootId:String?=null){
     fun isValid(normalized:Boolean=false):Boolean{val ids=nodes.map{it.id}.toSet()
-        return kind in DrawingDiagramLayout.kinds&&nodes.size in 1..128&&edges.size<=512&&ids.size==nodes.size&&(rootId==null||rootId in ids)&&nodes.all{n->n.id.length in 1..120&&n.title.length<=500&&n.rect.valid()&&n.rect.width>0&&n.rect.height>0&&n.shape in DrawingDiagramLayout.shapes&&(!normalized||(n.rect.x in -2.0..3.0&&n.rect.y in -2.0..3.0&&n.rect.x+n.rect.width<=3&&n.rect.y+n.rect.height<=3))}&&edges.map{it.id}.distinct().size==edges.size&&edges.all{e->e.id.length in 1..120&&e.fromId in ids&&e.toId in ids&&e.fromId!=e.toId&&e.style in DrawingDiagramLayout.styles&&e.arrow in setOf("none","start","end","both")}}
+        return kind in DrawingDiagramLayout.kinds&&nodes.size in 1..128&&edges.size<=512&&ids.size==nodes.size&&(rootId==null||rootId in ids)&&nodes.all{n->n.id.length in 1..120&&n.paint?.isValid()!=false&&n.title.length<=500&&n.rect.valid()&&n.rect.width>0&&n.rect.height>0&&n.shape in DrawingDiagramLayout.shapes&&(!normalized||(n.rect.x in -2.0..3.0&&n.rect.y in -2.0..3.0&&n.rect.x+n.rect.width<=3&&n.rect.y+n.rect.height<=3))}&&edges.map{it.id}.distinct().size==edges.size&&edges.all{e->e.id.length in 1..120&&e.paint?.isValid()!=false&&e.fromId in ids&&e.toId in ids&&e.fromId!=e.toId&&e.style in DrawingDiagramLayout.styles&&e.arrow in setOf("none","start","end","both")}}
 }
 object DrawingDiagramCodec{
     fun graph(g:GeometryDiagramGraph):JSONObject{
         require(g.isValid(true)){"Invalid normalized diagram graph"}
-        return JSONObject().put("kind",g.kind).apply{g.rootId?.let{put("rootId",it)}}.put("nodes",JSONArray().apply{g.nodes.forEach{n->put(JSONObject().put("id",n.id).put("title",n.title).put("shape",n.shape).put("rect",JSONObject().put("x",n.rect.x).put("y",n.rect.y).put("width",n.rect.width).put("height",n.rect.height)))}}).put("edges",JSONArray().apply{g.edges.forEach{e->put(JSONObject().put("id",e.id).put("fromId",e.fromId).put("toId",e.toId).put("style",e.style).put("arrow",e.arrow))}})
+        return JSONObject().put("kind",g.kind).apply{g.rootId?.let{put("rootId",it)}}.put("nodes",JSONArray().apply{g.nodes.forEach{n->put(JSONObject().put("id",n.id).put("title",n.title).put("shape",n.shape).apply{n.paint?.let{put("paint",it.json())}}.put("rect",JSONObject().put("x",n.rect.x).put("y",n.rect.y).put("width",n.rect.width).put("height",n.rect.height)))}}).put("edges",JSONArray().apply{g.edges.forEach{e->put(JSONObject().put("id",e.id).put("fromId",e.fromId).put("toId",e.toId).put("style",e.style).put("arrow",e.arrow).apply{e.paint?.let{put("paint",it.json())}})}})
     }
     fun graph(j:JSONObject):GeometryDiagramGraph{
         val n=j.getJSONArray("nodes");val e=j.getJSONArray("edges");require(n.length() in 1..128&&e.length()<=512){"Diagram graph limit exceeded"}
-        val r=GeometryDiagramGraph((0 until n.length()).map{i->val a=n.getJSONObject(i);val v=a.getJSONObject("rect");GeometryDiagramNode(a.getString("id"),a.getString("title"),GeometryRect(v.getDouble("x"),v.getDouble("y"),v.getDouble("width"),v.getDouble("height")),a.getString("shape"))},(0 until e.length()).map{i->val a=e.getJSONObject(i);GeometryDiagramEdge(a.getString("id"),a.getString("fromId"),a.getString("toId"),a.getString("style"),a.getString("arrow"))},j.getString("kind"),if(j.has("rootId")&&!j.isNull("rootId"))j.getString("rootId")else null)
+        val r=GeometryDiagramGraph((0 until n.length()).map{i->val a=n.getJSONObject(i);val v=a.getJSONObject("rect");GeometryDiagramNode(a.getString("id"),a.getString("title"),GeometryRect(v.getDouble("x"),v.getDouble("y"),v.getDouble("width"),v.getDouble("height")),a.getString("shape"),if(a.isNull("paint"))null else AdvancedDiagramNodePaint.decode(a.getJSONObject("paint")))},(0 until e.length()).map{i->val a=e.getJSONObject(i);GeometryDiagramEdge(a.getString("id"),a.getString("fromId"),a.getString("toId"),a.getString("style"),a.getString("arrow"),if(a.isNull("paint"))null else AdvancedDiagramEdgePaint.decode(a.getJSONObject("paint")))},j.getString("kind"),if(j.has("rootId")&&!j.isNull("rootId"))j.getString("rootId")else null)
         require(r.isValid(true)){"Invalid normalized diagram graph"};return r
     }
 }
@@ -74,21 +74,26 @@ object DrawingDiagramLayout{
     fun moveNode(graph:GeometryDiagramGraph,id:String,rect:GeometryRect):GeometryDiagramGraph{validate(graph);require(graph.nodes.any{it.id==id}&&rect.valid()&&rect.width>0&&rect.height>0){"Invalid diagram move"};return graph.copy(nodes=graph.nodes.map{if(it.id==id)it.copy(rect=rect)else it})}
     fun connect(graph:GeometryDiagramGraph,edge:GeometryDiagramEdge):GeometryDiagramGraph{validate(graph);val r=graph.copy(edges=graph.edges+edge);validate(r);return r}
     fun removeNode(graph:GeometryDiagramGraph,id:String):GeometryDiagramGraph{validate(graph);require(graph.nodes.size>1&&graph.nodes.any{it.id==id}){"Cannot remove last or missing node"};return graph.copy(nodes=graph.nodes.filter{it.id!=id},edges=graph.edges.filter{it.fromId!=id&&it.toId!=id},rootId=graph.rootId?.takeIf{it!=id})}
-    fun nodePath(node:GeometryDiagramNode,cornerRadius:Double?=null):GeometryPath {
+    fun nodePath(node:GeometryDiagramNode,cornerRadius:Double?=null,radiusScale:Double=1.0):GeometryPath {
+        require(radiusScale.isFinite()&&radiusScale>0)
+        val radius=node.paint?.cornerRadius?.times(radiusScale)?:cornerRadius
         val r=node.rect
-        require(r.valid()&&r.width>0&&r.height>0&&(cornerRadius==null||(cornerRadius.isFinite()&&cornerRadius>=0))){"Invalid node geometry"}
+        require(r.valid()&&r.width>0&&r.height>0&&(radius==null||(radius.isFinite()&&radius>=0))){"Invalid node geometry"}
         if(node.shape=="ribbon"){
             fun p(x:Double,y:Double)=GeometryNode(GeometryPoint(r.x+r.width*x,r.y+r.height*y))
             return GeometryPath(listOf(p(0.0,0.0),p(1.0,0.0),p(.92,.5),p(1.0,1.0),p(0.0,1.0),p(.08,.5)))
         }
-        return DrawingGeometry.shape(if(node.shape=="rounded-rectangle"&&cornerRadius==0.0)"rectangle" else node.shape,r,radius=cornerRadius?:0.0)
+        return DrawingGeometry.shape(if(node.shape=="rounded-rectangle"&&radius==0.0)"rectangle" else node.shape,r,radius=radius?:0.0)
     }
     fun connector(graph:GeometryDiagramGraph,edge:GeometryDiagramEdge,cornerRadius:Double?=null):GeometryPath{
         validate(graph);require(edge in graph.edges){"Connector is not in graph"}
+        return validatedConnector(graph,edge,cornerRadius,1.0)
+    }
+    internal fun validatedConnector(graph:GeometryDiagramGraph,edge:GeometryDiagramEdge,cornerRadius:Double?,radiusScale:Double):GeometryPath{
         val from=graph.nodes.first{it.id==edge.fromId};val to=graph.nodes.first{it.id==edge.toId}
         fun anchor(n:GeometryDiagramNode,toward:GeometryPoint):GeometryPoint {
             val c=n.rect.center;val d=toward-c;require(d.length()>1e-9){"Coincident centers"}
-            val p=DrawingGeometry.flatten(nodePath(n,cornerRadius),.1)
+            val p=DrawingGeometry.flatten(nodePath(n,cornerRadius,radiusScale),.1)
             var best=Double.POSITIVE_INFINITY
             for(i in p.indices){val a=p[i];val v=p[(i+1)%p.size]-a;val den=d.cross(v);if(abs(den)<1e-9)continue
                 val t=(a-c).cross(v)/den;val u=(a-c).cross(d)/den

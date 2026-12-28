@@ -1524,17 +1524,17 @@ struct DrawingCanvas: UIViewRepresentable {
     var pan: Bool = false
     var showAdvancedGuides:Bool=true
     var diagramEditing:Bool=false
-    var onDiagramNodeSelected:(String?)->Void={_ in}
+    var diagramControls:NativeDiagramControls?=nil
     var vectorControls:NativeVectorControls?=nil
     var onViewport:((DrawingRulerProjection)->Void)?=nil
 
     func makeUIView(context:Context) -> DrawingCanvasView {
         let view = DrawingCanvasView(frame:.zero)
-        view.configure(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showAdvancedGuides,diagramEditing:diagramEditing,onDiagramNodeSelected:onDiagramNodeSelected,vectorControls:vectorControls,onViewport:onViewport,fitGeneration:fitGeneration)
+        view.configure(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showAdvancedGuides,diagramEditing:diagramEditing,diagramControls:diagramControls,vectorControls:vectorControls,onViewport:onViewport,fitGeneration:fitGeneration)
         return view
     }
     func updateUIView(_ view:DrawingCanvasView,context:Context) {
-        view.configure(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showAdvancedGuides,diagramEditing:diagramEditing,onDiagramNodeSelected:onDiagramNodeSelected,vectorControls:vectorControls,onViewport:onViewport,fitGeneration:fitGeneration)
+        view.configure(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showAdvancedGuides,diagramEditing:diagramEditing,diagramControls:diagramControls,vectorControls:vectorControls,onViewport:onViewport,fitGeneration:fitGeneration)
     }
 }
 
@@ -1549,7 +1549,24 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     private var isPan=false
     private var showAdvancedGuides=true
     private var diagramEditing=false
-    private var onDiagramNodeSelected:(String?)->Void={_ in}
+    private var diagramControls:NativeDiagramControls?=nil
+    private var pickSource:NativeDiagramPickSource?
+    private var pickPlan:DiagramHitMap?
+    private var pickBuilding=false
+    private let pickCache=DiagramRouteCache(capacity:2)
+    // A tap/drag on a cold graph is retained in physical document coordinates.
+    // Layout runs once for the newest source, never per move on the touch thread.
+    private struct PendingDiagramFinger {
+        let source:NativeDiagramPickSource
+        let start:DrawingPoint
+        var latest:DrawingPoint
+        let hitSlop:Double
+        var ended:Bool
+    }
+    private var pendingDiagramFinger:PendingDiagramFinger?
+    private var activeDiagramDrag=false
+    private var diagramDragSource:NativeDiagramPickSource?
+    private var nonNodeDiagramTouch=false
     private var vectorControls:NativeVectorControls?
     private var onViewport:((DrawingRulerProjection)->Void)?
     private var lastViewport:DrawingRulerProjection?
@@ -1660,7 +1677,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         if let doc=engine?.wrappedValue.document{keepOffsetVisible(document:doc,zoom:zoom?.wrappedValue ?? 1);setNeedsDisplay()}
     }
 
-    func configure(engine:Binding<DrawingEngine>,zoom:Binding<Double>,pan:Bool,showAdvancedGuides:Bool,diagramEditing:Bool,onDiagramNodeSelected:@escaping(String?)->Void,vectorControls:NativeVectorControls?,onViewport:((DrawingRulerProjection)->Void)?,fitGeneration:Int) {
+    func configure(engine:Binding<DrawingEngine>,zoom:Binding<Double>,pan:Bool,showAdvancedGuides:Bool,diagramEditing:Bool,diagramControls:NativeDiagramControls?,vectorControls:NativeVectorControls?,onViewport:((DrawingRulerProjection)->Void)?,fitGeneration:Int) {
         let document=engine.wrappedValue.document
         if documentID != document.id {
             viewportOffset = .zero;viewportAngle=0; cached.removeAll();fillingToken=nil;documentID=document.id
@@ -1670,7 +1687,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         if lastFitGeneration != fitGeneration {viewportOffset = .zero;viewportAngle=0;lastFitGeneration=fitGeneration}
         if previousZoom != zoom.wrappedValue && !panningGesture { keepOffsetVisible(document:document, zoom:zoom.wrappedValue) }
         previousZoom=zoom.wrappedValue
-        self.engine=engine;self.zoom=zoom;isPan=pan;self.showAdvancedGuides=showAdvancedGuides;self.diagramEditing=diagramEditing;self.onDiagramNodeSelected=onDiagramNodeSelected
+        self.engine=engine;self.zoom=zoom;isPan=pan;self.showAdvancedGuides=showAdvancedGuides;self.diagramEditing=diagramEditing;self.diagramControls=diagramControls;updateDiagramSource(diagramControls == nil ? nil:NativeDiagramPickSource(document))
         if let gesture=vectorGesture,gesture.sourceID != vectorControls?.sourceID || gesture.originalPath != vectorControls?.path || gesture.draftCount != vectorControls?.draft?.count {
             tracking=nil;trackingStartTimestamp=nil;vectorGesture=nil
         }
@@ -1841,8 +1858,74 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         }
         if showAdvancedGuides{DrawingStudioRenderer.guides(ctx,document:document)}
         DrawingStudioRenderer.selection(ctx,engine:engine,rasterPreview:rasterSelectionPreview)
+        if let selected=diagramControls?.selection{diagramHalo(selected,in:ctx,document:document,pointsPerPixel:sx)}
         vectorControls?.draw(in:ctx,scale:Double(sx),gesture:vectorGesture)
         ctx.restoreGState()
+    }
+
+    private func updateDiagramSource(_ next:NativeDiagramPickSource?) {
+        guard next != pickSource else{return}
+        pickSource=next;pickPlan=nil;pendingDiagramFinger=nil
+        if activeDiagramDrag,diagramDragSource != next {
+            activeDiagramDrag=false;nonNodeDiagramTouch=true;diagramDragSource=nil
+            // Do not publish during a UIKit representable update; discard only
+            // this obsolete gesture, never a later stroke or a newer undo state.
+            DispatchQueue.main.async{[weak self] in
+                guard let self,self.diagramDragSource==nil else{return}
+                self.mutate{$0.cancelAdvancedDiagramGesture()}
+            }
+        };startDiagramBuild()
+    }
+    private func startDiagramBuild(){
+        guard !pickBuilding,let source=pickSource else{return}
+        pickBuilding=true;let cache=pickCache
+        Task{@MainActor [weak self] in
+            let prepared=await Task.detached(priority:.userInitiated){source.prepare(cache)}.value
+            guard let self else{return};self.pickBuilding=false
+            guard self.pickSource==source else{self.startDiagramBuild();return}
+            self.pickPlan=prepared
+            if let waiting=self.pendingDiagramFinger,waiting.source==source {
+                self.pendingDiagramFinger=nil
+                if let prepared{self.startDiagramFinger(waiting,prepared)}else{self.nonNodeDiagramTouch=true}
+            };self.setNeedsDisplay()
+        }
+    }
+    private func startDiagramFinger(_ sample:PendingDiagramFinger,_ prepared:DiagramHitMap){
+        guard diagramEditing,diagramControls != nil,pickSource==sample.source,
+              let doc=engine?.wrappedValue.document,NativeDiagramPickSource(doc)==sample.source else{return}
+        let p=GeometryPoint(x:sample.start.x*Double(doc.width),y:sample.start.y*Double(doc.height))
+        if let id=prepared.nodeAt(p){
+            diagramControls?.select(.node(id))
+            var started=false
+            mutate{model in
+                started=model.beginAdvancedDiagramGesture(sample.start,visibleNodeID:id) != nil
+                if started && sample.latest != sample.start{model.appendAdvancedDiagramGesture(sample.latest)}
+                if started && sample.ended{_ = model.endAdvancedDiagramGesture()}
+            }
+            activeDiagramDrag=started && !sample.ended;diagramDragSource=activeDiagramDrag ? sample.source:nil;nonNodeDiagramTouch=(!started) && !sample.ended
+        }else{
+            let edge=prepared.connectorAt(p,hitSlop:sample.hitSlop)
+            diagramControls?.select(edge.map(DiagramCanvasElement.connector))
+            nonNodeDiagramTouch = !sample.ended
+        }
+    }
+    private func diagramHalo(_ item:DiagramCanvasElement,in ctx:CGContext,document:DrawingDocument,pointsPerPixel:CGFloat) {
+        guard pointsPerPixel>0,let source=pickSource,source.layerID==document.activeLayerId else{return}
+        let path:GeometryPath?
+        switch item {
+        case .node(let id):
+            guard var n=document.activeLayer.advancedDiagramGraph?.nodes.first(where:{$0.id==id}) else{return}
+            let w=Double(document.width),h=Double(document.height),r=n.rect
+            n.rect = .init(x:r.x*w,y:r.y*h,width:r.width*w,height:r.height*h)
+            path=try? DrawingDiagramLayout.nodePath(node:n,cornerRadius:source.style.cornerRadius)
+        case .connector(let id):path=pickPlan?.path(for:id)
+        }
+        guard let path else{return}
+        let cg=AdvancedDiagramMedia.path(path),k=1/pointsPerPixel
+        ctx.saveGState();defer{ctx.restoreGState()};ctx.setLineJoin(.round);ctx.setLineCap(.round)
+        ctx.setLineWidth(3*k);ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.60).cgColor);ctx.addPath(cg);ctx.strokePath()
+        ctx.setLineDash(phase:0,lengths:[4*k,3*k]);ctx.setLineWidth(1.5*k)
+        ctx.setStrokeColor(UIColor(red:1,green:0.85,blue:0.48,alpha:1).cgColor);ctx.addPath(cg);ctx.strokePath()
     }
 
     private func point(_ touch:UITouch,insideRequired:Bool) -> DrawingPoint? {
@@ -1875,7 +1958,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         guard let touch=candidate else{return}
         if tracking != nil{if touch.type == .pencil && rejectPalms{cancelMark()}else{return}}
         guard let point=point(touch,insideRequired:true)else{return}
-        if touch.type != .pencil && (settings?.fingerDrawing ?? (engine?.wrappedValue.document.fingerDrawing != false))==false{return}
+        if !diagramEditing && touch.type != .pencil && (settings?.fingerDrawing ?? (engine?.wrappedValue.document.fingerDrawing != false))==false{return}
         if !isFirstResponder{_ = becomeFirstResponder()}
         if let control=vectorControls,let d=engine?.wrappedValue.document{
             let p=GeometryPoint(x:point.x*Double(d.width),y:point.y*Double(d.height))
@@ -1888,8 +1971,13 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
             return
         }
         if diagramEditing{
-            var id:String?;mutate{id=$0.beginAdvancedDiagramGesture(point)};onDiagramNodeSelected(id)
-            if id != nil{tracking=touch;trackingStartTimestamp=touch.timestamp};return
+            pendingDiagramFinger=nil;activeDiagramDrag=false;diagramDragSource=nil;nonNodeDiagramTouch=false
+            guard let source=pickSource,let doc=engine?.wrappedValue.document else{diagramControls?.select(nil);return}
+            let scale=Double(factor(doc,zoom:zoom?.wrappedValue ?? 1))
+            let sample=PendingDiagramFinger(source:source,start:point,latest:point,
+                hitSlop:(touch.type == .pencil ? 3:8)/max(0.001,scale),ended:false)
+            tracking=touch;trackingStartTimestamp=touch.timestamp
+            if let plan=pickPlan{startDiagramFinger(sample,plan)}else{pendingDiagramFinger=sample;startDiagramBuild()};return
         }
         if let model=engine?.wrappedValue,model.advancedSelectionActive{
             guard fillingToken==nil else{return}
@@ -1960,6 +2048,10 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         if var g=vectorGesture,let d=engine?.wrappedValue.document,let p=point(touch,insideRequired:false){
             g.end=GeometryPoint(x:p.x*Double(d.width),y:p.y*Double(d.height));vectorGesture=g;setNeedsDisplay();return
         }
+        if diagramEditing || activeDiagramDrag || nonNodeDiagramTouch || pendingDiagramFinger != nil{
+            if pendingDiagramFinger != nil{if let p=point(touch,insideRequired:false){pendingDiagramFinger?.latest=p};return}
+            if nonNodeDiagramTouch || !activeDiagramDrag{return}
+        }
         let samples=event?.coalescedTouches(for:touch) ?? [touch]
         let points=samples.compactMap{point($0,insideRequired:false)}
         mutate{model in for point in points{if diagramEditing{model.appendAdvancedDiagramGesture(point)}else{model.append(point)}}}
@@ -1974,7 +2066,14 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
             if let control=vectorControls,g.sourceID==control.sourceID,g.originalPath==control.path,g.draftCount==control.draft?.count{control.finish(g)}
             setNeedsDisplay();return
         }
-        if diagramEditing{mutate{model in if let endpoint{model.appendAdvancedDiagramGesture(endpoint)};_ = model.endAdvancedDiagramGesture()};return}
+        if diagramEditing || activeDiagramDrag || nonNodeDiagramTouch || pendingDiagramFinger != nil{
+            if pendingDiagramFinger != nil{if let endpoint{pendingDiagramFinger?.latest=endpoint};pendingDiagramFinger?.ended=true;return}
+            if activeDiagramDrag{let expected=diagramDragSource;mutate{model in
+                guard expected == NativeDiagramPickSource(model.document) else{model.cancelAdvancedDiagramGesture();return}
+                if let endpoint{model.appendAdvancedDiagramGesture(endpoint)};_ = model.endAdvancedDiagramGesture()}}
+            diagramDragSource=nil
+            activeDiagramDrag=false;nonNodeDiagramTouch=false;return
+        }
         if let model=engine?.wrappedValue,model.advancedSelectionActive{
             let snapshot=model.document,options=model.advancedSelectionSettings,prior=model.rasterSelection,token=UUID()
             var points:[DrawingPoint]=[];mutate{state in if let endpoint{state.append(endpoint)};points=state.finishAdvancedSelectionGesture()}
@@ -1997,6 +2096,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         if let touch=tracking,touches.contains(touch){cancelMark()}
     }
     private func cancelMark() {
+        pendingDiagramFinger=nil;activeDiagramDrag=false;diagramDragSource=nil;nonNodeDiagramTouch=false
         if tracking != nil{tracking=nil;trackingStartTimestamp=nil;if vectorGesture != nil{vectorGesture=nil;setNeedsDisplay()}else{mutate{$0.cancel()}}}
     }
     @objc private func pinchChanged(_ recognizer:UIPinchGestureRecognizer) {

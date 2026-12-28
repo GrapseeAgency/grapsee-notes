@@ -54,5 +54,14 @@ class DrawingStudioMediaTest {
         val movie=Movie.decodeByteArray(gif,0,gif.size)
         assertNotNull(movie);assertEquals(64,movie.width());assertEquals(64,movie.height())
         assertEquals(280,movie.duration())
+        val raster=android.graphics.Bitmap.createBitmap(movie.width(),movie.height(),android.graphics.Bitmap.Config.ARGB_8888)
+        try{
+            val canvas=android.graphics.Canvas(raster)
+            movie.setTime(50);movie.draw(canvas,0f,0f);val first=raster.getPixel(32,32)
+            raster.eraseColor(Color.TRANSPARENT);movie.setTime(160);movie.draw(canvas,0f,0f)
+            val second=raster.getPixel(32,32)
+            assertTrue("Frame 1 has the red background",Color.red(first)>Color.green(first)*2)
+            assertTrue("Frame 2 has the user's light brush stroke",Color.green(second)>Color.green(first)+60)
+        }finally{raster.recycle()}
     }
 }

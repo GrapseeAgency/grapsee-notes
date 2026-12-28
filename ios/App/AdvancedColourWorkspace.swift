@@ -48,6 +48,11 @@ struct AdvancedColourWorkspace:View {
     @State private var overlay:ColourStudioOverlay?
     @State private var message=""
     @State private var started=false
+    @State private var extracted:[String]=[]
+    @State private var extractionCount=5
+    @State private var includePaper=false
+    @State private var extractionTask:Task<Void,Never>?
+
     private enum InputFocus:Hashable{case hex,palette}
     @FocusState private var inputFocus:InputFocus?
 
@@ -89,6 +94,7 @@ struct AdvancedColourWorkspace:View {
             if let overlay {overlayView(overlay)}
         }
         .onChange(of:overlay){_ in inputFocus=nil}
+        .onDisappear{extractionTask?.cancel()}
         .onAppear{
             guard !started else{return};started=true
             synchronize(force:true);generatorSeed=foreground
@@ -459,7 +465,50 @@ struct AdvancedColourWorkspace:View {
             AdvancedChip(title:"Save custom palette",symbol:"heart",metrics:metrics,selected:manualColours.count>=2,id:"advanced-colour-manual-save"){
                 beginSave(name:"",colors:manualColours)
             }
+            Divider()
+            Text("From artwork").font(.system(size:metrics.font(23,floor:14),weight:.semibold,design:.serif))
+            Text("Extract real visible colors from a 512px preview of this frame. Original artwork stays unchanged.").font(.caption).foregroundStyle(AdvancedTheme.secondary)
+            HStack{
+                ForEach([5,8,12],id:\.self){amount in AdvancedChip(title:"\(amount)",symbol:"paintpalette",metrics:metrics,selected:extractionCount==amount,id:"advanced-colour-extraction-count-\(amount)"){extractionCount=amount;extracted=[]}}
+            }
+            AdvancedToggle(title:"Include paper",value:Binding(get:{includePaper},set:{includePaper=$0;extracted=[]}),metrics:metrics,id:"advanced-colour-extraction-paper")
+            AdvancedChip(title:extractionTask==nil ? "Extract artwork palette":"Extracting…",symbol:"eyedropper",metrics:metrics,selected:extractionTask==nil,id:"advanced-colour-extract-artwork"){extractArtwork()}
+                .disabled(extractionTask != nil)
+            ForEach(Array(stride(from:0,to:extracted.count,by:6)),id:\.self){start in
+                paletteStrip(Array(extracted[start..<min(start+6,extracted.count)]),id:"extracted-\(start/6)",saveTitle:"Artwork",showSave:false)
+            }
+            if !extracted.isEmpty{AdvancedChip(title:"Save extracted palette",symbol:"heart",metrics:metrics,selected:extracted.count>=2,id:"advanced-colour-extracted-save"){beginSave(name:"Artwork",colors:extracted)}.disabled(extracted.count<2)}
         }
+    }
+
+    private func extractArtwork(){
+        guard extractionTask==nil else{return}
+        let original=engine.document,wanted=extractionCount,paper=includePaper;var render=original
+        if !paper{render.transparentPaper=true}
+        extracted=[]
+        let snapshot=render
+        extractionTask=Task{
+            defer{extractionTask=nil}
+            do{
+                let colors=try await Task.detached(priority:.userInitiated){try Self.extractColors(snapshot,count:wanted)}.value
+                guard !Task.isCancelled else{return}
+                let current=engine.document
+                guard current.id==original.id,current.width==original.width,current.height==original.height,current.activeFrame==original.activeFrame,current.background==original.background,current.transparentPaper==original.transparentPaper,current.paperTexture==original.paperTexture,current.advancedPaperSurface==original.advancedPaperSurface,extractionCount==wanted,includePaper==paper else{toast("Artwork or extraction settings changed; extract again.");return}
+                extracted=colors;toast(colors.isEmpty ? "No visible artwork colors. Draw something or include paper.":"Extracted \(colors.count) actual colors from the current artwork preview.")
+            }catch{if !Task.isCancelled{toast(error.localizedDescription)}}
+        }
+    }
+    private nonisolated static func extractColors(_ snapshot:DrawingDocument,count:Int)throws->[String]{
+        let png=try DrawingStudioRenderer.framePreviewData(document:snapshot,frameId:snapshot.activeFrameId,maximumSide:512)
+        guard let cg=UIImage(data:png)?.cgImage,(1...512).contains(cg.width),(1...512).contains(cg.height)else{throw DrawingGeometryError.invalid("Could not rasterize the current artwork preview.")}
+        let w=cg.width,h=cg.height;var bytes=[UInt8](repeating:0,count:w*h*4)
+        let ok=bytes.withUnsafeMutableBytes{raw -> Bool in
+            guard let base=raw.baseAddress,let context=CGContext(data:base,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue|CGBitmapInfo.byteOrder32Big.rawValue) else{return false}
+            context.draw(cg,in:CGRect(x:0,y:0,width:CGFloat(w),height:CGFloat(h)));return true
+        }
+        guard ok else{throw DrawingGeometryError.invalid("Could not decode artwork colors.")}
+        let pixels=(0..<w*h).map{i->UInt32 in let j=i*4,a=UInt32(bytes[j+3]);guard a>0 else{return 0};func straight(_ v:UInt8)->UInt32{min(255,(UInt32(v)*255+a/2)/a)};return (a<<24)|(straight(bytes[j])<<16)|(straight(bytes[j+1])<<8)|straight(bytes[j+2])}
+        return try AdvancedArtworkPalette.extract(pixels,width:w,height:h,count:count)
     }
 
     private func overlayView(_ item:ColourStudioOverlay)->some View{

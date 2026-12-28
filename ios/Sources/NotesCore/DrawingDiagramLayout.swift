@@ -1,19 +1,19 @@
 import Foundation
 public struct GeometryDiagramNode:Codable,Equatable,Sendable{
-    public var id:String;public var title:String;public var rect:GeometryRect;public var shape:String
-    public init(id:String,title:String,rect:GeometryRect,shape:String="rounded-rectangle"){self.id=id;self.title=title;self.rect=rect;self.shape=shape}
+    public var id:String;public var title:String;public var rect:GeometryRect;public var shape:String;public var paint:AdvancedDiagramNodePaint?
+    public init(id:String,title:String,rect:GeometryRect,shape:String="rounded-rectangle",paint:AdvancedDiagramNodePaint?=nil){self.paint=paint;self.id=id;self.title=title;self.rect=rect;self.shape=shape}
 }
 public struct GeometryDiagramEdge:Codable,Equatable,Sendable{
-    public var id:String;public var fromId:String;public var toId:String;public var style:String;public var arrow:String
-    public init(id:String,fromId:String,toId:String,style:String="curve",arrow:String="end"){self.id=id;self.fromId=fromId;self.toId=toId;self.style=style;self.arrow=arrow}
+    public var id:String;public var fromId:String;public var toId:String;public var style:String;public var arrow:String;public var paint:AdvancedDiagramEdgePaint?
+    public init(id:String,fromId:String,toId:String,style:String="curve",arrow:String="end",paint:AdvancedDiagramEdgePaint?=nil){self.paint=paint;self.id=id;self.fromId=fromId;self.toId=toId;self.style=style;self.arrow=arrow}
 }
 public struct GeometryDiagramGraph:Codable,Equatable,Sendable{
     public var nodes:[GeometryDiagramNode];public var edges:[GeometryDiagramEdge];public var kind:String;public var rootId:String?
     public init(nodes:[GeometryDiagramNode],edges:[GeometryDiagramEdge],kind:String="mind-map",rootId:String?=nil){self.nodes=nodes;self.edges=edges;self.kind=kind;self.rootId=rootId}
     public func isValid(normalized:Bool=false)->Bool{
         let ids=Set(nodes.map(\.id));guard DrawingDiagramLayout.kinds.contains(kind),(1...128).contains(nodes.count),edges.count<=512,ids.count==nodes.count,rootId==nil || ids.contains(rootId!),Set(edges.map(\.id)).count==edges.count else{return false}
-        for n in nodes{let r=n.rect;guard (1...120).contains(n.id.utf16.count),n.title.utf16.count<=500,r.valid,r.width>0,r.height>0,DrawingDiagramLayout.shapes.contains(n.shape)else{return false};if normalized && (!(-2...3).contains(r.x) || !(-2...3).contains(r.y) || r.x+r.width>3 || r.y+r.height>3){return false}}
-        for e in edges{guard (1...120).contains(e.id.utf16.count),ids.contains(e.fromId),ids.contains(e.toId),e.fromId != e.toId,DrawingDiagramLayout.styles.contains(e.style),["none","start","end","both"].contains(e.arrow)else{return false}};return true
+        for n in nodes{let r=n.rect;guard n.paint?.isValid != false,(1...120).contains(n.id.utf16.count),n.title.utf16.count<=500,r.valid,r.width>0,r.height>0,DrawingDiagramLayout.shapes.contains(n.shape)else{return false};if normalized && (!(-2...3).contains(r.x) || !(-2...3).contains(r.y) || r.x+r.width>3 || r.y+r.height>3){return false}}
+        for e in edges{guard e.paint?.isValid != false,(1...120).contains(e.id.utf16.count),ids.contains(e.fromId),ids.contains(e.toId),e.fromId != e.toId,DrawingDiagramLayout.styles.contains(e.style),["none","start","end","both"].contains(e.arrow)else{return false}};return true
     }
 }
 public enum DrawingDiagramLayout{
@@ -77,20 +77,24 @@ public enum DrawingDiagramLayout{
     public static func moveNode(graph:GeometryDiagramGraph,id:String,rect:GeometryRect)throws->GeometryDiagramGraph{try validate(graph);guard graph.nodes.contains(where:{$0.id==id}),rect.valid,rect.width>0,rect.height>0 else{throw DrawingGeometryError.invalid("Invalid diagram move")};var r=graph;r.nodes=graph.nodes.map{n in var v=n;if v.id==id{v.rect=rect};return v};return r}
     public static func connect(graph:GeometryDiagramGraph,edge:GeometryDiagramEdge)throws->GeometryDiagramGraph{try validate(graph);var r=graph;r.edges.append(edge);try validate(r);return r}
     public static func removeNode(graph:GeometryDiagramGraph,id:String)throws->GeometryDiagramGraph{try validate(graph);guard graph.nodes.count>1,graph.nodes.contains(where:{$0.id==id})else{throw DrawingGeometryError.invalid("Cannot remove last or missing node")};var r=graph;r.nodes.removeAll{$0.id==id};r.edges.removeAll{$0.fromId==id || $0.toId==id};if r.rootId==id{r.rootId=nil};return r}
-    public static func nodePath(node:GeometryDiagramNode,cornerRadius:Double?=nil)throws->GeometryPath {
-        let r=node.rect;guard r.valid,r.width>0,r.height>0,cornerRadius.map{$0.isFinite && $0>=0} ?? true else{throw DrawingGeometryError.invalid("Invalid node geometry")}
+    public static func nodePath(node:GeometryDiagramNode,cornerRadius:Double?=nil,radiusScale:Double=1)throws->GeometryPath {
+        let radius=node.paint?.cornerRadius.map{$0*radiusScale} ?? cornerRadius
+        let r=node.rect;guard radiusScale.isFinite,radiusScale>0,r.valid,r.width>0,r.height>0,radius.map({$0.isFinite && $0>=0}) ?? true else{throw DrawingGeometryError.invalid("Invalid node geometry")}
         if node.shape=="ribbon" {
             func p(_ x:Double,_ y:Double)->GeometryNode{.init(point:.init(x:r.x+r.width*x,y:r.y+r.height*y))}
             return .init(nodes:[p(0,0),p(1,0),p(0.92,0.5),p(1,1),p(0,1),p(0.08,0.5)])
         }
-        return try DrawingGeometry.shape(id:node.shape=="rounded-rectangle" && cornerRadius==0 ? "rectangle":node.shape,rect:r,radius:cornerRadius ?? 0)
+        return try DrawingGeometry.shape(id:node.shape=="rounded-rectangle" && radius==0 ? "rectangle":node.shape,rect:r,radius:radius ?? 0)
     }
     public static func connector(graph:GeometryDiagramGraph,edge:GeometryDiagramEdge,cornerRadius:Double?=nil)throws->GeometryPath{
         try validate(graph);guard graph.edges.contains(edge)else{throw DrawingGeometryError.invalid("Connector is not in graph")}
+        return try validatedConnector(graph:graph,edge:edge,cornerRadius:cornerRadius,radiusScale:1)
+    }
+    fileprivate static func validatedConnector(graph:GeometryDiagramGraph,edge:GeometryDiagramEdge,cornerRadius:Double?,radiusScale:Double)throws->GeometryPath{
         let from=graph.nodes.first{$0.id==edge.fromId}!,to=graph.nodes.first{$0.id==edge.toId}!
         func anchor(_ n:GeometryDiagramNode,_ toward:GeometryPoint)throws->GeometryPoint{
             let c=n.rect.center,d=toward-c;guard d.length>1e-9 else{throw DrawingGeometryError.invalid("Coincident centers")}
-            let p=try DrawingGeometry.flatten(path:nodePath(node:n,cornerRadius:cornerRadius),tolerance:0.1);var best=Double.infinity
+            let p=try DrawingGeometry.flatten(path:nodePath(node:n,cornerRadius:cornerRadius,radiusScale:radiusScale),tolerance:0.1);var best=Double.infinity
             for i in p.indices{let a=p[i],v=p[(i+1)%p.count]-a,den=d.cross(v);if abs(den)<1e-9{continue}
                 let t=(a-c).cross(v)/den,u=(a-c).cross(d)/den
                 if t>1e-9 && (-1e-8...1.00000001).contains(u){best=min(best,t)}}
@@ -211,22 +215,86 @@ enum DiagramOrthogonalRouter {
 /// are compared rather than trusting an integer digest to identify geometry.
 public final class DiagramRouteCache:@unchecked Sendable {
     public final class Plan:Sendable {public let paths:[GeometryPath?];fileprivate init(_ paths:[GeometryPath?]){self.paths=paths}}
-    private struct NodeKey:Equatable{let id:String;let rect:GeometryRect;let shape:String}
-    private struct Key:Equatable{let nodes:[NodeKey];let edges:[GeometryDiagramEdge];let width:Int;let height:Int;let radius:Double}
+    private struct NodeKey:Equatable{let id:String;let rect:GeometryRect;let shape:String;let radius:Double}
+    private struct EdgeKey:Equatable{let id:String;let from:String;let to:String;let style:String}
+    private struct Key:Equatable{let nodes:[NodeKey];let edges:[EdgeKey];let width:Int;let height:Int;let radius:Double}
     private struct Entry{let key:Key;let plan:Plan;let anchors:Int}
     private let capacity:Int,anchorBudget:Int,lock=NSLock()
     private var entries=[Entry](),retained=0
     public init(capacity:Int=3,anchorBudget:Int=8192){self.capacity=min(16,max(1,capacity));self.anchorBudget=min(65536,max(1,anchorBudget))}
     private func take(_ key:Key)->Plan?{guard let at=entries.firstIndex(where:{$0.key==key})else{return nil};let e=entries.remove(at:at);entries.append(e);return e.plan}
-    public func resolve(graph:GeometryDiagramGraph,width:Int,height:Int,radius:Double)->Plan{
-        guard graph.isValid(),width>0,height>0,radius.isFinite,radius>=0 else{return Plan(Array(repeating:nil,count:graph.edges.count))}
-        let key=Key(nodes:graph.nodes.map{.init(id:$0.id,rect:$0.rect,shape:$0.shape)},edges:graph.edges,width:width,height:height,radius:radius)
+    public func resolve(graph:GeometryDiagramGraph,width:Int,height:Int,radius:Double,radiusScale:Double=1)->Plan{
+        guard graph.isValid(),width>0,height>0,radius.isFinite,radius>=0,radiusScale.isFinite,radiusScale>0 else{return Plan(Array(repeating:nil,count:graph.edges.count))}
+        let key=Key(nodes:graph.nodes.map{.init(id:$0.id,rect:$0.rect,shape:$0.shape,radius:$0.paint?.cornerRadius.map{$0*radiusScale} ?? radius)},edges:graph.edges.map{.init(id:$0.id,from:$0.fromId,to:$0.toId,style:$0.style)},width:width,height:height,radius:radius)
         lock.lock();let cached=take(key);lock.unlock();if let cached{return cached}
-        let plan=Plan(graph.edges.map{try? DrawingDiagramLayout.connector(graph:graph,edge:$0,cornerRadius:radius)})
+        let plan=Plan(graph.edges.map{try? DrawingDiagramLayout.validatedConnector(graph:graph,edge:$0,cornerRadius:radius,radiusScale:radiusScale)})
         let n=plan.paths.reduce(0){$0+($1?.nodes.count ?? 0)}
         guard n<=anchorBudget,graph.nodes.count<=128,graph.edges.count<=512 else{return plan}
         lock.lock();defer{lock.unlock()};if let cached=take(key){return cached}
         while !entries.isEmpty && (entries.count>=capacity || retained+n>anchorBudget){retained-=entries.removeFirst().anchors}
         entries.append(.init(key:key,plan:plan,anchors:n));retained+=n;return plan
+    }
+}
+
+/// Immutable, title-free shape and stroked-path hit regions, built off the touch thread.
+/// Arrow wings are solid; dashed shafts use phase-continuous arc length and round caps.
+public struct DiagramHitMap:Sendable {
+    private struct Ink:Sendable{
+        let id:String,points:[GeometryPoint],half:Double,on:Double,gap:Double
+        let minX:Double,maxX:Double,minY:Double,maxY:Double
+        init(_ id:String,_ points:[GeometryPoint],_ half:Double,_ on:Double=0,_ gap:Double=0){
+            self.id=id;self.points=points;self.half=half;self.on=on;self.gap=gap
+            minX=points.map(\.x).min()!;maxX=points.map(\.x).max()!;minY=points.map(\.y).min()!;maxY=points.map(\.y).max()!
+        }
+        func near(_ p:GeometryPoint,_ r:Double)->Bool{p.x>=minX-r && p.x<=maxX+r && p.y>=minY-r && p.y<=maxY+r}
+        func inside(_ p:GeometryPoint)->Bool{
+            guard near(p,half)else{return false};var fill=false
+            for i in points.indices{let a=points[i],b=points[(i+1)%points.count],v=b-a
+                let t=v.dot(v)>1e-18 ? max(0,min(1,(p-a).dot(v)/v.dot(v))):0
+                if (p-(a+v*t)).length<=half{return true}
+                if (a.y>p.y) != (b.y>p.y) && p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x{fill.toggle()}
+            };return fill
+        }
+        func distance(_ p:GeometryPoint,_ slop:Double)->Double{
+            guard near(p,half+slop)else{return .infinity};var best=Double.infinity,at=0.0
+            for i in 1..<points.count{
+                let a=points[i-1],delta=points[i]-a,len=delta.length;guard len>1e-9 else{continue}
+                let unit=delta*(1/len),t=max(0,min(len,(p-a).dot(unit)))
+                if on<=0{best=min(best,(p-(a+unit*t)).length)}
+                else{let period=on+gap,center=floor((at+t)/period)
+                    for d in -1...1{let start=(center+Double(d))*period-at,lo=max(0,start),hi=min(len,start+on)
+                        if start+at >= -1e-8,hi>=lo{best=min(best,(p-(a+unit*max(lo,min(hi,t)))).length)}}}
+                at+=len
+            };return max(0,best-half)
+        }
+    }
+    private let nodes:[Ink],edges:[Ink],routes:[String:GeometryPath]
+    public func path(for edgeID:String)->GeometryPath?{routes[edgeID]}
+    fileprivate init(cache:DiagramRouteCache,graph g:GeometryDiagramGraph,width:Int,height:Int,base:AdvancedDiagramStyle,scale:Double){
+        guard g.isValid(),base.isValid,width>0,height>0,scale.isFinite,scale>0 else{nodes=[];edges=[];routes=[:];return}
+        var nInk=[Ink](),eInk=[Ink](),geometry=[String:GeometryPath]();let r=base.cornerRadius*scale,routes=cache.resolve(graph:g,width:width,height:height,radius:r,radiusScale:scale)
+        for n in g.nodes{let s=n.paint?.resolve(base) ?? base;guard s.opacity>0,
+            let p=try? DrawingGeometry.flatten(path:DrawingDiagramLayout.nodePath(node:n,cornerRadius:r,radiusScale:scale),tolerance:0.15),p.count>=3 else{continue}
+            nInk.append(.init(n.id,p,max(0.5,s.strokeWidth*scale)/2))}
+        for (i,e) in g.edges.enumerated(){let s=e.paint?.resolve(base) ?? base;guard let path=routes.paths[i],s.opacity>0,
+            let p=try? DrawingGeometry.flatten(path:path,tolerance:0.15),p.count>=2 else{continue}
+            geometry[e.id]=path;let half=max(0.5,s.connectorWidth*scale)/2
+            eInk.append(.init(e.id,p,half,e.style=="dashed" ? max(2,6*scale):0,max(2,4*scale)))
+            for a in (try? DrawingDiagramLayout.arrowheads(path:path,edge:e,size:max(6,12*scale))) ?? []{eInk.append(.init(e.id,a.nodes.map(\.point),half))}
+        };nodes=nInk;edges=eInk;self.routes=geometry
+    }
+    public func nodeAt(_ point:GeometryPoint)->String?{point.valid ? nodes.reversed().first{$0.inside(point)}?.id:nil}
+    public func connectorAt(_ point:GeometryPoint,hitSlop:Double=8)->String?{
+        guard point.valid,hitSlop.isFinite,hitSlop>=0 else{return nil}
+        var best=Double.infinity,id:String?=nil
+        for e in edges.reversed(){let d=e.distance(point,hitSlop);if d<=hitSlop,d<best-1e-8{best=d;id=e.id;if d==0{return id}}};return id
+    }
+}
+extension DiagramRouteCache {
+    public func prepareHitMap(graph:GeometryDiagramGraph,width:Int,height:Int,base:AdvancedDiagramStyle,radiusScale:Double=1)->DiagramHitMap{
+        .init(cache:self,graph:graph,width:width,height:height,base:base,scale:radiusScale)
+    }
+    public func hitConnector(graph:GeometryDiagramGraph,width:Int,height:Int,point:GeometryPoint,base:AdvancedDiagramStyle,radiusScale:Double=1,hitSlop:Double=8)->String?{
+        prepareHitMap(graph:graph,width:width,height:height,base:base,radiusScale:radiusScale).connectorAt(point,hitSlop:hitSlop)
     }
 }

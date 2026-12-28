@@ -104,54 +104,116 @@ internal object DrawingPsdCodec {
     }
 }
 
-/** Real looping GIF89a using a fixed RGB332 global palette and a bounded
- * literal LZW stream. Clears before code-width growth keep decoder behavior
- * deterministic. GIF supports one transparent palette index, not full alpha. */
+/** Looping GIF89a with RGB332/one transparent index, bounded adaptive LZW and
+ * 255-byte GIF data sub-blocks. The animation exporter streams frames from its
+ * evaluated renderer; it need not retain the entire timeline in pixel memory. */
 internal object DrawingGifCodec {
-    private class Bits {
-        private val bytes=ByteArrayOutputStream()
+    private const val CLEAR=256
+    private const val END=257
+    private const val MAX_CODES=4096
+    private const val TRANSPARENT=254
+
+    private fun java.io.OutputStream.le16(v:Int){write(v and 255);write(v ushr 8 and 255)}
+
+    /** Pack low-bit-first codes directly into GIF data blocks. The pending count
+     * is at most seven before each (up to twelve-bit) code. */
+    private class SubBlocks(private val out:java.io.OutputStream) {
+        private val block=ByteArray(255)
+        private var size=0
         private var accumulator=0
         private var bits=0
-        fun code(value:Int){accumulator=accumulator or (value shl bits);bits+=9
-            while(bits>=8){bytes.write(accumulator and 255);accumulator=accumulator ushr 8;bits-=8}}
-        fun finish():ByteArray{if(bits>0)bytes.write(accumulator and 255);return bytes.toByteArray()}
+        private fun flushBlock(){if(size>0){out.write(size);out.write(block,0,size);size=0}}
+        private fun byte(value:Int){block[size++]=value.toByte();if(size==block.size)flushBlock()}
+        fun code(value:Int,width:Int){
+            accumulator=accumulator or (value shl bits);bits+=width
+            while(bits>=8){byte(accumulator and 255);accumulator=accumulator ushr 8;bits-=8}
+        }
+        fun finish(){if(bits!=0)byte(accumulator and 255);flushBlock();out.write(0)}
     }
-    private fun ByteArrayOutputStream.le16(v:Int){write(v and 255);write(v ushr 8 and 255)}
+
+    private fun index(red:Int,green:Int,blue:Int):Int {
+        val value=(red and 224) or ((green and 224) ushr 3) or (blue ushr 6)
+        return if(value==TRANSPARENT)255 else value
+    }
+
+    /** Caller owns the stream and finalizes the private output only on success. */
+    class Writer(private val out:java.io.OutputStream, private val width:Int,private val height:Int){
+        private var frames=0
+        private var finished=false
+        private val keys=IntArray(8192)
+        private val codes=ShortArray(8192)
+        init {
+            require(width in 1..2048&&height in 1..2048)
+            out.write("GIF89a".toByteArray(Charsets.US_ASCII));out.le16(width);out.le16(height)
+            out.write(0xf7);out.write(TRANSPARENT);out.write(0)
+            for(i in 0..255){out.write(((i ushr 5) and 7)*255/7);out.write(((i ushr 2) and 7)*255/7);out.write((i and 3)*255/3)}
+            out.write(byteArrayOf(0x21,0xff.toByte(),11));out.write("NETSCAPE2.0".toByteArray(Charsets.US_ASCII))
+            out.write(byteArrayOf(3,1,0,0,0))
+        }
+
+        fun append(frame:DrawingGifFrame) {
+            val raster=frame.raster
+            require(raster.isValid&&raster.width==width&&raster.height==height)
+            val data=raster.rgba
+            appendPixels(frame.durationMs){ i ->
+                val p=i*4
+                if((data[p+3].toInt() and 255)<128)TRANSPARENT
+                else index(data[p].toInt() and 255,data[p+1].toInt() and 255,data[p+2].toInt() and 255)
+            }
+        }
+        /** Android Bitmap.getPixels supplies straight-alpha ARGB (including
+         * antialiased edges). No duplicate RGBA frame buffer is allocated. */
+        fun appendArgb(argb:IntArray,durationMs:Int){
+            require(argb.size==width*height)
+            appendPixels(durationMs){i->
+                val p=argb[i]
+                if((p ushr 24)<128)TRANSPARENT else index(p ushr 16 and 255,p ushr 8 and 255,p and 255)
+            }
+        }
+
+        private inline fun appendPixels(durationMs:Int,indexAt:(Int)->Int){
+            require(!finished&&frames<120&&durationMs>0)
+            val count=width*height
+            require(count.toLong()*(frames+1)<=24L*1024*1024){"Reduce GIF frame size or count."}
+            // Disposal 2 restores the preceding frame's background before the
+            // next image is drawn. Even opaque frames must declare that our
+            // reserved background index is transparent: the following full
+            // frame may contain holes. Opaque pixels never encode that index.
+            out.write(byteArrayOf(0x21,0xf9.toByte(),4,9))
+            out.le16(((durationMs.toLong()+5)/10).coerceIn(1,65535).toInt());out.write(TRANSPARENT);out.write(0)
+            out.write(0x2c);out.le16(0);out.le16(0);out.le16(width);out.le16(height);out.write(0)
+            out.write(8) // global 256-colour palette
+            val blocks=SubBlocks(out)
+            keys.fill(-1)
+            var next=258;var widthBits=9
+            blocks.code(CLEAR,widthBits)
+            var prefix=indexAt(0)
+            for(i in 1 until count){
+                val symbol=indexAt(i);val key=(prefix shl 8) or symbol
+                // Open addressing with at most 3838 entries in 8192 slots.
+                var slot=((key xor (key ushr 9))*-1640531527) ushr 19
+                while(keys[slot]!=-1&&keys[slot]!=key){slot=(slot+1) and 8191}
+                if(keys[slot]==key){prefix=codes[slot].toInt();continue}
+                blocks.code(prefix,widthBits)
+                // Decoder's dictionary trails encoder insertion by one entry.
+                // Grow only after emitting the code that lets it reach 2^width.
+                if(next==(1 shl widthBits)&&widthBits<12)widthBits++
+                if(next<MAX_CODES){keys[slot]=key;codes[slot]=next.toShort();next++}
+                else{blocks.code(CLEAR,widthBits);keys.fill(-1);next=258;widthBits=9}
+                prefix=symbol
+            }
+            blocks.code(prefix,widthBits)
+            if(next==(1 shl widthBits)&&widthBits<12)widthBits++
+            blocks.code(END,widthBits);blocks.finish();frames++
+        }
+        fun finish(){require(!finished&&frames>0);out.write(0x3b);finished=true}
+    }
     fun encode(frames:List<DrawingGifFrame>):ByteArray{
         require(frames.isNotEmpty()&&frames.size<=120){"Choose 1–120 frames to export."}
-        val first=frames.first().raster;require(first.isValid&&first.width<=2048&&first.height<=2048)
-        require(frames.all{it.raster.isValid&&it.raster.width==first.width&&it.raster.height==first.height&&it.durationMs>0})
-        require(first.width.toLong()*first.height*frames.size<=24L*1024*1024){"Reduce GIF frame size or count."}
-        val out=ByteArrayOutputStream()
-        out.write("GIF89a".toByteArray(Charsets.US_ASCII));out.le16(first.width);out.le16(first.height)
-        out.write(0xF7);out.write(254);out.write(0) // global 256 palette
-        for(i in 0..255){out.write(((i shr 5) and 7)*255/7);out.write(((i shr 2) and 7)*255/7);out.write((i and 3)*255/3)}
-        out.write(byteArrayOf(0x21,0xff.toByte(),0x0b));out.write("NETSCAPE2.0".toByteArray(Charsets.US_ASCII))
-        out.write(byteArrayOf(3,1,0,0,0)) // infinite loop
-        for(frame in frames){
-            val raster=frame.raster;val data=raster.rgba;val pixels=raster.width*raster.height
-            val indices=ByteArray(pixels);var transparent=false
-            for(i in 0 until pixels){
-                val off=i*4;val a=data[off+3].toInt() and 255
-                if(a<128){indices[i]=254.toByte();transparent=true}
-                else {
-                    val red=data[off].toInt() and 255;val green=data[off+1].toInt() and 255;val blue=data[off+2].toInt() and 255
-                    val idx=(red and 0xe0) or ((green and 0xe0) shr 3) or (blue shr 6)
-                    indices[i]=(if(idx==254)255 else idx).toByte()
-                }
-            }
-            out.write(byteArrayOf(0x21,0xf9.toByte(),4,(if(transparent)9 else 8).toByte()))
-            out.le16(((frame.durationMs.toLong()+5)/10).coerceIn(1,65535).toInt());out.write(254);out.write(0)
-            out.write(0x2c);out.le16(0);out.le16(0);out.le16(raster.width);out.le16(raster.height);out.write(0)
-            out.write(8)
-            val bits=Bits();bits.code(256)
-            indices.forEachIndexed{i,pixel->if(i!=0&&i%200==0)bits.code(256);bits.code(pixel.toInt() and 255)}
-            bits.code(257)
-            val packed=bits.finish()
-            for(offset in packed.indices step 255){val count=minOf(255,packed.size-offset);out.write(count);out.write(packed,offset,count)}
-            out.write(0)
-        }
-        out.write(0x3b)
-        return out.toByteArray()
+        val first=frames.first().raster
+        require(first.isValid&&first.width.toLong()*first.height*frames.size<=24L*1024*1024){"Reduce GIF frame size or count."}
+        val output=ByteArrayOutputStream()
+        val writer=Writer(output,first.width,first.height)
+        frames.forEach(writer::append);writer.finish();return output.toByteArray()
     }
 }

@@ -187,7 +187,7 @@ struct AdvancedCanvasPaper:View{
     @State private var rulerProjection:DrawingRulerProjection?
     var rulers=false
     var diagramEditing=false
-    var onDiagramNodeSelected:(String?)->Void={_ in}
+    var diagramControls:NativeDiagramControls?=nil
     var vectorControls:NativeVectorControls?=nil
     @Environment(\.advancedLayoutVisibility) private var layout
     var body:some View {
@@ -199,7 +199,7 @@ struct AdvancedCanvasPaper:View{
                     NativeDocumentRulers(document:engine.document,projection:rulerProjection,rulerWidth:rulerWidth,rulerHeight:rulerHeight)
                         .accessibilityHidden(true)
                 }
-                DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:layout.guides,diagramEditing:diagramEditing,onDiagramNodeSelected:onDiagramNodeSelected,vectorControls:vectorControls,onViewport:(rulers && layout.guides) ? {rulerProjection=$0}:nil)
+                DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:layout.guides,diagramEditing:diagramEditing,diagramControls:diagramControls,vectorControls:vectorControls,onViewport:(rulers && layout.guides) ? {rulerProjection=$0}:nil)
                     .background(AdvancedTheme.colour(engine.document.background))
                     .clipShape(RoundedRectangle(cornerRadius:max(10,metrics.x(20))))
                     .overlay(RoundedRectangle(cornerRadius:max(10,metrics.x(20))).strokeBorder(AdvancedTheme.ink.opacity(0.7),lineWidth:0.7))

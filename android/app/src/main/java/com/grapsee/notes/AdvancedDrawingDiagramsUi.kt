@@ -14,6 +14,7 @@ private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchar
     "uml" to "UML Diagram","timeline" to "Timeline","process-flow" to "Process Flow","venn" to "Venn Diagram","fishbone" to "Fishbone","matrix" to "Matrix")
 @Composable internal fun AdvancedDiagramsWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
     onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier){
+    var paintScope by rememberSaveable{mutableStateOf("diagram")}
     var tab by rememberSaveable{mutableStateOf("style")}
     var diagramEditing by rememberSaveable{mutableStateOf(true)}
     var kind by rememberSaveable{mutableStateOf(engine.advancedDiagramGraph?.kind?:"mind-map")}
@@ -67,7 +68,7 @@ private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchar
                 val edges=if(smartConnect&&parent!=null)prior.edges+GeometryDiagramEdge(UUID.randomUUID().toString(),parent,id,connector,arrow)else prior.edges
                 prior.copy(nodes=prior.nodes+node,edges=edges)
             }
-            if(update(next,autoLayout)){nodeId=id;selectedNodes=arrayListOf(id);dialog=null;name=""}
+            if(update(next,autoLayout)){nodeId=id;edgeId=null;paintScope="node";selectedNodes=arrayListOf(id);dialog=null;name=""}
             else s.report(engine.lastError?:"The diagram does not fit. Increase canvas, reduce node sizes, or turn off Auto Layout.")
         }
         fun updateNode(rect:GeometryRect){
@@ -97,20 +98,38 @@ private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchar
                 AdvButton(p,m,"Add node","advanced-diagram-add-node",{name="";dialog="new"},Modifier.fillMaxWidth(),StudioGlyph.Plus,true)
                 AdvButton(p,m,"Connect nodes","advanced-diagram-connect",{dialog="connect"},Modifier.fillMaxWidth(),StudioGlyph.Vector,enabled=selected!=null&&(graph?.nodes?.size?:0)>1)
             }
-            AdvancedLiveCanvas(p,m,s,Modifier.weight(.515f).fillMaxHeight(),diagramEditing=diagramEditing,onDiagramNodeSelected={id->nodeId=id;selectedNodes=ArrayList(listOfNotNull(id));edgeId=null})
+            AdvancedLiveCanvas(p,m,s,Modifier.weight(.515f).fillMaxHeight(),diagramEditing=diagramEditing,selectedDiagramEdgeId=edgeId,onDiagramEdgeSelected={id->edgeId=id;nodeId=null;selectedNodes=arrayListOf();paintScope="edge";tab="style"},onDiagramNodeSelected={id->nodeId=id;paintScope=if(id==null)"diagram" else "node";selectedNodes=ArrayList(listOfNotNull(id));edgeId=null})
             AdvPane(p,m,Modifier.weight(.273f),tag="advanced-diagram-inspector"){
                 AdvTabs(p,m,listOf(AdvTab("style","Style",StudioGlyph.Ink),AdvTab("layout","Layout",StudioGlyph.Guides),AdvTab("data","Data",StudioGlyph.Grid),AdvTab("export","Export",StudioGlyph.Export)),
                     tab,"advanced-diagram-tab",{tab=it},Modifier.fillMaxWidth(),scrollable=true)
                 if(tab=="style"){
-                    AdvSectionTitle(p,m,"Node Style")
+                    val scope=when{paintScope=="node"&&selected!=null->"node";paintScope=="edge"&&edge!=null->"edge";else->"diagram"}
+                    val targets=buildList{add(AdvTab("diagram","Diagram",StudioGlyph.Diagram));if(selected!=null)add(AdvTab("node","Selected node",StudioGlyph.Shapes));if(edge!=null)add(AdvTab("edge","Selected connector",StudioGlyph.Vector))}
+                    AdvTabs(p,m,targets,scope,"advanced-diagram-paint-target",{paintScope=it},Modifier.fillMaxWidth(),scrollable=true)
+                    if(scope!="diagram"){
+                        key(doc.activeLayerId,scope,nodeId,edgeId){AdvancedDiagramElementPaint(p,m,s,style,if(scope=="node")selected else null,if(scope=="edge")edge else null)}
+                        if(scope=="node"&&selected!=null&&graph!=null){
+                            AdvSectionTitle(p,m,"Node shape")
+                            AdvTabs(p,m,listOf("rounded-rectangle","rectangle","ribbon","cloud","ellipse","diamond").map{AdvTab(it,geometryLabel(it),StudioGlyph.Shapes)},selected.shape,
+                                "advanced-diagram-node-shape",{shape->update(graph.copy(nodes=graph.nodes.map{if(it.id==selected.id)it.copy(shape=shape)else it}))},Modifier.fillMaxWidth(),scrollable=true)
+                        }
+                        if(scope=="edge"&&edge!=null){
+                            AdvSectionTitle(p,m,"Connector route")
+                            AdvTabs(p,m,listOf("curve","elbow","dashed","straight","arrow").map{AdvTab(it,geometryLabel(it),StudioGlyph.Vector)},edge.style,
+                                "advanced-diagram-connector-style",{changeConnector(it,edge.arrow)},Modifier.fillMaxWidth(),scrollable=true)
+                            AdvTabs(p,m,listOf("none","start","end","both").map{AdvTab(it,geometryLabel(it))},edge.arrow,"advanced-diagram-arrow",
+                                {changeConnector(edge.style,it)},Modifier.fillMaxWidth(),scrollable=true)
+                        }
+                    }else{
+                    AdvText("Diagram defaults apply wherever an element inherits them.",p,m,14,muted=true,maxLines=3)
+                    AdvSectionTitle(p,m,"Default node style • next shape")
                     AdvTabs(p,m,listOf("rounded-rectangle","rectangle","ribbon","cloud","ellipse","diamond").map{AdvTab(it,geometryLabel(it),StudioGlyph.Shapes)},
-                        selected?.shape?:newShape,"advanced-diagram-node-shape",{shape->
-                            newShape=shape;if(selected!=null&&graph!=null)update(graph.copy(nodes=graph.nodes.map{if(it.id==selected.id)it.copy(shape=shape)else it}))
-                        },Modifier.fillMaxWidth(),scrollable=true)
+                        newShape,"advanced-diagram-node-shape",{shape->newShape=shape},Modifier.fillMaxWidth(),scrollable=true)
                     VectorColourField(p,m,"Fill","advanced-diagram-fill",style.fillColor){changeStyle(style.copy(fillColor=it))}
                     VectorColourField(p,m,"Border","advanced-diagram-border",style.strokeColor){changeStyle(style.copy(strokeColor=it))}
                     AdvSlider(p,m,"Border Width","advanced-diagram-border-width",style.strokeWidth,.5..128.0,{changeStyle(style.copy(strokeWidth=it))},format={"%.1f px".format(java.util.Locale.ROOT,it)})
                     AdvSlider(p,m,"Corner Radius","advanced-diagram-corner-radius",style.cornerRadius,0.0..128.0,{changeStyle(style.copy(cornerRadius=it))},format={"${it.roundToInt()} px"})
+                    AdvSlider(p,m,"Diagram opacity","advanced-diagram-default-opacity",style.opacity,0.0..1.0,{changeStyle(style.copy(opacity=it))},format={"${(it*100).roundToInt()}%"})
                     AdvToggle(p,m,"Shadow","advanced-diagram-shadow",style.shadow){changeStyle(style.copy(shadow=it))}
                     AdvSectionTitle(p,m,"Text Style")
                     AdvTabs(p,m,listOf(AdvTab("fraunces","Fraunces"),AdvTab("cormorant-garamond","Cormorant Garamond"),AdvTab("system-serif","Serif"),AdvTab("system-sans","Sans"),AdvTab("system-mono","Mono")),
@@ -123,12 +142,13 @@ private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchar
                     }
                     VectorColourField(p,m,"Text","advanced-diagram-text-color",style.textColor){changeStyle(style.copy(textColor=it))}
                     AdvTabs(p,m,listOf("left","center","right").map{AdvTab(it,geometryLabel(it))},style.textAlign,"advanced-diagram-text-align",{changeStyle(style.copy(textAlign=it))},Modifier.fillMaxWidth())
-                    AdvSectionTitle(p,m,"Connector")
-                    AdvTabs(p,m,listOf("curve","elbow","dashed","straight","arrow").map{AdvTab(it,geometryLabel(it),StudioGlyph.Vector)},edge?.style?:connector,
-                        "advanced-diagram-connector-style",{changeConnector(it)},Modifier.fillMaxWidth(),scrollable=true)
+                    AdvSectionTitle(p,m,"Default connector • next route")
+                    AdvTabs(p,m,listOf("curve","elbow","dashed","straight","arrow").map{AdvTab(it,geometryLabel(it),StudioGlyph.Vector)},connector,
+                        "advanced-diagram-connector-style",{connector=it},Modifier.fillMaxWidth(),scrollable=true)
                     AdvSlider(p,m,"Line width","advanced-diagram-connector-width",style.connectorWidth,.5..128.0,{changeStyle(style.copy(connectorWidth=it))},format={"%.1f px".format(java.util.Locale.ROOT,it)})
-                    AdvTabs(p,m,listOf("none","start","end","both").map{AdvTab(it,geometryLabel(it))},edge?.arrow?:arrow,"advanced-diagram-arrow",
-                        {changeConnector(edge?.style?:connector,it)},Modifier.fillMaxWidth(),scrollable=true)
+                    AdvTabs(p,m,listOf("none","start","end","both").map{AdvTab(it,geometryLabel(it))},arrow,"advanced-diagram-arrow",
+                        {arrow=it},Modifier.fillMaxWidth(),scrollable=true)
+                    }
                 }else if(tab=="layout"){
                     AdvSectionTitle(p,m,"Layout & Positions")
                     AdvSlider(p,m,"Node gap","advanced-diagram-gap",gap,0.0..128.0,{gap=it},format={"${it.roundToInt()} px"})
@@ -149,7 +169,7 @@ private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchar
                     if(graph==null)AdvText("Start with a real node. No example graph is loaded automatically.",p,m,17,muted=true,maxLines=3)
                     graph?.nodes?.forEach{node->
                         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(m.d(5,3f))){
-                            AdvButton(p,m,node.title.ifBlank{"Untitled node"},"advanced-diagram-node-${node.id}",{nodeId=node.id;selectedNodes=arrayListOf(node.id);edgeId=null},Modifier.weight(1f),StudioGlyph.Diagram,chosen=nodeId==node.id)
+                            AdvButton(p,m,node.title.ifBlank{"Untitled node"},"advanced-diagram-node-${node.id}",{nodeId=node.id;paintScope="node";selectedNodes=arrayListOf(node.id);edgeId=null},Modifier.weight(1f),StudioGlyph.Diagram,chosen=nodeId==node.id)
                             AdvIcon(p,m,StudioGlyph.Check,"Add or remove node from alignment selection","advanced-diagram-multiselect-${node.id}",{
                                 selectedNodes=ArrayList(if(node.id in selectedNodes)selectedNodes-node.id else selectedNodes+node.id)
                             },chosen=node.id in selectedNodes,px=32)
@@ -162,7 +182,7 @@ private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchar
                     }
                     AdvSectionTitle(p,m,"Connectors (${graph?.edges?.size?:0})")
                     graph?.edges?.forEach{connector->AdvButton(p,m,"${graph.nodes.find{it.id==connector.fromId}?.title.orEmpty()} → ${graph.nodes.find{it.id==connector.toId}?.title.orEmpty()}",
-                        "advanced-diagram-edge-${connector.id}",{edgeId=connector.id;tab="style"},Modifier.fillMaxWidth(),StudioGlyph.Vector,chosen=edgeId==connector.id)}
+                        "advanced-diagram-edge-${connector.id}",{edgeId=connector.id;nodeId=null;paintScope="edge";tab="style"},Modifier.fillMaxWidth(),StudioGlyph.Vector,chosen=edgeId==connector.id)}
                     if(edge!=null)AdvButton(p,m,"Remove connector","advanced-diagram-remove-edge",{graph?.let{update(it.copy(edges=it.edges.filterNot{e->e.id==edge.id}))};edgeId=null},Modifier.fillMaxWidth(),StudioGlyph.Trash)
                 }else{
                     AdvSectionTitle(p,m,"Export actual diagram")
@@ -195,7 +215,7 @@ private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchar
                         AdvButton(p,m,target.title,"advanced-diagram-connect-target-${target.id}",{
                             val g=graph?:return@AdvButton
                             val e=GeometryDiagramEdge(UUID.randomUUID().toString(),selected.id,target.id,connector,arrow)
-                            if(update(g.copy(edges=g.edges+e),autoLayout)){edgeId=e.id;dialog=null}
+                            if(update(g.copy(edges=g.edges+e),autoLayout)){edgeId=e.id;nodeId=null;paintScope="edge";dialog=null}
                         },Modifier.fillMaxWidth(),StudioGlyph.Vector)
                     }
                 }

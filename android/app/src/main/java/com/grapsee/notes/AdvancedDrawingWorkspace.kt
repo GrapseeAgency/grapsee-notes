@@ -233,3 +233,47 @@ object AdvancedPaperTexture {
         }
     }
 }
+
+/** Deterministic alpha-weighted, OKLab clustered colours chosen from actual artwork pixels.
+ * A bounded 512px preview of the composition is intentional; this never changes document pixels. */
+object AdvancedArtworkPalette{
+    private data class Lab(val l:Double,val a:Double,val b:Double){
+        fun distance(o:Lab)=(l-o.l)*(l-o.l)+(a-o.a)*(a-o.a)+(b-o.b)*(b-o.b)
+    }
+    private fun linear(v:Double)=if(v<=.04045)v/12.92 else Math.pow((v+.055)/1.055,2.4)
+    private fun lab(r:Double,g:Double,b:Double):Lab{
+        val x=linear(r/255);val y=linear(g/255);val z=linear(b/255)
+        val l=Math.cbrt(.4122214708*x+.5363325363*y+.0514459929*z)
+        val m=Math.cbrt(.2119034982*x+.6806995451*y+.1073969566*z)
+        val s=Math.cbrt(.0883024619*x+.2817188376*y+.6299787005*z)
+        return Lab(.2104542553*l+.7936177850*m-.0040720468*s,1.9779984951*l-2.4285922050*m+.4505937099*s,.0259040371*l+.7827717662*m-.8086757660*s)
+    }
+    private fun index(rgb:Int)=((rgb ushr 19)and 31)*1024+((rgb ushr 11)and 31)*32+((rgb ushr 3)and 31)
+    private data class Bin(val key:Int,val weight:Long,val r:Double,val g:Double,val b:Double,val lab:Lab)
+    fun extract(pixels:IntArray,width:Int,height:Int,count:Int=5):List<String>{
+        require(width in 1..512&&height in 1..512&&pixels.size==width*height&&count in 2..12){"Palette extraction needs a bounded 512-pixel artwork preview and 2–12 colors."}
+        val weights=LongArray(32768);val rs=LongArray(32768);val gs=LongArray(32768);val bs=LongArray(32768)
+        for(p in pixels){val alpha=p ushr 24;if(alpha<32)continue;val k=index(p);weights[k]+=alpha.toLong();rs[k]+=alpha.toLong()*((p ushr 16)and 255);gs[k]+=alpha.toLong()*((p ushr 8)and 255);bs[k]+=alpha.toLong()*(p and 255)}
+        val bins=weights.indices.filter{weights[it]>0}.map{k->val w=weights[k];val r=rs[k].toDouble()/w;val g=gs[k].toDouble()/w;val b=bs[k].toDouble()/w;Bin(k,w,r,g,b,lab(r,g,b))}
+        if(bins.isEmpty())return emptyList()
+        val clusters=minOf(count,bins.size)
+        val centers=mutableListOf(bins.maxBy{it.weight}.lab)
+        while(centers.size<clusters){val seed=bins.maxBy{bin->centers.minOf{it.distance(bin.lab)}*kotlin.math.sqrt(bin.weight.toDouble())};centers.add(seed.lab)}
+        val assignment=IntArray(bins.size)
+        fun assign(){for(i in bins.indices){val p=bins[i].lab;assignment[i]=centers.indices.minBy{centers[it].distance(p)}}}
+        repeat(10){assign();val l=DoubleArray(clusters);val a=DoubleArray(clusters);val b=DoubleArray(clusters);val w=LongArray(clusters)
+            for(i in bins.indices){val c=assignment[i];val v=bins[i];w[c]+=v.weight;l[c]+=v.lab.l*v.weight;a[c]+=v.lab.a*v.weight;b[c]+=v.lab.b*v.weight}
+            for(c in centers.indices)if(w[c]>0)centers[c]=Lab(l[c]/w[c],a[c]/w[c],b[c]/w[c])
+        };assign()
+        val binByKey=bins.associateBy{it.key};val bestRgb=IntArray(32768){-1};val bestDist=DoubleArray(32768){Double.POSITIVE_INFINITY}
+        // Choose a real source color in every bin, not an invented centroid color.
+        for(p in pixels){if(p ushr 24<32)continue;val rgb=p and 0xffffff;val k=index(rgb);val b=binByKey.getValue(k)
+            val dr=((rgb ushr 16)and 255)-b.r;val dg=((rgb ushr 8)and 255)-b.g;val db=(rgb and 255)-b.b;val d=dr*dr+dg*dg+db*db
+            if(d<bestDist[k]||(d==bestDist[k]&&(bestRgb[k]==-1||rgb<bestRgb[k]))){bestRgb[k]=rgb;bestDist[k]=d}
+        }
+        val coverage=LongArray(clusters);val chosen=IntArray(clusters){-1};val score=DoubleArray(clusters){Double.POSITIVE_INFINITY}
+        for(i in bins.indices){val bin=bins[i];val c=assignment[i];coverage[c]+=bin.weight;val rgb=bestRgb[bin.key];val d=lab(((rgb ushr 16)and 255).toDouble(),((rgb ushr 8)and 255).toDouble(),(rgb and 255).toDouble()).distance(centers[c])
+            if(d<score[c]||(d==score[c]&&(chosen[c]==-1||rgb<chosen[c]))){score[c]=d;chosen[c]=rgb}}
+        return centers.indices.filter{chosen[it]>=0}.sortedWith(compareByDescending<Int>{coverage[it]}.thenBy{chosen[it]}).map{"#%06X".format(java.util.Locale.ROOT,chosen[it])}.distinct()
+    }
+}

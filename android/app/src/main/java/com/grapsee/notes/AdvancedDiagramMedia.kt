@@ -39,24 +39,32 @@ internal object AdvancedDiagramMedia{
      * Coincident or touching nodes have no drawable connector segment; their labels/nodes remain real. */
     fun draw(canvas:Canvas,layer:DrawingLayer,width:Float,height:Float,sourceWidth:Int):Boolean{
         val graph=layer.advancedDiagramGraph?:return true
-        val style=layer.advancedDiagramStyle?:AdvancedDiagramStyle()
-        if(!graph.isValid(true)||!style.isValid()||width<=0||height<=0||sourceWidth<=0)return false
+        val base=layer.advancedDiagramStyle?:AdvancedDiagramStyle()
+        if(!graph.isValid(true)||!base.isValid()||width<=0||height<=0||sourceWidth<=0)return false
         val w=width.roundToInt().coerceIn(1,4096);val h=height.roundToInt().coerceIn(1,4096)
         val physical=AdvancedDiagramState.physical(graph,w,h);val scale=width/sourceWidth
-        val stroke=color(style.strokeColor,style.opacity);val fill=color(style.fillColor,style.opacity);val text=color(style.textColor,style.opacity)
-        val radius=style.cornerRadius*scale
-        val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=stroke;this.style=Paint.Style.STROKE;strokeWidth=max(.5f,(style.connectorWidth*scale).toFloat());strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND}
-        val routed=routeCache.resolve(physical,w,h,radius)
+        val radius=base.cornerRadius*scale
+        val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply{this.style=Paint.Style.STROKE;strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND}
+        val routed=routeCache.resolve(physical,w,h,radius,scale.toDouble())
         for((i,edge) in physical.edges.withIndex()){
             val connector=routed.paths[i]?:continue
+            val style=edge.paint?.resolve(base)?:base
+            pen.color=color(style.strokeColor,style.opacity)
+            pen.strokeWidth=max(.5f,(style.connectorWidth*scale).toFloat())
             pen.pathEffect=if(edge.style=="dashed")DashPathEffect(floatArrayOf(max(2f,6f*scale),max(2f,4f*scale)),0f)else null
             canvas.drawPath(path(connector),pen);pen.pathEffect=null
             runCatching{DrawingDiagramLayout.arrowheads(connector,edge,max(6.0,12.0*scale))}.getOrNull()?.forEach{canvas.drawPath(path(it),pen)}
         }
-        val chosenFont=font(style)
-        val textPaint=TextPaint(Paint.ANTI_ALIAS_FLAG).apply{color=text;textSize=max(1f,(style.fontSize*scale).toFloat());typeface=chosenFont?:Typeface.SERIF;isUnderlineText=style.underline}
+        var fontsAvailable=true
+        val typefaces=mutableMapOf<Triple<String,Boolean,Boolean>,Typeface?>()
         for(node in physical.nodes){
-            val shape=runCatching{path(DrawingDiagramLayout.nodePath(node,radius))}.getOrNull()?:continue
+            val style=node.paint?.resolve(base)?:base
+            val stroke=color(style.strokeColor,style.opacity);val fill=color(style.fillColor,style.opacity);val text=color(style.textColor,style.opacity)
+            val key=Triple(style.fontFamily,style.bold,style.italic)
+            if(!typefaces.containsKey(key))typefaces[key]=font(style)
+            val chosenFont=typefaces[key];if(chosenFont==null)fontsAvailable=false
+            val textPaint=TextPaint(Paint.ANTI_ALIAS_FLAG).apply{color=text;textSize=max(1f,(style.fontSize*scale).toFloat());typeface=chosenFont?:Typeface.SERIF;isUnderlineText=style.underline}
+            val shape=runCatching{path(DrawingDiagramLayout.nodePath(node,radius,scale.toDouble()))}.getOrNull()?:continue
             val ink=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=fill;this.style=Paint.Style.FILL}
             if(style.shadow)ink.setShadowLayer(max(1f,3f*scale),2f*scale,3f*scale,Color.argb((style.opacity*95).roundToInt(),0,0,0))
             canvas.drawPath(shape,ink);ink.clearShadowLayer()
@@ -70,6 +78,6 @@ internal object AdvancedDiagramMedia{
                 val saved=canvas.save();canvas.clipPath(shape);canvas.translate(r.x.toFloat()+inset,r.y.toFloat()+max(inset,(r.height.toFloat()-layout.height)/2));layout.draw(canvas);canvas.restoreToCount(saved)
             }
         }
-        return chosenFont!=null
+        return fontsAvailable
     }
 }

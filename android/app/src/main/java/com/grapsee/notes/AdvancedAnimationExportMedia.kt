@@ -63,17 +63,21 @@ object AdvancedAnimationExportMedia{
             progress(0.0)
             val encoded=when(format){
                 "gif"->{
-                    val frames=ArrayList<DrawingGifFrame>()
-                    // GIF is centisecond-based. Quantize cumulative time, not each duration
-                    // independently, minimizing accumulated duration error (minimum 10ms).
+                    // Write each evaluated frame directly. One reusable ARGB scan buffer,
+                    // not a second RGBA array and not every timeline frame in memory.
                     var rounded=0
-                    for((i,s) in plan.withIndex()){val b=frame(s);try{
-                        val p=IntArray(sw*sh);b.getPixels(p,0,sw,0,0,sw,sh)
-                        val rgba=ByteArray(p.size*4);for(j in p.indices){val v=p[j];rgba[4*j]=(v ushr 16).toByte();rgba[4*j+1]=(v ushr 8).toByte();rgba[4*j+2]=v.toByte();rgba[4*j+3]=(v ushr 24).toByte()}
-                        val end=max(rounded+10,((s.globalTimeMs+s.durationMs+5)/10)*10)
-                        frames+=DrawingGifFrame(DrawingRgbaRaster(sw,sh,rgba),end-rounded);rounded=end
-                    }finally{b.recycle()};progress((i+1).toDouble()/plan.size*.85)}
-                    checkCancellation();tmp.writeBytes(DrawingGifCodec.encode(frames));rounded
+                    val pixels=IntArray(sw*sh)
+                    tmp.outputStream().buffered().use { output ->
+                        val gif=DrawingGifCodec.Writer(output,sw,sh)
+                        for((i,s) in plan.withIndex()){
+                            val bitmap=frame(s)
+                            try{bitmap.getPixels(pixels,0,sw,0,0,sw,sh)}finally{bitmap.recycle()}
+                            val end=max(rounded+10,((s.globalTimeMs+s.durationMs+5)/10)*10)
+                            gif.appendArgb(pixels,end-rounded);rounded=end
+                            progress((i+1).toDouble()/plan.size*.95)
+                        }
+                        checkCancellation();gif.finish()
+                    };rounded
                 }
                 "png-sequence"->{
                     val entries=JSONArray()

@@ -565,10 +565,15 @@ public struct DrawingEngine {
     private var diagramDragStart:DrawingPoint?
     private var diagramDragGraph:GeometryDiagramGraph?
     private var diagramDraft:GeometryDiagramGraph?
-    @discardableResult public mutating func beginAdvancedDiagramGesture(_ point:DrawingPoint)->String?{
+    @discardableResult public mutating func beginAdvancedDiagramGesture(_ point:DrawingPoint)->String?{beginAdvancedDiagramGesture(point,visibleNodeID:nil)}
+    @discardableResult public mutating func beginAdvancedDiagramGesture(_ point:DrawingPoint,visibleNodeID:String?)->String?{
         cancel();guard layerEditable(document.activeLayer),let graph=advancedDiagramGraph else{return nil}
         let x=point.x*Double(document.width),y=point.y*Double(document.height)
-        guard let n=graph.nodes.last(where:{x >= $0.rect.x && x <= $0.rect.x+$0.rect.width && y >= $0.rect.y && y <= $0.rect.y+$0.rect.height})else{return nil}
+        // Native hit testing supplies the visible topmost shape, not its bounding box.
+        // Keep the original rect fallback for callers that do not provide a pick.
+        let n:GeometryDiagramNode?
+        if let visibleNodeID{n=graph.nodes.first{$0.id==visibleNodeID}}else{n=graph.nodes.last(where:{x >= $0.rect.x && x <= $0.rect.x+$0.rect.width && y >= $0.rect.y && y <= $0.rect.y+$0.rect.height})}
+        guard let n else{return nil}
         diagramDragID=n.id;diagramDragStart=point;diagramDragGraph=graph;diagramDraft=graph;return n.id
     }
     public mutating func appendAdvancedDiagramGesture(_ point:DrawingPoint){
@@ -584,6 +589,24 @@ public struct DrawingEngine {
         do{layer.advancedDiagramGraph=try graph.map{try AdvancedDiagramState.normalized(graph:$0,width:document.width,height:document.height)};layer.advancedDiagramStyle=graph==nil ? nil:selected;return commit(onLayer(layer))}catch{reportError(error.localizedDescription);return false}
     }
     @discardableResult public mutating func setAdvancedDiagramStyle(_ style:AdvancedDiagramStyle)->Bool{var l=document.activeLayer;guard l.advancedDiagramGraph != nil,style.isValid,layerEditable(l)else{return false};l.advancedDiagramStyle=style;return commit(onLayer(l))}
+    @discardableResult public mutating func setDiagramNodePaint(_ id:String,paint:AdvancedDiagramNodePaint?)->Bool{
+        var layer=document.activeLayer
+        guard layerEditable(layer)else{reportError(layerEditError(layer));return false}
+        guard var graph=layer.advancedDiagramGraph,paint?.isValid != false,
+              let i=graph.nodes.firstIndex(where:{$0.id==id})else{return false}
+        let next=paint?.isEmpty == true ? nil:paint
+        guard graph.nodes[i].paint != next else{return false}
+        graph.nodes[i].paint=next;layer.advancedDiagramGraph=graph;return commit(onLayer(layer))
+    }
+    @discardableResult public mutating func setDiagramEdgePaint(_ id:String,paint:AdvancedDiagramEdgePaint?)->Bool{
+        var layer=document.activeLayer
+        guard layerEditable(layer)else{reportError(layerEditError(layer));return false}
+        guard var graph=layer.advancedDiagramGraph,paint?.isValid != false,
+              let i=graph.edges.firstIndex(where:{$0.id==id})else{return false}
+        let next=paint?.isEmpty == true ? nil:paint
+        guard graph.edges[i].paint != next else{return false}
+        graph.edges[i].paint=next;layer.advancedDiagramGraph=graph;return commit(onLayer(layer))
+    }
     @discardableResult public mutating func setAdvancedMaterial(_ overlay:AdvancedMaterialOverlay?)->Bool{
         if let overlay,!overlay.isValid || !AdvancedEffectLimits.raster(document.width,document.height){reportError("Materials support up to 4,194,304 paper pixels and 4096 per side.");return false}
         var layer=document.activeLayer;guard layerEditable(layer)else{reportError(layerEditError(layer));return false};layer.advancedMaterial=overlay;return commit(onLayer(layer))

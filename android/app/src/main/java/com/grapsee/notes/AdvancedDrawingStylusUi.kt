@@ -72,10 +72,6 @@ private fun detectedPens():List<DevicePen> = InputDevice.getDeviceIds().toList()
     val settings=engine.advancedInputSettings
     val pens=rememberDetectedPens()
     var tab by rememberSaveable{mutableStateOf("pen")}
-    var calibrating by rememberSaveable{mutableStateOf(false)}
-    var sampleSize by remember{mutableStateOf(IntSize.Zero)}
-    var livePressure by remember{mutableStateOf<Float?>(null)}
-    var liveTilt by remember{mutableStateOf<Float?>(null)}
     var status by remember{mutableStateOf<String?>(null)}
     var deviceMenu by rememberSaveable{mutableStateOf(false)}
     fun update(value:AdvancedInputSettings){
@@ -173,37 +169,10 @@ private fun detectedPens():List<DevicePen> = InputDevice.getDeviceIds().toList()
                     }
                     Column(Modifier.fillMaxWidth().advPanel(p,m.radius).padding(m.gap),verticalArrangement=Arrangement.spacedBy(m.gap)){
                         AdvSectionTitle(p,m,"Stylus Calibration")
-                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(m.gap)){
-                            Canvas(Modifier.width(m.d(167,90f)).height(m.d(118,70f)).advPanel(p,m.radius).testTag("advanced-stylus-calibration-target").onSizeChanged{sampleSize=it}
-                                .pointerInteropFilter{event->
-                                    when(event.actionMasked){
-                                        MotionEvent.ACTION_DOWN,MotionEvent.ACTION_MOVE,MotionEvent.ACTION_UP->{
-                                            val isPen=event.getToolType(0) in setOf(MotionEvent.TOOL_TYPE_STYLUS,MotionEvent.TOOL_TYPE_ERASER)
-                                            if(isPen){
-                                                livePressure=event.pressure;liveTilt=event.getAxisValue(MotionEvent.AXIS_TILT)
-                                                if(calibrating&&event.actionMasked==MotionEvent.ACTION_UP&&sampleSize.width>0&&sampleSize.height>0){
-                                                    val dx=((sampleSize.width/2.0-event.x)/sampleSize.width*engine.document.width).coerceIn(-64.0,64.0)
-                                                    val dy=((sampleSize.height/2.0-event.y)/sampleSize.height*engine.document.height).coerceIn(-64.0,64.0)
-                                                    update(settings.copy(offsetX=dx,offsetY=dy));calibrating=false;status="Measured pen offset applied to this drawing."
-                                                }
-                                            }
-                                            true
-                                        }
-                                        else->true
-                                    }
-                                }){
-                                val pos=Offset(size.width/2,size.height/2);val r=minOf(size.width,size.height)*.35f
-                                listOf(.34f,.67f,1f).forEach{drawCircle(p.olive.copy(alpha=.75f),r*it,pos,style=Stroke(.8.dp.toPx()))}
-                                drawLine(p.olive,Offset(pos.x-r*1.3f,pos.y),Offset(pos.x+r*1.3f,pos.y),.8.dp.toPx())
-                                drawLine(p.olive,Offset(pos.x,pos.y-r*1.3f),Offset(pos.x,pos.y+r*1.3f),.8.dp.toPx())
-                                drawCircle(p.gold,5.dp.toPx(),pos)
-                            }
-                            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(m.gap)){
-                                AdvButton(p,m,if(calibrating)"Tap the crosshair with your pen"else"Calibrate Pen","advanced-stylus-calibrate",{calibrating=true;status="Use a real stylus to tap the centre target."},Modifier.fillMaxWidth(),StudioGlyph.Select,true)
-                                AdvButton(p,m,"Reset Calibration","advanced-stylus-calibration-reset",{update(settings.copy(offsetX=0.0,offsetY=0.0));calibrating=false},Modifier.fillMaxWidth(),StudioGlyph.Undo)
-                                AdvText("Drawing offset: %.2f px, %.2f px".format(java.util.Locale.ROOT,settings.offsetX,settings.offsetY),p,m,17,muted=true,maxLines=2)
-                                livePressure?.let{AdvText("Observed pressure %.3f · tilt %.1f°".format(java.util.Locale.ROOT,it,Math.toDegrees((liveTilt?:0f).toDouble())),p,m,15,muted=true,maxLines=2)}
-                            }
+                        AdvancedPenProbe(p,m,engine,settings){value->
+                            engine.clearReportedError();val ok=engine.setAdvancedInputSettings(value)
+                            if(ok){onMutation();status=null}else status=engine.lastError?:"The input setting is outside its supported range."
+                            ok
                         }
                         status?.let{AdvText(it,p,m,16,muted=true,maxLines=4)}
                     }

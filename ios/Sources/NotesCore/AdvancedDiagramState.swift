@@ -18,6 +18,76 @@ public struct AdvancedDiagramStyle:Codable,Equatable,Sendable{
         guard isValid else{throw DrawingGeometryError.invalid("Invalid diagram style")}
     }
 }
+
+public struct AdvancedDiagramNodePaint: Codable, Equatable, Sendable {
+    public var fillColor: String?
+    public var strokeColor: String?
+    public var textColor: String?
+    public var strokeWidth: Double?
+    public var fontSize: Double?
+    public var opacity: Double?
+    public var cornerRadius: Double?
+    public var fontFamily: String?
+    public var bold: Bool?
+    public var italic: Bool?
+    public var underline: Bool?
+    public var shadow: Bool?
+    public var textAlign: String?
+    public init(fillColor: String?=nil, strokeColor: String?=nil, textColor: String?=nil, strokeWidth: Double?=nil, fontSize: Double?=nil, opacity: Double?=nil, cornerRadius: Double?=nil, fontFamily: String?=nil, bold: Bool?=nil, italic: Bool?=nil, underline: Bool?=nil, shadow: Bool?=nil, textAlign: String?=nil){
+        self.fillColor = fillColor
+        self.strokeColor = strokeColor
+        self.textColor = textColor
+        self.strokeWidth = strokeWidth
+        self.fontSize = fontSize
+        self.opacity = opacity
+        self.cornerRadius = cornerRadius
+        self.fontFamily = fontFamily
+        self.bold = bold
+        self.italic = italic
+        self.underline = underline
+        self.shadow = shadow
+        self.textAlign = textAlign
+    }
+    public var isEmpty:Bool { self == .init() }
+    public func resolve(_ base:AdvancedDiagramStyle)->AdvancedDiagramStyle{
+        var s=base
+        if let fillColor { s.fillColor = fillColor }
+        if let strokeColor { s.strokeColor = strokeColor }
+        if let textColor { s.textColor = textColor }
+        if let strokeWidth { s.strokeWidth = strokeWidth }
+        if let fontSize { s.fontSize = fontSize }
+        if let opacity { s.opacity = opacity }
+        if let cornerRadius { s.cornerRadius = cornerRadius }
+        if let fontFamily { s.fontFamily = fontFamily }
+        if let bold { s.bold = bold }
+        if let italic { s.italic = italic }
+        if let underline { s.underline = underline }
+        if let shadow { s.shadow = shadow }
+        if let textAlign { s.textAlign = textAlign }
+        return s
+    }
+    public var isValid:Bool{resolve(.init()).isValid}
+}
+
+public struct AdvancedDiagramEdgePaint: Codable, Equatable, Sendable {
+    public var color: String?
+    public var width: Double?
+    public var opacity: Double?
+    public init(color: String?=nil, width: Double?=nil, opacity: Double?=nil){
+        self.color = color
+        self.width = width
+        self.opacity = opacity
+    }
+    public var isEmpty:Bool { self == .init() }
+    public func resolve(_ base:AdvancedDiagramStyle)->AdvancedDiagramStyle{
+        var s=base
+        if let color { s.strokeColor = color }
+        if let width { s.connectorWidth = width }
+        if let opacity { s.opacity = opacity }
+        return s
+    }
+    public var isValid:Bool{resolve(.init()).isValid}
+}
 public enum AdvancedDiagramState{
     public static func normalized(graph:GeometryDiagramGraph,width:Int,height:Int)throws->GeometryDiagramGraph{
         guard graph.isValid(),(1...4096).contains(width),(1...4096).contains(height)else{throw DrawingGeometryError.invalid("Invalid diagram or paper")}

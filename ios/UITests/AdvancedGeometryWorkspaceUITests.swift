@@ -85,6 +85,62 @@ final class AdvancedGeometryWorkspaceUITests:XCTestCase{
         let item=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","advanced-diagram-node-",title)).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout:10));return item.identifier
     }
+    func testTapOnActualConnectorShaftChoosesThatEdgeWithoutMovingArtwork()throws {
+        let app=XCUIApplication();_ = try start(app);advanced(app,"diagrams","diagrams")
+        diagramCounts(app,0,0);addDiagramNode(app,"West");addDiagramNode(app,"East");diagramCounts(app,2,1)
+        let west=try diagramNode(app,"West"),east=try diagramNode(app,"East")
+        for (id,x) in [(west,"100"),(east,"700")] {
+            tap(app,id);number(app,"advanced-diagram-node-x",x);number(app,"advanced-diagram-node-y","500")
+            number(app,"advanced-diagram-node-width","180");number(app,"advanced-diagram-node-height","64")
+            tap(app,"advanced-diagram-node-update")
+        }
+        let edge=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","advanced-diagram-edge-","West → East")).firstMatch
+        XCTAssertTrue(edge.waitForExistence(timeout:10));tap(app,edge.identifier);tap(app,"advanced-diagram-edge-edit")
+        tap(app,"advanced-diagram-connector-straight");tap(app,"advanced-diagram-connector-apply")
+        tap(app,"advanced-header-back");orient(app,"drawing-canvas",landscape:false);let before=try pixels(app)
+        advanced(app,"diagrams","diagrams");diagramCounts(app,2,1);tap(app,west);tap(app,"advanced-diagram-tab-style")
+        let canvas=el(app,"advanced-diagram-node-overlay");reveal(app,canvas)
+        XCTAssertTrue(canvas.isHittable)
+        let w=Double(canvas.frame.width),h=Double(canvas.frame.height),scale=min(w/1080,h/1536)
+        // With the authored equal-height nodes the straight connector spans (280,532) to (700,532).
+        let pt=CGVector(dx:((w-1080*scale)/2+490*scale)/w,dy:((h-1536*scale)/2+532*scale)/h)
+        canvas.coordinate(withNormalizedOffset:pt).tap()
+        let target=el(app,"advanced-diagram-paint-target")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"label == %@", "West → East"),object:target)],timeout:10),.completed)
+        tap(app,"advanced-header-back");orient(app,"drawing-canvas",landscape:false)
+        XCTAssertEqual(try pixels(app),before,"Picking a connector is not an artwork edit")
+    }
+
+    func testDiagramElementPaintTargetsActuallyRenderAndUndoIndependently()throws {
+        let app=XCUIApplication();_ = try start(app);advanced(app,"diagrams","diagrams")
+        diagramCounts(app,0,0);addDiagramNode(app,"Paint A");addDiagramNode(app,"Paint B");diagramCounts(app,2,1)
+        let nodeA=try diagramNode(app,"Paint A"),nodeB=try diagramNode(app,"Paint B")
+        let edge=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","advanced-diagram-edge-","Paint A → Paint B")).firstMatch
+        XCTAssertTrue(edge.waitForExistence(timeout:10));let edgeID=edge.identifier
+        func status(_ expected:String,file:StaticString=#filePath,line:UInt=#line) {
+            let current=el(app,"advanced-diagram-paint-current");reveal(app,current)
+            let expect=XCTNSPredicateExpectation(predicate:NSPredicate(format:"label CONTAINS %@",expected),object:current)
+            XCTAssertEqual(XCTWaiter.wait(for:[expect],timeout:10),.completed,file:file,line:line)
+        }
+        func node(_ id:String){tap(app,"advanced-diagram-tab-data");tap(app,id);tap(app,"advanced-diagram-tab-style")}
+        func connector(){tap(app,"advanced-diagram-tab-data");tap(app,edgeID);tap(app,"advanced-diagram-edge-edit")}
+        func portrait()throws->Frame{tap(app,"advanced-header-back");orient(app,"drawing-canvas",landscape:false);return try pixels(app)}
+        let before=try portrait();advanced(app,"diagrams","diagrams")
+        node(nodeA);status("Inherited · Fill #E8E1C9")
+        tap(app,"advanced-diagram-fill-rust");tap(app,"advanced-diagram-style-apply");status("Custom · Fill #C75D38")
+        node(nodeB);status("Inherited · Fill #E8E1C9")
+        tap(app,"advanced-diagram-target-diagram");status("Defaults · Fill #E8E1C9")
+        let nodeOnly=try portrait();XCTAssertNotEqual(nodeOnly,before,"Changing one node must change actual rendered artwork")
+        advanced(app,"diagrams","diagrams");connector();status("Inherited · Line #6B794D")
+        tap(app,"advanced-diagram-line-lapis");tap(app,"advanced-diagram-connector-style-apply");status("Custom · Line #4E6C9A")
+        let both=try portrait();XCTAssertNotEqual(both,nodeOnly,"Changing only the edge must change actual rendered artwork")
+        advanced(app,"diagrams","diagrams");connector();tap(app,"advanced-diagram-paint-inherit");status("Inherited · Line #6B794D")
+        XCTAssertEqual(try portrait(),nodeOnly,"Removing edge paint must restore precisely the prior node-only render")
+        tap(app,"drawing-undo");XCTAssertEqual(try pixels(app),both,"One undo restores the edge without repainting any node")
+        advanced(app,"diagrams","diagrams");node(nodeA);status("Custom · Fill #C75D38");node(nodeB);status("Inherited · Fill #E8E1C9")
+        connector();status("Custom · Line #4E6C9A");tap(app,"advanced-diagram-target-diagram");status("Defaults · Fill #E8E1C9")
+    }
+
     func testRealDiagramSmartConnectorNodeMotionAndRemovalUndo()throws{
         let app=XCUIApplication(),marked=try start(app);advanced(app,"diagrams","diagrams")
         tap(app,"advanced-diagram-kind-flowchart");diagramCounts(app,0,0)

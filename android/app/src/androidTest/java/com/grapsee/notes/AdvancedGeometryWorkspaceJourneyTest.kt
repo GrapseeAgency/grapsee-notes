@@ -195,6 +195,57 @@ class AdvancedGeometryWorkspaceJourneyTest{
         tap("advanced-drawing-back");orient("drawing-canvas",Configuration.ORIENTATION_PORTRAIT);same(connected,pixels())
     }
 
+    @Test fun selectedDiagramPaintPreviewsWithoutEditingUntilApplyAndUndoRestoresExactArtwork(){
+        start();open("diagrams");addDiagramNode("Ink");addDiagramNode("Paper");assertDiagramCounts(2,1)
+        tap(diagramNode("Paper"));tap("advanced-diagram-tab-style");val baseline=pixels()
+        fun stageColor(key:String,value:String){
+            val id="advanced-diagram-local-$key";if(!visible(id))node(id).performScrollTo()
+            node(id).performTextReplacement(value);closeIme();tap("$id-apply")
+        }
+        stageColor("fill","#0457A8");tap("advanced-diagram-local-bold")
+        node("advanced-diagram-paint-apply").assertIsEnabled();same(baseline,pixels())
+        tap("advanced-diagram-paint-cancel");node("advanced-diagram-paint-apply").assertIsNotEnabled();same(baseline,pixels())
+        stageColor("fill","#0457A8");tap("advanced-diagram-local-bold");tap("advanced-diagram-paint-apply")
+        val decorated=pixels();assertFalse(decorated.pixels.contentEquals(baseline.pixels))
+        // Global diagram still shows its underlying colour, not the selected node's override.
+        tap("advanced-diagram-paint-target-diagram")
+        assertNotEquals("#0457A8",node("advanced-diagram-fill").fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text)
+        tap("advanced-diagram-tab-data");tap(diagramNode("Ink"));tap("advanced-diagram-tab-style")
+        assertNotEquals("#0457A8",node("advanced-diagram-local-fill").fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text)
+        tap("advanced-drawing-undo");same(baseline,pixels());tap("advanced-drawing-redo");same(decorated,pixels())
+        tap("advanced-diagram-tab-data")
+        val edgeTag=screen.onAllNodes(SemanticsMatcher("actual connector record"){it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("advanced-diagram-edge-")==true},useUnmergedTree=true)
+            .fetchSemanticsNodes().mapNotNull{it.config.getOrNull(SemanticsProperties.TestTag)}.single()
+        tap(edgeTag);val edgeBefore=pixels();stageColor("edge-color","#EB217C");tap("advanced-diagram-paint-apply")
+        val connectorInk=pixels();assertFalse(edgeBefore.pixels.contentEquals(connectorInk.pixels))
+        tap("advanced-diagram-paint-inherit-all");same(connectorInk,pixels());tap("advanced-diagram-paint-apply");same(edgeBefore,pixels())
+    }
+
+    @Test fun tapActualLineBetweenNodesSelectsConnectorWithoutDrawingOrMovingIt(){
+        start();open("diagrams");tap("advanced-diagram-kind-flowchart");addDiagramNode("Root");addDiagramNode("Branch")
+        fun actualCenter(label:String):Pair<Double,Double>{
+            tap("advanced-diagram-tab-data");tap(diagramNode(label));tap("advanced-diagram-tab-layout")
+            fun valOf(key:String)=node("advanced-diagram-node-rect-$key").fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)!!.text.substringBefore(' ').toDouble()
+            return (valOf("x")+valOf("width")/2) to (valOf("y")+valOf("height")/2)
+        }
+        val a=actualCenter("Root");val b=actualCenter("Branch")
+        tap("advanced-diagram-tab-data")
+        val tag=screen.onAllNodes(SemanticsMatcher("the actual connector"){it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("advanced-diagram-edge-")==true},useUnmergedTree=true)
+            .fetchSemanticsNodes().mapNotNull{it.config.getOrNull(SemanticsProperties.TestTag)}.single()
+        tap(tag);tap("advanced-diagram-connector-style-straight")
+        tap("advanced-diagram-tab-data");tap(diagramNode("Root"));tap("advanced-diagram-tab-style")
+        val before=pixels()
+        node("drawing-canvas").performTouchInput{
+            val scale=minOf(width/1080f,height/1536f)
+            click(Offset((width-1080f*scale)/2+((a.first+b.first)/2).toFloat()*scale,
+                (height-1536f*scale)/2+((a.second+b.second)/2).toFloat()*scale))
+        }
+        screen.waitUntil(10000){screen.onAllNodesWithTag("advanced-diagram-local-edge-color",useUnmergedTree=true).fetchSemanticsNodes().size==1}
+        assertFalse("Selected route must have visible non-artwork selection chrome",before.pixels.contentEquals(pixels().pixels))
+        tap("advanced-diagram-tab-data");tap(diagramNode("Root"));tap("advanced-diagram-tab-style")
+        same(before,pixels())
+    }
+
     private fun pickerClick(match:(String)->Boolean):Boolean{
         val root=InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow?:return false
         if(!root.packageName.toString().contains("documentsui",true))return false

@@ -157,10 +157,10 @@ internal val commonDrawingRail=listOf(
     }
 }
 @Composable internal fun AdvancedLiveCanvas(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,session:AdvancedCanvasSession,
-    modifier:Modifier=Modifier,tag:String="advanced-live-canvas",diagramEditing:Boolean=false,onDiagramNodeSelected:(String?)->Unit={},vectorDirect:AdvancedDirectPath?=null){
+    modifier:Modifier=Modifier,tag:String="advanced-live-canvas",diagramEditing:Boolean=false,onDiagramNodeSelected:(String?)->Unit={},vectorDirect:AdvancedDirectPath?=null,onDiagramEdgeSelected:(String)->Unit={},selectedDiagramEdgeId:String?=null){
     Box(modifier.advPanel(p,m.d(19,9f)).padding(.8.dp).testTag(tag),contentAlignment=Alignment.Center){
         DrawingCanvas(session.engine,Modifier.fillMaxSize().clip(RoundedCornerShape(m.d(18,8f))),session.zoom,
-            onChanged={session.onMutation();session.engine.lastError?.let(session.report)},onZoomChanged=session.setZoom,modelRevision=session.revision,navigationOnly=session.panMode,showAdvancedGuides=LocalAdvancedWorkspaceLayout.current?.showGuides!=false,diagramEditing=diagramEditing,onDiagramNodeSelected=onDiagramNodeSelected,vectorDirect=vectorDirect)
+            onChanged={session.onMutation();session.engine.lastError?.let(session.report)},onZoomChanged=session.setZoom,modelRevision=session.revision,navigationOnly=session.panMode,showAdvancedGuides=LocalAdvancedWorkspaceLayout.current?.showGuides!=false,diagramEditing=diagramEditing,onDiagramNodeSelected=onDiagramNodeSelected,vectorDirect=vectorDirect,onDiagramEdgeSelected=onDiagramEdgeSelected,selectedDiagramEdgeId=selectedDiagramEdgeId)
     }
 }
 /** Real artwork thumbnails asynchronously rendered for the selected document;

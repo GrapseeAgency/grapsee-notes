@@ -315,3 +315,45 @@ public enum AdvancedPaperTexture {
         return result
     }
 }
+
+/// Deterministic alpha-weighted OKLab clusters, each represented by an actual source pixel.
+public enum AdvancedArtworkPalette{
+    private struct Lab{let l:Double,a:Double,b:Double
+        func distance(_ o:Self)->Double{(l-o.l)*(l-o.l)+(a-o.a)*(a-o.a)+(b-o.b)*(b-o.b)}
+    }
+    private static func linear(_ v:Double)->Double{v<=0.04045 ? v/12.92:pow((v+0.055)/1.055,2.4)}
+    private static func lab(_ r:Double,_ g:Double,_ b:Double)->Lab{
+        let x=linear(r/255),y=linear(g/255),z=linear(b/255)
+        let l=cbrt(0.4122214708*x+0.5363325363*y+0.0514459929*z),m=cbrt(0.2119034982*x+0.6806995451*y+0.1073969566*z),s=cbrt(0.0883024619*x+0.2817188376*y+0.6299787005*z)
+        return Lab(l:0.2104542553*l+0.7936177850*m-0.0040720468*s,a:1.9779984951*l-2.4285922050*m+0.4505937099*s,b:0.0259040371*l+0.7827717662*m-0.8086757660*s)
+    }
+    private static func index(_ p:UInt32)->Int{Int((p>>19)&31)*1024+Int((p>>11)&31)*32+Int((p>>3)&31)}
+    private struct Bin{let key:Int,weight:Int64,r:Double,g:Double,b:Double,lab:Lab}
+    public static func extract(_ pixels:[UInt32],width:Int,height:Int,count:Int=5)throws->[String]{
+        guard (1...512).contains(width),(1...512).contains(height),pixels.count==width*height,(2...12).contains(count)else{throw DrawingGeometryError.invalid("Palette extraction needs a bounded 512-pixel artwork preview and 2–12 colors.")}
+        var weights=[Int64](repeating:0,count:32768),rs=weights,gs=weights,bs=weights
+        for p in pixels{let alpha=Int64(p>>24);if alpha<32{continue};let k=index(p);weights[k]+=alpha;rs[k]+=alpha*Int64((p>>16)&255);gs[k]+=alpha*Int64((p>>8)&255);bs[k]+=alpha*Int64(p&255)}
+        var bins=[Bin]()
+        for k in weights.indices where weights[k]>0{let w=Double(weights[k]),r=Double(rs[k])/w,g=Double(gs[k])/w,b=Double(bs[k])/w;bins.append(Bin(key:k,weight:weights[k],r:r,g:g,b:b,lab:lab(r,g,b)))}
+        guard var first=bins.first else{return []};for bin in bins.dropFirst() where bin.weight>first.weight{first=bin}
+        let clusters=min(count,bins.count);var centers=[first.lab]
+        while centers.count<clusters{func score(_ b:Bin)->Double{centers.map{b.lab.distance($0)}.min()!*sqrt(Double(b.weight))};var best=bins[0],bestScore=score(best)
+            for bin in bins.dropFirst(){let q=score(bin);if q>bestScore{best=bin;bestScore=q}};centers.append(best.lab)}
+        var assignment=[Int](repeating:0,count:bins.count)
+        func assign(){for i in bins.indices{let p=bins[i].lab;var c=0,d=centers[0].distance(p);for v in centers.indices.dropFirst(){let q=centers[v].distance(p);if q<d{c=v;d=q}};assignment[i]=c}}
+        for _ in 0..<10{assign();var l=[Double](repeating:0,count:clusters),a=l,b=l,w=[Int64](repeating:0,count:clusters)
+            for i in bins.indices{let c=assignment[i],v=bins[i],weight=Double(v.weight);w[c]+=v.weight;l[c]+=v.lab.l*weight;a[c]+=v.lab.a*weight;b[c]+=v.lab.b*weight}
+            for c in centers.indices where w[c]>0{let weight=Double(w[c]);centers[c]=Lab(l:l[c]/weight,a:a[c]/weight,b:b[c]/weight)}
+        };assign()
+        let binByKey=Dictionary(uniqueKeysWithValues:bins.map{($0.key,$0)});var bestRgb=[Int](repeating:-1,count:32768),bestDist=[Double](repeating:.infinity,count:32768)
+        for p in pixels where p>>24>=32{let rgb=Int(p&0xffffff),k=index(UInt32(rgb)),bin=binByKey[k]!
+            let dr=Double((rgb>>16)&255)-bin.r,dg=Double((rgb>>8)&255)-bin.g,db=Double(rgb&255)-bin.b,d=dr*dr+dg*dg+db*db
+            if d<bestDist[k] || (d==bestDist[k] && (bestRgb[k]<0 || rgb<bestRgb[k])){bestRgb[k]=rgb;bestDist[k]=d}}
+        var coverage=[Int64](repeating:0,count:clusters),chosen=[Int](repeating:-1,count:clusters),score=[Double](repeating:.infinity,count:clusters)
+        for i in bins.indices{let bin=bins[i],c=assignment[i],rgb=bestRgb[bin.key];coverage[c]+=bin.weight
+            let d=lab(Double((rgb>>16)&255),Double((rgb>>8)&255),Double(rgb&255)).distance(centers[c])
+            if d<score[c] || (d==score[c] && (chosen[c]<0 || rgb<chosen[c])){score[c]=d;chosen[c]=rgb}}
+        var seen=Set<Int>()
+        return centers.indices.filter{chosen[$0]>=0}.sorted{coverage[$0]==coverage[$1] ? chosen[$0]<chosen[$1]:coverage[$0]>coverage[$1]}.compactMap{let rgb=chosen[$0];return seen.insert(rgb).inserted ? String(format:"#%06X",rgb):nil}
+    }
+}
