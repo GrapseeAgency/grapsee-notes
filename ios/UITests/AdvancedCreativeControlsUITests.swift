@@ -119,4 +119,23 @@ final class AdvancedCreativeControlsUITests:XCTestCase{
         portrait(app);count(app,2);XCTAssertNotEqual(try pixels(app),marked)
         tap(app,"drawing-undo");count(app,1);XCTAssertEqual(try pixels(app),marked)
     }
+    func testDeviceLibraryRestoresADeletedDrawingPresetWithoutChangingArtwork()throws{
+        let app=XCUIApplication(),marked=try start(app);advanced(app,"shapes","shapes")
+        tap(app,"advanced-shape-card-rectangle");tap(app,"advanced-shape-footer-insert");portrait(app);count(app,2)
+        advanced(app,"presets","presets");tap(app,"advanced-presets-tab-vector");tap(app,"advanced-presets-create")
+        let title="Shelf "+String(UUID().uuidString.prefix(8))
+        let name=el(app,"advanced-preset-name");name.tap();name.typeText(title)
+        if app.keyboards.buttons["Done"].exists{app.keyboards.buttons["Done"].tap()};tap(app,"advanced-preset-create-confirm")
+        let card=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","advanced-preset-card-",title)).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout:12));let cardId=card.identifier;tap(app,cardId)
+        tap(app,"advanced-presets-open-device-library");tap(app,"advanced-device-presets-save")
+        let saved=el(app,"advanced-device-presets-feedback")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"label BEGINSWITH %@","Saved to the device library."),object:saved)],timeout:12),.completed)
+        tap(app,"advanced-device-presets-clear");tap(app,"advanced-device-presets-cancel-confirm");tap(app,"advanced-device-presets-close")
+        tap(app,"advanced-preset-delete");tap(app,"advanced-preset-delete-confirm");XCTAssertFalse(el(app,cardId).exists)
+        tap(app,"advanced-presets-open-device-library");tap(app,"advanced-device-presets-apply")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"label CONTAINS %@","available in this drawing"),object:saved)],timeout:12),.completed)
+        tap(app,"advanced-device-presets-close");XCTAssertTrue(el(app,cardId).waitForExistence(timeout:12))
+        portrait(app);count(app,2);tap(app,"drawing-undo");count(app,1);XCTAssertEqual(try pixels(app),marked)
+    }
 }

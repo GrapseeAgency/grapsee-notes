@@ -9,11 +9,12 @@ import java.util.zip.CRC32
 
 class AdvancedExportProfileTest{
     private val profile get()=File("src/main/assets/advanced_color_profiles/sRGB2014.icc").readBytes()
-    @Test fun staticOriginalDimensionsAndPsdFailBeforeDestination(){
+    @Test fun staticOriginalDimensionsAndPsdBudgetCheckedBeforeDestination(){
         val original=DrawingDocument(width=2560,height=1600)
         AdvancedImportExportMedia.preflight(original,AdvancedExportSpec("png",2560,1600))
         AdvancedImportExportMedia.preflight(original,AdvancedExportSpec("gdraw",2560,1600,transparent=original.transparentPaper==true))
-        assertTrue(runCatching{AdvancedImportExportMedia.preflight(original,AdvancedExportSpec("psd",2560,1600))}.isFailure)
+        AdvancedImportExportMedia.preflight(original,AdvancedExportSpec("psd",2560,1600))
+        val oversized=DrawingDocument(width=4096,height=2048);assertTrue(runCatching{AdvancedImportExportMedia.preflight(oversized,AdvancedExportSpec("psd",4096,2048))}.isFailure)
         assertTrue(runCatching{AdvancedImportExportMedia.preflight(original,AdvancedExportSpec("gdraw",1280,800))}.isFailure)
         assertTrue(runCatching{AdvancedImportExportMedia.preflight(original,AdvancedExportSpec("pdf",2560,1600,embedProfile=true))}.isFailure)
         val asymmetric=DrawingDocument(width=1024,height=640)

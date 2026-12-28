@@ -76,10 +76,6 @@ object DrawingRaster {
         color=color(o.color);alpha=alpha(o.opacity*alphaMultiplier)
         strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND;colorFilter=filter(o.effect)
     }
-    private fun parseBlend(mode:String):PorterDuff.Mode=when(mode){
-        "multiply"->PorterDuff.Mode.MULTIPLY;"screen"->PorterDuff.Mode.SCREEN;"overlay"->PorterDuff.Mode.OVERLAY
-        "darken"->PorterDuff.Mode.DARKEN;"lighten"->PorterDuff.Mode.LIGHTEN;else->PorterDuff.Mode.SRC_OVER
-    }
     private val grain:Bitmap by lazy {
         val b=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888)
         val random=java.util.Random(1337);val pixels=IntArray(64*64){val light=random.nextBoolean()
@@ -619,7 +615,7 @@ object DrawingRaster {
     /** Raw active-frame layer: real alpha, object erase/effect pixels, no
      * paper, masks, layer opacity, blend or visibility. */
     fun renderLayerForPsd(document:DrawingDocument,layerId:String):Bitmap{
-        require(document.isValid()&&max(document.width,document.height)<=2048){"Layered export supports paper up to 2048 pixels."}
+        require(document.isValid()&&DrawingLayeredPsdCodec.validCanvas(document.width,document.height)){"Layered PSD supports at most six megapixels and 4096 pixels per side."}
         val layer=document.activeFrame.layers.firstOrNull{it.id==layerId}?:error("Layer not found")
         return renderLayer(layer.copy(mask=emptyList(),rasterMaskBase64=null),document.width,document.height,document.width)
     }
@@ -643,10 +639,10 @@ object DrawingRaster {
     }
     fun advancedSelection(document:DrawingDocument,settings:AdvancedSelectionSettings,points:List<DrawingPoint>):DrawingRasterSelection{
         require(document.isValid()&&settings.isValid()&&points.isNotEmpty())
-        val factor=min(1.0,1024.0/max(document.width,document.height));val w=max(1,(document.width*factor).roundToInt());val h=max(1,(document.height*factor).roundToInt())
+        val w=document.width;val h=document.height;require(DrawingEditRaster.fits(w,h)){"Selection requires at most 4,194,304 full-resolution paper pixels."}
         if(settings.mode in setOf("rectangle","ellipse","freehand","polygon"))return AdvancedSelection.shape(w,h,settings.mode,points)?:error("Draw a region with a visible area.")
         val source=if(settings.mode=="subject")document.copy(transparentPaper=true)else document
-        val image=render(source,maxDimension=1024)
+        val image=render(source)
         try{val pixels=IntArray(image.width*image.height);image.getPixels(pixels,0,image.width,0,0,image.width,image.height)
             return AdvancedSelection.pixels(pixels,image.width,image.height,settings,points)?:error("No matching region was found.")
         }finally{image.recycle()}
@@ -654,23 +650,22 @@ object DrawingRaster {
     fun advancedSelectionMaskPng(selection:DrawingRasterSelection,mode:String,existingBase64:String?=null,existingPolygon:List<DrawingPoint> = emptyList()):String{
         require(selection.isValid()&&mode in setOf("replace","add","subtract","intersect"))
         val w=selection.width;val h=selection.height
-        var prior:IntArray?=null
-        if(existingBase64!=null){
-            val bytes=Base64.getDecoder().decode(existingBase64);val old=BitmapFactory.decodeByteArray(bytes,0,bytes.size)?:error("Saved mask is invalid")
-            try{val scaled=Bitmap.createScaledBitmap(old,w,h,false);try{prior=IntArray(w*h).also{scaled.getPixels(it,0,w,0,0,w,h)}}finally{if(scaled!==old)scaled.recycle()}}finally{old.recycle()}
-        }
-        if(existingPolygon.isNotEmpty()){
-            val poly=AdvancedSelection.shape(w,h,"polygon",existingPolygon)?.pixels?:IntArray(w*h)
-            val old=prior;prior=IntArray(w*h){i->val a=(old?.get(i)?.ushr(24)?:255)*(poly[i] ushr 24)/255;if(a==0)0 else (a shl 24) or 0xffffff}
-        }
-        val old=prior
-        val pixels=IntArray(w*h){i->val a=old?.get(i)?.ushr(24)?:if(mode=="subtract")255 else 0;val b=selection.pixels[i] ushr 24
-            val v=when(mode){"replace"->b;"add"->max(a,b);"subtract"->(a*(255-b)+127)/255;else->if(old==null)b else (a*b+127)/255};if(v==0)0 else (v shl 24) or 0xffffff}
+        val pixels=selectionMaskPixels(selection,mode,existingBase64,existingPolygon)
         val image=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
         try{val bytes=ByteArrayOutputStream().use{out->check(image.compress(Bitmap.CompressFormat.PNG,100,out));out.toByteArray()};require(bytes.size<=2*1024*1024){"Selection exceeds the editable mask limit."};return Base64.getEncoder().encodeToString(bytes)}finally{image.recycle()}
     }
+    private fun selectionMaskPixels(selection:DrawingRasterSelection,mode:String,existingBase64:String?,polygon:List<DrawingPoint> = emptyList(),invert:Boolean=false):IntArray{
+        if(existingBase64==null)return DrawingEditRaster.composeMask(selection,mode,polygon=polygon,invert=invert)?:error("Invalid selection mask.")
+        val dims=DrawingEditRaster.dimensions(existingBase64)?:error("Saved mask is invalid.")
+        require(DrawingEditRaster.fits(dims.first,dims.second)){"Saved mask exceeds the pixel edit budget."}
+        val bytes=Base64.getDecoder().decode(existingBase64);val old=BitmapFactory.decodeByteArray(bytes,0,bytes.size)?:error("Saved mask cannot be decoded.")
+        try{require(old.width==dims.first&&old.height==dims.second);val prior=IntArray(old.width*old.height);old.getPixels(prior,0,old.width,0,0,old.width,old.height)
+            return DrawingEditRaster.composeMask(selection,mode,prior,old.width,old.height,polygon,invert)?:error("Invalid selection mask.")
+        }finally{old.recycle()}
+    }
     fun magicSelection(document:DrawingDocument,point:DrawingPoint):DrawingRasterSelection{
-        val bitmap=render(document,maxDimension=1024)
+        require(DrawingEditRaster.fits(document.width,document.height)){"Magic selection exceeds the full-resolution pixel budget."}
+        val bitmap=render(document)
         try{
             val w=bitmap.width;val h=bitmap.height;val pixels=IntArray(w*h);bitmap.getPixels(pixels,0,w,0,0,w,h)
             return DrawingPixelTools.selectRegion(pixels,w,h,(point.x*(w-1)).roundToInt(),(point.y*(h-1)).roundToInt())
@@ -679,16 +674,16 @@ object DrawingRaster {
     }
     data class RasterLift(val cutBase64:String,val imageBase64:String,val topLeft:DrawingPoint,val bottomRight:DrawingPoint)
     fun prepareRasterLift(document:DrawingDocument,selection:DrawingRasterSelection):RasterLift{
-        require(document.isValid()&&max(document.width,document.height)<=2048){"Pixel lift supports paper up to 2048 pixels. Resize paper or select editable objects."}
+        require(document.isValid()&&DrawingEditRaster.fits(document.width,document.height)){"Pixel lift requires at most 4,194,304 full-resolution paper pixels."}
         val w=document.width;val h=document.height;val layer=document.activeLayer
-        require(AdvancedLayerTree.visible(layer,document.activeFrame)&&!AdvancedLayerTree.locked(layer,document.activeFrame)&&layer.alphaLock!=true){"Unlock and show the active layer and disable Alpha Lock first."}
+        require(AdvancedLayerTree.canLiftPixels(layer,document.activeFrame)){"Use a visible unlocked layer without clipping-mask or Alpha Lock dependencies."}
         fun pixels(l:DrawingLayer):IntArray{
             val bitmap=renderLayer(l,w,h,w);try{return IntArray(w*h).also{bitmap.getPixels(it,0,w,0,0,w,h)}}finally{bitmap.recycle()}
         }
         // Extract raw pre-effect pixels so the live layer effect is applied
         // exactly once. Exclude ink completely hidden by existing layer masks.
-        val raw=pixels(layer.copy(mask=emptyList(),rasterMaskBase64=null,effect=null,effectAmount=null))
-        val visible=if(layer.mask.isNotEmpty()||layer.rasterMaskBase64!=null)pixels(layer.copy(effect=null,effectAmount=null))else null
+        val raw=pixels(layer.copy(mask=emptyList(),rasterMaskBase64=null,effect=null,effectAmount=null,advancedImageEffects=null,advancedMaterial=null))
+        val visible=if(layer.mask.isNotEmpty()||layer.rasterMaskBase64!=null)pixels(layer.copy(effect=null,effectAmount=null,advancedImageEffects=null,advancedMaterial=null))else null
         val lift=DrawingPixelTools.liftRegion(raw,w,h,selection,visible)?:error("The selected area contains no visible active-layer artwork.")
         fun encode(pixels:IntArray):String{
             val bitmap=Bitmap.createBitmap(pixels,lift.width,lift.height,Bitmap.Config.ARGB_8888)
@@ -703,19 +698,12 @@ object DrawingRaster {
     /** Actual mask alpha (or inverse) intersected with existing mask. */
     fun selectionMaskPng(selection:DrawingRasterSelection,invert:Boolean=false,existingBase64:String?=null):String{
         require(selection.isValid())
-        val w=selection.width;val h=selection.height;val pixels=IntArray(w*h){i->val source=selection.pixels[i] ushr 24;val a=if(invert)255-source else source;if(a==0)0 else (a shl 24) or 0xffffff}
+        val w=selection.width;val h=selection.height
+        val pixels=selectionMaskPixels(selection,"intersect",existingBase64,invert=invert)
         val mask=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
-        try{
-            val mutable=mask.copy(Bitmap.Config.ARGB_8888,true);try{
-                existingBase64?.let{encoded->
-                    val data=Base64.getDecoder().decode(encoded);val existing=BitmapFactory.decodeByteArray(data,0,data.size)?:error("Saved mask is invalid")
-                    try{NativeCanvas(mutable).drawBitmap(existing,null,RectF(0f,0f,w.toFloat(),h.toFloat()),Paint(Paint.FILTER_BITMAP_FLAG).apply{
-                        xfermode=PorterDuffXfermode(PorterDuff.Mode.DST_IN)})}finally{existing.recycle()}
-                }
-                val bytes=ByteArrayOutputStream().use{out->check(mutable.compress(Bitmap.CompressFormat.PNG,100,out));out.toByteArray()}
-                require(bytes.size<=2*1024*1024){"Selection exceeds the editable mask limit."}
-                return Base64.getEncoder().encodeToString(bytes)
-            }finally{mutable.recycle()}
+        try{val bytes=ByteArrayOutputStream().use{out->check(mask.compress(Bitmap.CompressFormat.PNG,100,out));out.toByteArray()}
+            require(bytes.size<=2*1024*1024){"Selection exceeds the editable mask limit."}
+            return Base64.getEncoder().encodeToString(bytes)
         }finally{mask.recycle()}
     }
     internal fun composite(document:DrawingDocument,frameId:String,w:Int,h:Int,cache:LayerCache?,preview:DrawingObject?=null,
@@ -731,12 +719,9 @@ object DrawingRaster {
                 require(w.toLong()*h.toLong()*(depth(tree)+3)<=48_000_000L){"Nested layer compositing exceeds the raster work budget; reduce paper size or group depth."}
                 val folders=f.layerFolders.orEmpty().associateBy{it.id};val layers=f.layers.associateBy{it.id}
                 data class Held(val bitmap:Bitmap,val owned:Boolean,val opacity:Double)
-                fun drawInto(target:NativeCanvas,bitmap:Bitmap,opacity:Double,mode:String){
-                    target.drawBitmap(bitmap,0f,0f,Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply{
-                        alpha=alpha(opacity);xfermode=PorterDuffXfermode(parseBlend(mode))
-                    })
-                }
-                fun composeNodes(nodes:List<AdvancedLayerNode>,target:NativeCanvas){
+                fun composeNodes(nodes:List<AdvancedLayerNode>,target:Bitmap){
+                    val surface=NativeCanvas(target)
+                    fun drawInto(bitmap:Bitmap,opacity:Double,mode:String)=DrawingLayerBlend.draw(target,surface,bitmap,alpha(opacity),mode)
                     var clipBase:Held?=null
                     fun release(){clipBase?.let{if(it.owned)it.bitmap.recycle()};clipBase=null}
                     try{
@@ -746,7 +731,7 @@ object DrawingRaster {
                                 release()
                                 if(!folder.visible||folder.opacity<=0)continue
                                 val image=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
-                                try{composeNodes(node.children,NativeCanvas(image));drawInto(target,image,folder.opacity,folder.blendMode)}
+                                try{composeNodes(node.children,image);drawInto(image,folder.opacity,folder.blendMode)}
                                 catch(e:Throwable){image.recycle();throw e}
                                 clipBase=Held(image,true,folder.opacity);continue
                             }
@@ -777,11 +762,11 @@ object DrawingRaster {
                                         NativeCanvas(content).drawBitmap(clip.bitmap,0f,0f,Paint(Paint.FILTER_BITMAP_FLAG).apply{
                                             alpha=alpha(clip.opacity);xfermode=PorterDuffXfermode(PorterDuff.Mode.DST_IN)
                                         })
-                                        drawInto(target,content,l.opacity,l.blendMode)
+                                        drawInto(content,l.opacity,l.blendMode)
                                     }finally{content.recycle()}
                                 }finally{if(owned)image.recycle()}
                             }else{
-                                try{drawInto(target,image,l.opacity,l.blendMode);clipBase=Held(image,owned,l.opacity)}
+                                try{drawInto(image,l.opacity,l.blendMode);clipBase=Held(image,owned,l.opacity)}
                                 catch(e:Throwable){if(owned)image.recycle();throw e}
                             }
                         }
@@ -789,8 +774,8 @@ object DrawingRaster {
                 }
                 if(onion){
                     val temp=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
-                    try{composeNodes(tree,NativeCanvas(temp));drawInto(canvas,temp,.20,"normal")}finally{temp.recycle()}
-                }else composeNodes(tree,canvas)
+                    try{composeNodes(tree,temp);DrawingLayerBlend.draw(b,canvas,temp,alpha(.20),"normal")}finally{temp.recycle()}
+                }else composeNodes(tree,b)
                 return
             }
             for(l in f.layers) {
@@ -801,9 +786,7 @@ object DrawingRaster {
                         renderLayer(l.copy(objects=l.objects+preview),w,h,document.width)
                     else base.copy(Bitmap.Config.ARGB_8888,true).also{drawLayerMark(it,NativeCanvas(it),preview,document.width)}
                 }else base
-                val p=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply{
-                    alpha=alpha(l.opacity*(if(onion).20 else 1.0));xfermode=PorterDuffXfermode(if(onion)PorterDuff.Mode.SRC_OVER else parseBlend(l.blendMode))
-                };canvas.drawBitmap(bitmap,0f,0f,p)
+                DrawingLayerBlend.draw(b,canvas,bitmap,alpha(l.opacity*(if(onion).20 else 1.0)),if(onion)"normal" else l.blendMode)
                 // Uncached export buffers are consumed synchronously by a
                 // software Canvas. Keep cache entries, release temporary layers.
                 if(bitmap!==base)bitmap.recycle()
@@ -842,7 +825,8 @@ object DrawingRaster {
     }
     data class ConnectedFill(val pngBase64:String,val topLeft:DrawingPoint,val bottomRight:DrawingPoint)
     fun connectedFill(document:DrawingDocument,point:DrawingPoint):ConnectedFill {
-        val bitmap=render(document,maxDimension=1536)
+        require(DrawingEditRaster.fits(document.width,document.height)){"Connected fill exceeds the full-resolution pixel budget."}
+        val bitmap=render(document)
         try {
             val w=bitmap.width;val h=bitmap.height;val pixels=IntArray(w*h)
             bitmap.getPixels(pixels,0,w,0,0,w,h)
@@ -1070,8 +1054,17 @@ fun DrawingCanvas(engine:DrawingEngine,modifier:Modifier=Modifier,zoom:Float=1f,
     val advancedGuide=actual.advancedGuideState
     val advancedGuidePaths=remember(advancedGuide,actual.width,actual.height){advancedGuide?.let{runCatching{it.paths(actual.width,actual.height)}.getOrDefault(emptyList())}.orEmpty()}
     val rasterSelection=engine.rasterSelection
-    val selectionTint=remember(rasterSelection){rasterSelection?.let{v->Bitmap.createBitmap(IntArray(v.pixels.size){if(v.pixels[it]!=0)(((v.pixels[it] ushr 24)*72/255) shl 24) or 0x00EEDC84 else 0},v.width,v.height,Bitmap.Config.ARGB_8888)}}
-    val summary="Objects ${actual.activeFrame.layers.sumOf{it.objects.size}}; Layers ${actual.activeFrame.layers.size}; Visible layers ${actual.activeFrame.layers.count{it.visible}}; Frames ${actual.frames.size}; Selected objects ${engine.selection.size}; Raster selection ${if(rasterSelection==null)"none" else "active"}; Selected pixels ${rasterSelection?.pixels?.count{it!=0}?:0}"
+    // Display-only max-pooled tint retains isolated selected pixels without a second full-size mask bitmap.
+    val selectionTint=remember(rasterSelection){rasterSelection?.let{v->
+        val factor=min(1.0,768.0/max(v.width,v.height));val w=max(1,(v.width*factor).roundToInt());val h=max(1,(v.height*factor).roundToInt())
+        val tint=IntArray(w*h)
+        for(y in 0 until v.height)for(x in 0 until v.width){val a=v.pixels[y*v.width+x] ushr 24;if(a==0)continue;val target=(y*h/v.height)*w+x*w/v.width
+            val alpha=max(tint[target] ushr 24,(a*72+127)/255);tint[target]=(alpha shl 24) or 0x00EEDC84}
+        Bitmap.createBitmap(tint,w,h,Bitmap.Config.ARGB_8888)
+    }}
+    DisposableEffect(selectionTint){onDispose{selectionTint?.recycle()}}
+    val selectedPixelCount=remember(rasterSelection){rasterSelection?.pixels?.count{it!=0}?:0}
+    val summary="Objects ${actual.activeFrame.layers.sumOf{it.objects.size}}; Layers ${actual.activeFrame.layers.size}; Visible layers ${actual.activeFrame.layers.count{it.visible}}; Frames ${actual.frames.size}; Selected objects ${engine.selection.size}; Raster selection ${if(rasterSelection==null)"none" else "active"}; Selected pixels $selectedPixelCount"
     fun finishAdvancedRegion(points:List<DrawingPoint>){
         if(points.isEmpty()||processing!=null)return
         val snapshot=engine.document;val options=engine.advancedSelectionSettings;val prior=engine.rasterSelection

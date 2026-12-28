@@ -45,21 +45,6 @@ private val animationReceiptSaver=listSaver<AdvancedAnimationExportReceipt?,Any>
 )
 private fun seconds(ms:Int)="%.2fs".format(java.util.Locale.ROOT,ms/1000.0)
 private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,ms/60000,(ms/1000)%60,(ms%1000)/10)
-@Composable private fun AnimationTrackLane(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,track:AdvancedAnimationTrack,durationMs:Int,time:Int,chosen:Boolean,
-    choose:(Int)->Unit,modifier:Modifier=Modifier){
-    Canvas(modifier.advPanel(p,m.d(8,4f),chosen).testTag("advanced-animation-track-lane-${track.id}").pointerInput(durationMs){detectTapGestures{at->
-        choose((at.x/size.width*durationMs).roundToInt().coerceIn(0,durationMs))
-    }}){
-        for(i in 0..8){val x=size.width*i/8;drawLine(p.edge.copy(alpha=.55f),Offset(x,0f),Offset(x,size.height),.6.dp.toPx())}
-        drawLine(p.soft.copy(alpha=.45f),Offset(0f,size.height/2),Offset(size.width,size.height/2),1.dp.toPx())
-        track.keyframes.forEach{k->
-            val x=k.timeMs.toFloat()/durationMs*size.width;val y=size.height*.5f;val r=4.5.dp.toPx()
-            val d=Path().apply{moveTo(x,y-r);lineTo(x+r,y);lineTo(x,y+r);lineTo(x-r,y);close()}
-            drawPath(d,p.olive)
-        }
-        val x=time.toFloat()/durationMs*size.width;drawLine(p.gold,Offset(x,0f),Offset(x,size.height),1.5.dp.toPx())
-    }
-}
 @Composable private fun AnimationEasingCurve(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,id:String,modifier:Modifier){
     Canvas(modifier.advPanel(p,m.d(8,4f)).padding(m.d(5,3f))){
         val path=Path();for(i in 0..64){val t=i/64.0;val v=AdvancedAnimationEasing.value(id,t)?:t;val x=size.width*t.toFloat();val y=size.height*(1-v.toFloat())
@@ -87,9 +72,15 @@ private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,m
     var sceneName by rememberSaveable{mutableStateOf("")}
     var sceneDuration by rememberSaveable{mutableDoubleStateOf(5000.0)}
     var sceneFrame by rememberSaveable{mutableStateOf(doc.activeFrameId)}
-    var clipboard by remember{mutableStateOf<AdvancedAnimationKeyframe?>(null)}
+    var clipboard by remember(doc.id){mutableStateOf<AdvancedTimelineClipboard?>(null)}
+    var chosenKeys by remember(scene.id){mutableStateOf(emptySet<AdvancedTimelineKeyRef>())}
+    var drag by remember(scene.id){mutableStateOf<TimelineDrag?>(null)}
+    var multi by rememberSaveable{mutableStateOf(false)}
+    var snap by rememberSaveable{mutableStateOf(true)}
+    var replace by remember(scene.id){mutableStateOf(false)}
     var feedback by remember{mutableStateOf<String?>(null)}
     var preview by remember{mutableStateOf<Bitmap?>(null)}
+    var dragProblem by remember{mutableStateOf<String?>(null)}
     var exportSize by rememberSaveable{mutableDoubleStateOf(768.0)}
     var exportFormat by rememberSaveable{mutableStateOf("gif")}
     var exportJob by remember{mutableStateOf<Job?>(null)}
@@ -108,21 +99,76 @@ private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,m
     val selectedTrack=scene.tracks.find{it.targetId==targetId&&it.targetKind==targetKind&&it.channel==channel.id}
     val selectedKey=selectedTrack?.keyframes?.find{it.timeMs==time}
     val currentScope=rememberCoroutineScope();val context=LocalContext.current
-    fun saveState(next:AdvancedAnimationState?):Boolean{
+    fun saveState(next:AdvancedAnimationState?,atMs:Int=time):Boolean{
         playing=false
         if(next==null){feedback="The timeline edit would exceed supported bounds or invalidate an existing clip.";return false}
-        val actual=next.seeking(time.coerceIn(0,next.activeScene.durationMs))?:next
+        val actual=next.seeking(atMs.coerceIn(0,next.activeScene.durationMs))?:next
         engine.clearReportedError()
         if(engine.setAdvancedAnimationState(actual)){onMutation();feedback=null;return true}
         feedback=engine.lastError?:"The timeline cannot reference missing artwork.";return false
     }
+    fun commitTimeline(result:AdvancedTimelineEdit,at:Int=time):Boolean{
+        if(!saveState(result.state,at))return false
+        chosenKeys=result.selection;time=at;return true
+    }
+    fun editKeys(operation:()->AdvancedTimelineEdit):Boolean=try{commitTimeline(operation())}catch(e:IllegalArgumentException){
+        feedback=e.message?:"Cannot edit the selected keys.";false
+    }catch(e:IllegalStateException){feedback=e.message?:"The selected track is no longer available.";false}
+    fun pickTrack(track:AdvancedAnimationTrack){playing=false;targetId=track.targetId;targetKind=track.targetKind;channelId=track.channel}
+    fun tapLane(track:AdvancedAnimationTrack,ref:AdvancedTimelineKeyRef?,at:Int){
+        pickTrack(track);time=at
+        if(ref==null){if(!multi)chosenKeys=emptySet();return}
+        chosenKeys=when{!multi->setOf(ref);ref in chosenKeys->chosenKeys-ref;chosenKeys.size<AdvancedTimelineEditing.maximumSelection->chosenKeys+ref
+            else->{feedback="Select at most ${AdvancedTimelineEditing.maximumSelection} keys.";chosenKeys}}
+    }
+    fun beginDrag(track:AdvancedAnimationTrack,key:AdvancedTimelineKeyRef){
+        pickTrack(track)
+        val movable=when{key in chosenKeys->chosenKeys;multi&&chosenKeys.size<AdvancedTimelineEditing.maximumSelection->chosenKeys+key;else->setOf(key)}
+        dragProblem=null;chosenKeys=movable;drag=TimelineDrag(engine.document,state,movable,key)
+    }
+    fun finishDrag(commit:Boolean){
+        val before=drag?:return;drag=null;dragProblem=null
+        if(!commit||before.delta==0)return
+        try{
+            val result=before.proposed(engine.document,replace)
+            commitTimeline(result,before.grabbed.timeMs+before.delta)
+        }catch(e:IllegalArgumentException){feedback=e.message?:"The selected keys cannot move there."}
+    }
+    fun copyKeys(cut:Boolean){
+        if(chosenKeys.isEmpty())return
+        try{
+            val result=AdvancedTimelineEditing.copy(state,scene.id,chosenKeys)
+            if(!cut||editKeys{AdvancedTimelineEditing.remove(state,scene.id,chosenKeys)}){
+                clipboard=result;feedback=(if(cut)"Cut" else "Copied")+" ${result.entries.size} keyframes."
+            }
+        }catch(e:IllegalArgumentException){feedback=e.message}
+    }
+    fun pasteKeys(retarget:Boolean){
+        val c=clipboard?:return
+        val id=if(retarget)targetId?:return else null;val kind=if(retarget)targetKind else null
+        val targets=c.entries.map{(id?:it.targetId) to (kind?:it.targetKind)}.toSet()
+        if(!targets.all{(objectId,type)->doc.frames.any{f->f.layers.any{l->if(type=="layer")l.id==objectId else l.objects.any{it.id==objectId}}}}){
+            feedback="An original artwork target is missing. Choose a compatible destination.";return
+        }
+        editKeys{AdvancedTimelineEditing.paste(state,scene.id,c,time,replace,id,kind)}
+    }
+    LaunchedEffect(scene.tracks){val present=scene.tracks.flatMap{t->t.keyframes.map{AdvancedTimelineKeyRef(t.id,it.timeMs)}}.toSet();chosenKeys=chosenKeys.intersect(present)}
     LaunchedEffect(scene.id){time=state.playheadMs;targetId=null}
-    LaunchedEffect(targetId,channelId,time){value=selectedTrack?.valueAt(time)?:channel.neutral;easing=selectedKey?.easing?:easing}
+    LaunchedEffect(targetId,channelId,time,selectedTrack){value=selectedTrack?.valueAt(time)?:channel.neutral;easing=selectedKey?.easing?:easing}
     val currentTimeKey=if(playing)-1 else time
-    LaunchedEffect(doc,state.activeSceneId,playing,currentTimeKey,onionEnabled){
+    LaunchedEffect(doc,state.activeSceneId,playing,currentTimeKey,onionEnabled,drag,replace){
         try{
             if(!playing){
-                preview=withContext(Dispatchers.Default){DrawingRaster.renderAdvancedAnimation(doc,state,scene.id,time,768,onionEnabled)}
+                val draft=drag
+                if(draft!=null)delay(80)
+                if(draft==null||draft.delta==0){
+                    preview=withContext(Dispatchers.Default){DrawingRaster.renderAdvancedAnimation(doc,state,scene.id,time,768,onionEnabled)};dragProblem=null
+                }else{
+                    val candidate=withContext(Dispatchers.Default){runCatching{draft.proposed(doc,replace)}}
+                    val edit=candidate.getOrNull()
+                    if(edit==null){dragProblem=candidate.exceptionOrNull()?.message?:"Occupied destination."}
+                    else{dragProblem=null;preview=withContext(Dispatchers.Default){DrawingRaster.renderAdvancedAnimation(doc,edit.state,scene.id,draft.grabbed.timeMs+draft.delta,768,onionEnabled)}}
+                }
             }else{
                 val projection=withContext(Dispatchers.Default){AdvancedAnimationMedia.prepare(doc,state)}
                 val start=SystemClock.elapsedRealtime();val initialTime=time
@@ -178,7 +224,9 @@ private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,m
         }
     }
     fun addKey(){val id=targetId?:run{feedback="Choose actual layer or object first.";return}
-        saveState(state.upsertingKeyframe(scene.id,id,targetKind,channel.id,time,value,easing))}
+        val next=state.upsertingKeyframe(scene.id,id,targetKind,channel.id,time,value,easing)
+        if(saveState(next)){val t=next?.activeScene?.tracks?.find{it.targetId==id&&it.targetKind==targetKind&&it.channel==channel.id}
+            if(t!=null)chosenKeys=setOf(AdvancedTimelineKeyRef(t.id,time))}}
     fun removeKey(){selectedTrack?.let{saveState(state.removingKeyframe(scene.id,it.id,time))}}
     fun jump(next:Boolean){val keys=selectedTrack?.keyframes.orEmpty();time=if(next)keys.firstOrNull{it.timeMs>time}?.timeMs?:scene.durationMs else keys.lastOrNull{it.timeMs<time}?.timeMs?:0}
     fun navigate(id:String){playing=false;when(id){"canvas"->onClose();"tools"->onPageChange(AdvancedDrawingPage.BrushLibrary)
@@ -240,16 +288,20 @@ private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,m
                         AdvIcon(p,m,StudioGlyph.Up,"Previous frame","advanced-animation-prev-frame",{playing=false;time=(time-1000/state.fps).coerceAtLeast(0)},px=38)
                         AdvIcon(p,m,if(playing)StudioGlyph.Pause else StudioGlyph.Play,"Play animation","advanced-animation-play",{if(!playing&&time>=scene.durationMs)time=0;playing=!playing},playing)
                         AdvIcon(p,m,StudioGlyph.Down,"Next frame","advanced-animation-next-frame",{playing=false;time=(time+1000/state.fps).coerceAtMost(scene.durationMs)},px=38)
-                        AdvText("${timelineTime(time)} / ${timelineTime(scene.durationMs)}",p,m,17,Modifier.weight(1f),serif=false)
+                        val d=drag
+                        val positionLabel=if(d==null)"${timelineTime(time)} / ${timelineTime(scene.durationMs)}" else
+                            dragProblem?:"${d.selection.size} keys → ${d.grabbed.timeMs+d.delta} ms"
+                        AdvText(positionLabel,p,m,17,Modifier.weight(1f),serif=false,maxLines=2)
                         AdvButton(p,m,"${state.fps} FPS","advanced-animation-fps-menu",{dialog="fps"},glyph=StudioGlyph.Chevron,compact=true)
                     }
                 }
                 Column(Modifier.weight(.51f).fillMaxWidth().advPanel(p,m.radius).padding(m.gap),verticalArrangement=Arrangement.spacedBy(m.d(5,3f))){
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(m.gap)){
-                        AdvIcon(p,m,StudioGlyph.Edit,"Cut keyframe","advanced-animation-key-cut",{clipboard=selectedKey;removeKey()},enabled=selectedKey!=null,px=36)
-                        AdvIcon(p,m,StudioGlyph.Duplicate,"Copy keyframe","advanced-animation-key-copy",{clipboard=selectedKey},enabled=selectedKey!=null,px=36)
-                        AdvIcon(p,m,StudioGlyph.Plus,"Paste keyframe","advanced-animation-key-paste",{val key=clipboard;val id=targetId;if(key!=null&&id!=null)saveState(state.upsertingKeyframe(scene.id,id,targetKind,channel.id,time,key.value,key.easing))},enabled=clipboard!=null&&targetId!=null,px=36)
-                        AdvIcon(p,m,StudioGlyph.Trash,"Delete keyframe","advanced-animation-key-delete",::removeKey,enabled=selectedKey!=null,px=36)
+                        AdvIcon(p,m,StudioGlyph.Edit,"Cut selected keys","advanced-animation-key-cut",{copyKeys(true)},enabled=chosenKeys.isNotEmpty(),px=36)
+                        AdvIcon(p,m,StudioGlyph.Duplicate,"Copy selected keys","advanced-animation-key-copy",{copyKeys(false)},enabled=chosenKeys.isNotEmpty(),px=36)
+                        AdvIcon(p,m,StudioGlyph.Plus,"Paste keys at playhead","advanced-animation-key-paste",{pasteKeys(false)},enabled=clipboard!=null,px=36)
+                        AdvIcon(p,m,StudioGlyph.Trash,"Delete selected keys","advanced-animation-key-delete",{editKeys{AdvancedTimelineEditing.remove(state,scene.id,chosenKeys)}},enabled=chosenKeys.isNotEmpty(),px=36)
+                        AdvButton(p,m,"Edit keys (${chosenKeys.size})","advanced-animation-key-edit",{playing=false;dialog="keys"},glyph=StudioGlyph.Sliders,compact=true)
                         AdvButton(p,m,"Add frame clip","advanced-animation-add-clip",{dialog="clip"},glyph=StudioGlyph.Plus,compact=true)
                         AdvButton(p,m,"Physics Motion","advanced-animation-physics",{playing=false;dialog="physics"},glyph=StudioGlyph.Transform,enabled=targetId!=null,compact=true)
                         AdvButton(p,m,"Motion Path","advanced-animation-motion",{dialog="motion"},glyph=StudioGlyph.Vector,enabled=targetId!=null,compact=true)
@@ -265,8 +317,10 @@ private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,m
                             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(m.gap)){
                                 AdvButton(p,m,geometryLabel(track.channel),"advanced-animation-track-${track.id}",{targetId=track.targetId;targetKind=track.targetKind;channelId=track.channel},
                                     Modifier.weight(.33f),StudioGlyph.Vector,chosen=selectedTrack?.id==track.id,compact=true)
-                                AnimationTrackLane(p,m,track,scene.durationMs,time,selectedTrack?.id==track.id,{t->playing=false;targetId=track.targetId;targetKind=track.targetKind;channelId=track.channel;time=t},
-                                    Modifier.weight(.67f).height(m.d(38,26f)))
+                                AnimationTrackLane(p,m,track,scene.durationMs,time,selectedTrack?.id==track.id,chosenKeys,drag,
+                                    {ref,at->tapLane(track,ref,at)},{key->beginDrag(track,key)},
+                                    {dx->drag?.let{d->val delta=timelineLaneDelta(d.grabbed.timeMs,dx,state.fps,snap);if(delta!=d.delta)drag=d.copy(delta=delta)}},
+                                    ::finishDrag,Modifier.weight(.67f).height(m.d(38,26f)))
                             }
                         }
                         items(scene.motionPaths,key={it.id}){path->AdvButton(p,m,"Motion path · ${seconds(path.startMs)}–${seconds(path.endMs)}","advanced-animation-motion-${path.id}",
@@ -312,9 +366,15 @@ private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,m
                 feedback?.let{AdvText(it,p,m,16,muted=true,maxLines=4)}
             }
         }
-        dialog?.let{id->AdvDialog(p,m,when(id){"scene"->"Add Scene";"scene-edit"->"Scene Properties";"fps"->"Frame rate";"clip"->"Add frame clip";"motion"->"Motion Path";else->"Export Animation"},
+        dialog?.let{id->AdvDialog(p,m,when(id){"scene"->"Add Scene";"scene-edit"->"Scene Properties";"keys"->"Edit keyframes";"fps"->"Frame rate";"clip"->"Add frame clip";"motion"->"Motion Path";else->"Export Animation"},
             "advanced-animation-dialog-$id",{if(!exportBusy)dialog=null}){
             when(id){
+                "keys"->{
+                    TimelineEditControls(p,m,state,scene,selectedTrack,chosenKeys,time,multi,{multi=it},snap,{snap=it},replace,{replace=it},
+                        {chosenKeys=it;feedback=null},{reason->feedback=reason},::editKeys,
+                        clipboard!=null&&targetId!=null&&clipboard!!.entries.map{it.targetId to it.targetKind}.distinct().size==1,{pasteKeys(true)},{key->selectedTrack?.let{tapLane(it,key,key.timeMs)}})
+                    feedback?.let{AdvText(it,p,m,16,muted=true,maxLines=4)}
+                }
                 "scene","scene-edit"->{
                     AdvField(p,m,sceneName,{sceneName=it.take(80)},"advanced-animation-scene-name",Modifier.fillMaxWidth(),"Scene name")
                     AdvNumber(p,m,sceneDuration,40.0..120000.0,"Duration ms","advanced-animation-scene-duration",{sceneDuration=it},Modifier.fillMaxWidth(),

@@ -7,7 +7,7 @@ public struct AdvancedSelectionSettings:Equatable,Sendable{
 public enum AdvancedSelection{
     private static func alpha(_ p:UInt32)->Int{Int(p>>24)}
     private static func pixel(_ a:Int)->UInt32{a<=0 ? 0:(UInt32(min(a,255))<<24)|0xffffff}
-    private static func bounds(_ w:Int,_ h:Int)->Bool{(1...2048).contains(w)&&(1...2048).contains(h)}
+    private static func bounds(_ w:Int,_ h:Int)->Bool{DrawingEditRaster.fits(w,h)}
     private static func result(_ p:[UInt32],_ w:Int,_ h:Int)->DrawingRasterSelection?{let v=DrawingRasterSelection(width:w,height:h,pixels:p);return v.isValid ? v:nil}
     private static func difference(_ a:UInt32,_ b:UInt32,_ channel:Int)->Int{abs(Int((a>>UInt32(8*channel))&255)-Int((b>>UInt32(8*channel))&255))}
     private static func similar(_ a:UInt32,_ b:UInt32,_ t:Int)->Bool{(0...3).allSatisfy{difference(a,b,$0)<=t}}

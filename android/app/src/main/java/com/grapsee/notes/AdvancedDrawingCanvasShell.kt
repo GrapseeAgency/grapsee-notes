@@ -194,7 +194,6 @@ internal val commonDrawingRail=listOf(
 }
 @Composable internal fun AdvLayerRows(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,s:AdvancedCanvasSession,modifier:Modifier=Modifier,
     tag:String="advanced-layer-list",selectedFolderId:String?=null,onFolderSelect:(String)->Unit={},onLayerSelect:()->Unit={}){
-    var collapsed by rememberSaveable{mutableStateOf(arrayListOf<String>())}
     val doc=s.document;val folders=doc.activeFrame.layerFolders.orEmpty()
     val layers=doc.activeFrame.layers
     data class Entry(val id:String,val folder:Boolean,val depth:Int,val descendants:Int=0)
@@ -204,7 +203,7 @@ internal val commonDrawingRail=listOf(
                 node.folderId?.let{id->
                     fun count(children:List<AdvancedLayerNode>):Int=children.sumOf{child->if(child.layerId!=null)1 else count(child.children)}
                     add(Entry(id,true,depth,count(node.children)))
-                    if(id !in collapsed)walk(node.children,depth+1)
+                    if(folders.none{it.id==id && it.collapsed==true})walk(node.children,depth+1)
                 }
                 node.layerId?.let{add(Entry(it,false,depth))}
             }
@@ -226,8 +225,8 @@ internal val commonDrawingRail=listOf(
                     s.perform{if(folder!=null)s.engine.setLayerFolder(folder.id,visible=!visible)else s.engine.setLayer(row.id,visible=!visible)}
                 },px=31)
                 if(folder!=null){
-                    AdvIcon(p,m,if(folder.id in collapsed)StudioGlyph.Chevron else StudioGlyph.Up,"Toggle group","advanced-folder-expand-${row.id}",{
-                        collapsed=ArrayList(if(folder.id in collapsed)collapsed-folder.id else collapsed+folder.id)
+                    AdvIcon(p,m,if(folder.collapsed==true)StudioGlyph.Chevron else StudioGlyph.Up,"Toggle group","advanced-folder-expand-${row.id}",{
+                        s.perform{s.engine.setLayerFolderExpanded(folder.id,folder.collapsed==true)}
                     },px=31);StudioGlyphView(StudioGlyph.Layers,p.gold,Modifier.size(m.d(31,22f)))
                 }else AdvancedArtworkThumb(p,m,doc,Modifier.width(m.d(78,43f)).height(m.d(51,29f)),"advanced-layer-thumbnail-${row.id}",layerId=row.id)
                 Column(Modifier.weight(1f).padding(vertical=m.d(5,3f))){

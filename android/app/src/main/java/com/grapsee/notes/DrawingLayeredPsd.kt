@@ -5,6 +5,18 @@ import java.io.DataOutputStream
 import java.io.IOException
 import kotlin.math.abs
 
+/** Original editable PSD rectangle when the current full-canvas alpha still
+ * agrees outside it. No saved source pixel can override an edited mask. */
+data class DrawingPsdMaskExtent(val canvasWidth:Int,val canvasHeight:Int,val left:Int,val top:Int,val width:Int,val height:Int,val outside:Int){
+    fun valid()=DrawingLayeredPsdCodec.validCanvas(canvasWidth,canvasHeight) && width in 1..canvasWidth && height in 1..canvasHeight && left in 0..canvasWidth-width && top in 0..canvasHeight-height && outside in setOf(0,255)
+    internal fun json()=org.json.JSONObject().put("canvasWidth",canvasWidth).put("canvasHeight",canvasHeight).put("left",left).put("top",top).put("width",width).put("height",height).put("outside",outside)
+    internal companion object{
+        fun read(o:org.json.JSONObject):DrawingPsdMaskExtent{
+            fun n(k:String)=(o.get(k) as? Number)?.toDouble()?.takeIf{it in 0.0..4096.0 && it==it.toInt().toDouble()}?.toInt()?:error("Invalid PSD mask extent")
+            return DrawingPsdMaskExtent(n("canvasWidth"),n("canvasHeight"),n("left"),n("top"),n("width"),n("height"),n("outside")).also{require(it.valid())}
+        }
+    }
+}
 /** PSD v1 RGB8 pixel-layer subset, based on Adobe's file format specification.
  * Layer records are bottom-to-top; the group divider records surround their
  * child pixel layers. Real user masks, alpha, layer names and supported blend
@@ -15,13 +27,42 @@ internal data class DrawingPsdLayer(val name:String,val left:Int=0,val top:Int=0
     val raster:DrawingRgbaRaster?=null,val visible:Boolean=true,val locked:Boolean=false,
     val opacity:Int=255,val blendMode:String="normal",val groups:List<String> = emptyList(),
     val mask:DrawingPsdMask?=null,val clipping:Boolean=false,val alphaLock:Boolean=false)
+internal data class DrawingPsdGroup(val id:Long,val name:String,val visible:Boolean=true,val locked:Boolean=false,val opacity:Int=255,val blendMode:String="normal",val expanded:Boolean=true)
+internal data class DrawingPsdNode(val layer:Int?=null,val folder:DrawingPsdGroup?=null,val children:List<DrawingPsdNode> = emptyList())
 internal data class DrawingLayeredPsd(val width:Int,val height:Int,val layers:List<DrawingPsdLayer>,
-    val composite:DrawingRgbaRaster?=null)
+    val composite:DrawingRgbaRaster?=null,val tree:List<DrawingPsdNode>?=null)
 
 internal object DrawingLayeredPsdCodec {
     const val MAX_BYTES=32*1024*1024
-    const val MAX_SIDE=2048
+    const val MAX_SIDE=4096
     const val MAX_PIXELS=6*1024*1024
+    fun validCanvas(w:Int,h:Int)=w in 1..MAX_SIDE&&h in 1..MAX_SIDE&&w.toLong()*h<=MAX_PIXELS
+    /** Reuse authored crop+default only if they still describe every live
+     * pixel outside the rectangle. Otherwise choose a truthful compact 0/255
+     * exterior; emit a valid 1×1 mask for a uniform field. */
+    fun positionedMask(w:Int,h:Int,alpha:ByteArray,origin:DrawingPsdMaskExtent?):DrawingPsdMask{
+        require(validCanvas(w,h) && alpha.size==w*h)
+        fun extract(l:Int,t:Int,r:Int,b:Int,fill:Int):DrawingPsdMask{
+            if(r<l || b<t)return DrawingPsdMask(0,0,1,1,byteArrayOf(fill.toByte()),fill)
+            val cw=r-l+1;val ch=b-t+1
+            val bytes=ByteArray(cw*ch)
+            for(y in 0 until ch)alpha.copyInto(bytes,y*cw,(t+y)*w+l,(t+y)*w+l+cw)
+            return DrawingPsdMask(l,t,cw,ch,bytes,fill)
+        }
+        if(origin!=null && origin.valid() && origin.canvasWidth==w && origin.canvasHeight==h){
+            val right=origin.left+origin.width;val bottom=origin.top+origin.height;var match=true
+            outer@for(y in 0 until h)for(x in 0 until w){
+                if((x<origin.left||x>=right||y<origin.top||y>=bottom) && (alpha[y*w+x].toInt() and 255)!=origin.outside){match=false;break@outer}
+            }
+            if(match)return extract(origin.left,origin.top,right-1,bottom-1,origin.outside)
+        }
+        val xs=intArrayOf(w,w);val ys=intArrayOf(h,h);val rs=intArrayOf(-1,-1);val bs=intArrayOf(-1,-1)
+        for(y in 0 until h)for(x in 0 until w){val v=alpha[y*w+x].toInt() and 255
+            for(i in 0..1)if(v!=255*i){xs[i]=minOf(xs[i],x);ys[i]=minOf(ys[i],y);rs[i]=maxOf(rs[i],x);bs[i]=y}}
+        fun cost(i:Int)=if(rs[i]<0)1 else (rs[i]-xs[i]+1)*(bs[i]-ys[i]+1)
+        val k=if(cost(0)<cost(1))0 else 1
+        return extract(xs[k],ys[k],rs[k],bs[k],255*k)
+    }
     private val blendKeys=mapOf("normal" to "norm","multiply" to "mul ","screen" to "scrn",
         "overlay" to "over","darken" to "dark","lighten" to "lite")
     private val byKey=blendKeys.entries.associate { it.value to it.key }
@@ -50,14 +91,15 @@ internal object DrawingLayeredPsdCodec {
     private data class Channel(val id:Int,val length:Int)
     private data class Record(val bounds:Bounds,val channels:List<Channel>,val name:String,
         val blend:String,val opacity:Int,val visible:Boolean,val locked:Boolean,val divider:Int,val groupBlend:String,
-        val mask:MaskMeta?,val transparencyProtected:Boolean,val clipping:Boolean)
+        val mask:MaskMeta?,val transparencyProtected:Boolean,val clipping:Boolean,val layerId:Long?)
 
     private fun decodePlane(r:Reader,w:Int,h:Int):ByteArray {
         check(w in 0..MAX_SIDE&&h in 0..MAX_SIDE)
         val n=w*h
         val compression=r.u16()
         if(compression==0){check(r.remaining==n);return r.read(n)}
-        check(compression==1,"This PSD channel uses unsupported ZIP or other compression; use Raw or PackBits RLE.")
+        if(compression==2||compression==3)return DrawingPsdCodec.inflatePlane(r.read(r.remaining),w,h,compression==3)
+        check(compression==1,"Unsupported PSD layer channel compression.")
         val counts=IntArray(h){r.u16()}
         val out=ByteArray(n)
         for(y in 0 until h){
@@ -100,7 +142,7 @@ internal object DrawingLayeredPsdCodec {
         check(ranges.size%4==0&&ranges.indices.all{i->(ranges[i].toInt() and 255)==if(i%4<2)0 else 255},
             "Custom PSD Blend If ranges cannot be preserved.")
         val n=extra.byte();var name=extra.text(n);extra.skip((4-(n+1)%4)%4)
-        var divider=0;var groupBlend="pass";var lock=false;var alphaLock=false
+        var layerId:Long?=null;var divider=0;var groupBlend=rawBlend;var lock=false;var alphaLock=false
         while(extra.remaining>=12){
             check(extra.text(4)=="8BIM","Invalid PSD additional layer information.")
             val key=extra.text(4);val len=extra.size();val part=extra.section(len)
@@ -111,16 +153,17 @@ internal object DrawingLayeredPsdCodec {
                 "lsct","lsdk"->{divider=part.i32();check(divider in 0..3)
                     if(part.remaining>=8){check(part.text(4)=="8BIM");groupBlend=part.text(4)}
                     if(part.remaining>=4)check(part.i32()==0,"PSD scene groups are unsupported.")}
-                "lspf"->{val protection=part.i32();check(protection in setOf(0,1,7),"Other partial PSD layer locking cannot be preserved.");lock=protection==7;alphaLock=protection==1}
+                "lspf"->{val protection=part.i32();val complete=protection==7||(protection and -8)==Int.MIN_VALUE;check(protection in 0..1||complete,"Other partial PSD layer locking cannot be preserved.");lock=complete;alphaLock=protection==1}
                 "iOpa"->{check(part.byte()==255,"PSD fill opacity differing from layer opacity is unsupported.")}
-                "lyid","lclr","lnsr","fxrp","shmd","lyvr","clbl","infx","knko","lmgm","vmgm","tsly","lspc"->Unit
+                "lyid"->{check(part.remaining==4&&layerId==null,"Invalid PSD layer ID.");layerId=part.i32().toLong() and 0xffffffffL}
+                "lclr","lnsr","fxrp","shmd","lyvr","clbl","infx","knko","lmgm","vmgm","tsly","lspc"->Unit
                 else->throw IOException("PSD layer feature '$key' is unsupported; the original file remains unchanged.")
             }
         }
         check(extra.read(extra.remaining).all{it==0.toByte()})
         check(name.length<=120,"PSD layer name is too long.")
         val blend=byKey[rawBlend] ?: if(divider!=0&&rawBlend=="pass")"normal" else throw IOException("Unsupported PSD blend mode '$rawBlend'.")
-        return Record(b,channels,name.ifBlank{"Layer"},blend,opacity,flags and 2==0,lock,divider,groupBlend,mask,alphaLock||flags and 1!=0,clipping==1)
+        return Record(b,channels,name.ifBlank{"Layer"},blend,opacity,flags and 2==0,lock,divider,groupBlend,mask,alphaLock||flags and 1!=0,clipping==1,layerId)
     }
     fun decode(bytes:ByteArray):DrawingLayeredPsd {
         check(bytes.size in 26..MAX_BYTES,"PSD file exceeds the bounded 32 MB limit.")
@@ -130,12 +173,16 @@ internal object DrawingLayeredPsdCodec {
         check(r.read(6).all{it==0.toByte()})
         val channels=r.u16();val h=r.size();val w=r.size();val depth=r.u16();val mode=r.u16()
         check(channels in 3..4&&depth==8&&mode==3,"Layered PSD requires 8-bit RGB/RGBA.")
-        check(w in 1..MAX_SIDE&&h in 1..MAX_SIDE,"PSD canvas exceeds 2048 pixels per side.")
+        check(validCanvas(w,h),"PSD canvas exceeds 4096 pixels per side or six megapixels.")
         r.skip(r.size());r.skip(r.size())
         val outer=r.section(r.size())
         if(outer.remaining==0)return flattened(bytes,w,h)
-        val layers=outer.section(outer.size())
+        val sectionLength=outer.size();val layers=outer.section(sectionLength)
         if(layers.remaining==0)return flattened(bytes,w,h)
+        // An embedded raw composite, if present, must have the declared
+        // dimensions. Guard against accepting a falsified header solely
+        // because all of the separately positioned layer records fit inside.
+        if(r.remaining>0){val mergedCompression=r.u16();if(mergedCompression==0&&r.remaining>0)check(r.remaining.toLong()==w.toLong()*h*channels,"PSD raw composite dimensions are inconsistent.")}
         val count=abs(layers.i16());check(count in 1..72,"PSD layer/group count exceeds supported limits.")
         val records=List(count){readRecord(layers,w,h)}
         var pixelBudget=0L
@@ -159,22 +206,41 @@ internal object DrawingLayeredPsdCodec {
             }
             Pair(raster,mask)
         }
-        check(layers.remaining<=1&&layers.read(layers.remaining).all{it==0.toByte()})
+        // Some real writers round layer info to four bytes, others to two.
+        check((layers.remaining==0||(layers.remaining<=1&&sectionLength%2==0)||(layers.remaining<=3&&sectionLength%4==0))&&layers.read(layers.remaining).all{it==0.toByte()},"Nonzero or oversized PSD layer-section padding.")
         if(outer.remaining>=4)check(outer.size()==0,"PSD global layer masks are not supported.")
         check(outer.read(outer.remaining).all{it==0.toByte()},"Unsupported PSD global layer information.")
-        val groupStack=mutableListOf<String>();val groupCounts=mutableListOf<Int>();val seenGroups=HashSet<List<String>>();val output=ArrayList<DrawingPsdLayer>()
+        val countPixels=records.count{it.divider==0};check(countPixels in 1..24)
+        val reserved=records.mapNotNull{it.layerId?.takeIf{v->v!=0L}}.toSet();var next=1L
+        fun synthetic():Long{while(next in reserved)next++;return next++}
+        val stack=mutableListOf<Pair<DrawingPsdGroup,MutableList<DrawingPsdNode>>>();val root=mutableListOf<DrawingPsdNode>();val output=ArrayList<DrawingPsdLayer>()
+        fun put(n:DrawingPsdNode){(stack.lastOrNull()?.second?:root).add(n)}
         for(i in records.indices.reversed()){
-            val rec=records[i];val (raster,mask)=decoded[i]
+            val rec=records[i];val(raster,mask)=decoded[i]
             when(rec.divider){
-                1,2->{check(rec.visible&&rec.opacity==255&&!rec.locked&&!rec.clipping&&!rec.transparencyProtected&&mask==null&&rec.groupBlend=="pass",
-                    "PSD groups with isolated blending, masks, hidden or partially opaque group attributes cannot be preserved.")
-                    check(groupStack.size<12&&rec.name.isNotBlank());groupStack.add(rec.name);check(seenGroups.add(groupStack.toList()),"Duplicate PSD sibling group paths cannot be preserved.");groupCounts.add(output.size)}
-                3->{check(groupStack.isNotEmpty(),"Unmatched PSD group boundary.");check(output.size>groupCounts.removeAt(groupCounts.lastIndex),"Empty PSD groups cannot be represented in this bounded layer bridge.");groupStack.removeAt(groupStack.lastIndex)}
-                else->{output.add(DrawingPsdLayer(rec.name,rec.bounds.left,rec.bounds.top,raster,rec.visible,rec.locked,rec.opacity,rec.blend,groupStack.toList(),mask,rec.clipping,rec.transparencyProtected&&!rec.locked))}
+                1,2->{check(stack.size<12&&!rec.clipping&&(!rec.transparencyProtected||rec.locked)&&mask==null&&rec.mask==null&&rec.bounds.pixels==0,
+                    "PSD group masks, clipping, partial locks and painted folders cannot be represented.")
+                    val blend=if(rec.groupBlend=="pass")"pass" else byKey[rec.groupBlend]?:throw IOException("Unsupported PSD group blend.")
+                    val id=rec.layerId?.takeIf{it!=0L}?:synthetic()
+                    stack.add(DrawingPsdGroup(id,rec.name,rec.visible,rec.locked,rec.opacity,blend,rec.divider==1) to mutableListOf())}
+                3->{check(stack.isNotEmpty()&&mask==null&&rec.mask==null&&rec.bounds.pixels==0,"Unmatched or masked PSD section divider.")
+                    val(g,items)=stack.removeAt(stack.lastIndex);put(DrawingPsdNode(folder=g,children=items.asReversed().toList()))}
+                else->{put(DrawingPsdNode(layer=countPixels-1-output.size))
+                    output.add(DrawingPsdLayer(rec.name,rec.bounds.left,rec.bounds.top,raster,rec.visible,rec.locked,rec.opacity,rec.blend,stack.map{it.first.name},mask,rec.clipping,rec.transparencyProtected&&!rec.locked))}
             }
         }
-        check(groupStack.isEmpty()&&output.size in 1..24,"PSD needs 1–24 editable pixel layers and balanced groups.")
-        val bottomToTop=output.reversed();validateClips(bottomToTop);return DrawingLayeredPsd(w,h,bottomToTop)
+        check(stack.isEmpty(),"Unbalanced PSD groups.");val bottom=output.asReversed().toList();val tree=root.asReversed().toList()
+        validateTree(tree,bottom);return DrawingLayeredPsd(w,h,bottom,tree=tree)
+    }
+    private fun validateTree(nodes:List<DrawingPsdNode>,layers:List<DrawingPsdLayer>){
+        var index=0;val ids=hashSetOf<Long>()
+        fun visit(items:List<DrawingPsdNode>,depth:Int){check(depth<=12);var base=false
+            for(node in items){val g=node.folder;if(g!=null){
+                check(node.layer==null&&ids.add(g.id)&&g.id in 1..0xffffffffL&&g.name.length in 1..120&&g.name.isNotBlank()&&g.opacity in 0..255&&(g.blendMode=="pass"||g.blendMode in blendKeys),"Invalid/duplicate PSD group identity or paint.")
+                visit(node.children,depth+1);base=true
+            }else{check(node.children.isEmpty()&&node.layer==index&&index<layers.size,"PSD tree must use each pixel layer once, in stacking order.")
+                val l=layers[index++];check(!l.locked||!l.alphaLock);check(!l.clipping||base,"PSD clipping crosses a folder boundary or lacks its own sibling base.");if(!l.clipping)base=true}}
+        };visit(nodes,0);check(index==layers.size)
     }
     /** Preflight the real editable source hierarchy BEFORE adding optional synthetic PSD paper.
      * Otherwise an orphan clip after deleting/reordering the base could silently bind to paper. */
@@ -182,8 +248,43 @@ internal object DrawingLayeredPsdCodec {
         val frame=document.activeFrame;val folders=frame.layerFolders.orEmpty()
         fun flatten(nodes:List<AdvancedLayerNode>):List<DrawingLayer> = nodes.flatMap{node->node.layerId?.let{id->listOf(frame.layers.first{it.id==id})}?:flatten(node.children)}
         val ordered=flatten(AdvancedLayerTree.nodes(frame));check(ordered.size==frame.layers.size,"The drawing's layer hierarchy is invalid.")
+        if(folders.isNotEmpty()){sourceTree(document,ordered,0);return ordered}
         validateClips(ordered.map{l->DrawingPsdLayer(l.name,groups=if(l.folderId!=null)AdvancedLayerTree.ancestors(l.folderId,folders).asReversed().map{it.name}else if(l.group.isBlank())emptyList()else l.group.split(" / "),locked=l.locked,clipping=l.clippingMask==true,alphaLock=l.alphaLock==true)})
         return ordered
+    }
+    private const val ID_PREFIX="00000000-0000-4000-8000-0000"
+    private fun nativeId(id:Long)=ID_PREFIX+id.toString(16).padStart(8,'0')
+    /** Preserve standard Photoshop lyid where available. Arbitrary native UUIDs map
+     * deterministically to unique nonzero 32-bit PSD IDs; never merge by title. */
+    fun sourceTree(document:DrawingDocument,ordered:List<DrawingLayer>,paper:Int):List<DrawingPsdNode>?{
+        val frame=document.activeFrame;val folders=frame.layerFolders.orEmpty();if(folders.isEmpty())return null
+        check(paper in 0..1);val taken=hashSetOf<Long>();val idMap=hashMapOf<String,Long>()
+        for(f in folders.sortedBy{it.id}){if(f.id.startsWith(ID_PREFIX)){val k=f.id.takeLast(8).toLong(16);if(k!=0L&&taken.add(k))idMap[f.id]=k}}
+        for(f in folders.sortedBy{it.id})if(f.id !in idMap){var v=2166136261L;for(c in f.id)v=((v xor c.code.toLong())*16777619L) and 0xffffffffL
+            while(v==0L||!taken.add(v))v=(v+1) and 0xffffffffL;idMap[f.id]=v}
+        val by=folders.associateBy{it.id};val pos=ordered.mapIndexed{i,l->l.id to i+paper}.toMap()
+        fun visit(nodes:List<AdvancedLayerNode>):List<DrawingPsdNode> = nodes.map{n->
+            n.layerId?.let{id->val l=ordered[pos.getValue(id)-paper];check(l.folderId!=null||l.group.isEmpty(),"Mixed legacy path-only groups and native folders need conversion before PSD export.");DrawingPsdNode(layer=pos.getValue(id))}
+            ?:by.getValue(n.folderId!!).let{f->DrawingPsdNode(folder=DrawingPsdGroup(idMap.getValue(f.id),f.name,f.visible,f.locked,kotlin.math.floor(f.opacity*255+.5).toInt(),f.blendMode,f.collapsed!=true),children=visit(n.children))}}
+        val tree=(if(paper==1)listOf(DrawingPsdNode(layer=0))else emptyList())+visit(AdvancedLayerTree.nodes(frame))
+        val meta=(if(paper==1)listOf(DrawingPsdLayer("Canvas paper"))else emptyList())+ordered.map{l->DrawingPsdLayer(l.name,locked=l.locked,alphaLock=l.alphaLock==true,clipping=l.clippingMask==true)}
+        validateTree(tree,meta);return tree
+    }
+    data class ImportedFolderPlan(val folders:List<AdvancedLayerFolder>,val parents:List<String?>)
+    fun importFolders(doc:DrawingLayeredPsd):ImportedFolderPlan{
+        val roots=doc.tree.orEmpty();val folders=mutableListOf<AdvancedLayerFolder>();val parents=MutableList<String?>(doc.layers.size){null};var leaves=0
+        val all=mutableListOf<DrawingPsdGroup>();var legacy=false;var ambiguous=false;val paths=hashSetOf<List<String>>()
+        fun normalChildren(items:List<DrawingPsdNode>):Boolean=items.all{n->val f=n.folder;if(f==null)doc.layers[n.layer!!].blendMode=="normal" else f.blendMode=="normal"||(f.blendMode=="pass"&&normalChildren(n.children))}
+        fun visit(items:List<DrawingPsdNode>,parent:String?,names:List<String>){for(n in items){val f=n.folder;if(f==null){parents[n.layer!!]=parent;leaves++;continue}
+            all+=f;val path=names+f.name;val id=nativeId(f.id);if(!paths.add(path)||n.children.isEmpty())ambiguous=true
+            check(path.size<=8&&'/' !in f.name&&folders.size<24,"PSD group hierarchy exceeds editable folder limits.")
+            if(f.blendMode=="pass"&&(!normalChildren(n.children)||f.opacity!=255))legacy=true
+            folders+=AdvancedLayerFolder(id=id,name=f.name,parentId=parent,visible=f.visible,locked=f.locked,opacity=f.opacity/255.0,blendMode=if(f.blendMode=="pass")"normal"else f.blendMode,order=leaves,collapsed=if(f.expanded)null else true)
+            visit(n.children,id,path)}}
+        visit(roots,null,emptyList())
+        if(legacy){check(!ambiguous&&all.all{it.expanded&&it.blendMode=="pass"&&it.visible&&!it.locked&&it.opacity==255},"Backdrop-dependent pass-through groups with isolated peers, metadata or duplicate names cannot be preserved. Use GDRAW or flatten in the source editor.")
+            return ImportedFolderPlan(emptyList(),List(doc.layers.size){null})}
+        return ImportedFolderPlan(folders,parents)
     }
     private fun validateClips(layers:List<DrawingPsdLayer>){
         val seen=HashSet<List<String>>();var open=emptyList<String>()
@@ -197,16 +298,23 @@ internal object DrawingLayeredPsdCodec {
         check(raster.width==w&&raster.height==h)
         return DrawingLayeredPsd(w,h,listOf(DrawingPsdLayer("Background",raster=raster)),raster)
     }
-    private data class EncRecord(val layer:DrawingPsdLayer,val divider:Int=0)
-    private fun records(layers:List<DrawingPsdLayer>):List<EncRecord>{
+    private data class EncRecord(val layer:DrawingPsdLayer,val divider:Int=0,val folder:DrawingPsdGroup?=null)
+    private fun records(layers:List<DrawingPsdLayer>,tree:List<DrawingPsdNode>?):List<EncRecord>{
+        if(tree!=null){validateTree(tree,layers);val rows=mutableListOf<EncRecord>();fun visit(items:List<DrawingPsdNode>){for(n in items){val g=n.folder
+            if(g==null)rows.add(EncRecord(layers[n.layer!!]))else{rows.add(EncRecord(DrawingPsdLayer("</Layer group>"),3));visit(n.children)
+                rows.add(EncRecord(DrawingPsdLayer(g.name,visible=g.visible,locked=g.locked,opacity=g.opacity,blendMode=if(g.blendMode=="pass")"normal"else g.blendMode),if(g.expanded)1 else 2,g))}}}
+            visit(tree);return rows}
+        validateClips(layers);var serial=0L
+        fun close(name:String)=EncRecord(DrawingPsdLayer(name),1,DrawingPsdGroup(++serial,name,blendMode="pass"))
+
         val result=ArrayList<EncRecord>();var current=emptyList<String>()
         for(l in layers){
             var same=0;while(same<minOf(current.size,l.groups.size)&&current[same]==l.groups[same])same++
-            for(i in current.lastIndex downTo same)result.add(EncRecord(DrawingPsdLayer(current[i]),1))
+            for(i in current.lastIndex downTo same)result.add(close(current[i]))
             for(i in same until l.groups.size)result.add(EncRecord(DrawingPsdLayer("</Layer group>"),3))
             current=l.groups;result.add(EncRecord(l))
         }
-        for(i in current.indices.reversed())result.add(EncRecord(DrawingPsdLayer(current[i]),1))
+        for(i in current.indices.reversed())result.add(close(current[i]))
         return result
     }
     private fun build(block:DataOutputStream.()->Unit):ByteArray=ByteArrayOutputStream().also{out->DataOutputStream(out).use{it.block()}}.toByteArray()
@@ -219,7 +327,7 @@ internal object DrawingLayeredPsdCodec {
     }
     fun encode(doc:DrawingLayeredPsd):ByteArray{
         val w=doc.width;val h=doc.height
-        check(w in 1..MAX_SIDE&&h in 1..MAX_SIDE&&doc.layers.size in 1..24,"PSD scope needs 1–24 layers, up to 2048 px.")
+        check(validCanvas(w,h)&&doc.layers.size in 1..24,"PSD scope needs 1–24 layers, up to 4096 pixels per side and six megapixels.")
         val merged=doc.composite ?: throw IOException("Actual merged artwork is required for PSD export.")
         check(merged.isValid&&merged.width==w&&merged.height==h)
         var pixels=0L
@@ -229,7 +337,7 @@ internal object DrawingLayeredPsdCodec {
             l.mask?.let{m->check(m.width>0&&m.height>0&&Bounds(m.left,m.top,m.left+m.width,m.top+m.height).valid(w,h)&&m.values.size==m.width*m.height&&(m.outside==0||m.outside==255));pixels+=m.width.toLong()*m.height}
         }
         check(pixels<=MAX_PIXELS,"Layered PSD exceeds the bounded pixel budget; reduce layers or canvas size.")
-        validateClips(doc.layers);val flat=records(doc.layers);check(flat.size<=72,"PSD has too many group boundaries.")
+        val flat=records(doc.layers,doc.tree);check(flat.size<=72,"PSD has too many group boundaries.")
         // PSD's merged alpha is signalled by the negative layer count.
         val rgba=merged.rgba;val transparent=(3 until rgba.size step 4).any{(rgba[it].toInt() and 255)<255}
         val count=if(transparent)4 else 3
@@ -250,8 +358,9 @@ internal object DrawingLayeredPsdCodec {
                     }
                     writeInt(0);name(l.name)
                     tag("luni",build{writeInt(l.name.length);write(l.name.toByteArray(Charsets.UTF_16BE))})
-                    if(l.locked||l.alphaLock)tag("lspf",build{writeInt(if(l.locked)7 else 1)})
-                    if(rec.divider!=0)tag("lsct",build{writeInt(rec.divider);if(rec.divider==1){writeBytes("8BIM");writeBytes("pass");writeInt(0)}})
+                    if(l.locked||l.alphaLock)tag("lspf",build{writeInt(if(l.locked&&rec.folder!=null)Int.MIN_VALUE else if(l.locked)7 else 1)})
+                    rec.folder?.let{g->tag("lyid",build{writeInt(g.id.toInt())})}
+                    if(rec.divider!=0)tag("lsct",build{writeInt(rec.divider);rec.folder?.let{g->writeBytes("8BIM");writeBytes(if(g.blendMode=="pass")"pass"else blendKeys.getValue(g.blendMode));writeInt(0)}})
                 }
                 block(extra)
             }

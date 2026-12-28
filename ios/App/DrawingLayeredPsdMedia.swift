@@ -41,31 +41,24 @@ enum DrawingLayeredPsdMedia {
     static func decode(_ bytes:Data,title:String="Imported PSD")throws->DrawingDocument{
         let doc=try DrawingLayeredPsdCodec.decode(bytes), w=doc.width,h=doc.height
         guard w>=64,h>=64 else{throw invalid("PSD canvas is smaller than the editable drawing's 64-pixel minimum.")}
-        let actualFolders=doc.layers.filter{!$0.groups.isEmpty}.allSatisfy{$0.blendMode=="normal" && $0.groups.count<=8 && !$0.groups.contains(where:{$0.contains("/")})}
-        var folders=[[String]:AdvancedLayerFolder]()
-        func folder(_ path:[String],_ order:Int)->String?{
-            guard actualFolders,let name=path.last else{return nil}
-            if let existing=folders[path]{return existing.id}
-            let parent=folder(Array(path.dropLast()),order),record=AdvancedLayerFolder(name:name,parentId:parent,order:order)
-            folders[path]=record;return record.id
-        }
+        let imported=try DrawingLayeredPsdCodec.importFolders(doc)
         var layers=[DrawingLayer]()
         for (index,l) in doc.layers.enumerated(){
-            let group=l.groups.joined(separator:separator)
-            guard group.utf16.count<=120 && !l.groups.contains(where:{$0.contains(separator)}) else{throw invalid("PSD group path exceeds the editable group-name budget.")}
+            let path=l.groups.joined(separator:separator),parent=imported.parents[index]
+            guard parent != nil || (path.utf16.count<=120 && !l.groups.contains(where:{$0.contains(separator)})) else{throw invalid("Legacy pass-through group path exceeds the editable name budget.")}
+            let group=parent==nil ? path:String(path.prefix(120))
             var objects=[DrawingObject]()
             if let pixels=l.raster{
                 objects.append(DrawingObject(kind:"image",toolId:"import.image",points:[
                     DrawingPoint(x:Double(l.left)/Double(w),y:Double(l.top)/Double(h)),
                     DrawingPoint(x:Double(l.left+pixels.width)/Double(w),y:Double(l.top+pixels.height)/Double(h))],imageBase64:try png(pixels)))
             }
-            var layer=DrawingLayer(name:l.name,visible:l.visible,locked:l.locked,opacity:Double(l.opacity)/255.0,blendMode:l.blendMode,objects:objects,group:group,folderId:folder(l.groups,index),clippingMask:l.clipping ? true:nil,alphaLock:l.alphaLock ? true:nil)
-            if let m=l.mask{layer.rasterMaskBase64=try maskPng(m,w:w,h:h)}
+            var layer=DrawingLayer(name:l.name,visible:l.visible,locked:l.locked,opacity:Double(l.opacity)/255.0,blendMode:l.blendMode,objects:objects,group:group,folderId:parent,clippingMask:l.clipping ? true:nil,alphaLock:l.alphaLock ? true:nil)
+            if let m=l.mask{layer.rasterMaskBase64=try maskPng(m,w:w,h:h);layer.psdMaskExtent = .init(canvasWidth:w,canvasHeight:h,left:m.left,top:m.top,width:m.width,height:m.height,outside:m.outside)}
             layers.append(layer)
         }
-        guard let active=layers.last(where:{$0.visible && !$0.locked}) ?? layers.last else{throw invalid("PSD has no editable layers.")}
-        let orderedFolders=folders.values.sorted{$0.order==$1.order ? $0.name<$1.name:$0.order<$1.order}
-        let frame=DrawingFrame(layers:layers,layerFolders:orderedFolders.isEmpty ? nil:orderedFolders)
+        let frame=DrawingFrame(layers:layers,layerFolders:imported.folders.isEmpty ? nil:imported.folders)
+        guard let active=layers.last(where:{AdvancedLayerTree.visible($0,frame:frame) && !AdvancedLayerTree.locked($0,frame:frame)}) ?? layers.last else{throw invalid("PSD has no editable layers.")}
         var result=DrawingDocument()
         let trimmed=title.trimmingCharacters(in:.whitespacesAndNewlines)
         result.title=trimmed.isEmpty ? "Imported PSD":String(trimmed.prefix(240))
@@ -113,7 +106,7 @@ enum DrawingLayeredPsdMedia {
             let values=Array(try raster(image).rgba)
             for i in 0..<alpha.count{alpha[i]=UInt8((Int(values[i*4+3])*Int(alpha[i])+127)/255)}
         }
-        return DrawingPsdMask(left:0,top:0,width:w,height:h,values:Data(alpha),outside:255)
+        return try DrawingLayeredPsdCodec.positionedMask(w,h,alpha,layer.psdMaskExtent)
     }
     private static func merged(_ document:DrawingDocument)throws->DrawingRgbaRaster{
         let bytes=try DrawingStudioRenderer.pngData(document:document,transparent:document.transparentPaper==true)
@@ -123,13 +116,9 @@ enum DrawingLayeredPsdMedia {
     static func encode(_ document:DrawingDocument)throws->Data{
         guard document.isValid else{throw invalid("The drawing is invalid.")}
         let w=document.width,h=document.height
-        guard w<=DrawingLayeredPsdCodec.maxSide,h<=DrawingLayeredPsdCodec.maxSide else{throw invalid("Layered PSD export is limited to 2048 pixels per side; no hidden resizing.")}
+        guard DrawingLayeredPsdCodec.validCanvas(w,h) else{throw invalid("Layered PSD export is limited to 4096 pixels per side and six megapixels; no hidden resizing.")}
         let frame=document.activeFrame,folders=frame.layerFolders ?? []
         guard !frame.layers.contains(where:{$0.alphaLock==true && $0.locked}) else{throw invalid("PSD full lock already includes alpha protection; export GDRAW to preserve both independent controls.")}
-        guard !folders.contains(where:{!$0.visible || $0.locked || $0.opacity != 1 || $0.blendMode != "normal" || $0.name.contains(separator)})else{throw invalid("This editable PSD subset cannot preserve non-neutral folder attributes. Export flattened PSD or GDRAW.")}
-        let siblings=Dictionary(grouping:folders,by:{($0.parentId ?? "root")+"|"+$0.name})
-        guard !siblings.values.contains(where:{$0.count>1}), !folders.contains(where:{f in !frame.layers.contains(where:{l in AdvancedLayerTree.ancestors(l.folderId,folders:folders).contains(where:{$0.id==f.id})})}) else{throw invalid("PSD path representation cannot preserve empty or identically named sibling folders. Use GDRAW.")}
-        guard !frame.layers.contains(where:{$0.folderId != nil && $0.blendMode != "normal"})else{throw invalid("This editable PSD subset cannot preserve isolated folder blending. Export flattened PSD or GDRAW.")}
         let ordered=try DrawingLayeredPsdCodec.validatedSourceLayers(document)
         guard ordered.count+(document.transparentPaper==true ? 0:1)<=24 else{throw invalid("Editable PSD supports 24 layers including opaque canvas paper.")}
         var layers=[DrawingPsdLayer](),budget=0
@@ -145,6 +134,6 @@ enum DrawingLayeredPsdMedia {
             guard budget<=DrawingLayeredPsdCodec.maxPixels else{throw invalid("Layered PSD export exceeds the bounded pixel budget; reduce layer sizes.")}
             layers.append(DrawingPsdLayer(name:l.name,left:left,top:top,raster:pixels,visible:l.visible,locked:l.locked,opacity:Int((l.opacity*255).rounded()),blendMode:l.blendMode,groups:l.folderId != nil ? AdvancedLayerTree.ancestors(l.folderId,folders:folders).reversed().map{$0.name} : (l.group.isEmpty ? []:l.group.components(separatedBy:separator)),mask:mask,clipping:l.clippingMask==true,alphaLock:l.alphaLock==true))
         }
-        return try DrawingLayeredPsdCodec.encode(DrawingLayeredPsd(width:w,height:h,layers:layers,composite:try merged(document)))
+        return try DrawingLayeredPsdCodec.encode(DrawingLayeredPsd(width:w,height:h,layers:layers,composite:try merged(document),tree:try DrawingLayeredPsdCodec.sourceTree(document,ordered,paper:document.transparentPaper==true ? 0:1)))
     }
 }

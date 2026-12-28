@@ -23,7 +23,7 @@ public struct AdvancedExportPlan:Equatable,Sendable{
             guard w==sourceWidth,h==sourceHeight else{throw PlanError.invalid("Editable Grapsee projects preserve the original dimensions.")}
             return ordinary
         case "psd":
-            guard w<=2048,h<=2048 else{throw PlanError.invalid("PSD is limited to 2048 pixels per side. Explicitly select a smaller flattened export, or resize the editable document before export.")}
+            guard DrawingLayeredPsdCodec.validCanvas(w,h) else{throw PlanError.invalid("PSD supports up to 4096 px per side and six megapixels. Choose a smaller flattened size or resize the editable document.")}
             if preserveLayers{
                 guard w==sourceWidth,h==sourceHeight,(1...24).contains(layerCount)else{throw PlanError.invalid("Editable PSD keeps original dimensions and supports 1–24 actual layers.")}
             }

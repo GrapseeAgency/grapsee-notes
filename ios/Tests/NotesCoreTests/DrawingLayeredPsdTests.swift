@@ -11,6 +11,79 @@ final class DrawingLayeredPsdTests:XCTestCase{
             DrawingPsdLayer(name:"Hidden",left:7,top:8,raster:pixel(2,3,[20,130,240,255]),visible:false,locked:true,blendMode:"screen",groups:["Art"])
         ],composite:pixel(64,64,[11,22,33,255]))
     }
+    private func independentGroupBytes(_ name:String="foreign-isolated-groups.psd")throws->Data{
+        let repo=(0..<4).reduce(URL(fileURLWithPath:#filePath)){url,_ in url.deletingLastPathComponent()}
+        return try Data(contentsOf:repo.appendingPathComponent("tools/psd-reference").appendingPathComponent(name))
+    }
+    func testOriginalLandscapeSizeSurvivesActualLayeredExportWithoutResampling()throws{
+        let file=try independentGroupBytes("foreign-landscape.psd");var d=try DrawingLayeredPsdCodec.decode(file);let l=try XCTUnwrap(d.layers.first),r=try XCTUnwrap(l.raster)
+        XCTAssertEqual(d.width,2560);XCTAssertEqual(d.height,1600);XCTAssertEqual(l.left,2470);XCTAssertEqual(l.top,1544);XCTAssertEqual(r.width,19);XCTAssertEqual(r.height,13);XCTAssertEqual(d.tree?.first?.folder?.id,812)
+        let composed=try DrawingPsdCodec.decode(file);let i=4*(1546*d.width+2472);XCTAssertEqual(composed.rgba.subdata(in:i..<(i+4)),Data([81,141,109,255]))
+        d.composite=composed;let out=try DrawingLayeredPsdCodec.encode(d),again=try DrawingLayeredPsdCodec.decode(out);XCTAssertEqual(d.tree,again.tree)
+        XCTAssertEqual(r,again.layers.first?.raster);XCTAssertEqual(try DrawingPsdCodec.decode(out).rgba,composed.rgba)
+        XCTAssertFalse(DrawingLayeredPsdCodec.validCanvas(4096,2048));XCTAssertFalse(DrawingLayeredPsdCodec.validCanvas(4097,1))
+        if let path=ProcessInfo.processInfo.environment["GRAPSEE_PSD_LANDSCAPE_ROUNDTRIP"]{try out.write(to:URL(fileURLWithPath:path))}
+    }
+    func testIndependentZIPAndPredictionPreserveEveryLayerAndMergedPixel()throws{
+        var data=[UInt8]();for y in 0..<64{for x in 0..<64{data.append(UInt8(truncatingIfNeeded:37*x+23*y+171));data.append(UInt8(truncatingIfNeeded:11*x+71*y+3));data.append(UInt8(truncatingIfNeeded:211*x+19*y+93));data.append(255)}}
+        let expected=Data(data);for kind in 2...3{let file=try independentGroupBytes("foreign-zip-\(kind).psd")
+            if kind==3{var bad=file;func u32(_ p:Int)->Int{Int(file[p])<<24 | Int(file[p+1])<<16 | Int(file[p+2])<<8 | Int(file[p+3])};var i=26;for _ in 0..<2{i+=4+u32(i)};i+=4;bad[i+4+u32(i)-1]=1;XCTAssertThrowsError(try DrawingLayeredPsdCodec.decode(bad))}
+            let d=try DrawingLayeredPsdCodec.decode(file);XCTAssertEqual(d.layers.first?.name,"ZIP gradient")
+            XCTAssertEqual(d.layers.first?.raster?.rgba,expected);XCTAssertEqual(try DrawingPsdCodec.decode(file).rgba,expected)
+            XCTAssertThrowsError(try DrawingPsdCodec.decode(file+Data([0])));XCTAssertThrowsError(try DrawingPsdCodec.decode(Data(file.dropLast())))
+        }
+        let z:[UInt8]=[120,156,99,96,100,98,6,0,0,14,0,7]
+        XCTAssertEqual(try DrawingPsdCodec.inflatePlane(z,width:2,rows:2,predicted:false),[0,1,2,3])
+        for n in [0,3,5]{XCTAssertThrowsError(try DrawingPsdCodec.inflatePlane(z,width:1,rows:n,predicted:false))}
+        XCTAssertThrowsError(try DrawingPsdCodec.inflatePlane(z+z,width:2,rows:2,predicted:false))
+    }
+    func testExternalPhotoshopGroupsKeepIsolatedPaintIdentityAndEditableHierarchy()throws{
+        let bytes=try independentGroupBytes();var d=try DrawingLayeredPsdCodec.decode(bytes);let t=try XCTUnwrap(d.tree)
+        XCTAssertEqual(d.layers.map{$0.name},["Paper","Ink under","Highlight","Ink over","Top"])
+        let a=try XCTUnwrap(t[1].folder),b=try XCTUnwrap(t[1].children[1].folder)
+        XCTAssertEqual(a,DrawingPsdGroup(id:310,name:"Ink",visible:true,locked:true,opacity:173,blendMode:"multiply",expanded:false))
+        XCTAssertEqual(b,DrawingPsdGroup(id:311,name:"Line",visible:false,locked:false,opacity:140,blendMode:"screen"))
+        XCTAssertEqual(t.compactMap{$0.folder?.id},[310,312,313]);XCTAssertTrue(t[2].children.isEmpty)
+        XCTAssertEqual(t[1].children[0].layer,1);XCTAssertEqual(t[1].children[1].children[0].layer,2);XCTAssertEqual(t[1].children[2].layer,3)
+        XCTAssertEqual(d.layers[1].left,4);XCTAssertEqual(d.layers[1].top,6);XCTAssertEqual(d.layers[1].raster?.rgba.prefix(4),Data([230,93,75,255]));XCTAssertEqual(d.layers[1].mask?.values.first,241)
+        let plan=try DrawingLayeredPsdCodec.importFolders(d),f=plan.folders
+        XCTAssertEqual(plan.parents,[nil,f[0].id,f[1].id,f[0].id,f[3].id]);XCTAssertEqual(f.map{$0.order},[1,2,4,4]);XCTAssertTrue(f[0].locked);XCTAssertFalse(f[1].visible)
+        XCTAssertEqual(f[1].parentId,f[0].id);XCTAssertEqual(f[1].blendMode,"screen");XCTAssertEqual(f[0].opacity,173.0/255.0,accuracy:1e-10)
+        let layers=d.layers.enumerated().map{(i,row) in var l=DrawingLayer(name:row.name);l.folderId=plan.parents[i];return l},frame=DrawingFrame(layers:layers,layerFolders:f)
+        var source=DrawingDocument(width:64,height:64);source.frames=[frame];source.activeFrameId=frame.id;source.activeLayerId=layers[0].id
+        XCTAssertTrue(AdvancedLayerTree.locked(layers[1],frame:frame));XCTAssertFalse(AdvancedLayerTree.visible(layers[2],frame:frame))
+        XCTAssertEqual(try DrawingLayeredPsdCodec.sourceTree(source,DrawingLayeredPsdCodec.validatedSourceLayers(source),paper:0),t)
+        XCTAssertEqual(f[0].collapsed,true);XCTAssertNil(f[1].collapsed)
+        let reopened=try JSONDecoder().decode(DrawingDocument.self,from:JSONEncoder().encode(source));XCTAssertEqual(reopened,source)
+        var editor=DrawingEngine(document:reopened);XCTAssertTrue(editor.setLayerFolderExpanded(f[0].id,expanded:true))
+        XCTAssertNil(editor.document.activeFrame.layerFolders?[0].collapsed);XCTAssertTrue(editor.undo());XCTAssertEqual(editor.document,reopened)
+        d.composite=try DrawingPsdCodec.decode(bytes);let encoded=try DrawingLayeredPsdCodec.encode(d);XCTAssertEqual(try DrawingLayeredPsdCodec.decode(encoded).tree,t)
+        if let dest=ProcessInfo.processInfo.environment["GRAPSEE_PSD_GROUP_ROUNDTRIP"]{try encoded.write(to:URL(fileURLWithPath:dest))}
+    }
+    func testPositionedMaskKeepsAuthoredBoundsButNeverConcealsEditOrResize()throws{
+        let e=DrawingPsdMaskExtent(canvasWidth:8,canvasHeight:8,left:2,top:3,width:3,height:2,outside:0)
+        func bounds(_ m:DrawingPsdMask)->[Int]{[m.left,m.top,m.width,m.height,m.outside]}
+        func expand(_ m:DrawingPsdMask)->[UInt8]{let p=Array(m.values);return (0..<64).map{i in
+            let x=i%8-m.left,y=i/8-m.top;return x>=0 && y>=0 && x<m.width && y<m.height ? p[y*m.width+x]:UInt8(m.outside)}}
+        var a=[UInt8](repeating:0,count:64);a[3*8+3]=214
+        let same=try DrawingLayeredPsdCodec.positionedMask(8,8,a,e);XCTAssertEqual(bounds(same),[2,3,3,2,0]);XCTAssertEqual(expand(same),a)
+        var layer=DrawingLayer(name:"Mask");layer.psdMaskExtent=e
+        XCTAssertEqual(try JSONDecoder().decode(DrawingLayer.self,from:JSONEncoder().encode(layer)),layer)
+        var edited=a;edited[6*8+7]=88;let changed=try DrawingLayeredPsdCodec.positionedMask(8,8,edited,e)
+        XCTAssertEqual(bounds(changed),[3,3,5,4,0]);XCTAssertEqual(expand(changed),edited)
+        let resized=DrawingPsdMaskExtent(canvasWidth:9,canvasHeight:8,left:2,top:3,width:3,height:2,outside:0)
+        XCTAssertEqual(bounds(try DrawingLayeredPsdCodec.positionedMask(8,8,a,resized)),[3,3,1,1,0])
+        var inverse=[UInt8](repeating:255,count:64);inverse[1]=40
+        let compact=try DrawingLayeredPsdCodec.positionedMask(8,8,inverse,nil);XCTAssertEqual(bounds(compact),[1,0,1,1,255]);XCTAssertEqual(expand(compact),inverse)
+        for v in [UInt8(0),255]{let uniform=[UInt8](repeating:v,count:64);XCTAssertEqual(expand(try DrawingLayeredPsdCodec.positionedMask(8,8,uniform,nil)),uniform)}
+        XCTAssertFalse(DrawingPsdMaskExtent(canvasWidth:8,canvasHeight:8,left:Int.max,top:0,width:1,height:1,outside:255).valid)
+    }
+    func testTrueGroupsRejectCrossBoundaryClipsDuplicateIdsAndUnrepresentablePassThrough()throws{
+        let bytes=try independentGroupBytes();var d=try DrawingLayeredPsdCodec.decode(bytes);d.composite=try DrawingPsdCodec.decode(bytes)
+        var bad=d;bad.tree![2].folder=DrawingPsdGroup(id:310,name:"Ink");XCTAssertThrowsError(try DrawingLayeredPsdCodec.encode(bad))
+        bad=d;bad.layers[1].clipping=true;XCTAssertThrowsError(try DrawingLayeredPsdCodec.encode(bad))
+        bad=d;bad.tree![1].folder?.blendMode="pass";XCTAssertThrowsError(try DrawingLayeredPsdCodec.importFolders(bad))
+    }
     func testIndependentLayersGroupsMasksOpacityAndUnicodeRoundTrip()throws{
         let doc=create(),encoded=try DrawingLayeredPsdCodec.encode(doc)
         var decoded=try DrawingLayeredPsdCodec.decode(encoded)

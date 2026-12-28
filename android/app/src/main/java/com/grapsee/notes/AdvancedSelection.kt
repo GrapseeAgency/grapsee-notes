@@ -7,7 +7,7 @@ data class AdvancedSelectionSettings(val mode:String="rectangle",val combine:Str
 object AdvancedSelection{
     private fun alpha(p:Int)=p ushr 24
     private fun pixel(a:Int)=if(a<=0)0 else (a.coerceAtMost(255) shl 24) or 0xffffff
-    private fun bounds(w:Int,h:Int)=w in 1..2048&&h in 1..2048
+    private fun bounds(w:Int,h:Int)=DrawingEditRaster.fits(w,h)
     private fun result(p:IntArray,w:Int,h:Int)=DrawingRasterSelection(w,h,p).takeIf{it.isValid()}
     private fun similar(a:Int,b:Int,t:Int):Boolean=(0..3).all{shift->abs((a ushr (8*shift) and 255)-(b ushr (8*shift) and 255))<=t}
     fun shape(width:Int,height:Int,mode:String,points:List<DrawingPoint>):DrawingRasterSelection?{

@@ -7,7 +7,8 @@ final class AdvancedExportPlanTests:XCTestCase{
     }
     func testOriginalLargePngAndProjectAndPsdPreflight()throws{
         for f in ["png","gdraw"]{let plan=try make(f,2560,1600);XCTAssertEqual(plan.encodedWidth,2560);XCTAssertEqual(plan.encodedHeight,1600)}
-        XCTAssertThrowsError(try make("psd",2560,1600))
+        XCTAssertEqual(try make("psd",2560,1600).encodedWidth,2560)
+        XCTAssertThrowsError(try make("psd",4096,2048,preserve:false))
         XCTAssertThrowsError(try make("psd",2048,1280))
         XCTAssertEqual(try make("psd",2048,1280,preserve:false).width,2048)
         XCTAssertThrowsError(try make("gdraw",2048,1280))

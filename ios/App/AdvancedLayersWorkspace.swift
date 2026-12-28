@@ -22,7 +22,6 @@ struct AdvancedLayersWorkspace:View{
     let onMore:()->Void
 
     @State private var tab:LayerPanelTab = .layers
-    @State private var collapsed:Set<String>=[]
     @State private var selectedFolder:String?
     @State private var modal:LayerWorkspaceModal?
     @State private var nameInput=""
@@ -64,7 +63,7 @@ struct AdvancedLayersWorkspace:View{
             }
         }
         .onChange(of:modal){_ in layerNameFocused=false}
-        .onChange(of:frame.id){_ in selectedFolder=nil;collapsed=[]}
+        .onChange(of:frame.id){_ in selectedFolder=nil}
         .onChange(of:engine.document.activeLayerId){_ in
             if selectedFolder != nil && !folders.contains(where:{$0.id==selectedFolder}){selectedFolder=nil}
         }
@@ -143,7 +142,7 @@ struct AdvancedLayersWorkspace:View{
         if let folderId=node.folderId,let item=folders.first(where:{$0.id==folderId}){
             return AnyView(VStack(spacing:3){
                 folderRow(item,count:countLayers(node),depth:depth)
-                if !collapsed.contains(item.id) {
+                if item.collapsed != true {
                     ForEach(Array(node.children.reversed()),id:\.id){child in treeNode(child,depth:depth+1)}
                 }
             })
@@ -164,9 +163,9 @@ struct AdvancedLayersWorkspace:View{
                 Image(systemName:item.visible ? "eye":"eye.slash").foregroundStyle(AdvancedTheme.glyph).frame(width:26,height:34)
             }.accessibilityIdentifier("advanced-folder-visibility-"+item.id)
             Button{
-                if !collapsed.insert(item.id).inserted{collapsed.remove(item.id)}
+                apply(engine.setLayerFolderExpanded(item.id,expanded:item.collapsed==true),"Group display could not be changed")
             }label:{
-                Image(systemName:collapsed.contains(item.id) ? "chevron.right":"chevron.down").frame(width:20,height:34)
+                Image(systemName:item.collapsed==true ? "chevron.right":"chevron.down").frame(width:20,height:34)
             }.accessibilityIdentifier("advanced-folder-expand-"+item.id)
             Button{selectedFolder=item.id}label:{
                 HStack(spacing:5){

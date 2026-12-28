@@ -1,4 +1,5 @@
 import Foundation
+import CZlib
 
 /// Straight-alpha interleaved 8-bit RGBA, not a UIKit image or a fake raster.
 struct DrawingRgbaRaster: Equatable, Sendable {
@@ -16,7 +17,7 @@ enum DrawingRasterFormatError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .malformed: return "The PSD composite image is incomplete or invalid."
-        case .unsupported: return "Only flattened Photoshop PSD version 1, 8-bit RGB/RGBA Raw or PackBits/RLE is supported."
+        case .unsupported: return "Only flattened Photoshop PSD version 1, 8-bit RGB/RGBA with Raw, PackBits or ZIP compression is supported."
         case .tooLarge: return "The PSD dimensions or file size exceed the drawing limit."
         }
     }
@@ -25,7 +26,7 @@ enum DrawingRasterFormatError: LocalizedError {
 /// Genuine Photoshop PSD version 1 flattened composite import/export.
 /// Layer/mask sections are skipped after validating their bounds; this is
 /// explicitly not a layered Photoshop import or a claim to support CMYK,
-/// 16/32-bit pixels or ZIP-compressed PSD variants.
+/// 16/32-bit pixels. ZIP RGB8 composites are limited to six megapixels.
 enum DrawingPsdCodec {
     private struct Reader {
         let bytes: [UInt8]
@@ -48,6 +49,19 @@ enum DrawingPsdCodec {
             pos+=n
         }
     }
+    /// One complete, bounded RGB8 zlib member. Prediction restarts at each
+    /// scanline, not merely at each channel. Data must consume exactly the member.
+    static func inflatePlane(_ input:[UInt8],width:Int,rows:Int,predicted:Bool)throws->[UInt8]{
+        guard width>=0,rows>=0,width<=4096,rows<=16384,input.count>0,input.count<=80*1024*1024 else {throw DrawingRasterFormatError.malformed}
+        let n=width*rows;guard n<=24*1024*1024 else{throw DrawingRasterFormatError.tooLarge}
+        var out=[UInt8](repeating:0,count:max(1,n))
+        let ok=input.withUnsafeBufferPointer{src in out.withUnsafeMutableBufferPointer{dest in
+            grapsee_psd_inflate_exact(src.baseAddress,UInt32(src.count),dest.baseAddress,UInt32(n))}}
+        guard ok != 0 else{throw DrawingRasterFormatError.malformed}
+        if n==0{return []}
+        if predicted && width>1{for y in 0..<rows{for x in 1..<width{let i=y*width+x;out[i] = out[i] &+ out[i-1]}}}
+        return out
+    }
     static func decode(_ data: Data) throws -> DrawingRgbaRaster {
         guard data.count>=26,data.count<=80*1024*1024 else{throw DrawingRasterFormatError.tooLarge}
         var r=Reader(bytes:Array(data))
@@ -59,13 +73,17 @@ enum DrawingPsdCodec {
         guard (1...4096).contains(w),(1...4096).contains(h),w*h<=16*1024*1024 else{throw DrawingRasterFormatError.tooLarge}
         for _ in 0..<3 {let size=try r.u32();try r.skip(size)}
         let compression=try r.u16()
-        guard compression==0||compression==1 else{throw DrawingRasterFormatError.unsupported}
+        guard (0...3).contains(compression) else{throw DrawingRasterFormatError.unsupported}
         let pixels=w*h
+        guard compression<2 || pixels<=6*1024*1024 else{throw DrawingRasterFormatError.tooLarge}
         var rgba=[UInt8](repeating:0,count:pixels*4)
         for i in 0..<pixels {rgba[i*4+3]=255}
         if compression==0{
             guard r.remaining==pixels*channels else{throw DrawingRasterFormatError.malformed}
             for channel in 0..<channels {for i in 0..<pixels {rgba[i*4+channel]=UInt8(try r.byte())}}
+        }else if compression>=2{
+            let planar=try inflatePlane(Array(r.take(r.remaining)),width:w,rows:h*channels,predicted:compression==3)
+            for c in 0..<channels{for i in 0..<pixels{rgba[i*4+c]=planar[c*pixels+i]}}
         }else{
             var counts=[Int]();counts.reserveCapacity(channels*h)
             for _ in 0..<(channels*h){counts.append(try r.u16())}

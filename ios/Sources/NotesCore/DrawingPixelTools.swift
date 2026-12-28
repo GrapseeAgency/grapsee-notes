@@ -9,10 +9,36 @@ public struct DrawingRasterSelection:Equatable,Sendable{
     public let width:Int;public let height:Int;public let pixels:[UInt32]
     public init(width:Int,height:Int,pixels:[UInt32]){self.width=width;self.height=height;self.pixels=pixels}
     public var isBinary:Bool{pixels.allSatisfy{$0==0||$0==0xffffffff}}
-    public var isValid:Bool{(1...2048).contains(width)&&(1...2048).contains(height)&&pixels.count==width*height&&pixels.contains{$0 != 0}&&pixels.allSatisfy{$0==0||($0>>24 != 0 && ($0&0xffffff)==0xffffff)}}
+    public var isValid:Bool{DrawingEditRaster.fits(width,height)&&pixels.count==width*height&&pixels.contains{$0 != 0}&&pixels.allSatisfy{$0==0||($0>>24 != 0 && ($0&0xffffff)==0xffffff)}}
 }
 public struct DrawingPixelLift:Sendable{
     public let left:Int;public let top:Int;public let width:Int;public let height:Int;public let image:[UInt32];public let cut:[UInt32]
+}
+/// Same bounded editing budget on Android and iOS. Never scale a live edit to preview dimensions.
+public enum DrawingEditRaster {
+    public static let maximumPixels=4_194_304,maximumSide=4096
+    public static func fits(_ w:Int,_ h:Int)->Bool{(1...maximumSide).contains(w)&&(1...maximumSide).contains(h)&&w*h<=maximumPixels}
+    public static func dimensions(_ encoded:String)->(width:Int,height:Int)?{
+        guard encoded.hasPrefix("iVBORw0KGgo"),DrawingObject.validImage(encoded),let data=Data(base64Encoded:String(encoded.prefix(32))),data.count>=24 else{return nil}
+        func read(_ i:Int)->Int{(0..<4).reduce(0){($0<<8)|Int(data[i+$1])}}
+        return (read(16),read(20))
+    }
+    public static func composeMask(selection:DrawingRasterSelection,mode:String,prior:[UInt32]?=nil,priorWidth:Int?=nil,priorHeight:Int?=nil,polygon:[DrawingPoint]=[],invert:Bool=false)->[UInt32]?{
+        let w=selection.width,h=selection.height,pw=priorWidth ?? w,ph=priorHeight ?? h
+        guard selection.isValid,["replace","add","subtract","intersect"].contains(mode),prior==nil || (fits(pw,ph)&&prior?.count==pw*ph) else{return nil}
+        let clip=polygon.isEmpty ? nil:(AdvancedSelection.shape(width:w,height:h,mode:"polygon",points:polygon)?.pixels ?? [UInt32](repeating:0,count:w*h))
+        let hasPrior=prior != nil || clip != nil
+        var out=[UInt32](repeating:0,count:w*h)
+        for i in out.indices{
+            let x=i%w,y=i/w,a=(prior?[((2*y+1)*ph/(2*h))*pw+(2*x+1)*pw/(2*w)] ?? 0xffffffff)>>24
+            let old=hasPrior ? (a*((clip?[i] ?? 0xffffffff)>>24)+127)/255:(mode=="subtract" ? 255:0)
+            let incoming=selection.pixels[i]>>24,b=invert ? 255-incoming:incoming
+            let v:UInt32
+            switch mode{case "replace":v=b;case "add":v=max(old,b);case "subtract":v=(old*(255-b)+127)/255;default:v=hasPrior ? (old*b+127)/255:b}
+            out[i]=v==0 ? 0:(v<<24)|0xffffff
+        }
+        return out
+    }
 }
 public enum DrawingPixelTools {
     private static func channel(_ p:UInt32,_ shift:UInt32)->Int{Int((p>>shift)&255)}
@@ -21,7 +47,7 @@ public enum DrawingPixelTools {
         abs(channel(a,8)-channel(b,8))<=tolerance && abs(channel(a,0)-channel(b,0))<=tolerance
     }
     public static func floodRegion(pixels:[UInt32],width:Int,height:Int,seedX:Int,seedY:Int,color:UInt32,tolerance:Int=18)->DrawingPixelRegion?{
-        guard (1...2048).contains(width),(1...2048).contains(height),pixels.count==width*height,
+        guard DrawingEditRaster.fits(width,height),pixels.count==width*height,
           (0..<width).contains(seedX),(0..<height).contains(seedY),(0...64).contains(tolerance)else{return nil}
         let target=pixels[seedY*width+seedX]
         var seen=[UInt8](repeating:0,count:pixels.count),queue=[Int](repeating:0,count:pixels.count)
@@ -50,7 +76,7 @@ public enum DrawingPixelTools {
         return DrawingRasterSelection(width:width,height:height,pixels:out)
     }
     public static func liftRegion(source:[UInt32],width:Int,height:Int,selection:DrawingRasterSelection,visible:[UInt32]?=nil)->DrawingPixelLift?{
-        guard (1...2048).contains(width),(1...2048).contains(height),source.count==width*height,selection.isValid,
+        guard DrawingEditRaster.fits(width,height),source.count==width*height,selection.isValid,
           visible==nil || visible?.count==source.count else{return nil}
         func coverage(_ x:Int,_ y:Int)->UInt32{
             let sx=min(selection.width-1,(2*x+1)*selection.width/(2*width))

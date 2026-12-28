@@ -7,19 +7,47 @@ import kotlin.math.*
 data class DrawingPixelRegion(val left:Int,val top:Int,val width:Int,val height:Int,val pixels:IntArray)
 data class DrawingRasterSelection(val width:Int,val height:Int,val pixels:IntArray) {
     val isBinary get()=pixels.all{it==0||it==-1}
-    fun isValid()=width in 1..2048&&height in 1..2048&&pixels.size==width*height&&pixels.any{it ushr 24 !=0}&&pixels.all{it==0||(it ushr 24!=0&&(it and 0xffffff)==0xffffff)}
+    fun isValid()=DrawingEditRaster.fits(width,height)&&pixels.size==width*height&&pixels.any{it ushr 24 !=0}&&pixels.all{it==0||(it ushr 24!=0&&(it and 0xffffff)==0xffffff)}
 }
 data class DrawingPixelLift(val left:Int,val top:Int,val width:Int,val height:Int,val image:IntArray,val cut:IntArray)
+/** Live editing budget is identical on both platforms; no preview downsampling on commit. */
+object DrawingEditRaster {
+    const val maximumPixels=4_194_304
+    const val maximumSide=4096
+    fun fits(w:Int,h:Int)=w in 1..maximumSide && h in 1..maximumSide && w.toLong()*h<=maximumPixels
+    fun dimensions(pngBase64:String):Pair<Int,Int>?{
+        if(!pngBase64.startsWith("iVBORw0KGgo")||!DrawingObject.validImage(pngBase64))return null
+        val data=java.util.Base64.getDecoder().decode(pngBase64.take(32))
+        fun read(i:Int)=(0..3).fold(0){v,k->(v shl 8) or (data[i+k].toInt() and 255)}
+        return read(16) to read(20)
+    }
+    /** Existing persisted lower-resolution masks keep normalized pixel-center mapping. New selections are exact. */
+    fun composeMask(selection:DrawingRasterSelection,mode:String,prior:IntArray?=null,priorWidth:Int=selection.width,priorHeight:Int=selection.height,polygon:List<DrawingPoint> = emptyList(),invert:Boolean=false):IntArray?{
+        if(!selection.isValid()||mode !in setOf("replace","add","subtract","intersect")||
+            (prior!=null&&(!fits(priorWidth,priorHeight)||prior.size!=priorWidth*priorHeight)))return null
+        val w=selection.width;val h=selection.height
+        val clip=if(polygon.isEmpty())null else AdvancedSelection.shape(w,h,"polygon",polygon)?.pixels?:IntArray(w*h)
+        val hasPrior=prior!=null||clip!=null
+        return IntArray(w*h){i->
+            val x=i%w;val y=i/w
+            val a=prior?.get(((2*y+1)*priorHeight/(2*h))*priorWidth+(2*x+1)*priorWidth/(2*w))?.ushr(24)?:255
+            val old=if(hasPrior)(a*(clip?.get(i)?.ushr(24)?:255)+127)/255 else if(mode=="subtract")255 else 0
+            val b=(selection.pixels[i] ushr 24).let{if(invert)255-it else it}
+            val v=when(mode){"replace"->b;"add"->max(old,b);"subtract"->(old*(255-b)+127)/255;else->if(!hasPrior)b else (old*b+127)/255}
+            if(v==0)0 else (v shl 24) or 0xffffff
+        }
+    }
+}
 object DrawingPixelTools {
     private fun channel(p:Int,shift:Int)=(p ushr shift) and 255
     private fun same(a:Int,b:Int,tolerance:Int)=
         abs(channel(a,24)-channel(b,24))<=tolerance&&abs(channel(a,16)-channel(b,16))<=tolerance&&
         abs(channel(a,8)-channel(b,8))<=tolerance&&abs(channel(a,0)-channel(b,0))<=tolerance
 
-    /** Four-connected bucket region, bounded to 2048px paper. No diagonal
+    /** Four-connected bucket region, bounded to 4,194,304 full-resolution paper pixels. No diagonal
      * leakage through closed ink, no guess based on a stroke's bounding box. */
     fun floodRegion(pixels:IntArray,width:Int,height:Int,seedX:Int,seedY:Int,color:Int,tolerance:Int=18):DrawingPixelRegion?{
-        if(width !in 1..2048 || height !in 1..2048 || pixels.size!=width*height ||
+        if(!DrawingEditRaster.fits(width,height) || pixels.size!=width*height ||
             seedX !in 0 until width || seedY !in 0 until height || tolerance !in 0..64)return null
         val target=pixels[seedY*width+seedX]
         val seen=ByteArray(pixels.size)
@@ -58,7 +86,7 @@ object DrawingPixelTools {
      * Source pixels remain unchanged. Native destination-out mask and
      * independently editable PNG share the exact bounding crop. */
     fun liftRegion(source:IntArray,width:Int,height:Int,selection:DrawingRasterSelection,visible:IntArray?=null):DrawingPixelLift?{
-        if(width !in 1..2048||height !in 1..2048||source.size!=width*height||!selection.isValid()||
+        if(!DrawingEditRaster.fits(width,height)||source.size!=width*height||!selection.isValid()||
             (visible!=null&&visible.size!=source.size))return null
         fun coverage(x:Int,y:Int):Int {
             val sx=((2*x+1)*selection.width/(2*width)).coerceAtMost(selection.width-1)

@@ -86,4 +86,35 @@ final class AdvancedPhysicsMotionUITests:XCTestCase{
         XCTAssertEqual(restored,before,"One actual Undo restores the same evaluated frame")
         tap(app,"advanced-header-back");orient(app,"drawing-canvas",landscape:false);count(app,1);XCTAssertEqual(try pixels(app),marked)
     }
+    func testTouchTimelineMovesActualKeyAndClipboardRoundTripIsAtomic()throws{
+        let app=XCUIApplication(),marked=try start(app);advanced(app,"animation","animation")
+        tap(app,"advanced-animation-add-scene");tap(app,"advanced-animation-scene-confirm")
+        tap(app,"advanced-animation-first");tap(app,"advanced-animation-key-add")
+        tap(app,"advanced-animation-last");tap(app,"advanced-animation-key-add")
+        let lane=app.descendants(matching:.any).matching(NSPredicate(format:"identifier BEGINSWITH %@","advanced-animation-strip-")).firstMatch
+        XCTAssertTrue(lane.waitForExistence(timeout:15));reveal(app,lane);XCTAssertTrue(lane.isHittable)
+        func times()->[Int]{guard let v=lane.value as? String,let value=v.components(separatedBy:"; times ").last else{return []};return value.components(separatedBy:", ").compactMap{Int($0)}}
+        func point(_ f:CGFloat)->XCUICoordinate{lane.coordinate(withNormalizedOffset:.init(dx:f,dy:0.5))}
+        XCTAssertEqual(times(),[0,5000])
+        point(0.015).press(forDuration:0.12,thenDragTo:point(0.41))
+        let moved=times();XCTAssertEqual(moved.count,2);let first=try XCTUnwrap(moved.first)
+        XCTAssertGreaterThan(first,1200);XCTAssertLessThan(first,2800);XCTAssertEqual(moved.last,5000)
+        tap(app,"advanced-animation-key-editor");tap(app,"advanced-animation-key-copy")
+        let count=el(app,"advanced-animation-clipboard-count")
+        XCTAssertEqual(count.label,"1 selected · 1 copied")
+        tap(app,"advanced-animation-key-paste")
+        let error=el(app,"advanced-animation-feedback");XCTAssertTrue(error.waitForExistence(timeout:4));XCTAssertTrue(error.label.contains("already exists"))
+        tap(app,"advanced-animation-key-cut");XCTAssertEqual(count.label,"0 selected · 1 copied")
+        tap(app,"advanced-animation-key-paste");XCTAssertEqual(count.label,"1 selected · 1 copied")
+        tap(app,"advanced-animation-overlay-close");XCTAssertEqual(times(),moved)
+        tap(app,"advanced-animation-key-multi");point(0.985).tap()
+        tap(app,"advanced-animation-key-editor");tap(app,"advanced-animation-select-range")
+        XCTAssertEqual(count.label,"2 selected · 1 copied")
+        tap(app,"advanced-animation-key-remove-selection");tap(app,"advanced-animation-overlay-close")
+        XCTAssertTrue(app.staticTexts["0 tracks"].waitForExistence(timeout:10))
+        tap(app,"advanced-modern-undo")
+        XCTAssertTrue(lane.waitForExistence(timeout:12));XCTAssertEqual(times(),moved,"Deleting both keys is one undo transaction")
+        tap(app,"advanced-header-back");orient(app,"drawing-canvas",landscape:false);self.count(app,1);XCTAssertEqual(try pixels(app),marked)
+    }
+
 }

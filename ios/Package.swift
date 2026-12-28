@@ -6,7 +6,8 @@ let package = Package(
     platforms: [.iOS(.v16)],
     products: [.library(name: "NotesCore", targets: ["NotesCore"])],
     targets: [
-        .target(name: "NotesCore", resources: [.process("Resources")]),
+        .systemLibrary(name: "CZlib", pkgConfig: "zlib"),
+        .target(name: "NotesCore", dependencies: ["CZlib"], resources: [.process("Resources")]),
         .testTarget(name: "NotesCoreTests", dependencies: ["NotesCore"])
     ]
 )

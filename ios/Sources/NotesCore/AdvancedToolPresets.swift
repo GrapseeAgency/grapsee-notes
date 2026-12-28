@@ -134,3 +134,89 @@ public enum AdvancedToolPresetCodec{
     public static func export(state:AdvancedToolPresetState)throws->Data{try export(state)}
     public static func importPack(bytes:Data)throws->AdvancedToolPresetState{try importPack(bytes)}
 }
+
+/// Device-local portable saved definitions, never a drawing's artwork, draft or active tool.
+public struct AdvancedStudioPresetLibrary:Codable,Equatable,Sendable{
+    public static let maxBytes=2*1024*1024
+    private static let format="grapsee.gstudio-library"
+    public static let empty=Self(brushes:AdvancedBrushState(),tools:AdvancedToolPresetState())
+    public let brushes:AdvancedBrushState
+    public let tools:AdvancedToolPresetState
+    public init(brushes:AdvancedBrushState,tools:AdvancedToolPresetState){
+        self.brushes=brushes
+        var canonical=tools
+        // Both platforms omit the legacy default even-odd winding on the wire, preserving
+        // the same geometry rather than manufacturing a separate conflicting preset record.
+        canonical.vectorPresets=tools.vectorPresets.map{record in var r=record;if r.style.fillRule=="evenodd"{r.style.fillRule=nil};return r}
+        self.tools=canonical
+    }
+    public static func capture(brushes:AdvancedBrushState,tools:AdvancedToolPresetState)->Self{
+        var b=brushes,t=tools;b.selectedId=empty.brushes.selectedId;b.draftSettings=nil;b.recent=[];t.activeLayoutId=nil;t.activeToolSetId=nil
+        return Self(brushes:b,tools:t)
+    }
+    public var isValid:Bool{
+        guard brushes.selectedId==Self.empty.brushes.selectedId,brushes.draftSettings==nil,brushes.recent.isEmpty,tools.activeLayoutId==nil,tools.activeToolSetId==nil,brushes.isValid,tools.isValid else{return false}
+        let ids=brushes.allProfiles.map(\.id)+tools.vectorPresets.map(\.id)+tools.effectPresets.map(\.id)+tools.toolSets.map(\.id)+tools.layoutPresets.map(\.id)
+        let unique=Set(ids)
+        return unique.count==ids.count && (tools.tags?.keys.allSatisfy{unique.contains($0)} ?? true) && (tools.shortcuts?.values.allSatisfy{unique.contains($0)} ?? true)
+    }
+    private struct Envelope:Codable{let format:String;let schemaVersion:Int;let brushes:AdvancedBrushState;let tools:AdvancedToolPresetState}
+    public func encoded()throws->Data{
+        guard isValid else{throw DrawingGeometryError.invalid("Invalid saved preset library or missing referenced brush.")}
+        _=try AdvancedToolPresetCodec.export(tools)
+        let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+        let data=try encoder.encode(Envelope(format:Self.format,schemaVersion:1,brushes:brushes,tools:tools))
+        guard data.count<=Self.maxBytes else{throw DrawingGeometryError.invalid("Preset library exceeds 2 MiB; save fewer definitions.")};return data
+    }
+    public static func decode(_ bytes:Data)throws->Self{
+        guard (1...maxBytes).contains(bytes.count)else{throw DrawingGeometryError.invalid("Library exceeds 2 MiB or is empty.")}
+        var validator=try PortablePresetJson(bytes);try validator.check()
+        guard let root=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],Set(root.keys)==Set(["format","schemaVersion","brushes","tools"])else{throw DrawingGeometryError.invalid("Unsupported preset library.")}
+        let raw=try JSONDecoder().decode(Envelope.self,from:bytes)
+        guard raw.format==format,raw.schemaVersion==1 else{throw DrawingGeometryError.invalid("Unsupported preset library.")}
+        let library=Self(brushes:raw.brushes,tools:raw.tools)
+        let canonical=try JSONSerialization.jsonObject(with:library.encoded())
+        try exactFields(root,canonical)
+        return library
+    }
+    private static let optionalFields:Set<String>=["draftSettings","stabilization","tipSource","textureSource","activeLayoutId","activeToolSetId","shortcuts","tags","favorites","incoming","outgoing","fillColor","strokeColor","fillRule"]
+    private static func exactFields(_ actual:Any,_ canonical:Any)throws{
+        if let a=actual as? [String:Any],let c=canonical as? [String:Any]{
+            for (key,value) in c{if let other=a[key]{try exactFields(other,value)}else{guard optionalFields.contains(key),value is NSNull else{throw DrawingGeometryError.invalid("Missing library field \(key)")}}}
+            for (key,value) in a where c[key]==nil{guard optionalFields.contains(key),(value is NSNull || (key=="fillRule" && (value as? String)=="evenodd")) else{throw DrawingGeometryError.invalid("Unknown library field \(key)")}}
+        }else if let a=actual as? [Any],let c=canonical as? [Any]{guard a.count==c.count else{throw DrawingGeometryError.invalid("Invalid library array.")};for (x,y) in zip(a,c){try exactFields(x,y)}}
+    }
+    public func merging(_ other:Self)throws->Self{
+        guard isValid,other.isValid else{throw DrawingGeometryError.invalid("Invalid preset library.")}
+        func records<T:Equatable>(_ a:[T],_ b:[T],_ id:(T)->String)throws->[T]{
+            var list=a,index=Dictionary(uniqueKeysWithValues:a.map{(id($0),$0)})
+            for item in b{let key=id(item);if let prior=index[key]{guard prior==item else{throw DrawingGeometryError.invalid("Saved record \(key) differs; resolve the conflict or explicitly replace the device library.")}}else{index[key]=item;list.append(item)}}
+            return list
+        }
+        func union(_ a:[String],_ b:[String],fold:Bool=false)->[String]{var seen=Set<String>();return (a+b).filter{seen.insert(fold ? $0.lowercased():$0).inserted}}
+        var b=brushes;b.custom=try records(b.custom,other.brushes.custom,{$0.id});b.imported=try records(b.imported,other.brushes.imported,{$0.id});b.collections=try records(b.collections,other.brushes.collections,{$0.id});b.favorites=union(b.favorites,other.brushes.favorites)
+        var t=tools;t.vectorPresets=try records(t.vectorPresets,other.tools.vectorPresets,{$0.id});t.effectPresets=try records(t.effectPresets,other.tools.effectPresets,{$0.id});t.toolSets=try records(t.toolSets,other.tools.toolSets,{$0.id});t.layoutPresets=try records(t.layoutPresets,other.tools.layoutPresets,{$0.id})
+        var shortcuts=t.shortcuts ?? [:];for (key,id) in other.tools.shortcuts ?? [:]{guard shortcuts[key]==nil||shortcuts[key]==id else{throw DrawingGeometryError.invalid("Shortcut \(key) already refers to another preset.")};shortcuts[key]=id};t.shortcuts=shortcuts.isEmpty ? nil:shortcuts
+        var tags=t.tags ?? [:];for (key,labels) in other.tools.tags ?? [:]{tags[key]=union(tags[key] ?? [],labels,fold:true)};t.tags=tags.isEmpty ? nil:tags
+        let stars=union(t.favorites ?? [],other.tools.favorites ?? []);t.favorites=stars.isEmpty ? nil:stars
+        let result=Self(brushes:b,tools:t);_=try result.encoded();return result
+    }
+}
+
+/// An immutable validated result that can be prepared off-main. Only the exact source document may consume it.
+public struct AdvancedStudioPresetInstall:Sendable{
+    let source:DrawingDocument
+    let candidate:DrawingDocument
+    private init(source:DrawingDocument,candidate:DrawingDocument){self.source=source;self.candidate=candidate}
+    public static func prepare(document:DrawingDocument,library:AdvancedStudioPresetLibrary)throws->Self{
+        guard document.isValid else{throw DrawingGeometryError.invalid("The current drawing is invalid.")}
+        let oldBrush=document.advancedBrushState ?? AdvancedBrushState(),oldTool=document.advancedToolPresetState ?? AdvancedToolPresetState()
+        let merged=try AdvancedStudioPresetLibrary.capture(brushes:oldBrush,tools:oldTool).merging(library)
+        var brush=merged.brushes,tool=merged.tools,candidate=document
+        brush.selectedId=oldBrush.selectedId;brush.draftSettings=oldBrush.draftSettings;brush.recent=oldBrush.recent
+        tool.activeLayoutId=oldTool.activeLayoutId;tool.activeToolSetId=oldTool.activeToolSetId
+        candidate.advancedBrushState=brush;candidate.advancedToolPresetState=tool
+        guard candidate.isValid else{throw DrawingGeometryError.invalid("Combined preset library exceeds this drawing's limits.")}
+        return Self(source:document,candidate:candidate)
+    }
+}

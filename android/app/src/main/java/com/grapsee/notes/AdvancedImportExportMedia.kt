@@ -53,7 +53,7 @@ internal object AdvancedImportExportMedia{
         require(spec.width in 1..4096&&spec.height in 1..4096&&spec.width.toLong()*spec.height<=16_777_216){"Export dimensions must be 1–4096px per side."}
         require(spec.quality in 1..100)
         if(spec.format in setOf("svg","gdraw","psd"))require(spec.width==document.width&&spec.height==document.height){"This editable format preserves the original dimensions."}
-        if(spec.format=="psd")require(spec.width<=2048&&spec.height<=2048){"PSD is limited to 2048px per side. Use original PNG/project for larger artwork."}
+        if(spec.format=="psd")require(DrawingLayeredPsdCodec.validCanvas(spec.width,spec.height)){"PSD supports up to 4096 px per side and six megapixels. No automatic rescaling."}
         if(spec.embedProfile)require(spec.format in setOf("png","jpg")){"sRGB ICC embedding is supported for PNG and JPEG only."}
         if(spec.transparent)require(spec.format!="jpg"){"JPEG cannot preserve transparency."}
         if(spec.format=="gdraw")require(spec.preserveLayers&&spec.transparent==(document.transparentPaper==true)){"A project preserves the exact editable document and its paper."}

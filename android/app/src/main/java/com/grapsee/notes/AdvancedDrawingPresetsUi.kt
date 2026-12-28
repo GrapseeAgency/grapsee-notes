@@ -128,7 +128,7 @@ private data class PresetRecord(val id:String,val name:String,val type:String,va
         }
     }catch(e:Exception){info=e.message}}}
     AdvancedStudioFrame("11.20  Custom Tool Presets","presets",dark,onClose,modifier,modern=true,
-        actions={p,m->AdvText("Local library",p,m,16,muted=true);AdvIcon(p,m,StudioGlyph.More,"Preset workspaces","advanced-presets-more",{dialog="pages"});
+        actions={p,m->AdvButton(p,m,"This device","advanced-preset-device-library",{dialog="device-library"},glyph=StudioGlyph.Layers,compact=true);AdvIcon(p,m,StudioGlyph.More,"Preset workspaces","advanced-presets-more",{dialog="pages"});
             AdvButton(p,m,"Save All","advanced-drawing-save",onSave,glyph=StudioGlyph.Check,chosen=true)},
         footer={p,m->Row(Modifier.fillMaxWidth().advPanel(p,m.radius).padding(m.gap),horizontalArrangement=Arrangement.spacedBy(m.gap),verticalAlignment=Alignment.CenterVertically){
             AdvButton(p,m,"Create New Preset","advanced-preset-create",{name="";toolIds=arrayListOf();dialog="create"},glyph=StudioGlyph.Plus,chosen=true)
@@ -261,6 +261,7 @@ private data class PresetRecord(val id:String,val name:String,val type:String,va
             }
         }
         when(dialog){
+            "device-library"->AdvancedPresetDeviceDialog(p,m,engine,onMutation,{dialog=null})
             "pages"->AdvDialog(p,m,"Drawing workspaces","advanced-preset-pages",{dialog=null}){readyAdvancedDrawingPages.forEach{page->AdvButton(p,m,page.title,"advanced-preset-open-${page.id}",{dialog=null;onPageChange(page)},Modifier.fillMaxWidth(),advancedPageGlyph(page))}}
             "create","duplicate","collection"->AdvDialog(p,m,when(dialog){"duplicate"->"Duplicate preset";"collection"->"New brush collection";else->"Create New Preset"},"advanced-preset-create-dialog",{dialog=null}){
                 AdvField(p,m,name,{name=it.take(120)},"advanced-preset-name",Modifier.fillMaxWidth(),"Preset name")

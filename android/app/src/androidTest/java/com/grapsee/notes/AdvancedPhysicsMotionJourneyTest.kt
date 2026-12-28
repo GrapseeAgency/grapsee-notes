@@ -72,4 +72,27 @@ class AdvancedPhysicsMotionJourneyTest{
         assertTrue("One actual Undo restores original animated frame",same(restored,before))
         tap("advanced-drawing-back");orient("drawing-canvas",Configuration.ORIENTATION_PORTRAIT);count(1);assertTrue("Animation must never replace original editable artwork",same(marked,stable("drawing-canvas")))
     }
+
+    @Test fun directDiamondMoveCancelUndoAndRealClipboardNeverOverwriteSilently(){
+        orient("home-draw",Configuration.ORIENTATION_PORTRAIT);tap("home-draw");orient("drawing-canvas",Configuration.ORIENTATION_PORTRAIT)
+        tap("drawing-more");tap("drawing-open-advanced-animation");orient("advanced-drawing-animation",Configuration.ORIENTATION_LANDSCAPE)
+        screen.waitUntil(15000){matchingTags("advanced-animation-layer-").isNotEmpty()};tap(matchingTags("advanced-animation-layer-").first())
+        fun seek(ms:Int){node("advanced-animation-playhead").performSemanticsAction(SemanticsActions.SetProgress){set->assertTrue(set(ms.toFloat()))}}
+        fun track()=node(matchingTags("advanced-animation-track-lane-").single())
+        fun times(vararg expected:Int){val suffix=expected.joinToString{ "$it ms" };screen.waitUntil(15000){
+            runCatching{track().fetchSemanticsNode().config[SemanticsProperties.StateDescription].endsWith(" · $suffix")}.getOrDefault(false)}}
+        seek(1000);tap("advanced-animation-key-add");seek(3000);tap("advanced-animation-key-add");expectTracks(1);times(1000,3000)
+        // Disable frame snapping only for this precise fixture. Drag in physical pixels, not a model hook.
+        tap("advanced-animation-key-edit");tap("advanced-animation-key-snap");tap("advanced-animation-dialog-keys-close")
+        track().performTouchInput{down(Offset(width*.2f,height*.5f));moveTo(Offset(width*.39f,height*.5f));cancel()};times(1000,3000)
+        track().performTouchInput{down(Offset(width*.2f,height*.5f));for(i in 1..8){advanceEventTime(24);moveTo(Offset(width*(.2f+.2f*i/8),height*.5f))};up()}
+        times(2000,3000);tap("advanced-drawing-undo");times(1000,3000);tap("advanced-drawing-redo");times(2000,3000)
+        tap("advanced-animation-key-edit");tap("advanced-animation-key-range");tap("advanced-animation-dialog-keys-close")
+        tap("advanced-animation-key-copy");seek(2000);tap("advanced-animation-key-paste");times(2000,3000)
+        seek(0);tap("advanced-animation-key-paste");times(0,1000,2000,3000)
+        tap("advanced-animation-key-cut");times(2000,3000);tap("advanced-drawing-undo");times(0,1000,2000,3000)
+        // One Cancel, rejected collision, or clipboard copy is not an artwork history edit.
+        tap("advanced-drawing-undo");times(2000,3000);tap("advanced-drawing-undo");times(1000,3000)
+        tap("advanced-drawing-back");orient("drawing-canvas",Configuration.ORIENTATION_PORTRAIT)
+    }
 }

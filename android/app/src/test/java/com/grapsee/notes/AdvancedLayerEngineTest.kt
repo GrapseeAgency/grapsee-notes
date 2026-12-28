@@ -2,7 +2,7 @@ package com.grapsee.notes
 import org.junit.Assert.*
 import org.junit.Test
 class AdvancedLayerEngineTest{
-    private val png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+    private val png="iVBORw0KGgoAAAANSUhEUgAAAIAAAACAAQMAAAD58POIAAAABlBMVEUAAADqMxGfyal7AAAAAnRSTlMA/1uRIrUAAAAaSURBVHjaY2AYBaNgFIyCUTAKRsEooCtgBAAIgQACKtUgXgAAAABJRU5ErkJggg=="
     @Test fun actualNestedFoldersPersistAndGuardEdits(){
         val e=DrawingEngine();val layer=e.document.activeLayerId;assertTrue(e.createLayerFolder("Main Artwork"));val parent=e.document.activeLayer.folderId!!;assertTrue(e.createLayerFolder("Foreground",parent));val child=e.document.activeLayer.folderId!!
         assertTrue(e.setLayerFolder(parent,opacity=.48,blendMode="multiply"));assertEquals("Main Artwork / Foreground",e.document.activeLayer.group);assertEquals(layer,AdvancedLayerTree.nodes(e.document.activeFrame).single().children.single().children.single().layerId)

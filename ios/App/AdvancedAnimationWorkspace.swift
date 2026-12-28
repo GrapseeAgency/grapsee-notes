@@ -14,6 +14,9 @@ private struct AnimationPreviewRequest:Equatable{
     let document:DrawingDocument,animation:AdvancedAnimationState,sceneId:String,timeMs:Int,onion:Bool
 }
 
+private struct TimelineDragSession{
+    let sceneId:String,state:AdvancedAnimationState,trackId:String,start:Int,key:AdvancedTimelineKeyRef?,originalSelection:Set<AdvancedTimelineKeyRef>
+}
 private struct PhysicsBakeRequest:Equatable,Sendable{
     let state:AdvancedAnimationState,sceneId:String,targetId:String,targetKind:String,channel:String
     let startMs,endMs:Int,settings:AdvancedPhysicsMotionSettings,replaceExisting:Bool
@@ -55,6 +58,19 @@ struct AdvancedAnimationWorkspace:View{
     @State private var motionSegmentIndex=0
     @State private var editingMotionId:String?
     @FocusState private var sceneNameFocused:Bool
+    // Timeline selection/clipboard live in this workstation, never in the artwork or OS pasteboard.
+    @State private var pickedKeys=Set<AdvancedTimelineKeyRef>()
+    @State private var keyClipboard:AdvancedTimelineClipboard?
+    @State private var multiKeyMode=false
+    @State private var keyEditor=false
+    @State private var rangeStart=0,rangeEnd=0,moveMs=0,retimeAnchor=0
+    @State private var retimeFactor=1.0,rangeAllTracks=false
+    @State private var chosenRangeTracks=Set<String>()
+    @State private var dragSession:TimelineDragSession?
+    @State private var dragCandidate:AdvancedTimelineEdit?
+    @State private var dragError:String?
+    @State private var dragDelta=0
+    @State private var lastDragPreviewTime:TimeInterval = 0
     @State private var clipEditor=false
     @State private var clipFrameId=""
     @State private var clipStart=0,clipDuration=1000
@@ -76,7 +92,7 @@ struct AdvancedAnimationWorkspace:View{
     private var targets:[AnimationTarget]{displayedFrame.layers.flatMap{layer in [AnimationTarget(id:layer.id,kind:"layer",name:layer.name,icon:"square.3.layers.3d")]+layer.objects.filter{$0.kind != "erase" && $0.shape != "region-cut"}.map{item in AnimationTarget(id:item.id,kind:"object",name:objectName(item),icon:objectIcon(item))}}}
     private var selectedTrack:AdvancedAnimationTrack?{scene?.tracks.first{$0.targetId==target?.id && $0.targetKind==target?.kind && $0.channel==channel.rawValue}}
     private var request:AnimationPreviewRequest?{
-        guard let animation,let scene else{return nil}
+        guard let animation=dragCandidate?.state ?? self.animation,let scene else{return nil}
         // Bounded playback preview requests are intentionally coarser than
         // the export sample plan. Final export retains exact scene timing.
         let t=playing ? min(scene.durationMs,Int((Double(timeMs)/1000*Double(min(12,fps))).rounded(.down)*1000/Double(min(12,fps)))):timeMs
@@ -93,17 +109,24 @@ struct AdvancedAnimationWorkspace:View{
             if motionEditor{motionOverlay}
             if physicsEditor{physicsOverlay}
             if clipEditor{clipOverlay}
+            if keyEditor{keyEditOverlay}
             if !message.isEmpty{VStack{Spacer();Text(message).font(.caption).padding(10).modifier(ModernStudioPlate(radius:10)).padding(8).accessibilityIdentifier("advanced-animation-feedback")}.allowsHitTesting(false)}
         }
         .onAppear{timeMs=animation?.playheadMs ?? 0;syncTarget()}
-        .onChange(of:scene?.id){_ in playing=false;timeMs=0;syncTarget()}
+        .onChange(of:scene?.id){_ in playing=false;timeMs=0;clearDrag();pickedKeys=[];keyEditor=false;syncTarget()}
+        .onChange(of:animation){newValue in
+            // Undo, scene switches or deletion must not leave stale transferable references.
+            if let session=dragSession,session.state != newValue{clearDrag()}
+            let valid=newValue?.activeScene?.tracks.flatMap{t in t.keyframes.map{AdvancedTimelineKeyRef(trackId:t.id,timeMs:$0.timeMs)}} ?? []
+            pickedKeys.formIntersection(Set(valid))
+        }
         .onChange(of:channel){_ in syncKeyValue()}
         .onChange(of:target){_ in syncKeyValue()}
         .onChange(of:displayedFrame.id){_ in if !playing{syncTarget()}}
         .task(id:playing){await playbackLoop()}
         .onChange(of:request){value in enqueuePreview(value)}
         .onAppear{enqueuePreview(request)}
-        .onDisappear{previewWorker?.cancel();previewWorker=nil;pendingPreview=nil;playing=false}
+        .onDisappear{previewWorker?.cancel();previewWorker=nil;pendingPreview=nil;playing=false;clearDrag()}
     }
     private var sceneAndLayers:some View{
         VStack(spacing:metrics.gap){
@@ -175,23 +198,32 @@ struct AdvancedAnimationWorkspace:View{
         ModernStudioPanel(metrics:metrics,id:"advanced-animation-timeline",padding:7){
             VStack(spacing:5){
                 HStack(spacing:5){
+                    ScrollView(.horizontal,showsIndicators:false){HStack(spacing:5){
+                    ModernStudioIcon(icon:"slider.horizontal.3",label:"Edit selected keys and ranges",id:"advanced-animation-key-editor",metrics:metrics,disabled:animation==nil){openKeyEditor()}
+                    ModernStudioIcon(icon:"checkmark.circle",label:"Select multiple keys",id:"advanced-animation-key-multi",metrics:metrics,selected:multiKeyMode,disabled:animation==nil){multiKeyMode.toggle()}
                     ModernStudioIcon(icon:"plus.diamond",label:"Add keyframe",id:"advanced-animation-key-add",metrics:metrics,disabled:target==nil || animation==nil){putKey()}
-                    ModernStudioIcon(icon:"doc.on.doc",label:"Duplicate keyframe at playhead",id:"advanced-animation-key-duplicate",metrics:metrics,disabled:selectedTrack==nil){if let selectedTrack{keyValue=selectedTrack.valueAt(timeMs);putKey()}}
-                    ModernStudioIcon(icon:"trash",label:"Delete keyframe",id:"advanced-animation-key-delete",metrics:metrics,disabled:selectedTrack==nil){deleteKey()}
+                    ModernStudioIcon(icon:"doc.on.doc",label:"Sample property at playhead",id:"advanced-animation-key-duplicate",metrics:metrics,disabled:selectedTrack==nil){if let selectedTrack{keyValue=selectedTrack.valueAt(timeMs);putKey()}}
+                    ModernStudioIcon(icon:"trash",label:"Delete keyframe",id:"advanced-animation-key-delete",metrics:metrics,disabled:selectedTrack==nil && pickedKeys.isEmpty){if pickedKeys.isEmpty{deleteKey()}else{removePicked(cut:false)}}
                     ModernStudioIcon(icon:"point.topleft.down.curvedto.point.bottomright.up",label:"Motion path",id:"advanced-animation-motion-open",metrics:metrics,disabled:target==nil || animation==nil){beginMotion()}
                     ModernStudioIcon(icon:"waveform.path",label:"Physics motion",id:"advanced-animation-physics-open",metrics:metrics,disabled:target==nil || animation==nil){beginPhysics()}
                     ModernStudioIcon(icon:"film",label:"Frame clips",id:"advanced-animation-clips-open",metrics:metrics,disabled:animation==nil){clipFrameId=engine.document.activeFrameId;clipStart=timeMs;clipDuration=max(40,min(1000,duration-timeMs));clipEditor=true;playing=false}
+                    }}
                     Spacer(minLength:0)
-                    Text("\(scene?.tracks.count ?? 0) tracks").font(.caption)
+                    VStack(alignment:.trailing){Text("\(scene?.tracks.count ?? 0) tracks").font(.caption);if !pickedKeys.isEmpty{Text("\(pickedKeys.count) selected").font(.caption2).foregroundStyle(ModernStudioTheme.highlight).accessibilityIdentifier("advanced-animation-selected-count")}}
                 }
+                if let reason=dragError{Text(reason).font(.caption2).foregroundStyle(ModernStudioTheme.highlight).accessibilityIdentifier("advanced-animation-drag-conflict")}
+                else if dragCandidate != nil{Text(String(format:"%+d ms · release to move",dragDelta)).font(.caption2.monospacedDigit()).foregroundStyle(ModernStudioTheme.highlight).accessibilityIdentifier("advanced-animation-drag-offset")}
                 Slider(value:Binding(get:{Double(timeMs)},set:{value in playing=false;seek(Int(value))}),in:0...Double(max(1,duration)),step:1).tint(ModernStudioTheme.accent).accessibilityIdentifier("advanced-animation-playhead")
                 ScrollView(.vertical,showsIndicators:true){VStack(spacing:4){
                     if let scene{
-                        TimelineScale(duration:scene.durationMs,timeMs:timeMs).frame(height:23)
+                        HStack(spacing:5){
+                            Color.clear.frame(width:max(76,metrics.x(160)),height:1).accessibilityHidden(true)
+                            TimelineScale(duration:scene.durationMs,timeMs:timeMs).frame(maxWidth:.infinity).frame(height:23)
+                        }
                         ForEach(scene.tracks){track in
                             HStack(spacing:5){
                                 Text(trackName(track)).font(.system(size:metrics.font(15,floor:10))).frame(width:max(76,metrics.x(160)),alignment:.leading).lineLimit(1)
-                                TimelineTrackStrip(track:track,duration:scene.durationMs,timeMs:timeMs,onSeek:{newTime in selectTrack(track);seek(newTime)}).frame(height:max(26,metrics.x(34))).modifier(ModernStudioPlate(selected:track.id==selectedTrack?.id,radius:5))
+                                TimelineTrackStrip(track:track,previewTrack:dragCandidate?.state.activeScene?.tracks.first{$0.id==track.id},duration:scene.durationMs,timeMs:timeMs,selected:dragCandidate?.selection ?? pickedKeys,onBegin:{at,tolerance in startStrip(track,at:at,tolerance:tolerance)},onMove:{at in moveStrip(at:at)},onFinish:{at,moved in finishStrip(at:at,moved:moved)},onCancel:clearDrag).frame(height:max(35,metrics.x(42))).modifier(ModernStudioPlate(selected:track.id==selectedTrack?.id,radius:5))
                             }.accessibilityIdentifier("advanced-animation-track-"+track.id)
                         }
                         if scene.tracks.isEmpty{Text("Select a layer or object, choose a property, then add real keyframes.").font(.caption).foregroundStyle(ModernStudioTheme.secondary)}
@@ -200,6 +232,113 @@ struct AdvancedAnimationWorkspace:View{
                 }}
             }
         }
+    }
+    private var keyEditOverlay:some View{
+        ModernAnimationOverlay(title:"Timeline keys",metrics:metrics,onClose:{keyEditor=false}){
+            Text("\(pickedKeys.count) selected · \(keyClipboard?.entries.count ?? 0) copied").font(.caption).accessibilityIdentifier("advanced-animation-clipboard-count")
+            Text("Tap a diamond to select. Drag it to move the selection. Empty space scrubs. Edits never overwrite an occupied key.").font(.caption).foregroundStyle(ModernStudioTheme.secondary)
+            ModernStudioToggle(title:"Add or remove keys from selection",value:$multiKeyMode,id:"advanced-animation-key-multi-toggle")
+            HStack{
+                ModernStudioButton(title:"Copy",icon:"doc.on.doc",metrics:metrics,id:"advanced-animation-key-copy",disabled:pickedKeys.isEmpty){copyPicked()}
+                ModernStudioButton(title:"Cut",icon:"scissors",metrics:metrics,id:"advanced-animation-key-cut",disabled:pickedKeys.isEmpty){removePicked(cut:true)}
+                ModernStudioButton(title:"Paste here",icon:"doc.on.clipboard",metrics:metrics,id:"advanced-animation-key-paste",disabled:keyClipboard==nil){pasteKeys()}
+            }
+            ModernStudioButton(title:"Delete selected keys",icon:"trash",metrics:metrics,id:"advanced-animation-key-remove-selection",disabled:pickedKeys.isEmpty){removePicked(cut:false)}
+            ModernStudioRule();Text("Select an inclusive range").font(.subheadline.bold())
+            HStack{integerField("From (ms)",$rangeStart,id:"advanced-animation-range-start");integerField("Through (ms)",$rangeEnd,id:"advanced-animation-range-end")}
+            ModernStudioToggle(title:"All tracks in scene",value:$rangeAllTracks,id:"advanced-animation-range-all-tracks")
+            if !rangeAllTracks,let scene{
+                ForEach(scene.tracks){t in Button{if chosenRangeTracks.contains(t.id){chosenRangeTracks.remove(t.id)}else{chosenRangeTracks.insert(t.id)}}label:{Label(trackName(t),systemImage:chosenRangeTracks.contains(t.id) ? "checkmark.square.fill":"square")}.accessibilityIdentifier("advanced-animation-range-track-"+t.id)}
+            }
+            HStack{
+                ModernStudioButton(title:"Select range",icon:"rectangle.dashed",metrics:metrics,id:"advanced-animation-select-range"){selectRange()}
+                ModernStudioButton(title:"Clear selection",metrics:metrics,id:"advanced-animation-clear-keys",disabled:pickedKeys.isEmpty){pickedKeys=[]}
+            }
+            ModernStudioRule();Text("Move or stretch selection").font(.subheadline.bold())
+            integerField("Offset (ms)",$moveMs,id:"advanced-animation-key-offset",signed:true)
+            ModernStudioButton(title:"Move selected",icon:"arrow.left.and.right",metrics:metrics,id:"advanced-animation-key-move",disabled:pickedKeys.isEmpty || moveMs==0){editPicked{try AdvancedTimelineEditing.move($0,sceneId:$1,selection:pickedKeys,deltaMs:moveMs)}}
+            HStack{integerField("Anchor (ms)",$retimeAnchor,id:"advanced-animation-retime-anchor");numberField("Factor",$retimeFactor,id:"advanced-animation-retime-factor")}
+            ModernStudioButton(title:"Apply retime",icon:"arrow.up.left.and.arrow.down.right",metrics:metrics,id:"advanced-animation-key-retime",disabled:pickedKeys.isEmpty || retimeFactor==1){editPicked{try AdvancedTimelineEditing.scale($0,sceneId:$1,selection:pickedKeys,anchorMs:retimeAnchor,factor:retimeFactor)}}
+            if let t=selectedTrack{
+                ModernStudioRule();Text("Keys on "+trackName(t)).font(.subheadline.bold())
+                // Also supports VoiceOver and close/dense marks without requiring a precise drag.
+                LazyVStack(alignment:.leading){
+                    ForEach(t.keyframes,id:\.timeMs){k in
+                        let ref=AdvancedTimelineKeyRef(trackId:t.id,timeMs:k.timeMs)
+                        Button{toggleKey(ref,track:t,keepGroup:false)}label:{Label("\(k.timeMs) ms · \(String(format:"%.2f",k.value)) · \(pretty(k.easing))",systemImage:pickedKeys.contains(ref) ? "diamond.fill":"diamond").padding(.vertical,6)}
+                        .accessibilityIdentifier("advanced-animation-key-entry-"+t.id+"-"+String(k.timeMs))
+                    }
+                }
+            }
+        }
+    }
+    private func openKeyEditor(){
+        playing=false;clearDrag();rangeStart=pickedKeys.map(\.timeMs).min() ?? 0;rangeEnd=pickedKeys.map(\.timeMs).max() ?? duration
+        chosenRangeTracks=Set(pickedKeys.map(\.trackId));if chosenRangeTracks.isEmpty,let t=selectedTrack{chosenRangeTracks=[t.id]}
+        rangeAllTracks=false;moveMs=0;retimeAnchor=pickedKeys.map(\.timeMs).min() ?? timeMs;retimeFactor=1;keyEditor=true
+    }
+    private func clearDrag(){dragSession=nil;dragCandidate=nil;dragError=nil;dragDelta=0;lastDragPreviewTime=0}
+    private func startStrip(_ t:AdvancedAnimationTrack,at:Int,tolerance:Int){
+        guard let state=animation,let scene else{return}
+        playing=false;clearDrag()
+        let key=AdvancedTimelineEditing.nearest(track:t,timeMs:at,toleranceMs:tolerance)
+        dragSession = .init(sceneId:scene.id,state:state,trackId:t.id,start:at,key:key,originalSelection:pickedKeys)
+        selectTrack(t);seek(key?.timeMs ?? at)
+    }
+    private func selectionForDrag(_ session:TimelineDragSession,_ key:AdvancedTimelineKeyRef)->Set<AdvancedTimelineKeyRef>{
+        if session.originalSelection.contains(key){return session.originalSelection}
+        return multiKeyMode ? session.originalSelection.union([key]):[key]
+    }
+    private func moveStrip(at:Int,finalSample:Bool=false){
+        guard let s=dragSession,s.sceneId==scene?.id,s.state==animation else{clearDrag();return}
+        guard let key=s.key else{seek(at);return}
+        let delta=at-s.start;guard delta != dragDelta else{return}
+        // Avoid validating and re-rendering hundreds of keys for every individual 120 Hz touch.
+        // Release always evaluates the exact final position even between preview ticks.
+        let now=ProcessInfo.processInfo.systemUptime
+        guard finalSample || now-lastDragPreviewTime>=1.0/30.0 else{return}
+        lastDragPreviewTime=now;dragDelta=delta
+        let selected=selectionForDrag(s,key)
+        do{
+            dragCandidate=try AdvancedTimelineEditing.move(s.state,sceneId:s.sceneId,selection:selected,deltaMs:delta)
+            dragError=nil;seek(key.timeMs+delta)
+        }catch{dragCandidate=nil;dragError=error.localizedDescription}
+    }
+    private func finishStrip(at:Int,moved:Bool){
+        guard let s=dragSession,s.sceneId==scene?.id,s.state==animation,let t=scene?.tracks.first(where:{$0.id==s.trackId})else{clearDrag();return}
+        guard let key=s.key else{seek(at);clearDrag();return}
+        if !moved{clearDrag();toggleKey(key,track:t,keepGroup:false);return}
+        moveStrip(at:at,finalSample:true)
+        let result=dragCandidate,problem=dragError;clearDrag()
+        if let problem{seek(key.timeMs);toast(problem);return}
+        if let result,applyEdit(result){seek(key.timeMs+(at-s.start))}
+    }
+    private func toggleKey(_ k:AdvancedTimelineKeyRef,track:AdvancedAnimationTrack,keepGroup:Bool){
+        if multiKeyMode{if pickedKeys.contains(k){pickedKeys.remove(k)}else if pickedKeys.count<AdvancedTimelineEditing.maximumSelection{pickedKeys.insert(k)}else{toast("Select at most \(AdvancedTimelineEditing.maximumSelection) keys at once.")}}
+        else if !keepGroup || !pickedKeys.contains(k){pickedKeys=[k]}
+        selectTrack(track);seek(k.timeMs);easing=track.keyframes.first{$0.timeMs==k.timeMs}?.easing ?? easing
+    }
+    private func selectRange(){guard let state=animation,let scene else{return};do{
+        let ids=rangeAllTracks ? Set(scene.tracks.map(\.id)):chosenRangeTracks
+        pickedKeys=try AdvancedTimelineEditing.range(state,sceneId:scene.id,trackIds:ids,startMs:rangeStart,endMs:rangeEnd)
+        if pickedKeys.isEmpty{toast("No keyframes in that range.")}
+    }catch{toast(error.localizedDescription)}}
+    private func copyPicked(){guard let state=animation,let scene else{return};do{keyClipboard=try AdvancedTimelineEditing.copy(state,sceneId:scene.id,selection:pickedKeys)}catch{toast(error.localizedDescription)}}
+    private func removePicked(cut:Bool){guard let state=animation,let scene else{return};do{
+        let copy=cut ? try AdvancedTimelineEditing.copy(state,sceneId:scene.id,selection:pickedKeys):nil
+        let edit=try AdvancedTimelineEditing.remove(state,sceneId:scene.id,selection:pickedKeys)
+        if applyEdit(edit),let copy{keyClipboard=copy}
+    }catch{toast(error.localizedDescription)}}
+    private func pasteKeys(){guard let clip=keyClipboard else{return};editPicked{state,sceneId in try AdvancedTimelineEditing.paste(state,sceneId:sceneId,clipboard:clip,atMs:timeMs)}}
+    private func editPicked(_ transform:(AdvancedAnimationState,String)throws->AdvancedTimelineEdit){guard let state=animation,let scene else{return};do{_ = applyEdit(try transform(state,scene.id))}catch{toast(error.localizedDescription)}}
+    @discardableResult private func applyEdit(_ edit:AdvancedTimelineEdit)->Bool{
+        playing=false
+        // Selection is ephemeral. Only one validated engine transaction reaches Undo.
+        if edit.state != animation{
+            let next=edit.state.seeking(min(timeMs,edit.state.activeScene?.durationMs ?? 0)) ?? edit.state
+            guard engine.setAdvancedAnimationState(next)else{toast(engine.lastError ?? "No timeline change");return false}
+        }
+        pickedKeys=edit.selection;syncKeyValue();return true
     }
     private var inspector:some View{
         ModernStudioPanel(metrics:metrics,id:"advanced-animation-inspector",padding:9){
@@ -438,7 +577,7 @@ struct AdvancedAnimationWorkspace:View{
     private func commit(_ next:AdvancedAnimationState){let currentTime=next.activeSceneId==animation?.activeSceneId ? min(timeMs,next.activeScene?.durationMs ?? 0):next.playheadMs;let value=next.seeking(currentTime) ?? next;if !engine.setAdvancedAnimationState(value){toast(engine.lastError ?? "Animation edit could not be applied")}}
     private func seek(_ value:Int){timeMs=max(0,min(duration,value));syncKeyValue()}
     private func syncTarget(){if let target,targets.contains(target){return};target=targets.first;syncKeyValue()}
-    private func syncKeyValue(){keyValue=selectedTrack?.valueAt(timeMs) ?? channel.neutral}
+    private func syncKeyValue(){let live=dragCandidate?.state.activeScene?.tracks.first{$0.targetId==target?.id && $0.targetKind==target?.kind && $0.channel==channel.rawValue};keyValue=(live ?? selectedTrack)?.valueAt(timeMs) ?? channel.neutral}
     private func selectTrack(_ track:AdvancedAnimationTrack){target=targets.first{$0.id==track.targetId && $0.kind==track.targetKind};channel=AdvancedAnimationChannel(rawValue:track.channel) ?? .translationX;easing=track.keyframes.first(where:{$0.timeMs==timeMs})?.easing ?? easing;syncKeyValue()}
     private func playbackLoop()async{guard playing else{return};let initial=timeMs,start=Date();while !Task.isCancelled && playing{let elapsed=Int(Date().timeIntervalSince(start)*1000);timeMs=min(duration,initial+max(0,elapsed));if timeMs>=duration{playing=false;break};try? await Task.sleep(nanoseconds:UInt64(1_000_000_000/max(1,min(24,fps))))};if !Task.isCancelled{syncKeyValue()}}
     private func enqueuePreview(_ value:AnimationPreviewRequest?){
@@ -471,7 +610,7 @@ struct AdvancedAnimationWorkspace:View{
     private func trackName(_ track:AdvancedAnimationTrack)->String{(targets.first{$0.id==track.targetId}?.name ?? "Object")+" · "+pretty(track.channel)}
     private func timecode(_ value:Int)->String{String(format:"%02d:%02d.%02d",value/60000,(value/1000)%60,(value%1000)/10)}
     private func pretty(_ value:String)->String{value.replacingOccurrences(of:"-",with:" ").capitalized}
-    private func integerField(_ label:String,_ value:Binding<Int>,id:String)->some View{HStack{Text(label).font(.caption);TextField(label,value:value,format:.number.grouping(.never)).keyboardType(.numberPad).multilineTextAlignment(.trailing).accessibilityIdentifier(id)}.padding(6).modifier(ModernStudioPlate(radius:8))}
+    private func integerField(_ label:String,_ value:Binding<Int>,id:String,signed:Bool=false)->some View{HStack{Text(label).font(.caption);TextField(label,value:value,format:.number.grouping(.never)).keyboardType(signed ? .numbersAndPunctuation:.numberPad).multilineTextAlignment(.trailing).accessibilityIdentifier(id)}.padding(6).modifier(ModernStudioPlate(radius:8))}
     private func numberField(_ label:String,_ value:Binding<Double>,id:String)->some View{HStack{Text(label).font(.caption);TextField(label,value:value,format:.number.precision(.fractionLength(0...3)).grouping(.never)).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing).accessibilityIdentifier(id)}.padding(6).modifier(ModernStudioPlate(radius:8))}
     private func toast(_ value:String){message=value;Task{@MainActor in try? await Task.sleep(nanoseconds:2_400_000_000);if message==value{message=""}}}
 }
@@ -495,14 +634,80 @@ private struct TimelineScale:View{
     }.accessibilityHidden(true)}
 }
 private struct TimelineTrackStrip:View{
-    let track:AdvancedAnimationTrack,duration:Int,timeMs:Int,onSeek:(Int)->Void
-    var body:some View{GeometryReader{geometry in Canvas{context,size in
-        let d=Double(max(1,duration));let color=ModernStudioTheme.accent.opacity(0.5)
-        if let a=track.keyframes.first,let b=track.keyframes.last{let x1=CGFloat(Double(a.timeMs)/d)*size.width,x2=CGFloat(Double(b.timeMs)/d)*size.width;context.fill(Path(roundedRect:CGRect(x:x1,y:4,width:max(3,x2-x1),height:max(1,size.height-8)),cornerRadius:3),with:.color(color))}
-        for key in track.keyframes{let x=CGFloat(Double(key.timeMs)/d)*size.width,p=CGPoint(x:x,y:size.height/2),r:CGFloat=4;var diamond=Path();diamond.move(to:CGPoint(x:p.x,y:p.y-r));diamond.addLine(to:CGPoint(x:p.x+r,y:p.y));diamond.addLine(to:CGPoint(x:p.x,y:p.y+r));diamond.addLine(to:CGPoint(x:p.x-r,y:p.y));diamond.closeSubpath();context.fill(diamond,with:.color(ModernStudioTheme.highlight))}
-        let cursor=CGFloat(Double(timeMs)/d)*size.width;var line=Path();line.move(to:CGPoint(x:cursor,y:0));line.addLine(to:CGPoint(x:cursor,y:size.height));context.stroke(line,with:.color(ModernStudioTheme.highlight),lineWidth:1)
-    }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged{value in guard geometry.size.width>0 else{return};let raw=Int((min(1,max(0,value.location.x/geometry.size.width))*CGFloat(duration)).rounded());onSeek(raw)})}.accessibilityLabel("Keyframe track with \(track.keyframes.count) keys")}
+    let track:AdvancedAnimationTrack,previewTrack:AdvancedAnimationTrack?,duration:Int,timeMs:Int,selected:Set<AdvancedTimelineKeyRef>
+    let onBegin:(Int,Int)->Void,onMove:(Int)->Void,onFinish:(Int,Bool)->Void,onCancel:()->Void
+    var body:some View{
+        ZStack{
+            Canvas{context,size in
+                let actual=previewTrack ?? track,d=CGFloat(max(1,duration)),w=size.width,cy=size.height/2
+                func x(_ t:Int)->CGFloat{CGFloat(t)*w/d}
+                if let a=actual.keyframes.first,let b=actual.keyframes.last{
+                    context.fill(Path(roundedRect:CGRect(x:x(a.timeMs),y:5,width:max(2,x(b.timeMs)-x(a.timeMs)),height:max(1,size.height-10)),cornerRadius:4),with:.color(ModernStudioTheme.accent.opacity(0.38)))
+                }
+                // Each selected/candidate diamond lives at its exact scene time, including endpoints.
+                for k in actual.keyframes{
+                    let active=selected.contains(.init(trackId:actual.id,timeMs:k.timeMs)),r:CGFloat=active ? 6:4
+                    let cx=min(max(r,x(k.timeMs)),max(r,w-r))
+                    var diamond=Path();diamond.move(to:CGPoint(x:cx,y:cy-r));diamond.addLine(to:CGPoint(x:cx+r,y:cy));diamond.addLine(to:CGPoint(x:cx,y:cy+r));diamond.addLine(to:CGPoint(x:cx-r,y:cy));diamond.closeSubpath()
+                    context.fill(diamond,with:.color(active ? .white:ModernStudioTheme.highlight))
+                    if active{context.stroke(diamond,with:.color(ModernStudioTheme.accent),lineWidth:2)}
+                }
+                var cursor=Path();cursor.move(to:CGPoint(x:x(timeMs),y:0));cursor.addLine(to:CGPoint(x:x(timeMs),y:size.height))
+                context.stroke(cursor,with:.color(ModernStudioTheme.highlight),lineWidth:1)
+            }
+            TimelineContactSurface(duration:duration,onBegin:onBegin,onMove:onMove,onFinish:onFinish,onCancel:onCancel)
+        }
+        .accessibilityElement(children:.ignore)
+        .accessibilityLabel("Editable \(track.channel) keyframe lane")
+        .accessibilityValue("\(track.keyframes.count) keys; selected \(selected.filter{$0.trackId==track.id}.count); times "+track.keyframes.prefix(16).map{String($0.timeMs)}.joined(separator:", "))
+        .accessibilityIdentifier("advanced-animation-strip-"+track.id)
+    }
 }
+/// UIKit separates a horizontal key drag from scrolling the enclosing vertical track list.
+/// Recogniser cancellation never commits a drag; tapping and dragging do not both dispatch.
+private struct TimelineContactSurface:UIViewRepresentable{
+    let duration:Int,onBegin:(Int,Int)->Void,onMove:(Int)->Void,onFinish:(Int,Bool)->Void,onCancel:()->Void
+    func makeUIView(context:Context)->TimelineContactView{
+        let v=TimelineContactView();v.backgroundColor = .clear;v.isAccessibilityElement=false;v.configure(self);return v
+    }
+    func updateUIView(_ v:TimelineContactView,context:Context){v.configure(self)}
+    static func dismantleUIView(_ view:TimelineContactView,coordinator:()){view.abort()}
+}
+private final class TimelineContactView:UIView,UIGestureRecognizerDelegate{
+    var value:TimelineContactSurface?
+    private var active=false
+    private lazy var pan=UIPanGestureRecognizer(target:self,action:#selector(drag(_:)))
+    private lazy var tap=UITapGestureRecognizer(target:self,action:#selector(tapped(_:)))
+    func configure(_ value:TimelineContactSurface){self.value=value
+        if pan.view==nil{
+            pan.maximumNumberOfTouches=1;pan.delegate=self;tap.require(toFail:pan);addGestureRecognizer(pan);addGestureRecognizer(tap)
+        }
+    }
+    func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer)->Bool{
+        if gestureRecognizer===pan{let v=pan.velocity(in:self);return abs(v.x)>=abs(v.y)}
+        return true
+    }
+    func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldRecognizeSimultaneouslyWith other:UIGestureRecognizer)->Bool{
+        // A vertical parent may arbitrate gestures; the track itself only begins horizontally.
+        other.view is UIScrollView
+    }
+    private func clock(_ x:CGFloat)->Int{Int((min(1,max(0,x/max(1,bounds.width)))*CGFloat(value?.duration ?? 0)).rounded())}
+    private var tolerance:Int{max(1,Int((CGFloat(value?.duration ?? 0)*12/max(1,bounds.width)).rounded(.up)))}
+    @objc private func tapped(_ g:UITapGestureRecognizer){guard g.state == .ended,let value else{return};let t=clock(g.location(in:self).x);value.onBegin(t,tolerance);value.onFinish(t,false)}
+    @objc private func drag(_ g:UIPanGestureRecognizer){guard let value else{return};let p=g.location(in:self),v=g.translation(in:self)
+        switch g.state{
+        case .began:
+            active=true;value.onBegin(clock(p.x-v.x),tolerance);value.onMove(clock(p.x))
+        case .changed:if active{value.onMove(clock(p.x))}
+        case .ended:if active{active=false;value.onFinish(clock(p.x),true)}
+        case .cancelled,.failed:abort()
+        default:break
+        }
+    }
+    func abort(){guard active else{return};active=false;value?.onCancel()}
+}
+
+
 private struct EasingCurvePreview:View{
     let easing:String
     var body:some View{Canvas{context,size in let margin:CGFloat=7,w=max(1,size.width-2*margin),h=max(1,size.height-2*margin);var p=Path();for i in 0...40{let t=Double(i)/40,v=AdvancedAnimationEasing.value(easing,fraction:t) ?? t;let point=CGPoint(x:margin+w*CGFloat(t),y:margin+h*CGFloat(1-v));if i==0{p.move(to:point)}else{p.addLine(to:point)}};context.stroke(p,with:.color(ModernStudioTheme.highlight),style:StrokeStyle(lineWidth:2,lineCap:.round))}.accessibilityHidden(true)}

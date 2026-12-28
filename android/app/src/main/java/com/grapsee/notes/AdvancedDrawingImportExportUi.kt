@@ -288,7 +288,7 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
                         AdvSectionTitle(p,m,"Colour Profile")
                         AdvText("sRGB · actual rendered pixels",p,m,17)
                         if(format=="jpg")AdvSlider(p,m,"JPEG quality","advanced-export-quality",quality.toDouble(),1.0..100.0,{quality=it.toInt()},format={"${it.toInt()}%"})
-                        if(format=="psd"){AdvToggle(p,m,"Preserve layers","advanced-export-layers",layers){layers=it};AdvText("RGB8 layered or flattened PSD, maximum 2048px per side.",p,m,15,muted=true,maxLines=3)}
+                        if(format=="psd"){AdvToggle(p,m,"Preserve layers","advanced-export-layers",layers){layers=it};AdvText("RGB8 PSD: up to 4096 px per side and six megapixels, including original 2560 × 1600 artwork.",p,m,15,muted=true,maxLines=3)}
                         else if(format=="gdraw")AdvText("All editable document data and layers preserved.",p,m,16,muted=true,maxLines=3)
                         if(format in setOf("png","jpg"))AdvToggle(p,m,"Embed sRGB ICC profile","advanced-export-icc",embedded){embedded=it}
                         if(format!="jpg"&&format!="gdraw")AdvToggle(p,m,"Transparent background","advanced-export-transparent",transparent){transparent=it}

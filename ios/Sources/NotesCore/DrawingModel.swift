@@ -115,7 +115,7 @@ public struct DrawingObject: Codable, Equatable, Sendable, Identifiable {
 public struct DrawingLayer: Codable, Equatable, Sendable, Identifiable {
     public var id:String;public var name:String;public var visible:Bool;public var locked:Bool
     public var opacity:Double;public var blendMode:String;public var objects:[DrawingObject];public var group:String;public var mask:[DrawingPoint]
-    public var rasterMaskBase64:String?;public var effect:String?;public var effectAmount:Double?;public var folderId:String?;public var clippingMask:Bool?;public var alphaLock:Bool?;public var advancedDiagramGraph:GeometryDiagramGraph?;public var advancedDiagramStyle:AdvancedDiagramStyle?;public var advancedMaterial:AdvancedMaterialOverlay?;public var advancedImageEffects:AdvancedEffectStack?
+    public var rasterMaskBase64:String?;public var effect:String?;public var effectAmount:Double?;public var folderId:String?;public var clippingMask:Bool?;public var alphaLock:Bool?;public var advancedDiagramGraph:GeometryDiagramGraph?;public var advancedDiagramStyle:AdvancedDiagramStyle?;public var advancedMaterial:AdvancedMaterialOverlay?;public var advancedImageEffects:AdvancedEffectStack?;public var psdMaskExtent:DrawingPsdMaskExtent?
     public init(id:String=UUID().uuidString.lowercased(),name:String="Layer 1",visible:Bool=true,locked:Bool=false,opacity:Double=1,
       blendMode:String="normal",objects:[DrawingObject]=[],group:String="",mask:[DrawingPoint]=[],rasterMaskBase64:String?=nil,effect:String?=nil,effectAmount:Double?=nil,folderId:String?=nil,clippingMask:Bool?=nil,alphaLock:Bool?=nil,advancedDiagramGraph:GeometryDiagramGraph?=nil,advancedDiagramStyle:AdvancedDiagramStyle?=nil,advancedMaterial:AdvancedMaterialOverlay?=nil,advancedImageEffects:AdvancedEffectStack?=nil){
         self.id=id;self.name=name;self.visible=visible;self.locked=locked;self.opacity=opacity;self.blendMode=blendMode;self.objects=objects;self.group=group;self.mask=mask;self.rasterMaskBase64=rasterMaskBase64;self.effect=effect;self.effectAmount=effectAmount;self.folderId=folderId;self.clippingMask=clippingMask;self.alphaLock=alphaLock;self.advancedDiagramGraph=advancedDiagramGraph;self.advancedDiagramStyle=advancedDiagramStyle;self.advancedMaterial=advancedMaterial;self.advancedImageEffects=advancedImageEffects
@@ -123,7 +123,7 @@ public struct DrawingLayer: Codable, Equatable, Sendable, Identifiable {
     public var isValid:Bool{
         validDrawingID(id)&&(1...120).contains(name.count)&&validNumber(opacity,0,1) &&
         ["normal","multiply","screen","overlay","darken","lighten"].contains(blendMode)&&group.count<=120 &&
-        (rasterMaskBase64.map(validRasterMask) ?? true) && (advancedDiagramGraph?.isValid(normalized:true) != false) && (advancedDiagramStyle?.isValid != false) && (advancedMaterial?.isValid != false) && (advancedImageEffects?.isValid != false) && (effect.map{drawingLayerEffects.contains($0)} ?? true) && (effectAmount.map{validNumber($0,0,1)} ?? true) &&
+        (rasterMaskBase64.map(validRasterMask) ?? true) && (psdMaskExtent?.valid != false) && (advancedDiagramGraph?.isValid(normalized:true) != false) && (advancedDiagramStyle?.isValid != false) && (advancedMaterial?.isValid != false) && (advancedImageEffects?.isValid != false) && (effect.map{drawingLayerEffects.contains($0)} ?? true) && (effectAmount.map{validNumber($0,0,1)} ?? true) &&
         (mask.isEmpty || ((3...20000).contains(mask.count)&&mask.allSatisfy{$0.isValid}))&&objects.count<=4000 &&
         Set(objects.map{$0.id}).count==objects.count&&objects.allSatisfy{$0.isValid}
     }
@@ -673,6 +673,16 @@ public struct DrawingEngine {
             var seen=Set<String>();let favorites=((old.favorites ?? [])+(incoming.favorites ?? [])).filter{seen.insert($0).inserted};old.favorites=favorites.isEmpty ? nil:favorites;return installToolPresets(old)
         }catch{reportError("Invalid or conflicting tool preset pack.");return false}
     }
+    public func captureAdvancedStudioPresetLibrary()->AdvancedStudioPresetLibrary{.capture(brushes:advancedBrushState,tools:advancedToolPresetState)}
+    /// Commit only the fully validated off-main result; no artwork mutation or history item.
+    @discardableResult public mutating func applyAdvancedStudioPresetInstall(_ prepared:AdvancedStudioPresetInstall)->Bool{
+        guard document==prepared.source else{reportError("The drawing changed while preparing the device library; try again.");return false}
+        document=prepared.candidate;return true
+    }
+    @discardableResult public mutating func installAdvancedStudioPresetLibrary(_ library:AdvancedStudioPresetLibrary)->Bool{
+        do{return applyAdvancedStudioPresetInstall(try AdvancedStudioPresetInstall.prepare(document:document,library:library))}
+        catch{reportError(error.localizedDescription);return false}
+    }
     @discardableResult public mutating func joinAdvancedVectors(_ ids:[String])->Bool{
         guard ids.count==2,Set(ids).count==2,let a=advancedVectorRegion(ids[0]),let b=advancedVectorRegion(ids[1]),a.contours.count==1,b.contours.count==1,!a.contours[0].closed,!b.contours[0].closed else{reportError("Select two open paths to join.");return false}
         let old=document.activeLayer.objects;guard let template=old.last(where:{ids.contains($0.id)}),let position=old.firstIndex(where:{ids.contains($0.id)})else{return false};var style=template.advancedVectorStyle ?? AdvancedVectorStyle(strokeColor:template.color,strokeWidth:template.size);style.shapeLabel="Joined path"
@@ -702,6 +712,10 @@ public struct DrawingEngine {
         value.visible=visible ?? value.visible;value.locked=locked ?? value.locked;value.opacity=opacity ?? value.opacity;value.blendMode=blendMode ?? value.blendMode
         guard value.isValid else{return false};folders[index]=value;f.layerFolders=folders
         f.layers=AdvancedLayerTree.rewritePaths(f.layers,folders:folders);cancel();return commit(onFrame(f))
+    }
+    @discardableResult public mutating func setLayerFolderExpanded(_ id:String,expanded:Bool)->Bool{
+        var f=document.activeFrame;guard var folders=f.layerFolders,let i=folders.firstIndex(where:{$0.id==id}),(folders[i].collapsed != true) != expanded else{return false}
+        folders[i].collapsed=expanded ? nil:true;f.layerFolders=folders;return commit(onFrame(f))
     }
     @discardableResult public mutating func moveLayerToFolder(_ layerId:String,folderId:String?)->Bool{
         var f=document.activeFrame;let folders=f.layerFolders ?? []
@@ -749,7 +763,7 @@ public struct DrawingEngine {
     @discardableResult public mutating func mergeLayers(operation:String,layerIds:[String],pngBase64:String)->Bool{
         let plan:AdvancedLayerMergePlan
         do{plan=try AdvancedLayerTree.mergePlan(document,operation:operation)}catch{reportError(error.localizedDescription);return false}
-        guard plan.layerIds==layerIds,validRasterMask(pngBase64)else{reportError("The layer selection changed or the merged PNG is invalid.");return false}
+        guard plan.layerIds==layerIds,let dims=DrawingEditRaster.dimensions(pngBase64),dims.width==document.width,dims.height==document.height else{reportError("The layer selection changed or the merged PNG does not match the full paper resolution.");return false}
         var f=document.activeFrame
         let image=DrawingObject(kind:"image",toolId:"import.image",points:[DrawingPoint(x:0,y:0),DrawingPoint(x:1,y:1)],shape:"merged-layer",imageBase64:pngBase64)
         let merged=DrawingLayer(name:String(plan.name.prefix(120)),objects:[image],group:AdvancedLayerTree.path(plan.retainedFolderId,folders:f.layerFolders ?? []),folderId:plan.retainedFolderId)
@@ -804,6 +818,7 @@ public struct DrawingEngine {
         guard rasterSelection != nil else{reportError("Select a region before editing the layer mask.");return false}
         guard layerEditable(layer)else{reportError(layerEditError(layer));return false}
         guard validRasterMask(base64)else{reportError("Invalid selection alpha mask.");return false}
+        if rasterSelection?.width==document.width && rasterSelection?.height==document.height {guard let size=DrawingEditRaster.dimensions(base64),size.width==document.width,size.height==document.height else{reportError("Mask must match original paper resolution.");return false}}
         layer.rasterMaskBase64=base64;if replacePolygon{layer.mask=[]};return commit(onLayer(layer))
     }
     public private(set) var rasterSelection:DrawingRasterSelection?
@@ -825,8 +840,12 @@ public struct DrawingEngine {
     @discardableResult public mutating func liftRasterSelection(cutBase64:String,imageBase64:String,topLeft:DrawingPoint,bottomRight:DrawingPoint)->Bool{
         guard rasterSelection != nil else{reportError("Select a pixel region first");return false}
         let l=document.activeLayer
-        guard layerEditable(l),l.alphaLock != true else{reportError("Unlock the active layer and its alpha before lifting pixels.");return false}
-        guard validRasterMask(cutBase64),validRasterMask(imageBase64)else{reportError("The selected artwork exceeds the editable PNG limit");return false}
+        guard DrawingEditRaster.fits(document.width,document.height),AdvancedLayerTree.canLiftPixels(l,frame:document.activeFrame) else{reportError("Unlock the active layer and its alpha before lifting pixels.");return false}
+        guard let cutSize=DrawingEditRaster.dimensions(cutBase64),let imageSize=DrawingEditRaster.dimensions(imageBase64),cutSize.width==imageSize.width,cutSize.height==imageSize.height,DrawingEditRaster.fits(cutSize.width,cutSize.height)else{reportError("The selected artwork exceeds the editable PNG limit or mismatches its cut.");return false}
+        if rasterSelection?.width==document.width && rasterSelection?.height==document.height{
+            guard topLeft.isValid,bottomRight.isValid,abs((bottomRight.x-topLeft.x)*Double(document.width)-Double(cutSize.width))<=1e-6,
+              abs((bottomRight.y-topLeft.y)*Double(document.height)-Double(cutSize.height))<=1e-6 else{reportError("The lift PNG must match original paper pixels.");return false}
+        }
         let bounds=[topLeft,bottomRight]
         let cut=DrawingObject(kind:"image",toolId:"select.magic",points:bounds,shape:"region-cut",imageBase64:cutBase64)
         let lifted=DrawingObject(kind:"image",toolId:"select.magic",points:bounds,shape:"region-lift",imageBase64:imageBase64,liftOrigin:rasterSelection?.isBinary==false ? bounds:nil)
@@ -881,7 +900,7 @@ public struct DrawingEngine {
         let value=pruneAnimation(proposed)
         lastError=nil
         if value==document{return true};guard value.isValid else{lastError="Drawing limit reached or this operation is outside the canvas";return false}
-        let changedLayer=value.activeLayerId != document.activeLayerId || value.activeFrameId != document.activeFrameId
+        let changedLayer=value.activeLayerId != document.activeLayerId || value.activeFrameId != document.activeFrameId || value.width != document.width || value.height != document.height
         past.append(document);if past.count>32{past.removeFirst()};future.removeAll()
         document=value;if changedLayer{clearSelection()}else{selection.formIntersection(Set(document.activeLayer.objects.map{$0.id}))};return true
     }
@@ -1517,7 +1536,7 @@ public struct DrawingEngine {
         l.mask=mask;return commit(onLayer(l))
     }
     @discardableResult public mutating func clearLayerMask()->Bool{
-        var l=document.activeLayer;guard !AdvancedLayerTree.locked(l,frame:document.activeFrame)else{return false};l.mask=[];l.rasterMaskBase64=nil;return commit(onLayer(l))
+        var l=document.activeLayer;guard !AdvancedLayerTree.locked(l,frame:document.activeFrame)else{return false};l.mask=[];l.rasterMaskBase64=nil;l.psdMaskExtent=nil;return commit(onLayer(l))
     }
     @discardableResult public mutating func moveAnchor(_ objectId:String,index:Int,to:DrawingPoint)->Bool{
         guard to.isValid,let target=document.activeLayer.objects.first(where:{$0.id==objectId && $0.kind=="path"}),target.points.indices.contains(index)else{return false}

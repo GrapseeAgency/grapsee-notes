@@ -150,3 +150,86 @@ object AdvancedToolPresetCodec{
         val wire=root.getJSONObject("state");val state=decode(wire);exactWireTypes(wire,encode(state));return state
     }
 }
+
+/** Device-local portable saved definitions, never the artwork, draft or active tool of a drawing. */
+data class AdvancedStudioPresetLibrary(val brushes:AdvancedBrushState,val tools:AdvancedToolPresetState){
+    companion object{
+        const val MAX_BYTES=2*1024*1024
+        private const val FORMAT="grapsee.gstudio-library"
+        val empty=AdvancedStudioPresetLibrary(AdvancedBrushState(),AdvancedToolPresetState())
+        fun capture(brushes:AdvancedBrushState,tools:AdvancedToolPresetState)=AdvancedStudioPresetLibrary(
+            brushes.copy(selectedId=empty.brushes.selectedId,draftSettings=null,recent=emptyList()),
+            tools.copy(activeLayoutId=null,activeToolSetId=null))
+        fun decode(bytes:ByteArray):AdvancedStudioPresetLibrary{
+            require(bytes.size in 1..MAX_BYTES){"Library exceeds 2 MiB or is empty."}
+            val text=Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
+            PortablePresetJson(text).check()
+            val root=JSONObject(text)
+            require(root.keys().asSequence().toSet()==setOf("format","schemaVersion","brushes","tools")&&root.get("format")==FORMAT&&root.get("schemaVersion").let{it is Number&&it.toDouble()==1.0}){"Unsupported preset library."}
+            val brushWire=root.getJSONObject("brushes")
+            val brushes=AdvancedBrushCodec.state(brushWire)
+            val toolsWire=root.getJSONObject("tools")
+            val tools=AdvancedToolPresetCodec.decode(toolsWire)
+            exact(brushWire,AdvancedBrushCodec.state(brushes))
+            exact(toolsWire,AdvancedToolPresetCodec.encode(tools))
+            return AdvancedStudioPresetLibrary(brushes,tools).also{require(it.isValid()){"Invalid saved preset library or missing referenced brush."};it.encoded()}
+        }
+        private val optional=setOf("draftSettings","stabilization","tipSource","textureSource","activeLayoutId","activeToolSetId","shortcuts","tags","favorites","incoming","outgoing","fillColor","strokeColor","fillRule")
+        /** Do not accept JSONObject's silent string/boolean/number conversions. */
+        private fun exact(raw:Any?,canonical:Any?){
+            require(when(canonical){null,JSONObject.NULL->raw==null||raw==JSONObject.NULL;is JSONObject->raw is JSONObject;is JSONArray->raw is JSONArray;is Number->raw is Number;is String->raw is String;is Boolean->raw is Boolean;else->false}){"Invalid preset library field type."}
+            if(raw is JSONObject&&canonical is JSONObject){
+                for(k in canonical.keys()){
+                    if(!raw.has(k)){require(k in optional&&canonical.isNull(k)){"Missing library field $k"};continue}
+                    exact(raw.get(k),canonical.get(k))
+                }
+                for(k in raw.keys())if(!canonical.has(k))require(k in optional&&(raw.isNull(k)||(k=="fillRule"&&raw.opt(k)=="evenodd"))){"Unknown library field $k"}
+            }else if(raw is JSONArray&&canonical is JSONArray){require(raw.length()==canonical.length());for(i in 0 until raw.length())exact(raw.get(i),canonical.get(i))}
+        }
+        private fun <T> records(a:List<T>,b:List<T>,id:(T)->String):List<T>{
+            val list=a.toMutableList();val index=a.associateBy(id).toMutableMap()
+            for(v in b){val key=id(v);if(index.containsKey(key)){require(index[key]==v){"Saved record $key differs; resolve the conflict or explicitly replace the device library."}}else{list.add(v);index[key]=v}}
+            return list
+        }
+    }
+    fun isValid():Boolean{
+        if(brushes.selectedId!=empty.brushes.selectedId||brushes.draftSettings!=null||brushes.recent.isNotEmpty()||tools.activeLayoutId!=null||tools.activeToolSetId!=null||!brushes.isValid()||!tools.isValid())return false
+        val ids=brushes.allProfiles.map{it.id}+tools.vectorPresets.map{it.id}+tools.effectPresets.map{it.id}+tools.toolSets.map{it.id}+tools.layoutPresets.map{it.id}
+        return ids.distinct().size==ids.size&&tools.tags.orEmpty().keys.all{it in ids}&&tools.shortcuts.orEmpty().values.all{it in ids}
+    }
+    fun encoded():ByteArray{
+        require(isValid()){"Invalid saved preset library or missing referenced brush."}
+        AdvancedToolPresetCodec.export(tools)
+        val bytes=JSONObject().put("format",FORMAT).put("schemaVersion",1).put("brushes",AdvancedBrushCodec.state(brushes)).put("tools",AdvancedToolPresetCodec.encode(tools)).toString().toByteArray(Charsets.UTF_8)
+        require(bytes.size<=MAX_BYTES){"Preset library exceeds 2 MiB; save fewer definitions."};return bytes
+    }
+    fun merging(other:AdvancedStudioPresetLibrary):AdvancedStudioPresetLibrary{
+        require(isValid()&&other.isValid()){"Invalid preset library."}
+        val b=brushes.copy(custom=records(brushes.custom,other.brushes.custom){it.id},imported=records(brushes.imported,other.brushes.imported){it.id},
+            favorites=(brushes.favorites+other.brushes.favorites).distinct(),collections=records(brushes.collections,other.brushes.collections){it.id})
+        val map=tools.shortcuts.orEmpty().toMutableMap()
+        other.tools.shortcuts.orEmpty().forEach{(k,v)->require(map[k]==null||map[k]==v){"Shortcut $k already refers to another preset."};map[k]=v}
+        val tags=tools.tags.orEmpty().toMutableMap()
+        other.tools.tags.orEmpty().forEach{(k,v)->tags[k]=(tags[k].orEmpty()+v).distinctBy{it.lowercase(java.util.Locale.ROOT)}}
+        val t=AdvancedToolPresetState(records(tools.vectorPresets,other.tools.vectorPresets){it.id},records(tools.effectPresets,other.tools.effectPresets){it.id},
+            records(tools.toolSets,other.tools.toolSets){it.id},records(tools.layoutPresets,other.tools.layoutPresets){it.id},
+            shortcuts=map.takeIf{it.isNotEmpty()},tags=tags.takeIf{it.isNotEmpty()},favorites=(tools.favorites.orEmpty()+other.tools.favorites.orEmpty()).distinct().takeIf{it.isNotEmpty()})
+        return AdvancedStudioPresetLibrary(b,t).also{it.encoded()}
+    }
+}
+
+/** Off-main, immutable validation receipt; only the exact captured document may consume it. */
+class AdvancedStudioPresetInstall private constructor(internal val source:DrawingDocument,internal val candidate:DrawingDocument){
+    companion object{
+        fun prepare(document:DrawingDocument,library:AdvancedStudioPresetLibrary):AdvancedStudioPresetInstall{
+            require(document.isValid()){"The current drawing is invalid."}
+            val oldBrush=document.advancedBrushState?:AdvancedBrushState();val oldTool=document.advancedToolPresetState?:AdvancedToolPresetState()
+            val merged=AdvancedStudioPresetLibrary.capture(oldBrush,oldTool).merging(library)
+            val brush=merged.brushes.copy(selectedId=oldBrush.selectedId,draftSettings=oldBrush.draftSettings,recent=oldBrush.recent)
+            val tool=merged.tools.copy(activeLayoutId=oldTool.activeLayoutId,activeToolSetId=oldTool.activeToolSetId)
+            val candidate=document.copy(advancedBrushState=brush,advancedToolPresetState=tool)
+            require(candidate.isValid()){"Combined preset library exceeds this drawing's limits."}
+            return AdvancedStudioPresetInstall(document,candidate)
+        }
+    }
+}

@@ -124,11 +124,11 @@ data class DrawingLayer(
     val objects: List<DrawingObject> = emptyList(), val group:String="", val mask:List<DrawingPoint> = emptyList(),
     val rasterMaskBase64:String?=null, val effect:String?=null,val effectAmount:Double?=null,
     val folderId:String?=null,val clippingMask:Boolean?=null,val alphaLock:Boolean?=null,
-    val advancedDiagramGraph:GeometryDiagramGraph?=null,val advancedDiagramStyle:AdvancedDiagramStyle?=null,val advancedMaterial:AdvancedMaterialOverlay?=null,val advancedImageEffects:AdvancedEffectStack?=null
+    val advancedDiagramGraph:GeometryDiagramGraph?=null,val advancedDiagramStyle:AdvancedDiagramStyle?=null,val advancedMaterial:AdvancedMaterialOverlay?=null,val advancedImageEffects:AdvancedEffectStack?=null,val psdMaskExtent:DrawingPsdMaskExtent?=null
 ) {
     private val rasterMaskValid by lazy { rasterMaskBase64?.let(::validRasterMask) ?: true }
     fun isValid() = validDrawingId(id) && name.length in 1..120 && validNumber(opacity,0.0,1.0) &&
-        rasterMaskValid && advancedDiagramGraph?.isValid(true)!=false&&advancedDiagramStyle?.isValid()!=false&&advancedMaterial?.isValid()!=false&&advancedImageEffects?.isValid()!=false&& (effect==null||effect in drawingLayerEffects) && (effectAmount==null||validNumber(effectAmount,0.0,1.0)) &&
+        rasterMaskValid && psdMaskExtent?.valid()!=false && advancedDiagramGraph?.isValid(true)!=false&&advancedDiagramStyle?.isValid()!=false&&advancedMaterial?.isValid()!=false&&advancedImageEffects?.isValid()!=false&& (effect==null||effect in drawingLayerEffects) && (effectAmount==null||validNumber(effectAmount,0.0,1.0)) &&
         blendMode in setOf("normal","multiply","screen","overlay","darken","lighten") &&
         group.length <= 120 && (mask.isEmpty() || (mask.size in 3..20000 && mask.all{it.isValid()})) &&
         objects.size <= 4000 && objects.map { it.id }.toSet().size == objects.size && objects.all { it.isValid() }
@@ -662,6 +662,16 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
             AdvancedToolPresetState(merge(old.vectorPresets,incoming.vectorPresets){it.id},merge(old.effectPresets,incoming.effectPresets){it.id},merge(old.toolSets,incoming.toolSets){it.id},merge(old.layoutPresets,incoming.layoutPresets){it.id},old.activeLayoutId?:incoming.activeLayoutId,old.activeToolSetId?:incoming.activeToolSetId,shortcuts.takeIf{it.isNotEmpty()},tagMap.takeIf{it.isNotEmpty()},favorites.takeIf{it.isNotEmpty()})}.getOrElse{reportError(it.message?:"Preset import conflict.");return false}
         return installToolPresets(next)
     }
+    fun captureAdvancedStudioPresetLibrary():AdvancedStudioPresetLibrary=AdvancedStudioPresetLibrary.capture(advancedBrushState,advancedToolPresetState)
+    /** Commit only the fully validated off-main result. The current artwork and history are untouched. */
+    fun applyAdvancedStudioPresetInstall(prepared:AdvancedStudioPresetInstall):Boolean{
+        if(document!=prepared.source){reportError("The drawing changed while preparing the device library; try again.");return false}
+        document=prepared.candidate;return true
+    }
+    fun installAdvancedStudioPresetLibrary(library:AdvancedStudioPresetLibrary):Boolean{
+        val prepared=runCatching{AdvancedStudioPresetInstall.prepare(document,library)}.getOrElse{reportError(it.message?:"Invalid local preset library.");return false}
+        return applyAdvancedStudioPresetInstall(prepared)
+    }
     fun joinAdvancedVectors(ids:List<String>):Boolean{
         if(ids.size!=2||ids.distinct().size!=2)return false;val a=advancedVectorRegion(ids[0])?:return false;val b=advancedVectorRegion(ids[1])?:return false
         if(a.contours.size!=1||b.contours.size!=1||a.contours[0].closed||b.contours[0].closed){reportError("Select two open paths to join.");return false}
@@ -692,6 +702,12 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         if(!changed.isValid())return false
         val next=folders.map{if(it.id==id)changed else it}
         cancel();return commit(onFrame(frame.copy(layerFolders=next,layers=AdvancedLayerTree.rewritePaths(frame.layers,next))))
+    }
+    /** Folder disclosure is project metadata, not visibility. Preserve it through GDRAW/PSD. */
+    fun setLayerFolderExpanded(id:String,expanded:Boolean):Boolean{
+        val f=document.activeFrame;val folders=f.layerFolders.orEmpty();val at=folders.indexOfFirst{it.id==id};if(at<0)return false
+        if((folders[at].collapsed!=true)==expanded)return false
+        return commit(onFrame(f.copy(layerFolders=folders.toMutableList().apply{set(at,get(at).copy(collapsed=if(expanded)null else true))})))
     }
     fun moveLayerToFolder(layerId:String,folderId:String?):Boolean{
         val frame=document.activeFrame;val folders=frame.layerFolders.orEmpty()
@@ -743,7 +759,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
      * immutable layer plan. One history entry preserves every original. */
     fun mergeLayers(operation:String,layerIds:List<String>,pngBase64:String):Boolean{
         val plan=runCatching{AdvancedLayerTree.mergePlan(document,operation)}.getOrElse{reportError(it.message?:"Cannot merge layers.");return false}
-        if(plan.layerIds!=layerIds||!validRasterMask(pngBase64)){reportError("The layer selection changed or the merged PNG is invalid.");return false}
+        if(plan.layerIds!=layerIds||DrawingEditRaster.dimensions(pngBase64)!=(document.width to document.height)){reportError("The layer selection changed or the merged PNG does not match the full paper resolution.");return false}
         val frame=document.activeFrame
         val image=DrawingObject(kind="image",toolId="import.image",shape="merged-layer",points=listOf(DrawingPoint(0.0,0.0),DrawingPoint(1.0,1.0)),imageBase64=pngBase64)
         val merged=DrawingLayer(name=plan.name.take(120),objects=listOf(image),folderId=plan.retainedFolderId,group=AdvancedLayerTree.path(plan.retainedFolderId,frame.layerFolders.orEmpty()))
@@ -802,7 +818,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val layer=document.activeLayer
         if(rasterSelection==null){reportError("Select a region before editing the layer mask.");return false}
         if(!layerEditable(layer)){reportError(layerEditError(layer));return false}
-        if(!validRasterMask(base64)){reportError("Invalid selection alpha mask.");return false}
+        if(!validRasterMask(base64)||rasterSelection?.let{it.width==document.width&&it.height==document.height}==true&&DrawingEditRaster.dimensions(base64)!=(document.width to document.height)){reportError("Invalid selection alpha mask or paper resolution.");return false}
         return commit(onLayer(layer.copy(rasterMaskBase64=base64,mask=if(replacePolygon)emptyList()else layer.mask)))
     }
     var rasterSelection:DrawingRasterSelection?=null
@@ -829,8 +845,13 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     fun liftRasterSelection(cutBase64:String,imageBase64:String,topLeft:DrawingPoint,bottomRight:DrawingPoint):Boolean{
         if(rasterSelection==null){reportError("Select a pixel region first");return false}
         val layer=document.activeLayer
-        if(!layerEditable(layer)||layer.alphaLock==true){reportError("Unlock the active layer and its alpha before lifting pixels.");return false}
-        if(!validRasterMask(cutBase64)||!validRasterMask(imageBase64)){reportError("The selected artwork exceeds the editable PNG limit");return false}
+        if(!DrawingEditRaster.fits(document.width,document.height)||!AdvancedLayerTree.canLiftPixels(layer,document.activeFrame)){reportError("Lift requires a bounded visible unlocked layer with no clipping-mask or Alpha Lock dependencies.");return false}
+        val cutSize=DrawingEditRaster.dimensions(cutBase64);val imageSize=DrawingEditRaster.dimensions(imageBase64)
+        if(cutSize==null||cutSize!=imageSize||!DrawingEditRaster.fits(cutSize.first,cutSize.second)){reportError("The selected artwork exceeds the editable PNG limit or mismatches its cut.");return false}
+        if(rasterSelection?.width==document.width&&rasterSelection?.height==document.height &&
+            (!topLeft.isValid()||!bottomRight.isValid()||kotlin.math.abs((bottomRight.x-topLeft.x)*document.width-cutSize.first)>1e-6||kotlin.math.abs((bottomRight.y-topLeft.y)*document.height-cutSize.second)>1e-6)){
+            reportError("The lift PNG must match original paper pixels.");return false
+        }
         val bounds=listOf(topLeft,bottomRight)
         val cut=DrawingObject(kind="image",toolId="select.magic",shape="region-cut",points=bounds,imageBase64=cutBase64)
         val lifted=DrawingObject(kind="image",toolId="select.magic",shape="region-lift",points=bounds,imageBase64=imageBase64,liftOrigin=bounds.takeIf{rasterSelection?.isBinary==false})
@@ -889,7 +910,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val value=pruneAnimation(proposed);lastError=null
         if(value==document) return true
         if(!value.isValid()){lastError="Drawing limit reached or this operation is outside the canvas";return false}
-        val changedLayer=value.activeLayerId!=document.activeLayerId || value.activeFrameId!=document.activeFrameId
+        val changedLayer=value.activeLayerId!=document.activeLayerId || value.activeFrameId!=document.activeFrameId || value.width!=document.width || value.height!=document.height
         past.addLast(document)
         while(past.size>32) past.removeFirst()
         future.clear(); document=value
@@ -1534,7 +1555,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     }
     fun clearLayerMask():Boolean {
         val layer=document.activeLayer;if(AdvancedLayerTree.locked(layer,document.activeFrame))return false
-        return commit(onLayer(layer.copy(mask=emptyList(),rasterMaskBase64=null)))
+        return commit(onLayer(layer.copy(mask=emptyList(),rasterMaskBase64=null,psdMaskExtent=null)))
     }
     fun moveAnchor(objectId:String,index:Int,to:DrawingPoint):Boolean {
         if(!to.isValid())return false
@@ -1619,9 +1640,9 @@ object DrawingDocumentCodec {
         o.getString("fontStyle"),if(o.isNull("imageBase64"))null else o.getString("imageBase64"),o.getDouble("rotation"),o.getDouble("scaleX"),
         o.getDouble("scaleY"),o.getString("secondaryColor"),o.getString("effect"),o.optDouble("skewX",0.0),o.optDouble("skewY",0.0),if(o.isNull("advancedBrush"))null else AdvancedBrushCodec.settings(o.getJSONObject("advancedBrush")),if(o.isNull("alphaLocked"))null else o.getBoolean("alphaLocked"),if(o.isNull("liftOrigin"))null else parse(o.getJSONArray("liftOrigin"),2,::point),if(o.isNull("vectorRegion"))null else DrawingGeometryCodec.region(o.getJSONObject("vectorRegion")),if(o.isNull("advancedVectorStyle"))null else AdvancedVectorCodec.decode(o.getJSONObject("advancedVectorStyle")),if(o.isNull("objectVisible"))null else o.getBoolean("objectVisible"),if(o.isNull("advancedAffine"))null else AdvancedAffine.decode(o.getJSONObject("advancedAffine")),if(o.isNull("advancedText"))null else AdvancedTextCodec.decode(o.getJSONObject("advancedText")),if(o.isNull("advancedTextPath"))null else DrawingGeometryCodec.region(o.getJSONObject("advancedTextPath")),if(o.isNull("advancedAssetName"))null else o.getString("advancedAssetName"),if(o.isNull("advancedAssetKind"))null else o.getString("advancedAssetKind"),if(o.isNull("advancedTextPathObjectId"))null else o.getString("advancedTextPathObjectId"),if(o.isNull("sourceStrokeId"))null else o.getString("sourceStrokeId"))
     private fun layer(l:DrawingLayer)=obj("id" to l.id,"name" to l.name,"visible" to l.visible,"locked" to l.locked,
-        "opacity" to l.opacity,"blendMode" to l.blendMode,"objects" to arr(l.objects.map(::drawing)),"group" to l.group,"mask" to arr(l.mask.map(::point)),"rasterMaskBase64" to l.rasterMaskBase64,"effect" to l.effect,"effectAmount" to l.effectAmount).apply{l.folderId?.let{put("folderId",it)};l.clippingMask?.let{put("clippingMask",it)};l.alphaLock?.let{put("alphaLock",it)};l.advancedDiagramGraph?.let{put("advancedDiagramGraph",DrawingDiagramCodec.graph(it))};l.advancedDiagramStyle?.let{put("advancedDiagramStyle",AdvancedDiagramCodec.encode(it))};l.advancedMaterial?.let{put("advancedMaterial",AdvancedMaterialEffectCodec.encodeMaterial(it))};l.advancedImageEffects?.let{put("advancedImageEffects",AdvancedMaterialEffectCodec.encodeEffects(it))}}
+        "opacity" to l.opacity,"blendMode" to l.blendMode,"objects" to arr(l.objects.map(::drawing)),"group" to l.group,"mask" to arr(l.mask.map(::point)),"rasterMaskBase64" to l.rasterMaskBase64,"effect" to l.effect,"effectAmount" to l.effectAmount).apply{l.psdMaskExtent?.let{put("psdMaskExtent",it.json())};l.folderId?.let{put("folderId",it)};l.clippingMask?.let{put("clippingMask",it)};l.alphaLock?.let{put("alphaLock",it)};l.advancedDiagramGraph?.let{put("advancedDiagramGraph",DrawingDiagramCodec.graph(it))};l.advancedDiagramStyle?.let{put("advancedDiagramStyle",AdvancedDiagramCodec.encode(it))};l.advancedMaterial?.let{put("advancedMaterial",AdvancedMaterialEffectCodec.encodeMaterial(it))};l.advancedImageEffects?.let{put("advancedImageEffects",AdvancedMaterialEffectCodec.encodeEffects(it))}}
     private fun layer(o:JSONObject)=DrawingLayer(o.getString("id"),o.getString("name"),o.getBoolean("visible"),o.getBoolean("locked"),
-        o.getDouble("opacity"),o.getString("blendMode"),parse(o.getJSONArray("objects"),4000,::drawing),o.optString("group"),parse(o.optJSONArray("mask") ?: JSONArray(),20000,::point),if(o.isNull("rasterMaskBase64"))null else o.getString("rasterMaskBase64"),if(o.isNull("effect"))null else o.getString("effect"),if(o.isNull("effectAmount"))null else o.getDouble("effectAmount"),if(o.isNull("folderId"))null else o.getString("folderId"),if(o.isNull("clippingMask"))null else o.getBoolean("clippingMask"),if(o.isNull("alphaLock"))null else o.getBoolean("alphaLock"),if(o.isNull("advancedDiagramGraph"))null else DrawingDiagramCodec.graph(o.getJSONObject("advancedDiagramGraph")),if(o.isNull("advancedDiagramStyle"))null else AdvancedDiagramCodec.decode(o.getJSONObject("advancedDiagramStyle")),if(o.isNull("advancedMaterial"))null else AdvancedMaterialEffectCodec.decodeMaterial(o.getJSONObject("advancedMaterial")),if(o.isNull("advancedImageEffects"))null else AdvancedMaterialEffectCodec.decodeEffects(o.getJSONObject("advancedImageEffects")))
+        o.getDouble("opacity"),o.getString("blendMode"),parse(o.getJSONArray("objects"),4000,::drawing),o.optString("group"),parse(o.optJSONArray("mask") ?: JSONArray(),20000,::point),if(o.isNull("rasterMaskBase64"))null else o.getString("rasterMaskBase64"),if(o.isNull("effect"))null else o.getString("effect"),if(o.isNull("effectAmount"))null else o.getDouble("effectAmount"),if(o.isNull("folderId"))null else o.getString("folderId"),if(o.isNull("clippingMask"))null else o.getBoolean("clippingMask"),if(o.isNull("alphaLock"))null else o.getBoolean("alphaLock"),if(o.isNull("advancedDiagramGraph"))null else DrawingDiagramCodec.graph(o.getJSONObject("advancedDiagramGraph")),if(o.isNull("advancedDiagramStyle"))null else AdvancedDiagramCodec.decode(o.getJSONObject("advancedDiagramStyle")),if(o.isNull("advancedMaterial"))null else AdvancedMaterialEffectCodec.decodeMaterial(o.getJSONObject("advancedMaterial")),if(o.isNull("advancedImageEffects"))null else AdvancedMaterialEffectCodec.decodeEffects(o.getJSONObject("advancedImageEffects")),if(o.isNull("psdMaskExtent"))null else DrawingPsdMaskExtent.read(o.getJSONObject("psdMaskExtent")))
     private fun frame(f:DrawingFrame)=obj("id" to f.id,"name" to f.name,"durationMs" to f.durationMs,"layers" to arr(f.layers.map(::layer))).apply{f.layerFolders?.let{put("layerFolders",arr(it.map(AdvancedLayerFolderCodec::encode)))}}
     private fun frame(o:JSONObject)=DrawingFrame(o.getString("id"),o.getString("name"),o.getInt("durationMs"),parse(o.getJSONArray("layers"),24,::layer),if(o.isNull("layerFolders"))null else AdvancedLayerFolderCodec.decodeList(o.getJSONArray("layerFolders")))
     private fun workspace(p:DrawingWorkspacePreset)=obj("id" to p.id,"name" to p.name,"brush" to brush(p.brush),"secondaryColor" to p.secondaryColor,

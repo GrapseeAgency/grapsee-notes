@@ -49,6 +49,7 @@ struct AdvancedPresetsWorkspace:View{
     @State private var exportForShare=false
     @State private var shareFile:PresetShareFile?
     @State private var shareDirectory:URL?
+    @State private var showDeviceLibrary=false
     @State private var grid=true
     @State private var onlyFavorites=false
     @State private var previewMode="stroke"
@@ -90,6 +91,10 @@ struct AdvancedPresetsWorkspace:View{
     var body:some View{
         ZStack{
             VStack(spacing:metrics.gap){hero;tabs;HStack(spacing:metrics.gap){if layout.left{library.frame(width:metrics.x(515))};editor.frame(maxWidth:.infinity);if layout.right{details.frame(width:metrics.x(330))}}.frame(maxHeight:.infinity);if layout.bottom{footer}}
+                .accessibilityHidden(showDeviceLibrary).allowsHitTesting(!showDeviceLibrary)
+            if showDeviceLibrary{
+                StudioDevicePresetPanel(engine:$engine,metrics:metrics,onClose:{showDeviceLibrary=false},onApplied:{ensureSelection()})
+            }
             if creating || duplicating || creatingCollection{creationOverlay}
             if removing{removeOverlay}
             if importFormatOpen{importFormatOverlay}
@@ -101,7 +106,7 @@ struct AdvancedPresetsWorkspace:View{
             .fileImporter(isPresented:$importing,allowedContentTypes:[.json]){importPack($0)}
             .sheet(item:$shareFile,onDismiss:{if let shareDirectory{try? FileManager.default.removeItem(at:shareDirectory)};shareDirectory=nil}){file in PresetShareSheet(url:file.url)}
     }
-    private var hero:some View{HStack(spacing:8){Image(systemName:"wand.and.stars").font(.system(size:metrics.font(45,floor:24))).foregroundStyle(ModernStudioTheme.highlight);VStack(alignment:.leading,spacing:5){Text("Custom Tool Presets").font(.system(size:metrics.font(35,floor:22),weight:.semibold,design:.serif)).lineLimit(1);Text("Create, customise and organise drawing, brush, vector and effect presets.").font(.system(size:metrics.font(17,floor:11))).foregroundStyle(ModernStudioTheme.secondary).lineLimit(2)};Spacer(minLength:1);Image("advanced_modern_presets_desk").resizable().scaledToFill().frame(width:metrics.x(610),height:max(62,metrics.x(105))).clipped().accessibilityHidden(true).allowsHitTesting(false)}.padding(7).modifier(ModernStudioPlate(radius:14))}
+    private var hero:some View{HStack(spacing:8){Image(systemName:"wand.and.stars").font(.system(size:metrics.font(45,floor:24))).foregroundStyle(ModernStudioTheme.highlight);VStack(alignment:.leading,spacing:5){Text("Custom Tool Presets").font(.system(size:metrics.font(35,floor:22),weight:.semibold,design:.serif)).lineLimit(1);Text("Create, customise and organise drawing, brush, vector and effect presets.").font(.system(size:metrics.font(17,floor:11))).foregroundStyle(ModernStudioTheme.secondary).lineLimit(2)};Spacer(minLength:1);ModernStudioIcon(icon:"externaldrive",label:"Library on this device",id:"advanced-presets-open-device-library",metrics:metrics){showDeviceLibrary=true};Image("advanced_modern_presets_desk").resizable().scaledToFill().frame(width:metrics.x(610),height:max(62,metrics.x(105))).clipped().accessibilityHidden(true).allowsHitTesting(false)}.padding(7).modifier(ModernStudioPlate(radius:14))}
     private var tabs:some View{ScrollView(.horizontal,showsIndicators:false){HStack(spacing:5){ForEach(PresetStudioTab.allCases){item in ModernStudioButton(title:item.title,icon:item.icon,metrics:metrics,selected:tab==item,id:"advanced-presets-tab-"+item.rawValue){tab=item;category="All Presets";collectionId=nil;collectionFilter=nil;activeTag=nil;search="";selected=nil;ensureSelection()}.frame(minWidth:max(90,metrics.x(192)))}}}.padding(5).modifier(ModernStudioPlate(radius:12))}
     private var library:some View{
         ModernStudioPanel(metrics:metrics,id:"advanced-preset-library",padding:9){VStack(alignment:.leading,spacing:5){HStack{Text("Preset Library (\(records.count))").font(.headline);Spacer();ModernStudioIcon(icon:"list.bullet",label:"List view",id:"advanced-presets-list",metrics:metrics,selected:!grid){grid=false};ModernStudioIcon(icon:"square.grid.2x2",label:"Grid view",id:"advanced-presets-grid",metrics:metrics,selected:grid){grid=true}};HStack{TextField("Search presets or tags",text:$search).textFieldStyle(.roundedBorder).accessibilityIdentifier("advanced-presets-search");ModernStudioIcon(icon:"star",label:"Favourites only",id:"advanced-presets-filter-favorite",metrics:metrics,selected:onlyFavorites){onlyFavorites.toggle()}};tagFilterMenu;ModernStudioRule();HStack(alignment:.top,spacing:6){categories.frame(width:max(92,metrics.x(185)));ScrollView(.vertical,showsIndicators:true){if grid{LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:6){ForEach(filtered){item in presetTile(item)}}}else{LazyVStack(spacing:4){ForEach(filtered){item in presetTile(item)}}};if filtered.isEmpty{Text("No matching saved presets. Create one from real current settings.").font(.caption).foregroundStyle(ModernStudioTheme.secondary).padding(6)}}}.frame(maxHeight:.infinity)}}
@@ -281,4 +286,143 @@ private struct PresetShareSheet:UIViewControllerRepresentable{
     let url:URL
     func makeUIViewController(context:Context)->UIActivityViewController{UIActivityViewController(activityItems:[url],applicationActivities:nil)}
     func updateUIViewController(_ controller:UIActivityViewController,context:Context){}
+}
+
+// App-private cross-drawing shelf. Portable backups are separate from per-drawing brush/tool packs.
+private extension UTType{
+    static let studioPresetBackup = UTType(exportedAs:"com.grapsee.notes.studio-preset-library",conformingTo:.json)
+}
+private struct StudioPresetBackupFile:FileDocument{
+    static var readableContentTypes:[UTType]{[.studioPresetBackup]}
+    let data:Data
+    init(_ data:Data){self.data=data}
+    init(configuration:ReadConfiguration)throws{
+        guard let d=configuration.file.regularFileContents,(1...AdvancedStudioPresetLibrary.maxBytes).contains(d.count)else{throw AdvancedPresetLibraryFiles.Failure.tooLarge}
+        _ = try AdvancedStudioPresetLibrary.decode(d);data=d
+    }
+    func fileWrapper(configuration:WriteConfiguration)throws->FileWrapper{FileWrapper(regularFileWithContents:data)}
+}
+private struct StudioPresetLibraryConfirmation{
+    let title:String,detail:String,replacement:AdvancedStudioPresetLibrary?,previous:Data?
+}
+@MainActor private struct StudioDevicePresetPanel:View{
+    @Binding var engine:DrawingEngine
+    let metrics:AdvancedMetrics,onClose:()->Void,onApplied:()->Void
+    @State private var stored:AdvancedStudioPresetLibrary?,raw:Data?,loaded=false,busy=false
+    @State private var pending:StudioPresetLibraryConfirmation?,incoming:AdvancedStudioPresetLibrary?
+    @State private var importing=false,exporting=false,backup:StudioPresetBackupFile?,message=""
+    private let store=AdvancedPresetLibraryFiles.shared
+    private func summary(_ l:AdvancedStudioPresetLibrary)->String{
+        let b=l.brushes,t=l.tools
+        return "\(b.editableCount) brushes · \(t.vectorPresets.count) vectors · \(t.effectPresets.count) effects · \(t.toolSets.count) tool sets · \(t.layoutPresets.count) layouts · \(b.collections.count) collections"
+    }
+    private func itemNames(_ l:AdvancedStudioPresetLibrary)->[String]{
+        let b=l.brushes,t=l.tools
+        var items=(b.custom+b.imported).map{"Brush · "+$0.name}
+        items += b.collections.map{"Collection · "+$0.name}
+        items += t.vectorPresets.map{"Vector · "+$0.name};items += t.effectPresets.map{"Effect · "+$0.name}
+        items += t.toolSets.map{"Tool set · "+$0.name};items += t.layoutPresets.map{"Layout · "+$0.name}
+        return items
+    }
+    var body:some View{
+        ZStack{
+            Color.black.opacity(0.57).ignoresSafeArea().onTapGesture{if !busy{onClose()}}
+            VStack(alignment:.leading,spacing:7){
+                HStack{Label("On this device",systemImage:"externaldrive").font(.headline);Spacer()
+                    ModernStudioIcon(icon:"arrow.clockwise",label:"Reload library",id:"advanced-device-presets-reload",metrics:metrics,disabled:busy){Task{await reload()}}
+                    ModernStudioIcon(icon:"xmark",label:"Close",id:"advanced-device-presets-close",metrics:metrics,disabled:busy,action:onClose)
+                }
+                ModernStudioRule()
+                ScrollView{VStack(alignment:.leading,spacing:8){
+                    Text("Reuse saved presets across drawings on this device. Nothing syncs to a server. Artwork and your active brush settings are not copied.").font(.caption).foregroundStyle(ModernStudioTheme.secondary)
+                    if busy{ProgressView().accessibilityLabel("Working on device library")}
+                    if let l=stored{Text(summary(l)).font(.caption.weight(.semibold)).accessibilityIdentifier("advanced-device-presets-summary")
+                        Text("\(l.tools.shortcuts?.count ?? 0) shortcuts · \(l.tools.tags?.count ?? 0) tagged presets · \(l.brushes.favorites.count+(l.tools.favorites?.count ?? 0)) favourites").font(.caption2)
+                        let names=itemNames(l)
+                        if !names.isEmpty{DisclosureGroup("View saved items (\(names.count))"){ForEach(Array(names.enumerated()),id:\.offset){_,name in Text(name).font(.caption).frame(maxWidth:.infinity,alignment:.leading)}}}
+                    }else if loaded && raw==nil{Text("No device library yet. Save the presets from this drawing to start one.").font(.caption).accessibilityIdentifier("advanced-device-presets-empty")}
+                    if !message.isEmpty{Text(message).font(.caption).fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("advanced-device-presets-feedback")}
+                    if let pending{
+                        Text(pending.title).font(.subheadline.bold());Text(pending.detail).font(.caption)
+                        HStack{
+                            ModernStudioButton(title:"Cancel",metrics:metrics,id:"advanced-device-presets-cancel-confirm"){self.pending=nil}
+                            ModernStudioButton(title:pending.replacement==nil ? "Clear library":"Replace library",icon:pending.replacement==nil ? "trash":"arrow.triangle.2.circlepath",metrics:metrics,id:"advanced-device-presets-confirm"){confirm(pending)}
+                        }
+                    }else{
+                        ModernStudioButton(title:"Save drawing presets to library",icon:"tray.and.arrow.down",metrics:metrics,selected:true,id:"advanced-device-presets-save",disabled:!loaded || (raw != nil && stored==nil)){merge(engine.captureAdvancedStudioPresetLibrary())}
+                        ModernStudioButton(title:"Apply library to this drawing",icon:"tray.and.arrow.up",metrics:metrics,id:"advanced-device-presets-apply",disabled:stored==nil){applyStored()}
+                        if raw != nil{
+                            ModernStudioButton(title:"Replace library with this drawing…",icon:"arrow.triangle.2.circlepath",metrics:metrics,id:"advanced-device-presets-replace"){requestReplace(engine.captureAdvancedStudioPresetLibrary())}
+                        }
+                        ModernStudioRule()
+                        if let incoming{
+                            Text("Backup preview").font(.subheadline.bold());Text(summary(incoming)).font(.caption).accessibilityIdentifier("advanced-device-presets-import-summary")
+                            ModernStudioButton(title:"Merge backup into library",icon:"square.stack.3d.up",metrics:metrics,id:"advanced-device-presets-merge-import",disabled:raw != nil && stored==nil){merge(incoming)}
+                            ModernStudioButton(title:"Replace library with backup…",icon:"arrow.triangle.2.circlepath",metrics:metrics,id:"advanced-device-presets-replace-import"){requestReplace(incoming)}
+                            ModernStudioButton(title:"Discard preview",metrics:metrics,id:"advanced-device-presets-discard-import"){self.incoming=nil}
+                        }else{
+                            HStack{
+                                ModernStudioButton(title:"Export backup",icon:"square.and.arrow.up",metrics:metrics,id:"advanced-device-presets-export",disabled:stored==nil){if stored != nil,let raw{backup=StudioPresetBackupFile(raw);exporting=true}}
+                                ModernStudioButton(title:"Import backup",icon:"square.and.arrow.down",metrics:metrics,id:"advanced-device-presets-import",disabled:!loaded){importing=true}
+                            }
+                        }
+                        if raw != nil{ModernStudioButton(title:"Clear device library…",icon:"trash",metrics:metrics,id:"advanced-device-presets-clear"){pending = .init(title:"Clear the library from this device?",detail:"This removes only the shared device copy. Presets already in a drawing stay there.",replacement:nil,previous:raw)}}
+                    }
+                }.disabled(busy).frame(maxWidth:.infinity,alignment:.leading)}
+            }.padding(14).frame(width:min(530,metrics.width*0.77),height:min(475,metrics.height*0.90)).modifier(ModernStudioPlate(radius:17))
+            .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal).accessibilityIdentifier("advanced-device-presets-panel")
+        }
+        .task{await reload()}
+        .fileImporter(isPresented:$importing,allowedContentTypes:[.studioPresetBackup,.json,.data]){result in importBackup(result)}
+        .fileExporter(isPresented:$exporting,document:backup,contentType:.studioPresetBackup,defaultFilename:"Grapsee-Studio.gslibrary"){result in
+            if case .success=result{message="Backup exported."}else if case .failure(let e)=result,(e as NSError).code != NSUserCancelledError{message=e.localizedDescription};backup=nil
+        }
+    }
+    private func reload()async{guard !busy else{return};busy=true;defer{busy=false};pending=nil;incoming=nil
+        do{let data=try await store.read();raw=data;loaded=true
+            if let data{do{stored=try await Task.detached(priority:.userInitiated){try AdvancedStudioPresetLibrary.decode(data)}.value;message=""}catch{stored=nil;message="Stored library cannot be decoded. It has not been overwritten. "+error.localizedDescription}}
+            else{stored=nil;message=""}
+        }catch{loaded=false;stored=nil;raw=nil;message=error.localizedDescription}
+    }
+    private func merge(_ l:AdvancedStudioPresetLibrary){
+        guard !busy,loaded else{return}
+        guard l != .empty else{message="No saved presets, collections or custom metadata to add.";return}
+        let base=stored ?? .empty,previous=raw
+        busy=true;Task{@MainActor in defer{busy=false};do{
+            let (joined,new)=try await Task.detached(priority:.userInitiated){let joined=try base.merging(l);return (joined,try joined.encoded())}.value
+            let saved=try await store.replace(with:new,expecting:previous)
+            raw=saved;stored=joined;incoming=nil;message=(previous != nil && joined==base ? "Already in the device library. ":"Saved to the device library. ")+summary(joined)
+        }catch{message=error.localizedDescription}}
+    }
+    private func requestReplace(_ l:AdvancedStudioPresetLibrary){pending = .init(title:"Replace the device library?",detail:"Existing device-only items will be removed. New library: "+summary(l)+". Open drawings are not changed.",replacement:l,previous:raw)}
+    private func confirm(_ request:StudioPresetLibraryConfirmation){
+        guard !busy else{return};busy=true;Task{@MainActor in defer{busy=false;pending=nil};do{
+            if let l=request.replacement{let bytes=try await Task.detached(priority:.userInitiated){try l.encoded()}.value;let result=try await store.replace(with:bytes,expecting:request.previous);raw=result;stored=l;message="Device library replaced. "+summary(l)}
+            else{try await store.clear(expecting:request.previous);raw=nil;stored=nil;message="Device library cleared. Your drawing presets were kept."}
+            incoming=nil
+        }catch{message=error.localizedDescription}}
+    }
+    private func applyStored(){
+        guard !busy,let stored else{return}
+        guard stored != .empty else{message="This library has no saved presets or metadata.";return}
+        let snapshot=engine.document,previous=engine.captureAdvancedStudioPresetLibrary()
+        busy=true;Task{@MainActor in defer{busy=false};do{
+            let edit=try await Task.detached(priority:.userInitiated){
+                try AdvancedStudioPresetInstall.prepare(document:snapshot,library:stored)
+            }.value
+            // Same-document check in the engine protects newer drawing or preference edits.
+            guard engine.applyAdvancedStudioPresetInstall(edit)else{message=engine.lastError ?? "The drawing changed. Review and apply the library again.";return}
+            onApplied();message=engine.captureAdvancedStudioPresetLibrary()==previous ? "These presets are already available in this drawing.":"The library's saved presets are available in this drawing. Current tools and artwork were preserved."
+        }catch{message=error.localizedDescription}}
+    }
+    private func importBackup(_ result:Result<URL,Error>){
+        guard case .success(let url)=result else{if case .failure(let e)=result,(e as NSError).code != NSUserCancelledError{message=e.localizedDescription};return}
+        guard !busy else{return};busy=true;Task{@MainActor in defer{busy=false};do{
+            let lib=try await Task.detached(priority:.userInitiated){
+                let scoped=url.startAccessingSecurityScopedResource();defer{if scoped{url.stopAccessingSecurityScopedResource()}}
+                return try AdvancedStudioPresetLibrary.decode(AdvancedPresetLibraryFiles.boundedRead(url,limit:AdvancedStudioPresetLibrary.maxBytes))
+            }.value
+            incoming=lib;message="Backup read. Review before saving; your device library has not changed."
+        }catch{message=error.localizedDescription}}
+    }
 }

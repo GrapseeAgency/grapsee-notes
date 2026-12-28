@@ -173,3 +173,82 @@ object AdvancedAnimationCodec{
     private fun readScene(o:JSONObject)=AdvancedAnimationScene(o.getString("id"),o.getString("name"),integer(o,"durationMs"),list(o,"clips",120,::readClip),list(o,"tracks",256,::readTrack),list(o,"motionPaths",32,::readPath))
     fun decode(o:JSONObject)=AdvancedAnimationState(list(o,"scenes",16,::readScene),o.getString("activeSceneId"),integer(o,"fps"),integer(o,"playheadMs"),integer(o,"onionPrevious"),integer(o,"onionNext"),number(o,"onionOpacity")).also{require(it.isValid())}
 }
+
+/** An actual editable key, independent of the playhead. Selection lives in the
+ * workspace; operations return one whole immutable, validated timeline for one Undo. */
+data class AdvancedTimelineKeyRef(val trackId:String,val timeMs:Int)
+data class AdvancedTimelineClipboardEntry(val targetId:String,val targetKind:String,val channel:String,val offsetMs:Int,val value:Double,val easing:String)
+data class AdvancedTimelineClipboard(val entries:List<AdvancedTimelineClipboardEntry>)
+data class AdvancedTimelineEdit(val state:AdvancedAnimationState,val selection:Set<AdvancedTimelineKeyRef>)
+object AdvancedTimelineEditing{
+    const val maximumSelection=512
+    private fun scene(state:AdvancedAnimationState,sceneId:String):AdvancedAnimationScene{
+        require(state.isValid()){ "The original timeline is invalid." }
+        return state.scenes.firstOrNull{it.id==sceneId}?:error("The selected scene no longer exists.")
+    }
+    private data class Picked(val track:AdvancedAnimationTrack,val key:AdvancedAnimationKeyframe)
+    private fun picked(scene:AdvancedAnimationScene,selection:Set<AdvancedTimelineKeyRef>):List<Picked>{
+        require(selection.size in 1..maximumSelection){"Select 1–$maximumSelection actual keyframes."}
+        val selected=scene.tracks.flatMap{track->track.keyframes.mapNotNull{key->if(AdvancedTimelineKeyRef(track.id,key.timeMs) in selection)Picked(track,key)else null}}
+        require(selected.size==selection.size){"A selected keyframe no longer exists. Select it again."};return selected
+    }
+    private fun updated(state:AdvancedAnimationState,scene:AdvancedAnimationScene,tracks:List<AdvancedAnimationTrack>,selection:Set<AdvancedTimelineKeyRef>):AdvancedTimelineEdit{
+        val result=state.copy(scenes=state.scenes.map{if(it.id==scene.id)scene.copy(tracks=tracks)else it})
+        require(result.isValid()){ "The timeline edit exceeds its scene or track limits." };return AdvancedTimelineEdit(result,selection)
+    }
+    fun nearest(track:AdvancedAnimationTrack,timeMs:Int,toleranceMs:Int):AdvancedTimelineKeyRef?{
+        if(toleranceMs<0)return null
+        val k=track.keyframes.minWithOrNull(compareBy<AdvancedAnimationKeyframe>{kotlin.math.abs(it.timeMs.toLong()-timeMs)}.thenBy{it.timeMs})?:return null
+        return if(kotlin.math.abs(k.timeMs.toLong()-timeMs)<=toleranceMs)AdvancedTimelineKeyRef(track.id,k.timeMs)else null
+    }
+    fun range(state:AdvancedAnimationState,sceneId:String,trackIds:Set<String>,startMs:Int,endMs:Int):Set<AdvancedTimelineKeyRef>{
+        val s=scene(state,sceneId);require(startMs in 0..s.durationMs&&endMs in startMs..s.durationMs&&trackIds.isNotEmpty()&&s.tracks.map{it.id}.toSet().containsAll(trackIds)){"Choose an existing track and valid time range."}
+        val result=s.tracks.filter{it.id in trackIds}.flatMap{t->t.keyframes.filter{it.timeMs in startMs..endMs}.map{AdvancedTimelineKeyRef(t.id,it.timeMs)}}.toSet()
+        require(result.size<=maximumSelection){"Select at most $maximumSelection keys at once."};return result
+    }
+    fun copy(state:AdvancedAnimationState,sceneId:String,selection:Set<AdvancedTimelineKeyRef>):AdvancedTimelineClipboard{
+        val values=picked(scene(state,sceneId),selection);val start=values.minOf{it.key.timeMs}
+        return AdvancedTimelineClipboard(values.map{AdvancedTimelineClipboardEntry(it.track.targetId,it.track.targetKind,it.track.channel,it.key.timeMs-start,it.key.value,it.key.easing)})
+    }
+    fun remove(state:AdvancedAnimationState,sceneId:String,selection:Set<AdvancedTimelineKeyRef>):AdvancedTimelineEdit{
+        val s=scene(state,sceneId);picked(s,selection)
+        val tracks=s.tracks.mapNotNull{track->val keys=track.keyframes.filterNot{AdvancedTimelineKeyRef(track.id,it.timeMs) in selection};if(keys.isEmpty())null else track.copy(keyframes=keys)}
+        return updated(state,s,tracks,emptySet())
+    }
+    fun move(state:AdvancedAnimationState,sceneId:String,selection:Set<AdvancedTimelineKeyRef>,deltaMs:Int,replaceExisting:Boolean=false):AdvancedTimelineEdit=
+        transform(state,sceneId,selection,replaceExisting){time->time.toLong()+deltaMs.toLong()}
+    fun scale(state:AdvancedAnimationState,sceneId:String,selection:Set<AdvancedTimelineKeyRef>,anchorMs:Int,factor:Double,replaceExisting:Boolean=false):AdvancedTimelineEdit{
+        val s=scene(state,sceneId);require(anchorMs in 0..s.durationMs&&factor.isFinite()&&factor in .1..10.0){"Choose a valid anchor and retime factor 0.1–10."}
+        return transform(state,sceneId,selection,replaceExisting){time->kotlin.math.floor(anchorMs+(time-anchorMs)*factor+.5).toLong()}
+    }
+    private fun transform(state:AdvancedAnimationState,sceneId:String,selection:Set<AdvancedTimelineKeyRef>,replaceExisting:Boolean,convert:(Int)->Long):AdvancedTimelineEdit{
+        val s=scene(state,sceneId);val chosen=picked(s,selection);val byTrack=chosen.groupBy{it.track.id};val resultSelection=LinkedHashSet<AdvancedTimelineKeyRef>()
+        val tracks=s.tracks.map{t->val items=byTrack[t.id]?:return@map t
+            val retained=t.keyframes.filterNot{AdvancedTimelineKeyRef(t.id,it.timeMs) in selection}.associateBy{it.timeMs}.toMutableMap();val moved=HashSet<Int>()
+            for(v in items){val raw=convert(v.key.timeMs);require(raw in 0..s.durationMs.toLong()){ "Cannot move a keyframe outside the scene." };val at=raw.toInt()
+                require(moved.add(at)){"The retime collapses two selected keyframes to the same time."}
+                require(replaceExisting||at !in retained){"A keyframe already exists at that destination; nothing was changed."}
+                retained[at]=v.key.copy(timeMs=at);resultSelection+=AdvancedTimelineKeyRef(t.id,at)}
+            t.copy(keyframes=retained.values.sortedBy{it.timeMs})}
+        return updated(state,s,tracks,resultSelection)
+    }
+    /** Same channel and target by default. Explicit retargeting is allowed only
+     * for a clipboard from one source target, and keeps all original channels. */
+    fun paste(state:AdvancedAnimationState,sceneId:String,clipboard:AdvancedTimelineClipboard,atMs:Int,replaceExisting:Boolean=false,targetId:String?=null,targetKind:String?=null):AdvancedTimelineEdit{
+        val s=scene(state,sceneId);require(clipboard.entries.size in 1..maximumSelection&&atMs in 0..s.durationMs){"Clipboard is empty, too large, or outside the scene."}
+        require((targetId==null)==(targetKind==null)){"Choose both an actual target and its kind."}
+        if(targetId!=null){require(animIDValid(targetId)&&targetKind in setOf("object","layer")&&clipboard.entries.map{it.targetId to it.targetKind}.distinct().size==1){"Retarget only a clipboard copied from one actual source target."}}
+        data class Destination(val id:String,val kind:String,val channel:String)
+        val grouped=clipboard.entries.groupBy{Destination(targetId?:it.targetId,targetKind?:it.targetKind,it.channel)}
+        val tracks=s.tracks.toMutableList();val selected=LinkedHashSet<AdvancedTimelineKeyRef>()
+        for((dest,items) in grouped){val channel=AdvancedAnimationChannel.fromId(dest.channel)?:error("Invalid clipboard channel.");require(animIDValid(dest.id)&&dest.kind in setOf("object","layer"))
+            val index=tracks.indexOfFirst{it.targetId==dest.id&&it.targetKind==dest.kind&&it.channel==dest.channel}
+            val track=tracks.getOrNull(index)?:AdvancedAnimationTrack(targetId=dest.id,targetKind=dest.kind,channel=dest.channel,keyframes=emptyList())
+            val keys=track.keyframes.associateBy{it.timeMs}.toMutableMap();val pasted=HashSet<Int>()
+            for(v in items){val raw=atMs.toLong()+v.offsetMs.toLong();require(v.offsetMs>=0&&raw in 0..s.durationMs.toLong()&&animFinite(v.value,channel.minimum,channel.maximum)&&v.easing in AdvancedAnimationEasing.ids){"Clipboard contains an invalid or out-of-scene key."};val at=raw.toInt()
+                require(pasted.add(at)){"Clipboard contains duplicate destination keys."};require(replaceExisting||at !in keys){"A keyframe already exists at that destination; nothing was changed."}
+                keys[at]=AdvancedAnimationKeyframe(at,v.value,v.easing);selected+=AdvancedTimelineKeyRef(track.id,at)}
+            val next=track.copy(keyframes=keys.values.sortedBy{it.timeMs});if(index>=0)tracks[index]=next else tracks+=next}
+        return updated(state,s,tracks,selected)
+    }
+}

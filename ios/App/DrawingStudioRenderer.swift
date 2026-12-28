@@ -9,10 +9,12 @@ import UniformTypeIdentifiers
 // are presentation aids; they are deliberately excluded from exported artwork.
 enum DrawingStudioRenderer {
     enum RenderError: LocalizedError {
-        case invalidCanvas, missingFrame, encodingFailed, animationTooLarge
+        case invalidCanvas, missingFrame, encodingFailed, animationTooLarge, pixelEditTooLarge, liftUnavailable
         var errorDescription: String? {
             switch self {
             case .invalidCanvas: return "The drawing dimensions are unsupported."
+            case .pixelEditTooLarge: return "This raster edit requires at most 4,194,304 original paper pixels. Resize the paper or select editable objects."
+            case .liftUnavailable: return "Use a visible unlocked layer without a clipping mask or Alpha Lock dependency."
             case .missingFrame: return "The drawing frame no longer exists."
             case .encodingFailed: return "Grapsee could not encode the drawing."
             case .animationTooLarge: return "GIF export is limited to 2048 pixels per side and 24 million total frame pixels. Reduce the canvas size or the number of frames, then try again."
@@ -526,7 +528,7 @@ enum DrawingStudioRenderer {
     /// visible layer. Visibility, opacity, blend, polygon and alpha masks are
     /// separately encoded as metadata by the layered PSD codec.
     static func layerImageForPsd(document:DrawingDocument,layerId:String)throws->UIImage {
-        guard document.width>=1,document.height>=1,document.width<=2048,document.height<=2048,
+        guard DrawingLayeredPsdCodec.validCanvas(document.width,document.height),
               let layer=document.activeFrame.layers.first(where:{$0.id==layerId}) else {throw RenderError.invalidCanvas}
         return renderLayerImage(layer,size:size(document),pixelScale:1)
     }
@@ -622,10 +624,11 @@ enum DrawingStudioRenderer {
     }
 
     static func fillRegion(document:DrawingDocument,point:DrawingPoint)throws->FillRegion {
-        let merged=try raster(document:document,frame:document.activeFrame,transparent:false,maximumSide:1536)
+        guard DrawingEditRaster.fits(document.width,document.height)else{throw RenderError.pixelEditTooLarge}
+        let merged=try raster(document:document,frame:document.activeFrame,transparent:false)
         guard let colors=argb(merged),let rgb=UInt32(document.brush.color.dropFirst(),radix:16) else{throw RenderError.encodingFailed}
-        let x=min(colors.width-1,max(0,Int(point.x*Double(colors.width))))
-        let y=min(colors.height-1,max(0,Int(point.y*Double(colors.height))))
+        let x=min(colors.width-1,max(0,Int((point.x*Double(colors.width-1)).rounded())))
+        let y=min(colors.height-1,max(0,Int((point.y*Double(colors.height-1)).rounded())))
         guard let region=DrawingPixelTools.floodRegion(pixels:colors.pixels,width:colors.width,height:colors.height,seedX:x,seedY:y,color:0xff000000|rgb),
             region.width>0,region.height>0,
             let image=imageFromARGB(region.pixels,width:region.width,height:region.height),let bytes=image.pngData() else{throw RenderError.encodingFailed}
@@ -639,61 +642,45 @@ enum DrawingStudioRenderer {
     /// pixels. The preview is never committed into the artwork.
     static func advancedSelection(document:DrawingDocument,settings:AdvancedSelectionSettings,points:[DrawingPoint])throws->DrawingRasterSelection{
         guard document.isValid,settings.isValid,!points.isEmpty else{throw RenderError.invalidCanvas}
-        let factor=min(1,1024/Double(max(document.width,document.height))),w=max(1,Int((Double(document.width)*factor).rounded())),h=max(1,Int((Double(document.height)*factor).rounded()))
+        let w=document.width,h=document.height
+        guard DrawingEditRaster.fits(w,h)else{throw RenderError.pixelEditTooLarge}
         if ["rectangle","ellipse","freehand","polygon"].contains(settings.mode){
             guard let result=AdvancedSelection.shape(width:w,height:h,mode:settings.mode,points:points)else{throw RenderError.encodingFailed};return result
         }
-        let merged=try raster(document:document,frame:document.activeFrame,transparent:settings.mode=="subject",maximumSide:1024)
+        let merged=try raster(document:document,frame:document.activeFrame,transparent:settings.mode=="subject")
         guard let pixels=argb(merged),let result=AdvancedSelection.pixels(source:pixels.pixels,width:pixels.width,height:pixels.height,settings:settings,points:points)else{throw RenderError.encodingFailed};return result
     }
     static func advancedSelectionMaskPNG(_ selection:DrawingRasterSelection,mode:String,existingBase64:String?=nil,existingPolygon:[DrawingPoint]=[])throws->String{
         guard selection.isValid,["replace","add","subtract","intersect"].contains(mode)else{throw RenderError.invalidCanvas}
         let w=selection.width,h=selection.height
-        var prior:[UInt32]?
-        if let encoded=existingBase64{
-            guard let bytes=Data(base64Encoded:encoded),let image=UIImage(data:bytes),let raw=argb(image)else{throw RenderError.encodingFailed}
-            prior=(0..<(w*h)).map{i in raw.pixels[min(raw.height-1,(i/w)*raw.height/h)*raw.width+min(raw.width-1,(i%w)*raw.width/w)]}
-        }
-        if !existingPolygon.isEmpty{
-            let polygon=AdvancedSelection.shape(width:w,height:h,mode:"polygon",points:existingPolygon)?.pixels ?? [UInt32](repeating:0,count:w*h),old=prior
-            prior=(0..<(w*h)).map{i in let a=((old?[i] ?? 0xffffffff)>>24)*(polygon[i]>>24)/255;return a==0 ? 0:(a<<24)|0xffffff}
-        }
-        let old=prior
-        let pixels=(0..<(w*h)).map{i -> UInt32 in
-            let a=old.map{$0[i]>>24} ?? (mode=="subtract" ? 255:0),b=selection.pixels[i]>>24,v:UInt32
-            switch mode{case "replace":v=b;case "add":v=max(a,b);case "subtract":v=(a*(255-b)+127)/255;default:v=old==nil ? b:(a*b+127)/255}
-            return v==0 ? 0:(v<<24)|0xffffff
-        }
+        let pixels=try selectionMaskPixels(selection,mode:mode,existingBase64:existingBase64,polygon:existingPolygon)
         guard let image=imageFromARGB(pixels,width:w,height:h),let data=image.pngData(),data.count<=2*1024*1024 else{throw RenderError.encodingFailed}
         return data.base64EncodedString()
     }
+    private static func selectionMaskPixels(_ selection:DrawingRasterSelection,mode:String,existingBase64:String?,polygon:[DrawingPoint]=[],invert:Bool=false)throws->[UInt32]{
+        var prior:(pixels:[UInt32],width:Int,height:Int)?
+        if let raw=existingBase64{
+            guard let dims=DrawingEditRaster.dimensions(raw),DrawingEditRaster.fits(dims.width,dims.height),
+                  let bytes=Data(base64Encoded:raw),let image=UIImage(data:bytes),let raster=argb(image),
+                  raster.width==dims.width,raster.height==dims.height else{throw RenderError.encodingFailed}
+            prior=raster
+        }
+        guard let result=DrawingEditRaster.composeMask(selection:selection,mode:mode,prior:prior?.pixels,priorWidth:prior?.width,priorHeight:prior?.height,polygon:polygon,invert:invert)else{throw RenderError.invalidCanvas}
+        return result
+    }
     static func magicSelection(document:DrawingDocument,point:DrawingPoint)throws->DrawingRasterSelection {
-        let merged=try raster(document:document,frame:document.activeFrame,transparent:false,maximumSide:1536)
+        guard DrawingEditRaster.fits(document.width,document.height)else{throw RenderError.pixelEditTooLarge}
+        let merged=try raster(document:document,frame:document.activeFrame,transparent:false)
         guard let surface=argb(merged) else{throw RenderError.encodingFailed}
-        let x=min(surface.width-1,max(0,Int(point.x*Double(surface.width))))
-        let y=min(surface.height-1,max(0,Int(point.y*Double(surface.height))))
+        let x=min(surface.width-1,max(0,Int((point.x*Double(surface.width-1)).rounded())))
+        let y=min(surface.height-1,max(0,Int((point.y*Double(surface.height-1)).rounded())))
         guard let result=DrawingPixelTools.selectRegion(pixels:surface.pixels,width:surface.width,height:surface.height,seedX:x,seedY:y) else {throw RenderError.encodingFailed}
         return result
     }
 
     static func selectionMaskPNG(_ selection:DrawingRasterSelection,invert:Bool=false,existingBase64:String?=nil)throws->String {
         let w=selection.width,h=selection.height
-        guard w>0,h>0,w<=4096,h<=4096,w*h<=16*1024*1024,selection.pixels.count==w*h else {throw RenderError.invalidCanvas}
-        let existing:(pixels:[UInt32],width:Int,height:Int)?
-        if let raw=existingBase64 {
-            guard let bytes=Data(base64Encoded:raw),let image=UIImage(data:bytes),let raster=argb(image) else{throw RenderError.encodingFailed}
-            existing=raster
-        }else{existing=nil}
-        let pixels=(0..<(w*h)).map { index -> UInt32 in
-            var alpha=(selection.pixels[index]>>24)&255
-            if invert {alpha=255-alpha}
-            if let old=existing {
-                let x=min(old.width-1,(index%w)*old.width/w)
-                let y=min(old.height-1,(index/w)*old.height/h)
-                alpha=(alpha*((old.pixels[y*old.width+x]>>24)&255)+127)/255
-            }
-            return alpha==0 ? 0:(alpha<<24)|0x00ffffff
-        }
+        let pixels=try selectionMaskPixels(selection,mode:"intersect",existingBase64:existingBase64,invert:invert)
         guard let image=imageFromARGB(pixels,width:w,height:h),let data=image.pngData() else{throw RenderError.encodingFailed}
         guard data.count<=2*1024*1024 else{throw DrawingRasterFormatError.tooLarge}
         return data.base64EncodedString()
@@ -712,8 +699,9 @@ enum DrawingStudioRenderer {
     /// one atomic undoable edit. Reject oversized/no-art regions explicitly.
     static func prepareRasterLift(document:DrawingDocument,selection:DrawingRasterSelection)throws->RasterLift {
         let w=document.width,h=document.height,layer=document.activeLayer
-        guard (1...2048).contains(w),(1...2048).contains(h),selection.isValid,
-              layer.visible,!layer.locked else{throw RenderError.invalidCanvas}
+        guard document.isValid,selection.isValid else{throw RenderError.invalidCanvas}
+        guard DrawingEditRaster.fits(w,h)else{throw RenderError.pixelEditTooLarge}
+        guard AdvancedLayerTree.canLiftPixels(layer,frame:document.activeFrame)else{throw RenderError.liftUnavailable}
         let original=renderLayerRaw(layer,size:size(document),pixelScale:1)
         guard let pixels=argb(original),pixels.width==w,pixels.height==h else{throw RenderError.encodingFailed}
         // Materialize real masked visibility once, then use the identical
@@ -749,17 +737,20 @@ enum DrawingStudioRenderer {
 
     static func selectionPreview(_ selection:DrawingRasterSelection)->UIImage? {
         let w=selection.width,h=selection.height
-        guard w>0,h>0,w<=4096,h<=4096,w*h<=16*1024*1024,selection.pixels.count==w*h else{return nil}
-        var fill=[UInt32](repeating:0,count:w*h)
-        for i in fill.indices where (selection.pixels[i]>>24)>0 {
+        guard DrawingEditRaster.fits(w,h),selection.pixels.count==w*h else{return nil}
+        // Only display coverage is pooled. A narrow one-pixel selected line remains visible;
+        // masks, fills and lifts continue to use exact original-resolution alpha.
+        let scale=min(1,768/Double(max(w,h))),pw=max(1,Int((Double(w)*scale).rounded())),ph=max(1,Int((Double(h)*scale).rounded()))
+        var fill=[UInt32](repeating:0,count:pw*ph)
+        for i in selection.pixels.indices where (selection.pixels[i]>>24)>0 {
             let x=i%w,y=i/w
             let edge=x==0 || y==0 || x==w-1 || y==h-1 ||
                 (selection.pixels[i-1]>>24)==0 || (selection.pixels[i+1]>>24)==0 ||
                 (selection.pixels[i-w]>>24)==0 || (selection.pixels[i+w]>>24)==0
-            let alpha:UInt32=(edge ? 210:54)*(selection.pixels[i]>>24)/255
-            fill[i]=(alpha<<24)|0x00e8c76a
+            let alpha:UInt32=(edge ? 210:54)*(selection.pixels[i]>>24)/255,target=(y*ph/h)*pw+x*pw/w
+            fill[target]=(max(fill[target]>>24,alpha)<<24)|0x00e8c76a
         }
-        return imageFromARGB(fill,width:w,height:h)
+        return imageFromARGB(fill,width:pw,height:ph)
     }
 
     private static func layerBlend(_ value: String) -> CGBlendMode {

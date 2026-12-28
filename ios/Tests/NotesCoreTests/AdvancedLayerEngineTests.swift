@@ -1,7 +1,7 @@
 import XCTest
 @testable import NotesCore
 final class AdvancedLayerEngineTests:XCTestCase{
-    private let png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+    private let png="iVBORw0KGgoAAAANSUhEUgAAAIAAAACAAQMAAAD58POIAAAABlBMVEUAAADqMxGfyal7AAAAAnRSTlMA/1uRIrUAAAAaSURBVHjaY2AYBaNgFIyCUTAKRsEooCtgBAAIgQACKtUgXgAAAABJRU5ErkJggg=="
     func testNestedActualFoldersPersistenceAndLocks()throws{
         var e=DrawingEngine();let layer=e.document.activeLayerId;XCTAssertTrue(e.createLayerFolder("Main Artwork"));let parent=e.document.activeLayer.folderId!;XCTAssertTrue(e.createLayerFolder("Foreground",parentId:parent));let child=e.document.activeLayer.folderId!
         XCTAssertTrue(e.setLayerFolder(parent,opacity:0.48,blendMode:"multiply"));XCTAssertEqual(e.document.activeLayer.group,"Main Artwork / Foreground");XCTAssertEqual(AdvancedLayerTree.nodes(e.document.activeFrame).first?.children.first?.children.first?.layerId,layer)

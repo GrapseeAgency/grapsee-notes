@@ -1,7 +1,7 @@
 import Foundation
 public struct AdvancedLayerFolder:Codable,Equatable,Sendable,Identifiable{
-    public var id:String;public var name:String;public var parentId:String?;public var visible:Bool;public var locked:Bool;public var opacity:Double;public var blendMode:String;public var order:Int
-    public init(id:String=UUID().uuidString.lowercased(),name:String,parentId:String?=nil,visible:Bool=true,locked:Bool=false,opacity:Double=1,blendMode:String="normal",order:Int=0){self.id=id;self.name=name;self.parentId=parentId;self.visible=visible;self.locked=locked;self.opacity=opacity;self.blendMode=blendMode;self.order=order}
+    public var id:String;public var name:String;public var parentId:String?;public var visible:Bool;public var locked:Bool;public var opacity:Double;public var blendMode:String;public var order:Int;public var collapsed:Bool?
+    public init(id:String=UUID().uuidString.lowercased(),name:String,parentId:String?=nil,visible:Bool=true,locked:Bool=false,opacity:Double=1,blendMode:String="normal",order:Int=0,collapsed:Bool?=nil){self.collapsed=collapsed;self.id=id;self.name=name;self.parentId=parentId;self.visible=visible;self.locked=locked;self.opacity=opacity;self.blendMode=blendMode;self.order=order}
     public var isValid:Bool{UUID(uuidString:id)?.uuidString.lowercased()==id && !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && name.count<=120 && !name.contains("/") && opacity.isFinite && (0...1).contains(opacity) && ["normal","multiply","screen","overlay","darken","lighten"].contains(blendMode) && (0...64).contains(order)}
 }
 public struct AdvancedLayerNode:Equatable,Sendable,Identifiable{
@@ -28,15 +28,45 @@ public enum AdvancedLayerTree{
         return children(nil)
     }
     public static func rewritePaths(_ layers:[DrawingLayer],folders:[AdvancedLayerFolder])->[DrawingLayer]{layers.map{item in var l=item;if l.folderId != nil{l.group=path(l.folderId,folders:folders)};return l}}
+    public static func canLiftPixels(_ layer:DrawingLayer,frame:DrawingFrame)->Bool{
+        visible(layer,frame:frame) && !locked(layer,frame:frame) && layer.opacity>0 && layer.alphaLock != true && layer.clippingMask != true && ancestors(layer.folderId,folders:frame.layerFolders ?? []).allSatisfy{$0.opacity>0}
+    }
     public static func mergePlan(_ document:DrawingDocument,operation:String)throws->AdvancedLayerMergePlan{
-        guard max(document.width,document.height)<=2048 else{throw MergeError.failure("Layer merges support paper up to 2048 pixels per side.")};let frame=document.activeFrame,layers=frame.layers
+        guard document.isValid,DrawingEditRaster.fits(document.width,document.height)else{throw MergeError.failure("Layer merges require at most 4,194,304 original paper pixels.")}
+        let frame=document.activeFrame,layers=frame.layers
         func available(_ layer:DrawingLayer)->Bool{!locked(layer,frame:frame)&&visible(layer,frame:frame)}
+        func siblingNodes(_ parent:String?)->[AdvancedLayerNode]{
+            func search(_ rows:[AdvancedLayerNode])->[AdvancedLayerNode]?{for node in rows{if node.folderId==parent{return node.children};if let nested=search(node.children){return nested}};return nil}
+            return parent==nil ? nodes(frame):(search(nodes(frame)) ?? [])
+        }
+        let result:AdvancedLayerMergePlan
         switch operation{
-        case "down":guard let i=layers.firstIndex(where:{$0.id==document.activeLayerId}),i>0 else{throw MergeError.failure("Choose a layer with another layer directly below it.")};let lower=layers[i-1],upper=layers[i];guard lower.folderId==upper.folderId else{throw MergeError.failure("Move both layers into the same group before merging down.")};guard available(lower),available(upper)else{throw MergeError.failure("Unlock and show both layers first.")};guard lower.blendMode=="normal",upper.blendMode=="normal",lower.clippingMask != true else{throw MergeError.failure("Use Normal blend modes, or flatten visible artwork for backdrop-dependent compositing.")};return AdvancedLayerMergePlan(operation:operation,layerIds:[lower.id,upper.id],name:lower.name+" + "+upper.name,retainedFolderId:lower.folderId)
-        case "visible":let shown=layers.filter{visible($0,frame:frame)};guard !shown.isEmpty,!shown.contains(where:{locked($0,frame:frame)})else{throw MergeError.failure("Unlock the visible layers first.")};let involved=shown.flatMap{ancestors($0.folderId,folders:frame.layerFolders ?? [])};guard shown.allSatisfy({$0.blendMode=="normal"}),involved.allSatisfy({$0.blendMode=="normal"})else{throw MergeError.failure("Use Flatten for artwork with backdrop-dependent blend modes.")};return AdvancedLayerMergePlan(operation:operation,layerIds:shown.map{$0.id},name:"Merged visible")
-        case "flatten":guard !layers.contains(where:{locked($0,frame:frame)})else{throw MergeError.failure("Unlock all layers before flattening.")};guard layers.contains(where:{visible($0,frame:frame)})||document.transparentPaper != true else{throw MergeError.failure("There is no visible artwork to flatten.")};return AdvancedLayerMergePlan(operation:operation,layerIds:layers.map{$0.id},name:"Flattened drawing")
+        case "down":
+            guard let i=layers.firstIndex(where:{$0.id==document.activeLayerId}),i>0 else{throw MergeError.failure("Choose a layer with another layer directly below it.")}
+            let lower=layers[i-1],upper=layers[i]
+            guard lower.folderId==upper.folderId else{throw MergeError.failure("Move both layers into the same group before merging down.")}
+            guard available(lower),available(upper)else{throw MergeError.failure("Unlock and show both layers first.")}
+            guard lower.blendMode=="normal",upper.blendMode=="normal",lower.clippingMask != true else{throw MergeError.failure("Use Normal blend modes, or flatten visible artwork for backdrop-dependent compositing.")}
+            let siblings=siblingNodes(lower.folderId)
+            guard let at=siblings.firstIndex(where:{$0.layerId==lower.id}),at+1<siblings.count,siblings[at+1].layerId==upper.id else{throw MergeError.failure("A layer group lies between those layers. Merge adjacent siblings instead.")}
+            if at+2<siblings.count,let id=siblings[at+2].layerId,layers.first(where:{$0.id==id})?.clippingMask==true{throw MergeError.failure("Merge would change an unmerged clipping base. Release its clipping mask or merge the visible stack.")}
+            result=AdvancedLayerMergePlan(operation:operation,layerIds:[lower.id,upper.id],name:lower.name+" + "+upper.name,retainedFolderId:lower.folderId)
+        case "visible":
+            let shown=layers.filter{visible($0,frame:frame)}
+            guard !shown.isEmpty,!shown.contains(where:{locked($0,frame:frame)})else{throw MergeError.failure("Unlock the visible layers first.")}
+            let involved=shown.flatMap{ancestors($0.folderId,folders:frame.layerFolders ?? [])}
+            guard shown.allSatisfy({$0.blendMode=="normal"}),involved.allSatisfy({$0.blendMode=="normal"})else{throw MergeError.failure("Use Flatten for artwork with backdrop-dependent blend modes.")}
+            guard !layers.contains(where:{!shown.contains($0) && $0.clippingMask==true})else{throw MergeError.failure("Hidden clipping dependencies must be resolved before merging visible layers.")}
+            result=AdvancedLayerMergePlan(operation:operation,layerIds:shown.map{$0.id},name:"Merged visible")
+        case "flatten":
+            guard !layers.contains(where:{locked($0,frame:frame)})else{throw MergeError.failure("Unlock all layers before flattening.")}
+            guard layers.contains(where:{visible($0,frame:frame)})||document.transparentPaper != true else{throw MergeError.failure("There is no visible artwork to flatten.")}
+            result=AdvancedLayerMergePlan(operation:operation,layerIds:layers.map{$0.id},name:"Flattened drawing")
         default:throw MergeError.failure("Unknown layer merge operation.")
         }
+        let targets=Set(result.layerIds+layers.filter{result.layerIds.contains($0.id)}.flatMap{$0.objects.map{$0.id}})
+        guard document.advancedAnimationState?.scenes.contains(where:{scene in scene.tracks.contains{targets.contains($0.targetId)} || scene.motionPaths.contains{targets.contains($0.targetId)}}) != true else{throw MergeError.failure("Merge would delete animated objects or layers. Remove their motion tracks explicitly first.")}
+        return result
     }
     public static func mergeDocument(_ document:DrawingDocument,plan:AdvancedLayerMergePlan)->DrawingDocument{if plan.operation=="flatten"{return document};var d=document;d.transparentPaper=true;if plan.operation=="visible"{return d};var f=document.activeFrame;f.layers=f.layers.filter{plan.layerIds.contains($0.id)}.map{item in var l=item;l.folderId=nil;l.group="";return l};f.layerFolders=nil;d.frames=[f];d.activeFrameId=f.id;d.activeLayerId=f.layers.last!.id;d.onionSkin=false;d.advancedAnimationState=nil;return d}
 }

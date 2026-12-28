@@ -15,7 +15,7 @@ internal data class DrawingGifFrame(val raster:DrawingRgbaRaster,val durationMs:
 
 /** Actual Photoshop PSD version 1 composite image support. This is
  * deliberately flattened RGB/RGBA 8-bit, not a fake claim to decode editable
- * Photoshop layers, 16/32-bit, CMYK or ZIP-compressed composites. */
+ * Photoshop layers, 16/32-bit or CMYK. ZIP RGB8 supports at most six megapixels. */
 internal object DrawingPsdCodec {
     private class Reader(private val data:ByteArray){
         var pos=0
@@ -27,6 +27,25 @@ internal object DrawingPsdCodec {
         fun bytes(n:Int):ByteArray{if(n<0||n>remaining())throw IOException("Truncated PSD");return data.copyOfRange(pos,pos+n).also{pos+=n}}
     }
     private fun requireFormat(condition:Boolean,message:String){if(!condition)throw IOException(message)}
+    /** Bounded, exact one-member zlib decoding for RGB8 planes. PSD prediction
+     * is a modulo-256 horizontal delta and restarts at each channel scanline. */
+    fun inflatePlane(data:ByteArray,width:Int,rows:Int,predicted:Boolean):ByteArray {
+        val n=width.toLong()*rows
+        requireFormat(width>=0&&rows>=0&&n in 0..24L*1024*1024&&data.isNotEmpty(),"PSD ZIP plane exceeds the decode budget.")
+        val result=ByteArray(n.toInt());val inflater=java.util.zip.Inflater();val extra=ByteArray(1)
+        try {
+            inflater.setInput(data);var filled=0
+            while(!inflater.finished()){
+                val count=if(filled<result.size)inflater.inflate(result,filled,result.size-filled)else inflater.inflate(extra)
+                if(filled==result.size && count>0)throw IOException("PSD ZIP plane expands beyond its declared bounds.")
+                filled+=count
+                if(count==0 && !inflater.finished())throw IOException("Incomplete or invalid PSD ZIP plane.")
+            }
+            requireFormat(filled==result.size&&inflater.remaining==0,"PSD ZIP length or trailing member is invalid.")
+        }catch(e:java.util.zip.DataFormatException){throw IOException("Malformed PSD ZIP stream.",e)}finally{inflater.end()}
+        if(predicted&&width>1)for(y in 0 until rows)for(x in 1 until width){val i=y*width+x;result[i]=(result[i].toInt()+result[i-1].toInt()).toByte()}
+        return result
+    }
     fun decode(bytes:ByteArray):DrawingRgbaRaster{
         requireFormat(bytes.size in 26..(80*1024*1024),"PSD is too large or incomplete.")
         val r=Reader(bytes)
@@ -38,13 +57,17 @@ internal object DrawingPsdCodec {
         requireFormat(w in 1L..4096L&&h in 1L..4096L&&w*h<=16L*1024*1024,"PSD dimensions exceed the drawing limit.")
         repeat(3){r.skip(r.u32())} // color data, resources, layer/mask section; composite only
         val compression=r.u16()
-        requireFormat(compression==0||compression==1,"This PSD compression is unsupported. Use Raw or PackBits/RLE.")
+        requireFormat(compression in 0..3,"Unsupported PSD compression.")
         val width=w.toInt();val height=h.toInt();val pixels=width*height
+        if(compression>=2)requireFormat(pixels<=6*1024*1024,"ZIP PSD composite exceeds the six-megapixel decode budget.")
         val rgba=ByteArray(pixels*4)
         for(i in 0 until pixels)rgba[i*4+3]=(-1).toByte()
         if(compression==0){
             requireFormat(r.remaining()==pixels*channels,"PSD composite image length is invalid.")
             for(channel in 0 until channels)for(i in 0 until pixels)rgba[i*4+channel]=r.byte().toByte()
+        }else if(compression>=2){
+            val planar=inflatePlane(r.bytes(r.remaining()),width,height*channels,compression==3)
+            for(c in 0 until channels)for(i in 0 until pixels)rgba[i*4+c]=planar[c*pixels+i]
         }else{
             val counts=IntArray(channels*height){r.u16()}
             for(channel in 0 until channels)for(y in 0 until height){

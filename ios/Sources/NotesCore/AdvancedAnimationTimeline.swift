@@ -162,3 +162,86 @@ public struct AdvancedAnimationState:Codable,Equatable,Sendable{
             guard out.count+starts.count<=maxFrames else{return nil}
             for(i,t) in starts.enumerated(){let next=i+1<starts.count ? starts[i+1]:s.durationMs;out.append(.init(sceneId:s.id,frameId:s.frameAt(t),sceneTimeMs:t,globalTimeMs:global+t,durationMs:next-t))};global+=s.durationMs};return out}
 }
+
+/// A selected editable key, independent of the playhead. Each operation returns
+/// one validated immutable timeline and a resulting selection for atomic Undo.
+public struct AdvancedTimelineKeyRef:Hashable,Sendable{
+    public var trackId:String;public var timeMs:Int
+    public init(trackId:String,timeMs:Int){self.trackId=trackId;self.timeMs=timeMs}
+}
+public struct AdvancedTimelineClipboardEntry:Equatable,Sendable{
+    public var targetId,targetKind,channel:String;public var offsetMs:Int;public var value:Double;public var easing:String
+    public init(targetId:String,targetKind:String,channel:String,offsetMs:Int,value:Double,easing:String){self.targetId=targetId;self.targetKind=targetKind;self.channel=channel;self.offsetMs=offsetMs;self.value=value;self.easing=easing}
+}
+public struct AdvancedTimelineClipboard:Equatable,Sendable{
+    public var entries:[AdvancedTimelineClipboardEntry];public init(entries:[AdvancedTimelineClipboardEntry]){self.entries=entries}
+}
+public struct AdvancedTimelineEdit:Sendable{
+    public let state:AdvancedAnimationState;public let selection:Set<AdvancedTimelineKeyRef>
+}
+public enum AdvancedTimelineEditing{
+    public static let maximumSelection=512
+    public enum EditError:LocalizedError{case invalid(String);public var errorDescription:String?{switch self{case .invalid(let s):return s}}}
+    private struct Picked{let track:AdvancedAnimationTrack;let key:AdvancedAnimationKeyframe}
+    private struct Destination:Hashable{let id,kind,channel:String}
+    private static func scene(_ state:AdvancedAnimationState,_ sceneId:String)throws->AdvancedAnimationScene{
+        guard state.isValid,let s=state.scenes.first(where:{$0.id==sceneId})else{throw EditError.invalid("The timeline or selected scene is invalid.")};return s
+    }
+    private static func picked(_ scene:AdvancedAnimationScene,_ selection:Set<AdvancedTimelineKeyRef>)throws->[Picked]{
+        guard (1...maximumSelection).contains(selection.count)else{throw EditError.invalid("Select 1–\(maximumSelection) actual keyframes.")}
+        let result=scene.tracks.flatMap{track in track.keyframes.compactMap{key in selection.contains(.init(trackId:track.id,timeMs:key.timeMs)) ? Picked(track:track,key:key):nil}}
+        guard result.count==selection.count else{throw EditError.invalid("A selected keyframe no longer exists. Select it again.")};return result
+    }
+    private static func updated(_ state:AdvancedAnimationState,_ scene:AdvancedAnimationScene,_ tracks:[AdvancedAnimationTrack],_ selection:Set<AdvancedTimelineKeyRef>)throws->AdvancedTimelineEdit{
+        var next=state,actual=scene;actual.tracks=tracks;next.scenes=next.scenes.map{$0.id==scene.id ? actual:$0}
+        guard next.isValid else{throw EditError.invalid("The timeline edit exceeds its scene or track limits.")};return .init(state:next,selection:selection)
+    }
+    public static func nearest(track:AdvancedAnimationTrack,timeMs:Int,toleranceMs:Int)->AdvancedTimelineKeyRef?{
+        guard toleranceMs>=0,let k=track.keyframes.min(by:{a,b in let da=abs(Double(a.timeMs)-Double(timeMs)),db=abs(Double(b.timeMs)-Double(timeMs));return da==db ? a.timeMs<b.timeMs:da<db}),abs(Double(k.timeMs)-Double(timeMs))<=Double(toleranceMs)else{return nil};return .init(trackId:track.id,timeMs:k.timeMs)
+    }
+    public static func range(_ state:AdvancedAnimationState,sceneId:String,trackIds:Set<String>,startMs:Int,endMs:Int)throws->Set<AdvancedTimelineKeyRef>{
+        let s=try scene(state,sceneId);guard startMs>=0,endMs>=startMs,endMs<=s.durationMs,!trackIds.isEmpty,trackIds.isSubset(of:Set(s.tracks.map{$0.id}))else{throw EditError.invalid("Choose existing tracks and a valid time range.")}
+        let result=Set(s.tracks.filter{trackIds.contains($0.id)}.flatMap{t in t.keyframes.filter{$0.timeMs>=startMs && $0.timeMs<=endMs}.map{AdvancedTimelineKeyRef(trackId:t.id,timeMs:$0.timeMs)}})
+        guard result.count<=maximumSelection else{throw EditError.invalid("Select at most \(maximumSelection) keys at once.")};return result
+    }
+    public static func copy(_ state:AdvancedAnimationState,sceneId:String,selection:Set<AdvancedTimelineKeyRef>)throws->AdvancedTimelineClipboard{
+        let values=try picked(scene(state,sceneId),selection),start=values.map{$0.key.timeMs}.min()!
+        return .init(entries:values.map{.init(targetId:$0.track.targetId,targetKind:$0.track.targetKind,channel:$0.track.channel,offsetMs:$0.key.timeMs-start,value:$0.key.value,easing:$0.key.easing)})
+    }
+    public static func remove(_ state:AdvancedAnimationState,sceneId:String,selection:Set<AdvancedTimelineKeyRef>)throws->AdvancedTimelineEdit{
+        let s=try scene(state,sceneId);_ = try picked(s,selection)
+        let tracks=s.tracks.compactMap{t -> AdvancedAnimationTrack? in var next=t;next.keyframes=t.keyframes.filter{!selection.contains(.init(trackId:t.id,timeMs:$0.timeMs))};return next.keyframes.isEmpty ? nil:next}
+        return try updated(state,s,tracks,[])
+    }
+    public static func move(_ state:AdvancedAnimationState,sceneId:String,selection:Set<AdvancedTimelineKeyRef>,deltaMs:Int,replaceExisting:Bool=false)throws->AdvancedTimelineEdit{
+        try transform(state,sceneId,selection,replaceExisting){time in let result=time.addingReportingOverflow(deltaMs);guard !result.overflow else{throw EditError.invalid("Keyframe time overflow.")};return result.partialValue}
+    }
+    public static func scale(_ state:AdvancedAnimationState,sceneId:String,selection:Set<AdvancedTimelineKeyRef>,anchorMs:Int,factor:Double,replaceExisting:Bool=false)throws->AdvancedTimelineEdit{
+        let s=try scene(state,sceneId);guard (0...s.durationMs).contains(anchorMs),factor.isFinite,(0.1...10).contains(factor)else{throw EditError.invalid("Choose a valid anchor and retime factor 0.1–10.")}
+        return try transform(state,sceneId,selection,replaceExisting){time in Int(floor(Double(anchorMs)+Double(time-anchorMs)*factor+0.5))}
+    }
+    private static func transform(_ state:AdvancedAnimationState,_ sceneId:String,_ selection:Set<AdvancedTimelineKeyRef>,_ replaceExisting:Bool,_ convert:(Int)throws->Int)throws->AdvancedTimelineEdit{
+        let s=try scene(state,sceneId),chosen=try picked(s,selection),byTrack=Dictionary(grouping:chosen,by:{$0.track.id});var resultSelection=Set<AdvancedTimelineKeyRef>()
+        let tracks=try s.tracks.map{t -> AdvancedAnimationTrack in guard let items=byTrack[t.id]else{return t};var keys=Dictionary(uniqueKeysWithValues:t.keyframes.filter{!selection.contains(.init(trackId:t.id,timeMs:$0.timeMs))}.map{($0.timeMs,$0)}),moved=Set<Int>()
+            for item in items{let at=try convert(item.key.timeMs);guard (0...s.durationMs).contains(at)else{throw EditError.invalid("Cannot move a keyframe outside the scene.")};guard moved.insert(at).inserted else{throw EditError.invalid("The retime collapses two selected keyframes to the same time.")};guard replaceExisting || keys[at]==nil else{throw EditError.invalid("A keyframe already exists at that destination; nothing was changed.")};var k=item.key;k.timeMs=at;keys[at]=k;resultSelection.insert(.init(trackId:t.id,timeMs:at))}
+            var next=t;next.keyframes=keys.values.sorted{$0.timeMs<$1.timeMs};return next}
+        return try updated(state,s,tracks,resultSelection)
+    }
+    /// Keep the original channel/target mapping, or explicitly retarget a
+    /// clipboard from just one actual source target to another selected object.
+    public static func paste(_ state:AdvancedAnimationState,sceneId:String,clipboard:AdvancedTimelineClipboard,atMs:Int,replaceExisting:Bool=false,targetId:String?=nil,targetKind:String?=nil)throws->AdvancedTimelineEdit{
+        let s=try scene(state,sceneId);guard (1...maximumSelection).contains(clipboard.entries.count),(0...s.durationMs).contains(atMs),(targetId==nil)==(targetKind==nil)else{throw EditError.invalid("Clipboard is empty, too large, or outside the scene.")}
+        if let id=targetId{guard animIDValid(id),let kind=targetKind,["object","layer"].contains(kind),Set(clipboard.entries.map{[$0.targetId,$0.targetKind]}).count==1 else{throw EditError.invalid("Retarget only a clipboard copied from one actual source target.")}}
+        let destinations=clipboard.entries.map{Destination(id:targetId ?? $0.targetId,kind:targetKind ?? $0.targetKind,channel:$0.channel)}
+        var order=[Destination](),grouped=[Destination:[AdvancedTimelineClipboardEntry]]();for (dest,entry) in zip(destinations,clipboard.entries){if grouped[dest]==nil{order.append(dest)};grouped[dest,default:[]].append(entry)}
+        var tracks=s.tracks,selected=Set<AdvancedTimelineKeyRef>()
+        for dest in order{guard let channel=AdvancedAnimationChannel(rawValue:dest.channel),animIDValid(dest.id),["object","layer"].contains(dest.kind)else{throw EditError.invalid("Invalid clipboard target or channel.")}
+            let index=tracks.firstIndex{$0.targetId==dest.id && $0.targetKind==dest.kind && $0.channel==dest.channel};var t=index.map{tracks[$0]} ?? .init(targetId:dest.id,targetKind:dest.kind,channel:dest.channel,keyframes:[])
+            var keys=Dictionary(uniqueKeysWithValues:t.keyframes.map{($0.timeMs,$0)}),pasted=Set<Int>()
+            for v in grouped[dest] ?? []{let sum=atMs.addingReportingOverflow(v.offsetMs);guard !sum.overflow,v.offsetMs>=0,(0...s.durationMs).contains(sum.partialValue),animFinite(v.value,channel.minimum,channel.maximum),AdvancedAnimationEasing.ids.contains(v.easing)else{throw EditError.invalid("Clipboard contains an invalid or out-of-scene key.")};let at=sum.partialValue
+                guard pasted.insert(at).inserted else{throw EditError.invalid("Clipboard contains duplicate destination keys.")};guard replaceExisting || keys[at]==nil else{throw EditError.invalid("A keyframe already exists at that destination; nothing was changed.")};keys[at] = .init(timeMs:at,value:v.value,easing:v.easing);selected.insert(.init(trackId:t.id,timeMs:at))}
+            t.keyframes=keys.values.sorted{$0.timeMs<$1.timeMs};if let index{tracks[index]=t}else{tracks.append(t)}
+        }
+        return try updated(state,s,tracks,selected)
+    }
+}
