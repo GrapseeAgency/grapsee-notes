@@ -17,30 +17,46 @@ enum class AdvancedAnimationChannel(val id:String,val minimum:Double,val maximum
     Rotation("rotation",-3600.0,3600.0,0.0),Opacity("opacity",0.0,1.0,1.0);
     companion object{fun fromId(id:String)=entries.firstOrNull{it.id==id}}
 }
+/** Monotonic custom timing curve. Time and progress controls are normalized, without overshoot. */
+data class AdvancedTimingCurve(val x1:Double,val y1:Double,val x2:Double,val y2:Double){
+    companion object{val easeInOut=AdvancedTimingCurve(.42,0.0,.58,1.0)}
+    fun isValid()=listOf(x1,y1,x2,y2).all{animFinite(it,0.0,1.0)}&&x1<=x2&&y1<=y2
+    private fun component(t:Double,a:Double,b:Double):Double{val q=1-t;return 3*q*q*t*a+3*q*t*t*b+t*t*t}
+    fun value(fraction:Double):Double?{
+        if(!isValid()||!fraction.isFinite())return null
+        val f=fraction.coerceIn(0.0,1.0);if(f==0.0||f==1.0)return f
+        var lo=0.0;var hi=1.0
+        repeat(42){val mid=(lo+hi)*.5;if(component(mid,x1,x2)<f)lo=mid else hi=mid}
+        return component((lo+hi)*.5,y1,y2).coerceIn(0.0,1.0)
+    }
+}
 object AdvancedAnimationEasing{
     val ids=listOf("linear","ease-in","ease-out","ease-in-out","hold")
+    val editableIds=ids+"custom"
+    fun isValid(id:String,curve:AdvancedTimingCurve?)=if(id=="custom")curve?.isValid()==true else id in ids&&curve==null
     private fun bezier(t:Double,p1:Double,p2:Double):Double{val q=1-t;return 3*q*q*t*p1+3*q*t*t*p2+t*t*t}
-    fun value(id:String,fraction:Double):Double?{
-        if(id !in ids||!fraction.isFinite())return null
+    fun value(id:String,fraction:Double,curve:AdvancedTimingCurve?=null):Double?{
+        if(!isValid(id,curve)||!fraction.isFinite())return null
+        if(id=="custom")return curve?.value(fraction)
         val x=fraction.coerceIn(0.0,1.0);if(x==0.0||x==1.0||id=="linear")return x;if(id=="hold")return 0.0
         val (x1,x2)=when(id){"ease-in"->.42 to 1.0;"ease-out"->0.0 to .58;else->.42 to .58}
         var lo=0.0;var hi=1.0;repeat(36){val m=(lo+hi)*.5;if(bezier(m,x1,x2)<x)lo=m else hi=m}
         return bezier((lo+hi)*.5,0.0,1.0).coerceIn(0.0,1.0)
     }
 }
-data class AdvancedAnimationKeyframe(val timeMs:Int,val value:Double,val easing:String="linear")
+data class AdvancedAnimationKeyframe(val timeMs:Int,val value:Double,val easing:String="linear",val timingCurve:AdvancedTimingCurve?=null)
 data class AdvancedAnimationTrack(val id:String=animId(),val targetId:String,val targetKind:String,val channel:String,val keyframes:List<AdvancedAnimationKeyframe>){
     fun isValid(durationMs:Int):Boolean{
         val c=AdvancedAnimationChannel.fromId(channel)?:return false
         return animIDValid(id)&&animIDValid(targetId)&&targetKind in setOf("object","layer")&&keyframes.size in 1..512&&
-            keyframes.zipWithNext().all{(a,b)->a.timeMs<b.timeMs}&&keyframes.all{it.timeMs in 0..durationMs&&animFinite(it.value,c.minimum,c.maximum)&&it.easing in AdvancedAnimationEasing.ids}
+            keyframes.zipWithNext().all{(a,b)->a.timeMs<b.timeMs}&&keyframes.all{it.timeMs in 0..durationMs&&animFinite(it.value,c.minimum,c.maximum)&&AdvancedAnimationEasing.isValid(it.easing,it.timingCurve)}
     }
     fun valueAt(timeMs:Int):Double{
         val a0=keyframes.firstOrNull()?:return AdvancedAnimationChannel.fromId(channel)?.neutral?:0.0
         if(timeMs<=a0.timeMs)return a0.value;if(timeMs>=keyframes.last().timeMs)return keyframes.last().value
         val i=keyframes.indexOfFirst{it.timeMs>=timeMs}.coerceAtLeast(1);val a=keyframes[i-1];val b=keyframes[i]
         if(timeMs==b.timeMs)return b.value
-        val f=(timeMs-a.timeMs).toDouble()/(b.timeMs-a.timeMs);return a.value+(b.value-a.value)*(AdvancedAnimationEasing.value(a.easing,f)?:f)
+        val f=(timeMs-a.timeMs).toDouble()/(b.timeMs-a.timeMs);return a.value+(b.value-a.value)*(AdvancedAnimationEasing.value(a.easing,f,a.timingCurve)?:f)
     }
 }
 data class AdvancedMotionPoint(val x:Double,val y:Double){fun isValid()=animFinite(x,-3.0,3.0)&&animFinite(y,-3.0,3.0);fun distance(p:AdvancedMotionPoint)=hypot(x-p.x,y-p.y)}
@@ -51,14 +67,14 @@ data class AdvancedMotionSegment(val start:AdvancedMotionPoint,val control1:Adva
         return AdvancedMotionPoint(p(start.x,control1.x,control2.x,end.x),p(start.y,control1.y,control2.y,end.y))}
 }
 data class AdvancedMotionPath(val id:String=animId(),val targetId:String,val targetKind:String,val startMs:Int,val endMs:Int,
-    val easing:String="linear",val segments:List<AdvancedMotionSegment>){
+    val easing:String="linear",val segments:List<AdvancedMotionSegment>,val timingCurve:AdvancedTimingCurve?=null){
     fun isValid(durationMs:Int)=animIDValid(id)&&animIDValid(targetId)&&targetKind in setOf("object","layer")&&
-        startMs in 0 until durationMs&&endMs in startMs+1..durationMs&&easing in AdvancedAnimationEasing.ids&&segments.size in 1..32&&
+        startMs in 0 until durationMs&&endMs in startMs+1..durationMs&&AdvancedAnimationEasing.isValid(easing,timingCurve)&&segments.size in 1..32&&
         segments.all{it.isValid()}&&segments.zipWithNext().all{(a,b)->a.end.distance(b.start)<.000001}
     fun pointAt(timeMs:Int):AdvancedMotionPoint{
         if(segments.isEmpty())return AdvancedMotionPoint(0.0,0.0)
         if(timeMs<=startMs)return segments.first().start;if(timeMs>=endMs)return segments.last().end
-        val f=AdvancedAnimationEasing.value(easing,(timeMs-startMs).toDouble()/(endMs-startMs))?:0.0
+        val f=AdvancedAnimationEasing.value(easing,(timeMs-startMs).toDouble()/(endMs-startMs),timingCurve)?:0.0
         data class Sample(val i:Int,val t:Double,val p:AdvancedMotionPoint,val length:Double)
         var previous=segments.first().start;var length=0.0;val list=mutableListOf(Sample(0,0.0,previous,0.0))
         for(i in segments.indices)for(step in 1..32){val t=step/32.0;val p=segments[i].pointAt(t);length+=previous.distance(p);list+=Sample(i,t,p,length);previous=p}
@@ -116,9 +132,9 @@ data class AdvancedAnimationState(val scenes:List<AdvancedAnimationScene>,val ac
     fun settingFps(value:Int)=copy(fps=value).takeIf{it.isValid()}
     fun seeking(timeMs:Int)=copy(playheadMs=timeMs).takeIf{it.isValid()}
     fun settingOnion(previous:Int,next:Int,opacity:Double)=copy(onionPrevious=previous,onionNext=next,onionOpacity=opacity).takeIf{it.isValid()}
-    fun upsertingKeyframe(sceneId:String,targetId:String,targetKind:String,channel:String,timeMs:Int,value:Double,easing:String):AdvancedAnimationState?{
+    fun upsertingKeyframe(sceneId:String,targetId:String,targetKind:String,channel:String,timeMs:Int,value:Double,easing:String,timingCurve:AdvancedTimingCurve?=null):AdvancedAnimationState?{
         val s=scenes.find{it.id==sceneId}?:return null;val track=s.tracks.find{it.targetId==targetId&&it.targetKind==targetKind&&it.channel==channel}
-        val k=AdvancedAnimationKeyframe(timeMs,value,easing)
+        val k=AdvancedAnimationKeyframe(timeMs,value,easing,timingCurve)
         val t=track?.copy(keyframes=(track.keyframes.filterNot{it.timeMs==timeMs}+k).sortedBy{it.timeMs})?:AdvancedAnimationTrack(targetId=targetId,targetKind=targetKind,channel=channel,keyframes=listOf(k))
         return replacing(s.copy(tracks=if(track==null)s.tracks+t else s.tracks.map{if(it.id==t.id)t else it}))}
     fun removingKeyframe(sceneId:String,trackId:String,timeMs:Int):AdvancedAnimationState?{
@@ -154,10 +170,11 @@ data class AdvancedAnimationState(val scenes:List<AdvancedAnimationScene>,val ac
 object AdvancedAnimationCodec{
     private fun obj(vararg p:Pair<String,Any?>)=JSONObject().apply{p.forEach{(k,v)->put(k,v)}}
     private fun pt(p:AdvancedMotionPoint)=obj("x" to p.x,"y" to p.y)
-    private fun key(k:AdvancedAnimationKeyframe)=obj("timeMs" to k.timeMs,"value" to k.value,"easing" to k.easing)
+    private fun timing(c:AdvancedTimingCurve)=obj("x1" to c.x1,"y1" to c.y1,"x2" to c.x2,"y2" to c.y2)
+    private fun key(k:AdvancedAnimationKeyframe)=obj("timeMs" to k.timeMs,"value" to k.value,"easing" to k.easing).apply{k.timingCurve?.let{put("timingCurve",timing(it))}}
     private fun track(t:AdvancedAnimationTrack)=obj("id" to t.id,"targetId" to t.targetId,"targetKind" to t.targetKind,"channel" to t.channel,"keyframes" to JSONArray(t.keyframes.map(::key)))
     private fun segment(s:AdvancedMotionSegment)=obj("start" to pt(s.start),"control1" to pt(s.control1),"control2" to pt(s.control2),"end" to pt(s.end))
-    private fun path(p:AdvancedMotionPath)=obj("id" to p.id,"targetId" to p.targetId,"targetKind" to p.targetKind,"startMs" to p.startMs,"endMs" to p.endMs,"easing" to p.easing,"segments" to JSONArray(p.segments.map(::segment)))
+    private fun path(p:AdvancedMotionPath)=obj("id" to p.id,"targetId" to p.targetId,"targetKind" to p.targetKind,"startMs" to p.startMs,"endMs" to p.endMs,"easing" to p.easing,"segments" to JSONArray(p.segments.map(::segment))).apply{p.timingCurve?.let{put("timingCurve",timing(it))}}
     private fun clip(c:AdvancedFrameClip)=obj("frameId" to c.frameId,"startMs" to c.startMs,"durationMs" to c.durationMs)
     private fun scene(s:AdvancedAnimationScene)=obj("id" to s.id,"name" to s.name,"durationMs" to s.durationMs,"clips" to JSONArray(s.clips.map(::clip)),"tracks" to JSONArray(s.tracks.map(::track)),"motionPaths" to JSONArray(s.motionPaths.map(::path)))
     fun encode(s:AdvancedAnimationState):JSONObject{require(s.isValid());return obj("scenes" to JSONArray(s.scenes.map(::scene)),"activeSceneId" to s.activeSceneId,"fps" to s.fps,"playheadMs" to s.playheadMs,"onionPrevious" to s.onionPrevious,"onionNext" to s.onionNext,"onionOpacity" to s.onionOpacity)}
@@ -165,9 +182,14 @@ object AdvancedAnimationCodec{
     private fun number(o:JSONObject,k:String):Double{val v=o.get(k);require(v is Number);return v.toDouble().also{require(it.isFinite())}}
     private fun integer(o:JSONObject,k:String):Int{val n=number(o,k);require(n>=Int.MIN_VALUE&&n<=Int.MAX_VALUE&&n==n.toInt().toDouble());return n.toInt()}
     private fun point(o:JSONObject)=AdvancedMotionPoint(number(o,"x"),number(o,"y"))
+    private fun readTiming(o:JSONObject):AdvancedTimingCurve?{
+        if(o.isNull("timingCurve"))return null
+        val c=o.getJSONObject("timingCurve");require(c.keys().asSequence().toSet()==setOf("x1","y1","x2","y2")){"Invalid custom timing curve."}
+        return AdvancedTimingCurve(number(c,"x1"),number(c,"y1"),number(c,"x2"),number(c,"y2")).also{require(it.isValid())}
+    }
     private fun readSegment(o:JSONObject)=AdvancedMotionSegment(point(o.getJSONObject("start")),point(o.getJSONObject("control1")),point(o.getJSONObject("control2")),point(o.getJSONObject("end")))
-    private fun readPath(o:JSONObject)=AdvancedMotionPath(o.getString("id"),o.getString("targetId"),o.getString("targetKind"),integer(o,"startMs"),integer(o,"endMs"),o.getString("easing"),list(o,"segments",32,::readSegment))
-    private fun readKey(o:JSONObject)=AdvancedAnimationKeyframe(integer(o,"timeMs"),number(o,"value"),o.getString("easing"))
+    private fun readPath(o:JSONObject)=AdvancedMotionPath(o.getString("id"),o.getString("targetId"),o.getString("targetKind"),integer(o,"startMs"),integer(o,"endMs"),o.getString("easing"),list(o,"segments",32,::readSegment),readTiming(o))
+    private fun readKey(o:JSONObject)=AdvancedAnimationKeyframe(integer(o,"timeMs"),number(o,"value"),o.getString("easing"),readTiming(o))
     private fun readTrack(o:JSONObject)=AdvancedAnimationTrack(o.getString("id"),o.getString("targetId"),o.getString("targetKind"),o.getString("channel"),list(o,"keyframes",512,::readKey))
     private fun readClip(o:JSONObject)=AdvancedFrameClip(o.getString("frameId"),integer(o,"startMs"),integer(o,"durationMs"))
     private fun readScene(o:JSONObject)=AdvancedAnimationScene(o.getString("id"),o.getString("name"),integer(o,"durationMs"),list(o,"clips",120,::readClip),list(o,"tracks",256,::readTrack),list(o,"motionPaths",32,::readPath))
@@ -177,7 +199,7 @@ object AdvancedAnimationCodec{
 /** An actual editable key, independent of the playhead. Selection lives in the
  * workspace; operations return one whole immutable, validated timeline for one Undo. */
 data class AdvancedTimelineKeyRef(val trackId:String,val timeMs:Int)
-data class AdvancedTimelineClipboardEntry(val targetId:String,val targetKind:String,val channel:String,val offsetMs:Int,val value:Double,val easing:String)
+data class AdvancedTimelineClipboardEntry(val targetId:String,val targetKind:String,val channel:String,val offsetMs:Int,val value:Double,val easing:String,val timingCurve:AdvancedTimingCurve?=null)
 data class AdvancedTimelineClipboard(val entries:List<AdvancedTimelineClipboardEntry>)
 data class AdvancedTimelineEdit(val state:AdvancedAnimationState,val selection:Set<AdvancedTimelineKeyRef>)
 object AdvancedTimelineEditing{
@@ -208,7 +230,13 @@ object AdvancedTimelineEditing{
     }
     fun copy(state:AdvancedAnimationState,sceneId:String,selection:Set<AdvancedTimelineKeyRef>):AdvancedTimelineClipboard{
         val values=picked(scene(state,sceneId),selection);val start=values.minOf{it.key.timeMs}
-        return AdvancedTimelineClipboard(values.map{AdvancedTimelineClipboardEntry(it.track.targetId,it.track.targetKind,it.track.channel,it.key.timeMs-start,it.key.value,it.key.easing)})
+        return AdvancedTimelineClipboard(values.map{AdvancedTimelineClipboardEntry(it.track.targetId,it.track.targetKind,it.track.channel,it.key.timeMs-start,it.key.value,it.key.easing,it.key.timingCurve)})
+    }
+    /** Apply the actual outgoing interpolation to selected real keys without changing their times or values. */
+    fun setInterpolation(state:AdvancedAnimationState,sceneId:String,selection:Set<AdvancedTimelineKeyRef>,easing:String,curve:AdvancedTimingCurve?=null):AdvancedTimelineEdit{
+        val s=scene(state,sceneId);picked(s,selection);require(AdvancedAnimationEasing.isValid(easing,curve)){"Choose a valid monotonic timing curve."}
+        val tracks=s.tracks.map{t->t.copy(keyframes=t.keyframes.map{k->if(AdvancedTimelineKeyRef(t.id,k.timeMs) in selection)k.copy(easing=easing,timingCurve=curve)else k})}
+        return updated(state,s,tracks,selection)
     }
     fun remove(state:AdvancedAnimationState,sceneId:String,selection:Set<AdvancedTimelineKeyRef>):AdvancedTimelineEdit{
         val s=scene(state,sceneId);picked(s,selection)
@@ -245,9 +273,9 @@ object AdvancedTimelineEditing{
             val index=tracks.indexOfFirst{it.targetId==dest.id&&it.targetKind==dest.kind&&it.channel==dest.channel}
             val track=tracks.getOrNull(index)?:AdvancedAnimationTrack(targetId=dest.id,targetKind=dest.kind,channel=dest.channel,keyframes=emptyList())
             val keys=track.keyframes.associateBy{it.timeMs}.toMutableMap();val pasted=HashSet<Int>()
-            for(v in items){val raw=atMs.toLong()+v.offsetMs.toLong();require(v.offsetMs>=0&&raw in 0..s.durationMs.toLong()&&animFinite(v.value,channel.minimum,channel.maximum)&&v.easing in AdvancedAnimationEasing.ids){"Clipboard contains an invalid or out-of-scene key."};val at=raw.toInt()
+            for(v in items){val raw=atMs.toLong()+v.offsetMs.toLong();require(v.offsetMs>=0&&raw in 0..s.durationMs.toLong()&&animFinite(v.value,channel.minimum,channel.maximum)&&AdvancedAnimationEasing.isValid(v.easing,v.timingCurve)){"Clipboard contains an invalid or out-of-scene key."};val at=raw.toInt()
                 require(pasted.add(at)){"Clipboard contains duplicate destination keys."};require(replaceExisting||at !in keys){"A keyframe already exists at that destination; nothing was changed."}
-                keys[at]=AdvancedAnimationKeyframe(at,v.value,v.easing);selected+=AdvancedTimelineKeyRef(track.id,at)}
+                keys[at]=AdvancedAnimationKeyframe(at,v.value,v.easing,v.timingCurve);selected+=AdvancedTimelineKeyRef(track.id,at)}
             val next=track.copy(keyframes=keys.values.sortedBy{it.timeMs});if(index>=0)tracks[index]=next else tracks+=next}
         return updated(state,s,tracks,selected)
     }

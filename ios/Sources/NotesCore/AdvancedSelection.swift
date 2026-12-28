@@ -24,19 +24,136 @@ public enum AdvancedSelection{
         guard bounds(width,height),source.count==width*height,settings.isValid,!points.isEmpty,points.allSatisfy({$0.isValid})else{return nil}
         func x(_ p:DrawingPoint)->Int{min(width-1,max(0,Int((p.x*Double(width-1)).rounded())))}
         func y(_ p:DrawingPoint)->Int{min(height-1,max(0,Int((p.y*Double(height-1)).rounded())))}
+        if settings.mode=="subject"{return try? foreground(source:source,width:width,height:height,point:points.last!,tolerance:settings.tolerance)}
         var out=[UInt32](repeating:0,count:source.count)
         switch settings.mode{
         case "magic":return DrawingPixelTools.selectRegion(pixels:source,width:width,height:height,seedX:x(points.last!),seedY:y(points.last!),tolerance:settings.tolerance)
         case "colour-range":let target=source[y(points.last!)*width+x(points.last!)];for i in source.indices where similar(source[i],target,settings.tolerance){out[i]=0xffffffff}
         case "quick":let n=min(12,points.count);var seeds=Set<Int>();for i in 0..<n{let p=points[n==1 ? 0:i*(points.count-1)/(n-1)],seed=y(p)*width+x(p);guard seeds.insert(seed).inserted,out[seed]==0 else{continue};if let candidate=DrawingPixelTools.selectRegion(pixels:source,width:width,height:height,seedX:seed%width,seedY:seed/width,tolerance:settings.tolerance){for j in out.indices where candidate.pixels[j] != 0{out[j]=0xffffffff}}}
-        case "subject":if source.contains(where:{alpha($0)<16}){for i in source.indices{out[i]=pixel(alpha(source[i]))}}else{
-            var seen=[Bool](repeating:false,count:source.count),queue=[Int](repeating:0,count:source.count),origin=[UInt32](repeating:0,count:source.count),head=0,tail=0;let corners=[source[0],source[width-1],source[(height-1)*width],source.last!]
-            func enqueue(_ i:Int,_ target:UInt32){if !seen[i] && similar(source[i],target,settings.tolerance){seen[i]=true;queue[tail]=i;origin[tail]=target;tail+=1}}
-            func seed(_ i:Int){let target=corners.min{a,b in (0...3).reduce(0){$0+difference(source[i],a,$1)} < (0...3).reduce(0){$0+difference(source[i],b,$1)}}!;enqueue(i,target)}
-            for ix in 0..<width{seed(ix);seed((height-1)*width+ix)};for iy in 0..<height{seed(iy*width);seed(iy*width+width-1)};while head<tail{let i=queue[head],target=origin[head];head+=1;let ix=i%width,iy=i/width;if ix>0{enqueue(i-1,target)};if ix+1<width{enqueue(i+1,target)};if iy>0{enqueue(i-width,target)};if iy+1<height{enqueue(i+width,target)}};for i in out.indices where !seen[i]{out[i]=0xffffffff}
-        }
         default:return nil
         };return result(out,width,height)
+    }
+    public enum ForegroundError:LocalizedError{
+        case invalid,invisible,boundary,ambiguous,speck
+        public var errorDescription:String?{
+            switch self{
+            case .invalid:return "Foreground selection requires a valid original-paper raster and tap within the pixel budget."
+            case .invisible:return "Tap a visible interior pixel, not the transparent background."
+            case .boundary:return "Tap inside the foreground, away from the paper boundary."
+            case .ambiguous:return "No reliable edge separates this tap from the background. Use Quick Select or a manual outline."
+            case .speck:return "Only an isolated colour speck could be identified. Tap a clearer foreground or use Quick Select."
+            }
+        }
+    }
+    /// Same original-pixel, user-seeded local segmentation on both hosts; no semantic model.
+    public static func foreground(source:[UInt32],width:Int,height:Int,point:DrawingPoint,tolerance:Int)throws->DrawingRasterSelection{
+        guard bounds(width,height),source.count==width*height,point.isValid,(0...64).contains(tolerance)else{throw ForegroundError.invalid}
+        let w=width,h=height,px=min(w-1,max(0,Int((point.x*Double(w-1)).rounded()))),py=min(h-1,max(0,Int((point.y*Double(h-1)).rounded()))),seed=py*w+px
+        guard alpha(source[seed])>=16 else{throw ForegroundError.invisible}
+        if source.contains(where:{alpha($0)<16}),let island=alphaIsland(source,w,h,seed){
+            switch island {
+            case .mask(let mask):return DrawingRasterSelection(width:w,height:h,pixels:mask)
+            case .plate(let x,let y,let rw,let rh,let varied):
+                let local:[UInt32]?
+                do {local=try edgeBasin(source,rw,rh,(py-y)*rw+px-x,tolerance,y*w+x,w)}
+                catch {if varied{throw error};local=nil}
+                var output=[UInt32](repeating:0,count:w*h)
+                for j in 0..<rh {let dest=(y+j)*w+x;for i in 0..<rw{output[dest+i]=local?[j*rw+i] ?? 0xffffffff}}
+                return DrawingRasterSelection(width:w,height:h,pixels:output)
+            }
+        }
+        guard px>0,py>0,px<w-1,py<h-1 else{throw ForegroundError.boundary}
+        return DrawingRasterSelection(width:w,height:h,pixels:try edgeBasin(source,w,h,seed,tolerance))
+    }
+    private enum Island {case mask([UInt32]);case plate(Int,Int,Int,Int,Bool)}
+    private static func alphaIsland(_ source:[UInt32],_ w:Int,_ h:Int,_ seed:Int)->Island?{
+        let n=source.count
+        var out=[UInt32](repeating:0,count:n),queue=[Int32](repeating:0,count:n),head=0,tail=1,touchesBoundary=false
+        var loX=w,loY=h,hiX=0,hiY=0,opaque=true,varied=false,hasFringe=false
+        queue[0]=Int32(seed);out[seed]=pixel(alpha(source[seed]))
+        func add(_ i:Int){if out[i]==0 && alpha(source[i])>=16{out[i]=pixel(alpha(source[i]));queue[tail]=Int32(i);tail+=1}}
+        while head<tail{
+            let i=Int(queue[head]),x=i%w,y=i/w;head+=1
+            loX=min(loX,x);loY=min(loY,y);hiX=max(hiX,x);hiY=max(hiY,y)
+            if alpha(source[i]) != 255{opaque=false}
+            if !varied && delta(source[i],source[seed])>=8{varied=true}
+            if x==0||x==w-1||y==0||y==h-1{touchesBoundary=true}
+            if x>0{add(i-1)};if x+1<w{add(i+1)};if y>0{add(i-w)};if y+1<h{add(i+w)}
+        }
+        if touchesBoundary && tail*100>n*98{return nil}
+        func fringe(_ i:Int){if out[i]==0{let a=alpha(source[i]);if (1...15).contains(a){out[i]=pixel(a);hasFringe=true}}}
+        for j in 0..<tail{
+            let i=Int(queue[j]),x=i%w,y=i/w
+            if x>0{fringe(i-1)};if x+1<w{fringe(i+1)};if y>0{fringe(i-w)};if y+1<h{fringe(i+w)}
+        }
+        let rw=hiX-loX+1,rh=hiY-loY+1
+        if opaque && !hasFringe && rw>=8 && rh>=8 && tail==rw*rh{return .plate(loX,loY,rw,rh,varied)}
+        return .mask(out)
+    }
+    private static func delta(_ a:UInt32,_ b:UInt32)->Int{
+        max(max(difference(a,b,2),difference(a,b,1)),max(difference(a,b,0),abs(alpha(a)-alpha(b))))
+    }
+    private static func smooth(_ source:[UInt32],_ w:Int,_ h:Int,_ offset:Int,_ stride:Int)->[UInt32]{
+        var out=[UInt32](repeating:0,count:w*h)
+        for i in out.indices{
+            let x=i%w,y=i/w,p=offset+y*stride+x
+            let a=source[p],l=source[x>0 ? p-1:p],r=source[x+1<w ? p+1:p],u=source[y>0 ? p-stride:p],d=source[y+1<h ? p+stride:p]
+            if a==l && a==r && a==u && a==d{out[i]=a;continue}
+            func channel(_ s:UInt32)->UInt32{
+                let total=(a>>s&255)*4+(l>>s&255)+(r>>s&255)+(u>>s&255)+(d>>s&255)+4
+                return (total/8)<<s
+            }
+            out[i]=channel(24)|channel(16)|channel(8)|channel(0)
+        }
+        return out
+    }
+    private static func edgeBasin(_ source:[UInt32],_ w:Int,_ h:Int,_ seed:Int,_ tolerance:Int,_ offset:Int=0,_ rowStride:Int?=nil)throws->[UInt32]{
+        guard seed%w>0,seed%w<w-1,seed/w>0,seed/w<h-1 else{throw ForegroundError.boundary}
+        let stride=rowStride ?? w,n=w*h,filtered=smooth(source,w,h,offset,stride)
+        func raw(_ i:Int)->UInt32{source[stride==w ? offset+i : offset+(i/w)*stride+i%w]}
+        func edge(_ i:Int,_ j:Int)->Int{filtered[i]==filtered[j] && raw(i)==raw(j) ? 0:(3*delta(filtered[i],filtered[j])+delta(raw(i),raw(j))+2)/4}
+        // A bounded, intrusive minimax queue; no duplicate heap records on decrease-key.
+        var cost=[Int16](repeating:256,count:n),next=[Int32](repeating:0,count:n),prev=[Int32](repeating:0,count:n),heads=[Int32](repeating:-1,count:256)
+        func push(_ i:Int,_ v:Int){
+            let old=Int(cost[i]);if old<0||old<=v{return}
+            if old<256{
+                let a=prev[i],b=next[i]
+                if a<0{heads[old]=b}else{next[Int(a)]=b}
+                if b>=0{prev[Int(b)]=a}
+            }
+            let first=heads[v];prev[i] = -1;next[i]=first;if first>=0{prev[Int(first)]=Int32(i)}
+            heads[v]=Int32(i);cost[i]=Int16(v)
+        }
+        for x in 0..<w{push(x,0);push((h-1)*w+x,0)}
+        for y in 0..<h{push(y*w,0);push(y*w+w-1,0)}
+        var barrier = -1
+        search: for level in 0...255{
+            while heads[level]>=0{
+                let i=Int(heads[level]),following=next[i];heads[level]=following;if following>=0{prev[Int(following)] = -1};cost[i] = -1
+                if i==seed{barrier=level;break search}
+                let x=i%w,y=i/w
+                if x>0 && cost[i-1]>=0{push(i-1,max(level,edge(i,i-1)))}
+                if x+1<w && cost[i+1]>=0{push(i+1,max(level,edge(i,i+1)))}
+                if y>0 && cost[i-w]>=0{push(i-w,max(level,edge(i,i-w)))}
+                if y+1<h && cost[i+w]>=0{push(i+w,max(level,edge(i,i+w)))}
+            }
+        }
+        guard barrier>=3 else{throw ForegroundError.ambiguous}
+        let limit=barrier-1,drift=max(8+2*tolerance,min(56,2*barrier+8)),tone=filtered[seed],originalTone=raw(seed)
+        var out=[UInt32](repeating:0,count:n),head=0,tail=1;next[0]=Int32(seed);out[seed]=pixel(alpha(raw(seed)))
+        // Reuse queue links as a foreground BFS queue and retain original alpha.
+        func add(_ i:Int,_ j:Int){
+            if out[j]==0 && alpha(raw(j))>=16 && edge(i,j)<=limit && (delta(tone,filtered[j])<=drift || delta(originalTone,raw(j))<=drift){
+                out[j]=pixel(alpha(raw(j)));next[tail]=Int32(j);tail+=1
+            }
+        }
+        while head<tail{
+            let i=Int(next[head]),x=i%w,y=i/w;head+=1
+            guard x>0,x<w-1,y>0,y<h-1 else{throw ForegroundError.ambiguous}
+            add(i,i-1);add(i,i+1);add(i,i-w);add(i,i+w)
+        }
+        guard tail>=max(4,min(24,n/262144))else{throw ForegroundError.speck}
+        return out
     }
     public static func combine(prior:DrawingRasterSelection?,next:DrawingRasterSelection,mode:String)->DrawingRasterSelection?{
         guard next.isValid,["replace","add","subtract","intersect"].contains(mode),prior?.isValid != false else{return nil};if mode=="replace" || (prior==nil && mode=="add"){return next};guard let prior else{return nil};let w=next.width,h=next.height;var out=[UInt32](repeating:0,count:w*h)

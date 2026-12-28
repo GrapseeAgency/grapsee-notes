@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -95,4 +96,50 @@ class AdvancedPhysicsMotionJourneyTest{
         tap("advanced-drawing-undo");times(2000,3000);tap("advanced-drawing-undo");times(1000,3000)
         tap("advanced-drawing-back");orient("drawing-canvas",Configuration.ORIENTATION_PORTRAIT)
     }
+    @Test fun directTimingHandlesAreDraftOnlyUntilApplyAndNumericUpdateKeepsCurves(){
+        orient("home-draw",Configuration.ORIENTATION_PORTRAIT);tap("home-draw");orient("drawing-canvas",Configuration.ORIENTATION_PORTRAIT)
+        tap("drawing-more");tap("drawing-open-advanced-animation");orient("advanced-drawing-animation",Configuration.ORIENTATION_LANDSCAPE)
+        screen.waitUntil(15000){matchingTags("advanced-animation-layer-").isNotEmpty()};tap(matchingTags("advanced-animation-layer-").first())
+        fun set(id:String,v:Float){node(id).performSemanticsAction(SemanticsActions.SetProgress){it(v)}}
+        fun read(id:String)=node(id).fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+        fun custom(){tap("advanced-animation-edit-timing");tap("advanced-timing-mode-custom")}
+        fun dragFirst():String{
+            val graph=node("advanced-timing-graph");if(!visible("advanced-timing-graph"))graph.performScrollTo()
+            val before=read("advanced-timing-graph")
+            graph.performTouchInput{
+                val inset=minOf(13.dp.toPx(),minOf(width,height)*.24f);val x=inset+.42f*(width-2*inset);val y=height-inset
+                down(Offset(x,y));for(i in 1..7){advanceEventTime(22);moveTo(Offset(x-width*.18f*i/7,y-height*.42f*i/7))};up()
+            }
+            screen.waitUntil(5000){read("advanced-timing-graph")!=before};return read("advanced-timing-graph")
+        }
+        set("advanced-animation-playhead",0f);tap("advanced-animation-key-add")
+        set("advanced-animation-playhead",1000f);set("advanced-animation-key-value",1f);tap("advanced-animation-key-add")
+        set("advanced-animation-playhead",0f);custom()
+        val original=read("advanced-timing-graph");dragFirst();tap("advanced-timing-cancel")
+        assertEquals("Linear",read("advanced-animation-edit-timing"));custom();assertEquals(original,read("advanced-timing-graph"))
+        val chosen=dragFirst();tap("advanced-timing-apply");screen.waitUntil(6000){read("advanced-animation-edit-timing")=="Custom: $chosen"}
+        set("advanced-animation-key-value",.25f);tap("advanced-animation-key-apply");assertEquals("Custom: $chosen",read("advanced-animation-edit-timing"))
+        tap("advanced-drawing-undo");assertEquals("Custom: $chosen",read("advanced-animation-edit-timing"))
+        tap("advanced-drawing-undo");screen.waitUntil(6000){read("advanced-animation-edit-timing")=="Linear"}
+    }
+
+    @Test fun motionPathTimingHasItsOwnEditableCurveCancelPersistAndUndo(){
+        orient("home-draw",Configuration.ORIENTATION_PORTRAIT);tap("home-draw");orient("drawing-canvas",Configuration.ORIENTATION_PORTRAIT)
+        tap("drawing-more");tap("drawing-open-advanced-animation");orient("advanced-drawing-animation",Configuration.ORIENTATION_LANDSCAPE)
+        screen.waitUntil(15000){matchingTags("advanced-animation-layer-").isNotEmpty()};tap(matchingTags("advanced-animation-layer-").first())
+        fun graph()=node("advanced-motion-timing-graph").fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+        fun changeStart(){
+            val x=node("advanced-motion-timing-x");if(!visible("advanced-motion-timing-x"))x.performScrollTo()
+            x.performTextReplacement("0.200");x.performImeAction();screen.waitUntil(6000){graph().startsWith("0.200,")}
+        }
+        fun begin(){tap("advanced-animation-motion");tap("advanced-animation-motion-easing-custom")}
+        begin();val original=graph();changeStart();tap("advanced-animation-dialog-motion-close")
+        begin();assertEquals(original,graph());changeStart();val changed=graph()
+        tap("advanced-animation-motion-apply");tap("advanced-animation-motion")
+        screen.waitUntil(6000){runCatching{graph()==changed}.getOrDefault(false)}
+        tap("advanced-animation-dialog-motion-close");tap("advanced-drawing-undo");tap("advanced-animation-motion")
+        node("advanced-animation-motion-remove").assertDoesNotExist()
+        tap("advanced-animation-motion-easing-custom");assertEquals(original,graph())
+    }
+
 }

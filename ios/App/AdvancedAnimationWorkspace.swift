@@ -14,6 +14,13 @@ private struct AnimationPreviewRequest:Equatable{
     let document:DrawingDocument,animation:AdvancedAnimationState,sceneId:String,timeMs:Int,onion:Bool
 }
 
+private struct TimingEditContext{
+    enum Destination{case keyDraft,selectedKeys,motionDraft}
+    let destination:Destination
+    let sceneId:String
+    let original:AdvancedAnimationState
+    let selection:Set<AdvancedTimelineKeyRef>
+}
 private struct TimelineDragSession{
     let sceneId:String,state:AdvancedAnimationState,trackId:String,start:Int,key:AdvancedTimelineKeyRef?,originalSelection:Set<AdvancedTimelineKeyRef>
 }
@@ -41,6 +48,12 @@ struct AdvancedAnimationWorkspace:View{
     @State private var channel=AdvancedAnimationChannel.translationX
     @State private var keyValue=0.0
     @State private var easing="ease-in-out"
+    @State private var keyCurve=AdvancedTimingCurve.easeInOut
+    @State private var motionEasing="linear"
+    @State private var motionCurve=AdvancedTimingCurve.easeInOut
+    @State private var timingEditor:TimingEditContext?
+    @State private var timingDraft=AdvancedTimingCurve.easeInOut
+    @State private var timingError=""
     @State private var sceneName=""
     @State private var sceneDuration=5000
     @State private var addingScene=false
@@ -110,10 +123,11 @@ struct AdvancedAnimationWorkspace:View{
             if physicsEditor{physicsOverlay}
             if clipEditor{clipOverlay}
             if keyEditor{keyEditOverlay}
+            if let context=timingEditor{timingOverlay(context)}
             if !message.isEmpty{VStack{Spacer();Text(message).font(.caption).padding(10).modifier(ModernStudioPlate(radius:10)).padding(8).accessibilityIdentifier("advanced-animation-feedback")}.allowsHitTesting(false)}
         }
         .onAppear{timeMs=animation?.playheadMs ?? 0;syncTarget()}
-        .onChange(of:scene?.id){_ in playing=false;timeMs=0;clearDrag();pickedKeys=[];keyEditor=false;syncTarget()}
+        .onChange(of:scene?.id){_ in playing=false;timeMs=0;clearDrag();pickedKeys=[];keyEditor=false;timingEditor=nil;syncTarget()}
         .onChange(of:animation){newValue in
             // Undo, scene switches or deletion must not leave stale transferable references.
             if let session=dragSession,session.state != newValue{clearDrag()}
@@ -243,6 +257,7 @@ struct AdvancedAnimationWorkspace:View{
                 ModernStudioButton(title:"Cut",icon:"scissors",metrics:metrics,id:"advanced-animation-key-cut",disabled:pickedKeys.isEmpty){removePicked(cut:true)}
                 ModernStudioButton(title:"Paste here",icon:"doc.on.clipboard",metrics:metrics,id:"advanced-animation-key-paste",disabled:keyClipboard==nil){pasteKeys()}
             }
+            ModernStudioButton(title:"Edit outgoing curve",icon:"waveform.path",metrics:metrics,id:"advanced-animation-key-curve",disabled:pickedKeys.isEmpty){openTiming(.selectedKeys)}
             ModernStudioButton(title:"Delete selected keys",icon:"trash",metrics:metrics,id:"advanced-animation-key-remove-selection",disabled:pickedKeys.isEmpty){removePicked(cut:false)}
             ModernStudioRule();Text("Select an inclusive range").font(.subheadline.bold())
             HStack{integerField("From (ms)",$rangeStart,id:"advanced-animation-range-start");integerField("Through (ms)",$rangeEnd,id:"advanced-animation-range-end")}
@@ -316,7 +331,7 @@ struct AdvancedAnimationWorkspace:View{
     private func toggleKey(_ k:AdvancedTimelineKeyRef,track:AdvancedAnimationTrack,keepGroup:Bool){
         if multiKeyMode{if pickedKeys.contains(k){pickedKeys.remove(k)}else if pickedKeys.count<AdvancedTimelineEditing.maximumSelection{pickedKeys.insert(k)}else{toast("Select at most \(AdvancedTimelineEditing.maximumSelection) keys at once.")}}
         else if !keepGroup || !pickedKeys.contains(k){pickedKeys=[k]}
-        selectTrack(track);seek(k.timeMs);easing=track.keyframes.first{$0.timeMs==k.timeMs}?.easing ?? easing
+        selectTrack(track);seek(k.timeMs);readTiming(track.keyframes.first{$0.timeMs==k.timeMs})
     }
     private func selectRange(){guard let state=animation,let scene else{return};do{
         let ids=rangeAllTracks ? Set(scene.tracks.map(\.id)):chosenRangeTracks
@@ -374,8 +389,11 @@ struct AdvancedAnimationWorkspace:View{
     }
     private var easingPanel:some View{
         ModernStudioSection(title:"Easing / Interpolation",icon:"waveform.path",metrics:metrics){
-            ModernStudioMenu(title:"",values:AdvancedAnimationEasing.ids,selection:easing,label:pretty,metrics:metrics,id:"advanced-animation-easing"){easing=$0}
-            EasingCurvePreview(easing:easing).frame(height:max(45,metrics.x(75))).modifier(ModernStudioPlate(radius:8))
+            ModernStudioMenu(title:"",values:AdvancedAnimationEasing.editableIds,selection:easing,label:pretty,metrics:metrics,id:"advanced-animation-easing"){ mode in
+                if mode=="custom"{openTiming(.keyDraft)}else{easing=mode}
+            }
+            ModernStudioButton(title:pickedKeys.isEmpty ? "Edit custom timing" : "Edit selected key timing",icon:"waveform.path",metrics:metrics,id:"advanced-animation-edit-curve",disabled:scene==nil){openTiming(pickedKeys.isEmpty ? .keyDraft:.selectedKeys)}
+            EasingCurvePreview(easing:easing,curve:easing=="custom" ? keyCurve:nil).frame(height:max(45,metrics.x(75))).modifier(ModernStudioPlate(radius:8))
         }
     }
     private var propertyPanel:some View{
@@ -483,7 +501,11 @@ struct AdvancedAnimationWorkspace:View{
             HStack{numberField("Control 2 X",$motionC2X,id:"advanced-animation-motion-c2-x");numberField("Y",$motionC2Y,id:"advanced-animation-motion-c2-y")}
             HStack{numberField("End X",$motionEndX,id:"advanced-animation-motion-end-x");numberField("End Y",$motionEndY,id:"advanced-animation-motion-end-y")}
             HStack{integerField("Start ms",$motionStart,id:"advanced-animation-motion-start-time");integerField("End ms",$motionEnd,id:"advanced-animation-motion-end-time")}
-            ModernStudioMenu(title:"Path easing",values:AdvancedAnimationEasing.ids,selection:easing,label:pretty,metrics:metrics,id:"advanced-animation-motion-easing"){easing=$0}
+            ModernStudioMenu(title:"Path easing",values:AdvancedAnimationEasing.editableIds,selection:motionEasing,label:pretty,metrics:metrics,id:"advanced-animation-motion-easing"){mode in
+                if mode=="custom"{openTiming(.motionDraft)}else{motionEasing=mode}
+            }
+            ModernStudioButton(title:"Edit path timing",icon:"waveform.path",metrics:metrics,id:"advanced-animation-motion-custom"){openTiming(.motionDraft)}
+            EasingCurvePreview(easing:motionEasing,curve:motionEasing=="custom" ? motionCurve:nil).frame(height:56)
             ModernStudioButton(title:"Apply Motion Path",icon:"checkmark",metrics:metrics,selected:true,id:"advanced-animation-motion-apply"){saveMotion()}
             if let path=scene?.motionPaths.first(where:{$0.targetId==target?.id && $0.targetKind==target?.kind}){ModernStudioButton(title:"Remove Motion Path",icon:"trash",metrics:metrics,id:"advanced-animation-motion-remove"){if let state=animation?.removingMotionPath(sceneId:scene?.id ?? "",pathId:path.id){commit(state);motionEditor=false}}}
         }
@@ -518,7 +540,7 @@ struct AdvancedAnimationWorkspace:View{
         clips.append(.init(frameId:clipFrameId,startMs:clipStart,durationMs:clipDuration));clips.sort{$0.startMs<$1.startMs}
         if let next=animation.clips(scene.id,clips:clips){commit(next);clipEditor=false}else{toast("Frame clips overlap or exceed limits")}
     }
-    private func putKey(){guard let target,let scene,let animation,keyValue.isFinite else{toast("Select a target and enter a valid value");return};guard let next=animation.upsertingKeyframe(sceneId:scene.id,targetId:target.id,targetKind:target.kind,channel:channel.rawValue,timeMs:timeMs,value:keyValue,easing:easing)else{toast("Keyframe value or time exceeds supported limits");return};commit(next);toast("Actual keyframe saved in scene")}
+    private func putKey(){guard let target,let scene,let animation,keyValue.isFinite else{toast("Select a target and enter a valid value");return};guard let next=animation.upsertingKeyframe(sceneId:scene.id,targetId:target.id,targetKind:target.kind,channel:channel.rawValue,timeMs:timeMs,value:keyValue,easing:easing,timingCurve:easing=="custom" ? keyCurve:nil)else{toast("Keyframe value or time exceeds supported limits");return};commit(next);toast("Actual keyframe saved in scene")}
     private func deleteKey(){guard let animation,let scene,let selectedTrack,let next=animation.removingKeyframe(sceneId:scene.id,trackId:selectedTrack.id,timeMs:timeMs)else{toast("Move playhead to an existing keyframe");return};commit(next)}
     private var currentMotionSegment:AdvancedMotionSegment{
         AdvancedMotionSegment(start:.init(x:motionStartX,y:motionStartY),control1:.init(x:motionC1X,y:motionC1Y),control2:.init(x:motionC2X,y:motionC2Y),end:.init(x:motionEndX,y:motionEndY))
@@ -532,9 +554,9 @@ struct AdvancedAnimationWorkspace:View{
         guard let target,let scene else{return}
         playing=false
         if let path=scene.motionPaths.first(where:{$0.targetId==target.id && $0.targetKind==target.kind}){
-            editingMotionId=path.id;motionSegments=path.segments;motionStart=path.startMs;motionEnd=path.endMs;easing=path.easing
+            editingMotionId=path.id;motionSegments=path.segments;motionStart=path.startMs;motionEnd=path.endMs;motionEasing=path.easing;motionCurve=path.timingCurve ?? .easeInOut
         }else{
-            editingMotionId=nil;motionStart=0;motionEnd=scene.durationMs
+            editingMotionId=nil;motionEasing=easing;motionCurve=keyCurve;motionStart=0;motionEnd=scene.durationMs
             motionSegments=[AdvancedMotionSegment(start:.init(x:0,y:0),control1:.init(x:0.1,y:-0.15),control2:.init(x:0.2,y:-0.15),end:.init(x:0.3,y:0))]
         }
         motionSegmentIndex=0;loadMotionSegment(0);motionEditor=true
@@ -569,16 +591,56 @@ struct AdvancedAnimationWorkspace:View{
     }
     private func saveMotion(){
         guard let scene,let target,let animation,flushMotionSegment() else{return}
-        let path=AdvancedMotionPath(id:editingMotionId ?? UUID().uuidString.lowercased(),targetId:target.id,targetKind:target.kind,startMs:motionStart,endMs:motionEnd,easing:easing,segments:motionSegments)
+        let path=AdvancedMotionPath(id:editingMotionId ?? UUID().uuidString.lowercased(),targetId:target.id,targetKind:target.kind,startMs:motionStart,endMs:motionEnd,easing:motionEasing,segments:motionSegments,timingCurve:motionEasing=="custom" ? motionCurve:nil)
         if let next=animation.settingMotionPath(sceneId:scene.id,path:path){commit(next);motionEditor=false}else{toast("Set valid connected nonzero segments and scene duration")}
     }
     private func setOnion(previous:Int?=nil,next:Int?=nil,opacity:Double?=nil){guard let animation,let updated=animation.settingOnion(previous:previous ?? animation.onionPrevious,next:next ?? animation.onionNext,opacity:opacity ?? animation.onionOpacity)else{return};commit(updated)}
     private func reorderScene(_ id:String,delta:Int){guard let animation,let index=animation.scenes.firstIndex(where:{$0.id==id}),let next=animation.reorderingScene(id,index:index+delta)else{return};commit(next)}
     private func commit(_ next:AdvancedAnimationState){let currentTime=next.activeSceneId==animation?.activeSceneId ? min(timeMs,next.activeScene?.durationMs ?? 0):next.playheadMs;let value=next.seeking(currentTime) ?? next;if !engine.setAdvancedAnimationState(value){toast(engine.lastError ?? "Animation edit could not be applied")}}
-    private func seek(_ value:Int){timeMs=max(0,min(duration,value));syncKeyValue()}
+    private func seek(_ value:Int){timeMs=max(0,min(duration,value));syncKeyValue();if dragSession==nil{readTiming(selectedTrack?.keyframes.first{$0.timeMs==timeMs})}}
+    private func readTiming(_ key:AdvancedAnimationKeyframe?){if let key{easing=key.easing;keyCurve=key.timingCurve ?? .easeInOut}}
+    private func openTiming(_ destination:TimingEditContext.Destination){
+        guard let animation,let scene else{return}
+        playing=false;clearDrag();timingError=""
+        if destination == .selectedKeys{
+            guard !pickedKeys.isEmpty else{return}
+            let first=scene.tracks.lazy.compactMap{track in track.keyframes.first{pickedKeys.contains(.init(trackId:track.id,timeMs:$0.timeMs))}}.first
+            timingDraft=first?.timingCurve ?? .easeInOut
+        }else{timingDraft=destination == .motionDraft ? motionCurve:keyCurve}
+        timingEditor=TimingEditContext(destination:destination,sceneId:scene.id,original:animation,selection:pickedKeys)
+    }
+    private func timingOverlay(_ context:TimingEditContext)->some View{
+        ModernAnimationOverlay(title:"Custom timing curve",metrics:metrics,onClose:{timingEditor=nil}){
+            Text(context.destination == .selectedKeys ? "Outgoing interpolation for "+String(context.selection.count)+" selected keys." : context.destination == .motionDraft ? "Timing for this path. Save the motion path to apply it to the scene." : "Timing for the next Add / Update Keyframe.").font(.caption)
+            Text("Drag either handle. Horizontal position is time; vertical position is progress.").font(.caption).foregroundStyle(ModernStudioTheme.secondary)
+            AdvancedTimingHandles(curve:$timingDraft).frame(height:140)
+            HStack{numberField("1 · time",$timingDraft.x1,id:"advanced-timing-x1");numberField("progress",$timingDraft.y1,id:"advanced-timing-y1")}
+            HStack{numberField("2 · time",$timingDraft.x2,id:"advanced-timing-x2");numberField("progress",$timingDraft.y2,id:"advanced-timing-y2")}
+            if !timingDraft.isValid{Text("Use 0–1 coordinates, with handle 1 no later or higher than handle 2.").font(.caption)}
+            if !timingError.isEmpty{Text(timingError).font(.caption)}
+            HStack{
+                ModernStudioButton(title:"Cancel",metrics:metrics,id:"advanced-timing-cancel"){timingEditor=nil}
+                ModernStudioButton(title:"Apply curve",icon:"checkmark",metrics:metrics,selected:true,id:"advanced-timing-apply",disabled:!timingDraft.isValid){applyTiming(context)}
+            }
+        }
+    }
+    private func applyTiming(_ context:TimingEditContext){
+        guard let current=animation,current==context.original,current.activeSceneId==context.sceneId,timingDraft.isValid else{timingError="Timeline changed. Close and reopen the curve editor.";return}
+        switch context.destination{
+        case .selectedKeys:
+            do{
+                let edit=try AdvancedTimelineEditing.setInterpolation(current,sceneId:context.sceneId,selection:context.selection,easing:"custom",curve:timingDraft)
+                guard applyEdit(edit)else{timingError="The selected keys could not be updated.";return}
+            }catch{timingError=error.localizedDescription;return}
+            keyCurve=timingDraft;easing="custom"
+        case .keyDraft:keyCurve=timingDraft;easing="custom"
+        case .motionDraft:motionCurve=timingDraft;motionEasing="custom"
+        }
+        timingEditor=nil
+    }
     private func syncTarget(){if let target,targets.contains(target){return};target=targets.first;syncKeyValue()}
     private func syncKeyValue(){let live=dragCandidate?.state.activeScene?.tracks.first{$0.targetId==target?.id && $0.targetKind==target?.kind && $0.channel==channel.rawValue};keyValue=(live ?? selectedTrack)?.valueAt(timeMs) ?? channel.neutral}
-    private func selectTrack(_ track:AdvancedAnimationTrack){target=targets.first{$0.id==track.targetId && $0.kind==track.targetKind};channel=AdvancedAnimationChannel(rawValue:track.channel) ?? .translationX;easing=track.keyframes.first(where:{$0.timeMs==timeMs})?.easing ?? easing;syncKeyValue()}
+    private func selectTrack(_ track:AdvancedAnimationTrack){target=targets.first{$0.id==track.targetId && $0.kind==track.targetKind};channel=AdvancedAnimationChannel(rawValue:track.channel) ?? .translationX;readTiming(track.keyframes.first(where:{$0.timeMs==timeMs}));syncKeyValue()}
     private func playbackLoop()async{guard playing else{return};let initial=timeMs,start=Date();while !Task.isCancelled && playing{let elapsed=Int(Date().timeIntervalSince(start)*1000);timeMs=min(duration,initial+max(0,elapsed));if timeMs>=duration{playing=false;break};try? await Task.sleep(nanoseconds:UInt64(1_000_000_000/max(1,min(24,fps))))};if !Task.isCancelled{syncKeyValue()}}
     private func enqueuePreview(_ value:AnimationPreviewRequest?){
         pendingPreview=value
@@ -708,9 +770,48 @@ private final class TimelineContactView:UIView,UIGestureRecognizerDelegate{
 }
 
 
+private struct AdvancedTimingHandles:View{
+    @Binding var curve:AdvancedTimingCurve
+    private let inset:CGFloat=22
+    var body:some View{
+        GeometryReader{geo in
+            let w=max(1,geo.size.width-2*inset),h=max(1,geo.size.height-2*inset)
+            let safe=curve.isValid ? curve:AdvancedTimingCurve.easeInOut
+            let a=CGPoint(x:inset+w*CGFloat(safe.x1),y:inset+h*(1-CGFloat(safe.y1)))
+            let b=CGPoint(x:inset+w*CGFloat(safe.x2),y:inset+h*(1-CGFloat(safe.y2)))
+            let start=CGPoint(x:inset,y:inset+h),end=CGPoint(x:inset+w,y:inset)
+            ZStack{
+                Canvas{ctx,_ in
+                    var handles=Path();handles.move(to:start);handles.addLine(to:a);handles.move(to:b);handles.addLine(to:end)
+                    ctx.stroke(handles,with:.color(ModernStudioTheme.secondary),style:StrokeStyle(lineWidth:1,dash:[3,3]))
+                    var line=Path();line.move(to:start);line.addCurve(to:end,control1:a,control2:b)
+                    ctx.stroke(line,with:.color(ModernStudioTheme.highlight),lineWidth:2)
+                }
+                ForEach([1,2],id:\.self){index in
+                    let p=index==1 ? a:b
+                    Text(String(index)).font(.caption.bold()).frame(width:22,height:22)
+                        .background(Circle().fill(ModernStudioTheme.accent)).frame(width:44,height:44)
+                        .contentShape(Rectangle())
+                        .highPriorityGesture(DragGesture(minimumDistance:0,coordinateSpace:.named("advanced-timing-plane")).onChanged{v in
+                            let x=min(1,max(0,Double((v.location.x-inset)/w))),y=min(1,max(0,1-Double((v.location.y-inset)/h)))
+                            var next=curve.isValid ? curve:.easeInOut
+                            if index==1{next.x1=min(x,next.x2);next.y1=min(y,next.y2)}
+                            else{next.x2=max(x,next.x1);next.y2=max(y,next.y1)}
+                            curve=next
+                        })
+                        .accessibilityLabel("Timing handle "+String(index))
+                        .accessibilityIdentifier("advanced-timing-handle-"+String(index))
+                        .position(p)
+                }
+            }.coordinateSpace(name:"advanced-timing-plane").modifier(ModernStudioPlate(radius:8))
+        }
+    }
+}
+
 private struct EasingCurvePreview:View{
     let easing:String
-    var body:some View{Canvas{context,size in let margin:CGFloat=7,w=max(1,size.width-2*margin),h=max(1,size.height-2*margin);var p=Path();for i in 0...40{let t=Double(i)/40,v=AdvancedAnimationEasing.value(easing,fraction:t) ?? t;let point=CGPoint(x:margin+w*CGFloat(t),y:margin+h*CGFloat(1-v));if i==0{p.move(to:point)}else{p.addLine(to:point)}};context.stroke(p,with:.color(ModernStudioTheme.highlight),style:StrokeStyle(lineWidth:2,lineCap:.round))}.accessibilityHidden(true)}
+    var curve:AdvancedTimingCurve?=nil
+    var body:some View{Canvas{context,size in let margin:CGFloat=7,w=max(1,size.width-2*margin),h=max(1,size.height-2*margin);var p=Path();for i in 0...40{let t=Double(i)/40,v=AdvancedAnimationEasing.value(easing,fraction:t,curve:curve) ?? t;let point=CGPoint(x:margin+w*CGFloat(t),y:margin+h*CGFloat(1-v));if i==0{p.move(to:point)}else{p.addLine(to:point)}};context.stroke(p,with:.color(ModernStudioTheme.highlight),style:StrokeStyle(lineWidth:2,lineCap:.round))}.accessibilityHidden(true)}
 }
 
 /// Display the exact cubic controls currently being edited, rather than a stock easing illustration.

@@ -98,7 +98,7 @@ struct AdvancedSelectionWorkspace:View{
                     AdvancedChip(title:item.title,symbol:item.symbol,metrics:metrics,selected:settings.mode==item.id,id:"advanced-selection-mode-"+item.id){chooseMode(item.id)}
                 }
             }
-            Text("Subject uses local alpha and edge-connected foreground, not semantic AI. Quick Select uses your scribble seeds. Tap the first polygon point to close it.").font(.caption2).foregroundStyle(AdvancedTheme.secondary)
+            Text("Subject: tap a foreground interior (local alpha and edges, not AI). Refine if needed. Quick Select uses scribble seeds. Tap the first polygon point to close.").font(.caption2).foregroundStyle(AdvancedTheme.secondary)
             Text("Mode").font(.headline)
             HStack(spacing:2){
                 ForEach(["replace","add","subtract","intersect"],id:\.self){mode in

@@ -27,6 +27,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -45,9 +47,9 @@ private val animationReceiptSaver=listSaver<AdvancedAnimationExportReceipt?,Any>
 )
 private fun seconds(ms:Int)="%.2fs".format(java.util.Locale.ROOT,ms/1000.0)
 private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,ms/60000,(ms/1000)%60,(ms%1000)/10)
-@Composable private fun AnimationEasingCurve(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,id:String,modifier:Modifier){
+@Composable private fun AnimationEasingCurve(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,id:String,modifier:Modifier,curve:AdvancedTimingCurve?=null){
     Canvas(modifier.advPanel(p,m.d(8,4f)).padding(m.d(5,3f))){
-        val path=Path();for(i in 0..64){val t=i/64.0;val v=AdvancedAnimationEasing.value(id,t)?:t;val x=size.width*t.toFloat();val y=size.height*(1-v.toFloat())
+        val path=Path();for(i in 0..64){val t=i/64.0;val v=AdvancedAnimationEasing.value(id,t,if(id=="custom")curve else null)?:t;val x=size.width*t.toFloat();val y=size.height*(1-v.toFloat())
             if(i==0)path.moveTo(x,y)else path.lineTo(x,y)}
         drawPath(path,p.olive,style=Stroke(2.dp.toPx()))
     }
@@ -67,6 +69,8 @@ private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,m
     var targetKind by rememberSaveable{mutableStateOf("layer")}
     var channelId by rememberSaveable{mutableStateOf("translation-x")}
     var easing by rememberSaveable{mutableStateOf("linear")}
+    var keyCurve by rememberSaveable(stateSaver=timingCurveSaver){mutableStateOf(AdvancedTimingCurve.easeInOut)}
+    var timingRequest by remember(doc.id){mutableStateOf<TimingCurveRequest?>(null)}
     var value by rememberSaveable{mutableDoubleStateOf(0.0)}
     var dialog by rememberSaveable{mutableStateOf<String?>(null)}
     var sceneName by rememberSaveable{mutableStateOf("")}
@@ -154,7 +158,10 @@ private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,m
     }
     LaunchedEffect(scene.tracks){val present=scene.tracks.flatMap{t->t.keyframes.map{AdvancedTimelineKeyRef(t.id,it.timeMs)}}.toSet();chosenKeys=chosenKeys.intersect(present)}
     LaunchedEffect(scene.id){time=state.playheadMs;targetId=null}
-    LaunchedEffect(targetId,channelId,time,selectedTrack){value=selectedTrack?.valueAt(time)?:channel.neutral;easing=selectedKey?.easing?:easing}
+    LaunchedEffect(targetId,channelId,time,selectedTrack){
+        value=selectedTrack?.valueAt(time)?:channel.neutral
+        selectedKey?.let{k->easing=k.easing;keyCurve=k.timingCurve?:AdvancedTimingCurve.easeInOut}
+    }
     val currentTimeKey=if(playing)-1 else time
     LaunchedEffect(doc,state.activeSceneId,playing,currentTimeKey,onionEnabled,drag,replace){
         try{
@@ -223,8 +230,20 @@ private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,m
             finally{exportBusy=false}
         }
     }
+    fun effectiveRefs():Set<AdvancedTimelineKeyRef> = when{
+        (chosenKeys.size>1||multi)&&chosenKeys.isNotEmpty()->chosenKeys
+        selectedKey!=null && selectedTrack!=null->setOf(AdvancedTimelineKeyRef(selectedTrack.id,selectedKey.timeMs))
+        else->chosenKeys
+    }
+    fun openTiming(initialId:String){
+        playing=false
+        val targets=effectiveRefs()
+        val selectedFirst=scene.tracks.firstNotNullOfOrNull{t->t.keyframes.firstOrNull{k->AdvancedTimelineKeyRef(t.id,k.timeMs) in targets}}
+        timingRequest=TimingCurveRequest(engine.document,state,scene.id,targets,initialId,selectedFirst?.timingCurve?:keyCurve)
+        feedback=null;dialog="timing"
+    }
     fun addKey(){val id=targetId?:run{feedback="Choose actual layer or object first.";return}
-        val next=state.upsertingKeyframe(scene.id,id,targetKind,channel.id,time,value,easing)
+        val next=state.upsertingKeyframe(scene.id,id,targetKind,channel.id,time,value,easing,if(easing=="custom")keyCurve else null)
         if(saveState(next)){val t=next?.activeScene?.tracks?.find{it.targetId==id&&it.targetKind==targetKind&&it.channel==channel.id}
             if(t!=null)chosenKeys=setOf(AdvancedTimelineKeyRef(t.id,time))}}
     fun removeKey(){selectedTrack?.let{saveState(state.removingKeyframe(scene.id,it.id,time))}}
@@ -349,9 +368,12 @@ private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,m
                         AdvIcon(p,m,StudioGlyph.Trash,"Remove keyframe","advanced-animation-key-remove",::removeKey,enabled=selectedKey!=null)
                     }
                     AdvSectionTitle(p,m,"Easing / Interpolation")
-                    AnimationEasingCurve(p,m,easing,Modifier.fillMaxWidth().height(m.d(61,36f)))
-                    AdvTabs(p,m,AdvancedAnimationEasing.ids.map{AdvTab(it,geometryLabel(it))},easing,"advanced-animation-easing",{id->easing=id
-                        if(selectedKey!=null&&targetId!=null)saveState(state.upsertingKeyframe(scene.id,targetId!!,targetKind,channel.id,time,selectedKey.value,id))
+                    AnimationEasingCurve(p,m,easing,Modifier.fillMaxWidth().height(m.d(61,36f)).testTag("advanced-animation-edit-timing")
+                        .semantics{stateDescription=if(easing=="custom")"Custom: "+curveDescription(keyCurve) else geometryLabel(easing)}
+                        .clickable(onClickLabel="Edit timing curve"){openTiming(easing)},keyCurve)
+                    AdvTabs(p,m,AdvancedAnimationEasing.editableIds.map{AdvTab(it,geometryLabel(it))},easing,"advanced-animation-easing",{id->
+                        if(id=="custom"||effectiveRefs().isNotEmpty())openTiming(id)
+                        else{easing=id;keyCurve=AdvancedTimingCurve.easeInOut}
                     },Modifier.fillMaxWidth(),scrollable=true)
                 }
                 if(tab!="effects"){
@@ -366,9 +388,45 @@ private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,m
                 feedback?.let{AdvText(it,p,m,16,muted=true,maxLines=4)}
             }
         }
-        dialog?.let{id->AdvDialog(p,m,when(id){"scene"->"Add Scene";"scene-edit"->"Scene Properties";"keys"->"Edit keyframes";"fps"->"Frame rate";"clip"->"Add frame clip";"motion"->"Motion Path";else->"Export Animation"},
+        dialog?.let{id->AdvDialog(p,m,when(id){"scene"->"Add Scene";"scene-edit"->"Scene Properties";"keys"->"Edit keyframes";"fps"->"Frame rate";"clip"->"Add frame clip";"motion"->"Motion Path";"timing"->"Timing curve";"physics"->"Physics motion";else->"Export Animation"},
             "advanced-animation-dialog-$id",{if(!exportBusy)dialog=null}){
             when(id){
+                "timing"->{
+                    val request=timingRequest
+                    if(request==null){AdvText("The previous curve draft was not applied. Close and reopen the curve editor.",p,m,17,maxLines=3)}
+                    else{
+                        var choice by remember(request){mutableStateOf(request.initialId)}
+                        var candidate by remember(request){mutableStateOf(request.initialCurve)}
+                        var reason by remember(request){mutableStateOf<String?>(null)}
+                        val sample=remember(request){request.segment()}
+                        AdvText(if(request.selection.isEmpty())"For the next keyframe. No existing key will be changed."
+                            else "Edit the outgoing timing of ${request.selection.size} selected keyframe(s).",p,m,17,strong=true,maxLines=3)
+                        AdvTabs(p,m,AdvancedAnimationEasing.editableIds.map{AdvTab(it,geometryLabel(it))},choice,"advanced-timing-mode",{next->
+                            choice=next;if(next!="custom")candidate=AdvancedTimingCurve.easeInOut
+                        },Modifier.fillMaxWidth(),scrollable=true)
+                        if(choice=="custom")AdvancedTimingCurveEditor(p,m,"advanced-timing",candidate,{candidate=it}){fraction->
+                            sample?.let{(t,i)->
+                                val left=t.keyframes[i];val right=t.keyframes[i+1]
+                                val actual=left.value+(right.value-left.value)*(candidate.value(fraction)?:fraction)
+                                geometryLabel(t.channel)+" "+("%.3f".format(java.util.Locale.ROOT,actual))
+                            }
+                        }else AnimationEasingCurve(p,m,choice,Modifier.fillMaxWidth().height(m.d(140,65f)))
+                        if(request.selection.isNotEmpty()&&sample==null)AdvText("These are the last keys on their tracks. The timing will affect a later key when you add one.",p,m,15,muted=true,maxLines=4)
+                        reason?.let{AdvText(it,p,m,16,maxLines=3)}
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(m.gap)){
+                            AdvButton(p,m,"Cancel","advanced-timing-cancel",{dialog=null},Modifier.weight(1f))
+                            AdvButton(p,m,if(request.selection.isEmpty())"Use for next key"else "Apply timing","advanced-timing-apply",{
+                                try{
+                                    val custom=if(choice=="custom")candidate else null
+                                    val edit=request.edit(engine.document,choice,custom)
+                                    if(edit==null||edit.state==state||commitTimeline(edit)){
+                                        easing=choice;keyCurve=custom?:AdvancedTimingCurve.easeInOut;dialog=null
+                                    }else reason=feedback?:"Could not apply timing."
+                                }catch(e:IllegalArgumentException){reason=e.message}
+                            },Modifier.weight(1f),StudioGlyph.Check,true)
+                        }
+                    }
+                }
                 "keys"->{
                     TimelineEditControls(p,m,state,scene,selectedTrack,chosenKeys,time,multi,{multi=it},snap,{snap=it},replace,{replace=it},
                         {chosenKeys=it;feedback=null},{reason->feedback=reason},::editKeys,
@@ -408,7 +466,7 @@ private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,m
                     },Modifier.fillMaxWidth(),StudioGlyph.Animation)}
                 }
                 "physics"->AdvancedPhysicsMotionDialog(p,m,state,scene,targetId,targetKind,time){next->if(saveState(next))dialog=null}
-                "motion"->AdvancedMotionPathEditor(p,m,state,scene,targetId,targetKind,time,easing,{path->if(saveState(state.settingMotionPath(scene.id,path)))dialog=null},{
+                "motion"->AdvancedMotionPathEditor(p,m,doc,{engine.document},scene,targetId,targetKind,easing,keyCurve,{path->if(saveState(state.settingMotionPath(scene.id,path)))dialog=null},{
                     id0->if(saveState(state.removingMotionPath(scene.id,id0)))dialog=null
                 })
                 "export"->{
@@ -429,13 +487,16 @@ private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,m
 private fun suspendAnimationView(engine:DrawingEngine,frameId:String,onMutation:()->Unit,onClose:()->Unit){
     if(engine.selectFrame(frameId)){onMutation();onClose()}
 }
-@Composable private fun AdvancedMotionPathEditor(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,state:AdvancedAnimationState,scene:AdvancedAnimationScene,
-    targetId:String?,targetKind:String,time:Int,easing:String,save:(AdvancedMotionPath)->Unit,remove:(String)->Unit){
+@Composable private fun AdvancedMotionPathEditor(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,document:DrawingDocument,currentDocument:()->DrawingDocument,scene:AdvancedAnimationScene,
+    targetId:String?,targetKind:String,easing:String,fromKey:AdvancedTimingCurve,save:(AdvancedMotionPath)->Unit,remove:(String)->Unit){
     if(targetId==null){AdvText("Choose an actual layer or object first.",p,m,18,muted=true);return}
     val existing=scene.motionPaths.find{it.targetId==targetId&&it.targetKind==targetKind}
     var start by remember{mutableDoubleStateOf(existing?.startMs?.toDouble()?:0.0)}
     var end by remember{mutableDoubleStateOf(existing?.endMs?.toDouble()?:scene.durationMs.toDouble())}
+    val source=remember(scene.id,targetId,targetKind){document}
+    var error by remember{mutableStateOf<String?>(null)}
     var motionEasing by remember{mutableStateOf(existing?.easing?:easing)}
+    var motionCurve by remember{mutableStateOf(existing?.timingCurve?:if(existing==null&&easing=="custom")fromKey else AdvancedTimingCurve.easeInOut)}
     val segments=remember(existing){mutableStateListOf<AdvancedMotionSegment>().apply{addAll(existing?.segments?:listOf(
         AdvancedMotionSegment(AdvancedMotionPoint(0.0,0.0),AdvancedMotionPoint(.1,0.0),AdvancedMotionPoint(.2,.1),AdvancedMotionPoint(.3,.15))))}}
     var index by remember{mutableIntStateOf(0)}
@@ -444,7 +505,18 @@ private fun suspendAnimationView(engine:DrawingEngine,frameId:String,onMutation:
         AdvNumber(p,m,start,0.0..(scene.durationMs-1).toDouble(),"Start ms","advanced-animation-motion-start",{start=it},Modifier.weight(1f))
         AdvNumber(p,m,end,1.0..scene.durationMs.toDouble(),"End ms","advanced-animation-motion-end",{end=it},Modifier.weight(1f))
     }
-    AdvTabs(p,m,AdvancedAnimationEasing.ids.map{AdvTab(it,geometryLabel(it))},motionEasing,"advanced-animation-motion-easing",{motionEasing=it},Modifier.fillMaxWidth(),scrollable=true)
+    AdvTabs(p,m,AdvancedAnimationEasing.editableIds.map{AdvTab(it,geometryLabel(it))},motionEasing,"advanced-animation-motion-easing",{mode->
+        motionEasing=mode;if(mode!="custom")motionCurve=AdvancedTimingCurve.easeInOut
+    },Modifier.fillMaxWidth(),scrollable=true)
+    val motionId=remember(existing?.id){existing?.id?:UUID.randomUUID().toString()}
+    fun path()=AdvancedMotionPath(motionId,targetId,targetKind,start.roundToInt(),end.roundToInt(),motionEasing,segments.toList(),if(motionEasing=="custom")motionCurve else null)
+    if(motionEasing=="custom")AdvancedTimingCurveEditor(p,m,"advanced-motion-timing",motionCurve,{motionCurve=it}){fraction->
+        val proposed=path()
+        if(!proposed.isValid(scene.durationMs))null else{
+            val at=proposed.startMs+(fraction*(proposed.endMs-proposed.startMs)).roundToInt()
+            val position=proposed.pointAt(at);"Path (%.3f, %.3f)".format(java.util.Locale.ROOT,position.x,position.y)
+        }
+    }
     val segment=segments[index.coerceIn(segments.indices)]
     listOf(segment.start,segment.control1,segment.control2,segment.end).forEachIndexed{i,point->
         AdvLabelRow(p,m,listOf("Start","Control 1","Control 2","End")[i]){
@@ -466,9 +538,13 @@ private fun suspendAnimationView(engine:DrawingEngine,frameId:String,onMutation:
         },Modifier.weight(1f),enabled=segments.size<32,compact=true)
     }
     AdvButton(p,m,"Apply Motion Path","advanced-animation-motion-apply",{
-        save(AdvancedMotionPath(id=existing?.id?:UUID.randomUUID().toString(),targetId=targetId,targetKind=targetKind,startMs=start.roundToInt(),endMs=end.roundToInt(),easing=motionEasing,segments=segments.toList()))
+        if(currentDocument()!==source)error="Artwork changed. Reopen the path; nothing was applied."
+        else{val candidate=path();if(candidate.isValid(scene.durationMs))save(candidate)else error="Choose a valid path and timing."}
     },Modifier.fillMaxWidth(),StudioGlyph.Check,true,enabled=start<end)
-    if(existing!=null)AdvButton(p,m,"Remove Motion Path","advanced-animation-motion-remove",{remove(existing.id)},Modifier.fillMaxWidth(),StudioGlyph.Trash)
+    error?.let{AdvText(it,p,m,16,maxLines=3)}
+    if(existing!=null)AdvButton(p,m,"Remove Motion Path","advanced-animation-motion-remove",{
+        if(currentDocument()===source)remove(existing.id)else error="Artwork changed. Reopen the path."
+    },Modifier.fillMaxWidth(),StudioGlyph.Trash)
 }
 
 

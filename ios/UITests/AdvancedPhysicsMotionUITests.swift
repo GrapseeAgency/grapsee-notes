@@ -117,4 +117,35 @@ final class AdvancedPhysicsMotionUITests:XCTestCase{
         tap(app,"advanced-header-back");orient(app,"drawing-canvas",landscape:false);self.count(app,1);XCTAssertEqual(try pixels(app),marked)
     }
 
+    /// Exercise the selected-key editor from the real Home -> Draw -> Timeline route.
+    /// The key list is populated from persisted animation state, not from curve draft values.
+    func testOutgoingCurveHandleCancelApplyAndSingleUndo()throws{
+        let app=XCUIApplication(),marked=try start(app);advanced(app,"animation","animation")
+        tap(app,"advanced-animation-add-scene");tap(app,"advanced-animation-scene-confirm")
+        tap(app,"advanced-animation-first");tap(app,"advanced-animation-key-add")
+        tap(app,"advanced-animation-last");tap(app,"advanced-animation-key-add")
+        let lane=app.descendants(matching:.any).matching(NSPredicate(format:"identifier BEGINSWITH %@","advanced-animation-strip-")).firstMatch
+        XCTAssertTrue(lane.waitForExistence(timeout:12));reveal(app,lane)
+        lane.coordinate(withNormalizedOffset:.init(dx:0.015,dy:0.5)).tap()
+        tap(app,"advanced-animation-key-editor")
+        let first=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND identifier ENDSWITH %@","advanced-animation-key-entry-","-0")).firstMatch
+        let last=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND identifier ENDSWITH %@","advanced-animation-key-entry-","-5000")).firstMatch
+        reveal(app,first);XCTAssertTrue(first.exists && last.exists)
+        let original=first.label,other=last.label
+        func dragHandle(){
+            let h=el(app,"advanced-timing-handle-1");reveal(app,h);XCTAssertTrue(h.isHittable)
+            let c=h.coordinate(withNormalizedOffset:.init(dx:0.5,dy:0.5))
+            c.press(forDuration:0.12,thenDragTo:c.withOffset(.init(dx:-20,dy:-24)))
+        }
+        tap(app,"advanced-animation-key-curve");dragHandle();tap(app,"advanced-timing-cancel")
+        XCTAssertEqual(first.label,original);XCTAssertEqual(last.label,other)
+        tap(app,"advanced-animation-key-curve");dragHandle();tap(app,"advanced-timing-apply")
+        XCTAssertTrue(first.label.hasSuffix("Custom"));XCTAssertEqual(last.label,other)
+        tap(app,"advanced-animation-overlay-close");tap(app,"advanced-modern-undo")
+        tap(app,"advanced-animation-key-editor");reveal(app,first)
+        XCTAssertEqual(first.label,original);XCTAssertEqual(last.label,other)
+        tap(app,"advanced-animation-overlay-close");tap(app,"advanced-header-back")
+        orient(app,"drawing-canvas",landscape:false);count(app,1);XCTAssertEqual(try pixels(app),marked)
+    }
+
 }

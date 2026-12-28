@@ -9,19 +9,35 @@ public enum AdvancedAnimationChannel:String,CaseIterable,Sendable{
     public var maximum:Double{switch self{case .translationX,.translationY:return 3;case .scaleX,.scaleY:return 16;case .rotation:return 3600;case .opacity:return 1}}
     public var neutral:Double{switch self{case .translationX,.translationY,.rotation:return 0;default:return 1}}
 }
+/// Monotonic custom timing curve. Time and progress controls are normalized without overshoot.
+public struct AdvancedTimingCurve:Codable,Equatable,Sendable{
+    public var x1,y1,x2,y2:Double
+    public init(x1:Double,y1:Double,x2:Double,y2:Double){self.x1=x1;self.y1=y1;self.x2=x2;self.y2=y2}
+    public static let easeInOut=Self(x1:0.42,y1:0,x2:0.58,y2:1)
+    public var isValid:Bool{[x1,y1,x2,y2].allSatisfy{animFinite($0,0,1)} && x1<=x2 && y1<=y2}
+    private func component(_ t:Double,_ a:Double,_ b:Double)->Double{let q=1-t;return 3*q*q*t*a+3*q*t*t*b+t*t*t}
+    public func value(fraction:Double)->Double?{
+        guard isValid,fraction.isFinite else{return nil}
+        let f=min(1,max(0,fraction));if f==0||f==1{return f}
+        var lo=0.0,hi=1.0;for _ in 0..<42{let mid=(lo+hi)*0.5;if component(mid,x1,x2)<f{lo=mid}else{hi=mid}}
+        return min(1,max(0,component((lo+hi)*0.5,y1,y2)))
+    }
+}
 public enum AdvancedAnimationEasing{
     public static let ids=["linear","ease-in","ease-out","ease-in-out","hold"]
+    public static let editableIds=ids+["custom"]
+    public static func isValid(_ id:String,curve:AdvancedTimingCurve?)->Bool{id=="custom" ? curve?.isValid==true:ids.contains(id) && curve==nil}
     private static func bezier(_ t:Double,_ p1:Double,_ p2:Double)->Double{let q=1-t;return 3*q*q*t*p1+3*q*t*t*p2+t*t*t}
-    public static func value(_ id:String,fraction:Double)->Double?{
-        guard ids.contains(id),fraction.isFinite else{return nil};let x=max(0,min(1,fraction));if x==0||x==1||id=="linear"{return x};if id=="hold"{return 0}
+    public static func value(_ id:String,fraction:Double,curve:AdvancedTimingCurve?=nil)->Double?{
+        guard isValid(id,curve:curve),fraction.isFinite else{return nil};if id=="custom"{return curve?.value(fraction:fraction)};let x=max(0,min(1,fraction));if x==0||x==1||id=="linear"{return x};if id=="hold"{return 0}
         let a:Double,b:Double;switch id{case "ease-in":a=0.42;b=1;case "ease-out":a=0;b=0.58;default:a=0.42;b=0.58}
         var lo=0.0,hi=1.0;for _ in 0..<36{let m=(lo+hi)*0.5;if bezier(m,a,b)<x{lo=m}else{hi=m}}
         return max(0,min(1,bezier((lo+hi)*0.5,0,1)))
     }
 }
 public struct AdvancedAnimationKeyframe:Codable,Equatable,Sendable{
-    public var timeMs:Int;public var value:Double;public var easing:String
-    public init(timeMs:Int,value:Double,easing:String="linear"){self.timeMs=timeMs;self.value=value;self.easing=easing}
+    public var timeMs:Int;public var value:Double;public var easing:String;public var timingCurve:AdvancedTimingCurve?
+    public init(timeMs:Int,value:Double,easing:String="linear",timingCurve:AdvancedTimingCurve?=nil){self.timeMs=timeMs;self.value=value;self.easing=easing;self.timingCurve=timingCurve}
 }
 public struct AdvancedAnimationTrack:Codable,Equatable,Sendable,Identifiable{
     public var id,targetId,targetKind,channel:String;public var keyframes:[AdvancedAnimationKeyframe]
@@ -29,14 +45,14 @@ public struct AdvancedAnimationTrack:Codable,Equatable,Sendable,Identifiable{
         self.id=id;self.targetId=targetId;self.targetKind=targetKind;self.channel=channel;self.keyframes=keyframes}
     public func isValid(durationMs:Int)->Bool{
         guard let c=AdvancedAnimationChannel(rawValue:channel),animIDValid(id),animIDValid(targetId),["object","layer"].contains(targetKind),(1...512).contains(keyframes.count)else{return false}
-        return zip(keyframes,keyframes.dropFirst()).allSatisfy{$0.0.timeMs<$0.1.timeMs}&&keyframes.allSatisfy{(0...durationMs).contains($0.timeMs)&&animFinite($0.value,c.minimum,c.maximum)&&AdvancedAnimationEasing.ids.contains($0.easing)}
+        return zip(keyframes,keyframes.dropFirst()).allSatisfy{$0.0.timeMs<$0.1.timeMs}&&keyframes.allSatisfy{(0...durationMs).contains($0.timeMs)&&animFinite($0.value,c.minimum,c.maximum)&&AdvancedAnimationEasing.isValid($0.easing,curve:$0.timingCurve)}
     }
     public func valueAt(_ timeMs:Int)->Double{
         guard let first=keyframes.first,let last=keyframes.last else{return AdvancedAnimationChannel(rawValue:channel)?.neutral ?? 0}
         if timeMs<=first.timeMs{return first.value};if timeMs>=last.timeMs{return last.value}
         let i=max(1,keyframes.firstIndex{$0.timeMs>=timeMs} ?? keyframes.count-1),a=keyframes[i-1],b=keyframes[i]
         if timeMs==b.timeMs{return b.value};let f=Double(timeMs-a.timeMs)/Double(b.timeMs-a.timeMs)
-        return a.value+(b.value-a.value)*(AdvancedAnimationEasing.value(a.easing,fraction:f) ?? f)
+        return a.value+(b.value-a.value)*(AdvancedAnimationEasing.value(a.easing,fraction:f,curve:a.timingCurve) ?? f)
     }
 }
 public struct AdvancedMotionPoint:Codable,Equatable,Sendable{
@@ -56,18 +72,18 @@ public struct AdvancedMotionSegment:Codable,Equatable,Sendable{
     }
 }
 public struct AdvancedMotionPath:Codable,Equatable,Sendable,Identifiable{
-    public var id,targetId,targetKind:String;public var startMs,endMs:Int;public var easing:String;public var segments:[AdvancedMotionSegment]
-    public init(id:String=UUID().uuidString.lowercased(),targetId:String,targetKind:String,startMs:Int,endMs:Int,easing:String="linear",segments:[AdvancedMotionSegment]){
-        self.id=id;self.targetId=targetId;self.targetKind=targetKind;self.startMs=startMs;self.endMs=endMs;self.easing=easing;self.segments=segments}
+    public var id,targetId,targetKind:String;public var startMs,endMs:Int;public var easing:String;public var segments:[AdvancedMotionSegment];public var timingCurve:AdvancedTimingCurve?
+    public init(id:String=UUID().uuidString.lowercased(),targetId:String,targetKind:String,startMs:Int,endMs:Int,easing:String="linear",segments:[AdvancedMotionSegment],timingCurve:AdvancedTimingCurve?=nil){
+        self.id=id;self.targetId=targetId;self.targetKind=targetKind;self.startMs=startMs;self.endMs=endMs;self.easing=easing;self.segments=segments;self.timingCurve=timingCurve}
     public func isValid(durationMs:Int)->Bool{
         guard animIDValid(id),animIDValid(targetId),["object","layer"].contains(targetKind),startMs>=0,startMs<durationMs,endMs>startMs,endMs<=durationMs,
-            AdvancedAnimationEasing.ids.contains(easing),(1...32).contains(segments.count),segments.allSatisfy({$0.isValid})else{return false}
+            AdvancedAnimationEasing.isValid(easing,curve:timingCurve),(1...32).contains(segments.count),segments.allSatisfy({$0.isValid})else{return false}
         return zip(segments,segments.dropFirst()).allSatisfy{$0.0.end.distance($0.1.start)<0.000001}
     }
     public func pointAt(_ timeMs:Int)->AdvancedMotionPoint{
         guard let first=segments.first,let last=segments.last else{return .init(x:0,y:0)}
         if timeMs<=startMs{return first.start};if timeMs>=endMs{return last.end}
-        let f=AdvancedAnimationEasing.value(easing,fraction:Double(timeMs-startMs)/Double(endMs-startMs)) ?? 0
+        let f=AdvancedAnimationEasing.value(easing,fraction:Double(timeMs-startMs)/Double(endMs-startMs),curve:timingCurve) ?? 0
         struct Sample{let i:Int;let t:Double;let p:AdvancedMotionPoint;let length:Double}
         var previous=first.start,length=0.0;var samples=[Sample(i:0,t:0,p:previous,length:0)]
         for i in segments.indices{for step in 1...32{let t=Double(step)/32,p=segments[i].pointAt(t);length+=previous.distance(p);samples.append(Sample(i:i,t:t,p:p,length:length));previous=p}}
@@ -135,8 +151,8 @@ public struct AdvancedAnimationState:Codable,Equatable,Sendable{
     public func settingFps(_ value:Int)->Self?{var r=self;r.fps=value;return r.isValid ? r:nil}
     public func seeking(_ timeMs:Int)->Self?{var r=self;r.playheadMs=timeMs;return r.isValid ? r:nil}
     public func settingOnion(previous:Int,next:Int,opacity:Double)->Self?{var r=self;r.onionPrevious=previous;r.onionNext=next;r.onionOpacity=opacity;return r.isValid ? r:nil}
-    public func upsertingKeyframe(sceneId:String,targetId:String,targetKind:String,channel:String,timeMs:Int,value:Double,easing:String)->Self?{
-        guard var s=scenes.first(where:{$0.id==sceneId})else{return nil};let k=AdvancedAnimationKeyframe(timeMs:timeMs,value:value,easing:easing)
+    public func upsertingKeyframe(sceneId:String,targetId:String,targetKind:String,channel:String,timeMs:Int,value:Double,easing:String,timingCurve:AdvancedTimingCurve?=nil)->Self?{
+        guard var s=scenes.first(where:{$0.id==sceneId})else{return nil};let k=AdvancedAnimationKeyframe(timeMs:timeMs,value:value,easing:easing,timingCurve:timingCurve)
         if let i=s.tracks.firstIndex(where:{$0.targetId==targetId&&$0.targetKind==targetKind&&$0.channel==channel}){s.tracks[i].keyframes.removeAll{$0.timeMs==timeMs};s.tracks[i].keyframes.append(k);s.tracks[i].keyframes.sort{$0.timeMs<$1.timeMs}}
         else{s.tracks.append(.init(targetId:targetId,targetKind:targetKind,channel:channel,keyframes:[k]))};return replacing(s)}
     public func removingKeyframe(sceneId:String,trackId:String,timeMs:Int)->Self?{
@@ -170,8 +186,8 @@ public struct AdvancedTimelineKeyRef:Hashable,Sendable{
     public init(trackId:String,timeMs:Int){self.trackId=trackId;self.timeMs=timeMs}
 }
 public struct AdvancedTimelineClipboardEntry:Equatable,Sendable{
-    public var targetId,targetKind,channel:String;public var offsetMs:Int;public var value:Double;public var easing:String
-    public init(targetId:String,targetKind:String,channel:String,offsetMs:Int,value:Double,easing:String){self.targetId=targetId;self.targetKind=targetKind;self.channel=channel;self.offsetMs=offsetMs;self.value=value;self.easing=easing}
+    public var targetId,targetKind,channel:String;public var offsetMs:Int;public var value:Double;public var easing:String;public var timingCurve:AdvancedTimingCurve?
+    public init(targetId:String,targetKind:String,channel:String,offsetMs:Int,value:Double,easing:String,timingCurve:AdvancedTimingCurve?=nil){self.targetId=targetId;self.targetKind=targetKind;self.channel=channel;self.offsetMs=offsetMs;self.value=value;self.easing=easing;self.timingCurve=timingCurve}
 }
 public struct AdvancedTimelineClipboard:Equatable,Sendable{
     public var entries:[AdvancedTimelineClipboardEntry];public init(entries:[AdvancedTimelineClipboardEntry]){self.entries=entries}
@@ -206,7 +222,14 @@ public enum AdvancedTimelineEditing{
     }
     public static func copy(_ state:AdvancedAnimationState,sceneId:String,selection:Set<AdvancedTimelineKeyRef>)throws->AdvancedTimelineClipboard{
         let values=try picked(scene(state,sceneId),selection),start=values.map{$0.key.timeMs}.min()!
-        return .init(entries:values.map{.init(targetId:$0.track.targetId,targetKind:$0.track.targetKind,channel:$0.track.channel,offsetMs:$0.key.timeMs-start,value:$0.key.value,easing:$0.key.easing)})
+        return .init(entries:values.map{.init(targetId:$0.track.targetId,targetKind:$0.track.targetKind,channel:$0.track.channel,offsetMs:$0.key.timeMs-start,value:$0.key.value,easing:$0.key.easing,timingCurve:$0.key.timingCurve)})
+    }
+    /// Apply the real outgoing interpolation to selected keys without moving them or changing values.
+    public static func setInterpolation(_ state:AdvancedAnimationState,sceneId:String,selection:Set<AdvancedTimelineKeyRef>,easing:String,curve:AdvancedTimingCurve?=nil)throws->AdvancedTimelineEdit{
+        let s=try scene(state,sceneId);_ = try picked(s,selection)
+        guard AdvancedAnimationEasing.isValid(easing,curve:curve)else{throw EditError.invalid("Choose a valid monotonic timing curve.")}
+        let tracks=s.tracks.map{t->AdvancedAnimationTrack in var next=t;next.keyframes=t.keyframes.map{k->AdvancedAnimationKeyframe in guard selection.contains(.init(trackId:t.id,timeMs:k.timeMs))else{return k};var item=k;item.easing=easing;item.timingCurve=curve;return item};return next}
+        return try updated(state,s,tracks,selection)
     }
     public static func remove(_ state:AdvancedAnimationState,sceneId:String,selection:Set<AdvancedTimelineKeyRef>)throws->AdvancedTimelineEdit{
         let s=try scene(state,sceneId);_ = try picked(s,selection)
@@ -238,8 +261,8 @@ public enum AdvancedTimelineEditing{
         for dest in order{guard let channel=AdvancedAnimationChannel(rawValue:dest.channel),animIDValid(dest.id),["object","layer"].contains(dest.kind)else{throw EditError.invalid("Invalid clipboard target or channel.")}
             let index=tracks.firstIndex{$0.targetId==dest.id && $0.targetKind==dest.kind && $0.channel==dest.channel};var t=index.map{tracks[$0]} ?? .init(targetId:dest.id,targetKind:dest.kind,channel:dest.channel,keyframes:[])
             var keys=Dictionary(uniqueKeysWithValues:t.keyframes.map{($0.timeMs,$0)}),pasted=Set<Int>()
-            for v in grouped[dest] ?? []{let sum=atMs.addingReportingOverflow(v.offsetMs);guard !sum.overflow,v.offsetMs>=0,(0...s.durationMs).contains(sum.partialValue),animFinite(v.value,channel.minimum,channel.maximum),AdvancedAnimationEasing.ids.contains(v.easing)else{throw EditError.invalid("Clipboard contains an invalid or out-of-scene key.")};let at=sum.partialValue
-                guard pasted.insert(at).inserted else{throw EditError.invalid("Clipboard contains duplicate destination keys.")};guard replaceExisting || keys[at]==nil else{throw EditError.invalid("A keyframe already exists at that destination; nothing was changed.")};keys[at] = .init(timeMs:at,value:v.value,easing:v.easing);selected.insert(.init(trackId:t.id,timeMs:at))}
+            for v in grouped[dest] ?? []{let sum=atMs.addingReportingOverflow(v.offsetMs);guard !sum.overflow,v.offsetMs>=0,(0...s.durationMs).contains(sum.partialValue),animFinite(v.value,channel.minimum,channel.maximum),AdvancedAnimationEasing.isValid(v.easing,curve:v.timingCurve)else{throw EditError.invalid("Clipboard contains an invalid or out-of-scene key.")};let at=sum.partialValue
+                guard pasted.insert(at).inserted else{throw EditError.invalid("Clipboard contains duplicate destination keys.")};guard replaceExisting || keys[at]==nil else{throw EditError.invalid("A keyframe already exists at that destination; nothing was changed.")};keys[at] = .init(timeMs:at,value:v.value,easing:v.easing,timingCurve:v.timingCurve);selected.insert(.init(trackId:t.id,timeMs:at))}
             t.keyframes=keys.values.sorted{$0.timeMs<$1.timeMs};if let index{tracks[index]=t}else{tracks.append(t)}
         }
         return try updated(state,s,tracks,selected)

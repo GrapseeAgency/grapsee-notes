@@ -250,7 +250,7 @@ import kotlin.math.roundToInt
                     row.forEach{mode->AdvButton(p,m,mode.label,"advanced-selection-${mode.id}",{pick(mode.id)},Modifier.weight(1f),mode.icon,
                         settings.mode==mode.id,enabled=!busy,px=72,compact=true)}
                 }}
-                if(settings.mode=="subject")AdvText("Local alpha and edge-connected foreground selection; refine the resulting mask.",p,m,14,muted=true,maxLines=3)
+                if(settings.mode=="subject")AdvText("Tap a foreground interior. Local alpha/edge selection, not AI; refine the mask if needed.",p,m,14,muted=true,maxLines=3)
                 if(settings.mode in setOf("magic","colour-range","subject","quick"))AdvSlider(p,m,"Tolerance","advanced-selection-tolerance",settings.tolerance.toDouble(),0.0..64.0,
                     {s.perform{engine.setAdvancedSelection(tolerance=it.roundToInt())}},format={it.roundToInt().toString()})
                 AdvSectionTitle(p,m,"Selection Options")

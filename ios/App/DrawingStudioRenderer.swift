@@ -648,7 +648,9 @@ enum DrawingStudioRenderer {
             guard let result=AdvancedSelection.shape(width:w,height:h,mode:settings.mode,points:points)else{throw RenderError.encodingFailed};return result
         }
         let merged=try raster(document:document,frame:document.activeFrame,transparent:settings.mode=="subject")
-        guard let pixels=argb(merged),let result=AdvancedSelection.pixels(source:pixels.pixels,width:pixels.width,height:pixels.height,settings:settings,points:points)else{throw RenderError.encodingFailed};return result
+        guard let pixels=argb(merged)else{throw RenderError.encodingFailed}
+        if settings.mode=="subject"{return try AdvancedSelection.foreground(source:pixels.pixels,width:pixels.width,height:pixels.height,point:points.last!,tolerance:settings.tolerance)}
+        guard let result=AdvancedSelection.pixels(source:pixels.pixels,width:pixels.width,height:pixels.height,settings:settings,points:points)else{throw RenderError.encodingFailed};return result
     }
     static func advancedSelectionMaskPNG(_ selection:DrawingRasterSelection,mode:String,existingBase64:String?=nil,existingPolygon:[DrawingPoint]=[])throws->String{
         guard selection.isValid,["replace","add","subtract","intersect"].contains(mode)else{throw RenderError.invalidCanvas}

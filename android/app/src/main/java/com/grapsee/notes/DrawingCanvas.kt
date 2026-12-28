@@ -644,6 +644,7 @@ object DrawingRaster {
         val source=if(settings.mode=="subject")document.copy(transparentPaper=true)else document
         val image=render(source)
         try{val pixels=IntArray(image.width*image.height);image.getPixels(pixels,0,image.width,0,0,image.width,image.height)
+            if(settings.mode=="subject")return AdvancedSelection.foreground(pixels,image.width,image.height,points.last(),settings.tolerance)
             return AdvancedSelection.pixels(pixels,image.width,image.height,settings,points)?:error("No matching region was found.")
         }finally{image.recycle()}
     }
