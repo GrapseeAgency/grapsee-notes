@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ActivityScenario
@@ -101,6 +103,78 @@ class PaperPhase1JourneyTest {
         val density=ctx.resources.displayMetrics.density
         assertTrue("$id width ${b.width/density}dp below $minDp",b.width/density>=minDp-.02f)
         assertTrue("$id height ${b.height/density}dp below $minDp",b.height/density>=minDp-.02f)
+    }
+    private data class NativeBars(val statusVisible:Boolean,val statusTop:Int,val navigationVisible:Boolean,val navigationExtent:Int)
+    private fun nativeBars(scenario:ActivityScenario<NotesActivity>):NativeBars{
+        var result:NativeBars?=null
+        scenario.onActivity{activity->
+            val insets=requireNotNull(activity.window.decorView.rootWindowInsets)
+            val status=android.view.WindowInsets.Type.statusBars()
+            val navigation=android.view.WindowInsets.Type.navigationBars()
+            val nav=insets.getInsets(navigation)
+            result=NativeBars(insets.isVisible(status),insets.getInsets(status).top,insets.isVisible(navigation),
+                nav.left+nav.top+nav.right+nav.bottom)
+        }
+        return requireNotNull(result)
+    }
+    /** A scroll-clipped label/control is not fully visible. Compare the actual
+     * measured layout size against its clipped native Compose bounds; never
+     * scroll the inspector/rail to satisfy simultaneous reference visibility. */
+    private fun fullyVisible(control:SemanticsNodeInteraction,description:String):androidx.compose.ui.semantics.SemanticsNode{
+        control.assertIsDisplayed()
+        val actual=control.fetchSemanticsNode()
+        val b=actual.boundsInRoot
+        assertTrue("$description is clipped: measured ${actual.size.width}×${actual.size.height}, visible ${b.width}×${b.height}",
+            actual.size.width>0&&actual.size.height>0&&b.width>=actual.size.width-1f&&b.height>=actual.size.height-1f)
+        return actual
+    }
+    private fun actualLayersReferenceViewport(scenario:ActivityScenario<NotesActivity>){
+        val bars=nativeBars(scenario)
+        assertTrue("Paper Layers must hide only the real status bar while retaining real navigation: $bars",
+            !bars.statusVisible&&bars.statusTop==0&&bars.navigationVisible&&bars.navigationExtent>0)
+        val expected=listOf(204 to "Red sail",203 to "Boat",202 to "Riverbank",201 to "Sky")
+        for((n,label) in expected){
+            fullyVisible(node("advanced-layer-"+uuid(n)),label+" row")
+            fullyVisible(screen.onNodeWithText(label,useUnmergedTree=true),label+" label")
+        }
+        val rail=node("advanced-layers-rail-layers")
+        rail.assertIsSelected()
+        val tool=fullyVisible(rail,"Selected Layers tool")
+        val slider=node("advanced-layer-opacity")
+        slider.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+        val opacity=fullyVisible(slider,"Opacity slider")
+        val density=ctx.resources.displayMetrics.density
+        for((description,bounds) in listOf("Layers tool" to tool.boundsInRoot,"Opacity slider" to opacity.boundsInRoot)){
+            assertTrue("$description width ${bounds.width/density}dp below 48",bounds.width/density>=47.98f)
+            assertTrue("$description height ${bounds.height/density}dp below 48",bounds.height/density>=47.98f)
+        }
+        val progress=opacity.config[SemanticsProperties.ProgressBarRangeInfo]
+        assertEquals("Actual normalized opacity range start",0f,progress.range.start,.0001f)
+        assertEquals("Actual normalized opacity range end",1f,progress.range.endInclusive,.0001f)
+        assertEquals("Actual fixture opacity",.91f,progress.current,.0001f)
+        node("advanced-drawing-undo").assertIsEnabled()
+        node("advanced-drawing-redo").assertIsNotEnabled()
+    }
+    private fun awaitActualSelectedOpacity(scenario:ActivityScenario<NotesActivity>,value:Float){
+        screen.waitUntil(10000){
+            var changed=false
+            scenario.onActivity{activity->
+                val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                val document=m.drawingSession?.engine?.document
+                val layer=document?.activeFrame?.layers?.single{it.id==uuid(204)}
+                changed=document?.activeLayerId==uuid(204)&&layer!=null&&kotlin.math.abs(layer.opacity-value.toDouble())<.0001
+            }
+            changed&&runCatching{
+                kotlin.math.abs(node("advanced-layer-opacity").fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current-value)<.0001f
+            }.getOrDefault(false)
+        }
+    }
+    private fun setActualSelectedOpacity(scenario:ActivityScenario<NotesActivity>,value:Float){
+        target("advanced-layer-opacity")
+        node("advanced-layer-opacity").performSemanticsAction(SemanticsActions.SetProgress){set->
+            assertTrue("Opacity accessibility action must change selected layer",set(value))
+        }
+        awaitActualSelectedOpacity(scenario,value)
     }
     private fun switchMode(scenario:ActivityScenario<NotesActivity>,mode:GrapseeAppearanceMode){
         scenario.onActivity { activity->
@@ -211,10 +285,16 @@ class PaperPhase1JourneyTest {
                         assertTrue(d.original==null&&!d.checklist&&d.title.isEmpty()&&d.body.isEmpty()&&m.drawingSession==null)
                     }
                     "11.06"->{
-                        val d=requireNotNull(m.drawingSession).engine.document
+                        val engine=requireNotNull(m.drawingSession).engine
+                        val d=engine.document
+                        assertTrue("Real Undo must be enabled and Redo disabled in reference state",engine.canUndo&&!engine.canRedo)
                         assertEquals(uuid(200),d.id)
                         assertEquals(uuid(204),d.activeLayerId)
                         assertEquals(listOf(201,202,203,204).map(::uuid).toSet(),d.activeFrame.layers.map{it.id}.toSet())
+                        val selected=d.activeFrame.layers.single{it.id==uuid(204)}
+                        assertEquals(.91,selected.opacity,.0001)
+                        assertEquals("normal",selected.blendMode);assertTrue(selected.visible)
+                        assertTrue(d.activeFrame.layers.single{it.id==uuid(201)}.locked)
                     }
                     else->error("Unknown Phase 1 capture route")
                 }
@@ -244,6 +324,7 @@ class PaperPhase1JourneyTest {
                 "11.06"->{
                     for(number in listOf(201,202,203,204))node("advanced-layer-"+uuid(number)).assertExists()
                     node("advanced-layer-"+uuid(204)).assertIsSelected()
+                    actualLayersReferenceViewport(scenario)
                 }
             }
             WindowOwnership(true,"route/fixture/appearance confirmed: $id")
@@ -419,7 +500,8 @@ class PaperPhase1JourneyTest {
                 if(frame!=null){
                     try {
                         val orientationOK=(frame.width>frame.height)==(id=="11.06")
-                        if(after.owned&&routeAfter.owned&&orientationOK){
+                        val layersViewportOK=id!="11.06"||(frame.width==1980&&frame.height==891)
+                        if(after.owned&&routeAfter.owned&&orientationOK&&layersViewportOK){
                             val hierarchy=screen.onRoot(useUnmergedTree=true).printToString(maxDepth=50)
                             val output=File(dir,"paper-$id.png")
                             assertFalse(output.exists())
@@ -427,7 +509,7 @@ class PaperPhase1JourneyTest {
                             File(dir,"paper-$id-hierarchy.txt").writeText("screen=$id\n"+history.joinToString("\n")+"\n"+hierarchy)
                             return
                         }
-                        if(!orientationOK)history.add("Wrong native rotation: ${frame.width}×${frame.height}")
+                        if(!orientationOK||!layersViewportOK)history.add("Wrong native rotation/reference viewport: ${frame.width}×${frame.height}")
                     }finally{frame.recycle()}
                 }
             }
@@ -601,6 +683,9 @@ class PaperPhase1JourneyTest {
             await("home-new-note")
             tapText("Product Roadmap")
             openFixtureDrawing(scenario)
+            val originalBars=nativeBars(scenario)
+            assertTrue("Actual portrait drawing must have visible status and navigation before entering Layers: $originalBars",
+                originalBars.statusVisible&&originalBars.statusTop>0&&originalBars.navigationVisible&&originalBars.navigationExtent>0)
             // Existing More menu has the actual advanced landscape routes.
             // The portrait Layers panel has layer edit controls but no route.
             tap("drawing-more")
@@ -612,6 +697,19 @@ class PaperPhase1JourneyTest {
             screen.onNodeWithText("Boat").assertExists()
             screen.onNodeWithText("Riverbank").assertExists()
             screen.onNodeWithText("Sky").assertExists()
+            // Reference state has active Undo, inactive Redo and 91% opacity.
+            // Create that history through the real accessible slider; the
+            // persisted fixture itself is unchanged, with no injected history.
+            try{
+                node("advanced-drawing-undo").assertIsNotEnabled()
+                node("advanced-drawing-redo").assertIsNotEnabled()
+                setActualSelectedOpacity(scenario,.60f)
+                setActualSelectedOpacity(scenario,.91f)
+                node("advanced-drawing-undo").assertIsEnabled()
+                node("advanced-drawing-redo").assertIsNotEnabled()
+            }catch(failure:Throwable){
+                diagnostic("layers-reference-history",scenario,failure.toString());throw failure
+            }
             // Let genuine layer thumbnail rendering settle before capture.
             SystemClock.sleep(600)
             capture("11.06",scenario)
@@ -621,6 +719,13 @@ class PaperPhase1JourneyTest {
             node("advanced-layer-"+uuid(204)).assertIsSelected()
             switchMode(scenario,GrapseeAppearanceMode.System)
             node("advanced-layer-"+uuid(204)).assertIsSelected()
+            // Exercise actual opacity, Undo and Redo controls. Each step
+            // must update both the real selected layer and native slider.
+            setActualSelectedOpacity(scenario,.60f)
+            tap("advanced-drawing-undo");awaitActualSelectedOpacity(scenario,.91f)
+            node("advanced-drawing-redo").assertIsEnabled()
+            tap("advanced-drawing-redo");awaitActualSelectedOpacity(scenario,.60f)
+            node("advanced-drawing-redo").assertIsNotEnabled()
             tap("advanced-layer-visibility-"+uuid(204))
             tap("advanced-layer-blend");tap("advanced-layer-blend-multiply")
             tap("advanced-drawing-save")
@@ -633,7 +738,7 @@ class PaperPhase1JourneyTest {
             }
             screen.waitUntil(20000){runCatching{
                 val layer=savedDocument().activeFrame.layers.single{it.id==uuid(204)}
-                !layer.visible&&layer.blendMode=="multiply"
+                !layer.visible&&layer.blendMode=="multiply"&&kotlin.math.abs(layer.opacity-.60)<.0001
             }.getOrDefault(false)}
             assertTrue(savedDocument().activeFrame.layers.single{it.id==uuid(201)}.locked)
             assertEquals(4,savedDocument().activeFrame.layers.size)
@@ -644,7 +749,19 @@ class PaperPhase1JourneyTest {
             assertTrue(before.notes.all{old->final.notes.any{n->n.id==old.id&&n.title==old.title&&n.body==old.body&&n.pinned==old.pinned&&n.folderId==old.folderId}})
             tap("advanced-drawing-back")
             orientation(Configuration.ORIENTATION_PORTRAIT,scenario)
-            await("drawing-canvas");tap("drawing-back")
+            await("drawing-canvas")
+            // Leaving the real Layers route must restore the prior status bar
+            // without relying on a fixture-side change to the window flags.
+            try{
+                screen.waitUntil(10000){runCatching{
+                    val restored=nativeBars(scenario)
+                    restored.statusVisible==originalBars.statusVisible&&restored.statusTop==originalBars.statusTop&&
+                        restored.navigationVisible==originalBars.navigationVisible&&restored.navigationExtent==originalBars.navigationExtent
+                }.getOrDefault(false)}
+            }catch(failure:Throwable){
+                diagnostic("layers-status-restore",scenario,failure.toString());throw failure
+            }
+            tap("drawing-back")
             returnedToFixtureDetail(scenario)
             scenario.recreate()
             returnedToFixtureDetail(scenario)
@@ -653,6 +770,7 @@ class PaperPhase1JourneyTest {
                 val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
                 val layer=requireNotNull(m.drawingSession).engine.document.activeFrame.layers.single{it.id==uuid(204)}
                 assertTrue(!layer.visible&&layer.blendMode=="multiply")
+                assertEquals(.60,layer.opacity,.0001)
             }
             tap("drawing-back")
             returnedToFixtureDetail(scenario)
