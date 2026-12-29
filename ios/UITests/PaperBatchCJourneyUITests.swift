@@ -31,7 +31,10 @@ final class PaperBatchCJourneyUITests:XCTestCase {
         String(format:"00000000-0000-4000-8000-%012x",n).uppercased()
     }
     private func el(_ id:String)->XCUIElement{
-        app.descendants(matching:.any).matching(identifier:id).firstMatch
+        // Exact UIKit field types/identifiers from the genuine editor.
+        if id=="note-title"{return app.textFields.matching(identifier:id).firstMatch}
+        if id=="note-body"{return app.textViews.matching(identifier:id).firstMatch}
+        return app.descendants(matching:.any).matching(identifier:id).firstMatch
     }
     private func wait(_ id:String){XCTAssertTrue(el(id).waitForExistence(timeout:25),id)}
     private func absent(_ id:String){
@@ -144,8 +147,8 @@ final class PaperBatchCJourneyUITests:XCTestCase {
         switch id{
         case "09a","10":
             let title=id=="09a" ? "Product Roadmap":"Launch checklist"
-            guard el("editor-title").value as? String==title,el("editor-save").isEnabled,
-                  let viewport=primaryScroll("editor-title") else{return "Wrong actual saved editor route/title"}
+            guard el("note-title").value as? String==title,el("editor-save").isEnabled,
+                  let viewport=primaryScroll("note-title") else{return "Wrong actual saved editor route/title"}
             if id=="09a" {
                 guard fullText("Edit note"),el("editor-tag-launch").exists,el("editor-tag-design").exists else{return "Wrong actual mixed note details"}
                 let strings=app.textViews.allElementsBoundByIndex.compactMap{$0.value as? String}.joined(separator:" ")
@@ -247,8 +250,8 @@ final class PaperBatchCJourneyUITests:XCTestCase {
         wait("paper-folder-list");action("paper-folder-note-"+uuid(id));wait("expanded-detail")
         XCTAssertEqual(el("detail-title-resting").label,name)
     }
-    private func edit(){action("detail-edit");wait("editor-title")}
-    private func saveEditor(){action("editor-save");absent("editor-title")}
+    private func edit(){action("detail-edit");wait("note-title")}
+    private func saveEditor(){action("editor-save");absent("note-title")}
     private func moreRoute(_ id:String){
         home();action("more-tab");action(id)
     }
@@ -263,16 +266,16 @@ final class PaperBatchCJourneyUITests:XCTestCase {
         action("editor-undo");task("Choose the launch cover",false)
         action("editor-more");action("editor-cover-picker");wait("editor-artwork-done");capture("22")
         action("editor-paper-artwork-2");XCTAssertTrue(el("editor-paper-artwork-2").isSelected)
-        action("editor-artwork-done");wait("editor-title");saveEditor()
+        action("editor-artwork-done");wait("note-title");saveEditor()
         // Actual reopen confirms selected cover and real original writing.
         openProduct();edit();task("Choose the launch cover",false);action("editor-more");action("editor-cover-picker")
         XCTAssertTrue(el("editor-paper-artwork-2").isSelected)
         // Actual staged Remove cancel leaves the saved selected cover.
         action("paper-cover-remove");XCTAssertTrue(el("paper-cover-remove").isSelected)
         XCTAssertEqual(el("editor-preset-cover-preview").value as? String,"No cover")
-        action("paper-cover-back");wait("editor-title");action("editor-more");action("editor-cover-picker")
+        action("paper-cover-back");wait("note-title");action("editor-more");action("editor-cover-picker")
         XCTAssertTrue(el("editor-paper-artwork-2").isSelected)
-        action("paper-cover-remove");action("editor-artwork-done");wait("editor-title")
+        action("paper-cover-remove");action("editor-artwork-done");wait("note-title")
         action("editor-undo");action("editor-more");action("editor-cover-picker");XCTAssertTrue(el("editor-paper-artwork-2").isSelected);action("paper-cover-back")
         action("editor-redo");action("editor-more");action("editor-cover-picker")
         XCTAssertEqual(el("editor-preset-cover-preview").value as? String,"No cover");XCTAssertTrue(el("paper-cover-remove").isSelected)
@@ -349,7 +352,7 @@ final class PaperBatchCJourneyUITests:XCTestCase {
         XCTAssertTrue(el("paper-scan-save").isEnabled)
     }
     func testNativePaperScannerJourney(){
-        home();action("new-note");wait("editor-title");action("editor-scan");wait("paper-scan-shutter")
+        home();action("new-note");wait("note-title");action("editor-scan");wait("paper-scan-shutter")
         // Report genuine hardware limits without inventing a camera frame.
         if app.staticTexts["No camera image is being displayed."].firstMatch.waitForExistence(timeout:10) {
             XCTAssertFalse(el("paper-scan-shutter").isEnabled);XCTAssertTrue(el("paper-scan-import").isEnabled)
@@ -365,8 +368,8 @@ final class PaperBatchCJourneyUITests:XCTestCase {
         action("paper-scan-mode-receipt");XCTAssertTrue(el("paper-scan-mode-receipt").isSelected)
         action("paper-scan-mode-book");XCTAssertTrue(el("paper-scan-mode-book").isSelected)
         action("paper-scan-review");exactRenderedReview("Page 1 of 1, Colour, 0 degrees")
-        action("paper-scan-save");wait("editor-title")
-        let title=el("editor-title");title.tap();title.typeText("Native camera proof")
+        action("paper-scan-save");wait("note-title")
+        let title=el("note-title");title.tap();title.typeText("Native camera proof")
         saveEditor();home();action("search-notes");input("search-input","Native camera proof")
         let result=app.descendants(matching:.any).matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","expanded-note-","Native camera proof")).firstMatch
         XCTAssertTrue(result.waitForExistence(timeout:25));reveal(result);result.tap();wait("expanded-detail")
@@ -374,10 +377,10 @@ final class PaperBatchCJourneyUITests:XCTestCase {
         proof("scanner-functional","Actual live camera view with one genuinely acquired page, operative capture modes and one-page native PDF saved/reopened. Physical iPhone not simulated.")
     }
     func testNativePaperScanReviewJourney(){
-        home();action("new-note");wait("editor-title")
+        home();action("new-note");wait("note-title")
         // Actual generated two document images passed through the native
         // scanner review, under separate DEBUG-only fixture argument.
-        let title=el("editor-title");title.tap();title.typeText("Scanner QA");title.typeText("\n")
+        let title=el("note-title");title.tap();title.typeText("Scanner QA");title.typeText("\n")
         action("editor-scan");wait("paper-scan-save");exactRenderedReview("Page 1 of 2, Colour, 0 degrees");capture("14a")
         action("paper-scan-filter-Grey");XCTAssertTrue(el("paper-scan-filter-Grey").isSelected);exactRenderedReview("Page 1 of 2, Grey, 0 degrees")
         action("paper-scan-next");XCTAssertTrue(app.staticTexts["2 of 2"].waitForExistence(timeout:15))
@@ -400,7 +403,7 @@ final class PaperBatchCJourneyUITests:XCTestCase {
         let start=corner.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
         start.press(forDuration:0.1,thenDragTo:start.withOffset(CGVector(dx:8,dy:8)))
         action("paper-scan-apply-crop");wait("paper-scan-save");exactRenderedReview("Page 1 of 2, Colour, 0 degrees")
-        action("paper-scan-save");wait("editor-title");saveEditor()
+        action("paper-scan-save");wait("note-title");saveEditor()
         home();action("search-notes")
         wait("search-input");input("search-input","Scanner QA")
         let result=app.descendants(matching:.any).matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","expanded-note-","Scanner QA")).firstMatch
@@ -414,8 +417,8 @@ final class PaperBatchCJourneyUITests:XCTestCase {
         action("paper-template-favorite-paper-weekly-planner")
         action("paper-template-section-1");wait("editor-template-paper-weekly-planner")
         action("editor-template-paper-weekly-planner")
-        wait("editor-template-apply");action("editor-template-apply");wait("editor-title")
-        XCTAssertEqual(el("editor-title").value as? String,"My week")
+        wait("editor-template-apply");action("editor-template-apply");wait("note-title")
+        XCTAssertEqual(el("note-title").value as? String,"My week")
         let body=app.textViews.allElementsBoundByIndex.first(where:{($0.value as? String)?.contains("My priorities")==true})
         XCTAssertNotNil(body,"Actual editable template body")
         saveEditor()
@@ -458,12 +461,12 @@ final class PaperBatchCJourneyUITests:XCTestCase {
         proof("share-functional","Actual four explicit Product Roadmap formats plus a real image-note PDF with cover off; genuine system share sheet cancellation. No recipient selected and no external send. Independent actual-export byte artifact proof required.")
     }
     func testNativePaperCompactAccessibility(){
-        home();action("new-note");wait("editor-title")
+        home();action("new-note");wait("note-title")
         // Actual compact editor save and native writing; complete control
         // visibility is checked after a genuine scroll, not a static mock.
         target("editor-save");target("editor-commands")
-        let title=el("editor-title");title.tap();title.typeText("Compact writing QA")
-        let body=el("editor-body");reveal(body);XCTAssertTrue(body.isHittable);body.tap();body.typeText("Actual compact writing")
+        let title=el("note-title");title.tap();title.typeText("Compact writing QA")
+        let body=el("note-body");reveal(body);XCTAssertTrue(body.isHittable);body.tap();body.typeText("Actual compact writing")
         saveEditor()
         home();action("search-notes");input("search-input","Compact writing QA")
         let result=app.descendants(matching:.any).matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","expanded-note-","Compact writing QA")).firstMatch

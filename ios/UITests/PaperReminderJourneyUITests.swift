@@ -26,7 +26,22 @@ final class PaperReminderJourneyUITests: XCTestCase {
         }
         try super.tearDownWithError()
     }
-    private func el(_ id:String)->XCUIElement { app.descendants(matching:.any).matching(identifier:id).firstMatch }
+    private func el(_ id:String)->XCUIElement {
+        // Both genuine failure hierarchies show these exact native types.
+        // Do not evaluate every unrelated Home/editor descendant to find a field.
+        if id=="note-title" { return app.textFields.matching(identifier:id).firstMatch }
+        if id=="note-body" { return app.textViews.matching(identifier:id).firstMatch }
+        if id=="editor-save" || id=="editor-cancel" || id=="paper-editor-reminder" {
+            return app.buttons.matching(identifier:id).firstMatch
+        }
+        return app.descendants(matching:.any).matching(identifier:id).firstMatch
+    }
+    private func awaitEditor(){
+        XCTAssertEqual(app.state,.runningForeground,"Actual app foreground required")
+        let save=el("editor-save")
+        XCTAssertTrue(save.waitForExistence(timeout:25),"Actual editor Save button")
+        XCTAssertTrue(el("note-title").waitForExistence(timeout:25),"Actual native title field")
+    }
     private func reveal(_ item:XCUIElement){
         for _ in 0..<8 where !item.isHittable {
             guard let s=app.scrollViews.allElementsBoundByIndex.first(where:{$0.isHittable && $0.frame.height>44 && $0.descendants(matching:.any).matching(identifier:item.identifier).firstMatch.exists}) else{break}
@@ -71,10 +86,10 @@ final class PaperReminderJourneyUITests: XCTestCase {
         proof("permission-"+(allow ? "allow":"deny"),content)
     }
     private func begin(_ title:String,_ body:String){
-        tap("new-note")
+        tap("new-note");awaitEditor()
         let t=el("note-title"),b=el("note-body")
-        XCTAssertTrue(t.waitForExistence(timeout:15));t.tap();t.typeText(title)
-        XCTAssertTrue(b.waitForExistence(timeout:15));b.tap();b.typeText(body)
+        XCTAssertTrue(t.isHittable && t.isEnabled);t.tap();t.typeText(title)
+        XCTAssertTrue(b.waitForExistence(timeout:25));XCTAssertTrue(b.isHittable && b.isEnabled);b.tap();b.typeText(body)
         XCTAssertEqual(t.value as? String,title);XCTAssertEqual(b.value as? String,body)
     }
     private func openSetup(){
@@ -84,7 +99,7 @@ final class PaperReminderJourneyUITests: XCTestCase {
     }
     private func closeSetup(){
         waitEnabled("paper-reminder-close");tap("paper-reminder-close");gone("paper-reminder-confirm")
-        XCTAssertTrue(el("note-title").waitForExistence(timeout:15))
+        awaitEditor()
     }
     private func save(_ title:String,_ body:String){
         tap("editor-save");gone("note-title")
@@ -117,16 +132,35 @@ final class PaperReminderJourneyUITests: XCTestCase {
         let e=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND label == %@",label),object:item)
         XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:25),.completed)
     }
-    private func verifySavedBody(_ id:String,_ title:String,_ body:String){
-        tap("paper-notification-open-"+id)
+    private func actualReader(_ title:String){
         XCTAssertTrue(el("expanded-detail").waitForExistence(timeout:20))
-        XCTAssertEqual(el("expanded-detail").label,title)
-        tap("detail-edit")
+        let heading=el("detail-title-resting")
+        XCTAssertTrue(heading.waitForExistence(timeout:20),"Actual Paper reader title")
+        XCTAssertEqual(heading.label,title)
+    }
+    private func returnFromEditor(_ title:String){
+        tap("editor-cancel");gone("note-title")
+        let returned=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in
+            let reader=self.el("expanded-detail"),home=self.el("new-note")
+            let back=self.el("paper-page-back")
+            return (reader.exists && back.exists && back.isHittable) || (!reader.exists && home.exists && home.isHittable)
+        }),object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[returned],timeout:20),.completed,"Actual Cancel returns to reader or Home")
+        if el("expanded-detail").exists{
+            actualReader(title)
+            let back=el("paper-page-back")
+            XCTAssertEqual(back.label,"Back");XCTAssertGreaterThanOrEqual(back.frame.width,43.99);XCTAssertGreaterThanOrEqual(back.frame.height,43.99)
+            tap("paper-page-back")
+        }
+        XCTAssertTrue(el("new-note").waitForExistence(timeout:20))
+        XCTAssertFalse(el("expanded-detail").exists)
+    }
+    private func verifySavedBody(_ id:String,_ title:String,_ body:String){
+        tap("paper-notification-open-"+id);actualReader(title)
+        tap("detail-edit");awaitEditor()
         XCTAssertEqual(el("note-title").value as? String,title)
         XCTAssertEqual(el("note-body").value as? String,body)
-        tap("editor-cancel")
-        if el("expanded-back").isHittable{tap("expanded-back")}
-        XCTAssertTrue(el("new-note").waitForExistence(timeout:20))
+        returnFromEditor(title)
     }
     func testNativeReminderDeniedAndStableRetry() {
         emptyInbox()
@@ -192,14 +226,15 @@ final class PaperReminderJourneyUITests: XCTestCase {
         // directly, without pretending any new document was saved.
         let saved=app.staticTexts["Scheduled reminder proof"].firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout:20));reveal(saved);saved.tap()
-        tap("detail-edit");openSetup();tap("paper-reminder-confirm")
+        actualReader("Scheduled reminder proof")
+        tap("detail-edit");awaitEditor();openSetup();tap("paper-reminder-confirm")
         XCTAssertTrue(el("paper-reminder-staged").waitForExistence(timeout:20))
         waitEnabled("paper-reminder-close");closeSetup()
-        tap("editor-cancel")
-        if el("expanded-back").isHittable{tap("expanded-back")}
+        returnFromEditor("Scheduled reminder proof")
         inbox();let second=statusID("Scheduled on this device")
         XCTAssertNotEqual(second,id)
-        tap("paper-notification-open-"+second);tap("detail-more");tap("detail-delete");tap("detail-delete-confirm")
+        tap("paper-notification-open-"+second);actualReader("Scheduled reminder proof")
+        tap("detail-delete");tap("detail-delete-confirm")
         gone("expanded-detail")
         inbox();gone("paper-notification-"+second)
         proof("grant-proof","Actual grant and OS-scheduled reminder "+id+"; separate draft discard; same saved note reopened; cancel, reschedule "+second+" and actual deletion.")

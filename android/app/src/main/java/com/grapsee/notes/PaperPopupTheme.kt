@@ -9,7 +9,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/** Native Material text-field labels interpolate installed typography styles.
+ * Keep all their tracking values in Sp, like the untouched Material styles.
+ * This preserves the Paper em tracking at the style's actual font size,
+ * without changing the direct PaperText/WriterField typography. */
+internal fun paperPopupTextStyle(size:Float,bold:Boolean=false):TextStyle{
+    val base=GrapseePaperTypography.style(size,bold)
+    return base.copy(letterSpacing=(base.letterSpacing.value*base.fontSize.value).sp)
+}
 
 /** Scope native popup controls to the active Paper design, not the older
  * global olive/green theme. Existing legacy routes and note-specific writing
@@ -25,8 +36,8 @@ import androidx.compose.ui.unit.dp
         surfaceContainerHigh=p.surface,surfaceContainerHighest=p.fill
     )
     val type=MaterialTheme.typography.copy(
-        bodyLarge=GrapseePaperTypography.style(14f),bodyMedium=GrapseePaperTypography.style(13f),
-        labelLarge=GrapseePaperTypography.style(13f,true)
+        bodyLarge=paperPopupTextStyle(14f),bodyMedium=paperPopupTextStyle(13f),
+        labelLarge=paperPopupTextStyle(13f,true)
     )
     MaterialTheme(colorScheme=scheme,typography=type,content=content)
 }
