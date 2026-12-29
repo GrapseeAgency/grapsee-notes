@@ -83,7 +83,7 @@ final class DrawingStudioUITests: XCTestCase {
             if target.exists {
                 let r=target.frame
                 let normalized=CGRect(x:r.minX*scale,y:r.minY*scale,width:r.width*scale,height:r.height*scale)
-                lines.append(id+"="+NSStringFromCGRect(normalized)+" hittable="+String(target.isHittable))
+                lines.append(id+"="+NSCoder.string(for:normalized)+" hittable="+String(target.isHittable))
             }
         }
         return lines.joined(separator:"\n")
