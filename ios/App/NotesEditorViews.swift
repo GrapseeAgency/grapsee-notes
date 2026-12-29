@@ -1052,10 +1052,178 @@ private final class EditorViewBlockProjection:ObservableObject {
     }
 }
 
+/// A real device-local reminder is staged against the existing draft
+/// identity. The scheduling service is not invoked until durable note Save.
+struct PaperReminderDraftSheet: View{
+    let service:PaperReminderService?
+    let draftID:UUID
+    let savedNoteID:UUID?
+    let onChanged:(Bool)->Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @State private var dueAt=Date().addingTimeInterval(3600)
+    @State private var minimumDate=Date()
+    @State private var staged:PaperReminder?
+    @State private var busy=false
+    @State private var loading=true
+    @State private var readable=true
+    @State private var message:String?
+    private var palette:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        ScrollView{
+            VStack(alignment:.leading,spacing:16){
+                HStack{
+                    GrapseePaperIcon(name:"BellPlus",size:24,color:palette.action)
+                    Text("Reminder").font(GrapseePaperTypography.font(22,bold:true)).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button{dismiss()}label:{
+                        GrapseePaperIcon(name:"X",size:18,color:palette.text).frame(width:44,height:44).contentShape(Rectangle())
+                    }.disabled(busy).accessibilityLabel("Close reminder").accessibilityIdentifier("paper-reminder-close")
+                }
+                Text(savedNoteID==nil ? "Choose when your device should remind you. The reminder is scheduled only after this note is saved.":"Choose when your device should remind you about the saved note. Unsaved edits remain separate.")
+                    .font(GrapseePaperTypography.font(15)).foregroundStyle(palette.secondary).fixedSize(horizontal:false,vertical:true)
+                if let staged{
+                    VStack(alignment:.leading,spacing:5){
+                        Text(staged.dueAt.formatted(date:.abbreviated,time:.shortened)).font(.headline)
+                        Text(staged.status == .staged && staged.dueAt<=Date() ? "The staged time passed. Choose a new time before saving.":staged.status.displayLabel)
+                            .font(.subheadline).foregroundStyle(palette.secondary)
+                    }.accessibilityIdentifier("paper-reminder-staged")
+                }
+                DatePicker("Remind me",selection:$dueAt,in:minimumDate...,displayedComponents:[.date,.hourAndMinute])
+                    .datePickerStyle(.compact).frame(minHeight:44)
+                    .disabled(busy || loading)
+                    .accessibilityIdentifier("paper-reminder-date")
+                if let message{
+                    Text(message).font(.subheadline).foregroundStyle(palette.destructive)
+                        .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("paper-reminder-feedback")
+                }
+                if busy || loading{ProgressView("Checking reminder…").accessibilityIdentifier("paper-reminder-progress")}
+                Button(action:confirm){
+                    Text(staged==nil ? "Set reminder":"Update reminder").font(GrapseePaperTypography.font(15,bold:true))
+                        .foregroundStyle(palette.onPrimary).frame(maxWidth:.infinity,minHeight:44)
+                        .background(palette.primaryFill,in:RoundedRectangle(cornerRadius:12)).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(service==nil || !readable || busy || loading || dueAt<=Date())
+                    .accessibilityIdentifier("paper-reminder-confirm")
+                if staged != nil{
+                    Button(role:.destructive,action:cancelStaged){
+                        Label(savedNoteID==nil ? "Remove staged reminder":"Cancel reminder",systemImage:"trash")
+                            .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                    }.disabled(busy || !readable).accessibilityIdentifier("paper-reminder-remove-stage")
+                }
+                Text("Private to this device. The notification will not contain note text.")
+                    .font(.footnote).foregroundStyle(palette.secondary)
+            }.padding(22).frame(maxWidth:540).frame(maxWidth:.infinity)
+        }.foregroundStyle(palette.text).background(palette.background.ignoresSafeArea())
+            .tint(palette.action).interactiveDismissDisabled(busy)
+            .presentationDetents([.medium,.large]).task{await loadStaged()}
+    }
+    private func loadStaged()async{
+        defer{loading=false}
+        guard let service else{readable=false;message="The local reminder store is unavailable.";return}
+        do{
+            if let savedNoteID{
+                let rows=try await service.list()
+                staged=rows.first{$0.noteID==savedNoteID && $0.status != .canceled}
+            }else{
+                staged=try service.staged(draftID:draftID)
+                onChanged(staged != nil)
+            }
+            if let staged,staged.dueAt>minimumDate{dueAt=staged.dueAt}
+        }catch{readable=false;message="Reminders could not be read. The existing selection was not changed."}
+    }
+    private func confirm(){
+        guard let service,readable,!busy,!loading,dueAt>Date() else{return}
+        let chosen=dueAt,confirmedSelection=staged
+        busy=true;message=nil
+        Task{@MainActor in
+            defer{busy=false}
+            do{
+                if savedNoteID==nil{
+                    // Retain the user's exact explicit draft intention even
+                    // when notification authorization is denied. Reconfirming
+                    // an unchanged time preserves the existing staged ID.
+                    let current=try service.staged(draftID:draftID)
+                    guard current==confirmedSelection else{
+                        staged=current;onChanged(current != nil)
+                        message="The staged reminder changed. Review its current time before applying a change."
+                        return
+                    }
+                    if let current,current.dueAt==chosen{
+                        staged=current
+                    }else{
+                        staged=try await service.stage(draftID:draftID,dueAt:chosen,expected:confirmedSelection,checkExpected:true)
+                    }
+                    onChanged(true)
+                    let permission=try? await service.requestPermission()
+                    if permission==true{dismiss()}
+                    else{
+                        message=permission==false ?
+                            "Reminder time kept in your draft. Notifications are disabled, so it is not scheduled. Save the note to retain it in Notifications and retry later.":
+                            "Reminder time kept in your draft. Notification permission could not be confirmed. No notification has been scheduled."
+                    }
+                    return
+                }
+                guard let savedNoteID else{return}
+                // This explicit Confirm is the only permission request here.
+                // A denial or permission error must not discard the chosen
+                // saved-note intent: the service records FAILED from the
+                // actual OS authorization state without adding a notification.
+                let permission=try? await service.requestPermission()
+                guard chosen>Date() else{
+                    message="That time passed while permission was pending. Choose a new time.";return
+                }
+                let current=try await service.list().first{$0.noteID==savedNoteID && $0.status != .canceled}
+                // Replacing a saved reminder requires the user to confirm
+                // a new time. Reject an unseen concurrent replacement/cancel.
+                guard current==confirmedSelection else{
+                    staged=current
+                    message="This reminder changed while you were editing. Review its current time before applying a change."
+                    return
+                }
+                let result:PaperReminder
+                if let current,current.dueAt==chosen{
+                    if current.status == .failed{
+                        result=try await service.retry(id:current.id,expectedGeneration:current.generation)
+                    }
+                    else{result=current}
+                }else{
+                    result=try await service.scheduleSaved(noteID:savedNoteID,dueAt:chosen,expected:confirmedSelection,checkExpected:true)
+                }
+                staged=result
+                if result.status != .scheduled{
+                    message=result.failure ?? (permission==false ?
+                        "Notification permission is disabled. The local reminder is retained; scheduling is not confirmed.":
+                        result.status.displayLabel)
+                }
+            }catch{
+                message=(error as? LocalizedError)?.errorDescription ?? "The reminder change could not be verified. Your note is unchanged."
+            }
+        }
+    }
+    private func cancelStaged(){
+        guard let service,readable,!busy else{return}
+        busy=true;message=nil
+        Task{@MainActor in
+            defer{busy=false}
+            do{
+                if savedNoteID != nil{
+                    guard let staged else{return}
+                    try await service.cancel(id:staged.id)
+                }else{try service.cancelDraft(draftID:draftID);onChanged(false)}
+                staged=nil;dismiss()
+            }catch{message="The reminder cancellation could not be verified. Refresh its status before trying again."}
+        }
+    }
+}
+
 struct ReferenceNoteEditor: View {
     @Binding var draft:EditorDraft
     let folders:[NoteFolder]
     let tags:[NoteTag]
+    let reminderService:PaperReminderService?
+    let reminderStaged:Bool
+    let reminderStatusUnavailable:Bool
+    let onReminderStageChanged:(Bool)->Void
     let onSave:()->Void
     let onSaveDraft:()->Void
     let onCancel:()->Void
@@ -1143,10 +1311,9 @@ struct ReferenceNoteEditor: View {
     @State private var focusedBody=false
     @State private var showEmptyChecklistIntro=false
     @State private var unsupportedSelection=false
-    @State private var paperReminderInfo=false
     @State private var titleFocused=false
     @State private var taskFocused=false
-    private enum Sheet:String,Identifiable {case tags,artwork,themes,templates,options,folders
+    private enum Sheet:String,Identifiable {case tags,artwork,themes,templates,options,folders,reminder
         var id:String{rawValue}
     }
     private var checklist:Bool{draft.kind == .checklist}
@@ -1295,7 +1462,15 @@ struct ReferenceNoteEditor: View {
         }
         .sheet(item:$sheet,onDismiss:afterEditorSheetDismiss){
             item in
-            switch item {case .tags:tagSheet;case .artwork:artworkSheet;case .themes:themeSheet;case .templates:templateSheet;case .options:optionsSheet;case .folders:folderSheet}
+            switch item {
+            case .tags:tagSheet
+            case .artwork:artworkSheet
+            case .themes:themeSheet
+            case .templates:templateSheet
+            case .options:optionsSheet
+            case .folders:folderSheet
+            case .reminder:PaperReminderDraftSheet(service:reminderService,draftID:draft.id,savedNoteID:draft.original?.id,onChanged:onReminderStageChanged)
+            }
         }
         .onChange(of:customCoverCandidate){candidate in
             guard let candidate else{return}
@@ -1541,6 +1716,11 @@ struct ReferenceNoteEditor: View {
             ScrollView{
                 VStack(spacing:9){
                     optionRow("photo.on.rectangle","Note artwork","Choose a cover or import your own image.",id:"editor-cover-picker",action:openArtwork).disabled(mediaBusy || commitInProgress)
+                    if paper{
+                        optionRow("bell","Reminder",reminderStaged ? "Edit staged reminder.":"Set a private device-local reminder.",id:"editor-option-reminder"){
+                            showEditorSheet(.reminder)
+                        }.disabled(mediaBusy || commitInProgress)
+                    }
                     optionRow("paintpalette","Note theme","Choose a theme, custom paper and pen.",id:"editor-theme-picker",action:openTheme)
                     optionRow("doc.on.doc","Templates","Start from editable writing or checklist blocks.",id:"editor-template-picker",action:openTemplates)
                     optionRow("doc","Save Draft","Keep your private unpublished changes.",id:"editor-option-save-draft"){dismissedOption = .saveDraft;sheet=nil}.disabled(commitInProgress)
@@ -2804,12 +2984,13 @@ extension ReferenceNoteEditor{
                 }.frame(minHeight:44).contentShape(Rectangle())
             }.accessibilityIdentifier("editor-tags")
             Spacer()
-            Button{paperReminderInfo=true}label:{GrapseePaperIcon(name:"BellPlus",size:18,color:paperPalette.secondary).frame(width:44,height:44).contentShape(Rectangle())}
-                .accessibilityLabel("Reminder").accessibilityHint("Shows current reminder availability")
+            Button{showEditorSheet(.reminder)}label:{
+                GrapseePaperIcon(name:"BellPlus",size:18,color:reminderStaged ? paperPalette.action:paperPalette.secondary)
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }.disabled(mediaBusy || commitInProgress)
+                .accessibilityLabel("Reminder").accessibilityValue(reminderStatusUnavailable ? "Reminder status unavailable":reminderStaged ? "Staged until note Save":"No staged reminder")
+                .accessibilityIdentifier("paper-editor-reminder")
         }.padding(.leading,22).padding(.trailing,12).buttonStyle(.plain)
-            .alert("Reminders",isPresented:$paperReminderInfo){
-                Button("OK",role:.cancel){}
-            }message:{Text("Reminder scheduling is not available in this version. You can keep writing without losing your draft.")}
     }
     private func paperWritingPage(_ size:CGSize,_ u:CGFloat)->some View{
         VStack(spacing:0){

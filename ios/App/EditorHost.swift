@@ -242,6 +242,7 @@ struct EditorHost: View {
     let previousMediaCheckpoint:EditorMediaCheckpoint?
     let folders: [NoteFolder]
     let tags: [NoteTag]
+    let reminderService:PaperReminderService?
     let onReload: () async -> Void
     let onCommit: (EditorDraft) async throws -> Void
     let onSaveDraft: (EditorDraft,EditorDraft?) async throws -> Void
@@ -254,6 +255,8 @@ struct EditorHost: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
     @State private var history: EditorHistory
+    @State private var hasStagedReminder=false
+    @State private var reminderStageUnavailable=false
     @StateObject private var voice = EditorVoiceRecorder()
     @State private var finishing = false
     @State private var finishingLabel="Saving…"
@@ -280,14 +283,14 @@ struct EditorHost: View {
     @State private var mediaCheckpoint:EditorMediaCheckpoint?
     private enum Confirmation:Equatable { case discard, delete, error, mediaError, mediaPending, validation }
 
-    init(initial: EditorDraft, previousSavedDraft: EditorDraft?, previousMediaCheckpoint:EditorMediaCheckpoint?, initialScan:Bool=false, folders: [NoteFolder], tags: [NoteTag],
+    init(initial: EditorDraft, previousSavedDraft: EditorDraft?, previousMediaCheckpoint:EditorMediaCheckpoint?, initialScan:Bool=false, folders: [NoteFolder], tags: [NoteTag],reminderService:PaperReminderService?=nil,
          onReload: @escaping () async -> Void, onCommit: @escaping (EditorDraft)async throws->Void,
          onSaveDraft: @escaping (EditorDraft,EditorDraft?)async throws->Void, onDiscardDraft: @escaping (EditorDraft?)async throws->Void,
          onCheckpoint:@escaping (EditorMediaCheckpoint,EditorMediaCheckpoint?)async throws->Void,
          onClearCheckpointAsync:@escaping (EditorMediaCheckpoint)async throws->Void,onCleanupWarning:@escaping (String)->Void,
          onDelete: @escaping (EditorDraft)async throws->Void) {
         var working=initial;working.promoteLegacy()
-        self.initial=working;self.previousSavedDraft=previousSavedDraft;self.previousMediaCheckpoint=previousMediaCheckpoint;self.folders=folders;self.tags=tags
+        self.initial=working;self.previousSavedDraft=previousSavedDraft;self.previousMediaCheckpoint=previousMediaCheckpoint;self.folders=folders;self.tags=tags;self.reminderService=reminderService
         self.onReload=onReload;self.onCommit=onCommit;self.onSaveDraft=onSaveDraft;self.onDiscardDraft=onDiscardDraft;self.onDelete=onDelete
         self.onCheckpoint=onCheckpoint;self.onClearCheckpointAsync=onClearCheckpointAsync;self.onCleanupWarning=onCleanupWarning
         _history=State(initialValue:EditorHistory(working))
@@ -303,6 +306,8 @@ struct EditorHost: View {
 
     var body: some View {
         ReferenceNoteEditor(draft: draft, folders: folders, tags: tags,
+            reminderService:reminderService,reminderStaged:hasStagedReminder,reminderStatusUnavailable:reminderStageUnavailable,
+            onReminderStageChanged:{hasStagedReminder=$0;reminderStageUnavailable=false},
             onSave: save, onSaveDraft: saveDraft, onCancel: cancel, onDelete: { confirmation = .delete },
             onAttach: { openFiles(imageOnly:false) }, onImage: { openFiles(imageOnly:true) },
             onScan: scan, onVoice: record, recording: voice.recording, mediaBusy:mediaBusy,saving:finishing,
@@ -384,7 +389,7 @@ struct EditorHost: View {
             .quickLookPreview($previewURL)
             .onChange(of:previewURL) { url in if url == nil { clearPreview() } }
             .onChange(of:confirmation){value in if value==nil{publishPendingCover()}}
-            .interactiveDismissDisabled(dirty || previousSavedDraft != nil || mediaCheckpoint != nil || finishing || mediaBusy)
+            .interactiveDismissDisabled(dirty || hasStagedReminder || reminderStageUnavailable || previousSavedDraft != nil || mediaCheckpoint != nil || finishing || mediaBusy)
             .onChange(of:scenePhase) { phase in
                 if phase == .background {voice.stopForInterruption()}
             }
@@ -394,6 +399,7 @@ struct EditorHost: View {
             }
             .onAppear {
                 active=true
+                refreshStagedReminder()
                 // Consume only this explicit Home Scan entry intent, once.
                 // Existing/recovered note editors and later appearances do
                 // not launch a camera.
@@ -405,6 +411,7 @@ struct EditorHost: View {
                     }
                 }
             }
+            .onChange(of:history.current.id){_ in refreshStagedReminder()}
             .onDisappear {
                 // A full-screen native scanner/preview is a child presentation,
                 // not abandonment of the originating draft.
@@ -473,7 +480,7 @@ struct EditorHost: View {
     private func cancel() {
         guard !finishing else { return }
         if mediaBusy { confirmation = .discard }
-        else if dirty || previousSavedDraft != nil || mediaCheckpoint != nil { confirmation = .discard }
+        else if dirty || hasStagedReminder || reminderStageUnavailable || previousSavedDraft != nil || mediaCheckpoint != nil { confirmation = .discard }
         else { dismiss() }
     }
     private func discard() {
@@ -483,6 +490,23 @@ struct EditorHost: View {
         finish("Discarding draft…") {
             try await clearCheckpointStrictAsync()
             if let previousSavedDraft {try await onDiscardDraft(previousSavedDraft)}
+            // The actual discard above succeeded; only now discard the
+            // reminder linked to this exact unpublished draft.
+            if let reminderService{
+                do{try reminderService.cancelDraft(draftID:history.current.id);hasStagedReminder=false}
+                catch{onCleanupWarning("The draft was discarded, but its staged reminder could not be cleared.")}
+            }
+        }
+    }
+    private func refreshStagedReminder(){
+        guard let reminderService else{hasStagedReminder=false;reminderStageUnavailable=false;return}
+        do{
+            hasStagedReminder=try reminderService.staged(draftID:history.current.id) != nil
+            reminderStageUnavailable=false
+        }catch{
+            // Unknown is not a real staged reminder receipt; preserve the
+            // draft by requiring the existing Back/discard decision.
+            hasStagedReminder=false;reminderStageUnavailable=true
         }
     }
     private func beginMediaHandoff(_ kind:EditorMediaHandoff,onReady:@escaping(UUID)->Void) {

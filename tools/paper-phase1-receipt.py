@@ -101,7 +101,7 @@ def main():
     all_ok="buildProofSHA256" in receipt
     if a.platform=="iphone":
         receipt["diagnostics"]=[]
-        for theme in (*THEMES,"compact"):
+        for theme in (*THEMES,"compact","custom-folder"):
             try:
                 receipt["diagnostics"].extend(preserve_iphone_diagnostics(root,theme))
             except (OSError,ValueError,KeyError,TypeError) as e:
@@ -161,9 +161,24 @@ def main():
         receipt["customFolderNativeJourneyPassed"]=custom_passed
         if custom_log.is_file():receipt["customFolderNativeLogSHA256"]=sha(custom_log)
         if custom_proof.is_file():receipt["customFolderNativeProofSHA256"]=sha(custom_proof)
-    receipt["nativeFunctionalGate"]=all_ok and responsive_passed and custom_passed
+    iphone_custom_passed=True
+    if a.platform=="iphone":
+        custom=root/"raw"/"custom-folder"
+        custom_status=custom/"status.txt"
+        custom_log=custom/"test.log"
+        custom_prefix="diagnostic-paper-02-route-hierarchy_custom-folder-proof"
+        custom_proofs=[item for item in receipt.get("diagnostics",[])
+                       if item["theme"]=="custom-folder" and
+                       (item["label"]==custom_prefix or item["label"].startswith(custom_prefix+"_")
+                        or item["label"].startswith(custom_prefix+"."))]
+        iphone_custom_passed=(custom_status.is_file() and custom_status.read_text().strip()=="0"
+                              and custom_log.is_file() and len(custom_proofs)==1)
+        receipt["iphoneCustomFolderNativeJourneyPassed"]=iphone_custom_passed
+        if custom_log.is_file():receipt["iphoneCustomFolderNativeLogSHA256"]=sha(custom_log)
+        if len(custom_proofs)==1:receipt["iphoneCustomFolderNativeProofSHA256"]=custom_proofs[0]["sha256"]
+    receipt["nativeFunctionalGate"]=all_ok and responsive_passed and custom_passed and iphone_custom_passed
     receipt["visualFidelity"]="NOT EVALUATED"
     with (root/"receipt.json").open("x") as f: json.dump(receipt,f,indent=2)
     print(json.dumps(receipt,indent=2))
-    return 0 if all_ok and responsive_passed and custom_passed else 1
+    return 0 if all_ok and responsive_passed and custom_passed and iphone_custom_passed else 1
 if __name__=="__main__":sys.exit(main())

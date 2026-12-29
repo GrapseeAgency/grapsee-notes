@@ -525,4 +525,166 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         app.terminate();app.launch()
         XCTAssertTrue(title(app,"Long responsive title for a genuinely small phone").waitForExistence(timeout:15))
     }
+
+    /// Separate test-only simulator fixture for native custom folder migration
+    /// and creation. Uses actual UserDefaults launch overrides (the existing
+    /// appearance preference), never changes canonical reference captures.
+    func testNativePaperCustomFolderAppearance()throws{
+        let app=XCUIApplication()
+        diagnosticApp=app;diagnosticScreen="02"
+        XCUIDevice.shared.orientation = .portrait
+        func launch(_ style:String){
+            app.launchArguments=["--paper-phase1-fixture","-grapsee.appearance.style",style]
+            app.launch()
+            XCTAssertTrue(el(app,"new-note").waitForExistence(timeout:25))
+            if style=="paper"{XCTAssertTrue(el(app,"paper-tab-create").exists)}
+            else{XCTAssertFalse(el(app,"paper-tab-create").exists,"Expected actual older appearance")}
+            tap(app,"folders-tab")
+        }
+        func waitPaperCount(_ count:Int){
+            XCTAssertTrue(app.staticTexts["\(count) folders · 24 notes"].waitForExistence(timeout:25))
+            XCTAssertTrue(el(app,"folder-page-title").exists)
+            XCTAssertTrue(el(app,"folders-tab").isSelected)
+        }
+        func createFolder(_ name:String,_ cover:Int,_ description:String,paper:Bool){
+            if paper{target(app,"paper-folder-create");tap(app,"paper-folder-create")}
+            else{let control=app.buttons["Create folder"];XCTAssertTrue(control.waitForExistence(timeout:15));control.tap()}
+            let nameField=el(app,"create-folder-name")
+            XCTAssertTrue(nameField.waitForExistence(timeout:20));reveal(app,nameField)
+            nameField.tap();nameField.typeText(name)
+            for id in ["folder-color-3","folder-icon-2"]{
+                tap(app,id);XCTAssertTrue(el(app,id).isSelected)
+            }
+            let desc=el(app,"create-folder-description");reveal(app,desc)
+            XCTAssertTrue(desc.isHittable);desc.tap();desc.typeText(description)
+            let done=el(app,"create-folder-keyboard-done")
+            if done.exists{reveal(app,done);XCTAssertTrue(done.isHittable);done.tap()}
+            XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(
+                predicate:NSPredicate(format:"exists == false"),object:app.keyboards.firstMatch)],timeout:15),.completed)
+            waitNativeValue(nameField,name);waitNativeValue(desc,description)
+            XCTAssertTrue(el(app,"folder-color-3").isSelected);XCTAssertTrue(el(app,"folder-icon-2").isSelected)
+            let coverID="folder-cover-"+String(cover)
+            let choice=el(app,coverID),save=el(app,"save-folder")
+            XCTAssertTrue(choice.waitForExistence(timeout:15));reveal(app,choice)
+            XCTAssertTrue(save.waitForExistence(timeout:15))
+            func aboveFooter()->Bool{
+                let rect=app.frame
+                let visible=CGRect(x:rect.minX,y:rect.minY,width:rect.width,height:save.frame.minY-rect.minY)
+                return frameFullyVisible(choice,in:visible)
+            }
+            for _ in 0..<4{
+                if aboveFooter(){break}
+                guard let scroll=app.scrollViews.allElementsBoundByIndex.first(where:{
+                    $0.isHittable && $0.descendants(matching:.any).matching(identifier:coverID).firstMatch.exists
+                })else{break}
+                scroll.swipeUp()
+            }
+            XCTAssertTrue(aboveFooter(),"Real cover must be above Save footer with actual keyboard dismissed")
+            choice.tap();XCTAssertTrue(choice.isSelected)
+            target(app,"save-folder");tap(app,"save-folder")
+            XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(
+                predicate:NSPredicate(format:"exists == false"),object:nameField)],timeout:25),.completed)
+        }
+        struct ArtSamples{
+            let width:Int,height:Int,rgba:[UInt8]
+            func nearTerracotta(_ i:Int)->Bool{
+                abs(Int(rgba[i])-201)<=8 && abs(Int(rgba[i+1])-151)<=8 && abs(Int(rgba[i+2])-123)<=8
+            }
+            func rgb(_ x:Double,_ y:Double)->(Int,Int,Int){
+                let row=min(height-1,max(0,Int(Double(height)*y)))
+                let col=min(width-1,max(0,Int(Double(width)*x)))
+                let i=(row*width+col)*4
+                return (Int(rgba[i]),Int(rgba[i+1]),Int(rgba[i+2]))
+            }
+        }
+        func artSamples(_ card:XCUIElement)throws->ArtSamples{
+            // Real XCUI artwork Button pixel data, not a supplied reference
+            // image or synthetic screenshot. Explicit RGBA conversion is
+            // ONLY for the independent noncanonical component color test.
+            let png=card.screenshot().pngRepresentation
+            let image=try XCTUnwrap(UIImage(data:png)?.cgImage)
+            let w=image.width,h=image.height
+            XCTAssertTrue(w>40 && h>40)
+            var data=[UInt8](repeating:0,count:w*h*4)
+            let rendered=data.withUnsafeMutableBytes{storage -> Bool in
+                guard let context=CGContext(data:storage.baseAddress,width:w,height:h,bitsPerComponent:8,
+                    bytesPerRow:w*4,space:CGColorSpace(name:CGColorSpace.sRGB)!,
+                    bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue|CGBitmapInfo.byteOrder32Big.rawValue) else{return false}
+                context.draw(image,in:CGRect(x:0,y:0,width:w,height:h));return true
+            }
+            XCTAssertTrue(rendered);return ArtSamples(width:w,height:h,rgba:data)
+        }
+        var reports=[String]()
+        func revealPaperFolder(_ card:XCUIElement)throws->CGRect{
+            // Real library scrolling also handles lazily materialized row 4;
+            // an offscreen newly created folder is not a failed persistence.
+            let primary=try XCTUnwrap(app.scrollViews.allElementsBoundByIndex.first(where:{
+                $0.frame.width>=app.frame.width*0.8 &&
+                $0.descendants(matching:.any).matching(identifier:"folder-page-title").firstMatch.exists
+            }))
+            let viewport=primary.frame.intersection(app.frame)
+            for _ in 0..<8{
+                if frameFullyVisible(card,in:viewport){return viewport}
+                if card.exists && card.frame.minY<viewport.minY{primary.swipeDown()}
+                else{primary.swipeUp()}
+            }
+            XCTAssertTrue(frameFullyVisible(card,in:viewport),"Actual custom folder must be fully reachable by real native scrolling")
+            return viewport
+        }
+        func actualCard(_ name:String,cover:Bool)throws->(String,ArtSamples){
+            let label="Folder "+name+", 0 notes"
+            let card=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label == %@","paper-folder-",label)).firstMatch
+            let viewport=try revealPaperFolder(card)
+            XCTAssertTrue(frameFullyVisible(card,in:viewport),"Real custom artwork clipped")
+            let expected="Folder color 4, terracotta; icon leaf; "+(cover ? "Cover 2":"No cover")
+            waitNativeValue(card,expected)
+            let pixels=try artSamples(card)
+            let matches=stride(from:0,to:pixels.rgba.count,by:4).filter{pixels.nearTerracotta($0)}.count
+            XCTAssertGreaterThanOrEqual(Double(matches)/Double(pixels.width*pixels.height),0.05,
+                                        "Actual saved terracotta pigment must be visible")
+            reports.append(name+": "+expected+"; actual terracotta pixel count "+String(matches)+"/"+String(pixels.width*pixels.height))
+            return (card.identifier,pixels)
+        }
+        func separateArt(_ plain:ArtSamples,_ covered:ArtSamples){
+            // Compare independently captured genuine component samples with
+            // matching color and icon. The explicitly chosen cover must
+            // visibly change the artwork rather than just a model label.
+            var differences=0
+            for row in 0..<17{for col in 0..<17{
+                let x=0.15+Double(col)*0.04375,y=0.15+Double(row)*0.04375
+                let a=plain.rgb(x,y),b=covered.rgb(x,y)
+                if max(abs(a.0-b.0),max(abs(a.1-b.1),abs(a.2-b.2)))>20{differences+=1}
+            }}
+            XCTAssertGreaterThan(differences,30,"Real custom cover should change the actual artwork pixels")
+            reports.append("Actual matched-swatch/icon cover vs no-cover: \(differences)/289 independent interior samples differ")
+        }
+        launch("legacy")
+        createFolder("Copper research",-1,"Legacy selection without cover",paper:false)
+        XCTAssertTrue(app.buttons["Folder Copper research, 0 notes"].waitForExistence(timeout:20))
+        app.terminate()
+        launch("paper");waitPaperCount(7)
+        let migrated=try actualCard("Copper research",cover:false)
+        // Normal unchanged built-in must remain genuine supplied stationery.
+        let defaultWork=el(app,"paper-folder-work");_ = try revealPaperFolder(defaultWork);waitNativeValue(defaultWork,"Illustrated stationery")
+        createFolder("Copper design",1,"Paper selection with cover",paper:true)
+        waitPaperCount(8)
+        let covered=try actualCard("Copper design",cover:true)
+        XCTAssertNotEqual(migrated.0,covered.0)
+        separateArt(migrated.1,covered.1)
+        tap(app,covered.0)
+        XCTAssertTrue(app.staticTexts["Copper design"].waitForExistence(timeout:20))
+        XCTAssertFalse(el(app,"folder-page-title").exists,"Must actually open folder, not remain in library")
+        let back=app.buttons["Back"];XCTAssertTrue(back.waitForExistence(timeout:15));back.tap()
+        waitPaperCount(8)
+        app.terminate();launch("paper");waitPaperCount(8)
+        let reloadedPlain=try actualCard("Copper research",cover:false)
+        let reloadedCover=try actualCard("Copper design",cover:true)
+        XCTAssertEqual(migrated.0,reloadedPlain.0)
+        XCTAssertEqual(covered.0,reloadedCover.0)
+        separateArt(reloadedPlain.1,reloadedCover.1)
+        attachDiagnostic(app,"02","Actual custom folders after native relaunch; noncanonical evidence","custom-folder-reopen")
+        let report=XCTAttachment(string:"Native Legacy→Paper custom migration and real Paper create/save, actual chosen pigment and visible cover, same stable folder IDs after process relaunch:\n"+reports.joined(separator:"\n"))
+        report.name="diagnostic-paper-02-route-hierarchy_custom-folder-proof";report.lifetime = .keepAlways;add(report)
+    }
+
 }

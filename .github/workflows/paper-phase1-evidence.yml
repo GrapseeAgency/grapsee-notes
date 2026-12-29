@@ -207,7 +207,9 @@ jobs:
     runs-on: macos-15-intel
     # Actual Intel simulator boot/test sessions took substantially longer
     # than the original whole-job limit. Bound each independent run below.
-    timeout-minutes: 140
+    # Permit the separate fourth bounded native journey as well as the
+    # real Xcode build (observed runner build durations can exceed 40min).
+    timeout-minutes: 200
     steps:
       - name: Initialize iPhone runner-local evidence paths
         shell: bash
@@ -367,6 +369,28 @@ jobs:
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-compact.xcresult" --output-path "$DIR" || true
           xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID"
           trap - EXIT
+      - name: Native iPhone custom folder migration and appearance
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_iphone_fixture.conclusion == 'success' }}
+        timeout-minutes: 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEVICE="$(cat "$EVIDENCE/device.txt" 2>/dev/null || xcrun simctl list devicetypes --json | python3 -c 'import sys,json; d=json.load(sys.stdin)["devicetypes"]; print(next(x["identifier"] for x in d if x["name"] == "iPhone 16"))')"
+          RUNTIME="$(cat "$EVIDENCE/runtime.txt" 2>/dev/null || xcrun simctl list runtimes --json | python3 -c 'import sys,json; d=json.load(sys.stdin)["runtimes"]; print(next(x["identifier"] for x in reversed(d) if x["isAvailable"] and x["name"].startswith("iOS")))')"
+          DIR="$EVIDENCE/raw/custom-folder"; mkdir -p "$DIR"
+          UDID="$(xcrun simctl create "Paper Phase 1 custom-folder" "$DEVICE" "$RUNTIME")"
+          trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl ui "$UDID" appearance light
+          status=0
+          (
+            cd ios
+            xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperPhase1JourneyUITests/testNativePaperCustomFolderAppearance" -resultBundlePath "$RUNNER_TEMP/paper-custom-folder.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
+          ) 2>&1 | tee "$DIR/test.log" || status=$?
+          printf '%s\n' "$status" >"$DIR/status.txt"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-custom-folder.xcresult" --output-path "$DIR" || true
+          xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID"
+          trap - EXIT
       - name: Recover actual partial XCTest attachments before sealing
         if: always()
         timeout-minutes: 5
@@ -377,7 +401,7 @@ jobs:
           # run ended before its normal exporter, retain genuine attachments
           # only from its existing native result bundle; missing status fails
           # the same strict receipt. Do not overwrite a prior manifest.
-          for theme in Light Dark compact; do
+          for theme in Light Dark compact custom-folder; do
             DIR="$EVIDENCE/raw/$theme"
             RESULT="$RUNNER_TEMP/paper-${theme}.xcresult"
             if [ -d "$RESULT" ] && [ ! -f "$DIR/manifest.json" ]; then

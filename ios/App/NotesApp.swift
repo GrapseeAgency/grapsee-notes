@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Combine
 import UniformTypeIdentifiers
 import QuickLook
 import UIKit
@@ -17,10 +18,64 @@ struct GrapseeNotesApp: App {
     }
 }
 
+/// The Paper notification UI receives only the current local notebook,
+/// and resolves a note title on demand instead of copying content into
+/// a notification payload or storing it in the reminder sidecar.
+struct PaperReminderUIContext {
+    let service:PaperReminderService
+    let noteTitle:(UUID)->String?
+    let openNote:(UUID)->Void
+    let panelVisibility:(Bool)->Void
+}
+private struct PaperReminderUIContextKey:EnvironmentKey {
+    static let defaultValue:PaperReminderUIContext?=nil
+}
+extension EnvironmentValues{
+    var paperReminderUI:PaperReminderUIContext? {
+        get{self[PaperReminderUIContextKey.self]}
+        set{self[PaperReminderUIContextKey.self]=newValue}
+    }
+}
+
 @MainActor
 private final class NotesState: ObservableObject {
     @Published private(set) var book: NotesBook? {didSet{bookRevision &+= 1}}
     private var bookRevision:UInt64=0
+    @Published var reminderNotice:String?
+    var reminderService:PaperReminderService?{
+        guard let book,book.isReadable else{return nil}
+        return PaperReminderService.forNotebook(book.store.url)
+    }
+    func activateReminderAfterNoteSave(draftID:UUID,noteID:UUID)async{
+        guard let service=reminderService else{return}
+        do{
+            let wasStaged=try service.staged(draftID:draftID) != nil
+            if let reminder=try await service.noteSaved(draftID:draftID,noteID:noteID){
+                if wasStaged && reminder.status == .scheduled{
+                    reminderNotice="Your note was saved. Reminder scheduled on this device for "+reminder.dueAt.formatted(date:.abbreviated,time:.shortened)+"."
+                }else if wasStaged && reminder.status == .delivered{
+                    reminderNotice="Your note was saved. The reminder was delivered."
+                }else if wasStaged || reminder.status == .pending{
+                    reminderNotice="Your note was saved. "+reminder.status.displayLabel+(reminder.failure.map{". "+$0} ?? ". Open Notifications to review the reminder.")
+                }
+            }
+        }catch{
+            reminderNotice="Your note was saved. The reminder could not be verified; open Notifications to review it."
+        }
+    }
+    func cancelReminderAfterNoteDelete(_ noteID:UUID)async{
+        guard let service=reminderService else{return}
+        do{
+            try await service.noteDeleted(noteID:noteID)
+        }catch{
+            reminderNotice="The note was deleted, but reminder cleanup could not be verified. Review Notifications."
+        }
+    }
+    func cancelReminderAfterDraftDiscard(_ draftID:UUID){
+        guard let service=reminderService else{return}
+        do{try service.cancelDraft(draftID:draftID)}
+        catch{reminderNotice="The recovery copy was discarded, but its staged reminder could not be cleared."}
+    }
 
     func reload()async {
         let store:FileNotesStore
@@ -103,6 +158,7 @@ private final class NotesState: ObservableObject {
     }
     func deleteEditor(_ original:Note) async throws {
         try await editorWrite {try $0.deleteEditorNote(original)}
+        await cancelReminderAfterNoteDelete(original.id)
     }
 
     func createFolder(name: String) throws {
@@ -197,6 +253,11 @@ private struct EditRoute: Identifiable {
 @MainActor
 private struct NotesList: View {
     @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var refreshingReminders=false
+    @State private var reminderPanelVisible=false
+    @State private var routingReminder=false
+    @State private var queuedReminderNote:UUID?
     @StateObject private var state = NotesState()
     @State private var route: EditRoute?
     @State private var drawingRoute:DrawingRoute?
@@ -290,6 +351,11 @@ private struct NotesList: View {
                 } else { unavailable }
             }
         }
+        .environment(\.paperReminderUI,state.reminderService.map{service in
+            PaperReminderUIContext(service:service,noteTitle:{id in
+                state.book?.notes.first(where:{$0.id==id})?.displayTitle
+            },openNote:{id in openReminderNote(id)},panelVisibility:{reminderPanelVisible=$0})
+        })
         .task {
             guard !started else { return }
             await reloadNotebook()
@@ -300,8 +366,18 @@ private struct NotesList: View {
                 catch {draftRecoveryError="An interrupted media recovery copy could not be read. It has not been replaced."}
             }
             started=true
+            await refreshReminderLifecycle()
         }
-        .fullScreenCover(item:$drawingRoute){session in
+        .onChange(of:scenePhase){phase in
+            if phase == .active{Task{@MainActor in await refreshReminderLifecycle()}}
+        }
+        .onReceive(NotificationCenter.default.publisher(for:PaperReminderService.responseAvailable)){_ in
+            consumeReminderResponse()
+        }
+        .onChange(of:canOpenReminderNote){available in
+            if available{consumeReminderResponse()}
+        }
+        .fullScreenCover(item:$drawingRoute,onDismiss:consumeReminderResponse){session in
             DrawingStudioView(document:session.document,alreadySaved:session.alreadySaved,onClose:{
                 guard drawingRoute?.id==session.id else{return}
                 drawingRoute=nil
@@ -350,10 +426,11 @@ private struct NotesList: View {
         .sheet(item: $route, onDismiss: finishEditorExit) { route in
             if let draft = route.draft {
                 EditorHost(initial: draft, previousSavedDraft: route.previousSavedDraft,previousMediaCheckpoint:route.previousMediaCheckpoint,initialScan:route.initialScan,
-                    folders: state.book?.folders ?? [], tags: state.book?.tags ?? [],
+                    folders: state.book?.folders ?? [], tags: state.book?.tags ?? [],reminderService:state.reminderService,
                     onReload: reloadNotebook,
                     onCommit: { edited in
                         let note = try await state.saveEditor(edited)
+                        await state.activateReminderAfterNoteSave(draftID:edited.id,noteID:note.id)
                         if edited.original == nil, let origin = edited.origin,
                            state.book?.collections.first(where: { $0.id == origin })?.requireAttachment == true,
                            edited.attachments.isEmpty {
@@ -402,6 +479,11 @@ private struct NotesList: View {
                             do {
                                 guard let store=state.mediaCheckpointStore else{throw NotesError.unreadable}
                                 try await Task.detached(priority:.userInitiated){try store.discard(expected:checkpoint)}.value
+                                // A previously saved draft is still recoverable; do not
+                                // clear its staged reminder when only media recovery is discarded.
+                                if checkpoint.previousSavedDraft?.id != checkpoint.draft.id{
+                                    state.cancelReminderAfterDraftDiscard(checkpoint.draft.id)
+                                }
                                 recoveredMediaCheckpoint=nil;requestedEditor=nil
                                 if let requested{openEditor(requested)}
                             }catch{
@@ -418,6 +500,9 @@ private struct NotesList: View {
                                         draft:draft,previousSavedDraft:checkpoint.previousSavedDraft,
                                         previousMediaCheckpoint:checkpoint)
                     },dismiss:{recoveredMediaCheckpoint=nil;requestedEditor=nil})
+            } else if let reminderNotice=state.reminderNotice {
+                NotesDecisionCard(title:"Reminder status",message:reminderNotice,confirm:"OK",
+                    action:{state.reminderNotice=nil;consumeReminderResponse()},dismiss:{state.reminderNotice=nil;consumeReminderResponse()})
             } else if let editorCleanupNotice {
                 NotesDecisionCard(title:"Saved with recovery copy",message:editorCleanupNotice,confirm:"OK",
                     action:{self.editorCleanupNotice=nil},dismiss:{self.editorCleanupNotice=nil})
@@ -432,6 +517,7 @@ private struct NotesList: View {
                             do {
                                 guard let store=state.draftStore else{throw NotesError.unreadable}
                                 try await Task.detached(priority:.userInitiated){try store.discard(expected:draft)}.value
+                                state.cancelReminderAfterDraftDiscard(draft.id)
                                 recoveredDraft=nil;requestedEditor=nil;beginEditor(requested)
                             }catch{recoveredDraft=nil;requestedEditor=nil;draftRecoveryError="The saved draft could not be discarded safely."}
                         }
@@ -539,6 +625,51 @@ private struct NotesList: View {
         case .removedDetail(let id):
             if navigation.path.last == .expanded(.detail(id)) { pop() }
         case nil: break
+        }
+        consumeReminderResponse()
+    }
+
+    private func refreshReminderLifecycle()async{
+        guard !refreshingReminders,let service=state.reminderService else{return}
+        refreshingReminders=true
+        defer{refreshingReminders=false;consumeReminderResponse()}
+        // Read/reconcile existing local requests only. This does not request
+        // permission, and no new reminder is made during launch.
+        do{_ = try await service.reconcile()}catch{}
+    }
+    private var canOpenReminderNote:Bool{
+        started && state.book?.isReadable==true && route==nil && drawingRoute==nil &&
+            requestedEditor==nil && recoveredDraft==nil && recoveredMediaCheckpoint==nil &&
+            openingEditorID==nil && preview==nil && attachmentRequest==nil && activeAttachmentRequest==nil &&
+            readingAttachment==nil && preparingPreviewID==nil && !rootMutation && !reloadingNotebook &&
+            deleteTarget==nil && !showDeleteError && !metadataError && attachmentError==nil &&
+            draftRecoveryError==nil && editorCleanupNotice==nil && state.reminderNotice==nil && !reminderPanelVisible
+    }
+    private func openReminderNote(_ id:UUID){
+        queuedReminderNote=id
+        consumeReminderResponse()
+    }
+    private func consumeReminderResponse(){
+        // Do not consume an OS response while an editor or a drawing owns
+        // the navigation. A subsequent genuine dismissal consumes it once.
+        guard canOpenReminderNote,!routingReminder,let service=state.reminderService else{return}
+        guard let id=queuedReminderNote ?? service.takeOpenedNote() else{return}
+        queuedReminderNote=nil;routingReminder=true
+        Task{@MainActor in
+            defer{
+                routingReminder=false
+                if queuedReminderNote != nil && canOpenReminderNote{consumeReminderResponse()}
+            }
+            // Re-read persisted notes; a tap cannot navigate to a stale,
+            // deleted or ambiguous identity from a previous window.
+            await reloadNotebook()
+            guard canOpenReminderNote else{if queuedReminderNote==nil{queuedReminderNote=id};return}
+            guard state.book?.notes.contains(where:{$0.id==id})==true else{return}
+            navigate(.detail(id))
+            if navigation.path.last == .expanded(.detail(id)){
+                do{try service.acknowledgeOpenedNote(id)}
+                catch{state.reminderNotice="The note opened, but its reminder could not be marked read."}
+            }
         }
     }
 
@@ -712,6 +843,7 @@ private struct NotesList: View {
                     guard expected.sameEditorVersion(latest) else{throw NotesError.changedOnDisk}
                     try current.delete(id:expected.id,expectedNote:latest)
                 }
+                await state.cancelReminderAfterNoteDelete(expected.id)
             },
             onMetadata:{expected,pinned,favorite,archived,tags in
                 try await state.mutateAsync{current in

@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 // Geometry follows the supplied 934 x 1684 light/dark artwork. Text, rows,
 // icons, buttons, navigation and safe areas remain native and independently live.
@@ -1258,15 +1259,29 @@ struct NotesFoldersView: View {
         }.accessibilityLabel(label).accessibilityAddTraits(chosen ? .isSelected : [])
     }
 
+    private static let folderArtworkPalette:[(hex:UInt32,name:String)] = [
+        (0x7a854b,"olive"),(0xb8bca4,"sage"),(0x89a4a7,"blue gray"),(0xc9977b,"terracotta"),
+        (0xd4aa62,"gold"),(0xb2a2bd,"lavender"),(0xd1a0a1,"rose")]
+    private static let folderArtworkSymbols=["folder","book","leaf","laptopcomputer","square.3.layers.3d","leaf.arrow.circlepath","lightbulb","star","mountain.2","photo","graduationcap","briefcase","heart","ellipsis"]
+
+    private func folderArtworkColorIndex(_ folder:NoteFolder)->Int{min(max(0,folder.color),Self.folderArtworkPalette.count-1)}
+    private func folderArtworkSymbolIndex(_ folder:NoteFolder)->Int{min(max(0,folder.icon),Self.folderArtworkSymbols.count-1)}
+    private func folderArtworkAccessibilityValue(_ folder:NoteFolder)->String{
+        let colorIndex=folderArtworkColorIndex(folder),iconIndex=folderArtworkSymbolIndex(folder)
+        let color=Self.folderArtworkPalette[colorIndex]
+        let colorValue="Folder color "+String(colorIndex+1)+", "+color.name+(colorIndex==folder.color ? "":" (displayed fallback)")
+        let iconValue="icon "+Self.folderArtworkSymbols[iconIndex]+(iconIndex==folder.icon ? "":" (displayed fallback)")
+        let coverValue=(0..<4).contains(folder.cover) ? "Cover "+String(folder.cover+1):(folder.cover<0 ? "No cover":"Saved cover unavailable")
+        return colorValue+"; "+iconValue+"; "+coverValue
+    }
+
     @ViewBuilder private func folderArt(_ folder:NoteFolder,_ s:CGFloat)->some View {
         if NoteFolder.starters.contains(where: { $0.id == folder.id }) &&
             (!paper || (folder.cover < 0 && folder.color==0 && folder.icon==0)) {
             Image(p.prefix+"folder_"+String(folder.art)).resizable().scaledToFit()
                 .frame(width:132*s,height:98*s).offset(x:(p.dark ? 1 : 3)*s,y:(p.dark ? 5 : 0)*s).accessibilityHidden(true)
         } else {
-            let colors: [UInt32] = [0x7a854b,0xb8bca4,0x89a4a7,0xc9977b,0xd4aa62,0xb2a2bd,0xd1a0a1]
-            let symbols = ["folder","book","leaf","laptopcomputer","square.3.layers.3d","leaf.arrow.circlepath","lightbulb","star","mountain.2","photo","graduationcap","briefcase","heart","ellipsis"]
-            let value=colors[min(max(0,folder.color),colors.count-1)]
+            let value=Self.folderArtworkPalette[folderArtworkColorIndex(folder)].hex
             let tone=Color(red:Double((value>>16)&255)/255,green:Double((value>>8)&255)/255,blue:Double(value&255)/255)
             ZStack {
                 Image(systemName:"folder.fill").resizable().scaledToFit().foregroundStyle(tone).frame(width:130*s,height:93*s)
@@ -1274,7 +1289,7 @@ struct NotesFoldersView: View {
                     Image(p.prefix+"expand_cover_"+String(folder.cover)).resizable().scaledToFill()
                         .frame(width:78*s,height:55*s).clipShape(RoundedRectangle(cornerRadius:8*s))
                 }
-                Image(systemName:symbols[min(max(0,folder.icon),symbols.count-1)])
+                Image(systemName:Self.folderArtworkSymbols[folderArtworkSymbolIndex(folder)])
                     .font(.system(size:34*s,weight:.medium))
                     .foregroundStyle(Color.white).shadow(color:.black.opacity(0.65),radius:2)
             }.frame(width:132*s,height:98*s).offset(x:(p.dark ? 1 : 3)*s,y:(p.dark ? 5 : 0)*s).accessibilityHidden(true)
@@ -1450,12 +1465,173 @@ private struct PaperNavigationRail:View {
             .accessibilityAddTraits(selected==name ? .isSelected:[])
     }
 }
+/// Private, real reminder receipts and pending requests, not a mock inbox.
+/// Note titles are resolved only from the currently available local notebook.
+private struct PaperReminderCenter:View{
+    let context:PaperReminderUIContext
+    let close:()->Void
+    let open:(UUID)->Void
+    @Environment(\.colorScheme) private var scheme
+    @State private var rows:[PaperReminder]=[]
+    @State private var loading=false
+    @State private var workingID:UUID?
+    @State private var error:String?
+    @State private var editing:PaperReminder?
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        VStack(spacing:8){
+            HStack{
+                GrapseePaperIcon(name:"Bell",size:24,color:p.action)
+                Text("Notifications").font(GrapseePaperTypography.font(22,bold:true)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button(action:close){
+                    GrapseePaperIcon(name:"X",size:18,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("Close notifications").accessibilityIdentifier("paper-notifications-close")
+            }.padding(.horizontal,20).padding(.top,10)
+            Text("Local note reminders. No note text leaves this device.")
+                .font(GrapseePaperTypography.font(14)).foregroundStyle(p.secondary).frame(maxWidth:.infinity,alignment:.leading)
+                .padding(.horizontal,22)
+            if let error{
+                Text(error).font(.subheadline).foregroundStyle(p.destructive).padding(.horizontal,20)
+                    .accessibilityIdentifier("paper-notifications-feedback")
+                Button("Refresh"){Task{@MainActor in await refresh()}}
+                    .frame(minHeight:44).disabled(loading || workingID != nil)
+            }
+            ScrollView{
+                LazyVStack(alignment:.leading,spacing:10){
+                    if loading && rows.isEmpty{ProgressView("Checking local reminders…")}
+                    else if rows.isEmpty && error==nil{
+                        VStack(spacing:10){
+                            GrapseePaperIcon(name:"Bell",size:32,color:p.muted)
+                            Text("No reminders yet").font(GrapseePaperTypography.font(18,bold:true))
+                            Text("Set a reminder while writing a note. Save the note to schedule it.")
+                                .font(GrapseePaperTypography.font(14)).foregroundStyle(p.secondary).multilineTextAlignment(.center)
+                        }.frame(maxWidth:.infinity).padding(.vertical,40).accessibilityIdentifier("paper-notifications-empty")
+                    }
+                    ForEach(rows){row in reminderRow(row)}
+                }.padding(20)
+            }.refreshable{await refresh()}
+        }.foregroundStyle(p.text).background(p.background.ignoresSafeArea()).tint(p.action)
+            .buttonStyle(.plain).presentationDetents([.medium,.large])
+            .interactiveDismissDisabled(workingID != nil)
+            .task{await refresh()}
+            .onReceive(NotificationCenter.default.publisher(for:PaperReminderService.remindersChanged)){_ in
+                if workingID==nil{Task{@MainActor in await refresh()}}
+            }
+            .sheet(item:$editing,onDismiss:{Task{@MainActor in await refresh()}}){reminder in
+                if let noteID=reminder.noteID{
+                    PaperReminderDraftSheet(service:context.service,draftID:noteID,savedNoteID:noteID,onChanged:{_ in})
+                }
+            }
+    }
+    private func reminderRow(_ reminder:PaperReminder)->some View{
+        let title=reminder.noteID.flatMap(context.noteTitle)
+        let delivered=reminder.status == .delivered
+        return VStack(alignment:.leading,spacing:6){
+            HStack(alignment:.top,spacing:10){
+                GrapseePaperIcon(name:"Bell",size:19,color:delivered && !reminder.acknowledged ? p.action:p.secondary)
+                    .frame(width:32,height:32)
+                VStack(alignment:.leading,spacing:3){
+                    Text(title ?? "Saved note").font(GrapseePaperTypography.font(16,bold:true)).fixedSize(horizontal:false,vertical:true)
+                    Text(reminder.dueAt.formatted(date:.abbreviated,time:.shortened)).font(.subheadline).foregroundStyle(p.secondary)
+                    Text(reminder.status.displayLabel)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(reminder.status == .failed || reminder.status == .expired ? p.destructive:p.secondary)
+                        .accessibilityIdentifier("paper-notification-status-"+reminder.id.uuidString)
+                    if let failure=reminder.failure{
+                        Text(failure).font(.footnote).foregroundStyle(p.secondary).fixedSize(horizontal:false,vertical:true)
+                    }
+                }
+                Spacer(minLength:0)
+                if delivered && !reminder.acknowledged{
+                    Circle().fill(p.primaryFill).frame(width:8,height:8).accessibilityLabel("Unread")
+                }
+            }
+            if workingID==reminder.id{ProgressView("Updating reminder…")}
+            ViewThatFits(in:.horizontal){
+                HStack(spacing:8){reminderActions(reminder,title:title)}
+                VStack(alignment:.leading,spacing:4){reminderActions(reminder,title:title)}
+            }
+        }.padding(14).background(p.surface,in:RoundedRectangle(cornerRadius:14))
+            .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(p.divider,lineWidth:0.7))
+            .accessibilityElement(children:.contain).accessibilityIdentifier("paper-notification-"+reminder.id.uuidString)
+    }
+    @ViewBuilder private func reminderActions(_ reminder:PaperReminder,title:String?)->some View{
+        if let noteID=reminder.noteID,title != nil{
+            Button("Open note"){open(noteID)}.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                .disabled(workingID != nil).accessibilityIdentifier("paper-notification-open-"+reminder.id.uuidString)
+            Button(reminder.status == .delivered ? "Set new time":"Change time"){editing=reminder}
+                .frame(minWidth:44,minHeight:44).contentShape(Rectangle()).disabled(workingID != nil)
+                .accessibilityIdentifier("paper-notification-change-"+reminder.id.uuidString)
+        }
+        if reminder.status == .failed && reminder.dueAt>Date(){
+            Button("Retry"){retry(reminder)}.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                .disabled(workingID != nil).accessibilityIdentifier("paper-notification-retry-"+reminder.id.uuidString)
+        }
+        if reminder.status == .delivered && !reminder.acknowledged{
+            Button("Mark read"){acknowledge(reminder)}.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                .disabled(workingID != nil).accessibilityIdentifier("paper-notification-read-"+reminder.id.uuidString)
+        }
+        Button(reminder.status == .delivered ? "Remove":"Cancel",role:.destructive){cancel(reminder)}
+            .foregroundStyle(p.destructive).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            .disabled(workingID != nil).accessibilityIdentifier("paper-notification-cancel-"+reminder.id.uuidString)
+    }
+    private func refresh()async{
+        guard !loading else{return}
+        loading=true
+        defer{loading=false}
+        do{
+            let current=try await context.service.list()
+            rows=current.filter{$0.noteID != nil && $0.status != .canceled}
+            error=nil
+        }catch{error="Reminders could not be refreshed. The last known status is shown."}
+    }
+    private func retry(_ reminder:PaperReminder){
+        guard workingID==nil else{return}
+        workingID=reminder.id;error=nil
+        Task{@MainActor in
+            defer{workingID=nil}
+            do{
+                // Permission is requested only from this explicit re-schedule action.
+                guard try await context.service.requestPermission() else{
+                    error="Notifications are not allowed. Enable them in Settings and try again.";return
+                }
+                let result=try await context.service.retry(id:reminder.id,expectedGeneration:reminder.generation)
+                await refresh()
+                if result.status != .scheduled{error=result.failure ?? result.status.displayLabel}
+            }catch{error=(error as? LocalizedError)?.errorDescription ?? "The reminder could not be scheduled."}
+        }
+    }
+    private func cancel(_ reminder:PaperReminder){
+        guard workingID==nil else{return}
+        workingID=reminder.id;error=nil
+        Task{@MainActor in
+            defer{workingID=nil}
+            do{try await context.service.cancel(id:reminder.id);await refresh()}
+            catch{error="Cancellation could not be verified. Refresh to check the current status."}
+        }
+    }
+    private func acknowledge(_ reminder:PaperReminder){
+        guard workingID==nil else{return}
+        workingID=reminder.id;error=nil
+        Task{@MainActor in
+            defer{workingID=nil}
+            do{try context.service.acknowledge(id:reminder.id);await refresh()}
+            catch{error="The reminder could not be marked read."}
+        }
+    }
+}
+
 private struct PaperBrand:View {
     let title:String
     let p:GrapseePaperPalette
     let dark:Bool
     let search:()->Void
+    @Environment(\.paperReminderUI) private var reminderUI
+    @Environment(\.scenePhase) private var scenePhase
     @State private var notificationInfo=false
+    @State private var unread=false
+    @State private var selectedNote:UUID?
     var body:some View {
         HStack(spacing:4){
             PaperHomeArt(name:"feather",dark:dark).frame(width:36.89,height:35.11)
@@ -1464,18 +1640,49 @@ private struct PaperBrand:View {
             HStack(spacing:0){
             Button(action:search){PaperHomeArt(name:"search",dark:dark).frame(width:28.44,height:27.56).frame(width:44,height:44).contentShape(Rectangle())}
                 .accessibilityLabel("Search notes").accessibilityIdentifier("search-notes")
-            // No notification subsystem exists in the current source. Never
-            // manufacture an unread count or promise a working notification feed.
-            Button{notificationInfo=true}label:{GrapseePaperIcon(name:"Bell",size:22,color:p.text).frame(width:44,height:44).contentShape(Rectangle())}
-                .accessibilityLabel("Notifications")
-                .accessibilityHint("Shows current notification availability")
+            Button{reminderUI?.panelVisibility(true);notificationInfo=true}label:{
+                Group{
+                    if unread{PaperHomeArt(name:"bell_with_unread",dark:dark).frame(width:24,height:24)}
+                    else{GrapseePaperIcon(name:"Bell",size:22,color:p.text)}
+                }.frame(width:44,height:44).contentShape(Rectangle())
+            }.accessibilityLabel("Notifications").accessibilityValue(unread ? "Unread reminders":"")
+                .accessibilityHint("Opens private local reminder status").accessibilityIdentifier("paper-notifications")
             }
         }.buttonStyle(.plain).padding(.leading,15).padding(.trailing,6)
-            .alert("Notifications",isPresented:$notificationInfo){
-                Button("OK",role:.cancel){}
-            }message:{Text("Notifications are not available in this version. Your notes remain private on this device.")}
+            .task{await refreshUnread()}
+            .onChange(of:scenePhase){phase in if phase == .active{Task{@MainActor in await refreshUnread()}}}
+            .onReceive(NotificationCenter.default.publisher(for:PaperReminderService.remindersChanged)){_ in
+                Task{@MainActor in await refreshUnread()}
+            }
+            .sheet(isPresented:$notificationInfo,onDismiss:{
+                reminderUI?.panelVisibility(false)
+                if let id=selectedNote{selectedNote=nil;reminderUI?.openNote(id)}
+                Task{@MainActor in await refreshUnread()}
+            }){
+                if let reminderUI{
+                    PaperReminderCenter(context:reminderUI,close:{notificationInfo=false},open:{id in
+                        selectedNote=id;notificationInfo=false
+                    })
+                }else{
+                    VStack(spacing:16){
+                        Text("Local reminders unavailable").font(.headline)
+                        Text("The notebook could not provide the reminder store. No requests were changed.")
+                        Button("Close"){notificationInfo=false}.frame(minHeight:44)
+                    }.padding(22)
+                }
+            }
+    }
+    private func refreshUnread()async{
+        guard let reminderUI else{unread=false;return}
+        do{
+            let current=try await reminderUI.service.list()
+            unread=current.contains{row in
+                row.status == .delivered && !row.acknowledged && row.noteID.flatMap(reminderUI.noteTitle) != nil
+            }
+        }catch{unread=false}
     }
 }
+
 extension NotesHome {
     private var paperPalette:GrapseePaperPalette{.init(dark:scheme == .dark)}
     private var paperDark:Bool{scheme == .dark}
@@ -1768,11 +1975,12 @@ extension NotesFoldersView {
         let folderCount=notes.filter{$0.folderId==folder.id && !$0.archived}.count
         let artIndex:[String:Int]=["work":0,"personal":1,"journal":2,"ideas":3,"study":4,"travel":5,"projects":6,"reading":7]
         let index=artIndex[folder.id] ?? abs(folder.art % 9)
+        let stationery=artIndex[folder.id] != nil && folder.cover < 0 && folder.color==0 && folder.icon==0
         return VStack(alignment:.leading,spacing:0){
             Button{paperOpenFolder(folder)}label:{
                 // Respect manually created/customized folders rather than
                 // overwriting their explicitly chosen cover and icon.
-                if artIndex[folder.id] != nil && folder.cover < 0 && folder.color==0 && folder.icon==0 {
+                if stationery {
                     Image("paper_f"+String(index)).resizable().scaledToFit()
                         .opacity(paperDark ? 0.93:1).frame(maxWidth:163).frame(height:artHeight)
                 }else{
@@ -1780,6 +1988,7 @@ extension NotesFoldersView {
                 }
             }.accessibilityLabel("Folder "+folder.name+", "+String(folderCount)+" notes")
             .accessibilityIdentifier("paper-folder-"+folder.id)
+            .accessibilityValue(stationery ? "Illustrated stationery":folderArtworkAccessibilityValue(folder))
             HStack(spacing:0){
                 Button{paperOpenFolder(folder)}label:{
                     VStack(alignment:.leading,spacing:1){

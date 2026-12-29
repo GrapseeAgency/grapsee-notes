@@ -9,6 +9,11 @@ import UIKit
 final class AdvancedWorkspaceOrientationDelegate:NSObject,UIApplicationDelegate {
     private static let landscapeWindows=NSHashTable<UIWindow>.weakObjects()
 
+    func application(_ application:UIApplication,didFinishLaunchingWithOptions launchOptions:[UIApplication.LaunchOptionsKey:Any]?=nil)->Bool{
+        PaperReminderService.bootstrap()
+        return true
+    }
+
     func application(_ application:UIApplication,supportedInterfaceOrientationsFor window:UIWindow?)->UIInterfaceOrientationMask{
         guard let window=window else{return .portrait}
         return Self.landscapeWindows.contains(window) ? .landscape : .portrait
