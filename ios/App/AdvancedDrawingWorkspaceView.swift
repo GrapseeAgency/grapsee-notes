@@ -18,6 +18,10 @@ struct AdvancedDrawingWorkspace: View {
     let onSave: () -> Void
     let hasChanges:Bool
     let onNativeImport:(String)->Void
+    @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.colorScheme) private var scheme
+    private var paperLayers:Bool{paper && page == .layers}
+    private var paperPalette:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @State private var useCompactWorkspace=false
     @State private var compactScrollLocked=false
     private var activeLayout:AdvancedWorkspaceLayout?{
@@ -50,10 +54,10 @@ struct AdvancedDrawingWorkspace: View {
         }
         }
         .environment(\.advancedLayoutVisibility,visibility)
-        .background(page.modern ? ModernStudioTheme.background.ignoresSafeArea():AdvancedTheme.background.ignoresSafeArea())
-        .foregroundStyle(AdvancedTheme.ink)
-        .tint(AdvancedTheme.olive)
-        .environment(\.colorScheme, .dark)
+        .background((paperLayers ? paperPalette.background:(page.modern ? ModernStudioTheme.background:AdvancedTheme.background)).ignoresSafeArea())
+        .foregroundStyle(paperLayers ? paperPalette.text:AdvancedTheme.ink)
+        .tint(paperLayers ? paperPalette.action:AdvancedTheme.olive)
+        .environment(\.colorScheme, paperLayers ? scheme:.dark)
         .buttonStyle(AdvancedPress())
         .accessibilityIdentifier("advanced-workspace-" + page.rawValue)
     }
@@ -101,6 +105,13 @@ struct AdvancedDrawingWorkspace: View {
                     Spacer(minLength:1)
                     Button{compactScrollLocked.toggle()}label:{Image(systemName:compactScrollLocked ? "lock.fill":"lock.open").frame(width:42,height:42).modifier(AdvancedPlate(selected:compactScrollLocked,radius:7))}
                         .accessibilityLabel(compactScrollLocked ? "Unlock workspace scrolling":"Lock scrolling for drawing").accessibilityIdentifier("advanced-compact-lock-scroll").accessibilityAddTraits(compactScrollLocked ? .isSelected:[])
+                    if paperLayers{
+                        Button(action:onSave){
+                            Text("Save").font(GrapseePaperTypography.font(12,bold:true)).foregroundStyle(paperPalette.onPrimary)
+                                .frame(width:46,height:30).background(paperPalette.primaryFill,in:RoundedRectangle(cornerRadius:10))
+                                .frame(minHeight:44)
+                        }.accessibilityIdentifier("paper-compact-save")
+                    }
                     Button{useCompactWorkspace=false;compactScrollLocked=false}label:{Image(systemName:"iphone.landscape").frame(width:42,height:42)}
                         .accessibilityLabel("Return to rotation guidance").accessibilityIdentifier("advanced-compact-rotation-wait")
                 }.padding(.horizontal,5).modifier(AdvancedPlate(radius:8))

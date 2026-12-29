@@ -712,7 +712,10 @@ private fun Modifier.studioSliderGesture(trackInsetPx:Float,onFraction:(Double)-
     }}
     LaunchedEffect(message){if(message!=null){delay(4300);message=null}}
 
-    Box(modifier.fillMaxSize().background(Brush.verticalGradient(listOf(p.background,p.lower))).statusBarsPadding().navigationBarsPadding().testTag("drawing-studio")) {
+    val paperLayers=LocalGrapseePaper.current&&advancedPage==AdvancedDrawingPage.Layers&&landscapeReady
+    val studioBackground=if(paperLayers)Brush.linearGradient(listOf(GrapseePaperPalette(dark).background,GrapseePaperPalette(dark).background))
+        else Brush.verticalGradient(listOf(p.background,p.lower))
+    Box(modifier.fillMaxSize().background(studioBackground).statusBarsPadding().navigationBarsPadding().testTag("drawing-studio")) {
         if(advancedPage!=null){
             if(landscapeReady)AdvancedDrawingWorkspace(engine,dark,advancedPage,revision,
                 onMutation={refresh();engine.lastError?.let{message=it}},onPageChange=::openAdvanced,onClose={advancedRouteId=null},

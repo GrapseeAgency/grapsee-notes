@@ -12,6 +12,10 @@ struct AdvancedCanvasWorkspace: View {
     let onPageChange: (AdvancedDrawingPage)->Void
     let onClose: ()->Void
     let onSave: ()->Void
+    @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.colorScheme) private var scheme
+    private var paperLayers:Bool{paper && page == .layers}
+    private var paperPalette:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @State private var zoom=1.0
     @State private var pan=false
     @State private var focused=false
@@ -21,16 +25,21 @@ struct AdvancedCanvasWorkspace: View {
 
     var body:some View {
         ZStack{
-            VStack(spacing:metrics.gap){
+            VStack(spacing:paperLayers ? 0:metrics.gap){
+                if paperLayers{
+                    paperLayerHeader
+                    Rectangle().fill(paperPalette.divider).frame(height:0.7)
+                }else{
                 CanvasWorkspaceHeader(engine:$engine,zoom:$zoom,pan:$pan,focused:$focused,page:page,metrics:metrics,
                                       onPageChange:onPageChange,onClose:onClose,onSave:{if page == .transform && !focused{applyRequest+=1}else{onSave()}},onMore:{options=true},onFit:{fitGeneration &+= 1})
+                }
                 if focused {
                     AdvancedCanvasPaper(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics)
                         .padding(.horizontal,metrics.edge).frame(maxWidth:.infinity,maxHeight:.infinity)
                 }else{
                     workspaceBody
                 }
-            }.padding(.bottom,metrics.edge)
+            }.padding(.bottom,paperLayers ? 0:metrics.edge)
             if options {
                 ZStack{
                     Color.black.opacity(0.48).ignoresSafeArea().onTapGesture{options=false}
@@ -403,5 +412,69 @@ private struct CheckerTile:View{
                 }
             }
         }
+    }
+}
+
+// Only 11.06 uses this header. The zoom, pan, focus, undo/redo, save and
+// route transitions remain owned by the existing workspace model.
+extension AdvancedCanvasWorkspace{
+    private func paperHeaderButton(_ name:String,_ label:String,_ id:String,disabled:Bool=false,action:@escaping()->Void)->some View{
+        Button(action:action){
+            GrapseePaperIcon(name:name,size:20,color:disabled ? paperPalette.muted:paperPalette.text)
+                .frame(width:44,height:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(disabled).accessibilityLabel(label).accessibilityIdentifier(id)
+    }
+    private var paperLayerHeader:some View{
+        let p=paperPalette
+        return HStack(spacing:0){
+            paperHeaderButton("ChevronLeft","Back to Drawing Studio","advanced-canvas-back",action:onClose)
+            Image("paper_home_feather_"+(scheme == .dark ? "d":"l")).resizable().scaledToFit()
+                .frame(width:25,height:26).accessibilityHidden(true).padding(.horizontal,6)
+            Text("Layers & compositing").font(GrapseePaperTypography.font(17.5,bold:true))
+                .tracking(GrapseePaperTypography.tracking(17.5,bold:true)).foregroundStyle(p.text)
+                .lineLimit(2).layoutPriority(1)
+            Spacer(minLength:4)
+            ScrollView(.horizontal,showsIndicators:false){
+            HStack(spacing:0){
+            paperHeaderButton("Undo2","Undo drawing","advanced-canvas-undo",disabled:!engine.canUndo){_ = engine.undo()}
+            paperHeaderButton("Redo2","Redo drawing","advanced-canvas-redo",disabled:!engine.canRedo){_ = engine.redo()}
+            Rectangle().fill(p.divider).frame(width:0.8,height:24).padding(.horizontal,6)
+            Menu{
+                ForEach([0.25,0.5,0.75,1.0,1.28,1.5,2,3,4],id:\.self){value in
+                    Button("\(Int(value*100))%"){zoom=value}
+                }
+                Button("Fit canvas"){zoom=1;pan=false;fitGeneration &+= 1}
+                Button(pan ? "Draw on canvas":"Pan canvas"){pan.toggle()}
+            }label:{
+                HStack(spacing:5){
+                    GrapseePaperIcon(name:"ZoomIn",size:16,color:p.secondary)
+                    Text("\(Int((zoom*100).rounded()))%").font(GrapseePaperTypography.font(12,bold:true)).foregroundStyle(p.text)
+                    GrapseePaperIcon(name:"ChevronDown",size:11,color:p.secondary)
+                }.padding(.horizontal,8).frame(height:32).background(p.fill,in:RoundedRectangle(cornerRadius:12))
+                .frame(minHeight:44)
+            }.accessibilityLabel("Zoom \(Int((zoom*100).rounded())) percent").accessibilityIdentifier("advanced-canvas-zoom")
+            if focused{
+                Button{focused=false}label:{
+                    Image(systemName:"arrow.down.right.and.arrow.up.left").font(.system(size:20))
+                        .foregroundStyle(p.text).frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("Return to tools").accessibilityIdentifier("advanced-canvas-focus")
+            }else{
+                paperHeaderButton("Maximize","Focus canvas","advanced-canvas-focus"){focused=true}
+            }
+            paperHeaderButton("Layers","Layers","advanced-canvas-layers"){focused=false}
+            paperHeaderButton("Share","Import and export","advanced-canvas-export"){onPageChange(.importExport)}
+            Button{options=true}label:{
+                GrapseePaperIcon(name:"Ellipsis",size:20,color:p.text)
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }.accessibilityLabel("Workspace tools").accessibilityIdentifier("advanced-canvas-more")
+            }
+            }.frame(minWidth:44,maxWidth:400)
+                .accessibilityIdentifier("advanced-canvas-header-controls")
+            Button(action:onSave){
+                Text("Save").font(GrapseePaperTypography.font(14,bold:true)).foregroundStyle(p.onPrimary)
+                    .frame(width:72,height:36).background(p.primaryFill,in:RoundedRectangle(cornerRadius:12))
+                    .frame(minHeight:44)
+            }.accessibilityIdentifier("advanced-canvas-save")
+        }.padding(.horizontal,12).frame(minHeight:54).background(p.background).buttonStyle(.plain)
     }
 }

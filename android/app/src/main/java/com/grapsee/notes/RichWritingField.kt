@@ -266,7 +266,7 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
     active:(WriterSelection)->Unit={},onEdit:(TextFieldValue,TextFieldValue)->TextFieldValue?,onTypedSelection:(TextFieldValue,TextFieldValue)->Unit={_,_->},
     restore:RestoreWriterSelection?=null,requester:FocusRequester?=null,
     next:(()->Unit)?=null,accessibility:String=hint,allowBreaks:Boolean=true,
-    onMultiline:((TextFieldValue,TextFieldValue)->Boolean)?=null,revealCaret:Boolean=false,onLayoutMeasured:((TextLayoutResult)->Unit)?=null,styleOrigin:Int=origin,
+    onMultiline:((TextFieldValue,TextFieldValue)->Boolean)?=null,revealCaret:Boolean=false,onLayoutMeasured:((TextLayoutResult)->Unit)?=null,styleOrigin:Int=origin,hintItalic:Boolean=true,
 ) {
     var stored by remember(id){mutableStateOf(TextFieldValue(text))}
     var measuredWidth by remember(id){mutableIntStateOf(0)}
@@ -396,7 +396,7 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
     cursorBrush=SolidColor(if(value.composition!=null)accent else Color.Unspecified),visualTransformation=visual,onTextLayout={result=it;onLayoutMeasured?.invoke(it)},
     decorationBox={inner->
         Box(contentAlignment=Alignment.TopStart){
-            if(value.text.isEmpty())Text(hint,style=style.copy(color=ink,fontStyle=if(id=="editor-title")style.fontStyle else FontStyle.Italic))
+            if(value.text.isEmpty())Text(hint,style=style.copy(color=ink,fontStyle=if(id=="editor-title"||!hintItalic)style.fontStyle else FontStyle.Italic))
             Box(Modifier.fillMaxWidth().bringIntoViewRequester(reveal)){
               Box(Modifier.fillMaxWidth().drawBehind {
                 val layout=result

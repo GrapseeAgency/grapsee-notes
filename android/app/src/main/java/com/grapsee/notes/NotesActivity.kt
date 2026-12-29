@@ -3,10 +3,12 @@ package com.grapsee.notes
 import android.app.Application
 import android.os.Bundle
 import android.content.Intent
+import android.content.SharedPreferences
 import android.Manifest
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -167,8 +169,21 @@ class NotesActivity : ComponentActivity() {
             model.finishCustomCoverPicker(uri)
         }
         setContent {
-            val palette = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xffa1cfbb))
+            val dark = model.appearanceMode.resolveDark(isSystemInDarkTheme())
+            val paper = model.appearanceStyle == GrapseeAppearanceStyle.Paper
+            val palette = if (dark) darkColorScheme(primary = Color(0xffa1cfbb))
                           else lightColorScheme(primary = Color(0xff285f4d))
+            SideEffect {
+                // The OS still paints its own bars; match content appearance,
+                // including an explicit Light or Dark preference.
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+            // Do not key/recreate the route, draft, or drawing session on mode
+            // changes. Preserve the legacy colour scheme for the other screens.
+            CompositionLocalProvider(LocalGrapseePaper provides paper, LocalNotesDark provides dark) {
             MaterialTheme(colorScheme = palette) { NotesScreen(model,
                 onPickAttachment=pick@{ id->
                     if(model.pendingAttachment!=null||model.busy||!model.readable||model.notes.none{it.id==id})return@pick
@@ -225,6 +240,7 @@ class NotesActivity : ComponentActivity() {
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                     } catch(_:Exception) { Toast.makeText(this,"No app can open this attachment.",Toast.LENGTH_SHORT).show() }
                 }) }
+            }
         }
     }
 }
@@ -270,6 +286,26 @@ internal data class NotesDrawingSession(
     val baseline:DrawingDocument=engine.document
 )
 class NotesModel(app: Application, private val savedState:SavedStateHandle) : AndroidViewModel(app) {
+    private val appearancePreferences = app.getSharedPreferences("grapsee.appearance", android.content.Context.MODE_PRIVATE)
+    internal var appearanceStyle by mutableStateOf(readAppearanceStyle()); private set
+    internal var appearanceMode by mutableStateOf(readAppearanceMode()); private set
+    private fun readAppearanceStyle() = GrapseeAppearanceStyle.fromStored(appearancePreferences.all["style"] as? String)
+    private fun readAppearanceMode() = GrapseeAppearanceMode.fromStored(appearancePreferences.all["mode"] as? String)
+    private val appearanceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == "style") appearanceStyle = readAppearanceStyle()
+        if (key == null || key == "mode") appearanceMode = readAppearanceMode()
+    }
+    init { appearancePreferences.registerOnSharedPreferenceChangeListener(appearanceListener) }
+    // The future Appearance settings use these independent preferences.
+    // They do not mutate authored note themes or the offline notebook.
+    internal fun setAppearanceStyle(style: GrapseeAppearanceStyle) {
+        appearanceStyle = style
+        appearancePreferences.edit().putString("style", style.storedValue).apply()
+    }
+    internal fun setAppearanceMode(mode: GrapseeAppearanceMode) {
+        appearanceMode = mode
+        appearancePreferences.edit().putString("mode", mode.storedValue).apply()
+    }
     private val book = Notebook(app.filesDir.toPath().resolve("notes-v1.json"))
     private val draftStore=DraftFileStore(app.filesDir.toPath().resolve("saved-editor-draft.json"))
     internal var noteCatalog by mutableStateOf<NotePersonalizationCatalog?>(null);private set
@@ -323,6 +359,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(readable)releaseIfUnused(uri)else deferredUnusedMediaUris.add(uri)
     }
     override fun onCleared(){
+        appearancePreferences.unregisterOnSharedPreferenceChangeListener(appearanceListener)
         liveAttachmentReferences.forget(liveAttachmentOwner)
         super.onCleared()
     }
@@ -1659,21 +1696,22 @@ private fun Notice(text: String) {
 }
 
 @Composable
-internal fun NotesOverlayTitle(title:String,glyph:ExpandedGlyph,ink:Color,accent:Color,surface:Color){
+internal fun NotesOverlayTitle(title:String,glyph:ExpandedGlyph,ink:Color,accent:Color,surface:Color,paper:Boolean=false){
     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
         Box(Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(surface)
             .border(1.dp,accent.copy(alpha=.55f),RoundedCornerShape(13.dp)),contentAlignment=Alignment.Center){
             ExpandedIcon(glyph,accent,Modifier.size(24.dp))
         }
-        Text(title,Modifier.weight(1f),fontFamily=FontFamily.Serif,fontWeight=FontWeight.SemiBold,fontSize=21.sp,color=ink)
+        if(paper) Text(title,Modifier.weight(1f),style=GrapseePaperTypography.style(21f,true),color=ink)
+        else Text(title,Modifier.weight(1f),fontFamily=FontFamily.Serif,fontWeight=FontWeight.SemiBold,fontSize=21.sp,color=ink)
     }
 }
 
 @Composable
 internal fun NotesOverlayAction(label:String,glyph:ExpandedGlyph,ink:Color,accent:Color,surface:Color,
-    modifier:Modifier=Modifier,primary:Boolean=true,enabled:Boolean=true,destructive:Boolean=false,action:()->Unit){
+    modifier:Modifier=Modifier,primary:Boolean=true,enabled:Boolean=true,destructive:Boolean=false,primaryFill:Color=accent,action:()->Unit){
     val warning=MaterialTheme.colorScheme.error
-    val face=if(primary&&enabled&&!destructive)accent else surface
+    val face=if(primary&&enabled&&!destructive)primaryFill else surface
     val fg=if(destructive)warning else if(primary&&enabled)MaterialTheme.colorScheme.onPrimary else ink
     Box(modifier.heightIn(min=48.dp).widthIn(min=if(primary)96.dp else 64.dp)
         .clickable(enabled=enabled,role=Role.Button,onClick=action),contentAlignment=Alignment.Center){
@@ -1700,13 +1738,20 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
         }
     }
     val d = m.draft
-    val dark=isSystemInDarkTheme()
-    val editorBackground=if(dark)Color(0xff101d2b)else Color(0xfff8eee3)
-    val editorSurface=if(dark)Color(0xff1b2936)else Color(0xfffff9f1)
-    val editorInk=if(dark)Color(0xfff2e5ce)else Color(0xff413727)
-    val editorAccent=if(dark)Color(0xffd7ad62)else Color(0xff777943)
-    val editorOnAccent=if(dark)Color(0xff172131)else Color.White
-    val editorScheme=if(dark)darkColorScheme(primary=editorAccent,onPrimary=editorOnAccent,background=editorBackground,surface=editorSurface,onSurface=editorInk,onSurfaceVariant=editorInk,outline=Color(0xff706044))else lightColorScheme(primary=editorAccent,onPrimary=editorOnAccent,background=editorBackground,surface=editorSurface,onSurface=editorInk,onSurfaceVariant=editorInk,outline=Color(0xffbcaa87))
+    val dark=notesDarkTheme()
+    val paperRoute = LocalGrapseePaper.current && if(d!=null) d.original==null&&!d.checklist
+        else m.activeFolder==null && (m.expandedDestination==null||m.expandedDestination==ExpandedDestination.FolderLibrary)
+    val paperPalette = if(paperRoute) GrapseePaperPalette(dark) else null
+    // App-owned confirmations and save feedback inherit the active design
+    // within the approved slice. Other routes retain the previous appearance.
+    val editorBackground=paperPalette?.background?:if(dark)Color(0xff101d2b)else Color(0xfff8eee3)
+    val editorSurface=paperPalette?.surface?:if(dark)Color(0xff1b2936)else Color(0xfffff9f1)
+    val editorInk=paperPalette?.text?:if(dark)Color(0xfff2e5ce)else Color(0xff413727)
+    val editorAccent=paperPalette?.action?:if(dark)Color(0xffd7ad62)else Color(0xff777943)
+    val editorOnAccent=paperPalette?.onPrimary?:if(dark)Color(0xff172131)else Color.White
+    val editorFill=paperPalette?.primaryFill?:editorAccent
+    val editorOutline=paperPalette?.divider?:if(dark)Color(0xff706044)else Color(0xffbcaa87)
+    val editorScheme=if(dark)darkColorScheme(primary=editorFill,onPrimary=editorOnAccent,background=editorBackground,surface=editorSurface,onSurface=editorInk,onSurfaceVariant=editorInk,outline=editorOutline)else lightColorScheme(primary=editorFill,onPrimary=editorOnAccent,background=editorBackground,surface=editorSurface,onSurface=editorInk,onSurfaceVariant=editorInk,outline=editorOutline)
     val homeScroll = rememberScrollState()
     val resultScroll = rememberLazyListState()
     var homeRecentCompact by rememberSaveable(key="homeRecentCompactV2"){mutableStateOf(false)}
@@ -1775,9 +1820,9 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
     if(d==null&&m.showRecoveryPrompt&&m.recoverableDraft&&m.readable&&!m.busy){
         MaterialTheme(colorScheme=editorScheme){
             AlertDialog(onDismissRequest=m::dismissRecoveryPrompt,shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
-                title={NotesOverlayTitle(if(m.canResumeSavedDraft)"Saved Draft" else "Saved draft needs attention",ExpandedGlyph.Note,editorInk,editorAccent,editorSurface)},
+                title={NotesOverlayTitle(if(m.canResumeSavedDraft)"Saved Draft" else "Saved draft needs attention",ExpandedGlyph.Note,editorInk,editorAccent,editorSurface,paper=paperRoute)},
                 text={Text(if(m.canResumeSavedDraft)"Resume your saved editor work, or discard that draft. Published notes are not changed." else "The saved draft could not be read. Your notebook remains available.")},
-                confirmButton={if(m.canResumeSavedDraft)NotesOverlayAction("Resume Draft",ExpandedGlyph.Pencil,editorInk,editorAccent,editorSurface,Modifier.testTag("editor-resume-draft"),action=m::resumeSavedDraft)},
+                confirmButton={if(m.canResumeSavedDraft)NotesOverlayAction("Resume Draft",ExpandedGlyph.Pencil,editorInk,editorAccent,editorSurface,Modifier.testTag("editor-resume-draft"),primaryFill=editorFill,action=m::resumeSavedDraft)},
                 dismissButton={Column(horizontalAlignment=Alignment.End){
                     NotesOverlayAction("Later",ExpandedGlyph.Clock,editorInk,editorAccent,editorSurface,Modifier.testTag("editor-recovery-later"),primary=false,action=m::dismissRecoveryPrompt)
                     NotesOverlayAction("Discard Draft",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,Modifier.testTag("editor-discard-draft"),primary=false,destructive=true,action=m::discardSavedDraft)
@@ -1788,9 +1833,9 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
         val failure=m.error.orEmpty()
         MaterialTheme(colorScheme=editorScheme) {
             AlertDialog(onDismissRequest={if(m.readable)m.dismissMutationError()},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
-                title={NotesOverlayTitle(if(m.saveFeedback!=null)"Recovery needs attention" else if(m.readable)"Change not saved" else "Notebook needs attention",ExpandedGlyph.Help,editorInk,editorAccent,editorSurface)},
+                title={NotesOverlayTitle(if(m.saveFeedback!=null)"Recovery needs attention" else if(m.readable)"Change not saved" else "Notebook needs attention",ExpandedGlyph.Help,editorInk,editorAccent,editorSurface,paper=paperRoute)},
                 text={Text(failure)},
-                confirmButton={NotesOverlayAction(if(m.readable)"OK" else "Reload notebook",if(m.readable)ExpandedGlyph.Tick else ExpandedGlyph.Arrow,editorInk,editorAccent,editorSurface){if(m.readable)m.dismissMutationError() else m.reload()}},
+                confirmButton={NotesOverlayAction(if(m.readable)"OK" else "Reload notebook",if(m.readable)ExpandedGlyph.Tick else ExpandedGlyph.Arrow,editorInk,editorAccent,editorSurface,primaryFill=editorFill){if(m.readable)m.dismissMutationError() else m.reload()}},
                 dismissButton={if(!m.readable)NotesOverlayAction("Return to Notes",ExpandedGlyph.Home,editorInk,editorAccent,editorSurface,primary=false){m.root("notes")}})
         }
     }
@@ -1798,7 +1843,7 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
         val note=m.notes.firstOrNull{it.id==id}
         if(note!=null) MaterialTheme(colorScheme=editorScheme) {
             AlertDialog(onDismissRequest={if(!directDeletePending)directDeleteId=null},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
-                title={NotesOverlayTitle("Delete this note?",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface)},text={Column{
+                title={NotesOverlayTitle("Delete this note?",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,paper=paperRoute)},text={Column{
                     Text("Remove “"+note.displayTitle+"” from your notebook?")
                     m.error?.let{Text(it,color=MaterialTheme.colorScheme.error)}
                 }},
@@ -1810,7 +1855,7 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
         MaterialTheme(colorScheme=editorScheme){
         val deleting = confirmation == "delete"
         AlertDialog(onDismissRequest = { confirmation = "" },containerColor=editorSurface,shape=RoundedCornerShape(22.dp),
-            title = { NotesOverlayTitle(if(deleting)"Delete this note?" else "Discard changes?",if(deleting)ExpandedGlyph.Trash else ExpandedGlyph.Arrow,editorInk,editorAccent,editorSurface) },
+            title = { NotesOverlayTitle(if(deleting)"Delete this note?" else "Discard changes?",if(deleting)ExpandedGlyph.Trash else ExpandedGlyph.Arrow,editorInk,editorAccent,editorSurface,paper=paperRoute) },
             text = { Text(if (deleting) "This removes this note from your notebook." else "Your edits haven't been saved.") },
             confirmButton = { NotesOverlayAction(if(deleting)"Delete" else "Discard",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,enabled=!m.busy,destructive=true){
                 confirmation = ""

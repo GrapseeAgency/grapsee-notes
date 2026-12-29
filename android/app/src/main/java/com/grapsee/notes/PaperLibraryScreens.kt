@@ -1,0 +1,389 @@
+package com.grapsee.notes
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import java.time.*
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+@Composable internal fun PaperText(text:String,p:GrapseePaperPalette,size:Float,bold:Boolean=false,
+    modifier:Modifier=Modifier,color:Color=p.text,maxLines:Int=Int.MAX_VALUE){
+    Text(text,modifier=modifier,style=GrapseePaperTypography.style(size,bold),color=color,
+        maxLines=maxLines,overflow=TextOverflow.Ellipsis)
+}
+
+@Composable internal fun PaperIconButton(icon:String,label:String,p:GrapseePaperPalette,
+    modifier:Modifier=Modifier,size:Dp=22.dp,tint:Color=p.text,enabled:Boolean=true,hit:Dp=48.dp,action:()->Unit){
+    Box(modifier.size(hit).clickable(enabled=enabled,role=Role.Button,onClick=action),contentAlignment=Alignment.Center){
+        GrapseePaperIcon(icon,label,Modifier.size(size),tint=if(enabled)tint else p.muted)
+    }
+}
+
+private val paperHomeAssets=mapOf(
+    "archive" to (R.drawable.paper_home_archive_l to R.drawable.paper_home_archive_d),
+    "bell_with_unread" to (R.drawable.paper_home_bell_with_unread_l to R.drawable.paper_home_bell_with_unread_d),
+    "checklist" to (R.drawable.paper_home_checklist_l to R.drawable.paper_home_checklist_d),
+    "collections" to (R.drawable.paper_home_collections_l to R.drawable.paper_home_collections_d),
+    "create" to (R.drawable.paper_home_create_l to R.drawable.paper_home_create_d),
+    "draw" to (R.drawable.paper_home_draw_l to R.drawable.paper_home_draw_d),
+    "feather" to (R.drawable.paper_home_feather_l to R.drawable.paper_home_feather_d),
+    "folder_tab" to (R.drawable.paper_home_folder_tab_l to R.drawable.paper_home_folder_tab_d),
+    "folders" to (R.drawable.paper_home_folders_l to R.drawable.paper_home_folders_d),
+    "greeting_stroke" to (R.drawable.paper_home_greeting_stroke_l to R.drawable.paper_home_greeting_stroke_d),
+    "more_tab" to (R.drawable.paper_home_more_tab_l to R.drawable.paper_home_more_tab_d),
+    "new_note" to (R.drawable.paper_home_new_note_l to R.drawable.paper_home_new_note_d),
+    "notes_current" to (R.drawable.paper_home_notes_current_l to R.drawable.paper_home_notes_current_d),
+    "pin" to (R.drawable.paper_home_pin_l to R.drawable.paper_home_pin_d),
+    "scan" to (R.drawable.paper_home_scan_l to R.drawable.paper_home_scan_d),
+    "search" to (R.drawable.paper_home_search_l to R.drawable.paper_home_search_d),
+    "sleeping_kitten" to (R.drawable.paper_home_sleeping_kitten_l to R.drawable.paper_home_sleeping_kitten_d),
+    "tag_tab" to (R.drawable.paper_home_tag_tab_l to R.drawable.paper_home_tag_tab_d),
+    "tags" to (R.drawable.paper_home_tags_l to R.drawable.paper_home_tags_d),
+    "view_filter" to (R.drawable.paper_home_view_filter_l to R.drawable.paper_home_view_filter_d),
+)
+@Composable internal fun PaperHomeArt(name:String,dark:Boolean,modifier:Modifier=Modifier){
+    paperHomeAssets[name]?.let{(light,night)->
+        Image(painterResource(if(dark)night else light),null,modifier,contentScale=ContentScale.Fit)
+    }
+}
+@Composable private fun PaperNotice(p:GrapseePaperPalette,feature:String,dismiss:()->Unit){
+    AlertDialog(onDismissRequest=dismiss,containerColor=p.surface,title={PaperText(feature,p,18f,true)},
+        text={PaperText("Notes notifications and reminders are not available in this version. Nothing has been scheduled.",p,14f)},
+        confirmButton={TextButton(onClick=dismiss){PaperText("OK",p,15f,true,color=p.action)}})
+}
+@Composable private fun PaperHeader(p:GrapseePaperPalette,dark:Boolean,title:String,search:()->Unit,notice:()->Unit){
+    Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+        Box(Modifier.width(29.dp).height(35.dp)){
+            PaperHomeArt("feather",dark,Modifier.requiredSize(37.dp,35.dp).offset(x=(-6).dp))
+        }
+        Spacer(Modifier.width(4.dp))
+        PaperText(title,p,16.7f,true,Modifier.weight(1f),maxLines=2)
+        Box(Modifier.size(48.dp).testTag("paper-search").semantics{contentDescription="Search"}.clickable(role=Role.Button,onClick=search),
+            contentAlignment=Alignment.Center){PaperHomeArt("search",dark,Modifier.size(28.dp,28.dp))}
+        PaperIconButton("Bell","Notifications",p,action=notice)
+    }
+}
+
+@Composable private fun PaperTabs(m:NotesModel,p:GrapseePaperPalette,selectedTab:String,onCreate:()->Unit,onScan:(()->Unit)?=null,onDraw:()->Unit){
+    var createMenu by rememberSaveable{mutableStateOf(false)}
+    HorizontalDivider(thickness=.7.dp,color=p.divider)
+    Row(Modifier.fillMaxWidth().heightIn(min=56.dp).padding(horizontal=8.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
+        listOf("notes" to "FileText","folders" to "Folder","create" to "Plus","tags" to "Tag","more" to "LayoutGrid").forEach{(id,icon)->
+            val chosen=id==selectedTab
+            Box(Modifier.weight(1f).heightIn(min=52.dp).testTag(if(id=="create")"nav-create" else "tab-"+id).semantics{selected=chosen;contentDescription=id.replaceFirstChar{it.uppercase()}}
+                .clickable(role=Role.Tab,enabled=id!="create"||m.readable&&!m.busy){if(id=="create")createMenu=true else m.root(id)},
+                contentAlignment=Alignment.Center){
+                if(id=="create") {
+                    if(selectedTab=="notes")PaperHomeArt("create",p.dark,Modifier.size(45.dp,47.dp))
+                    else Box(Modifier.size(40.dp).clip(CircleShape).background(p.primaryFill),contentAlignment=Alignment.Center){
+                        GrapseePaperIcon(icon,null,Modifier.size(26.dp),tint=p.onPrimary)
+                    }
+                    // The dedicated 24a page is not part of this visual phase.
+                    // A live native menu exposes the existing creation routes
+                    // instead of silently treating the central plus as New Note.
+                    DropdownMenu(createMenu,{createMenu=false}){
+                        DropdownMenuItem(text={Text("New note")},leadingIcon={GrapseePaperIcon("FilePlus",null,tint=p.action)},onClick={createMenu=false;onCreate()})
+                        DropdownMenuItem(text={Text("Checklist")},leadingIcon={GrapseePaperIcon("ListChecks",null,tint=p.action)},onClick={createMenu=false;m.openChecklist()})
+                        if(onScan!=null)DropdownMenuItem(text={Text("Scan")},leadingIcon={GrapseePaperIcon("ScanLine",null,tint=p.action)},onClick={createMenu=false;onScan()})
+                        DropdownMenuItem(text={Text("Draw")},leadingIcon={GrapseePaperIcon("Brush",null,tint=p.action)},onClick={createMenu=false;onDraw()})
+                        DropdownMenuItem(text={Text("New folder")},leadingIcon={GrapseePaperIcon("FolderPlus",null,tint=p.action)},onClick={createMenu=false;m.showExpanded(ExpandedDestination.CreateFolder)})
+                    }
+                }else Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)){
+                    if(selectedTab=="notes")PaperHomeArt(when(id){"notes"->"notes_current";"folders"->"folder_tab";"tags"->"tag_tab";else->"more_tab"},
+                        p.dark,Modifier.width(35.dp).height(24.dp))
+                    else GrapseePaperIcon(icon,null,Modifier.size(22.dp),tint=if(chosen)p.action else p.text,navigation=true,
+                        fill=if(chosen)p.tint else Color.Unspecified)
+                    PaperText(id.replaceFirstChar{it.uppercase()},p,11.5f,chosen,color=if(chosen)p.action else p.secondary,maxLines=1)
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun PaperHero(p:GrapseePaperPalette,dark:Boolean,subtitle:String,title:String,folder:Boolean=false){
+    Row(Modifier.fillMaxWidth().heightIn(min=if(folder)102.dp else 88.dp),verticalAlignment=Alignment.CenterVertically){
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)){
+            PaperText(subtitle,p,12.8f,color=p.secondary,maxLines=2)
+            PaperText(title,p,29f,true,maxLines=3)
+            PaperHomeArt("greeting_stroke",dark,Modifier.align(Alignment.End).width(if(folder)75.dp else 93.dp).height(9.dp))
+        }
+        Spacer(Modifier.width(6.dp))
+        if(folder)Image(painterResource(R.drawable.paper_k0),null,
+            Modifier.width(107.dp).height(88.dp),alpha=if(dark).93f else 1f,contentScale=ContentScale.Fit)
+        else PaperHomeArt("sleeping_kitten",dark,Modifier.width(133.dp).height(87.dp))
+    }
+}
+
+@Composable private fun PaperTool(p:GrapseePaperPalette,dark:Boolean,label:String,asset:String,tag:String,modifier:Modifier,enabled:Boolean,action:()->Unit){
+    Column(modifier.heightIn(min=72.dp).testTag(tag).clickable(enabled=enabled,role=Role.Button,onClick=action),
+        horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+        // Use each original crop window's distinct proportions.
+        val artWidth=when(asset){"new_note"->68.dp;"checklist"->57.dp;"scan"->49.dp;else->73.dp}
+        PaperHomeArt(asset,dark,Modifier.widthIn(max=artWidth).fillMaxWidth().height(50.dp))
+        Spacer(Modifier.height(3.dp));PaperText(label,p,11.6f,true,maxLines=2)
+    }
+}
+private fun paperDate(timestamp:Long,now:LocalDate):String{
+    val date=Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())
+    val time=date.format(DateTimeFormatter.ofPattern("h:mm a",Locale.getDefault()))
+    val day=when(date.toLocalDate()){now->"Today";now.minusDays(1)->"Yesterday";else->date.format(DateTimeFormatter.ofPattern("MMM d",Locale.getDefault()))}
+    return "$day, $time"
+}
+@Composable private fun PaperNoteMenu(m:NotesModel,n:Note,p:GrapseePaperPalette,onDelete:(Note)->Unit){
+    var more by rememberSaveable(n.id){mutableStateOf(false)}
+    Box{
+        PaperIconButton("Ellipsis","Options for "+n.displayTitle,p,Modifier.testTag("paper-note-options-"+n.id),size=20.dp,enabled=m.readable&&!m.busy){more=true}
+        DropdownMenu(more,{more=false}){
+            DropdownMenuItem(text={Text("Edit")},onClick={more=false;m.open(n)})
+            DropdownMenuItem(text={Text(if(n.pinned)"Unpin"else"Pin")},onClick={more=false;m.setNoteMetadata(n.id,pinned=!n.pinned)})
+            DropdownMenuItem(text={Text(if(n.favorite)"Remove from favourites"else"Add to favourites")},onClick={more=false;m.setNoteMetadata(n.id,favorite=!n.favorite)})
+            DropdownMenuItem(text={Text("Archive")},onClick={more=false;m.setNoteMetadata(n.id,archived=true)})
+            DropdownMenuItem(text={Text("Delete",color=p.destructive)},onClick={more=false;onDelete(n)})
+        }
+    }
+}
+
+@Composable private fun PaperNoteArt(n:Note,dark:Boolean,p:GrapseePaperPalette,modifier:Modifier,book:Boolean){
+    // The illustration selection is stable for actual notes. Explicit saved covers
+    // have priority; automatic Paper covers reuse the same deterministic index.
+    val art=noteArtworkIndex(n)
+    val shape=RoundedCornerShape(if(book)11.dp else 10.dp)
+    val custom=n.customCover
+    if(custom!=null)CustomNoteCoverImage(custom,dark,modifier.clip(shape),"Chosen cover")
+    else if(n.artIndex!=null)NoteCoverImage(art,dark,modifier.clip(shape))
+    else {
+        // Same artwork identity in the pinned and recent presentations.
+        // For mountains/gingham the supplied crop omits the book spine only.
+        val index=Math.floorMod(n.id.hashCode(),4)
+        val resource=when(index){
+            0->R.drawable.paper_p2
+            1->R.drawable.paper_p3
+            2->if(book){if(dark)R.drawable.paper_book0d else R.drawable.paper_book0l}
+                else if(dark)R.drawable.paper_crop0d else R.drawable.paper_crop0l
+            else->if(book){if(dark)R.drawable.paper_book1d else R.drawable.paper_book1l}
+                else if(dark)R.drawable.paper_crop1d else R.drawable.paper_crop1l
+        }
+        Image(painterResource(resource),null,modifier.clip(shape),contentScale=ContentScale.Crop,
+            alpha=if(index<2&&dark).87f else 1f)
+    }
+}
+@Composable private fun PaperBookCard(m:NotesModel,n:Note,p:GrapseePaperPalette,dark:Boolean,now:LocalDate,modifier:Modifier,
+    onOpen:(Note?)->Unit,onDelete:(Note)->Unit){
+    Column(modifier){
+        Box(Modifier.fillMaxWidth().testTag("home-note-"+n.id).semantics{contentDescription=n.displayTitle}.clickable(role=Role.Button){onOpen(n)}){
+            Column{
+                PaperNoteArt(n,dark,p,Modifier.fillMaxWidth().aspectRatio(160f/177f).shadow(3.dp,RoundedCornerShape(11.dp)),true)
+                Box(Modifier.padding(start=11.dp).size(9.dp,12.dp).clip(RoundedCornerShape(bottomStart=2.dp,bottomEnd=2.dp))
+                    .background(if(noteArtworkIndex(n)%2==0)p.action.copy(alpha=.45f)else p.amber))
+            }
+        }
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
+            Column(Modifier.weight(1f).clickable{onOpen(n)}) {
+                PaperText(n.displayTitle,p,14.4f,true,maxLines=2)
+                PaperText(paperDate(n.updated,now),p,11.7f,color=p.secondary,maxLines=2)
+            }
+            PaperNoteMenu(m,n,p,onDelete)
+        }
+    }
+}
+@Composable private fun PaperRecentRow(m:NotesModel,n:Note,p:GrapseePaperPalette,dark:Boolean,now:LocalDate,onOpen:(Note?)->Unit,onDelete:(Note)->Unit){
+    Row(Modifier.fillMaxWidth().heightIn(min=62.dp),verticalAlignment=Alignment.CenterVertically){
+        Row(Modifier.weight(1f).testTag("home-note-"+n.id).semantics{contentDescription=n.displayTitle}.clickable{onOpen(n)},verticalAlignment=Alignment.CenterVertically){
+            PaperNoteArt(n,dark,p,Modifier.size(55.dp,44.dp),false)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)){
+                PaperText(n.displayTitle,p,14.8f,true,maxLines=2)
+                PaperText(paperDate(n.updated,now),p,12.3f,color=p.secondary,maxLines=2)
+            }
+        }
+        PaperNoteMenu(m,n,p,onDelete)
+    }
+}
+
+@Composable internal fun PaperNotesHome(m:NotesModel,scroll:ScrollState,onOpen:(Note?)->Unit,onDelete:(Note)->Unit,onScan:()->Unit,onDraw:()->Unit){
+    val dark=notesDarkTheme();val p=GrapseePaperPalette(dark)
+    val today=LocalDate.now()
+    val context=LocalContext.current
+    val name=remember{context.getSharedPreferences("paper-profile",0).getString("display-name",null)?.trim().orEmpty()}
+    var notice by rememberSaveable{mutableStateOf(false)}
+    var filter by rememberSaveable{mutableStateOf(false)}
+    var sortTitle by rememberSaveable{mutableStateOf(false)}
+    val canEdit=m.readable&&!m.busy
+    val pinned=m.notes.filter{it.pinned&&!it.archived}.sortedByDescending{it.updated}
+    val recent=recentHomeNotes(m.notes.filterNot{it.pinned}).let{if(sortTitle)it.sortedBy{n->n.displayTitle.lowercase()}else it}
+    Box(Modifier.fillMaxSize().background(p.background),contentAlignment=Alignment.TopCenter){
+        Column(Modifier.widthIn(max=570.dp).fillMaxSize().statusBarsPadding().navigationBarsPadding()){
+            Column(Modifier.weight(1f).verticalScroll(scroll).testTag("home-scroll").padding(horizontal=22.dp)){
+                Spacer(Modifier.height(13.dp))
+                PaperHeader(p,dark,"Grapsee Notes",{m.showExpanded(ExpandedDestination.Search)},{notice=true})
+                Spacer(Modifier.height(6.dp))
+                PaperHero(p,dark,today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM",Locale.getDefault())),if(name.isBlank())"Hello"else"Hello, "+name)
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth()){
+                    PaperTool(p,dark,"New Note","new_note","home-new-note",Modifier.weight(1f),canEdit){onOpen(null)}
+                    PaperTool(p,dark,"Checklist","checklist","home-checklist",Modifier.weight(1f),canEdit){m.openChecklist()}
+                    PaperTool(p,dark,"Scan","scan","home-scan",Modifier.weight(1f),canEdit,onScan)
+                    PaperTool(p,dark,"Draw","draw","home-draw",Modifier.weight(1f),canEdit,onDraw)
+                }
+                Spacer(Modifier.height(7.dp));HorizontalDivider(thickness=.7.dp,color=p.divider)
+                Row(Modifier.fillMaxWidth().heightIn(min=54.dp),verticalAlignment=Alignment.CenterVertically){
+                    PaperHomeArt("pin",dark,Modifier.size(26.dp,29.dp));Spacer(Modifier.width(1.dp))
+                    PaperText("Pinned",p,18f,true,Modifier.weight(1f))
+                    Row(Modifier.heightIn(min=48.dp).clickable{m.showExpanded(ExpandedDestination.Favorites)},verticalAlignment=Alignment.CenterVertically){
+                        PaperText("View all",p,12.3f,true,color=p.action);GrapseePaperIcon("ChevronRight",null,Modifier.size(17.dp),tint=p.action)
+                    }
+                }
+                if(!m.readable)TextButton(onClick=m::reload,enabled=!m.busy){PaperText(m.error?:"Opening notebook…",p,14f)}
+                else if(pinned.isEmpty())PaperText("Pin a note to keep it here.",p,13f,color=p.secondary,modifier=Modifier.padding(vertical=10.dp))
+                else Row(Modifier.fillMaxWidth().padding(horizontal=4.dp),horizontalArrangement=Arrangement.spacedBy(20.dp)){
+                    pinned.take(2).forEach{PaperBookCard(m,it,p,dark,today,Modifier.weight(1f),onOpen,onDelete)}
+                    if(pinned.size==1)Spacer(Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.fillMaxWidth().heightIn(min=42.dp),verticalAlignment=Alignment.CenterVertically){
+                    PaperText("Recent Notes",p,18f,true,Modifier.weight(1f))
+                    Box{
+                        Box(Modifier.size(48.dp).semantics{contentDescription="Sort recent notes"}.clickable(role=Role.Button){filter=true},
+                            contentAlignment=Alignment.Center){PaperHomeArt("view_filter",dark,Modifier.size(24.dp,20.dp))}
+                        DropdownMenu(filter,{filter=false}){
+                            DropdownMenuItem(text={Text("Recently updated")},onClick={sortTitle=false;filter=false})
+                            DropdownMenuItem(text={Text("Title")},onClick={sortTitle=true;filter=false})
+                        }
+                    }
+                }
+                if(m.readable&&recent.isEmpty())TextButton(onClick={onOpen(null)},enabled=canEdit){PaperText("Create your first note",p,14f,color=p.action)}
+                else if(recent.isNotEmpty()){
+                    // Two reference rows fit on-screen, but every one of the
+                    // existing eight recent slots is reachable by scrolling.
+                    Column(Modifier.heightIn(max=124.dp).verticalScroll(rememberScrollState()).testTag("home-recent-list")){
+                        recent.forEachIndexed{i,n->
+                            PaperRecentRow(m,n,p,dark,today,onOpen,onDelete)
+                            if(i<recent.lastIndex)HorizontalDivider(Modifier.padding(start=69.dp),thickness=.5.dp,color=p.divider)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp));HorizontalDivider(thickness=.7.dp,color=p.divider)
+                Row(Modifier.fillMaxWidth().heightIn(min=64.dp),verticalAlignment=Alignment.CenterVertically){
+                    listOf("Folders" to "folders","Tags" to "tags","Collections" to "collections","Archive" to "archive").forEach{(title,id)->
+                        Column(Modifier.weight(1f).heightIn(min=55.dp).testTag(if(id=="folders")"quick-folder-access"else"paper-quick-"+id)
+                            .clickable(role=Role.Button){when(id){"folders"->m.showFolders();"archive"->m.showExpanded(ExpandedDestination.Collection("archived"));else->m.showExpanded(ExpandedDestination.Tags)}},
+                            horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+                            PaperHomeArt(id,dark,Modifier.size(29.dp));Spacer(Modifier.height(3.dp));PaperText(title,p,11.4f,maxLines=2)
+                        }
+                    }
+                }
+            }
+            PaperTabs(m,p,"notes",{onOpen(null)},onScan,onDraw)
+        }
+    }
+    if(notice)PaperNotice(p,"Notifications"){notice=false}
+}
+
+@Composable internal fun PaperFolderLibrary(m:NotesModel){
+    val dark=notesDarkTheme();val p=GrapseePaperPalette(dark)
+    var search by rememberSaveable{mutableStateOf(false)}
+    var query by rememberSaveable{mutableStateOf("")}
+    var sortOpen by rememberSaveable{mutableStateOf(false)}
+    var alpha by rememberSaveable{mutableStateOf(false)}
+    var notice by rememberSaveable{mutableStateOf(false)}
+    val scroll=rememberScrollState()
+    val folders=m.folders.filter{it.name.contains(query.trim(),true)}.let{if(alpha)it.sortedBy{f->f.name.lowercase()}else it}
+    val canEdit=m.readable&&!m.busy
+    BackHandler { if(search){search=false;query=""}else m.backFromFolders() }
+    val folderIds=remember(m.folders){m.folders.map{it.id}.toSet()}
+    val counts=remember(m.notes){m.notes.filterNot{it.archived}.groupingBy{it.folderId}.eachCount()}
+    val count=folderIds.sumOf{counts[it]?:0}
+    Box(Modifier.fillMaxSize().background(p.background),contentAlignment=Alignment.TopCenter){
+        Column(Modifier.widthIn(max=570.dp).fillMaxSize().statusBarsPadding().navigationBarsPadding()){
+            Column(Modifier.weight(1f).verticalScroll(scroll).testTag("paper-folders-scroll").padding(horizontal=22.dp)){
+                Spacer(Modifier.height(13.dp))
+                PaperHeader(p,dark,"Grapsee Folders",{search=!search;if(!search)query=""},{notice=true})
+                if(search)OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().testTag("paper-folders-query"),label={Text("Search folders")},singleLine=true)
+                PaperHero(p,dark,"${m.folders.size} folders · $count notes","My folders",true)
+                Spacer(Modifier.height(6.dp));HorizontalDivider(thickness=.7.dp,color=p.divider)
+                Row(Modifier.fillMaxWidth().heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically){
+                    PaperText("All folders",p,18f,true,Modifier.weight(1f).testTag("folders-heading"))
+                    Box{
+                        PaperIconButton("ArrowDownWideNarrow","Sort folders",p,tint=p.secondary){sortOpen=true}
+                        DropdownMenu(sortOpen,{sortOpen=false}){
+                            DropdownMenuItem(text={Text("Original order")},onClick={alpha=false;sortOpen=false})
+                            DropdownMenuItem(text={Text("Name")},onClick={alpha=true;sortOpen=false})
+                        }
+                    }
+                    PaperIconButton("FolderPlus","Create folder",p,Modifier.testTag("paper-create-folder"),tint=p.action,enabled=canEdit){m.showExpanded(ExpandedDestination.CreateFolder)}
+                }
+                if(!m.readable)TextButton(onClick=m::reload,enabled=!m.busy){PaperText(m.error?:"Opening notebook…",p,14f)}
+                else if(folders.isEmpty())PaperText("No matching folders.",p,14f,color=p.secondary,modifier=Modifier.padding(vertical=12.dp))
+                else {
+                    val oneColumn=LocalDensity.current.fontScale>1.4f
+                    folders.chunked(if(oneColumn)1 else 2).forEach{row->
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(20.dp)){
+                            row.forEach{folder->
+                                val folderId=folder.id
+                                val actual=counts[folderId]?:0
+                                val assets=listOf(R.drawable.paper_f0,R.drawable.paper_f1,R.drawable.paper_f2,R.drawable.paper_f3,R.drawable.paper_f4,R.drawable.paper_f5)
+                                var menu by rememberSaveable(folderId){mutableStateOf(false)}
+                                Column(Modifier.weight(1f).testTag("paper-folder-"+folderId)){
+                                    Box(Modifier.fillMaxWidth().aspectRatio(163f/125f).semantics{contentDescription="Folder ${folder.name}, $actual "+if(actual==1)"note"else"notes"}.clickable(role=Role.Button,enabled=canEdit){m.showFolder(folderId)},
+                                        contentAlignment=Alignment.Center){
+                                        Image(painterResource(assets[Math.floorMod(folder.art,assets.size)]),null,Modifier.fillMaxSize(),
+                                            contentScale=ContentScale.Fit,alpha=if(dark).93f else 1f)
+                                        if(folder.cover>=0){
+                                            val context=LocalContext.current
+                                            val resource=remember(folder.cover,dark){
+                                                context.resources.getIdentifier((if(dark)"dark"else"light")+"_expand_cover_"+folder.cover,"drawable",context.packageName)
+                                            }
+                                            if(resource!=0)Image(painterResource(resource),"Chosen folder cover",
+                                                Modifier.align(Alignment.BottomCenter).padding(bottom=8.dp).fillMaxWidth(.82f).fillMaxHeight(.62f)
+                                                    .clip(RoundedCornerShape(7.dp)),contentScale=ContentScale.Crop)
+                                        }
+                                    }
+                                    Row(Modifier.fillMaxWidth().padding(start=8.dp),verticalAlignment=Alignment.CenterVertically){
+                                        Column(Modifier.weight(1f).clickable(enabled=canEdit){m.showFolder(folderId)}){
+                                            PaperText(folder.name,p,15.5f,true,maxLines=2)
+                                            PaperText("$actual "+if(actual==1)"note"else"notes",p,12f,color=p.secondary)
+                                        }
+                                        Box{
+                                            PaperIconButton("Ellipsis","Folder options for "+folder.name,p,enabled=canEdit){menu=true}
+                                            DropdownMenu(menu,{menu=false}){
+                                                DropdownMenuItem(text={Text("Open folder")},onClick={menu=false;m.showFolder(folderId)})
+                                                DropdownMenuItem(text={Text("New note")},onClick={menu=false;m.open(null,folderId)})
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if(row.size==1&&!oneColumn)Spacer(Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                }
+            }
+            PaperTabs(m,p,"folders",{m.open(null)},onDraw={m.openDrawing(dark)})
+        }
+    }
+    if(notice)PaperNotice(p,"Notifications"){notice=false}
+}

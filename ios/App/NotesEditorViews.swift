@@ -1083,6 +1083,7 @@ struct ReferenceNoteEditor: View {
     let onEditTask:(Int,String)->Void
     let onDeleteTask:(Int)->Void
     let onMoveTask:(Int,Int)->Void
+    @Environment(\.grapseePaperEnabled) private var paper
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicType
     @ScaledMetric(relativeTo:.body) private var typeScale:CGFloat=1
@@ -1142,6 +1143,7 @@ struct ReferenceNoteEditor: View {
     @State private var focusedBody=false
     @State private var showEmptyChecklistIntro=false
     @State private var unsupportedSelection=false
+    @State private var paperReminderInfo=false
     @State private var titleFocused=false
     @State private var taskFocused=false
     private enum Sheet:String,Identifiable {case tags,artwork,themes,templates,options,folders
@@ -1151,16 +1153,18 @@ struct ReferenceNoteEditor: View {
     private var projectedBlocks:EditorViewBlockProjection.Snapshot {blockProjection.snapshot(draft)}
     private func currentBlock(_ id:Int)->EditorBlock?{projectedBlocks.byID[id]}
     private var dark:Bool{scheme == .dark}
+    private var paperEditor:Bool{paper && !checklist && draft.original==nil}
+    private var paperPalette:GrapseePaperPalette{.init(dark:dark)}
     private var prefix:String{dark ? "dark_":"light_"}
     private func rgb(_ v:Int)->Color{Color(red:Double((v>>16)&255)/255,green:Double((v>>8)&255)/255,blue:Double(v&255)/255)}
     private var customColors:NotesPersonalizationUI.Colors? {NotesPersonalizationUI.colors(draft.themeIndex,dark:dark,paper:draft.paperColor,pen:draft.penColor)}
-    private var ink:Color {customColors?.ink ?? (dark ? rgb(0xf6e7cd):rgb(0x2b1d11))}
+    private var ink:Color {customColors?.ink ?? (paperEditor ? paperPalette.text : (dark ? rgb(0xf6e7cd):rgb(0x2b1d11)))}
     private var documentPen:Color {customColors?.pen ?? ink}
-    private var tertiary:Color {customColors?.muted ?? (dark ? rgb(0xb3a68e):rgb(0x71644e))}
-    private var gold:Color {customColors?.accent ?? (dark ? rgb(0xe4c47c):rgb(0x96732e))}
-    private var caretInk:UIColor{UIColor(customColors?.accent ?? rgb(dark ? 0xccae68:0x8c6d36))}
-    private var surface:Color {customColors?.background ?? (dark ? rgb(checklist ? 0x201f1e:0x202b25):rgb(0xfdf1dd))}
-    private var backdrop:Color {((draft.themeIndex != nil || draft.paperColor != nil) ? customColors?.background:nil) ?? (checklist ? (dark ? rgb(0x111111):rgb(0xfbf5ed)) : (dark ? rgb(0x121b17):rgb(0xf9eed9)))}
+    private var tertiary:Color {customColors?.muted ?? (paperEditor ? paperPalette.muted : (dark ? rgb(0xb3a68e):rgb(0x71644e)))}
+    private var gold:Color {customColors?.accent ?? (paperEditor ? paperPalette.action : (dark ? rgb(0xe4c47c):rgb(0x96732e)))}
+    private var caretInk:UIColor{UIColor(customColors?.accent ?? (paperEditor ? paperPalette.action:rgb(dark ? 0xccae68:0x8c6d36)))}
+    private var surface:Color {customColors?.background ?? (paperEditor ? paperPalette.background:(dark ? rgb(checklist ? 0x201f1e:0x202b25):rgb(0xfdf1dd)))}
+    private var backdrop:Color {((draft.themeIndex != nil || draft.paperColor != nil) ? customColors?.background:nil) ?? (paperEditor ? paperPalette.background:(checklist ? (dark ? rgb(0x111111):rgb(0xfbf5ed)) : (dark ? rgb(0x121b17):rgb(0xf9eed9))))}
     private var validURL:Bool{RichTextCore.canonicalValue(key:"link",value:linkText) != nil}
     private var hasSavableContent:Bool {blockProjection.validContent(draft)}
     private var valid:Bool {hasSavableContent && !mediaBusy && !saving}
@@ -1206,6 +1210,9 @@ struct ReferenceNoteEditor: View {
             let condensedCommands=commandOpen && g.size.height<300
             ZStack {
                 backdrop.ignoresSafeArea()
+                if paperEditor {
+                    paperWritingPage(g.size,u)
+                }else{
                 if !checklist && draft.themeIndex==nil && draft.paperColor==nil {editorScene(quietDesk:needsQuietDesk(height:g.size.height,unit:u))}
                 VStack(spacing:0) {
                     Group{if condensedCommands{compactCommandHeader(u)}else if checklist{checklistHeader(u)}else{noteHeader(u)}}
@@ -1279,6 +1286,7 @@ struct ReferenceNoteEditor: View {
                     }
                     }
                 }.foregroundStyle(ink).accessibilityHidden(sheet != nil)
+                }
             }
         }
         .onChange(of:draft.body){_ in
@@ -1559,13 +1567,14 @@ struct ReferenceNoteEditor: View {
         }.padding(20).foregroundStyle(ink).background(backdrop).presentationDetents([.large])
     }
     private func titleField(_ u:CGFloat)->some View{
-        let size=max(12,(checklist ? 55:60)*u)*scaleText
-        let font=UIFont(name:"Georgia-Bold",size:size) ?? .boldSystemFont(ofSize:size)
-        return NotesSingleLineField(text:$draft.title,focused:$titleFocused,placeholder:checklist ? "Untitled Checklist":"Untitled Note",
+        let size=paperEditor ? 29*scaleText:max(12,(checklist ? 55:60)*u)*scaleText
+        let font=paperEditor ? GrapseePaperTypography.uiFont(size,bold:true):(UIFont(name:"Georgia-Bold",size:size) ?? .boldSystemFont(ofSize:size))
+        return NotesSingleLineField(text:$draft.title,focused:$titleFocused,placeholder:paperEditor ? "Title" : (checklist ? "Untitled Checklist":"Untitled Note"),
             font:font,ink:UIColor(documentPen),placeholderInk:UIColor(tertiary),caretInk:caretInk,identifier:"note-title",label:"Note title",returnKey:.next,shrink:true,
             onBegin:{if commandOpen{closeCommands(restore:false)}},
             onSubmit:{titleFocused=false;if checklist{taskFocused=true}else{lastWritingField="note-body";writingFocusRequest+=1}})
-            .frame(height:max(44,ceil(font.lineHeight*1.2)+4)).padding(.top,29*u).padding(.horizontal,checklist ? 0:20*u)
+             .frame(height:max(44,ceil(font.lineHeight*1.2)+4))
+            .padding(.top,paperEditor ? 0:29*u).padding(.horizontal,(paperEditor || checklist) ? 0:20*u)
     }
     private var folderChoices:some View {
         Group {
@@ -2012,14 +2021,16 @@ struct ReferenceNoteEditor: View {
     private var noteBodyBinding:Binding<String>{Binding(get:{draft.body},set:{draft.replaceText($0)})}
     private func noteWriting(_ u:CGFloat,_ height:CGFloat)->some View {
         ZStack(alignment:.topLeading) {
-            EditorTextSurface(text:noteBodyBinding,selection:$draft.selection,font:nativeFont(36,u),ink:UIColor(documentPen),identifier:"note-body",caretInk:caretInk,richRuns:draft.richRuns,onReplacement:{value,range in draft.replaceText(value,replacing:range)},onStructuralInput:{range,value in draft.handleBlockInput(range:range,replacement:value)},onSlash:slash,onDirectSelectionChange:invalidateDirectSelection,protectSelection:{commandOpen || showLink},focusRequest:lastWritingField=="note-body" ? writingFocusRequest:0,onContentHeight:{measuredBodyHeight=$0},
+            EditorTextSurface(text:noteBodyBinding,selection:$draft.selection,font:paperEditor ? GrapseePaperTypography.uiFont(15.3*scaleText):nativeFont(36,u),ink:UIColor(documentPen),identifier:"note-body",caretInk:caretInk,richRuns:draft.richRuns,onReplacement:{value,range in draft.replaceText(value,replacing:range)},onStructuralInput:{range,value in draft.handleBlockInput(range:range,replacement:value)},onSlash:slash,onDirectSelectionChange:invalidateDirectSelection,protectSelection:{commandOpen || showLink},focusRequest:lastWritingField=="note-body" ? writingFocusRequest:0,onContentHeight:{measuredBodyHeight=$0},
                               onBegin:{focusedBody=true;beginWriting("note-body")},onEnd:{focusedBody=false})
                 .frame(height:max(220,height))
             if draft.body.isEmpty {
-                txt("Start writing your note…",37,u).italic().foregroundColor(tertiary)
-                    .padding(.top,2*u).allowsHitTesting(false).accessibilityHidden(true)
+                Group{
+                    if paperEditor{Text("Start writing…").font(GrapseePaperTypography.font(15.3))}
+                    else{txt("Start writing your note…",37,u).italic()}
+                }.foregroundColor(tertiary).padding(.top,2*u).allowsHitTesting(false).accessibilityHidden(true)
             }
-        }.padding(.horizontal,5*u).padding(.top,15*u)
+        }.padding(.horizontal,paperEditor ? 0:5*u).padding(.top,paperEditor ? 0:15*u)
     }
     private func requestCommit(_ action:PendingCommit){
         guard !commitInProgress else{return}
@@ -2665,5 +2676,152 @@ struct ReferenceNoteEditor: View {
                     NotesDecisionCard(title:"Replace note content?",message:"The selected template replaces the title, text and checklist. Your cover, theme, tags and attachments stay. You can undo this change.",confirm:"Replace",cancel:"Keep note",destructive:false,action:{applyStagedTemplate(true)},dismiss:{confirmTemplate=false})
                 }
             }
+    }
+}
+
+// Phase 1 blank-note page. Uses the same draft, UIKit writing surfaces,
+// command engine, media callbacks, permission handling and transaction path.
+extension ReferenceNoteEditor{
+    private func paperEditorText(_ value:String,_ size:CGFloat,bold:Bool=false,color:Color)->some View{
+        Text(value).font(GrapseePaperTypography.font(size,bold:bold))
+            .tracking(GrapseePaperTypography.tracking(size,bold:bold)).foregroundStyle(color)
+    }
+    private func paperEditorButton(_ name:String,_ label:String,_ id:String,disabled:Bool=false,action:@escaping()->Void)->some View{
+        Button(action:action){
+            GrapseePaperIcon(name:name,size:21,color:disabled ? paperPalette.muted:paperPalette.text)
+                .frame(width:44,height:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(disabled).accessibilityLabel(label).accessibilityIdentifier(id)
+    }
+    private var paperSave:some View{
+        Button{requestCommit(.save)}label:{
+            Group{
+                if commitInProgress{ProgressView().tint(paperPalette.onPrimary)}
+                else{paperEditorText("Save",15,bold:true,color:paperPalette.onPrimary)}
+            }.frame(width:54,height:34)
+                .background(paperPalette.primaryFill,in:RoundedRectangle(cornerRadius:12))
+                .frame(minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(EditorPressStyle()).disabled(commitInProgress)
+            .accessibilityLabel(commitInProgress ? "Saving note":"Save")
+            .accessibilityIdentifier("editor-save")
+            .accessibilityHint(valid ? "Save your note":saveRequirement)
+    }
+    private var paperEditorMore:some View{
+        Button{showEditorSheet(.options)}label:{
+            GrapseePaperIcon(name:"Ellipsis",size:20,color:paperPalette.text)
+                .frame(width:44,height:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel("More options").accessibilityIdentifier("editor-more")
+    }
+    private var paperEditorHeader:some View{
+        VStack(spacing:0){
+            HStack(spacing:0){
+                paperEditorButton("ChevronLeft","Back","editor-cancel"){endEditing();onCancel()}
+                paperEditorText("New note",16.6,bold:true,color:paperPalette.text).lineLimit(2)
+                Spacer(minLength:2)
+                if !dynamicType.isAccessibilitySize{
+                    paperEditorButton("Undo2","Undo","editor-undo",disabled:!canUndo,action:onUndo)
+                    paperEditorButton("Redo2","Redo","editor-redo",disabled:!canRedo,action:onRedo)
+                    paperEditorMore
+                }
+                paperSave
+            }.padding(.leading,8).padding(.trailing,16)
+            if dynamicType.isAccessibilitySize{
+                HStack{Spacer();paperEditorButton("Undo2","Undo","editor-undo",disabled:!canUndo,action:onUndo)
+                    paperEditorButton("Redo2","Redo","editor-redo",disabled:!canRedo,action:onRedo);paperEditorMore}.padding(.trailing,16)
+            }
+        }
+    }
+    private var paperFolderLine:some View{
+        HStack{
+            Menu{folderChoices}label:{
+                HStack(spacing:8){
+                    GrapseePaperIcon(name:"Folder",size:17,color:paperPalette.secondary)
+                    paperEditorText(draft.folderId==nil ? "All notes":folderName,12.8,bold:true,color:paperPalette.secondary)
+                    GrapseePaperIcon(name:"ChevronDown",size:12,color:paperPalette.secondary)
+                }.frame(minHeight:44).contentShape(Rectangle())
+            }.accessibilityLabel("Folder, "+(draft.folderId==nil ? "All notes":folderName)).accessibilityIdentifier("editor-folder")
+            Spacer()
+            Button(action:openArtwork){
+                HStack(spacing:16){
+                    GrapseePaperIcon(name:"ImagePlus",size:18,color:paperPalette.action)
+                    paperEditorText("Add cover",13,bold:true,color:paperPalette.action)
+                }.frame(minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("editor-direct-artwork")
+        }.padding(.horizontal,22)
+    }
+    private func paperEditorTool(_ name:String,_ label:String,_ id:String,allowed:Bool=true,_ action:@escaping()->Void)->some View{
+        Button(action:action){
+            VStack(spacing:4){
+                GrapseePaperIcon(name:name,size:22,color:allowed ? paperPalette.text:paperPalette.muted)
+                paperEditorText(label,11.2,color:allowed ? paperPalette.text:paperPalette.muted)
+                    .multilineTextAlignment(.center)
+            }.frame(maxWidth:.infinity,minHeight:55).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(!allowed).accessibilityLabel(label).accessibilityIdentifier(id)
+    }
+    private var paperEditorToolbar:some View{
+        VStack(spacing:5){
+            Rectangle().fill(paperPalette.divider).frame(height:0.7)
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:0),count:dynamicType.isAccessibilitySize ? 3:6),spacing:4){
+                paperEditorTool("Type","Format","editor-commands"){
+                    if commandOpen{closeCommands()}else{
+                        slashRange=nil;slashSource=nil;commandQuery="";commandCategory="All"
+                        commandSession=UUID();commandTarget=freezeWritingTarget();animate{commandOpen=true}
+                    }
+                }
+                paperEditorTool("ListChecks","Checklist","editor-checklist"){
+                    if onApplyStyle("list","checklist",nil){endEditing()}
+                }
+                paperEditorTool("Paperclip","Attach","editor-attach",allowed:!mediaBusy && !saving){endEditing();onAttach()}
+                paperEditorTool("Image","Image","editor-image",allowed:!mediaBusy && !saving){endEditing();onImage()}
+                paperEditorTool("ScanLine","Scan","editor-scan",allowed:!mediaBusy && !saving){endEditing();onScan()}
+                paperEditorTool("Mic",recording ? "Stop":"Voice",recording ? "editor-stop-recording":"editor-voice",allowed:recording || (!mediaBusy && !saving)){endEditing();onVoice()}
+            }.padding(.horizontal,6)
+        }.background(backdrop.ignoresSafeArea(edges:.bottom))
+    }
+    private var paperTagLine:some View{
+        HStack{
+            Button{showEditorSheet(.tags)}label:{
+                HStack(spacing:10){
+                    GrapseePaperIcon(name:"Tags",size:19,color:paperPalette.secondary)
+                    paperEditorText(draft.tags.isEmpty ? "Add tags":tags.filter{draft.tags.contains($0.id)}.map(\.name).joined(separator:", "),12.3,color:paperPalette.secondary).lineLimit(2)
+                }.frame(minHeight:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("editor-tags")
+            Spacer()
+            Button{paperReminderInfo=true}label:{GrapseePaperIcon(name:"BellPlus",size:18,color:paperPalette.secondary).frame(width:44,height:44)}
+                .accessibilityLabel("Reminder").accessibilityHint("Shows current reminder availability")
+        }.padding(.leading,22).padding(.trailing,12).buttonStyle(.plain)
+            .alert("Reminders",isPresented:$paperReminderInfo){
+                Button("OK",role:.cancel){}
+            }message:{Text("Reminder scheduling is not available in this version. You can keep writing without losing your draft.")}
+    }
+    private func paperWritingPage(_ size:CGSize,_ u:CGFloat)->some View{
+        VStack(spacing:0){
+            paperEditorHeader
+            if size.height>220{paperFolderLine.padding(.top,10)}
+            if saving || mediaBusy {saveStatusLine.padding(.horizontal,22)}
+            ScrollViewReader{proxy in
+                ScrollView{
+                    VStack(alignment:.leading,spacing:18){
+                        titleField(u)
+                        if draft.customCover != nil || draft.artworkIndex != nil{
+                            NotesCoverArtwork(custom:draft.customCover,asset:prefix+"expand_thumb_"+String(draft.artworkIndex ?? 0))
+                                .frame(height:130).clipShape(RoundedRectangle(cornerRadius:12))
+                                .accessibilityLabel("Selected note cover").accessibilityIdentifier("editor-selected-cover")
+                        }
+                        noteWriting(u,max(220,size.height-(commandOpen ? 415:286))).id("note-body")
+                        attachmentList(u)
+                    }.padding(.horizontal,22).padding(.top,19).padding(.bottom,12).frame(maxWidth:560)
+                }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
+                    .onChange(of:writingFocusRequest){_ in if lastWritingField=="note-body"{proxy.scrollTo("note-body",anchor:.top)}}
+                    .onChange(of:size.height){_ in if focusedBody{proxy.scrollTo("note-body",anchor:.top)}}
+            }
+            if commandOpen{
+                commandPalette(u,height:min(paletteViewportHeight(size.height,u),max(90,size.height*0.42)),width:min(size.width,560),condensed:size.height<300)
+                    .padding(.horizontal,12).padding(.bottom,4)
+            }
+            if !focusedBody && !titleFocused && !commandOpen && size.height>430{
+                paperTagLine.padding(.bottom,min(70,max(0,size.height*0.085)))
+            }
+            paperEditorToolbar.layoutPriority(2)
+        }.foregroundStyle(ink).accessibilityHidden(sheet != nil)
     }
 }

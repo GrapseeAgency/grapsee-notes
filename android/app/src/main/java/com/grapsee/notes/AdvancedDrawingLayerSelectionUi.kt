@@ -47,6 +47,35 @@ import kotlin.math.roundToInt
             // Modal shortcut selection is applied to the same selected group/layer.
             dialog="properties"
         }
+        val layerActions:@Composable ()->Unit={
+                AdvButton(p,m,"Add Layer","advanced-layer-create",{if(s.perform{engine.addAdvancedLayer(folderId=actualFolderId?:layer.folderId)})selectedFolder=null},
+                    Modifier.fillMaxWidth(),StudioGlyph.Plus,true)
+                AdvButton(p,m,"Add Group","advanced-layer-create-group",{name="";moveActive=folder==null;dialog="group"},Modifier.fillMaxWidth(),StudioGlyph.Layers)
+                AdvButton(p,m,"Duplicate","advanced-layer-duplicate",{s.perform{engine.duplicateLayer()}},Modifier.fillMaxWidth(),StudioGlyph.Duplicate,enabled=folder==null&&editable)
+                listOf("down" to "Merge Down","visible" to "Merge Visible","flatten" to "Flatten").forEach{(op,label)->
+                    AdvButton(p,m,label,"advanced-layer-merge-$op",{mergeOperation=op;dialog="merge"},Modifier.fillMaxWidth(),if(op=="down")StudioGlyph.Down else StudioGlyph.Layers,enabled=!merging)
+                }
+                Box(Modifier.fillMaxWidth().height(.7.dp).background(p.edge))
+                AdvButton(p,m,"Clipping Mask","advanced-layer-clipping",{s.perform{engine.setLayerClipping(layer.id,layer.clippingMask!=true)}},
+                    Modifier.fillMaxWidth(),StudioGlyph.Layers,chosen=layer.clippingMask==true,enabled=folder==null&&editable)
+                AdvButton(p,m,"Alpha Lock","advanced-layer-alpha-lock",{s.perform{engine.setLayerAlphaLock(layer.id,layer.alphaLock!=true)}},
+                    Modifier.fillMaxWidth(),StudioGlyph.Lock,chosen=layer.alphaLock==true,enabled=folder==null&&editable)
+                AdvButton(p,m,if(folder!=null)"Lock Group"else"Lock Layer","advanced-layer-lock",{
+                    s.perform{if(folder!=null)engine.setLayerFolder(folder.id,locked=!folder.locked)else engine.setLayer(layer.id,locked=!layer.locked)}
+                },Modifier.fillMaxWidth(),StudioGlyph.Lock,chosen=folder?.locked?:layer.locked)
+                AdvButton(p,m,"Rename","advanced-layer-rename",{name=folder?.name?:layer.name;dialog="rename"},Modifier.fillMaxWidth(),StudioGlyph.Edit)
+                AdvButton(p,m,"Reorder","advanced-layer-reorder",{dialog="reorder"},Modifier.fillMaxWidth(),StudioGlyph.Transform)
+                if(folder==null)AdvButton(p,m,"Move to Group","advanced-layer-move-group",{dialog="move-group"},Modifier.fillMaxWidth(),StudioGlyph.Layers,enabled=editable)
+                AdvButton(p,m,"Delete","advanced-layer-delete",{dialog="delete"},Modifier.fillMaxWidth(),StudioGlyph.Trash,
+                    enabled=if(folder!=null)!folder.locked else editable&&frame.layers.size>1,danger=true)
+        }
+        val paper=LocalGrapseePaper.current
+        if(paper){
+            PaperLayersBody(GrapseePaperPalette(dark),s,actualFolderId,
+                onFolderSelect={selectedFolder=it},onLayerSelect={selectedFolder=null},
+                onAdd={if(s.perform{engine.addAdvancedLayer(folderId=actualFolderId?:layer.folderId)})selectedFolder=null},
+                onLayerActions={dialog="actions"})
+        }else {
         Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.spacedBy(m.gap)){
             AdvRail(p,m,commonDrawingRail,when{engine.toolId.startsWith("erase")->"eraser";engine.toolId.startsWith("blend")->"blend";else->"brush"},
                 s::navigate,Modifier.weight(.057f),tag="advanced-layers-rail")
@@ -87,32 +116,20 @@ import kotlin.math.roundToInt
                         "filters"->s.openSection(AdvancedDrawingPage.Effects,"filters")}})
             }
             AdvPane(p,m,Modifier.weight(.128f),tag="advanced-layers-actions"){
-                AdvButton(p,m,"Add Layer","advanced-layer-create",{if(s.perform{engine.addAdvancedLayer(folderId=actualFolderId?:layer.folderId)})selectedFolder=null},
-                    Modifier.fillMaxWidth(),StudioGlyph.Plus,true)
-                AdvButton(p,m,"Add Group","advanced-layer-create-group",{name="";moveActive=folder==null;dialog="group"},Modifier.fillMaxWidth(),StudioGlyph.Layers)
-                AdvButton(p,m,"Duplicate","advanced-layer-duplicate",{s.perform{engine.duplicateLayer()}},Modifier.fillMaxWidth(),StudioGlyph.Duplicate,enabled=folder==null&&editable)
-                listOf("down" to "Merge Down","visible" to "Merge Visible","flatten" to "Flatten").forEach{(op,label)->
-                    AdvButton(p,m,label,"advanced-layer-merge-$op",{mergeOperation=op;dialog="merge"},Modifier.fillMaxWidth(),if(op=="down")StudioGlyph.Down else StudioGlyph.Layers,enabled=!merging)
-                }
-                Box(Modifier.fillMaxWidth().height(.7.dp).background(p.edge))
-                AdvButton(p,m,"Clipping Mask","advanced-layer-clipping",{s.perform{engine.setLayerClipping(layer.id,layer.clippingMask!=true)}},
-                    Modifier.fillMaxWidth(),StudioGlyph.Layers,chosen=layer.clippingMask==true,enabled=folder==null&&editable)
-                AdvButton(p,m,"Alpha Lock","advanced-layer-alpha-lock",{s.perform{engine.setLayerAlphaLock(layer.id,layer.alphaLock!=true)}},
-                    Modifier.fillMaxWidth(),StudioGlyph.Lock,chosen=layer.alphaLock==true,enabled=folder==null&&editable)
-                AdvButton(p,m,if(folder!=null)"Lock Group"else"Lock Layer","advanced-layer-lock",{
-                    s.perform{if(folder!=null)engine.setLayerFolder(folder.id,locked=!folder.locked)else engine.setLayer(layer.id,locked=!layer.locked)}
-                },Modifier.fillMaxWidth(),StudioGlyph.Lock,chosen=folder?.locked?:layer.locked)
-                AdvButton(p,m,"Rename","advanced-layer-rename",{name=folder?.name?:layer.name;dialog="rename"},Modifier.fillMaxWidth(),StudioGlyph.Edit)
-                AdvButton(p,m,"Reorder","advanced-layer-reorder",{dialog="reorder"},Modifier.fillMaxWidth(),StudioGlyph.Transform)
-                if(folder==null)AdvButton(p,m,"Move to Group","advanced-layer-move-group",{dialog="move-group"},Modifier.fillMaxWidth(),StudioGlyph.Layers,enabled=editable)
-                AdvButton(p,m,"Delete","advanced-layer-delete",{dialog="delete"},Modifier.fillMaxWidth(),StudioGlyph.Trash,
-                    enabled=if(folder!=null)!folder.locked else editable&&frame.layers.size>1,danger=true)
+                layerActions()
             }
         }
+        }
         dialog?.let{current->AdvDialog(p,m,when(current){"group"->"Create layer group";"rename"->"Rename";"reorder"->"Reorder layers";
-            "merge"->"Merge actual layers";"delete"->"Delete";"move-group"->"Move to group";else->"Compositing properties"},"advanced-layer-dialog-$current",
+            "merge"->"Merge actual layers";"delete"->"Delete";"move-group"->"Move to group";"actions"->"Layer actions";else->"Compositing properties"},"advanced-layer-dialog-$current",
             {if(!merging)dialog=null}){
             when(current){
+                "actions"->{
+                    layerActions()
+                    AdvButton(p,m,"Compositing properties","advanced-layer-properties", {dialog="properties"},Modifier.fillMaxWidth())
+                    AdvButton(p,m,"Edit layer mask","advanced-composite-mask",{dialog=null;s.openSection(AdvancedDrawingPage.Selection,"masking")},Modifier.fillMaxWidth())
+                    AdvButton(p,m,"Layer effects","advanced-composite-effect",{dialog=null;s.openSection(AdvancedDrawingPage.Effects,"effects")},Modifier.fillMaxWidth())
+                }
                 "group","rename"->{
                     AdvField(p,m,name,{name=it.take(120)},"advanced-layer-name-input",Modifier.fillMaxWidth(),if(current=="group")"Group name"else"Name")
                     if(current=="group"){

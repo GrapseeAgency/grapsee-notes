@@ -223,7 +223,8 @@ private fun ReferenceColumn(z:HomeMeasure,p:HomePalette,content:@Composable ()->
 
 @Composable
 fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListState, recentExpanded:Boolean,onRecentExpanded:(Boolean)->Unit,onOpen: (Note?) -> Unit, onDelete: (Note) -> Unit,onScan:()->Unit,onDraw:()->Unit) {
-    val p = homePalette(isSystemInDarkTheme())
+    if(LocalGrapseePaper.current&&!m.listOpen){PaperNotesHome(m,homeScroll,onOpen,onDelete,onScan,onDraw);return}
+    val p = homePalette(notesDarkTheme())
     var availability by rememberSaveable{mutableStateOf<String?>(null)}
     availability?.let{feature ->
         AlertDialog(containerColor=p.surface,titleContentColor=p.ink,textContentColor=p.secondary,shape=RoundedCornerShape(24.dp),onDismissRequest={availability=null},
@@ -912,7 +913,8 @@ private fun FolderRail(p:HomePalette,z:HomeMeasure,home:()->Unit,folders:()->Uni
 
 @Composable
 fun NotesFolders(m:NotesModel) {
-    val p=homePalette(isSystemInDarkTheme())
+    if(LocalGrapseePaper.current&&m.activeFolder==null){PaperFolderLibrary(m);return}
+    val p=homePalette(notesDarkTheme())
     var filter by rememberSaveable { mutableStateOf("all") }
     var search by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }

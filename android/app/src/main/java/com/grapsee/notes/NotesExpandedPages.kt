@@ -1164,7 +1164,7 @@ private fun ExpMore(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()
 }
 @Composable
 fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,onRoot:(String)->Unit,onPickAttachment:(String)->Unit,onOpenAttachment:(NoteAttachment)->Unit){
-    val dark=isSystemInDarkTheme();val snap=m.snapshot()
+    val dark=notesDarkTheme();val snap=m.snapshot()
     val kind=when(destination){ExpandedDestination.CreateFolder->"create";ExpandedDestination.Search->"search";ExpandedDestination.Tags->"tags";is ExpandedDestination.Collection->"collection";ExpandedDestination.Favorites->"favorites";ExpandedDestination.More->"more";is ExpandedDestination.Detail->"detail";else->"search"}
     Box(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter){
         BoxWithConstraints(Modifier.widthIn(max=570.dp).fillMaxSize()){

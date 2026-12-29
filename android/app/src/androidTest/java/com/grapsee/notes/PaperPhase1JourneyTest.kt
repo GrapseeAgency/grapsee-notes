@@ -1,0 +1,298 @@
+package com.grapsee.notes
+
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.core.content.FileProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Full device screenshots from actual app windows, on a fresh test app only.
+ * No normal-launch seed, fake UI, reference bitmap, resized capture or mask. */
+@RunWith(AndroidJUnit4::class)
+class PaperPhase1JourneyTest {
+    @get:Rule val screen=createEmptyComposeRule()
+    private val inst=InstrumentationRegistry.getInstrumentation()
+    private val ctx get()=inst.targetContext
+    private val file get()=ctx.filesDir.toPath().resolve("notes-v1.json")
+    private val dir get()=File(requireNotNull(ctx.getExternalFilesDir(null)),"paper-phase1")
+    private fun uuid(n:Int)=String.format(java.util.Locale.ROOT,"00000000-0000-4000-8000-%012x",n)
+    private fun node(id:String)=screen.onNodeWithTag(id,useUnmergedTree=true)
+    private fun visible(id:String)=runCatching{node(id).isDisplayed()}.getOrDefault(false)
+    private fun await(id:String)=screen.waitUntil(25000){visible(id)}
+    private fun tap(id:String){await(id);node(id).performTouchInput{click()}}
+    private fun tapText(text:String){
+        val target=screen.onNodeWithText(text)
+        screen.waitUntil(20000){runCatching{target.isDisplayed()}.getOrDefault(false)}
+        target.performTouchInput{click()}
+    }
+    private fun closeIme(scenario:ActivityScenario<NotesActivity>){
+        var shown=false
+        scenario.onActivity{a->shown=a.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())==true}
+        if(!shown)return
+        val command=inst.uiAutomation.executeShellCommand("input keyevent 4")
+        ParcelFileDescriptor.AutoCloseInputStream(command).use{it.readBytes()}
+        screen.waitForIdle()
+    }
+    private fun target(id:String,minDp:Float=48f){
+        await(id)
+        val b=node(id).fetchSemanticsNode().boundsInRoot
+        val density=ctx.resources.displayMetrics.density
+        assertTrue("$id width ${b.width/density}dp below $minDp",b.width/density>=minDp-.02f)
+        assertTrue("$id height ${b.height/density}dp below $minDp",b.height/density>=minDp-.02f)
+    }
+    private fun switchMode(scenario:ActivityScenario<NotesActivity>,mode:GrapseeAppearanceMode){
+        scenario.onActivity { activity->
+            val model=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+            model.setAppearanceMode(mode)
+            assertEquals(mode,model.appearanceMode)
+        }
+        screen.waitForIdle()
+    }
+    private fun orientation(expected:Int,scenario:ActivityScenario<NotesActivity>){
+        screen.waitUntil(30000){
+            var matched=false
+            runCatching{scenario.onActivity{matched=it.resources.configuration.orientation==expected}}
+            matched
+        }
+    }
+    private fun capture(id:String){
+        screen.waitForIdle()
+        SystemClock.sleep(280)
+        val hierarchy=screen.onRoot(useUnmergedTree=true).printToString(maxDepth=50)
+        assertTrue("Application must own active window",inst.uiAutomation.rootInActiveWindow?.packageName?.toString()==ctx.packageName)
+        assertTrue(dir.isDirectory||dir.mkdirs())
+        val bitmap=requireNotNull(inst.uiAutomation.takeScreenshot())
+        try {
+            assertTrue("Wrong native rotation",(bitmap.width>bitmap.height)==(id=="11.06"))
+            val output=File(dir,"paper-$id.png")
+            assertFalse(output.exists())
+            output.outputStream().use{assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}
+            File(dir,"paper-$id-hierarchy.txt").writeText("screen=$id\n"+hierarchy)
+        }finally{bitmap.recycle()}
+    }
+
+    private fun scene():DrawingDocument {
+        val bytes=inst.context.assets.open("paper-phase1-scene.jpg").use{it.readBytes()}
+        val opts=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)
+        val art=DrawingObject(id=uuid(211),kind="image",toolId="import.image",
+            points=listOf(DrawingPoint(0.0,0.0),DrawingPoint(1.0,1.0)),
+            imageBase64=android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP),
+            advancedAssetName="Imported flattened sample",advancedAssetKind="jpeg")
+        fun mark(id:Int,color:String,a:DrawingPoint,b:DrawingPoint)=
+            DrawingObject(id=uuid(id),kind="stroke",toolId="pencil.graphite",points=listOf(a,b),color=color,size=10.0)
+        // Actual art-only imported raster, NOT the original layered artwork.
+        // Three independent editable overlays are intentional non-match pixels.
+        val layers=listOf(
+            DrawingLayer(id=uuid(201),name="Sky",locked=true,objects=listOf(art)),
+            DrawingLayer(id=uuid(202),name="Riverbank",objects=listOf(mark(212,"#A5C170",DrawingPoint(.11,.57),DrawingPoint(.19,.56)))),
+            DrawingLayer(id=uuid(203),name="Boat",objects=listOf(mark(213,"#D8A44B",DrawingPoint(.44,.77),DrawingPoint(.58,.77)))),
+            DrawingLayer(id=uuid(204),name="Red sail",opacity=.91,objects=listOf(mark(214,"#D94F27",DrawingPoint(.45,.43),DrawingPoint(.53,.49))))
+        )
+        val frame=DrawingFrame(id=uuid(220),layers=layers)
+        return DrawingDocument(id=uuid(200),title="Paper Phase 1 riverboat",width=opts.outWidth,height=opts.outHeight,background="#FFFFFF",
+            frames=listOf(frame),activeLayerId=layers.last().id,paperTexture=false).also{assertTrue(it.isValid())}
+    }
+    private fun seed(theme:String):NotebookSnapshot {
+        // Fail closed rather than touching an existing notebook on any device.
+        assertTrue("Explicit synthetic fixture required",theme in listOf("Light","Dark"))
+        assertFalse("Fixture only accepts a fresh disposable app",java.nio.file.Files.exists(file))
+        assertFalse("No saved user draft may exist",File(ctx.filesDir,"saved-editor-draft.json").exists())
+        assertFalse("No pending user handoff may exist",File(ctx.filesDir,"handoff-editor-draft.json").exists())
+        val specs=listOf("Work" to 6,"Personal" to 5,"Journal" to 3,"Ideas" to 4,"Study" to 4,"Travel" to 2)
+        val folders=JSONArray()
+        specs.forEachIndexed{i,(name,_)->folders.put(JSONObject().put("id",name.lowercase()).put("name",name).put("art",i))}
+        // Supported v2 empty container, followed by the real atomic notebook writer.
+        java.nio.file.Files.write(file,JSONObject().put("version",2).put("notes",JSONArray()).put("folders",folders).toString().toByteArray(),
+            java.nio.file.StandardOpenOption.CREATE_NEW)
+        val appearance=ctx.getSharedPreferences("grapsee.appearance",Context.MODE_PRIVATE)
+        check(appearance.edit().putString("style","paper").putString("mode","system").commit())
+        check(ctx.getSharedPreferences("paper-profile",Context.MODE_PRIVATE).edit().putString("display-name","Arafat").commit())
+        var nextId=2
+        var stamp=0L
+        val book=Notebook(file,newId={uuid(nextId)},now={stamp})
+        var current=book.snapshot()
+        val today=LocalDate.now()
+        fun timestamp(daysBack:Long,hour:Int,min:Int)=today.minusDays(daysBack).atTime(hour,min).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val doc=scene()
+        val bytes=drawingDocumentBytes(doc)
+        val media=File(File(ctx.filesDir,"editor-media").apply{mkdirs()},uuid(200)+".gdraw")
+        media.writeBytes(bytes)
+        val uri=FileProvider.getUriForFile(ctx,ctx.packageName+".editorfiles",media)
+        val attach=NoteAttachment(doc.id,drawingAttachmentName(doc.title),drawingAttachmentMime,bytes.size.toLong(),uri.toString())
+        fun add(id:Int,title:String,body:String,folder:String,time:Long,pinned:Boolean=false,attachments:List<NoteAttachment> = emptyList()){
+            nextId=id;stamp=time
+            current=book.saveSnapshot(current,null,title,body,folder,newPinned=pinned,newAttachments=attachments)
+        }
+        add(2,"Product Roadmap","Milestones","work",timestamp(0,20,24),true,listOf(attach))
+        add(3,"Meeting Notes","Follow-up","work",timestamp(0,15,10),true)
+        add(4,"Ideas & Experiments","New ideas","ideas",timestamp(1,23,46))
+        add(5,"Weekend Plans","Plans","personal",timestamp(1,18,30))
+        var i=100
+        specs.forEach{(name,n)->
+            val key=name.lowercase()
+            for (index in current.notes.count{it.folderId==key} until n) {
+                add(i++, "$name notebook ${index+1}","Synthetic comparison content",key,timestamp(8,12,index))
+            }
+        }
+        assertEquals(24,current.notes.size)
+        assertEquals(6,current.folders.size)
+        return current
+    }
+    @Test fun testNativePaperReferenceJourney(){
+        val theme=requireNotNull(InstrumentationRegistry.getArguments().getString("paperTheme"))
+        val before=seed(theme)
+        ActivityScenario.launch(NotesActivity::class.java).use{scenario->
+            await("home-new-note")
+            screen.onNodeWithText("Hello, Arafat").assertExists()
+            screen.onNodeWithText("Product Roadmap").assertExists()
+            screen.onNodeWithText("Meeting Notes").assertExists()
+            screen.onNodeWithText("Ideas & Experiments").assertExists()
+            screen.onNodeWithText("Weekend Plans").assertExists()
+            assertEquals(1,screen.onAllNodesWithTag("nav-create",useUnmergedTree=true).fetchSemanticsNodes().size)
+            capture("01")
+            target("home-new-note");target("home-checklist");target("home-scan");target("home-draw")
+            target("nav-create");target("tab-folders")
+            tap("tab-folders");await("folders-heading")
+            screen.onNodeWithTag("tab-folders",useUnmergedTree=true).assertIsSelected()
+            screen.onNodeWithText("6 folders · 24 notes").assertExists()
+            capture("02")
+            target("paper-create-folder")
+            switchMode(scenario,if(theme=="Light")GrapseeAppearanceMode.Dark else GrapseeAppearanceMode.Light)
+            await("folders-heading");node("tab-folders").assertIsSelected()
+            switchMode(scenario,GrapseeAppearanceMode.System)
+            await("folders-heading");node("tab-folders").assertIsSelected()
+            // Regression: folder tab remains selected after Activity recreation.
+            scenario.recreate();await("folders-heading");node("tab-folders").assertIsSelected()
+            tapText("Work")
+            screen.waitUntil(20000){runCatching{screen.onAllNodesWithText("Product Roadmap").fetchSemanticsNodes().isNotEmpty()}.getOrDefault(false)}
+            // Actual Back restores caller from legacy-styled Folder Details.
+            ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("input keyevent 4")).use{it.readBytes()}
+            await("paper-create-folder");node("tab-folders").assertIsSelected()
+            tap("tab-notes");await("home-new-note")
+            tap("home-new-note");await("editor-title");await("editor-save")
+            tap("editor-title");closeIme(scenario);await("editor-title")
+            capture("09")
+            target("editor-save")
+            // Exercise actual Save with native editing and persistence.
+            node("editor-title").performTextReplacement("Paper Phase 1 persistence")
+            node("editor-body").performTextReplacement("Synthetic note — বাংলা")
+            switchMode(scenario,if(theme=="Light")GrapseeAppearanceMode.Dark else GrapseeAppearanceMode.Light)
+            node("editor-title").assertTextContains("Paper Phase 1 persistence")
+            node("editor-body").assertTextContains("Synthetic note — বাংলা")
+            switchMode(scenario,GrapseeAppearanceMode.System)
+            node("editor-body").assertTextContains("Synthetic note — বাংলা")
+            tap("editor-save")
+            screen.waitUntil(20000){runCatching{Notebook(file).snapshot().notes.any{it.title=="Paper Phase 1 persistence"&&it.body=="Synthetic note — বাংলা"}}.getOrDefault(false)}
+            val saved=Notebook(file).snapshot().notes.single{it.title=="Paper Phase 1 persistence"}
+            // Restart Activity, validate prior data retained and saved record opens.
+            scenario.recreate()
+            if(visible("expanded-back"))tap("expanded-back")
+            await("home-new-note")
+            tapText("Paper Phase 1 persistence")
+            tap("detail-edit")
+            node("editor-title").assertTextContains("Paper Phase 1 persistence")
+            node("editor-body").assertTextContains("Synthetic note — বাংলা")
+            tap("editor-back")
+            if(visible("expanded-back"))tap("expanded-back")
+            await("home-new-note")
+            tapText("Product Roadmap")
+            tap("detail-drawing-"+uuid(200))
+            await("drawing-canvas")
+            // Existing More menu has the actual advanced landscape routes.
+            // The portrait Layers panel has layer edit controls but no route.
+            tap("drawing-more")
+            if(!visible("drawing-open-advanced-layers"))node("drawing-open-advanced-layers").performScrollTo()
+            tap("drawing-open-advanced-layers")
+            orientation(Configuration.ORIENTATION_LANDSCAPE,scenario)
+            await("advanced-layer-"+uuid(204))
+            screen.onNodeWithText("Red sail").assertExists()
+            screen.onNodeWithText("Boat").assertExists()
+            screen.onNodeWithText("Riverbank").assertExists()
+            screen.onNodeWithText("Sky").assertExists()
+            // Let genuine layer thumbnail rendering settle before capture.
+            SystemClock.sleep(600)
+            capture("11.06")
+            target("advanced-drawing-save")
+            switchMode(scenario,if(theme=="Light")GrapseeAppearanceMode.Dark else GrapseeAppearanceMode.Light)
+            orientation(Configuration.ORIENTATION_LANDSCAPE,scenario)
+            node("advanced-layer-"+uuid(204)).assertIsSelected()
+            switchMode(scenario,GrapseeAppearanceMode.System)
+            node("advanced-layer-"+uuid(204)).assertIsSelected()
+            tap("advanced-layer-visibility-"+uuid(204))
+            tap("advanced-layer-blend");tap("advanced-layer-blend-multiply")
+            tap("advanced-drawing-save")
+            // Check the actual new GDRAW bytes, not an already-existing seeded
+            // attachment or animation. Both edits must survive the atomic save.
+            fun savedDocument():DrawingDocument{
+                val attachment=Notebook(file).snapshot().notes.first{it.id==uuid(2)}.attachments.single{it.id==uuid(200)}
+                val data=requireNotNull(ctx.contentResolver.openInputStream(android.net.Uri.parse(attachment.uri))).use{it.readBytes()}
+                return requireNotNull(decodeDrawingNoteAttachment(attachment,data))
+            }
+            screen.waitUntil(20000){runCatching{
+                val layer=savedDocument().activeFrame.layers.single{it.id==uuid(204)}
+                !layer.visible&&layer.blendMode=="multiply"
+            }.getOrDefault(false)}
+            assertTrue(savedDocument().activeFrame.layers.single{it.id==uuid(201)}.locked)
+            assertEquals(4,savedDocument().activeFrame.layers.size)
+            val final=Notebook(file).snapshot()
+            assertEquals(25,final.notes.size)
+            assertEquals(saved.id,final.notes.single{it.title==saved.title}.id)
+            assertEquals(before.folders,final.folders)
+            assertTrue(before.notes.all{old->final.notes.any{n->n.id==old.id&&n.title==old.title&&n.body==old.body&&n.pinned==old.pinned&&n.folderId==old.folderId}})
+        }
+    }
+
+    /** Separate device/large-text run; never substitutes for an exact frame.
+     * CI clears only the disposable app before changing wm viewport. */
+    @Test fun testNativePaperCompactAccessibility(){
+        val theme=requireNotNull(InstrumentationRegistry.getArguments().getString("paperTheme"))
+        seed(theme)
+        val longName="Arafat Hossen With A Deliberately Long Notebook Name"
+        check(ctx.getSharedPreferences("paper-profile",Context.MODE_PRIVATE).edit().putString("display-name",longName).commit())
+        ActivityScenario.launch(NotesActivity::class.java).use{scenario->
+            scenario.onActivity{activity->
+                assertTrue("Compact test requires large native text",activity.resources.configuration.fontScale>=1.45f)
+                assertTrue("Compact test requires narrow native viewport",activity.resources.configuration.screenWidthDp<=360)
+            }
+            await("home-new-note");target("home-new-note");target("tab-folders")
+            tap("tab-folders");await("folders-heading")
+            // Every folder stays reachable through the actual vertically
+            // scrolling library, not by changing/dropping reference entries.
+            node("paper-folder-travel").performScrollTo()
+            await("paper-folder-travel")
+            node("paper-folder-work").performScrollTo()
+            await("paper-folder-work")
+            switchMode(scenario,GrapseeAppearanceMode.Dark)
+            await("paper-folder-work");node("tab-folders").assertIsSelected()
+            switchMode(scenario,GrapseeAppearanceMode.Light)
+            tap("tab-notes");await("home-new-note");tap("home-new-note")
+            target("editor-save")
+            node("editor-title").performTextReplacement("Long responsive title for a genuinely small phone")
+            node("editor-body").performTextReplacement("Keyboard, larger text, বাংলা, and a saved note.")
+            switchMode(scenario,GrapseeAppearanceMode.Dark)
+            node("editor-title").assertTextContains("Long responsive title for a genuinely small phone")
+            node("editor-body").assertTextContains("Keyboard, larger text, বাংলা, and a saved note.")
+            target("editor-save")
+            tap("editor-save")
+            screen.waitUntil(20000){runCatching{Notebook(file).snapshot().notes.any{it.title=="Long responsive title for a genuinely small phone"&&it.body=="Keyboard, larger text, বাংলা, and a saved note."}}.getOrDefault(false)}
+            switchMode(scenario,GrapseeAppearanceMode.System)
+            assertEquals(25,Notebook(file).snapshot().notes.size)
+        }
+    }
+}

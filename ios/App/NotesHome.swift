@@ -205,6 +205,12 @@ private struct RecentStackFrames: PreferenceKey {
 
 struct NotesHome: View {
     let notes: [Note]
+    var pinnedNotes: [Note] = []
+    var paperRecentNotes: [Note] = []
+    var openPinned: () -> Void = {}
+    var onPin: (Note) -> Void = { _ in }
+    var onFavorite: (Note) -> Void = { _ in }
+    var onArchive: (Note) -> Void = { _ in }
     let newNote: () -> Void
     let checklist: () -> Void
     let scan: () -> Void
@@ -223,6 +229,7 @@ struct NotesHome: View {
     let archive: () -> Void
     let more: () -> Void
 
+    @Environment(\.grapseePaperEnabled) private var paper
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -233,7 +240,11 @@ struct NotesHome: View {
 
     private var palette: NotesPalette { NotesPalette(dark: scheme == .dark) }
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if paper { paperHome } else { legacyHome }
+    }
+
+    private var legacyHome: some View {
         GeometryReader { geometry in
             let width = min(geometry.size.width, 520)
             let scale = width / 934
@@ -1067,9 +1078,15 @@ struct NotesFoldersView: View {
     let open: (Note) -> Void
     let newNote: (String) -> Void
     let createFolder: () -> Void
+    var createMenu: () -> Void = {}
+    var checklist: () -> Void = {}
+    var scan: () -> Void = {}
+    var draw: () -> Void = {}
+    var globalSearch: () -> Void = {}
     let tags: () -> Void
     let more: () -> Void
     @Binding var active: String?
+    @Environment(\.grapseePaperEnabled) private var paper
     @Environment(\.colorScheme) private var scheme
     @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1
     @State private var filter = "all"
@@ -1111,7 +1128,11 @@ struct NotesFoldersView: View {
                 .frame(width:85*s,height:max(44,82*s)).contentShape(Rectangle())
         }.accessibilityLabel(label)
     }
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if paper && current == nil { paperLibrary } else { legacyLibrary }
+    }
+
+    private var legacyLibrary: some View {
         GeometryReader { safe in
             GeometryReader { g in
                 let width=min(g.size.width,520)
@@ -1340,4 +1361,405 @@ struct NotesFoldersView: View {
         }.accessibilityLabel(label).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+}
+
+// Grapsee Paper Phase 1. The artwork is isolated from the handover; layout,
+// content and controls remain native. Legacy screens above are not removed.
+private struct PaperCopy: View {
+    let value:String
+    let size:CGFloat
+    var bold=false
+    let color:Color
+    var body:some View {
+        Text(value).font(GrapseePaperTypography.font(size,bold:bold))
+            .tracking(GrapseePaperTypography.tracking(size,bold:bold)).foregroundStyle(color)
+    }
+}
+private struct PaperRibbon:Shape {
+    func path(in r:CGRect)->Path{
+        Path{p in
+            p.move(to:CGPoint(x:r.minX,y:r.minY))
+            p.addLine(to:CGPoint(x:r.maxX,y:r.minY))
+            p.addLine(to:CGPoint(x:r.maxX,y:r.maxY))
+            p.addLine(to:CGPoint(x:r.midX,y:r.maxY-4))
+            p.addLine(to:CGPoint(x:r.minX,y:r.maxY))
+            p.closeSubpath()
+        }
+    }
+}
+private func paperDots(_ color:Color)->some View {
+    GrapseePaperIcon(name:"Ellipsis",size:20,color:color)
+}
+private struct PaperHomeArt:View {
+    let name:String
+    let dark:Bool
+    var body:some View {
+        Image("paper_home_"+name+"_"+(dark ? "d":"l")).resizable().scaledToFit()
+            .accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
+private struct PaperNavigationRail:View {
+    let p:GrapseePaperPalette
+    let selected:String
+    var useHomeMarks:Bool=false
+    let notes:()->Void
+    let folders:()->Void
+    let tags:()->Void
+    let more:()->Void
+    let newNote:()->Void
+    let checklist:()->Void
+    let scan:()->Void
+    let draw:()->Void
+    var body:some View {
+        VStack(spacing:0) {
+            Rectangle().fill(p.divider).frame(height:0.7)
+            HStack(spacing:0) {
+                tab("Notes","FileText","notes-tab",notes)
+                tab("Folders","Folder","folders-tab",folders)
+                Menu {
+                    Button("New note",action:newNote)
+                    Button("Checklist",action:checklist)
+                    Button("Scan",action:scan)
+                    Button("Draw",action:draw)
+                } label: {
+                    PaperHomeArt(name:"create",dark:p.dark)
+                        .frame(maxWidth:44.44).frame(height:47.11)
+                        .frame(maxWidth:.infinity,minHeight:54).contentShape(Rectangle())
+                }.accessibilityLabel("Create").accessibilityIdentifier("paper-tab-create")
+                tab("Tags","Tag","tags-tab",tags)
+                tab("More","LayoutGrid","more-tab",more)
+            }.padding(.vertical,6).padding(.horizontal,9)
+        }.background(p.background.ignoresSafeArea(edges:.bottom)).buttonStyle(.plain)
+    }
+    private func tab(_ name:String,_ icon:String,_ id:String,_ action:@escaping()->Void)->some View {
+        Button(action:action){
+            VStack(spacing:3){
+                if useHomeMarks{
+                    PaperHomeArt(name:name=="Notes" ? "notes_current":name=="Folders" ? "folder_tab":name=="Tags" ? "tag_tab":"more_tab",dark:p.dark)
+                        .frame(maxWidth:name=="Notes" ? 29.33:name=="Folders" ? 30.22:name=="Tags" ? 34.67:36.44)
+                        .frame(height:24)
+                }else{
+                    GrapseePaperIcon(name:icon,size:22,color:selected==name ? p.action:p.text,navigation:true,fill:selected==name ? p.tint:nil)
+                }
+                PaperCopy(value:name,size:11.5,bold:selected==name,color:selected==name ? p.action:p.secondary)
+            }.frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
+        }.accessibilityLabel(name).accessibilityIdentifier(id).accessibilityAddTraits(selected==name ? .isSelected:[])
+    }
+}
+private struct PaperBrand:View {
+    let title:String
+    let p:GrapseePaperPalette
+    let dark:Bool
+    let search:()->Void
+    @State private var notificationInfo=false
+    var body:some View {
+        HStack(spacing:8){
+            PaperHomeArt(name:"feather",dark:dark).frame(width:36.89,height:35.11)
+            PaperCopy(value:title,size:16.7,bold:true,color:p.text).lineLimit(2).layoutPriority(1)
+            Spacer(minLength:0)
+            Button(action:search){PaperHomeArt(name:"search",dark:dark).frame(width:28.44,height:27.56).frame(width:44,height:44).contentShape(Rectangle())}
+                .accessibilityLabel("Search notes").accessibilityIdentifier("search-notes")
+            // No notification subsystem exists in the current source. Never
+            // manufacture an unread count or promise a working notification feed.
+            Button{notificationInfo=true}label:{GrapseePaperIcon(name:"Bell",size:22,color:p.text).frame(width:44,height:44)}
+                .accessibilityLabel("Notifications")
+                .accessibilityHint("Shows current notification availability")
+        }.buttonStyle(.plain).padding(.leading,22).padding(.trailing,12)
+            .alert("Notifications",isPresented:$notificationInfo){
+                Button("OK",role:.cancel){}
+            }message:{Text("Notifications are not available in this version. Your notes remain private on this device.")}
+    }
+}
+extension NotesHome {
+    private var paperPalette:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var paperDark:Bool{scheme == .dark}
+    private var paperDate:String {
+        let formatter=DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("EEEE d MMMM")
+        #if DEBUG
+        if PaperPhase1Fixture.requested{
+            formatter.locale=Locale(identifier:"en_GB")
+            formatter.timeZone=TimeZone(secondsFromGMT:0)
+            formatter.dateFormat="EEEE, d MMMM"
+            return formatter.string(from:PaperPhase1Fixture.now)
+        }
+        #endif
+        return formatter.string(from:Date())
+    }
+    private var paperGreetingText:String{
+        #if DEBUG
+        if PaperPhase1Fixture.requested{return "Hello, "+PaperPhase1Fixture.displayName}
+        #endif
+        return "Hello"
+    }
+    private func paperTimestamp(_ date:Date)->String{
+        var now=Date(), calendar=Calendar.current
+        let time=DateFormatter()
+        #if DEBUG
+        if PaperPhase1Fixture.requested{
+            now=PaperPhase1Fixture.now
+            calendar.timeZone=TimeZone(secondsFromGMT:0)!
+            time.locale=Locale(identifier:"en_US")
+            time.timeZone=calendar.timeZone
+        }
+        #endif
+        time.timeStyle = .short
+        if calendar.isDate(date,inSameDayAs:now){return "Today, "+time.string(from:date)}
+        if let yesterday=calendar.date(byAdding:.day,value:-1,to:now),calendar.isDate(date,inSameDayAs:yesterday){return "Yesterday, "+time.string(from:date)}
+        return date.formatted(date:.abbreviated,time:.shortened)
+    }
+    private var paperRecents:[Note]{
+        let filtered=paperRecentNotes.filter{!$0.pinned && !$0.archived}
+        return recentCompact ? Array(filtered.prefix(2)):filtered
+    }
+    private var paperHome:some View {
+        let p=paperPalette
+        return VStack(spacing:0){
+            ScrollView {
+                VStack(alignment:.leading,spacing:0) {
+                    PaperBrand(title:"Grapsee Notes",p:p,dark:paperDark,search:search)
+                    paperGreeting(p).padding(.top,10).padding(.horizontal,22)
+                    paperQuickActions(p).padding(.top,16).padding(.horizontal,20)
+                    Rectangle().fill(p.divider).frame(height:0.7).padding(.horizontal,21).padding(.top,15)
+                    paperPinned(p).padding(.horizontal,23).padding(.top,14)
+                    paperRecent(p).padding(.horizontal,23).padding(.top,20)
+                    paperShortcuts(p).padding(.horizontal,23).padding(.top,14).padding(.bottom,12)
+                }.frame(maxWidth:560)
+                .frame(maxWidth:.infinity)
+            }.scrollIndicators(.hidden)
+            PaperNavigationRail(p:p,selected:"Notes",useHomeMarks:true,notes:{},folders:folders,tags:tags,more:more,
+                                newNote:newNote,checklist:checklist,scan:scan,draw:draw)
+        }.background(p.background.ignoresSafeArea()).buttonStyle(.plain)
+    }
+    private func paperGreeting(_ p:GrapseePaperPalette)->some View {
+        HStack(alignment:.center,spacing:8){
+            VStack(alignment:.leading,spacing:4){
+                PaperCopy(value:paperDate,size:12.5,color:p.secondary)
+                PaperCopy(value:paperGreetingText,size:29,bold:true,color:p.text)
+                    .accessibilityAddTraits(.isHeader)
+                PaperHomeArt(name:"greeting_stroke",dark:paperDark).frame(width:84,height:6)
+            }.frame(maxWidth:.infinity,alignment:.leading)
+            PaperHomeArt(name:"sleeping_kitten",dark:paperDark).frame(width:133.33,height:86.67)
+        }.frame(minHeight:94)
+    }
+    private func paperQuickActions(_ p:GrapseePaperPalette)->some View{
+        LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:5),count:dynamicType.isAccessibilitySize ? 2:4),spacing:7){
+            paperQuick("New Note","new_note","new-note",p,artWidth:67.56,artHeight:49.78,newNote)
+            paperQuick("Checklist","checklist","home-checklist",p,artWidth:56.89,artHeight:49.78,checklist)
+            paperQuick("Scan","scan","home-scan",p,artWidth:49.33,artHeight:49.78,scan)
+            paperQuick("Draw","draw","home-draw",p,artWidth:73.33,artHeight:50.22,draw)
+        }
+    }
+    private func paperQuick(_ label:String,_ image:String,_ identifier:String,_ p:GrapseePaperPalette,artWidth:CGFloat,artHeight:CGFloat,_ action:@escaping()->Void)->some View{
+        Button(action:action){
+            VStack(spacing:3){
+                // Width is bounded by the real grid cell on compact phones.
+                PaperHomeArt(name:image,dark:paperDark).frame(maxWidth:artWidth).frame(height:artHeight)
+                    .frame(height:50.22)
+                PaperCopy(value:label,size:11.8,bold:true,color:p.text).multilineTextAlignment(.center)
+            }.frame(maxWidth:.infinity,minHeight:58).contentShape(Rectangle())
+        }.accessibilityLabel(label).accessibilityIdentifier(identifier)
+    }
+    private func paperNoteCover(_ note:Note)->some View{
+        // Preserve user-selected covers, and bind automatic artwork to
+        // immutable note identity rather than route, pin state or list order.
+        let suffix=paperDark ? "d":"l"
+        let automatic=["paper_p2","paper_p3","paper_book0"+suffix,"paper_book1"+suffix][note.resolvedArtworkIndex%4]
+        let asset=note.artworkIndex.map{(paperDark ? "dark_":"light_")+"expand_thumb_"+String($0)} ?? automatic
+        return NotesCoverArtwork(custom:note.customCover,asset:asset)
+    }
+    private func paperNoteMenu(_ note:Note,_ p:GrapseePaperPalette)->some View {
+        Menu {
+            Button("Open"){open(note)}
+            Button(note.pinned ? "Unpin":"Pin"){onPin(note)}
+            Button(note.favorite ? "Remove favorite":"Favorite"){onFavorite(note)}
+            Button("Archive"){onArchive(note)}
+            Button("Delete",role:.destructive){delete(note)}
+        }label:{
+            paperDots(p.text).frame(width:44,height:44).contentShape(Rectangle())
+        }.accessibilityLabel("Options for "+note.displayTitle)
+    }
+    private func paperPinned(_ p:GrapseePaperPalette)->some View{
+        VStack(alignment:.leading,spacing:5){
+            HStack {
+                PaperHomeArt(name:"pin",dark:paperDark).frame(width:21,height:21)
+                PaperCopy(value:"Pinned",size:18,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
+                Spacer(minLength:0)
+                Button(action:openPinned){
+                    HStack(spacing:4){PaperCopy(value:"View all",size:12.5,bold:true,color:p.action);GrapseePaperIcon(name:"ChevronRight",size:16,color:p.action)}
+                        .frame(minHeight:44).contentShape(Rectangle())
+                }.accessibilityIdentifier("paper-pinned-view-all")
+            }
+            if pinnedNotes.isEmpty {
+                PaperCopy(value:"Pin a note to keep it here.",size:13,color:p.secondary).padding(.vertical,12)
+            }else{
+                let count=dynamicType.isAccessibilitySize ? 1:2
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:20),count:count),alignment:.leading,spacing:8){
+                    ForEach(Array(pinnedNotes.prefix(2))){note in
+                        VStack(alignment:.leading,spacing:2){
+                            Button{open(note)}label:{
+                                ZStack(alignment:.bottomLeading){
+                                    PaperRibbon().fill(note.resolvedArtworkIndex%2==0 ? Color(red:0.67,green:0.42,blue:0.80):Color(red:0.99,green:0.72,blue:0.16))
+                                        .frame(width:9,height:13).offset(x:12,y:11)
+                                    paperNoteCover(note)
+                                        .aspectRatio(160.0/177.0,contentMode:.fit).clipped()
+                                }.padding(.bottom,12)
+                            }.accessibilityLabel(note.displayTitle).accessibilityIdentifier("note-"+note.id.uuidString)
+                            HStack(spacing:1){
+                                Button{open(note)}label:{
+                                    PaperCopy(value:note.displayTitle,size:14.4,bold:true,color:p.text)
+                                        .lineLimit(dynamicType.isAccessibilitySize ? nil:2).frame(maxWidth:.infinity,alignment:.leading)
+                                        .frame(minHeight:44).contentShape(Rectangle())
+                                }
+                                paperNoteMenu(note,p)
+                            }.padding(.top,-3)
+                            PaperCopy(value:paperTimestamp(note.updatedAt),size:11.7,color:p.secondary)
+                                .padding(.top,-4)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    private func paperRecent(_ p:GrapseePaperPalette)->some View{
+        VStack(alignment:.leading,spacing:2){
+            HStack{
+                PaperCopy(value:"Recent Notes",size:18,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Menu {
+                    Button("Show all recent notes"){recentCompact=false}
+                    Button("Show compact list"){recentCompact=true}
+                    Button("View all notes",action:viewAll)
+                }label:{PaperHomeArt(name:"view_filter",dark:paperDark).frame(width:20,height:20).frame(width:44,height:44)}
+                    .accessibilityLabel("Recent notes view").accessibilityIdentifier("view-all-notes")
+            }
+            if paperRecents.isEmpty{
+                PaperCopy(value:"Your recent notes will appear here.",size:13,color:p.secondary).padding(.vertical,12)
+                Button("Write a note",action:newNote).foregroundStyle(p.action).frame(minHeight:44).accessibilityIdentifier("empty-notes-create")
+            }else{
+                if dynamicType.isAccessibilitySize{paperRecentRows(p)}
+                else{
+                    ScrollView(.vertical,showsIndicators:paperRecents.count>2){
+                        VStack(spacing:1){paperRecentRows(p)}
+                    }.frame(height:CGFloat(min(paperRecents.count,2))*62)
+                        .accessibilityIdentifier("home-recent-strip")
+                }
+            }
+        }.accessibilityElement(children:.contain).accessibilityIdentifier("home-recent-anchor")
+    }
+    private func paperRecentRows(_ p:GrapseePaperPalette)->some View{
+                ForEach(Array(paperRecents.enumerated()),id:\.element.id){index,note in
+                    HStack(spacing:12){
+                        Button{open(note)}label:{
+                            HStack(spacing:13){
+                                paperNoteCover(note).frame(width:55,height:44).clipShape(RoundedRectangle(cornerRadius:10))
+                                VStack(alignment:.leading,spacing:3){
+                                    PaperCopy(value:note.displayTitle,size:14.8,bold:true,color:p.text)
+                                    PaperCopy(value:paperTimestamp(note.updatedAt),size:12.3,color:p.secondary)
+                                }.frame(maxWidth:.infinity,alignment:.leading)
+                            }.frame(minHeight:60).contentShape(Rectangle())
+                        }.accessibilityIdentifier("note-"+note.id.uuidString)
+                        paperNoteMenu(note,p)
+                    }
+                    if index+1<paperRecents.count{Rectangle().fill(p.divider).frame(height:0.7).padding(.leading,68)}
+                }
+    }
+    private func paperShortcuts(_ p:GrapseePaperPalette)->some View{
+        VStack(spacing:9){
+            Rectangle().fill(p.divider).frame(height:0.7)
+            HStack(spacing:0){
+                paperShortcut("Folders","folders",p,folders)
+                paperShortcut("Tags","tags",p,tags)
+                paperShortcut("Collections","collections",p,collections)
+                paperShortcut("Archive","archive",p,archive)
+            }
+        }
+    }
+    private func paperShortcut(_ label:String,_ image:String,_ p:GrapseePaperPalette,_ action:@escaping()->Void)->some View {
+        Button(action:action){
+            VStack(spacing:4){
+                PaperHomeArt(name:image,dark:paperDark).frame(width:27,height:24)
+                PaperCopy(value:label,size:11.4,color:p.text).multilineTextAlignment(.center)
+            }.frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
+        }.accessibilityLabel(label).accessibilityIdentifier("quick-"+label.lowercased())
+    }
+}
+extension NotesFoldersView {
+    private var paperDark:Bool{scheme == .dark}
+    private var paperPalette:GrapseePaperPalette{.init(dark:paperDark)}
+    private var paperLibrary:some View{
+        let palette=paperPalette
+        let folderIDs=Set(folders.map(\.id))
+        let activeNoteCount=notes.filter{note in
+            !note.archived && (note.folderId.map{folderIDs.contains($0)} ?? false)
+        }.count
+        return VStack(spacing:0){
+            ScrollView{
+                VStack(alignment:.leading,spacing:0){
+                    PaperBrand(title:"Grapsee Folders",p:palette,dark:paperDark,search:globalSearch)
+                    HStack(spacing:8){
+                        VStack(alignment:.leading,spacing:6){
+                            PaperCopy(value:"\(folders.count) folders · \(activeNoteCount) notes",size:12.5,color:palette.secondary)
+                            PaperCopy(value:"My folders",size:29,bold:true,color:palette.text)
+                                .accessibilityAddTraits(.isHeader).accessibilityIdentifier("folder-page-title")
+                            PaperHomeArt(name:"greeting_stroke",dark:paperDark).frame(width:72,height:5).padding(.leading,62)
+                        }.frame(maxWidth:.infinity,alignment:.leading)
+                        Image("paper_k0").resizable().scaledToFit().frame(width:107,height:88).accessibilityHidden(true)
+                    }.padding(.top,4).padding(.horizontal,22)
+                    Rectangle().fill(palette.divider).frame(height:0.7).padding(.horizontal,22).padding(.top,11)
+                    HStack{
+                        PaperCopy(value:"All folders",size:18,bold:true,color:palette.text)
+                        Spacer()
+                        Button{sorted.toggle()}label:{
+                            GrapseePaperIcon(name:"ArrowDownWideNarrow",size:22,color:sorted ? palette.action:palette.secondary).frame(width:44,height:44)
+                        }.accessibilityLabel(sorted ? "Restore folder order":"Sort by name")
+                        Button(action:createFolder){
+                            GrapseePaperIcon(name:"FolderPlus",size:23,color:palette.action).frame(width:44,height:44)
+                        }.accessibilityLabel("Create folder").accessibilityIdentifier("paper-folder-create")
+                    }.padding(.leading,22).padding(.trailing,13).padding(.top,9)
+                    if visible.isEmpty {PaperCopy(value:"No folders yet.",size:13,color:palette.secondary).padding(22)}
+                    else{
+                        LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:21),count:ampleText ? 1:2),alignment:.leading,spacing:11){
+                            ForEach(visible){folder in paperFolderCell(folder,palette)}
+                        }.padding(.horizontal,24).padding(.top,8).padding(.bottom,15)
+                    }
+                }.frame(maxWidth:560).frame(maxWidth:.infinity)
+            }.scrollIndicators(.hidden)
+            PaperNavigationRail(p:palette,selected:"Folders",notes:goNotesRoot,folders:goFoldersRoot,tags:tags,more:more,
+                                newNote:createMenu,checklist:checklist,scan:scan,draw:draw)
+        }.background(palette.background.ignoresSafeArea()).buttonStyle(.plain)
+    }
+    private func paperOpenFolder(_ folder:NoteFolder){
+        folderSearchFocused=false;active=folder.id;query="";search=false;options=false;detailSorted=false
+    }
+    private func paperFolderCell(_ folder:NoteFolder,_ p:GrapseePaperPalette)->some View{
+        let folderCount=notes.filter{$0.folderId==folder.id && !$0.archived}.count
+        let artIndex:[String:Int]=["work":0,"personal":1,"journal":2,"ideas":3,"study":4,"travel":5,"projects":6,"reading":7]
+        let index=artIndex[folder.id] ?? abs(folder.art % 9)
+        return VStack(alignment:.leading,spacing:0){
+            Button{paperOpenFolder(folder)}label:{
+                // Respect manually created/customized folders rather than
+                // overwriting their explicitly chosen cover and icon.
+                if artIndex[folder.id] != nil && folder.cover < 0 {
+                    Image("paper_f"+String(index)).resizable().scaledToFit()
+                        .opacity(paperDark ? 0.93:1).frame(maxWidth:163).frame(height:125)
+                }else{
+                    folderArt(folder,1.1).frame(maxWidth:.infinity).aspectRatio(147.0/124,contentMode:.fit)
+                }
+            }.accessibilityLabel("Folder "+folder.name+", "+String(folderCount)+" notes")
+            .accessibilityIdentifier("paper-folder-"+folder.id)
+            HStack(spacing:0){
+                Button{paperOpenFolder(folder)}label:{
+                    PaperCopy(value:folder.name,size:15,bold:true,color:p.text).lineLimit(2)
+                        .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                }
+                Menu {
+                    Button("Open folder"){paperOpenFolder(folder)}
+                    Button("New note here"){newNote(folder.id)}
+                }label:{paperDots(p.text).frame(width:44,height:44)}
+                    .accessibilityLabel("Options for "+folder.name)
+            }
+            PaperCopy(value:"\(folderCount) "+(folderCount==1 ? "note":"notes"),size:12.3,color:p.secondary).padding(.top,-5)
+        }
+    }
 }

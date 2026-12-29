@@ -14,6 +14,14 @@ private enum LayerWorkspaceModal:String{
 struct AdvancedLayersWorkspace:View{
     @Binding var engine:DrawingEngine
     @Environment(\.advancedLayoutVisibility) private var layout
+    @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.colorScheme) private var scheme
+    private var paperPalette:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    @State private var paperOperations=false
+    private struct PaperTarget:Equatable{
+        let frameId:String,itemId:String,isGroup:Bool
+    }
+    @State private var paperModalTarget:PaperTarget?
     @Binding var zoom:Double
     let pan:Bool
     let metrics:AdvancedMetrics
@@ -41,6 +49,9 @@ struct AdvancedLayersWorkspace:View{
 
     var body: some View{
         ZStack{
+            if paper {
+                paperWorkspace
+            }else{
             HStack(spacing:metrics.gap){
                 if layout.left{CanvasWorkspaceRail(metrics:metrics,items:railItems,onMore:onMore).frame(width:metrics.x(81))}
                 VStack(spacing:metrics.gap){
@@ -50,7 +61,8 @@ struct AdvancedLayersWorkspace:View{
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
                 if layout.right{inspector.frame(width:metrics.x(436));actionsRail.frame(width:metrics.x(178))}
             }.padding(.horizontal,metrics.edge)
-            if let modal{modalView(modal)}
+            }
+            if let modal{modalView(modal).foregroundStyle(AdvancedTheme.ink).environment(\.colorScheme,.dark)}
             if !message.isEmpty{
                 VStack{Spacer();Text(message).padding(10).modifier(AdvancedPlate(radius:12)).padding(8)
                     .accessibilityIdentifier("advanced-layers-feedback")}
@@ -62,7 +74,28 @@ struct AdvancedLayersWorkspace:View{
                     .accessibilityIdentifier("advanced-layer-merge-busy")
             }
         }
-        .onChange(of:modal){_ in layerNameFocused=false}
+        .sheet(isPresented:$paperOperations){
+            VStack(spacing:8){
+                HStack{
+                    Text("Layer operations").font(GrapseePaperTypography.font(19,bold:true))
+                    Spacer()
+                    Button("Done"){paperOperations=false}.frame(minHeight:44)
+                }.padding(.horizontal,15)
+                HStack{
+                    Button("Layer actions"){tab = .layers}.frame(minHeight:44)
+                    Button("Compositing"){tab = .compositing}.frame(minHeight:44)
+                }
+                if tab == .layers{actionsRail}else{compositingRows.padding(12)}
+            }.padding(8).environment(\.colorScheme,.dark)
+              .background(AdvancedTheme.background).foregroundStyle(AdvancedTheme.ink)
+        }
+        .onChange(of:modal){value in
+            layerNameFocused=false
+            if value != nil{
+                paperOperations=false
+                if paper && paperModalTarget==nil{paperModalTarget=currentPaperTarget()}
+            }else{paperModalTarget=nil}
+        }
         .onChange(of:frame.id){_ in selectedFolder=nil}
         .onChange(of:engine.document.activeLayerId){_ in
             if selectedFolder != nil && !folders.contains(where:{$0.id==selectedFolder}){selectedFolder=nil}
@@ -278,7 +311,10 @@ struct AdvancedLayersWorkspace:View{
                         if engine.addAdvancedLayer(folderId:destination){selectedFolder=nil}else{toast(engine.lastError ?? "Layer limit reached")}
                     }
                     action("Add Group","folder.badge.plus",id:"group"){nameInput="";moveActiveIntoGroup=true;modal = .addGroup}
-                    action("Duplicate","square.on.square",id:"duplicate",disabled:layerCount>=24 || folder != nil){apply(engine.duplicateLayer(),"The layer could not be duplicated")}
+                    action("Duplicate","square.on.square",id:"duplicate",disabled:layerCount>=24 || folder != nil || (paper && AdvancedLayerTree.locked(activeLayer,frame:frame))){
+                        guard !paper || !AdvancedLayerTree.locked(activeLayer,frame:frame) else{toast("Unlock the layer or its group first");return}
+                        apply(engine.duplicateLayer(),"The layer could not be duplicated")
+                    }
                     action("Merge Down","arrow.down",id:"merge-down",disabled:layerCount<2 || folder != nil){beginMerge("down")}
                     action("Merge Visible","square.3.layers.3d",id:"merge-visible",disabled:visibleCount<2){beginMerge("visible")}
                     action("Flatten","square.stack",id:"flatten",disabled:layerCount<2){beginMerge("flatten")}
@@ -326,6 +362,7 @@ struct AdvancedLayersWorkspace:View{
     // then commits only if the exact document and selected layer are unchanged.
     private func beginMerge(_ operation:String){mergeOperation=operation;modal = .merge}
     private func performMerge(){
+        guard paperModalStillTargetsItem(editable:false) else{return}
         let snapshot=engine.document,operation=mergeOperation
         modal=nil;busy=true
         Task{@MainActor in
@@ -379,6 +416,7 @@ struct AdvancedLayersWorkspace:View{
         case .delete:
             Text(folder != nil ? "Remove the group but keep all its layers and artwork.":"Remove the selected layer and its artwork? You can undo this change.")
             AdvancedChip(title:folder != nil ? "Remove Group":"Delete Layer",symbol:"trash",metrics:metrics,id:"advanced-layer-delete-confirm"){
+                guard paperModalStillTargetsItem(editable:true) else{return}
                 let changed=folder.map{engine.removeLayerFolder($0.id)} ?? engine.removeLayer(activeLayer.id)
                 if changed{selectedFolder=nil;modal=nil;toast("Removed. Undo is available.")}else{toast("The selected item could not be removed")}
             }
@@ -390,25 +428,30 @@ struct AdvancedLayersWorkspace:View{
             AdvancedChip(title:"Cancel",metrics:metrics,id:"advanced-layer-merge-cancel"){modal=nil}
         case .moveToGroup:
             AdvancedChip(title:"Outside all groups",symbol:"folder",metrics:metrics,id:"advanced-layer-group-root"){
+                guard paperModalStillTargetsItem(editable:true) else{return}
                 if engine.moveLayerToFolder(activeLayer.id,folderId:nil){modal=nil}else{toast("Layer could not be moved")}
             }
             ForEach(folders){folder in
                 AdvancedChip(title:folder.name,symbol:"folder",metrics:metrics,id:"advanced-layer-move-to-"+folder.id){
+                    guard paperModalStillTargetsItem(editable:true) else{return}
                     if engine.moveLayerToFolder(activeLayer.id,folderId:folder.id){modal=nil}else{toast("Layer could not be moved to this group")}
                 }
             }
         }
     }
     private func createGroup(){
+        guard paperModalStillTargetsItem(editable:true) else{return}
         if engine.createLayerFolder(nameInput,parentId:folder?.id,moveActiveLayer:moveActiveIntoGroup){layerNameFocused=false;selectedFolder=nil;modal=nil;toast("Group created")}
         else{toast(engine.lastError ?? "Enter a valid name; group limit or hierarchy could be reached")}
     }
     private func applyRename(){
+        guard paperModalStillTargetsItem(editable:true) else{return}
         let changed:Bool
         if let folder{changed=engine.setLayerFolder(folder.id,name:nameInput)}else{changed=engine.setLayer(activeLayer.id,name:nameInput)}
         if changed{layerNameFocused=false;modal=nil}else{toast(engine.lastError ?? "Use a nonempty layer or group name")}
     }
     private func reorder(delta:Int){
+        guard paperModalStillTargetsItem(editable:true) else{return}
         if let folder{
             let members=AdvancedLayerTree.descendants(folder.id,folders:folders)
             let indices=frame.layers.indices.filter{index in frame.layers[index].folderId.map{members.contains($0)} ?? false}
@@ -427,5 +470,237 @@ struct AdvancedLayersWorkspace:View{
     private func apply(_ success:Bool,_ failure:String){if !success{toast(engine.lastError ?? failure)}}
     private func toast(_ text:String){
         message=text;Task{@MainActor in try? await Task.sleep(nanoseconds:2_400_000_000);if message==text{message=""}}
+    }
+}
+
+// Grapsee Paper 11.06 uses live native document rendering. Never insert the
+// example reference artwork into a new or existing user document.
+extension AdvancedLayersWorkspace{
+    private func currentPaperTarget()->PaperTarget?{
+        if let selectedFolder{
+            guard folders.contains(where:{$0.id==selectedFolder})else{return nil}
+            return .init(frameId:frame.id,itemId:selectedFolder,isGroup:true)
+        }
+        return .init(frameId:frame.id,itemId:activeLayer.id,isGroup:false)
+    }
+    private func paperModalStillTargetsItem(editable:Bool)->Bool{
+        guard paper else{return true}
+        guard let target=paperModalTarget,target==currentPaperTarget() else{
+            modal=nil;toast("Selection changed. Choose the requested layer again.");return false
+        }
+        if editable{
+            let locked:Bool
+            if target.isGroup{locked=AdvancedLayerTree.ancestors(target.itemId,folders:folders).contains{$0.locked}}
+            else{locked=AdvancedLayerTree.locked(activeLayer,frame:frame)}
+            guard !locked else{modal=nil;toast("Unlock the layer or group first");return false}
+        }
+        return true
+    }
+    @discardableResult private func paperSelectLayer(_ layer:DrawingLayer,editable:Bool=false)->Bool{
+        guard let current=frame.layers.first(where:{$0.id==layer.id})else{toast("Layer is no longer available");return false}
+        guard !editable || !AdvancedLayerTree.locked(current,frame:frame) else{toast("Unlock the layer or its group first");return false}
+        guard engine.selectLayer(current.id),engine.document.activeLayerId==current.id else{toast("Layer is no longer available");return false}
+        selectedFolder=nil
+        return true
+    }
+    @discardableResult private func paperSelectGroup(_ item:AdvancedLayerFolder,editable:Bool=false)->Bool{
+        guard folders.contains(where:{$0.id==item.id}) else{toast("Group is no longer available");return false}
+        guard !editable || !AdvancedLayerTree.ancestors(item.id,folders:folders).contains(where:{$0.locked}) else{toast("Unlock the group first");return false}
+        selectedFolder=item.id
+        return true
+    }
+    private func paperStartModal(_ next:LayerWorkspaceModal){
+        paperModalTarget=currentPaperTarget()
+        guard paperModalTarget != nil else{toast("Selection is no longer available");return}
+        modal=next
+    }
+
+    private func paperLayerText(_ text:String,_ size:CGFloat,bold:Bool=false,color:Color)->some View{
+        Text(text).font(GrapseePaperTypography.font(size,bold:bold))
+            .tracking(GrapseePaperTypography.tracking(size,bold:bold)).foregroundStyle(color)
+    }
+    private var paperWorkspace:some View{
+        let p=paperPalette
+        return HStack(spacing:0){
+            if layout.left {
+                paperLayerRail.frame(width:57)
+                Rectangle().fill(p.divider).frame(width:0.7)
+            }
+            DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:layout.guides)
+                .background(AdvancedTheme.colour(engine.document.background))
+                .clipShape(RoundedRectangle(cornerRadius:5))
+                .padding(.horizontal,24).padding(.vertical,18)
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+                .background(p.fill)
+                .accessibilityIdentifier("advanced-native-drawing-canvas")
+            if layout.right{
+                Rectangle().fill(p.divider).frame(width:0.7)
+                paperLayerInspector.frame(width:max(238,metrics.width*0.305))
+            }
+        }.background(p.background)
+    }
+    private func paperRailButton(_ icon:String,_ title:String,_ id:String,selected:Bool=false,action:@escaping()->Void)->some View{
+        Button(action:action){
+            GrapseePaperIcon(name:icon,size:20,color:selected ? paperPalette.action:paperPalette.text)
+                .frame(width:36,height:36).background(selected ? paperPalette.tint:.clear,in:RoundedRectangle(cornerRadius:12))
+                .frame(width:45,height:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(title).accessibilityIdentifier("advanced-tool-"+id)
+            .accessibilityAddTraits(selected ? .isSelected:[])
+    }
+    private var paperLayerRail:some View{
+        ScrollView(.vertical,showsIndicators:false){
+            VStack(spacing:0){
+                paperRailButton("MousePointer2","Transform","transform"){onPageChange(.transform)}
+                paperRailButton("Brush","Brush","brush",selected:engine.toolId.hasPrefix("paint.")){if !engine.selectTool("paint.watercolour"){toast("Tool unavailable")}}
+                paperRailButton("Eraser","Eraser","eraser",selected:engine.toolId.hasPrefix("erase.")){if !engine.selectTool("erase.hard"){toast("Tool unavailable")}}
+                paperRailButton("Lasso","Selection","select"){onPageChange(.selection)}
+                paperRailButton("PenTool","Vector paths","vector"){onPageChange(.vectorPaths)}
+                paperRailButton("Type","Text","text"){onPageChange(.typography)}
+                paperRailButton("LayoutGrid","All workspace tools","more",selected:true,action:onMore)
+            }.frame(maxWidth:.infinity).padding(.vertical,5)
+        }.accessibilityIdentifier("advanced-workspace-tool-rail")
+    }
+    private func paperAddLayer(){
+        let destination=folder?.id ?? activeLayer.folderId
+        if engine.addAdvancedLayer(folderId:destination){selectedFolder=nil}else{toast(engine.lastError ?? "Layer limit reached")}
+    }
+    private var paperLayerInspector:some View{
+        let p=paperPalette
+        return VStack(alignment:.leading,spacing:0){
+            HStack{
+                paperLayerText("Layers",16.5,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button(action:paperAddLayer){
+                    GrapseePaperIcon(name:"Plus",size:20,color:p.action).frame(width:44,height:44)
+                }.buttonStyle(.plain).disabled(layerCount>=24)
+                    .accessibilityLabel("Add layer").accessibilityIdentifier("advanced-layer-action-add")
+                    .contextMenu{
+                        Button("Add group"){nameInput="";moveActiveIntoGroup=true;paperStartModal(.addGroup)}
+                        Button("Layer operations"){tab = .layers;paperOperations=true}
+                        Button("Compositing"){tab = .compositing;paperOperations=true}
+                    }
+            }
+            HStack(spacing:2){
+                paperLayerText("Blend mode",13,color:p.text)
+                Spacer(minLength:0)
+                Menu{
+                    ForEach(blendModes,id:\.self){mode in
+                        Button(mode.capitalized){
+                            if let folder{apply(engine.setLayerFolder(folder.id,blendMode:mode),"Group blend could not be changed")}
+                            else{apply(engine.setLayer(activeLayer.id,blendMode:mode),"Layer blend could not be changed")}
+                        }
+                    }
+                }label:{
+                    HStack(spacing:6){
+                        paperLayerText((folder?.blendMode ?? activeLayer.blendMode).capitalized,12.5,bold:true,color:p.secondary)
+                        GrapseePaperIcon(name:"ChevronDown",size:13,color:p.secondary)
+                    }.frame(minHeight:44).contentShape(Rectangle())
+                }.accessibilityIdentifier("advanced-layer-blend").accessibilityLabel("Blend mode")
+            }
+            let opacity=Binding<Double>(get:{folder?.opacity ?? activeLayer.opacity},set:{value in
+                if let folder{apply(engine.setLayerFolder(folder.id,opacity:value),"Group opacity could not be changed")}
+                else{apply(engine.setLayer(activeLayer.id,opacity:value),"Layer opacity could not be changed")}
+            })
+            HStack{
+                paperLayerText("Opacity",13,color:p.text)
+                Spacer()
+                paperLayerText("\(Int((opacity.wrappedValue*100).rounded()))%",12.2,bold:true,color:p.action)
+            }
+            Slider(value:opacity,in:0...1,step:0.01).tint(p.primaryFill)
+                .accessibilityLabel("Opacity").accessibilityIdentifier("advanced-layer-opacity").frame(minHeight:36)
+            ScrollView(.vertical,showsIndicators:false){
+                LazyVStack(spacing:0){
+                    ForEach(Array(AdvancedLayerTree.nodes(frame).reversed()),id:\.id){node in paperTreeNode(node,depth:0)}
+                }
+            }.accessibilityIdentifier("advanced-layer-tree")
+        }.padding(.horizontal,12).padding(.vertical,7).frame(maxHeight:.infinity,alignment:.topLeading)
+            .accessibilityElement(children:.contain).accessibilityIdentifier("advanced-layers-inspector")
+    }
+    private func paperTreeNode(_ node:AdvancedLayerNode,depth:Int)->AnyView{
+        if let folderId=node.folderId,let item=folders.first(where:{$0.id==folderId}){
+            // Group semantics and all original group controls stay intact.
+            return AnyView(VStack(spacing:3){
+                paperGroupRow(item,count:countLayers(node),depth:depth)
+                if item.collapsed != true {
+                    ForEach(Array(node.children.reversed()),id:\.id){child in paperTreeNode(child,depth:depth+1)}
+                }
+            })
+        }
+        if let layerId=node.layerId,let layer=frame.layers.first(where:{$0.id==layerId}){return AnyView(paperLayerRow(layer,depth:depth))}
+        return AnyView(EmptyView())
+    }
+    private func paperGroupRow(_ item:AdvancedLayerFolder,count:Int,depth:Int)->some View{
+        let p=paperPalette,selected=selectedFolder==item.id
+        let color=selected ? p.action:p.secondary
+        return HStack(spacing:0){
+            Button{apply(engine.setLayerFolder(item.id,visible:!item.visible),"Group visibility could not be changed")}label:{
+                GrapseePaperIcon(name:item.visible ? "Eye":"EyeOff",size:16,color:color)
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel(item.visible ? "Hide group":"Show group")
+                .accessibilityIdentifier("advanced-folder-visibility-"+item.id)
+            Button{apply(engine.setLayerFolderExpanded(item.id,expanded:item.collapsed==true),"Group display could not be changed")}label:{
+                GrapseePaperIcon(name:item.collapsed==true ? "ChevronRight":"ChevronDown",size:15,color:color)
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel(item.collapsed==true ? "Expand group":"Collapse group")
+                .accessibilityIdentifier("advanced-folder-expand-"+item.id)
+            Button{paperSelectGroup(item)}label:{
+                HStack(spacing:6){
+                    GrapseePaperIcon(name:"Folder",size:18,color:color)
+                    VStack(alignment:.leading,spacing:1){
+                        paperLayerText(item.name,12.6,bold:true,color:selected ? p.action:p.text).lineLimit(2)
+                        paperLayerText("\(count) layers",10,color:p.secondary)
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                }.frame(minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("advanced-folder-select-"+item.id)
+                .accessibilityAddTraits(selected ? .isSelected:[])
+            Menu{
+                Button("Rename group"){if paperSelectGroup(item,editable:true){nameInput=folder?.name ?? item.name;paperStartModal(.rename)}}
+                Button("Add nested group"){if paperSelectGroup(item,editable:true){nameInput="";moveActiveIntoGroup=false;paperStartModal(.addGroup)}}
+                Button(item.locked ? "Unlock group":"Lock group"){apply(engine.setLayerFolder(item.id,locked:!item.locked),"Group lock could not be changed")}
+                Button("Reorder group"){if paperSelectGroup(item,editable:true){paperStartModal(.reorder)}}
+                Button("Layer operations"){if paperSelectGroup(item){tab = .layers;paperOperations=true}}
+                Button("Remove group, keep artwork",role:.destructive){if paperSelectGroup(item,editable:true){paperStartModal(.delete)}}
+            }label:{
+                GrapseePaperIcon(name:item.locked ? "Lock":"GripVertical",size:16,color:color)
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }.accessibilityLabel("Group options").accessibilityIdentifier("advanced-folder-menu-"+item.id)
+        }.padding(.leading,CGFloat(min(depth,4))*5)
+            .background(selected ? p.tint:.clear,in:RoundedRectangle(cornerRadius:10))
+    }
+    private func paperLayerRow(_ layer:DrawingLayer,depth:Int)->some View{
+        let p=paperPalette
+        let selected=selectedFolder==nil && activeLayer.id==layer.id
+        let color=selected ? p.action:p.secondary
+        return HStack(spacing:1){
+            Button{apply(engine.setLayer(layer.id,visible:!layer.visible),"Layer visibility could not be changed")}label:{
+                GrapseePaperIcon(name:layer.visible ? "Eye":"EyeOff",size:16,color:color)
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel(layer.visible ? "Hide "+layer.name:"Show "+layer.name)
+                .accessibilityIdentifier("advanced-layer-visible-"+layer.id)
+            Button{paperSelectLayer(layer)}label:{
+                HStack(spacing:12){
+                    AdvancedLayerThumbnail(document:engine.document,layer:layer)
+                        .frame(width:33,height:26).clipShape(RoundedRectangle(cornerRadius:5))
+                    paperLayerText(layer.name,12.6,bold:true,color:selected ? p.action:p.text)
+                        .lineLimit(2).frame(maxWidth:.infinity,alignment:.leading)
+                }.frame(minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("advanced-layer-select-"+layer.id)
+                .accessibilityAddTraits(selected ? .isSelected:[])
+            if layer.clippingMask==true{Image(systemName:"arrow.turn.down.right").font(.caption).foregroundStyle(color)}
+            if layer.alphaLock==true{Image(systemName:"square.lefthalf.filled").font(.caption).foregroundStyle(color)}
+            Menu{
+                Button("Rename"){if paperSelectLayer(layer,editable:true){nameInput=activeLayer.name;paperStartModal(.rename)}}
+                Button("Reorder"){if paperSelectLayer(layer,editable:true){paperStartModal(.reorder)}}
+                Button("Move to group"){if paperSelectLayer(layer,editable:true){paperStartModal(.moveToGroup)}}
+                Button("Duplicate"){if paperSelectLayer(layer,editable:true){apply(engine.duplicateLayer(),"The layer could not be duplicated")}}.disabled(layerCount>=24 || AdvancedLayerTree.locked(layer,frame:frame))
+                Button(layer.locked ? "Unlock":"Lock"){apply(engine.setLayer(layer.id,locked:!layer.locked),"The layer lock could not be changed")}
+                Button("Layer operations"){if paperSelectLayer(layer){tab = .layers;paperOperations=true}}
+                Button("Compositing"){if paperSelectLayer(layer){tab = .compositing;paperOperations=true}}
+                Button("Delete",role:.destructive){if paperSelectLayer(layer,editable:true){paperStartModal(.delete)}}.disabled(layerCount<=1 || AdvancedLayerTree.locked(layer,frame:frame))
+            }label:{
+                GrapseePaperIcon(name:layer.locked ? "Lock":"GripVertical",size:16,color:color).frame(width:44,height:44)
+            }.accessibilityLabel("Options for "+layer.name).accessibilityIdentifier("advanced-layer-menu-"+layer.id)
+        }.padding(.leading,CGFloat(min(depth,4))*5)
+            .background(selected ? p.tint:.clear,in:RoundedRectangle(cornerRadius:10))
     }
 }

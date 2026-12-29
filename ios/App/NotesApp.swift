@@ -7,8 +7,13 @@ import UIKit
 @main
 struct GrapseeNotesApp: App {
     @UIApplicationDelegateAdaptor(AdvancedWorkspaceOrientationDelegate.self) private var orientationDelegate
+    @AppStorage("grapsee.appearance.style") private var appearanceStyle="paper"
+    @AppStorage("grapsee.appearance.mode") private var appearanceMode="system"
     var body: some Scene {
-        WindowGroup { NotesList() }
+        WindowGroup {
+            NotesList().environment(\.grapseePaperEnabled,appearanceStyle != "legacy")
+                .preferredColorScheme(appearanceMode=="dark" ? .dark : appearanceMode=="light" ? .light:nil)
+        }
     }
 }
 
@@ -21,6 +26,15 @@ private final class NotesState: ObservableObject {
         let store:FileNotesStore
         if let book{store=book.store}
         else {
+            #if DEBUG
+            if PaperPhase1Fixture.requested {
+                guard let fixtureStore=try? PaperPhase1Fixture.store() else{return}
+                let revision=bookRevision
+                let loaded=await Task.detached(priority:.userInitiated){var current=NotesBook(store:fixtureStore);try? current.reload();return current}.value
+                if bookRevision==revision{book=loaded}
+                return
+            }
+            #endif
             guard let folder=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first else{return}
             store=FileNotesStore(url:folder.appendingPathComponent("GrapseeNotes",isDirectory:true).appendingPathComponent("notes-v1.json"))
         }
@@ -182,6 +196,7 @@ private struct EditRoute: Identifiable {
 
 @MainActor
 private struct NotesList: View {
+    @Environment(\.grapseePaperEnabled) private var paper
     @StateObject private var state = NotesState()
     @State private var route: EditRoute?
     @State private var drawingRoute:DrawingRoute?
@@ -220,7 +235,11 @@ private struct NotesList: View {
                     case .more:
                         expandedPage(book, .more)
                     case .notes:
-                        NotesHome(notes: book.recentHomeNotes(), newNote: {
+                        NotesHome(notes:paper ? []:book.recentHomeNotes(),
+                        pinnedNotes:paper ? paperRankedNotes(book.notes,pinned:true,limit:2):[],
+                        paperRecentNotes:paper ? paperRankedNotes(book.notes,pinned:false,limit:8):[],
+                        openPinned:{navigate(.favorites)},onPin:{paperMetadata($0,pinned:!$0.pinned)},
+                        onFavorite:{paperMetadata($0,favorite:!$0.favorite)},onArchive:{paperMetadata($0,archived:true)},newNote: {
                             openEditor(EditRoute(note: nil))
                         }, checklist: {
                             openEditor(EditRoute(note: nil, initialText: "- [ ] "))
@@ -545,12 +564,46 @@ private struct NotesList: View {
         navigation.select(destination)
     }
 
+    // Bounded, deterministic ranking mirrors the legacy recent-home query
+    // while keeping Pinned separate from the eight scrollable recent notes.
+    private func paperRankedNotes(_ notes:[Note],pinned:Bool,limit:Int)->[Note]{
+        var best:[Note]=[];best.reserveCapacity(limit)
+        func before(_ a:Note,_ b:Note)->Bool{
+            a.updatedAt==b.updatedAt ? a.id.uuidString<b.id.uuidString:a.updatedAt>b.updatedAt
+        }
+        for note in notes where note.pinned==pinned && !note.archived{
+            let index=best.firstIndex{before(note,$0)} ?? best.count
+            if index<limit{
+                best.insert(note,at:index)
+                if best.count>limit{best.removeLast()}
+            }
+        }
+        return best
+    }
+
+    private func paperMetadata(_ expected:Note,pinned:Bool?=nil,favorite:Bool?=nil,archived:Bool?=nil){
+        Task{@MainActor in
+            do {
+                try await state.mutateAsync{current in
+                    guard let latest=current.notes.first(where:{$0.id==expected.id}) else{throw NotesError.missingNote}
+                    if let pinned,latest.pinned != expected.pinned && latest.pinned != pinned{throw NotesError.changedOnDisk}
+                    if let favorite,latest.favorite != expected.favorite && latest.favorite != favorite{throw NotesError.changedOnDisk}
+                    if let archived,latest.archived != expected.archived && latest.archived != archived{throw NotesError.changedOnDisk}
+                    try current.setNoteMetadata(id:expected.id,pinned:pinned,favorite:favorite,archived:archived)
+                }
+            }catch{metadataError=true}
+        }
+    }
+
     private func folderPage(_ book: NotesBook, active: Binding<String?>, goHome: @escaping () -> Void, detailBackToCaller: Bool = false) -> some View {
         NotesFoldersView(folders: book.folders, notes: book.visible(""),
             goHome: goHome, goNotesRoot: {goRoot("notes")}, goFoldersRoot: {goRoot("folders")},
             detailBackToCaller: detailBackToCaller, open: { navigate(.detail($0.id)) },
             newNote: { openEditor(EditRoute(note: nil, folderId: $0)) },
             createFolder: { navigate(.createFolder) },
+            createMenu:{openEditor(EditRoute(note:nil))},
+            checklist:{openEditor(EditRoute(note:nil,initialText:"- [ ] "))},
+            scan:{openEditor(EditRoute(note:nil,initialScan:true))},draw:{openDrawing()},globalSearch:{navigate(.search)},
             tags: { goRoot("tags") }, more: { goRoot("more") }, active: active)
     }
 
@@ -769,6 +822,13 @@ private struct NotesList: View {
         guard drawingRoute==nil,route==nil,requestedEditor==nil,recoveredMediaCheckpoint==nil,
               openingEditorID==nil,attachmentRequest==nil,readingAttachment==nil,preparingPreviewID==nil,
               preview==nil,!rootMutation,!reloadingNotebook,state.book?.isReadable==true else{return}
+        #if DEBUG
+        if PaperPhase1Fixture.requested{
+            guard let fixture=try? PaperPhase1Fixture.drawing() else{metadataError=true;return}
+            drawingRoute=DrawingRoute(document:fixture)
+            return
+        }
+        #endif
         drawingRoute=DrawingRoute(document:DrawingDocument())
     }
 
