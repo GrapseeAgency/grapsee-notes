@@ -391,6 +391,17 @@ public enum DrawingDocumentCodec {
         guard doc.isValid else{throw Failure.invalidDocument};return doc
     }
 }
+/// An inspector operation is bound to its exact document, frame and item.
+public struct DrawingLayerPropertyTarget: Hashable, Sendable {
+    public let documentID:String
+    public let frameID:String
+    public let itemID:String
+    public let isGroup:Bool
+    public init(documentID:String,frameID:String,itemID:String,isGroup:Bool){
+        self.documentID=documentID;self.frameID=frameID;self.itemID=itemID;self.isGroup=isGroup
+    }
+}
+
 public struct DrawingEngine {
     public private(set) var document:DrawingDocument
     public private(set) var toolId:String
@@ -405,6 +416,16 @@ public struct DrawingEngine {
     public private(set) var selectionOutline:[DrawingPoint]=[]
     public var selectionGesture:[DrawingPoint]{DrawingCatalog.find(toolId)?.kind=="select" ? advancedPolygonVertices+gesture:[]}
     private var past:[DrawingDocument]=[];private var future:[DrawingDocument]=[]
+    private struct LayerOpacityGesture {
+        let token:UUID
+        let target:DrawingLayerPropertyTarget
+        let original:DrawingDocument
+        var latest:DrawingDocument
+        let originalPast:[DrawingDocument]
+        let originalFuture:[DrawingDocument]
+        var recorded=false
+    }
+    private var layerOpacityGesture:LayerOpacityGesture?
     public var canUndo:Bool{!past.isEmpty};public var canRedo:Bool{!future.isEmpty}
     public init(document:DrawingDocument=DrawingDocument()){
         self.document=document.isValid ? document : DrawingDocument();self.toolId=Self.activeBrushTool(self.document.brush.toolId)
@@ -719,7 +740,7 @@ public struct DrawingEngine {
     /// Commit only the fully validated off-main result; no artwork mutation or history item.
     @discardableResult public mutating func applyAdvancedStudioPresetInstall(_ prepared:AdvancedStudioPresetInstall)->Bool{
         guard document==prepared.source else{reportError("The drawing changed while preparing the device library; try again.");return false}
-        document=prepared.candidate;return true
+        finishPendingLayerOpacityGesture();document=prepared.candidate;return true
     }
     @discardableResult public mutating func installAdvancedStudioPresetLibrary(_ library:AdvancedStudioPresetLibrary)->Bool{
         do{return applyAdvancedStudioPresetInstall(try AdvancedStudioPresetInstall.prepare(document:document,library:library))}
@@ -939,6 +960,7 @@ public struct DrawingEngine {
         return translatePreview(dx:last.x-first.x,dy:last.y-first.y) ?? document
     }
     @discardableResult private mutating func commit(_ proposed:DrawingDocument)->Bool{
+        finishPendingLayerOpacityGesture()
         let value=pruneAnimation(proposed)
         lastError=nil
         if value==document{return true};guard value.isValid else{lastError="Drawing limit reached or this operation is outside the canvas";return false}
@@ -947,6 +969,7 @@ public struct DrawingEngine {
         document=value;if changedLayer{clearSelection()}else{selection.formIntersection(Set(document.activeLayer.objects.map{$0.id}))};return true
     }
     private mutating func preferences(_ value:DrawingDocument){
+        finishPendingLayerOpacityGesture()
         if value.brush.isValid && validDrawingColor(value.secondaryColor) && value.presets.count<=64 &&
           value.presets.allSatisfy({$0.isValid}) && value.favorites.count<=128 && value.recent.count<=24 && value.advancedBrushState?.isValid != false && value.advancedColourState?.isValid != false &&
           value.frames.contains(where:{$0.id==value.activeFrameId && $0.layers.contains(where:{$0.id==value.activeLayerId})}){var d=value;if var state=d.advancedToolPresetState{let ids=toolPresetTargets(state,brushes:d.advancedBrushState ?? AdvancedBrushState());state.shortcuts=state.shortcuts?.filter{ids.contains($0.value)};state.tags=state.tags?.filter{ids.contains($0.key)};if state.tags?.isEmpty==true{state.tags=nil};d.advancedToolPresetState=state};document=d}
@@ -957,7 +980,7 @@ public struct DrawingEngine {
         d.workspacePresets=document.workspacePresets;d.fingerDrawing=document.fingerDrawing;d.twoFingerUndo=document.twoFingerUndo;d.advancedBrushState=document.advancedBrushState;d.advancedColourState=document.advancedColourState;d.advancedMaterialFavorites=document.advancedMaterialFavorites;d.advancedToolPresetState=document.advancedToolPresetState;d.advancedInputSettings=document.advancedInputSettings;return d
     }
     @discardableResult public mutating func replaceDocument(_ value:DrawingDocument)->Bool{
-        guard value.isValid else{return false};document=value;toolId=Self.activeBrushTool(value.brush.toolId);advancedSelectionActive=false;clearAdvancedMeasurement();past.removeAll();future.removeAll();advancedPast.removeAll();advancedFuture.removeAll();clearSelection();cancel();return true
+        guard value.isValid else{return false};finishPendingLayerOpacityGesture();document=value;toolId=Self.activeBrushTool(value.brush.toolId);advancedSelectionActive=false;clearAdvancedMeasurement();past.removeAll();future.removeAll();advancedPast.removeAll();advancedFuture.removeAll();clearSelection();cancel();return true
     }
     @discardableResult public mutating func undo()->Bool{
         cancel();guard let d=past.popLast() else{return false};future.append(document);document=preservePreferences(d);clearSelection();return true
@@ -1076,6 +1099,70 @@ public struct DrawingEngine {
         if let name{l.name=String(name.trimmingCharacters(in:.whitespacesAndNewlines).prefix(120))}
         l.visible=visible ?? l.visible;l.locked=locked ?? l.locked;l.opacity=opacity ?? l.opacity;l.blendMode=blendMode ?? l.blendMode
         return commit(onLayer(l))
+    }
+    private func matchesLayerPropertyTarget(_ target:DrawingLayerPropertyTarget)->Bool{
+        guard target.documentID==document.id,target.frameID==document.activeFrameId else{return false}
+        let frame=document.activeFrame
+        if target.isGroup{return frame.layerFolders?.contains(where:{$0.id==target.itemID})==true}
+        return target.itemID==document.activeLayerId && frame.layers.contains(where:{$0.id==target.itemID})
+    }
+    @discardableResult public mutating func setLayerOpacity(target:DrawingLayerPropertyTarget,opacity:Double)->Bool{
+        guard matchesLayerPropertyTarget(target),opacity.isFinite,(0...1).contains(opacity) else{return false}
+        if target.isGroup{return setLayerFolder(target.itemID,opacity:opacity)}
+        return setLayer(target.itemID,opacity:opacity)
+    }
+    @discardableResult public mutating func setLayerBlendMode(target:DrawingLayerPropertyTarget,blendMode:String)->Bool{
+        guard matchesLayerPropertyTarget(target) else{return false}
+        if target.isGroup{return setLayerFolder(target.itemID,blendMode:blendMode)}
+        return setLayer(target.itemID,blendMode:blendMode)
+    }
+    /// The native inspector can preview every slider sample, but records one
+    /// undo step for the whole gesture. No transient state is serialized.
+    public mutating func beginLayerOpacityGesture(target:DrawingLayerPropertyTarget)->UUID?{
+        guard matchesLayerPropertyTarget(target) else{return nil}
+        cancel()
+        let token=UUID()
+        layerOpacityGesture=LayerOpacityGesture(token:token,target:target,original:document,latest:document,originalPast:past,originalFuture:future)
+        return token
+    }
+    @discardableResult public mutating func updateLayerOpacityGesture(_ token:UUID,opacity:Double)->Bool{
+        guard var state=layerOpacityGesture,state.token==token else{return false}
+        guard document==state.latest,matchesLayerPropertyTarget(state.target) else{
+            finishPendingLayerOpacityGesture();return false
+        }
+        guard opacity.isFinite,(0...1).contains(opacity) else{return false}
+        var frame=document.activeFrame
+        if state.target.isGroup{
+            guard var groups=frame.layerFolders,let index=groups.firstIndex(where:{$0.id==state.target.itemID}) else{return false}
+            groups[index].opacity=opacity;frame.layerFolders=groups
+        }else{
+            guard let index=frame.layers.firstIndex(where:{$0.id==state.target.itemID}) else{return false}
+            frame.layers[index].opacity=opacity
+        }
+        let proposed=onFrame(frame)
+        if proposed==document{return true}
+        guard proposed.isValid else{return false}
+        if !state.recorded{
+            past.append(document);if past.count>32{past.removeFirst()};future.removeAll()
+            state.recorded=true
+        }
+        document=proposed;state.latest=proposed;layerOpacityGesture=state;lastError=nil
+        return true
+    }
+    @discardableResult public mutating func finishLayerOpacityGesture(_ token:UUID)->Bool{
+        guard let state=layerOpacityGesture,state.token==token else{return false}
+        let exact=document==state.latest
+        finishPendingLayerOpacityGesture()
+        return exact
+    }
+    private mutating func finishPendingLayerOpacityGesture(){
+        guard let state=layerOpacityGesture else{return}
+        layerOpacityGesture=nil
+        // Dragging back to the starting value is not a change, and must
+        // neither destroy the redo stack nor consume a bounded undo slot.
+        if document==state.latest && document==state.original{
+            past=state.originalPast;future=state.originalFuture
+        }
     }
     @discardableResult public mutating func reorderLayer(_ id:String,index:Int)->Bool{
         var f=document.activeFrame;guard let old=f.layers.firstIndex(where:{$0.id==id}),f.layers.indices.contains(index)else{return false}
@@ -1219,7 +1306,7 @@ public struct DrawingEngine {
         }
         guard obj != nil else{return false};return objects(document.activeLayer.objects+marks)
     }
-    public mutating func cancel(){cancelAdvancedDiagramGesture();gesture.removeAll();preview=nil;blendSample=nil;gestureBrush=nil;mirrorIds=[];objectSnapAnchors=[];perspectiveAnchor=nil}
+    public mutating func cancel(){finishPendingLayerOpacityGesture();cancelAdvancedDiagramGesture();gesture.removeAll();preview=nil;blendSample=nil;gestureBrush=nil;mirrorIds=[];objectSnapAnchors=[];perspectiveAnchor=nil}
     private func transformedPoint(_ p:DrawingPoint,cx:Double,cy:Double,_ o:DrawingObject)->DrawingPoint{
         let w=Double(document.width),h=Double(document.height)
         let dx=(p.x-cx)*w,dy=(p.y-cy)*h

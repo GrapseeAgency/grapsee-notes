@@ -184,7 +184,10 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         case "11.06":
             guard el(app,"advanced-layer-select-"+uuid(204)).isSelected,
                   el(app,"advanced-canvas-save").isHittable,
-                  app.staticTexts["91%"].exists else{return "Selected fixture layer not ready"}
+                  app.staticTexts["91%"].exists,
+                  el(app,"advanced-canvas-undo").isEnabled,
+                  !el(app,"advanced-canvas-redo").isEnabled,
+                  el(app,"advanced-layer-visible-"+uuid(204)).label.contains("Hide") else{return "Selected fixture layer or real prior history not ready"}
             for id in [201,202,203,204] {
                 if !el(app,"advanced-layer-select-"+uuid(id)).exists{return "Missing fixture layer "+uuid(id)}
             }
@@ -252,6 +255,81 @@ final class PaperPhase1JourneyUITests:XCTestCase {
     private func title(_ app:XCUIApplication,_ title:String)->XCUIElement{
         app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
     }
+    private func waitNativeValue(_ element:XCUIElement,_ value:String,timeout:TimeInterval=20){
+        let expectation=XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@",value),object:element)
+        XCTAssertEqual(XCTWaiter.wait(for:[expectation],timeout:timeout),.completed)
+    }
+    private func waitNativeLabel(_ element:XCUIElement,_ text:String){
+        let expectation=XCTNSPredicateExpectation(predicate:NSPredicate(format:"label CONTAINS %@",text),object:element)
+        XCTAssertEqual(XCTWaiter.wait(for:[expectation],timeout:20),.completed)
+    }
+    private func nativeOpacity(_ app:XCUIApplication)->Int?{
+        let slider=app.sliders["advanced-layer-opacity"]
+        guard slider.exists,let text=slider.value as? String else{return nil}
+        let numeric=text.trimmingCharacters(in:.whitespacesAndNewlines)
+        if numeric.hasSuffix("%"),let number=Double(numeric.dropLast().trimmingCharacters(in:.whitespacesAndNewlines)){
+            return Int(number.rounded())
+        }
+        if let number=Double(numeric),(0...1).contains(number){return Int((number*100).rounded())}
+        return nil
+    }
+    private func waitNativeOpacity(_ app:XCUIApplication,_ percent:Int){
+        let deadline=Date().addingTimeInterval(20)
+        while Date()<deadline{
+            if nativeOpacity(app)==percent && app.staticTexts["\(percent)%"].exists{return}
+            RunLoop.current.run(until:Date().addingTimeInterval(0.2))
+        }
+        XCTFail("Actual slider / visible opacity disagreement: \(String(describing:nativeOpacity(app))) / \(percent)%")
+    }
+    private func actualMenuItem(_ app:XCUIApplication,_ name:String){
+        let choice=app.buttons[name]
+        XCTAssertTrue(choice.waitForExistence(timeout:15),"Missing actual menu item "+name)
+        XCTAssertTrue(choice.isHittable);choice.tap()
+    }
+    private func actualEditorInputRegression(_ app:XCUIApplication,body:XCUIElement,title:String,text:String){
+        // Native typing, not a model injection. This proves editor focus,
+        // history, structural commands and literal text preservation; it
+        // does not pretend ASCII input is an IME marked-text composition.
+        waitNativeValue(body,text)
+        let nativeKeyboard=app.keyboards.firstMatch.exists
+        let undo=el(app,"editor-undo")
+        XCTAssertTrue(undo.isEnabled)
+        tap(app,"editor-undo")
+        let changed=XCTNSPredicateExpectation(predicate:NSPredicate(format:"value != %@",text),object:body)
+        XCTAssertEqual(XCTWaiter.wait(for:[changed],timeout:20),.completed)
+        XCTAssertEqual(el(app,"note-title").value as? String,title)
+        XCTAssertTrue(el(app,"editor-redo").isEnabled)
+        tap(app,"editor-redo");waitNativeValue(body,text)
+        body.tap()
+        tap(app,"editor-commands")
+        let search=el(app,"editor-command-search")
+        XCTAssertTrue(search.waitForExistence(timeout:15))
+        XCTAssertTrue(search.isHittable)
+        if el(app,"editor-command-close").isHittable{tap(app,"editor-command-close")}
+        else{tap(app,"editor-commands")}
+        waitNativeValue(body,text)
+        // Convert the genuine current paragraph through the direct Paper
+        // checklist control. Undo via the existing actual editor commands,
+        // so both the draft kind and its source text must round-trip.
+        body.tap()
+        tap(app,"editor-checklist")
+        XCTAssertTrue(el(app,"checklist-task-input").waitForExistence(timeout:20))
+        let fields=app.textViews.allElementsBoundByIndex
+        XCTAssertTrue(fields.contains{field in
+            (field.identifier.hasPrefix("checklist-task-") && field.identifier != "checklist-task-input" ||
+             field.identifier=="checklist-intro" || field.identifier.hasPrefix("checklist-prose-")) &&
+                field.value as? String==text
+        },"Actual checklist must preserve previously typed paragraph")
+        tap(app,"editor-commands")
+        XCTAssertTrue(el(app,"editor-command-search").waitForExistence(timeout:15))
+        let query=el(app,"editor-command-search");query.tap();query.typeText("Undo")
+        tap(app,"editor-undo")
+        XCTAssertTrue(body.waitForExistence(timeout:20))
+        waitNativeValue(body,text)
+        XCTAssertEqual(el(app,"note-title").value as? String,title)
+        let report=XCTAttachment(string:"Native text/history/Format open-close/direct Checklist→Undo: passed; native keyboard visible after typing=\(nativeKeyboard). No marked-text IME composition claimed.")
+        report.name="diagnostic-paper-09-route-hierarchy_editor-input-proof";report.lifetime = .keepAlways;add(report)
+    }
     func testNativePaperReferenceJourney()throws{
         let app=XCUIApplication()
         diagnosticApp=app;diagnosticScreen="01"
@@ -303,6 +381,7 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         let body=el(app,"note-body")
         XCTAssertTrue(body.waitForExistence(timeout:10))
         body.tap();body.typeText("Synthetic note")
+        actualEditorInputRegression(app,body:body,title:"Paper Phase 1 persistence",text:"Synthetic note")
         tap(app,"editor-save")
         // Wait for actual editor dismissal, not an animation or a toast.
         let absent=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:el(app,"note-title"))
@@ -331,14 +410,65 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         for id in [201,202,203,204] {
             XCTAssertTrue(el(app,"advanced-layer-select-"+uuid(id)).exists)
         }
-        XCTAssertTrue(app.staticTexts["91%"].exists)
+        waitNativeOpacity(app,91)
+        target(app,"advanced-layer-visible-"+uuid(204))
+        let eyeID="advanced-layer-visible-"+uuid(204)
+        let eye=el(app,eyeID)
+        XCTAssertTrue(eye.label.contains("Hide"))
+        // Restore the exact reference pixels through genuine actions, with
+        // real prior history just like the approved enabled Undo control.
+        tap(app,eyeID);waitNativeLabel(eye,"Show")
+        tap(app,eyeID);waitNativeLabel(eye,"Hide")
+        XCTAssertTrue(el(app,"advanced-canvas-undo").isEnabled)
+        XCTAssertFalse(el(app,"advanced-canvas-redo").isEnabled)
         RunLoop.current.run(until:Date().addingTimeInterval(0.7))
         capture(app,"11.06")
-        target(app,"advanced-canvas-save");target(app,"advanced-layer-visible-"+uuid(204))
-        let eye=el(app,"advanced-layer-visible-"+uuid(204))
-        XCTAssertTrue(eye.label.contains("Hide"))
-        tap(app,"advanced-layer-visible-"+uuid(204))
-        XCTAssertTrue(eye.label.contains("Show"))
+        target(app,"advanced-canvas-save")
+        target(app,"advanced-layer-opacity")
+        // One genuine coordinate drag of the native SwiftUI Slider, not
+        // repeated accessibility increments, followed by two real Undos.
+        let slider=app.sliders["advanced-layer-opacity"]
+        XCTAssertTrue(slider.isHittable)
+        let from=slider.coordinate(withNormalizedOffset:CGVector(dx:0.89,dy:0.5))
+        let to=slider.coordinate(withNormalizedOffset:CGVector(dx:0.36,dy:0.5))
+        from.press(forDuration:0.20,thenDragTo:to)
+        var dragged:Int?
+        let deadline=Date().addingTimeInterval(20)
+        while Date()<deadline{
+            if let value=nativeOpacity(app),(20...58).contains(value),app.staticTexts["\(value)%"].exists{dragged=value;break}
+            RunLoop.current.run(until:Date().addingTimeInterval(0.2))
+        }
+        let actualDragged=try XCTUnwrap(dragged,"Physical-coordinate Slider drag did not change the actual model display")
+        tap(app,"advanced-canvas-undo");waitNativeOpacity(app,91);waitNativeLabel(eye,"Hide")
+        tap(app,"advanced-canvas-undo");waitNativeOpacity(app,91);waitNativeLabel(eye,"Show")
+        tap(app,"advanced-canvas-redo");waitNativeOpacity(app,91);waitNativeLabel(eye,"Hide")
+        tap(app,"advanced-canvas-redo");waitNativeOpacity(app,actualDragged)
+        XCTAssertFalse(el(app,"advanced-canvas-redo").isEnabled)
+        // Use the genuine themed Menu; selected value is the actual model,
+        // not a static icon. Save/reopen will verify this resulting state.
+        let blend=el(app,"advanced-layer-blend")
+        waitNativeValue(blend,"Normal")
+        tap(app,"advanced-layer-blend")
+        attachDiagnostic(app,"11.06","Native Blend menu, active appearance; diagnostic only","blend-menu")
+        actualMenuItem(app,"Multiply");waitNativeValue(blend,"Multiply")
+        tap(app,"advanced-canvas-undo");waitNativeValue(blend,"Normal")
+        tap(app,"advanced-canvas-redo");waitNativeValue(blend,"Multiply")
+        // Genuine lock/unlock menu, plus real editable layer creation.
+        let layerMenu="advanced-layer-menu-"+uuid(204)
+        tap(app,layerMenu);actualMenuItem(app,"Lock")
+        tap(app,layerMenu);actualMenuItem(app,"Unlock")
+        tap(app,layerMenu);actualMenuItem(app,"Rename")
+        target(app,"advanced-layer-modal-close")
+        attachDiagnostic(app,"11.06","Actual Paper Layers Rename modal with current appearance; diagnostic only","rename-overlay")
+        tap(app,"advanced-layer-modal-close")
+        tap(app,"advanced-layer-action-add")
+        let added=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@",
+                                                  "advanced-layer-select-","Layer 5")).firstMatch
+        XCTAssertTrue(added.waitForExistence(timeout:20));XCTAssertTrue(added.isSelected)
+        let addedID=added.identifier
+        tap(app,"advanced-layer-select-"+uuid(204))
+        waitNativeOpacity(app,actualDragged);waitNativeValue(blend,"Multiply")
+        tap(app,eyeID);waitNativeLabel(eye,"Show")
         tap(app,"advanced-canvas-save")
         // Close the workspace and verify actual saved note and editable state
         // after an app process restart. Do not re-enter debug sample creation.
@@ -357,6 +487,12 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         orientation(app,landscape:true)
         XCTAssertTrue(el(app,"advanced-layer-visible-"+uuid(204)).waitForExistence(timeout:15))
         XCTAssertTrue(el(app,"advanced-layer-visible-"+uuid(204)).label.contains("Show"),"Hidden layer state did not survive native Save/reopen")
+        XCTAssertTrue(el(app,addedID).waitForExistence(timeout:20),"Real added layer ID did not survive Save/reopen")
+        tap(app,"advanced-layer-select-"+uuid(204))
+        waitNativeOpacity(app,actualDragged)
+        waitNativeValue(el(app,"advanced-layer-blend"),"Multiply")
+        let nativeProof=XCTAttachment(string:"Genuine coordinate Slider drag \(actualDragged)%, one Undo 91%, second Undo previous visibility, both Redos; actual Multiply Undo/Redo, Lock/Unlock, Rename modal dismissal, new layer \(addedID), all saved and reopened.")
+        nativeProof.name="diagnostic-paper-11.06-route-hierarchy_layer-gesture-proof";nativeProof.lifetime = .keepAlways;add(nativeProof)
     }
 
     /// Additional real compact simulator + OS enlarged-text test.

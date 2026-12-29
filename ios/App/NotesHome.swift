@@ -1259,7 +1259,8 @@ struct NotesFoldersView: View {
     }
 
     @ViewBuilder private func folderArt(_ folder:NoteFolder,_ s:CGFloat)->some View {
-        if NoteFolder.starters.contains(where: { $0.id == folder.id }) {
+        if NoteFolder.starters.contains(where: { $0.id == folder.id }) &&
+            (!paper || (folder.cover < 0 && folder.color==0 && folder.icon==0)) {
             Image(p.prefix+"folder_"+String(folder.art)).resizable().scaledToFit()
                 .frame(width:132*s,height:98*s).offset(x:(p.dark ? 1 : 3)*s,y:(p.dark ? 5 : 0)*s).accessibilityHidden(true)
         } else {
@@ -1771,7 +1772,7 @@ extension NotesFoldersView {
             Button{paperOpenFolder(folder)}label:{
                 // Respect manually created/customized folders rather than
                 // overwriting their explicitly chosen cover and icon.
-                if artIndex[folder.id] != nil && folder.cover < 0 {
+                if artIndex[folder.id] != nil && folder.cover < 0 && folder.color==0 && folder.icon==0 {
                     Image("paper_f"+String(index)).resizable().scaledToFit()
                         .opacity(paperDark ? 0.93:1).frame(maxWidth:163).frame(height:artHeight)
                 }else{

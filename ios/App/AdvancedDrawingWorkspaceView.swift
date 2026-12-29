@@ -224,7 +224,27 @@ enum AdvancedTheme {
     }
 }
 
+// Scoped to Grapsee Paper Layers' existing overlays. No other advanced
+// workspace or legacy theme opts into these palette/target changes.
+private struct AdvancedPaperLayerOverlayKey:EnvironmentKey{static let defaultValue=false}
+extension EnvironmentValues{
+    var advancedPaperLayerOverlay:Bool{
+        get{self[AdvancedPaperLayerOverlayKey.self]}
+        set{self[AdvancedPaperLayerOverlayKey.self]=newValue}
+    }
+}
+struct AdvancedOverlayAppearance:DynamicProperty{
+    @Environment(\.advancedPaperLayerOverlay) var enabled
+    @Environment(\.colorScheme) private var scheme
+    var palette:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var ink:Color{enabled ? palette.text:AdvancedTheme.ink}
+    var glyph:Color{enabled ? palette.action:AdvancedTheme.glyph}
+    var accent:Color{enabled ? palette.primaryFill:AdvancedTheme.olive}
+    var divider:Color{enabled ? palette.divider:AdvancedTheme.border.opacity(0.68)}
+}
+
 struct AdvancedPlate: ViewModifier {
+    var appearance=AdvancedOverlayAppearance()
     var selected = false
     var radius: CGFloat = 12
     var subtle = false
@@ -234,13 +254,18 @@ struct AdvancedPlate: ViewModifier {
             [Color(red: 0.37, green: 0.45, blue: 0.11), AdvancedTheme.selectedBottom, Color(red: 0.13, green: 0.18, blue: 0.04)] :
             [subtle ? AdvancedTheme.panel : AdvancedTheme.raised, AdvancedTheme.panel, AdvancedTheme.background]
         content.background {
-            RoundedRectangle(cornerRadius: radius).fill(
-                LinearGradient(colors: shades, startPoint: .topLeading, endPoint: .bottomTrailing))
+            if appearance.enabled{
+                RoundedRectangle(cornerRadius:radius).fill(selected ? appearance.palette.tint:appearance.palette.surface)
+            }else{
+                RoundedRectangle(cornerRadius: radius).fill(
+                    LinearGradient(colors: shades, startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
         }.overlay {
             RoundedRectangle(cornerRadius: radius).strokeBorder(
-                selected ? AdvancedTheme.glyph : AdvancedTheme.border.opacity(subtle ? 0.68 : 0.9),
+                appearance.enabled ? (selected ? appearance.palette.action:appearance.palette.divider):
+                    (selected ? AdvancedTheme.glyph : AdvancedTheme.border.opacity(subtle ? 0.68 : 0.9)),
                 lineWidth: selected ? 1.15 : 0.7)
-        }.shadow(color: glow && selected ? AdvancedTheme.olive.opacity(0.27) : .clear, radius: 5)
+        }.shadow(color: !appearance.enabled && glow && selected ? AdvancedTheme.olive.opacity(0.27) : .clear, radius: 5)
     }
 }
 
@@ -334,6 +359,7 @@ struct AdvancedHeader<Trailing: View>: View {
 }
 
 struct AdvancedIconButton: View {
+    var appearance=AdvancedOverlayAppearance()
     let symbol: String
     let label: String
     let id: String
@@ -344,10 +370,10 @@ struct AdvancedIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName:symbol).font(.system(size:metrics.font(24,floor:16),weight:.medium))
-                .foregroundStyle(AdvancedTheme.glyph)
+                .foregroundStyle(appearance.glyph)
                 .frame(width: max(33,metrics.x(48)), height:max(33,metrics.x(48)))
                 .modifier(AdvancedPlate(selected:selected,radius:metrics.hit(50)/2,subtle:true,glow:selected))
-                .frame(minWidth:metrics.hit(),minHeight:metrics.hit()).contentShape(Rectangle())
+                .frame(minWidth:appearance.enabled ? max(44,metrics.hit()):metrics.hit(),minHeight:appearance.enabled ? max(44,metrics.hit()):metrics.hit()).contentShape(Rectangle())
         }.disabled(disabled).opacity(disabled ? 0.48 : 1)
             .accessibilityIdentifier(id).accessibilityLabel(label)
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -355,6 +381,7 @@ struct AdvancedIconButton: View {
 }
 
 struct AdvancedChip: View {
+    var appearance=AdvancedOverlayAppearance()
     let title: String
     var symbol: String? = nil
     let metrics: AdvancedMetrics
@@ -368,9 +395,9 @@ struct AdvancedChip: View {
                 if let symbol { Image(systemName:symbol).font(.system(size:metrics.font(21,floor:14))) }
                 Text(title).font(.system(size:metrics.font(17,floor:11),weight:selected ? .semibold:.regular,design:.serif))
                     .lineLimit(1).minimumScaleFactor(0.62)
-            }.foregroundStyle(selected ? AdvancedTheme.ink : AdvancedTheme.ink)
+            }.foregroundStyle(appearance.ink)
                 .padding(.horizontal,max(5,metrics.x(13)))
-                .frame(maxWidth:.infinity,minHeight:max(metrics.compact ? 34:38,metrics.x(minimum)))
+                .frame(maxWidth:.infinity,minHeight:max(appearance.enabled ? 44:(metrics.compact ? 34:38),metrics.x(minimum)))
                 .modifier(AdvancedPlate(selected:selected,radius:max(9,metrics.x(22)),subtle:true,glow:selected))
                 .contentShape(Rectangle())
         }.accessibilityIdentifier(id).accessibilityAddTraits(selected ? .isSelected:[])
@@ -378,12 +405,14 @@ struct AdvancedChip: View {
 }
 
 struct AdvancedRule: View {
+    var appearance=AdvancedOverlayAppearance()
     var body: some View {
-        Rectangle().fill(AdvancedTheme.border.opacity(0.68)).frame(height:0.6).accessibilityHidden(true)
+        Rectangle().fill(appearance.divider).frame(height:0.6).accessibilityHidden(true)
     }
 }
 
 struct AdvancedMenu<Value: Hashable>: View {
+    var appearance=AdvancedOverlayAppearance()
     let title: String
     let values: [Value]
     let selected: Value
@@ -405,13 +434,14 @@ struct AdvancedMenu<Value: Hashable>: View {
                     .font(.system(size:metrics.font(17,floor:11),design:.serif)).lineLimit(1).minimumScaleFactor(0.65)
                 Spacer(minLength:2)
                 Image(systemName:"chevron.down").font(.system(size:metrics.font(13,floor:10),weight:.semibold))
-            }.padding(.horizontal,8).frame(minHeight:metrics.hit(38))
-                .modifier(AdvancedPlate(radius:9,subtle:true))
+            }.padding(.horizontal,8).frame(minHeight:appearance.enabled ? max(44,metrics.hit(38)):metrics.hit(38))
+                .modifier(AdvancedPlate(radius:9,subtle:true)).contentShape(Rectangle())
         }.accessibilityIdentifier(id)
     }
 }
 
 struct AdvancedValueSlider: View {
+    var appearance=AdvancedOverlayAppearance()
     let title: String
     @Binding var value: Double
     let bounds: ClosedRange<Double>
@@ -421,6 +451,7 @@ struct AdvancedValueSlider: View {
     var displayScale: Double = 1
     var suffix = "%"
     var stacked = false
+    var onEditingChanged:(Bool)->Void={_ in}
 
     private var reading: Binding<Double> {
         Binding(get: {value*displayScale}, set: {new in
@@ -450,20 +481,21 @@ struct AdvancedValueSlider: View {
             TextField(title,value:reading,format:.number.precision(.fractionLength(0...2)).grouping(.never))
                 .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
                 .font(.system(size:metrics.font(16,floor:11),design:.serif))
-                .foregroundStyle(AdvancedTheme.ink)
+                .foregroundStyle(appearance.ink)
                 .accessibilityIdentifier(id+"-value")
             if !suffix.isEmpty { Text(suffix).font(.system(size:metrics.font(14,floor:10),design:.serif)) }
-        }.padding(.horizontal,5).frame(width:max(54,metrics.x(74)),height:max(26,metrics.x(30)))
+        }.padding(.horizontal,5).frame(width:max(54,metrics.x(74)),height:max(appearance.enabled ? 44:26,metrics.x(30)))
             .modifier(AdvancedPlate(radius:7,subtle:true))
     }
     private var track: some View {
-        Slider(value:$value,in:bounds,step:step).tint(AdvancedTheme.olive)
-            .frame(minHeight:max(24,metrics.x(30)))
+        Slider(value:$value,in:bounds,step:step,onEditingChanged:onEditingChanged).tint(appearance.accent)
+            .frame(minHeight:max(appearance.enabled ? 44:24,metrics.x(30))).contentShape(Rectangle())
             .accessibilityLabel(title).accessibilityIdentifier(id)
     }
 }
 
 struct AdvancedToggle: View {
+    var appearance=AdvancedOverlayAppearance()
     let title: String
     @Binding var value: Bool
     let metrics: AdvancedMetrics
@@ -471,7 +503,7 @@ struct AdvancedToggle: View {
     var body: some View {
         Toggle(isOn:$value) {
             Text(title).font(.system(size:metrics.font(17,floor:11),design:.serif))
-        }.tint(AdvancedTheme.olive).frame(minHeight:metrics.hit(40))
+        }.tint(appearance.accent).frame(minHeight:appearance.enabled ? max(44,metrics.hit(40)):metrics.hit(40))
             .accessibilityIdentifier(id)
     }
 }

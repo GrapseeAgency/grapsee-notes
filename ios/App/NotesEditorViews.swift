@@ -1437,6 +1437,7 @@ struct ReferenceNoteEditor: View {
         }
     }
     private func openArtwork(){
+        guard !mediaBusy && !commitInProgress else{return}
         stagedArtwork=draft.artworkIndex;stagedCustomCover=draft.customCover;coverError=""
         coverCatalogPage=(draft.artworkIndex ?? 0)/Self.catalogPageSize
         onClearCustomCoverCandidate()
@@ -1539,7 +1540,7 @@ struct ReferenceNoteEditor: View {
             }
             ScrollView{
                 VStack(spacing:9){
-                    optionRow("photo.on.rectangle","Note artwork","Choose a cover or import your own image.",id:"editor-cover-picker",action:openArtwork)
+                    optionRow("photo.on.rectangle","Note artwork","Choose a cover or import your own image.",id:"editor-cover-picker",action:openArtwork).disabled(mediaBusy || commitInProgress)
                     optionRow("paintpalette","Note theme","Choose a theme, custom paper and pen.",id:"editor-theme-picker",action:openTheme)
                     optionRow("doc.on.doc","Templates","Start from editable writing or checklist blocks.",id:"editor-template-picker",action:openTemplates)
                     optionRow("doc","Save Draft","Keep your private unpublished changes.",id:"editor-option-save-draft"){dismissedOption = .saveDraft;sheet=nil}.disabled(commitInProgress)
@@ -2711,6 +2712,21 @@ extension ReferenceNoteEditor{
                 .frame(width:44,height:44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel("More options").accessibilityIdentifier("editor-more")
     }
+    // Respect the same native marked-text commit boundary as Save. Do not
+    // mutate the model while UIKit still owns an incomplete IME composition.
+    private func withCommittedPaperInput(restoreFocus:Bool=false,_ action:@escaping()->Void){
+        guard !commitInProgress else{return}
+        let wasTitle=titleFocused,wasBody=focusedBody
+        endEditing()
+        DispatchQueue.main.async{
+            guard !commitInProgress else{return}
+            action()
+            if restoreFocus && paperEditor && !commandOpen && !showLink {
+                if wasTitle{titleFocused=true}
+                else if wasBody{lastWritingField="note-body";writingFocusRequest+=1}
+            }
+        }
+    }
     private var paperEditorHeader:some View{
         VStack(spacing:0){
             HStack(spacing:0){
@@ -2718,15 +2734,15 @@ extension ReferenceNoteEditor{
                 paperEditorText("New note",16.6,bold:true,color:paperPalette.text).lineLimit(2)
                 Spacer(minLength:2)
                 if !dynamicType.isAccessibilitySize{
-                    paperEditorButton("Undo2","Undo","editor-undo",disabled:!canUndo,action:onUndo)
-                    paperEditorButton("Redo2","Redo","editor-redo",disabled:!canRedo,action:onRedo)
+                    paperEditorButton("Undo2","Undo","editor-undo",disabled:!canUndo){withCommittedPaperInput(restoreFocus:true,onUndo)}
+                    paperEditorButton("Redo2","Redo","editor-redo",disabled:!canRedo){withCommittedPaperInput(restoreFocus:true,onRedo)}
                     paperEditorMore
                 }
                 paperSave
             }.padding(.leading,8).padding(.trailing,16)
             if dynamicType.isAccessibilitySize{
-                HStack{Spacer();paperEditorButton("Undo2","Undo","editor-undo",disabled:!canUndo,action:onUndo)
-                    paperEditorButton("Redo2","Redo","editor-redo",disabled:!canRedo,action:onRedo);paperEditorMore}.padding(.trailing,16)
+                HStack{Spacer();paperEditorButton("Undo2","Undo","editor-undo",disabled:!canUndo){withCommittedPaperInput(restoreFocus:true,onUndo)}
+                    paperEditorButton("Redo2","Redo","editor-redo",disabled:!canRedo){withCommittedPaperInput(restoreFocus:true,onRedo)};paperEditorMore}.padding(.trailing,16)
             }
         }
     }
@@ -2745,7 +2761,7 @@ extension ReferenceNoteEditor{
                     GrapseePaperIcon(name:"ImagePlus",size:18,color:paperPalette.action)
                     paperEditorText("Add cover",13,bold:true,color:paperPalette.action)
                 }.frame(minHeight:44).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityIdentifier("editor-direct-artwork")
+            }.buttonStyle(.plain).disabled(mediaBusy || commitInProgress).accessibilityIdentifier("editor-direct-artwork")
         }.padding(.horizontal,22)
     }
     private func paperEditorTool(_ name:String,_ label:String,_ id:String,allowed:Bool=true,_ action:@escaping()->Void)->some View{
@@ -2763,12 +2779,14 @@ extension ReferenceNoteEditor{
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:0),count:dynamicType.isAccessibilitySize ? 3:6),spacing:4){
                 paperEditorTool("Type","Format","editor-commands"){
                     if commandOpen{closeCommands()}else{
-                        slashRange=nil;slashSource=nil;commandQuery="";commandCategory="All"
-                        commandSession=UUID();commandTarget=freezeWritingTarget();animate{commandOpen=true}
+                        withCommittedPaperInput{
+                            slashRange=nil;slashSource=nil;commandQuery="";commandCategory="All"
+                            commandSession=UUID();commandTarget=freezeWritingTarget();animate{commandOpen=true}
+                        }
                     }
                 }
                 paperEditorTool("ListChecks","Checklist","editor-checklist"){
-                    if onApplyStyle("list","checklist",nil){endEditing()}
+                    withCommittedPaperInput{_ = onApplyStyle("list","checklist",nil)}
                 }
                 paperEditorTool("Paperclip","Attach","editor-attach",allowed:!mediaBusy && !saving){endEditing();onAttach()}
                 paperEditorTool("Image","Image","editor-image",allowed:!mediaBusy && !saving){endEditing();onImage()}

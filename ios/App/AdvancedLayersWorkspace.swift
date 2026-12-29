@@ -18,10 +18,10 @@ struct AdvancedLayersWorkspace:View{
     @Environment(\.colorScheme) private var scheme
     private var paperPalette:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @State private var paperOperations=false
-    private struct PaperTarget:Equatable{
-        let frameId:String,itemId:String,isGroup:Bool
-    }
+    private typealias PaperTarget=DrawingLayerPropertyTarget
     @State private var paperModalTarget:PaperTarget?
+    @State private var paperOpacityTarget:PaperTarget?
+    @State private var paperOpacityToken:UUID?
     @Binding var zoom:Double
     let pan:Bool
     let metrics:AdvancedMetrics
@@ -62,16 +62,23 @@ struct AdvancedLayersWorkspace:View{
                 if layout.right{inspector.frame(width:metrics.x(436));actionsRail.frame(width:metrics.x(178))}
             }.padding(.horizontal,metrics.edge)
             }
-            if let modal{modalView(modal).foregroundStyle(AdvancedTheme.ink).environment(\.colorScheme,.dark)}
+            if let modal{
+                modalView(modal)
+                    .foregroundStyle(paper ? paperPalette.text:AdvancedTheme.ink)
+                    .environment(\.colorScheme,paper ? scheme:.dark)
+                    .environment(\.advancedPaperLayerOverlay,paper)
+            }
             if !message.isEmpty{
                 VStack{Spacer();Text(message).padding(10).modifier(AdvancedPlate(radius:12)).padding(8)
                     .accessibilityIdentifier("advanced-layers-feedback")}
+                    .environment(\.advancedPaperLayerOverlay,paper)
                     .allowsHitTesting(false)
             }
             if busy{
                 Color.black.opacity(0.27).ignoresSafeArea()
                 ProgressView("Preparing real layer merge…").padding(16).modifier(AdvancedPlate(radius:15))
                     .accessibilityIdentifier("advanced-layer-merge-busy")
+                    .environment(\.advancedPaperLayerOverlay,paper)
             }
         }
         .sheet(isPresented:$paperOperations){
@@ -86,8 +93,11 @@ struct AdvancedLayersWorkspace:View{
                     Button("Compositing"){tab = .compositing}.frame(minHeight:44)
                 }
                 if tab == .layers{actionsRail}else{compositingRows.padding(12)}
-            }.padding(8).environment(\.colorScheme,.dark)
-              .background(AdvancedTheme.background).foregroundStyle(AdvancedTheme.ink)
+            }.padding(8).environment(\.colorScheme,paper ? scheme:.dark)
+              .background(paper ? paperPalette.background:AdvancedTheme.background)
+              .foregroundStyle(paper ? paperPalette.text:AdvancedTheme.ink)
+              .tint(paper ? paperPalette.action:AdvancedTheme.olive)
+              .environment(\.advancedPaperLayerOverlay,paper)
         }
         .onChange(of:modal){value in
             layerNameFocused=false
@@ -95,6 +105,9 @@ struct AdvancedLayersWorkspace:View{
                 paperOperations=false
                 if paper && paperModalTarget==nil{paperModalTarget=currentPaperTarget()}
             }else{paperModalTarget=nil}
+        }
+        .onChange(of:currentPaperTarget()){target in
+            if paperOpacityTarget != target{finishPaperOpacity(target:paperOpacityTarget)}
         }
         .onChange(of:frame.id){_ in selectedFolder=nil}
         .onChange(of:engine.document.activeLayerId){_ in
@@ -148,15 +161,21 @@ struct AdvancedLayersWorkspace:View{
 
     private var layerProperties:some View{
         VStack(alignment:.leading,spacing:4){
-            let opacityBinding=Binding<Double>(get:{folder?.opacity ?? activeLayer.opacity},set:{value in
+            let target=currentPaperTarget()
+            let opacityBinding=paper ? paperOpacityBinding(target):Binding<Double>(get:{folder?.opacity ?? activeLayer.opacity},set:{value in
                 if let folder{apply(engine.setLayerFolder(folder.id,opacity:value),"Group opacity could not be changed")}
                 else{apply(engine.setLayer(activeLayer.id,opacity:value),"Layer opacity could not be changed")}
             })
             AdvancedValueSlider(title:"Opacity",value:opacityBinding,bounds:0...1,step:0.01,
-                                metrics:metrics,id:"advanced-layer-opacity",displayScale:100)
+                                metrics:metrics,id:"advanced-layer-opacity",displayScale:100,
+                                onEditingChanged:{editing in if paper{paperOpacityChanged(editing,target:target)}})
+                .onDisappear{if paper{finishPaperOpacity(target:target)}}
             AdvancedMenu(title:"Blend Mode",values:blendModes,selected:folder?.blendMode ?? activeLayer.blendMode,
                          label:{$0.capitalized},onPick:{mode in
-                if let folder{apply(engine.setLayerFolder(folder.id,blendMode:mode),"Group blend could not be changed")}
+                if paper{
+                    guard let target,target==currentPaperTarget() else{toast("Selection changed. Choose the layer again.");return}
+                    apply(engine.setLayerBlendMode(target:target,blendMode:mode),"Blend mode could not be changed")
+                }else if let folder{apply(engine.setLayerFolder(folder.id,blendMode:mode),"Group blend could not be changed")}
                 else{apply(engine.setLayer(activeLayer.id,blendMode:mode),"Layer blend could not be changed")}
             },metrics:metrics,id:"advanced-layer-blend")
         }
@@ -205,7 +224,7 @@ struct AdvancedLayersWorkspace:View{
                     Image(systemName:"folder").font(.system(size:metrics.font(29,floor:18))).foregroundStyle(AdvancedTheme.glyph)
                     VStack(alignment:.leading,spacing:2){
                         Text(item.name).font(.system(size:metrics.font(18,floor:12),design:.serif)).lineLimit(1)
-                        Text("\(count) layers").font(.system(size:metrics.font(14,floor:10))).foregroundStyle(AdvancedTheme.secondary)
+                        Text("\(count) layers").font(.system(size:metrics.font(14,floor:10))).foregroundStyle(paper ? paperPalette.secondary:AdvancedTheme.secondary)
                     }
                     Spacer(minLength:1)
                 }.contentShape(Rectangle())
@@ -240,7 +259,7 @@ struct AdvancedLayersWorkspace:View{
                         .frame(width:max(37,metrics.x(77)),height:max(30,metrics.x(48)))
                     VStack(alignment:.leading,spacing:2){
                         Text(layer.name).font(.system(size:metrics.font(18,floor:11),design:.serif)).lineLimit(1).minimumScaleFactor(0.7)
-                        Text("\(engine.document.width) × \(engine.document.height)").font(.system(size:metrics.font(14,floor:9))).foregroundStyle(AdvancedTheme.secondary)
+                        Text("\(engine.document.width) × \(engine.document.height)").font(.system(size:metrics.font(14,floor:9))).foregroundStyle(paper ? paperPalette.secondary:AdvancedTheme.secondary)
                     }
                     Spacer(minLength:0)
                 }.contentShape(Rectangle())
@@ -273,7 +292,7 @@ struct AdvancedLayersWorkspace:View{
                 AdvancedRule()
                 if let folder{
                     Text("Group: "+folder.name).font(.headline)
-                    Text("Select a layer inside this group for individual effects, clipping and alpha lock.").font(.caption).foregroundStyle(AdvancedTheme.secondary)
+                    Text("Select a layer inside this group for individual effects, clipping and alpha lock.").font(.caption).foregroundStyle(paper ? paperPalette.secondary:AdvancedTheme.secondary)
                 }else{
                 Text("Layer effects").font(.system(size:metrics.font(21,floor:14),weight:.semibold,design:.serif))
                 let effect=activeLayer.effect ?? "none"
@@ -293,7 +312,7 @@ struct AdvancedLayersWorkspace:View{
                     apply(engine.setLayerAlphaLock(activeLayer.id,enabled:enabled),"Alpha lock could not be changed")
                 }),metrics:metrics,id:"advanced-compositing-alpha-lock")
                 Text("Clipping limits the layer to its underlying alpha; alpha lock preserves the existing pixels' alpha when drawing.")
-                    .font(.caption).foregroundStyle(AdvancedTheme.secondary)
+                    .font(.caption).foregroundStyle(paper ? paperPalette.secondary:AdvancedTheme.secondary)
                 AdvancedChip(title:"Image Editing & Effects",symbol:"sparkles",metrics:metrics,id:"advanced-compositing-effects"){onPageChange(.effects)}
                 }
             }
@@ -310,7 +329,7 @@ struct AdvancedLayersWorkspace:View{
                         let destination=folder?.id ?? activeLayer.folderId
                         if engine.addAdvancedLayer(folderId:destination){selectedFolder=nil}else{toast(engine.lastError ?? "Layer limit reached")}
                     }
-                    action("Add Group","folder.badge.plus",id:"group"){nameInput="";moveActiveIntoGroup=true;modal = .addGroup}
+                    action("Add Group","folder.badge.plus",id:"group"){nameInput="";moveActiveIntoGroup=true;startLayerModal(.addGroup)}
                     action("Duplicate","square.on.square",id:"duplicate",disabled:layerCount>=24 || folder != nil || (paper && AdvancedLayerTree.locked(activeLayer,frame:frame))){
                         guard !paper || !AdvancedLayerTree.locked(activeLayer,frame:frame) else{toast("Unlock the layer or its group first");return}
                         apply(engine.duplicateLayer(),"The layer could not be duplicated")
@@ -325,9 +344,9 @@ struct AdvancedLayersWorkspace:View{
                         if let folder{apply(engine.setLayerFolder(folder.id,locked:!folder.locked),"Group lock could not be changed")}
                         else{apply(engine.setLayer(activeLayer.id,locked:!activeLayer.locked),"Layer lock could not be changed")}
                     }
-                    action("Rename","pencil",id:"rename"){nameInput=folder?.name ?? activeLayer.name;modal = .rename}
-                    action("Reorder","arrow.up.arrow.down",id:"reorder"){modal = .reorder}
-                    action(folder != nil ? "Remove Group":"Delete","trash",id:"delete",danger:true,disabled:folder==nil && (layerCount<=1 || activeLayer.locked)){modal = .delete}
+                    action("Rename","pencil",id:"rename"){nameInput=folder?.name ?? activeLayer.name;startLayerModal(.rename)}
+                    action("Reorder","arrow.up.arrow.down",id:"reorder"){startLayerModal(.reorder)}
+                    action(folder != nil ? "Remove Group":"Delete","trash",id:"delete",danger:true,disabled:folder==nil && (layerCount<=1 || activeLayer.locked)){startLayerModal(.delete)}
                 }
             }
         }
@@ -336,12 +355,12 @@ struct AdvancedLayersWorkspace:View{
         Button(action:handler){
             HStack(spacing:5){
                 Image(systemName:icon).font(.system(size:metrics.font(24,floor:14)))
-                    .foregroundStyle(danger ? Color(red:1,green:0.48,blue:0.36):AdvancedTheme.glyph)
+                    .foregroundStyle(paper ? (danger ? paperPalette.destructive:paperPalette.action):(danger ? Color(red:1,green:0.48,blue:0.36):AdvancedTheme.glyph))
                 Text(title).font(.system(size:metrics.font(17,floor:11),design:.serif))
-                    .foregroundStyle(danger ? Color(red:1,green:0.55,blue:0.42):AdvancedTheme.ink)
+                    .foregroundStyle(paper ? (danger ? paperPalette.destructive:paperPalette.text):(danger ? Color(red:1,green:0.55,blue:0.42):AdvancedTheme.ink))
                     .lineLimit(1).minimumScaleFactor(0.60)
                 Spacer(minLength:1)
-            }.padding(5).frame(minHeight:metrics.hit(52))
+            }.padding(5).frame(minHeight:paper ? max(44,metrics.hit(52)):metrics.hit(52))
                 .modifier(AdvancedPlate(selected:selected,radius:9,subtle:true)).contentShape(Rectangle())
         }.disabled(disabled).opacity(disabled ? 0.48:1).accessibilityIdentifier("advanced-layer-action-"+id)
             .accessibilityAddTraits(selected ? .isSelected:[])
@@ -360,7 +379,7 @@ struct AdvancedLayersWorkspace:View{
 
     // Explicit destructive merge/delete confirmations. Rendering runs off main,
     // then commits only if the exact document and selected layer are unchanged.
-    private func beginMerge(_ operation:String){mergeOperation=operation;modal = .merge}
+    private func beginMerge(_ operation:String){mergeOperation=operation;startLayerModal(.merge)}
     private func performMerge(){
         guard paperModalStillTargetsItem(editable:false) else{return}
         let snapshot=engine.document,operation=mergeOperation
@@ -380,7 +399,7 @@ struct AdvancedLayersWorkspace:View{
     }
     private func modalView(_ item:LayerWorkspaceModal)->some View{
         ZStack{
-            Color.black.opacity(0.47).ignoresSafeArea().onTapGesture{layerNameFocused=false;modal=nil}
+            Color.black.opacity(paper && scheme == .light ? 0.28:0.47).ignoresSafeArea().onTapGesture{layerNameFocused=false;modal=nil}
             VStack(alignment:.leading,spacing:8){
                 HStack{
                     Text(modalTitle(item)).font(.system(size:22,weight:.semibold,design:.serif))
@@ -389,7 +408,7 @@ struct AdvancedLayersWorkspace:View{
                 }
                 AdvancedRule()
                 ScrollView{VStack(alignment:.leading,spacing:9){modalContent(item)}}
-            }.padding(16).frame(width:min(480,metrics.width*0.62),height:min(400,metrics.height*0.76))
+            }.padding(16).frame(width:min(480,paper ? max(0,metrics.width-32):metrics.width*0.62),height:min(400,metrics.height*0.76))
                 .modifier(AdvancedPlate(radius:20)).accessibilityIdentifier("advanced-layer-modal-"+item.rawValue).accessibilityAddTraits(.isModal)
         }
     }
@@ -400,7 +419,7 @@ struct AdvancedLayersWorkspace:View{
         switch item{
         case .addGroup:
             TextField("Group name",text:$nameInput).textFieldStyle(.roundedBorder).focused($layerNameFocused).submitLabel(.done).onSubmit{createGroup()}.accessibilityIdentifier("advanced-layer-group-name")
-            if let folder{Text("Nested inside "+folder.name).font(.caption).foregroundStyle(AdvancedTheme.secondary)}
+            if let folder{Text("Nested inside "+folder.name).font(.caption).foregroundStyle(paper ? paperPalette.secondary:AdvancedTheme.secondary)}
             AdvancedToggle(title:"Move active layer into group",value:$moveActiveIntoGroup,metrics:metrics,id:"advanced-layer-group-move-active")
             AdvancedChip(title:"Create Group",symbol:"plus",metrics:metrics,selected:true,id:"advanced-layer-group-create"){
                 createGroup()
@@ -479,9 +498,9 @@ extension AdvancedLayersWorkspace{
     private func currentPaperTarget()->PaperTarget?{
         if let selectedFolder{
             guard folders.contains(where:{$0.id==selectedFolder})else{return nil}
-            return .init(frameId:frame.id,itemId:selectedFolder,isGroup:true)
+            return .init(documentID:engine.document.id,frameID:frame.id,itemID:selectedFolder,isGroup:true)
         }
-        return .init(frameId:frame.id,itemId:activeLayer.id,isGroup:false)
+        return .init(documentID:engine.document.id,frameID:frame.id,itemID:activeLayer.id,isGroup:false)
     }
     private func paperModalStillTargetsItem(editable:Bool)->Bool{
         guard paper else{return true}
@@ -490,7 +509,7 @@ extension AdvancedLayersWorkspace{
         }
         if editable{
             let locked:Bool
-            if target.isGroup{locked=AdvancedLayerTree.ancestors(target.itemId,folders:folders).contains{$0.locked}}
+            if target.isGroup{locked=AdvancedLayerTree.ancestors(target.itemID,folders:folders).contains{$0.locked}}
             else{locked=AdvancedLayerTree.locked(activeLayer,frame:frame)}
             guard !locked else{modal=nil;toast("Unlock the layer or group first");return false}
         }
@@ -508,6 +527,9 @@ extension AdvancedLayersWorkspace{
         guard !editable || !AdvancedLayerTree.ancestors(item.id,folders:folders).contains(where:{$0.locked}) else{toast("Unlock the group first");return false}
         selectedFolder=item.id
         return true
+    }
+    private func startLayerModal(_ next:LayerWorkspaceModal){
+        if paper{paperStartModal(next)}else{modal=next}
     }
     private func paperStartModal(_ next:LayerWorkspaceModal){
         paperModalTarget=currentPaperTarget()
@@ -568,11 +590,13 @@ extension AdvancedLayersWorkspace{
         }.accessibilityIdentifier("advanced-workspace-tool-rail")
     }
     private func paperAddLayer(){
-        let destination=folder?.id ?? activeLayer.folderId
+        guard let target=currentPaperTarget() else{toast("Selection is no longer available");return}
+        let destination=target.isGroup ? target.itemID:activeLayer.folderId
         if engine.addAdvancedLayer(folderId:destination){selectedFolder=nil}else{toast(engine.lastError ?? "Layer limit reached")}
     }
     private func paperLayerInspector(availableHeight:CGFloat)->some View{
         let p=paperPalette
+        let target=currentPaperTarget()
         // Seven 44pt interactions fit the genuine shorter landscape body
         // when the noninteractive opacity label and value sit beside the
         // real native adjustable slider, not on a second row.
@@ -597,8 +621,8 @@ extension AdvancedLayersWorkspace{
                 Menu{
                     ForEach(blendModes,id:\.self){mode in
                         Button(mode.capitalized){
-                            if let folder{apply(engine.setLayerFolder(folder.id,blendMode:mode),"Group blend could not be changed")}
-                            else{apply(engine.setLayer(activeLayer.id,blendMode:mode),"Layer blend could not be changed")}
+                            guard let target,target==currentPaperTarget() else{toast("Selection changed. Choose the layer again.");return}
+                            apply(engine.setLayerBlendMode(target:target,blendMode:mode),"Blend mode could not be changed")
                         }
                     }
                 }label:{
@@ -607,15 +631,13 @@ extension AdvancedLayersWorkspace{
                         GrapseePaperIcon(name:"ChevronDown",size:13,color:p.secondary)
                     }.frame(minHeight:44).contentShape(Rectangle())
                 }.accessibilityIdentifier("advanced-layer-blend").accessibilityLabel("Blend mode")
+                    .accessibilityValue((folder?.blendMode ?? activeLayer.blendMode).capitalized)
             }
-            let opacity=Binding<Double>(get:{folder?.opacity ?? activeLayer.opacity},set:{value in
-                if let folder{apply(engine.setLayerFolder(folder.id,opacity:value),"Group opacity could not be changed")}
-                else{apply(engine.setLayer(activeLayer.id,opacity:value),"Layer opacity could not be changed")}
-            })
+            let opacity=paperOpacityBinding(target)
             if compactOpacity{
                 HStack(spacing:6){
                     paperLayerText("Opacity",13,color:p.text)
-                    paperOpacitySlider(opacity,p)
+                    paperOpacitySlider(opacity,p,target:target)
                     paperLayerText("\(Int((opacity.wrappedValue*100).rounded()))%",12.2,bold:true,color:p.action)
                 }
             }else{
@@ -624,7 +646,7 @@ extension AdvancedLayersWorkspace{
                     Spacer()
                     paperLayerText("\(Int((opacity.wrappedValue*100).rounded()))%",12.2,bold:true,color:p.action)
                 }
-                paperOpacitySlider(opacity,p)
+                paperOpacitySlider(opacity,p,target:target)
             }
             ScrollView(.vertical,showsIndicators:false){
                 LazyVStack(spacing:0){
@@ -635,10 +657,36 @@ extension AdvancedLayersWorkspace{
             .frame(maxHeight:.infinity,alignment:.topLeading)
             .accessibilityElement(children:.contain).accessibilityIdentifier("advanced-layers-inspector")
     }
-    private func paperOpacitySlider(_ opacity:Binding<Double>,_ p:GrapseePaperPalette)->some View{
-        Slider(value:opacity,in:0...1,step:0.01).tint(p.primaryFill)
+    private func finishPaperOpacity(target:PaperTarget?){
+        guard paperOpacityTarget==target else{return}
+        if let token=paperOpacityToken{_ = engine.finishLayerOpacityGesture(token)}
+        paperOpacityToken=nil;paperOpacityTarget=nil
+    }
+    private func paperOpacityBinding(_ target:PaperTarget?)->Binding<Double>{
+        Binding(get:{folder?.opacity ?? activeLayer.opacity},set:{value in
+            guard let target,target==currentPaperTarget() else{return}
+            if let token=paperOpacityToken{
+                guard paperOpacityTarget==target else{return}
+                _ = engine.updateLayerOpacityGesture(token,opacity:value)
+            }else{
+                apply(engine.setLayerOpacity(target:target,opacity:value),"Opacity could not be changed")
+            }
+        })
+    }
+    private func paperOpacityChanged(_ editing:Bool,target:PaperTarget?){
+        if editing{
+            guard let target,target==currentPaperTarget() else{return}
+            finishPaperOpacity(target:paperOpacityTarget)
+            paperOpacityToken=engine.beginLayerOpacityGesture(target:target)
+            paperOpacityTarget=paperOpacityToken==nil ? nil:target
+        }else{finishPaperOpacity(target:target)}
+    }
+    private func paperOpacitySlider(_ opacity:Binding<Double>,_ p:GrapseePaperPalette,target:PaperTarget?)->some View{
+        Slider(value:opacity,in:0...1,step:0.01,onEditingChanged:{paperOpacityChanged($0,target:target)}).tint(p.primaryFill)
+            .disabled(target==nil)
             .frame(minHeight:44).contentShape(Rectangle())
             .accessibilityLabel("Opacity").accessibilityIdentifier("advanced-layer-opacity")
+            .id(target).onDisappear{finishPaperOpacity(target:target)}
     }
     private func paperTreeNode(_ node:AdvancedLayerNode,depth:Int)->AnyView{
         if let folderId=node.folderId,let item=folders.first(where:{$0.id==folderId}){
