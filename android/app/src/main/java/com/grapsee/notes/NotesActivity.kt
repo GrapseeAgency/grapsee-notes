@@ -302,6 +302,10 @@ class NotesActivity : ComponentActivity() {
 
 sealed interface ExpandedDestination {
     data object CreateFolder:ExpandedDestination
+    data class CreateTag(val id:String?=null):ExpandedDestination
+    data class CreateCollection(val id:String?=null):ExpandedDestination
+    data object CollectionsLibrary:ExpandedDestination
+    data class MoveNote(val id:String):ExpandedDestination
     data object Search:ExpandedDestination
     data object Tags:ExpandedDestination
     data class Collection(val id:String):ExpandedDestination
@@ -312,6 +316,10 @@ sealed interface ExpandedDestination {
     data class Detail(val id:String):ExpandedDestination
     fun saveValue():String=when(this){
         CreateFolder->"createFolder";Search->"search";Tags->"tags";Favorites->"favorites";More->"more";FolderLibrary->"folderLibrary"
+        is CreateTag->if(id==null)"createTag"else"createTag:$id"
+        is CreateCollection->if(id==null)"createCollection"else"createCollection:$id"
+        CollectionsLibrary->"collectionsLibrary"
+        is MoveNote->"moveNote:$id"
         is Collection->"collection:"+id
         is Detail->"detail:"+id
         is Folder->"folder:"+id
@@ -319,6 +327,12 @@ sealed interface ExpandedDestination {
     companion object {
         fun restoreValue(value:String):ExpandedDestination?=when {
             value=="createFolder"->CreateFolder
+            value=="createTag"->CreateTag()
+            value.startsWith("createTag:")&&value.length>10->CreateTag(value.substringAfter(':'))
+            value=="createCollection"->CreateCollection()
+            value.startsWith("createCollection:")&&value.length>17->CreateCollection(value.substringAfter(':'))
+            value=="collectionsLibrary"->CollectionsLibrary
+            value.startsWith("moveNote:")&&value.length>9->MoveNote(value.substringAfter(':'))
             value=="search"->Search
             value=="tags"->Tags
             value=="favorites"->Favorites
@@ -335,6 +349,7 @@ sealed interface ExpandedDestination {
 
 enum class NotesMutationState { RUNNING, SUCCEEDED, FAILED }
 internal data class PaperFolderCreateReceipt(val sequence:Long,val id:String)
+internal data class PaperCatalogCreateReceipt(val kind:String,val sequence:Long,val id:String)
 data class NotesMutationReceipt(val sequence:Long,val operation:String,val target:String?,val state:NotesMutationState)
 internal data class NotesDrawingSession(
     val engine:DrawingEngine,
@@ -946,6 +961,13 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             // Apply/Cancel; process death cannot lose that protected writing.
         }
     }
+    internal fun changePaperCover(index:Int?):Boolean{
+        val current=draft?:return false
+        if(busy||customCoverImportBusy)return false
+        val next=current.withPaperCover(index)?:return false
+        if(!editDraft{next})return false
+        clearPendingCustomCover();return true
+    }
     internal fun changeCover(index:Int?,custom:CustomNoteCover?):Boolean{
         val current=draft?:return false
         if(busy||customCoverImportBusy)return false
@@ -1462,10 +1484,10 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(!known)return
         val assigned=when {
             id.startsWith("tag:")->tags.filter{"tag:"+it.id==id}.map{it.id}
-            custom!=null->if(custom.requireAll)custom.tagIds else custom.tagIds.take(1)
+            custom!=null->custom.initialTagIds
             else->emptyList()
         }
-        beginDraft(Draft(null,"","",null,assigned,id=="favorites",id=="archived",custom?.hasAttachments==true,id=="pinned"))
+        beginDraft(Draft(null,"","",null,assigned,id=="favorites",id=="archived",custom?.rules==null&&custom?.hasAttachments==true,id=="pinned"))
         conflict=false
     }
     fun changeTitle(s:String):Boolean=editDraft{it.copy(title=s)}
@@ -1686,17 +1708,33 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(notes.none{it.id==id})return
         mutate("update-note-metadata",id){book.updateNoteMetadata(it,id,pinned,favorite,archived,tags,attachments)}
     }
-    fun createTag(name:String,color:Int=0){
-        if(name.isBlank()||tags.any{it.name.equals(name.trim(),true)})return
-        mutate("create-tag",name.trim()){book.createTag(it,name,color)}
+    internal var lastCreatedPaperCatalog by mutableStateOf(savedState.get<ArrayList<String>>("paper.lastCreatedCatalog")?.takeIf{it.size==3}?.let{f->f[1].toLongOrNull()?.let{PaperCatalogCreateReceipt(f[0],it,f[2])}});private set
+    private fun recordPaperCatalog(value:PaperCatalogCreateReceipt?){lastCreatedPaperCatalog=value;savedState["paper.lastCreatedCatalog"]=value?.let{arrayListOf(it.kind,it.sequence.toString(),it.id)}}
+    fun createTag(name:String,color:Int=0,pinned:Boolean=false,noteIds:List<String>?=null){
+        if(!readable||busy||name.isBlank()||tags.any{it.name.equals(name.trim(),true)})return
+        val expected=snapshot();val prior=expected.tags.map{it.id}.toSet();recordPaperCatalog(null)
+        perform("create-tag",name.trim()){
+            val sequence=lastMutation?.sequence
+            val next=withContext(Dispatchers.IO){book.createTag(expected,name,color,pinned,noteIds)};val actual=next.tags.singleOrNull{it.id !in prior};publish(next)
+            if(sequence!=null&&actual!=null)recordPaperCatalog(PaperCatalogCreateReceipt("tag",sequence,actual.id))
+        }
     }
-    fun saveCollection(id:String?=null,name:String,description:String="",tagIds:List<String> = emptyList(),requireAll:Boolean=false,hasAttachments:Boolean=false){
-        if(name.isBlank())return
-        mutate("save-collection",id?:name.trim()){book.saveCollection(it,id,name,description,tagIds,requireAll,hasAttachments)}
+    fun saveCollection(id:String?=null,name:String,description:String="",tagIds:List<String> = emptyList(),requireAll:Boolean=false,hasAttachments:Boolean=false,rules:List<PaperCollectionRule>?=null){
+        if(name.isBlank()||!readable||busy)return
+        val expected=snapshot();val prior=expected.collections.map{it.id}.toSet();if(id==null)recordPaperCatalog(null)
+        perform("save-collection",id?:name.trim()){
+            val sequence=lastMutation?.sequence
+            val next=withContext(Dispatchers.IO){book.saveCollection(expected,id,name,description,tagIds,requireAll,hasAttachments,rules)};val actual=if(id==null)next.collections.singleOrNull{it.id !in prior}else null;publish(next)
+            if(sequence!=null&&actual!=null)recordPaperCatalog(PaperCatalogCreateReceipt("collection",sequence,actual.id))
+        }
     }
-    fun updateTag(id:String,name:String,color:Int) {
+    fun updateTag(id:String,name:String,color:Int,pinned:Boolean?=null,noteIds:List<String>?=null) {
         if(name.isBlank()||tags.none{it.id==id})return
-        mutate("update-tag",id){book.updateTag(it,id,name,color)}
+        mutate("update-tag",id){book.updateTag(it,id,name,color,pinned,noteIds)}
+    }
+    internal fun movePaperNote(note:Note,folderId:String?){
+        if(!readable||busy||notes.none{it.id==note.id}||(folderId!=null&&folders.none{it.id==folderId}))return
+        mutate("move-note",note.id){book.moveNote(it,note.id,folderId,expectedNote=note)}
     }
     fun deleteTag(id:String) {
         if(tags.none{it.id==id})return

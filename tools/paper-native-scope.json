@@ -1352,6 +1352,41 @@
         "iphoneMethod": "testNativePaperSearchJourney",
         "proof": "search-functional"
       }
+    ],
+    "B": [
+      {
+        "case": "organize",
+        "screens": [
+          "05",
+          "05c",
+          "06",
+          "26"
+        ],
+        "androidMethod": "testNativePaperOrganizeJourney",
+        "iphoneMethod": "testNativePaperOrganizeJourney",
+        "proof": "organize-functional"
+      },
+      {
+        "case": "creation",
+        "screens": [
+          "05a",
+          "05b"
+        ],
+        "androidMethod": "testNativePaperCreationJourney",
+        "iphoneMethod": "testNativePaperCreationJourney",
+        "proof": "creation-functional"
+      },
+      {
+        "case": "reader",
+        "screens": [
+          "07",
+          "08",
+          "08a"
+        ],
+        "androidMethod": "testNativePaperReaderJourney",
+        "iphoneMethod": "testNativePaperReaderJourney",
+        "proof": "reader-functional"
+      }
     ]
   }
 }

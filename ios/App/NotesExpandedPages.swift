@@ -4,6 +4,7 @@ import CoreTransferable
 import UniformTypeIdentifiers
 import Speech
 import AVFoundation
+import CoreGraphics
 
 private struct ExpandedPressStyle:ButtonStyle{
     func makeBody(configuration:Configuration)->some View{
@@ -164,6 +165,28 @@ struct ExpandedNotesPage: View {
     let book: NotesBook
     let destination: ExpandedDestination
     @State private var query = ""
+    @State private var paperFormReady=false
+    @State private var paperTagName=""
+    @State private var paperTagColor=6
+    @State private var paperTagPinned=false
+    @State private var paperTagSelected:Set<UUID>=[]
+    @State private var paperTagOriginal:Set<UUID>=[]
+    @State private var paperTagExpected:NoteTag?
+    @State private var paperTagPicker=false
+    @State private var paperTagPickerQuery=""
+    @State private var paperCollectionName=""
+    @State private var paperCollectionMatchAll=true
+    @State private var paperCollectionRules:[PaperCollectionRule]=[]
+    @State private var paperCollectionExpected:NoteCollection?
+    @State private var paperCollectionOriginalRules:[PaperCollectionRule]=[]
+    @State private var paperCollectionOriginalAll=true
+    @State private var paperRulePreview=false
+    @State private var paperMoveExpected:Note?
+    @State private var paperMoveFolder:String?
+    @State private var paperMoveQuery=""
+    @State private var paperReminderOpen=false
+    @State private var paperPDFPages:[String:Int]=[:]
+    @State private var paperTagCandidate:Set<UUID>=[]
     let onBack: () -> Void
     let onNavigate: (ExpandedDestination) -> Void
     let onRoot: (String) -> Void
@@ -184,6 +207,9 @@ struct ExpandedNotesPage: View {
     let onEditCollection: (NoteCollection,String,[String],Bool,Bool,String) async throws -> Void
     let onSaveNoteTags: (Note,[String]) async throws -> Void
     let onDeleteCollection: (NoteCollection) async throws -> Void
+    let onSavePaperTag:(NoteTag?,String,Int,Bool,Set<UUID>,Set<UUID>) async throws->Void
+    let onSavePaperCollection:(NoteCollection?,String,Bool,[PaperCollectionRule]?) async throws->Void
+    let onMovePaperNote:(Note,String?) async throws->Void
     let onToggleChecklist: (Note,Int) async throws -> Void
     let onRemoveAttachment: (UUID,NoteAttachment) async throws -> Void
     let onDeleteNote: (Note) async throws -> Void
@@ -198,6 +224,7 @@ struct ExpandedNotesPage: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.grapseePaperEnabled) private var paper
     @Environment(\.scenePhase) private var paperScenePhase
+    @Environment(\.paperReminderUI) private var paperReminderUI
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.displayScale) private var pixels
     @ScaledMetric(relativeTo:.body) private var textScale:CGFloat=1
@@ -227,6 +254,7 @@ struct ExpandedNotesPage: View {
     @State private var mutationLabel="Updating…"
     @State private var pageActive=true
     @FocusState private var searchFocused: Bool
+    @FocusState private var paperOrganizerFocus:String?
     private enum CreateField: Hashable {case name, description}
     @FocusState private var createField: CreateField?
     @State private var category = 0
@@ -291,7 +319,7 @@ struct ExpandedNotesPage: View {
     private var railUnits:CGFloat {switch destination {case .favorites:return 122;case .collection,.detail:return 126;case .tags:return 143;default:return 138}}
     private var morePage: Bool { if case .more=destination {return true};return false }
     private var favoritesPage: Bool { if case .favorites=destination {return true};return false }
-    private var tagsPage: Bool { switch destination {case .tags,.collection: return true; default:return false} }
+    private var tagsPage: Bool { switch destination {case .tags,.collection,.collections: return true; default:return false} }
     private var pageIdentifier: String {
         switch destination {
         case .createFolder: return "expanded-create-folder"
@@ -301,6 +329,10 @@ struct ExpandedNotesPage: View {
         case .favorites: return "expanded-favorites"
         case .detail: return "expanded-detail"
         case .more: return "expanded-more"
+        case .collections:return "paper-collections"
+        case .tagForm:return "paper-tag-form"
+        case .collectionForm:return "paper-collection-form"
+        case .moveNote:return "paper-move-note"
         }
     }
     private var scene: String {
@@ -312,12 +344,16 @@ struct ExpandedNotesPage: View {
         case .favorites: return "expanded_favorites_scene"
         case .detail: return "expanded_detail_scene"
         case .more: return "expanded_favorites_scene"
+        case .collections,.tagForm,.collectionForm:return "expanded_tags_scene"
+        case .moveNote:return "expanded_detail_scene"
         }
     }
     var body: some View {
         Group{
             if paper && create{paperCreateFolderPage}
             else if paper && destination == .search{paperSearchPage}
+            else if paper && paperOrganizingDestination{paperOrganizingPage}
+            else if paperOnlyDestination{paperOrganizingPage}
             else{legacyExpandedPage}
         }
         .toolbar {
@@ -325,6 +361,11 @@ struct ExpandedNotesPage: View {
                 ToolbarItemGroup(placement:.keyboard) {
                     Spacer()
                     Button("Done"){createField=nil}.accessibilityIdentifier("create-folder-done")
+                }
+            }else if paper && paperOrganizingDestination{
+                ToolbarItemGroup(placement:.keyboard){
+                    Spacer()
+                    Button("Done"){paperOrganizerFocus=nil}.accessibilityIdentifier("paper-organizer-keyboard-done")
                 }
             }
         }
@@ -340,6 +381,18 @@ struct ExpandedNotesPage: View {
                     if let id=pendingAttachmentNote,let file=pendingAttachment{run("Removing attachment…"){try await onRemoveAttachment(id,file)}}
                     pendingAttachmentNote=nil;pendingAttachment=nil
                 },dismiss:{showAttachmentDelete=false;pendingAttachmentNote=nil;pendingAttachment=nil})
+            }else if showDeleteTag && sheet==nil{
+                NotesDecisionCard(title:"Delete tag?",message:"This removes the tag from notes and collection rules. Your notes are preserved.",confirm:"Delete",cancel:"Cancel",destructive:true,headerGlyph:"tag",confirmGlyph:"trash",action:{
+                    showDeleteTag=false
+                    if let tag=pendingDeleteTag{run("Deleting tag…"){try await onDeleteTag(tag)}}
+                    pendingDeleteTag=nil
+                },dismiss:{showDeleteTag=false;pendingDeleteTag=nil})
+            }else if showDeleteCollection && sheet==nil{
+                NotesDecisionCard(title:"Delete collection?",message:"This removes the collection, not its notes.",confirm:"Delete",cancel:"Cancel",destructive:true,headerGlyph:"square.3.layers.3d",confirmGlyph:"trash",action:{
+                    showDeleteCollection=false
+                    if let item=pendingDeleteCollection{run("Deleting collection…",{try await onDeleteCollection(item)},onSuccess:onBack)}
+                    pendingDeleteCollection=nil
+                },dismiss:{showDeleteCollection=false;pendingDeleteCollection=nil})
             }else if pageMutationBusy && sheet==nil{
                 VStack{
                     ProgressView(mutationLabel).padding(12).background(paper ? paperPalette.surface:fill,in:Capsule())
@@ -358,6 +411,7 @@ struct ExpandedNotesPage: View {
         }
         .onAppear{
             pageActive=true
+            initializePaperForm()
             if paper && create && !paperParentInitialized{
                 paperParentInitialized=true;paperParentID=paperInitialFolderParent
             }
@@ -367,9 +421,16 @@ struct ExpandedNotesPage: View {
         .onChange(of:searchFocused){focused in if focused{paperSpeech.stop()}}
         .onChange(of: destination) { _ in
             category=0;order=0;grid=false;collectionFilterVisible=false;collectionFilterText=""
-            searchFocused=false;collectionFilterFocused=false;createField=nil
+            searchFocused=false;collectionFilterFocused=false;createField=nil;paperOrganizerFocus=nil
         }
         .onChange(of: sheet) { _ in sheetError = "" }
+        .sheet(isPresented:$paperTagPicker){paperTagPickerSheet}
+        .sheet(isPresented:$paperRulePreview){paperCollectionPreviewSheet}
+        .sheet(isPresented:$paperReminderOpen,onDismiss:{paperReminderUI?.panelVisibility(false)}){
+            if let id=detailNote?.id{
+                PaperReminderDraftSheet(service:paperReminderUI?.service,draftID:id,savedNoteID:id,onChanged:{_ in})
+            }else{Text("This note is no longer available.").padding()}
+        }
     }
     private var legacyExpandedPage:some View{
         GeometryReader { geo in
@@ -1001,6 +1062,994 @@ struct ExpandedNotesPage: View {
         }
     }
 
+    // Paper organizer/reader pages. Each route owns an independent native
+    // draft and its real notebook identities; no reference content is painted.
+    private var paperOnlyDestination:Bool{
+        switch destination{case .collections,.tagForm,.collectionForm,.moveNote:return true;default:return false}
+    }
+    private var paperOrganizingDestination:Bool{
+        switch destination{case .tags,.collections,.tagForm,.collectionForm,.collection,.favorites,.detail,.moveNote:return true;default:return false}
+    }
+    @ViewBuilder private var paperOrganizingPage:some View{
+        switch destination{
+        case .tags:paperTagLibrary
+        case .collections:paperCollectionsLibrary
+        case .tagForm:paperTagForm
+        case .collectionForm:paperCollectionForm
+        case .collection(let id):paperCollectionDetail(id)
+        case .favorites:paperFavoritesPage
+        case .detail(let id):paperNoteReader(id)
+        case .moveNote(let id):paperMovePage(id)
+        default:EmptyView()
+        }
+    }
+    private var paperClock:Date{
+        #if DEBUG
+        if PaperBatchBFixture.requested{return PaperBatchBFixture.now}
+        if PaperBatchAFixture.requested{return PaperBatchAFixture.now}
+        if PaperPhase1Fixture.requested{return PaperPhase1Fixture.now}
+        #endif
+        return Date()
+    }
+    private var paperActiveNotes:[Note]{book.notes.filter{!$0.archived}}
+    private var paperTagColours:[Int]{[0xfc8a98,0xee9c60,0xedbd39,0x6bc49a,0x4caabd,0x6799e7,0x9360ed,0xce79c6]}
+    private var paperColourNames:[String]{["Rose","Peach","Gold","Mint","Teal","Blue","Violet","Lilac"]}
+    private func paperOrganized<T:View, H:View,F:View>(@ViewBuilder header:()->H,@ViewBuilder content:()->T,@ViewBuilder footer:()->F)->some View{
+        VStack(spacing:0){
+            header()
+            ScrollView{
+                VStack(alignment:.leading,spacing:0){content()}
+                    .padding(.horizontal,22).padding(.bottom,12).frame(maxWidth:540)
+                    .frame(maxWidth:.infinity,alignment:.top)
+            }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
+            footer()
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            .background(paperPalette.background.ignoresSafeArea()).foregroundStyle(paperPalette.text)
+            .buttonStyle(.plain).accessibilityIdentifier(pageIdentifier)
+    }
+    private func paperOrganizingRail(_ selected:String)->some View{
+        PaperNavigationRail(p:paperPalette,selected:selected,notes:{onRoot("notes")},folders:{onRoot("folders")},
+            tags:{onRoot("tags")},more:{onRoot("more")},newNote:{onNew(nil)},
+            checklist:onCreateChecklist,scan:onCreateScan,draw:onCreateDrawing)
+    }
+    private func paperPageButton(_ title:String,icon:String,id:String,enabled:Bool=true,action:@escaping()->Void)->some View{
+        Button(action:action){
+            HStack(spacing:10){
+                if !icon.isEmpty{GrapseePaperIcon(name:icon,size:19,color:paperPalette.onPrimary)}
+                PaperCopy(value:title,size:15,bold:true,color:paperPalette.onPrimary)
+            }.padding(.horizontal,12).frame(maxWidth:.infinity,minHeight:49)
+                .background(paperPalette.primaryFill.opacity(enabled ? 1:0.42),in:RoundedRectangle(cornerRadius:15))
+                .contentShape(Rectangle())
+        }.disabled(!enabled).accessibilityIdentifier(id)
+            .padding(.horizontal,22).padding(.top,6).padding(.bottom,5)
+    }
+    private func paperIconButton(_ icon:String,label:String,id:String,color:Color?=nil,action:@escaping()->Void)->some View{
+        Button(action:action){
+            GrapseePaperIcon(name:icon,size:20,color:color ?? paperPalette.text).frame(width:44,height:44).contentShape(Rectangle())
+        }.accessibilityLabel(label).accessibilityIdentifier(id)
+    }
+    private func paperPageHeading(_ title:String,icon:String?=nil,actionIcon:String?=nil,actionLabel:String="",id:String="",action:(()->Void)?=nil)->some View{
+        HStack(spacing:8){
+            if let icon{GrapseePaperIcon(name:icon,size:20,color:paperPalette.action)}
+            PaperCopy(value:title,size:18,bold:true,color:paperPalette.text).accessibilityAddTraits(.isHeader)
+            Spacer()
+            if let actionIcon,let action{paperIconButton(actionIcon,label:actionLabel,id:id,color:paperPalette.action,action:action)}
+        }.frame(minHeight:44)
+    }
+    private func paperOrganizingRule()->some View{Rectangle().fill(paperPalette.divider).frame(height:0.7)}
+    private func paperTagCount(_ tag:NoteTag)->Int{paperActiveNotes.reduce(0){$0+($1.tags.contains(tag.id) ? 1:0)}}
+    private func paperLibraryHero(_ title:String,subtitle:String,asset:String)->some View{
+        HStack(alignment:.center,spacing:8){
+            VStack(alignment:.leading,spacing:7){
+                PaperCopy(value:subtitle,size:12.8,color:paperPalette.secondary)
+                PaperCopy(value:title,size:29,bold:true,color:paperPalette.text)
+            }.frame(maxWidth:.infinity,alignment:.leading)
+            Image(asset).resizable().scaledToFit().frame(width:107,height:88).accessibilityHidden(true)
+        }.padding(.vertical,8)
+    }
+    private var paperTagLibrary:some View{
+        let tags=book.tags.enumerated().sorted{a,b in
+            a.element.pinned == b.element.pinned ? a.offset<b.offset:a.element.pinned
+        }.map(\.element)
+        return paperOrganized(header:{PaperBrand(title:"Grapsee Tags",p:paperPalette,dark:dark,search:{onNavigate(.search)})},content:{
+            paperLibraryHero("My tags",subtitle:"\(tags.count) tags · \(book.collections.count) collections",asset:"paper_k2")
+            paperPageHeading("Tags",icon:"Tag",actionIcon:"Plus",actionLabel:"Create tag",id:"paper-tags-create",action:{onNavigate(.tagForm(nil))}).padding(.top,22)
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:ampleText ? 1:2),spacing:8){
+                ForEach(tags){tag in paperTagCard(tag)}
+            }
+            if tags.isEmpty{PaperCopy(value:"No tags yet",size:14,color:paperPalette.secondary).padding(.vertical,12)}
+            paperPageHeading("Smart collections",icon:"Layers",actionIcon:"Plus",actionLabel:"Create collection",id:"paper-collection-create",action:{onNavigate(.collectionForm(nil))}).padding(.top,32)
+            ForEach(book.collections){collection in paperCollectionLibraryRow(collection,previews:false)}
+            if book.collections.isEmpty{PaperCopy(value:"Create a collection to group matching notes automatically.",size:13,color:paperPalette.secondary).padding(.vertical,10)}
+            Button{onNavigate(.collections)}label:{
+                HStack{PaperCopy(value:"All collections",size:14,bold:true,color:paperPalette.action);Spacer();GrapseePaperIcon(name:"ChevronRight",size:18,color:paperPalette.action)}
+                    .frame(minHeight:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("paper-collections-open")
+            paperPageHeading("Library collections",icon:"BookOpen")
+            ForEach(NoteCollection.builtins){collection in paperCollectionLibraryRow(collection,previews:false)}
+        },footer:{paperOrganizingRail("Tags")})
+    }
+    private func paperTagCard(_ tag:NoteTag)->some View{
+        Button{onNavigate(.collection("tag:"+tag.id))}label:{
+            HStack(spacing:7){
+                GrapseePaperIcon(name:"Hash",size:16,color:rgb(paperTagColours[min(max(tag.color,0),7)]))
+                PaperCopy(value:tag.name,size:14,bold:true,color:paperPalette.text).lineLimit(2)
+                if tag.pinned{GrapseePaperIcon(name:"Pin",size:13,color:paperPalette.action)}
+                Spacer(minLength:1)
+                PaperCopy(value:String(paperTagCount(tag)),size:12,color:paperPalette.secondary)
+            }.padding(.horizontal,11).frame(maxWidth:.infinity,minHeight:44)
+                .background(paperPalette.fill,in:RoundedRectangle(cornerRadius:12)).contentShape(Rectangle())
+        }.accessibilityIdentifier("paper-tag-"+tag.id).contextMenu{
+            Button("Edit tag"){onNavigate(.tagForm(tag.id))}
+            Button("Delete tag",role:.destructive){pendingDeleteTag=tag;showDeleteTag=true}
+        }
+    }
+    private func paperCollectionIcon(_ collection:NoteCollection)->String{
+        if collection.id=="today" || collection.id=="recent"{return "CalendarDays"}
+        if collection.id=="favorites"{return "Star"}
+        if collection.id=="archived"{return "Archive"}
+        if (collection.paperRules ?? []).contains(where:{paperRuleIcon($0)=="ListChecks"}){return "ListChecks"}
+        if collection.requireAttachment || (collection.paperRules ?? []).contains(where:{paperRuleIcon($0)=="Paperclip"}){return "Paperclip"}
+        if (collection.paperRules ?? []).contains(where:{paperRuleIcon($0)=="CalendarDays"}){return "CalendarDays"}
+        return "Layers"
+    }
+    private func paperCollectionBadge(_ icon:String,size:CGFloat)->some View{
+        GrapseePaperIcon(name:icon,size:size*0.50,color:paperPalette.action)
+            .frame(width:size,height:size).background(paperPalette.tint,in:RoundedRectangle(cornerRadius:size*0.30))
+    }
+    private func paperCollectionSummary(_ collection:NoteCollection)->String{
+        let rules=collection.paperRules ?? []
+        if !rules.isEmpty{
+            let relevant=rules.filter{$0 != .location(.active)}
+            return (relevant.isEmpty ? rules:relevant).map{paperRuleValue($0)}.joined(separator:collection.matchAll ? " · ":" or ")
+        }
+        if !collection.description.isEmpty{return collection.description}
+        return matchingRules(collection.id,collection)
+    }
+    private func paperMatchingCollection(_ id:String)->[Note]{book.collectionNotes(id:id,now:paperClock)}
+    private func paperCollectionLibraryRow(_ collection:NoteCollection,previews:Bool)->some View{
+        let matching=paperMatchingCollection(collection.id)
+        return Button{onNavigate(.collection(collection.id))}label:{
+            VStack(alignment:.leading,spacing:12){
+                HStack(spacing:14){
+                    paperCollectionBadge(paperCollectionIcon(collection),size:43)
+                    VStack(alignment:.leading,spacing:3){
+                        PaperCopy(value:collection.name,size:15,bold:true,color:paperPalette.text)
+                        PaperCopy(value:paperCollectionSummary(collection),size:12,color:paperPalette.secondary).lineLimit(2)
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                    PaperCopy(value:"\(matching.count) notes",size:12,color:paperPalette.secondary)
+                    GrapseePaperIcon(name:"ChevronRight",size:16,color:paperPalette.secondary)
+                }.frame(minHeight:44)
+                if previews && !matching.isEmpty{
+                    HStack(spacing:8){
+                        ForEach(Array(matching.prefix(4))){note in paperThumbnail(note,width:56,height:46)}
+                    }.padding(.leading,57)
+                }
+            }.frame(maxWidth:.infinity,minHeight:previews ? 114:75,alignment:.leading).contentShape(Rectangle())
+        }.accessibilityIdentifier("paper-collection-"+collection.id)
+    }
+    private var paperCollectionsLibrary:some View{
+        let collections=book.allCollections.filter{query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || paperContains($0.name+" "+paperCollectionSummary($0),query)}
+        return paperOrganized(header:{
+            HStack{
+                paperIconButton("ChevronLeft",label:"Back",id:"paper-page-back",action:onBack)
+                Spacer()
+                PaperCopy(value:"Collections",size:17.2,bold:true,color:paperPalette.text).accessibilityAddTraits(.isHeader)
+                Spacer()
+                paperIconButton("Plus",label:"Create smart collection",id:"paper-collection-create",color:paperPalette.action){onNavigate(.collectionForm(nil))}
+            }.padding(.horizontal,8)
+        },content:{
+            paperLibraryHero("Collections",subtitle:"\(book.allCollections.count) collections",asset:"paper_k2").padding(.top,6)
+            paperOrganizerField("Search collections",glyph:"Search",value:$query,id:"paper-collections-query",clear:true).padding(.top,15)
+            paperPageHeading("Smart collections",icon:"Layers").padding(.top,34)
+            LazyVStack(spacing:10){ForEach(collections){paperCollectionLibraryRow($0,previews:true)}}
+            if collections.isEmpty{PaperCopy(value:"No matching collections",size:15,color:paperPalette.secondary).padding(.vertical,16)}
+        },footer:{paperOrganizingRail("Tags")})
+    }
+    private func paperContains(_ content:String,_ query:String)->Bool{
+        let normalized=query.trimmingCharacters(in:.whitespacesAndNewlines).lowercased().precomposedStringWithCanonicalMapping
+        return normalized.isEmpty || Data(content.lowercased().precomposedStringWithCanonicalMapping.utf8).range(of:Data(normalized.utf8)) != nil
+    }
+    private func paperOrganizerField(_ placeholder:String,glyph:String,value:Binding<String>,id:String,clear:Bool)->some View{
+        HStack(spacing:9){
+            GrapseePaperIcon(name:glyph,size:18,color:paperPalette.secondary)
+            TextField(placeholder,text:value).font(GrapseePaperTypography.font(14)).foregroundStyle(paperPalette.text)
+                .focused($paperOrganizerFocus,equals:id)
+                .submitLabel(id.contains("query") || id.contains("search") ? .search:.done)
+                .onSubmit{paperOrganizerFocus=nil}
+                .frame(minHeight:44).accessibilityIdentifier(id)
+            if clear && !value.wrappedValue.isEmpty{
+                paperIconButton("CircleX",label:"Clear "+placeholder,id:id+"-clear",color:paperPalette.secondary){value.wrappedValue=""}
+            }
+        }.padding(.leading,12).padding(.trailing,clear ? 0:12).background(paperPalette.fill,in:RoundedRectangle(cornerRadius:14))
+    }
+    private func paperThumbnail(_ note:Note,width:CGFloat,height:CGFloat)->some View{
+        PaperNoteArtwork(note:note,dark:dark).frame(width:width,height:height)
+            .clipped().clipShape(RoundedRectangle(cornerRadius:9))
+    }
+    private func initializePaperForm(){
+        guard !paperFormReady else{return}
+        switch destination{
+        case .tagForm(let id):
+            let tag=book.tags.first{$0.id==id}
+            paperTagExpected=tag;paperTagName=tag?.name ?? "";paperTagColor=tag?.color ?? 6;paperTagPinned=tag?.pinned ?? false
+            if let tag{paperTagOriginal=Set(book.notes.filter{$0.tags.contains(tag.id)}.map(\.id));paperTagSelected=paperTagOriginal}
+        case .collectionForm(let id):
+            let collection=book.collections.first{$0.id==id}
+            paperCollectionExpected=collection;paperCollectionName=collection?.name ?? ""
+            paperCollectionMatchAll=collection?.matchAll ?? true
+            paperCollectionRules=collection.map{paperEditableRules($0)} ?? []
+            paperCollectionOriginalRules=paperCollectionRules;paperCollectionOriginalAll=paperCollectionMatchAll
+        case .moveNote(let id):
+            paperMoveExpected=book.notes.first{$0.id==id};paperMoveFolder=paperMoveExpected?.folderId
+        default:break
+        }
+        paperFormReady=true
+    }
+    private func paperNameKey(_ name:String)->String{name.trimmingCharacters(in:.whitespacesAndNewlines).lowercased().precomposedStringWithCanonicalMapping}
+    private var paperTagForm:some View{
+        let existing=paperTagExpected
+        let key=paperNameKey(paperTagName)
+        let duplicate=book.tags.contains{$0.id != existing?.id && paperNameKey($0.name)==key}
+        let valid = !key.isEmpty && paperTagName.trimmingCharacters(in:.whitespacesAndNewlines).utf16.count<=120 && !duplicate
+        return paperOrganized(header:{paperHeader(existing==nil ? "Create tag":"Edit tag",back:onBack)},content:{
+            VStack(spacing:16){
+                Image("paper_k2").resizable().scaledToFit().frame(width:126,height:98).accessibilityHidden(true)
+                HStack(spacing:2){PaperCopy(value:"#"+(paperTagName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "tag":paperTagName),size:16,bold:true,color:paperPalette.action)}
+                    .padding(.horizontal,15).frame(minHeight:37).background(paperPalette.tint,in:RoundedRectangle(cornerRadius:12))
+            }.frame(maxWidth:.infinity).padding(.top,27)
+            paperPageHeading("Tag name").padding(.top,34)
+            paperOrganizerField("Tag name",glyph:"Hash",value:$paperTagName,id:"paper-tag-name",clear:true).padding(.top,5)
+            if duplicate{
+                PaperCopy(value:"A tag with that name already exists. Choose a different name.",size:12,color:paperPalette.destructive)
+                    .accessibilityIdentifier("paper-tag-name-error").padding(.top,5)
+            }else if paperTagName.trimmingCharacters(in:.whitespacesAndNewlines).utf16.count>120{
+                PaperCopy(value:"Use a name of at most 120 characters.",size:12,color:paperPalette.destructive).accessibilityIdentifier("paper-tag-name-error")
+            }
+            paperPageHeading("Colour").padding(.top,29)
+            if ampleText{
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(minimum:44),spacing:0),count:4),spacing:8){
+                    ForEach(0..<8,id:\.self){index in paperColourChoice(index)}
+                }.padding(.top,8)
+            }else{
+                // The ordinary reference has eight visible swatches. Extend
+                // this one band within the physical safe width. If all eight
+                // genuine 44-point targets cannot fit, use four columns.
+                ViewThatFits(in:.horizontal){
+                    HStack(spacing:1){ForEach(0..<8,id:\.self){index in paperColourChoice(index).frame(width:44)}}
+                        .fixedSize(horizontal:true,vertical:false)
+                    LazyVGrid(columns:Array(repeating:GridItem(.flexible(minimum:44),spacing:0),count:4),spacing:8){
+                        ForEach(0..<8,id:\.self){index in paperColourChoice(index)}
+                    }
+                }.padding(.horizontal,-8).padding(.top,8)
+            }
+            Button{paperOrganizerFocus=nil;paperTagPickerQuery="";paperTagCandidate=paperTagSelected;paperTagPicker=true}label:{
+                HStack(spacing:12){
+                    GrapseePaperIcon(name:"FilePlus2",size:20,color:paperPalette.text)
+                    PaperCopy(value:"Add to notes",size:14.8,color:paperPalette.text)
+                    Spacer()
+                    PaperCopy(value:paperTagSelected.isEmpty ? "Choose notes":"\(paperTagSelected.count) selected",size:13,color:paperPalette.secondary)
+                    GrapseePaperIcon(name:"ChevronRight",size:16,color:paperPalette.secondary)
+                }.frame(minHeight:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("paper-tag-assign").padding(.top,35)
+            paperOrganizingRule()
+            Toggle(isOn:$paperTagPinned){
+                HStack(spacing:12){GrapseePaperIcon(name:"Pin",size:20,color:paperPalette.text);PaperCopy(value:"Pin tag",size:14.8,color:paperPalette.text)}
+            }.tint(paperPalette.primaryFill).frame(minHeight:54).accessibilityIdentifier("paper-tag-pin").padding(.top,9)
+        },footer:{
+            paperPageButton(existing==nil ? "Create tag":"Save tag",icon:existing==nil ? "Plus":"Check",id:"paper-tag-save",enabled:valid){
+                let name=paperTagName,color=paperTagColor,pinned=paperTagPinned,selected=paperTagSelected,original=paperTagOriginal
+                run("Saving tag…",{try await onSavePaperTag(existing,name,color,pinned,selected,original)},onSuccess:onBack)
+            }
+        })
+    }
+    private func paperColourChoice(_ index:Int)->some View{
+        Button{paperTagColor=index}label:{
+            ZStack{
+                Circle().fill(rgb(paperTagColours[index])).frame(width:30,height:30)
+                if index==paperTagColor{
+                    Circle().strokeBorder(paperPalette.action,lineWidth:1).frame(width:37,height:37)
+                    GrapseePaperIcon(name:"Check",size:16.5,color:.white)
+                }
+            }.frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+        }.accessibilityLabel(paperColourNames[index]).accessibilityIdentifier("paper-tag-colour-"+String(index)).accessibilityAddTraits(index==paperTagColor ? .isSelected:[])
+    }
+    private var paperTagPickerSheet:some View{
+        VStack(spacing:0){
+            paperHeader("Choose notes",back:{paperTagPicker=false},trailing:"Done",action:{paperTagSelected=paperTagCandidate;paperTagPicker=false})
+            paperOrganizerField("Find notes",glyph:"Search",value:$paperTagPickerQuery,id:"paper-tag-assign-search",clear:true).padding(.horizontal,22)
+            ScrollView{
+                LazyVStack(spacing:0){
+                    ForEach(book.notes.filter{paperContains($0.displayTitle,paperTagPickerQuery)}){note in
+                        Button{
+                            if paperTagCandidate.contains(note.id){paperTagCandidate.remove(note.id)}
+                            else{paperTagCandidate.insert(note.id)}
+                        }label:{
+                            HStack(spacing:12){
+                                paperThumbnail(note,width:45,height:40)
+                                PaperCopy(value:note.displayTitle,size:15,bold:true,color:paperPalette.text)
+                                Spacer()
+                                GrapseePaperIcon(name:paperTagCandidate.contains(note.id) ? "Check":"Circle",size:20,color:paperPalette.action)
+                            }.frame(minHeight:54).contentShape(Rectangle())
+                        }.accessibilityIdentifier("paper-tag-assign-"+note.id.uuidString)
+                            .accessibilityAddTraits(paperTagCandidate.contains(note.id) ? .isSelected:[])
+                    }
+                }.padding(22)
+            }
+        }.background(paperPalette.background.ignoresSafeArea()).buttonStyle(.plain)
+    }
+
+    private enum PaperRuleKind:String,CaseIterable{
+        case checklist="Checklist",location="Location",tag="Tag",attachment="Attachment",edited="Last edited"
+    }
+    private func paperRuleKind(_ rule:PaperCollectionRule)->PaperRuleKind{
+        switch rule{
+        case .checklist:return .checklist
+        case .location:return .location
+        case .tag:return .tag
+        case .attachment:return .attachment
+        case .editedWithinDays:return .edited
+        }
+    }
+    private func paperRuleIcon(_ rule:PaperCollectionRule)->String{
+        switch paperRuleKind(rule){case .checklist:return "ListChecks";case .location:return "Folder";case .tag:return "Tag";case .attachment:return "Paperclip";case .edited:return "CalendarDays"}
+    }
+    private func paperRuleValue(_ rule:PaperCollectionRule)->String{
+        switch rule{
+        case .checklist(let value):
+            switch value{case .open:return "Has open items";case .complete:return "All items complete";case .any:return "Has checklist"}
+        case .location(let whereTo):
+            switch whereTo{
+            case .active:return "All active notes"
+            case .all:return "All notes"
+            case .archived:return "Archived notes"
+            case .unfiled:return "Unfiled notes"
+            case .folder(let id):return book.folders.first{$0.id==id}?.name ?? "Unavailable folder"
+            }
+        case .tag(let id):return book.tags.first{$0.id==id}?.name ?? "Unavailable tag"
+        case .attachment(let present):return present ? "Has an attachment":"No attachments"
+        case .editedWithinDays(let days):return "Edited in last \(days) days"
+        }
+    }
+    private func paperEditableRules(_ collection:NoteCollection)->[PaperCollectionRule]{
+        if let rules=collection.paperRules{return rules}
+        var result=collection.tagIDs.map{PaperCollectionRule.tag($0)}
+        if collection.requireAttachment{result.append(.attachment(true))}
+        return result
+    }
+    private func paperRuleDefault(_ kind:PaperRuleKind)->PaperCollectionRule?{
+        switch kind{
+        case .checklist:return .checklist(.open)
+        case .location:return .location(.active)
+        case .tag:return book.tags.first.map{.tag($0.id)}
+        case .attachment:return .attachment(true)
+        case .edited:return .editedWithinDays(7)
+        }
+    }
+    private var paperCollectionRulesChanged:Bool{paperCollectionRules != paperCollectionOriginalRules || paperCollectionMatchAll != paperCollectionOriginalAll}
+    private var paperCollectionMatches:[Note]{
+        if let expected=paperCollectionExpected,expected.paperRules==nil && !paperCollectionRulesChanged{
+            return book.collectionNotes(id:expected.id,now:paperClock)
+        }
+        return paperCollectionPreview(book.notes,rules:paperCollectionRules,matchAll:paperCollectionMatchAll,now:paperClock)
+    }
+    private var paperCollectionForm:some View{
+        let existing=paperCollectionExpected
+        let title=paperCollectionName.trimmingCharacters(in:.whitespacesAndNewlines)
+        let duplicate=book.allCollections.contains{$0.id != existing?.id && paperNameKey($0.name)==paperNameKey(title)}
+        let valid = !title.isEmpty && title.utf16.count<=120 && !duplicate
+        return paperOrganized(header:{paperHeader("Smart collection",back:onBack)},content:{
+            VStack(spacing:12){
+                paperCollectionBadge(paperCollectionRules.first.map(paperRuleIcon) ?? "Layers",size:66)
+                PaperCopy(value:title.isEmpty ? "New collection":title,size:23,bold:true,color:paperPalette.text)
+            }.frame(maxWidth:.infinity).padding(.top,23)
+            paperPageHeading("Collection name").padding(.top,19)
+            paperOrganizerField("Collection name",glyph:"Layers",value:$paperCollectionName,id:"paper-collection-name",clear:true)
+            if duplicate{
+                PaperCopy(value:"A collection with that name already exists. Choose a different name.",size:12,color:paperPalette.destructive)
+                    .accessibilityIdentifier("paper-collection-name-error").padding(.top,5)
+            }else if title.utf16.count>120{
+                PaperCopy(value:"Use a name of at most 120 characters.",size:12,color:paperPalette.destructive).accessibilityIdentifier("paper-collection-name-error")
+            }
+            paperPageHeading("Match notes").padding(.top,25)
+            paperMatchSegment.padding(.top,3)
+            if let existing,existing.paperRules==nil && existing.requireAttachment && !existing.matchAll && !existing.tagIDs.isEmpty{
+                PaperCopy(value:paperCollectionRulesChanged ? "Saving these edited rules will use the selected All/Any logic. Review matching notes below.":"The existing collection requires an attachment and any selected tag. Its logic remains unchanged until you edit rules.",size:12,color:paperPalette.secondary).padding(.top,8)
+            }
+            LazyVStack(spacing:12){
+                ForEach(paperCollectionRules.indices,id:\.self){index in paperRuleRow(index)}
+            }.padding(.top,15)
+            Menu{
+                ForEach(PaperRuleKind.allCases,id:\.self){kind in
+                    Button(kind.rawValue){
+                        paperOrganizerFocus=nil;if let rule=paperRuleDefault(kind),paperCollectionRules.count<24{paperCollectionRules.append(rule)}
+                    }.disabled(paperRuleDefault(kind)==nil)
+                        .accessibilityIdentifier("paper-rule-add-"+kind.rawValue.lowercased())
+                }
+            }label:{
+                HStack(spacing:10){
+                    GrapseePaperIcon(name:"Plus",size:18,color:paperPalette.action)
+                    PaperCopy(value:"Add rule",size:14.5,bold:true,color:paperPalette.action)
+                    Spacer()
+                }.frame(minHeight:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("paper-rule-add").padding(.top,13).disabled(paperCollectionRules.count>=24)
+            if paperCollectionRules.isEmpty{
+                PaperCopy(value:"Add a rule to choose matching notes.",size:13,color:paperPalette.secondary)
+            }
+            paperOrganizingRule().padding(.top,19)
+            paperMatchPreview.padding(.top,12)
+            if let existing{
+                Button(role:.destructive){pendingDeleteCollection=existing;showDeleteCollection=true}label:{
+                    HStack{GrapseePaperIcon(name:"Trash2",size:17,color:paperPalette.destructive);PaperCopy(value:"Delete collection",size:14,bold:true,color:paperPalette.destructive)}
+                        .frame(minHeight:44).contentShape(Rectangle())
+                }.accessibilityIdentifier("paper-collection-delete")
+            }
+        },footer:{
+            paperPageButton(existing==nil ? "Create collection":"Save collection",icon:"",id:"paper-collection-save",enabled:valid){
+                let rules:[PaperCollectionRule]? = existing?.paperRules==nil && existing != nil && !paperCollectionRulesChanged ? nil:paperCollectionRules
+                let all=paperCollectionMatchAll
+                run("Saving collection…",{try await onSavePaperCollection(existing,title,all,rules)},onSuccess:onBack)
+            }
+        })
+    }
+    private var paperMatchSegment:some View{
+        HStack(spacing:3){
+            ForEach([true,false],id:\.self){all in
+                Button{paperCollectionMatchAll=all}label:{
+                    PaperCopy(value:all ? "All rules":"Any rule",size:13.5,bold:all==paperCollectionMatchAll,color:paperPalette.text)
+                        .frame(maxWidth:.infinity,minHeight:44)
+                        .background(all==paperCollectionMatchAll ? paperPalette.selectedSegment:.clear,in:RoundedRectangle(cornerRadius:10))
+                        .contentShape(Rectangle())
+                }.accessibilityIdentifier(all ? "paper-rule-all":"paper-rule-any").accessibilityAddTraits(all==paperCollectionMatchAll ? .isSelected:[])
+            }
+        }.padding(3).background(paperPalette.fill,in:RoundedRectangle(cornerRadius:13))
+    }
+    private func paperRuleChoices(_ rule:PaperCollectionRule)->[PaperCollectionRule]{
+        switch paperRuleKind(rule){
+        case .checklist:return [.checklist(.open),.checklist(.complete),.checklist(.any)]
+        case .location:return [.location(.active),.location(.all),.location(.archived),.location(.unfiled)]+book.folders.map{.location(.folder($0.id))}
+        case .tag:return book.tags.map{.tag($0.id)}
+        case .attachment:return [.attachment(true),.attachment(false)]
+        case .edited:return [1,7,14,30,90].map{.editedWithinDays($0)}
+        }
+    }
+    private func paperRuleRow(_ index:Int)->some View{
+        let rule=paperCollectionRules[index]
+        return HStack(spacing:8){
+            GrapseePaperIcon(name:paperRuleIcon(rule),size:18,color:paperPalette.action)
+            PaperCopy(value:paperRuleKind(rule).rawValue,size:13.7,bold:true,color:paperPalette.text).layoutPriority(1)
+            Spacer(minLength:0)
+            Menu{
+                ForEach(Array(paperRuleChoices(rule).enumerated()),id:\.offset){choice in
+                    Button{if paperCollectionRules.indices.contains(index),paperCollectionRules[index]==rule{paperCollectionRules[index]=choice.element}}label:{
+                        Label(paperRuleValue(choice.element),systemImage:choice.element==rule ? "checkmark":"circle")
+                    }.accessibilityIdentifier("paper-rule-choice-\(index)-\(choice.offset)")
+                }
+            }label:{
+                HStack(spacing:4){
+                    PaperCopy(value:paperRuleValue(rule),size:13,color:paperPalette.secondary).lineLimit(2)
+                    GrapseePaperIcon(name:"ChevronDown",size:13,color:paperPalette.secondary)
+                }.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("paper-rule-"+String(index)).accessibilityLabel(paperRuleKind(rule).rawValue).accessibilityValue(paperRuleValue(rule))
+            paperIconButton("CircleMinus",label:"Remove "+paperRuleKind(rule).rawValue+" rule",id:"paper-rule-remove-"+String(index),color:paperPalette.secondary){
+                if paperCollectionRules.indices.contains(index),paperCollectionRules[index]==rule{paperCollectionRules.remove(at:index)}
+            }
+        }.padding(.leading,12).frame(minHeight:54)
+            .background(paperPalette.surface,in:RoundedRectangle(cornerRadius:14))
+            .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(paperPalette.divider,lineWidth:0.7))
+    }
+    private var paperMatchPreview:some View{
+        let matches=paperCollectionMatches
+        return Button{paperOrganizerFocus=nil;paperRulePreview=true}label:{
+            HStack(spacing:8){
+                ForEach(Array(matches.prefix(2))){note in paperThumbnail(note,width:37,height:35)}
+                PaperCopy(value:"\(matches.count) matching notes",size:14,bold:true,color:paperPalette.text)
+                Spacer()
+                GrapseePaperIcon(name:"ChevronRight",size:18,color:paperPalette.secondary)
+            }.frame(minHeight:44).contentShape(Rectangle())
+        }.accessibilityIdentifier("paper-rule-preview")
+    }
+    private var paperCollectionPreviewSheet:some View{
+        VStack(spacing:0){
+            paperHeader("Matching notes",back:{paperRulePreview=false},trailing:"Done",action:{paperRulePreview=false})
+            ScrollView{
+                LazyVStack(spacing:0){
+                    ForEach(paperCollectionMatches){note in
+                        HStack(spacing:12){
+                            paperThumbnail(note,width:55,height:44)
+                            VStack(alignment:.leading,spacing:3){
+                                PaperCopy(value:note.displayTitle,size:14.8,bold:true,color:paperPalette.text)
+                                PaperCopy(value:paperNotebookDate(note.updatedAt),size:12.3,color:paperPalette.secondary)
+                            }
+                            Spacer()
+                        }.frame(minHeight:54)
+                        paperOrganizingRule()
+                    }
+                    if paperCollectionMatches.isEmpty{PaperCopy(value:"No matching notes",size:15,color:paperPalette.secondary).padding(22)}
+                }.padding(.horizontal,22)
+            }
+        }.background(paperPalette.background.ignoresSafeArea())
+    }
+    private func paperOrdered(_ notes:[Note])->[Note]{
+        switch order{
+        case 1:return notes.sorted{a,b in
+            let result=a.displayTitle.localizedCaseInsensitiveCompare(b.displayTitle)
+            return result == .orderedSame ? a.id.uuidString<b.id.uuidString:result == .orderedAscending
+        }
+        case 2:return notes.sorted{$0.updatedAt==$1.updatedAt ? $0.id.uuidString<$1.id.uuidString:$0.updatedAt<$1.updatedAt}
+        default:return notes.sorted{$0.updatedAt==$1.updatedAt ? $0.id.uuidString<$1.id.uuidString:$0.updatedAt>$1.updatedAt}
+        }
+    }
+    private func paperSortBar()->some View{
+        HStack(spacing:0){
+            Menu{
+                Button("Last edited"){order=0}.accessibilityIdentifier("paper-organize-sort-edited")
+                Button("Title A–Z"){order=1}.accessibilityIdentifier("paper-organize-sort-title")
+                Button("Oldest first"){order=2}.accessibilityIdentifier("paper-organize-sort-oldest")
+            }label:{
+                HStack(spacing:5){
+                    GrapseePaperIcon(name:"ArrowDownWideNarrow",size:18,color:paperPalette.text)
+                    PaperCopy(value:order==1 ? "Title A–Z":order==2 ? "Oldest first":"Last edited",size:13,bold:true,color:paperPalette.text)
+                    GrapseePaperIcon(name:"ChevronDown",size:13,color:paperPalette.secondary)
+                }.frame(minHeight:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("paper-organize-sort").accessibilityValue(order==1 ? "Title A–Z":order==2 ? "Oldest first":"Last edited")
+            Spacer()
+            paperIconButton("LayoutGrid",label:"Grid view",id:"paper-organize-grid",color:grid ? paperPalette.action:paperPalette.secondary){grid=true}
+                .accessibilityAddTraits(grid ? .isSelected:[])
+            paperIconButton("List",label:"List view",id:"paper-organize-list",color:grid ? paperPalette.secondary:paperPalette.action){grid=false}
+                .accessibilityAddTraits(!grid ? .isSelected:[])
+        }
+    }
+    private func paperBookCard(_ note:Note)->some View{
+        Button{onRead(note)}label:{
+            VStack(alignment:.leading,spacing:6){
+                GeometryReader{geo in
+                    PaperNoteArtwork(note:note,dark:dark).frame(width:geo.size.width,height:geo.size.height)
+                        .clipShape(RoundedRectangle(cornerRadius:11))
+                }.aspectRatio(160.0/177.0,contentMode:.fit)
+                PaperCopy(value:note.displayTitle,size:14.4,bold:true,color:paperPalette.text).lineLimit(2)
+                PaperCopy(value:paperNotebookDate(note.updatedAt),size:11.7,color:paperPalette.secondary).lineLimit(1)
+            }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+        }.accessibilityIdentifier("expanded-note-"+note.id.uuidString)
+            .contextMenu{
+                Button("Edit note"){onOpen(note)}
+                Button(note.pinned ? "Unpin":"Pin"){run{try await onMetadata(note,!note.pinned,nil,nil,nil)}}
+                Button(note.favorite ? "Remove favourite":"Favourite"){run{try await onMetadata(note,nil,!note.favorite,nil,nil)}}
+            }
+    }
+    private func paperOrganizedNoteRow(_ note:Note,star:Bool=false)->some View{
+        VStack(spacing:0){
+            HStack(spacing:10){
+                Button{onRead(note)}label:{
+                    HStack(spacing:14){
+                        paperThumbnail(note,width:55,height:44)
+                        VStack(alignment:.leading,spacing:3){
+                            PaperCopy(value:note.displayTitle,size:14.8,bold:true,color:paperPalette.text)
+                            PaperCopy(value:paperNotebookDate(note.updatedAt),size:12.3,color:paperPalette.secondary)
+                        }.frame(maxWidth:.infinity,alignment:.leading)
+                    }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                }.accessibilityIdentifier("expanded-note-"+note.id.uuidString)
+                if star{
+                    paperIconButton("Star",label:note.favorite ? "Remove favourite":"Favourite",id:"paper-note-star-"+note.id.uuidString,color:note.favorite ? paperPalette.amber:paperPalette.secondary){
+                        run{try await onMetadata(note,nil,!note.favorite,nil,nil)}
+                    }.accessibilityAddTraits(note.favorite ? .isSelected:[])
+                }else{
+                    Menu{
+                        Button("Edit note"){onOpen(note)}
+                        Button(note.pinned ? "Unpin":"Pin"){run{try await onMetadata(note,!note.pinned,nil,nil,nil)}}
+                        Button(note.favorite ? "Remove favourite":"Favourite"){run{try await onMetadata(note,nil,!note.favorite,nil,nil)}}
+                        Button("Move"){onNavigate(.moveNote(note.id))}
+                        Button(note.archived ? "Restore note":"Archive"){run{try await onMetadata(note,nil,nil,!note.archived,nil)}}
+                    }label:{paperDots(paperPalette.text).frame(width:44,height:44).contentShape(Rectangle())}
+                        .accessibilityLabel("Options for "+note.displayTitle)
+                }
+            }.frame(minHeight:74)
+            paperOrganizingRule().padding(.leading,69)
+        }
+    }
+    private func paperTaskLines(_ note:Note)->[(line:Int,text:String,checked:Bool)]{
+        guard note.kind == .checklist || note.richVersion != 1 else{return []}
+        return note.body.components(separatedBy:"\n").enumerated().compactMap{index,line in
+            guard let task=expandedTask(line) else{return nil}
+            return (index,task.text,task.checked)
+        }
+    }
+    private func paperCollectionTaskRow(_ note:Note)->some View{
+        let tasks=paperTaskLines(note)
+        let done=tasks.filter(\.checked).count
+        let first=tasks.first{!$0.checked}
+        return VStack(alignment:.leading,spacing:4){
+            HStack(alignment:.top,spacing:14){
+                Button{onRead(note)}label:{
+                    paperThumbnail(note,width:53,height:50)
+                }.accessibilityLabel("Open "+note.displayTitle).accessibilityIdentifier("paper-collection-art-"+note.id.uuidString)
+                VStack(alignment:.leading,spacing:3){
+                    Button{onRead(note)}label:{
+                        PaperCopy(value:note.displayTitle,size:15,bold:true,color:paperPalette.text)
+                            .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                    }.accessibilityIdentifier("expanded-note-"+note.id.uuidString)
+                    if let first{
+                        Button{run("Updating checklist…"){try await onToggleChecklist(note,first.line)}}label:{
+                            HStack(alignment:.center,spacing:7){
+                                RoundedRectangle(cornerRadius:4).strokeBorder(paperPalette.divider,lineWidth:1.2).frame(width:17,height:17)
+                                PaperCopy(value:first.text,size:13.5,color:paperPalette.text)
+                                Spacer(minLength:0)
+                            }.frame(minHeight:44).contentShape(Rectangle())
+                        }.accessibilityLabel("Complete "+first.text).accessibilityIdentifier("paper-collection-check-"+note.id.uuidString+"-"+String(first.line))
+                    }
+                    if !tasks.isEmpty{
+                        HStack(spacing:10){
+                            ProgressView(value:Double(done),total:Double(tasks.count)).tint(paperPalette.action)
+                            PaperCopy(value:"\(done) of \(tasks.count)",size:11.6,color:paperPalette.secondary)
+                        }.accessibilityLabel("Checklist progress").accessibilityValue("\(done) of \(tasks.count) complete")
+                    }
+                }
+            }.padding(.vertical,4)
+            paperOrganizingRule().padding(.leading,67)
+        }.frame(minHeight:121)
+    }
+    private func paperCollectionDetail(_ id:String)->some View{
+        let tag=id.hasPrefix("tag:") ? book.tags.first{$0.id==String(id.dropFirst(4))}:nil
+        let collection=book.allCollections.first{$0.id==id}
+        let all=paperMatchingCollection(id)
+        let visible=paperOrdered(all.filter{paperContains($0.displayTitle+" "+searchableNoteText($0),collectionFilterText)})
+        let tasks=all.reduce(0){$0+paperTaskLines($1).filter{!$0.checked}.count}
+        return paperOrganized(header:{
+            HStack(spacing:0){
+                paperIconButton("ChevronLeft",label:"Back",id:"paper-page-back",action:onBack)
+                Spacer()
+                PaperCopy(value:tag != nil ? "Tag":"Smart collection",size:17.2,bold:true,color:paperPalette.text)
+                Spacer()
+                if let tag{paperIconButton("Pencil",label:"Edit tag",id:"paper-tag-edit"){onNavigate(.tagForm(tag.id))}}
+                else{paperIconButton("Search",label:"Search collection",id:"paper-collection-filter"){collectionFilterVisible.toggle();if !collectionFilterVisible{collectionFilterText=""}}}
+            }.padding(.horizontal,8)
+        },content:{
+            if let tag{
+                HStack(alignment:.center){
+                    VStack(alignment:.leading,spacing:9){
+                        PaperCopy(value:"#"+tag.name,size:29,bold:true,color:paperPalette.text)
+                        PaperCopy(value:"\(all.count) notes",size:13,color:paperPalette.secondary)
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                    Image("paper_k2").resizable().scaledToFit().frame(width:100,height:84).accessibilityHidden(true)
+                }.padding(.top,21).padding(.bottom,17)
+                paperOrganizingRule()
+            }else if let collection{
+                HStack(spacing:16){
+                    paperCollectionBadge(paperCollectionIcon(collection),size:52)
+                    VStack(alignment:.leading,spacing:7){
+                        PaperCopy(value:collection.name,size:25,bold:true,color:paperPalette.text)
+                        PaperCopy(value:"\(all.count) notes"+(tasks>0 ? " · \(tasks) tasks left":""),size:13,color:paperPalette.secondary)
+                    }
+                    Spacer()
+                }.padding(.vertical,25)
+                HStack(spacing:8){
+                    GrapseePaperIcon(name:"ListFilter",size:18,color:paperPalette.secondary)
+                    PaperCopy(value:paperCollectionSummary(collection),size:13.5,color:paperPalette.secondary).lineLimit(2)
+                    Spacer(minLength:2)
+                    if book.collections.contains(where:{$0.id==id}){
+                        Button{onNavigate(.collectionForm(id))}label:{
+                            PaperCopy(value:"Edit rules",size:13,bold:true,color:paperPalette.action).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                        }.accessibilityIdentifier("paper-collection-edit")
+                    }
+                }
+                paperOrganizingRule().padding(.top,10).padding(.bottom,15)
+            }
+            paperSortBar()
+            if collectionFilterVisible{
+                paperOrganizerField("Find in collection",glyph:"Search",value:$collectionFilterText,id:"paper-collection-query",clear:true)
+            }
+            if grid{
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:22),count:ampleText ? 1:2),spacing:24){
+                    ForEach(visible){paperBookCard($0)}
+                }.padding(.top,10)
+            }else{
+                LazyVStack(spacing:0){
+                    ForEach(visible){note in
+                        if tag==nil && !paperTaskLines(note).isEmpty{paperCollectionTaskRow(note)}
+                        else{paperOrganizedNoteRow(note)}
+                    }
+                }
+            }
+            if visible.isEmpty{PaperCopy(value:"No matching notes",size:15,color:paperPalette.secondary).padding(.vertical,22)}
+        },footer:{paperOrganizingRail("Tags")})
+    }
+    private var paperFavoritesPage:some View{
+        let live=paperOrdered(paperActiveNotes)
+        let pinned=live.filter(\.pinned)
+        let favorites=live.filter{$0.favorite && !$0.pinned}
+        return paperOrganized(header:{paperHeader("Pinned & favourites",back:onBack)},content:{
+            paperPageHeading("Pinned",icon:"Pin",actionIcon:"Plus",actionLabel:"Add pinned note",id:"paper-pinned-add",action:{onNewFavoriteContext("pinned")}).padding(.top,7)
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:23),count:ampleText ? 1:2),spacing:22){
+                ForEach(pinned){paperBookCard($0)}
+            }.padding(.horizontal,4).padding(.top,9)
+            if pinned.isEmpty{PaperCopy(value:"No pinned notes",size:14,color:paperPalette.secondary).padding(.vertical,20)}
+            paperPageHeading("Favourites",icon:"Star",actionIcon:grid ? "List":"LayoutGrid",actionLabel:grid ? "List view":"Grid view",id:"paper-favorites-view",action:{grid.toggle()}).padding(.top,25)
+            if grid{
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:22),count:ampleText ? 1:2),spacing:20){ForEach(favorites){paperBookCard($0)}}
+            }else{
+                LazyVStack(spacing:0){ForEach(favorites){paperOrganizedNoteRow($0,star:true)}}
+            }
+            if favorites.isEmpty{PaperCopy(value:"No additional favourites",size:14,color:paperPalette.secondary).padding(.vertical,14)}
+        },footer:{paperOrganizingRail("Notes")})
+    }
+
+    private func paperFullDate(_ date:Date)->String{
+        let formatter=DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("d MMMM yyyy")
+        let day=formatter.string(from:date)
+        formatter.dateFormat="";formatter.dateStyle = .none;formatter.timeStyle = .short
+        return day+"   ·   "+formatter.string(from:date)
+    }
+    private func paperFolderName(_ id:String?)->String{
+        guard let id else{return "No folder"}
+        return book.folders.first{$0.id==id}?.name ?? "Unavailable folder"
+    }
+    private func paperReaderHeader(_ note:Note)->some View{
+        ZStack{
+            PaperCopy(value:"Note",size:17.2,bold:true,color:paperPalette.text).accessibilityAddTraits(.isHeader)
+            HStack(spacing:0){
+                paperIconButton("ChevronLeft",label:"Back",id:"paper-page-back",action:onBack)
+                Spacer()
+                paperIconButton("Pin",label:note.pinned ? "Unpin note":"Pin note",id:"detail-pin",color:note.pinned ? paperPalette.action:paperPalette.text){
+                    run{try await onMetadata(note,!note.pinned,nil,nil,nil)}
+                }.accessibilityAddTraits(note.pinned ? .isSelected:[])
+                ShareLink(item:note.displayTitle+"\n\n"+noteShareBody(note)){
+                    GrapseePaperIcon(name:"Share",size:20,color:paperPalette.text).frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("Share note").accessibilityIdentifier("detail-share")
+                Menu{
+                    Button("Manage tags"){tagNote=note;chosenTags=Set(note.tags);sheet="noteTags"}
+                    Button("Add attachment"){onPickAttachment(note.id)}
+                    Button("Move note"){onNavigate(.moveNote(note.id))}
+                    Button(note.archived ? "Restore":"Archive"){run{try await onMetadata(note,nil,nil,!note.archived,nil)}}
+                    Button("Delete note",role:.destructive){pendingDeleteNote=note;shouldPopAfterDelete=false;sheet="deleteNote"}
+                }label:{paperDots(paperPalette.text).frame(width:44,height:44).contentShape(Rectangle())}
+                    .accessibilityIdentifier("detail-more").accessibilityLabel("More note actions")
+            }
+        }.padding(.horizontal,8)
+    }
+    private func paperReaderTagRow(_ note:Note)->some View{
+        ScrollView(.horizontal,showsIndicators:false){
+            HStack(spacing:7){
+                ForEach(book.tags.filter{note.tags.contains($0.id)}){tag in
+                    Button{onNavigate(.collection("tag:"+tag.id))}label:{
+                        PaperCopy(value:"#"+tag.name,size:12.5,bold:true,color:paperPalette.action)
+                            .padding(.horizontal,11).frame(height:28).background(paperPalette.tint,in:RoundedRectangle(cornerRadius:9))
+                            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.accessibilityIdentifier("detail-tag-"+tag.id)
+                }
+                paperIconButton("Plus",label:"Manage tags",id:"detail-tags",color:paperPalette.action){tagNote=note;chosenTags=Set(note.tags);sheet="noteTags"}
+            }
+        }
+    }
+    private func paperReaderToolbar(_ note:Note)->some View{
+        VStack(spacing:0){
+            paperOrganizingRule()
+            HStack(spacing:0){
+                paperReaderAction("Edit",icon:"Pencil",id:"detail-edit"){onOpen(note)}
+                paperReaderAction("Remind",icon:"Bell",id:"detail-remind"){
+                    paperReminderUI?.panelVisibility(true);paperReminderOpen=true
+                }
+                paperReaderAction("Move",icon:"FolderInput",id:"detail-move"){onNavigate(.moveNote(note.id))}
+                paperReaderAction(note.archived ? "Restore":"Archive",icon:"Archive",id:note.archived ? "detail-restore":"detail-archive"){
+                    run("Updating note…",{try await onMetadata(note,nil,nil,!note.archived,nil)},onSuccess:onBack)
+                }
+                paperReaderAction("Delete",icon:"Trash2",id:"detail-delete",color:paperPalette.destructive){
+                    pendingDeleteNote=note;shouldPopAfterDelete=false;sheet="deleteNote"
+                }
+            }.padding(.vertical,4).padding(.horizontal,9)
+        }.background(paperPalette.background.ignoresSafeArea(edges:.bottom))
+    }
+    private func paperReaderAction(_ title:String,icon:String,id:String,color:Color?=nil,action:@escaping()->Void)->some View{
+        Button(action:action){
+            VStack(spacing:4){
+                GrapseePaperIcon(name:icon,size:20,color:color ?? paperPalette.text)
+                PaperCopy(value:title,size:11.2,color:color ?? paperPalette.secondary).lineLimit(2)
+            }.frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
+        }.accessibilityLabel(title).accessibilityIdentifier(id)
+    }
+    @ViewBuilder private func paperNoteReader(_ id:UUID)->some View{
+        if let note=book.notes.first(where:{$0.id==id}){
+            paperOrganized(header:{paperReaderHeader(note)},content:{
+                HStack{
+                    Button{onNavigate(.moveNote(note.id))}label:{
+                        HStack(spacing:5){
+                            GrapseePaperIcon(name:"Folder",size:16,color:paperPalette.action)
+                            PaperCopy(value:paperFolderName(note.folderId),size:13,bold:true,color:paperPalette.action)
+                            GrapseePaperIcon(name:"ChevronDown",size:13,color:paperPalette.action)
+                        }.frame(minHeight:44).contentShape(Rectangle())
+                    }.accessibilityIdentifier("detail-folder")
+                    Spacer()
+                    paperIconButton("Star",label:note.favorite ? "Remove favourite":"Favourite",id:"detail-favorite",color:note.favorite ? paperPalette.amber:paperPalette.text){
+                        run{try await onMetadata(note,nil,!note.favorite,nil,nil)}
+                    }.accessibilityAddTraits(note.favorite ? .isSelected:[])
+                }.padding(.top,4)
+                PaperCopy(value:note.displayTitle,size:28,bold:true,color:paperPalette.text).accessibilityAddTraits(.isHeader).accessibilityIdentifier("detail-title-resting").padding(.top,9)
+                PaperCopy(value:paperFullDate(note.updatedAt),size:12.8,color:paperPalette.secondary).padding(.top,7)
+                paperReaderTagRow(note).padding(.top,15)
+                paperOrganizingRule().padding(.top,4).padding(.bottom,19)
+                paperNativeDocument(note).padding(.bottom,25)
+                ForEach(note.attachments){attachment in paperReaderAttachment(note,attachment)}
+                if note.attachments.isEmpty{
+                    Button{onPickAttachment(note.id)}label:{
+                        HStack(spacing:8){
+                            GrapseePaperIcon(name:"Paperclip",size:18,color:paperPalette.action)
+                            PaperCopy(value:"Add attachment",size:14,bold:true,color:paperPalette.action)
+                            Spacer()
+                        }.frame(minHeight:44).contentShape(Rectangle())
+                    }.accessibilityIdentifier("detail-attachment-add")
+                }
+            },footer:{paperReaderToolbar(note)})
+            .task(id:PaperPDFReadKey(noteID:note.id,files:note.attachments)){await paperReadPDFPages(note.attachments)}
+        }else{
+            paperOrganized(header:{paperHeader("Note",back:onBack)},content:{PaperCopy(value:"This note is no longer available.",size:15,color:paperPalette.secondary).padding(.vertical,24)},footer:{EmptyView()})
+        }
+    }
+    private func paperNativeDocument(_ note:Note)->some View{
+        let bodyColor=detailHasPaper ? (detailColors?.pen ?? paperPalette.text):paperPalette.text
+        return LazyVStack(alignment:.leading,spacing:7){
+            if note.richVersion==1{
+                ForEach(expandedRichLines(note)){line in paperRichDocumentLine(note,line,color:bodyColor)}
+            }else{
+                ForEach(Array(note.body.components(separatedBy:"\n").enumerated()),id:\.offset){item in paperLegacyDocumentLine(note,item.offset,item.element,color:bodyColor)}
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+            .padding(detailHasPaper ? 12:0)
+            .background(detailHasPaper ? (detailColors?.background ?? paperPalette.background):Color.clear,in:RoundedRectangle(cornerRadius:12))
+    }
+    private func paperRichDocumentLine(_ note:Note,_ line:ExpandedRichLine,color:Color)->some View{
+        let task=note.kind == .checklist ? expandedTask(line.text):nil
+        let visible=task?.text ?? (note.kind == .checklist ? RichTextCore.checklistProseText(line.text):line.text)
+        let start=line.start+(task?.prefixUTF16 ?? (note.kind == .checklist ? RichTextCore.checklistProseOffset(line.text):0))
+        let range=NSRange(location:start,length:visible.utf16.count)
+        let runs=NotesRichDisplay.project(line.runs,onto:range).filter{$0.key != "list" && $0.key != "quote" && $0.key != "indent"}
+        let font=GrapseePaperTypography.uiFont(15.3*typeMultiplier)
+        let actualColor=task?.checked==true && note.penColor==nil ? paperPalette.secondary:color
+        let styled=NotesRichDisplay.attributed(visible,runs:runs,font:font,ink:UIColor(actualColor),struck:task?.checked==true)
+        return Group{
+            if visible.isEmpty && !line.callout{
+                Color.clear.frame(height:8).accessibilityHidden(true)
+            }else{
+                HStack(alignment:.top,spacing:5){
+                    if let task{paperTaskToggle(note,line.id,label:task.text,checked:task.checked)}
+                    if line.quoted{Rectangle().fill(paperPalette.action).frame(width:3,height:24)}
+                    if line.list=="bullet"{PaperCopy(value:"•",size:17,color:paperPalette.action)}
+                    if line.number>0{PaperCopy(value:String(line.number)+".",size:15.3,color:paperPalette.action)}
+                    if visible.isEmpty && line.callout{
+                        HStack{GrapseePaperIcon(name:"Info",size:17,color:paperPalette.action);Spacer()}
+                            .frame(minHeight:36).padding(5).background(paperPalette.tint,in:RoundedRectangle(cornerRadius:8))
+                            .accessibilityLabel("Empty callout")
+                    }else{
+                        ExpandedNativeRichText(attributed:styled,identifier:"detail-rich-line-"+String(line.id),linkTint:NotesRichDisplay.linkInk(UIColor(color)))
+                            .frame(maxWidth:.infinity,minHeight:task==nil ? 0:44,alignment:.leading)
+                    }
+                }.padding(.leading,CGFloat(line.indent)*12).padding(.vertical,line.heading ? 6:0)
+            }
+        }
+    }
+    private func paperTaskToggle(_ note:Note,_ line:Int,label:String,checked:Bool)->some View{
+        Button{run("Updating checklist…"){try await onToggleChecklist(note,line)}}label:{
+            ZStack{
+                RoundedRectangle(cornerRadius:4).fill(checked ? paperPalette.primaryFill:Color.clear).frame(width:19,height:19)
+                RoundedRectangle(cornerRadius:4).strokeBorder(checked ? paperPalette.primaryFill:paperPalette.muted,lineWidth:1.2).frame(width:19,height:19)
+                if checked{GrapseePaperIcon(name:"Check",size:14,color:.white)}
+            }.frame(width:44,height:44).contentShape(Rectangle())
+        }.accessibilityLabel((checked ? "Mark incomplete: ":"Mark complete: ")+label)
+            .accessibilityIdentifier("detail-check-"+String(line)).accessibilityAddTraits(checked ? .isSelected:[])
+    }
+    @ViewBuilder private func paperLegacyDocumentLine(_ note:Note,_ line:Int,_ value:String,color:Color)->some View{
+        if let task=expandedTask(value){
+            HStack(spacing:5){
+                paperTaskToggle(note,line,label:task.text,checked:task.checked)
+                Text(task.text).font(GrapseePaperTypography.font(15)).strikethrough(task.checked)
+                    .foregroundStyle(task.checked && note.penColor==nil ? paperPalette.secondary:color)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+            }
+        }else if value.isEmpty{Color.clear.frame(height:8).accessibilityHidden(true)}
+        else{
+            let projection=RichTextCore.importLegacy(value,kind:.note)
+            let base=GrapseePaperTypography.uiFont(15.3*typeMultiplier)
+            let styled=NotesRichDisplay.attributed(projection.body,runs:projection.runs,font:base,ink:UIColor(color))
+            ExpandedNativeRichText(attributed:styled,identifier:"detail-rich-line-"+String(line),linkTint:NotesRichDisplay.linkInk(UIColor(color)))
+                .frame(maxWidth:.infinity,alignment:.leading)
+        }
+    }
+    private func paperReadPDFPages(_ attachments:[NoteAttachment])async{
+        paperPDFPages=[:]
+        let candidates=attachments.filter{$0.name.lowercased().hasSuffix(".pdf")}
+        let pages=await Task.detached(priority:.utility){()->[String:Int] in
+            var result:[String:Int]=[:]
+            for file in candidates{
+                if Task.isCancelled{break}
+                if let provider=CGDataProvider(data:file.data as CFData),let document=CGPDFDocument(provider),document.numberOfPages>0{
+                    result[file.id]=document.numberOfPages
+                }
+            }
+            return result
+        }.value
+        guard !Task.isCancelled else{return}
+        paperPDFPages=pages
+    }
+    private func paperAttachmentMeta(_ file:NoteAttachment)->String{
+        if let pages=paperPDFPages[file.id],pages>0{return "\(pages) "+(pages==1 ? "page":"pages")}
+        return ByteCountFormatter.string(fromByteCount:Int64(file.byteCount),countStyle:.file)
+    }
+    private func paperReaderAttachment(_ note:Note,_ file:NoteAttachment)->some View{
+        Button{onViewAttachment(file)}label:{
+            HStack(spacing:10){
+                GrapseePaperIcon(name:isDrawingNoteAttachment(file) ? "Brush":"Paperclip",size:18,color:paperPalette.action)
+                PaperCopy(value:file.name,size:14,bold:true,color:paperPalette.text).lineLimit(2)
+                Spacer(minLength:3)
+                PaperCopy(value:paperAttachmentMeta(file),size:12,color:paperPalette.secondary)
+                GrapseePaperIcon(name:"ChevronRight",size:16,color:paperPalette.secondary)
+            }.frame(minHeight:49).contentShape(Rectangle())
+        }.accessibilityIdentifier(isDrawingNoteAttachment(file) ? "detail-drawing-"+file.id:"detail-attachment-"+file.id)
+            .contextMenu{Button("Remove attachment",role:.destructive){pendingAttachment=file;pendingAttachmentNote=note.id;showAttachmentDelete=true}}
+    }
+    private func paperMovePage(_ id:UUID)->some View{
+        let note=book.notes.first{$0.id==id}
+        let filtered=book.folders.filter{paperContains($0.name,paperMoveQuery)}
+        return paperOrganized(header:{
+            HStack{
+                paperIconButton("ChevronLeft",label:"Back",id:"paper-page-back",action:onBack)
+                Spacer()
+                PaperCopy(value:"Move note",size:17.2,bold:true,color:paperPalette.text).accessibilityAddTraits(.isHeader)
+                Spacer()
+                paperIconButton("FolderPlus",label:"Create folder",id:"paper-move-create-folder",color:paperPalette.action){onNavigate(.createFolder)}
+            }.padding(.horizontal,8)
+        },content:{
+            if let note{
+                HStack(spacing:16){
+                    paperThumbnail(note,width:50,height:49)
+                    VStack(alignment:.leading,spacing:6){
+                        PaperCopy(value:note.displayTitle,size:16,bold:true,color:paperPalette.text)
+                        PaperCopy(value:"Currently in "+paperFolderName(note.folderId),size:13,color:paperPalette.secondary)
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                }.padding(.top,13)
+                paperOrganizerField("Find a folder",glyph:"Search",value:$paperMoveQuery,id:"paper-move-query",clear:true).padding(.top,30)
+                paperPageHeading("My folders").padding(.top,17)
+                LazyVStack(spacing:0){
+                    ForEach(filtered){folder in paperMoveRow(note,folder:folder)}
+                    if paperContains("No folder",paperMoveQuery){paperMoveRow(note,folder:nil)}
+                }
+                if filtered.isEmpty && !paperContains("No folder",paperMoveQuery){PaperCopy(value:"No matching folders",size:14,color:paperPalette.secondary).padding(.vertical,16)}
+            }else{
+                PaperCopy(value:"This note is no longer available.",size:15,color:paperPalette.secondary).padding(.vertical,24)
+            }
+        },footer:{
+            if let note{
+                let valid=paperMoveFolder==nil || book.folders.contains{$0.id==paperMoveFolder}
+                let changed=note.folderId != paperMoveFolder
+                paperPageButton("Move to "+paperFolderName(paperMoveFolder),icon:"FolderInput",id:"paper-move-save",enabled:paperFormReady && valid && changed){
+                    guard let expected=paperMoveExpected else{return}
+                    let target=paperMoveFolder
+                    run("Moving note…",{try await onMovePaperNote(expected,target)},onSuccess:onBack)
+                }
+            }
+        })
+    }
+    private func paperMoveRow(_ note:Note,folder:NoteFolder?)->some View{
+        let selected=folder?.id==paperMoveFolder,current=folder?.id==note.folderId
+        let count=paperActiveNotes.filter{$0.folderId==folder?.id}.count
+        return VStack(spacing:0){
+            Button{paperMoveFolder=folder?.id}label:{
+                HStack(spacing:15){
+                    if let folder{PaperFolderArtwork(folder:folder,dark:dark).frame(width:53,height:46)}
+                    else{GrapseePaperIcon(name:"Folder",size:27,color:paperPalette.secondary).frame(width:53,height:46)}
+                    VStack(alignment:.leading,spacing:3){
+                        PaperCopy(value:folder?.name ?? "No folder",size:15,bold:true,color:paperPalette.text)
+                        PaperCopy(value:"\(count) notes",size:12.5,color:paperPalette.secondary)
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                    if current{PaperCopy(value:"Current",size:12,bold:true,color:paperPalette.secondary)}
+                    if selected && !current{
+                        GrapseePaperIcon(name:"Check",size:13,color:paperPalette.onPrimary)
+                            .frame(width:23,height:23).background(paperPalette.primaryFill,in:Circle())
+                    }
+                }.frame(minHeight:73).contentShape(Rectangle())
+            }.accessibilityIdentifier("paper-move-folder-"+(folder?.id ?? "unfiled"))
+                .accessibilityAddTraits(selected ? .isSelected:[]).accessibilityValue(current ? "Current folder":selected ? "Selected destination":"")
+            paperOrganizingRule()
+        }
+    }
     private var scenery: some View {
         Canvas { context,size in
             let art = context.resolve(Image(prefix + scene))
@@ -1033,6 +2082,7 @@ struct ExpandedNotesPage: View {
         case .favorites: favorites(u)
         case .detail(let id): detail(id,u)
         case .more: moreContent(u)
+        case .collections,.tagForm,.collectionForm,.moveNote: paperOrganizingPage
         }
     }
     private func text(_ value: String, _ size: CGFloat, _ u: CGFloat, serif: Bool = false, bold: Bool = false) -> Text {
@@ -1574,7 +2624,7 @@ struct ExpandedNotesPage: View {
                     HStack {symbol("calendar",u,25);if Calendar.current.isDateInToday(latest){text("Updated Today",22,u)}else{Text(latest,style:.date).font(.system(size:max(10,20*u)))}}.padding(13*u).background(plate(25*u))
                 }
                 Spacer(minLength:0)
-                if c != nil { chip("Edit Collection","pencil",u) {if let c=c {prepareCollection(c);sheet="editCollection"}} }
+                if c != nil { chip("Edit Collection","pencil",u) {if let c=c {if c.paperRules != nil{onNavigate(.collectionForm(c.id))}else{prepareCollection(c);sheet="editCollection"}}} }
             }
             HStack(spacing:17*u) {
                 symbol("tag",u,45).foregroundColor(gold)
@@ -1715,13 +2765,13 @@ struct ExpandedNotesPage: View {
                     if let note=pendingDeleteNote {
                         run("Deleting note…",{try await onDeleteNote(note)},onSuccess:{
                             pendingDeleteNote=nil
-                            shouldPopAfterDelete=true
+                            shouldPopAfterDelete=destination == .detail(note.id)
                             sheet=nil
                         })
                     }
                 }.frame(maxWidth:.infinity).padding(12).background(plate(18)).accessibilityIdentifier("detail-delete-confirm")
             }.buttonStyle(.plain)
-        }.padding(24).foregroundStyle(ink).disabled(pageMutationBusy).interactiveDismissDisabled(pageMutationBusy).presentationDetents([.medium]).modifier(ExpandedSheetSurface(color:dark ? rgb(0x17222c) : rgb(0xf8efe2)))
+        }.padding(24).foregroundStyle(paper ? paperPalette.text:ink).disabled(pageMutationBusy).interactiveDismissDisabled(pageMutationBusy).presentationDetents([.medium]).modifier(ExpandedSheetSurface(color:paper ? paperPalette.surface:dark ? rgb(0x17222c) : rgb(0xf8efe2)))
     }
     private func detailHeader(_ note:Note,_ u:CGFloat)->some View {
         VStack(alignment:.leading,spacing:9*u) {
@@ -2001,7 +3051,7 @@ struct ExpandedNotesPage: View {
                             Text("Manage collections").font(.headline)
                             ForEach(book.collections) { collection in
                                 HStack {
-                                    Button {prepareCollection(collection);sheet="editCollection"} label:{Label(collection.name,systemImage:"pencil").frame(maxWidth:.infinity,alignment:.leading)}.buttonStyle(.plain)
+                                    Button {if collection.paperRules != nil{sheet=nil;onNavigate(.collectionForm(collection.id))}else{prepareCollection(collection);sheet="editCollection"}} label:{Label(collection.name,systemImage:"pencil").frame(maxWidth:.infinity,alignment:.leading)}.buttonStyle(.plain)
                                     Button(role:.destructive){pendingDeleteCollection=collection;showDeleteCollection=true}label:{Image(systemName:"trash")}
                                 }.padding(.vertical,8)
                             }
@@ -2020,7 +3070,7 @@ struct ExpandedNotesPage: View {
             }
             if !sheetError.isEmpty {Label(sheetError,systemImage:"exclamationmark.circle").foregroundColor(.red).font(.footnote).accessibilityIdentifier("expanded-save-feedback")}
             if pageMutationBusy{ProgressView(mutationLabel).accessibilityIdentifier("expanded-mutation-progress")}
-        }.padding(24).foregroundStyle(ink).disabled(sheetSaving || pageMutationBusy).interactiveDismissDisabled(sheetSaving || pageMutationBusy).presentationDetents([.medium,.large]).modifier(ExpandedSheetSurface(color: dark ? rgb(0x17222c) : rgb(0xf8efe2)))
+        }.padding(24).foregroundStyle(ink).disabled(sheetSaving || pageMutationBusy).interactiveDismissDisabled(sheetSaving || pageMutationBusy).presentationDetents([.medium,.large]).modifier(ExpandedSheetSurface(color: paper ? paperPalette.surface:dark ? rgb(0x17222c) : rgb(0xf8efe2)))
         .overlay{
             if showDeleteTag{
                 NotesDecisionCard(title:"Delete tag?",message:"This removes the tag from notes and collection rules. Your notes are preserved.",confirm:"Delete",cancel:"Cancel",destructive:true,headerGlyph:"tag",confirmGlyph:"trash",action:{
@@ -2042,6 +3092,10 @@ struct ExpandedNotesPage: View {
     }
 }
 
+private struct PaperPDFReadKey:Equatable{
+    let noteID:UUID
+    let files:[NoteAttachment]
+}
 private struct ExpandedRichLine: Identifiable {
     let id:Int
     let start:Int

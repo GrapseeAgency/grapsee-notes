@@ -51,7 +51,8 @@ final class PaperReminderService:NSObject,UNUserNotificationCenterDelegate {
         guard let dir=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first else{return}
         var folder="GrapseeNotes"
         #if DEBUG
-        if PaperBatchAFixture.requested{folder="GrapseePaperBatchA"}
+        if PaperBatchBFixture.requested{folder=PaperBatchBFixture.creation ? "GrapseePaperBatchBCreate" : "GrapseePaperBatchB"}
+        else if PaperBatchAFixture.requested{folder="GrapseePaperBatchA"}
         else if PaperPhase1Fixture.requested{folder="GrapseePaperPhase1"}
         #endif
         _=forNotebook(dir.appendingPathComponent(folder,isDirectory:true).appendingPathComponent("notes-v1.json"))

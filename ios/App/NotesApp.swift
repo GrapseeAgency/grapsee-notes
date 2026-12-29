@@ -82,6 +82,15 @@ private final class NotesState: ObservableObject {
         if let book{store=book.store}
         else {
             #if DEBUG
+            // Batch B's normal and explicit creation variants are isolated
+            // from Batch A, Phase 1, and the actual user's notebook.
+            if PaperBatchBFixture.requested{
+                guard let fixtureStore=try? PaperBatchBFixture.store() else{return}
+                let revision=bookRevision
+                let loaded=await Task.detached(priority:.userInitiated){var current=NotesBook(store:fixtureStore);try? current.reload();return current}.value
+                if bookRevision==revision{book=loaded}
+                return
+            }
             if PaperBatchAFixture.requested{
                 guard let fixtureStore=try? PaperBatchAFixture.store() else{return}
                 let revision=bookRevision
@@ -335,7 +344,7 @@ private struct NotesList: View {
                         folders: { goRoot("folders") }, folderCount: book.folders.count,
                         tagCount: book.tags.count, collectionCount: book.allCollections.count,
                         archiveCount: book.collectionNotes(id: "archived").count,
-                        tags: { goRoot("tags") }, collections: { goRoot("tags") },
+                        tags: { goRoot("tags") }, collections: { if paper{navigate(.collections)}else{goRoot("tags")} },
                         archive: { navigate(.collection("archived")) }, more: { goRoot("more") })
                     }
                 } else {
@@ -783,6 +792,15 @@ private struct NotesList: View {
                         guard current.tags.contains(where:{$0.id==String(id.dropFirst(4))}) else{metadataError=true;return}
                     }else if !current.allCollections.contains(where:{$0.id==id}){metadataError=true;return}
                 }
+                switch target{
+                case .tagForm(let id):
+                    if let id,!current.tags.contains(where:{$0.id==id}){metadataError=true;return}
+                case .collectionForm(let id):
+                    if let id,!current.collections.contains(where:{$0.id==id}){metadataError=true;return}
+                case .moveNote(let id):
+                    guard current.notes.contains(where:{$0.id==id}) else{metadataError=true;return}
+                default:break
+                }
                 if target == .createFolder{paperRequestedFolderParent=nil}
                 navigate(target)
             }, onRoot: goRoot,
@@ -849,6 +867,37 @@ private struct NotesList: View {
                     guard let latest=current.collections.first(where:{$0.id==expected.id}) else{return}
                     guard latest==expected else{throw NotesError.changedOnDisk}
                     try current.deleteCollection(id:expected.id)
+                }
+            },
+            onSavePaperTag:{expected,name,color,pinned,selected,original in
+                try await state.mutateAsync{current in
+                    let ids=selected.sorted{$0.uuidString<$1.uuidString}
+                    if let expected{
+                        guard current.tags.first(where:{$0.id==expected.id})==expected else{throw NotesError.changedOnDisk}
+                        let actual=Set(current.notes.filter{$0.tags.contains(expected.id)}.map(\.id))
+                        guard actual==original else{throw NotesError.changedOnDisk}
+                        try current.editTag(id:expected.id,name:name,color:color,pinned:pinned,noteIDs:ids)
+                    }else{
+                        _ = try current.createTag(name:name,color:color,pinned:pinned,noteIDs:ids)
+                    }
+                }
+            },
+            onSavePaperCollection:{expected,name,all,rules in
+                try await state.mutateAsync{current in
+                    if let expected{
+                        guard current.collections.first(where:{$0.id==expected.id})==expected else{throw NotesError.changedOnDisk}
+                        try current.updateCollection(id:expected.id,name:name,tagIDs:expected.tagIDs,
+                            matchAll:all,requireAttachment:expected.requireAttachment,description:expected.description,paperRules:rules)
+                    }else{
+                        _ = try current.createCollection(name:name,matchAll:all,paperRules:rules ?? [])
+                    }
+                }
+            },
+            onMovePaperNote:{expected,target in
+                try await state.mutateAsync{current in
+                    guard let latest=current.notes.first(where:{$0.id==expected.id}),
+                          expected.sameEditorVersion(latest) else{throw NotesError.changedOnDisk}
+                    try current.moveNote(id:expected.id,folderId:target,expected:latest)
                 }
             },
             onToggleChecklist:{expected,line in

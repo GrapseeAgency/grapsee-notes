@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -106,7 +107,7 @@ private val paperHomeAssets=mapOf(
 @Composable private fun paperReferenceOptics():Boolean =
     LocalConfiguration.current.screenWidthDp>=380 && LocalDensity.current.fontScale<=1.2f
 
-@Composable private fun PaperHomeHeader(p:GrapseePaperPalette,dark:Boolean,search:()->Unit,notice:()->Unit,title:String="Grapsee Notes",unread:Int=0){
+@Composable internal fun PaperHomeHeader(p:GrapseePaperPalette,dark:Boolean,search:()->Unit,notice:()->Unit,title:String="Grapsee Notes",unread:Int=0){
     Row(Modifier.fillMaxWidth().padding(start=22.dp,end=4.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
         Box(Modifier.width(29.dp).height(35.dp)){
             PaperHomeArt("feather",dark,Modifier.requiredSize(37.dp,35.dp).offset(x=(-3.3).dp))
@@ -323,8 +324,14 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
     val custom=n.customCover
     if(custom!=null)CustomNoteCoverImage(custom,dark,modifier.clip(shape),"Chosen cover")
     else if(n.paperCoverIndex!=null){
-        val resource=listOf(R.drawable.paper_p5_thumb,R.drawable.paper_p6,R.drawable.paper_p7).getOrNull(n.paperCoverIndex)
-        if(resource!=null)Image(painterResource(resource),null,modifier.clip(shape),contentScale=ContentScale.Crop,alpha=if(dark).87f else 1f)
+        val resource=listOf(R.drawable.paper_p5_thumb,R.drawable.paper_p6,R.drawable.paper_p7,R.drawable.paper_p4_thumb,R.drawable.paper_p8).getOrNull(n.paperCoverIndex)
+        if(resource!=null){
+            val nativeSpine=book&&n.paperCoverIndex in setOf(1,2)
+            val bookModifier=modifier.clip(shape).then(if(nativeSpine)Modifier.drawWithContent{
+                drawContent();drawRect(Color(0x35211036),Offset(size.width*.07f,0f),Size(size.width*.016f,size.height));drawRect(Color(0x42FFFFFF),Offset(size.width*.087f,0f),Size(size.width*.01f,size.height))
+            }else Modifier)
+            Image(painterResource(resource),null,bookModifier,contentScale=ContentScale.Crop,alpha=if(dark).87f else 1f)
+        }
         else NoteCoverImage(art,dark,modifier.clip(shape))
     }
     else if(n.artIndex!=null)NoteCoverImage(art,dark,modifier.clip(shape))
@@ -345,7 +352,7 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
     }
 }
 @Composable internal fun PaperBookCard(m:NotesModel,n:Note,p:GrapseePaperPalette,dark:Boolean,now:LocalDate,modifier:Modifier,
-    onOpen:(Note?)->Unit,onDelete:(Note)->Unit,artInset:Dp=16.dp,tagPrefix:String="home-note-"){
+    onOpen:(Note?)->Unit,onDelete:(Note)->Unit,artInset:Dp=16.dp,tagPrefix:String="home-note-",folderGrid:Boolean=false){
     val optics=paperReferenceOptics()
     val artY=if(optics)1.3.dp else 0.dp
     // These are isolated supplied stationery details, transparent over the
@@ -362,17 +369,18 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
             // Reserve the scaled decoration tail before the actual metadata
             // text area, including the latter's existing top padding. This
             // keeps wider books' real artwork out of the title/timestamp.
-            val tail=(maxWidth*(31f/360f)+artY-(if(optics)3.dp else 4.dp)).coerceAtLeast(12.dp)
+            val bookWidth=maxWidth
+            val tail=(bookWidth*(31f/360f)+artY-(if(optics)3.dp else 4.dp)).coerceAtLeast(12.dp)
             Column{
                 // The supplied pinned artwork itself is exactly 360×399.
                 PaperNoteArt(n,dark,p,Modifier.offset(y=artY).fillMaxWidth().aspectRatio(360f/399f).shadow(3.dp,RoundedCornerShape(11.dp)),true)
                 if(decoration!=null)Spacer(Modifier.height(tail))
-                else Box(Modifier.padding(start=11.dp).offset(y=artY).size(9.dp,12.dp).clip(GenericShape{size,_->
+                else Box(Modifier.padding(start=if(folderGrid)bookWidth*(10f/160f)else 11.dp).offset(y=artY).size(if(folderGrid)bookWidth*(10f/160f)else 9.dp,if(folderGrid)bookWidth*(11f/160f)else 12.dp).clip(GenericShape{size,_->
                     moveTo(0f,0f);lineTo(size.width,0f);lineTo(size.width,size.height)
                     lineTo(size.width/2f,size.height*.73f);lineTo(0f,size.height);close()
                 // Decorative ribbon pigments are opaque; unlike action
                     // colours they do not become muddy on dark notebook paper.
-                }).background(if(noteArtworkIndex(n)%2==0)Color(if(dark)0xffc38fdf else 0xffc793df)
+                }).background(if(folderGrid){if(n.paperCoverIndex==1||n.paperCoverIndex!=2&&noteArtworkIndex(n)%2==0)Color(0xffbe87e3)else Color(0xfff5b629)}else if(noteArtworkIndex(n)%2==0)Color(if(dark)0xffc38fdf else 0xffc793df)
                     else Color(if(dark)0xffedad28 else 0xfff6bd2e)))
             }
             if(decoration!=null)Canvas(Modifier.matchParentSize()){
@@ -512,7 +520,7 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
                 Row(Modifier.fillMaxWidth().padding(horizontal=10.dp).heightIn(min=72.dp),verticalAlignment=Alignment.CenterVertically){
                     listOf("Folders" to "folders","Tags" to "tags","Collections" to "collections","Archive" to "archive").forEach{(title,id)->
                         Column(Modifier.weight(1f).heightIn(min=72.dp).testTag(if(id=="folders")"quick-folder-access"else"paper-quick-"+id)
-                            .clickable(role=Role.Button){when(id){"folders"->m.showFolders();"archive"->m.showExpanded(ExpandedDestination.Collection("archived"));else->m.showExpanded(ExpandedDestination.Tags)}},
+                            .clickable(role=Role.Button){when(id){"folders"->m.showFolders();"archive"->m.showExpanded(ExpandedDestination.Collection("archived"));"collections"->m.showExpanded(ExpandedDestination.CollectionsLibrary);else->m.showExpanded(ExpandedDestination.Tags)}},
                             horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                             val regular=LocalDensity.current.fontScale<=1.2f
                             val artWidth=when(id){"folders"->32.dp;"tags"->34.22.dp;"collections"->36.dp;else->35.56.dp}

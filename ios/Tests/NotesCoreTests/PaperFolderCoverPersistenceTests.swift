@@ -135,7 +135,7 @@ final class PaperFolderCoverPersistenceTests:XCTestCase {
         try drafts.save(draft,expected:nil)
         XCTAssertEqual(try version(drafts.url),4)
         XCTAssertTrue(draft.selectPaperCover(2));XCTAssertNil(draft.artworkIndex);XCTAssertNil(draft.customCover)
-        XCTAssertFalse(draft.selectPaperCover(3))
+        XCTAssertFalse(draft.selectPaperCover(paperNoteCoverCount))
         let selected=draft
         var history=EditorHistory(original);history.replace(selected);history.undo()
         XCTAssertEqual(history.current,original);history.redo();XCTAssertEqual(history.current,selected)

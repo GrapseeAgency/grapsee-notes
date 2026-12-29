@@ -147,6 +147,7 @@ struct EditorDraft: Codable, Equatable, Sendable {
         return true
     }
     var hasPaperCoverMetadata:Bool {paperCoverIndex != nil || original?.paperCoverIndex != nil}
+    var hasBatchBCoverMetadata:Bool {(paperCoverIndex ?? -1)>=3 || (original?.paperCoverIndex ?? -1)>=3}
     @discardableResult
     mutating func applyTheme(_ index:Int?)->Bool {
         guard index.map({(0...19).contains($0)}) ?? true else{return false}
@@ -775,8 +776,8 @@ struct EditorHistory {
 }
 
 /// Highest understood editor and media checkpoint schemas, not forced writer versions.
-let draftReadSchemaVersion=5
-let mediaCheckpointReadSchemaVersion=4
+let draftReadSchemaVersion=6
+let mediaCheckpointReadSchemaVersion=5
 struct EditorDraftStore: Sendable {
     let url: URL
     private struct Document: Codable { let version: Int; let draft: EditorDraft }
@@ -786,14 +787,14 @@ struct EditorDraftStore: Sendable {
         do { bytes = try Data(contentsOf: url) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
         let document = try JSONDecoder().decode(Document.self, from: bytes)
-        guard (1...draftReadSchemaVersion).contains(document.version), (document.version>=5 || !document.draft.hasPaperCoverMetadata), document.draft.validStructure else { throw NotesError.invalidDocument }
+        guard (1...draftReadSchemaVersion).contains(document.version), (document.version>=5 || !document.draft.hasPaperCoverMetadata), (document.version>=6 || !document.draft.hasBatchBCoverMetadata), document.draft.validStructure else { throw NotesError.invalidDocument }
         return document.draft
     }
     func save(_ draft: EditorDraft, expected: EditorDraft?) throws {
         try NotesPersistence.transaction {
         guard draft.validStructure else { throw NotesError.invalidMetadata }
         guard try read() == expected else { throw NotesError.changedOnDisk }
-        let version=draft.hasPaperCoverMetadata ? 5 : 4
+        let version=draft.hasBatchBCoverMetadata ? 6 : (draft.hasPaperCoverMetadata ? 5 : 4)
         let bytes = try JSONEncoder().encode(Document(version: version, draft: draft))
         let verified=try JSONDecoder().decode(Document.self,from:bytes)
         guard verified.version==version,verified.draft.validStructure,verified.draft==draft else{throw NotesError.invalidDocument}
@@ -827,6 +828,7 @@ struct EditorMediaCheckpoint: Codable, Equatable, Identifiable, Sendable {
     }
     var isValid:Bool {draft.validStructure && (previousSavedDraft?.validStructure ?? true)}
     var hasPaperCoverMetadata:Bool {draft.hasPaperCoverMetadata || previousSavedDraft?.hasPaperCoverMetadata==true}
+    var hasBatchBCoverMetadata:Bool {draft.hasBatchBCoverMetadata || previousSavedDraft?.hasBatchBCoverMetadata==true}
 }
 
 struct EditorMediaCheckpointStore: Sendable {
@@ -834,7 +836,7 @@ struct EditorMediaCheckpointStore: Sendable {
     private struct Document:Codable {let version:Int;let checkpoint:EditorMediaCheckpoint}
     private func decode(_ bytes:Data)throws->EditorMediaCheckpoint {
         let document=try JSONDecoder().decode(Document.self,from:bytes)
-        guard (1...mediaCheckpointReadSchemaVersion).contains(document.version), (document.version>=4 || !document.checkpoint.hasPaperCoverMetadata),document.checkpoint.isValid else{throw NotesError.invalidDocument}
+        guard (1...mediaCheckpointReadSchemaVersion).contains(document.version), (document.version>=4 || !document.checkpoint.hasPaperCoverMetadata), (document.version>=5 || !document.checkpoint.hasBatchBCoverMetadata),document.checkpoint.isValid else{throw NotesError.invalidDocument}
         return document.checkpoint
     }
     func read()throws->EditorMediaCheckpoint? {
@@ -848,7 +850,7 @@ struct EditorMediaCheckpointStore: Sendable {
         try NotesPersistence.transaction {
         guard checkpoint.isValid else{throw NotesError.invalidMetadata}
         guard try read()==expected else{throw NotesError.changedOnDisk}
-        let version=checkpoint.hasPaperCoverMetadata ? 4 : 3
+        let version=checkpoint.hasBatchBCoverMetadata ? 5 : (checkpoint.hasPaperCoverMetadata ? 4 : 3)
         let bytes=try JSONEncoder().encode(Document(version:version,checkpoint:checkpoint))
         guard try decode(bytes)==checkpoint else{throw NotesError.invalidDocument}
         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)

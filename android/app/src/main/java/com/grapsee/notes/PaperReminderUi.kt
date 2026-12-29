@@ -1,6 +1,9 @@
 package com.grapsee.notes
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -10,6 +13,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import java.time.Instant
@@ -52,11 +58,21 @@ private val reminderTimeFormat=DateTimeFormatter.ofPattern("HH:mm",java.util.Loc
     val due=selectedDue(System.currentTimeMillis())
     fun preset(minutes:Long){val whenDue=reminderLocal(System.currentTimeMillis()+minutes*60_000L);date=whenDue.toLocalDate().toString();time=whenDue.toLocalTime().format(reminderTimeFormat);validation=false}
     PaperPopupTheme(p){
-        AlertDialog(onDismissRequest={if(!controller.busy)onDismiss()},modifier=Modifier.testTag("paper-reminder-setup"),
-            containerColor=p.surface,title={Column(verticalArrangement=Arrangement.spacedBy(5.dp)){
-                GrapseePaperIcon("BellPlus",null,Modifier.size(25.dp),tint=p.action)
-                PaperText(title,p,20f,true,maxLines=3)
-            }},text={Column(Modifier.heightIn(max=440.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        // The native default Material alert measured 0×0 after the
+        // editor's actual IME dismissal. Use the same explicitly bounded,
+        // nonzero native dialog shell as the production editor's other
+        // overlays, with scrolling content and an independent live footer.
+        Dialog(onDismissRequest={if(!controller.busy)onDismiss()},properties=DialogProperties(usePlatformDefaultWidth=false)){
+            BoxWithConstraints(Modifier.fillMaxWidth(.92f).widthIn(max=460.dp)){
+                val panelHeight=minOf(maxHeight*.90f,580.dp)
+                Column(Modifier.fillMaxWidth().heightIn(min=minOf(220.dp,panelHeight),max=panelHeight)
+                    .clip(RoundedCornerShape(22.dp)).background(p.surface).border(.7.dp,p.divider,RoundedCornerShape(22.dp))
+                    .padding(18.dp).testTag("paper-reminder-setup")){
+                    Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                        GrapseePaperIcon("BellPlus",null,Modifier.size(25.dp),tint=p.action)
+                        PaperText(title,p,20f,true,Modifier.weight(1f),maxLines=3)
+                    }
+                    Column(Modifier.fillMaxWidth().weight(1f,fill=false).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 PaperText(if(draft)"The reminder will be scheduled only after this note is saved." else "Choose when Grapsee should remind you about this saved note.",p,14f,maxLines=6)
                 initial?.let{PaperText("${it.status.displayLabel} · ${reminderDate(it.dueAtMillis)}",p,13f,color=p.action,maxLines=4)}
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -76,15 +92,24 @@ private val reminderTimeFormat=DateTimeFormatter.ofPattern("HH:mm",java.util.Loc
                 }
                 if(onRemove!=null&&initial!=null)TextButton(onClick=onRemove,enabled=enabled&&!controller.busy,
                     modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-remove")){PaperText("Remove reminder",p,13f,true,color=p.destructive)}
-            }},confirmButton={TextButton(enabled=enabled&&controller.loaded&&!controller.busy,onClick={
-                val actual=selectedDue(System.currentTimeMillis())
+
+                    }
+                    Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.End){
+                        TextButton(onClick=onDismiss,enabled=!controller.busy,modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-dismiss")){Text("Cancel")}
+                        TextButton(enabled=enabled&&controller.loaded&&!controller.busy,onClick={
+                            val actual=selectedDue(System.currentTimeMillis())
                 // Pass the same exact visible row that supplied the fields.
                 // The service atomically rejects a stale ID/generation or an
                 // unexpected row that appeared after this confirmation UI.
                 if(actual==null)validation=true else onConfirm(actual,initial)
-            },modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-confirm")){
-                PaperText(if(controller.busy)"Saving…"else if(draft)"Set reminder"else"Schedule",p,14f,true,color=p.action)
-            }},dismissButton={TextButton(onClick=onDismiss,enabled=!controller.busy,modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-dismiss")){Text("Cancel")}})
+
+                        },modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-confirm")){
+                            PaperText(if(controller.busy)"Saving…"else if(draft)"Set reminder"else"Schedule",p,14f,true,color=p.action)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -187,4 +212,18 @@ private val reminderTimeFormat=DateTimeFormatter.ofPattern("HH:mm",java.util.Loc
                 else TextButton(onClick={choosing=false},enabled=!controller.busy,modifier=Modifier.heightIn(min=48.dp)){Text("Back")}},
             dismissButton={TextButton(onClick=onDismiss,enabled=!controller.busy,modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-inbox-close")){Text("Close")}})
     }
+}
+
+/** Saved-note entry uses the same actual scheduler and exact displayed
+ * reminder identity as Notifications. */
+@Composable internal fun PaperSavedReminderDialog(p:GrapseePaperPalette,m:NotesModel,noteId:String,onDismiss:()->Unit){
+    val controller=m.paperReminders;val permission=LocalPaperReminderPermission.current
+    val note=m.notes.firstOrNull{it.id==noteId}?:return
+    val existing=controller.items.firstOrNull{it.noteId==noteId&&it.status!=PaperReminderStatus.CANCELED}
+    LaunchedEffect(noteId){controller.refresh()}
+    PaperReminderSetup(p,controller,"Reminder for ${note.displayTitle}",existing,false,enabled=m.readable&&!m.busy,onDismiss=onDismiss,onConfirm={due,expected->
+        if(m.readable&&!m.busy&&m.notes.any{it.id==noteId})controller.schedule(noteId,due,expected){result->
+            if(!controller.allowed)permission(result.takeIf{it.status==PaperReminderStatus.FAILED});onDismiss()
+        }
+    },onRemove={existing?.let{controller.cancel(it.id)}})
 }

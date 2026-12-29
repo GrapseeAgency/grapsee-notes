@@ -140,7 +140,7 @@ class PaperFolderCoverPersistenceTest {
         assertEquals(4,JSONObject(String(Files.readAllBytes(checkpointPath),Charsets.UTF_8)).getInt("version"))
         val selected=draft.withPaperCover(2)!!
         assertNull(selected.artIndex);assertNull(selected.customCover);assertEquals(2,selected.paperCoverIndex)
-        assertNull(selected.withPaperCover(3));assertTrue(selected.changed)
+        assertNull(selected.withPaperCover(paperNoteCoverCount));assertTrue(selected.changed)
         drafts.writeExpected(draft,selected)
         assertEquals(5,JSONObject(String(Files.readAllBytes(checkpointPath),Charsets.UTF_8)).getInt("version"))
         assertEquals(selected,drafts.load())

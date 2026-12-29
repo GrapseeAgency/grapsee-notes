@@ -59,7 +59,7 @@ private fun paperScanAttachment(a:NoteAttachment)=a.mime.startsWith("image/")&&a
  * note predicate. No invented attachment count, scan or recording. */
 internal fun paperSearchTypeMatches(n:Note,type:PaperSearchType):Boolean=when(type){
     PaperSearchType.Images->n.attachments.any{it.mime.startsWith("image/")&&!paperScanAttachment(it)}
-    PaperSearchType.Checklists->n.checklist||n.body.lineSequence().any{checklistTask(it)!=null}
+    PaperSearchType.Checklists->n.checklist||(!n.rich&&n.body.lineSequence().any{checklistTask(it)!=null})
     PaperSearchType.Scans->n.attachments.any(::paperScanAttachment)
     PaperSearchType.Recordings->n.attachments.any{it.mime.startsWith("audio/")}
     PaperSearchType.Drawings->n.attachments.any(::isDrawingNoteAttachment)

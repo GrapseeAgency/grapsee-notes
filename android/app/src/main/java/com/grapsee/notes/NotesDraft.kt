@@ -15,7 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Highest checkpoint schema understood by this reader; no new fields are forced. */
-internal const val draftReadSchemaVersion=5
+internal const val draftReadSchemaVersion=6
 
 data class Draft(val original:Note?, val title:String, val body:String, val folderId:String?=original?.folderId,
     val newTags:List<String> = emptyList(), val newFavorite:Boolean=false, val newArchived:Boolean=false,
@@ -227,6 +227,7 @@ internal class DraftFileStore(private val path:Path){
             }
             if(version>=4)require(value.has("customCover")) else require(!value.has("customCover"))
             if(version<5)require(!value.has("paperCoverIndex"))
+            if(version<6&&!value.isNull("paperCoverIndex"))require(value.draftInt("paperCoverIndex")<3)
         }
         requiresRichFields(o,true)
         val savedId=o.draftString("draftId")
@@ -287,7 +288,11 @@ internal class DraftFileStore(private val path:Path){
             .put("customCover",customCoverJson(n.customCover))
             .apply{n.legacyTextSource?.let{put("legacyTextSource",it)}; n.paperCoverIndex?.let{put("paperCoverIndex",it)}}}
         // Older editors must reject this checkpoint instead of dropping its styling.
-        val version=if(d.paperCoverIndex!=null||d.original?.paperCoverIndex!=null)5 else 4
+        val version=when{
+            (d.paperCoverIndex?:-1)>=3||(d.original?.paperCoverIndex?:-1)>=3->6
+            d.paperCoverIndex!=null||d.original?.paperCoverIndex!=null->5
+            else->4
+        }
         val o=JSONObject().put("version",version).put("draftId",d.draftId).put("original",original?:JSONObject.NULL)
             .put("title",d.title).put("body",d.body).put("folder",d.folderId?:JSONObject.NULL).put("initialFolder",d.initialFolderId?:JSONObject.NULL)
             .put("newTags",JSONArray(d.newTags)).put("newFavorite",d.newFavorite).put("newArchived",d.newArchived).put("newPinned",d.newPinned)

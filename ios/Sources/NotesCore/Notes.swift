@@ -7,6 +7,7 @@ enum NotesRootDestination: String, Equatable {
 }
 enum ExpandedDestination: Hashable {
     case createFolder, search, tags, collection(String), favorites, detail(UUID), more
+    case collections, tagForm(String?), collectionForm(String?), moveNote(UUID)
 }
 enum AppRoute: Hashable {
     case expanded(ExpandedDestination)
@@ -42,7 +43,9 @@ struct NotesNavigationState: Equatable {
         path = Array(path.prefix { route in
             switch route {
             case .folder(let id): return folderIDs.contains(id)
-            case .expanded(.detail(let id)): return noteIDs.contains(id)
+            case .expanded(.detail(let id)),.expanded(.moveNote(let id)): return noteIDs.contains(id)
+            case .expanded(.tagForm(let id)):return id.map{tagIDs.contains($0)} ?? true
+            case .expanded(.collectionForm(let id)):return id.map{collectionIDs.contains($0)} ?? true
             case .expanded(.collection(let id)):
                 return id.hasPrefix("tag:") ? tagIDs.contains(String(id.dropFirst(4))) : collectionIDs.contains(id)
             default: return true
@@ -135,13 +138,65 @@ struct NoteTag: Codable, Equatable, Identifiable, Sendable {
     let name: String
     private var storedColor: Int? = nil
     var color: Int { storedColor ?? 0 }
-    init(id: String, name: String, color: Int = 0) {
-        self.id = id; self.name = name; storedColor = color == 0 ? nil : color
+    private var storedPinned:Bool?
+    var pinned:Bool {storedPinned ?? false}
+    init(id: String, name: String, color: Int = 0,pinned:Bool=false) {
+        self.id = id; self.name = name; storedColor = color == 0 ? nil : color;storedPinned=pinned ? true:nil
     }
     private enum CodingKeys: String, CodingKey {
         case id, name
-        case storedColor = "color"
+        case storedColor = "color",storedPinned = "pinned"
     }
+}
+enum PaperChecklistRule:String,Codable,Equatable,Hashable,Sendable {case open,complete,any}
+enum PaperCollectionLocation:Codable,Equatable,Hashable,Sendable {case active,all,archived,unfiled,folder(String)}
+enum PaperCollectionRule:Codable,Equatable,Hashable,Sendable {
+    case tag(String),attachment(Bool),checklist(PaperChecklistRule),location(PaperCollectionLocation),editedWithinDays(Int)
+}
+private func validPaperRules(_ rules:[PaperCollectionRule],folders:[NoteFolder],tags:[NoteTag])->Bool {
+    rules.count<=20 && Set(rules).count==rules.count && rules.allSatisfy{rule in
+        switch rule {
+        case .tag(let id):return tags.contains{$0.id==id}
+        case .location(.folder(let id)):return folders.contains{$0.id==id}
+        case .editedWithinDays(let days):return (1...3650).contains(days)
+        default:return true
+        }
+    }
+}
+func paperCollectionPreview(_ notes:[Note],rules:[PaperCollectionRule],matchAll:Bool,now:Date=Date())->[Note] {
+    guard rules.count<=20,Set(rules).count==rules.count,
+          rules.allSatisfy({rule in
+              if case .editedWithinDays(let d)=rule{return (1...3650).contains(d)}
+              return true
+          }) else{return []}
+    let hasLocation=rules.contains{rule in if case .location=rule{return true};return false}
+    func matches(_ note:Note,_ rule:PaperCollectionRule)->Bool {
+        switch rule {
+        case .tag(let id):return note.tags.contains(id)
+        case .attachment(let has):return has == !note.attachments.isEmpty
+        case .checklist(let rule):
+            let tasks = note.richVersion==1 && note.kind != .checklist ? [] :
+                note.body.components(separatedBy:"\n").compactMap{RichTextCore.parseTaskLine($0)}.filter{!$0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
+            switch rule{
+            case .open:return tasks.contains{!$0.checked}
+            case .complete:return !tasks.isEmpty && tasks.allSatisfy{ $0.checked }
+            case .any:return !tasks.isEmpty
+            }
+        case .location(let location):
+            switch location{
+            case .active:return !note.archived
+            case .all:return true
+            case .archived:return note.archived
+            case .unfiled:return note.folderId==nil
+            case .folder(let id):return note.folderId==id
+            }
+        case .editedWithinDays(let days):
+            return note.updatedAt>=now.addingTimeInterval(-Double(days)*86400) && note.updatedAt<=now
+        }
+    }
+    return notes.filter{note in
+        (hasLocation || !note.archived) && (rules.isEmpty || (matchAll ? rules.allSatisfy{matches(note,$0)} : rules.contains{matches(note,$0)}))
+    }.sorted{a,b in a.updatedAt==b.updatedAt ? a.id.uuidString<b.id.uuidString : a.updatedAt>b.updatedAt}
 }
 struct NoteCollection: Codable, Equatable, Identifiable, Sendable {
     let id: String
@@ -150,16 +205,22 @@ struct NoteCollection: Codable, Equatable, Identifiable, Sendable {
     private var storedMatchAll: Bool? = nil
     private var storedRequireAttachment: Bool? = nil
     private var storedDescription: String? = nil
+    let paperRules:[PaperCollectionRule]?
+    var initialTagIDs:[String]{
+        guard let paperRules else{return tagIDs}
+        var seen=Set<String>()
+        return paperRules.compactMap{if case .tag(let id)=$0,seen.insert(id).inserted{return id};return nil}
+    }
     var matchAll: Bool { storedMatchAll ?? false }
     var requireAttachment: Bool { storedRequireAttachment ?? false }
     var description: String { storedDescription ?? "" }
-    init(id: String, name: String, tagIDs: [String], matchAll: Bool = false, requireAttachment: Bool = false, description: String = "") {
-        self.id = id; self.name = name; self.tagIDs = tagIDs
+    init(id: String, name: String, tagIDs: [String], matchAll: Bool = false, requireAttachment: Bool = false, description: String = "",paperRules:[PaperCollectionRule]?=nil) {
+        self.id = id; self.name = name; self.tagIDs = tagIDs; self.paperRules=paperRules
         storedMatchAll = matchAll ? true : nil; storedRequireAttachment = requireAttachment ? true : nil
         storedDescription = description.isEmpty ? nil : description
     }
     private enum CodingKeys: String, CodingKey {
-        case id, name, tagIDs
+        case id, name, tagIDs,paperRules
         case storedMatchAll = "matchAll", storedRequireAttachment = "requireAttachment", storedDescription = "description"
     }
     static let builtins = [
@@ -279,7 +340,7 @@ func plainShareNoteBody(_ note:Note)->String {
     return additional.isEmpty ? body : body+"\n\nLinks:\n"+additional.joined(separator:"\n")
 }
 
-let paperNoteCoverCount=3
+let paperNoteCoverCount=5
 let paperFolderIllustrationCount=9
 
 func validPaperCover(_ index:Int?,artworkIndex:Int?,customCover:NoteCoverImage?)->Bool {
@@ -403,7 +464,7 @@ enum NotesPersistence {
     }
 }
 /// Highest understood schema; documents without Paper metadata still write v6.
-let notebookReadSchemaVersion=7
+let notebookReadSchemaVersion=8
 struct FileNotesStore: Sendable {
     let url: URL
 
@@ -474,6 +535,9 @@ struct FileNotesStore: Sendable {
         let tags = document.tags ?? []
         let collections = document.collections ?? []
         let recent = document.recentSearches ?? []
+        guard version>=8 || (!tags.contains(where:{$0.pinned}) &&
+              !collections.contains(where:{$0.paperRules != nil}) &&
+              !document.notes.contains(where:{($0.paperCoverIndex ?? -1)>=3})) else{throw NotesError.invalidDocument}
         let tagIDs = Set(tags.map(\.id))
         let collectionIDs = Set(collections.map(\.id))
         let builtinIDs = Set(NoteCollection.builtins.map(\.id))
@@ -481,7 +545,7 @@ struct FileNotesStore: Sendable {
               uniqueNames(tags, name: { $0.name }), collectionIDs.count == collections.count,
               collectionIDs.isDisjoint(with: builtinIDs),
               uniqueNames(collections + NoteCollection.builtins, name: { $0.name }),
-              collections.allSatisfy({ !$0.id.isEmpty && validName($0.name) && $0.description.utf16.count <= 240 && Set($0.tagIDs).count == $0.tagIDs.count && Set($0.tagIDs).isSubset(of: tagIDs) }),
+              collections.allSatisfy({ !$0.id.isEmpty && validName($0.name) && $0.description.utf16.count <= 240 && Set($0.tagIDs).count == $0.tagIDs.count && Set($0.tagIDs).isSubset(of: tagIDs) && ($0.paperRules.map{validPaperRules($0,folders:folders,tags:tags)} ?? true) }),
               folders.allSatisfy({ (0...7).contains($0.color) && (0...15).contains($0.icon) && $0.description.utf16.count <= 160 && (-1...5).contains($0.cover) }),
               recent.count <= 12, uniqueNames(recent, name: { $0 }), recent.allSatisfy({ !$0.isEmpty && $0.utf16.count <= 240 }),
               document.notes.allSatisfy({ note in
@@ -502,7 +566,10 @@ struct FileNotesStore: Sendable {
         // the notebook and attachment bytes if nothing actually changed.
         guard next != expected else { return }
         // Fail closed on old binaries only when genuinely new metadata is present.
-        let version=next.folders.contains(where:{$0.hasPaperMetadata}) || next.notes.contains(where:{$0.paperCoverIndex != nil}) ? 7 : 6
+        let hasB=next.tags.contains(where:{$0.pinned}) || next.collections.contains(where:{$0.paperRules != nil}) ||
+            next.notes.contains(where:{($0.paperCoverIndex ?? -1)>=3})
+        let hasA=next.folders.contains(where:{$0.hasPaperMetadata}) || next.notes.contains(where:{$0.paperCoverIndex != nil})
+        let version=hasB ? 8 : (hasA ? 7 : 6)
         let data = try JSONEncoder().encode(Document(version: version, notes: next.notes, folders: next.folders, tags: next.tags, collections: next.collections, recentSearches: next.recentSearches))
         // Validate the complete encoded document before touching the on-disk
         // notebook; a malformed mutation must not replace the last valid snapshot.
@@ -617,7 +684,7 @@ struct NotesBook: Sendable {
                     value.tags = [tag]
                 } else {
                     guard let collection = collections.first(where: { $0.id == collectionID }) else { throw NotesError.invalidMetadata }
-                    value.tags = collection.tagIDs
+                    value.tags = collection.initialTagIDs
                     // The editor opens detail once this new note is committed,
                     // so record that imminent view in the same transaction.
                     if collection.requireAttachment { value.viewedAt = now }
@@ -654,7 +721,7 @@ struct NotesBook: Sendable {
                     draft.tags = [id]
                 } else {
                     guard let collection = collections.first(where: { $0.id == origin }) else { throw NotesError.invalidMetadata }
-                    draft.tags = collection.tagIDs
+                    draft.tags = collection.initialTagIDs
                 }
             }
         }
@@ -754,26 +821,38 @@ struct NotesBook: Sendable {
     mutating func deleteEmptyFolder(id:String) throws {
         guard isReadable else{throw NotesError.unreadable}
         guard folders.contains(where:{$0.id==id}),
-              !folders.contains(where:{$0.parentId==id}),!notes.contains(where:{$0.folderId==id}) else{throw NotesError.invalidFolder}
+              !folders.contains(where:{$0.parentId==id}),!notes.contains(where:{$0.folderId==id}),
+              !collections.contains(where:{c in c.paperRules?.contains(.location(.folder(id)))==true}) else{throw NotesError.invalidFolder}
         try commit(notes,nextFolders:folders.filter{$0.id != id})
     }
 
+    private func assigningTag(_ id:String,noteIDs:[UUID]?)throws->[Note]{
+        guard let noteIDs else{return notes}
+        let wanted=Set(noteIDs)
+        guard wanted.count==noteIDs.count,wanted.isSubset(of:Set(notes.map(\.id))) else{throw NotesError.invalidMetadata}
+        return notes.map{note in
+            var n=note
+            if wanted.contains(n.id) && !n.tags.contains(id){n.tags.append(id)}
+            else if !wanted.contains(n.id) && n.tags.contains(id){n.tags.removeAll{$0==id}}
+            return n
+        }
+    }
     @discardableResult
-    mutating func createTag(name: String, color: Int = 0) throws -> NoteTag {
+    mutating func createTag(name: String, color: Int = 0,pinned:Bool=false,noteIDs:[UUID]?=nil) throws -> NoteTag {
         guard isReadable else { throw NotesError.unreadable }
         let name = cleaned(name)
         guard validName(name), (0...7).contains(color), !tags.contains(where: { nameKey($0.name) == nameKey(name) }) else { throw NotesError.invalidMetadata }
-        let tag = NoteTag(id: UUID().uuidString, name: name, color: color)
-        try commit(notes, nextTags: tags + [tag])
+        let tag = NoteTag(id: UUID().uuidString, name: name, color: color,pinned:pinned)
+        try commit(try assigningTag(tag.id,noteIDs:noteIDs), nextTags: tags + [tag])
         return tag
     }
 
-    mutating func editTag(id: String, name: String, color: Int? = nil) throws {
+    mutating func editTag(id: String, name: String, color: Int? = nil,pinned:Bool?=nil,noteIDs:[UUID]?=nil) throws {
         guard isReadable else { throw NotesError.unreadable }
         let n = cleaned(name)
         guard validName(n), color.map({ (0...7).contains($0) }) ?? true, tags.contains(where: { $0.id == id }),
               !tags.contains(where: { $0.id != id && nameKey($0.name) == nameKey(n) }) else { throw NotesError.invalidMetadata }
-        try commit(notes, nextTags: tags.map { $0.id == id ? NoteTag(id: id, name: n, color: color ?? $0.color) : $0 })
+        try commit(try assigningTag(id,noteIDs:noteIDs), nextTags: tags.map { $0.id == id ? NoteTag(id: id, name: n, color: color ?? $0.color,pinned:pinned ?? $0.pinned) : $0 })
     }
 
     mutating func deleteTag(id: String) throws {
@@ -784,44 +863,56 @@ struct NotesBook: Sendable {
         }
         let nextCollections = collections.map {
             NoteCollection(id: $0.id, name: $0.name, tagIDs: $0.tagIDs.filter { $0 != id },
-                           matchAll: $0.matchAll, requireAttachment: $0.requireAttachment, description: $0.description)
+                           matchAll: $0.matchAll, requireAttachment: $0.requireAttachment, description: $0.description,paperRules:$0.paperRules?.filter{ $0 != .tag(id) })
         }
         try commit(nextNotes, nextTags: tags.filter { $0.id != id }, nextCollections: nextCollections)
     }
 
     @discardableResult
     mutating func createCollection(name: String, tagIDs: [String] = [], matchAll: Bool = false,
-                                   requireAttachment: Bool = false, description: String = "") throws -> NoteCollection {
+                                   requireAttachment: Bool = false, description: String = "",paperRules:[PaperCollectionRule]?=nil) throws -> NoteCollection {
         guard isReadable else { throw NotesError.unreadable }
         let n = cleaned(name)
         guard validName(n), !allCollections.contains(where: { nameKey($0.name) == nameKey(n) }),
               description.utf16.count <= 240,
               Set(tagIDs).count == tagIDs.count, Set(tagIDs).isSubset(of: Set(tags.map(\.id))) else { throw NotesError.invalidMetadata }
         let value = NoteCollection(id: UUID().uuidString, name: n, tagIDs: tagIDs, matchAll: matchAll,
-                                   requireAttachment: requireAttachment, description: description)
+                                   requireAttachment: requireAttachment, description: description,paperRules:paperRules)
+        guard paperRules.map({validPaperRules($0,folders:folders,tags:tags)}) ?? true else{throw NotesError.invalidMetadata}
         try commit(notes, nextCollections: collections + [value])
         return value
     }
 
     mutating func updateCollection(id: String, name: String, tagIDs: [String], matchAll: Bool? = nil,
-                                   requireAttachment: Bool? = nil, description: String? = nil) throws {
+                                   requireAttachment: Bool? = nil, description: String? = nil,paperRules:[PaperCollectionRule]?=nil) throws {
         guard isReadable else { throw NotesError.unreadable }
         guard let original = collections.first(where: { $0.id == id }) else { throw NotesError.invalidMetadata }
         let matchAll = matchAll ?? original.matchAll
         let requireAttachment = requireAttachment ?? original.requireAttachment
         let description = description ?? original.description
+        let rules=paperRules ?? original.paperRules
+        guard rules.map({validPaperRules($0,folders:folders,tags:tags)}) ?? true else{throw NotesError.invalidMetadata}
         let n = cleaned(name)
         guard validName(n), collections.contains(where: { $0.id == id }), description.utf16.count <= 240,
               !allCollections.contains(where: { $0.id != id && nameKey($0.name) == nameKey(n) }),
               Set(tagIDs).count == tagIDs.count, Set(tagIDs).isSubset(of: Set(tags.map(\.id))) else { throw NotesError.invalidMetadata }
         try commit(notes, nextCollections: collections.map { $0.id == id ?
-            NoteCollection(id: id, name: n, tagIDs: tagIDs, matchAll: matchAll, requireAttachment: requireAttachment, description: description) : $0 })
+            NoteCollection(id: id, name: n, tagIDs: tagIDs, matchAll: matchAll, requireAttachment: requireAttachment, description: description,paperRules:rules) : $0 })
     }
 
     mutating func deleteCollection(id: String) throws {
         guard isReadable else { throw NotesError.unreadable }
         guard collections.contains(where: { $0.id == id }) else { throw NotesError.invalidMetadata }
         try commit(notes, nextCollections: collections.filter { $0.id != id })
+    }
+
+    mutating func moveNote(id:UUID,folderId:String?,expected:Note?=nil) throws{
+        guard isReadable else{throw NotesError.unreadable}
+        guard var note=notes.first(where:{$0.id==id}) else{throw NotesError.missingNote}
+        guard expected.map({$0==note}) ?? true else{throw NotesError.changedOnDisk}
+        guard folderId==nil || folders.contains(where:{$0.id==folderId}) else{throw NotesError.invalidFolder}
+        note.folderId=folderId
+        try commit(notes.map{$0.id==id ? note : $0})
     }
 
     mutating func markViewed(id: UUID, now: Date = Date()) throws {
@@ -867,6 +958,7 @@ struct NotesBook: Sendable {
                 return visible("").filter { $0.tags.contains(tag) }
             }
             guard let collection = collections.first(where: { $0.id == id }) else { return [] }
+            if let rules=collection.paperRules{return paperCollectionPreview(notes,rules:rules,matchAll:collection.matchAll,now:now)}
             let wanted = Set(collection.tagIDs)
             return visible("").filter { note in
                 if collection.requireAttachment && note.attachments.isEmpty { return false }

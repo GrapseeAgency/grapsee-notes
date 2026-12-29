@@ -495,6 +495,7 @@ private fun HomeNoteArtwork(note:Note,p:HomePalette,z:HomeMeasure,slot:Int){
     val modifier=Modifier.width(z.d(158)).height(z.d(97)).clip(RoundedCornerShape(z.d(23)))
     val custom=note.customCover
     if(custom!=null)CustomNoteCoverImage(custom,p.dark,modifier,actualTag="home-cover-${note.id}-custom")
+    else if(note.paperCoverIndex!=null)PaperNoteArt(note,p.dark,GrapseePaperPalette(p.dark),modifier.testTag("home-cover-${note.id}-paper-${note.paperCoverIndex}"),false)
     else if(index!=null&&index in 10..19&&explicit!=0)NoteCoverImage(index,p.dark,modifier,actualTag="home-cover-${note.id}-$index")
     else if(explicit!=0)Image(painterResource(explicit),null,modifier.testTag("home-cover-${note.id}-$index"),contentScale=ContentScale.Crop)
     else Artwork(p,"thumb",modifier,index=slot.coerceIn(1,3),scale=ContentScale.Crop)
@@ -1008,7 +1009,7 @@ fun NotesFolders(m:NotesModel) {
                                     horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                                     // Inherited notes retain their simple approved row. A
                                     // deliberate cover choice follows its note into a folder.
-                                    if(note.customCover!=null||note.artIndex!=null)HomeNoteArtwork(note,p,z,1)
+                                    if(note.customCover!=null||note.artIndex!=null||note.paperCoverIndex!=null)HomeNoteArtwork(note,p,z,1)
                                     Column(Modifier.weight(1f)){
                                         HomeText(note.displayTitle,p.ink,z.type(36),fontFamily=FontFamily.Serif)
                                         HomeText(visibleNoteBody(note),p.secondary,z.type(24),maxLines=2,overflow=TextOverflow.Ellipsis)
@@ -1051,7 +1052,8 @@ fun NotesFolders(m:NotesModel) {
                                         else Modifier).homeAction(true,"Folder ${folder.name}, $count "+if(count==1)"note" else "notes"){m.showFolder(folder.id)},
                                         verticalAlignment=Alignment.CenterVertically) {
                                         val artworkModifier=Modifier.offset(x=z.d(if(p.dark)1 else 3),y=z.d(if(p.dark)5 else 0)).padding(start=z.d(35)).width(z.d(132)).height(z.d(98))
-                                        if(starterFolders.any{it.id==folder.id}) {
+                                        if(folder.paperIllustration!=null||folder.customCover!=null)PaperFolderArtwork(folder,GrapseePaperPalette(p.dark),artworkModifier)
+                                        else if(starterFolders.any{it.id==folder.id}) {
                                             Image(painterResource(folderArt(p.dark,folder.art)),null,artworkModifier,contentScale=ContentScale.Fit)
                                         } else {
                                             val tint=listOf(Color(0xff777844),Color(0xff9eaa91),Color(0xff8ca5ac),Color(0xffc28e72),Color(0xffd4aa6a),Color(0xffa49aaf),Color(0xffd7a59b))[folder.color.coerceIn(0,6)]

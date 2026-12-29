@@ -28,9 +28,9 @@ data class Note(val id: String, val title: String, val body: String, val updated
 }
 const val noteAppearanceCount=20
 /** Highest notebook schema understood by this reader; writer remains conditional. */
-internal const val notebookReadSchemaVersion=7
+internal const val notebookReadSchemaVersion=8
 /** Stable explicit Paper cover choices: p5 thumbnail, p6, p7. Not automatic identities. */
-const val paperNoteCoverCount=3
+const val paperNoteCoverCount=5
 const val paperFolderIllustrationCount=9
 private val noteColorPattern=Regex("^#[0-9A-F]{6}$")
 fun validNoteColor(value:String):Boolean=noteColorPattern.matches(value)
@@ -95,8 +95,56 @@ fun folderDescendantIds(folders:List<NoteFolder>,rootId:String):Set<String> {
     return seen
 }
 data class NoteAttachment(val id:String,val name:String,val mime:String,val size:Long,val uri:String)
-data class NoteTag(val id:String,val name:String,val color:Int=0)
-data class NoteCollection(val id:String,val name:String,val description:String="",val tagIds:List<String> = emptyList(),val requireAll:Boolean=false,val hasAttachments:Boolean=false)
+data class NoteTag(val id:String,val name:String,val color:Int=0,val pinned:Boolean=false)
+enum class PaperCollectionRuleKind { TAG, ATTACHMENT, CHECKLIST, LOCATION, EDITED_WITHIN_DAYS }
+data class PaperCollectionRule(val kind:PaperCollectionRuleKind,val value:String)
+data class NoteCollection(val id:String,val name:String,val description:String="",val tagIds:List<String> = emptyList(),val requireAll:Boolean=false,val hasAttachments:Boolean=false,
+    val rules:List<PaperCollectionRule>?=null) {
+    /** Real initial tags on a deliberate New note from this collection; no invented attachment/task. */
+    val initialTagIds:List<String> get()=rules?.filter{it.kind==PaperCollectionRuleKind.TAG}?.map{it.value}?.distinct()?:tagIds
+}
+private fun validPaperRules(rules:List<PaperCollectionRule>,snapshot:NotebookSnapshot):Boolean =
+    rules.size<=20&&rules.distinct().size==rules.size&&rules.all{rule->when(rule.kind){
+        PaperCollectionRuleKind.TAG -> snapshot.tags.any{it.id==rule.value}
+        PaperCollectionRuleKind.ATTACHMENT -> rule.value in setOf("has","none")
+        PaperCollectionRuleKind.CHECKLIST -> rule.value in setOf("open","complete","any")
+        PaperCollectionRuleKind.LOCATION -> rule.value in setOf("active","all","archived","unfiled")||
+            rule.value.startsWith("folder:")&&snapshot.folders.any{it.id==rule.value.removePrefix("folder:")}
+        PaperCollectionRuleKind.EDITED_WITHIN_DAYS -> rule.value.toIntOrNull()?.let{it in 1..3650&&it.toString()==rule.value}==true
+    }}
+fun paperCollectionPreview(snapshot:NotebookSnapshot,rules:List<PaperCollectionRule>,requireAll:Boolean,now:Long=System.currentTimeMillis()):List<Note> {
+    if(!validPaperRules(rules,snapshot))return emptyList()
+    val explicitLocation=rules.any{it.kind==PaperCollectionRuleKind.LOCATION}
+    fun matches(note:Note,rule:PaperCollectionRule):Boolean=when(rule.kind){
+        PaperCollectionRuleKind.TAG -> rule.value in note.tags
+        PaperCollectionRuleKind.ATTACHMENT -> if(rule.value=="has")note.attachments.isNotEmpty() else note.attachments.isEmpty()
+        PaperCollectionRuleKind.CHECKLIST -> {
+            val tasks=if(note.rich&&!note.checklist)emptyList()else note.body.lineSequence().mapNotNull(::checklistTask).filter{it.text.isNotBlank()}.toList()
+            when(rule.value){
+                "open"->tasks.any{!it.checked}
+                "complete"->tasks.isNotEmpty()&&tasks.all{it.checked}
+                else->tasks.isNotEmpty()
+            }
+        }
+        PaperCollectionRuleKind.LOCATION -> when(rule.value){
+            "active"->!note.archived
+            "all"->true
+            "archived"->note.archived
+            "unfiled"->note.folderId==null
+            else->note.folderId==rule.value.removePrefix("folder:")
+        }
+        PaperCollectionRuleKind.EDITED_WITHIN_DAYS -> {
+            val end=java.time.Instant.ofEpochMilli(now)
+            val start=end.minus(rule.value.toLong(),java.time.temporal.ChronoUnit.DAYS)
+            val stamp=java.time.Instant.ofEpochMilli(note.updated)
+            !stamp.isBefore(start)&&!stamp.isAfter(end)
+        }
+    }
+    return snapshot.notes.filter{note->
+        (explicitLocation||!note.archived)&&(rules.isEmpty()||
+            (if(requireAll)rules.all{matches(note,it)}else rules.any{matches(note,it)}))
+    }.sortedWith(compareByDescending<Note>{it.updated}.thenBy{it.id})
+}
 data class NotebookSnapshot(val notes: List<Note>, val folders: List<NoteFolder>,
     val tags:List<NoteTag> = emptyList(), val collections:List<NoteCollection> = emptyList(),
     val recentSearches:List<String> = emptyList())
@@ -122,7 +170,8 @@ fun collectionNotes(snapshot:NotebookSnapshot,id:String,now:Long=System.currentT
         }
         "archived" -> snapshot.notes.filter {it.archived}
         else -> snapshot.collections.firstOrNull {it.id==id}?.let { c ->
-            active.filter {n -> (!c.hasAttachments||n.attachments.isNotEmpty()) && (if (c.tagIds.isEmpty()) true else if(c.requireAll) c.tagIds.all {it in n.tags} else c.tagIds.any {it in n.tags}) }
+            c.rules?.let{paperCollectionPreview(snapshot,it,c.requireAll,now)}?:
+                active.filter {n -> (!c.hasAttachments||n.attachments.isNotEmpty()) && (if (c.tagIds.isEmpty()) true else if(c.requireAll) c.tagIds.all {it in n.tags} else c.tagIds.any {it in n.tags}) }
         } ?: emptyList()
     }
     return result.sortedWith(compareByDescending<Note>{if(id=="recent")maxOf(it.updated,it.viewed?:Long.MIN_VALUE) else it.updated}.thenBy {it.id})
@@ -226,7 +275,7 @@ private fun validCatalog(snapshot:NotebookSnapshot):Boolean {
     val t=snapshot.tags; val c=snapshot.collections
     return snapshot.folders.all(::validFolder)&&validFolderGraph(snapshot.folders)&&snapshot.folders.map{key(it.name)}.distinct().size==snapshot.folders.size&&
         t.map{it.id}.distinct().size==t.size&&t.map{key(it.name)}.distinct().size==t.size&&t.all {it.id.isNotBlank()&&validName(it.name)&&it.color in 0..31}&&
-        c.map{it.id}.distinct().size==c.size&&c.map{key(it.name)}.distinct().size==c.size&&c.all {it.id.isNotBlank()&&smartCollections.none {s->s.id==it.id}&&validName(it.name)&&it.description.length<=1000&&validTags(it.tagIds,t)}&&
+        c.map{it.id}.distinct().size==c.size&&c.map{key(it.name)}.distinct().size==c.size&&c.all {it.id.isNotBlank()&&smartCollections.none {s->s.id==it.id}&&validName(it.name)&&it.description.length<=1000&&validTags(it.tagIds,t)&&(it.rules?.let{rules->validPaperRules(rules,snapshot)}?:true)}&&
         snapshot.notes.all {validTags(it.tags,t)&&validAttachments(it.attachments)&&validNoteAppearance(it.artIndex,it.themeIndex,it.paperColor,it.penColor,it.customCover,it.paperCoverIndex)&&(it.richVersion==null&&it.runs.isEmpty()&&it.legacyTextSource==null||it.richVersion==1&&validRichRuns(it.body,it.runs))}&&
         snapshot.recentSearches.size<=20&&snapshot.recentSearches.all {it.isNotBlank()&&it.length<=200}&&snapshot.recentSearches.map(::key).distinct().size==snapshot.recentSearches.size
 }
@@ -302,6 +351,7 @@ class Notebook(
             if(version>=6){if(!row.has("customCover"))throw InvalidNotebook()}
             else if(row.has("customCover"))throw InvalidNotebook()
             if(version<7&&row.has("paperCoverIndex"))throw InvalidNotebook()
+            if(version<8&&!row.isNull("paperCoverIndex")&&row.integer("paperCoverIndex")>=3)throw InvalidNotebook()
             val id = row.get("id") as? String ?: throw InvalidNotebook()
             val title = row.get("title") as? String ?: throw InvalidNotebook()
             val body = row.get("body") as? String ?: throw InvalidNotebook()
@@ -329,8 +379,20 @@ class Notebook(
             else Note(id, title, body, time, folder)
         }
         val snapshot=if(hasCatalog) NotebookSnapshot(notes,folders,
-            root.objects("tags").map{NoteTag(it.string("id"),it.string("name"),it.integer("color"))},
-            root.objects("collections").map{NoteCollection(it.string("id"),it.string("name"),it.string("description"),it.strings("tagIds"),it.boolean("requireAll"),if(it.has("hasAttachments"))it.boolean("hasAttachments") else false)},
+            root.objects("tags").map{tag->
+                if(version<8&&tag.has("pinned"))throw InvalidNotebook()
+                NoteTag(tag.string("id"),tag.string("name"),tag.integer("color"),if(tag.has("pinned"))tag.boolean("pinned")else false)
+            },
+            root.objects("collections").map{c->
+                if(version<8&&c.has("rules"))throw InvalidNotebook()
+                NoteCollection(c.string("id"),c.string("name"),c.string("description"),c.strings("tagIds"),c.boolean("requireAll"),
+                    if(c.has("hasAttachments"))c.boolean("hasAttachments") else false,
+                    if(!c.has("rules"))null else c.objects("rules").map{r->
+                        if(r.keys().asSequence().toSet()!=setOf("kind","value"))throw InvalidNotebook()
+                        val kind=PaperCollectionRuleKind.entries.firstOrNull{it.name==r.string("kind")}?:throw InvalidNotebook()
+                        PaperCollectionRule(kind,r.string("value"))
+                    })
+            },
             root.strings("recentSearches")) else NotebookSnapshot(notes,folders)
         if(!validCatalog(snapshot)) throw InvalidNotebook()
         return snapshot
@@ -438,6 +500,7 @@ class Notebook(
     fun deleteEmptyFolder(expected:NotebookSnapshot,id:String):NotebookSnapshot=mutate(expected){current->
         if(current.folders.none{it.id==id})throw NotebookChanged()
         require(current.folders.none{it.parentId==id}&&current.notes.none{it.folderId==id}){"Move child folders and notes before deleting"}
+        require(current.collections.none{c->c.rules?.any{it.kind==PaperCollectionRuleKind.LOCATION&&it.value=="folder:$id"}==true}){"Remove the folder from collection rules before deleting"}
         current.copy(folders=current.folders.filterNot{it.id==id})
     }
     fun updateNoteMetadata(expected:NotebookSnapshot,id:String,pinned:Boolean?=null,favorite:Boolean?=null,archived:Boolean?=null,
@@ -446,29 +509,53 @@ class Notebook(
         current.copy(notes=current.notes.map{n-> if(n.id!=id)n else n.copy(pinned=pinned?:n.pinned,favorite=favorite?:n.favorite,
             archived=archived?:n.archived,tags=tags?.toList()?:n.tags,attachments=attachments?.toList()?:n.attachments)})
     }
-    fun createTag(expected:NotebookSnapshot,name:String,color:Int=0):NotebookSnapshot=mutate(expected){current->
+    private fun assignedTag(notes:List<Note>,tagId:String,noteIds:List<String>?):List<Note>{
+        if(noteIds==null)return notes
+        val wanted=noteIds.toSet()
+        require(wanted.size==noteIds.size&&wanted.all{id->notes.any{it.id==id}})
+        return notes.map{note->
+            val present=tagId in note.tags
+            when {
+                note.id in wanted&&!present -> note.copy(tags=note.tags+tagId)
+                note.id !in wanted&&present -> note.copy(tags=note.tags.filterNot{it==tagId})
+                else -> note
+            }
+        }
+    }
+    fun createTag(expected:NotebookSnapshot,name:String,color:Int=0,pinned:Boolean=false,noteIds:List<String>?=null):NotebookSnapshot=mutate(expected){current->
         val clean=name.trim()
         require(validName(clean)&&current.tags.none{key(it.name)==key(clean)})
-        current.copy(tags=current.tags+NoteTag(UUID.randomUUID().toString(),clean,color))
+        val tag=NoteTag(UUID.randomUUID().toString(),clean,color,pinned)
+        current.copy(tags=current.tags+tag,notes=assignedTag(current.notes,tag.id,noteIds))
     }
-    fun saveCollection(expected:NotebookSnapshot,id:String?=null,name:String,description:String="",tagIds:List<String> = emptyList(),requireAll:Boolean=false,hasAttachments:Boolean=false):NotebookSnapshot=mutate(expected){current->
+    /** Moves the actual committed note without changing writing, cover, timestamps or unrelated metadata. */
+    fun moveNote(expected:NotebookSnapshot,id:String,folderId:String?,expectedNote:Note?=null):NotebookSnapshot=mutate(expected){current->
+        val note=current.notes.firstOrNull{it.id==id}?:throw NotebookChanged()
+        if(expectedNote!=null&&note!=expectedNote)throw NotebookChanged()
+        require(folderId==null||current.folders.any{it.id==folderId})
+        current.copy(notes=current.notes.map{if(it.id==id)it.copy(folderId=folderId)else it})
+    }
+    fun saveCollection(expected:NotebookSnapshot,id:String?=null,name:String,description:String="",tagIds:List<String> = emptyList(),requireAll:Boolean=false,hasAttachments:Boolean=false,rules:List<PaperCollectionRule>?=null):NotebookSnapshot=mutate(expected){current->
         val clean=name.trim()
         require(validName(clean)&&current.collections.none{it.id!=id&&key(it.name)==key(clean)}&&smartCollections.none{key(it.name)==key(clean)})
         if(id!=null&&current.collections.none{it.id==id}) throw NotebookChanged()
-        val value=NoteCollection(id?:UUID.randomUUID().toString(),clean,description,tagIds.toList(),requireAll,hasAttachments)
+        val savedRules=rules?.toList()?:current.collections.firstOrNull{it.id==id}?.rules
+        val value=NoteCollection(id?:UUID.randomUUID().toString(),clean,description,tagIds.toList(),requireAll,hasAttachments,savedRules)
         current.copy(collections=if(id==null)current.collections+value else current.collections.map{if(it.id==id)value else it})
     }
-    fun updateTag(expected:NotebookSnapshot,id:String,name:String,color:Int):NotebookSnapshot=mutate(expected){current->
+    fun updateTag(expected:NotebookSnapshot,id:String,name:String,color:Int,pinned:Boolean?=null,noteIds:List<String>?=null):NotebookSnapshot=mutate(expected){current->
         val clean=name.trim()
         require(validName(clean)&&current.tags.none{it.id!=id&&key(it.name)==key(clean)})
         if(current.tags.none{it.id==id})throw NotebookChanged()
-        current.copy(tags=current.tags.map{if(it.id==id)it.copy(name=clean,color=color)else it})
+        current.copy(tags=current.tags.map{if(it.id==id)it.copy(name=clean,color=color,pinned=pinned?:it.pinned)else it},
+            notes=assignedTag(current.notes,id,noteIds))
     }
     fun deleteTag(expected:NotebookSnapshot,id:String):NotebookSnapshot=mutate(expected){current->
         if(current.tags.none{it.id==id})throw NotebookChanged()
         current.copy(tags=current.tags.filterNot{it.id==id},
             notes=current.notes.map{n->n.copy(tags=n.tags.filterNot{it==id})},
-            collections=current.collections.map{c->c.copy(tagIds=c.tagIds.filterNot{it==id})})
+            collections=current.collections.map{c->c.copy(tagIds=c.tagIds.filterNot{it==id},
+                rules=c.rules?.filterNot{it.kind==PaperCollectionRuleKind.TAG&&it.value==id})})
     }
     fun deleteCollection(expected:NotebookSnapshot,id:String):NotebookSnapshot=mutate(expected){current->
         if(current.collections.none{it.id==id})throw NotebookChanged()
@@ -526,12 +613,20 @@ class Notebook(
                 f.customCover?.let{put("customCover",customCoverJson(it))}
             }) }
         val tagRows=JSONArray()
-        snapshot.tags.forEach{tagRows.put(JSONObject().put("id",it.id).put("name",it.name).put("color",it.color))}
+        snapshot.tags.forEach{tagRows.put(JSONObject().put("id",it.id).put("name",it.name).put("color",it.color)
+            .apply{if(it.pinned)put("pinned",true)})}
         val collectionRows=JSONArray()
         snapshot.collections.forEach{collectionRows.put(JSONObject().put("id",it.id).put("name",it.name).put("description",it.description)
-            .put("tagIds",JSONArray(it.tagIds)).put("requireAll",it.requireAll).put("hasAttachments",it.hasAttachments))}
+            .put("tagIds",JSONArray(it.tagIds)).put("requireAll",it.requireAll).put("hasAttachments",it.hasAttachments)
+            .apply{it.rules?.let{rules->put("rules",JSONArray().apply{
+                rules.forEach{r->put(JSONObject().put("kind",r.kind.name).put("value",r.value))}
+            })}})}
         // Keep old data at v6. An older binary must refuse new metadata rather than silently dropping it.
-        val version=if(snapshot.folders.any{it.hasPaperMetadata}||snapshot.notes.any{it.paperCoverIndex!=null})7 else 6
+        val version=when{
+            snapshot.tags.any{it.pinned}||snapshot.collections.any{it.rules!=null}||snapshot.notes.any{(it.paperCoverIndex?:-1)>=3}->8
+            snapshot.folders.any{it.hasPaperMetadata}||snapshot.notes.any{it.paperCoverIndex!=null}->7
+            else->6
+        }
         val data = JSONObject().put("version", version).put("notes", array).put("folders", folderRows)
             .put("tags",tagRows).put("collections",collectionRows).put("recentSearches",JSONArray(snapshot.recentSearches))
             .toString().toByteArray(Charsets.UTF_8)

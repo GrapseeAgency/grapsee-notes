@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -35,6 +36,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import java.time.LocalDate
 import java.util.UUID
 
@@ -48,15 +50,16 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
         if(chosen)Box(Modifier.align(Alignment.BottomEnd).size(20.dp).clip(CircleShape).background(p.primaryFill),contentAlignment=Alignment.Center){GrapseePaperIcon("Check",null,Modifier.size(13.dp),tint=p.onPrimary)}
     }
 }
-@Composable private fun PaperFolderPinSwitch(p:GrapseePaperPalette,checked:Boolean,enabled:Boolean,onToggle:(Boolean)->Unit){
+@Composable internal fun PaperFolderPinSwitch(p:GrapseePaperPalette,checked:Boolean,enabled:Boolean,onToggle:(Boolean)->Unit){
     Box(Modifier.size(48.dp).testTag("paper-folder-pin").toggleable(checked,enabled=enabled,role=Role.Switch,onValueChange=onToggle),contentAlignment=Alignment.Center){
         Box(Modifier.size(40.dp,24.dp).clip(RoundedCornerShape(12.dp)).background(if(checked)p.primaryFill else p.divider).padding(3.dp)){
             Box(Modifier.align(if(checked)Alignment.CenterEnd else Alignment.CenterStart).size(18.dp).clip(CircleShape).background(Color.White))
         }
     }
 }
+@Composable private fun folderReferenceOptics()=LocalConfiguration.current.screenWidthDp>=380&&LocalDensity.current.fontScale<=1.2f
 @Composable internal fun PaperCreateFolder(m:NotesModel,onBack:()->Unit){
-    val p=GrapseePaperPalette(notesDarkTheme())
+    val p=GrapseePaperPalette(notesDarkTheme());val regular=folderReferenceOptics()
     val formId=rememberSaveable{UUID.randomUUID().toString()}
     var name by rememberSaveable{mutableStateOf("")};var description by rememberSaveable{mutableStateOf("")}
     var illustration by rememberSaveable{mutableStateOf<Int?>(0)};var color by rememberSaveable{mutableIntStateOf(0)}
@@ -98,15 +101,16 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
         PaperPortraitPage(p,"paper-folder-covers"){
             PaperPageHeader(p,"Folder covers",::closeCovers){PaperTextAction(p,"Apply","paper-folder-cover-apply",enabled=!m.paperFolderPhotoBusy){applyCovers()}}
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                Spacer(Modifier.height(22.dp));PaperFolderArtwork(preview,p,Modifier.size(194.dp,158.dp))
-                Spacer(Modifier.height(14.dp));PaperText(preview.name,p,19f,true,maxLines=2);Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(if(regular)25.dp else 22.dp));PaperFolderArtwork(preview,p,Modifier.size(194.dp,158.dp))
+                Spacer(Modifier.height(14.dp));PaperText(preview.name,p,19f,true,maxLines=2);Spacer(Modifier.height(if(regular)25.dp else 22.dp))
                 PaperSegment(p,listOf("Illustrated","Colours","My photos"),segment,"paper-folder-cover-category"){segment=it}
                 Spacer(Modifier.height(26.dp))
                 when(segment){
                     0->{Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){PaperText("Notebook set",p,18f,true,Modifier.weight(1f));GrapseePaperIcon("Bookmark",null,Modifier.size(19.dp),tint=p.secondary)}
+                        if(regular)Spacer(Modifier.height(7.dp))
                         paperFolderIllustrations.indices.chunked(3).forEach{row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                             row.forEach{i->FolderIllustrationTile(p,i,pendingArt==i&&!pendingPhoto,Modifier.weight(1f).aspectRatio(113f/102f),"paper-folder-illustration-$i"){pendingArt=i;pendingPhoto=false;pendingLegacy=-1}}
-                        };Spacer(Modifier.height(9.dp))}}
+                        };Spacer(Modifier.height(if(regular)12.dp else 9.dp))}}
                     1->{PaperText("Folder colour",p,18f,true,Modifier.fillMaxWidth());Spacer(Modifier.height(10.dp))
                         paperFolderChoiceColors.indices.chunked(4).forEach{row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                             row.forEach{i->Box(Modifier.weight(1f).heightIn(min=54.dp).clip(RoundedCornerShape(12.dp)).background(paperFolderChoiceColors[i]).testTag("folder-color-$i").semantics{selected=pendingArt==null&&!pendingPhoto&&i==pendingColor}.clickable{pendingColor=i;pendingArt=null;pendingPhoto=false},contentAlignment=Alignment.Center){if(pendingArt==null&&!pendingPhoto&&i==pendingColor)GrapseePaperIcon("Check",null,Modifier.size(22.dp),tint=Color.White)}};repeat(4-row.size){Spacer(Modifier.weight(1f))}
@@ -137,13 +141,13 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
     }else PaperPortraitPage(p,"expanded-create-folder"){
         PaperPageHeader(p,"Create folder",::leave,backEnabled=pendingSave==null&&!m.busy)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp),horizontalAlignment=Alignment.CenterHorizontally){
-            Spacer(Modifier.height(16.dp));PaperFolderArtwork(preview,p,Modifier.size(180.dp,148.dp).testTag("create-folder-hero"))
-            Spacer(Modifier.height(7.dp));PaperText(preview.name,p,18f,true,maxLines=2);PaperText("0 notes",p,12.5f,color=p.secondary)
-            Spacer(Modifier.height(24.dp));PaperText("Folder name",p,14.5f,true,Modifier.fillMaxWidth());Spacer(Modifier.height(9.dp))
+            Spacer(Modifier.height(if(regular)19.dp else 16.dp));PaperFolderArtwork(preview,p,Modifier.size(180.dp,148.dp).testTag("create-folder-hero"))
+            Spacer(Modifier.height(if(regular)12.dp else 7.dp));PaperText(preview.name,p,18f,true,maxLines=2);PaperText("0 notes",p,12.5f,color=p.secondary)
+            Spacer(Modifier.height(if(regular)28.dp else 24.dp));PaperText("Folder name",p,14.5f,true,Modifier.fillMaxWidth());Spacer(Modifier.height(9.dp))
             PaperInputField(p,name,{name=it.take(120);validation=null},"Folder name","create-folder-name","Folder",enabled=pendingSave==null,onSubmit=::blur){
                 if(name.isNotEmpty())PaperIconButton("CircleX","Clear folder name",p,enabled=pendingSave==null,tint=p.secondary,size=18.dp){name="";validation=null}
             }
-            Spacer(Modifier.height(20.dp));Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){PaperText("Folder cover",p,18f,true,Modifier.weight(1f));PaperTextAction(p,"View all","paper-folder-view-all",enabled=pendingSave==null,onClick=::openCovers)}
+            Spacer(Modifier.height(20.dp));Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){PaperText("Folder cover",p,18f,true,Modifier.weight(1f));Row(Modifier.heightIn(min=48.dp).testTag("paper-folder-view-all").clickable(enabled=pendingSave==null,role=Role.Button,onClick=::openCovers),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){PaperText("View all",p,15f,true,color=if(pendingSave==null)p.action else p.muted);GrapseePaperIcon("ChevronRight",null,Modifier.size(15.dp),tint=if(pendingSave==null)p.action else p.muted)}}
             val columns=if(LocalDensity.current.fontScale>1.3f)3 else 4
             (0..7).toList().chunked(columns).forEach{row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                 row.forEach{i->FolderIllustrationTile(p,i,illustration==i&&!usePhoto,Modifier.weight(1f).aspectRatio(83f/76f),"paper-folder-quick-cover-$i",enabled=pendingSave==null){if(pendingSave==null){illustration=i;usePhoto=false;legacyCover=-1;blur()}}};repeat(columns-row.size){Spacer(Modifier.weight(1f))}
@@ -173,7 +177,7 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun PaperFolderDetail(m:NotesModel,folder:NoteFolder){
-    val p=GrapseePaperPalette(notesDarkTheme());val today=LocalDate.now()
+    val p=GrapseePaperPalette(notesDarkTheme());val today=LocalDate.now();val regular=folderReferenceOptics()
     var grid by rememberSaveable(folder.id){mutableStateOf(false)};var alphabetical by rememberSaveable(folder.id){mutableStateOf(false)}
     var searching by rememberSaveable(folder.id){mutableStateOf(false)};var query by rememberSaveable(folder.id){mutableStateOf("")}
     var options by rememberSaveable{mutableStateOf(false)};var sort by rememberSaveable{mutableStateOf(false)};var deleteId by rememberSaveable{mutableStateOf<String?>(null)}
@@ -204,14 +208,14 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp),state=if(grid)gridState else listState){
             item("hero"){Column{
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(if(regular)24.dp else 22.dp))
                 Row(Modifier.fillMaxWidth().heightIn(min=79.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(19.dp)){
-                    PaperFolderArtwork(folder,p,Modifier.size(91.dp,79.dp));Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                        PaperText(folder.name,p,28f,true,Modifier.testTag("folders-heading"),maxLines=3);PaperText("${all.size} ${if(all.size==1)"note"else"notes"}",p,13f,color=p.secondary)
+                    PaperFolderArtwork(folder,p,Modifier.size(91.dp,79.dp));Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(if(regular)3.dp else 6.dp)){
+                        PaperText(folder.name,p,28f,true,Modifier.offset(y=if(regular)(-4).dp else 0.dp).testTag("folders-heading"),maxLines=3);PaperText("${all.size} ${if(all.size==1)"note"else"notes"}",p,13f,color=p.secondary)
                     }
                 }
                 if(searching){Spacer(Modifier.height(8.dp));PaperInputField(p,query,{query=it},"Search notes","folder-search-input","Search")}
-                Spacer(Modifier.height(20.dp));PaperRule(p)
+                Spacer(Modifier.height(if(regular)24.dp else 20.dp));PaperRule(p)
                 Row(Modifier.fillMaxWidth().heightIn(min=51.dp),verticalAlignment=Alignment.CenterVertically){
                     Box(Modifier.weight(1f)){Row(Modifier.heightIn(min=48.dp).testTag("folder-sort-notes").clickable{sort=true},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
                         GrapseePaperIcon("ArrowDownWideNarrow",null,Modifier.size(18.dp),tint=p.secondary);PaperText(if(alphabetical)"Name"else"Last edited",p,13f,true,color=p.secondary);GrapseePaperIcon("ChevronDown",null,Modifier.size(13.dp),tint=p.secondary)
@@ -224,29 +228,33 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
                 PaperFolderArtwork(child,p,Modifier.size(66.dp,52.dp));PaperText(child.name,p,14.8f,true,Modifier.weight(1f),maxLines=2);GrapseePaperIcon("ChevronRight",null,Modifier.size(16.dp),tint=p.secondary)
             };PaperRule(p)}
             if(entries.isEmpty()&&children.isEmpty())item("empty"){PaperText(if(query.isBlank())"No notes in this folder yet."else"No matching notes.",p,14f,modifier=Modifier.padding(vertical=20.dp),color=p.secondary)}
-            if(grid)items(entries.chunked(2),key={"grid-${it.first().id}"}){row->Row(Modifier.fillMaxWidth().padding(start=4.dp).padding(bottom=22.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                row.forEach{n->PaperBookCard(m,n,p,p.dark,today,Modifier.weight(1f),{it?.let{m.showExpanded(ExpandedDestination.Detail(it.id))}},{deleteId=it.id},artInset=12.dp,tagPrefix="folder-note-")};if(row.size==1)Spacer(Modifier.weight(1f))
-            }} else items(entries,key={"note-${it.id}"}){n->PaperFolderNoteRow(p,m,n,today,{m.showExpanded(ExpandedDestination.Detail(n.id))},{deleteId=n.id})}
+            if(grid)items(entries.chunked(2),key={"grid-${it.first().id}"}){row->Row(Modifier.fillMaxWidth().padding(start=4.dp,top=if(regular&&row.firstOrNull()?.id==entries.firstOrNull()?.id)5.dp else 0.dp,bottom=if(regular)18.dp else 22.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                row.forEach{n->PaperBookCard(m,n,p,p.dark,today,Modifier.weight(1f),{it?.let{m.showExpanded(ExpandedDestination.Detail(it.id))}},{deleteId=it.id},artInset=12.dp,tagPrefix="folder-note-",folderGrid=true)};if(row.size==1)Spacer(Modifier.weight(1f))
+            }} else items(entries,key={"note-${it.id}"}){n->PaperFolderNoteRow(p,m,n,today,{m.showExpanded(ExpandedDestination.Detail(n.id))},{deleteId=n.id},showDivider=n.id!=entries.lastOrNull()?.id)}
             item("tail"){Spacer(Modifier.height(18.dp))}
         }
         if(!ime)PaperTabs(m,p,"folders",{m.open(null,folder.id)},onDraw={m.openDrawing(p.dark)},homeMarks=false)
     }
     deleteId?.let{id->PaperDeleteNoteDialog(p,m,id){deleteId=null}}
 }
-@Composable internal fun PaperFolderNoteRow(p:GrapseePaperPalette,m:NotesModel,n:Note,today:LocalDate,onOpen:()->Unit,onDelete:()->Unit){
-    Column(Modifier.fillMaxWidth().heightIn(min=88.dp)){
-        Row(Modifier.fillMaxWidth().heightIn(min=70.dp),verticalAlignment=Alignment.CenterVertically){
-            Row(Modifier.weight(1f).heightIn(min=70.dp).testTag("folder-note-${n.id}").clickable(role=Role.Button,onClick=onOpen),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+@Composable internal fun PaperFolderNoteRow(p:GrapseePaperPalette,m:NotesModel,n:Note,today:LocalDate,onOpen:()->Unit,onDelete:()->Unit,rowHeight:Dp=88.dp,showDivider:Boolean=true){
+    val target=(rowHeight-18.dp).coerceAtLeast(48.dp)
+    Column(Modifier.fillMaxWidth().heightIn(min=rowHeight)){
+        Row(Modifier.fillMaxWidth().heightIn(min=target),verticalAlignment=Alignment.CenterVertically){
+            Row(Modifier.weight(1f).heightIn(min=target).testTag("folder-note-${n.id}").clickable(role=Role.Button,onClick=onOpen),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
                 PaperNoteArt(n,p.dark,p,Modifier.size(55.dp,44.dp),false);Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)){
                     PaperText(n.displayTitle,p,14.8f,true,maxLines=3);PaperText(paperDate(n.updated,today),p,12.3f,color=p.secondary,maxLines=2)
                 }
             }
             PaperNoteMenu(m,n,p,{onDelete()})
-        };PaperRule(p,Modifier.padding(start=69.dp))
+        };if(showDivider)PaperRule(p,Modifier.padding(start=69.dp))
     }
 }
 @Composable internal fun PaperDeleteNoteDialog(p:GrapseePaperPalette,m:NotesModel,id:String,dismiss:()->Unit){
-    val note=m.notes.firstOrNull{it.id==id}?:return
-    PaperPopupTheme(p){AlertDialog(onDismissRequest=dismiss,containerColor=p.surface,title={PaperText("Delete this note?",p,20f,true)},text={PaperText("Remove ${note.displayTitle} from your notebook?",p,14f,maxLines=5)},
-        confirmButton={TextButton(onClick={m.removeNote(id);dismiss()},enabled=m.readable&&!m.busy){PaperText("Delete",p,14f,true,color=p.destructive)}},dismissButton={TextButton(onClick=dismiss){Text("Cancel")}})}
+    var pending by rememberSaveable(id){mutableStateOf(false)}
+    val note=m.notes.firstOrNull{it.id==id}
+    LaunchedEffect(pending,m.busy,note){if(pending&&!m.busy){if(note==null)dismiss();pending=false}}
+    if(note==null)return
+    PaperPopupTheme(p){AlertDialog(onDismissRequest={if(!pending)dismiss()},containerColor=p.surface,title={PaperText("Delete this note?",p,20f,true)},text={Column{PaperText("Remove ${note.displayTitle} from your notebook?",p,14f,maxLines=5);m.error?.let{PaperText(it,p,13f,color=p.destructive,maxLines=4)}}},
+        confirmButton={TextButton(onClick={pending=true;m.removeNote(id)},enabled=m.readable&&!m.busy&&!pending,modifier=Modifier.testTag("confirm-delete-note")){PaperText(if(pending)"Deleting…"else"Delete",p,14f,true,color=p.destructive)}},dismissButton={TextButton(onClick=dismiss,enabled=!pending){Text("Cancel")}})}
 }

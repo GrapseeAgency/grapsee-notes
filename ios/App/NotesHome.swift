@@ -1405,7 +1405,7 @@ struct NotesFoldersView: View {
 struct PaperNoteArtwork:View {
     let note:Note
     let dark:Bool
-    static let addedCovers=["paper_p5_thumb","paper_p6","paper_p7"]
+    static let addedCovers=["paper_p5_thumb","paper_p6","paper_p7","paper_p4_thumb","paper_p8"]
     var body:some View{
         let suffix=dark ? "d":"l"
         let automatic=["paper_p2","paper_p3","paper_book0"+suffix,"paper_book1"+suffix][note.resolvedArtworkIndex%4]
@@ -1465,8 +1465,9 @@ func paperNotebookDate(_ date:Date)->String{
     var now=Date(),calendar=Calendar.current
     let formatter=DateFormatter()
     #if DEBUG
-    if PaperBatchAFixture.requested || PaperPhase1Fixture.requested{
-        now=PaperBatchAFixture.requested ? PaperBatchAFixture.now:PaperPhase1Fixture.now
+    if PaperBatchBFixture.requested || PaperBatchAFixture.requested || PaperPhase1Fixture.requested{
+        if PaperBatchBFixture.requested{now=PaperBatchBFixture.now}
+        else{now=PaperBatchAFixture.requested ? PaperBatchAFixture.now:PaperPhase1Fixture.now}
         calendar.timeZone=TimeZone(secondsFromGMT:0)!
         formatter.locale=Locale(identifier:"en_US");formatter.timeZone=calendar.timeZone
     }
@@ -1726,7 +1727,7 @@ private struct PaperReminderCenter:View{
     }
 }
 
-private struct PaperBrand:View {
+struct PaperBrand:View {
     let title:String
     let p:GrapseePaperPalette
     let dark:Bool

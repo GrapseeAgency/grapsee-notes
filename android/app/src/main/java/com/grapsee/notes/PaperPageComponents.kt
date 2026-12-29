@@ -64,13 +64,13 @@ import androidx.compose.ui.unit.dp
         }
     }
 }
-@Composable internal fun PaperSegment(p:GrapseePaperPalette,labels:List<String>,selectedIndex:Int,tag:String,onSelect:(Int)->Unit){
+@Composable internal fun PaperSegment(p:GrapseePaperPalette,labels:List<String>,selectedIndex:Int,tag:String,enabled:Boolean=true,onSelect:(Int)->Unit){
     Box(Modifier.fillMaxWidth().heightIn(min=48.dp),contentAlignment=Alignment.Center){
         Box(Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(13.dp)).background(p.fill))
         Row(Modifier.fillMaxWidth().padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically){
             labels.forEachIndexed{i,label->
                 Box(Modifier.weight(1f).heightIn(min=48.dp).testTag("$tag-$i").semantics{selected=i==selectedIndex}
-                    .clickable(role=Role.Tab){onSelect(i)},contentAlignment=Alignment.Center){
+                    .clickable(enabled=enabled,role=Role.Tab){onSelect(i)},contentAlignment=Alignment.Center){
                     Box(Modifier.fillMaxWidth().heightIn(min=34.dp).clip(RoundedCornerShape(10.dp))
                         .then(if(i==selectedIndex)Modifier.background(p.selectedSegment)else Modifier).padding(horizontal=4.dp,vertical=4.dp),contentAlignment=Alignment.Center){
                         PaperText(label,p,13.5f,i==selectedIndex,color=if(i==selectedIndex)p.action else p.secondary,maxLines=2)

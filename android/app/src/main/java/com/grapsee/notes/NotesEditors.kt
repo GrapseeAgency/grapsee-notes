@@ -929,7 +929,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                         onBack={departEditor();onCancel()},onUndo={undoOrRedo(false)},onRedo={undoOrRedo(true)},
                         onMore={closePalette();dismissIme();dialog="more"},onSave={requestSave()})
                     PaperEditorFolderRow(paperPalette,m.folders.firstOrNull{it.id==d.folderId}?.name?:"All notes",
-                        d.artIndex!=null||d.customCover!=null,enabled=!m.busy&&!m.saveRequested,
+                        d.artIndex!=null||d.paperCoverIndex!=null||d.customCover!=null,enabled=!m.busy&&!m.saveRequested,
                         onFolder={closePalette();dismissIme();dialog="folder"},onCover={closePalette();dismissIme();dialog="art"})
                 }else {
                 Row(Modifier.fillMaxWidth().heightIn(min=54.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
@@ -951,7 +951,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                 // When a physical keyboard consumes almost all height, keep
                 // writing usable and let the normal dock return on dismissal.
                 if(!paper&&!hasPalette&&(!ime||room>=280.dp)){
-                    EditorPersonalizationDock(s,hasCover=d.artIndex!=null||d.customCover!=null,hasTheme=d.themeIndex!=null||d.paperColor!=null||d.penColor!=null,compactIme=ime,enabled=!m.busy&&!m.saveRequested,recording=m.isRecordingVoice){target->
+                    EditorPersonalizationDock(s,hasCover=d.artIndex!=null||d.paperCoverIndex!=null||d.customCover!=null,hasTheme=d.themeIndex!=null||d.paperColor!=null||d.penColor!=null,compactIme=ime,enabled=!m.busy&&!m.saveRequested,recording=m.isRecordingVoice){target->
                         closePalette();dismissIme();dialog=target
                     }
                 }
@@ -997,7 +997,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                     // on that note. Automatic untouched notes remain exactly
                     // the approved screen; native keyboard never loses writing
                     // space to decorative artwork.
-                    if(!ime&&(d.customCover!=null||d.artIndex!=null)){
+                    if(!ime&&(d.customCover!=null||d.artIndex!=null||d.paperCoverIndex!=null)){
                         val coverShape=RoundedCornerShape(14.dp)
                         Column(Modifier.fillMaxWidth().clip(coverShape).background(s.panel)
                             .border(1.dp,s.edge,coverShape).testTag("editor-applied-cover")
@@ -1006,6 +1006,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                             val imageModifier=Modifier.fillMaxWidth().height(s.d(204).coerceIn(76.dp,120.dp)).clip(RoundedCornerShape(10.dp))
                             val actualCustom=d.customCover
                             if(actualCustom!=null)CustomNoteCoverImage(actualCustom,dark,imageModifier,"Chosen custom note cover",actualTag="editor-applied-cover-custom")
+                            else if(d.paperCoverIndex!=null){val resource=listOf(R.drawable.paper_p5_thumb,R.drawable.paper_p6,R.drawable.paper_p7,R.drawable.paper_p4_thumb,R.drawable.paper_p8).getOrNull(d.paperCoverIndex);if(resource!=null)Image(painterResource(resource),"Chosen Paper cover",imageModifier.testTag("editor-applied-cover-paper-${d.paperCoverIndex}"),contentScale=ContentScale.Crop)}
                             else d.artIndex?.let{index->NoteCoverImage(index,dark,imageModifier,m.noteCatalog?.covers?.firstOrNull{it.index==index}?.title,actualTag="editor-applied-cover-"+index)}
                             Row(Modifier.fillMaxWidth().heightIn(min=40.dp).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
                                 EditorIcon(s,ExpandedGlyph.ImageIcon,Modifier.size(19.dp),s.gold);Spacer(Modifier.width(7.dp))

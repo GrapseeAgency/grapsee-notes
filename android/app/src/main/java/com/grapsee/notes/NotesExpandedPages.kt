@@ -271,6 +271,7 @@ private fun ExpArt(s:ExpandedStyle,kind:String,modifier:Modifier,scale:ContentSc
 private fun ExpNoteArtwork(s:ExpandedStyle,note:Note,modifier:Modifier,actualTag:String?=null){
     val custom=note.customCover
     if(custom!=null)CustomNoteCoverImage(custom,s.dark,modifier,actualTag=actualTag)
+    else if(note.paperCoverIndex!=null)PaperNoteArt(note,s.dark,GrapseePaperPalette(s.dark),modifier.then(if(actualTag==null)Modifier else Modifier.testTag(actualTag)),false)
     else ExpArt(s,"expand_thumb_"+noteArtworkIndex(note),modifier,ContentScale.Crop,actualTag=actualTag)
 }
 @Composable
@@ -1081,7 +1082,7 @@ private fun ExpDetail(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:Stri
     }
     // Explicit cover choices are visible on the actual detail, not assigned
     // by list-position. The old default detail remains exactly as accepted.
-    if(note.artIndex!=null||note.customCover!=null){
+    if(note.artIndex!=null||note.paperCoverIndex!=null||note.customCover!=null){
         val index=note.artIndex
         val key=if(note.customCover!=null)"custom" else index.toString()
         val label=if(note.customCover!=null)"Your custom cover" else m.noteCatalog?.covers?.firstOrNull{it.index==index}?.title ?: "Selected cover"
@@ -1164,10 +1165,18 @@ private fun ExpMore(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()
 }
 @Composable
 fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,onRoot:(String)->Unit,onPickAttachment:(String)->Unit,onOpenAttachment:(NoteAttachment)->Unit){
-    if(LocalGrapseePaper.current){
+    if(LocalGrapseePaper.current||destination is ExpandedDestination.CreateTag||destination is ExpandedDestination.CreateCollection||destination==ExpandedDestination.CollectionsLibrary||destination is ExpandedDestination.MoveNote){
         when(destination){
             ExpandedDestination.CreateFolder->{PaperCreateFolder(m,onBack);return}
             ExpandedDestination.Search->{PaperSearchPage(m,onBack,onNavigate,onRoot);return}
+            ExpandedDestination.Tags->{PaperTagsPage(m,onNavigate);return}
+            is ExpandedDestination.CreateTag->{PaperEditTag(m,destination.id,onBack);return}
+            is ExpandedDestination.CreateCollection->{PaperEditCollection(m,destination.id,onBack);return}
+            ExpandedDestination.CollectionsLibrary->{PaperCollectionsLibrary(m,onBack,onNavigate);return}
+            is ExpandedDestination.Collection->{if(destination.id.startsWith("tag:"))PaperTagDetail(m,destination.id.substringAfter(':'),onBack,onNavigate)else PaperCollectionDetail(m,destination.id,onBack,onNavigate);return}
+            ExpandedDestination.Favorites->{PaperFavoritesPage(m,onBack,onNavigate);return}
+            is ExpandedDestination.Detail->{PaperNoteDetail(m,destination.id,onBack,onNavigate,onPickAttachment,onOpenAttachment);return}
+            is ExpandedDestination.MoveNote->{PaperMoveNote(m,destination.id,onBack);return}
             else->Unit
         }
     }
