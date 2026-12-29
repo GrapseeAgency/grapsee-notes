@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,6 +28,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextOverflow
 import java.text.DateFormat
 import java.time.LocalDate
 import java.time.Instant
@@ -43,24 +46,57 @@ private fun paperTimeLabel(time:Long)=DateFormat.getDateTimeInstance(DateFormat.
         if(art!=null&&LocalPaperIllustrations.current)Image(painterResource(art),null,Modifier.size(107.dp,88.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
     }
 }
+/** The normal reference viewport has measured paper group spacing. Compact,
+ * keyboard and enlarged-type layouts retain their existing adaptive rows. */
+@Composable internal fun paperDMeasuredOptics():Boolean{
+    val cfg=LocalConfiguration.current;val density=LocalDensity.current
+    return cfg.screenWidthDp>=380&&cfg.screenHeightDp>=800&&density.fontScale<=1.05f&&WindowInsets.ime.getBottom(density)==0
+}
 @Composable internal fun PaperLibrarySettingsRow(p:GrapseePaperPalette,label:String,icon:String,detail:String="",tag:String,enabled:Boolean=true,onClick:()->Unit){
-    Row(Modifier.fillMaxWidth().heightIn(min=52.dp).testTag(tag).clickable(enabled=enabled,role=Role.Button,onClick=onClick),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(13.dp)){
+    PaperMeasuredSettingsRow(p,label,icon,detail,tag,enabled,onClick=onClick)
+}
+/** Same real route/click/AX control; optional measured group separators are
+ * purely native presentation, and the true target never falls below 48dp. */
+@Composable internal fun PaperMeasuredSettingsRow(p:GrapseePaperPalette,label:String,icon:String,detail:String="",tag:String,enabled:Boolean=true,
+    rowHeight:Dp=52.dp,showDivider:Boolean=true,onClick:()->Unit){
+    Row(Modifier.fillMaxWidth().heightIn(min=rowHeight.coerceAtLeast(48.dp)).testTag(tag).clickable(enabled=enabled,role=Role.Button,onClick=onClick),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(13.dp)){
         GrapseePaperIcon(icon,null,Modifier.size(20.dp),tint=p.text);PaperText(label,p,14.8f,modifier=Modifier.weight(1f),maxLines=3)
         if(detail.isNotBlank())PaperText(detail,p,12.5f,color=p.secondary,maxLines=3)
         GrapseePaperIcon("ChevronRight",null,Modifier.size(15.dp),tint=p.muted)
-    };PaperRule(p,Modifier.padding(start=33.dp))
+    };if(showDivider)PaperRule(p,Modifier.padding(start=33.dp))
+}
+@Composable private fun PaperMoreProfileName(name:String,summary:String,p:GrapseePaperPalette,regular:Boolean,modifier:Modifier){
+    val density=LocalDensity.current
+    var lineRight by remember(name,density){mutableStateOf(0.dp)}
+    var lineWidth by remember(name,density){mutableStateOf(0.dp)}
+    Column(modifier.padding(top=if(regular)14.dp else 0.dp)){
+        if(regular){
+            Text(name,style=GrapseePaperTypography.style(27f,true),color=p.text,maxLines=4,overflow=TextOverflow.Ellipsis,onTextLayout={layout->
+                val last=(layout.lineCount-1).coerceAtLeast(0)
+                if(layout.lineCount>0){val l=minOf(layout.getLineLeft(last),layout.getLineRight(last));val r=maxOf(layout.getLineLeft(last),layout.getLineRight(last))
+                    lineRight=with(density){r.toDp()};lineWidth=with(density){(r-l).coerceAtLeast(0f).toDp()}}
+            })
+            BoxWithConstraints(Modifier.fillMaxWidth().height(9.dp)){
+                val width=minOf(44.dp,lineWidth*.6f,maxWidth)
+                if(width>0.dp)PaperHomeArt("greeting_stroke",p.dark,Modifier.absoluteOffset(x=(lineRight-width).coerceIn(0.dp,(maxWidth-width).coerceAtLeast(0.dp))).size(width,9.dp))
+            }
+        }else PaperText(name,p,27f,true,maxLines=4)
+        Spacer(Modifier.height(if(regular)11.dp else 5.dp));PaperText(summary,p,13f,color=p.secondary)
+    }
 }
 @Composable internal fun PaperMorePage(m:NotesModel,onNavigate:(ExpandedDestination)->Unit){
     val p=GrapseePaperPalette(notesDarkTheme());val s=m.snapshot();val active=s.notes.filterNot{it.archived};val name=m.paperDisplayName.trim();val context=LocalContext.current;val catalog=m.noteCatalog
+    val regular=paperDMeasuredOptics()
     val templateCount by produceState<Int?>(null,catalog){value=catalog?.let{actual->withContext(Dispatchers.IO){runCatching{val built=actual.templates+paperAdditionalTemplates;PaperTemplateStore(context.filesDir.toPath().resolve("paper-templates-v1.json"),built).snapshot().templates(built).size}.getOrNull()}}}
     PaperPortraitPage(p,"expanded-more"){
         PaperHomeHeader(p,p.dark,{onNavigate(ExpandedDestination.Search)},{onNavigate(ExpandedDestination.Notifications)},title="Grapsee More",unread=m.paperReminders.unreadCount)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp)){
-            Row(Modifier.fillMaxWidth().heightIn(min=139.dp),verticalAlignment=Alignment.CenterVertically){
-                Column(Modifier.weight(1f)){PaperText(name.ifBlank{"My notebook"},p,27f,true,maxLines=4);Spacer(Modifier.height(5.dp));PaperText("${active.size} notes · ${s.folders.size} folders",p,13f,color=p.secondary)}
-                if(LocalPaperIllustrations.current)Image(painterResource(R.drawable.paper_k8),null,Modifier.size(109.dp,95.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
+            Row(Modifier.fillMaxWidth().heightIn(min=139.dp).padding(end=if(regular)9.dp else 0.dp),verticalAlignment=Alignment.CenterVertically){
+                PaperMoreProfileName(name.ifBlank{"My notebook"},"${active.size} notes · ${s.folders.size} folders",p,regular,Modifier.weight(1f))
+                if(LocalPaperIllustrations.current)Image(painterResource(R.drawable.paper_k8),null,Modifier.padding(bottom=if(regular)6.dp else 0.dp).size(109.dp,95.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
             }
-            Spacer(Modifier.height(18.dp));PaperText("Library",p,19f,true,Modifier.padding(bottom=10.dp))
+            if(regular){Spacer(Modifier.height(4.dp));PaperRule(p)}
+            Spacer(Modifier.height(if(regular)22.dp else 18.dp));PaperText("Library",p,19f,true,Modifier.padding(bottom=if(regular)6.dp else 10.dp))
             listOf(
                 Triple("All notes","BookOpen",ExpandedDestination.AllNotes to active.size),
                 Triple("Pinned & favourites","Pin",ExpandedDestination.Favorites to active.count{it.pinned||it.favorite}),
@@ -69,8 +105,9 @@ private fun paperTimeLabel(time:Long)=DateFormat.getDateTimeInstance(DateFormat.
                 Triple("Attachments","Paperclip",ExpandedDestination.Attachments to s.notes.sumOf{it.attachments.size}),
                 Triple("Archive","Archive",ExpandedDestination.Archive to s.notes.count{it.archived}),
                 Triple("Recently deleted","Trash2",ExpandedDestination.Bin to s.deletedNotes.size)
-            ).forEachIndexed{i,(label,icon,destination)->PaperLibrarySettingsRow(p,label,icon,if(i==3)templateCount?.toString().orEmpty()else destination.second.toString(),listOf("paper-more-all-notes","more-favorites","paper-more-collections","more-templates","more-attachments","more-archive","paper-more-bin")[i]){onNavigate(destination.first)}}
-            Spacer(Modifier.height(18.dp));PaperLibrarySettingsRow(p,"Settings","Settings","",tag="paper-more-settings"){onNavigate(ExpandedDestination.Settings)}
+            ).forEachIndexed{i,(label,icon,destination)->PaperMeasuredSettingsRow(p,label,icon,if(i==3)templateCount?.toString().orEmpty()else destination.second.toString(),listOf("paper-more-all-notes","more-favorites","paper-more-collections","more-templates","more-attachments","more-archive","more-bin")[i],rowHeight=if(regular)54.dp else 52.dp,showDivider=!regular||i!=6){onNavigate(destination.first)}}
+            if(regular){Spacer(Modifier.height(8.dp));PaperRule(p)}
+            Spacer(Modifier.height(if(regular)22.dp else 18.dp));PaperMeasuredSettingsRow(p,"Settings","Settings","",tag="paper-more-settings",showDivider=!regular){onNavigate(ExpandedDestination.Settings)}
             Spacer(Modifier.height(14.dp))
         }
         PaperTabs(m,p,"more",{m.open(null)},onDraw={m.openDrawing(p.dark)},homeMarks=false)

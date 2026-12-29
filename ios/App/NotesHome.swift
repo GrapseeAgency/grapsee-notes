@@ -1930,47 +1930,80 @@ struct PaperBrand:View {
     }
 }
 
+// These pure presentation helpers keep the actual Home and the Appearance
+// miniature on exactly the same real notebook data, date and profile semantics.
+// Bounded, deterministic ranking mirrors the legacy recent-home query
+// while keeping Pinned separate from the eight scrollable recent notes.
+func paperRankedNotes(_ notes:[Note],pinned:Bool,limit:Int)->[Note]{
+    guard limit>0 else{return []}
+    var best:[Note]=[];best.reserveCapacity(limit)
+    func before(_ a:Note,_ b:Note)->Bool{
+        a.updatedAt==b.updatedAt ? a.id.uuidString<b.id.uuidString:a.updatedAt>b.updatedAt
+    }
+    for note in notes where note.pinned==pinned && !note.archived{
+        let index=best.firstIndex{before(note,$0)} ?? best.count
+        if index<limit{
+            best.insert(note,at:index)
+            if best.count>limit{best.removeLast()}
+        }
+    }
+    return best
+}
+
+private func paperHomeClock()->(date:Date,fixture:Bool){
+    #if DEBUG
+    if PaperBatchDFixture.requested{return (PaperBatchDFixture.now,true)}
+    if PaperBatchCFixture.requested{return (PaperBatchCFixture.now,true)}
+    if PaperBatchBFixture.requested{return (PaperBatchBFixture.now,true)}
+    if PaperBatchAFixture.requested{return (PaperBatchAFixture.now,true)}
+    if PaperPhase1Fixture.requested{return (PaperPhase1Fixture.now,true)}
+    #endif
+    return (Date(),false)
+}
+func paperHomeDisplayDate()->String{
+    let clock=paperHomeClock(),formatter=DateFormatter()
+    formatter.setLocalizedDateFormatFromTemplate("EEEE d MMMM")
+    if clock.fixture{
+        formatter.locale=Locale(identifier:"en_GB")
+        formatter.timeZone=TimeZone(secondsFromGMT:0)
+        formatter.dateFormat="EEEE, d MMMM"
+    }
+    return formatter.string(from:clock.date)
+}
+func paperHomeDisplayGreeting(_ storedName:String)->String{
+    let name=storedName.trimmingCharacters(in:.whitespacesAndNewlines)
+    if !name.isEmpty{return "Hello, "+name}
+    #if DEBUG
+    if PaperBatchDFixture.requested{return "Hello, "+PaperBatchDFixture.displayName}
+    if PaperPhase1Fixture.requested{return "Hello, "+PaperPhase1Fixture.displayName}
+    #endif
+    return "Hello"
+}
+func paperHomeTimestamp(_ date:Date)->String{
+    let clock=paperHomeClock()
+    var calendar=Calendar.current
+    let time=DateFormatter()
+    if clock.fixture{
+        calendar.timeZone=TimeZone(secondsFromGMT:0)!
+        time.locale=Locale(identifier:"en_US")
+        time.timeZone=calendar.timeZone
+    }
+    time.timeStyle = .short
+    if calendar.isDate(date,inSameDayAs:clock.date){return "Today, "+time.string(from:date)}
+    if let yesterday=calendar.date(byAdding:.day,value:-1,to:clock.date),calendar.isDate(date,inSameDayAs:yesterday){return "Yesterday, "+time.string(from:date)}
+    if clock.fixture{
+        // The actual timestamp, in the fixed fixture's calendar, not the host timezone.
+        time.dateStyle = .medium;return time.string(from:date)
+    }
+    return date.formatted(date:.abbreviated,time:.shortened)
+}
+
 extension NotesHome {
     private var paperPalette:GrapseePaperPalette{.init(dark:scheme == .dark)}
     private var paperDark:Bool{scheme == .dark}
-    private var paperDate:String {
-        let formatter=DateFormatter()
-        formatter.setLocalizedDateFormatFromTemplate("EEEE d MMMM")
-        #if DEBUG
-        if PaperPhase1Fixture.requested{
-            formatter.locale=Locale(identifier:"en_GB")
-            formatter.timeZone=TimeZone(secondsFromGMT:0)
-            formatter.dateFormat="EEEE, d MMMM"
-            return formatter.string(from:PaperPhase1Fixture.now)
-        }
-        #endif
-        return formatter.string(from:Date())
-    }
-    private var paperGreetingText:String{
-        let name=paperProfileName.trimmingCharacters(in:.whitespacesAndNewlines)
-        if !name.isEmpty{return "Hello, "+name}
-        #if DEBUG
-        if PaperBatchDFixture.requested{return "Hello, "+PaperBatchDFixture.displayName}
-        if PaperPhase1Fixture.requested{return "Hello, "+PaperPhase1Fixture.displayName}
-        #endif
-        return "Hello"
-    }
-    private func paperTimestamp(_ date:Date)->String{
-        var now=Date(), calendar=Calendar.current
-        let time=DateFormatter()
-        #if DEBUG
-        if PaperPhase1Fixture.requested{
-            now=PaperPhase1Fixture.now
-            calendar.timeZone=TimeZone(secondsFromGMT:0)!
-            time.locale=Locale(identifier:"en_US")
-            time.timeZone=calendar.timeZone
-        }
-        #endif
-        time.timeStyle = .short
-        if calendar.isDate(date,inSameDayAs:now){return "Today, "+time.string(from:date)}
-        if let yesterday=calendar.date(byAdding:.day,value:-1,to:now),calendar.isDate(date,inSameDayAs:yesterday){return "Yesterday, "+time.string(from:date)}
-        return date.formatted(date:.abbreviated,time:.shortened)
-    }
+    private var paperDate:String{paperHomeDisplayDate()}
+    private var paperGreetingText:String{paperHomeDisplayGreeting(paperProfileName)}
+    private func paperTimestamp(_ date:Date)->String{paperHomeTimestamp(date)}
     private var paperRecents:[Note]{
         let filtered=paperRecentNotes.filter{!$0.pinned && !$0.archived}
         return recentCompact ? Array(filtered.prefix(2)):filtered

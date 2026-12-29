@@ -206,7 +206,10 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
 @Composable private fun StudioPill(p:StudioPalette,text:String,onClick:()->Unit,modifier:Modifier=Modifier,
     chosen:Boolean=false,glyph:StudioGlyph?=null,tag:String?=null,enabled:Boolean=true,small:Boolean=false) {
     val base=if(tag==null)modifier else modifier.testTag(tag)
-    Row(base.heightIn(min=if(small)34.dp else 42.dp).studioSurface(p,RoundedCornerShape(50),chosen)
+    // Paper's actual advanced route entries use the same 48dp target in
+    // secondary panels as in the complete native tools library.
+    val hit=if(LocalGrapseePaper.current&&tag?.startsWith("drawing-open-advanced-")==true)48.dp else if(small)34.dp else 42.dp
+    Row(base.heightIn(min=hit).studioSurface(p,RoundedCornerShape(50),chosen)
         .semantics{selected=chosen}.clickable(enabled=enabled,role=Role.Button,onClick=onClick)
         .padding(horizontal=if(small)9.dp else 12.dp,vertical=5.dp),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
         val ink=if(!enabled)p.muted.copy(alpha=.45f)else if(chosen)Color(0xfff8f1d4) else p.ink
@@ -1497,7 +1500,10 @@ private data class StudioAction(val label:String,val glyph:StudioGlyph,val tag:S
         decorationBox={inner->Box{if(value.isEmpty())StudioText(placeholder,p,14,muted=true);inner()}})
 }
 @Composable private fun StudioActionRow(p:StudioPalette,label:String,glyph:StudioGlyph,tag:String,onClick:()->Unit,subtitle:String?=null) {
-    Row(Modifier.fillMaxWidth().heightIn(min=46.dp).studioSurface(p,RoundedCornerShape(11.dp)).testTag(tag).clickable(role=Role.Button,onClick=onClick)
+    // Each genuine Paper landscape entry must keep its full native target,
+    // including on compact displays; long labels may grow the same row.
+    val hit=if(LocalGrapseePaper.current&&tag.startsWith("drawing-open-advanced-"))48.dp else 46.dp
+    Row(Modifier.fillMaxWidth().heightIn(min=hit).studioSurface(p,RoundedCornerShape(11.dp)).testTag(tag).clickable(role=Role.Button,onClick=onClick)
         .padding(horizontal=9.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
         StudioGlyphView(glyph,p.gold,Modifier.size(28.dp),ornament=true)
         Column(Modifier.weight(1f)){

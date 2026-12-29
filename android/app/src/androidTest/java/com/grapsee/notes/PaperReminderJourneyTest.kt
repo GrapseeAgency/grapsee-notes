@@ -224,15 +224,7 @@ class PaperReminderJourneyTest {
         checkpoint("actual PermissionController resolved "+label)
     }
     private fun alarmURI(r:PaperReminder)="grapsee-notes://local-reminder/"+r.id+"/"+r.generation
-    private fun activeAlarmBlocks(dump:String):List<String>{
-        val rows=dump.lines()
-        return rows.mapIndexedNotNull{i,line->
-            if(!line.trimStart().startsWith("tag=")||!line.contains(PaperReminderService.ALARM_ACTION))null
-            else rows.subList(maxOf(0,i-7),minOf(rows.size,i+10)).joinToString("\n").takeIf{
-                it.contains("Alarm{")&&it.contains("PendingIntent")&&(it.contains("RTC_WAKEUP")||Regex("type[=: ]+0\\b").containsMatchIn(it))
-            }
-        }
-    }
+    private fun activeAlarmBlocks(dump:String)=PaperNativeAlarmEvidence.active(dump)
     private fun waitOnDevice(timeoutMillis:Long, message:String, condition:()->Boolean){
         val deadline=SystemClock.uptimeMillis()+timeoutMillis
         do {
@@ -243,32 +235,24 @@ class PaperReminderJourneyTest {
     }
     private fun assertPendingAlarm(r:PaperReminder,label:String){
         assertEquals(PaperReminderStatus.SCHEDULED,r.status)
-        var alarm="";var intents="";var blocks=listOf<String>();var matched=false
+        var alarm="";var intents="";var verified:PaperNativeAlarmEvidence.Verified?=null
         val exact=alarmURI(r)
         try{waitOnDevice(20000,"Actual pending Android reminder alarm not located"){runCatching{
-            alarm=shell("dumpsys alarm");intents=shell("dumpsys activity intents");blocks=activeAlarmBlocks(alarm)
-            // Exact real URI if available in alarm itself, or correlate the
-            // actual PendingIntentRecord identity from activity-manager dump.
-            val lines=intents.lines()
-            val token=lines.indices.firstOrNull{lines[it].contains(exact)}?.let{i->
-                Regex("PendingIntentRecord\\{([0-9a-fA-F]+)").find(
-                    lines.subList(maxOf(0,i-8),minOf(lines.size,i+2)).joinToString("\n"))?.groupValues?.get(1)
-            }
-            matched=blocks.size==1&&(blocks.single().contains(exact)||
-                (intents.contains(exact)&&token!=null&&blocks.single().contains(token)))
-            matched
+            alarm=shell("dumpsys alarm");intents=shell("dumpsys activity intents")
+            verified=PaperNativeAlarmEvidence.verify(alarm,intents,exact,r.triggerAtMillis)
+            verified!=null
         }.getOrDefault(false)}} catch(t:Throwable){
-            remember("alarm-"+label+"-failed","Actual reminder URI="+exact+"\nRAW ALARM:\n"+alarm+"\nRAW INTENTS:\n"+intents)
+            remember("alarm-"+label+"-failed","Actual reminder URI="+exact+"\nExpected trigger epoch millis="+r.triggerAtMillis+"\nRAW ALARM:\n"+alarm+"\nRAW INTENTS:\n"+intents)
             throw t
         }
-        remember("alarm-"+label,"exact real reminder URI="+exact+"\nmatched="+matched+
-            "\nPENDING ALARM:\n"+blocks.joinToString("\n")+
-            "\nMATCHED INTENT:\n"+intents.lines().filter{it.contains(exact)||it.contains(PaperReminderService.ALARM_ACTION)}.joinToString("\n"))
-        assertTrue("Actual pending Android AlarmManager record and private pending intent must match",matched)
+        val actual=requireNotNull(verified)
+        remember("alarm-"+label,"exact real reminder URI="+exact+"\nmatched=true\nActual exact pending trigger epoch millis="+actual.triggerEpochMillis+
+            "\nExact PendingIntentRecord="+actual.token+"\nPENDING ALARM:\n"+actual.alarmBlock+"\nMATCHED INTENT:\n"+actual.intentBlock)
+        assertEquals(r.triggerAtMillis,actual.triggerEpochMillis)
     }
     private fun assertNoPendingAlarm(label:String){
         var dump=""
-        try{waitOnDevice(15000,"Unexpected active native reminder alarm"){dump=shell("dumpsys alarm");activeAlarmBlocks(dump).isEmpty()}}catch(t:Throwable){
+        try{waitOnDevice(15000,"Unexpected active native reminder alarm"){dump=shell("dumpsys alarm");runCatching{activeAlarmBlocks(dump).isEmpty()}.getOrDefault(false)}}catch(t:Throwable){
             remember("alarm-absent-"+label+"-failed",dump)
             throw t
         }
@@ -298,9 +282,22 @@ class PaperReminderJourneyTest {
      * still-interactive editor/library semantics. */
     private fun exclusiveReminderRoute(route:String){
         await(route)
-        val inactive=listOf("home-new-note","folders-heading","expanded-tags","tab-notes","tab-folders","tab-tags","editor-title","editor-body","editor-save","expanded-detail")
+        val callerOnly=listOf("home-new-note","folders-heading","paper-folder-detail","expanded-tags","editor-title","editor-body","editor-save","expanded-detail")
+        val tabs=listOf("tab-notes","tab-folders","nav-create","tab-tags","tab-more")
+        // The approved D Notifications page owns a real bottom rail. Only
+        // setup has no rail; underlying caller-specific views are always absent.
+        val inactive=if(route=="paper-reminder-inbox")callerOnly else callerOnly+tabs
         screen.waitUntil(25000){runCatching{inactive.all{screen.onAllNodesWithTag(it,useUnmergedTree=true).fetchSemanticsNodes().isEmpty()}}.getOrDefault(false)}
         inactive.forEach{screen.onNodeWithTag(it,useUnmergedTree=true).assertDoesNotExist()}
+        if(route=="paper-reminder-inbox"){
+            tabs.forEach{id->
+                val actual=screen.onNode(hasTestTag(id) and hasAnyAncestor(hasTestTag(route)),useUnmergedTree=true)
+                actual.assertIsDisplayed();assertEquals(1,screen.onAllNodesWithTag(id,useUnmergedTree=true).fetchSemanticsNodes().size)
+                val frame=actual.fetchSemanticsNode().boundsInRoot;val density=ctx.resources.displayMetrics.density
+                assertTrue("Actual inbox-owned $id width",frame.width/density>=47.98f)
+                assertTrue("Actual inbox-owned $id height",frame.height/density>=47.98f)
+            }
+        }
         val controls=if(route=="paper-reminder-setup")listOf("paper-reminder-confirm","paper-page-back")else listOf("paper-page-back")
         controls.forEach{id->await(id);val frame=node(id).fetchSemanticsNode().boundsInRoot;val density=ctx.resources.displayMetrics.density
             assertTrue("Actual $id target must be >=48dp wide",frame.width/density>=47.98f)
@@ -411,7 +408,17 @@ class PaperReminderJourneyTest {
         ready(s)
         return Notebook(notebook).snapshot().notes.single{it.committedDraftId==draft}
     }
-    private fun inbox(){await("paper-notifications");tap("paper-notifications");exclusiveReminderRoute("paper-reminder-inbox")}
+    private fun inbox(s:ActivityScenario<NotesActivity>){
+        runCatching{liveReminderStage(s,"inbox-before")}
+        try{
+            await("paper-notifications");tap("paper-notifications")
+            screen.waitUntil(25000){var owns=false;s.onActivity{a->
+                owns=ViewModelProvider(a)[NotesModel::class.java].expandedDestination==ExpandedDestination.Notifications
+            };owns}
+            exclusiveReminderRoute("paper-reminder-inbox")
+            runCatching{liveReminderStage(s,"inbox-owned-rail")}
+        }catch(t:Throwable){runCatching{liveReminderStage(s,"inbox-failed-before-disposal")};throw t}
+    }
     private fun statusRow(r:PaperReminder,caption:String){
         await("paper-reminder-"+r.id)
         val actual=screen.onNode(hasText(caption) and hasAnyAncestor(hasTestTag("paper-reminder-"+r.id)),useUnmergedTree=true)
@@ -466,11 +473,11 @@ class PaperReminderJourneyTest {
             ready(s)
             // Merely opening a real empty inbox and a draft setup must never
             // prompt for OS permission or create an alarm.
-            inbox();assertEquals(emptyList<PaperReminder>(),service.list());assertNull(permissionRoot())
+            inbox(s);assertEquals(emptyList<PaperReminder>(),service.list());assertNull(permissionRoot())
             tap("paper-page-back");await("home-new-note")
-            tap("tab-folders");await("folders-heading");inbox();assertEquals(emptyList<PaperReminder>(),service.list());assertNull(permissionRoot())
+            tap("tab-folders");await("folders-heading");inbox(s);assertEquals(emptyList<PaperReminder>(),service.list());assertNull(permissionRoot())
             tap("paper-page-back");await("folders-heading")
-            tap("tab-tags");await("expanded-tags");inbox();assertEquals(emptyList<PaperReminder>(),service.list());assertNull(permissionRoot())
+            tap("tab-tags");await("expanded-tags");inbox(s);assertEquals(emptyList<PaperReminder>(),service.list());assertNull(permissionRoot())
             tap("paper-page-back");await("expanded-tags")
             tap("tab-notes");await("home-new-note")
             val draft=beginDraft(s,"Private reminder proof","Synthetic local contents")
@@ -493,7 +500,7 @@ class PaperReminderJourneyTest {
             assertEquals(draft,failed.draftId);assertEquals(staged.dueAtMillis,failed.dueAtMillis);assertNotEquals(staged.generation,failed.generation)
             assertFalse(permissionGranted());assertNoPendingAlarm("denied-saved")
             val savedBytes=java.nio.file.Files.readAllBytes(notebook)
-            inbox();statusRow(failed,"Not scheduled")
+            inbox(s);statusRow(failed,"Not scheduled")
             tap("paper-reminder-retry-"+failed.id)
             answerActualPermission(true,"retry-allow")
             val scheduled=actualRecord{it.id==failed.id&&it.noteId==note.id&&it.status==PaperReminderStatus.SCHEDULED}
@@ -512,7 +519,7 @@ class PaperReminderJourneyTest {
             screen.waitUntil(20000){service.list().none{it.id==discardedStage.id}}
             assertEquals(savedBytes.toList(),java.nio.file.Files.readAllBytes(notebook).toList())
             assertPendingAlarm(scheduled,"discard-preserves-other-saved-alarm")
-            inbox();tap("paper-reminder-cancel-"+scheduled.id)
+            inbox(s);tap("paper-reminder-cancel-"+scheduled.id)
             actualRecord{it.id==scheduled.id&&it.status==PaperReminderStatus.CANCELED}
             assertNoPendingAlarm("after-real-cancel")
             // Real explicit saved-note scheduling then actual note deletion
@@ -569,7 +576,7 @@ class PaperReminderJourneyTest {
         checkpoint("launch actual NotesActivity")
         ActivityScenario.launch(NotesActivity::class.java).use{s->
             ready(s);assertEquals("Synthetic future reminder",Notebook(notebook).snapshot().notes.single{it.id==r.noteId}.body)
-            inbox();tap("paper-reminder-cancel-"+r.id)
+            inbox(s);tap("paper-reminder-cancel-"+r.id)
             actualRecord{it.id==r.id&&it.status==PaperReminderStatus.CANCELED}
             assertNoPendingAlarm("reboot-cancel")
             remember("reboot-proof","Real device boot count "+count+"; same reminder/note/due/generation; OS alarm rearmed before Activity launch; real cancel.")

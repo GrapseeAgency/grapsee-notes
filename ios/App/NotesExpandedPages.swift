@@ -2610,48 +2610,21 @@ struct ExpandedNotesPage: View {
     }
     private func paperThemeChoice(darkMode:Bool,value:String,label:String)->some View{
         let preview=GrapseePaperPalette(dark:darkMode)
+        let pinned=paperRankedNotes(book.notes,pinned:true,limit:2)
+        let recent=paperRankedNotes(book.notes,pinned:false,limit:2)
+        let pinnedSummary=pinned.isEmpty ? "No pinned notes":pinned.map(\.displayTitle).joined(separator:", ")
+        let recentSummary=recent.isEmpty ? "No recent notes":recent.map(\.displayTitle).joined(separator:", ")
         return Button{paperAppearanceMode=value}label:{
             VStack(spacing:10){
-                VStack(alignment:.leading,spacing:9){
-                    HStack(spacing:3){
-                        PaperHomeArt(name:"feather",dark:darkMode).frame(width:19,height:18)
-                        PaperCopy(value:"Grapsee Notes",size:8,bold:true,color:preview.text)
-                    }
-                    HStack(spacing:0){
-                        VStack(alignment:.leading,spacing:4){
-                            PaperCopy(value:"Hello",size:13,bold:true,color:preview.text)
-                            PaperCopy(value:"Your notebook",size:7,color:preview.secondary)
-                        }
-                        Spacer(minLength:0)
-                        PaperHomeArt(name:"sleeping_kitten",dark:darkMode).frame(width:45,height:31)
-                    }
-                    HStack(spacing:5){
-                        ForEach(["new_note","checklist","scan","draw"],id:\.self){image in PaperHomeArt(name:image,dark:darkMode).frame(maxWidth:.infinity,maxHeight:22)}
-                    }
-                    Rectangle().fill(preview.divider).frame(height:0.5)
-                    PaperCopy(value:"Pinned",size:9,bold:true,color:preview.text)
-                    HStack(spacing:7){
-                        ForEach(Array(paperActiveNotes.filter(\.pinned).prefix(2))){note in
-                            PaperNoteArtwork(note:note,dark:darkMode,forceCover:true).aspectRatio(0.9,contentMode:.fit).clipShape(RoundedRectangle(cornerRadius:4))
-                        }
-                        if paperActiveNotes.filter(\.pinned).isEmpty{PaperCopy(value:"No pinned notes",size:8,color:preview.secondary)}
-                    }
-                    PaperCopy(value:"Recent notes",size:9,bold:true,color:preview.text)
-                    ForEach(Array(paperActiveNotes.prefix(2))){note in
-                        HStack(spacing:5){
-                            PaperNoteArtwork(note:note,dark:darkMode,forceCover:true).frame(width:22,height:18).clipShape(RoundedRectangle(cornerRadius:3))
-                            PaperCopy(value:note.displayTitle,size:7,color:preview.text).lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength:3)
-                    HStack{ForEach(["FileText","Folder","Plus","Tag","LayoutGrid"],id:\.self){glyph in GrapseePaperIcon(name:glyph,size:10,color:preview.action).frame(maxWidth:.infinity)}}
-                }.padding(8).frame(maxWidth:.infinity,minHeight:258,maxHeight:310,alignment:.topLeading)
-                    .background(preview.background,in:RoundedRectangle(cornerRadius:13))
+                PaperThemeHomeMiniature(p:preview,greeting:paperHomeDisplayGreeting(paperProfileName),date:paperHomeDisplayDate(),pinned:pinned,recent:recent)
+                    .aspectRatio(136.0/302.0,contentMode:.fit).frame(maxWidth:136)
                     .overlay(RoundedRectangle(cornerRadius:13).strokeBorder(paperAppearanceMode==value ? paperPalette.action:paperPalette.divider,lineWidth:paperAppearanceMode==value ? 2:1))
                     .accessibilityHidden(true)
                 PaperCopy(value:label,size:14,bold:true,color:paperPalette.text)
-            }.contentShape(Rectangle())
-        }.accessibilityLabel(label+" theme preview").accessibilityIdentifier("paper-appearance-preview-"+value).accessibilityAddTraits(paperAppearanceMode==value ? .isSelected:[])
+            }.frame(maxWidth:.infinity).contentShape(Rectangle())
+        }.accessibilityLabel(label+" theme preview")
+            .accessibilityValue("Pinned: "+pinnedSummary+"; Recent: "+recentSummary)
+            .accessibilityIdentifier("paper-appearance-preview-"+value).accessibilityAddTraits(paperAppearanceMode==value ? .isSelected:[])
     }
 
     private func paperSelectionHeader(_ title:String)->some View{
@@ -4069,6 +4042,149 @@ struct ExpandedNotesPage: View {
                 },dismiss:{showDeleteCollection=false;pendingDeleteCollection=nil})
             }
         }
+    }
+}
+
+// A decorative scaled native composition of the real current Home. It is
+// never a screen image, has no fake OS status or inert nested controls, and
+// the surrounding Light/Dark button remains the one actual action.
+private struct PaperThemeHomeMiniature:View{
+    let p:GrapseePaperPalette
+    let greeting,date:String
+    let pinned,recent:[Note]
+    private let quick:[(String,String)]=[("New Note","new_note"),("Checklist","checklist"),("Scan","scan"),("Draw","draw")]
+    private let shortcuts:[(String,String)]=[("Folders","folders"),("Tags","tags"),("Collections","collections"),("Archive","archive")]
+    private let tabs:[(String,String)]=[("Notes","notes_current"),("Folders","folder_tab"),("","create"),("Tags","tag_tab"),("More","more_tab")]
+    var body:some View{
+        GeometryReader{geo in
+            let scale=min(geo.size.width/136,geo.size.height/302)
+            miniature.frame(width:136,height:302)
+                .scaleEffect(scale,anchor:.center)
+                .frame(width:geo.size.width,height:geo.size.height)
+        }.background(p.background,in:RoundedRectangle(cornerRadius:13))
+            .clipShape(RoundedRectangle(cornerRadius:13))
+            .environment(\.dynamicTypeSize,.medium)
+            .allowsHitTesting(false)
+    }
+    private var miniature:some View{
+        VStack(alignment:.leading,spacing:0){
+            brand
+            hero.padding(.top,4)
+            quickActions.padding(.top,4)
+            line.padding(.top,4)
+            pinnedSection.padding(.top,4)
+            recentSection.padding(.top,6)
+            Spacer(minLength:2)
+            line
+            shortcutsBar.padding(.top,3).padding(.bottom,4)
+            line
+            tabBar.padding(.top,2)
+        }.padding(.horizontal,8).padding(.top,14).padding(.bottom,7)
+            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+            .background(p.background)
+    }
+    private var line:some View{Rectangle().fill(p.divider).frame(height:0.3)}
+    private var brand:some View{
+        HStack(spacing:2){
+            PaperHomeArt(name:"feather",dark:p.dark).frame(width:12.7,height:12.1)
+            PaperCopy(value:"Grapsee Notes",size:5.8,bold:true,color:p.text).lineLimit(1)
+            Spacer(minLength:1)
+            PaperHomeArt(name:"search",dark:p.dark).frame(width:9.8,height:9.5)
+            GrapseePaperIcon(name:"Bell",size:7.6,color:p.text).padding(.leading,2)
+        }.frame(height:15)
+    }
+    private var hero:some View{
+        HStack(spacing:2){
+            VStack(alignment:.leading,spacing:2){
+                PaperCopy(value:date,size:4.4,color:p.secondary).lineLimit(1)
+                PaperCopy(value:greeting,size:10,bold:true,color:p.text).lineLimit(1).minimumScaleFactor(0.6)
+                    .overlay(alignment:.bottomTrailing){PaperHomeArt(name:"greeting_stroke",dark:p.dark).frame(width:31.9,height:3.2).offset(y:2)}
+            }.frame(maxWidth:.infinity,alignment:.leading)
+            PaperHomeArt(name:"sleeping_kitten",dark:p.dark).frame(width:45.8,height:29.8)
+        }.frame(height:30)
+    }
+    private var quickActions:some View{
+        HStack(spacing:2){
+            ForEach(quick.indices,id:\.self){index in
+                let item=quick[index]
+                VStack(spacing:1){
+                    PaperHomeArt(name:item.1,dark:p.dark).frame(maxWidth:25).frame(height:17.2)
+                    PaperCopy(value:item.0,size:4.1,bold:true,color:p.text).lineLimit(1).minimumScaleFactor(0.7)
+                }.frame(maxWidth:.infinity)
+            }
+        }.frame(height:24)
+    }
+    private var pinnedSection:some View{
+        VStack(alignment:.leading,spacing:2){
+            HStack(spacing:2){
+                PaperHomeArt(name:"pin",dark:p.dark).frame(width:8.9,height:9.9)
+                PaperCopy(value:"Pinned",size:6.2,bold:true,color:p.text)
+                Spacer()
+                PaperCopy(value:"View all",size:4.3,bold:true,color:p.action)
+                GrapseePaperIcon(name:"ChevronRight",size:5.3,color:p.action)
+            }.frame(height:13)
+            if pinned.isEmpty{PaperCopy(value:"No pinned notes",size:4.6,color:p.secondary).frame(height:65,alignment:.topLeading)}
+            else{
+                HStack(alignment:.top,spacing:6){
+                    ForEach(pinned){note in
+                        VStack(alignment:.leading,spacing:1){
+                            ZStack(alignment:.bottomLeading){
+                                PaperRibbon().fill(note.resolvedArtworkIndex%2==0 ? Color(red:0.67,green:0.42,blue:0.80):Color(red:0.99,green:0.72,blue:0.16))
+                                    .frame(width:3,height:4.5).offset(x:4,y:3.8)
+                                PaperNoteArtwork(note:note,dark:p.dark).aspectRatio(160.0/177.0,contentMode:.fit).clipShape(RoundedRectangle(cornerRadius:4))
+                            }.padding(.bottom,4)
+                            PaperCopy(value:note.displayTitle,size:4.7,bold:true,color:p.text).lineLimit(1)
+                            PaperCopy(value:paperHomeTimestamp(note.updatedAt),size:4,color:p.secondary).lineLimit(1)
+                        }.frame(maxWidth:.infinity,alignment:.topLeading)
+                    }
+                    if pinned.count==1{Color.clear.frame(maxWidth:.infinity).frame(height:1)}
+                }.frame(height:76,alignment:.top)
+            }
+        }
+    }
+    private var recentSection:some View{
+        VStack(alignment:.leading,spacing:2){
+            HStack{
+                PaperCopy(value:"Recent Notes",size:6.2,bold:true,color:p.text)
+                Spacer()
+                PaperHomeArt(name:"view_filter",dark:p.dark).frame(width:8.2,height:7)
+            }.frame(height:11)
+            if recent.isEmpty{PaperCopy(value:"No recent notes",size:4.6,color:p.secondary).frame(height:34,alignment:.topLeading)}
+            else{
+                ForEach(recent){note in
+                    HStack(spacing:4){
+                        PaperNoteArtwork(note:note,dark:p.dark).frame(width:18.9,height:15.1).clipShape(RoundedRectangle(cornerRadius:3.4))
+                        VStack(alignment:.leading,spacing:1){
+                            PaperCopy(value:note.displayTitle,size:5.1,bold:true,color:p.text).lineLimit(1)
+                            PaperCopy(value:paperHomeTimestamp(note.updatedAt),size:4.2,color:p.secondary).lineLimit(1)
+                        }.frame(maxWidth:.infinity,alignment:.leading)
+                        GrapseePaperIcon(name:"Ellipsis",size:6.8,color:p.text)
+                    }.frame(height:17)
+                }
+            }
+        }
+    }
+    private var shortcutsBar:some View{
+        HStack(spacing:1){
+            ForEach(shortcuts.indices,id:\.self){index in
+                let item=shortcuts[index]
+                VStack(spacing:1){
+                    PaperHomeArt(name:item.1,dark:p.dark).frame(maxWidth:13).frame(height:9.5)
+                    PaperCopy(value:item.0,size:3.9,color:p.text).lineLimit(1).minimumScaleFactor(0.7)
+                }.frame(maxWidth:.infinity)
+            }
+        }.frame(height:17)
+    }
+    private var tabBar:some View{
+        HStack(spacing:1){
+            ForEach(tabs.indices,id:\.self){index in
+                let item=tabs[index]
+                VStack(spacing:1){
+                    PaperHomeArt(name:item.1,dark:p.dark).frame(maxWidth:item.0.isEmpty ? 15.3:12.5).frame(height:item.0.isEmpty ? 16.2:8.2)
+                    if !item.0.isEmpty{PaperCopy(value:item.0,size:4,bold:item.0=="Notes",color:item.0=="Notes" ? p.action:p.secondary).lineLimit(1)}
+                }.frame(maxWidth:.infinity)
+            }
+        }.frame(height:17)
     }
 }
 

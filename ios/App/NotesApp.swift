@@ -802,23 +802,6 @@ private struct NotesList: View {
         openEditor(request)
     }
 
-    // Bounded, deterministic ranking mirrors the legacy recent-home query
-    // while keeping Pinned separate from the eight scrollable recent notes.
-    private func paperRankedNotes(_ notes:[Note],pinned:Bool,limit:Int)->[Note]{
-        var best:[Note]=[];best.reserveCapacity(limit)
-        func before(_ a:Note,_ b:Note)->Bool{
-            a.updatedAt==b.updatedAt ? a.id.uuidString<b.id.uuidString:a.updatedAt>b.updatedAt
-        }
-        for note in notes where note.pinned==pinned && !note.archived{
-            let index=best.firstIndex{before(note,$0)} ?? best.count
-            if index<limit{
-                best.insert(note,at:index)
-                if best.count>limit{best.removeLast()}
-            }
-        }
-        return best
-    }
-
     private func paperMetadata(_ expected:Note,pinned:Bool?=nil,favorite:Bool?=nil,archived:Bool?=nil){
         Task{@MainActor in
             do {

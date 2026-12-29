@@ -305,6 +305,20 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         action("more-tab");capture("20");action("paper-more-settings");wait("paper-settings");capture("21")
         action("paper-settings-appearance");wait("paper-appearance")
         action("paper-appearance-default-view");menuText("Grid");capture("21a")
+        // Each actual miniature button describes the same real bounded
+        // Home ranking, without repeating a pinned note in Recent.
+        let summary="Pinned: Product Roadmap, Meeting Notes; Recent: Ideas & Experiments, Weekend Plans"
+        func exactMiniatures(){
+            for id in ["paper-appearance-preview-light","paper-appearance-preview-dark"] {
+                target(id);XCTAssertEqual(el(id).value as? String,summary)
+            }
+        }
+        exactMiniatures()
+        action("paper-appearance-preview-dark");XCTAssertTrue(el("paper-appearance-preview-dark").isSelected)
+        XCTAssertTrue(el("paper-appearance-mode-dark").isSelected);exactMiniatures()
+        action("paper-appearance-preview-light");XCTAssertTrue(el("paper-appearance-preview-light").isSelected)
+        XCTAssertTrue(el("paper-appearance-mode-light").isSelected);exactMiniatures()
+        action("paper-appearance-mode-system");XCTAssertTrue(el("paper-appearance-mode-system").isSelected)
         action("paper-appearance-mode-dark");XCTAssertTrue(el("paper-appearance-mode-dark").isSelected)
         action("paper-appearance-mode-light");XCTAssertTrue(el("paper-appearance-mode-light").isSelected)
         action("paper-appearance-mode-system");XCTAssertTrue(el("paper-appearance-mode-system").isSelected)
@@ -321,11 +335,12 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         XCTAssertEqual(el("paper-appearance-illustrations").value as? String,"0")
         XCTAssertTrue(el("paper-appearance-default-view").label.contains("List"))
         XCTAssertTrue(el("paper-appearance-text-size").label.contains("Large"))
+        exactMiniatures() // Actual local note ranking still unchanged, while persisted cover/illustration preferences remain off.
         action("paper-appearance-text-size");menuText("System")
         action("paper-appearance-default-view");menuText("Grid")
         action("paper-appearance-covers");action("paper-appearance-illustrations")
         action("paper-appearance-style");menuText("Original Grapsee");wait("new-note")
-        proof("settings-functional","Real More/Settings/Appearance native controls, genuine theme modes, grid/text size/covers/illustrations profile preferences persist on native restart, Original Grapsee retained; actual notebook still intact (independent persisted notebook validation).")
+        proof("settings-functional","Real More/Settings/Appearance native controls, genuine miniature-card theme choices, shared actual pinned/recent ranking without duplicates, separate theme modes, grid/text size/covers/illustrations profile preferences persist on native restart, Original Grapsee retained; actual notebook still intact (independent persisted notebook validation).")
     }
     private func actualWorkFolder(){
         home();action("folders-tab");action("paper-folder-work");wait("paper-folder-list")

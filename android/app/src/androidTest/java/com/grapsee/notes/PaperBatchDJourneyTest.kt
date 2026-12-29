@@ -446,6 +446,14 @@ class PaperBatchDJourneyTest {
         ActivityScenario.launch(NotesActivity::class.java).use{s->
             ready(s);action("tab-more");capture("20",s);action("paper-more-settings");await("paper-settings");capture("21",s)
             action("paper-settings-appearance");await("paper-appearance");capture("21a",s)
+            // Verify the actual full miniature cards (not merely the
+            // separate segment controls) choose the same real theme state.
+            action("paper-appearance-dark");awaitModel(s){it.appearanceMode==GrapseeAppearanceMode.Dark}
+            node("paper-appearance-mode-1").assertIsSelected()
+            action("paper-appearance-light");awaitModel(s){it.appearanceMode==GrapseeAppearanceMode.Light}
+            node("paper-appearance-mode-0").assertIsSelected()
+            action("paper-appearance-mode-2");awaitModel(s){it.appearanceMode==GrapseeAppearanceMode.System}
+            assertEquals(before,snapshot())
             action("paper-appearance-mode-1");awaitModel(s){it.appearanceMode==GrapseeAppearanceMode.Dark}
             action("paper-appearance-mode-0");awaitModel(s){it.appearanceMode==GrapseeAppearanceMode.Light}
             action("paper-appearance-mode-2");awaitModel(s){it.appearanceMode==GrapseeAppearanceMode.System}
@@ -468,7 +476,7 @@ class PaperBatchDJourneyTest {
             awaitModel(s){it.appearanceStyle==GrapseeAppearanceStyle.Legacy}
             assertEquals(before,snapshot())
         }
-        proof("settings-functional","Actual More/Settings/Appearance counts and profile, real theme switching, text size/default view/cover/illustration toggles and profile edit persist across Activity reopen; original theme remains available without changing notebook data.")
+        proof("settings-functional","Actual More/Settings/Appearance counts and profile, real miniature-card and segment theme switching, text size/default view/cover/illustration toggles and profile edit persist across Activity reopen; original theme remains available without changing notebook data.")
     }
     private fun actualBaseFolder(m:NotesModel,id:String):Boolean=
         m.foldersOpen&&m.activeFolder==id&&m.expandedDestination==null&&
@@ -739,15 +747,7 @@ class PaperBatchDJourneyTest {
         screen.waitUntil(15000){permissionRoot()==null&&permissionGranted()==allow}
     }
     private fun alarmURI(r:PaperReminder)="grapsee-notes://local-reminder/"+r.id+"/"+r.generation
-    private fun activeAlarmBlocks(dump:String):List<String>{
-        val rows=dump.lines()
-        return rows.mapIndexedNotNull{i,line->
-            if(!line.trimStart().startsWith("tag=")||!line.contains(PaperReminderService.ALARM_ACTION))null
-            else rows.subList(maxOf(0,i-7),minOf(rows.size,i+10)).joinToString("\n").takeIf{
-                it.contains("Alarm{")&&it.contains("PendingIntent")&&(it.contains("RTC_WAKEUP")||Regex("type[=: ]+0\\b").containsMatchIn(it))
-            }
-        }
-    }
+    private fun activeAlarmBlocks(dump:String)=PaperNativeAlarmEvidence.active(dump)
     private fun waitOnDevice(timeoutMillis:Long, message:String, condition:()->Boolean){
         val deadline=SystemClock.uptimeMillis()+timeoutMillis
         do {
@@ -758,32 +758,24 @@ class PaperBatchDJourneyTest {
     }
     private fun assertPendingAlarm(r:PaperReminder,label:String){
         assertEquals(PaperReminderStatus.SCHEDULED,r.status)
-        var alarm="";var intents="";var blocks=listOf<String>();var matched=false
+        var alarm="";var intents="";var verified:PaperNativeAlarmEvidence.Verified?=null
         val exact=alarmURI(r)
         try{waitOnDevice(20000,"Actual pending Android reminder alarm not located"){runCatching{
-            alarm=shell("dumpsys alarm");intents=shell("dumpsys activity intents");blocks=activeAlarmBlocks(alarm)
-            // Exact real URI if available in alarm itself, or correlate the
-            // actual PendingIntentRecord identity from activity-manager dump.
-            val lines=intents.lines()
-            val token=lines.indices.firstOrNull{lines[it].contains(exact)}?.let{i->
-                Regex("PendingIntentRecord\\{([0-9a-fA-F]+)").find(
-                    lines.subList(maxOf(0,i-8),minOf(lines.size,i+2)).joinToString("\n"))?.groupValues?.get(1)
-            }
-            matched=blocks.size==1&&(blocks.single().contains(exact)||
-                (intents.contains(exact)&&token!=null&&blocks.single().contains(token)))
-            matched
+            alarm=shell("dumpsys alarm");intents=shell("dumpsys activity intents")
+            verified=PaperNativeAlarmEvidence.verify(alarm,intents,exact,r.triggerAtMillis)
+            verified!=null
         }.getOrDefault(false)}} catch(t:Throwable){
-            proof("alarm-"+label+"-failed","Actual reminder URI="+exact+"\nRAW ALARM:\n"+alarm+"\nRAW INTENTS:\n"+intents)
+            proof("alarm-"+label+"-failed","Actual reminder URI="+exact+"\nExpected trigger epoch millis="+r.triggerAtMillis+"\nRAW ALARM:\n"+alarm+"\nRAW INTENTS:\n"+intents)
             throw t
         }
-        proof("alarm-"+label,"exact real reminder URI="+exact+"\nmatched="+matched+
-            "\nPENDING ALARM:\n"+blocks.joinToString("\n")+
-            "\nMATCHED INTENT:\n"+intents.lines().filter{it.contains(exact)||it.contains(PaperReminderService.ALARM_ACTION)}.joinToString("\n"))
-        assertTrue("Actual pending Android AlarmManager record and private pending intent must match",matched)
+        val actual=requireNotNull(verified)
+        proof("alarm-"+label,"exact real reminder URI="+exact+"\nmatched=true\nActual exact pending trigger epoch millis="+actual.triggerEpochMillis+
+            "\nExact PendingIntentRecord="+actual.token+"\nPENDING ALARM:\n"+actual.alarmBlock+"\nMATCHED INTENT:\n"+actual.intentBlock)
+        assertEquals(r.triggerAtMillis,actual.triggerEpochMillis)
     }
     private fun assertNoPendingAlarm(label:String){
         var dump=""
-        try{waitOnDevice(15000,"Unexpected active native reminder alarm"){dump=shell("dumpsys alarm");activeAlarmBlocks(dump).isEmpty()}}catch(t:Throwable){
+        try{waitOnDevice(15000,"Unexpected active native reminder alarm"){dump=shell("dumpsys alarm");runCatching{activeAlarmBlocks(dump).isEmpty()}.getOrDefault(false)}}catch(t:Throwable){
             proof("alarm-absent-"+label+"-failed",dump)
             throw t
         }

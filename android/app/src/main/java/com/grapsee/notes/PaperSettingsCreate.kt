@@ -16,16 +16,25 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.graphicsLayer
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -68,6 +77,7 @@ import kotlinx.coroutines.withContext
 @Composable internal fun PaperSettingsPage(m:NotesModel,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit){
     val p=GrapseePaperPalette(notesDarkTheme());val context=LocalContext.current;var sheet by rememberSaveable{mutableStateOf<String?>(null)};val permission=LocalPaperReminderSettings.current
     val export=m.paperNotebookExport;val exportState=export.state
+    val regular=paperDMeasuredOptics()
     val exporting=exportState.phase==PaperNotebookExportPhase.WRITING
     fun closeSheet(){if(!exporting){if(sheet=="sync")export.cancelUnwritten();sheet=null}}
     BackHandler(enabled=exporting){}
@@ -76,21 +86,25 @@ import kotlinx.coroutines.withContext
         PaperPageHeader(p,"Settings",onBack)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp)){
             Row(Modifier.fillMaxWidth().heightIn(min=108.dp).clickable{sheet="profile"}.testTag("paper-settings-profile"),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)){
-                if(LocalPaperIllustrations.current)Image(painterResource(R.drawable.paper_k7),null,Modifier.size(78.dp,63.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
+                if(LocalPaperIllustrations.current)Image(painterResource(R.drawable.paper_k7),null,Modifier.padding(top=if(regular)6.dp else 0.dp).size(78.dp,63.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
                 else Box(Modifier.size(78.dp,63.dp).background(p.tint,RoundedCornerShape(13.dp)),contentAlignment=Alignment.Center){GrapseePaperIcon("UserRound",null,Modifier.size(26.dp),tint=p.action)}
-                Column(Modifier.weight(1f)){PaperText(m.paperDisplayName.ifBlank{"My notebook"},p,19f,true,maxLines=3);PaperText("Local profile",p,13f,color=p.secondary)};GrapseePaperIcon("ChevronRight",null,Modifier.size(16.dp),tint=p.secondary)
+                Column(Modifier.weight(1f).padding(top=if(regular)4.dp else 0.dp)){PaperText(m.paperDisplayName.ifBlank{"My notebook"},p,19f,true,maxLines=3);if(regular)Spacer(Modifier.height(4.dp));PaperText("Local profile",p,13f,color=p.secondary)};GrapseePaperIcon("ChevronRight",null,Modifier.size(16.dp),tint=p.secondary)
             }
-            Spacer(Modifier.height(28.dp));PaperText("Preferences",p,18f,true,Modifier.padding(bottom=8.dp))
-            PaperLibrarySettingsRow(p,"Appearance","Palette",m.appearanceMode.name,"paper-settings-appearance"){onNavigate(ExpandedDestination.Appearance)}
-            PaperLibrarySettingsRow(p,"Editor","PenLine","",tag="paper-settings-editor"){sheet="editor"}
-            PaperLibrarySettingsRow(p,"Notifications","Bell",if(m.paperReminders.allowed)"On"else"Off","paper-settings-notifications"){sheet="notifications"}
-            PaperLibrarySettingsRow(p,"Language","Languages",when(m.paperOcrLanguage){"eng"->"English OCR";"ben"->"Bengali OCR";else->"English + Bengali OCR"},"paper-settings-language"){sheet="language"}
-            Spacer(Modifier.height(28.dp));PaperText("Your notes",p,18f,true,Modifier.padding(bottom=8.dp))
-            PaperLibrarySettingsRow(p,"Privacy","LockKeyhole","On device",tag="paper-settings-privacy"){sheet="privacy"}
-            PaperLibrarySettingsRow(p,"Sync","Cloud","Offline only",tag="paper-settings-sync"){sheet="sync"}
-            PaperLibrarySettingsRow(p,"Storage","HardDrive",storage?.let{String.format(java.util.Locale.getDefault(),"%.1f MB",it/1048576.0)}?:"…",tag="paper-settings-storage"){sheet="storage"}
-            Spacer(Modifier.height(28.dp));PaperLibrarySettingsRow(p,"Help & about","CircleHelp","",tag="paper-settings-help"){sheet="help"}
-            Spacer(Modifier.height(16.dp))
+            if(regular){Spacer(Modifier.height(4.dp));PaperRule(p)}
+            Spacer(Modifier.height(if(regular)27.dp else 28.dp));PaperText("Preferences",p,18f,true,Modifier.padding(bottom=if(regular)11.dp else 8.dp))
+            PaperMeasuredSettingsRow(p,"Appearance","Palette",m.appearanceMode.name,"paper-settings-appearance",showDivider=!regular){onNavigate(ExpandedDestination.Appearance)}
+            PaperMeasuredSettingsRow(p,"Editor","PenLine","",tag="paper-settings-editor",showDivider=!regular){sheet="editor"}
+            PaperMeasuredSettingsRow(p,"Notifications","Bell",if(m.paperReminders.allowed)"On"else"Off","paper-settings-notifications",showDivider=!regular){sheet="notifications"}
+            PaperMeasuredSettingsRow(p,"Language","Languages",when(m.paperOcrLanguage){"eng"->"English OCR";"ben"->"Bengali OCR";else->"English + Bengali OCR"},"paper-settings-language",showDivider=!regular){sheet="language"}
+            if(regular){Spacer(Modifier.height(14.dp));PaperRule(p)}
+            Spacer(Modifier.height(if(regular)27.dp else 28.dp));PaperText("Your notes",p,18f,true,Modifier.padding(bottom=if(regular)12.dp else 8.dp))
+            PaperMeasuredSettingsRow(p,"Privacy","LockKeyhole","On device",tag="paper-settings-privacy",rowHeight=if(regular)56.dp else 52.dp,showDivider=!regular){sheet="privacy"}
+            PaperMeasuredSettingsRow(p,"Sync","Cloud","Offline only",tag="paper-settings-sync",rowHeight=if(regular)56.dp else 52.dp,showDivider=!regular){sheet="sync"}
+            PaperMeasuredSettingsRow(p,"Storage","HardDrive",storage?.let{String.format(java.util.Locale.getDefault(),"%.1f MB",it/1048576.0)}?:"…",tag="paper-settings-storage",rowHeight=if(regular)56.dp else 52.dp,showDivider=!regular){sheet="storage"}
+            if(regular){Spacer(Modifier.height(13.dp));PaperRule(p)}
+            Spacer(Modifier.height(if(regular)23.dp else 28.dp));PaperMeasuredSettingsRow(p,"Help & about","CircleHelp","",tag="paper-settings-help",showDivider=!regular){sheet="help"}
+            if(regular){Spacer(Modifier.height(16.dp));PaperText("Grapsee Notes",p,11.5f,true,Modifier.align(Alignment.CenterHorizontally),color=p.secondary);Spacer(Modifier.height(10.dp))}
+            else Spacer(Modifier.height(16.dp))
         }
     }
     if(sheet!=null){val kind=sheet!!;var name by rememberSaveable(kind){mutableStateOf(m.paperDisplayName)}
@@ -123,39 +137,123 @@ import kotlinx.coroutines.withContext
         }},confirmButton={TextButton(enabled=!exporting,onClick={if(kind=="profile")m.setPaperDisplayName(name);closeSheet()}){Text(if(kind=="profile")"Save"else"Done")}},dismissButton={if(kind=="profile")TextButton(onClick=::closeSheet){Text("Cancel")}})}
     }
 }
+internal data class PaperMiniatureNotes(val pinned:List<Note>,val recent:List<Note>)
+/** Exactly the real Home ranking and pinned exclusion, never example notes. */
+internal fun paperMiniatureNotes(notes:List<Note>):PaperMiniatureNotes=PaperMiniatureNotes(
+    notes.filter{it.pinned&&!it.archived}.sortedByDescending{it.updated}.take(2),
+    recentHomeNotes(notes.filterNot{it.pinned}).take(2))
+/** Scale the real shared cover component itself so its native corner radius
+ * and chosen cover/hidden-cover behavior remain the same visual proportion. */
+@Composable private fun PaperMiniatureArt(n:Note,dark:Boolean,p:GrapseePaperPalette,modifier:Modifier,book:Boolean){
+    BoxWithConstraints(modifier.clipToBounds(),contentAlignment=Alignment.Center){
+        val fullWidth=if(book)160f else 55f
+        val ratio=(maxWidth.value/fullWidth).coerceIn(.01f,1f)
+        PaperNoteArt(n,dark,p,Modifier.requiredSize((maxWidth.value/ratio).dp,(maxHeight.value/ratio).dp)
+            .graphicsLayer{scaleX=ratio;scaleY=ratio},book)
+    }
+}
+/** A genuine decorative miniature, not an image of the full reference UI.
+ * The actual theme card is the one accessible native control. Use the same
+ * current display name, artwork identities, date, unread status and note
+ * ranking as Home; illustrations/cover switches still apply to their assets. */
 @Composable private fun PaperModeMiniature(m:NotesModel,dark:Boolean,modifier:Modifier){
-    val p=GrapseePaperPalette(dark)
-    Column(modifier.clip(RoundedCornerShape(13.dp)).background(p.background).border(.7.dp,p.divider,RoundedCornerShape(13.dp)).padding(7.dp)){
-        Row(verticalAlignment=Alignment.CenterVertically){PaperHomeArt("feather",dark,Modifier.size(12.dp));PaperText("Grapsee Notes",p,8.5f,true,maxLines=1)}
-        Spacer(Modifier.height(7.dp));PaperText(if(m.paperDisplayName.isBlank())"My notebook"else"Hi, "+m.paperDisplayName,p,10f,true,maxLines=2)
-        if(LocalPaperIllustrations.current)PaperHomeArt("sleeping_kitten",dark,Modifier.align(Alignment.End).size(48.dp,30.dp))
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){listOf("FilePlus","ListChecks","ScanLine","Brush").forEach{icon->GrapseePaperIcon(icon,null,Modifier.size(15.dp),tint=p.action)}}
-        Spacer(Modifier.height(10.dp));PaperRule(p);Spacer(Modifier.height(6.dp));PaperText("Pinned",p,8.5f,true)
-        val notes=m.notes.filter{it.pinned&&!it.archived}.take(2)
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){notes.forEach{note->Column(Modifier.weight(1f)){PaperNoteArt(note,dark,p,Modifier.fillMaxWidth().height(53.dp),true);PaperText(note.displayTitle,p,7.5f,maxLines=2)}};repeat(2-notes.size){Box(Modifier.weight(1f).height(53.dp).clip(RoundedCornerShape(5.dp)).background(p.fill))}}
-        Spacer(Modifier.height(8.dp));PaperRule(p);PaperText("Recent notes",p,8.5f,true)
-        m.notes.filterNot{it.archived}.sortedByDescending{it.updated}.take(2).forEach{note->Row(Modifier.fillMaxWidth().heightIn(min=20.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){PaperNoteArt(note,dark,p,Modifier.size(18.dp,16.dp),false);PaperText(note.displayTitle,p,7.5f,maxLines=1)}}
-        Spacer(Modifier.weight(1f));PaperRule(p);Row(Modifier.fillMaxWidth().padding(top=6.dp),horizontalArrangement=Arrangement.SpaceBetween){listOf("FileText","Folder","Plus","Tag","LayoutGrid").forEach{icon->GrapseePaperIcon(icon,null,Modifier.size(13.dp),tint=p.action)}}
+    val p=GrapseePaperPalette(dark);val density=LocalDensity.current
+    val entries=remember(m.notes){paperMiniatureNotes(m.notes)};val today=LocalDate.now();val name=m.paperDisplayName.trim()
+    val greeting=if(name.isBlank())"Hello"else"Hello, $name"
+    // Decorative thumbnail text uses proportional units and leaves actual
+    // theme-choice labels/controls at normal accessible system font scale.
+    BoxWithConstraints(modifier.clearAndSetSemantics{}.clip(RoundedCornerShape(13.dp)).background(p.background).border(.7.dp,p.divider,RoundedCornerShape(13.dp)).padding(7.dp)){
+        val scale=(maxWidth.value/122f).coerceIn(.5f,1.2f)
+        fun d(value:Float):Dp=(value*scale).dp
+        fun f(value:Float):Float=value*scale
+        CompositionLocalProvider(LocalDensity provides Density(density.density,1f)){
+            Column(Modifier.fillMaxSize()){
+                // A real thumbnail needs no counterfeit operating-system time
+                // or connectivity glyphs. The actual app status bar is outside.
+                Spacer(Modifier.height(d(8f)))
+                Row(Modifier.fillMaxWidth().heightIn(min=d(14f)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(d(2f))){
+                    PaperHomeArt("feather",dark,Modifier.size(d(12f),d(11f)));PaperText("Grapsee Notes",p,f(6.2f),true,Modifier.weight(1f),maxLines=1)
+                    PaperHomeArt("search",dark,Modifier.size(d(9.5f)))
+                    if(m.paperReminders.unreadCount>0)PaperHomeArt("bell_with_unread",dark,Modifier.size(d(10f)))else GrapseePaperIcon("Bell",null,Modifier.size(d(8.5f)),tint=p.text)
+                }
+                Row(Modifier.fillMaxWidth().heightIn(min=d(33f)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(d(1f))){
+                    Column(Modifier.weight(1f)){
+                        PaperText(today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM",Locale.getDefault())),p,f(4.4f),color=p.secondary,maxLines=1)
+                        PaperText(greeting,p,f(10.4f),true,maxLines=2)
+                        PaperHomeArt("greeting_stroke",dark,Modifier.align(Alignment.End).size(d(32f),d(3.5f)))
+                    }
+                    if(LocalPaperIllustrations.current)PaperHomeArt("sleeping_kitten",dark,Modifier.size(d(45f),d(29f)))
+                }
+                Row(Modifier.fillMaxWidth().heightIn(min=d(26f)),verticalAlignment=Alignment.CenterVertically){
+                    listOf("New Note" to "new_note","Checklist" to "checklist","Scan" to "scan","Draw" to "draw").forEach{(label,id)->
+                        Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally){PaperHomeArt(id,dark,Modifier.size(d(23f),d(17f)));PaperText(label,p,f(4.1f),true,maxLines=1)}
+                    }
+                }
+                PaperRule(p)
+                // The same Home layout keeps shortcut/tab bands at the base.
+                // Clip only decorative miniature overflow (never live notes).
+                Column(Modifier.weight(1f).fillMaxWidth().clipToBounds()){
+                    Row(Modifier.fillMaxWidth().heightIn(min=d(17f)),verticalAlignment=Alignment.CenterVertically){
+                        PaperHomeArt("pin",dark,Modifier.size(d(9f),d(10f)));PaperText("Pinned",p,f(6.2f),true,Modifier.weight(1f));PaperText("View all",p,f(4.7f),true,color=p.action);GrapseePaperIcon("ChevronRight",null,Modifier.size(d(5.5f)),tint=p.action)
+                    }
+                    if(entries.pinned.isEmpty())PaperText("Pin a note to keep it here.",p,f(4.7f),color=p.secondary)
+                    else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(d(5f))){
+                        entries.pinned.forEach{note->Column(Modifier.weight(1f)){
+                            PaperMiniatureArt(note,dark,p,Modifier.fillMaxWidth().aspectRatio(360f/399f),true)
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){PaperText(note.displayTitle,p,f(4.9f),true,Modifier.weight(1f),maxLines=2);GrapseePaperIcon("Ellipsis",null,Modifier.size(d(6f)),tint=p.text)}
+                            PaperText(paperDate(note.updated,today),p,f(4.1f),color=p.secondary,maxLines=1)
+                        }};repeat(2-entries.pinned.size){Spacer(Modifier.weight(1f))}
+                    }
+                    PaperRule(p)
+                    Row(Modifier.fillMaxWidth().heightIn(min=d(15f)),verticalAlignment=Alignment.CenterVertically){PaperText("Recent Notes",p,f(6.2f),true,Modifier.weight(1f));PaperHomeArt("view_filter",dark,Modifier.size(d(8f),d(7f)))}
+                    if(entries.recent.isEmpty())PaperText("Create your first note",p,f(4.7f),color=p.secondary)
+                    entries.recent.forEachIndexed{i,n->Row(Modifier.fillMaxWidth().heightIn(min=d(21f)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(d(4f))){
+                        PaperMiniatureArt(n,dark,p,Modifier.size(d(19f),d(15f)),false);Column(Modifier.weight(1f)){PaperText(n.displayTitle,p,f(4.9f),true,maxLines=1);PaperText(paperDate(n.updated,today),p,f(4.1f),color=p.secondary,maxLines=1)};GrapseePaperIcon("Ellipsis",null,Modifier.size(d(6f)),tint=p.text)
+                    };if(i<entries.recent.lastIndex)PaperRule(p,Modifier.padding(start=d(23f)))}
+                }
+                PaperRule(p)
+                Row(Modifier.fillMaxWidth().heightIn(min=d(23f)),verticalAlignment=Alignment.CenterVertically){
+                    listOf("Folders" to "folders","Tags" to "tags","Collections" to "collections","Archive" to "archive").forEach{(label,id)->Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally){PaperHomeArt(id,dark,Modifier.size(d(12f),d(10f)));PaperText(label,p,f(4f),maxLines=1)}}
+                }
+                PaperRule(p)
+                Row(Modifier.fillMaxWidth().heightIn(min=d(19f)),verticalAlignment=Alignment.CenterVertically){
+                    listOf("Notes" to "notes_current","Folders" to "folder_tab","" to "create","Tags" to "tag_tab","More" to "more_tab").forEach{(label,id)->Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally){
+                        PaperHomeArt(id,dark,Modifier.size(d(if(id=="create")16f else 11f),d(if(id=="create")16f else 9f)))
+                        if(label.isNotBlank())PaperText(label,p,f(4f),bold=id=="notes_current",color=if(id=="notes_current")p.action else p.secondary,maxLines=1)
+                    }}
+                }
+            }
+        }
     }
 }
 @Composable internal fun PaperAppearancePage(m:NotesModel,onBack:()->Unit){
-    val p=GrapseePaperPalette(notesDarkTheme());var typographyMenu by rememberSaveable{mutableStateOf<String?>(null)}
+    val p=GrapseePaperPalette(notesDarkTheme());var typographyMenu by rememberSaveable{mutableStateOf<String?>(null)};val regular=paperDMeasuredOptics()
     PaperPortraitPage(p,"paper-appearance"){
         PaperPageHeader(p,"Appearance",onBack)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp)){
             Spacer(Modifier.height(27.dp));PaperText("Theme",p,18f,true)
-            Row(Modifier.fillMaxWidth().padding(top=15.dp,bottom=10.dp),horizontalArrangement=Arrangement.spacedBy(16.dp)){
-                Column(Modifier.weight(1f).clickable{m.setAppearanceMode(GrapseeAppearanceMode.Light)}.testTag("paper-appearance-light"),horizontalAlignment=Alignment.CenterHorizontally){PaperModeMiniature(m,false,Modifier.widthIn(max=136.dp).fillMaxWidth().aspectRatio(136f/302));Row(Modifier.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){RadioButton(m.appearanceMode==GrapseeAppearanceMode.Light,onClick=null,colors=RadioButtonDefaults.colors(selectedColor=p.action,unselectedColor=p.muted));PaperText("Light",p,13f)}}
-                Column(Modifier.weight(1f).clickable{m.setAppearanceMode(GrapseeAppearanceMode.Dark)}.testTag("paper-appearance-dark"),horizontalAlignment=Alignment.CenterHorizontally){PaperModeMiniature(m,true,Modifier.widthIn(max=136.dp).fillMaxWidth().aspectRatio(136f/302));Row(Modifier.heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){RadioButton(m.appearanceMode==GrapseeAppearanceMode.Dark,onClick=null,colors=RadioButtonDefaults.colors(selectedColor=p.action,unselectedColor=p.muted));PaperText("Dark",p,13f)}}
+            Row(Modifier.fillMaxWidth().padding(horizontal=if(regular)10.dp else 0.dp).padding(top=if(regular)19.dp else 15.dp,bottom=if(regular)13.dp else 10.dp),horizontalArrangement=Arrangement.spacedBy(16.dp)){
+                listOf(GrapseeAppearanceMode.Light,GrapseeAppearanceMode.Dark).forEach{mode->
+                    val label=mode.name;val chosen=m.appearanceMode==mode
+                    Column(Modifier.weight(1f).testTag("paper-appearance-${label.lowercase()}").semantics{selected=chosen;contentDescription="$label appearance preview"}.clickable(role=Role.RadioButton){m.setAppearanceMode(mode)},horizontalAlignment=Alignment.CenterHorizontally){
+                        PaperModeMiniature(m,mode==GrapseeAppearanceMode.Dark,Modifier.widthIn(max=136.dp).fillMaxWidth().aspectRatio(136f/302))
+                        Row(Modifier.heightIn(min=48.dp).padding(top=if(regular)5.dp else 0.dp),verticalAlignment=Alignment.CenterVertically){
+                            if(!regular)RadioButton(chosen,onClick=null,colors=RadioButtonDefaults.colors(selectedColor=p.action,unselectedColor=p.muted))
+                            PaperText(label,p,13f,bold=regular,color=if(regular&&chosen)p.action else p.text)
+                        }
+                    }
+                }
             }
             val modes=listOf(GrapseeAppearanceMode.Light,GrapseeAppearanceMode.Dark,GrapseeAppearanceMode.System)
             PaperSegment(p,listOf("Light","Dark","System"),modes.indexOf(m.appearanceMode),"paper-appearance-mode"){m.setAppearanceMode(modes[it])}
-            Spacer(Modifier.height(25.dp));PaperText("Typography & layout",p,18f,true,Modifier.padding(bottom=6.dp))
-            PaperLibrarySettingsRow(p,"Text size","Type",listOf("Small","Default","Large")[m.paperTextSize],"paper-appearance-size"){typographyMenu="size"}
-            PaperLibrarySettingsRow(p,"Default view","LayoutGrid",if(m.paperDefaultGrid)"Grid"else"List","paper-appearance-view"){typographyMenu="view"}
-            Row(Modifier.fillMaxWidth().heightIn(min=54.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(13.dp)){GrapseePaperIcon("BookImage",null,Modifier.size(20.dp),tint=p.text);PaperText("Show note covers",p,14.8f,modifier=Modifier.weight(1f));PaperFolderPinSwitch(p,m.paperShowCovers,true,tag="paper-appearance-show-covers",onToggle=m::setPaperCovers)};PaperRule(p)
-            Row(Modifier.fillMaxWidth().heightIn(min=54.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(13.dp)){GrapseePaperIcon("Sparkles",null,Modifier.size(20.dp),tint=p.text);PaperText("Show illustrations",p,14.8f,modifier=Modifier.weight(1f));PaperFolderPinSwitch(p,m.paperShowIllustrations,true,tag="paper-appearance-show-illustrations",onToggle=m::setPaperIllustrations)};PaperRule(p)
-            Spacer(Modifier.height(20.dp));PaperText("Design style",p,18f,true);PaperSegment(p,listOf("Grapsee Paper","Original"),if(m.appearanceStyle==GrapseeAppearanceStyle.Paper)0 else 1,"paper-appearance-style"){m.setAppearanceStyle(if(it==0)GrapseeAppearanceStyle.Paper else GrapseeAppearanceStyle.Legacy)}
+            Spacer(Modifier.height(25.dp));if(regular){PaperRule(p);Spacer(Modifier.height(12.dp))}else PaperText("Typography & layout",p,18f,true,Modifier.padding(bottom=6.dp))
+            PaperMeasuredSettingsRow(p,"Text size","Type",listOf("Small","Default","Large")[m.paperTextSize],"paper-appearance-size",showDivider=!regular){typographyMenu="size"}
+            PaperMeasuredSettingsRow(p,"Default view","LayoutGrid",if(m.paperDefaultGrid)"Grid"else"List","paper-appearance-view",showDivider=!regular){typographyMenu="view"}
+            Row(Modifier.fillMaxWidth().heightIn(min=if(regular)52.dp else 54.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(13.dp)){GrapseePaperIcon("BookImage",null,Modifier.size(20.dp),tint=p.text);PaperText("Show note covers",p,14.8f,modifier=Modifier.weight(1f));PaperFolderPinSwitch(p,m.paperShowCovers,true,tag="paper-appearance-show-covers",onToggle=m::setPaperCovers)};if(!regular)PaperRule(p)
+            Row(Modifier.fillMaxWidth().heightIn(min=if(regular)52.dp else 54.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(13.dp)){GrapseePaperIcon("Sparkles",null,Modifier.size(20.dp),tint=p.text);PaperText("Show illustrations",p,14.8f,modifier=Modifier.weight(1f));PaperFolderPinSwitch(p,m.paperShowIllustrations,true,tag="paper-appearance-show-illustrations",onToggle=m::setPaperIllustrations)};if(!regular)PaperRule(p)
+            // The original appearance remains a real reachable preference
+            // below the initial reference viewport.
+            Spacer(Modifier.height(if(regular)32.dp else 20.dp));PaperText("Design style",p,18f,true);PaperSegment(p,listOf("Grapsee Paper","Original"),if(m.appearanceStyle==GrapseeAppearanceStyle.Paper)0 else 1,"paper-appearance-style"){m.setAppearanceStyle(if(it==0)GrapseeAppearanceStyle.Paper else GrapseeAppearanceStyle.Legacy)}
             PaperText("The original Grapsee theme is retained. Changing appearance never changes note contents, saved covers or custom note colours.",p,12.5f,color=p.secondary,maxLines=5);Spacer(Modifier.height(16.dp))
         }
     }
