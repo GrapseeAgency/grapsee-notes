@@ -85,8 +85,33 @@ jobs:
           if [ ! -s "$IMAGE_DIR/source.properties" ]; then timeout 600 sdkmanager --install "$IMAGE" </dev/null; fi
           test -s "$IMAGE_DIR/source.properties"
           cp "$IMAGE_DIR/source.properties" "$EVIDENCE/image-source.properties"
-          emulator -version | tee "$EVIDENCE/emulator-version.txt"
-          emulator -accel-check
+          # Confirmed in hosted runs 52457492430 and 52457228693: the official
+          # emulator QEMU needs Ubuntu libpulse.so.0 even with -no-audio.
+          # As in native.yml, repair exactly this dependency once on the
+          # disposable runner; never skip or substitute native capture.
+          if ! timeout 20 emulator -version >"$EVIDENCE/emulator-version-before.txt" 2>&1; then
+            cat "$EVIDENCE/emulator-version-before.txt" >&2
+            grep -F 'libpulse.so.0: cannot open shared object file' "$EVIDENCE/emulator-version-before.txt" >/dev/null
+            QEMU="$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+            test -x "$QEMU"
+            command -v ldd >/dev/null
+            ldd "$QEMU" >"$EVIDENCE/qemu-libraries-before.txt" 2>&1 || true
+            grep -E 'libpulse[.]so[.]0[[:space:]]+=>[[:space:]]+not found' "$EVIDENCE/qemu-libraries-before.txt" >/dev/null
+            command -v apt-get >/dev/null
+            timeout 75 sudo -n apt-get update >"$EVIDENCE/libpulse-package-index.txt" 2>&1
+            timeout 90 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libpulse0 >"$EVIDENCE/libpulse-install.txt" 2>&1
+            ldd "$QEMU" >"$EVIDENCE/qemu-libraries-after.txt" 2>&1
+            if grep -E 'libpulse[.]so[.]0[[:space:]]+=>[[:space:]]+not found' "$EVIDENCE/qemu-libraries-after.txt" >/dev/null; then
+              echo 'Official libpulse0 dependency remains unresolved' >&2; exit 1
+            fi
+            grep -E 'libpulse[.]so[.]0[[:space:]]+=>[[:space:]]+/' "$EVIDENCE/qemu-libraries-after.txt" >/dev/null
+            dpkg-query -W -f='libpulse0=${Version}\n' libpulse0 >"$EVIDENCE/libpulse-version.txt"
+            timeout 20 emulator -version >"$EVIDENCE/emulator-version.txt" 2>&1
+          else
+            cp "$EVIDENCE/emulator-version-before.txt" "$EVIDENCE/emulator-version.txt"
+          fi
+          cat "$EVIDENCE/emulator-version.txt"
+          timeout 20 emulator -accel-check | tee "$EVIDENCE/emulator-acceleration.txt"
           mkdir -p "$ANDROID_AVD_HOME"
           printf 'no\n' | avdmanager create avd --name paper-phase1 --package "$IMAGE" --device pixel_7
           emulator -avd paper-phase1 -port 5556 -wipe-data -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on > "$EVIDENCE/emulator.log" 2>&1 &
