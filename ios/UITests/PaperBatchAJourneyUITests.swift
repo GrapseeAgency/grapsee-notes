@@ -118,7 +118,7 @@ final class PaperBatchAJourneyUITests:XCTestCase {
                 if el("paper-search-type-"+k).label != k.capitalized+", "+String(v){return "Actual type count not ready: "+k}
             }
             guard let scroll=primaryScroll("paper-search-type-images") else{return "Actual discovery scroll missing"}
-            return controls(["product roadmap","weekend","garden sketches"].map{"paper-recent-search-"+$0}
+            return controls(["notes-tab"]) ?? controls(["product roadmap","weekend","garden sketches"].map{"paper-recent-search-"+$0}
                 + expected.keys.map{"paper-search-type-"+$0}
                 + ["paper-search-tag-launch","paper-search-tag-design","paper-search-tag-personal"],viewport:scroll)
         case "04a":
@@ -127,7 +127,7 @@ final class PaperBatchAJourneyUITests:XCTestCase {
                   el("paper-search-note-count").label=="4 notes",app.staticTexts["1 tag"].firstMatch.exists else{return "Wrong query/results identity"}
             let ids=launch.map{"expanded-note-"+uuid($0)}
             guard let scroll=primaryScroll(ids[0]) else{return "Actual result scroll missing"}
-            return controls(ids+["search-tag-launch"],viewport:scroll)
+            return controls(["notes-tab"]) ?? controls(ids+["search-tag-launch"],viewport:scroll)
         default:return "Unknown Batch A route"
         }
     }

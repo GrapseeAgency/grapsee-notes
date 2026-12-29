@@ -259,7 +259,7 @@ class PaperBatchDJourneyTest {
             "19"->{
                 val r=requireNotNull(expectedReminder)
                 assertFalse(r.hasUnread);assertNull(r.lastDeliveredAtMillis);assertEquals(PaperReminderStatus.SCHEDULED,r.status)
-                fullyText("0 unread");fullyText("Notifications");fullyText("Launch checklist")
+                fullyText("0 unread");fullyText("Notifications");fullyText("Launch checklist");node("tab-notes").assertIsSelected();target("tab-notes")
                 target("paper-reminder-inbox-options");target("paper-reminder-open-"+r.id);target("paper-reminder-change-"+r.id);target("paper-reminder-cancel-"+r.id)
                 textWithin("paper-reminder-"+r.id,"Scheduled on this device",true)
             }
@@ -285,7 +285,7 @@ class PaperBatchDJourneyTest {
                 assertEquals(PaperReminderRepeat.ONCE,r.repeatMode);assertEquals(0,r.alertMinutes)
             }
             "24"->{
-                fullyText("All notes");fullyText("24 notes · 6 folders");node("tab-notes").assertIsSelected()
+                fullyText("All notes");fullyText("24 notes · 6 folders");node("tab-notes").assertIsSelected();target("tab-notes")
                 listOf("paper-all-sort","paper-all-grid","paper-all-list").forEach{target(it)};node("paper-all-list").assertIsSelected()
                 PaperBatchDFixture.recentIds.forEachIndexed{i,n->target("folder-note-"+uuid(n));fullyText(PaperBatchDFixture.recentTitles[i])}
             }

@@ -13,8 +13,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+
+/** The regular 317dp reference body can fit its true 48dp segment,
+ * four 52dp bands, 48dp Apply and original 11dp top inset. Short/large
+ * layouts remain scrollable with their normal spacing. */
+internal fun paperEffectInspectorFits(regular:Boolean,bodyHeight:Float,fontScale:Float,adjusting:Boolean):Boolean=
+    regular&&adjusting&&fontScale<=1.05f&&bodyHeight in 315f..<333f
 
 private val advancedEffectGroups=listOf("enhance","colour-grade","artistic","lighting","atmosphere","vintage","creative","ai-assist","nature","frame")
 private fun effectGroupGlyph(id:String)=when(id){"enhance"->StudioGlyph.Leaf;"colour-grade"->StudioGlyph.Colour;"artistic"->StudioGlyph.Brush;"lighting"->StudioGlyph.Effects
@@ -80,7 +87,9 @@ private fun effectPreviewDocument(doc:DrawingDocument,id:String):DrawingDocument
         }
         if(paperNative&&LocalGrapseePaper.current){
             val pp=GrapseePaperPalette(dark);val regular=paperGeometryRegular(m);val a=paperDraft.adjustments
+            val fitReference=paperEffectInspectorFits(regular,m.height.value,LocalDensity.current.fontScale,tab=="adjust")
             fun apply(){if(applyPendingEffects())s.report("Changes applied to the actual selected layer.")else s.report(engine.lastError?:"The selected layer or pending changes are unavailable.")}
+            CompositionLocalProvider(LocalPaperInspectorBottomInset provides if(fitReference)0.dp else null){
             PaperAdvancedStaticSplit(pp,regular,"pan",{id->when(id){
                 "workspaces"->guarded(onFullControls)
                 "pan"->s.onClose()
@@ -91,7 +100,7 @@ private fun effectPreviewDocument(doc:DrawingDocument,id:String):DrawingDocument
                 PaperEffectComparison(pp,regular,doc,paperDraft,s.zoom)
             },inspector={
                 PaperAdvancedSegment(pp,listOf("adjust" to "Adjust","effects" to "Effects"),if(tab=="effects"||tab=="filters")"effects"else"adjust","advanced-effect-tab"){tab=it}
-                Spacer(Modifier.height(7.dp))
+                if(!fitReference)Spacer(Modifier.height(7.dp))
                 if(tab=="adjust"){
                     PaperAdvancedRange(pp,"Exposure",a.exposure,-3.0..3.0,"advanced-effect-exposure",display={"%+.1f".format(java.util.Locale.ROOT,it)}){paperDraft=paperDraft.copy(adjustments=a.copy(exposure=it))}
                     PaperAdvancedRange(pp,"Contrast",a.contrast,-1.0..1.0,"advanced-effect-contrast",display={"%+d".format((it*100).roundToInt())}){paperDraft=paperDraft.copy(adjustments=a.copy(contrast=it))}
@@ -107,6 +116,7 @@ private fun effectPreviewDocument(doc:DrawingDocument,id:String):DrawingDocument
                 }
                 PaperAdvancedPrimary(pp,"Apply changes","paper-effect-apply",!layer.locked&&paperDraft.isValid(),::apply)
             })
+            }
             return@AdvancedCanvasFrame
         }
         val rail=listOf(AdvTab("selection","Select",StudioGlyph.Select),AdvTab("brush","Brush",StudioGlyph.Brush),AdvTab("eraser","Eraser",StudioGlyph.Eraser),

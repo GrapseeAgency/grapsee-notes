@@ -143,10 +143,10 @@ final class PaperBatchDJourneyUITests:XCTestCase {
                   app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@","The launch date is 15 January.")).firstMatch.exists else{return "Actual selected saved material version"}
             return controlState(["paper-version-current","paper-version-compare","paper-version-restore"]+Array(500...503).map{"paper-version-"+uuid($0)})
         case "19":
-            guard el("paper-notifications-page").exists,fullText("0 unread"),fullText("Updates"),let r=reminderID,
+            guard el("paper-notifications-page").exists,fullText("0 unread"),fullText("Updates"),el("notes-tab").isSelected,let r=reminderID,
                   el("paper-notification-"+r).exists,el("paper-notification-status-"+r).label.lowercased().contains("scheduled"),
                   el("paper-notification-"+r).descendants(matching:.staticText).matching(NSPredicate(format:"label == %@","Launch checklist")).firstMatch.exists else{return "Actual scheduled future local reminder, no fabricated unread"}
-            return controlState(["paper-notifications-close","paper-notification-open-"+r,"paper-notification-change-"+r,"paper-notification-cancel-"+r])
+            return controlState(["notes-tab","paper-notifications-close","paper-notification-open-"+r,"paper-notification-change-"+r,"paper-notification-cancel-"+r])
         case "20":
             guard el("expanded-more").exists,fullText("Arafat"),fullText("24 notes · 6 folders"),el("more-tab").isSelected else{return "Actual More profile/count route"}
             return controlState(["paper-more-all-notes","more-favorites","paper-more-collections","more-templates","more-attachments","more-archive","paper-more-bin","paper-more-settings"])
@@ -165,7 +165,7 @@ final class PaperBatchDJourneyUITests:XCTestCase {
             return controlState(["paper-reminder-back","paper-reminder-confirm","paper-reminder-prev-month","paper-reminder-next-month",day,"paper-reminder-time","paper-reminder-repeat","paper-reminder-alert","paper-reminder-remove-stage"])
         case "24":
             guard el("paper-all-notes").exists,fullText("All notes"),fullText("24 notes · 6 folders"),el("notes-tab").isSelected else{return "Actual All Notes route/count"}
-            return rowState("expanded-note-",recentIDs,recentTitles) ?? controlState(["paper-organize-sort","paper-organize-grid","paper-organize-list"])
+            return rowState("expanded-note-",recentIDs,recentTitles) ?? controlState(["notes-tab","paper-organize-sort","paper-organize-grid","paper-organize-list"])
         case "24a":
             guard el("paper-create-page").exists,fullText("Create"),fullText("Start a page") else{return "Actual Create route"}
             return controlState(["paper-create-close","paper-create-note","paper-create-checklist","paper-create-scan","paper-create-draw","paper-create-template","paper-create-folder","paper-create-tag"])

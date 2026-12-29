@@ -208,7 +208,7 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
     val base=if(tag==null)modifier else modifier.testTag(tag)
     // Paper's actual advanced route entries use the same 48dp target in
     // secondary panels as in the complete native tools library.
-    val hit=if(LocalGrapseePaper.current&&tag?.startsWith("drawing-open-advanced-")==true)48.dp else if(small)34.dp else 42.dp
+    val hit=if(LocalGrapseePaper.current&&(tag?.startsWith("drawing-open-advanced-")==true||tag=="drawing-title-apply"))48.dp else if(small)34.dp else 42.dp
     Row(base.heightIn(min=hit).studioSurface(p,RoundedCornerShape(50),chosen)
         .semantics{selected=chosen}.clickable(enabled=enabled,role=Role.Button,onClick=onClick)
         .padding(horizontal=if(small)9.dp else 12.dp,vertical=5.dp),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){

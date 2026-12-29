@@ -153,7 +153,22 @@ class PaperDrawingNativeJourneyTest {
                 progress("advanced-transform-rotation",173.0/360);tap("paper-transform-snap-centre")
                 assertEquals(prepared,document(s));assertTrue(engineCheck(s){it.selection==setOf(source.id)&&!it.canUndo&&!it.canRedo})
             }
-            "11.13"->{at("advanced-live-canvas",doc,.43,.35);choice("advanced-text-family","caveat");choice("paper-text-style","bold");progress("advanced-text-font-size",brushFraction(51.0))}
+            "11.13"->{
+                val source=doc.activeLayer.objects.single{it.kind=="text"}
+                await("advanced-live-canvas");screen.waitUntil(20000){engineCheck(s){it.toolId=="transform.move"}}
+                val prepared=document(s);assertEquals(doc.frames,prepared.frames);assertTrue(engineCheck(s){!it.canUndo&&!it.canRedo})
+                at("advanced-live-canvas",prepared,.43,.35)
+                screen.waitUntil(20000){engineCheck(s){it.selection==setOf(source.id)}&&runCatching{node("advanced-text-font-size").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)=="51 px"}.getOrDefault(false)}
+                choice("advanced-text-family","caveat");choice("paper-text-style","bold")
+                // The actual selected initial fixture is already 51 px. Prove
+                // a real different size and return to reference without a no-op
+                // SetProgress action or silently weakening its result check.
+                progress("advanced-text-font-size",brushFraction(43.0))
+                screen.waitUntil(10000){node("advanced-text-font-size").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)=="43 px"}
+                progress("advanced-text-font-size",brushFraction(51.0))
+                screen.waitUntil(10000){node("advanced-text-font-size").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)=="51 px"}
+                assertEquals(prepared,document(s));assertTrue(engineCheck(s){it.selection==setOf(source.id)&&!it.canUndo&&!it.canRedo})
+            }
             "11.14"->{tap("advanced-material-kind-stamps");tap("paper-sticker-k6");progress("advanced-material-stamp-size",brushFraction(148.0));progress("advanced-material-stamp-opacity",.97)}
             "11.15"->{progress("advanced-effect-exposure",.55);progress("advanced-effect-contrast",.57);progress("advanced-effect-saturation",.62);progress("advanced-effect-temperature",.53)}
             "11.19"->{choice("paper-export-format","mp4");choice("paper-export-fps","12");choice("paper-export-range","all")}
@@ -163,7 +178,9 @@ class PaperDrawingNativeJourneyTest {
         "11.01"->listOf("drawing-save","drawing-brush-size","drawing-tools","drawing-toolbar-brush","drawing-toolbar-colour")
         "11.02"->paperDrawingWorkspaces.map{"paper-drawing-workspace-${it.page.id}"}+
             listOf("drawing-library-canvas","drawing-library-settings","drawing-search","paper-drawing-edit-favourites")
-        "11.03"->listOf("advanced-brush-profile-advanced.paper-studio-pen","advanced-brush-profile-advanced.paper-fine-liner","advanced-brush-profile-advanced.paper-sumi-ink","advanced-brush-profile-advanced.broad-nib","advanced-brush-profile-advanced.paper-dry-ink","advanced-brush-profile-advanced.paper-felt-pen","advanced-brush-size","advanced-brush-opacity","advanced-brush-open-editor")
+        "11.03"->listOf("advanced-brush-profile-advanced.paper-studio-pen","advanced-brush-profile-advanced.paper-fine-liner","advanced-brush-profile-advanced.paper-sumi-ink","advanced-brush-profile-advanced.broad-nib","advanced-brush-profile-advanced.paper-dry-ink","advanced-brush-profile-advanced.paper-felt-pen","advanced-brush-size","advanced-brush-opacity","advanced-brush-open-editor")+
+            listOf("favourites","inking","pencils","watercolour","markers","textures").map{"paper-brush-group-$it"}+
+            listOf("advanced.paper-studio-pen","advanced.paper-fine-liner","advanced.paper-sumi-ink","advanced.broad-nib","advanced.paper-dry-ink","advanced.paper-felt-pen").map{"advanced-brush-favourite-$it"}
         "11.04"->listOf("advanced-brush-shape","advanced-brush-spacing","advanced-brush-smoothing","advanced-brush-taper","advanced-brush-pressure-enabled","paper-brush-test-canvas")
         "11.05"->listOf("paper-selection-tool","paper-selection-mode","advanced-selection-feather","paper-selection-antialias","advanced-selection-add-mask")
         "11.07"->listOf("paper-colour-palette-choice","advanced-colour-eyedropper","advanced-colour-hex","advanced-colour-r","advanced-colour-g","advanced-colour-b")+
@@ -196,8 +213,11 @@ class PaperDrawingNativeJourneyTest {
             assertTrue(engineCheck(s){it.advancedBrushState.selectedId=="advanced.paper-studio-pen"})
             listOf("advanced.paper-studio-pen","advanced.paper-fine-liner","advanced.paper-sumi-ink","advanced.broad-nib","advanced.paper-dry-ink","advanced.paper-felt-pen").forEach{node("advanced-brush-card-preview-$it-rendered").assertIsDisplayed()}
             node("advanced-brush-main-preview-rendered").assertIsDisplayed()
+            node("paper-brush-group-inking").assertIsSelected()
+            node("advanced-brush-favourite-advanced.paper-studio-pen").assertIsSelected()
         }
         if(id=="11.04")(0..2).forEach{node("paper-brush-test-sample-$it-rendered").assertIsDisplayed()}
+        if(id=="11.13")assertEquals("51 px",node("advanced-text-font-size").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription))
         if(id=="11.15")screen.onNodeWithContentDescription("Compare actual original and edited artwork",useUnmergedTree=true).assertIsDisplayed()
         if(id=="11.02"){
             assertEquals(4,expected.favorites.size)
@@ -611,7 +631,19 @@ class PaperDrawingNativeJourneyTest {
             "11.16"->{tap("advanced-diagram-add-node");await("advanced-diagram-node-title");node("advanced-diagram-node-title").performTextReplacement("Native branch proof")
                 var ime=false;s.onActivity{ime=it.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime())==true}
                 if(ime){shell("input keyevent 4");screen.waitUntil(20000){var visible=false;s.onActivity{visible=it.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime())==true};!visible}}
-                tap("advanced-diagram-node-apply");screen.waitUntil(20000){document(s).activeLayer.advancedDiagramGraph?.nodes?.any{it.title=="Native branch proof"}==true}}
+                tap("advanced-diagram-node-apply");screen.waitUntil(20000){document(s).activeLayer.advancedDiagramGraph?.nodes?.any{it.title=="Native branch proof"}==true}
+                val after=document(s);val previous=requireNotNull(before.activeLayer.advancedDiagramGraph);val changed=requireNotNull(after.activeLayer.advancedDiagramGraph)
+                assertEquals(previous.nodes,changed.nodes.dropLast(1));assertEquals(previous.edges,changed.edges.dropLast(1))
+                assertEquals(previous.rootId,changed.rootId);assertEquals(previous.kind,changed.kind)
+                val branch=changed.nodes.last();val edge=changed.edges.last()
+                assertEquals("Native branch proof",branch.title);assertEquals(previous.rootId,edge.fromId);assertEquals(branch.id,edge.toId)
+                val r=branch.rect;val gx=16.0/before.width;val gy=16.0/before.height
+                assertTrue(r.x>=.05-1e-6&&r.y>=.05-1e-6&&r.x+r.width<=.95+1e-6&&r.y+r.height<=.95+1e-6)
+                previous.nodes.forEach{old->val q=old.rect;assertTrue(r.x+r.width+gx<=q.x+1e-6||r.x>=q.x+q.width+gx-1e-6||r.y+r.height+gy<=q.y+1e-6||r.y>=q.y+q.height+gy-1e-6)}
+                tap("advanced-drawing-undo");screen.waitUntil(20000){document(s)==before}
+                assertTrue(engineCheck(s){!it.canUndo&&it.canRedo})
+                tap("advanced-drawing-redo");screen.waitUntil(20000){document(s)==after}
+            }
             "11.17"->{
                 tap("advanced-stylus-tilt-enabled");assertEquals(false,document(s).advancedInputSettings?.tiltEnabled)
                 choice("paper-stylus-drawing-hand","left");assertEquals("left",document(s).advancedInputSettings?.drawingHand)

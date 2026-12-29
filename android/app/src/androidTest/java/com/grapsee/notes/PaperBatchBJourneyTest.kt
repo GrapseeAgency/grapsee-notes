@@ -181,7 +181,7 @@ class PaperBatchBJourneyTest {
                 listOf("open-tasks" to "4 notes","with-files" to "9 notes","this-week" to "12 notes").forEach{(id,count)->target("paper-collection-$id");textWithin("paper-collection-$id",count)}
             }
             "07"->{
-                node("expanded-favorites").assertExists();node("tab-notes").assertIsSelected()
+                node("expanded-favorites").assertExists();node("tab-notes").assertIsSelected();target("tab-notes")
                 val notes=Notebook(file).snapshot().notes
                 listOf(2,3).forEach{number->
                     val n=notes.single{it.id==uuid(number)};target("favorite-pinned-"+n.id);target("paper-note-options-"+n.id);fullyText(n.displayTitle)

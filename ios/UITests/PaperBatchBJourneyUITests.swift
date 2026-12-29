@@ -158,7 +158,7 @@ final class PaperBatchBJourneyUITests:XCTestCase {
             guard el("expanded-favorites").exists,el("notes-tab").isSelected else{return "Wrong actual favorites root"}
             let ids=[2,3,4,5,10,8].map{"expanded-note-"+uuid($0)}
             guard let scroll=primaryScroll(ids[0]) else{return "Actual favorites scroll missing"}
-            return controls(ids+[4,5,10,8].map{"paper-note-star-"+uuid($0)},viewport:scroll)
+            return controls(["notes-tab"]) ?? controls(ids+[4,5,10,8].map{"paper-note-star-"+uuid($0)},viewport:scroll)
         case "08":
             let file=el("detail-attachment-"+uuid(2002).lowercased())
             guard el("expanded-detail").exists,el("detail-title-resting").label=="Product Roadmap",fullText("January release"),fullText("Before we ship"),

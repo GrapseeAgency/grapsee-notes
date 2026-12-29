@@ -11,6 +11,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
@@ -105,18 +108,45 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
     }},confirmButton={TextButton(onClick=onClose){Text("Cancel")}})}
 }
 @Composable internal fun PaperFullPageDialog(p:GrapseePaperPalette,onClose:()->Unit,content:@Composable ()->Unit){
+    PaperFullPageDialog(p,onClose,false,content)
+}
+@Composable private fun PaperFullPageDialog(p:GrapseePaperPalette,onClose:()->Unit,flatSystemChrome:Boolean,content:@Composable ()->Unit){
     Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
         val window=(LocalView.current.parent as? DialogWindowProvider)?.window
-        DisposableEffect(window,p.dark,p.background){
-            window?.let{w->w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(p.background.toArgb()));WindowCompat.setDecorFitsSystemWindows(w,false);WindowCompat.getInsetsController(w,w.decorView).apply{isAppearanceLightStatusBars=!p.dark;isAppearanceLightNavigationBars=!p.dark};if(android.os.Build.VERSION.SDK_INT>=29)w.isNavigationBarContrastEnforced=false}
+        DisposableEffect(window,p.dark,p.background,flatSystemChrome){
+            window?.let{w->
+                w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(p.background.toArgb()))
+                WindowCompat.setDecorFitsSystemWindows(w,false)
+                if(flatSystemChrome){
+                    // This is a genuinely full-page cover picker, not a dimmed
+                    // modal sheet. Keep native status/navigation bars and their
+                    // contrast, without a dark overlay from the Activity behind it.
+                    w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    w.setDimAmount(0f)
+                    @Suppress("DEPRECATION")
+                    w.statusBarColor=p.background.toArgb()
+                    @Suppress("DEPRECATION")
+                    w.navigationBarColor=p.background.toArgb()
+                    if(android.os.Build.VERSION.SDK_INT>=29)w.isStatusBarContrastEnforced=false
+                }
+                WindowCompat.getInsetsController(w,w.decorView).apply{isAppearanceLightStatusBars=!p.dark;isAppearanceLightNavigationBars=!p.dark}
+                if(android.os.Build.VERSION.SDK_INT>=29)w.isNavigationBarContrastEnforced=false
+            }
             onDispose{}
         }
         PaperPopupTheme(p){Box(Modifier.fillMaxSize().background(p.background)){content()}}
     }
 }
-@Composable private fun PaperCoverAction(p:GrapseePaperPalette,icon:String,label:String,tag:String,enabled:Boolean,onClick:()->Unit){
-    Row(Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag(tag).clickable(enabled=enabled,role=Role.Button,onClick=onClick).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
-        GrapseePaperIcon(icon,null,Modifier.size(18.dp),tint=if(enabled)p.action else p.muted);PaperText(label,p,13.5f,true,color=if(enabled)p.action else p.muted,maxLines=2)
+@Composable private fun PaperCoverAction(p:GrapseePaperPalette,icon:String,label:String,tag:String,enabled:Boolean,
+    modifier:Modifier=Modifier,measured:Boolean=false,onClick:()->Unit){
+    val tint=if(!enabled)p.muted else if(measured&&icon=="CircleSlash")p.secondary else p.action
+    Box(modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag(tag)
+        .clickable(enabled=enabled,role=Role.Button,onClick=onClick),contentAlignment=Alignment.Center){
+        Row(Modifier.offset(x=if(measured){if(icon=="CircleSlash")(-13).dp else (-6).dp}else 0.dp).padding(horizontal=8.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(measured)9.5.dp else 5.dp)){
+            GrapseePaperIcon(icon,null,Modifier.size(if(measured){if(icon=="CircleSlash")17.dp else 19.dp}else 18.dp),tint=tint)
+            PaperText(label,p,13.5f,true,color=tint,maxLines=2)
+        }
     }
 }
 @Composable private fun PaperCoverSample(p:GrapseePaperPalette,paper:Int?,legacy:Int?,custom:CustomNoteCover?,modifier:Modifier,tag:String?=null,bookPreview:Boolean=true,hidden:Boolean=false){
@@ -146,25 +176,82 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
     // note IDs. The persisted IDs remain unchanged, only browse order varies.
     val ids=when(category){"Nature"->listOf(5,3,0,7,2,1);"Floral"->listOf(6,2);"Food"->listOf(8,9);"Animals"->listOf(3,4);else->listOf(5,6,3,0,8,7,9,2,4,1,10,11,12)}
     val classics=if(category=="All")catalog.covers else catalog.covers.filter{(it.title+" "+it.meaning).contains(category.removeSuffix("s"),true)}
-    PaperFullPageDialog(p,onCancel){PaperPortraitPage(p,"note-cover-chooser"){
+    val measured=paperMeasuredShelfOptics()
+    val actionsEnabled=!m.busy&&!m.customCoverImportBusy
+    PaperFullPageDialog(p,onCancel,flatSystemChrome=true){PaperPortraitPage(p,"note-cover-chooser"){
         PaperPageHeader(p,"Choose cover",onCancel){PaperTextAction(p,"Apply","editor-art-apply",enabled){failed=!onApply(paper,legacy,custom,mode==3)}}
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp),horizontalAlignment=Alignment.CenterHorizontally){
-            item("preview"){Spacer(Modifier.height(17.dp));PaperCoverSample(p,paper,legacy,custom,Modifier.size(122.dp,136.dp),"paper-cover-preview",hidden=mode==3)
-                Spacer(Modifier.height(19.dp));PaperText(d.title.ifBlank{"Untitled note"},p,17f,true,maxLines=3);Spacer(Modifier.height(14.dp))
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.Center){PaperCoverAction(p,"Images","My photos","editor-custom-cover-pick",!m.busy&&!m.customCoverImportBusy,onPick);PaperCoverAction(p,"CircleSlash","Remove","editor-art-none",!m.busy&&!m.customCoverImportBusy){paper=null;legacy=null;mode=3;failed=false}};if(mode==3)PaperTextAction(p,"Use automatic cover","editor-art-auto",enabled){paper=null;legacy=null;mode=0;failed=false}
-                m.customCoverImportError?.let{PaperText(it,p,13f,color=p.destructive,maxLines=4)};if(failed)PaperText("Could not apply this cover. Your choices are kept.",p,13f,color=p.destructive)
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp)){categories.forEach{label->Box(Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("paper-cover-category-$label").clickable{category=label},contentAlignment=Alignment.Center){Box(Modifier.clip(RoundedCornerShape(12.dp)).background(if(category==label)p.tint else p.fill).padding(horizontal=12.dp,vertical=8.dp)){PaperText(label,p,13f,color=if(category==label)p.action else p.secondary)}}}}
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=if(measured)20.dp else 22.dp),horizontalAlignment=Alignment.CenterHorizontally){
+            item("preview"){
+                Spacer(Modifier.height(17.dp))
+                val book=measured&&mode==0&&custom==null&&legacy==null&&paper in setOf(5,6)
+                Box(Modifier.size(122.dp,136.dp)){
+                    // Only the actual two supplied notebook covers carry
+                    // their native stationery ribbon; no custom image is altered.
+                    if(book)Box(Modifier.align(Alignment.BottomStart).offset(x=7.625.dp,y=7.625.dp)
+                        .size(7.625.dp,10.675.dp).clip(GenericShape{size,_->
+                            moveTo(0f,0f);lineTo(size.width,0f);lineTo(size.width,size.height)
+                            lineTo(size.width/2,size.height*.73f);lineTo(0f,size.height);close()
+                        }).background(if(paper==5)Color(0xffbe87e3)else Color(0xfff5b629)))
+                    PaperCoverSample(p,paper,legacy,custom,Modifier.fillMaxSize().then(if(book)
+                        Modifier.shadow(2.dp,RoundedCornerShape(11.dp),clip=false,ambientColor=p.shadow,spotColor=p.shadow)else Modifier),
+                        "paper-cover-preview",hidden=mode==3)
+                }
+                Spacer(Modifier.height(if(measured)24.dp else 19.dp))
+                PaperText(d.title.ifBlank{"Untitled note"},p,if(measured)16.6f else 17f,true,maxLines=3)
+                Spacer(Modifier.height(if(measured)20.dp else 14.dp))
+                Row(Modifier.fillMaxWidth().padding(horizontal=if(measured)2.dp else 0.dp)
+                    .then(if(measured)Modifier else Modifier.horizontalScroll(rememberScrollState())),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
+                    PaperCoverAction(p,"Images","My photos","editor-custom-cover-pick",actionsEnabled,
+                        if(measured)Modifier.weight(1f)else Modifier,measured,onPick)
+                    if(measured)Box(Modifier.width(.75.dp).height(24.dp).background(p.divider))
+                    PaperCoverAction(p,"CircleSlash","Remove","editor-art-none",actionsEnabled,
+                        if(measured)Modifier.weight(1f)else Modifier,measured){paper=null;legacy=null;mode=3;failed=false}
+                }
+                if(mode==3)PaperTextAction(p,"Use automatic cover","editor-art-auto",enabled){paper=null;legacy=null;mode=0;failed=false}
+                m.customCoverImportError?.let{PaperText(it,p,13f,color=p.destructive,maxLines=4)}
+                if(failed)PaperText("Could not apply this cover. Your choices are kept.",p,13f,color=p.destructive)
+                if(measured){
+                    Spacer(Modifier.height(14.dp));PaperRule(p,Modifier.padding(horizontal=2.dp));Spacer(Modifier.height(17.dp))
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal=if(measured)2.dp else 0.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement=Arrangement.spacedBy(if(measured)5.dp else 7.dp)){
+                    val widths=listOf(47.dp,75.dp,66.dp,61.dp,80.dp)
+                    categories.forEachIndexed{i,label->
+                        val visual=widths[i]
+                        Box(Modifier.heightIn(min=48.dp).widthIn(min=if(measured)visual.coerceAtLeast(48.dp)else 48.dp)
+                            .testTag("paper-cover-category-$label").semantics{selected=category==label}
+                            .clickable(role=Role.Button){category=label},contentAlignment=Alignment.Center){
+                            val pill=if(measured)Modifier.size(visual,31.dp)else Modifier
+                            Box(pill.clip(RoundedCornerShape(if(measured)15.5.dp else 12.dp))
+                                .background(if(category==label)p.tint else p.fill)
+                                .then(if(measured)Modifier else Modifier.padding(horizontal=12.dp,vertical=8.dp)),
+                                contentAlignment=Alignment.Center){
+                                PaperText(label,p,if(measured)12.5f else 13f,bold=measured,color=if(category==label)p.action else p.secondary,maxLines=if(measured)1 else Int.MAX_VALUE)
+                            }
+                        }
+                    }
+                }
+                if(measured)Spacer(Modifier.height(12.dp))
             }
-            items(ids.chunked(3),key={"paper-"+it.first()}){row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){row.forEach{index->
-                Column(Modifier.weight(1f).testTag("paper-cover-$index").semantics{selected=mode==0&&paper==index}.clickable(enabled=enabled){paper=index;legacy=null;mode=0;failed=false},horizontalAlignment=Alignment.CenterHorizontally){
-                    Box(Modifier.fillMaxWidth().aspectRatio(.90f).clip(RoundedCornerShape(14.dp)).background(if(mode==0&&paper==index)p.tint else Color.Transparent).padding(4.dp)){
+            items(ids.chunked(3),key={"paper-"+it.first()}){row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(if(measured)6.dp else 10.dp)){row.forEach{index->
+                val chosen=mode==0&&paper==index
+                Column(Modifier.weight(1f).testTag("paper-cover-$index").semantics{selected=chosen}
+                    .clickable(enabled=enabled,role=Role.Button){paper=index;legacy=null;mode=0;failed=false},horizontalAlignment=Alignment.CenterHorizontally){
+                    val shape=RoundedCornerShape(14.dp)
+                    Box(Modifier.fillMaxWidth().aspectRatio(if(measured)114f/124f else .90f).clip(shape)
+                        .then(if(chosen&&measured)Modifier.border(2.dp,p.action,shape)
+                            else Modifier.background(if(chosen)p.tint else Color.Transparent)).padding(4.dp)){
                         PaperCoverSample(p,index,null,null,Modifier.fillMaxSize(),bookPreview=false)
-                        if(mode==0&&paper==index)Box(Modifier.align(Alignment.BottomEnd).padding(4.dp).size(22.dp).clip(RoundedCornerShape(7.dp)).background(p.action),contentAlignment=Alignment.Center){GrapseePaperIcon("Check",null,Modifier.size(14.dp),tint=p.onPrimary)}
+                        if(chosen)Box(Modifier.align(if(measured)Alignment.TopEnd else Alignment.BottomEnd)
+                            .padding(if(measured)7.dp else 4.dp).size(22.dp)
+                            .clip(if(measured)CircleShape else RoundedCornerShape(7.dp)).background(if(measured)p.primaryFill else p.action),
+                            contentAlignment=Alignment.Center){GrapseePaperIcon("Check",null,Modifier.size(14.dp),tint=p.onPrimary)}
                     };Spacer(Modifier.height(8.dp))
                 }};repeat(3-row.size){Spacer(Modifier.weight(1f))}}
             }
             if(classics.isNotEmpty())item("classic-title"){PaperText("Classic illustrations",p,17f,true,Modifier.fillMaxWidth().padding(top=10.dp,bottom=8.dp))}
-            items(classics.chunked(3),key={"classic-"+it.first().index}){row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){row.forEach{cover->Column(Modifier.weight(1f).testTag("editor-artwork-${cover.index}").semantics{selected=mode==0&&legacy==cover.index}.clickable(enabled=enabled){mode=0;legacy=cover.index;paper=null;failed=false},horizontalAlignment=Alignment.CenterHorizontally){
+            items(classics.chunked(3),key={"classic-"+it.first().index}){row->Row(Modifier.fillMaxWidth().padding(horizontal=if(measured)2.dp else 0.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)){row.forEach{cover->Column(Modifier.weight(1f).testTag("editor-artwork-${cover.index}").semantics{selected=mode==0&&legacy==cover.index}.clickable(enabled=enabled){mode=0;legacy=cover.index;paper=null;failed=false},horizontalAlignment=Alignment.CenterHorizontally){
                 Box(Modifier.fillMaxWidth().aspectRatio(.90f).clip(RoundedCornerShape(14.dp)).background(if(mode==0&&legacy==cover.index)p.tint else Color.Transparent).padding(4.dp)){PaperCoverSample(p,null,cover.index,null,Modifier.fillMaxSize())};PaperText(cover.title,p,12f,maxLines=2);Spacer(Modifier.height(12.dp))
             }};repeat(3-row.size){Spacer(Modifier.weight(1f))}}}
             if(ids.isEmpty()&&classics.isEmpty())item("empty"){PaperText("No illustrations in this category yet.",p,13f,color=p.secondary)}

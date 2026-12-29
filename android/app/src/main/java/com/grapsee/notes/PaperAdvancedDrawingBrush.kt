@@ -112,7 +112,7 @@ private fun paperBrushInitialGroup(state:AdvancedBrushState,brush:DrawingBrushPr
             if(editor){
                 PaperAdvancedSegment(palette,listOf("stroke" to "Stroke","dynamics" to "Dynamics"),tab,"paper-brush-editor-tab"){tab=it}
                 if(tab=="stroke"){
-                    Spacer(Modifier.height(9.dp))
+                    Spacer(Modifier.height(if(regular)4.dp else 9.dp))
                     PaperAdvancedChoice(palette,"Tip shape",selected.settings.shape,AdvancedBrushCatalog.shapes.map{shape->
                         shape to when(shape){"round-soft"->"Soft round";"round-hard"->"Round";else->shape.replaceFirstChar(Char::uppercase)}
                     },"advanced-brush-shape"){shape->change{it.copy(shape=shape,tipSource=null)}}
@@ -145,7 +145,7 @@ private fun paperBrushInitialGroup(state:AdvancedBrushState,brush:DrawingBrushPr
                 Spacer(Modifier.height(14.dp))
                 PaperAdvancedRange(palette,"Size",selected.settings.size,.5..512.0,"advanced-brush-size",display={"${it.roundToInt()} px"},logarithmic=true){v->change{it.copy(size=v)}}
                 PaperAdvancedRange(palette,"Opacity",selected.settings.opacity,0.0..1.0,"advanced-brush-opacity"){v->change{it.copy(opacity=v)}}
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(if(regular)2.dp else 4.dp))
                 PaperAdvancedPrimary(palette,"Edit brush","advanced-brush-open-editor"){onPage(AdvancedDrawingPage.BrushEditor)}
             }
             message?.let{PaperText(it,palette,12f,color=palette.destructive,maxLines=3)}
@@ -171,8 +171,8 @@ private fun paperBrushInitialGroup(state:AdvancedBrushState,brush:DrawingBrushPr
     selected:AdvancedBrushProfile,zoom:Float,choose:(String)->Unit,favorite:(String)->Unit){
     Row(Modifier.fillMaxSize()){
         Column(Modifier.width(if(regular)150.dp else 114.dp).fillMaxHeight().background(p.background).verticalScroll(rememberScrollState())
-            .padding(horizontal=if(regular)10.dp else 6.dp,vertical=10.dp).testTag("advanced-brush-categories")){
-            PaperText("Brush sets",p,15.4f,true,Modifier.padding(start=8.dp,top=8.dp,bottom=9.dp))
+            .padding(horizontal=if(regular)10.dp else 6.dp,vertical=if(regular)3.dp else 10.dp).testTag("advanced-brush-categories")){
+            PaperText("Brush sets",p,15.4f,true,Modifier.padding(start=8.dp,top=if(regular)2.dp else 8.dp,bottom=if(regular)2.dp else 9.dp))
             paperBrushSets.forEach{group->
                 Box(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("paper-brush-group-${group.id}")
                     .clickable(role=Role.Button){onGroup(group.id)}.semantics{this.selected=set==group.id},contentAlignment=Alignment.Center){
@@ -190,7 +190,7 @@ private fun paperBrushInitialGroup(state:AdvancedBrushState,brush:DrawingBrushPr
         val list=state.allProfiles.filter{profile->when(set){"all"->true;"favourites"->profile.id in state.favorites;else->paperBrushGroup(profile)==set}}
             .let{profiles->if(set=="inking")profiles.sortedBy{p->paperInkingOrder.indexOf(p.id).takeIf{it>=0}?:Int.MAX_VALUE}else profiles}
         LazyColumn(Modifier.weight(1f).fillMaxHeight().padding(horizontal=if(regular)13.dp else 8.dp,vertical=if(regular)8.dp else 10.dp).testTag("advanced-brush-list"),
-            verticalArrangement=Arrangement.spacedBy(if(regular)2.5.dp else 2.dp)){
+            verticalArrangement=Arrangement.spacedBy(2.dp)){
             items(list,key={it.id}){profile->
                 val chosen=selected.id==profile.id
                 PaperBrushListItem(p,profile,chosen,profile.id in state.favorites,zoom,{choose(profile.id)},{favorite(profile.id)})

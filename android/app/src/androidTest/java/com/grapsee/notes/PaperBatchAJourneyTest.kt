@@ -231,7 +231,7 @@ class PaperBatchAJourneyTest {
                 text("6 notes").assertIsDisplayed()
             }
             "04"->{
-                node("expanded-search").assertExists();node("search-results-ready").assertDoesNotExist();node("tab-notes").assertIsSelected()
+                node("expanded-search").assertExists();node("search-results-ready").assertDoesNotExist();node("tab-notes").assertIsSelected();target("tab-notes")
                 listOf("product roadmap","weekend","garden sketches").forEach{target("paper-search-history-$it")}
                 val counts=mapOf("images" to "14","checklists" to "6","scans" to "4","recordings" to "3","drawings" to "5","files" to "9")
                 counts.forEach{(k,v)->
@@ -241,7 +241,7 @@ class PaperBatchAJourneyTest {
                 listOf("launch","design","personal").forEach{target("paper-search-tag-$it")}
             }
             "04a"->{
-                node("expanded-search").assertExists();textWithin("search-results-ready","4 notes");node("tab-notes").assertIsSelected()
+                node("expanded-search").assertExists();textWithin("search-results-ready","4 notes");node("tab-notes").assertIsSelected();target("tab-notes")
                 launchIDs.forEach{target("search-note-"+uuid(it))}
                 target("paper-search-tag-launch");text("1 tag").assertIsDisplayed()
             }

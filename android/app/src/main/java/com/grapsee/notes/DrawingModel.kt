@@ -623,6 +623,34 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         if(!selected.isValid())return false;val normalized=if(graph==null)null else runCatching{AdvancedDiagramState.normalized(graph,document.width,document.height)}.getOrElse{reportError(it.message?:"Invalid diagram geometry.");return false}
         return commit(onLayer(layer.copy(advancedDiagramGraph=normalized,advancedDiagramStyle=selected.takeIf{normalized!=null})))
     }
+    /** Paper Add branch creates one real node and optional real edge while
+     * keeping the exact stored normalized prior graph. Explicit Auto Layout
+     * remains a separate operation. Failure is atomic, with no history entry. */
+    internal fun appendPaperDiagramNode(node:GeometryDiagramNode,edge:GeometryDiagramEdge?,
+        kind:String,style:AdvancedDiagramStyle,gap:Double=16.0):Boolean {
+        val layer=document.activeLayer
+        if(!layerEditable()){reportError(layerEditError());return false}
+        if(!style.isValid()){reportError("Invalid diagram style.");return false}
+        val stored=layer.advancedDiagramGraph
+        val prior=advancedDiagramGraph
+        if(stored!=null&&prior==null){reportError("The current diagram geometry is unavailable.");return false}
+        val previous=prior?.nodes.orEmpty()
+        if(previous.any{it.id==node.id}||edge?.let{e->e.toId!=node.id||previous.none{it.id==e.fromId}}==true){
+            reportError("The diagram branch source changed.");return false
+        }
+        val paper=GeometryRect(document.width*.05,document.height*.05,document.width*.9,document.height*.9)
+        val anchor=previous.firstOrNull{it.id==edge?.fromId}?.rect?.center?:paper.center
+        val rect=DrawingDiagramLayout.paperFreeBranchRect(previous,node.rect,paper,anchor,gap)
+        if(rect==null){reportError("No free room for this branch. Move existing nodes, resize the canvas, or use explicit layout controls.");return false}
+        val physical=if(prior==null)GeometryDiagramGraph(listOf(node.copy(rect=rect)),emptyList(),kind,node.id)
+            else prior.copy(nodes=prior.nodes+node.copy(rect=rect),edges=prior.edges+listOfNotNull(edge))
+        val normalized=runCatching{AdvancedDiagramState.normalized(physical,document.width,document.height)}
+            .getOrElse{reportError(it.message?:"Invalid diagram branch.");return false}
+        // Avoid normalization roundoff altering any pre-existing stored node.
+        val exact=if(stored==null)normalized else stored.copy(nodes=stored.nodes+normalized.nodes.last(),edges=physical.edges)
+        if(!exact.isValid(true)){reportError("Invalid diagram branch.");return false}
+        return commit(onLayer(layer.copy(advancedDiagramGraph=exact,advancedDiagramStyle=style)))
+    }
     fun setAdvancedDiagramStyle(style:AdvancedDiagramStyle):Boolean{val layer=document.activeLayer;if(layer.advancedDiagramGraph==null||!style.isValid()||!layerEditable())return false;return commit(onLayer(layer.copy(advancedDiagramStyle=style)))}
     fun setDiagramNodePaint(id:String,paint:AdvancedDiagramNodePaint?):Boolean{
         val layer=document.activeLayer

@@ -164,6 +164,9 @@ private val paperAdvancedRailEntries=listOf(
  * text, gestures, and controls inside each pane retain their natural layout
  * direction; default Right is the original layout. */
 internal val LocalPaperDrawingHand=compositionLocalOf{"right"}
+// Only a measured, regular Effects inspector opts into its smaller
+// non-interactive bottom inset; all other inspectors keep their own padding.
+internal val LocalPaperInspectorBottomInset=compositionLocalOf<Dp?>{null}
 internal fun paperHandedPlacement(natural:LayoutDirection,hand:String):LayoutDirection=if(hand=="left"){
     if(natural==LayoutDirection.Ltr)LayoutDirection.Rtl else LayoutDirection.Ltr
 }else natural
@@ -209,7 +212,8 @@ internal fun paperSplitMeasure(width:Dp,regular:Boolean,paletteGrid:Boolean=fals
                 Box(Modifier.fillMaxHeight().width(.7.dp).background(p.divider))
                 CompositionLocalProvider(LocalLayoutDirection provides natural){
                     Column(Modifier.width(inspectorWidth).fillMaxHeight().background(p.background)
-                        .verticalScroll(rememberScrollState()).padding(horizontal=metrics.horizontalPadding,vertical=metrics.verticalPadding)
+                        .verticalScroll(rememberScrollState()).padding(start=metrics.horizontalPadding,end=metrics.horizontalPadding,
+                            top=metrics.verticalPadding,bottom=LocalPaperInspectorBottomInset.current?:metrics.verticalPadding)
                         .testTag("paper-advanced-inspector"),content=inspector)
                 }
             }

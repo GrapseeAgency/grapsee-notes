@@ -25,6 +25,38 @@ object DrawingDiagramLayout{
     val styles=setOf("straight","curve","elbow","dashed","arrow")
     private fun validate(g:GeometryDiagramGraph){require(g.isValid()){"Invalid graph, missing endpoint, or diagram limit"}}
     private fun overlap(a:GeometryRect,b:GeometryRect)=a.x<b.x+b.width-1e-6&&a.x+a.width>b.x+1e-6&&a.y<b.y+b.height-1e-6&&a.y+a.height>b.y+1e-6
+    /** Place one genuine new node in remaining bounded paper, not a new
+     * global layout. The optimum nearest anchor lies on the preferred axis
+     * or an obstacle/bounds edge; the sweep examines those finite candidates.
+     * Already-arranged and even intentionally overlapping old nodes are left
+     * untouched. No user node is resized or pushed out of bounds. */
+    internal fun paperFreeBranchRect(old:List<GeometryDiagramNode>,size:GeometryRect,
+        paper:GeometryRect,anchor:GeometryPoint,gap:Double):GeometryRect? {
+        require(paper.valid()&&size.valid()&&anchor.valid()&&size.width>0&&size.height>0&&gap.isFinite()&&gap>=0)
+        val lowX=paper.x;val highX=paper.x+paper.width-size.width
+        val lowY=paper.y;val highY=paper.y+paper.height-size.height
+        if(highX<lowX||highY<lowY)return null
+        val preferredX=(anchor.x-size.width/2).coerceIn(lowX,highX)
+        val preferredY=(anchor.y-size.height/2).coerceIn(lowY,highY)
+        val obstacles=old.map{it.rect}
+        val ys=(listOf(lowY,highY,preferredY)+obstacles.flatMap{listOf(it.y-gap-size.height,it.y+it.height+gap)})
+            .filter{it in lowY..highY}.distinct().sorted()
+        var best:GeometryRect?=null;var bestDistance=Double.POSITIVE_INFINITY
+        val eps=1e-7
+        for(y in ys){
+            val blockers=obstacles.filter{y<it.y+it.height+gap-eps&&y+size.height>it.y-gap+eps}
+            val xs=(listOf(lowX,highX,preferredX)+blockers.flatMap{listOf(it.x-gap-size.width,it.x+it.width+gap)})
+                .filter{it in lowX..highX}.distinct().sorted()
+            val dy=y-preferredY
+            for(x in xs){
+                val dx=x-preferredX;val distance=dx*dx+dy*dy
+                if(distance>=bestDistance)continue
+                if(blockers.any{x<it.x+it.width+gap-eps&&x+size.width>it.x-gap+eps})continue
+                best=GeometryRect(x,y,size.width,size.height);bestDistance=distance
+            }
+        }
+        return best
+    }
     fun layout(graph:GeometryDiagramGraph,rect:GeometryRect,gap:Double=16.0):GeometryDiagramGraph{
         validate(graph);require(rect.valid()&&rect.width>0&&rect.height>0&&gap.isFinite()&&gap>=0){"Invalid diagram bounds"}
         val nodes=graph.nodes;val by=nodes.associateBy{it.id};val root=graph.rootId?:nodes.first().id;val positions=linkedMapOf<String,GeometryRect>()

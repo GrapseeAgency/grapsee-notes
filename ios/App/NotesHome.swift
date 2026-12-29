@@ -1603,7 +1603,9 @@ struct PaperNavigationRail:View {
     private func tab(_ name:String,_ icon:String,_ id:String,_ action:@escaping()->Void)->some View {
         Button(action:action){
             VStack(spacing:3){
-                if useHomeMarks{
+                // Same supplied selected Notes mark in its actual section;
+                // all other navigation glyphs and the native hit stay intact.
+                if useHomeMarks || (name=="Notes" && selected==name){
                     PaperHomeArt(name:name=="Notes" ? "notes_current":name=="Folders" ? "folder_tab":name=="Tags" ? "tag_tab":"more_tab",dark:p.dark)
                         .frame(maxWidth:name=="Notes" ? 29.33:name=="Folders" ? 30.22:name=="Tags" ? 34.67:36.44)
                         .frame(height:24)

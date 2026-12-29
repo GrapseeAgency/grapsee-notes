@@ -153,15 +153,19 @@ private val paperHomeAssets=mapOf(
                     // central create mark. The surrounding button is still native.
                     PaperHomeArt("create",p.dark,Modifier.offset(y=if(optics)1.dp else 0.dp).size(44.44.dp,47.11.dp))
                 }else{
-                    val markX=if(optics&&homeMarks)when(id){"notes"->1.dp;"folders"->1.8.dp;"tags"->(-1.3).dp;else->2.2.dp} else 0.dp
+                    // The approved selected Notes mark is shared by Home
+                    // and its actual Notes-section destinations. Other tabs
+                    // keep their existing native outline/selected treatment.
+                    val homeMark=homeMarks||(id=="notes"&&chosen)
+                    val markX=if(optics&&homeMark)when(id){"notes"->1.dp;"folders"->1.8.dp;"tags"->(-1.3).dp;else->2.2.dp} else 0.dp
                     Column(Modifier.offset(x=markX),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)){
-                        if(homeMarks){
+                        if(homeMark){
                             val markWidth=when(id){"notes"->29.33.dp;"folders"->30.22.dp;"tags"->34.67.dp;else->36.44.dp}
                             PaperHomeArt(when(id){"notes"->"notes_current";"folders"->"folder_tab";"tags"->"tag_tab";else->"more_tab"},
                                 p.dark,Modifier.offset(y=if(optics)2.2.dp else 0.dp).width(markWidth).height(24.dp))
                         }else GrapseePaperIcon(icon,null,Modifier.offset(y=if(optics)3.dp else 0.dp).size(22.dp),tint=if(chosen&&id=="notes")p.onPrimary else if(chosen)p.action else p.text,navigation=true,
                             fill=if(chosen&&id=="notes")p.primaryFill else if(chosen)p.tint else Color.Unspecified)
-                        PaperText(id.replaceFirstChar{it.uppercase()},p,11.5f,chosen,Modifier.offset(y=if(optics&&homeMarks)(-1).dp else if(optics&&selectedTab=="folders")1.5.dp else 0.dp),color=if(chosen)p.action else p.secondary,maxLines=1)
+                        PaperText(id.replaceFirstChar{it.uppercase()},p,11.5f,chosen,Modifier.offset(y=if(optics&&homeMark)(-1).dp else if(optics&&selectedTab=="folders")1.5.dp else 0.dp),color=if(chosen)p.action else p.secondary,maxLines=1)
                     }
                 }
             }

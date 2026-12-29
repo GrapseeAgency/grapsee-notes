@@ -54,7 +54,7 @@ import kotlin.math.roundToInt
         PaperAdvancedToggle(p,"Anti-alias",settings.antiAlias,"paper-selection-antialias",enabled=!busy){enabled->
             s.perform{s.engine.setAdvancedSelection(antiAlias=enabled)}
         }
-        Spacer(Modifier.height(7.dp))
+        Spacer(Modifier.height(if(regular)3.dp else 7.dp))
         if(tab=="selection"){
             PaperAdvancedPrimary(p,"Create mask","advanced-selection-add-mask",selected&&!busy&&!layer.locked){onMask("add")}
             if(selected)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){

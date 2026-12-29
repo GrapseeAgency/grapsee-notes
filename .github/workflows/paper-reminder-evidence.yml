@@ -91,7 +91,8 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           printf 'no\n' | avdmanager create avd --name paper-reminder-evidence --package "$IMAGE" --device pixel_7
           emulator -avd paper-reminder-evidence -port 5556 -wipe-data -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on > "$EVIDENCE/emulator.log" 2>&1 &
-          trap 'timeout 20 adb emu kill || true' EXIT
+          original_emulator_pid=$!
+          trap 'timeout 20 adb -s emulator-5556 emu kill || true; timeout 20 adb -s emulator-5558 emu kill || true' EXIT
           timeout 90 adb wait-for-device
           for _ in $(seq 1 100); do
             [ "$(timeout 8 adb shell getprop sys.boot_completed | tr -d "\r" || true)" = "1" ] && break
@@ -177,7 +178,58 @@ jobs:
             adb shell input keyevent 82
             run_native after-reboot testNativeReminderAfterReboot 300
           fi
+          # The fourth case previously encountered a genuine System UI ANR
+          # after the proven reboot/cancel cases. Preserve the original AVD's
+          # real evidence, then perform observed delivery on a separately named
+          # fresh official API35 AVD. Never reuse the first AVD's user data.
+          original_name="$(timeout 15 adb emu avd name | tr -d '\r' | head -n 1)"
+          test "$original_name" = paper-reminder-evidence
+          timeout 20 adb emu kill
+          for _ in $(seq 1 60); do
+            kill -0 "$original_emulator_pid" 2>/dev/null || break
+            sleep 1
+          done
+          if kill -0 "$original_emulator_pid" 2>/dev/null; then
+            echo 'Original disposable AVD did not stop; refusing fresh delivery trial' >&2; exit 1
+          fi
+          printf 'old_avd=%s\nold_serial=emulator-5556\nold_process_stopped=true\n' "$original_name" > "$EVIDENCE/delivery-fresh-avd-origin.txt"
+          printf 'no\n' | avdmanager create avd --name paper-reminder-delivery-evidence --package "$IMAGE" --device pixel_7
+          export ANDROID_SERIAL=emulator-5558
+          emulator -avd paper-reminder-delivery-evidence -port 5558 -wipe-data -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on > "$EVIDENCE/emulator-delivery.log" 2>&1 &
+          timeout 90 adb wait-for-device
+          for _ in $(seq 1 100); do
+            [ "$(timeout 8 adb shell getprop sys.boot_completed | tr -d "\r" || true)" = "1" ] && break
+            sleep 1
+          done
+          boot_completed="$(timeout 8 adb shell getprop sys.boot_completed | tr -d '\r')"
+          sdk="$(timeout 8 adb shell getprop ro.build.version.sdk | tr -d '\r')"
+          actual_serial="$(timeout 8 adb get-serialno | tr -d '\r')"
+          actual_name="$(timeout 15 adb emu avd name | tr -d '\r' | head -n 1)"
+          test "$boot_completed" = 1 && test "$sdk" = 35
+          test "$actual_serial" = emulator-5558 && test "$actual_name" = paper-reminder-delivery-evidence
+          adb shell input keyevent 82
+          adb shell svc power stayon true
+          adb shell wm size 891x1980
+          adb shell wm density 360
+          adb shell settings put system font_scale 1.0
+          adb shell settings put system accelerometer_rotation 0
+          adb shell settings put system user_rotation 0
+          size="$(timeout 10 adb shell wm size | tr -d '\r' | tail -n 1)"
+          density="$(timeout 10 adb shell wm density | tr -d '\r' | tail -n 1)"
+          test "$size" = 'Override size: 891x1980' || test "$size" = 'Physical size: 891x1980'
+          test "$density" = 'Override density: 360' || test "$density" = 'Physical density: 360'
+          fingerprint="$(timeout 10 adb shell getprop ro.build.fingerprint | tr -d '\r')"
+          test -n "$fingerprint"
+          adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+          adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           fresh
+          mkdir -p "$EVIDENCE/raw/observed-delivery"
+          {
+            cat "$EVIDENCE/delivery-fresh-avd-origin.txt"
+            printf 'delivery_avd=%s\ndelivery_serial=%s\nboot_completed=%s\nsdk=%s\nsize=%s\ndensity=%s\nfingerprint=%s\n' "$actual_name" "$actual_serial" "$boot_completed" "$sdk" "$size" "$density" "$fingerprint"
+            timeout 10 adb shell pm path "$PKG"
+            timeout 10 adb shell pm path "$PKG.test"
+          } > "$EVIDENCE/raw/observed-delivery/diagnostic-delivery-fresh-device.txt"
           # Keep real OS inexact scheduling intact; no clock advancement,
           # ordered broadcast, exact alarm privilege, or direct posting.
           run_native observed-delivery testNativeReminderObservedDelivery 660

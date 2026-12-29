@@ -38,6 +38,8 @@ private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchar
     var newShape by rememberSaveable{mutableStateOf("rounded-rectangle")}
     var dialog by rememberSaveable{mutableStateOf<String?>(null)}
     var name by rememberSaveable{mutableStateOf("")}
+    var nodeAddFailure by remember{mutableStateOf<String?>(null)}
+    val paperEnabled=paperNative&&LocalGrapseePaper.current
     var selectedNodes by rememberSaveable{mutableStateOf(arrayListOf<String>())}
     val doc=engine.document;val graph=engine.advancedDiagramGraph
     val selected=graph?.nodes?.find{it.id==nodeId}
@@ -73,12 +75,17 @@ private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchar
             val ix=((graph?.nodes?.size?:0)%4)*nw*.24
             val node=GeometryDiagramNode(id,name.trim().take(500),GeometryRect((doc.width-nw)*.5+ix,(doc.height-nh)*.5+ix,nw,nh),newShape)
             val prior=graph
-            val next=if(prior==null)GeometryDiagramGraph(listOf(node),emptyList(),kind,id)else{
-                val parent=nodeId?.takeIf{it in prior.nodes.map{n->n.id}}
-                val edges=if(smartConnect&&parent!=null)prior.edges+GeometryDiagramEdge(UUID.randomUUID().toString(),parent,id,connector,arrow)else prior.edges
-                prior.copy(nodes=prior.nodes+node,edges=edges)
-            }
-            if(update(next,autoLayout)){nodeId=id;edgeId=null;paintScope="node";selectedNodes=arrayListOf(id);dialog=null;name=""}
+            val parent=nodeId?.takeIf{source->prior?.nodes?.any{it.id==source}==true}
+            val newEdge=if(smartConnect&&parent!=null)GeometryDiagramEdge(UUID.randomUUID().toString(),parent,id,connector,arrow)else null
+            nodeAddFailure=null
+            val added=if(paperEnabled)s.perform{engine.appendPaperDiagramNode(node,newEdge,kind,style,if(distribute)gap else 0.0)}
+                else {
+                    val next=if(prior==null)GeometryDiagramGraph(listOf(node),emptyList(),kind,id)
+                    else prior.copy(nodes=prior.nodes+node,edges=prior.edges+listOfNotNull(newEdge))
+                    update(next,autoLayout)
+                }
+            if(added){nodeId=id;edgeId=null;paintScope="node";selectedNodes=arrayListOf(id);dialog=null;name=""}
+            else if(paperEnabled)nodeAddFailure=engine.lastError?:"Could not place the branch. Check the active layer and available space."
             else s.report(engine.lastError?:"The diagram does not fit. Increase canvas, reduce node sizes, or turn off Auto Layout.")
         }
         fun updateNode(rect:GeometryRect){
@@ -94,11 +101,11 @@ private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchar
             AdvTab("highlight","Highlighter",StudioGlyph.Ink),AdvTab("eraser","Eraser",StudioGlyph.Eraser),AdvTab("shapes","Shape",StudioGlyph.Shapes),
             AdvTab("diagrams","Diagram",StudioGlyph.Diagram),AdvTab("typography","Text",StudioGlyph.Text),AdvTab("connector","Connector",StudioGlyph.Vector),
             AdvTab("sticker","Sticker",StudioGlyph.Stamp),AdvTab("import-export","Import",StudioGlyph.Import))
-        if(paperNative&&LocalGrapseePaper.current){
+        if(paperEnabled){
             val pp=GrapseePaperPalette(dark);val regular=paperGeometryRegular(m)
             fun newBranch(){
                 nodeId=selected?.id?:graph?.rootId?:graph?.nodes?.firstOrNull()?.id
-                smartConnect=true;name="";dialog="new"
+                smartConnect=true;name="";nodeAddFailure=null;dialog="new"
             }
             val actualShape=selected?.shape?:newShape
             val actualFill=selected?.paint?.fillColor?:style.fillColor
@@ -269,7 +276,8 @@ private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchar
             "advanced-diagram-dialog-$id",{dialog=null}){
             when(id){
                 "new","rename"->{
-                    AdvField(p,m,name,{name=it.take(500)},"advanced-diagram-node-title",Modifier.fillMaxWidth(),"Enter node label")
+                    AdvField(p,m,name,{name=it.take(500);nodeAddFailure=null},"advanced-diagram-node-title",Modifier.fillMaxWidth(),"Enter node label")
+                    if(id=="new"&&paperEnabled)nodeAddFailure?.let{message->AdvText(message,p,m,14,muted=true,maxLines=6)}
                     AdvButton(p,m,"Apply","advanced-diagram-node-apply",{
                         if(id=="new")addNode()
                         else if(selected!=null&&graph!=null&&update(graph.copy(nodes=graph.nodes.map{if(it.id==selected.id)it.copy(title=name.trim())else it})))dialog=null
