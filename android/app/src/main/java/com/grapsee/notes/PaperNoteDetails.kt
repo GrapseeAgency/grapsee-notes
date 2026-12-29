@@ -105,6 +105,9 @@ private fun noteAttachmentSizes(a:NoteAttachment):String=when{a.size<1024L->"${a
     val colors=noteWritingColors(m.noteTheme(n.themeIndex),p.dark,n.checklist,n.paperColor,n.penColor);val ink=if(colors.customized)colors.pen else p.text;val muted=if(colors.customBackground)colors.muted else p.secondary
     var menu by rememberSaveable{mutableStateOf(false)};var tags by rememberSaveable{mutableStateOf(false)};var reminder by rememberSaveable{mutableStateOf(false)};var delete by rememberSaveable{mutableStateOf(false)};var remove by rememberSaveable{mutableStateOf<String?>(null)};var removePending by rememberSaveable{mutableStateOf(false)}
     LaunchedEffect(removePending,m.busy,n.attachments){if(removePending&&!m.busy){if(n.attachments.none{it.id==remove})remove=null;removePending=false}}
+    val detailScroll=rememberScrollState()
+    if(reminder){PaperSavedReminderDialog(p,m,n.id){reminder=false};return}
+
     PaperPortraitPage(p,"expanded-detail"){
         PaperPageHeader(p,"Note",onBack){
             PaperIconButton("Pin",if(n.pinned)"Unpin"else"Pin",p,Modifier.testTag("detail-pin").semantics{selected=n.pinned},size=19.dp,tint=if(n.pinned)p.action else p.text,enabled=!m.busy){m.setNoteMetadata(n.id,pinned=!n.pinned)}
@@ -112,7 +115,7 @@ private fun noteAttachmentSizes(a:NoteAttachment):String=when{a.size<1024L->"${a
             Box{PaperIconButton("Ellipsis","Note options",p,Modifier.testTag("detail-options"),size=20.dp){menu=true};PaperDropdownMenu(p,menu,{menu=false}){
                 DropdownMenuItem(text={Text("Edit tags")},onClick={menu=false;tags=true});DropdownMenuItem(text={Text("Add attachment")},modifier=Modifier.testTag("detail-add-attachment"),onClick={menu=false;onPickAttachment(n.id)});DropdownMenuItem(text={Text(if(n.archived)"Restore from archive"else"Archive")},onClick={menu=false;m.setNoteMetadata(n.id,archived=!n.archived)});DropdownMenuItem(text={Text("Delete",color=p.destructive)},onClick={menu=false;delete=true})}}
         }
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).then(if(colors.customBackground)Modifier.background(colors.background)else Modifier).padding(horizontal=22.dp)){
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(detailScroll).then(if(colors.customBackground)Modifier.background(colors.background)else Modifier).padding(horizontal=22.dp)){
             Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){Row(Modifier.weight(1f).heightIn(min=48.dp).testTag("detail-folder").clickable{onNavigate(ExpandedDestination.MoveNote(n.id))},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 GrapseePaperIcon("Folder",null,Modifier.size(17.dp),tint=muted);PaperText(m.folders.firstOrNull{it.id==n.folderId}?.name?:"Notes",p,13f,color=muted,maxLines=2);GrapseePaperIcon("ChevronDown",null,Modifier.size(13.dp),tint=muted)
             };PaperIconButton("Star",if(n.favorite)"Remove favourite"else"Favourite",p,Modifier.testTag("detail-favorite").semantics{selected=n.favorite},size=20.dp,tint=if(n.favorite)p.action else muted,enabled=!m.busy){m.setNoteMetadata(n.id,favorite=!n.favorite)}}
@@ -141,7 +144,6 @@ private fun noteAttachmentSizes(a:NoteAttachment):String=when{a.size<1024L->"${a
             }}
         }
     }
-    if(reminder)PaperSavedReminderDialog(p,m,n.id){reminder=false}
     if(delete)PaperDeleteNoteDialog(p,m,n.id){delete=false}
     remove?.let{aid->PaperPopupTheme(p){AlertDialog(onDismissRequest={if(!removePending)remove=null},containerColor=p.surface,title={PaperText("Remove attachment?",p,18f,true)},text={PaperText("The original file is kept.",p,14f)},confirmButton={TextButton(onClick={removePending=true;m.removeAttachment(n.id,aid)},enabled=!m.busy&&!removePending,modifier=Modifier.testTag("confirm-remove-attachment")){Text("Remove")}},dismissButton={TextButton(onClick={remove=null},enabled=!removePending){Text("Cancel")}})}}
     if(tags){var chosen by remember(n.id){mutableStateOf(n.tags.toSet())};var pending by rememberSaveable{mutableStateOf(false)}

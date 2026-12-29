@@ -584,6 +584,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
     val keyboard=LocalSoftwareKeyboardController.current
     val dismissIme={focus.clearFocus(force=true);keyboard?.hide();Unit}
     var dialog by rememberSaveable(d.draftId){mutableStateOf("")}
+    val editorWritingScroll=rememberScrollState()
     var selected by remember(d.draftId){mutableStateOf<WriterSelection?>(null)}
     var restore by remember(d.draftId){mutableStateOf<RestoreWriterSelection?>(null)}
     var generation by remember(d.draftId){mutableIntStateOf(0)}
@@ -874,6 +875,20 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
     var highlighted by remember(slash?.query){mutableIntStateOf(0)}
     BackHandler(enabled=hasPalette){dismissPalette()}
     BackHandler(enabled=m.saveRequested){ /* an already accepted Save is finishing */ }
+    // The reminder is a genuine mutually exclusive Activity page. Keep
+    // model-owned draft/undo, actual writing scroll and the selected field
+    // above the route; never construct another zero-size native Dialog.
+    if(paper&&dialog=="paper-reminder"){
+        PaperDraftReminderDialog(paperPalette,m,d.draftId){
+            dialog=""
+            val live=m.draft
+            selected?.let{old->if(live?.draftId==d.draftId)fieldTarget(live,old.id)?.let{target->
+                restoreTarget(target.id,TextRange(old.range.start.coerceIn(0,target.text.length),old.range.end.coerceIn(0,target.text.length)),showIme=false)
+            }}
+        }
+        return
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize().onPreviewKeyEvent{e->
         if(e.type!=KeyEventType.KeyDown)false
         else if(!hasPalette&&dialog.isEmpty()&&e.isCtrlPressed&&!m.busy){
@@ -936,7 +951,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                     PaperEditorFolderRow(paperPalette,m.folders.firstOrNull{it.id==d.folderId}?.name?:"All notes",
                         d.artIndex!=null||d.paperCoverIndex!=null||d.customCover!=null,enabled=!m.busy&&!m.saveRequested,
                         onFolder={closePalette();dismissIme();dialog="folder"},onCover={closePalette();dismissIme();dialog="art"},
-                        trailingOverride=if(paperChecklist) "Due date" to {dialog="checklist-date"} else if(paperPopulated) "Reminder" to {dialog="paper-reminder"} else null,
+                        trailingOverride=if(paperChecklist) "Due date" to {dialog="checklist-date"} else if(paperPopulated) "Reminder" to {closePalette();restore=null;dismissIme();dialog="paper-reminder"} else null,
                         dueAt=d.checklistDueAt)
                 }else {
                 Row(Modifier.fillMaxWidth().heightIn(min=54.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
@@ -998,7 +1013,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                         }
                     }
                 }
-                Column(Modifier.fillMaxWidth().weight(1f).testTag("editor-writing-viewport").verticalScroll(rememberScrollState()).padding(horizontal=if(paper)16.dp else s.d(18))){
+                Column(Modifier.fillMaxWidth().weight(1f).testTag("editor-writing-viewport").verticalScroll(editorWritingScroll).padding(horizontal=if(paper)16.dp else s.d(18))){
                     Spacer(Modifier.height(if(ime)7.dp else if(paper)11.dp else s.d(35)))
                     // The actual chosen cover is visible and directly editable
                     // on that note. Automatic untouched notes remain exactly
@@ -1096,7 +1111,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                 if(paper&&!paperPopulated&&!paperChecklist&&!hasPalette&&!ime){
                     PaperEditorMeta(paperPalette,if(d.tags.isEmpty())"Add tags"else m.tags.filter{it.id in d.tags}.joinToString(", "){it.name},
                         enabled=!m.busy&&!m.saveRequested,onTags={closePalette();dismissIme();dialog="tags"},
-                        onReminder={closePalette();dismissIme();dialog="paper-reminder"},
+                        onReminder={closePalette();restore=null;dismissIme();dialog="paper-reminder"},
                         hasReminder=m.paperReminders.items.any{it.draftId==d.draftId&&it.status==PaperReminderStatus.STAGED})
                     Spacer(Modifier.height((room*.1f).coerceAtMost(72.dp)))
                 }
@@ -1184,7 +1199,6 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
         when(dialog){
             "checklist-date"->if(paperChecklist)PaperChecklistDateDialog(paperPalette,d.checklistDueAt,{dialog=""}){due->if(m.setPaperChecklistDue(due))dialog=""}
             "checklist-sort"->if(paperChecklist)PaperChecklistSortDialog(paperPalette,{dialog=""}){sort->m.sortPaperChecklist(sort);dialog=""}
-            "paper-reminder"->if(paper)PaperDraftReminderDialog(paperPalette,m,d.draftId){dialog=""}
             "link"->EditorDialog(s,"Link address",::cancelLink,dismissLabel="Cancel"){
                 val request=linkRequest
                 if(request==null)EditorText(s,"Select the text again to add a link.",28)

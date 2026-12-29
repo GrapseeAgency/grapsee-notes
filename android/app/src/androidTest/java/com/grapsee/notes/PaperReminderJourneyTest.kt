@@ -243,9 +243,24 @@ class PaperReminderJourneyTest {
         node("editor-title").assertTextContains(title);node("editor-body").assertTextContains(body)
         return draftId
     }
+    /** The native Activity now owns one genuine screen at a time. Never
+     * accept the prior zero-size focused Dialog or a form composited over
+     * still-interactive editor/library semantics. */
+    private fun exclusiveReminderRoute(route:String){
+        await(route)
+        val inactive=listOf("home-new-note","folders-heading","expanded-tags","tab-notes","tab-folders","tab-tags","editor-title","editor-body","editor-save","expanded-detail")
+        screen.waitUntil(25000){runCatching{inactive.all{screen.onAllNodesWithTag(it,useUnmergedTree=true).fetchSemanticsNodes().isEmpty()}}.getOrDefault(false)}
+        inactive.forEach{screen.onNodeWithTag(it,useUnmergedTree=true).assertDoesNotExist()}
+        val controls=if(route=="paper-reminder-setup")listOf("paper-reminder-confirm","paper-reminder-dismiss")else listOf("paper-reminder-inbox-close")
+        controls.forEach{id->await(id);val frame=node(id).fetchSemanticsNode().boundsInRoot;val density=ctx.resources.displayMetrics.density
+            assertTrue("Actual $id target must be >=48dp wide",frame.width/density>=47.98f)
+            assertTrue("Actual $id target must be >=48dp tall",frame.height/density>=47.98f)
+        }
+        checkpoint("Actual exclusive Activity route $route; previous editor/library absent")
+    }
     private fun chooseReminder(s:ActivityScenario<NotesActivity>,minutes:Long=60){
         checkpoint("opening actual editor reminder setup")
-        await("editor-reminder");tap("editor-reminder");await("paper-reminder-setup")
+        await("editor-reminder");tap("editor-reminder");exclusiveReminderRoute("paper-reminder-setup")
         if(minutes==60L)tap("paper-reminder-in-hour")
         else{
             val whenDue=ZonedDateTime.now().plusMinutes(minutes).withSecond(0).withNano(0)
@@ -262,7 +277,7 @@ class PaperReminderJourneyTest {
         ready(s)
         return Notebook(notebook).snapshot().notes.single{it.committedDraftId==draft}
     }
-    private fun inbox(){await("paper-notifications");tap("paper-notifications");await("paper-reminder-inbox")}
+    private fun inbox(){await("paper-notifications");tap("paper-notifications");exclusiveReminderRoute("paper-reminder-inbox")}
     private fun statusRow(r:PaperReminder,caption:String){
         await("paper-reminder-"+r.id)
         val actual=screen.onNode(hasText(caption) and hasAnyAncestor(hasTestTag("paper-reminder-"+r.id)),useUnmergedTree=true)
@@ -284,9 +299,14 @@ class PaperReminderJourneyTest {
             // Merely opening a real empty inbox and a draft setup must never
             // prompt for OS permission or create an alarm.
             inbox();assertEquals(emptyList<PaperReminder>(),service.list());assertNull(permissionRoot())
-            tap("paper-reminder-inbox-close")
+            tap("paper-reminder-inbox-close");await("home-new-note")
+            tap("tab-folders");await("folders-heading");inbox();assertEquals(emptyList<PaperReminder>(),service.list());assertNull(permissionRoot())
+            tap("paper-reminder-inbox-close");await("folders-heading")
+            tap("tab-tags");await("expanded-tags");inbox();assertEquals(emptyList<PaperReminder>(),service.list());assertNull(permissionRoot())
+            tap("paper-reminder-inbox-close");await("expanded-tags")
+            tap("tab-notes");await("home-new-note")
             val draft=beginDraft(s,"Private reminder proof","Synthetic local contents")
-            tap("editor-reminder");await("paper-reminder-setup")
+            tap("editor-reminder");exclusiveReminderRoute("paper-reminder-setup")
             assertNull(permissionRoot());assertFalse(permissionGranted());assertEquals(emptyList<PaperReminder>(),service.list())
             tap("paper-reminder-dismiss");assertNoPendingAlarm("before-explicit-confirm")
             chooseReminder(s,60)
@@ -324,11 +344,15 @@ class PaperReminderJourneyTest {
             // must remove its exact alarm; never write a reminder-only note.
             tap("paper-reminder-new")
             tap("paper-reminder-select-"+note.id)
+            exclusiveReminderRoute("paper-reminder-setup")
+            screen.onNodeWithTag("paper-reminder-inbox",useUnmergedTree=true).assertDoesNotExist()
             tap("paper-reminder-in-hour");tap("paper-reminder-confirm")
             val rescheduled=actualRecord{it.noteId==note.id&&it.status==PaperReminderStatus.SCHEDULED}
             assertPendingAlarm(rescheduled,"before-real-delete")
             tap("paper-reminder-open-"+rescheduled.id);await("expanded-detail")
-            tap("detail-options");tap("detail-delete");tap("confirm-delete-note")
+            screen.waitUntil(20000){var opened=false;s.onActivity{a->val m=ViewModelProvider(a)[NotesModel::class.java];opened=m.expandedDestination==ExpandedDestination.Detail(note.id)};opened}
+            screen.onNode(hasText(note.title) and hasAnyAncestor(hasTestTag("expanded-detail")),useUnmergedTree=true).assertIsDisplayed()
+            tap("detail-delete");tap("confirm-delete-note")
             screen.waitUntil(25000){Notebook(notebook).snapshot().notes.none{it.id==note.id}}
             actualRecord{it.id==rescheduled.id&&it.status==PaperReminderStatus.CANCELED}
             assertNoPendingAlarm("after-real-note-delete")

@@ -89,11 +89,13 @@ private fun collectionSubtitle(c:NoteCollection,s:NotebookSnapshot)=c.descriptio
 }
 @Composable internal fun PaperTagsPage(m:NotesModel,onNavigate:(ExpandedDestination)->Unit){
     val p=GrapseePaperPalette(notesDarkTheme());val s=m.snapshot();var notice by rememberSaveable{mutableStateOf(false)}
+    val tagsScroll=rememberLazyListState()
+    if(notice){PaperReminderInbox(p,m){notice=false};return}
     val tags=s.tags.sortedByDescending{it.pinned};val columns=if(LocalDensity.current.fontScale>1.4f)1 else 2
     val counts=remember(s.notes){s.notes.filterNot{it.archived}.flatMap{it.tags}.groupingBy{it}.eachCount()}
     PaperPortraitPage(p,"expanded-tags"){
         PaperHomeHeader(p,p.dark,{onNavigate(ExpandedDestination.Search)},{notice=true},title="Grapsee Tags",unread=m.paperReminders.unreadCount)
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp)){
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp),state=tagsScroll){
             item("hero"){PaperTagHero(p,"My tags","${tags.size} tags · ${s.collections.size} collections");Spacer(Modifier.height(10.dp));PaperSection(p,"Tags","Tag","Plus","add-tag"){onNavigate(ExpandedDestination.CreateTag())}}
             items(tags.chunked(columns),key={"tag-row-${it.first().id}"}){row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
                 row.forEach{t->PaperTagCard(p,t,counts[t.id]?:0,Modifier.weight(1f)){onNavigate(ExpandedDestination.Collection("tag:${t.id}"))}};repeat(columns-row.size){Spacer(Modifier.weight(1f))}
@@ -106,7 +108,6 @@ private fun collectionSubtitle(c:NoteCollection,s:NotebookSnapshot)=c.descriptio
         }
         PaperTabs(m,p,"tags",{m.open(null)},onDraw={m.openDrawing(p.dark)},homeMarks=false)
     }
-    if(notice)PaperReminderInbox(p,m){notice=false}
 }
 @Composable internal fun PaperCollectionsLibrary(m:NotesModel,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit){
     val p=GrapseePaperPalette(notesDarkTheme());val s=m.snapshot();var query by rememberSaveable{mutableStateOf("")};var sorted by rememberSaveable{mutableStateOf(false)};var options by rememberSaveable{mutableStateOf(false)}

@@ -443,6 +443,8 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
     var notice by rememberSaveable{mutableStateOf(false)}
     var filter by rememberSaveable{mutableStateOf(false)}
     var sortTitle by rememberSaveable{mutableStateOf(false)}
+    val recentScroll=rememberScrollState()
+    if(notice){PaperReminderInbox(p,m){notice=false};return}
     val canEdit=m.readable&&!m.busy
     val safeTop=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val topGap=(39.dp-safeTop).coerceIn(0.dp,13.dp)
@@ -504,7 +506,7 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
                     else if(recent.isNotEmpty()){
                         // Two reference rows fit the nested list, with all
                         // eight of the real recent slots reachable by scrolling.
-                        Column(Modifier.heightIn(max=124.dp).verticalScroll(rememberScrollState()).testTag("home-recent-list")){
+                        Column(Modifier.heightIn(max=124.dp).verticalScroll(recentScroll).testTag("home-recent-list")){
                             recent.forEachIndexed{i,n->
                                 PaperRecentRow(m,n,p,dark,today,onOpen,onDelete,divider=i<recent.lastIndex)
                             }
@@ -536,7 +538,6 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
             PaperTabs(m,p,"notes",{onOpen(null)},onScan,onDraw)
         }
     }
-    if(notice)PaperReminderInbox(p,m){notice=false}
 }
 
 // Stable stationery identities, shared with the iPhone Paper folder
@@ -616,6 +617,7 @@ internal val paperFolderChoiceColors=listOf(
     var alpha by rememberSaveable{mutableStateOf(false)}
     var notice by rememberSaveable{mutableStateOf(false)}
     val scroll=rememberScrollState()
+    if(notice){PaperReminderInbox(p,m){notice=false};return}
     val folders=orderedChildFolders(m.folders,null,alpha).filter{it.name.contains(query.trim(),true)}
     val canEdit=m.readable&&!m.busy
     val safeTop=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -688,5 +690,4 @@ internal val paperFolderChoiceColors=listOf(
             PaperTabs(m,p,"folders",{m.open(null)},onDraw={m.openDrawing(dark)})
         }
     }
-    if(notice)PaperReminderInbox(p,m){notice=false}
 }

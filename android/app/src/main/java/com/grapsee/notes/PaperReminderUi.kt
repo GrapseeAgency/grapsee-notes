@@ -1,5 +1,6 @@
 package com.grapsee.notes
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -14,8 +15,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import java.time.Instant
@@ -57,60 +56,51 @@ private val reminderTimeFormat=DateTimeFormatter.ofPattern("HH:mm",java.util.Loc
         else paperReminderDue(date,time,zone,now)
     val due=selectedDue(System.currentTimeMillis())
     fun preset(minutes:Long){val whenDue=reminderLocal(System.currentTimeMillis()+minutes*60_000L);date=whenDue.toLocalDate().toString();time=whenDue.toLocalTime().format(reminderTimeFormat);validation=false}
-    PaperPopupTheme(p){
-        // The native default Material alert measured 0×0 after the
-        // editor's actual IME dismissal. Use the same explicitly bounded,
-        // nonzero native dialog shell as the production editor's other
-        // overlays, with scrolling content and an independent live footer.
-        Dialog(onDismissRequest={if(!controller.busy)onDismiss()},properties=DialogProperties(usePlatformDefaultWidth=false)){
-            BoxWithConstraints(Modifier.fillMaxWidth(.92f).widthIn(max=460.dp)){
-                val panelHeight=minOf(maxHeight*.90f,580.dp)
-                Column(Modifier.fillMaxWidth().heightIn(min=minOf(220.dp,panelHeight),max=panelHeight)
-                    .clip(RoundedCornerShape(22.dp)).background(p.surface).border(.7.dp,p.divider,RoundedCornerShape(22.dp))
-                    .padding(18.dp).testTag("paper-reminder-setup")){
-                    Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                        GrapseePaperIcon("BellPlus",null,Modifier.size(25.dp),tint=p.action)
-                        PaperText(title,p,20f,true,Modifier.weight(1f),maxLines=3)
-                    }
-                    Column(Modifier.fillMaxWidth().weight(1f,fill=false).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                PaperText(if(draft)"The reminder will be scheduled only after this note is saved." else "Choose when Grapsee should remind you about this saved note.",p,14f,maxLines=6)
-                initial?.let{PaperText("${it.status.displayLabel} · ${reminderDate(it.dueAtMillis)}",p,13f,color=p.action,maxLines=4)}
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    OutlinedButton(onClick={preset(15)},enabled=enabled&&!controller.busy,modifier=Modifier.weight(1f).heightIn(min=48.dp).testTag("paper-reminder-in-15")){Text("15 min")}
-                    OutlinedButton(onClick={preset(60)},enabled=enabled&&!controller.busy,modifier=Modifier.weight(1f).heightIn(min=48.dp).testTag("paper-reminder-in-hour")){Text("1 hour")}
-                }
-                OutlinedTextField(date,{date=it.take(10);validation=false},Modifier.fillMaxWidth().testTag("paper-reminder-date"),
-                    enabled=enabled&&!controller.busy,singleLine=true,label={Text("Date (YYYY-MM-DD)")},isError=validation&&due==null)
-                OutlinedTextField(time,{time=it.take(5);validation=false},Modifier.fillMaxWidth().testTag("paper-reminder-time"),
-                    enabled=enabled&&!controller.busy,singleLine=true,label={Text("Time (24-hour HH:mm)")},isError=validation&&due==null)
-                PaperText("Local time · ${zone.id}. Android may deliver a reminder later than the chosen time. Notifications are private and do not include note text.",p,12.3f,color=p.secondary,maxLines=8)
-                if(validation&&due==null)PaperText("Choose a valid future date and time. Ambiguous or skipped local times are not accepted.",p,13f,color=p.destructive,maxLines=5)
-                PaperReminderPermissionInfo(p,controller)
-                controller.error?.let{
-                    PaperText(it,p,13f,color=p.destructive,maxLines=6)
-                    TextButton(onClick=controller::refresh,enabled=!controller.busy,modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-refresh")){Text("Refresh reminder")}
-                }
-                if(onRemove!=null&&initial!=null)TextButton(onClick=onRemove,enabled=enabled&&!controller.busy,
-                    modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-remove")){PaperText("Remove reminder",p,13f,true,color=p.destructive)}
-
-                    }
-                    Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.End){
-                        TextButton(onClick=onDismiss,enabled=!controller.busy,modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-dismiss")){Text("Cancel")}
-                        TextButton(enabled=enabled&&controller.loaded&&!controller.busy,onClick={
-                            val actual=selectedDue(System.currentTimeMillis())
-                // Pass the same exact visible row that supplied the fields.
-                // The service atomically rejects a stale ID/generation or an
-                // unexpected row that appeared after this confirmation UI.
-                if(actual==null)validation=true else onConfirm(actual,initial)
-
-                        },modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-confirm")){
-                            PaperText(if(controller.busy)"Saving…"else if(draft)"Set reminder"else"Schedule",p,14f,true,color=p.action)
-                        }
-                    }
+    // Real Activity content rather than a second wrap-content Compose
+    // Dialog. On native devices a focused 0×0 window after IME dismissal
+    // hid the complete reminder form. The app owns this full-page route,
+    // while genuine OS system bars and the IME remain native.
+    BackHandler { if(!controller.busy)onDismiss() }
+    PaperPopupTheme(p){PaperPortraitPage(p,"paper-reminder-setup"){
+        PaperPageHeader(p,title,onDismiss,backEnabled=!controller.busy)
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp,vertical=14.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            Row(Modifier.fillMaxWidth().heightIn(min=55.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(p.tint),contentAlignment=Alignment.Center){GrapseePaperIcon("BellPlus",null,Modifier.size(25.dp),tint=p.action)}
+                PaperText(if(draft)"The reminder will be scheduled only after this note is saved." else "Choose when Grapsee should remind you about this saved note.",p,14f,modifier=Modifier.weight(1f),maxLines=8)
+            }
+            initial?.let{PaperText("${it.status.displayLabel} · ${reminderDate(it.dueAtMillis)}",p,13f,color=p.action,maxLines=4)}
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                OutlinedButton(onClick={preset(15)},enabled=enabled&&!controller.busy,modifier=Modifier.weight(1f).heightIn(min=48.dp).testTag("paper-reminder-in-15")){Text("15 min")}
+                OutlinedButton(onClick={preset(60)},enabled=enabled&&!controller.busy,modifier=Modifier.weight(1f).heightIn(min=48.dp).testTag("paper-reminder-in-hour")){Text("1 hour")}
+            }
+            OutlinedTextField(date,{date=it.take(10);validation=false},Modifier.fillMaxWidth().testTag("paper-reminder-date"),
+                enabled=enabled&&!controller.busy,singleLine=true,label={Text("Date (YYYY-MM-DD)")},isError=validation&&due==null)
+            OutlinedTextField(time,{time=it.take(5);validation=false},Modifier.fillMaxWidth().testTag("paper-reminder-time"),
+                enabled=enabled&&!controller.busy,singleLine=true,label={Text("Time (24-hour HH:mm)")},isError=validation&&due==null)
+            PaperText("Local time · ${zone.id}. Android may deliver a reminder later than the chosen time. Notifications are private and do not include note text.",p,12.3f,color=p.secondary,maxLines=8)
+            if(validation&&due==null)PaperText("Choose a valid future date and time. Ambiguous or skipped local times are not accepted.",p,13f,color=p.destructive,maxLines=5)
+            PaperReminderPermissionInfo(p,controller)
+            controller.error?.let{
+                PaperText(it,p,13f,color=p.destructive,maxLines=6)
+                TextButton(onClick=controller::refresh,enabled=!controller.busy,modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-refresh")){Text("Refresh reminder")}
+            }
+            if(onRemove!=null&&initial!=null)TextButton(onClick=onRemove,enabled=enabled&&!controller.busy,
+                modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-remove")){PaperText("Remove reminder",p,13f,true,color=p.destructive)}
+        }
+        PaperRule(p)
+        Row(Modifier.fillMaxWidth().heightIn(min=60.dp).padding(horizontal=22.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+            PaperTextAction(p,"Cancel","paper-reminder-dismiss",!controller.busy,onDismiss)
+            Box(Modifier.weight(1f)){
+                PaperPrimary(p,if(controller.busy)"Saving…"else if(draft)"Set reminder"else"Schedule","paper-reminder-confirm",enabled&&controller.loaded&&!controller.busy,"BellPlus"){
+                    val actual=selectedDue(System.currentTimeMillis())
+                    // The same exact displayed row is checked under the
+                    // actual private reminder store's atomic CAS.
+                    if(actual==null)validation=true else onConfirm(actual,initial)
                 }
             }
         }
-    }
+    }}
+
 }
 
 @Composable internal fun PaperDraftReminderDialog(p:GrapseePaperPalette,m:NotesModel,draftId:String,onDismiss:()->Unit){
@@ -138,6 +128,9 @@ private val reminderTimeFormat=DateTimeFormatter.ofPattern("HH:mm",java.util.Loc
     val active=controller.items.filter{it.status!=PaperReminderStatus.CANCELED&&it.status!=PaperReminderStatus.STAGED}
     val selected=editingNote?.let{id->notes.firstOrNull{it.id==id}}
     LaunchedEffect(Unit){controller.refresh()}
+    val inboxScroll=androidx.compose.foundation.lazy.rememberLazyListState()
+    val notePickerScroll=androidx.compose.foundation.lazy.rememberLazyListState()
+    BackHandler{if(!controller.busy){if(choosing){choosing=false;editingNote=null}else onDismiss()}}
     if(selected!=null){
         val existing=active.firstOrNull{it.noteId==selected.id}
         PaperReminderSetup(p,controller,"Reminder for ${selected.displayTitle}",existing,false,
@@ -147,12 +140,10 @@ private val reminderTimeFormat=DateTimeFormatter.ofPattern("HH:mm",java.util.Loc
                     editingNote=null;choosing=false
                 }
             })
-    }else PaperPopupTheme(p){
-        AlertDialog(onDismissRequest={if(!controller.busy)onDismiss()},modifier=Modifier.testTag("paper-reminder-inbox"),containerColor=p.surface,
-            title={Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                GrapseePaperIcon("Bell","Notifications",Modifier.size(26.dp),tint=p.action)
-                PaperText(if(choosing)"Choose a note"else"Notifications",p,20f,true,maxLines=2)
-            }},text={LazyColumn(Modifier.heightIn(max=460.dp).testTag("paper-reminder-list"),verticalArrangement=Arrangement.spacedBy(10.dp)){
+    }else PaperPopupTheme(p){PaperPortraitPage(p,"paper-reminder-inbox"){
+        PaperPageHeader(p,if(choosing)"Choose a note"else"Notifications",{if(choosing){choosing=false;editingNote=null}else onDismiss()},backEnabled=!controller.busy)
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp).testTag("paper-reminder-list"),
+            state=if(choosing)notePickerScroll else inboxScroll,verticalArrangement=Arrangement.spacedBy(10.dp)){
                 if(choosing){
                     if(notes.isEmpty())item{PaperText("Save a note first to set its reminder.",p,14f,maxLines=4)}
                     items(notes,key={"note-${it.id}"}){note->
@@ -207,11 +198,16 @@ private val reminderTimeFormat=DateTimeFormatter.ofPattern("HH:mm",java.util.Loc
                     PaperText(failure,p,13f,color=p.destructive,maxLines=6)
                     TextButton(onClick=controller::refresh,enabled=!controller.busy,modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-refresh")){Text("Refresh reminders")}
                 }}}
-            }},confirmButton={if(!choosing)TextButton(onClick={choosing=true},enabled=m.readable&&!m.busy&&controller.loaded&&!controller.busy,
-                modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-new")){Text("New reminder")}
-                else TextButton(onClick={choosing=false},enabled=!controller.busy,modifier=Modifier.heightIn(min=48.dp)){Text("Back")}},
-            dismissButton={TextButton(onClick=onDismiss,enabled=!controller.busy,modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-inbox-close")){Text("Close")}})
-    }
+        }
+        PaperRule(p)
+        Row(Modifier.fillMaxWidth().heightIn(min=60.dp).padding(horizontal=22.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+            PaperTextAction(p,"Close","paper-reminder-inbox-close",!controller.busy,onDismiss)
+            Box(Modifier.weight(1f)){
+                if(!choosing)PaperPrimary(p,"New reminder","paper-reminder-new",m.readable&&!m.busy&&controller.loaded&&!controller.busy,"BellPlus"){choosing=true}
+                else PaperPrimary(p,"Back","paper-reminder-choose-back",!controller.busy,"ChevronLeft"){choosing=false;editingNote=null}
+            }
+        }
+    }}
 }
 
 /** Saved-note entry uses the same actual scheduler and exact displayed
