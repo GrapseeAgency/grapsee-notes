@@ -125,7 +125,11 @@ private fun RichRun.project(origin:Int,end:Int) =
 internal val writerCodeBlockColor=Color(0x2979837a)
 internal val writerCalloutColor=Color(0x1fB5985C)
 private val writerHeadingScales=floatArrayOf(1.8f,1.58f,1.40f,1.28f,1.16f,1.08f)
-private fun writerMarks(attrs:Map<String,String>,size:TextUnit,baseDec:TextDecoration?,linkColor:Color):SpanStyle {
+// Paper stationery uses six closely graduated title levels. This is only
+// the default visual scale: explicit per-run sizes and legacy styling remain.
+private val paperWriterHeadingScales=floatArrayOf(19f/15.3f,18f/15.3f,17f/15.3f,16.5f/15.3f,16f/15.3f,15.5f/15.3f)
+private fun writerHeadingScale(level:Int,paper:Boolean)=(if(paper)paperWriterHeadingScales else writerHeadingScales)[(level-1).coerceIn(0,5)]
+private fun writerMarks(attrs:Map<String,String>,size:TextUnit,baseDec:TextDecoration?,linkColor:Color,paperHeadings:Boolean):SpanStyle {
     val linked=attrs["link"]?.let(::validRichLink)==true
     val decs=ArrayList<TextDecoration>(2)
     if(attrs["underline"]=="true"||linked||baseDec?.contains(TextDecoration.Underline)==true)decs+=TextDecoration.Underline
@@ -139,7 +143,7 @@ private fun writerMarks(attrs:Map<String,String>,size:TextUnit,baseDec:TextDecor
         }
     }
     val head=attrs["heading"]?.toIntOrNull()?.coerceIn(1,6);val lead=attrs["lead-word"]=="true"
-    val headingSize=head?.let{size.value*writerHeadingScales[it-1]}
+    val headingSize=head?.let{size.value*writerHeadingScale(it,paperHeadings)}
     val fs=attrs["size"]?.toFloatOrNull()?.takeIf{it in 8f..128f}?.sp
         ?:if(lead)maxOf(size.value*1.55f,headingSize?:0f).sp else headingSize?.sp?:TextUnit.Unspecified
     return SpanStyle(color=attrs["color"]?.let(::writerSpanColor)?:if(linked)linkColor else Color.Unspecified,
@@ -168,7 +172,7 @@ internal data class StyledWriting(val value:AnnotatedString,val gutters:List<Wri
 /** Compose can't overlap partial ParagraphStyle ranges. Merge per paragraph and
  * sweep inline intervals once, keeping text unchanged even for nested styles. */
 internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUnit,baseDecoration:TextDecoration?=null,
-    linkColor:Color=Color(0xff8c6d36),interactiveLinks:Boolean=false,openLink:((String)->Unit)?=null,availableWidthSp:Float?=null):StyledWriting {
+    linkColor:Color=Color(0xff8c6d36),interactiveLinks:Boolean=false,openLink:((String)->Unit)?=null,availableWidthSp:Float?=null,paperHeadings:Boolean=false):StyledWriting {
     if(text.isEmpty()||all.isEmpty())return StyledWriting(AnnotatedString(text),emptyList())
     val end=origin+text.length
     val runs=all.filter{it.start<end && it.end>origin}.map{it.project(origin,end)}.filter{it.end>it.start}
@@ -190,7 +194,7 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
         for(i in 0 until edges.lastIndex){
             val pos=edges[i]
             closeAt[pos]?.let(active::removeAll);openAt[pos]?.let(active::addAll)
-            if(active.isNotEmpty())addStyle(writerMarks(active.associate{it.key to it.value},size,baseDecoration,linkColor),pos,edges[i+1])
+            if(active.isNotEmpty())addStyle(writerMarks(active.associate{it.key to it.value},size,baseDecoration,linkColor,paperHeadings),pos,edges[i+1])
         }
         val paragraphs=runs.filter{it.key in richParagraphKeys||it.key=="size"||it.key=="lead-word"}.sortedBy{it.start}
         val applicable=ArrayList<RichRun>()
@@ -216,7 +220,7 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
             val list=attrs["list"]?.takeIf{it=="bullet"||it=="numbered"};val quote=attrs["quote"]=="true";val callout=attrs["callout"]=="true"
             val slots=(if(callout)1 else 0)+(if(quote)1 else 0)+(if(list!=null)1 else 0)
             val alignment=when(attrs["align"]){"left"->TextAlign.Left;"center"->TextAlign.Center;"right"->TextAlign.Right;"justify"->TextAlign.Justify;else->TextAlign.Unspecified}
-            val tallest=applicable.maxOfOrNull{r->when(r.key){"size"->r.value.toFloatOrNull()?:0f;"lead-word"->size.value*1.55f;"heading"->size.value*writerHeadingScales[((r.value.toIntOrNull()?:6)-1).coerceIn(0,5)];else->0f}}?:0f
+            val tallest=applicable.maxOfOrNull{r->when(r.key){"size"->r.value.toFloatOrNull()?:0f;"lead-word"->size.value*1.55f;"heading"->size.value*writerHeadingScale(r.value.toIntOrNull()?:6,paperHeadings);else->0f}}?:0f
             val level=attrs["indent"]?.toIntOrNull()?.coerceIn(1,4)?:0
             val codeBlock=attrs["code-block"]=="true"
             fun block(kind:String,margin:Float){
@@ -273,7 +277,10 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
     val density=LocalDensity.current
     val widthSp=if(measuredWidth>0)with(density){measuredWidth.toSp().value}else null
     val value=if(stored.text==text)stored else TextFieldValue(text,TextRange(stored.selection.start.coerceIn(0,text.length),stored.selection.end.coerceIn(0,text.length)))
-    val styled=remember(text,styleOrigin,runs,style.fontSize,style.textDecoration,accent,widthSp){styledWriting(text,styleOrigin,runs,style.fontSize,style.textDecoration,linkColor=accent,availableWidthSp=widthSp)}
+    val paperHeadings=LocalGrapseePaper.current
+    val styled=remember(text,styleOrigin,runs,style.fontSize,style.textDecoration,accent,widthSp,paperHeadings){
+        styledWriting(text,styleOrigin,runs,style.fontSize,style.textDecoration,linkColor=accent,availableWidthSp=widthSp,paperHeadings=paperHeadings)
+    }
     val orderedBlocks=remember(styled.blocks){styled.blocks.sortedBy{if(it.kind=="callout")0 else 1}}
     val calloutBorders=remember(orderedBlocks){orderedBlocks.filter{it.kind=="callout"}}
     val numbered=remember(styled.gutters){styled.gutters.any{it.kind=="numbered"}}

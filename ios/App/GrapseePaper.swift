@@ -96,6 +96,7 @@ enum GrapseePaperTypography {
 }
 
 private let paperNavigationIcons: Set<String> = ["FileText", "Folder", "Tag", "LayoutGrid"]
+private let paperFillIcons = paperNavigationIcons.union(["Star"])
 
 /// The licensed SVG utility shape is rendered as a template vector in the native asset catalogue.
 /// The reference tabs use a separate 1.75 stroke version and optional independent fill.
@@ -114,7 +115,7 @@ struct GrapseePaperIcon: View {
 
     var body: some View {
         ZStack {
-            if let fill = fill, paperNavigationIcons.contains(name) {
+            if let fill = fill, paperFillIcons.contains(name) {
                 Image("paper_icon_" + name.lowercased() + "_fill")
                     .renderingMode(.template).resizable().scaledToFit().foregroundStyle(fill)
             }

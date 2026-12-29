@@ -22,7 +22,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -35,6 +37,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.util.Locale
+
+@Composable internal fun paperBatchBOptics():Boolean=LocalConfiguration.current.screenWidthDp>=380&&LocalDensity.current.fontScale<=1.2f
 
 internal val paperTagColors=listOf(0xfffc8a98,0xffee9c60,0xffedbd39,0xff6bc49a,0xff4caabd,0xff6799e7,0xff9360ed,0xffce79c6).map{Color(it)}
 private fun tagTint(t:NoteTag)=paperTagColors[t.color.coerceIn(paperTagColors.indices)]
@@ -75,7 +79,7 @@ private fun collectionSubtitle(c:NoteCollection,s:NotebookSnapshot)=c.descriptio
 @Composable private fun PaperCollectionRow(p:GrapseePaperPalette,c:NoteCollection,s:NotebookSnapshot,preview:Boolean,onOpen:()->Unit){
     val matches by produceState<List<Note>?>(null,s.notes,s.tags,s.folders,s.collections,c.id){value=null;value=withContext(Dispatchers.Default){collectionNotes(s,c.id)}}
     Column(Modifier.fillMaxWidth().testTag("paper-collection-${c.id}").clickable(role=Role.Button,onClick=onOpen)){
-        Row(Modifier.fillMaxWidth().heightIn(min=69.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+        Row(Modifier.fillMaxWidth().heightIn(min=if(preview&&paperBatchBOptics())80.dp else 69.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
             Box(Modifier.size(43.dp).clip(RoundedCornerShape(13.dp)).background(p.tint),contentAlignment=Alignment.Center){GrapseePaperIcon(collectionGlyph(c),null,Modifier.size(22.dp),tint=p.action)}
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)){
                 PaperText(c.name,p,15f,true,maxLines=2);PaperText(collectionSubtitle(c,s),p,12.3f,color=p.secondary,maxLines=3)
@@ -116,9 +120,9 @@ private fun collectionSubtitle(c:NoteCollection,s:NotebookSnapshot)=c.descriptio
     PaperPortraitPage(p,"paper-collections-library"){
         PaperPageHeader(p,"Library",onBack){PaperIconButton("Plus","New collection",p,Modifier.testTag("add-collection"),tint=p.action){onNavigate(ExpandedDestination.CreateCollection())}}
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp)){
-            item("header"){PaperTagHero(p,"Collections","${s.collections.size} smart collections");Spacer(Modifier.height(12.dp));PaperInputField(p,query,{query=it},"Search collections","paper-collections-query","Search"){
+            item("header"){if(paperBatchBOptics())Spacer(Modifier.height(10.dp));PaperTagHero(p,"Collections","${s.collections.size} smart collections");Spacer(Modifier.height(12.dp));PaperInputField(p,query,{query=it},"Search collections","paper-collections-query","Search"){
                 PaperIconButton("SlidersHorizontal","Collection filters",p,tint=p.secondary){options=true}
-            };Spacer(Modifier.height(12.dp));Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){PaperText("Smart collections",p,18f,true,Modifier.weight(1f));PaperIconButton("ArrowDownWideNarrow","Sort collections",p){options=true}}}
+            };Spacer(Modifier.height(if(paperBatchBOptics())26.dp else 12.dp));Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){PaperText("Smart collections",p,18f,true,Modifier.weight(1f));PaperIconButton("ArrowDownWideNarrow","Sort collections",p){options=true}}}
             items(actual,key={it.id}){c->PaperCollectionRow(p,c,s,true){onNavigate(ExpandedDestination.Collection(c.id))}}
             if(actual.isEmpty())item("empty"){PaperText("No matching smart collections.",p,14f,color=p.secondary,modifier=Modifier.padding(vertical=10.dp))}
             item("built-in"){PaperSection(p,"Built-in collections",null)}
@@ -217,7 +221,7 @@ private fun ruleOptions(k:PaperCollectionRuleKind,s:NotebookSnapshot):List<Paper
     val expectedRules=if(legacyUntouched)null else rules
     var adding by rememberSaveable{mutableStateOf(false)};var editingRule by rememberSaveable{mutableStateOf<Int?>(null)};var preview by rememberSaveable{mutableStateOf(false)}
     var seq by rememberSaveable{mutableStateOf<Long?>(null)};var error by rememberSaveable{mutableStateOf<String?>(null)}
-    val focus=LocalFocusManager.current;val keyboard=LocalSoftwareKeyboardController.current
+    val focus=LocalFocusManager.current;val keyboard=LocalSoftwareKeyboardController.current;val nameFocus=remember{FocusRequester()}
     val matches by produceState<List<Note>?>(null,s.notes,s.folders,s.tags,encoded,all,legacyUntouched){value=null;value=withContext(Dispatchers.Default){if(legacyUntouched&&original!=null)collectionNotes(s,original.id)else paperCollectionPreview(s,rules,all,System.currentTimeMillis())}}
     LaunchedEffect(seq,m.lastMutation,m.busy,m.readable,m.collections,m.lastCreatedPaperCatalog){val expected=seq?:return@LaunchedEffect;val receipt=m.lastMutation;if(!m.busy&&(m.readable||receipt?.state==NotesMutationState.FAILED)){
         val target=editId?:m.lastCreatedPaperCatalog?.takeIf{it.kind=="collection"&&it.sequence==expected}?.id
@@ -230,7 +234,7 @@ private fun ruleOptions(k:PaperCollectionRuleKind,s:NotebookSnapshot):List<Paper
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp),horizontalAlignment=Alignment.CenterHorizontally){
             Spacer(Modifier.height(25.dp));Box(Modifier.size(66.dp).clip(RoundedCornerShape(20.dp)).background(p.tint),contentAlignment=Alignment.Center){GrapseePaperIcon(rules.firstOrNull()?.let{ruleIcon(it.kind)}?:"Layers",null,Modifier.size(32.dp),tint=p.action)}
             Spacer(Modifier.height(10.dp));PaperText(name.ifBlank{"New collection"},p,23f,true,maxLines=3)
-            Spacer(Modifier.height(35.dp));PaperText("Collection name",p,14.5f,true,Modifier.fillMaxWidth());Spacer(Modifier.height(10.dp));PaperInputField(p,name,{name=it.take(120);error=null},"Collection name","paper-collection-name","Layers",enabled=seq==null&&!m.busy)
+            Spacer(Modifier.height(35.dp));PaperText("Collection name",p,14.5f,true,Modifier.fillMaxWidth());Spacer(Modifier.height(10.dp));PaperInputField(p,name,{name=it.take(120);error=null},"Collection name","paper-collection-name","Layers",enabled=seq==null&&!m.busy,focusRequester=nameFocus){PaperIconButton("Pencil","Edit collection name",p,Modifier.testTag("paper-collection-name-edit"),size=18.dp,tint=p.secondary,enabled=seq==null&&!m.busy){nameFocus.requestFocus();keyboard?.show()}}
             Spacer(Modifier.height(32.dp));PaperText("Match notes",p,18f,true,Modifier.fillMaxWidth());Spacer(Modifier.height(11.dp));PaperSegment(p,listOf("All rules","Any rule"),if(all)0 else 1,"paper-collection-match",enabled=seq==null&&!m.busy){all=it==0}
             Spacer(Modifier.height(12.dp));rules.forEachIndexed{i,r->PaperCollectionRuleCard(p,r,s,i,seq==null&&!m.busy,{editingRule=i},{encoded=ArrayList(encoded.filterIndexed{index,_->index!=i})});Spacer(Modifier.height(12.dp))}
             Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("paper-collection-add-rule").clickable(enabled=seq==null&&!m.busy&&rules.size<20){focus.clearFocus();keyboard?.hide();adding=true},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(13.dp)){
@@ -282,10 +286,10 @@ private fun ruleOptions(k:PaperCollectionRuleKind,s:NotebookSnapshot):List<Paper
         PaperPageHeader(p,"Tag",onBack){Box{PaperIconButton("Ellipsis","Tag options",p,Modifier.testTag("paper-tag-options")){menu=true};PaperDropdownMenu(p,menu,{menu=false}){
             DropdownMenuItem(text={Text("Edit tag")},onClick={menu=false;onNavigate(ExpandedDestination.CreateTag(id))});DropdownMenuItem(text={Text(if(tag.pinned)"Unpin tag"else"Pin tag")},onClick={menu=false;m.updateTag(id,tag.name,tag.color,!tag.pinned,null)});DropdownMenuItem(text={Text("Delete tag",color=p.destructive)},onClick={menu=false;deleteTag=true})}}}
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp),state=rememberLazyListState()){
-            item("hero"){Row(Modifier.fillMaxWidth().heightIn(min=108.dp),verticalAlignment=Alignment.CenterVertically){
+            item("hero"){if(paperBatchBOptics())Spacer(Modifier.height(12.dp));Row(Modifier.fillMaxWidth().heightIn(min=108.dp),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){PaperText("#${tag.name}",p,29f,true,color=p.action,maxLines=3);PaperText("${notes.size} notes",p,13f,color=p.secondary)}
                 Image(painterResource(R.drawable.paper_k2),null,Modifier.size(100.dp,84.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
-            };Spacer(Modifier.height(15.dp));PaperRule(p);PaperCollectionSort(p,grid,alphabetical,{grid=it},{alphabetical=it})}
+            };Spacer(Modifier.height(if(paperBatchBOptics())11.dp else 15.dp));PaperRule(p);PaperCollectionSort(p,grid,alphabetical,{grid=it},{alphabetical=it})}
             if(notes.isEmpty())item("empty"){PaperText("No notes with this tag.",p,14f,color=p.secondary,modifier=Modifier.padding(vertical=12.dp))}
             if(grid)items(notes.chunked(2),key={"grid-${it.first().id}"}){row->Row(Modifier.fillMaxWidth().padding(bottom=20.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){row.forEach{n->PaperBookCard(m,n,p,p.dark,today,Modifier.weight(1f),{it?.let{note->onNavigate(ExpandedDestination.Detail(note.id))}},{deleteId=it.id},artInset=12.dp,tagPrefix="paper-tag-note-")};if(row.size==1)Spacer(Modifier.weight(1f))}}
             else items(notes,key={it.id}){n->PaperFolderNoteRow(p,m,n,today,{onNavigate(ExpandedDestination.Detail(n.id))},{deleteId=n.id},rowHeight=75.dp)}
@@ -294,18 +298,38 @@ private fun ruleOptions(k:PaperCollectionRuleKind,s:NotebookSnapshot):List<Paper
     if(deleteTag)PaperPopupTheme(p){AlertDialog(onDismissRequest={if(!deletePending)deleteTag=false},containerColor=p.surface,title={PaperText("Delete tag?",p,18f,true)},text={PaperText("Remove this tag from your notes and collection rules. The notes themselves are kept.",p,14f)},confirmButton={TextButton(onClick={deletePending=true;m.deleteTag(id)},enabled=!m.busy&&!deletePending){Text("Delete")}},dismissButton={TextButton(onClick={deleteTag=false},enabled=!deletePending){Text("Cancel")}})}
     deleteId?.let{PaperDeleteNoteDialog(p,m,it){deleteId=null}}
 }
-@Composable private fun PaperTaskProgressRow(p:GrapseePaperPalette,m:NotesModel,n:Note,onOpen:()->Unit){
+@Composable private fun PaperTaskProgressRow(p:GrapseePaperPalette,m:NotesModel,n:Note,onOpen:()->Unit,onDelete:()->Unit){
     val tasks=remember(n.body,n.richVersion,n.checklist){if(!n.rich||n.checklist)draftChecklistLines(n.body).filter{it.second.text.isNotBlank()}else emptyList()}
     val done=tasks.count{it.second.checked};val first=tasks.firstOrNull{!it.second.checked}
-    Column(Modifier.fillMaxWidth().heightIn(min=121.dp).padding(vertical=6.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-            PaperNoteArt(n,p.dark,p,Modifier.size(53.dp,50.dp).clickable(onClick=onOpen),false);Column(Modifier.weight(1f).clickable(onClick=onOpen)){PaperText(n.displayTitle,p,15f,true,maxLines=2);if(first!=null)PaperText(first.second.text,p,13.5f,color=p.secondary,maxLines=2)}
-            if(first!=null)Box(Modifier.size(48.dp).testTag("paper-collection-task-${n.id}-${first.first}").toggleable(false,enabled=!m.busy,role=Role.Checkbox,onValueChange={m.toggleChecklist(n.id,first.first)}),contentAlignment=Alignment.Center){Box(Modifier.size(18.dp).border(1.5.dp,p.muted,RoundedCornerShape(5.dp)))}
+    val optics=paperBatchBOptics();var menu by remember(n.id){mutableStateOf(false)}
+    Box(Modifier.fillMaxWidth().heightIn(min=121.dp).testTag("paper-collection-note-${n.id}").clickable(role=Role.Button,onClick=onOpen).padding(top=if(optics)12.dp else 8.dp,bottom=6.dp)){
+        PaperNoteArt(n,p.dark,p,Modifier.align(Alignment.TopStart).size(53.dp,50.dp),false)
+        Column(Modifier.fillMaxWidth()){
+            Box(Modifier.fillMaxWidth().padding(start=68.dp,end=48.dp).heightIn(min=27.dp),contentAlignment=Alignment.CenterStart){
+                PaperText(n.displayTitle,p,15f,true,Modifier.offset(y=if(optics)(-2).dp else 0.dp),maxLines=2)
+            }
+            if(first!=null)Row(Modifier.fillMaxWidth().padding(start=53.dp,end=4.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+                Box(Modifier.size(48.dp).testTag("paper-collection-task-${n.id}-${first.first}").toggleable(false,enabled=m.readable&&!m.busy,role=Role.Checkbox,onValueChange={m.toggleChecklist(n.id,first.first)}),contentAlignment=Alignment.Center){
+                    Box(Modifier.offset(y=if(optics)(-9).dp else 0.dp).size(18.dp).border(1.5.dp,p.muted,RoundedCornerShape(5.dp)))
+                }
+                PaperText(first.second.text,p,13.5f,modifier=Modifier.weight(1f).offset(y=if(optics)(-8).dp else 0.dp),color=p.secondary,maxLines=2)
+            }
+            if(tasks.isNotEmpty())Row(Modifier.fillMaxWidth().heightIn(min=18.dp).padding(start=68.dp).offset(y=if(optics)(-7).dp else 0.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                Box(Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(3.dp)).background(p.fill)){Box(Modifier.fillMaxHeight().fillMaxWidth(done.toFloat()/tasks.size).background(p.primaryFill))}
+                PaperText("$done of ${tasks.size}",p,11.6f,color=p.secondary)
+            }
         }
-        if(tasks.isNotEmpty())Row(Modifier.fillMaxWidth().padding(start=63.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-            Box(Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(3.dp)).background(p.divider)){Box(Modifier.fillMaxHeight().fillMaxWidth(done.toFloat()/tasks.size).background(p.action))}
-            PaperText("$done of ${tasks.size}",p,12.3f,color=p.secondary)
-        };PaperRule(p,Modifier.padding(start=63.dp))
+        Box(Modifier.align(Alignment.TopEnd)){
+            PaperIconButton("Ellipsis","Note options",p,Modifier.testTag("paper-collection-note-options-${n.id}"),size=19.dp,glyphOffsetY=if(optics)(-12).dp else 0.dp,enabled=m.readable&&!m.busy){menu=true}
+            PaperDropdownMenu(p,menu,{menu=false}){
+                DropdownMenuItem(text={Text("Open note")},onClick={menu=false;onOpen()})
+                DropdownMenuItem(text={Text(if(n.pinned)"Unpin"else"Pin")},onClick={menu=false;m.setNoteMetadata(n.id,pinned=!n.pinned)})
+                DropdownMenuItem(text={Text(if(n.favorite)"Remove favourite"else"Favourite")},onClick={menu=false;m.setNoteMetadata(n.id,favorite=!n.favorite)})
+                DropdownMenuItem(text={Text(if(n.archived)"Restore"else"Archive")},onClick={menu=false;m.setNoteMetadata(n.id,archived=!n.archived)})
+                DropdownMenuItem(text={Text("Delete",color=p.destructive)},onClick={menu=false;onDelete()})
+            }
+        }
+        PaperRule(p,Modifier.align(Alignment.BottomCenter).padding(start=68.dp))
     }
 }
 @Composable internal fun PaperCollectionDetail(m:NotesModel,id:String,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit){
@@ -322,13 +346,13 @@ private fun ruleOptions(k:PaperCollectionRuleKind,s:NotebookSnapshot):List<Paper
             item("hero"){Column{Spacer(Modifier.height(20.dp));Row(Modifier.fillMaxWidth().heightIn(min=58.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)){
                 Box(Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(p.tint),contentAlignment=Alignment.Center){GrapseePaperIcon(collectionGlyph(collection),null,Modifier.size(27.dp),tint=p.action)}
                 Column(Modifier.weight(1f)){PaperText(collection.name,p,25f,true,maxLines=3);PaperText("${all.size} notes"+(if(isTask)" · $tasksLeft tasks left"else""),p,13f,color=p.secondary,maxLines=2)}
-            };Spacer(Modifier.height(15.dp));Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            };Spacer(Modifier.height(if(paperBatchBOptics())21.dp else 15.dp));Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 GrapseePaperIcon("ListFilter",null,Modifier.size(18.dp),tint=p.secondary);PaperText(collectionSubtitle(collection,s),p,13f,modifier=Modifier.weight(1f),color=p.secondary,maxLines=3)
                 if(custom)PaperTextAction(p,"Edit rules","paper-edit-rules"){onNavigate(ExpandedDestination.CreateCollection(id))}
-            };PaperRule(p);if(find)PaperInputField(p,query,{query=it},"Search collection","paper-collection-query","Search");PaperCollectionSort(p,grid,alphabetical,{grid=it},{alphabetical=it})}}
+            };PaperRule(p);if(paperBatchBOptics())Spacer(Modifier.height(10.dp));if(find)PaperInputField(p,query,{query=it},"Search collection","paper-collection-query","Search");PaperCollectionSort(p,grid,alphabetical,{grid=it},{alphabetical=it})}}
             if(notes.isEmpty())item("empty"){PaperText("No matching notes.",p,14f,color=p.secondary,modifier=Modifier.padding(vertical=15.dp))}
             if(grid)items(notes.chunked(2),key={"grid-${it.first().id}"}){row->Row(Modifier.fillMaxWidth().padding(bottom=20.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){row.forEach{n->PaperBookCard(m,n,p,p.dark,today,Modifier.weight(1f),{it?.let{note->onNavigate(ExpandedDestination.Detail(note.id))}},{deleteId=it.id},artInset=12.dp,tagPrefix="paper-collection-note-")};if(row.size==1)Spacer(Modifier.weight(1f))}}
-            else items(notes,key={it.id}){n->if(isTask)PaperTaskProgressRow(p,m,n){onNavigate(ExpandedDestination.Detail(n.id))}else PaperFolderNoteRow(p,m,n,today,{onNavigate(ExpandedDestination.Detail(n.id))},{deleteId=n.id})}
+            else items(notes,key={it.id}){n->if(isTask)PaperTaskProgressRow(p,m,n,{onNavigate(ExpandedDestination.Detail(n.id))},{deleteId=n.id})else PaperFolderNoteRow(p,m,n,today,{onNavigate(ExpandedDestination.Detail(n.id))},{deleteId=n.id})}
         };PaperTabs(m,p,"tags",{m.openInCollection(id)},onDraw={m.openDrawing(p.dark)},homeMarks=false)
     }
     if(delete)PaperPopupTheme(p){AlertDialog(onDismissRequest={if(!deletePending)delete=false},containerColor=p.surface,title={PaperText("Delete collection?",p,18f,true)},text={PaperText("Delete these collection rules. Your notes are kept.",p,14f)},confirmButton={TextButton(onClick={deletePending=true;m.deleteCollection(id)},enabled=!m.busy&&!deletePending){Text("Delete")}},dismissButton={TextButton(onClick={delete=false},enabled=!deletePending){Text("Cancel")}})}

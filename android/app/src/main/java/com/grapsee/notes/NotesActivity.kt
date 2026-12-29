@@ -305,6 +305,7 @@ sealed interface ExpandedDestination {
     data class CreateTag(val id:String?=null):ExpandedDestination
     data class CreateCollection(val id:String?=null):ExpandedDestination
     data object CollectionsLibrary:ExpandedDestination
+    data object Notifications:ExpandedDestination
     data object Attachments:ExpandedDestination
     data class AttachmentPreview(val noteId:String,val attachmentId:String,val sort:Int=0):ExpandedDestination
     data object Templates:ExpandedDestination
@@ -322,7 +323,7 @@ sealed interface ExpandedDestination {
         CreateFolder->"createFolder";Search->"search";Tags->"tags";Favorites->"favorites";More->"more";FolderLibrary->"folderLibrary"
         is CreateTag->if(id==null)"createTag"else"createTag:$id"
         is CreateCollection->if(id==null)"createCollection"else"createCollection:$id"
-        CollectionsLibrary->"collectionsLibrary"
+        CollectionsLibrary->"collectionsLibrary";Notifications->"notifications"
         Attachments->"attachments";Templates->"templates";is ShareNote->"shareNote:$id";is AttachmentPreview->"attachmentPreview:$noteId:$attachmentId:$sort"
         is MoveNote->"moveNote:$id"
         is Collection->"collection:"+id
@@ -337,6 +338,7 @@ sealed interface ExpandedDestination {
             value=="createCollection"->CreateCollection()
             value.startsWith("createCollection:")&&value.length>17->CreateCollection(value.substringAfter(':'))
             value=="collectionsLibrary"->CollectionsLibrary
+            value=="notifications"->Notifications
             value=="attachments"->Attachments
             value=="templates"->Templates
             value.startsWith("shareNote:")&&value.length>10->ShareNote(value.substringAfter(':'))
@@ -2025,15 +2027,20 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
     var paperScanDraft by rememberSaveable{mutableStateOf<String?>(null)}
     var paperScanToken by rememberSaveable{mutableStateOf<String?>(null)}
     var scannerOpenedLive by remember{mutableStateOf(false)}
-    val scanAction:()->Unit={val live=m.draft;if(paper&&live!=null&&!m.busy&&!m.saveRequested&&!m.isRecordingVoice){
+    val scanAction:()->Unit={val live=m.draft;if(live!=null&&!m.busy&&!m.saveRequested&&!m.isRecordingVoice){
         val existing=m.paperScanHandoffToken(live.draftId)
+        // An exact durable scanner ticket belongs to the live draft, not
+        // to an appearance preference. Resume those real pages even when
+        // the Original theme is now selected. New Original scans retain
+        // their existing native handoff; no automatic permission request.
         if(existing!=null){scannerOpenedLive=true;paperScanDraft=live.draftId;paperScanToken=existing}
-        else m.prepareMediaHandoff("scan",live.draftId){token->scannerOpenedLive=true;paperScanDraft=live.draftId;paperScanToken=token}
+        else if(paper)m.prepareMediaHandoff("scan",live.draftId){token->scannerOpenedLive=true;paperScanDraft=live.draftId;paperScanToken=token}
+        else onScan()
     }else if(!paper)onScan()}
-    LaunchedEffect(d?.draftId,m.readable,m.busy){
+    LaunchedEffect(d?.draftId,m.readable,m.busy,paper){
         if(m.readable&&!m.busy){
             val draftId=d?.draftId;val restored=draftId?.let(m::paperScanHandoffToken)
-            if(restored!=null&&paper){scannerOpenedLive=true;paperScanDraft=draftId;paperScanToken=restored}
+            if(restored!=null){scannerOpenedLive=true;paperScanDraft=draftId;paperScanToken=restored}
             else if(paperScanDraft!=null&&(paperScanDraft!=draftId||!scannerOpenedLive)){paperScanDraft=null;paperScanToken=null}
         }
     }

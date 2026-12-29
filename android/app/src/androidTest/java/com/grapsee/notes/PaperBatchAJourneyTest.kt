@@ -342,7 +342,7 @@ class PaperBatchAJourneyTest {
             exact=m.readable&&!m.busy&&m.draft==null&&m.expandedDestination==ExpandedDestination.Detail(uuid(2))
         };exact}
         screen.onNode(hasText("Product Roadmap") and hasAnyAncestor(hasTestTag("expanded-detail")),useUnmergedTree=true).assertIsDisplayed()
-        node("paper-page-back").assertContentDescriptionEquals("Back")
+        screen.onNodeWithTag("paper-page-back",useUnmergedTree=false).assertContentDescriptionEquals("Back")
     }
     @Test fun testNativePaperSearchJourney(){
         seed()

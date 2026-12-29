@@ -409,7 +409,7 @@ class PaperPhase1JourneyTest {
                     assertEquals(ExpandedDestination.Detail(saved.id),m.expandedDestination)
                 }
                 screen.onNode(hasText(saved.title) and hasAnyAncestor(hasTestTag("expanded-detail")),useUnmergedTree=true).assertIsDisplayed()
-                target("paper-page-back");node("paper-page-back").assertContentDescriptionEquals("Back")
+                target("paper-page-back");screen.onNodeWithTag("paper-page-back",useUnmergedTree=false).assertContentDescriptionEquals("Back")
                 tap("paper-page-back")
             }
             await("home-new-note")

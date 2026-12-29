@@ -140,7 +140,7 @@ private data class PaperAttachmentDecodedFrame(val identity:PaperAttachmentDecod
                 PaperDropdownMenu(p,filterMenu,{filterMenu=false}){listOf("All","Photos","Files","Scans","Audio","Drawings").forEachIndexed{i,label->DropdownMenuItem(text={Text(label)},leadingIcon={if(i==filter)GrapseePaperIcon("Check",null,tint=p.action)},onClick={filter=i;filterMenu=false})}}
             }
         };Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            listOf("All","Photos","Files","Scans","Audio","Drawings").forEachIndexed{i,label->Box(Modifier.heightIn(min=48.dp).testTag("paper-attachments-filter-$i").clickable{filter=i}.semantics{selected=filter==i},contentAlignment=Alignment.Center){Box(Modifier.clip(RoundedCornerShape(14.dp)).background(if(filter==i)p.tint else p.fill).padding(horizontal=12.dp,vertical=9.dp)){PaperText(label,p,12.8f,color=if(filter==i)p.action else p.secondary)}}}
+            listOf("All","Photos","Files","Scans","Audio","Drawings").forEachIndexed{i,label->Box(Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("paper-attachments-filter-$i").clickable{filter=i}.semantics{selected=filter==i},contentAlignment=Alignment.Center){Box(Modifier.clip(RoundedCornerShape(14.dp)).background(if(filter==i)p.tint else p.fill).padding(horizontal=12.dp,vertical=9.dp)){PaperText(label,p,12.8f,color=if(filter==i)p.action else p.secondary)}}}
         }}
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp)){
             if(images.isNotEmpty()){

@@ -213,7 +213,7 @@ private val paperIconResources = mapOf(
     "Sparkles" to PaperIconResource(R.drawable.paper_icon_sparkles),
     "Square" to PaperIconResource(R.drawable.paper_icon_square),
     "Stamp" to PaperIconResource(R.drawable.paper_icon_stamp),
-    "Star" to PaperIconResource(R.drawable.paper_icon_star),
+    "Star" to PaperIconResource(R.drawable.paper_icon_star, fill = R.drawable.paper_icon_star_fill),
     "Strikethrough" to PaperIconResource(R.drawable.paper_icon_strikethrough),
     "Tag" to PaperIconResource(R.drawable.paper_icon_tag, R.drawable.paper_icon_tag_nav, R.drawable.paper_icon_tag_fill),
     "Tags" to PaperIconResource(R.drawable.paper_icon_tags),

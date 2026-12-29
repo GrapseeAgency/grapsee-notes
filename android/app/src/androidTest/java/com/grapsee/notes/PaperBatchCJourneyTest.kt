@@ -262,7 +262,7 @@ class PaperBatchCJourneyTest {
                     val rootTag=when(id){"22"->"note-cover-chooser";"09a","10"->"checklist-editor";"12"->"paper-attachments";"13"->"paper-attachment-preview";"14"->"paper-scanner";"14a"->"paper-scan-review";"15"->"note-template-chooser";"25"->"paper-share-note";else->error("Unknown screen")}
                     File(dir,"paper-$id-hierarchy.txt").appendText(node(rootTag).printToString(maxDepth=60));return
                 }finally{actual.recycle()}
-            };fail("Native C state/viewport/real frame not verified for $id: $stateFailure")
+            };runCatching{pickerDiagnostic("app-route-$id-failure")};fail("Native C state/viewport/real frame not verified for $id: $stateFailure")
         }catch(t:Throwable){
             File(dir,"diagnostic-paper-$id.txt").writeText("NO CANONICAL CAPTURE\n"+t+"\n"+runCatching{screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60)}.getOrDefault("Unavailable"))
             ui.takeScreenshot()?.let{b->try{File(dir,"diagnostic-paper-$id.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)}}finally{b.recycle()}};throw t
@@ -421,6 +421,20 @@ class PaperBatchCJourneyTest {
             val derivative=stored(10).attachments.single{it.id!=uuid(3010)&&it.id!=uuid(2010)}
             assertEquals(NoteAttachmentKind.IMAGE,derivative.sourceKind);assertNotEquals(original.id,derivative.id)
             assertArrayEquals(originalBytes,bytes(original));assertTrue(bitmapBounds(bytes(derivative)).first<bitmapBounds(originalBytes).first)
+            // Actual reader's removal confirmation uses the exact displayed
+            // source. Cancel keeps both, real confirm unlinks only the newly
+            // generated derivative, not the original or any unrelated file.
+            action("paper-preview-parent-note");await("expanded-detail")
+            awaitModel(s){it.expandedDestination==ExpandedDestination.Detail(uuid(10))}
+            val beforeRemove=snapshot();val removeId="detail-attachment-remove-"+derivative.id
+            action(removeId,"expanded-detail");await("confirm-remove-attachment");fullyText(derivative.name);tapText("Cancel")
+            assertEquals(beforeRemove,snapshot())
+            action(removeId,"expanded-detail");await("confirm-remove-attachment");fullyText(derivative.name);action("confirm-remove-attachment")
+            screen.waitUntil(25000){stored(10).attachments.none{it.id==derivative.id}}
+            assertEquals(beforeRemove.notes.filter{it.id!=uuid(10)},snapshot().notes.filter{it.id!=uuid(10)})
+            assertEquals(beforeRemove.notes.single{it.id==uuid(10)}.attachments.filter{it.id!=derivative.id},stored(10).attachments)
+            assertArrayEquals(originalBytes,bytes(original))
+            action("paper-page-back");exactAttachmentPreview(s,uuid(10),original,"1 of 14")
             action("paper-page-back");await("paper-attachments")
             // Actual delete of distinct selected local files, originals outside
             // the note are not overwritten or falsely counted as deleted.
@@ -431,22 +445,94 @@ class PaperBatchCJourneyTest {
             assertEquals(before.notes.filter{it.id !in setOf(uuid(2),uuid(7))},snapshot().notes.filter{it.id !in setOf(uuid(2),uuid(7))})
             assertArrayEquals(originalBytes,bytes(original))
         }
-        proof("attachments-functional","Actual 14 image collection and exact source bytes/position/parent, browse exact selected decoded source, native SAF copy byte equality and native fullscreen, crop separate derivative of real source without overwriting, actual confirmed two-note atomic unlink while unrelated notes preserved.")
+        proof("attachments-functional","Actual 14 image collection and exact source bytes/position/parent, browse exact selected decoded source, native SAF copy byte equality and native fullscreen, crop separate derivative of real source without overwriting, actual reader Cancel/confirmed exact derivative unlink and real confirmed two-note atomic unlink while unrelated notes preserved.")
     }
-    private fun systemClickExact(predicate:(AccessibilityNodeInfo)->Boolean,packages:Set<String>,timeout:Long=18000){
+    private fun systemNode(predicate:(AccessibilityNodeInfo)->Boolean,packages:Set<String>):AccessibilityNodeInfo?{
+        val root=inst.uiAutomation.rootInActiveWindow?:return null
+        if(root.packageName?.toString() !in packages)return null
+        val queue=java.util.ArrayDeque<AccessibilityNodeInfo>();queue.add(root)
+        while(queue.isNotEmpty()){
+            val n=queue.removeFirst();if(predicate(n))return n
+            for(i in 0 until n.childCount)n.getChild(i)?.let(queue::addLast)
+        }
+        return null
+    }
+    private fun clickSystemIf(predicate:(AccessibilityNodeInfo)->Boolean,packages:Set<String>,timeout:Long):Boolean{
         val deadline=SystemClock.uptimeMillis()+timeout
         while(SystemClock.uptimeMillis()<deadline){
-            val root=inst.uiAutomation.rootInActiveWindow
-            if(root!=null&&root.packageName?.toString().orEmpty() in packages){
-                val queue=java.util.ArrayDeque<AccessibilityNodeInfo>();queue.add(root)
-                while(queue.isNotEmpty()){val n=queue.removeFirst()
-                    if(predicate(n)){var target:AccessibilityNodeInfo?=n
-                        while(target!=null){if(target.isClickable&&target.isEnabled&&target.performAction(AccessibilityNodeInfo.ACTION_CLICK))return;target=target.parent}
-                    }
-                    for(i in 0 until n.childCount)n.getChild(i)?.let(queue::addLast)
-                }
-            };SystemClock.sleep(150)
-        };fail("Actual system picker/permission target not reachable; no substitute selected. Active package="+inst.uiAutomation.rootInActiveWindow?.packageName)
+            var target=systemNode(predicate,packages)
+            while(target!=null){
+                if(target.isClickable&&target.isEnabled&&target.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true
+                target=target.parent
+            }
+            SystemClock.sleep(150)
+        }
+        return false
+    }
+    /** Real external system picker failure state, only on the disposable
+     * native emulator. Never substitute its pixels for a canonical app view. */
+    private fun pickerDiagnostic(label:String){
+        val safe=label.replace(Regex("[^A-Za-z0-9_-]"),"-")
+        val root=inst.uiAutomation.rootInActiveWindow
+        val out=StringBuilder("NONCANONICAL genuine native system window.\nPackage=").append(root?.packageName).append('\n')
+        fun visit(n:AccessibilityNodeInfo,depth:Int){
+            if(depth>50)return
+            val r=android.graphics.Rect();n.getBoundsInScreen(r)
+            out.append("  ".repeat(depth)).append(n.className).append(" ID=").append(n.viewIdResourceName)
+                .append(" text=").append(n.text).append(" desc=").append(n.contentDescription).append(" bounds=").append(r.toShortString())
+                .append(" visible=").append(n.isVisibleToUser).append(" clickable=").append(n.isClickable).append(" editable=").append(n.isEditable).append('\n')
+            for(i in 0 until n.childCount)n.getChild(i)?.let{visit(it,depth+1)}
+        }
+        root?.let{visit(it,0)}
+        File(dir,"diagnostic-system-$safe.txt").writeText(out.toString())
+        inst.uiAutomation.takeScreenshot()?.let{bitmap->try{File(dir,"diagnostic-system-$safe.png").outputStream().use{bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}}finally{bitmap.recycle()}}
+    }
+    private fun systemClickExact(predicate:(AccessibilityNodeInfo)->Boolean,packages:Set<String>,timeout:Long=18000){
+        if(clickSystemIf(predicate,packages,timeout))return
+        runCatching{pickerDiagnostic("unreachable-system-target")}
+        fail("Actual system picker/permission target not reachable; no substitute selected. Active package="+inst.uiAutomation.rootInActiveWindow?.packageName)
+    }
+    private fun pickExactGalleryFile(name:String){
+        val packages=setOf("com.google.android.documentsui","com.android.documentsui")
+        val exact:(AccessibilityNodeInfo)->Boolean={n->
+            // DocumentsUI grid/list can expose either the exact title or
+            // the actual filename embedded in its accessibility metadata.
+            n.isVisibleToUser && listOf(n.text?.toString(),n.contentDescription?.toString()).any{it?.contains(name)==true||it==name.substringBeforeLast('.')}
+        }
+        // Real Recent / initial document view, no assumed selected URI.
+        if(clickSystemIf(exact,packages,3000))return
+        runCatching{pickerDiagnostic("gallery-initial")}
+        // Navigate only through an actual exposed system root. The fixture
+        // files really live under Pictures/GrapseePaperC in MediaStore.
+        val roots:(AccessibilityNodeInfo)->Boolean={it.contentDescription?.toString() in setOf("Show roots","Open navigation drawer")}
+        if(clickSystemIf(roots,packages,5000)){
+            if(clickSystemIf({it.isVisibleToUser&&(it.text?.toString()=="Images"||it.contentDescription?.toString()=="Images")},packages,5000)){
+                if(clickSystemIf(exact,packages,3000))return
+                if(clickSystemIf({it.isVisibleToUser&&it.text?.toString()=="GrapseePaperC"},packages,3000)&&clickSystemIf(exact,packages,5000))return
+            }else{
+                // An opened drawer must not hide the real search view.
+                shell("input keyevent 4")
+            }
+        }
+        runCatching{pickerDiagnostic("gallery-root")}
+        // If files are not immediately materialized, use the actual native
+        // file search, with the exact unique name from this test's insertion.
+        if(clickSystemIf({n->n.isVisibleToUser&&(n.contentDescription?.toString() in setOf("Search","Search files","Search in files")||n.viewIdResourceName?.endsWith("menu_search")==true)},packages,6000)){
+            val deadline=SystemClock.uptimeMillis()+10000
+            var entered=false
+            while(SystemClock.uptimeMillis()<deadline&&!entered){
+                val field=systemNode({it.isVisibleToUser&&it.isEditable&&it.isEnabled},packages)
+                if(field!=null){val args=android.os.Bundle().apply{putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,name)};entered=field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args)}
+                if(!entered)SystemClock.sleep(150)
+            }
+            if(entered){
+                if(clickSystemIf(exact,packages,6000))return
+                // Commit the real native Search keyboard action if present.
+                if(systemNode({it.isVisibleToUser&&it.isEditable&&it.text?.toString()==name},packages)!=null){shell("input keyevent 66");if(clickSystemIf(exact,packages,10000))return}
+            }
+        }
+        runCatching{pickerDiagnostic("gallery-exact-not-reachable")}
+        fail("Actual native DocumentsUI did not expose this exact fixture filename: $name. No substitute file selected.")
     }
     private fun scannerStart(s:ActivityScenario<NotesActivity>){action("home-scan");await("paper-scanner");awaitModel(s){it.draft!=null}}
     /** Read only the exact scanner checkpoint of this disposable native draft.
@@ -529,7 +615,7 @@ class PaperBatchCJourneyTest {
     private fun chooseGallery(index:Int){
         action("paper-scan-gallery")
         val name="GrapseePaperC-$galleryToken-page-$index.png"
-        systemClickExact({it.text?.toString()==name||it.contentDescription?.toString()==name},setOf("com.google.android.documentsui","com.android.documentsui"),25000)
+        pickExactGalleryFile(name)
         await("paper-scan-review");await("paper-scan-actual-page")
     }
     private fun progress(id:String,value:Float){reveal(id);node(id).performSemanticsAction(SemanticsActions.SetProgress){assertTrue(it(value))}}
@@ -621,15 +707,57 @@ class PaperBatchCJourneyTest {
         File(dir,"diagnostic-share-export-manifest.json").writeText(JSONArray(outputs.map{f->JSONObject().put("name",f.name).put("sha256",sha(f.readBytes())).put("bytes",f.length())}).toString(2))
         proof("share-functional","Real native system share opened then cancelled; actual private PDF/PNG/TXT/Markdown bytes and actual separate rendered image page; no external recipient selected. Saved notebook unchanged.")
     }
+    private fun compactHeader(title:String,ids:List<String>){
+        ids.forEach{target(it)}
+        val boxes=ids.map{node(it).fetchSemanticsNode().boundsInRoot}
+        val heading=screen.onAllNodesWithText(title,useUnmergedTree=true).fetchSemanticsNodes().minByOrNull{it.boundsInRoot.top}
+        assertNotNull("Actual compact heading $title missing",heading)
+        val h=requireNotNull(heading).boundsInRoot
+        assertTrue(h.width>0f&&h.height>0f)
+        boxes.forEach{r->assertTrue("Actual title overlaps real touch region $title",h.right<=r.left+1f||h.left>=r.right-1f||h.bottom<=r.top+1f||h.top>=r.bottom-1f)}
+        for(i in boxes.indices)for(j in i+1 until boxes.size){val a=boxes[i];val b=boxes[j];assertTrue("Compact actual controls overlap",a.right<=b.left+1f||a.left>=b.right-1f||a.bottom<=b.top+1f||a.top>=b.bottom-1f)}
+    }
+    private fun switchStyle(s:ActivityScenario<NotesActivity>,style:GrapseeAppearanceStyle){
+        s.onActivity{a->ViewModelProvider(a)[NotesModel::class.java].setAppearanceStyle(style)}
+        awaitModel(s){it.appearanceStyle==style}
+    }
     @Test fun testNativePaperCompactAccessibility(){
-        seed()
+        seed();val baseline=snapshot();val originalBytes=java.nio.file.Files.readAllBytes(file)
         ActivityScenario.launch(NotesActivity::class.java).use{s->
-            ready(s);action("home-new-note");await("editor-title");imeText(s,"editor-title","Compact C")
-            imeText(s,"editor-body","Actual compact native writing.");target("editor-save");action("editor-save")
+            ready(s)
+            openMoreEntry("more-attachments");await("paper-attachments");compactHeader("Attachments",listOf("paper-page-back","paper-attachments-select"))
+            for(i in 0..5){action("paper-attachments-filter-$i");node("paper-attachments-filter-$i").assertIsSelected()}
+            action("paper-attachments-filter-0");action("paper-page-back");await("expanded-more")
+            action("more-templates","expanded-more");await("note-template-chooser");compactHeader("Templates",listOf("paper-page-back","paper-template-search","paper-template-create"))
+            listOf("All","Planning","Work","Journal","Study").forEach{reveal("paper-template-category-$it");target("paper-template-category-$it")}
+            action("paper-page-back");await("expanded-more")
+            // Actual Original appearance keeps existing native routes while
+            // genuine new-only destinations are reached through real controls.
+            switchStyle(s,GrapseeAppearanceStyle.Legacy);await("expanded-more")
+            action("more-attachments","expanded-more");await("paper-attachments");action("paper-page-back");await("expanded-more")
+            action("more-templates","expanded-more");await("note-template-chooser");action("paper-page-back");await("expanded-more")
+            action("tab-notes")
+            val bell=screen.onNodeWithContentDescription("Notifications",useUnmergedTree=true)
+            screen.waitUntil(25000){runCatching{bell.isDisplayed()}.getOrDefault(false)}
+            val beforePermission=ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+            val bellRect=bell.fetchSemanticsNode().boundsInRoot;val density=ctx.resources.displayMetrics.density
+            assertTrue(bellRect.width/density>=47.98f&&bellRect.height/density>=47.98f);bell.performTouchInput{click()}
+            await("paper-reminder-inbox");assertEquals(beforePermission,ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS))
+            action("paper-reminder-inbox-close");screen.waitUntil(20000){runCatching{bell.isDisplayed()}.getOrDefault(false)}
+            assertEquals(baseline,snapshot());assertArrayEquals(originalBytes,java.nio.file.Files.readAllBytes(file))
+            switchStyle(s,GrapseeAppearanceStyle.Paper);await("home-new-note")
+            action("home-new-note");await("editor-title");imeText(s,"editor-title","Compact C")
+            imeText(s,"editor-body","Actual compact native writing.")
+            var written:Draft?=null;s.onActivity{a->written=ViewModelProvider(a)[NotesModel::class.java].draft};val exact=requireNotNull(written)
+            action("editor-more");action("editor-templates");await("note-template-chooser")
+            action("editor-template-paper-weekly-planner");tapText("Cancel")
+            await("note-template-chooser");action("paper-page-back");await("editor-title")
+            awaitModel(s){it.draft==exact}
+            target("editor-save");action("editor-save")
             awaitModel(s){it.draft==null&&!it.busy}
             screen.waitUntil(20000){snapshot().notes.any{it.title=="Compact C"&&it.body=="Actual compact native writing."}}
         }
         assertEquals(18,snapshot().notes.size)
-        proof("compact-functional","Actual compact large-text native writing and 48dp Save, exact persisted note.")
+        proof("compact-functional","Actual compact large-text native header non-overlap and genuine 48dp chips; Legacy new-only Notes routes, actual Bell without permission request and unchanged notebook bytes; Paper writing and explicit template preview Cancel preserves exact live draft; 48dp Save, exact persisted note.")
     }
 }

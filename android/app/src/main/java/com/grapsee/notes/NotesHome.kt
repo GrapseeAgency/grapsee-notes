@@ -225,16 +225,6 @@ private fun ReferenceColumn(z:HomeMeasure,p:HomePalette,content:@Composable ()->
 fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListState, recentExpanded:Boolean,onRecentExpanded:(Boolean)->Unit,onOpen: (Note?) -> Unit, onDelete: (Note) -> Unit,onScan:()->Unit,onDraw:()->Unit) {
     if(LocalGrapseePaper.current&&!m.listOpen){PaperNotesHome(m,homeScroll,onOpen,onDelete,onScan,onDraw);return}
     val p = homePalette(notesDarkTheme())
-    var availability by rememberSaveable{mutableStateOf<String?>(null)}
-    availability?.let{feature ->
-        AlertDialog(containerColor=p.surface,titleContentColor=p.ink,textContentColor=p.secondary,shape=RoundedCornerShape(24.dp),onDismissRequest={availability=null},
-            title={Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                Glyph(when(feature){"Notifications"->HomeGlyph.Bell;"Scan"->HomeGlyph.Scan;else->HomeGlyph.Draw},p.gold,Modifier.size(30.dp))
-                Text(feature,color=p.ink,fontFamily=FontFamily.Serif)
-            }},text={Text(when(feature){
-                else->"Notes notifications are not available in this version. No reminders have been scheduled."
-            })},confirmButton={NotesOverlayAction("OK",ExpandedGlyph.Tick,p.ink,p.gold,p.surface,primary=false){availability=null}})
-    }
     val showList = { m.query="";m.showExpanded(ExpandedDestination.Search) }
     val viewAll = { m.query = ""; m.showExpanded(ExpandedDestination.Search) }
     BackHandler(enabled=m.listOpen) { m.listOpen=false; m.query="" }
@@ -270,7 +260,7 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                         }
                                         if(accessible) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
                                             RoundAction(p,z,HomeGlyph.Search,"Search notes",true,showList)
-                                            RoundAction(p,z,HomeGlyph.Bell,"Notifications",true,{availability="Notifications"})
+                                            RoundAction(p,z,HomeGlyph.Bell,"Notifications",true,{m.showExpanded(ExpandedDestination.Notifications)})
                                         }
                                         Spacer(Modifier.height(z.d(14)))
                                         HomeText("Capture ideas, organise your thoughts,\nget things done.",fontSize=z.type(21),
@@ -286,7 +276,7 @@ fun NotesHome(m: NotesModel, homeScroll: ScrollState, resultScroll: LazyListStat
                                         val y=(z.d(if(p.dark)115 else 135)-hit/2).coerceAtLeast(safeTop)
                                         RoundAction(p,z,HomeGlyph.Search,"Search notes",true,showList,
                                             Modifier.offset(x=z.d(if(p.dark)761 else 717)-hit/2,y=y))
-                                        RoundAction(p,z,HomeGlyph.Bell,"Notifications",true,{availability="Notifications"},
+                                        RoundAction(p,z,HomeGlyph.Bell,"Notifications",true,{m.showExpanded(ExpandedDestination.Notifications)},
                                             Modifier.offset(x=z.d(if(p.dark)838 else 820)-hit/2,y=y))
                                     }
                                 }

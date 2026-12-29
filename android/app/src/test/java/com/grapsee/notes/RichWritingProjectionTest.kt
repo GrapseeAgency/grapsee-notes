@@ -115,6 +115,23 @@ class RichWritingProjectionTest {
         assertTrue(segments.single{it.start==2&&it.end==7}.item.fontSize.value>16f)
         assertTrue(segments.all{it.item.fontWeight==FontWeight.Bold})
     }
+    @Test fun paperDefaultHeadingsFollowStationeryScaleAndPreserveExplicitSizesAndLegacyProjection(){
+        val text="January release\nBefore we ship"
+        val split=text.indexOf('\n')+1
+        val runs=listOf(RichRun(0,split-1,"heading","1"),RichRun(split,text.length,"heading","2"))
+        val paper=styledWriting(text,0,runs,15.3.sp,paperHeadings=true)
+        assertEquals(text,paper.value.text)
+        assertEquals(19f,paper.value.spanStyles.first().item.fontSize.value,.001f)
+        assertEquals(18f,paper.value.spanStyles.last().item.fontSize.value,.001f)
+        assertTrue(paper.value.spanStyles.all{it.item.fontWeight==FontWeight.Bold})
+        val legacy=styledWriting(text,0,runs,15.3.sp)
+        assertEquals(27.54f,legacy.value.spanStyles.first().item.fontSize.value,.001f)
+        assertTrue(paper.value.paragraphStyles.first().item.lineHeight.value<legacy.value.paragraphStyles.first().item.lineHeight.value)
+        val explicit=styledWriting(text,0,runs+RichRun(0,7,"size","42"),15.3.sp,paperHeadings=true)
+        assertEquals(42.sp,explicit.value.spanStyles.first().item.fontSize)
+        assertEquals(19f,explicit.value.spanStyles[1].item.fontSize.value,.001f)
+        assertTrue(explicit.value.paragraphStyles.first().item.lineHeight.value>=42f)
+    }
     @Test fun inlineCodeIsVisiblyDifferentFromMonospaceAndHonorsExplicitHighlight(){
         fun background(marks:List<RichRun>)=styledWriting("word",0,marks,16.sp).value.spanStyles.single().item.background
         val code=RichRun(0,4,"code","true")

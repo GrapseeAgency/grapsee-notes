@@ -11,14 +11,22 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.constrainHeight
 
 /** Shared live Paper page shell. Genuine platform bars and IME own their
  * insets; never paint the reference status/gesture pixels. */
@@ -31,12 +39,42 @@ import androidx.compose.ui.unit.dp
         }
     }
 }
+/** The native header centres its title whenever the real measured start/end
+ * controls permit it. Compact/large text must never overlap another target. */
+internal fun paperAdaptiveHeaderTitleStart(total:Int,start:Int,end:Int,title:Int):Int{
+    require(total>=0&&start>=0&&end>=0&&title>=0&&start+end<=total&&title<=total-start-end)
+    return ((total-title)/2).coerceIn(start,total-end-title)
+}
 @Composable internal fun PaperPageHeader(p:GrapseePaperPalette,title:String,onBack:()->Unit,backEnabled:Boolean=true,
     actions:@Composable RowScope.()->Unit={}){
-    Box(Modifier.fillMaxWidth().heightIn(min=48.dp),contentAlignment=Alignment.Center){
-        PaperText(title,p,17.2f,true,Modifier.padding(horizontal=100.dp),maxLines=2)
-        PaperIconButton("ChevronLeft","Back",p,Modifier.align(Alignment.CenterStart).padding(start=6.dp).testTag("paper-page-back"),size=23.dp,enabled=backEnabled,action=onBack)
-        Row(Modifier.align(Alignment.CenterEnd).padding(end=9.dp),verticalAlignment=Alignment.CenterVertically,content=actions)
+    val adaptive=LocalConfiguration.current.screenWidthDp<380||LocalDensity.current.fontScale>1.2f
+    if(!adaptive){
+        // Keep approved regular-size reference geometry exactly unchanged.
+        Box(Modifier.fillMaxWidth().heightIn(min=48.dp),contentAlignment=Alignment.Center){
+            PaperText(title,p,17.2f,true,Modifier.padding(horizontal=100.dp),maxLines=2)
+            PaperIconButton("ChevronLeft","Back",p,Modifier.align(Alignment.CenterStart).padding(start=6.dp).testTag("paper-page-back"),size=23.dp,enabled=backEnabled,action=onBack)
+            Row(Modifier.align(Alignment.CenterEnd).padding(end=9.dp),verticalAlignment=Alignment.CenterVertically,content=actions)
+        }
+    }else Layout(modifier=Modifier.fillMaxWidth(),content={
+        PaperIconButton("ChevronLeft","Back",p,Modifier.padding(start=6.dp).testTag("paper-page-back"),size=23.dp,enabled=backEnabled,action=onBack)
+        Row(Modifier.padding(end=9.dp).horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,content=actions)
+        PaperText(title,p,17.2f,true,maxLines=2)
+    }){measurables,constraints->
+        val width=constraints.maxWidth
+        val loose=constraints.copy(minWidth=0,minHeight=0)
+        val start=measurables[0].measure(loose)
+        // A trailing toolbar can scroll on extremely narrow split windows;
+        // every native control keeps its own 48dp size. Reserve a real
+        // title lane rather than painting text over touch regions.
+        val titleReserve=minOf(64.dp.roundToPx(),(width-start.width).coerceAtLeast(0))
+        val trailing=measurables[1].measure(loose.copy(maxWidth=(width-start.width-titleReserve).coerceAtLeast(0)))
+        val text=measurables[2].measure(loose.copy(maxWidth=(width-start.width-trailing.width).coerceAtLeast(0)))
+        val height=constraints.constrainHeight(maxOf(48.dp.roundToPx(),start.height,trailing.height,text.height))
+        layout(width,height){
+            start.placeRelative(0,(height-start.height)/2)
+            trailing.placeRelative(width-trailing.width,(height-trailing.height)/2)
+            text.placeRelative(paperAdaptiveHeaderTitleStart(width,start.width,trailing.width,text.width),(height-text.height)/2)
+        }
     }
 }
 @Composable internal fun PaperTextAction(p:GrapseePaperPalette,label:String,tag:String,enabled:Boolean=true,onClick:()->Unit){
@@ -45,11 +83,11 @@ import androidx.compose.ui.unit.dp
     }
 }
 @Composable internal fun PaperInputField(p:GrapseePaperPalette,value:String,onValue:(String)->Unit,hint:String,tag:String,icon:String,
-    modifier:Modifier=Modifier,enabled:Boolean=true,imeAction:ImeAction=ImeAction.Done,onSubmit:()->Unit={},trailing:@Composable RowScope.()->Unit={}){
+    modifier:Modifier=Modifier,enabled:Boolean=true,imeAction:ImeAction=ImeAction.Done,onSubmit:()->Unit={},focusRequester:FocusRequester?=null,trailing:@Composable RowScope.()->Unit={}){
     Row(modifier.fillMaxWidth().heightIn(min=48.dp).clip(RoundedCornerShape(14.dp)).background(p.fill).padding(start=12.dp),verticalAlignment=Alignment.CenterVertically){
         GrapseePaperIcon(icon,null,Modifier.size(18.dp),tint=p.secondary)
         Spacer(Modifier.width(10.dp))
-        BasicTextField(value,onValue,Modifier.weight(1f).heightIn(min=48.dp).testTag(tag),enabled=enabled,singleLine=true,
+        BasicTextField(value,onValue,Modifier.weight(1f).heightIn(min=48.dp).testTag(tag).then(focusRequester?.let{Modifier.focusRequester(it)}?:Modifier),enabled=enabled,singleLine=true,
             textStyle=GrapseePaperTypography.style(14f).copy(color=p.text),cursorBrush=SolidColor(p.action),keyboardOptions=KeyboardOptions(imeAction=imeAction),
             keyboardActions=KeyboardActions(onDone={onSubmit()},onSearch={onSubmit()}),decorationBox={inner->Box(Modifier.fillMaxWidth().heightIn(min=48.dp),contentAlignment=Alignment.CenterStart){if(value.isEmpty())PaperText(hint,p,14f,color=p.secondary,maxLines=1);inner()}})
         trailing()

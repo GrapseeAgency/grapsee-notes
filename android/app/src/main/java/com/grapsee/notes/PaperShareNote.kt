@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -190,8 +191,10 @@ private fun exportPaperCoverCopy(context:Context,note:Note,dark:Boolean):File{
             Spacer(Modifier.height(22.dp));PaperNoteArt(note,p.dark,p,Modifier.size(116.dp,129.dp),true);Spacer(Modifier.height(24.dp));PaperText(note.displayTitle,p,20f,true,maxLines=3);PaperText("Updated "+java.text.DateFormat.getDateInstance().format(java.util.Date(note.updated)),p,13f,color=p.secondary);Spacer(Modifier.height(44.dp))
             PaperText("Share as",p,18f,true,Modifier.fillMaxWidth())
             PaperShareFormat.entries.forEachIndexed{i,f->Row(Modifier.fillMaxWidth().heightIn(min=70.dp).testTag("paper-share-format-$i").semantics{this.selected=format==i}.clickable(enabled=!busy,role=Role.RadioButton){format=i},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
-                Box(Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)).background(p.tint),contentAlignment=Alignment.Center){GrapseePaperIcon(f.icon,null,Modifier.size(21.dp),tint=p.action)}
-                Column(Modifier.weight(1f)){PaperText(f.label,p,14.8f,true);PaperText(f.detail,p,12.1f,color=p.secondary)};RadioButton(format==i,onClick=null)
+                val active=format==i
+                Box(Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)).background((if(active)p.action else p.secondary).copy(alpha=34f/255f)),contentAlignment=Alignment.Center){GrapseePaperIcon(f.icon,null,Modifier.size(21.dp),tint=if(active)p.action else p.secondary)}
+                Column(Modifier.weight(1f)){PaperText(f.label,p,14.8f,true);PaperText(f.detail,p,12.1f,color=p.secondary)}
+                RadioButton(active,onClick=null,enabled=!busy,colors=RadioButtonDefaults.colors(selectedColor=p.action,unselectedColor=p.muted,disabledSelectedColor=p.action.copy(alpha=.45f),disabledUnselectedColor=p.muted.copy(alpha=.45f)))
             };PaperRule(p,Modifier.padding(start=58.dp))}
             Row(Modifier.fillMaxWidth().heightIn(min=62.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){GrapseePaperIcon("BookImage",null,Modifier.size(21.dp),tint=p.text);PaperText("Include cover",p,14.8f,modifier=Modifier.weight(1f));PaperFolderPinSwitch(p,cover&&note.hideCover!=true,!busy&&note.hideCover!=true,tag="paper-share-include-cover"){cover=it}}
             PaperText(if(note.hideCover==true)"This note has no cover. No automatic illustration will be exported."else if(graphical)"Cover artwork, supported text styles and attached images are rendered. Other file types are listed by name; unsupported media is not embedded."else"Text formats share the cover as a separate PNG when selected. Original attachments are listed by name.",p,12f,color=p.secondary)

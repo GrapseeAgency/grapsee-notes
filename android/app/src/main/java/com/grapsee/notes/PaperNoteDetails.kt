@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -23,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -42,7 +44,7 @@ import java.util.Locale
     PaperPortraitPage(p,"expanded-favorites"){
         PaperPageHeader(p,"Pinned & favourites",onBack){PaperTextAction(p,if(editing)"Done"else"Edit","paper-favorite-edit"){editing=!editing}}
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp)){
-            item("pinned"){Spacer(Modifier.height(10.dp));Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
+            item("pinned"){Spacer(Modifier.height(if(paperBatchBOptics())20.dp else 10.dp));Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
                 GrapseePaperIcon("Pin",null,Modifier.size(20.dp),tint=p.action);PaperText("Pinned",p,18f,true,Modifier.weight(1f));Box{PaperIconButton("ArrowDownWideNarrow","Sort pinned notes",p){menu=true};PaperDropdownMenu(p,menu,{menu=false}){DropdownMenuItem(text={Text("Last edited")},onClick={alphabet=false;menu=false});DropdownMenuItem(text={Text("Name")},onClick={alphabet=true;menu=false})}}
             }}
             if(pinned.isEmpty())item("no-pinned"){PaperText("Pin a note to keep it here.",p,14f,color=p.secondary,modifier=Modifier.padding(vertical=12.dp))}
@@ -57,7 +59,7 @@ import java.util.Locale
             else items(favorite,key={"favorite-${it.id}"}){n->Row(Modifier.fillMaxWidth().heightIn(min=77.dp),verticalAlignment=Alignment.CenterVertically){
                 Row(Modifier.weight(1f).heightIn(min=72.dp).testTag("favorite-note-${n.id}").clickable{onNavigate(ExpandedDestination.Detail(n.id))},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
                     PaperNoteArt(n,p.dark,p,Modifier.size(55.dp,44.dp),false);Column(Modifier.weight(1f)){PaperText(n.displayTitle,p,14.8f,true,maxLines=2);PaperText(paperDate(n.updated,now),p,12.3f,color=p.secondary,maxLines=2)}
-                };PaperIconButton("Star","Remove favourite",p,Modifier.testTag("paper-unfavorite-${n.id}").semantics{selected=true},size=21.dp,tint=p.action,enabled=!m.busy){m.setNoteMetadata(n.id,favorite=false)}
+                };Box(Modifier.size(48.dp).testTag("paper-unfavorite-${n.id}").semantics{selected=n.favorite}.clickable(enabled=m.readable&&!m.busy,role=Role.Button){m.setNoteMetadata(n.id,favorite=false)},contentAlignment=Alignment.Center){GrapseePaperIcon("Star","Remove favourite",Modifier.size(18.dp),tint=p.amber,fill=p.amber)}
             };PaperRule(p,Modifier.padding(start=69.dp))}
             if(editing)item("add"){Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){TextButton(onClick={m.openInCollection("pinned")},modifier=Modifier.weight(1f).heightIn(min=48.dp)){Text("New pinned note")};TextButton(onClick={m.openInCollection("favorites")},modifier=Modifier.weight(1f).heightIn(min=48.dp)){Text("New favourite note")}}}
         };PaperTabs(m,p,"notes",{m.openInCollection("favorites")},onDraw={m.openDrawing(p.dark)},homeMarks=false)
@@ -65,7 +67,7 @@ import java.util.Locale
 }
 private fun paperDetailDate(timestamp:Long):String=Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("d MMMM yyyy   ·   h:mm a",Locale.getDefault()))
 @Composable private fun PaperReadTask(p:GrapseePaperPalette,m:NotesModel,n:Note,index:Int,checked:Boolean,text:@Composable RowScope.()->Unit){
-    Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
+    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(start=9.dp,end=22.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(2.dp)){
         Box(Modifier.size(48.dp).testTag("detail-check-$index").toggleable(checked,enabled=m.readable&&!m.busy,role=Role.Checkbox,onValueChange={m.toggleChecklist(n.id,index)}),contentAlignment=Alignment.Center){
             Box(Modifier.size(18.dp).clip(RoundedCornerShape(5.dp)).background(if(checked)p.primaryFill else Color.Transparent).then(if(checked)Modifier else Modifier.border(1.5.dp,p.muted,RoundedCornerShape(5.dp))),contentAlignment=Alignment.Center){if(checked)GrapseePaperIcon("Check",null,Modifier.size(13.dp),tint=p.onPrimary)}
         };text()
@@ -73,38 +75,56 @@ private fun paperDetailDate(timestamp:Long):String=Instant.ofEpochMilli(timestam
 }
 @Composable private fun PaperReadOnlyBody(p:GrapseePaperPalette,m:NotesModel,n:Note,ink:Color,muted:Color,accent:Color){
     val uriHandler=LocalUriHandler.current;val context=LocalContext.current
-    Column(Modifier.fillMaxWidth().testTag("detail-body"),verticalArrangement=Arrangement.spacedBy(3.dp)){
-        if(n.body.isBlank()&&!(n.rich&&n.runs.any{it.key=="callout"&&it.value=="true"})){PaperText("This note has no body.",p,14f,color=muted);return@Column}
+    Column(Modifier.fillMaxWidth().testTag("detail-body"),verticalArrangement=Arrangement.spacedBy(0.dp)){
+        if(n.body.isBlank()&&!(n.rich&&n.runs.any{it.key=="callout"&&it.value=="true"})){PaperText("This note has no body.",p,14f,modifier=Modifier.padding(horizontal=22.dp),color=muted);return@Column}
         if(n.rich){val lines=remember(n.body,n.runs){projectReadOnlyRichLines(n.body,n.runs)};val numbers=WriterListCounter()
             lines.forEach{line->
                 val block=line.runs.filter{it.start<line.end&&it.end>line.start}.associate{it.key to it.value};val indent=(block["indent"]?.toIntOrNull()?:0).coerceIn(0,4)
                 val kind=block["list"];val number=numbers.next(if(kind=="numbered"||kind=="ordered")"numbered"else null,indent)
-                val content=expandedRichLineContent(n,line.text,line.start,accent,15.3.sp,line.runs){url->if(validRichLink(url))try{uriHandler.openUri(url)}catch(_:Exception){android.widget.Toast.makeText(context,"No app can open this link.",android.widget.Toast.LENGTH_SHORT).show()}}
+                val headingLevel=block["heading"]?.toIntOrNull()?.coerceIn(1,6)
+                val readerSize=headingLevel?.let{listOf(19f,18f,17f,16f,15.5f,15.3f)[it-1]}?:15.3f
+                // The canonical heading run remains in the actual saved note;
+                // only its default read-only Paper scale differs from the
+                // writer. Keep every explicit inline style/size/link.
+                val displayRuns=if(headingLevel!=null)line.runs.filterNot{it.key=="heading"}else line.runs
+                val content=expandedRichLineContent(n,line.text,line.start,accent,readerSize.sp,displayRuns){url->if(validRichLink(url))try{uriHandler.openUri(url)}catch(_:Exception){android.widget.Toast.makeText(context,"No app can open this link.",android.widget.Toast.LENGTH_SHORT).show()}}
                 if(line.text.isEmpty()&&!content.callout)Spacer(Modifier.height(12.dp))else if(content.task!=null){PaperReadTask(p,m,n,line.index,content.task.checked){SelectionContainer(Modifier.weight(1f)){Text(content.text,style=GrapseePaperTypography.style(15.3f).copy(lineHeight=24.sp),color=if(content.task.checked)muted else ink,textDecoration=content.baseDecoration)}}}
-                else{val heading=block["heading"]?.toIntOrNull();val align=when(block["align"]){"center"->TextAlign.Center;"right"->TextAlign.End;"justify"->TextAlign.Justify;else->TextAlign.Start}
-                    Row(Modifier.fillMaxWidth().padding(start=(indent*12).dp).then(if(content.callout||block["quote"]=="true"||block["code-block"]=="true")Modifier.clip(RoundedCornerShape(8.dp)).background(p.fill).padding(8.dp)else Modifier),verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                else{val align=when(block["align"]){"center"->TextAlign.Center;"right"->TextAlign.End;"justify"->TextAlign.Justify;else->TextAlign.Start}
+                    Row(Modifier.fillMaxWidth().padding(horizontal=22.dp).padding(start=(indent*12).dp).then(if(content.callout||block["quote"]=="true"||block["code-block"]=="true")Modifier.clip(RoundedCornerShape(8.dp)).background(p.fill).padding(8.dp)else Modifier),verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.spacedBy(7.dp)){
                         if(content.callout)GrapseePaperIcon("CircleHelp",null,Modifier.size(18.dp),tint=accent)
                         if(block["quote"]=="true")Box(Modifier.width(3.dp).height(24.dp).background(accent))
                         if(kind=="bullet")Text("•",color=accent,fontSize=15.3.sp)else if(number>0)Text("$number.",color=accent,fontSize=15.3.sp)
-                        SelectionContainer(Modifier.weight(1f)){Text(content.text,Modifier.fillMaxWidth(),style=GrapseePaperTypography.style(if(heading!=null)19f else 15.3f,heading!=null).copy(lineHeight=24.sp),color=ink,textAlign=align,textDecoration=content.baseDecoration)}
+                        SelectionContainer(Modifier.weight(1f)){Text(content.text,Modifier.fillMaxWidth().then(if(headingLevel!=null)Modifier.semantics{heading()}else Modifier),style=GrapseePaperTypography.style(readerSize,headingLevel!=null).copy(lineHeight=24.sp),color=ink,textAlign=align,textDecoration=content.baseDecoration)}
                     }
                 }
             }
         }else n.body.split('\n').forEachIndexed{index,raw->val line=raw.trim();val task=checklistTask(raw)
             when{task!=null->PaperReadTask(p,m,n,index,task.checked){Text(renderNoteInline(task.text),Modifier.weight(1f),style=GrapseePaperTypography.style(15.3f).copy(lineHeight=24.sp),color=if(task.checked)muted else ink,textDecoration=if(task.checked)TextDecoration.LineThrough else null)}
-                Regex("^#{1,6}\\s+").containsMatchIn(line)->PaperText(line.trimStart('#').trim(),p,19f,true,color=ink,maxLines=5)
+                Regex("^#{1,6}\\s+").containsMatchIn(line)->PaperText(line.trimStart('#').trim(),p,listOf(19f,18f,17f,16f,15.5f,15.3f)[(line.takeWhile{it=='#'}.length-1).coerceIn(0,5)],true,Modifier.padding(horizontal=22.dp).semantics{heading()},color=ink,maxLines=5)
                 line.isBlank()->Spacer(Modifier.height(12.dp))
-                else->SelectionContainer{Text(renderNoteInline(raw),style=GrapseePaperTypography.style(15.3f).copy(lineHeight=24.sp),color=ink)}
+                else->SelectionContainer{Text(renderNoteInline(raw),Modifier.padding(horizontal=22.dp),style=GrapseePaperTypography.style(15.3f).copy(lineHeight=24.sp),color=ink)}
             }
         }
     }
 }
 private fun noteAttachmentSizes(a:NoteAttachment):String=when{a.size<1024L->"${a.size} B";a.size<1024L*1024->"${a.size/1024} KB";else->String.format(Locale.getDefault(),"%.1f MB",a.size/(1024.0*1024))}
+/** The destructive confirmation refers to the exact file and notebook
+ * that were displayed, not merely a reusable attachment identifier. */
+internal data class PaperReaderAttachmentRemoval(val snapshot:NotebookSnapshot,val noteId:String,val attachment:NoteAttachment){
+    fun matches(current:NotebookSnapshot):Boolean=current==snapshot&&
+        current.notes.any{it.id==noteId&&attachment in it.attachments}
+}
 @Composable internal fun PaperNoteDetail(m:NotesModel,noteId:String,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,onPickAttachment:(String)->Unit,onOpenAttachment:(NoteAttachment)->Unit){
     val p=GrapseePaperPalette(notesDarkTheme());val n=m.notes.firstOrNull{it.id==noteId}?:run{PaperPortraitPage(p,"expanded-detail"){PaperPageHeader(p,"Note",onBack);PaperText("This note is unavailable.",p,14f,modifier=Modifier.padding(22.dp))};return}
     val colors=noteWritingColors(m.noteTheme(n.themeIndex),p.dark,n.checklist,n.paperColor,n.penColor);val ink=if(colors.customized)colors.pen else p.text;val muted=if(colors.customBackground)colors.muted else p.secondary
-    var menu by rememberSaveable{mutableStateOf(false)};var tags by rememberSaveable{mutableStateOf(false)};var reminder by rememberSaveable{mutableStateOf(false)};var delete by rememberSaveable{mutableStateOf(false)};var remove by rememberSaveable{mutableStateOf<String?>(null)};var removePending by rememberSaveable{mutableStateOf(false)}
-    LaunchedEffect(removePending,m.busy,n.attachments){if(removePending&&!m.busy){if(n.attachments.none{it.id==remove})remove=null;removePending=false}}
+    var menu by rememberSaveable{mutableStateOf(false)};var tags by rememberSaveable{mutableStateOf(false)};var reminder by rememberSaveable{mutableStateOf(false)};var delete by rememberSaveable{mutableStateOf(false)};var remove by rememberSaveable{mutableStateOf<String?>(null)};var removePending by rememberSaveable{mutableStateOf(false)};var removeTarget by remember{mutableStateOf<PaperReaderAttachmentRemoval?>(null)};var removeError by remember{mutableStateOf<String?>(null)}
+    LaunchedEffect(removePending,m.busy,n.attachments,m.lastMutation){
+        if(removePending&&!m.busy){
+            if(n.attachments.none{it.id==remove}){remove=null;removeError=null}
+            else removeError=m.error?:"The exact attachment could not be removed. Reopen its confirmation."
+            removeTarget=null;removePending=false
+        }
+    }
     val detailScroll=rememberScrollState()
     if(reminder){PaperSavedReminderDialog(p,m,n.id){reminder=false};return}
 
@@ -115,10 +135,13 @@ private fun noteAttachmentSizes(a:NoteAttachment):String=when{a.size<1024L->"${a
             Box{PaperIconButton("Ellipsis","Note options",p,Modifier.testTag("detail-options"),size=20.dp){menu=true};PaperDropdownMenu(p,menu,{menu=false}){
                 DropdownMenuItem(text={Text("Edit tags")},onClick={menu=false;tags=true});DropdownMenuItem(text={Text("Add attachment")},modifier=Modifier.testTag("detail-add-attachment"),onClick={menu=false;onPickAttachment(n.id)});DropdownMenuItem(text={Text(if(n.archived)"Restore from archive"else"Archive")},onClick={menu=false;m.setNoteMetadata(n.id,archived=!n.archived)});DropdownMenuItem(text={Text("Delete",color=p.destructive)},onClick={menu=false;delete=true})}}
         }
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(detailScroll).then(if(colors.customBackground)Modifier.background(colors.background)else Modifier).padding(horizontal=22.dp)){
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(detailScroll).then(if(colors.customBackground)Modifier.background(colors.background)else Modifier)){
+            Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
+            if(paperBatchBOptics())Spacer(Modifier.height(5.dp))
             Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){Row(Modifier.weight(1f).heightIn(min=48.dp).testTag("detail-folder").clickable{onNavigate(ExpandedDestination.MoveNote(n.id))},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 GrapseePaperIcon("Folder",null,Modifier.size(17.dp),tint=muted);PaperText(m.folders.firstOrNull{it.id==n.folderId}?.name?:"Notes",p,13f,color=muted,maxLines=2);GrapseePaperIcon("ChevronDown",null,Modifier.size(13.dp),tint=muted)
-            };PaperIconButton("Star",if(n.favorite)"Remove favourite"else"Favourite",p,Modifier.testTag("detail-favorite").semantics{selected=n.favorite},size=20.dp,tint=if(n.favorite)p.action else muted,enabled=!m.busy){m.setNoteMetadata(n.id,favorite=!n.favorite)}}
+            };Box(Modifier.size(48.dp).testTag("detail-favorite").semantics{selected=n.favorite}.clickable(enabled=m.readable&&!m.busy,role=Role.Button){m.setNoteMetadata(n.id,favorite=!n.favorite)},contentAlignment=Alignment.Center){GrapseePaperIcon("Star",if(n.favorite)"Remove favourite"else"Favourite",Modifier.size(20.dp),tint=if(n.favorite)p.amber else muted,fill=if(n.favorite)p.amber else Color.Unspecified)}}
+            if(paperBatchBOptics())Spacer(Modifier.height(9.dp))
             PaperText(n.displayTitle,p,28f,true,color=ink,maxLines=8);Spacer(Modifier.height(5.dp));PaperText(paperDetailDate(n.updated),p,12.3f,color=muted,maxLines=2)
             Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("detail-tags").clickable{tags=true},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
                 val selected=m.tags.filter{it.id in n.tags};if(selected.isEmpty())PaperText("Add tags",p,13f,color=p.action)else selected.take(4).forEach{t->Box(Modifier.clip(RoundedCornerShape(9.dp)).background(p.tint).padding(horizontal=9.dp,vertical=5.dp)){PaperText("#${t.name}",p,12.5f,true,color=p.action,maxLines=2)}};if(selected.size>4)PaperText("+${selected.size-4}",p,12f,color=p.action)
@@ -126,16 +149,23 @@ private fun noteAttachmentSizes(a:NoteAttachment):String=when{a.size<1024L->"${a
             if(n.artIndex!=null||n.paperCoverIndex!=null||n.customCover!=null){Row(Modifier.fillMaxWidth().heightIn(min=75.dp).testTag(if(n.customCover!=null)"detail-cover-custom"else"detail-cover-${n.paperCoverIndex?:n.artIndex}").clickable{m.open(n)},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
                 PaperNoteArt(n,p.dark,p,Modifier.size(75.dp,60.dp),false);PaperText("Note cover",p,14f,true,Modifier.weight(1f),color=ink);PaperText("Edit",p,13f,color=p.action)
             }}
-            Spacer(Modifier.height(18.dp));PaperReadOnlyBody(p,m,n,ink,muted,if(colors.customBackground)colors.accent else p.action)
+            Spacer(Modifier.height(18.dp))
+            }
+            PaperReadOnlyBody(p,m,n,ink,muted,if(colors.customBackground)colors.accent else p.action)
+            Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
             Spacer(Modifier.height(18.dp));PaperRule(p)
             n.attachments.forEach{a->Row(Modifier.fillMaxWidth().heightIn(min=59.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
                 Row(Modifier.weight(1f).heightIn(min=59.dp).testTag(if(isDrawingNoteAttachment(a))"detail-drawing-${a.id}"else"detail-attachment-${a.id}").clickable{if(isDrawingNoteAttachment(a))onOpenAttachment(a)else onNavigate(ExpandedDestination.AttachmentPreview(n.id,a.id))},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
                     GrapseePaperIcon(if(isDrawingNoteAttachment(a))"PenTool"else"Paperclip",null,Modifier.size(20.dp),tint=p.action)
                     Column(Modifier.weight(1f)){PaperText(a.name,p,14f,true,color=ink,maxLines=3);PaperText(if(isDrawingNoteAttachment(a))"Editable drawing"else paperAttachmentMetadata(a),p,12.3f,color=muted)};GrapseePaperIcon("ChevronRight",null,Modifier.size(15.dp),tint=muted)
-                };PaperIconButton("CircleX","Remove attachment",p,Modifier.testTag("detail-attachment-remove-${a.id}"),size=17.dp,tint=p.muted,enabled=!m.busy){remove=a.id}
+                };PaperIconButton("CircleX","Remove attachment",p,Modifier.testTag("detail-attachment-remove-${a.id}"),size=17.dp,tint=p.muted,enabled=!m.busy){
+                    val actual=m.snapshot();val target=PaperReaderAttachmentRemoval(actual,n.id,a)
+                    remove=a.id;removeError=null;removeTarget=target.takeIf{it.matches(actual)}
+                }
             };PaperRule(p)}
             if(n.attachments.isEmpty())PaperTextAction(p,"Add attachment","detail-add-attachment",enabled=!m.busy){onPickAttachment(n.id)}
             Spacer(Modifier.height(15.dp))
+            }
         }
         PaperRule(p);Row(Modifier.fillMaxWidth().heightIn(min=64.dp).padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
             val actions=listOf(Triple("Edit","Pencil",{m.open(n)}),Triple("Remind","Bell",{reminder=true}),Triple("Move","FolderInput",{onNavigate(ExpandedDestination.MoveNote(n.id))}),Triple(if(n.archived)"Restore"else"Archive","Archive",{m.setNoteMetadata(n.id,archived=!n.archived)}),Triple("Delete","Trash2",{delete=true}))
@@ -145,10 +175,32 @@ private fun noteAttachmentSizes(a:NoteAttachment):String=when{a.size<1024L->"${a
         }
     }
     if(delete)PaperDeleteNoteDialog(p,m,n.id){delete=false}
-    remove?.let{aid->PaperPopupTheme(p){AlertDialog(onDismissRequest={if(!removePending)remove=null},containerColor=p.surface,title={PaperText("Remove attachment?",p,18f,true)},text={PaperText("The original file is kept.",p,14f)},confirmButton={TextButton(onClick={removePending=true;m.removeAttachment(n.id,aid)},enabled=!m.busy&&!removePending,modifier=Modifier.testTag("confirm-remove-attachment")){Text("Remove")}},dismissButton={TextButton(onClick={remove=null},enabled=!removePending){Text("Cancel")}})}}
+    remove?.let{aid->
+        val target=removeTarget
+        fun dismissRemoval(){if(!removePending){remove=null;removeTarget=null;removeError=null}}
+        PaperPopupTheme(p){AlertDialog(onDismissRequest=::dismissRemoval,containerColor=p.surface,title={PaperText("Remove attachment?",p,18f,true)},
+            text={Column{
+                target?.let{PaperText(it.attachment.name,p,14f,true,maxLines=3)}
+                PaperText("The original file is kept.",p,14f)
+                if(target==null||removeError!=null)PaperText(removeError?:"The confirmation was interrupted or the file changed. Close and reopen it.",p,13f,color=p.destructive,maxLines=5)
+            }},confirmButton={TextButton(onClick={
+                val exact=removeTarget
+                if(exact!=null&&exact.noteId==n.id&&exact.attachment.id==aid&&exact.matches(m.snapshot())&&
+                    m.removePaperAttachments(exact.snapshot,listOf(exact.noteId to exact.attachment.id)))removePending=true
+                else{removeTarget=null;removeError="The attachment or notebook changed. Close and reopen the exact file."}
+            },enabled=!m.busy&&!removePending&&target!=null,modifier=Modifier.testTag("confirm-remove-attachment")){Text("Remove")}},
+            dismissButton={TextButton(onClick=::dismissRemoval,enabled=!removePending){Text("Cancel")}})}
+    }
     if(tags){var chosen by remember(n.id){mutableStateOf(n.tags.toSet())};var pending by rememberSaveable{mutableStateOf(false)}
         LaunchedEffect(pending,m.busy,n.tags){if(pending&&!m.busy){if(n.tags.toSet()==chosen)tags=false;pending=false}}
         PaperPopupTheme(p){AlertDialog(onDismissRequest={if(!pending)tags=false},containerColor=p.surface,title={PaperText("Note tags",p,18f,true)},text={LazyColumn(Modifier.heightIn(max=400.dp)){items(m.tags,key={it.id}){t->Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("note-tag-${t.name}").toggleable(t.id in chosen,enabled=!pending,role=Role.Checkbox,onValueChange={chosen=if(it)chosen+t.id else chosen-t.id}),verticalAlignment=Alignment.CenterVertically){Checkbox(t.id in chosen,onCheckedChange=null);Text(t.name)}};m.error?.let{failure->item{PaperText(failure,p,13f,color=p.destructive)}}}},confirmButton={TextButton(onClick={if(n.tags.toSet()==chosen)tags=false else{pending=true;m.setNoteMetadata(n.id,tags=chosen.toList())}},enabled=!m.busy&&!pending,modifier=Modifier.testTag("save-note-tags")){Text(if(pending)"Saving…"else"Save")}},dismissButton={TextButton(onClick={tags=false},enabled=!pending){Text("Cancel")}})}}
+}
+@Composable private fun PaperMoveSelection(p:GrapseePaperPalette,chosen:Boolean){
+    Box(Modifier.width(30.dp).height(48.dp),contentAlignment=Alignment.Center){
+        Box(Modifier.size(20.dp).clip(CircleShape).then(if(chosen)Modifier.background(p.primaryFill)else Modifier.border(1.3.dp,p.muted,CircleShape)),contentAlignment=Alignment.Center){
+            if(chosen)GrapseePaperIcon("Check",null,Modifier.size(13.dp),tint=p.onPrimary)
+        }
+    }
 }
 @Composable internal fun PaperMoveNote(m:NotesModel,id:String,onBack:()->Unit){
     val p=GrapseePaperPalette(notesDarkTheme());val n=m.notes.firstOrNull{it.id==id}?:run{PaperPortraitPage(p,"paper-move-note"){PaperPageHeader(p,"Move note",onBack);PaperText("This note is unavailable.",p,14f)};return}
@@ -167,10 +219,10 @@ private fun noteAttachmentSizes(a:NoteAttachment):String=when{a.size<1024L->"${a
             };Spacer(Modifier.height(22.dp));PaperInputField(p,query,{query=it},"Find a folder","paper-move-query","Search");Spacer(Modifier.height(24.dp));PaperText("My folders",p,18f,true,modifier=Modifier.padding(bottom=12.dp))}}
             items(folders,key={it.first.id}){(folder,depth)->Row(Modifier.fillMaxWidth().heightIn(min=74.dp).testTag("paper-move-folder-${folder.id}").semantics{this.selected=selected==folder.id}.clickable(enabled=seq==null){selected=folder.id}.padding(start=(depth*10).coerceAtMost(40).dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(13.dp)){
                 PaperFolderArtwork(folder,p,Modifier.size(53.dp,46.dp));Column(Modifier.weight(1f)){PaperText(folder.name,p,14.8f,true,maxLines=2);PaperText("${m.notes.count{it.folderId==folder.id&&!it.archived}} notes",p,12.3f,color=p.secondary)}
-                if(n.folderId==folder.id)PaperText("Current",p,12f,color=p.secondary);RadioButton(selected==folder.id,onClick=null)
+                if(n.folderId==folder.id)PaperText("Current",p,12f,true,color=p.secondary);if(n.folderId!=folder.id||selected==folder.id)PaperMoveSelection(p,selected==folder.id)
             };PaperRule(p,Modifier.padding(start=66.dp))}
             if(query.isBlank())item("unfiled"){Row(Modifier.fillMaxWidth().heightIn(min=60.dp).testTag("paper-move-unfiled").clickable(enabled=seq==null){selected=null}.semantics{this.selected=selected==null},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                GrapseePaperIcon("FileText",null,Modifier.size(40.dp),tint=p.secondary);PaperText("Unfiled",p,14.8f,true,Modifier.weight(1f));if(n.folderId==null)PaperText("Current",p,12f,color=p.secondary);RadioButton(selected==null,onClick=null)
+                GrapseePaperIcon("FileText",null,Modifier.size(40.dp),tint=p.secondary);PaperText("Unfiled",p,14.8f,true,Modifier.weight(1f));if(n.folderId==null)PaperText("Current",p,12f,true,color=p.secondary);if(n.folderId!=null||selected==null)PaperMoveSelection(p,selected==null)
             }}
             error?.let{message->item("error"){PaperText(message,p,13f,color=p.destructive)}}
         };Column(Modifier.fillMaxWidth().padding(horizontal=22.dp).padding(bottom=12.dp)){

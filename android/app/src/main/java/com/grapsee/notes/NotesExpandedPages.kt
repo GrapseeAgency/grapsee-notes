@@ -380,10 +380,10 @@ private fun ExpCircle(s:ExpandedStyle,label:String,icon:ExpandedGlyph,tag:String
     }
 }
 @Composable
-private fun ExpNotification(s:ExpandedStyle){
-    var explanation by remember{mutableStateOf(false)}
-    ExpCircle(s,"Notifications",ExpandedGlyph.Bell,"expanded-notifications"){explanation=true}
-    if(explanation)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={explanation=false},title={ExpOverlayHeading(s,"Notifications",ExpandedGlyph.Bell)},text={Text("Notes notifications are not available in this version. No reminders have been scheduled.")},confirmButton={ExpOverlayAction(s,"OK",ExpandedGlyph.Tick){explanation=false}})
+private fun ExpNotification(s:ExpandedStyle,onOpen:()->Unit){
+    // Same Original-theme Bell, now opens the genuine private reminders.
+    // Never imply existing device-local reminders do not exist.
+    ExpCircle(s,"Notifications",ExpandedGlyph.Bell,"expanded-notifications",action=onOpen)
 }
 @Composable
 private fun ExpHeader(s:ExpandedStyle,title:String,subtitle:String,onBack:()->Unit,titleSize:Int=58,titleWidth:Int=810,titleIndent:Int=0,titleIcon:ExpandedGlyph?=null,titleIconGap:Int=12,trailingSpace:Int=14,titleColor:Color=s.ink,actions:@Composable RowScope.()->Unit={}){
@@ -758,7 +758,7 @@ private fun ExpSearch(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:
     }},confirmButton={ExpOverlayAction(s,"Done",ExpandedGlyph.Tick){searchOptions=false}})}
 @Composable
 private fun ExpSimpleRow(s:ExpandedStyle,title:String,subtitle:String,icon:ExpandedGlyph,thumb:Int=0,tag:String="",enabled:Boolean=true,onClick:()->Unit){
-    Row(Modifier.fillMaxWidth().padding(bottom=s.d(12)).expPlate(s,false,24).then(if(tag.isBlank())Modifier else Modifier.testTag(tag)).clickable(enabled=enabled,role=Role.Button,onClick=onClick).padding(s.d(14)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(18))){
+    Row(Modifier.fillMaxWidth().padding(bottom=s.d(12)).heightIn(min=48.dp).expPlate(s,false,24).then(if(tag.isBlank())Modifier else Modifier.testTag(tag)).clickable(enabled=enabled,role=Role.Button,onClick=onClick).padding(s.d(14)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(18))){
         if(thumb>0)ExpArt(s,"expand_thumb_"+(thumb-1),Modifier.size(s.d(179),s.d(106)).clip(RoundedCornerShape(s.d(12))),ContentScale.Crop)
         ExpandedIcon(icon,s.gold,Modifier.size(s.d(38)))
         Column(Modifier.weight(1f)){ExpText(s,title,31,true,bold=true);ExpText(s,subtitle,22,color=s.muted,max=2)}
@@ -784,7 +784,7 @@ private fun ExpTags(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()
     LaunchedEffect(m.busy,snap.tags,removeTagPending){if(removeTagPending&&!m.busy){if(snap.tags.none{it.id==removingTag?.id})removingTag=null;removeTagPending=false}}
     LaunchedEffect(m.busy,snap.collections,removeCollectionPending){if(removeCollectionPending&&!m.busy){if(snap.collections.none{it.id==removingCollection?.id})removingCollection=null;removeCollectionPending=false}}
     var highlightedTag by rememberSaveable{mutableStateOf<String?>(null)}
-    ExpHeader(s,"Tags & Smart Collections","Organise with tags and automatic collections.",onBack,titleSize=44,titleWidth=810,titleIndent=24){ExpCircle(s,"Search",ExpandedGlyph.Search){onNavigate(ExpandedDestination.Search)};ExpNotification(s)}
+    ExpHeader(s,"Tags & Smart Collections","Organise with tags and automatic collections.",onBack,titleSize=44,titleWidth=810,titleIndent=24){ExpCircle(s,"Search",ExpandedGlyph.Search){onNavigate(ExpandedDestination.Search)};ExpNotification(s){onNavigate(ExpandedDestination.Notifications)}}
     Spacer(Modifier.height(s.d(36)))
     ExpSection(s,"My Tags (${snap.tags.size})",ExpandedGlyph.Tag,"Manage →","manage-tags"){manageTags=true}
     Spacer(Modifier.height(s.d(10)))
@@ -965,7 +965,7 @@ private fun ExpCollection(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:
         if(ready!=null)2+(if(grid)gridRows.size else visible.size).coerceAtLeast(1)else null)
     LazyColumn(modifier=modifier,state=collectionScroll){
         item("collection-header"){Column(Modifier.testTag(if(ready==null)"collection-results-loading" else "collection-results-ready")){
-            ExpHeader(s,title,custom?.description?:smart?.third?:"Notes with this tag.",onBack,titleSize=56,titleWidth=590,titleIndent=18,titleIcon=ExpandedGlyph.Collection,titleIconGap=39){ExpCircle(s,"Search",ExpandedGlyph.Search){onNavigate(ExpandedDestination.Search)};ExpNotification(s)}
+            ExpHeader(s,title,custom?.description?:smart?.third?:"Notes with this tag.",onBack,titleSize=56,titleWidth=590,titleIndent=18,titleIcon=ExpandedGlyph.Collection,titleIconGap=39){ExpCircle(s,"Search",ExpandedGlyph.Search){onNavigate(ExpandedDestination.Search)};ExpNotification(s){onNavigate(ExpandedDestination.Notifications)}}
             Spacer(Modifier.height(s.d(24)))
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(s.d(10)),verticalAlignment=Alignment.CenterVertically){
                 ExpText(s,"${notes.size} Notes",23,modifier=Modifier.expPlate(s,false,25).padding(s.d(13)))
@@ -1026,7 +1026,7 @@ private fun ExpFavorites(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBa
     val favoritesScroll=rememberProjectionScroll("$filter:$sort",favoritesCount)
     LazyColumn(modifier=modifier,state=favoritesScroll){
         item("favorites-header"){Column{
-            ExpHeader(s,"Pinned & Favorite Notes","Your most important and loved notes, in one place.",onBack,titleSize=45,titleWidth=750,titleIndent=10,titleIcon=ExpandedGlyph.Star){ExpCircle(s,"Search",ExpandedGlyph.Search){onNavigate(ExpandedDestination.Search)};ExpNotification(s)}
+            ExpHeader(s,"Pinned & Favorite Notes","Your most important and loved notes, in one place.",onBack,titleSize=45,titleWidth=750,titleIndent=10,titleIcon=ExpandedGlyph.Star){ExpCircle(s,"Search",ExpandedGlyph.Search){onNavigate(ExpandedDestination.Search)};ExpNotification(s){onNavigate(ExpandedDestination.Notifications)}}
             Spacer(Modifier.height(s.d(17)))
             Row(Modifier.fillMaxWidth().testTag("favorites-filter"),horizontalArrangement=Arrangement.spacedBy(s.d(8))){
                 listOf("Pinned","Favorites","All").forEachIndexed{i,v->ExpButton(s,v,listOf(ExpandedGlyph.Pin,ExpandedGlyph.Star,ExpandedGlyph.More)[i],selected=filter==i,modifier=Modifier.weight(if(i==2).75f else 1f).testTag("favorites-filter-"+v.lowercase()).semantics{stateDescription=when(i){0->"Pinned first, grouped with favorites";1->"Favorites only";else->"All pinned or favorite notes"}}){onFilter(i)}}
@@ -1160,14 +1160,23 @@ private fun ExpMore(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()
     ExpSimpleRow(s,"Search","Find your notes, folders and tags.",ExpandedGlyph.Search,tag="more-search"){onNavigate(ExpandedDestination.Search)}
     Spacer(Modifier.height(s.d(20)))
     ExpSection(s,"Collections",ExpandedGlyph.Collection)
-    if(LocalGrapseePaper.current){ExpSimpleRow(s,"Templates","Choose or create your templates",ExpandedGlyph.Note,tag="more-templates"){onNavigate(ExpandedDestination.Templates)};ExpSimpleRow(s,"Attachments","${snap.notes.sumOf{it.attachments.size}} files",ExpandedGlyph.Paperclip,tag="more-attachments"){onNavigate(ExpandedDestination.Attachments)}}
+    ExpSimpleRow(s,"Templates","Choose or create your templates",ExpandedGlyph.Note,tag="more-templates"){onNavigate(ExpandedDestination.Templates)};ExpSimpleRow(s,"Attachments","${snap.notes.sumOf{it.attachments.size}} files",ExpandedGlyph.Paperclip,tag="more-attachments"){onNavigate(ExpandedDestination.Attachments)}
     ExpSimpleRow(s,"Pinned & Favorite Notes","${active.count{it.pinned||it.favorite}} notes",ExpandedGlyph.Star,tag="more-favorites"){onNavigate(ExpandedDestination.Favorites)}
     ExpSimpleRow(s,"Tags & Smart Collections","${snap.tags.size} tags · ${snap.collections.size} custom collections",ExpandedGlyph.Tag,tag="more-tags"){onNavigate(ExpandedDestination.Tags)}
+    ExpSimpleRow(s,"Notifications","Local note reminders",ExpandedGlyph.Bell,tag="more-notifications"){onNavigate(ExpandedDestination.Notifications)}
     ExpSimpleRow(s,"Archived Notes","${snap.notes.count{it.archived}} notes",ExpandedGlyph.Archive,tag="more-archive"){onNavigate(ExpandedDestination.Collection("archived"))}
 }
+/** Existing original-theme page implementations retain their exact route.
+ * A stored/new-only destination with no legacy implementation must open
+ * its real native page, never a blank fallback column. */
+internal fun useNativePaperExpandedRoute(paper:Boolean,destination:ExpandedDestination):Boolean=paper||
+    destination is ExpandedDestination.CreateTag||destination is ExpandedDestination.CreateCollection||
+    destination==ExpandedDestination.CollectionsLibrary||destination is ExpandedDestination.MoveNote||
+    destination==ExpandedDestination.Attachments||destination is ExpandedDestination.AttachmentPreview||
+    destination==ExpandedDestination.Templates||destination is ExpandedDestination.ShareNote||destination==ExpandedDestination.Notifications
 @Composable
 fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,onRoot:(String)->Unit,onPickAttachment:(String)->Unit,onOpenAttachment:(NoteAttachment)->Unit){
-    if(LocalGrapseePaper.current||destination is ExpandedDestination.CreateTag||destination is ExpandedDestination.CreateCollection||destination==ExpandedDestination.CollectionsLibrary||destination is ExpandedDestination.MoveNote){
+    if(useNativePaperExpandedRoute(LocalGrapseePaper.current,destination)){
         when(destination){
             ExpandedDestination.CreateFolder->{PaperCreateFolder(m,onBack);return}
             ExpandedDestination.Search->{PaperSearchPage(m,onBack,onNavigate,onRoot);return}
@@ -1175,6 +1184,7 @@ fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Un
             is ExpandedDestination.CreateTag->{PaperEditTag(m,destination.id,onBack);return}
             is ExpandedDestination.CreateCollection->{PaperEditCollection(m,destination.id,onBack);return}
             ExpandedDestination.CollectionsLibrary->{PaperCollectionsLibrary(m,onBack,onNavigate);return}
+            ExpandedDestination.Notifications->{PaperReminderInbox(GrapseePaperPalette(notesDarkTheme()),m,onBack);return}
             ExpandedDestination.Attachments->{PaperAttachmentsPage(m,onBack,onOpenAttachment);return}
             is ExpandedDestination.AttachmentPreview->{PaperAttachmentPreview(m,destination.noteId,destination.attachmentId,onBack,onOpenAttachment,sort=destination.sort);return}
             ExpandedDestination.Templates->{val catalog=m.noteCatalog;val p=GrapseePaperPalette(notesDarkTheme());if(catalog!=null)PaperTemplateLibrary(m,catalog,p,onBack,draft=null,onUse={template,_->m.beginPaperTemplate(template)},fullDialog=false)else PaperPortraitPage(p,"paper-templates-loading"){PaperPageHeader(p,"Templates",onBack);PaperText(m.noteCatalogError?:"Opening templates…",p,14f)};return}

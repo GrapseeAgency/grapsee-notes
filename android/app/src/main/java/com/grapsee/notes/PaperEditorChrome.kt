@@ -51,7 +51,19 @@ import androidx.compose.ui.unit.dp
             if(!reference)Spacer(Modifier.width(7.dp))
             GrapseePaperIcon("ChevronDown",null,Modifier.offset(y=opticalY).size(13.dp),tint=p.secondary)
         }
-        if(trailingOverride!=null){val (label,action)=trailingOverride;Row(Modifier.heightIn(min=48.dp).testTag(if(label=="Due date")"checklist-due-date"else"editor-reminder").clickable(enabled=enabled,role=Role.Button,onClick=action),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){GrapseePaperIcon(if(label=="Due date")"CalendarDays"else"BellPlus",null,Modifier.size(18.dp),tint=p.action);if(label=="Due date")PaperText(dueAt?.let{java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(it))}?:label,p,13f,true,color=p.action)}}else Row(Modifier.heightIn(min=48.dp).testTag("editor-art").clickable(enabled=enabled,role=Role.Button,onClick=onCover),
+        if(trailingOverride!=null){
+            val (label,action)=trailingOverride
+            if(label=="Due date"){
+                Row(Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("checklist-due-date").clickable(enabled=enabled,role=Role.Button,onClick=action),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    GrapseePaperIcon("CalendarDays",null,Modifier.size(18.dp),tint=if(enabled)p.action else p.muted)
+                    PaperText(dueAt?.let{java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(it))}?:label,p,13f,true,color=if(enabled)p.action else p.muted)
+                }
+            }else{
+                // The 18dp mark is optical; the real button occupies 48dp.
+                // Keep the mark aligned to the existing trailing inset.
+                PaperIconButton("BellPlus","Reminder",p,Modifier.testTag("editor-reminder"),size=18.dp,tint=p.action,enabled=enabled,glyphOffsetX=15.dp,action=action)
+            }
+        }else Row(Modifier.heightIn(min=48.dp).testTag("editor-art").clickable(enabled=enabled,role=Role.Button,onClick=onCover),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(reference)28.dp else 8.dp)){
             val opticalY=if(reference)(-1.3).dp else 0.dp
             GrapseePaperIcon("ImagePlus",null,Modifier.offset(y=opticalY).size(16.dp),tint=p.action)

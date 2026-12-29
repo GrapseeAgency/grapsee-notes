@@ -1436,10 +1436,10 @@ private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
     @Composable fun intro(anchor:IntroAnchor?){
         val id=anchor?.id?:"checklist-intro";val start=anchor?.start?:0
         val value=anchor?.text?:""
-        Row(Modifier.fillMaxWidth().padding(vertical=5.dp),verticalAlignment=Alignment.Top){
+        Row(Modifier.fillMaxWidth().padding(vertical=if(paper)2.dp else 5.dp),verticalAlignment=Alignment.Top){
             if(!paper){Box(Modifier.width(2.dp).height(23.dp).background(s.gold.copy(alpha=.75f)));Spacer(Modifier.width(8.dp))}
             WriterField(id,value,0,remember(anchor,d.runs){anchor?.markRuns(d.runs)?:emptyList()},if(paper)GrapseePaperTypography.style(15.3f).copy(color=s.pen,lineHeight=24.sp)else TextStyle(fontFamily=FontFamily.Serif,fontStyle=FontStyle.Italic,fontSize=s.t(32),color=s.pen,lineHeight=s.t(44)),
-                "Add an introduction…",s.muted,s.gold,!m.busy,Modifier.weight(1f).heightIn(min=30.dp),active=onActive,
+                "Add an introduction…",s.muted,s.gold,!m.busy,Modifier.weight(1f).heightIn(min=if(paper)24.dp else 30.dp),active=onActive,
                 onEdit={prior,next->
                     val live=m.draft?:return@WriterField prior
                     val encoded=encodeRichChecklistProse(next.text,emptyList()).text

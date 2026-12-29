@@ -156,7 +156,7 @@ class PaperBatchBJourneyTest {
                 target("paper-tag-save")
             }
             "05b"->{
-                node("paper-create-collection").assertExists();node("paper-collection-name").assertTextContains("Open tasks")
+                node("paper-create-collection").assertExists();node("paper-collection-name").assertTextContains("Open tasks");target("paper-collection-name-edit")
                 node("paper-collection-match-0").assertIsSelected();target("paper-collection-match-0");target("paper-collection-match-1")
                 target("paper-rule-value-0");target("paper-rule-value-1");target("paper-rule-remove-0");target("paper-rule-remove-1")
                 fullyText("Has open items");fullyText("All active notes");target("paper-collection-add-rule")
@@ -173,7 +173,7 @@ class PaperBatchBJourneyTest {
                 listOf(2,5,6,9).forEach{num->
                     val note=n.single{it.id==uuid(num)}
                     val t=tasks(note);fullyText(note.title);fullyText("${t.count{it.second.checked}} of ${t.size}")
-                    target("paper-collection-task-${note.id}-${firstOpen(note)}")
+                    target("paper-collection-task-${note.id}-${firstOpen(note)}");target("paper-collection-note-options-${note.id}")
                 };target("paper-edit-rules")
             }
             "26"->{
@@ -183,10 +183,12 @@ class PaperBatchBJourneyTest {
             "07"->{
                 node("expanded-favorites").assertExists();node("tab-notes").assertIsSelected()
                 listOf(2,3).forEach{target("favorite-pinned-"+uuid(it))}
-                listOf(4,5,10,8).forEach{target("favorite-note-"+uuid(it));target("paper-unfavorite-"+uuid(it))}
+                listOf(4,5,10,8).forEach{target("favorite-note-"+uuid(it));target("paper-unfavorite-"+uuid(it));node("paper-unfavorite-"+uuid(it)).assertIsSelected()}
             }
             "08"->{
                 node("expanded-detail").assertExists();fullyText("Product Roadmap");fullyText("January release");fullyText("Before we ship")
+                screen.onNode(hasText("January release") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading),useUnmergedTree=true).assertIsDisplayed()
+                screen.onNode(hasText("Before we ship") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading),useUnmergedTree=true).assertIsDisplayed()
                 val note=Notebook(file).snapshot().notes.single{it.id==uuid(2)}
                 tasks(note).forEach{(i,t)->target("detail-check-$i");fullyText(t.text)}
                 target("detail-attachment-"+uuid(2002));fullyText("2 pages")
@@ -257,6 +259,14 @@ class PaperBatchBJourneyTest {
             tap("paper-page-back");await("expanded-tags");action("paper-collection-open-tasks","expanded-tags")
             await("paper-collection-detail");capture("06",s)
             val note=Notebook(file).snapshot().notes.single{it.id==uuid(2)};val first=firstOpen(note)
+            action("paper-collection-note-options-${note.id}")
+            val option=screen.onNode(hasText("Open note") and hasAnyAncestor(hasTestTag("paper-popup-menu")),useUnmergedTree=true)
+            option.assertIsDisplayed();option.performTouchInput{click()}
+            await("expanded-detail")
+            assertTrue(model(s){it.expandedDestination==ExpandedDestination.Detail(note.id)&&it.draft==null})
+            fullyText("Product Roadmap");action("paper-page-back");await("paper-collection-detail")
+            screen.waitUntil(25000){textVisible("4 notes · 9 tasks left")}
+            assertEquals(note.body,Notebook(file).snapshot().notes.single{it.id==note.id}.body)
             action("paper-collection-task-${note.id}-$first")
             screen.waitUntil(25000){tasks(Notebook(file).snapshot().notes.single{it.id==note.id}).single{it.first==first}.second.checked}
             screen.waitUntil(20000){textVisible("4 notes · 8 tasks left")}
@@ -266,7 +276,7 @@ class PaperBatchBJourneyTest {
             val actual=Notebook(file).snapshot()
             assertEquals(24,actual.notes.size);assertEquals(8,actual.tags.size);assertEquals(3,actual.collections.size)
         }
-        proof("organize-functional","Actual tags/typed collections and counts, same real tag list/grid, actual task toggle updates 9 to 8 remaining, other catalog identities preserved.")
+        proof("organize-functional","Actual tags/typed collections and counts, same real tag list/grid, actual per-note menu opens exact reader and Back restores 9 tasks, actual task toggle updates 9 to 8 remaining, other catalog identities preserved.")
     }
     @Test fun testNativePaperCreationJourney(){
         seed(true)
@@ -290,6 +300,10 @@ class PaperBatchBJourneyTest {
             assertEquals(snapshot,Notebook(file).snapshot())
             tap("paper-page-back");await("expanded-tags")
             action("add-collection","expanded-tags");await("paper-create-collection")
+            action("paper-collection-name-edit");node("paper-collection-name").assertIsFocused()
+            screen.waitUntil(12000){nativeIme(s)}
+            // Real pencil focuses the actual name field; then perform the
+            // existing data entry through the real IME and hide it.
             imeText(s,"paper-collection-name","Open tasks")
             action("paper-rule-remove-0");action("paper-collection-add-rule");action("paper-rule-kind-checklist");action("paper-rule-option-open")
             action("paper-collection-add-rule");action("paper-rule-kind-location");action("paper-rule-option-active")
@@ -312,7 +326,7 @@ class PaperBatchBJourneyTest {
             assertEquals(saved,Notebook(file).snapshot())
             tap("paper-page-back");await("expanded-tags")
         }
-        proof("creation-functional","Actual design tag colour/assignment/pin saved; real typed rules All/Any preview 4/24, exact rule order, persisted collection. Both actual duplicate submissions rejected inline with persisted snapshot unchanged.")
+        proof("creation-functional","Actual design tag colour/assignment/pin saved; actual pencil focuses real keyboard field; real typed rules All/Any preview 4/24, exact rule order, persisted collection. Both actual duplicate submissions rejected inline with persisted snapshot unchanged.")
     }
     @Test fun testNativePaperReaderJourney(){
         seed()

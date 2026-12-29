@@ -258,9 +258,53 @@ class PaperReminderJourneyTest {
         }
         checkpoint("Actual exclusive Activity route $route; previous editor/library absent")
     }
+    /** Preserve the actual in-Activity evidence BEFORE ActivityScenario
+     * unwinds. The previous teardown screenshot showed Pixel Launcher, so
+     * it could not tell whether the real reminder action/route had worked. */
+    private fun liveReminderStage(s:ActivityScenario<NotesActivity>,label:String){
+        val stamp=SystemClock.elapsedRealtime();val base="diagnostic-live-reminder-$label-$stamp"
+        val ui=inst.uiAutomation
+        val out=StringBuilder("NONCANONICAL actual disposable native Activity/window diagnostic\n")
+        runCatching{s.onActivity{a->val m=ViewModelProvider(a)[NotesModel::class.java]
+            out.append("Activity=").append(System.identityHashCode(a)).append(" model=").append(System.identityHashCode(m)).append(" lifecycle=").append(a.lifecycle.currentState)
+                .append(" focus=").append(a.hasWindowFocus()).append(" style=").append(m.appearanceStyle).append(" draft=").append(m.draft?.draftId)
+                .append(" expanded=").append(m.expandedDestination).append(" readable=").append(m.readable).append(" busy=").append(m.busy)
+                .append(" saveRequested=").append(m.saveRequested).append(" drawing=").append(m.drawingSession!=null).append(" error=").append(m.error).append('\n')
+        }}
+        val root=ui.rootInActiveWindow;out.append("Active window package=").append(root?.packageName).append('\n')
+        fun visit(n:AccessibilityNodeInfo,depth:Int){
+            if(depth>50)return
+            val r=android.graphics.Rect();n.getBoundsInScreen(r);out.append("  ".repeat(depth)).append(n.className).append(" id=").append(n.viewIdResourceName)
+                .append(" text=").append(n.text).append(" desc=").append(n.contentDescription).append(" frame=").append(r.toShortString())
+                .append(" visible=").append(n.isVisibleToUser).append(" clickable=").append(n.isClickable).append('\n')
+            for(i in 0 until n.childCount)n.getChild(i)?.let{visit(it,depth+1)}
+        }
+        root?.let{visit(it,0)}
+        ui.windows.forEach{w->val r=android.graphics.Rect();w.getBoundsInScreen(r);out.append("Window type=").append(w.type).append(" focused=").append(w.isFocused).append(" frame=").append(r.toShortString()).append(" package=").append(w.root?.packageName).append('\n')}
+        out.append("Compose actual native semantics:\n").append(runCatching{screen.onRoot(useUnmergedTree=true).printToString()}.getOrElse{it.toString()})
+        File(proof,"$base.txt").writeText(out.toString())
+        ui.takeScreenshot()?.let{bitmap->try{File(proof,"$base.png").outputStream().use{bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)}}finally{bitmap.recycle()}}
+    }
+    private fun openActualReminder(s:ActivityScenario<NotesActivity>){
+        try{
+            await("editor-reminder")
+            fun fullTarget():Boolean=runCatching{
+                val n=node("editor-reminder").fetchSemanticsNode();val b=n.boundsInRoot;val density=ctx.resources.displayMetrics.density
+                node("editor-reminder").assertIsEnabled()
+                b.width>=n.size.width-1f&&b.height>=n.size.height-1f&&b.width/density>=47.98f&&b.height/density>=47.98f
+            }.getOrDefault(false)
+            if(!fullTarget())runCatching{node("editor-reminder").performScrollTo()}
+            screen.waitUntil(20000){fullTarget()}
+            runCatching{liveReminderStage(s,"before-tap")}
+            tap("editor-reminder")
+            runCatching{liveReminderStage(s,"after-tap-transition")}
+            exclusiveReminderRoute("paper-reminder-setup")
+            runCatching{liveReminderStage(s,"setup-actual")}
+        }catch(t:Throwable){runCatching{liveReminderStage(s,"failed-before-disposal")};throw t}
+    }
     private fun chooseReminder(s:ActivityScenario<NotesActivity>,minutes:Long=60){
         checkpoint("opening actual editor reminder setup")
-        await("editor-reminder");tap("editor-reminder");exclusiveReminderRoute("paper-reminder-setup")
+        openActualReminder(s)
         if(minutes==60L)tap("paper-reminder-in-hour")
         else{
             val whenDue=ZonedDateTime.now().plusMinutes(minutes).withSecond(0).withNano(0)
@@ -306,7 +350,7 @@ class PaperReminderJourneyTest {
             tap("paper-reminder-inbox-close");await("expanded-tags")
             tap("tab-notes");await("home-new-note")
             val draft=beginDraft(s,"Private reminder proof","Synthetic local contents")
-            tap("editor-reminder");exclusiveReminderRoute("paper-reminder-setup")
+            openActualReminder(s)
             assertNull(permissionRoot());assertFalse(permissionGranted());assertEquals(emptyList<PaperReminder>(),service.list())
             tap("paper-reminder-dismiss");assertNoPendingAlarm("before-explicit-confirm")
             chooseReminder(s,60)
