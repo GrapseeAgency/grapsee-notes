@@ -18,12 +18,14 @@ import androidx.compose.ui.unit.dp
     onBack:()->Unit,onUndo:()->Unit,onRedo:()->Unit,onMore:()->Unit,onSave:()->Unit){
     // Targets are partitioned. The visual Save pill is 54×34 while its live
     // surrounding target is taller; no invisible overlay intercepts More.
-    Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+    BoxWithConstraints(Modifier.fillMaxWidth()){
+    val reference=maxWidth>=370.dp&&LocalDensity.current.fontScale<=1.2f
+    Row(Modifier.fillMaxWidth().padding(end=if(reference)9.dp else 0.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
         PaperIconButton("ChevronLeft","Back",p,Modifier.testTag("editor-back"),enabled=enabled,action=onBack)
         PaperText("New note",p,16.6f,true,Modifier.weight(1f),maxLines=2)
-        PaperIconButton("Undo2","Undo",p,Modifier.testTag("editor-undo"),size=20.dp,enabled=canUndo,action=onUndo)
-        PaperIconButton("Redo2","Redo",p,Modifier.testTag("editor-redo"),size=20.dp,enabled=canRedo,action=onRedo)
-        PaperIconButton("Ellipsis","More",p,Modifier.testTag("editor-more"),size=20.dp,enabled=enabled,action=onMore)
+        PaperIconButton("Undo2","Undo",p,Modifier.testTag("editor-undo"),size=20.dp,enabled=canUndo,glyphOffsetX=if(reference)14.dp else 0.dp,action=onUndo)
+        PaperIconButton("Redo2","Redo",p,Modifier.testTag("editor-redo"),size=20.dp,enabled=canRedo,glyphOffsetX=if(reference)9.dp else 0.dp,action=onRedo)
+        PaperIconButton("Ellipsis","More",p,Modifier.testTag("editor-more"),size=20.dp,enabled=enabled,glyphOffsetX=if(reference)1.dp else 0.dp,action=onMore)
         Box(Modifier.widthIn(min=54.dp).heightIn(min=48.dp).testTag("editor-save")
             .clickable(enabled=enabled,role=Role.Button,onClick=onSave),contentAlignment=Alignment.Center){
             Box(Modifier.widthIn(min=54.dp).heightIn(min=34.dp).clip(RoundedCornerShape(12.dp)).background(p.primaryFill)
@@ -32,8 +34,11 @@ import androidx.compose.ui.unit.dp
             }
         }
     }
+    }
 }
 @Composable internal fun PaperEditorFolderRow(p:GrapseePaperPalette,folder:String,hasCover:Boolean,enabled:Boolean,onFolder:()->Unit,onCover:()->Unit){
+    BoxWithConstraints(Modifier.fillMaxWidth()){
+    val reference=maxWidth>=370.dp&&LocalDensity.current.fontScale<=1.2f
     Row(Modifier.fillMaxWidth().padding(horizontal=16.dp).heightIn(min=58.dp),verticalAlignment=Alignment.CenterVertically){
         Row(Modifier.weight(1f).heightIn(min=48.dp).testTag("editor-folder").clickable(enabled=enabled,role=Role.Button,onClick=onFolder),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
@@ -42,10 +47,11 @@ import androidx.compose.ui.unit.dp
             GrapseePaperIcon("ChevronDown",null,Modifier.size(13.dp),tint=p.secondary)
         }
         Row(Modifier.heightIn(min=48.dp).testTag("editor-art").clickable(enabled=enabled,role=Role.Button,onClick=onCover),
-            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(reference)28.dp else 8.dp)){
             GrapseePaperIcon("ImagePlus",null,Modifier.size(16.dp),tint=p.action)
             PaperText(if(hasCover)"Change cover"else"Add cover",p,13f,true,color=p.action)
         }
+    }
     }
 }
 @Composable internal fun PaperEditorMeta(p:GrapseePaperPalette,tags:String,enabled:Boolean,onTags:()->Unit,onReminder:()->Unit){
@@ -55,13 +61,13 @@ import androidx.compose.ui.unit.dp
             GrapseePaperIcon("Tags",null,Modifier.size(17.dp),tint=p.secondary)
             PaperText(tags,p,13f,color=p.secondary,maxLines=2)
         }
-        PaperIconButton("BellPlus","Reminder",p,Modifier.testTag("editor-reminder"),size=18.dp,tint=p.secondary,enabled=enabled,action=onReminder)
+        PaperIconButton("BellPlus","Reminder",p,Modifier.testTag("editor-reminder"),size=18.dp,tint=p.secondary,enabled=enabled,glyphOffsetX=12.dp,action=onReminder)
     }
 }
 @Composable internal fun PaperEditorToolbar(p:GrapseePaperPalette,enabled:Boolean,recording:Boolean,
     onFormat:()->Unit,onChecklist:()->Unit,onAttach:()->Unit,onImage:()->Unit,onScan:()->Unit,onVoice:()->Unit){
-    HorizontalDivider(thickness=.7.dp,color=p.divider)
     BoxWithConstraints(Modifier.fillMaxWidth()){
+        val ruleWidth=maxWidth+14.dp
         val tools=listOf(
             Triple("Format","Type",onFormat),Triple("Checklist","ListChecks",onChecklist),
             Triple("Attach","Paperclip",onAttach),Triple("Image","Image",onImage),
@@ -69,8 +75,9 @@ import androidx.compose.ui.unit.dp
         )
         val perRow=if(maxWidth<318.dp||LocalDensity.current.fontScale>1.35f)3 else 6
         Column(Modifier.fillMaxWidth()){
+            HorizontalDivider(Modifier.align(Alignment.CenterHorizontally).requiredWidth(ruleWidth),thickness=.7.dp,color=p.divider)
             tools.withIndex().toList().chunked(perRow).forEach{row->
-                Row(Modifier.fillMaxWidth().heightIn(min=if(perRow==3)52.dp else 64.dp),verticalAlignment=Alignment.CenterVertically){
+                Row(Modifier.fillMaxWidth().heightIn(min=if(perRow==3)52.dp else 72.dp),verticalAlignment=Alignment.CenterVertically){
                     row.forEach{(i,tool)->
                         val (label,icon,action)=tool
                         val tag=listOf("editor-insert","editor-checklist","editor-attach","editor-image","editor-scan","editor-voice")[i]

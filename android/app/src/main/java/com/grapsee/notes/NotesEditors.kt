@@ -992,7 +992,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                     }
                 }
                 Column(Modifier.fillMaxWidth().weight(1f).testTag("editor-writing-viewport").verticalScroll(rememberScrollState()).padding(horizontal=if(paper)16.dp else s.d(18))){
-                    Spacer(Modifier.height(if(ime)7.dp else if(paper)15.dp else s.d(35)))
+                    Spacer(Modifier.height(if(ime)7.dp else if(paper)11.dp else s.d(35)))
                     // The actual chosen cover is visible and directly editable
                     // on that note. Automatic untouched notes remain exactly
                     // the approved screen; native keyboard never loses writing
@@ -1018,7 +1018,8 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                     WriterField("editor-title",d.title,style=if(paper)GrapseePaperTypography.style(29f,true).copy(color=s.pen,lineHeight=37.sp)
                         else TextStyle(fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,fontSize=s.t(58),color=s.pen,lineHeight=s.t(72)),
                         hint=if(paper)"Title" else if(d.checklist)"Untitled Checklist" else "Untitled Note",ink=if(paper)paperPalette.muted else s.ink.copy(alpha=.8f),accent=s.gold,enabled=!m.busy,modifier=Modifier.fillMaxWidth().heightIn(min=36.dp),
-                        accessibility="Title",active={if(selected?.id!="editor-title"&&!palette){selected=null;closePalette()}},restore=restore,onEdit={old,next->if(m.changeTitle(next.text))null else old})
+                        accessibility="Title",active={if(selected?.id!="editor-title"&&!palette){selected=null;closePalette()}},restore=restore,onEdit={old,next->if(m.changeTitle(next.text))null else old},
+                        cursorHeightScale=if(paper).78f else 1f)
                     if(!paper){
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
                         EditorIcon(s,ExpandedGlyph.CalendarCheck,Modifier.size(15.dp),s.muted)
@@ -1040,7 +1041,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                         }
                     }
                     }
-                    Spacer(Modifier.height(if(ime)8.dp else if(paper)20.dp else 14.dp))
+                    Spacer(Modifier.height(if(ime)8.dp else if(paper)22.dp else 14.dp))
                     if(!d.checklist){
                         WriterField("editor-body",d.body,runs=d.runs,style=if(paper)GrapseePaperTypography.style(16f).copy(color=s.pen,lineHeight=24.sp)
                             else TextStyle(fontFamily=FontFamily.Serif,fontSize=s.t(36),color=s.pen,lineHeight=s.t(53)),
@@ -1078,7 +1079,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                     PaperEditorMeta(paperPalette,if(d.tags.isEmpty())"Add tags"else m.tags.filter{it.id in d.tags}.joinToString(", "){it.name},
                         enabled=!m.busy&&!m.saveRequested,onTags={closePalette();dismissIme();dialog="tags"},
                         onReminder={dialog="paper-reminder"})
-                    Spacer(Modifier.height((room*.1f).coerceAtMost(80.dp)))
+                    Spacer(Modifier.height((room*.1f).coerceAtMost(72.dp)))
                 }
                 if(hasPalette){
                     val available=minOf(330.dp,maxOf(minOf(146.dp,room*.58f),room*(if(ime).49f else .43f)))

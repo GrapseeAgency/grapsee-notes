@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,9 +41,10 @@ import java.util.Locale
 }
 
 @Composable internal fun PaperIconButton(icon:String,label:String,p:GrapseePaperPalette,
-    modifier:Modifier=Modifier,size:Dp=22.dp,tint:Color=p.text,enabled:Boolean=true,hit:Dp=48.dp,action:()->Unit){
+    modifier:Modifier=Modifier,size:Dp=22.dp,tint:Color=p.text,enabled:Boolean=true,hit:Dp=48.dp,
+    glyphOffsetX:Dp=0.dp,glyphOffsetY:Dp=0.dp,action:()->Unit){
     Box(modifier.size(hit).clickable(enabled=enabled,role=Role.Button,onClick=action),contentAlignment=Alignment.Center){
-        GrapseePaperIcon(icon,label,Modifier.size(size),tint=if(enabled)tint else p.muted)
+        GrapseePaperIcon(icon,label,Modifier.offset(x=glyphOffsetX,y=glyphOffsetY).size(size),tint=if(enabled)tint else p.muted)
     }
 }
 
@@ -91,13 +93,13 @@ private val paperHomeAssets=mapOf(
     }
 }
 
-@Composable private fun PaperHomeHeader(p:GrapseePaperPalette,dark:Boolean,search:()->Unit,notice:()->Unit){
+@Composable private fun PaperHomeHeader(p:GrapseePaperPalette,dark:Boolean,search:()->Unit,notice:()->Unit,title:String="Grapsee Notes"){
     Row(Modifier.fillMaxWidth().padding(start=22.dp,end=4.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
         Box(Modifier.width(29.dp).height(35.dp)){
             PaperHomeArt("feather",dark,Modifier.requiredSize(37.dp,35.dp).offset(x=(-6).dp))
         }
         Spacer(Modifier.width(4.dp))
-        PaperText("Grapsee Notes",p,16.7f,true,Modifier.weight(1f),maxLines=2)
+        PaperText(title,p,16.7f,true,Modifier.weight(1f),maxLines=2)
         Box(Modifier.size(48.dp).testTag("paper-search").semantics{contentDescription="Search"}.clickable(role=Role.Button,onClick=search),
             contentAlignment=Alignment.Center){
             PaperHomeArt("search",dark,Modifier.offset(x=7.dp).size(28.dp))
@@ -144,17 +146,23 @@ private val paperHomeAssets=mapOf(
     }
 }
 
-@Composable private fun PaperHero(p:GrapseePaperPalette,dark:Boolean,subtitle:String,title:String,folder:Boolean=false){
-    Row(Modifier.fillMaxWidth().heightIn(min=if(folder)102.dp else 88.dp),verticalAlignment=Alignment.CenterVertically){
-        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)){
-            PaperText(subtitle,p,12.8f,color=p.secondary,maxLines=2)
-            PaperText(title,p,29f,true,maxLines=3)
-            PaperHomeArt("greeting_stroke",dark,Modifier.align(Alignment.End).width(if(folder)75.dp else 93.dp).height(9.dp))
+@Composable private fun PaperFolderHero(p:GrapseePaperPalette,dark:Boolean,subtitle:String){
+    BoxWithConstraints(Modifier.fillMaxWidth()){
+        val compact=maxWidth<300.dp||LocalDensity.current.fontScale>1.2f
+        if(compact){
+            Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                PaperHomeGreeting(p,dark,subtitle,"My folders",headingSize=29f,strokeWidth=75.dp)
+                Image(painterResource(R.drawable.paper_k0),null,
+                    Modifier.align(Alignment.End).width(107.dp).height(88.dp),alpha=if(dark).93f else 1f,contentScale=ContentScale.Fit)
+            }
+        }else Row(Modifier.fillMaxWidth().heightIn(min=102.dp),verticalAlignment=Alignment.CenterVertically){
+            Box(Modifier.weight(1f)){
+                PaperHomeGreeting(p,dark,subtitle,"My folders",raiseStroke=true,headingSize=29f,strokeWidth=75.dp)
+            }
+            Spacer(Modifier.width(6.dp))
+            Image(painterResource(R.drawable.paper_k0),null,
+                Modifier.width(107.dp).height(88.dp),alpha=if(dark).93f else 1f,contentScale=ContentScale.Fit)
         }
-        Spacer(Modifier.width(6.dp))
-        if(folder)Image(painterResource(R.drawable.paper_k0),null,
-            Modifier.width(107.dp).height(88.dp),alpha=if(dark).93f else 1f,contentScale=ContentScale.Fit)
-        else PaperHomeArt("sleeping_kitten",dark,Modifier.width(133.dp).height(87.dp))
     }
 }
 
@@ -162,10 +170,21 @@ private val paperHomeAssets=mapOf(
  * Anchor its underline to native text layout, including the last wrapped line.
  * When the name cannot fit beside the original kitten, move that illustration
  * below the complete greeting rather than truncating the person's name. */
-@Composable private fun PaperHomeGreeting(p:GrapseePaperPalette,dark:Boolean,subtitle:String,title:String,raiseStroke:Boolean=false){
+@Composable private fun PaperHomeGreeting(p:GrapseePaperPalette,dark:Boolean,subtitle:String,title:String,raiseStroke:Boolean=false,headingSize:Float=30.5f,strokeWidth:Dp=93.dp){
     val density=LocalDensity.current
-    val titleStyle=GrapseePaperTypography.style(30.5f,true).copy(lineHeight=35.sp)
-    var lastLine by remember(title,density){mutableStateOf<Pair<Float,Float>?>(null)}
+    val titleStyle=GrapseePaperTypography.style(headingSize,true).copy(lineHeight=(headingSize+4.5f).sp)
+    val context=LocalContext.current
+    // Measure the visible ink's bottom with the exact bundled font; do not
+    // position the accent at the bottom of the line's excess font leading.
+    // Stacked/accessibility layout deliberately keeps a safer natural gap.
+    val inkPaint=remember(context,density,headingSize){
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply{
+            typeface=context.resources.getFont(R.font.paper_dm_sans_bold)
+            textSize=with(density){headingSize.sp.toPx()}
+        }
+    }
+    data class LastLine(val left:Float,val right:Float,val strokeOffset:Float)
+    var lastLine by remember(title,density){mutableStateOf<LastLine?>(null)}
     Column(verticalArrangement=Arrangement.spacedBy(2.dp)){
         Text(subtitle,style=GrapseePaperTypography.style(12.8f).copy(lineHeight=15.sp),color=p.secondary)
         Text(title,style=titleStyle,color=p.text,modifier=Modifier.fillMaxWidth(),onTextLayout={result->
@@ -173,16 +192,24 @@ private val paperHomeAssets=mapOf(
                 val index=result.lineCount-1
                 val left=minOf(result.getLineLeft(index),result.getLineRight(index)).coerceAtLeast(0f)
                 val right=maxOf(result.getLineLeft(index),result.getLineRight(index)).coerceAtMost(result.size.width.toFloat())
-                val bounds=left to right
+                val begin=result.getLineStart(index)
+                val end=result.getLineEnd(index,visibleEnd=true)
+                val ink=android.graphics.Rect()
+                if(end>begin)inkPaint.getTextBounds(title,begin,end,ink)
+                val bottom=result.getLineBaseline(index)+ink.bottom
+                // The following accent box is after the text and its 2dp gap.
+                // Keep at least that gap from real glyph descenders.
+                val raise=(bottom-result.size.height).coerceIn(with(density){(-12).dp.toPx()},0f)
+                val bounds=LastLine(left,right,raise)
                 if(lastLine!=bounds)lastLine=bounds
             }
         })
         Box(Modifier.fillMaxWidth().height(9.dp)){
-            lastLine?.let{(left,right)->
-                val width=with(density){(right-left).coerceAtLeast(0f).toDp()}.coerceAtMost(93.dp)
+            lastLine?.let{(left,right,strokeOffset)->
+                val width=with(density){(right-left).coerceAtLeast(0f).toDp()}.coerceAtMost(strokeWidth)
                 if(width>0.dp){
                     val x=(with(density){right.toDp()}-width).coerceAtLeast(0.dp)
-                    PaperHomeArt("greeting_stroke",dark,Modifier.absoluteOffset(x=x,y=if(raiseStroke)(-3).dp else 0.dp).width(width).height(9.dp))
+                    PaperHomeArt("greeting_stroke",dark,Modifier.absoluteOffset(x=x,y=if(raiseStroke)with(density){strokeOffset.toDp()} else 0.dp).width(width).height(9.dp))
                 }
             }
         }
@@ -234,7 +261,7 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
             Box(Modifier.size(48.dp).testTag("paper-note-options-"+n.id)
                 .clickable(enabled=m.readable&&!m.busy,role=Role.Button){more=true},
                 contentAlignment=Alignment.TopCenter){
-                GrapseePaperIcon("Ellipsis","Options for "+n.displayTitle,Modifier.padding(top=2.dp).size(20.dp),
+                GrapseePaperIcon("Ellipsis","Options for "+n.displayTitle,Modifier.padding(top=4.dp).size(20.dp),
                     tint=if(m.readable&&!m.busy)p.text else p.muted)
             }
         }else PaperIconButton("Ellipsis","Options for "+n.displayTitle,p,Modifier.testTag("paper-note-options-"+n.id),size=20.dp,enabled=m.readable&&!m.busy){more=true}
@@ -278,12 +305,14 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
         Box(Modifier.fillMaxWidth().padding(end=16.dp).testTag("home-note-"+n.id).semantics{contentDescription=n.displayTitle}.clickable(role=Role.Button){onOpen(n)}){
             Column{
                 PaperNoteArt(n,dark,p,Modifier.fillMaxWidth().aspectRatio(160f/177f).shadow(3.dp,RoundedCornerShape(11.dp)),true)
-                Box(Modifier.padding(start=11.dp).size(9.dp,12.dp).clip(RoundedCornerShape(bottomStart=2.dp,bottomEnd=2.dp))
-                    .background(if(noteArtworkIndex(n)%2==0)p.action.copy(alpha=.45f)else p.amber))
+                Box(Modifier.padding(start=11.dp).size(9.dp,12.dp).clip(GenericShape{size,_->
+                    moveTo(0f,0f);lineTo(size.width,0f);lineTo(size.width,size.height)
+                    lineTo(size.width/2f,size.height*.73f);lineTo(0f,size.height);close()
+                }).background(if(noteArtworkIndex(n)%2==0)p.action.copy(alpha=.45f)else p.amber))
             }
         }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
-            Column(Modifier.weight(1f).clickable{onOpen(n)}) {
+            Column(Modifier.weight(1f).clickable{onOpen(n)}.padding(top=4.dp)) {
                 PaperText(n.displayTitle,p,13.4f,true,maxLines=if(LocalDensity.current.fontScale>1.2f)Int.MAX_VALUE else 2)
                 PaperText(paperDate(n.updated,now),p,11.7f,color=p.secondary,maxLines=2)
             }
@@ -292,11 +321,13 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
     }
 }
 @Composable private fun PaperRecentRow(m:NotesModel,n:Note,p:GrapseePaperPalette,dark:Boolean,now:LocalDate,onOpen:(Note?)->Unit,onDelete:(Note)->Unit){
-    Row(Modifier.fillMaxWidth().heightIn(min=62.dp),verticalAlignment=Alignment.CenterVertically){
-        Row(Modifier.weight(1f).testTag("home-note-"+n.id).semantics{contentDescription=n.displayTitle}.clickable{onOpen(n)},verticalAlignment=Alignment.CenterVertically){
+    Row(Modifier.fillMaxWidth().heightIn(min=62.dp),verticalAlignment=Alignment.Top){
+        // The approved thumbnail sits at the row top, while the whole row's
+        // real 62dp target remains available for touch and scroll.
+        Row(Modifier.weight(1f).heightIn(min=62.dp).testTag("home-note-"+n.id).semantics{contentDescription=n.displayTitle}.clickable{onOpen(n)},verticalAlignment=Alignment.Top){
             PaperNoteArt(n,dark,p,Modifier.size(55.dp,44.dp),false)
             Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)){
+            Column(Modifier.weight(1f).padding(top=4.dp)){
                 PaperText(n.displayTitle,p,14.8f,true,maxLines=2)
                 PaperText(paperDate(n.updated,now),p,12.3f,color=p.secondary,maxLines=2)
             }
@@ -351,7 +382,6 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
                     pinned.take(2).forEach{PaperBookCard(m,it,p,dark,today,Modifier.weight(1f),onOpen,onDelete)}
                     if(pinned.size==1)Spacer(Modifier.weight(1f))
                 }
-                Spacer(Modifier.height(4.dp))
                 Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
                     Row(Modifier.fillMaxWidth().heightIn(min=42.dp),verticalAlignment=Alignment.CenterVertically){
                         PaperText("Recent Notes",p,18f,true,Modifier.weight(1f))
@@ -409,35 +439,39 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
     val scroll=rememberScrollState()
     val folders=m.folders.filter{it.name.contains(query.trim(),true)}.let{if(alpha)it.sortedBy{f->f.name.lowercase()}else it}
     val canEdit=m.readable&&!m.busy
+    val safeTop=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val topGap=(39.dp-safeTop).coerceIn(0.dp,13.dp)
     BackHandler { if(search){search=false;query=""}else m.backFromFolders() }
     val folderIds=remember(m.folders){m.folders.map{it.id}.toSet()}
     val counts=remember(m.notes){m.notes.filterNot{it.archived}.groupingBy{it.folderId}.eachCount()}
     val count=folderIds.sumOf{counts[it]?:0}
     Box(Modifier.fillMaxSize().background(p.background),contentAlignment=Alignment.TopCenter){
         Column(Modifier.widthIn(max=570.dp).fillMaxSize().statusBarsPadding().navigationBarsPadding()){
-            Column(Modifier.weight(1f).verticalScroll(scroll).testTag("paper-folders-scroll").padding(horizontal=22.dp)){
-                Spacer(Modifier.height(13.dp))
-                PaperHeader(p,dark,"Grapsee Folders",{search=!search;if(!search)query=""},{notice=true})
-                if(search)OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().testTag("paper-folders-query"),label={Text("Search folders")},singleLine=true)
-                PaperHero(p,dark,"${m.folders.size} folders · $count notes","My folders",true)
-                Spacer(Modifier.height(6.dp));HorizontalDivider(thickness=.7.dp,color=p.divider)
-                Row(Modifier.fillMaxWidth().heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f).verticalScroll(scroll).testTag("paper-folders-scroll")){
+                Spacer(Modifier.height(topGap))
+                PaperHomeHeader(p,dark,{search=!search;if(!search)query=""},{notice=true},title="Grapsee Folders")
+                if(search)OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().padding(horizontal=22.dp).testTag("paper-folders-query"),label={Text("Search folders")},singleLine=true)
+                Box(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
+                    PaperFolderHero(p,dark,"${m.folders.size} folders · $count notes")
+                }
+                Spacer(Modifier.height(3.dp));HorizontalDivider(Modifier.padding(horizontal=22.dp),thickness=.7.dp,color=p.divider)
+                Row(Modifier.fillMaxWidth().padding(start=22.dp,end=4.dp).heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically){
                     PaperText("All folders",p,18f,true,Modifier.weight(1f).testTag("folders-heading"))
                     Box{
-                        PaperIconButton("ArrowDownWideNarrow","Sort folders",p,tint=p.secondary){sortOpen=true}
+                        PaperIconButton("ArrowDownWideNarrow","Sort folders",p,tint=p.secondary,glyphOffsetX=(-2).dp){sortOpen=true}
                         DropdownMenu(sortOpen,{sortOpen=false}){
                             DropdownMenuItem(text={Text("Original order")},onClick={alpha=false;sortOpen=false})
                             DropdownMenuItem(text={Text("Name")},onClick={alpha=true;sortOpen=false})
                         }
                     }
-                    PaperIconButton("FolderPlus","Create folder",p,Modifier.testTag("paper-create-folder"),tint=p.action,enabled=canEdit){m.showExpanded(ExpandedDestination.CreateFolder)}
+                    PaperIconButton("FolderPlus","Create folder",p,Modifier.testTag("paper-create-folder"),tint=p.action,enabled=canEdit,glyphOffsetX=(-8).dp){m.showExpanded(ExpandedDestination.CreateFolder)}
                 }
-                if(!m.readable)TextButton(onClick=m::reload,enabled=!m.busy){PaperText(m.error?:"Opening notebook…",p,14f)}
-                else if(folders.isEmpty())PaperText("No matching folders.",p,14f,color=p.secondary,modifier=Modifier.padding(vertical=12.dp))
+                if(!m.readable)TextButton(onClick=m::reload,enabled=!m.busy,modifier=Modifier.padding(horizontal=22.dp)){PaperText(m.error?:"Opening notebook…",p,14f)}
+                else if(folders.isEmpty())PaperText("No matching folders.",p,14f,color=p.secondary,modifier=Modifier.padding(horizontal=22.dp,vertical=12.dp))
                 else {
                     val oneColumn=LocalDensity.current.fontScale>1.4f
                     folders.chunked(if(oneColumn)1 else 2).forEach{row->
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(20.dp)){
+                        Row(Modifier.fillMaxWidth().padding(start=24.dp,end=25.dp),horizontalArrangement=Arrangement.spacedBy(21.dp)){
                             row.forEach{folder->
                                 val folderId=folder.id
                                 val actual=counts[folderId]?:0
@@ -459,12 +493,12 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
                                         }
                                     }
                                     Row(Modifier.fillMaxWidth().padding(start=8.dp),verticalAlignment=Alignment.CenterVertically){
-                                        Column(Modifier.weight(1f).clickable(enabled=canEdit){m.showFolder(folderId)}){
+                                        Column(Modifier.weight(1f).clickable(enabled=canEdit){m.showFolder(folderId)}.padding(top=4.dp)){
                                             PaperText(folder.name,p,15.5f,true,maxLines=2)
                                             PaperText("$actual "+if(actual==1)"note"else"notes",p,12f,color=p.secondary)
                                         }
                                         Box{
-                                            PaperIconButton("Ellipsis","Folder options for "+folder.name,p,enabled=canEdit){menu=true}
+                                            PaperIconButton("Ellipsis","Folder options for "+folder.name,p,enabled=canEdit,glyphOffsetX=7.dp,glyphOffsetY=(-4).dp){menu=true}
                                             DropdownMenu(menu,{menu=false}){
                                                 DropdownMenuItem(text={Text("Open folder")},onClick={menu=false;m.showFolder(folderId)})
                                                 DropdownMenuItem(text={Text("New note")},onClick={menu=false;m.open(null,folderId)})

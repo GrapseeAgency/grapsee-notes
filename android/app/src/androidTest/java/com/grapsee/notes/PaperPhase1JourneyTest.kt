@@ -34,6 +34,9 @@ class PaperPhase1JourneyTest {
     private fun node(id:String)=screen.onNodeWithTag(id,useUnmergedTree=true)
     private fun visible(id:String)=runCatching{node(id).isDisplayed()}.getOrDefault(false)
     private fun await(id:String)=screen.waitUntil(25000){visible(id)}
+    private fun awaitExists(id:String)=screen.waitUntil(25000){
+        screen.onAllNodesWithTag(id,useUnmergedTree=true).fetchSemanticsNodes().size==1
+    }
     private fun tap(id:String){await(id);node(id).performTouchInput{click()}}
     private fun tapText(text:String){
         val target=screen.onNodeWithText(text)
@@ -137,6 +140,139 @@ class PaperPhase1JourneyTest {
         }
         return false
     }
+    /** Validate unique route + expected fixture from the live model and
+     * actual Compose semantics immediately surrounding each native capture.
+     * Earlier assertions are insufficient: hosted run 52461331234 revealed
+     * Dark captures of a stale prior compositor buffer. */
+    private fun expectedScreen(id:String,scenario:ActivityScenario<NotesActivity>):WindowOwnership {
+        return try{
+            scenario.onActivity{activity->
+                val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                assertTrue("Notebook must be readable and settled",m.readable&&!m.busy)
+                val requested=InstrumentationRegistry.getArguments().getString("paperTheme")
+                val night=(activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES
+                assertEquals("Actual OS appearance",requested=="Dark",night)
+                when(id){
+                    "01"->{
+                        assertTrue(!m.foldersOpen&&m.expandedDestination==null&&m.draft==null&&m.drawingSession==null)
+                        assertEquals(24,m.notes.size)
+                        assertTrue(m.notes.single{it.id==uuid(2)}.pinned&&m.notes.single{it.id==uuid(3)}.pinned)
+                    }
+                    "02"->{
+                        assertTrue(m.foldersOpen&&m.activeFolder==null&&m.draft==null&&m.drawingSession==null)
+                        assertEquals(24,m.notes.size);assertEquals(6,m.folders.size)
+                    }
+                    "09"->{
+                        val d=requireNotNull(m.draft)
+                        assertTrue(d.original==null&&!d.checklist&&d.title.isEmpty()&&d.body.isEmpty()&&m.drawingSession==null)
+                    }
+                    "11.06"->{
+                        val d=requireNotNull(m.drawingSession).engine.document
+                        assertEquals(uuid(200),d.id)
+                        assertEquals(uuid(204),d.activeLayerId)
+                        assertEquals(listOf(201,202,203,204).map(::uuid).toSet(),d.activeFrame.layers.map{it.id}.toSet())
+                    }
+                    else->error("Unknown Phase 1 capture route")
+                }
+            }
+            val keys=listOf("home-new-note","folders-heading","note-editor","advanced-drawing-save")
+            val marker=when(id){"01"->keys[0];"02"->keys[1];"09"->keys[2];else->keys[3]}
+            node(marker).assertExists()
+            keys.filter{it!=marker}.forEach{node(it).assertDoesNotExist()}
+            when(id){
+                "01"->{
+                    node("tab-notes").assertIsSelected()
+                    for(number in listOf(2,3,4,5))node("home-note-"+uuid(number)).assertExists()
+                    screen.onNodeWithText("Opening notebook…",useUnmergedTree=true).assertDoesNotExist()
+                }
+                "02"->{
+                    node("tab-folders").assertIsSelected()
+                    for(name in listOf("work","personal","journal","ideas","study","travel"))node("paper-folder-"+name).assertExists()
+                    screen.onNodeWithText("6 folders · 24 notes").assertExists()
+                    screen.onNodeWithText("Opening notebook…",useUnmergedTree=true).assertDoesNotExist()
+                }
+                "09"->{
+                    node("editor-title").assertExists();node("editor-body").assertExists();node("editor-save").assertExists()
+                }
+                "11.06"->{
+                    for(number in listOf(201,202,203,204))node("advanced-layer-"+uuid(number)).assertExists()
+                    node("advanced-layer-"+uuid(204)).assertIsSelected()
+                }
+            }
+            WindowOwnership(true,"route/fixture/appearance confirmed: $id")
+        }catch(failure:Throwable){
+            WindowOwnership(false,"route/fixture/appearance mismatch: $id, ${failure.message}")
+        }
+    }
+    /** Await two actual hardware-rendered frame submissions after semantics
+     * are settled. Frame-commit callbacks are available on this API35 AVD.
+     * They are not screenshots; the following capture remains UiAutomation's
+     * real entire display. Never use a recreated/offscreen renderer. */
+    private fun settleDisplayedFrame(scenario:ActivityScenario<NotesActivity>):Boolean{
+        if(android.os.Build.VERSION.SDK_INT<29)return false
+        repeat(2){
+            val commit=java.util.concurrent.CountDownLatch(1)
+            var registered=false
+            scenario.onActivity{activity->
+                val view=activity.window.decorView
+                if(view.isHardwareAccelerated&&view.isShown&&view.hasWindowFocus()){
+                    view.viewTreeObserver.registerFrameCommitCallback{commit.countDown()}
+                    registered=true
+                    view.postInvalidateOnAnimation()
+                }
+            }
+            if(!registered||!commit.await(3,java.util.concurrent.TimeUnit.SECONDS))return false
+        }
+        // Submitted is not yet displayed. Allow the genuine compositor to
+        // present the committed frame before taking a full-screen capture.
+        SystemClock.sleep(250)
+        return true
+    }
+    private fun diagnostic(id:String,scenario:ActivityScenario<NotesActivity>,reason:String){
+        assertTrue(dir.isDirectory||dir.mkdirs())
+        var detail=""
+        runCatching{scenario.onActivity{activity->
+            val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+            detail="page=${m.visiblePageStateKey},readable=${m.readable},busy=${m.busy},notes=${m.notes.size},draft=${m.draft?.draftId},drawing=${m.drawingSession?.engine?.document?.id},error=${m.error}"
+        }}
+        File(dir,"diagnostic-$id.txt").writeText("DIAGNOSTIC ONLY; NO CANONICAL CAPTURE\n"+reason+"\n"+detail+"\n"+
+            runCatching{screen.onRoot(useUnmergedTree=true).printToString(maxDepth=50)}.getOrDefault("Compose hierarchy unavailable"))
+        inst.uiAutomation.takeScreenshot()?.let{picture->
+            try{File(dir,"diagnostic-$id.png").outputStream().use{picture.compress(Bitmap.CompressFormat.PNG,100,it)}}
+            finally{picture.recycle()}
+        }
+    }
+    private fun fixtureDrawingFromDisk():DrawingDocument{
+        val attachment=Notebook(file).snapshot().notes.single{it.id==uuid(2)}.attachments.single{it.id==uuid(200)}
+        val data=requireNotNull(ctx.contentResolver.openInputStream(android.net.Uri.parse(attachment.uri))).use{it.readBytes()}
+        assertEquals(attachment.size,data.size.toLong())
+        val drawing=requireNotNull(decodeDrawingNoteAttachment(attachment,data))
+        assertEquals(uuid(200),drawing.id)
+        assertEquals(listOf(201,202,203,204).map(::uuid).toSet(),drawing.activeFrame.layers.map{it.id}.toSet())
+        return drawing
+    }
+    private fun openFixtureDrawing(scenario:ActivityScenario<NotesActivity>){
+        try{
+            val drawing=fixtureDrawingFromDisk()
+            // Baseline native DrawingStudioJourneyTest.reopen scrolls the
+            // actual attachment tile into view before its real touch input.
+            val tileId="detail-drawing-"+uuid(200)
+            awaitExists(tileId)
+            val tile=node(tileId)
+            tile.performScrollTo();await(tileId)
+            tile.performTouchInput{click()}
+            await("drawing-canvas")
+            scenario.onActivity{activity->
+                val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                val live=requireNotNull(m.drawingSession).engine.document
+                assertEquals(drawing.id,live.id)
+                assertEquals(drawing.activeFrame.layers,live.activeFrame.layers)
+            }
+        }catch(failure:Throwable){
+            diagnostic("drawing-open",scenario,failure.toString())
+            throw failure
+        }
+    }
     private fun capture(id:String,scenario:ActivityScenario<NotesActivity>){
         screen.waitForIdle()
         val ui=inst.uiAutomation
@@ -164,21 +300,42 @@ class PaperPhase1JourneyTest {
                 continue
             }
             if(before.owned){
-                val candidate=ui.takeScreenshot()
+                val routeBefore=expectedScreen(id,scenario);record("route-before",routeBefore)
+                if(!routeBefore.owned||!settleDisplayedFrame(scenario)){
+                    history.add("Route or genuine display frame not yet settled")
+                    SystemClock.sleep(180);continue
+                }
+                val finalBefore=windowOwnership(scenario);record("display-before",finalBefore)
+                val finalRoute=expectedScreen(id,scenario);record("display-route-before",finalRoute)
+                if(!finalBefore.owned||!finalRoute.owned)continue
+                var candidate=ui.takeScreenshot()
+                // Static portrait screens must also produce two identical
+                // entire real display frames. No status-bar mask or crop.
+                // The editor's approved animated caret is not frozen.
+                if(candidate!=null&&id in listOf("01","02")){
+                    SystemClock.sleep(250)
+                    val next=ui.takeScreenshot()
+                    val stable=next!=null&&candidate.sameAs(next)
+                    candidate.recycle();candidate=next
+                    if(!stable){candidate?.recycle();history.add("Static route actual frames still changing");continue}
+                    history.add("Two full native static-route screenshots matched")
+                }
                 val after=windowOwnership(scenario);record("after",after)
-                if(candidate!=null){
+                val routeAfter=expectedScreen(id,scenario);record("route-after",routeAfter)
+                val frame=candidate
+                if(frame!=null){
                     try {
-                        val orientationOK=(candidate.width>candidate.height)==(id=="11.06")
-                        if(after.owned&&orientationOK){
+                        val orientationOK=(frame.width>frame.height)==(id=="11.06")
+                        if(after.owned&&routeAfter.owned&&orientationOK){
                             val hierarchy=screen.onRoot(useUnmergedTree=true).printToString(maxDepth=50)
                             val output=File(dir,"paper-$id.png")
                             assertFalse(output.exists())
-                            output.outputStream().use{assertTrue(candidate.compress(Bitmap.CompressFormat.PNG,100,it))}
+                            output.outputStream().use{assertTrue(frame.compress(Bitmap.CompressFormat.PNG,100,it))}
                             File(dir,"paper-$id-hierarchy.txt").writeText("screen=$id\n"+history.joinToString("\n")+"\n"+hierarchy)
                             return
                         }
-                        if(!orientationOK)history.add("Wrong native rotation: ${candidate.width}×${candidate.height}")
-                    }finally{candidate.recycle()}
+                        if(!orientationOK)history.add("Wrong native rotation: ${frame.width}×${frame.height}")
+                    }finally{frame.recycle()}
                 }
             }
             SystemClock.sleep(180)
@@ -193,7 +350,7 @@ class PaperPhase1JourneyTest {
             try{File(dir,"diagnostic-$id-window.png").outputStream().use{diagnostic.compress(Bitmap.CompressFormat.PNG,100,it)}}
             finally{diagnostic.recycle()}
         }
-        fail("Application must own active window both before and after the real screenshot; bounded capture did not meet ownership/orientation: ${failure.detail}")
+        fail("Application must own active window both before and after the real screenshot; bounded capture did not meet ownership/route/fixture/display/orientation: ${failure.detail}")
     }
 
     private fun scene():DrawingDocument {
@@ -350,8 +507,7 @@ class PaperPhase1JourneyTest {
             if(visible("expanded-back"))tap("expanded-back")
             await("home-new-note")
             tapText("Product Roadmap")
-            tap("detail-drawing-"+uuid(200))
-            await("drawing-canvas")
+            openFixtureDrawing(scenario)
             // Existing More menu has the actual advanced landscape routes.
             // The portrait Layers panel has layer edit controls but no route.
             tap("drawing-more")
@@ -393,6 +549,16 @@ class PaperPhase1JourneyTest {
             assertEquals(saved.id,final.notes.single{it.title==saved.title}.id)
             assertEquals(before.folders,final.folders)
             assertTrue(before.notes.all{old->final.notes.any{n->n.id==old.id&&n.title==old.title&&n.body==old.body&&n.pinned==old.pinned&&n.folderId==old.folderId}})
+            tap("advanced-drawing-back")
+            orientation(Configuration.ORIENTATION_PORTRAIT,scenario)
+            await("drawing-canvas");tap("drawing-back")
+            scenario.recreate()
+            openFixtureDrawing(scenario)
+            scenario.onActivity{activity->
+                val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                val layer=requireNotNull(m.drawingSession).engine.document.activeFrame.layers.single{it.id==uuid(204)}
+                assertTrue(!layer.visible&&layer.blendMode=="multiply")
+            }
         }
     }
 
@@ -408,7 +574,16 @@ class PaperPhase1JourneyTest {
                 assertTrue("Compact test requires large native text",activity.resources.configuration.fontScale>=1.45f)
                 assertTrue("Compact test requires narrow native viewport",activity.resources.configuration.screenWidthDp<=360)
             }
-            await("home-new-note");target("home-new-note");target("tab-folders")
+            // A measured touch target is its full reachable native control,
+            // not the clipped first fragment of a vertically scrollable view.
+            // Scroll it genuinely into view, then retain the exact 48dp gate.
+            try{
+                awaitExists("home-new-note");node("home-new-note").performScrollTo();await("home-new-note")
+                target("home-new-note");target("tab-folders")
+            }catch(failure:Throwable){
+                diagnostic("compact-home-target",scenario,failure.toString())
+                throw failure
+            }
             tap("tab-folders");await("folders-heading")
             // Every folder stays reachable through the actual vertically
             // scrolling library, not by changing/dropping reference entries.
@@ -419,7 +594,7 @@ class PaperPhase1JourneyTest {
             switchMode(scenario,GrapseeAppearanceMode.Dark)
             await("paper-folder-work");node("tab-folders").assertIsSelected()
             switchMode(scenario,GrapseeAppearanceMode.Light)
-            tap("tab-notes");await("home-new-note");tap("home-new-note")
+            tap("tab-notes");awaitExists("home-new-note");node("home-new-note").performScrollTo();await("home-new-note");tap("home-new-note")
             target("editor-save")
             node("editor-title").performTextReplacement("Long responsive title for a genuinely small phone")
             node("editor-body").performTextReplacement("Keyboard, larger text, বাংলা, and a saved note.")

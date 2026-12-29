@@ -266,7 +266,7 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
     active:(WriterSelection)->Unit={},onEdit:(TextFieldValue,TextFieldValue)->TextFieldValue?,onTypedSelection:(TextFieldValue,TextFieldValue)->Unit={_,_->},
     restore:RestoreWriterSelection?=null,requester:FocusRequester?=null,
     next:(()->Unit)?=null,accessibility:String=hint,allowBreaks:Boolean=true,
-    onMultiline:((TextFieldValue,TextFieldValue)->Boolean)?=null,revealCaret:Boolean=false,onLayoutMeasured:((TextLayoutResult)->Unit)?=null,styleOrigin:Int=origin,hintItalic:Boolean=true,
+    onMultiline:((TextFieldValue,TextFieldValue)->Boolean)?=null,revealCaret:Boolean=false,onLayoutMeasured:((TextLayoutResult)->Unit)?=null,styleOrigin:Int=origin,hintItalic:Boolean=true,cursorHeightScale:Float=1f,
 ) {
     var stored by remember(id){mutableStateOf(TextFieldValue(text))}
     var measuredWidth by remember(id){mutableIntStateOf(0)}
@@ -463,7 +463,8 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
                   val layout=result
                   if(layout!=null&&layout.layoutInput.text.text==value.text){
                       val rect=layout.getCursorRect(value.selection.end.coerceIn(0,value.text.length))
-                      val height=maxOf(rect.height*1.20f,style.fontSize.toPx()*1.25f)
+                      val height=(maxOf(rect.height*1.20f,style.fontSize.toPx()*1.25f)*cursorHeightScale)
+                          .coerceAtLeast(style.fontSize.toPx()*1.20f)
                       val h=height*pulse.value;val mid=(rect.top+rect.bottom)/2
                       val stroke=2.dp.toPx();val x=rect.left.coerceIn(stroke/2,maxOf(stroke/2,size.width-stroke/2))
                       drawRoundRect(accent,Offset(x-stroke/2,mid-h/2),Size(stroke,h),androidx.compose.ui.geometry.CornerRadius(stroke/2))

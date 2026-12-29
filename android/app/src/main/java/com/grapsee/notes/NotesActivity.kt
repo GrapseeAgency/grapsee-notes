@@ -1,6 +1,7 @@
 package com.grapsee.notes
 
 import android.app.Application
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.content.Intent
 import android.content.SharedPreferences
@@ -46,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -173,12 +175,28 @@ class NotesActivity : ComponentActivity() {
             val paper = model.appearanceStyle == GrapseeAppearanceStyle.Paper
             val palette = if (dark) darkColorScheme(primary = Color(0xffa1cfbb))
                           else lightColorScheme(primary = Color(0xff285f4d))
+            // The genuine platform may temporarily fit the editor's root
+            // between the actual system bars when its keyboard is dismissed.
+            // Paint only the exposed app-owned window backdrop for this Paper
+            // route, preserving the user's explicit writing surface if chosen.
+            val activeDraft=model.draft
+            val paperEditor=paper&&activeDraft!=null&&activeDraft.original==null&&!activeDraft.checklist
+            val editorBackdrop=if(paperEditor&&activeDraft!=null){
+                val colors=noteWritingColors(model.noteTheme(activeDraft.themeIndex),dark,false,activeDraft.paperColor,activeDraft.penColor)
+                if(colors.customBackground)colors.background else GrapseePaperPalette(dark).background
+            }else null
+            DisposableEffect(editorBackdrop){
+                val previous=window.decorView.background
+                if(editorBackdrop!=null)window.setBackgroundDrawable(ColorDrawable(editorBackdrop.toArgb()))
+                onDispose{if(editorBackdrop!=null)window.setBackgroundDrawable(previous)}
+            }
             SideEffect {
-                // The OS still paints its own bars; match content appearance,
-                // including an explicit Light or Dark preference.
+                // The OS still paints its actual status and navigation icons.
+                // The optional writing surface can differ from the app mode.
+                val lightBars=editorBackdrop?.let{noteContrast(Color.Black,it)>=noteContrast(Color.White,it)}?:!dark
                 WindowCompat.getInsetsController(window, window.decorView).apply {
-                    isAppearanceLightStatusBars = !dark
-                    isAppearanceLightNavigationBars = !dark
+                    isAppearanceLightStatusBars = lightBars
+                    isAppearanceLightNavigationBars = lightBars
                 }
             }
             // Do not key/recreate the route, draft, or drawing session on mode
