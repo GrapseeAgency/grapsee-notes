@@ -347,7 +347,35 @@ class PaperBatchAJourneyTest {
             action("search-filter-tags");await("paper-search-tag-launch");screen.waitUntil(20000){!exists("search-note-"+uuid(2))}
             action("search-filter-all");await("search-results-ready");action("search-note-"+uuid(2),"paper-search-list")
             await("expanded-detail");tap("expanded-back");await("expanded-search")
-            node("search-input").assertTextContains("launch");textWithin("search-results-ready","4 notes")
+            // Returning from an actual note disposes/recreates the Search
+            // producer. Its genuine 60ms debounce/background projection may
+            // still be loading after the Search heading appears.
+            try{
+                val restored=screen.onNode(hasText("4 notes") and hasAnyAncestor(hasTestTag("search-results-ready")),useUnmergedTree=true)
+                screen.waitUntil(25000){
+                    var exact=false;s.onActivity{a->
+                        val m=ViewModelProvider(a)[NotesModel::class.java]
+                        exact=m.readable&&!m.busy&&m.draft==null&&m.expandedDestination==ExpandedDestination.Search&&
+                            m.query=="launch"&&searchNotebook(m.snapshot(),"launch").notes.map{it.id}.toSet()==launchIDs.map(::uuid).toSet()
+                    }
+                    exact&&shown("search-results-ready")&&runCatching{restored.isDisplayed()}.getOrDefault(false)
+                }
+                node("search-input").assertTextContains("launch")
+                node("search-filter-all").assertIsSelected()
+                textWithin("search-results-ready","4 notes")
+                assertFalse(nativeIme(s))
+                File(dir,"diagnostic-search-back-restored.txt").writeText("Actual restored query=launch, All selected, four exact durable note identities, displayed count, IME hidden.\n"+
+                    screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60))
+            }catch(t:Throwable){
+                var modelState="Unavailable";runCatching{s.onActivity{a->
+                    val m=ViewModelProvider(a)[NotesModel::class.java]
+                    modelState="route=${m.expandedDestination}, query=${m.query}, readable=${m.readable}, busy=${m.busy}, actual matches=${searchNotebook(m.snapshot(),m.query).notes.map{it.id}}"
+                }}
+                File(dir,"diagnostic-search-back-failure.txt").writeText("NONCANONICAL actual restored route failure\n"+t+"\n"+modelState+"\n"+
+                    runCatching{screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60)}.getOrDefault("Unavailable"))
+                inst.uiAutomation.takeScreenshot()?.let{b->try{File(dir,"diagnostic-search-back-failure.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)}}finally{b.recycle()}}
+                throw t
+            }
             assertTrue(Notebook(file).snapshot().recentSearches.contains("launch"))
             action("search-clear-query");await("paper-search-type-images")
             action("paper-search-type-images");await("search-results-ready");textWithin("search-results-ready","14 notes")
