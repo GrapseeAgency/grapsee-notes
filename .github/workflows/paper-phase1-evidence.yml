@@ -152,6 +152,18 @@ jobs:
             timeout 20 adb shell dumpsys activity lastanr >"$DIR/diagnostic-last-anr.txt" 2>&1 || true
             adb pull /sdcard/Android/data/com.grapsee.notes/files/paper-phase1/. "$DIR/" || true
           done
+          # Separate custom-folder migration and real native creation journey.
+          # Only this disposable AVD app is cleared, after the canonical frames.
+          DIR="$EVIDENCE/raw/custom-folder"; mkdir -p "$DIR"
+          adb shell pm clear com.grapsee.notes
+          adb shell settings put system user_rotation 0
+          adb shell cmd uimode night no
+          status=0
+          timeout 420 adb shell am instrument -w -e class 'com.grapsee.notes.PaperPhase1JourneyTest#testNativePaperCustomFolderAppearance' -e paperDisposableAvd true com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$DIR/test.log" || status=$?
+          grep -q '^OK (1 test)' "$DIR/test.log" || status=1
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Tests run:.*Failures: [1-9]' "$DIR/test.log"; then status=1; fi
+          printf '%s\n' "$status" >"$DIR/status.txt"
+          adb pull /sdcard/Android/data/com.grapsee.notes/files/paper-phase1/. "$DIR/" || true
           # Separate compact/large-text check. No replacement or resizing of
           # reference captures. The AVD is still this disposable test device.
           DIR="$EVIDENCE/raw/compact"; mkdir -p "$DIR"

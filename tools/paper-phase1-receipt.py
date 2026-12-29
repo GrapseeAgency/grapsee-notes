@@ -147,9 +147,23 @@ def main():
     responsive_passed=(responsive_status.is_file() and responsive_status.read_text().strip()=="0" and responsive_log.is_file())
     receipt["compactLargeTextJourneyPassed"]=responsive_passed
     if responsive_log.is_file():receipt["compactLargeTextLogSHA256"]=sha(responsive_log)
-    receipt["nativeFunctionalGate"]=all_ok and responsive_passed
+    # This separate noncanonical native test must prove both real folder
+    # creation and reloaded custom appearance. No impact on the eight-frame
+    # reference matrix or iPhone evidence.
+    custom_passed=True
+    if a.platform=="android":
+        custom=root/"raw"/"custom-folder"
+        custom_status=custom/"status.txt"
+        custom_log=custom/"test.log"
+        custom_proof=custom/"diagnostic-custom-folder-proof.txt"
+        custom_passed=(custom_status.is_file() and custom_status.read_text().strip()=="0"
+                       and custom_log.is_file() and custom_proof.is_file())
+        receipt["customFolderNativeJourneyPassed"]=custom_passed
+        if custom_log.is_file():receipt["customFolderNativeLogSHA256"]=sha(custom_log)
+        if custom_proof.is_file():receipt["customFolderNativeProofSHA256"]=sha(custom_proof)
+    receipt["nativeFunctionalGate"]=all_ok and responsive_passed and custom_passed
     receipt["visualFidelity"]="NOT EVALUATED"
     with (root/"receipt.json").open("x") as f: json.dump(receipt,f,indent=2)
     print(json.dumps(receipt,indent=2))
-    return 0 if all_ok and responsive_passed else 1
+    return 0 if all_ok and responsive_passed and custom_passed else 1
 if __name__=="__main__":sys.exit(main())

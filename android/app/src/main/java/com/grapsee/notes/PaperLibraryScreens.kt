@@ -13,13 +13,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -29,11 +38,14 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.sp
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable internal fun PaperText(text:String,p:GrapseePaperPalette,size:Float,bold:Boolean=false,
     modifier:Modifier=Modifier,color:Color=p.text,maxLines:Int=Int.MAX_VALUE){
@@ -150,7 +162,7 @@ private val paperHomeAssets=mapOf(
                                 p.dark,Modifier.offset(y=if(optics)2.2.dp else 0.dp).width(markWidth).height(24.dp))
                         }else GrapseePaperIcon(icon,null,Modifier.offset(y=if(optics)3.dp else 0.dp).size(22.dp),tint=if(chosen)p.action else p.text,navigation=true,
                             fill=if(chosen)p.tint else Color.Unspecified)
-                        PaperText(id.replaceFirstChar{it.uppercase()},p,11.5f,chosen,Modifier.offset(y=if(optics&&homeMarks)(-1).dp else 0.dp),color=if(chosen)p.action else p.secondary,maxLines=1)
+                        PaperText(id.replaceFirstChar{it.uppercase()},p,11.5f,chosen,Modifier.offset(y=if(optics&&homeMarks)(-1).dp else if(optics&&selectedTab=="folders")1.5.dp else 0.dp),color=if(chosen)p.action else p.secondary,maxLines=1)
                     }
                 }
             }
@@ -170,7 +182,7 @@ private val paperHomeAssets=mapOf(
         }else Row(Modifier.fillMaxWidth().heightIn(min=102.dp),verticalAlignment=Alignment.CenterVertically){
             Box(Modifier.weight(1f)){
                 PaperHomeGreeting(p,dark,subtitle,"My folders",raiseStroke=true,headingSize=29f,strokeWidth=79.dp,
-                    titleNudgeY=(-3).dp,strokeNudgeY=(-2.5).dp)
+                    titleNudgeY=(-3).dp,strokeNudgeY=(-2.5).dp,subtitleNudgeY=if(paperReferenceOptics())(-2.2).dp else 0.dp)
             }
             Spacer(Modifier.width(6.dp))
             Image(painterResource(R.drawable.paper_k0),null,
@@ -184,7 +196,7 @@ private val paperHomeAssets=mapOf(
  * When the name cannot fit beside the original kitten, move that illustration
  * below the complete greeting rather than truncating the person's name. */
 @Composable private fun PaperHomeGreeting(p:GrapseePaperPalette,dark:Boolean,subtitle:String,title:String,raiseStroke:Boolean=false,headingSize:Float=30.5f,strokeWidth:Dp=93.dp,
-    titleNudgeY:Dp=0.dp,strokeNudgeX:Dp=0.dp,strokeNudgeY:Dp=0.dp){
+    titleNudgeY:Dp=0.dp,strokeNudgeX:Dp=0.dp,strokeNudgeY:Dp=0.dp,subtitleNudgeY:Dp=0.dp){
     val density=LocalDensity.current
     val titleStyle=GrapseePaperTypography.style(headingSize,true).copy(lineHeight=(headingSize+4.5f).sp)
     val context=LocalContext.current
@@ -200,7 +212,7 @@ private val paperHomeAssets=mapOf(
     data class LastLine(val left:Float,val right:Float,val strokeOffset:Float,val availableWidth:Float)
     var lastLine by remember(title,density,headingSize){mutableStateOf<LastLine?>(null)}
     Column(verticalArrangement=Arrangement.spacedBy(2.dp)){
-        Text(subtitle,style=GrapseePaperTypography.style(12.8f).copy(lineHeight=15.sp),color=p.secondary)
+        Text(subtitle,modifier=Modifier.offset(y=subtitleNudgeY),style=GrapseePaperTypography.style(12.8f).copy(lineHeight=15.sp),color=p.secondary)
         Text(title,style=titleStyle,color=p.text,modifier=Modifier.fillMaxWidth().offset(y=titleNudgeY),onTextLayout={result->
             if(result.lineCount>0){
                 val index=result.lineCount-1
@@ -291,7 +303,12 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
                 GrapseePaperIcon("Ellipsis","Options for "+n.displayTitle,Modifier.padding(top=if(paperReferenceOptics())3.dp else 4.dp).size(20.dp),
                     tint=if(m.readable&&!m.busy)p.text else p.muted)
             }
-        }else PaperIconButton("Ellipsis","Options for "+n.displayTitle,p,Modifier.testTag("paper-note-options-"+n.id),size=20.dp,enabled=m.readable&&!m.busy,glyphOffsetX=13.dp){more=true}
+        }else {
+            val optics=paperReferenceOptics()
+            PaperIconButton("Ellipsis","Options for "+n.displayTitle,p,Modifier.testTag("paper-note-options-"+n.id),
+                size=if(optics)19.dp else 20.dp,enabled=m.readable&&!m.busy,
+                glyphOffsetX=if(optics)14.dp else 13.dp,glyphOffsetY=if(optics)(-3.4).dp else 0.dp){more=true}
+        }
         DropdownMenu(more,{more=false}){
             DropdownMenuItem(text={Text("Edit")},onClick={more=false;m.open(n)})
             DropdownMenuItem(text={Text(if(n.pinned)"Unpin"else"Pin")},onClick={more=false;m.setNoteMetadata(n.id,pinned=!n.pinned)})
@@ -330,18 +347,40 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
     onOpen:(Note?)->Unit,onDelete:(Note)->Unit){
     val optics=paperReferenceOptics()
     val artY=if(optics)1.3.dp else 0.dp
+    // These are isolated supplied stationery details, transparent over the
+    // actual book body. Explicit user covers and other covers keep their own
+    // appearance and the existing generic bookmark.
+    val decorationResource=if(n.customCover==null&&n.artIndex==null)when(Math.floorMod(n.id.hashCode(),4)){
+        2->if(dark)R.drawable.paper_book0_decor_d else R.drawable.paper_book0_decor_l
+        3->if(dark)R.drawable.paper_book1_decor_d else R.drawable.paper_book1_decor_l
+        else->null
+    }else null
+    val decoration=decorationResource?.let{ImageBitmap.imageResource(it)}
     Column(modifier){
-        Box(Modifier.fillMaxWidth().padding(end=16.dp).testTag("home-note-"+n.id).semantics{contentDescription=n.displayTitle}.clickable(role=Role.Button){onOpen(n)}){
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(end=16.dp).testTag("home-note-"+n.id).semantics{contentDescription=n.displayTitle}.clickable(role=Role.Button){onOpen(n)}){
+            // Reserve the scaled decoration tail before the actual metadata
+            // text area, including the latter's existing top padding. This
+            // keeps wider books' real artwork out of the title/timestamp.
+            val tail=(maxWidth*(31f/360f)+artY-(if(optics)3.dp else 4.dp)).coerceAtLeast(12.dp)
             Column{
                 // The supplied pinned artwork itself is exactly 360×399.
                 PaperNoteArt(n,dark,p,Modifier.offset(y=artY).fillMaxWidth().aspectRatio(360f/399f).shadow(3.dp,RoundedCornerShape(11.dp)),true)
-                Box(Modifier.padding(start=11.dp).offset(y=artY).size(9.dp,12.dp).clip(GenericShape{size,_->
+                if(decoration!=null)Spacer(Modifier.height(tail))
+                else Box(Modifier.padding(start=11.dp).offset(y=artY).size(9.dp,12.dp).clip(GenericShape{size,_->
                     moveTo(0f,0f);lineTo(size.width,0f);lineTo(size.width,size.height)
                     lineTo(size.width/2f,size.height*.73f);lineTo(0f,size.height);close()
                 // Decorative ribbon pigments are opaque; unlike action
                     // colours they do not become muddy on dark notebook paper.
                 }).background(if(noteArtworkIndex(n)%2==0)Color(if(dark)0xffc38fdf else 0xffc793df)
                     else Color(if(dark)0xffedad28 else 0xfff6bd2e)))
+            }
+            if(decoration!=null)Canvas(Modifier.matchParentSize()){
+                // Supplied mask: 360×436, transparent across the native
+                // body (360×399, origin y6). Scale by the real card width.
+                val width=size.width.roundToInt().coerceAtLeast(1)
+                val height=(width*(436f/360f)).roundToInt().coerceAtLeast(1)
+                val top=(artY.toPx()-width*(6f/360f)).roundToInt()
+                drawImage(decoration,dstOffset=IntOffset(0,top),dstSize=IntSize(width,height),filterQuality=FilterQuality.Medium)
             }
         }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
@@ -353,21 +392,36 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
         }
     }
 }
-@Composable private fun PaperRecentRow(m:NotesModel,n:Note,p:GrapseePaperPalette,dark:Boolean,now:LocalDate,onOpen:(Note?)->Unit,onDelete:(Note)->Unit){
-    Row(Modifier.fillMaxWidth().heightIn(min=62.dp),verticalAlignment=Alignment.Top){
-        // The approved thumbnail sits at the row top, while the whole row's
-        // real 62dp target remains available for touch and scroll.
-        Row(Modifier.weight(1f).heightIn(min=62.dp).testTag("home-note-"+n.id).semantics{contentDescription=n.displayTitle}.clickable{onOpen(n)},verticalAlignment=Alignment.Top){
-            val optics=paperReferenceOptics()
-            if(optics)Spacer(Modifier.width(1.dp))
-            PaperNoteArt(n,dark,p,Modifier.size(if(optics)54.dp else 55.dp,44.dp),false)
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f).padding(top=if(optics)2.5.dp else 4.dp)){
-                PaperText(n.displayTitle,p,14f,true,maxLines=2)
-                PaperText(paperDate(n.updated,now),p,12.3f,color=p.secondary,maxLines=2)
+@Composable private fun PaperRecentRow(m:NotesModel,n:Note,p:GrapseePaperPalette,dark:Boolean,now:LocalDate,onOpen:(Note?)->Unit,onDelete:(Note)->Unit,divider:Boolean){
+    val optics=paperReferenceOptics()
+    val density=LocalDensity.current
+    var measuredRow by remember(n.id,density){mutableIntStateOf(0)}
+    var measuredText by remember(n.id,density){mutableIntStateOf(0)}
+    Column(Modifier.fillMaxWidth()){
+        Row(Modifier.fillMaxWidth().heightIn(min=62.dp).onSizeChanged{measuredRow=it.height},verticalAlignment=Alignment.Top){
+            // The entire real 62dp target remains available. A long title or
+            // expanded timestamp can enlarge this row without overlapping it.
+            Row(Modifier.weight(1f).heightIn(min=62.dp).testTag("home-note-"+n.id).semantics{contentDescription=n.displayTitle}.clickable{onOpen(n)},verticalAlignment=Alignment.Top){
+                if(optics)Spacer(Modifier.width(1.dp))
+                PaperNoteArt(n,dark,p,Modifier.size(if(optics)54.dp else 55.dp,44.dp),false)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f).onSizeChanged{measuredText=it.height}.padding(top=if(optics)2.5.dp else 4.dp)){
+                    PaperText(n.displayTitle,p,14f,true,maxLines=2)
+                    PaperText(paperDate(n.updated,now),p,if(optics)11.8f else 12.3f,color=p.secondary,maxLines=2)
+                }
             }
+            PaperNoteMenu(m,n,p,onDelete)
         }
-        PaperNoteMenu(m,n,p,onDelete)
+        if(divider){
+            // Lift only the painted divider when the actually measured text
+            // leaves clearance. Keep the original row pitch and full touch
+            // regions; wrapped or enlarged real content always wins.
+            val lift=9.5.dp
+            val clearance=with(density){(lift+3.dp).roundToPx()}
+            val canLift=optics&&measuredRow>0&&measuredText>0&&measuredText+clearance<=measuredRow
+            HorizontalDivider(Modifier.padding(start=if(optics)70.dp else 69.dp).offset(y=if(canLift)-lift else 0.dp),
+                thickness=.5.dp,color=p.divider)
+        }
     }
 }
 
@@ -405,10 +459,14 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
                     HorizontalDivider(thickness=.7.dp,color=p.divider)
                     Row(Modifier.fillMaxWidth().heightIn(min=54.dp),verticalAlignment=Alignment.CenterVertically){
                         val opticalY=if(LocalDensity.current.fontScale<=1.2f)4.dp else 0.dp
-                        PaperHomeArt("pin",dark,Modifier.offset(x=if(paperReferenceOptics())(-2.2).dp else 0.dp,y=opticalY).size(26.dp,29.dp));Spacer(Modifier.width(1.dp))
+                        val optics=paperReferenceOptics()
+                        PaperHomeArt("pin",dark,Modifier.offset(x=if(optics)(-2.2).dp else 0.dp,y=opticalY).size(26.dp,29.dp));Spacer(Modifier.width(1.dp))
                         PaperText("Pinned",p,18f,true,Modifier.weight(1f).offset(y=opticalY))
-                        Row(Modifier.heightIn(min=48.dp).clickable{m.showExpanded(ExpandedDestination.Favorites)},verticalAlignment=Alignment.CenterVertically){
+                        // Move the actual clickable cell, not just its arrow.
+                        Row(Modifier.offset(x=if(optics)7.dp else 0.dp).heightIn(min=48.dp)
+                            .clickable{m.showExpanded(ExpandedDestination.Favorites)},verticalAlignment=Alignment.CenterVertically){
                             PaperText("View all",p,12.3f,true,Modifier.offset(y=opticalY),color=p.action)
+                            if(optics)Spacer(Modifier.width(3.5.dp))
                             GrapseePaperIcon("ChevronRight",null,Modifier.offset(y=opticalY).size(17.dp),tint=p.action)
                         }
                     }
@@ -421,10 +479,11 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
                     Row(Modifier.fillMaxWidth().heightIn(min=42.dp),verticalAlignment=Alignment.CenterVertically){
-                        PaperText("Recent Notes",p,18f,true,Modifier.weight(1f))
-                        Box{
+                        val optics=paperReferenceOptics()
+                        PaperText("Recent Notes",p,if(optics)18.6f else 18f,true,Modifier.weight(1f))
+                        Box(Modifier.offset(x=if(optics)3.dp else 0.dp)){
                             Box(Modifier.size(48.dp).semantics{contentDescription="Sort recent notes"}.clickable(role=Role.Button){filter=true},
-                                contentAlignment=Alignment.Center){PaperHomeArt("view_filter",dark,Modifier.offset(x=12.dp).size(24.dp,20.dp))}
+                                contentAlignment=Alignment.Center){PaperHomeArt("view_filter",dark,Modifier.offset(x=12.dp,y=if(optics)(-1.5).dp else 0.dp).size(24.dp,20.dp))}
                             DropdownMenu(filter,{filter=false}){
                                 DropdownMenuItem(text={Text("Recently updated")},onClick={sortTitle=false;filter=false})
                                 DropdownMenuItem(text={Text("Title")},onClick={sortTitle=true;filter=false})
@@ -437,12 +496,7 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
                         // eight of the real recent slots reachable by scrolling.
                         Column(Modifier.heightIn(max=124.dp).verticalScroll(rememberScrollState()).testTag("home-recent-list")){
                             recent.forEachIndexed{i,n->
-                                PaperRecentRow(m,n,p,dark,today,onOpen,onDelete)
-                                if(i<recent.lastIndex){
-                                    // Keep the rule after the measured full row so long
-                                    // real titles and timestamps cannot overlap it.
-                                    HorizontalDivider(Modifier.padding(start=if(paperReferenceOptics())70.dp else 69.dp),thickness=.5.dp,color=p.divider)
-                                }
+                                PaperRecentRow(m,n,p,dark,today,onOpen,onDelete,divider=i<recent.lastIndex)
                             }
                         }
                     }
@@ -473,6 +527,72 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
         }
     }
     if(notice)PaperNotice(p,"Notifications"){notice=false}
+}
+
+// Stable stationery identities, shared with the iPhone Paper folder
+// library. These are built-in IDs, never display names or test-profile data.
+private val paperFolderArtwork=mapOf(
+    "work" to R.drawable.paper_f0, "personal" to R.drawable.paper_f1,
+    "journal" to R.drawable.paper_f2, "ideas" to R.drawable.paper_f3,
+    "study" to R.drawable.paper_f4, "travel" to R.drawable.paper_f5,
+    "projects" to R.drawable.paper_f6, "reading" to R.drawable.paper_f7
+)
+// Exactly the existing create-folder chooser's seven colour swatches.
+// Persisted older values outside the chooser retain its legacy clamp.
+private val paperFolderChoiceColors=listOf(
+    Color(0xff777844),Color(0xff9eaa91),Color(0xff8ca5ac),Color(0xffc28e72),
+    Color(0xffd4aa6a),Color(0xffa49aaf),Color(0xffd7a59b)
+)
+
+/** A user's folder is real stationery in their chosen colour, carrying
+ * their actual cover and selected glyph. Do not silently replace those
+ * fields with one of the six built-in illustrations. */
+@Composable private fun PaperFolderArtwork(folder:NoteFolder,p:GrapseePaperPalette,modifier:Modifier=Modifier){
+    val supplied=paperFolderArtwork[folder.id]?.takeIf{folder.color==0&&folder.icon==0&&folder.cover<0}
+    if(supplied!=null){
+        Image(painterResource(supplied),null,modifier,contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
+        return
+    }
+    val tint=paperFolderChoiceColors[folder.color.coerceIn(paperFolderChoiceColors.indices)]
+    val iconInk=if(noteContrast(Color.White,tint)>=noteContrast(Color(0xff181434),tint))Color.White else Color(0xff181434)
+    val covers=if(p.dark)listOf(R.drawable.dark_expand_cover_0,R.drawable.dark_expand_cover_1,R.drawable.dark_expand_cover_2,R.drawable.dark_expand_cover_3)
+        else listOf(R.drawable.light_expand_cover_0,R.drawable.light_expand_cover_1,R.drawable.light_expand_cover_2,R.drawable.light_expand_cover_3)
+    val cover=covers.getOrNull(folder.cover)
+    Box(modifier.testTag("paper-folder-custom-"+folder.id),contentAlignment=Alignment.Center){
+        Canvas(Modifier.fillMaxSize().testTag("paper-folder-color-"+folder.id+"-"+folder.color)){
+            val w=size.width;val h=size.height
+            // A restrained, material paper tab and two sheet edges; the front
+            // pigment is the exact saved swatch, not a generated substitute.
+            val back=Path().apply{
+                moveTo(w*.028f,h*.14f);quadraticBezierTo(w*.028f,h*.035f,w*.11f,h*.035f)
+                lineTo(w*.31f,h*.035f);lineTo(w*.43f,h*.13f);lineTo(w*.91f,h*.13f)
+                quadraticBezierTo(w*.974f,h*.13f,w*.974f,h*.23f);lineTo(w*.974f,h*.91f)
+                quadraticBezierTo(w*.974f,h*.97f,w*.91f,h*.97f);lineTo(w*.10f,h*.97f)
+                quadraticBezierTo(w*.028f,h*.97f,w*.028f,h*.88f);close()
+            }
+            drawPath(back,tint.copy(alpha=.76f))
+            drawPath(back,p.divider,style=Stroke(1.dp.toPx()))
+            val sheetRadius=CornerRadius(5.dp.toPx())
+            drawRoundRect(p.fill,topLeft=Offset(w*.14f,h*.11f),size=Size(w*.79f,h*.67f),cornerRadius=sheetRadius)
+            drawRoundRect(p.surface,topLeft=Offset(w*.085f,h*.17f),size=Size(w*.86f,h*.68f),cornerRadius=sheetRadius)
+            val front=Path().apply{
+                moveTo(w*.028f,h*.28f);quadraticBezierTo(w*.028f,h*.205f,w*.105f,h*.205f)
+                lineTo(w*.91f,h*.205f);quadraticBezierTo(w*.974f,h*.205f,w*.974f,h*.28f)
+                lineTo(w*.974f,h*.87f);quadraticBezierTo(w*.974f,h*.97f,w*.90f,h*.97f)
+                lineTo(w*.10f,h*.97f);quadraticBezierTo(w*.028f,h*.97f,w*.028f,h*.87f);close()
+            }
+            drawPath(front,tint)
+            drawPath(front,p.divider,style=Stroke(1.dp.toPx()))
+        }
+        if(cover!=null)Image(painterResource(cover),"Chosen folder cover",
+            Modifier.align(Alignment.BottomCenter).padding(bottom=8.dp).fillMaxWidth(.82f).fillMaxHeight(.62f)
+                .clip(RoundedCornerShape(7.dp)).testTag("paper-folder-cover-"+folder.id+"-"+folder.cover),contentScale=ContentScale.Crop)
+        Box(Modifier.align(if(cover!=null)Alignment.BottomEnd else Alignment.Center)
+            .then(if(cover!=null)Modifier.padding(end=8.dp,bottom=8.dp).size(34.dp).clip(CircleShape).background(tint)
+                else Modifier.offset(y=8.dp).size(40.dp)),contentAlignment=Alignment.Center){
+            ExpandedFolderChoiceIcon(folder.icon,iconInk,Modifier.size(26.dp).testTag("paper-folder-icon-"+folder.id+"-"+folder.icon))
+        }
+    }
 }
 
 @Composable internal fun PaperFolderLibrary(m:NotesModel){
@@ -521,22 +641,11 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
                             row.forEach{folder->
                                 val folderId=folder.id
                                 val actual=counts[folderId]?:0
-                                val assets=listOf(R.drawable.paper_f0,R.drawable.paper_f1,R.drawable.paper_f2,R.drawable.paper_f3,R.drawable.paper_f4,R.drawable.paper_f5)
                                 var menu by rememberSaveable(folderId){mutableStateOf(false)}
                                 Column(Modifier.weight(1f).testTag("paper-folder-"+folderId)){
                                     Box(Modifier.fillMaxWidth().aspectRatio(163f/125f).semantics{contentDescription="Folder ${folder.name}, $actual "+if(actual==1)"note"else"notes"}.clickable(role=Role.Button,enabled=canEdit){m.showFolder(folderId)},
                                         contentAlignment=Alignment.Center){
-                                        Image(painterResource(assets[Math.floorMod(folder.art,assets.size)]),null,Modifier.fillMaxSize(),
-                                            contentScale=ContentScale.Fit,alpha=if(dark).93f else 1f)
-                                        if(folder.cover>=0){
-                                            val context=LocalContext.current
-                                            val resource=remember(folder.cover,dark){
-                                                context.resources.getIdentifier((if(dark)"dark"else"light")+"_expand_cover_"+folder.cover,"drawable",context.packageName)
-                                            }
-                                            if(resource!=0)Image(painterResource(resource),"Chosen folder cover",
-                                                Modifier.align(Alignment.BottomCenter).padding(bottom=8.dp).fillMaxWidth(.82f).fillMaxHeight(.62f)
-                                                    .clip(RoundedCornerShape(7.dp)),contentScale=ContentScale.Crop)
-                                        }
+                                        PaperFolderArtwork(folder,p,Modifier.fillMaxSize())
                                     }
                                     Row(Modifier.fillMaxWidth().padding(start=8.dp),verticalAlignment=Alignment.CenterVertically){
                                         Column(Modifier.weight(1f).clickable(enabled=canEdit){m.showFolder(folderId)}.padding(top=4.dp)){

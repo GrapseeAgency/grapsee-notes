@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -42,25 +43,31 @@ import androidx.compose.ui.unit.dp
     val reference=maxWidth>=370.dp&&LocalDensity.current.fontScale<=1.2f
     Row(Modifier.fillMaxWidth().padding(horizontal=16.dp).heightIn(min=58.dp),verticalAlignment=Alignment.CenterVertically){
         Row(Modifier.weight(1f).heightIn(min=48.dp).testTag("editor-folder").clickable(enabled=enabled,role=Role.Button,onClick=onFolder),
-            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
-            GrapseePaperIcon("Folder",null,Modifier.size(16.dp),tint=p.secondary)
-            PaperText(folder,p,13f,true,color=p.secondary,maxLines=2)
-            GrapseePaperIcon("ChevronDown",null,Modifier.size(13.dp),tint=p.secondary)
+            verticalAlignment=Alignment.CenterVertically){
+            val opticalY=if(reference)(-1.3).dp else 0.dp
+            GrapseePaperIcon("Folder",null,Modifier.offset(y=opticalY).size(16.dp),tint=p.secondary)
+            Spacer(Modifier.width(if(reference)9.dp else 7.dp))
+            PaperText(folder,p,13f,true,Modifier.offset(y=opticalY),color=p.secondary,maxLines=2)
+            if(!reference)Spacer(Modifier.width(7.dp))
+            GrapseePaperIcon("ChevronDown",null,Modifier.offset(y=opticalY).size(13.dp),tint=p.secondary)
         }
         Row(Modifier.heightIn(min=48.dp).testTag("editor-art").clickable(enabled=enabled,role=Role.Button,onClick=onCover),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(reference)28.dp else 8.dp)){
-            GrapseePaperIcon("ImagePlus",null,Modifier.size(16.dp),tint=p.action)
-            PaperText(if(hasCover)"Change cover"else"Add cover",p,13f,true,color=p.action)
+            val opticalY=if(reference)(-1.3).dp else 0.dp
+            GrapseePaperIcon("ImagePlus",null,Modifier.offset(y=opticalY).size(16.dp),tint=p.action)
+            PaperText(if(hasCover)"Change cover"else"Add cover",p,13f,true,Modifier.offset(y=opticalY),color=p.action)
         }
     }
     }
 }
 @Composable internal fun PaperEditorMeta(p:GrapseePaperPalette,tags:String,enabled:Boolean,onTags:()->Unit,onReminder:()->Unit){
+    val reference=LocalConfiguration.current.screenWidthDp>=380&&LocalDensity.current.fontScale<=1.2f
+    val opticalY=if(reference)1.dp else 0.dp
     Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
         Row(Modifier.weight(1f).heightIn(min=48.dp).testTag("editor-tags").clickable(enabled=enabled,role=Role.Button,onClick=onTags),
-            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            GrapseePaperIcon("Tags",null,Modifier.size(17.dp),tint=p.secondary)
-            PaperText(tags,p,13f,color=p.secondary,maxLines=2)
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(reference)10.dp else 8.dp)){
+            GrapseePaperIcon("Tags",null,Modifier.offset(y=opticalY).size(17.dp),tint=p.secondary)
+            PaperText(tags,p,13f,modifier=Modifier.offset(y=opticalY),color=p.secondary,maxLines=2)
         }
         PaperIconButton("BellPlus","Reminder",p,Modifier.testTag("editor-reminder"),size=18.dp,tint=p.secondary,enabled=enabled,glyphOffsetX=12.dp,action=onReminder)
     }
@@ -84,7 +91,7 @@ import androidx.compose.ui.unit.dp
                         val tag=listOf("editor-insert","editor-checklist","editor-attach","editor-image","editor-scan","editor-voice")[i]
                         Column(Modifier.weight(1f).heightIn(min=48.dp).testTag(tag).clickable(enabled=enabled||(i==5&&recording),role=Role.Button,onClick=action),
                             horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-                            GrapseePaperIcon(icon,null,Modifier.size(20.dp),tint=p.text)
+                            GrapseePaperIcon(icon,null,Modifier.offset(y=if(perRow==6)2.dp else 0.dp).size(20.dp),tint=p.text)
                             Spacer(Modifier.height(4.dp));PaperText(label,p,11.2f,modifier=Modifier.offset(y=if(perRow==6)2.dp else 0.dp),maxLines=2)
                         }
                     }

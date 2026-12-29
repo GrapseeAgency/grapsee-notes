@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.compose.ui.test.*
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -823,4 +824,213 @@ class PaperPhase1JourneyTest {
             assertEquals(25,Notebook(file).snapshot().notes.size)
         }
     }
+
+    /** Separate noncanonical journey: existing user appearance survives the
+     * Paper default without replacing a custom colour/icon/cover with starter
+     * artwork. All writes go through the real form and notebook writer, except
+     * the bounded synthetic preexisting v3 migration fixture. */
+    @Test fun testNativePaperCustomFolderAppearance(){
+        assertEquals("true",InstrumentationRegistry.getArguments().getString("paperDisposableAvd"))
+        assertFalse("Migration fixture requires a fresh disposable app",java.nio.file.Files.exists(file))
+        assertFalse(File(ctx.filesDir,"saved-editor-draft.json").exists())
+        assertFalse(File(ctx.filesDir,"handoff-editor-draft.json").exists())
+        val oldWork=NoteFolder("work","Work",1,4,1,"A previously customized built-in folder",2)
+        val starter=NoteFolder("personal","Personal",0)
+        fun oldRecord(f:NoteFolder)=JSONObject().put("id",f.id).put("name",f.name).put("art",f.art)
+            .put("color",f.color).put("icon",f.icon).put("description",f.description).put("cover",f.cover)
+        val oldNotebook=JSONObject().put("version",3).put("notes",JSONArray())
+            .put("folders",JSONArray().put(oldRecord(oldWork)).put(oldRecord(starter)))
+            .put("tags",JSONArray()).put("collections",JSONArray()).put("recentSearches",JSONArray())
+        java.nio.file.Files.write(file,oldNotebook.toString().toByteArray(),java.nio.file.StandardOpenOption.CREATE_NEW)
+        val initial=Notebook(file).snapshot()
+        assertEquals(listOf(oldWork,starter),initial.folders)
+        val pref=ctx.getSharedPreferences("grapsee.appearance",Context.MODE_PRIVATE)
+        assertTrue(pref.edit().putString("style","legacy").putString("mode","light").commit())
+        val proofs=mutableListOf<String>()
+        fun model(s:ActivityScenario<NotesActivity>,predicate:(NotesModel)->Boolean):Boolean{
+            var matched=false
+            s.onActivity{a->matched=predicate(androidx.lifecycle.ViewModelProvider(a)[NotesModel::class.java])}
+            return matched
+        }
+        fun ready(s:ActivityScenario<NotesActivity>,expected:NotebookSnapshot){
+            screen.waitUntil(25000){model(s){it.readable&&!it.busy&&it.snapshot()==expected}}
+        }
+        fun style(s:ActivityScenario<NotesActivity>,style:GrapseeAppearanceStyle){
+            s.onActivity{a->androidx.lifecycle.ViewModelProvider(a)[NotesModel::class.java].setAppearanceStyle(style)}
+            screen.waitUntil(15000){model(s){it.appearanceStyle==style}}
+        }
+        fun library(s:ActivityScenario<NotesActivity>,expected:NotebookSnapshot){
+            ready(s,expected)
+            screen.waitUntil(15000){model(s){it.foldersOpen&&it.activeFolder==null&&it.expandedDestination==null&&it.draft==null}}
+            await("folders-heading");node("tab-folders").assertIsSelected()
+        }
+        fun reveal(id:String){
+            awaitExists(id);node(id).performScrollTo();await(id)
+        }
+        fun clickChoice(id:String){
+            // Existing Create Folder is not one of the four restyled screens.
+            // Keep its real reachable choice controls; do not claim the old
+            // form meets Paper touch-size gates, or rewrite that screen here.
+            reveal(id);fullyVisible(node(id),id);tap(id);node(id).assertIsSelected()
+        }
+        fun create(s:ActivityScenario<NotesActivity>,before:NotebookSnapshot,paper:Boolean,
+                   name:String,color:Int,icon:Int,cover:Int,description:String):NoteFolder{
+            library(s,before)
+            if(paper){target("paper-create-folder");tap("paper-create-folder")}
+            else{
+                val action=screen.onNodeWithContentDescription("Create folder",useUnmergedTree=true)
+                screen.waitUntil(20000){runCatching{action.isDisplayed()}.getOrDefault(false)}
+                action.performTouchInput{click()}
+            }
+            await("expanded-create-folder")
+            reveal("create-folder-name");node("create-folder-name").performTextReplacement(name)
+            clickChoice("folder-color-"+color)
+            clickChoice("folder-icon-"+icon)
+            reveal("create-folder-description");node("create-folder-description").performTextReplacement(description)
+            clickChoice("folder-cover-"+cover)
+            target("save-folder");tap("save-folder")
+            screen.waitUntil(25000){runCatching{
+                Notebook(file).snapshot().folders.any{it.name==name&&it.color==color&&it.icon==icon&&it.cover==cover&&it.description==description}
+            }.getOrDefault(false)}
+            val after=Notebook(file).snapshot()
+            val actual=after.folders.single{it.name==name}
+            assertTrue("Real new folder ID must differ from every original",before.folders.none{it.id==actual.id})
+            assertEquals(before.copy(folders=before.folders+actual),after)
+            library(s,after)
+            proofs+="Created via ${if(paper) "Paper" else "Legacy"} native form: $actual"
+            return actual
+        }
+        fun pixels(id:String):Bitmap{
+            fullyVisible(node(id),id)
+            screen.waitForIdle()
+            // Actual UI window component capture, used only for this raster
+            // assertion; never exported as a canonical reference screenshot.
+            val raw=node(id).captureToImage().asAndroidBitmap()
+            return if(raw.config==Bitmap.Config.HARDWARE)requireNotNull(raw.copy(Bitmap.Config.ARGB_8888,false)) else raw
+        }
+        val swatches=listOf(0xff777844,0xff9eaa91,0xff8ca5ac,0xffc28e72,0xffd4aa6a,0xffa49aaf,0xffd7a59b).map{it.toInt()}
+        fun channelDistance(a:Int,b:Int):Int=
+            kotlin.math.abs((a shr 16 and 255)-(b shr 16 and 255))+
+                kotlin.math.abs((a shr 8 and 255)-(b shr 8 and 255))+kotlin.math.abs((a and 255)-(b and 255))
+        fun expectedCoverPixelError(image:Bitmap,theme:String,cover:Int):Double{
+            val resource=ctx.resources.getIdentifier(theme+"_expand_cover_"+cover,"drawable",ctx.packageName)
+            assertTrue("Missing actual supported cover resource",resource!=0)
+            val src=requireNotNull(android.graphics.BitmapFactory.decodeResource(ctx.resources,resource))
+            try{
+                val scale=maxOf(image.width.toDouble()/src.width,image.height.toDouble()/src.height)
+                var error=0;var n=0
+                // Central interior samples avoid rounded corners and the
+                // intentionally overlaid folder icon at bottom-right. Map
+                // through the real Image's documented contentScale Crop.
+                for(j in 0..4)for(i in 0..6){
+                    val x=(image.width*(.16+i*.095)).toInt().coerceIn(0,image.width-1)
+                    val y=(image.height*(.19+j*.112)).toInt().coerceIn(0,image.height-1)
+                    val sx=((x+.5+(src.width*scale-image.width)/2)/scale).toInt().coerceIn(0,src.width-1)
+                    val sy=((y+.5+(src.height*scale-image.height)/2)/scale).toInt().coerceIn(0,src.height-1)
+                    error+=channelDistance(image.getPixel(x,y),src.getPixel(sx,sy));n+=3
+                }
+                return error.toDouble()/n
+            }finally{src.recycle()}
+        }
+        fun checkAppearance(folder:NoteFolder,theme:String){
+            reveal("paper-folder-"+folder.id)
+            val custom="paper-folder-custom-"+folder.id
+            fullyVisible(node(custom),folder.name+" custom artwork")
+            val color="paper-folder-color-"+folder.id+"-"+folder.color
+            val bitmap=pixels(color)
+            try{
+                val all=IntArray(bitmap.width*bitmap.height)
+                bitmap.getPixels(all,0,bitmap.width,0,0,bitmap.width,bitmap.height)
+                val correct=all.count{channelDistance(it,swatches[folder.color])<=3}
+                // Actual solid chosen material occupies a meaningful area,
+                // even with the genuine cover and icon over it.
+                assertTrue("Chosen swatch not rendered for ${folder.name}: $correct/${all.size}",correct>=all.size*.08)
+                proofs+="$theme ${folder.name}: actual swatch matches $correct/${all.size}"
+            }finally{bitmap.recycle()}
+            fullyVisible(node("paper-folder-icon-"+folder.id+"-"+folder.icon),folder.name+" chosen rendered icon")
+            for(other in 0..6)if(other!=folder.color)node("paper-folder-color-"+folder.id+"-"+other).assertDoesNotExist()
+            if(folder.cover>=0){
+                val nativeCover=pixels("paper-folder-cover-"+folder.id+"-"+folder.cover)
+                try{
+                    val errors=(0..3).map{expectedCoverPixelError(nativeCover,theme,it)}
+                    val expected=errors[folder.cover]
+                    val next=errors.filterIndexed{i,_->i!=folder.cover}.minOrNull()!!
+                    assertTrue("Wrong actual selected cover for ${folder.name}: $errors",expected<19.0&&expected+3.0<next)
+                    proofs+="$theme ${folder.name}: actual cover resource ${folder.cover}, sample errors $errors"
+                }finally{nativeCover.recycle()}
+                for(other in 0..3)if(other!=folder.cover)node("paper-folder-cover-"+folder.id+"-"+other).assertDoesNotExist()
+            }else for(other in 0..3)node("paper-folder-cover-"+folder.id+"-"+other).assertDoesNotExist()
+        }
+        fun openRealFolder(s:ActivityScenario<NotesActivity>,folder:NoteFolder,expected:NotebookSnapshot){
+            reveal("paper-folder-"+folder.id)
+            val card=screen.onNodeWithContentDescription("Folder "+folder.name+", 0 notes",useUnmergedTree=true)
+            fullyVisible(card,folder.name+" actual clickable artwork")
+            card.performTouchInput{click()}
+            screen.waitUntil(20000){model(s){it.foldersOpen&&it.activeFolder==folder.id&&it.draft==null}}
+            screen.waitForIdle();node("folders-heading").assertTextEquals(folder.name)
+            assertEquals(expected,Notebook(file).snapshot())
+            ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("input keyevent 4")).use{it.readBytes()}
+            library(s,expected)
+        }
+        var final:NotebookSnapshot?=null
+        var customPlain:NoteFolder?=null
+        var customCovered:NoteFolder?=null
+        var firstModel:NotesModel?=null
+        try{
+            ActivityScenario.launch(NotesActivity::class.java).use{s->
+                try{
+                    ready(s,initial);s.onActivity{a->firstModel=androidx.lifecycle.ViewModelProvider(a)[NotesModel::class.java]}
+                    tap("tab-folders");library(s,initial)
+                    customPlain=create(s,initial,false,"Copper research",3,2,-1,"Legacy selection without cover")
+                    val migrated=Notebook(file).snapshot()
+                    val bytesBefore=java.nio.file.Files.readAllBytes(file)
+                    style(s,GrapseeAppearanceStyle.Paper)
+                    library(s,migrated)
+                    assertArrayEquals("Theme switch must not rewrite notebook bytes",bytesBefore,java.nio.file.Files.readAllBytes(file))
+                    checkAppearance(oldWork,"light");checkAppearance(requireNotNull(customPlain),"light")
+                    reveal("paper-folder-"+starter.id)
+                    node("paper-folder-custom-"+starter.id).assertDoesNotExist()
+                    customCovered=create(s,migrated,true,"Rose design",6,5,1,"Paper selection with cover")
+                    val saved=Notebook(file).snapshot()
+                    checkAppearance(requireNotNull(customCovered),"light")
+                    openRealFolder(s,requireNotNull(customCovered),saved)
+                    switchMode(s,GrapseeAppearanceMode.Dark)
+                    library(s,saved)
+                    for(folder in listOf(oldWork,requireNotNull(customPlain),requireNotNull(customCovered)))checkAppearance(folder,"dark")
+                    final=saved
+                    val savedBytes=java.nio.file.Files.readAllBytes(file)
+                    style(s,GrapseeAppearanceStyle.Legacy);library(s,saved)
+                    val legacyCard=screen.onNodeWithContentDescription("Folder Rose design, 0 notes",useUnmergedTree=true)
+                    legacyCard.performScrollTo();legacyCard.assertIsDisplayed()
+                    style(s,GrapseeAppearanceStyle.Paper);library(s,saved)
+                    assertArrayEquals("Both theme families preserve saved bytes",savedBytes,java.nio.file.Files.readAllBytes(file))
+                }catch(failure:Throwable){
+                    diagnostic("custom-folder-live",s,failure.toString());throw failure
+                }
+            }
+            // A destroyed and newly launched Activity creates a new model and
+            // reads the actual disk notebook. No re-seed or synthetic route.
+            val persisted=requireNotNull(final)
+            ActivityScenario.launch(NotesActivity::class.java).use{s->
+                try{
+                    ready(s,persisted)
+                    s.onActivity{a->assertNotSame(firstModel,androidx.lifecycle.ViewModelProvider(a)[NotesModel::class.java])}
+                    if(!model(s){it.foldersOpen})tap("tab-folders")
+                    library(s,persisted)
+                    assertTrue(model(s){it.appearanceStyle==GrapseeAppearanceStyle.Paper&&it.appearanceMode==GrapseeAppearanceMode.Dark})
+                    for(folder in listOf(oldWork,requireNotNull(customPlain),requireNotNull(customCovered)))checkAppearance(folder,"dark")
+                    openRealFolder(s,requireNotNull(customPlain),persisted)
+                    assertEquals(persisted,Notebook(file).snapshot())
+                    assertTrue(dir.isDirectory||dir.mkdirs())
+                    File(dir,"diagnostic-custom-folder-proof.txt").writeText(
+                        "NONCANONICAL native functional evidence\n"+proofs.joinToString("\n")+
+                            "\nOriginal built-in customization and both real saved custom records preserved after fresh model reload.\n")
+                    diagnostic("custom-folder-reloaded",s,"Passing noncanonical persisted custom-folder journey; not a reference screenshot.")
+                }catch(failure:Throwable){
+                    diagnostic("custom-folder-reload",s,failure.toString());throw failure
+                }
+            }
+        }finally{firstModel=null}
+    }
+
 }

@@ -294,9 +294,10 @@ private tailrec fun Context.paperLayersActivity():Activity?=when(this){
                                 if(group!=null)onFolderSelect(id)else if(s.perform{s.engine.selectLayer(id)})onLayerSelect()
                             }
                             fun toggleVisibility():Boolean=s.perform{if(group!=null)s.engine.setLayerFolder(id,visible=!visible)else s.engine.setLayer(id,visible=!visible)}
+                            val opticalY=if(reference)(-2).dp else 0.dp
                             Box(Modifier.fillMaxWidth().heightIn(min=hit)){
                                 if(chosen)Box(Modifier.matchParentSize().padding(vertical=if(reference)2.dp else 0.dp)
-                                    .clip(RoundedCornerShape(9.dp)).background(p.tint))
+                                    .offset(y=if(reference)(-1.5).dp else 0.dp).clip(RoundedCornerShape(9.dp)).background(p.tint))
                                 Row(Modifier.fillMaxWidth().heightIn(min=hit)
                                     .testTag(if(group!=null)"advanced-folder-"+id else"advanced-layer-"+id)
                                     .semantics{selected=chosen;customActions=listOf(
@@ -305,19 +306,19 @@ private tailrec fun Context.paperLayersActivity():Activity?=when(this){
                                     )}.padding(start=(depth*9).coerceAtMost(25).dp),verticalAlignment=Alignment.CenterVertically){
                                 PaperIconButton(if(visible)"Eye"else"EyeOff","Toggle visibility",p,
                                     Modifier.testTag("advanced-layer-visibility-"+id),size=15.dp,tint=if(chosen)p.action else p.secondary,hit=hit,
-                                    glyphOffsetX=if(reference)(-2).dp else 0.dp){toggleVisibility()}
+                                    glyphOffsetX=if(reference)(-2).dp else 0.dp,glyphOffsetY=opticalY){toggleVisibility()}
                                 Row(Modifier.weight(1f).heightIn(min=hit).clickable{selectLayerRow()},verticalAlignment=Alignment.CenterVertically,
                                     horizontalArrangement=Arrangement.spacedBy(if(reference)11.dp else 8.dp)){
                                     if(group!=null){
                                         PaperIconButton(if(group.collapsed==true)"ChevronRight"else"ChevronDown","Toggle group",p,
-                                            Modifier.testTag("advanced-folder-expand-"+id),size=15.dp,hit=hit){
+                                            Modifier.testTag("advanced-folder-expand-"+id),size=15.dp,hit=hit,glyphOffsetY=opticalY){
                                             s.perform{s.engine.setLayerFolderExpanded(id,group.collapsed==true)}
                                         }
-                                    }else PaperLayerThumbnail(doc,id,Modifier.size(33.dp,26.dp).testTag("advanced-layer-thumbnail-"+id))
-                                    PaperText(group?.name?:layer?.name.orEmpty(),p,12.6f,true,Modifier.weight(1f),color=if(chosen)p.action else p.text,maxLines=2)
+                                    }else PaperLayerThumbnail(doc,id,Modifier.offset(y=opticalY).size(33.dp,26.dp).testTag("advanced-layer-thumbnail-"+id))
+                                    PaperText(group?.name?:layer?.name.orEmpty(),p,12.6f,true,Modifier.weight(1f).offset(y=opticalY),color=if(chosen)p.action else p.text,maxLines=2)
                                 }
                                 PaperIconButton(if(locked)"Lock"else"GripVertical","Layer options",p,Modifier.testTag("paper-layer-actions-"+id),size=15.dp,tint=p.secondary,hit=hit,
-                                    glyphOffsetX=if(reference)5.dp else 0.dp){
+                                    glyphOffsetX=if(reference)5.dp else 0.dp,glyphOffsetY=opticalY){
                                     selectLayerRow()
                                     onLayerActions()
                                 }
