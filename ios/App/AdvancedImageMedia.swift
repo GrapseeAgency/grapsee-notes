@@ -15,6 +15,18 @@ enum AdvancedImageMedia{
         return(o,src,w,h)
     }
     static func dimensions(document:DrawingDocument,objectId:String)throws->(width:Int,height:Int){let(_,_,w,h)=try source(document,objectId,"inspect");return(w,h)}
+    /// Exact current source for the actual selected operation, not a metadata
+    /// probe. Eagerly decode the original bytes with the same ImageIO path and
+    /// raw pixel dimensions used by prepare; never re-encode or mutate them.
+    static func operationPreview(document:DrawingDocument,objectId:String,operation:String)throws->(width:Int,height:Int,bytes:Data){
+        let(object,src,w,h)=try source(document,objectId,operation)
+        guard let raw=object.imageBase64,let bytes=Data(base64Encoded:raw),
+            let decoded=CGImageSourceCreateImageAtIndex(src,0,[kCGImageSourceShouldCache:true,kCGImageSourceShouldCacheImmediately:true] as CFDictionary),
+            decoded.width==w,decoded.height==h else{
+            throw AdvancedImageOperations.ImageError.invalid("The selected image could not be decoded for this operation.")
+        }
+        return(w,h,bytes)
+    }
     private static func argb(_ cg:CGImage,_ w:Int,_ h:Int)throws->[UInt32]{
         var bytes=[UInt8](repeating:0,count:w*h*4)
         let ok=bytes.withUnsafeMutableBytes{raw->Bool in

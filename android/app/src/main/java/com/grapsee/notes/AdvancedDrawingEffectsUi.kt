@@ -36,9 +36,22 @@ private fun effectPreviewDocument(doc:DrawingDocument,id:String):DrawingDocument
     val doc=engine.document;val layer=doc.activeLayer;val stack=layer.advancedImageEffects?:AdvancedEffectStack()
     var paperDraft by remember(doc.id,layer.id,layer.advancedImageEffects){mutableStateOf(stack)}
     val cards=listOf("original","vivid","cinematic","warm","moody","pastel")
-    AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Effects,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,
-        paperNative=paperNative,onFullControls=onFullControls,
-        onFinish=if(paperNative){{val ok=paperDraft==stack||engine.setAdvancedImageEffects(paperDraft);onMutation();if(ok)onSave()}}else null,
+    val paperStatic=paperNative&&LocalGrapseePaper.current
+    fun applyPendingEffects():Boolean{
+        if(engine.document!==doc||!paperDraft.isValid()||layer.locked&&paperDraft!=stack)return false
+        return try{
+            engine.clearReportedError();val ok=paperDraft==stack||engine.setAdvancedImageEffects(paperDraft)
+            onMutation();ok
+        }catch(e:Exception){engine.reportError(e.message?.take(200)?:"Could not apply image effects.");onMutation();false}
+    }
+    val guarded:((()->Unit)->Unit)=if(paperStatic)rememberPaperStaticPreviewGuard(
+        GrapseePaperPalette(dark),doc,{engine.document},{paperDraft!=stack},!layer.locked&&paperDraft.isValid(),
+        ::applyPendingEffects,{paperDraft=stack})else {action->action()}
+    androidx.activity.compose.BackHandler(enabled=paperStatic){guarded(onClose)}
+    AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Effects,revision,onMutation,
+        {next->guarded{onPageChange(next)}},{guarded(onClose)},{tool->guarded{onPortraitTool(tool)}},onSave,modifier,
+        paperNative=paperNative,onFullControls={guarded(onFullControls)},onPendingPreviewAction=if(paperStatic)guarded else null,
+        onFinish=if(paperNative){{val ok=if(paperStatic)applyPendingEffects()else (paperDraft==stack||engine.setAdvancedImageEffects(paperDraft)).also{onMutation()};if(ok)onSave()}}else null,
         footer={p,m,s->
             Row(Modifier.fillMaxWidth().advPanel(p,m.d(34,17f)).padding(m.gap).horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(m.gap)){
                 AdvancedArtworkThumb(p,m,doc,Modifier.width(m.d(91,53f)).height(m.d(72,43f)),"advanced-effect-source-preview")
@@ -67,8 +80,14 @@ private fun effectPreviewDocument(doc:DrawingDocument,id:String):DrawingDocument
         }
         if(paperNative&&LocalGrapseePaper.current){
             val pp=GrapseePaperPalette(dark);val regular=paperGeometryRegular(m);val a=paperDraft.adjustments
-            fun apply(){if(s.perform{engine.setAdvancedImageEffects(paperDraft)})s.report("Changes applied to the actual selected layer.")}
-            PaperAdvancedSplit(pp,regular,"pan",{id->if(id=="workspaces")onFullControls()else if(id=="pan")tab="adjust"else s.navigate(id)},main={
+            fun apply(){if(applyPendingEffects())s.report("Changes applied to the actual selected layer.")else s.report(engine.lastError?:"The selected layer or pending changes are unavailable.")}
+            PaperAdvancedStaticSplit(pp,regular,"pan",{id->when(id){
+                "workspaces"->guarded(onFullControls)
+                "pan"->s.onClose()
+                "brush"->s.onPageChange(AdvancedDrawingPage.BrushLibrary)
+                "eraser"->s.onPortraitTool("erase.hard")
+                else->s.navigate(id)
+            }},main={
                 PaperEffectComparison(pp,regular,doc,paperDraft,s.zoom)
             },inspector={
                 PaperAdvancedSegment(pp,listOf("adjust" to "Adjust","effects" to "Effects"),if(tab=="effects"||tab=="filters")"effects"else"adjust","advanced-effect-tab"){tab=it}
@@ -86,7 +105,7 @@ private fun effectPreviewDocument(doc:DrawingDocument,id:String):DrawingDocument
                     PaperAdvancedPrimary(pp,"Reset adjustments","paper-effect-reset-adjustments"){paperDraft=paperDraft.copy(adjustments=AdvancedImageAdjustments())}
                     PaperText("Full effects, local restoration, crop and masks are available in all advanced controls.",pp,11.7f,color=pp.secondary,maxLines=4)
                 }
-                PaperAdvancedPrimary(pp,"Apply changes","paper-effect-apply",!layer.locked,::apply)
+                PaperAdvancedPrimary(pp,"Apply changes","paper-effect-apply",!layer.locked&&paperDraft.isValid(),::apply)
             })
             return@AdvancedCanvasFrame
         }

@@ -427,7 +427,7 @@ public struct DrawingLayerPropertyTarget: Hashable, Sendable {
     }
 }
 
-public struct DrawingEngine {
+public struct DrawingEngine:Sendable {
     public private(set) var document:DrawingDocument
     public private(set) var toolId:String
     public var brush:DrawingBrushPreset{document.brush}
@@ -441,7 +441,7 @@ public struct DrawingEngine {
     public private(set) var selectionOutline:[DrawingPoint]=[]
     public var selectionGesture:[DrawingPoint]{DrawingCatalog.find(toolId)?.kind=="select" ? advancedPolygonVertices+gesture:[]}
     private var past:[DrawingDocument]=[];private var future:[DrawingDocument]=[]
-    private struct LayerOpacityGesture {
+    private struct LayerOpacityGesture:Sendable {
         let token:UUID
         let target:DrawingLayerPropertyTarget
         let original:DrawingDocument

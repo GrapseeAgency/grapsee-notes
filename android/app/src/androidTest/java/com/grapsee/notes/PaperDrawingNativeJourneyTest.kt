@@ -206,6 +206,8 @@ class PaperDrawingNativeJourneyTest {
             (1..8).forEach{screen.onNodeWithContentDescription("Actual frame $it",useUnmergedTree=true).assertIsDisplayed()}
         }
         if(id=="11.19"){
+            target("paper-advanced-rail-workspaces")
+            node("paper-advanced-rail-workspaces").assertIsSelected()
             screen.onNodeWithContentDescription("Actual drawing to export",useUnmergedTree=true).assertIsDisplayed()
             assertEquals("A river in bloom",expected.title);assertEquals(1920,expected.width);assertEquals(1080,expected.height)
             assertEquals(8,expected.frames.size);assertEquals(12,requireNotNull(expected.advancedAnimationState).fps)
@@ -334,6 +336,183 @@ class PaperDrawingNativeJourneyTest {
             .put("nativeDecodedNonblank",true).toString(2))
         return "Actual native MP4 ${bytes.size}B sha=${sha(bytes)}; ${sorted.size} actual encoded video samples at exact variable source timeline boundaries, duration=${duration}ms"
     }
+    /** Static dimension/effect previews are not pan-able drawing pads. Their
+     * Canvas and Brushes rail buttons must reach the actual corresponding
+     * workspaces, and navigating never silently changes the live document. */
+    private fun staticRailRoundTrip(id:String,s:ActivityScenario<NotesActivity>,savedChange:DrawingDocument){
+        val route=requireNotNull(routes[id])
+        fun preview(){
+            orient(s,"advanced-drawing-$route",true)
+            val description=if(id=="11.12")"Actual pending canvas artwork"else"Compare actual original and edited artwork"
+            screen.waitUntil(30000){runCatching{screen.onNodeWithContentDescription(description,useUnmergedTree=true).isDisplayed()}.getOrDefault(false)}
+            assertEquals(savedChange,document(s))
+        }
+        preview()
+        val canvas="paper-advanced-rail-pan";val brush="paper-advanced-rail-brush"
+        screen.onNode(hasContentDescription("Canvas") and hasAnyAncestor(hasTestTag(canvas)),useUnmergedTree=true).assertIsDisplayed()
+        tap(canvas);orient(s,"drawing-canvas",false);target("drawing-save");assertEquals(savedChange,document(s))
+        open(s,route);preview()
+        screen.onNode(hasContentDescription("Brushes") and hasAnyAncestor(hasTestTag(brush)),useUnmergedTree=true).assertIsDisplayed()
+        tap(brush);orient(s,"advanced-drawing-brush-library",true);assertEquals(savedChange,document(s))
+        tap("advanced-drawing-back");orient(s,"drawing-canvas",false);assertEquals(savedChange,document(s))
+        open(s,route);preview()
+    }
+    private fun staticPreviewDialog(){
+        await("paper-static-preview-navigation")
+        listOf("paper-static-preview-apply","paper-static-preview-discard","paper-static-preview-stay").forEach(::target)
+        node("paper-static-preview-discard").assertIsEnabled();node("paper-static-preview-stay").assertIsEnabled()
+    }
+    private fun stayStatic(){
+        staticPreviewDialog();node("paper-static-preview-apply").assertIsEnabled();tap("paper-static-preview-stay")
+        screen.waitUntil(20000){!exists("paper-static-preview-navigation")}
+    }
+    private fun actualDimensionPreview(w:Int,h:Int){
+        screen.waitUntil(35000){runCatching{
+            !shown("paper-canvas-validating")&&
+                node("paper-canvas-preview-width").assertContentDescriptionEquals("Preview width $w px").isDisplayed()&&
+                node("paper-canvas-preview-height").assertContentDescriptionEquals("Preview height $h px").isDisplayed()&&
+                screen.onNodeWithContentDescription("Actual pending canvas artwork",useUnmergedTree=true).isDisplayed()&&
+                node("advanced-paper-apply").assertIsEnabled().isDisplayed()
+        }.getOrDefault(false)}
+    }
+    private fun actualEffectExposure(expected:String){
+        screen.waitUntil(30000){runCatching{
+            node("advanced-effect-exposure").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)==expected&&
+                screen.onNodeWithContentDescription("Compare actual original and edited artwork",useUnmergedTree=true).isDisplayed()
+        }.getOrDefault(false)}
+    }
+    /** Independent post-canonical proof. Dirty previews are real temporary
+     * state, never written to the model until explicit Apply and continue.
+     * Stay and Discard preserve the exact edited source, not a fake route. */
+    private fun staticDirtyRoundTrips(id:String,s:ActivityScenario<NotesActivity>,base:DrawingDocument){
+        val route=requireNotNull(routes[id])
+        val canvas="paper-advanced-rail-pan";val brush="paper-advanced-rail-brush";val more="paper-advanced-rail-workspaces"
+        fun same(){assertEquals(base,document(s))}
+        fun enter(){open(s,route);orient(s,"advanced-drawing-$route",true)}
+        fun promptFrom(id:String){tap(id);staticPreviewDialog()}
+        fun restoreFromBrush(){tap("advanced-drawing-back");orient(s,"drawing-canvas",false);same();enter()}
+        if(id=="11.12"){
+            // Actual invalid numeric entry never enables the current Apply.
+            tap("advanced-paper-width");node("advanced-paper-width").performTextReplacement("0")
+            screen.waitUntil(15000){runCatching{
+                node("advanced-paper-width").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)=="Invalid pending dimension"&&
+                    node("advanced-paper-apply").assertIsNotEnabled().fetchSemanticsNode().size.height>0
+            }.getOrDefault(false)}
+            same();node("advanced-paper-width").performImeAction();actualDimensionPreview(base.width,base.height)
+            fun pending(){actualDimensionPreview(1600,1200);same()}
+            choice("paper-canvas-size","4:3");pending()
+            promptFrom(canvas);stayStatic();pending()
+            promptFrom(brush);tap("paper-static-preview-discard");orient(s,"advanced-drawing-brush-library",true);same()
+            restoreFromBrush();actualDimensionPreview(base.width,base.height);same()
+            choice("paper-canvas-size","4:3");pending()
+            assertTrue(bars(s,true));shell("input keyevent 4");stayStatic();pending() // Actual visible system Back.
+            promptFrom(more);stayStatic();pending()
+            promptFrom(canvas);node("paper-static-preview-apply").assertIsEnabled();tap("paper-static-preview-apply")
+            orient(s,"drawing-canvas",false);screen.waitUntil(30000){document(s).width==1600&&document(s).height==1200}
+            val committed=document(s);assertNotEquals(base,committed)
+            tap("drawing-undo");screen.waitUntil(20000){document(s)==base}
+            tap("drawing-redo");screen.waitUntil(20000){document(s)==committed}
+            tap("drawing-undo");screen.waitUntil(20000){document(s)==base}
+            enter();actualDimensionPreview(base.width,base.height);same()
+        }else{
+            assertEquals("11.15",id)
+            val original=String.format(java.util.Locale.ROOT,"%+.1f",requireNotNull(base.activeLayer.advancedImageEffects).adjustments.exposure)
+            fun pending(){actualEffectExposure("+0.9");same()}
+            progress("advanced-effect-exposure",.65);pending()
+            promptFrom(canvas);stayStatic();pending()
+            promptFrom(brush);tap("paper-static-preview-discard");orient(s,"advanced-drawing-brush-library",true);same()
+            restoreFromBrush();actualEffectExposure(original);same()
+            progress("advanced-effect-exposure",.65);pending()
+            promptFrom("advanced-drawing-back");stayStatic();pending()
+            promptFrom(more);stayStatic();pending()
+            promptFrom(brush);node("paper-static-preview-apply").assertIsEnabled();tap("paper-static-preview-apply")
+            orient(s,"advanced-drawing-brush-library",true)
+            screen.waitUntil(30000){abs((document(s).activeLayer.advancedImageEffects?.adjustments?.exposure?:-99.0)-.9)<.03}
+            val committed=document(s);assertNotEquals(base,committed)
+            tap("advanced-drawing-undo");screen.waitUntil(20000){document(s)==base}
+            tap("advanced-drawing-redo");screen.waitUntil(20000){document(s)==committed}
+            tap("advanced-drawing-undo");screen.waitUntil(20000){document(s)==base}
+            restoreFromBrush();actualEffectExposure(original);same()
+        }
+    }
+    /** A separate real post-canonical history and storage trajectory. A
+     * static preview cannot silently commit through Save/Undo/Redo. Exact
+     * decoded durable GDRAW proves storage, independent of the active view. */
+    private fun staticSaveHistoryProof(id:String,s:ActivityScenario<NotesActivity>,base:DrawingDocument){
+        val undo="advanced-drawing-undo";val redo="advanced-drawing-redo";val save="advanced-drawing-save"
+        fun same(expected:DrawingDocument){assertEquals(expected,document(s))}
+        fun closed(){screen.waitUntil(20000){!exists("paper-static-preview-navigation")}}
+        fun decide(action:String,decision:String){tap(action);staticPreviewDialog()
+            node("paper-static-preview-apply").assertIsEnabled();tap(decision);closed()}
+        fun waitModel(expected:DrawingDocument){screen.waitUntil(30000){document(s)==expected}}
+        fun waitSaved(expected:DrawingDocument){screen.waitUntil(40000){persisted(expected)&&model(s){!it.busy}};assertTrue(persisted(expected))}
+        val stay="paper-static-preview-stay";val discard="paper-static-preview-discard";val apply="paper-static-preview-apply"
+        if(id=="11.12"){
+            // The previous actual applied resize left base 1920×1080.
+            // Clean Save must durably write that precise live document.
+            actualDimensionPreview(base.width,base.height);tap(save);waitSaved(base);same(base)
+            fun pending(preset:String,w:Int,h:Int,expected:DrawingDocument){
+                choice("paper-canvas-size",preset);actualDimensionPreview(w,h);same(expected)
+            }
+            pending("4:3",1600,1200,base)
+            decide(save,stay);actualDimensionPreview(1600,1200);same(base);assertTrue(persisted(base))
+            // The new preview is really committed before header Save.
+            decide(save,apply)
+            screen.waitUntil(30000){document(s).width==1600&&document(s).height==1200}
+            val committed=document(s);assertNotEquals(base,committed);waitSaved(committed)
+            actualDimensionPreview(committed.width,committed.height)
+            // Clean Undo changes live history but does not rewrite saved
+            // storage. Discard & Save must now write the actual older model.
+            tap(undo);waitModel(base);actualDimensionPreview(base.width,base.height);assertTrue(persisted(committed))
+            pending("4:3",1600,1200,base);decide(save,discard)
+            waitSaved(base);same(base);actualDimensionPreview(base.width,base.height)
+            assertTrue(engineCheck(s){it.canRedo})
+            // Dirty Redo Stay preserves preview and the genuine redo entry;
+            // Discard removes only local preview, then performs true Redo.
+            pending("4:3",1600,1200,base)
+            decide(redo,stay);actualDimensionPreview(1600,1200);same(base);assertTrue(persisted(base))
+            decide(redo,discard);waitModel(committed);actualDimensionPreview(committed.width,committed.height)
+            assertTrue(persisted(base))
+            // Dirty Undo Apply is explicitly Apply THEN Undo. Clean Redo
+            // proves the applied branch was real, not a visual-only choice.
+            val expected=requireNotNull(paperCanvasDimensionCandidate(committed,base.width,base.height,committed.resolutionDpi?:300))
+            assertNotEquals(committed,expected)
+            pending("16:9",base.width,base.height,committed)
+            decide(undo,stay);actualDimensionPreview(base.width,base.height);same(committed)
+            decide(undo,apply);waitModel(committed);actualDimensionPreview(committed.width,committed.height)
+            assertTrue(engineCheck(s){it.canRedo});assertTrue(persisted(base))
+            tap(redo);waitModel(expected);actualDimensionPreview(expected.width,expected.height)
+            tap(undo);waitModel(committed);actualDimensionPreview(committed.width,committed.height)
+            tap(undo);waitModel(base);actualDimensionPreview(base.width,base.height)
+            assertTrue(persisted(base))
+        }else{
+            assertEquals("11.15",id)
+            val original=String.format(java.util.Locale.ROOT,"%+.1f",requireNotNull(base.activeLayer.advancedImageEffects).adjustments.exposure)
+            // Previous real Apply & Undo has an actual redo branch (+0.9).
+            assertTrue(engineCheck(s){it.canRedo})
+            progress("advanced-effect-exposure",.65);actualEffectExposure("+0.9");same(base)
+            decide(redo,stay);actualEffectExposure("+0.9");same(base)
+            decide(redo,discard)
+            screen.waitUntil(30000){abs((document(s).activeLayer.advancedImageEffects?.adjustments?.exposure?:-99.0)-.9)<.03}
+            val committed=document(s);assertNotEquals(base,committed);actualEffectExposure("+0.9")
+            progress("advanced-effect-exposure",.4);actualEffectExposure("-0.6");same(committed)
+            decide(undo,stay);actualEffectExposure("-0.6");same(committed)
+            decide(undo,apply);waitModel(committed);actualEffectExposure("+0.9")
+            assertTrue(engineCheck(s){it.canRedo})
+            tap(redo);screen.waitUntil(30000){abs((document(s).activeLayer.advancedImageEffects?.adjustments?.exposure?:-99.0)+.6)<.03}
+            val applied=document(s);assertNotEquals(committed,applied);actualEffectExposure("-0.6")
+            // The entire remaining adjustment stack, layer identity, objects
+            // and document fields must be untouched by changing exposure.
+            val stack=requireNotNull(applied.activeLayer.advancedImageEffects)
+            val previous=requireNotNull(committed.activeLayer.advancedImageEffects)
+            val expectedLayer=committed.activeLayer.copy(advancedImageEffects=previous.copy(adjustments=previous.adjustments.copy(exposure=stack.adjustments.exposure)))
+            val expected=committed.copy(frames=committed.frames.map{frame->if(frame.id==committed.activeFrameId)
+                frame.copy(layers=frame.layers.map{layer->if(layer.id==committed.activeLayerId)expectedLayer else layer})else frame})
+            assertEquals(expected,applied)
+            tap(undo);waitModel(committed);actualEffectExposure("+0.9")
+            tap(undo);waitModel(base);actualEffectExposure(original)
+        }
+    }
     private fun functional(id:String,s:ActivityScenario<NotesActivity>,before:DrawingDocument):String{
         when(id){
             "11.01"->{gesture("drawing-canvas",before,listOf(.2 to .4,.35 to .43,.6 to .52,.8 to .57));screen.waitUntil(15000){document(s).activeLayer.objects.size==1}}
@@ -388,10 +567,13 @@ class PaperDrawingNativeJourneyTest {
                 screen.waitUntil(20000){runCatching{node("paper-canvas-preview-width").assertContentDescriptionEquals("Preview width 1920 px");node("paper-canvas-preview-height").assertContentDescriptionEquals("Preview height 1080 px");true}.getOrDefault(false)}
                 assertEquals(1800,document(s).width)
                 tap("advanced-paper-apply");assertEquals(1920,document(s).width);assertEquals(1080,document(s).height)
+                staticRailRoundTrip(id,s,document(s))
+                staticDirtyRoundTrips(id,s,document(s))
+                staticSaveHistoryProof(id,s,document(s))
             }
             "11.13"->{choice("paper-text-style","regular");tap("paper-text-apply");screen.waitUntil(20000){document(s).activeLayer.objects.any{it.advancedText?.family=="caveat"&&it.advancedText?.weight==400}}}
             "11.14"->{tap("paper-place-stamp");screen.waitUntil(35000){document(s).activeLayer.objects.any{it.advancedAssetName=="Artist cat"}}}
-            "11.15"->{tap("paper-effect-apply");assertEquals(.3,document(s).activeLayer.advancedImageEffects!!.adjustments.exposure,.03)}
+            "11.15"->{tap("paper-effect-apply");assertEquals(.3,document(s).activeLayer.advancedImageEffects!!.adjustments.exposure,.03);staticRailRoundTrip(id,s,document(s));staticDirtyRoundTrips(id,s,document(s));staticSaveHistoryProof(id,s,document(s))}
             "11.16"->{tap("advanced-diagram-add-node");await("advanced-diagram-node-title");node("advanced-diagram-node-title").performTextReplacement("Native branch proof")
                 var ime=false;s.onActivity{ime=it.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime())==true}
                 if(ime){shell("input keyevent 4");screen.waitUntil(20000){var visible=false;s.onActivity{visible=it.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime())==true};!visible}}
@@ -424,7 +606,8 @@ class PaperDrawingNativeJourneyTest {
         val saveTag=if(shown("advanced-drawing-save"))"advanced-drawing-save"else"drawing-save";tap(saveTag)
         screen.waitUntil(40000){persisted(after)&&model(s){!it.busy}}
         assertTrue(persisted(after))
-        return "Actual editable model changed ${sha(drawingDocumentBytes(before))} → ${sha(drawingDocumentBytes(after))}; real saved GDRAW decoded byte-source matches live state"
+        val routeProof=if(id in setOf("11.12","11.15"))"; true static Canvas/Brushes round trips; real dirty preview Stay/Discard preserved exact model, Back and More guarded, Apply and continue committed exact new state, one Undo/Redo verified; dirty Undo/Redo Stay/Discard/Apply used real branch history; Canvas clean and guarded Save verified exact durable source; previous applied drawing retained"else""
+        return "Actual editable model changed ${sha(drawingDocumentBytes(before))} → ${sha(drawingDocumentBytes(after))}; real saved GDRAW decoded byte-source matches live state$routeProof"
     }
     @Test fun compactWorkspaceJourney(){
         // Separate small native viewport + large font, no canonical PNG.

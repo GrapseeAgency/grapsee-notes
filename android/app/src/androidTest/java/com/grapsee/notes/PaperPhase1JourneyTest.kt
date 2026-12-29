@@ -752,10 +752,24 @@ class PaperPhase1JourneyTest {
             screen.onNodeWithTag("tab-folders",useUnmergedTree=true).assertIsSelected()
             screen.onNodeWithText("6 folders · 24 notes").assertExists()
             capture("02",scenario)
-            val sort=screen.onNodeWithContentDescription("Sort folders",useUnmergedTree=true)
-            fullyVisible(sort,"Actual Folder sort control");sort.performTouchInput{click()}
-            verifyActualPaperMenu(scenario,theme,"folder-sort",listOf("Original order","Name"))
-            screen.onNode(hasText("Original order") and hasAnyAncestor(hasTestTag("paper-popup-menu")),useUnmergedTree=true).performTouchInput{click()}
+            // Genuine new global Search/local filter route renamed the
+            // existing Folder options button. Use the full actual 48dp
+            // native owner, with the real merged image accessibility label.
+            val sort=node("paper-folders-sort")
+            target("paper-folders-sort");fullyVisible(sort,"Actual Folder sort/find control")
+            screen.onNodeWithTag("paper-folders-sort",useUnmergedTree=false).assertContentDescriptionEquals("Sort or find folders")
+            sort.performTouchInput{click()}
+            val folderOptions=listOf("Original order","Name","Find folders")
+            verifyActualPaperMenu(scenario,theme,"folder-sort",folderOptions)
+            fun actualFolderOption(label:String)=screen.onNode(hasClickAction() and hasAnyDescendant(hasText(label)) and
+                hasAnyAncestor(hasTestTag("paper-popup-menu")),useUnmergedTree=true)
+            for(label in folderOptions){
+                val real=fullyVisible(actualFolderOption(label),"Actual clickable Folder option "+label).boundsInRoot
+                val density=ctx.resources.displayMetrics.density
+                assertTrue("Actual Folder option width "+label,real.width/density>=47.98f)
+                assertTrue("Actual Folder option height "+label,real.height/density>=47.98f)
+            }
+            actualFolderOption("Original order").performTouchInput{click()}
             screen.waitUntil(10000){screen.onAllNodesWithTag("paper-popup-menu",useUnmergedTree=true).fetchSemanticsNodes().isEmpty()}
             await("folders-heading");node("tab-folders").assertIsSelected()
             target("paper-create-folder")

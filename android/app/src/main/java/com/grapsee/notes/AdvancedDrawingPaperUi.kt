@@ -66,7 +66,7 @@ internal fun paperCanvasSurfaceLabel(doc:DrawingDocument):String{
 /** Real pending paper rendering, no screenshot or simulated document.
  * The clean measured badges are native text; the artwork is rendered by
  * the same DrawingRaster from the isolated candidate. */
-@Composable private fun PaperCanvasDimensionPreview(p:GrapseePaperPalette,doc:DrawingDocument,regular:Boolean,zoom:Float){
+@Composable private fun PaperCanvasDimensionPreview(p:GrapseePaperPalette,doc:DrawingDocument,regular:Boolean,zoom:Float,validating:Boolean=false,candidateAvailable:Boolean=true){
     val bitmap by produceState<Bitmap?>(null,doc){
         value=null
         value=try{withContext(Dispatchers.Default){DrawingRaster.render(doc,maxDimension=1024)}}
@@ -87,7 +87,7 @@ internal fun paperCanvasSurfaceLabel(doc:DrawingDocument):String{
         val shape=RoundedCornerShape(5.dp)
         Box(Modifier.offset(x=left,y=top).size(w,h).shadow(3.dp,shape).clip(shape).background(p.surface)
             .testTag("paper-canvas-preview-art"),contentAlignment=Alignment.Center){
-            bitmap?.let{Image(it.asImageBitmap(),"Actual pending canvas artwork",Modifier.fillMaxSize()
+            bitmap?.let{Image(it.asImageBitmap(),when{validating->"Current canvas artwork while validating dimensions";!candidateAvailable->"Current canvas artwork; pending dimensions are unavailable";else->"Actual pending canvas artwork"},Modifier.fillMaxSize()
                 .graphicsLayer(scaleX=zoom,scaleY=zoom),contentScale=ContentScale.Fit)}
                 ?:PaperText("Preparing actual preview…",p,11f,color=p.secondary,maxLines=2)
         }
@@ -162,8 +162,41 @@ internal fun paperCanvasSurfaceLabel(doc:DrawingDocument):String{
     val preset=AdvancedPaperPresets.ids.firstOrNull{it!="custom"&&AdvancedPaperPresets.fromId(it,dpi)?.let{d->d.width==doc.width&&d.height==doc.height}==true}?:"custom"
     val labels=linkedMapOf("custom" to "Custom","a4" to "A4 (297 × 210 mm)","a3" to "A3 (420 × 297 mm)","square" to "Square (1:1)","16:9" to "16:9 (1920×1080)","4:3" to "4:3 (1600×1200)")
     var paperPreset by rememberSaveable(doc.width,doc.height){mutableStateOf(preset)}
-    AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.CanvasPaper,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,
-        paperNative=paperNative,onFullControls=onFullControls,footer={p,m,s->AdvArtworkFooter(p,m,s,listOf(AdvTab("presets","Presets",StudioGlyph.Paper),AdvTab("brushes","Brushes",StudioGlyph.Brush),
+    val paperStatic=paperNative&&LocalGrapseePaper.current
+    val focusManager=LocalFocusManager.current
+    var widthValid by remember(doc.id){mutableStateOf(true)}
+    var heightValid by remember(doc.id){mutableStateOf(true)}
+    var linkRatio by rememberSaveable(doc.width,doc.height){mutableDoubleStateOf(doc.width.toDouble()/doc.height)}
+    val request=if(paperStatic&&widthValid&&heightValid)PaperCanvasDimensionRequest(doc,width.roundToInt(),height.roundToInt(),resolution.roundToInt())else null
+    val validated=if(paperStatic)rememberPaperCanvasDimensionOutcome(engine,request)else null
+    val candidate=validated?.candidate
+    val validating=request!=null&&validated==null
+    fun hasPendingDimensions()=!widthValid||!heightValid||width.roundToInt()!=doc.width||height.roundToInt()!=doc.height||resolution.roundToInt()!=dpi
+    fun applyValidatedDimensions():Boolean{
+        val exact=request?:return false
+        if(!widthValid||!heightValid||candidate==null||validated?.request!=exact||
+            !exact.matches(engine.document,width.roundToInt(),height.roundToInt(),resolution.roundToInt()))return false
+        return try{
+            engine.clearReportedError()
+            val ok=engine.setAdvancedPaperDimensions(exact.width,exact.height,exact.dpi);onMutation();ok
+        }catch(e:Exception){engine.reportError(e.message?.take(200)?:"Could not resize the drawing.");onMutation();false}
+    }
+    fun discardDimensions(){
+        focusManager.clearFocus(force=true)
+        width=doc.width.toDouble();height=doc.height.toDouble();resolution=dpi.toDouble()
+        widthValid=true;heightValid=true;paperPreset=preset
+        if(linked)linkRatio=width/height
+    }
+    val guarded:((()->Unit)->Unit)=if(paperStatic)rememberPaperStaticPreviewGuard(
+        GrapseePaperPalette(dark),doc,{engine.document},::hasPendingDimensions,candidate!=null,::applyValidatedDimensions,::discardDimensions)
+        else {action->action()}
+    androidx.activity.compose.BackHandler(enabled=paperStatic){guarded(onClose)}
+    AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.CanvasPaper,revision,onMutation,
+        {next->guarded{onPageChange(next)}},{guarded(onClose)},{tool->guarded{onPortraitTool(tool)}},
+        // Explicit header Save must not silently persist the old dimensions
+        // while the user sees another preview. Clean Save is unchanged.
+        {guarded(onSave)},modifier,
+        paperNative=paperNative,onFullControls={guarded(onFullControls)},onPendingPreviewAction=if(paperStatic)guarded else null,footer={p,m,s->AdvArtworkFooter(p,m,s,listOf(AdvTab("presets","Presets",StudioGlyph.Paper),AdvTab("brushes","Brushes",StudioGlyph.Brush),
             AdvTab("materials","Materials",StudioGlyph.Layers),AdvTab("textures","Textures",StudioGlyph.Texture),
             AdvTab("colour-studio","Colours",StudioGlyph.Colour),AdvTab("patterns","Patterns",StudioGlyph.Grid),AdvTab("stamps","Stamps",StudioGlyph.Stamp),
             AdvTab("favorites","Favourites",StudioGlyph.Star),AdvTab("recent","Recent",StudioGlyph.Clock),AdvTab("library","My Library",StudioGlyph.Layers)),
@@ -182,10 +215,6 @@ internal fun paperCanvasSurfaceLabel(doc:DrawingDocument):String{
         }
         if(paperNative&&LocalGrapseePaper.current){
             val pp=GrapseePaperPalette(dark);val regular=paperGeometryRegular(m)
-            val focusManager=LocalFocusManager.current
-            var widthValid by remember(doc.id){mutableStateOf(true)}
-            var heightValid by remember(doc.id){mutableStateOf(true)}
-            var linkRatio by rememberSaveable(doc.width,doc.height){mutableDoubleStateOf(doc.width.toDouble()/doc.height)}
             fun changeDimension(value:Double,isWidth:Boolean):Boolean{
                 val result=paperCanvasLinkedDimensions(width.roundToInt(),height.roundToInt(),value,isWidth,linkRatio.takeIf{linked})?:return false
                 width=result.width.toDouble();height=result.height.toDouble();paperPreset="custom";return true
@@ -198,11 +227,14 @@ internal fun paperCanvasSurfaceLabel(doc:DrawingDocument):String{
                 paperPreset=id;width=actual.width.toDouble();height=actual.height.toDouble()
                 if(linked)linkRatio=width/height
             }
-            val candidate=remember(doc,width,height,resolution,widthValid,heightValid){
-                if(widthValid&&heightValid)paperCanvasDimensionCandidate(doc,width.roundToInt(),height.roundToInt(),resolution.roundToInt())else null
-            }
-            PaperAdvancedSplit(pp,regular,"workspaces",{id->if(id=="workspaces")onFullControls()else s.navigate(id)},main={
-                PaperCanvasDimensionPreview(pp,candidate?:doc,regular,s.zoom)
+            PaperAdvancedStaticSplit(pp,regular,"workspaces",{id->when(id){
+                "workspaces"->guarded(onFullControls)
+                "pan"->s.onClose()
+                "brush"->s.onPageChange(AdvancedDrawingPage.BrushLibrary)
+                "eraser"->s.onPortraitTool("erase.hard")
+                else->s.navigate(id)
+            }},main={
+                PaperCanvasDimensionPreview(pp,candidate?:doc,regular,s.zoom,validating,candidate!=null)
             },inspector={
                 PaperAdvancedSegment(pp,listOf("canvas" to "Canvas","paper" to "Paper"),if(tab=="paper")"paper"else"canvas","advanced-paper-tab"){tab=it}
                 Spacer(Modifier.height(8.dp))
@@ -250,9 +282,12 @@ internal fun paperCanvasSurfaceLabel(doc:DrawingDocument):String{
                         }
                     }
                     PaperAdvancedToggle(pp,"Transparent",doc.transparentPaper==true,"advanced-paper-transparent"){s.perform{engine.setTransparentPaper(it)}}
-                    if(candidate==null)PaperText("Check the pending dimensions or existing guide/effect limits.",pp,11.5f,color=pp.destructive,maxLines=3)
+                    if(validating)PaperText("Validating pending dimensions…",pp,11.5f,modifier=Modifier.testTag("paper-canvas-validating"),color=pp.secondary,maxLines=3)
+                    else if(candidate==null)PaperText("Check the pending dimensions or existing guide/effect limits.",pp,11.5f,color=pp.destructive,maxLines=3)
                     PaperAdvancedPrimary(pp,"Resize canvas","advanced-paper-apply",candidate!=null){
-                        focusManager.clearFocus();commitDimensions()
+                        focusManager.clearFocus()
+                        if(applyValidatedDimensions())s.report("Canvas dimensions applied to the actual drawing.")
+                        else s.report(engine.lastError?:"The pending dimensions changed. Wait for the current preview before applying.")
                     }
                 }
             })

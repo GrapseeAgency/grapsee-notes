@@ -10,11 +10,46 @@ private enum PaperWorkspaceTab:String,CaseIterable,Identifiable{
         switch self{case .canvas:return "rectangle.dashed";case .paper:return "doc";case .background:return "square.half.filled";case .advanced:return "gearshape"}
     }
 }
+// The serial actor performs the full existing engine validation away from
+// SwiftUI. Cancelled queued requests skip work; only the exact current
+// document + numeric draft may publish a real validated preview.
+private struct PaperDimensionRequest:Equatable,Sendable{
+    let document:DrawingDocument
+    let width,height,dpi:Int
+    var dirty:Bool{width != document.width || height != document.height || dpi != (document.resolutionDpi ?? 300)}
+}
+private struct PaperDimensionResult:Sendable{
+    let request:PaperDimensionRequest
+    let candidate:DrawingEngine?
+    let failure:String?
+}
+private actor PaperDimensionValidator{
+    static let shared=PaperDimensionValidator()
+    func validate(_ request:PaperDimensionRequest)->PaperDimensionResult?{
+        guard !Task.isCancelled else{return nil}
+        guard AdvancedPaperPresets.valid(width:request.width,height:request.height),(36...1200).contains(request.dpi) else{
+            return .init(request:request,candidate:nil,failure:"Use 64–4096 pixels per side and 36–1200 DPI.")
+        }
+        var candidate=DrawingEngine(document:request.document)
+        guard !Task.isCancelled else{return nil}
+        guard candidate.document==request.document else{
+            return .init(request:request,candidate:nil,failure:"The current document cannot be validated for resizing.")
+        }
+        guard candidate.setAdvancedPaperDimensions(width:request.width,height:request.height,dpi:request.dpi) else{
+            return .init(request:request,candidate:nil,failure:candidate.lastError ?? "These dimensions cannot preserve the current artwork.")
+        }
+        guard !Task.isCancelled else{return nil}
+        candidate.clearSelection()
+        return .init(request:request,candidate:candidate,failure:nil)
+    }
+}
+
 @MainActor
 struct AdvancedPaperWorkspace:View{
     @Binding var engine:DrawingEngine
     @Environment(\.advancedLayoutVisibility) private var layout
     @Environment(\.grapseePaperEnabled) private var paperEnabled
+    @Environment(\.paperPreviewExitGate) private var previewExitGate
     @Environment(\.colorScheme) private var scheme
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @State private var paperMoreOptions=false
@@ -30,11 +65,19 @@ struct AdvancedPaperWorkspace:View{
     @State private var dpiInput=300
     @State private var lockRatio=false
     @State private var aspectRatio=1.0
-    private enum PaperDimensionFocus:Hashable{case width,height}
+    private enum PaperDimensionFocus:Hashable{case width,height,dpi}
     @FocusState private var paperDimensionFocus:PaperDimensionFocus?
     @State private var useSurfaceColour=true
     @State private var presetExpanded=true
     @State private var message=""
+    @State private var dimensionResult:PaperDimensionResult?
+    @State private var dimensionGeneration:UUID?
+    @State private var previewExitOwner=UUID()
+    // The Paper numeric fields retain even an empty/invalid input; do not
+    // depend on a numberPad's deferred commit when an actual route is tapped.
+    @State private var paperWidthText="1080"
+    @State private var paperHeightText="1536"
+    @State private var paperDpiText="300"
 
     private var document:DrawingDocument{engine.document}
     private var actualDpi:Int{document.resolutionDpi ?? 300}
@@ -63,10 +106,17 @@ struct AdvancedPaperWorkspace:View{
                     .accessibilityIdentifier("advanced-paper-feedback")}
                     .allowsHitTesting(false)
             }
-        }.onAppear{sync()}
+        }.onAppear{
+            sync()
+            if paperEnabled{previewExitGate?.register(owner:previewExitOwner,proposal:paperExitDecision)}
+        }.onDisappear{
+            dimensionGeneration=nil;dimensionResult=nil
+            previewExitGate?.unregister(owner:previewExitOwner)
+        }
             .onChange(of:document.width){_ in sync()}
             .onChange(of:document.height){_ in sync()}
             .onChange(of:document.resolutionDpi){_ in sync()}
+            .task(id:paperEnabled ? dimensionRequest:nil){await validateCurrentDimensions()}
     }
 
     private var paperCanvasSettings:some View{
@@ -103,22 +153,11 @@ struct AdvancedPaperWorkspace:View{
                 label:{id in id=="custom" ? "Custom":id.uppercased()},id:"advanced-paper-size-preset",choose:{id in
                     guard id != "custom" else{return}
                     guard let size=AdvancedPaperPresets.fromId(id,dpi:dpiInput) else{toast("Preset exceeds supported dimensions at this DPI");return}
-                    widthInput=size.width;heightInput=size.height
-                    if lockRatio{aspectRatio=Double(widthInput)/Double(max(1,heightInput))}
+                    setPaperDimensionDraft(width:size.width,height:size.height)
                 })
-            if paperDimensionFocus != nil{
-                HStack{
-                    Spacer()
-                    Button("Done"){
-                        paperDimensionFocus=nil
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
-                    }.font(GrapseePaperTypography.font(13,bold:true)).foregroundStyle(p.action)
-                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                        .accessibilityIdentifier("paper-dimension-keyboard-done")
-                }
-            }
+            if paperDimensionFocus != nil{paperDimensionKeyboardDone}
             HStack(spacing:2){
-                paperDimensionField("Width",value:widthBinding,id:"advanced-paper-width")
+                paperDimensionField("Width",value:widthBinding,text:$paperWidthText,id:"advanced-paper-width")
                 Button{
                     lockRatio.toggle();if lockRatio{aspectRatio=Double(max(1,widthInput))/Double(max(1,heightInput))}
                 }label:{
@@ -126,35 +165,130 @@ struct AdvancedPaperWorkspace:View{
                         .frame(width:44,height:44).contentShape(Rectangle())
                 }.accessibilityLabel(lockRatio ? "Unlock aspect ratio":"Lock aspect ratio").accessibilityIdentifier("advanced-paper-lock-ratio")
                     .accessibilityAddTraits(lockRatio ? .isSelected:[])
-                paperDimensionField("Height",value:heightBinding,id:"advanced-paper-height")
+                paperDimensionField("Height",value:heightBinding,text:$paperHeightText,id:"advanced-paper-height")
             }
             PaperAdvancedMenu(title:"Resolution",items:Array(Set([72,96,150,200,240,300,600,1200,dpiInput])).sorted(),selection:dpiInput,
-                label:{"\($0) dpi"},id:"advanced-paper-resolution-list",choose:{dpiInput=$0})
+                label:{"\($0) dpi"},id:"advanced-paper-resolution-list",choose:{setPaperDpi($0)})
             Toggle("Transparent",isOn:Binding(get:{document.transparentPaper ?? false},set:{enabled in
                 apply(engine.setTransparentPaper(enabled),"Paper transparency could not be changed")
             })).font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44).accessibilityIdentifier("advanced-paper-transparent")
-            PaperAdvancedPrimary(title:"Resize canvas",id:"advanced-paper-dimensions-apply",disabled:!AdvancedPaperPresets.valid(width:widthInput,height:heightInput) || !(36...1200).contains(dpiInput)){
-                paperDimensionFocus=nil
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil);applyDimensions()
+            PaperAdvancedPrimary(title:"Resize canvas",id:"advanced-paper-dimensions-apply",disabled:!dimensionsReady){
+                dismissDimensionKeyboard();applyDimensions()
+            }
+            if let status=dimensionStatus{
+                PaperCopy(value:status,size:11.5,color:p.secondary).fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("paper-canvas-dimension-status")
             }
         }
     }
-    private func paperDimensionField(_ title:String,value:Binding<Int>,id:String)->some View{
-        HStack(spacing:3){
-            TextField(title,value:value,format:.number.grouping(.never)).keyboardType(.numberPad)
+    private var paperDimensionKeyboardDone:some View{
+        HStack{
+            Spacer()
+            Button("Done",action:dismissDimensionKeyboard)
+                .font(GrapseePaperTypography.font(13,bold:true)).foregroundStyle(p.action)
+                .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                .accessibilityIdentifier("paper-dimension-keyboard-done")
+        }
+    }
+    private func acceptsPaperNumericInput(_ text:String)->Bool{
+        guard text.count<=12 else{return false}
+        return text.allSatisfy{character in
+            guard let value=character.wholeNumberValue else{return false}
+            return (0...9).contains(value)
+        }
+    }
+    private func setPaperDpi(_ value:Int){dpiInput=value;paperDpiText=String(value)}
+    private func paperNumericValue(_ text:String)->Int?{
+        if text.isEmpty{return 0}
+        var digits=""
+        for character in text{
+            guard let value=character.wholeNumberValue,(0...9).contains(value) else{return nil}
+            digits.append(String(value))
+        }
+        return Int(digits)
+    }
+    private func paperDimensionField(_ title:String,value:Binding<Int>,text:Binding<String>,id:String)->some View{
+        let isWidth=id=="advanced-paper-width"
+        let editing=Binding<String>(get:{text.wrappedValue},set:{new in
+            // Digit edits publish their actual parsed draft immediately; an
+            // empty or overlarge candidate remains invalid until corrected.
+            guard acceptsPaperNumericInput(new) else{return}
+            text.wrappedValue=new;value.wrappedValue=paperNumericValue(new) ?? 0
+            if lockRatio{
+                if isWidth{paperHeightText=String(heightInput)}else{paperWidthText=String(widthInput)}
+            }
+        })
+        return HStack(spacing:3){
+            TextField(title,text:editing).keyboardType(.numberPad)
                 .font(GrapseePaperTypography.font(13,bold:true)).multilineTextAlignment(.trailing)
-                .focused($paperDimensionFocus,equals:id=="advanced-paper-width" ? .width:.height)
+                .focused($paperDimensionFocus,equals:isWidth ? .width:.height)
                 .accessibilityLabel(title).accessibilityIdentifier(id)
             PaperCopy(value:"px",size:11.8,bold:true,color:p.text)
         }.padding(.horizontal,7).frame(maxWidth:.infinity,minHeight:44).background(p.fill,in:RoundedRectangle(cornerRadius:11))
     }
+    private var paperExactDpiField:some View{
+        let editing=Binding<String>(get:{paperDpiText},set:{new in
+            guard acceptsPaperNumericInput(new) else{return}
+            paperDpiText=new;dpiInput=paperNumericValue(new) ?? 0
+        })
+        return HStack(spacing:3){
+            TextField("DPI",text:editing).keyboardType(.numberPad)
+                .font(GrapseePaperTypography.font(13,bold:true)).multilineTextAlignment(.trailing)
+                .focused($paperDimensionFocus,equals:.dpi)
+                .accessibilityLabel("DPI").accessibilityIdentifier("advanced-paper-resolution-input")
+            PaperCopy(value:"DPI",size:11.8,bold:true,color:p.text)
+        }.padding(.horizontal,7).frame(maxWidth:.infinity,minHeight:44).background(p.fill,in:RoundedRectangle(cornerRadius:11))
+    }
+    private func dismissDimensionKeyboard(){
+        paperDimensionFocus=nil
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+    }
+    private func setPaperDimensionDraft(width:Int,height:Int){
+        widthInput=width;heightInput=height;paperWidthText=String(width);paperHeightText=String(height)
+        if lockRatio{aspectRatio=Double(width)/Double(max(1,height))}
+    }
+    private var dimensionRequest:PaperDimensionRequest{.init(document:document,width:widthInput,height:heightInput,dpi:dpiInput)}
+    private var exactDimensionResult:PaperDimensionResult?{
+        guard let dimensionResult,dimensionResult.request==dimensionRequest else{return nil}
+        return dimensionResult
+    }
+    private var dimensionsReady:Bool{!dimensionRequest.dirty || exactDimensionResult?.candidate != nil}
+    private var dimensionStatus:String?{
+        guard dimensionRequest.dirty else{return nil}
+        if let result=exactDimensionResult{
+            if result.candidate != nil{return nil}
+            return (result.failure ?? "These dimensions are invalid.")+" Current artwork is unchanged."
+        }
+        return "Validating proposed dimensions… Current artwork is unchanged."
+    }
+    private func validateCurrentDimensions() async{
+        guard paperEnabled else{return}
+        let generation=UUID(),request=dimensionRequest
+        dimensionGeneration=generation;dimensionResult=nil
+        previewExitGate?.refresh(owner:previewExitOwner)
+        guard request.dirty else{return}
+        let result=await PaperDimensionValidator.shared.validate(request)
+        guard !Task.isCancelled,dimensionGeneration==generation,request==dimensionRequest else{return}
+        dimensionResult=result
+        previewExitGate?.refresh(owner:previewExitOwner)
+    }
     private var paperCanvasCandidate:DrawingEngine{
-        var candidate=engine
-        guard AdvancedPaperPresets.valid(width:widthInput,height:heightInput),(36...1200).contains(dpiInput),
-            widthInput != document.width || heightInput != document.height || dpiInput != actualDpi
-        else{candidate.clearSelection();return candidate}
-        if !candidate.setAdvancedPaperDimensions(width:widthInput,height:heightInput,dpi:dpiInput){candidate=engine}
-        candidate.clearSelection();return candidate
+        if let candidate=exactDimensionResult?.candidate{return candidate}
+        // While validating/invalid show only the genuine current document;
+        // the visible status and readouts never pretend the draft was applied.
+        var current=engine;current.clearSelection();return current
+    }
+    private func paperExitDecision()->PaperPreviewExitDecision?{
+        let request=dimensionRequest
+        guard paperEnabled,request.dirty else{return nil}
+        if paperDimensionFocus != nil{dismissDimensionKeyboard()}
+        return .init(title:"Keep canvas changes?",message:"The proposed canvas size or print resolution is not applied yet.",canApply:dimensionsReady,apply:{
+            guard request==dimensionRequest,dimensionsReady else{toast("The canvas or proposed dimensions changed. Review the current values.");return false}
+            dismissDimensionKeyboard();return applyDimensions()
+        },discard:{
+            guard request==dimensionRequest else{toast("The canvas or proposed dimensions changed. Review the current values.");return false}
+            dismissDimensionKeyboard();sync();return true
+        })
     }
     private var paperCanvasDimensionsPreview:some View{
         let candidate=paperCanvasCandidate,doc=candidate.document
@@ -240,12 +374,20 @@ struct AdvancedPaperWorkspace:View{
                     }
                 }.accessibilityIdentifier("advanced-paper-preset-scroll")
             }else{
-                Text(presetTitle(presetId)).font(.system(size:metrics.font(18),design:.serif)).foregroundStyle(AdvancedTheme.secondary)
+                Text(presetTitle(paperEnabled ? paperDraftPreset:presetId)).font(.system(size:metrics.font(18),design:.serif)).foregroundStyle(AdvancedTheme.secondary)
             }
         }
     }
     private func presetTile(_ id:String)->some View{
-        Button{
+        let selected=(paperEnabled ? paperDraftPreset:presetId)==id
+        return Button{
+            if paperEnabled{
+                tab = .canvas
+                guard id != "custom" else{return}
+                if let size=AdvancedPaperPresets.fromId(id,dpi:dpiInput){setPaperDimensionDraft(width:size.width,height:size.height)}
+                else{toast("That physical preset exceeds the 4096 px limit at \(dpiInput) DPI. Lower the print DPI and try again.")}
+                return
+            }
             if id=="custom"{tab = .canvas;sync();return}
             if engine.setAdvancedPaperPreset(id,dpi:dpiInput){sync();toast("Canvas preset applied")}
             else{toast("That physical preset exceeds the 4096 px limit at \(dpiInput) DPI. Lower the print DPI and try again.")}
@@ -255,8 +397,8 @@ struct AdvancedPaperWorkspace:View{
                     .font(.system(size:metrics.font(26,floor:17))).foregroundStyle(AdvancedTheme.glyph)
                 Text(presetTitle(id)).font(.system(size:metrics.font(16,floor:10),design:.serif)).lineLimit(2).multilineTextAlignment(.center)
             }.padding(3).frame(width:max(52,metrics.x(95)),height:max(51,metrics.x(86)))
-                .modifier(AdvancedPlate(selected:presetId==id,radius:8,subtle:true,glow:presetId==id))
-        }.accessibilityIdentifier("advanced-paper-preset-"+id).accessibilityAddTraits(presetId==id ? .isSelected:[])
+                .modifier(AdvancedPlate(selected:selected,radius:8,subtle:true,glow:selected))
+        }.accessibilityIdentifier("advanced-paper-preset-"+id).accessibilityAddTraits(selected ? .isSelected:[])
     }
     private func presetTitle(_ id:String)->String{
         switch id{
@@ -297,12 +439,19 @@ struct AdvancedPaperWorkspace:View{
     private var dimensionsSection:some View{
         VStack(alignment:.leading,spacing:7){
             AdvancedTitle(title:"Canvas Settings",metrics:metrics){EmptyView()}
-            AdvancedMenu(title:"Size",values:AdvancedPaperPresets.ids,selected:presetId,label:{presetTitle($0).replacingOccurrences(of:"\n",with:" ")},
+            AdvancedMenu(title:"Size",values:AdvancedPaperPresets.ids,selected:paperEnabled ? paperDraftPreset:presetId,label:{presetTitle($0).replacingOccurrences(of:"\n",with:" ")},
                          onPick:{id in
+                if paperEnabled{
+                    if id=="custom"{return}
+                    if let size=AdvancedPaperPresets.fromId(id,dpi:dpiInput){setPaperDimensionDraft(width:size.width,height:size.height)}
+                    else{toast("Preset exceeds the supported pixel dimensions at this DPI")}
+                    return
+                }
                 if id=="custom"{sync()}
                 else if engine.setAdvancedPaperPreset(id,dpi:dpiInput){sync()}
                 else{toast("Preset exceeds the supported pixel dimensions at this DPI")}
             },metrics:metrics,id:"advanced-paper-size-preset")
+            if paperEnabled && paperDimensionFocus != nil && tab != .canvas{paperDimensionKeyboardDone}
             HStack(spacing:4){
                 Text("W").font(.caption)
                 exactDimension("Width",value:widthBinding,id:"advanced-paper-width")
@@ -316,11 +465,15 @@ struct AdvancedPaperWorkspace:View{
             }
             HStack(spacing:5){
                 AdvancedMenu(title:"Resolution",values:[72,96,150,200,240,300,600,1200],selected:dpiInput,
-                             label:{"\($0) DPI"},onPick:{dpiInput=$0},metrics:metrics,id:"advanced-paper-resolution-list")
-                exactDimension("DPI",value:$dpiInput,id:"advanced-paper-resolution-input",suffix:" DPI")
+                             label:{"\($0) DPI"},onPick:{if paperEnabled{setPaperDpi($0)}else{dpiInput=$0}},metrics:metrics,id:"advanced-paper-resolution-list")
+                if paperEnabled{paperExactDpiField}else{exactDimension("DPI",value:$dpiInput,id:"advanced-paper-resolution-input",suffix:" DPI")}
             }
             AdvancedChip(title:"Apply size & resolution",symbol:"checkmark",metrics:metrics,selected:true,id:"advanced-paper-dimensions-apply"){
-                applyDimensions()
+                if paperEnabled{dismissDimensionKeyboard()};applyDimensions()
+            }.disabled(paperEnabled && !dimensionsReady)
+            if paperEnabled && tab != .canvas,let status=dimensionStatus{
+                PaperCopy(value:status,size:11.5,color:p.secondary)
+                    .accessibilityIdentifier("paper-canvas-dimension-status")
             }
             HStack{
                 Text("Colour Mode").font(.system(size:metrics.font(17,floor:11),design:.serif))
@@ -352,24 +505,31 @@ struct AdvancedPaperWorkspace:View{
         // An out-of-range ratio draft remains explicitly invalid; no hidden resize.
         return Int(min(4097,max(0,value.rounded())))
     }
-    private func exactDimension(_ title:String,value:Binding<Int>,id:String,suffix:String=" px")->some View{
-        HStack(spacing:1){
+    @ViewBuilder private func exactDimension(_ title:String,value:Binding<Int>,id:String,suffix:String=" px")->some View{
+        if paperEnabled && id=="advanced-paper-width"{paperDimensionField(title,value:value,text:$paperWidthText,id:id)}
+        else if paperEnabled && id=="advanced-paper-height"{paperDimensionField(title,value:value,text:$paperHeightText,id:id)}
+        else{HStack(spacing:1){
             TextField(title,value:value,format:.number.grouping(.never)).keyboardType(.numberPad)
                 .multilineTextAlignment(.trailing).font(.system(size:metrics.font(17,floor:11),design:.serif))
                 .accessibilityIdentifier(id)
             Text(suffix).font(.system(size:metrics.font(14,floor:10),design:.serif))
         }.padding(5).frame(minHeight:metrics.hit(35))
-            .modifier(AdvancedPlate(radius:9,subtle:true))
+            .modifier(AdvancedPlate(radius:9,subtle:true))}
     }
-    private func applyDimensions(){
+    @discardableResult private func applyDimensions()->Bool{
         guard (36...1200).contains(dpiInput),AdvancedPaperPresets.valid(width:widthInput,height:heightInput)else{
-            toast("Use 64–4096 pixels per side and 36–1200 DPI; the existing canvas is unchanged.");return
+            toast("Use 64–4096 pixels per side and 36–1200 DPI; the existing canvas is unchanged.");return false
         }
-        if engine.setAdvancedPaperDimensions(width:widthInput,height:heightInput,dpi:dpiInput){sync();toast("Canvas dimensions and print resolution updated")}
-        else{toast("Dimensions could not be changed; existing artwork is unchanged")}
+        if paperEnabled{
+            guard dimensionsReady else{toast(dimensionStatus ?? "Wait for the exact proposed dimensions to validate.");return false}
+            if !dimensionRequest.dirty{return true}
+        }
+        if engine.setAdvancedPaperDimensions(width:widthInput,height:heightInput,dpi:dpiInput){sync();toast("Canvas dimensions and print resolution updated");return true}
+        toast(paperEnabled ? (engine.lastError ?? "Dimensions could not be changed; existing artwork is unchanged"):"Dimensions could not be changed; existing artwork is unchanged");return false
     }
     private func sync(){
         widthInput=document.width;heightInput=document.height;dpiInput=actualDpi
+        paperWidthText=String(widthInput);paperHeightText=String(heightInput);paperDpiText=String(dpiInput)
         if lockRatio{aspectRatio=Double(document.width)/Double(document.height)}
     }
 

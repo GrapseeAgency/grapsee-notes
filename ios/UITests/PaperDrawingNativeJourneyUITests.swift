@@ -126,7 +126,7 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         receipt.name=compact ? "diagnostic-paper-compact-functional-proof":"diagnostic-paper-drawing-"+scene+"-proof"
         receipt.lifetime = .keepAlways;add(receipt)
     }
-    private func capture(_ app:XCUIApplication,marker:String,controls:[String],content:[String]=[]) {
+    private func capture(_ app:XCUIApplication,marker:String,controls:[String],content:[String]=[],selected:[String]=[]) {
         // Never scroll to manufacture the resting reference viewport.
         XCTAssertEqual(app.state,.runningForeground)
         XCTAssertFalse(app.alerts.firstMatch.exists)
@@ -142,6 +142,7 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         for id in content {
             XCTAssertTrue(frameVisible(app,el(app,id),hit:false),"Clipped/missing real reference content "+id)
         }
+        for id in selected{XCTAssertTrue(el(app,id).isSelected,"Actual native selected rail mismatch: "+id)}
         XCTAssertFalse(app.keyboards.firstMatch.exists,"Native keyboard obscures the resting layout")
         // Require two consecutive unmodified, identical full native screenshots
         // after the real page/visibility gates. No resampling or masking of OS UI.
@@ -161,6 +162,7 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         XCTAssertEqual(screenshot.image.size.width>screenshot.image.size.height,landscape)
         for id in controls{XCTAssertTrue(frameVisible(app,el(app,id),hit:true),"Control moved after stable native capture: "+id)}
         for id in content{XCTAssertTrue(frameVisible(app,el(app,id),hit:false),"Content moved after stable native capture: "+id)}
+        for id in selected{XCTAssertTrue(el(app,id).isSelected,"Actual selected rail changed after stable capture: "+id)}
         let attachment=XCTAttachment(data:screenshot.pngRepresentation,uniformTypeIdentifier:"public.png")
         attachment.name="paper-"+scene;attachment.lifetime = .keepAlways;add(attachment)
         let hierarchy=XCTAttachment(string:app.debugDescription)
@@ -311,7 +313,8 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
     }
     func testPaper1108Shapes() {
         let app=open("11.08",page:"shapes")
-        capture(app,marker:"advanced-vector-inspector",controls:["advanced-shape-card-hexagon","paper-shape-sides","advanced-vector-stroke-width","paper-shape-snap-grid","advanced-shape-insert"],content:["drawing-canvas"])
+        wait("Actual Shapes workspace grid rail selected"){self.el(app,"paper-advanced-tool-more").isSelected}
+        capture(app,marker:"advanced-vector-inspector",controls:["paper-advanced-tool-more","advanced-shape-card-hexagon","paper-shape-sides","advanced-vector-stroke-width","paper-shape-snap-grid","advanced-shape-insert"],content:["drawing-canvas"],selected:["paper-advanced-tool-more"])
         tap(app,"advanced-shape-card-triangle")
         wait("Shape choice not selected"){self.el(app,"advanced-shape-card-triangle").isSelected}
         let before=objectCount(app)
@@ -337,7 +340,8 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         let canvas=el(app,"drawing-canvas")
         XCTAssertTrue(canvas.waitForExistence(timeout:20))
         canvas.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.52)).tap()
-        capture(app,marker:"paper-transform-transform-mode",controls:["paper-transform-transform-mode","paper-transform-scale","advanced-transform-rotation","paper-transform-snap-centre","advanced-transform-apply"],content:["drawing-canvas"])
+        wait("Actual Transform workspace pointer rail selected"){self.el(app,"paper-advanced-tool-pointer").isSelected}
+        capture(app,marker:"paper-transform-transform-mode",controls:["paper-advanced-tool-pointer","paper-transform-transform-mode","paper-transform-scale","advanced-transform-rotation","paper-transform-snap-centre","advanced-transform-apply"],content:["drawing-canvas"],selected:["paper-advanced-tool-pointer"])
         slide(app,"paper-transform-scale",to:0.58)
         tap(app,"advanced-transform-apply");undo(app)
         proof(app,"Actual selected placed kitten; scale adjustment and explicit transform Apply, actual Undo and Redo availability.",ids:["drawing-canvas","paper-transform-scale","advanced-canvas-redo"])
@@ -348,6 +352,68 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         slide(app,"advanced-guides-opacity",to:0.42)
         tap(app,"paper-guides-apply");undo(app)
         proof(app,"Actual perspective guide opacity changed then Set guides and Undo.",ids:["advanced-guides-opacity","advanced-canvas-redo","drawing-canvas"])
+    }
+    // The native confirmation dialog may expose the exact identifier or
+    // the respective real button label depending on iOS. Require all actual
+    // choices and their real enabled state, never fabricate the pending result.
+    private func previewDecision(_ app:XCUIApplication,from control:String,title:String,choice:String,canApply:Bool=true){
+        tap(app,control)
+        let heading=app.staticTexts.matching(NSPredicate(format:"label == %@",title)).firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout:20),"Actual pending-preview decision missing")
+        let apply=app.buttons.matching(NSPredicate(format:"label == %@", "Apply & continue")).firstMatch
+        let discard=app.buttons.matching(NSPredicate(format:"label == %@", "Discard preview")).firstMatch
+        let stay=app.buttons.matching(NSPredicate(format:"label == %@", "Stay here")).firstMatch
+        for button in [apply,discard,stay]{XCTAssertTrue(button.waitForExistence(timeout:12))}
+        XCTAssertEqual(apply.isEnabled,canApply);XCTAssertTrue(discard.isEnabled&&stay.isEnabled)
+        let actual=choice=="Apply & continue" ? apply : choice=="Discard preview" ? discard : stay
+        XCTAssertTrue(actual.isHittable&&actual.isEnabled);actual.tap()
+        wait("Actual decision did not close"){!heading.exists}
+    }
+    private func portraitFromStatic(_ app:XCUIApplication,back:String="advanced-canvas-back"){
+        tap(app,back)
+        wait("Actual workspace did not return to portrait",timeout:30){
+            app.frame.width<app.frame.height && self.el(app,"paper-drawing-canvas-page").exists
+        }
+    }
+    private func reenterStatic(_ app:XCUIApplication,page:String,marker:String){
+        tap(app,"drawing-tools-grid")
+        XCTAssertTrue(el(app,"drawing-library").waitForExistence(timeout:20))
+        let id="paper-drawing-workspace-"+page,list=el(app,"drawing-library-scroll")
+        for _ in 0..<8 {
+            if el(app,id).exists && el(app,id).isHittable{break}
+            XCTAssertTrue(list.exists&&list.isHittable);list.swipeUp()
+        }
+        tap(app,id)
+        wait("Actual original workspace did not auto-rotate/reopen",timeout:30){
+            app.frame.width>app.frame.height && self.el(app,marker).isHittable
+        }
+    }
+    private func titleUnsavedStatic(_ app:XCUIApplication)->String{
+        let title="Native static preview "+String(UUID().uuidString.prefix(8))
+        tap(app,"drawing-title")
+        let field=actionable(app,"drawing-title-field")
+        let previous=field.value as? String ?? ""
+        field.tap();field.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:previous.count)+title)
+        tap(app,"drawing-title-apply")
+        wait("Actual unsaved title was not retained"){
+            self.label(self.el(app,"drawing-title")).contains(title) &&
+            (self.el(app,"drawing-save").value as? String)=="Draft"
+        }
+        return title
+    }
+    private func reopenSavedStatic(_ app:XCUIApplication,title:String,page:String,marker:String){
+        wait("Actual durable drawing save not acknowledged",timeout:40){(self.el(app,"drawing-save").value as? String)=="Saved"}
+        tap(app,"drawing-back");XCTAssertTrue(el(app,"home-draw").waitForExistence(timeout:20))
+        app.terminate();app.launch()
+        let note=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","note-",title)).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout:25));reveal(app,note);XCTAssertTrue(note.isHittable);note.tap()
+        let attachment=app.descendants(matching:.any).matching(NSPredicate(format:"identifier BEGINSWITH %@","detail-drawing-")).firstMatch
+        XCTAssertTrue(attachment.waitForExistence(timeout:20));reveal(app,attachment);XCTAssertTrue(attachment.isHittable);attachment.tap()
+        wait("Actual saved drawing lost title or persisted equality on reopen",timeout:35){
+            self.label(self.el(app,"drawing-title")).contains(title) &&
+                (self.el(app,"drawing-save").value as? String)=="Saved"
+        }
+        reenterStatic(app,page:page,marker:marker)
     }
     func testPaper1112CanvasPaper() {
         let app=open("11.12",page:"canvas-paper")
@@ -373,6 +439,10 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
             self.label(widthReadout).contains("1800") && self.label(heightReadout).contains("1200")
         }
         choose(app,"advanced-paper-resolution-list","150 dpi")
+        wait("Exact current DPI/size validation and pending artwork not ready",timeout:45){
+            !self.el(app,"paper-canvas-dimension-status").exists && self.el(app,"advanced-paper-dimensions-apply").isEnabled &&
+            (widthReadout.value as? String)=="1800 px" && (heightReadout.value as? String)=="1200 px"
+        }
         XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled,"Pending preview changed durable history before Resize")
         tap(app,"advanced-paper-dimensions-apply")
         wait("Actual explicit Resize did not commit document history"){self.el(app,"advanced-canvas-undo").isEnabled}
@@ -381,7 +451,62 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
             self.label(widthReadout).contains("2400") && self.label(heightReadout).contains("1600") &&
             self.label(self.el(app,"advanced-paper-resolution-list")).contains("300")
         }
-        proof(app,"Real Warm ivory #FFF4D8; locked native 1800×1200 pending readouts and 150dpi; pending did not edit history; real Resize then one Undo restored 2400×1600/300dpi.",ids:["paper-canvas-width-readout","paper-canvas-height-readout","advanced-paper-resolution-list","paper-canvas-surface-name","advanced-canvas-redo"])
+        let marker="advanced-paper-size-preset",page="canvas-paper",decision="Keep canvas changes?"
+        func dimensions(_ w:Int,_ h:Int,_ dpi:Int){
+            wait("Exact current decoded canvas size and DPI",timeout:45){
+                (widthReadout.value as? String)=="\(w) px" && (heightReadout.value as? String)=="\(h) px" &&
+                self.label(self.el(app,"advanced-paper-resolution-list")).contains(String(dpi)) &&
+                !self.el(app,"paper-canvas-dimension-status").exists && self.el(app,"advanced-paper-dimensions-apply").isEnabled
+            }
+        }
+        func editWidth(_ value:String){
+            if !lock.isSelected{tap(app,"advanced-paper-lock-ratio")}
+            let old=width.value as? String ?? ""
+            actionable(app,"advanced-paper-width").tap()
+            width.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:old.count)+value)
+            tap(app,"paper-dimension-keyboard-done")
+            wait("Actual native numeric keyboard stayed open"){!app.keyboards.firstMatch.exists}
+        }
+        func pending(){editWidth("1800");choose(app,"advanced-paper-resolution-list","150 dpi");dimensions(1800,1200,150)}
+        func enter(){reenterStatic(app,page:page,marker:marker)}
+        // Invalid input never enables Apply, even from a real navigation request.
+        editWidth("0")
+        wait("Invalid draft must show actual error, committed artwork, and disabled Apply",timeout:45){
+            self.label(self.el(app,"paper-canvas-dimension-status")).contains("Current artwork is unchanged") &&
+                !self.el(app,"advanced-paper-dimensions-apply").isEnabled &&
+                (widthReadout.value as? String)=="2400 px" && (heightReadout.value as? String)=="1600 px"
+        }
+        previewDecision(app,from:"paper-advanced-tool-more",title:decision,choice:"Stay here",canApply:false)
+        XCTAssertFalse(el(app,"advanced-paper-dimensions-apply").isEnabled)
+        pending()
+        previewDecision(app,from:"paper-advanced-tool-pointer",title:decision,choice:"Stay here");dimensions(1800,1200,150)
+        previewDecision(app,from:"paper-advanced-tool-brush",title:decision,choice:"Discard preview")
+        wait("Actual Brush workspace did not open"){self.el(app,"advanced-brush-list-scroll").exists}
+        portraitFromStatic(app,back:"paper-advanced-back");enter();dimensions(2400,1600,300)
+        pending()
+        previewDecision(app,from:"advanced-canvas-back",title:decision,choice:"Stay here");dimensions(1800,1200,150)
+        previewDecision(app,from:"paper-advanced-tool-pointer",title:decision,choice:"Apply & continue")
+        wait("Actual Apply & continue did not return to Canvas",timeout:30){app.frame.width<app.frame.height && self.el(app,"drawing-canvas").exists}
+        tap(app,"drawing-undo");enter();dimensions(2400,1600,300)
+        portraitFromStatic(app);tap(app,"drawing-redo");enter();dimensions(1800,1200,150)
+        portraitFromStatic(app);tap(app,"drawing-undo");enter();dimensions(2400,1600,300)
+
+        // Deliberately unsaved actual title makes a stale Save observable.
+        portraitFromStatic(app);let title=titleUnsavedStatic(app);enter();pending()
+        previewDecision(app,from:"advanced-canvas-save",title:decision,choice:"Stay here");dimensions(1800,1200,150)
+        previewDecision(app,from:"paper-advanced-tool-pointer",title:decision,choice:"Discard preview")
+        wait("Stay incorrectly saved the drawing"){(self.el(app,"drawing-save").value as? String)=="Draft"}
+        enter();dimensions(2400,1600,300);pending()
+        previewDecision(app,from:"advanced-canvas-save",title:decision,choice:"Discard preview")
+        wait("Actual Save after discard did not settle",timeout:45){self.el(app,marker).isHittable}
+        dimensions(2400,1600,300);portraitFromStatic(app)
+        wait("Discard failed to save only committed dimensions",timeout:40){(self.el(app,"drawing-save").value as? String)=="Saved"}
+        enter();pending()
+        previewDecision(app,from:"advanced-canvas-save",title:decision,choice:"Apply & continue")
+        wait("Actual Save after Apply did not settle",timeout:45){self.el(app,marker).isHittable}
+        dimensions(1800,1200,150);portraitFromStatic(app)
+        reopenSavedStatic(app,title:title,page:page,marker:marker);dimensions(1800,1200,150)
+        proof(app,"Real Warm ivory; invalid draft blocked, validated locked pending size/DPI, direct Apply then Undo, actual Stay/Discard/Apply navigation and one Undo/Redo. Dirty Save Stay remained Draft, Discard saved committed size, Apply saved exact 1800×1200/150dpi durable after restart.",ids:["paper-canvas-width-readout","paper-canvas-height-readout","advanced-paper-resolution-list","paper-canvas-surface-name"])
     }
     func testPaper1113Text() {
         let app=open("11.13",page:"typography")
@@ -414,9 +539,46 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         let end=start.withOffset(CGVector(dx:65,dy:0))
         start.press(forDuration:0.12,thenDragTo:end)
         wait("Comparison did not move"){self.label(divider) != before}
-        slide(app,"advanced-effects-adjust-exposure",to:0.64)
+        let exposureID="advanced-effects-adjust-exposure",marker="paper-effects-before-after",page="effects"
+        let decision="Keep image adjustments?",original=label(el(app,exposureID))
+        slide(app,exposureID,to:0.64)
         tap(app,"advanced-effects-adjust-apply");undo(app)
-        proof(app,"Real rendered Before/After divider moved, Exposure changed, Apply and Undo yielded native Redo.",ids:["paper-effects-compare-divider","advanced-effects-adjust-exposure","advanced-canvas-redo"])
+        wait("Real effect Undo did not restore original"){self.label(self.el(app,exposureID))==original}
+        func current(_ value:String){
+            wait("Actual image preview/adjustment was not retained",timeout:35){
+                self.el(app,marker).exists && self.label(self.el(app,exposureID))==value
+            }
+        }
+        func enter(){reenterStatic(app,page:page,marker:exposureID)}
+        func pending()->String{slide(app,exposureID,to:0.72);return label(el(app,exposureID))}
+        var proposed=pending()
+        previewDecision(app,from:"paper-advanced-tool-pointer",title:decision,choice:"Stay here");current(proposed)
+        previewDecision(app,from:"paper-advanced-tool-brush",title:decision,choice:"Discard preview")
+        wait("Actual Brush workspace did not open"){self.el(app,"advanced-brush-list-scroll").exists}
+        portraitFromStatic(app,back:"paper-advanced-back");enter();current(original)
+        proposed=pending()
+        previewDecision(app,from:"advanced-canvas-back",title:decision,choice:"Stay here");current(proposed)
+        previewDecision(app,from:"paper-advanced-tool-more",title:decision,choice:"Stay here");current(proposed)
+        previewDecision(app,from:"paper-advanced-tool-pointer",title:decision,choice:"Apply & continue")
+        wait("Actual Canvas route did not open"){app.frame.width<app.frame.height && self.el(app,"drawing-canvas").exists}
+        tap(app,"drawing-undo");enter();current(original)
+        portraitFromStatic(app);tap(app,"drawing-redo");enter();current(proposed)
+        portraitFromStatic(app);tap(app,"drawing-undo");enter();current(original)
+        portraitFromStatic(app);let title=titleUnsavedStatic(app);enter();proposed=pending()
+        previewDecision(app,from:"advanced-canvas-save",title:decision,choice:"Stay here");current(proposed)
+        previewDecision(app,from:"paper-advanced-tool-pointer",title:decision,choice:"Discard preview")
+        wait("Stay incorrectly saved the drawing"){(self.el(app,"drawing-save").value as? String)=="Draft"}
+        enter();current(original);proposed=pending()
+        previewDecision(app,from:"advanced-canvas-save",title:decision,choice:"Discard preview")
+        wait("Actual discard save did not settle",timeout:45){self.el(app,exposureID).isHittable}
+        current(original);portraitFromStatic(app)
+        wait("Discard save did not retain committed effect",timeout:40){(self.el(app,"drawing-save").value as? String)=="Saved"}
+        enter();proposed=pending()
+        previewDecision(app,from:"advanced-canvas-save",title:decision,choice:"Apply & continue")
+        wait("Actual apply save did not settle",timeout:45){self.el(app,exposureID).isHittable}
+        current(proposed);portraitFromStatic(app)
+        reopenSavedStatic(app,title:title,page:page,marker:exposureID);current(proposed)
+        proof(app,"Real Before/After divider and Exposure; direct Apply/Undo, actual Stay, Discard, Apply and one-step Undo/Redo; dirty Save Stay preserved Draft, Discard saved committed effect, Apply saved exact effect and reopened after process restart.",ids:["paper-effects-compare-divider",exposureID,"paper-effects-before-after"])
     }
     func testPaper1116Diagrams() {
         let app=open("11.16",page:"diagrams")

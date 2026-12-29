@@ -14,6 +14,7 @@ private enum ImageStudioTab:String,CaseIterable,Identifiable{
 struct AdvancedImageEffectsWorkspace:View{
     @Binding var engine:DrawingEngine
     @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.paperPreviewExitGate) private var previewExitGate
     @Environment(\.colorScheme) private var scheme
     @State private var paperMore=false
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
@@ -29,6 +30,7 @@ struct AdvancedImageEffectsWorkspace:View{
     @State private var footerCategory="all"
     @State private var search=""
     @State private var draft=AdvancedEffectStack()
+    @State private var previewExitOwner=UUID()
     @State private var message=""
     @State private var selectedEffectIndex:Int?
     @State private var confirmRemoveLayer=false
@@ -39,6 +41,16 @@ struct AdvancedImageEffectsWorkspace:View{
     @State private var cropH=100.0
     @State private var busy=false
     @State private var operationImageId:String?
+    private struct OperationPreviewRequest:Equatable,Sendable{
+        let document:DrawingDocument
+        let imageID:String
+        let operation:String
+    }
+    @State private var operationGeneration=UUID()
+    @State private var operationLoadTask:Task<Void,Never>?
+    @State private var operationPreviewRequest:OperationPreviewRequest?
+    @State private var operationPreviewLoading=false
+    @State private var operationPreviewError:String?
     @State private var operationPreview:UIImage?
     @State private var operationWidth=0
     @State private var operationHeight=0
@@ -46,6 +58,12 @@ struct AdvancedImageEffectsWorkspace:View{
     @State private var effectCenterY=0.0
     @State private var effectRadius=24.0
     @State private var effectStrength=0.65
+    // Paper numeric inputs publish real parsed values on every edit. Invalid
+    // partial text remains visible and blocks Apply instead of using an older
+    // numeric value while the user is still typing.
+    @State private var paperOperationText:[String:String]=[:]
+    @State private var paperOperationInvalid=Set<String>()
+    @FocusState private var paperOperationFocus:String?
     private var editableImages:[DrawingObject]{layer.objects.filter{$0.kind=="image" && $0.shape != "region-cut" && $0.imageBase64 != nil}}
     private var document:DrawingDocument{engine.document}
     private var layer:DrawingLayer{document.activeLayer}
@@ -67,7 +85,12 @@ struct AdvancedImageEffectsWorkspace:View{
             if let operation{operationOverlay(operation)}
             if busy{Color.black.opacity(0.28).ignoresSafeArea();ProgressView("Processing actual pixels…").padding(14).modifier(AdvancedPlate(radius:15))}
             if !message.isEmpty{VStack{Spacer();Text(message).padding(9).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-effects-feedback")}.allowsHitTesting(false)}
-        }.onAppear{sync();cropW=Double(document.width);cropH=Double(document.height)}.onChange(of:layer.id){_ in sync()}.onChange(of:layer.advancedImageEffects){_ in sync()}
+        }.onAppear{
+            sync();cropW=Double(document.width);cropH=Double(document.height)
+            if paper{previewExitGate?.register(owner:previewExitOwner,proposal:paperExitDecision)}
+        }.onDisappear{previewExitGate?.unregister(owner:previewExitOwner);invalidateOperationPreview()}
+         .onChange(of:layer.id){_ in sync()}.onChange(of:layer.advancedImageEffects){_ in sync()}
+         .onChange(of:busy){_ in previewExitGate?.refresh(owner:previewExitOwner)}
     }
     private var paperEffectsPage:some View{
         PaperAdvancedColumns(engine:$engine,page:.effects,onPage:onPageChange,onClose:onClose,onMore:onMore,showLeft:layout.left,showRight:layout.right,center:{
@@ -82,9 +105,10 @@ struct AdvancedImageEffectsWorkspace:View{
                         paperAdjustment("Contrast",\.contrast,id:"contrast")
                         paperAdjustment("Saturation",\.saturation,id:"saturation")
                         paperAdjustment("Warmth",\.temperature,id:"temperature")
-                        PaperAdvancedPrimary(title:"Apply changes",id:"advanced-effects-adjust-apply",disabled:layer.locked || busy){commitDraft()}
+                        PaperAdvancedPrimary(title:"Apply changes",id:"advanced-effects-adjust-apply",disabled:!paperEffectCanApply){commitDraft()}
                     }else{effectControls}
                     DisclosureGroup(isExpanded:$paperMore){
+                        paperDetailedPixelTools
                         libraryPanel.frame(minHeight:160)
                         inspector.frame(minHeight:280)
                         layerPanel
@@ -94,6 +118,24 @@ struct AdvancedImageEffectsWorkspace:View{
                 }.padding(.horizontal,18).padding(.vertical,15)
             }.accessibilityIdentifier("advanced-effects-inspector")
         })
+    }
+    // The canonical collapsed reference remains unchanged. These are the
+    // original live pixel/brush operations formerly only in the legacy rail.
+    private var paperDetailedPixelTools:some View{
+        VStack(alignment:.leading,spacing:5){
+            AdvancedTitle(title:"Image operations",metrics:metrics){EmptyView()}.accessibilityIdentifier("paper-effects-pixel-tools")
+            AdvancedChip(title:"Crop image",symbol:"crop",metrics:metrics,id:"advanced-effects-crop",minimum:44){beginOperation("crop")}.disabled(busy)
+            AdvancedChip(title:"Dodge",symbol:"sun.max",metrics:metrics,id:"advanced-effects-dodge",minimum:44){beginOperation("dodge")}.disabled(busy)
+            AdvancedChip(title:"Burn",symbol:"flame",metrics:metrics,id:"advanced-effects-burn",minimum:44){beginOperation("burn")}.disabled(busy)
+            AdvancedChip(title:"Smudge on canvas",symbol:"scribble.variable",metrics:metrics,id:"advanced-effects-smudge",minimum:44){selectPaperDrawingTool("blend.smudge")}.disabled(busy)
+            AdvancedChip(title:"Blur on canvas",symbol:"drop",metrics:metrics,id:"advanced-effects-blur",minimum:44){selectPaperDrawingTool("blend.blur")}.disabled(busy)
+        }
+    }
+    private func selectPaperDrawingTool(_ id:String){
+        protectingEffectDraft{
+            if engine.selectTool(id){onClose()}
+            else{toast(engine.lastError ?? "This drawing tool is unavailable.")}
+        }
     }
     private func paperAdjustment(_ title:String,_ path:WritableKeyPath<AdvancedImageAdjustments,Double>,range:ClosedRange<Double> = -1...1,step:Double=0.01,scale:Double=100,id:String)->some View{
         let number=draft.adjustments[keyPath:path]
@@ -191,67 +233,236 @@ struct AdvancedImageEffectsWorkspace:View{
         VStack(alignment:.leading,spacing:6){AdvancedTitle(title:"Offline Tools",metrics:metrics){EmptyView()};Text("Learned Restore uses the existing on-device denoise model trained on synthetic illustrations. Upscale and Remove are deterministic pixel algorithms, not generative AI.").font(.caption).foregroundStyle(AdvancedTheme.secondary);AdvancedChip(title:"Learned Denoise Restore",symbol:"sparkles",metrics:metrics,id:"advanced-effects-learned-restore"){addEffect("restore-learned");tab = .effects;category="ai-assist"};AdvancedChip(title:"Upscale 2×",symbol:"arrow.up.left.and.arrow.down.right",metrics:metrics,id:"advanced-effects-upscale"){beginOperation("upscale")};AdvancedChip(title:"Remove Selected Region",symbol:"eraser",metrics:metrics,id:"advanced-effects-remove-selected"){beginOperation("remove")};AdvancedChip(title:"Select area",symbol:"square.dashed",metrics:metrics,id:"advanced-effects-select-area"){onPageChange(.selection)}}
     }
     private var layerPanel:some View{
-        AdvancedPanel(metrics:metrics,id:"advanced-effects-layer-panel",padding:10){VStack(spacing:5){HStack{Text("Layers").font(.headline);Spacer();AdvancedIconButton(symbol:"plus",label:"Add layer",id:"advanced-effects-layer-add",metrics:metrics){if !engine.addLayer(){toast(engine.lastError ?? "Layer limit reached")}};AdvancedIconButton(symbol:"doc.on.doc",label:"Duplicate layer",id:"advanced-effects-layer-duplicate",metrics:metrics){if !engine.duplicateLayer(){toast(engine.lastError ?? "Layer could not be duplicated")}};AdvancedIconButton(symbol:"trash",label:"Delete layer",id:"advanced-effects-layer-delete",metrics:metrics,disabled:document.activeFrame.layers.count<=1 || layer.locked){confirmRemoveLayer=true};AdvancedIconButton(symbol:"ellipsis",label:"More layer controls",id:"advanced-effects-layer-more",metrics:metrics){onPageChange(.layers)}};AdvancedRule();ScrollView(.vertical,showsIndicators:true){VStack(spacing:4){ForEach(Array(document.activeFrame.layers.reversed())){item in layerRow(item)}}}}}
+        AdvancedPanel(metrics:metrics,id:"advanced-effects-layer-panel",padding:10){VStack(spacing:5){HStack{Text("Layers").font(.headline);Spacer();AdvancedIconButton(symbol:"plus",label:"Add layer",id:"advanced-effects-layer-add",metrics:metrics){protectingEffectDraft{if !engine.addLayer(){toast(engine.lastError ?? "Layer limit reached")}}};AdvancedIconButton(symbol:"doc.on.doc",label:"Duplicate layer",id:"advanced-effects-layer-duplicate",metrics:metrics){protectingEffectDraft{if !engine.duplicateLayer(){toast(engine.lastError ?? "Layer could not be duplicated")}}};AdvancedIconButton(symbol:"trash",label:"Delete layer",id:"advanced-effects-layer-delete",metrics:metrics,disabled:document.activeFrame.layers.count<=1 || layer.locked){protectingEffectDraft{confirmRemoveLayer=true}};AdvancedIconButton(symbol:"ellipsis",label:"More layer controls",id:"advanced-effects-layer-more",metrics:metrics){onPageChange(.layers)}};AdvancedRule();ScrollView(.vertical,showsIndicators:true){VStack(spacing:4){ForEach(Array(document.activeFrame.layers.reversed())){item in layerRow(item)}}}}}
     }
     private func layerRow(_ item:DrawingLayer)->some View{
-        HStack(spacing:4){Button{if !engine.setLayer(item.id,visible:!item.visible){toast("Visibility unavailable")}}label:{Image(systemName:item.visible ? "eye":"eye.slash").foregroundStyle(AdvancedTheme.glyph).frame(width:24,height:32)}.accessibilityIdentifier("advanced-effects-layer-visible-"+item.id);Button{if !engine.selectLayer(item.id){toast("Layer unavailable")}}label:{HStack{AdvancedLayerThumbnail(document:document,layer:item).frame(width:max(32,metrics.x(61)),height:35);Text(item.name).font(.caption).lineLimit(1);Spacer(minLength:2);if item.locked{Image(systemName:"lock.fill")}}}.accessibilityIdentifier("advanced-effects-layer-"+item.id);AdvancedMenu(title:"",values:["normal","multiply","screen","overlay","darken","lighten"],selected:item.blendMode,label:{$0.capitalized},onPick:{mode in if !engine.setLayer(item.id,blendMode:mode){toast("Blend unavailable")}},metrics:metrics,id:"advanced-effects-layer-blend-"+item.id).frame(width:max(60,metrics.x(117)));Text("\(Int((item.opacity*100).rounded()))%").font(.caption2)}.padding(4).modifier(AdvancedPlate(selected:layer.id==item.id,radius:8,subtle:true))
+        HStack(spacing:4){Button{if !engine.setLayer(item.id,visible:!item.visible){toast("Visibility unavailable")}}label:{Image(systemName:item.visible ? "eye":"eye.slash").foregroundStyle(AdvancedTheme.glyph).frame(width:24,height:32)}.accessibilityIdentifier("advanced-effects-layer-visible-"+item.id);Button{if !paper || item.id != layer.id{protectingEffectDraft{if !engine.selectLayer(item.id){toast("Layer unavailable")}}}}label:{HStack{AdvancedLayerThumbnail(document:document,layer:item).frame(width:max(32,metrics.x(61)),height:35);Text(item.name).font(.caption).lineLimit(1);Spacer(minLength:2);if item.locked{Image(systemName:"lock.fill")}}}.accessibilityIdentifier("advanced-effects-layer-"+item.id);AdvancedMenu(title:"",values:["normal","multiply","screen","overlay","darken","lighten"],selected:item.blendMode,label:{$0.capitalized},onPick:{mode in if !engine.setLayer(item.id,blendMode:mode){toast("Blend unavailable")}},metrics:metrics,id:"advanced-effects-layer-blend-"+item.id).frame(width:max(60,metrics.x(117)));Text("\(Int((item.opacity*100).rounded()))%").font(.caption2)}.padding(4).modifier(AdvancedPlate(selected:layer.id==item.id,radius:8,subtle:true))
     }
     private var footer:some View{
         CanvasFooterStrip(engine:$engine,metrics:metrics,onPageChange:onPageChange){HStack(spacing:3){ForEach(["all","light","colour","film","texture","artistic","nature","frame"],id:\.self){item in CanvasFooterAction(title:pretty(item),icon:categoryIcon(item),id:"advanced-effects-footer-"+item,metrics:metrics,selected:footerCategory==item){footerCategory=item;category=footerMapping(item);tab=item=="all" || item=="colour" ? .filters:.effects}};Rectangle().fill(AdvancedTheme.border).frame(width:0.6,height:metrics.x(49));ForEach(["original","vivid","cinematic","warm","moody","pastel"],id:\.self){id in filterTile(id).frame(width:max(54,metrics.x(92)))}}}
     }
     private func filterTile(_ id:String)->some View{
-        Button{draft=AdvancedEffectStack();if id != "original"{draft.effects=[AdvancedImageEffect(effectId:id)]};commitDraft()}label:{VStack(spacing:2){FilterPreview(document:document,effectId:id).frame(height:max(36,metrics.x(57))).modifier(AdvancedPlate(selected:id=="original" ? layer.advancedImageEffects==nil:layer.advancedImageEffects?.effects.contains{$0.effectId==id}==true,radius:7));Text(pretty(id)).font(.system(size:metrics.font(15,floor:10),design:.serif)).lineLimit(1)}.padding(3)}.accessibilityIdentifier("advanced-effects-filter-"+id)
+        Button{protectingEffectDraft{draft=AdvancedEffectStack();if id != "original"{draft.effects=[AdvancedImageEffect(effectId:id)]};commitDraft()}}label:{VStack(spacing:2){FilterPreview(document:document,effectId:id).frame(height:max(36,metrics.x(57))).modifier(AdvancedPlate(selected:id=="original" ? layer.advancedImageEffects==nil:layer.advancedImageEffects?.effects.contains{$0.effectId==id}==true,radius:7));Text(pretty(id)).font(.system(size:metrics.font(15,floor:10),design:.serif)).lineLimit(1)}.padding(3)}.accessibilityIdentifier("advanced-effects-filter-"+id)
     }
     private var deleteLayerOverlay:some View{ZStack{Color.black.opacity(0.48).ignoresSafeArea().onTapGesture{confirmRemoveLayer=false};VStack(spacing:8){Text("Delete active layer?").font(.headline);Text("Its artwork and effects will be removed. Undo is available.").font(.caption);AdvancedChip(title:"Delete Layer",symbol:"trash",metrics:metrics,selected:true,id:"advanced-effects-layer-delete-confirm"){confirmRemoveLayer=false;if !engine.removeLayer(layer.id){toast(engine.lastError ?? "Layer could not be deleted")}};AdvancedChip(title:"Cancel",metrics:metrics,id:"advanced-effects-layer-delete-cancel"){confirmRemoveLayer=false}}.padding(16).frame(width:min(390,metrics.width*0.58)).modifier(AdvancedPlate(radius:18)).accessibilityAddTraits(.isModal)}}
     private func operationOverlay(_ value:String)->some View{
         ZStack{
-            Color.black.opacity(0.48).ignoresSafeArea().onTapGesture{if !busy{operation=nil}}
+            Color.black.opacity(0.48).ignoresSafeArea().onTapGesture{requestCloseOperation()}
             VStack(alignment:.leading,spacing:8){
-                HStack{Text(operationTitle(value)).font(.headline);Spacer();AdvancedIconButton(symbol:"xmark",label:"Close operation",id:"advanced-effects-operation-close",metrics:metrics){if !busy{operation=nil}}}
+                HStack{Text(operationTitle(value)).font(.headline);Spacer();AdvancedIconButton(symbol:"xmark",label:"Close operation",id:"advanced-effects-operation-close",metrics:metrics,disabled:busy){requestCloseOperation()}}
                 ScrollView{VStack(alignment:.leading,spacing:7){
                     Text("Choose an actual source image. Other editable artwork remains unchanged. Each pixel operation is one undoable edit.").font(.caption).foregroundStyle(AdvancedTheme.secondary)
                     if !editableImages.isEmpty{
-                        AdvancedMenu(title:"Image",values:editableImages.map(\.id),selected:operationImageId ?? editableImages[0].id,label:{id in if let image=editableImages.first(where:{$0.id==id}){return image.advancedAssetName ?? "Image "+String(id.prefix(8))};return "Image"},onPick:{operationImageId=$0;loadOperationImage()},metrics:metrics,id:"advanced-effects-operation-image")
+                        AdvancedMenu(title:"Image",values:editableImages.map(\.id),selected:operationImageId ?? editableImages[0].id,label:{operationSourceName($0)},onPick:{guard !busy else{return};operationImageId=$0;loadOperationImage()},metrics:metrics,id:"advanced-effects-operation-image").disabled(busy)
                     }
-                    if let operationPreview{
-                        ImageOperationPad(image:operationPreview,width:operationWidth,height:operationHeight,centerX:$effectCenterX,centerY:$effectCenterY,radius:effectRadius,interactive:value=="dodge" || value=="burn").frame(height:max(80,metrics.x(138))).modifier(AdvancedPlate(radius:9,subtle:true))
+                    if let image=currentOperationPreview{
+                        ImageOperationPad(image:image,width:operationWidth,height:operationHeight,centerX:operationCenterBinding($effectCenterX,id:"advanced-image-local-x"),centerY:operationCenterBinding($effectCenterY,id:"advanced-image-local-y"),radius:effectRadius,interactive:value=="dodge" || value=="burn").frame(height:max(80,metrics.x(138))).modifier(AdvancedPlate(radius:9,subtle:true))
+                            .accessibilityElement(children:.ignore).accessibilityLabel("Selected image preview")
+                            .accessibilityValue(operationPreviewDescription)
+                            .accessibilityIdentifier("advanced-effects-operation-preview")
                         Text("Source: \(operationWidth) × \(operationHeight) px").font(.caption)
+                            .accessibilityIdentifier("advanced-effects-operation-source-dimensions")
+                        if paper && paperOperationFocus != nil{
+                            HStack{Spacer();Button("Done",action:dismissPaperOperationKeyboard)
+                                .font(GrapseePaperTypography.font(13,bold:true)).foregroundStyle(p.action)
+                                .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                                .accessibilityIdentifier("paper-effects-operation-keyboard-done")}
+                        }
                         if value=="crop"{HStack{field("X",$cropX,id:"advanced-image-crop-x");field("Y",$cropY,id:"advanced-image-crop-y")};HStack{field("Width",$cropW,id:"advanced-image-crop-width");field("Height",$cropH,id:"advanced-image-crop-height")}}
                         if value=="dodge" || value=="burn"{HStack{field("Centre X",$effectCenterX,id:"advanced-image-local-x");field("Centre Y",$effectCenterY,id:"advanced-image-local-y")};AdvancedValueSlider(title:"Radius",value:$effectRadius,bounds:1...max(24,Double(max(operationWidth,operationHeight))),step:1,metrics:metrics,id:"advanced-image-local-radius",suffix:"px");AdvancedValueSlider(title:"Strength",value:$effectStrength,bounds:0...1,step:0.01,metrics:metrics,id:"advanced-image-local-strength",displayScale:100)}
                         if value=="upscale"{Text("Output: \(operationWidth*2) × \(operationHeight*2) actual pixels; interpolation does not invent scene detail.").font(.caption2)}
                         if value=="remove"{Text(engine.rasterSelection==nil ? "Select a real pixel region first.":"Selected area will be repaired using the deterministic local algorithm, not generative AI.").font(.caption)}
-                        AdvancedChip(title:"Apply "+operationTitle(value),symbol:"checkmark",metrics:metrics,selected:true,id:"advanced-effects-operation-apply"){performImageOperation(value)}.disabled(busy || (value=="remove" && engine.rasterSelection==nil))
-                    }else{Text("Select or import a supported raster image on this layer.").font(.caption).foregroundStyle(AdvancedTheme.secondary)}
-                    AdvancedChip(title:"Choose selection",symbol:"square.dashed",metrics:metrics,id:"advanced-effects-operation-select"){operation=nil;onPageChange(.selection)}
-                    AdvancedChip(title:"Import image",symbol:"photo",metrics:metrics,id:"advanced-effects-operation-import"){operation=nil;onPageChange(.importExport)}
+                    }else{operationPreviewStatus}
+                    if currentOperationRequest != nil{
+                        if paper && !paperOperationInvalid.isEmpty{
+                            PaperCopy(value:"Complete the current numeric fields before applying.",size:12,color:p.destructive)
+                                .accessibilityIdentifier("paper-effects-operation-number-error")
+                        }
+                        AdvancedChip(title:"Apply "+operationTitle(value),symbol:"checkmark",metrics:metrics,selected:true,id:"advanced-effects-operation-apply"){performImageOperation(value)}
+                            .disabled(busy || currentOperationPreview==nil || (paper && !paperOperationInvalid.isEmpty) || (value=="remove" && engine.rasterSelection==nil))
+                    }
+                    AdvancedChip(title:"Choose selection",symbol:"square.dashed",metrics:metrics,id:"advanced-effects-operation-select"){leaveOperation(for:.selection)}.disabled(busy)
+                    AdvancedChip(title:"Import image",symbol:"photo",metrics:metrics,id:"advanced-effects-operation-import"){leaveOperation(for:.importExport)}.disabled(busy)
                 }}
             }.padding(16).frame(width:min(460,metrics.width*0.62),height:min(450,metrics.height*0.82)).modifier(AdvancedPlate(radius:18)).accessibilityAddTraits(.isModal)
         }
     }
     private func operationTitle(_ value:String)->String{switch value{case "crop":return "Crop";case "upscale":return "Upscale 2×";case "remove":return "Remove selected region";case "dodge":return "Dodge";case "burn":return "Burn";default:return "Restore"}}
-    private func beginOperation(_ value:String){operation=value;operationImageId=editableImages.first(where:{engine.selection.contains($0.id)})?.id ?? editableImages.last?.id;loadOperationImage()}
+    private func operationSourceName(_ id:String)->String{
+        guard let image=editableImages.first(where:{$0.id==id}) else{return "Image"}
+        return image.advancedAssetName ?? "Image "+String(id.prefix(8))
+    }
+    private var operationPreviewDescription:String{
+        guard let request=currentOperationRequest,currentOperationPreview != nil else{return "Image not decoded"}
+        return operationSourceName(request.imageID)+" · \(operationWidth) × \(operationHeight) px"
+    }
+    private var currentOperationRequest:OperationPreviewRequest?{
+        guard let value=operation,let id=operationImageId,editableImages.contains(where:{$0.id==id}) else{return nil}
+        return .init(document:document,imageID:id,operation:value)
+    }
+    private var currentOperationPreview:UIImage?{
+        guard !operationPreviewLoading,let current=currentOperationRequest,operationPreviewRequest==current else{return nil}
+        return operationPreview
+    }
+    @ViewBuilder private var operationPreviewStatus:some View{
+        if let current=currentOperationRequest{
+            if operationPreviewLoading && operationPreviewRequest==current{
+                ProgressView("Decoding selected image…").accessibilityIdentifier("advanced-effects-operation-loading")
+            }else{
+                Text(operationPreviewRequest==current ? (operationPreviewError ?? "The selected image could not be decoded."):"The source image changed. Reload the current image before applying an operation.")
+                    .font(.caption).foregroundStyle(AdvancedTheme.secondary).accessibilityIdentifier("advanced-effects-operation-error")
+                AdvancedChip(title:"Reload selected image",symbol:"arrow.clockwise",metrics:metrics,id:"advanced-effects-operation-reload"){loadOperationImage()}.disabled(busy)
+            }
+        }else{
+            Text("Select or import a supported raster image on this layer.").font(.caption).foregroundStyle(AdvancedTheme.secondary)
+        }
+    }
+    private func invalidateOperationPreview(){
+        operationLoadTask?.cancel();operationLoadTask=nil;operationGeneration=UUID()
+        operationPreviewRequest=nil;operationPreviewLoading=false;operationPreviewError=nil;operationPreview=nil
+        operationWidth=0;operationHeight=0
+        paperOperationText=[:];paperOperationInvalid=[];paperOperationFocus=nil
+    }
+    private func clearOperation(){invalidateOperationPreview();operation=nil;operationImageId=nil}
+    private func requestCloseOperation(){guard !busy else{return};dismissPaperOperationKeyboard();clearOperation()}
+    private func leaveOperation(for destination:AdvancedDrawingPage){
+        guard !busy else{return}
+        protectingEffectDraft{dismissPaperOperationKeyboard();clearOperation();onPageChange(destination)}
+    }
+    private func beginOperation(_ value:String){
+        guard !busy else{return}
+        operation=value;operationImageId=editableImages.first(where:{engine.selection.contains($0.id)})?.id ?? editableImages.last?.id
+        loadOperationImage()
+    }
     private func loadOperationImage(){
-        guard let id=operationImageId,let object=editableImages.first(where:{$0.id==id}),let base64=object.imageBase64 else{operationPreview=nil;return}
-        let snapshot=document
-        Task{@MainActor in do{
-            let result=try await Task.detached(priority:.utility){let d=try AdvancedImageMedia.dimensions(document:snapshot,objectId:id);guard let bytes=Data(base64Encoded:base64)else{throw CocoaError(.fileReadCorruptFile)};return (d.width,d.height,bytes)}.value
-            guard document==snapshot,operationImageId==id else{return};operationWidth=result.0;operationHeight=result.1;operationPreview=UIImage(data:result.2);cropX=0;cropY=0;cropW=Double(result.0);cropH=Double(result.1);effectCenterX=Double(result.0)/2;effectCenterY=Double(result.1)/2;effectRadius=max(1,min(64,Double(min(result.0,result.1))/3))
-        }catch{operationPreview=nil;toast((error as? LocalizedError)?.errorDescription ?? "Image could not be decoded")}}
+        guard !busy else{return}
+        dismissPaperOperationKeyboard();invalidateOperationPreview()
+        guard let request=currentOperationRequest else{return}
+        let generation=operationGeneration
+        operationPreviewRequest=request;operationPreviewLoading=true
+        let worker:Task<(Int,Int,Data),Error> = Task.detached(priority:.utility){
+            try Task.checkCancellation()
+            let preview=try AdvancedImageMedia.operationPreview(document:request.document,objectId:request.imageID,operation:request.operation)
+            try Task.checkCancellation()
+            return (preview.width,preview.height,preview.bytes)
+        }
+        operationLoadTask=Task{@MainActor in
+            do{
+                let result=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
+                guard !Task.isCancelled,operationGeneration==generation,currentOperationRequest==request,operationPreviewRequest==request else{return}
+                guard let decoded=UIImage(data:result.2)?.cgImage,decoded.width==result.0,decoded.height==result.1 else{throw CocoaError(.fileReadCorruptFile)}
+                // Pixel operations use raw image coordinates, not EXIF display
+                // rotation. The same decoded pixel orientation is shown here.
+                operationWidth=result.0;operationHeight=result.1;operationPreview=UIImage(cgImage:decoded)
+                cropX=0;cropY=0;cropW=Double(result.0);cropH=Double(result.1)
+                effectCenterX=Double(result.0)/2;effectCenterY=Double(result.1)/2
+                effectRadius=max(1,min(64,Double(min(result.0,result.1))/3))
+                operationPreviewLoading=false;operationLoadTask=nil
+            }catch is CancellationError{return}
+            catch{
+                guard !Task.isCancelled,operationGeneration==generation,currentOperationRequest==request,operationPreviewRequest==request else{return}
+                operationPreview=nil;operationPreviewLoading=false;operationLoadTask=nil
+                operationPreviewError=(error as? LocalizedError)?.errorDescription ?? "The selected image could not be decoded."
+            }
+        }
     }
     private func performImageOperation(_ value:String){
-        guard !busy,let id=operationImageId else{return};let snapshot=document,selection=engine.rasterSelection
+        guard !busy,let request=currentOperationRequest,request.operation==value,currentOperationPreview != nil,
+            !paper || paperOperationInvalid.isEmpty else{return}
+        dismissPaperOperationKeyboard()
+        let snapshot=request.document,id=request.imageID,selection=engine.rasterSelection,generation=operationGeneration
         let rect=GeometryRect(x:cropX,y:cropY,width:cropW,height:cropH),center=GeometryPoint(x:effectCenterX,y:effectCenterY),radius=effectRadius,strength=effectStrength
         busy=true
         Task{@MainActor in defer{busy=false};do{
             let result=try await Task.detached(priority:.userInitiated){try AdvancedImageMedia.prepare(document:snapshot,objectId:id,operation:value,cropRect:value=="crop" ? rect:nil,selection:selection,center:center,radius:radius,strength:strength)}.value
-            guard document==snapshot,engine.rasterSelection==selection,operationImageId==id else{toast("Artwork or selection changed; try again");return}
-            if engine.commitAdvancedImageOperation(result){operation=nil;toast("Actual image operation applied. Undo is available.")}else{toast(engine.lastError ?? "Image operation could not be committed")}
-        }catch{toast((error as? LocalizedError)?.errorDescription ?? "Image operation could not be applied")}}
+            guard operationGeneration==generation,currentOperationRequest==request,operationPreviewRequest==request,
+                document==snapshot,engine.rasterSelection==selection,operationImageId==id else{
+                toast("Artwork, operation or selection changed; the pixels were not applied.");return
+            }
+            if engine.commitAdvancedImageOperation(result){clearOperation();toast("Actual image operation applied. Undo is available.")}
+            else{toast(engine.lastError ?? "Image operation could not be committed")}
+        }catch{if operationGeneration==generation{toast((error as? LocalizedError)?.errorDescription ?? "Image operation could not be applied")}}}
     }
-    private func field(_ title:String,_ value:Binding<Double>,id:String)->some View{HStack{Text(title).font(.caption);TextField(title,value:value,format:.number.precision(.fractionLength(0...1))).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing).accessibilityIdentifier(id)}.padding(5).modifier(AdvancedPlate(radius:8,subtle:true))}
+    private func dismissPaperOperationKeyboard(){
+        guard paper else{return}
+        paperOperationFocus=nil
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+    }
+    private func parsedOperationNumber(_ raw:String)->Double?{
+        let decimal=Locale.current.decimalSeparator ?? "."
+        var normalized=""
+        for character in raw.trimmingCharacters(in:.whitespacesAndNewlines){
+            if let digit=character.wholeNumberValue,(0...9).contains(digit){normalized.append(String(digit))}
+            else if character=="." || String(character)==decimal{normalized.append(".")}
+            else if character=="-" || character=="−"{normalized.append("-")}
+            else if character=="+"{normalized.append("+")}
+            else{return nil}
+        }
+        guard let value=Double(normalized),value.isFinite else{return nil}
+        return value
+    }
+    private func operationNumberText(_ value:Double)->String{
+        value.formatted(.number.grouping(.never).precision(.fractionLength(0...1)))
+    }
+    private func operationCenterBinding(_ value:Binding<Double>,id:String)->Binding<Double>{
+        guard paper else{return value}
+        return Binding(get:{value.wrappedValue},set:{new in
+            value.wrappedValue=new;paperOperationText.removeValue(forKey:id);paperOperationInvalid.remove(id)
+        })
+    }
+    @ViewBuilder private func field(_ title:String,_ value:Binding<Double>,id:String)->some View{
+        if paper{
+            let editing=Binding<String>(get:{paperOperationText[id] ?? operationNumberText(value.wrappedValue)},set:{new in
+                guard new.count<=24 else{return}
+                paperOperationText[id]=new
+                if let parsed=parsedOperationNumber(new){value.wrappedValue=parsed;paperOperationInvalid.remove(id)}
+                else{paperOperationInvalid.insert(id)}
+            })
+            HStack(spacing:3){
+                PaperCopy(value:title,size:12,color:p.text)
+                TextField(title,text:editing).keyboardType(.numbersAndPunctuation)
+                    .font(GrapseePaperTypography.font(13,bold:true)).multilineTextAlignment(.trailing)
+                    .focused($paperOperationFocus,equals:id)
+                    .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    .accessibilityLabel(title).accessibilityIdentifier(id)
+            }.padding(.horizontal,5).background(p.fill,in:RoundedRectangle(cornerRadius:8))
+        }else{
+            HStack{Text(title).font(.caption);TextField(title,value:value,format:.number.precision(.fractionLength(0...1))).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing).accessibilityIdentifier(id)}.padding(5).modifier(AdvancedPlate(radius:8,subtle:true))
+        }
+    }
+    private var paperEffectCanApply:Bool{
+        guard !busy, !AdvancedLayerTree.locked(layer,frame:document.activeFrame),
+            AdvancedLayerTree.visible(layer,frame:document.activeFrame),draft.isValid else{return false}
+        return draft.isIdentity || AdvancedEffectLimits.allows(document.width,document.height,draft)
+    }
+    private func protectingEffectDraft(_ action:@escaping()->Void){
+        if paper,let previewExitGate{previewExitGate.request(action)}else{action()}
+    }
+    private func paperExitDecision()->PaperPreviewExitDecision?{
+        guard paper else{return nil}
+        if busy{
+            return .init(title:"Finishing image operation",message:"The actual selected-image pixel operation is processing. Wait for it to finish or fail before leaving this workspace.",canApply:false,canDiscard:false,apply:{false},discard:{false})
+        }
+        guard draft != (layer.advancedImageEffects ?? AdvancedEffectStack()) else{return nil}
+        let capturedDocument=document,capturedDraft=draft
+        return .init(title:"Keep image adjustments?",message:"The changes to the current layer are a preview until applied.",canApply:paperEffectCanApply,apply:{
+            guard document==capturedDocument,draft==capturedDraft,paperEffectCanApply else{toast("The layer or its proposed effects changed. Review the current artwork.");return false}
+            return commitDraft()
+        },discard:{
+            guard document==capturedDocument,draft==capturedDraft,!busy else{toast("The layer or its proposed effects changed. Review the current artwork.");return false}
+            sync();return true
+        })
+    }
     private func sync(){draft=layer.advancedImageEffects ?? AdvancedEffectStack()}
     private func addEffect(_ id:String){guard draft.effects.count<12,AdvancedImageCatalog.effect(id) != nil else{toast("Stack limit reached or effect unavailable");return};draft.effects.append(AdvancedImageEffect(effectId:id));toast("Effect added to draft; Apply to keep it")}
-    private func commitDraft(){if engine.setAdvancedImageEffects(draft.isIdentity ? nil:draft){toast("Effect stack applied. Undo is available.")}else{toast(engine.lastError ?? "Effect stack could not be applied")}}
+    @discardableResult private func commitDraft()->Bool{
+        if paper && !paperEffectCanApply{toast("Show and unlock the active layer, and use effects supported by the canvas size.");return false}
+        if engine.setAdvancedImageEffects(draft.isIdentity ? nil:draft){
+            if paper{sync()}
+            toast("Effect stack applied. Undo is available.");return true
+        }
+        toast(engine.lastError ?? "Effect stack could not be applied");return false
+    }
     private func useTool(_ id:String){if !engine.selectTool(id){toast("This tool is not supported by the actual drawing engine")}}
     private func footerMapping(_ id:String)->String{switch id{case "light":return "lighting";case "colour":return "colour-grade";case "film":return "vintage";case "texture":return "artistic";default:return id}}
     private func categoryIcon(_ id:String)->String{switch id{case "enhance":return "leaf";case "colour-grade","colour":return "paintpalette";case "artistic":return "paintbrush";case "lighting","light":return "sun.max";case "atmosphere":return "cloud";case "vintage","film":return "camera";case "creative","ai-assist":return "sparkles";case "frame":return "square.inset.filled";case "texture":return "square.grid.3x3";case "nature":return "leaf";default:return "square.grid.2x2"}}
@@ -287,7 +498,7 @@ private struct ImageOperationPad:View{
     var body:some View{GeometryReader{g in
         let scale=min(Double(g.size.width)/Double(max(1,width)),Double(g.size.height)/Double(max(1,height))),ox=(Double(g.size.width)-Double(width)*scale)/2,oy=(Double(g.size.height)-Double(height)*scale)/2
         ZStack{Color.black.opacity(0.38);Image(uiImage:image).resizable().frame(width:CGFloat(Double(width)*scale),height:CGFloat(Double(height)*scale));if interactive{Canvas{context,size in let r=radius*scale;context.stroke(Path(ellipseIn:CGRect(x:ox+centerX*scale-r,y:oy+centerY*scale-r,width:2*r,height:2*r)),with:.color(AdvancedTheme.glyph),lineWidth:1.4)}}}.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged{event in guard interactive,scale>0 else{return};centerX=min(Double(width),max(0,(Double(event.location.x)-ox)/scale));centerY=min(Double(height),max(0,(Double(event.location.y)-oy)/scale))})
-    }.accessibilityIdentifier("advanced-effects-operation-preview")}
+    }}
 }
 
 /// Render both previews from the exact same frame and source artwork. The

@@ -325,14 +325,46 @@ class PaperBatchAJourneyTest {
                     if(fullyVisible(tag)&&fullyVisible("paper-note-options-"+note.id))break
                     scroll.performTouchInput{swipeUp()}
                 }
-                target(tag);target("paper-note-options-"+note.id);action(tag);await("expanded-detail")
+                val optionTag="paper-note-options-"+note.id
+                target(tag);target(optionTag)
+                val beforeCard=node(tag).fetchSemanticsNode().boundsInRoot
+                val beforeOptions=node(optionTag).fetchSemanticsNode().boundsInRoot
+                val beforeScroll=scroll.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+                action(tag);await("expanded-detail")
                 screen.waitUntil(25000){var exact=false;s.onActivity{a->val m=ViewModelProvider(a)[NotesModel::class.java];exact=m.readable&&!m.busy&&m.expandedDestination==ExpandedDestination.Detail(note.id)};exact}
                 textWithin("expanded-detail",note.displayTitle)
                 screen.onNodeWithTag("paper-page-back",useUnmergedTree=false).assertContentDescriptionEquals("Back")
-                action("paper-page-back");await("paper-folder-detail");node("folder-grid-view").assertIsSelected()
+                action("paper-page-back");await("paper-folder-detail")
+                // The real lazy grid intentionally restores its same scroll.
+                // Its offscreen header may be uncomposed. Verify actual
+                // native note/options and exact viewport before revealing
+                // that genuine selected header after both Back journeys.
+                fun sameFrame(actual:androidx.compose.ui.geometry.Rect,expected:androidx.compose.ui.geometry.Rect)=
+                    kotlin.math.abs(actual.left-expected.left)<=2f&&kotlin.math.abs(actual.top-expected.top)<=2f&&
+                    kotlin.math.abs(actual.right-expected.right)<=2f&&kotlin.math.abs(actual.bottom-expected.bottom)<=2f
+                try{
+                    screen.waitUntil(25000){runCatching{
+                        fullyVisible(tag)&&fullyVisible(optionTag)&&
+                            kotlin.math.abs(scroll.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()-beforeScroll)<=1f&&
+                            sameFrame(node(tag).fetchSemanticsNode().boundsInRoot,beforeCard)&&
+                            sameFrame(node(optionTag).fetchSemanticsNode().boundsInRoot,beforeOptions)
+                    }.getOrDefault(false)}
+                    target(tag);target(optionTag)
+                    File(dir,"diagnostic-folder-grid-back-restored.txt").appendText("Actual note ${note.id} exact restored scroll=$beforeScroll; note=$beforeCard options=$beforeOptions.\n"+
+                        screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60)+"\n")
+                }catch(t:Throwable){
+                    File(dir,"diagnostic-folder-grid-back-failure.txt").writeText("Actual expected note ${note.id}, scroll=$beforeScroll, note=$beforeCard, options=$beforeOptions\n"+
+                        t.toString()+"\n"+runCatching{screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60)}.getOrDefault("Unavailable"))
+                    runCatching{inst.uiAutomation.takeScreenshot()?.let{b->
+                        try{File(dir,"diagnostic-folder-grid-back-failure.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)}}
+                        finally{b.recycle()}
+                    }}
+                    throw t
+                }
             }
             val shelfScroll=screen.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and hasAnyAncestor(hasTestTag("paper-folder-detail")),useUnmergedTree=true)
-            for(attempt in 0 until 6){if(fullyVisible("folder-list-view"))break;shelfScroll.performTouchInput{swipeDown()}}
+            for(attempt in 0 until 6){if(fullyVisible("folder-list-view")&&fullyVisible("folder-grid-view"))break;shelfScroll.performTouchInput{swipeDown()}}
+            target("folder-grid-view");target("folder-list-view");node("folder-grid-view").assertIsSelected();node("folder-list-view").assertIsNotSelected()
             action("folder-list-view");action("folder-sort-notes");tapText("Name")
             // Real order under Name differs from Last edited.
             screen.waitUntil(20000){runCatching{

@@ -3,6 +3,82 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+// One real pending-navigation decision for the two static Paper workspaces.
+// A proposal captures its exact current draft/document; a stale callback cannot
+// commit or discard a different draft. No provider is installed by legacy pages.
+@MainActor
+struct PaperPreviewExitDecision {
+    let title:String
+    let message:String
+    let canApply:Bool
+    let canDiscard:Bool
+    let apply:()->Bool
+    let discard:()->Bool
+    init(title:String,message:String,canApply:Bool,canDiscard:Bool=true,apply:@escaping()->Bool,discard:@escaping()->Bool){
+        self.title=title;self.message=message;self.canApply=canApply;self.canDiscard=canDiscard
+        self.apply=apply;self.discard=discard
+    }
+}
+
+@MainActor
+final class PaperPreviewExitGate:ObservableObject {
+    @Published var presented=false
+    @Published private(set) var title=""
+    @Published private(set) var message=""
+    @Published private(set) var canApply=false
+    @Published private(set) var canDiscard=true
+    private var owner:UUID?
+    private var proposal:(()->PaperPreviewExitDecision?)?
+    private struct Pending {
+        let owner:UUID
+        let decision:PaperPreviewExitDecision
+        let action:()->Void
+    }
+    private var pending:Pending?
+
+    func register(owner:UUID,proposal:@escaping()->PaperPreviewExitDecision?){
+        if self.owner != owner{stay()}
+        self.owner=owner;self.proposal=proposal
+    }
+    func unregister(owner:UUID){
+        guard self.owner==owner else{return}
+        self.owner=nil;proposal=nil;stay()
+    }
+    func request(_ action:@escaping()->Void){
+        guard pending==nil else{return}
+        guard let owner,let decision=proposal?() else{action();return}
+        pending=Pending(owner:owner,decision:decision,action:action)
+        title=decision.title;message=decision.message;canApply=decision.canApply;canDiscard=decision.canDiscard;presented=true
+    }
+    // Refresh readiness only for this still-presented proposal. The original
+    // exact apply/discard closure remains the final change/identity guard.
+    func refresh(owner:UUID){
+        guard presented,let request=pending,request.owner==owner,self.owner==owner else{return}
+        let latest=proposal?()
+        if !request.decision.canDiscard{
+            // A completed/failed pixel operation clears its progress-only
+            // decision, but never executes the earlier rejected navigation.
+            if latest?.canDiscard != false{stay()}
+            return
+        }
+        canApply=latest?.canApply ?? false
+    }
+    func stay(){pending=nil;presented=false}
+    func finish(apply:Bool){
+        guard let request=pending,request.owner==owner else{stay();return}
+        let accepted=apply ? (canApply && request.decision.apply()):(canDiscard && request.decision.discard())
+        stay()
+        if accepted{request.action()}
+    }
+}
+private struct PaperPreviewExitGateKey:EnvironmentKey{static let defaultValue:PaperPreviewExitGate?=nil}
+extension EnvironmentValues{
+    var paperPreviewExitGate:PaperPreviewExitGate?{
+        get{self[PaperPreviewExitGateKey.self]}
+        set{self[PaperPreviewExitGateKey.self]=newValue}
+    }
+}
+
 // The advanced workspace is a separate native landscape surface. All routes
 // receive the *same* DrawingEngine; it never owns a second drawing or fake
 // imported content. The approved portrait Studio remains a separate route.
@@ -23,6 +99,7 @@ struct AdvancedDrawingWorkspace: View {
     private var paperLayers:Bool{paper && page == .layers}
     private var paperWorkspace:Bool{paper && [.layers,.brushLibrary,.brushEditor,.selection,.colourStudio,.shapes,.vectorPaths,.transform,.guides,.canvasPaper,.typography,.materials,.effects,.diagrams,.stylus,.animation,.importExport,.presets].contains(page)}
     private var paperPalette:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    @StateObject private var previewExitGate=PaperPreviewExitGate()
     @State private var useCompactWorkspace=false
     @State private var compactScrollLocked=false
     @State private var compactPanes=Set<String>()
@@ -36,7 +113,7 @@ struct AdvancedDrawingWorkspace: View {
     var body: some View {
         VStack(spacing:0){
             if activeLayout != nil{
-                HStack{Text("Custom workspace layout").font(.caption).lineLimit(1);Spacer();Button("Restore default layout"){_ = engine.clearAdvancedLayoutPreset()}.font(.caption.weight(.semibold)).padding(6).modifier(AdvancedPlate(radius:7)) .accessibilityIdentifier("advanced-layout-restore")}.padding(5)
+                HStack{Text("Custom workspace layout").font(.caption).lineLimit(1);Spacer();Button("Restore default layout"){protectingPaperPreview{_ = engine.clearAdvancedLayoutPreset()}}.font(.caption.weight(.semibold)).padding(6).modifier(AdvancedPlate(radius:7)) .accessibilityIdentifier("advanced-layout-restore")}.padding(5)
             }
         GeometryReader { geometry in
             if geometry.size.width < geometry.size.height {
@@ -64,8 +141,20 @@ struct AdvancedDrawingWorkspace: View {
         .tint(paperWorkspace ? paperPalette.action:AdvancedTheme.olive)
         .environment(\.colorScheme, paperWorkspace ? scheme:.dark)
         .environment(\.advancedPaperLayerOverlay,paperWorkspace)
+        .environment(\.paperPreviewExitGate,paperWorkspace ? previewExitGate:nil)
         .buttonStyle(AdvancedPress())
         .accessibilityIdentifier("advanced-workspace-" + page.rawValue)
+        .confirmationDialog(previewExitGate.title,isPresented:$previewExitGate.presented,titleVisibility:.visible){
+            if previewExitGate.canDiscard{
+                Button("Apply & continue"){previewExitGate.finish(apply:true)}.disabled(!previewExitGate.canApply)
+                    .accessibilityIdentifier("paper-preview-apply-continue")
+                Button("Discard preview",role:.destructive){previewExitGate.finish(apply:false)}
+                    .accessibilityIdentifier("paper-preview-discard")
+            }
+            Button("Stay here",role:.cancel){previewExitGate.stay()}
+                .accessibilityIdentifier("paper-preview-stay")
+        }message:{Text(previewExitGate.message)}
+        .onChange(of:previewExitGate.presented){shown in if !shown{previewExitGate.stay()}}
     }
 
     private func referenceWidth(_ value:AdvancedDrawingPage)->CGFloat{
@@ -76,18 +165,27 @@ struct AdvancedDrawingWorkspace: View {
         }
     }
 
+    private func protectingPaperPreview(_ action:@escaping()->Void){
+        if paperWorkspace{previewExitGate.request(action)}else{action()}
+    }
+    private func openWorkspacePage(_ destination:AdvancedDrawingPage){
+        protectingPaperPreview{onPageChange(destination)}
+    }
+    private func closeWorkspace(){protectingPaperPreview(onClose)}
+    private func saveWorkspace(){protectingPaperPreview(onSave)}
+
     @ViewBuilder private func workspacePage(_ metrics: AdvancedMetrics) -> some View {
         switch page {
         case .brushLibrary, .brushEditor:
             AdvancedBrushWorkspace(engine: $engine, page: page, metrics: metrics,
-                                   onPageChange: onPageChange, onClose: onClose, onSave: onSave)
+                                   onPageChange: openWorkspacePage, onClose: closeWorkspace, onSave: saveWorkspace)
         case .colourStudio:
             AdvancedColourWorkspace(engine: $engine, metrics: metrics,
-                                    onPageChange: onPageChange, onClose: onClose, onSave: onSave)
+                                    onPageChange: openWorkspacePage, onClose: closeWorkspace, onSave: saveWorkspace)
         case .layers,.selection,.shapes,.vectorPaths,.transform,.guides,.canvasPaper,.typography,.materials,.effects,.diagrams:
-            AdvancedCanvasWorkspace(engine:$engine,page:page,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onSave:onSave)
+            AdvancedCanvasWorkspace(engine:$engine,page:page,metrics:metrics,onPageChange:openWorkspacePage,onClose:closeWorkspace,onSave:saveWorkspace)
         case .stylus,.animation,.importExport,.presets:
-            AdvancedModernWorkspace(engine:$engine,page:page,metrics:metrics,hasChanges:hasChanges,onPageChange:onPageChange,onClose:onClose,onSave:onSave,onNativeImport:onNativeImport)
+            AdvancedModernWorkspace(engine:$engine,page:page,metrics:metrics,hasChanges:hasChanges,onPageChange:openWorkspacePage,onClose:closeWorkspace,onSave:saveWorkspace,onNativeImport:onNativeImport)
         }
     }
 
@@ -131,7 +229,7 @@ struct AdvancedDrawingWorkspace: View {
     }
     private func compactHeader(_ proxy:ScrollViewProxy)->some View{
         HStack(spacing:0){
-            Button(action:onClose){compactIcon("arrow.left")}
+            Button(action:closeWorkspace){compactIcon("arrow.left")}
                 .accessibilityLabel("Back to Drawing Studio").accessibilityIdentifier("advanced-compact-back")
             // Pin Back and the actual Save. On narrow portrait windows only
             // the middle controls scroll; no overlapping or sub-44pt targets.
@@ -148,12 +246,12 @@ struct AdvancedDrawingWorkspace: View {
                             .modifier(AdvancedPlate(selected:compactScrollLocked,radius:7))
                     }.accessibilityLabel(compactScrollLocked ? "Unlock workspace scrolling":"Lock scrolling for drawing")
                         .accessibilityIdentifier("advanced-compact-lock-scroll").accessibilityAddTraits(compactScrollLocked ? .isSelected:[])
-                    Button{useCompactWorkspace=false;compactScrollLocked=false;compactPanes=[]}label:{compactIcon("iphone.landscape")}
+                    Button{protectingPaperPreview{useCompactWorkspace=false;compactScrollLocked=false;compactPanes=[]}}label:{compactIcon("iphone.landscape")}
                         .accessibilityLabel("Return to rotation guidance").accessibilityIdentifier("advanced-compact-rotation-wait")
                 }.padding(.horizontal,2)
             }.frame(minHeight:44).accessibilityIdentifier("advanced-compact-header-scroll")
             if paperWorkspace{
-                Button(action:onSave){
+                Button(action:saveWorkspace){
                     Text("Save").font(GrapseePaperTypography.font(12,bold:true)).foregroundStyle(paperPalette.onPrimary)
                         .frame(width:46,height:30).background(paperPalette.primaryFill,in:RoundedRectangle(cornerRadius:10))
                         .frame(width:50,height:44).contentShape(Rectangle())
@@ -194,7 +292,7 @@ struct AdvancedDrawingWorkspace: View {
                 Label("Use compact workspace",systemImage:"rectangle.split.2x2").padding(14).modifier(AdvancedPlate(selected:true,radius:14))
             }.accessibilityIdentifier("advanced-rotation-compact")
             Text("If the system cannot rotate, scroll the same native tools and lock scrolling when drawing.").font(.caption).multilineTextAlignment(.center).foregroundStyle(AdvancedTheme.secondary)
-            Button(action: onClose) {
+            Button(action: closeWorkspace) {
                 Label("Back to Drawing Studio", systemImage: "arrow.left").padding(14)
                     .modifier(AdvancedPlate(selected: false, radius: 14))
             }.accessibilityIdentifier("advanced-rotation-back")
@@ -687,6 +785,7 @@ struct PaperAdvancedHeader:View{
     }
 }
 
+@MainActor
 struct PaperAdvancedRail:View{
     @Binding var engine:DrawingEngine
     let page:AdvancedDrawingPage
@@ -694,13 +793,15 @@ struct PaperAdvancedRail:View{
     let onClose:()->Void
     let onMore:()->Void
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.paperPreviewExitGate) private var previewExitGate
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     private var active:String{
         switch page{
         case .brushLibrary,.brushEditor,.colourStudio,.materials,.stylus:return "brush"
         case .selection:return "select"
-        case .effects:return "pointer"
-        case .vectorPaths,.shapes,.transform:return "vector"
+        case .effects,.transform:return "pointer"
+        case .vectorPaths:return "vector"
+        case .shapes:return "more"
         case .typography:return "text"
         default:return "more"
         }
@@ -716,7 +817,9 @@ struct PaperAdvancedRail:View{
                         switch item.0{
                         case "pointer":onClose()
                         case "brush":onPage(.brushLibrary)
-                        case "eraser":if engine.selectTool("erase.hard"){onClose()}
+                        case "eraser":
+                            let eraseAndReturn={if engine.selectTool("erase.hard"){onClose()}}
+                            if let previewExitGate{previewExitGate.request(eraseAndReturn)}else{eraseAndReturn()}
                         case "select":onPage(.selection)
                         case "vector":onPage(.vectorPaths)
                         case "text":onPage(.typography)
@@ -761,6 +864,7 @@ extension View{
 }
 /// Real adaptive three-column workspace. The actual inspector scrolls if the
 /// native safe height cannot contain the 44pt control targets; no clipping.
+@MainActor
 struct PaperAdvancedColumns<Center:View,Inspector:View>:View{
     @Binding var engine:DrawingEngine
     let page:AdvancedDrawingPage

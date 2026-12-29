@@ -70,7 +70,7 @@ internal val commonDrawingRail=listOf(
 @Composable internal fun AdvancedCanvasFrame(engine:DrawingEngine,dark:Boolean,page:AdvancedDrawingPage,revision:Int,
     onMutation:()->Unit,onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,
     modifier:Modifier=Modifier,saveLabel:String="Save",onFinish:(()->Unit)?=null,vectorDirect:AdvancedDirectPath?=null,
-    paperNative:Boolean=false,onFullControls:(()->Unit)?=null,
+    paperNative:Boolean=false,onFullControls:(()->Unit)?=null,onPendingPreviewAction:((()->Unit)->Unit)?=null,
     footer:(@Composable (AdvancedStudioPalette,AdvancedStudioMeasure,AdvancedCanvasSession)->Unit)?=null,
     body:@Composable (AdvancedStudioPalette,AdvancedStudioMeasure,AdvancedCanvasSession)->Unit){
     var zoom by rememberSaveable(engine.document.id){mutableFloatStateOf(1f)}
@@ -80,6 +80,9 @@ internal val commonDrawingRail=listOf(
     var focus by rememberSaveable{mutableStateOf(false)}
     var pendingNavigation by remember(engine){mutableStateOf<(() -> Unit)?>(null)}
     fun route(action:()->Unit){if(vectorDirect?.pending==true)pendingNavigation=action else action()}
+    // Static-only pending previews own these genuine state-changing actions.
+    // Every other Paper or legacy workspace still executes its real history directly.
+    fun guardedPaperAction(action:()->Unit){if(onPendingPreviewAction!=null)onPendingPreviewAction(action)else action()}
     androidx.activity.compose.BackHandler(enabled=vectorDirect?.pending==true&&pendingNavigation==null&&dialog==null){route(onClose)}
     val session=AdvancedCanvasSession(engine,revision,zoom,{zoom=it.coerceIn(.25f,8f)},panMode,{panMode=it},onMutation,
         {page->route{onPageChange(page)}},{route(onClose)},{id->route{onPortraitTool(id)}},{route(onSave)},{message=it})
@@ -165,9 +168,9 @@ internal val commonDrawingRail=listOf(
                 else->page.title
             },page,dark,
             PaperAdvancedActions(session.onClose,
-                {session.perform{if(vectorDirect?.pending==true)vectorDirect.undoAnchor()else engine.undo()}},
-                {session.perform{engine.redo()}},engine.canUndo||vectorDirect?.pending==true,engine.canRedo&&vectorDirect?.pending!=true,
-                zoom,{dialog="zoom"},{focus=!focus;zoom=1f},{session.onPageChange(AdvancedDrawingPage.Layers)},
+                {guardedPaperAction{session.perform{if(vectorDirect?.pending==true)vectorDirect.undoAnchor()else engine.undo()}}},
+                {guardedPaperAction{session.perform{engine.redo()}}},engine.canUndo||vectorDirect?.pending==true,engine.canRedo&&vectorDirect?.pending!=true,
+                zoom,{dialog="zoom"},{guardedPaperAction{focus=!focus;zoom=1f}},{session.onPageChange(AdvancedDrawingPage.Layers)},
                 {session.onPageChange(AdvancedDrawingPage.ImportExport)},{dialog="pages"},{route(onFinish?:onSave)},saveLabel),modifier){_,_->
             BoxWithConstraints(Modifier.fillMaxSize()){
                 val m=AdvancedStudioMeasure((maxWidth.value/1536).coerceIn(.32f,1.25f),maxWidth,maxHeight,

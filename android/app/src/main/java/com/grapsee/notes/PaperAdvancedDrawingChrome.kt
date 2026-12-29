@@ -137,7 +137,7 @@ private val paperAdvancedRailEntries=listOf(
     PaperRailEntry("vector-paths","PenTool","Vector paths"),PaperRailEntry("typography","Type","Typography"),
     PaperRailEntry("workspaces","LayoutGrid","All drawing workspaces")
 )
-@Composable internal fun PaperAdvancedRail(p:GrapseePaperPalette,chosen:String,onPick:(String)->Unit,modifier:Modifier=Modifier){
+@Composable internal fun PaperAdvancedRail(p:GrapseePaperPalette,chosen:String,onPick:(String)->Unit,modifier:Modifier=Modifier,staticLabels:Boolean=false){
     val scroll=rememberScrollState()
     Box(modifier.width(58.dp).fillMaxHeight().background(p.background).testTag("paper-advanced-rail")){
         Column(Modifier.fillMaxHeight().width(57.dp).verticalScroll(scroll),horizontalAlignment=Alignment.CenterHorizontally){
@@ -148,7 +148,8 @@ private val paperAdvancedRailEntries=listOf(
                     contentAlignment=Alignment.Center){
                     Box(Modifier.offset(y=(3-3*index).coerceAtLeast(-12).dp).size(36.dp).clip(RoundedCornerShape(11.dp))
                         .background(if(selected)p.tint else Color.Transparent),contentAlignment=Alignment.Center){
-                        GrapseePaperIcon(entry.icon,entry.label,Modifier.size(19.dp),tint=if(selected)p.action else p.text)
+                        val label=if(staticLabels)when(entry.id){"pan"->"Canvas";"brush"->"Brushes";else->entry.label}else entry.label
+                        GrapseePaperIcon(entry.icon,label,Modifier.size(19.dp),tint=if(selected)p.action else p.text)
                     }
                 }
             }
@@ -182,19 +183,25 @@ internal fun paperSplitMeasure(width:Dp,regular:Boolean,paletteGrid:Boolean=fals
 }
 @Composable internal fun PaperAdvancedSplit(p:GrapseePaperPalette,regular:Boolean,chosen:String,onRail:(String)->Unit,
     focused:Boolean=false,main:@Composable BoxScope.()->Unit,inspector:@Composable ColumnScope.()->Unit){
-    PaperAdvancedSplitContent(p,regular,chosen,onRail,focused,paletteGrid=false,main=main,inspector=inspector)
+    PaperAdvancedSplitContent(p,regular,chosen,onRail,focused,paletteGrid=false,staticLabels=false,main=main,inspector=inspector)
+}
+/** Static preview workspaces use real Canvas / Brushes destinations rather
+ * than toggling a hidden pan mode or selecting a tool on non-drawing artwork. */
+@Composable internal fun PaperAdvancedStaticSplit(p:GrapseePaperPalette,regular:Boolean,chosen:String,onRail:(String)->Unit,
+    main:@Composable BoxScope.()->Unit,inspector:@Composable ColumnScope.()->Unit){
+    PaperAdvancedSplitContent(p,regular,chosen,onRail,focused=false,paletteGrid=false,staticLabels=true,main=main,inspector=inspector)
 }
 @Composable internal fun PaperAdvancedPaletteSplit(p:GrapseePaperPalette,regular:Boolean,chosen:String,onRail:(String)->Unit,
     focused:Boolean=false,main:@Composable BoxScope.()->Unit,inspector:@Composable ColumnScope.()->Unit){
-    PaperAdvancedSplitContent(p,regular,chosen,onRail,focused,paletteGrid=true,main=main,inspector=inspector)
+    PaperAdvancedSplitContent(p,regular,chosen,onRail,focused,paletteGrid=true,staticLabels=false,main=main,inspector=inspector)
 }
 @Composable private fun PaperAdvancedSplitContent(p:GrapseePaperPalette,regular:Boolean,chosen:String,onRail:(String)->Unit,
-    focused:Boolean,paletteGrid:Boolean,main:@Composable BoxScope.()->Unit,inspector:@Composable ColumnScope.()->Unit){
+    focused:Boolean,paletteGrid:Boolean,staticLabels:Boolean,main:@Composable BoxScope.()->Unit,inspector:@Composable ColumnScope.()->Unit){
     BoxWithConstraints(Modifier.fillMaxSize()){
         val metrics=paperSplitMeasure(maxWidth,regular,paletteGrid)
         val inspectorWidth=metrics.inspectorWidth
         PaperHandedWorkspaceRow(Modifier.fillMaxSize()){natural->
-            CompositionLocalProvider(LocalLayoutDirection provides natural){PaperAdvancedRail(p,chosen,onRail)}
+            CompositionLocalProvider(LocalLayoutDirection provides natural){PaperAdvancedRail(p,chosen,onRail,staticLabels=staticLabels)}
             CompositionLocalProvider(LocalLayoutDirection provides natural){
                 Box(Modifier.weight(1f).fillMaxHeight().background(p.fill),content=main)
             }

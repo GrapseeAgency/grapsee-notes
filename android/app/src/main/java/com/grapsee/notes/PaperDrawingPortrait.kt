@@ -13,6 +13,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -83,24 +84,30 @@ private fun paperSizeLabel(v:Double):String=if(v<1.0)
     val brush=engine.brush
     BoxWithConstraints(Modifier.fillMaxSize().background(p.background).testTag("paper-drawing-canvas-portrait")){
         val regular=maxWidth>=354.dp&&LocalDensity.current.fontScale<=1.2f
+        // Tune only the full reference-sized, normal-text viewport. Compact/large-text
+        // layouts retain their original responsive sizing and scrolling.
+        val measured=regular&&maxWidth>=380.dp&&maxHeight>=800.dp&&LocalDensity.current.fontScale<=1.05f
         val compactHeight=maxHeight<478.dp
         val safeTop=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val topGap=(39.dp-safeTop).coerceIn(0.dp,15.dp)
         Column(Modifier.fillMaxSize()){
             if(!focus){
                 Spacer(Modifier.height(if(compactHeight)0.dp else topGap))
-                PaperDrawingPortraitHeader(p,document.title,saving,engine.canUndo,engine.canRedo,regular,a)
+                PaperDrawingPortraitHeader(p,document.title,saving,engine.canUndo,engine.canRedo,regular,measured,a)
                 Spacer(Modifier.height(if(compactHeight)0.dp else 6.dp))
                 HorizontalDivider(thickness=.7.dp,color=p.divider)
-                PaperSketchbookRow(p,zoom,a,regular)
+                PaperSketchbookRow(p,zoom,a,regular,measured)
             }
             // Maintain a real native input viewport; its actual page is fit
             // by DrawingCanvas from document dimensions, never stretched.
             Box(Modifier.weight(1f).fillMaxWidth().background(p.fill)
-                .padding(horizontal=if(focus)0.dp else 13.dp,vertical=if(focus)0.dp else if(compactHeight)6.dp else 15.dp),
+                .padding(horizontal=if(focus)0.dp else 13.dp)
+                .padding(top=if(focus)0.dp else if(compactHeight)6.dp else if(measured)14.5.dp else 15.dp,
+                    bottom=if(focus)0.dp else if(compactHeight)6.dp else if(measured)18.dp else 15.dp),
                 contentAlignment=Alignment.Center){
                 val shape=RoundedCornerShape(4.dp)
-                Box(Modifier.fillMaxSize().shadow(if(focus)0.dp else 2.dp,shape,clip=false)
+                Box(Modifier.fillMaxSize().shadow(if(focus)0.dp else 2.dp,shape,clip=false,
+                    ambientColor=if(measured)p.shadow else Color.Black,spotColor=if(measured)p.shadow else Color.Black)
                     .clip(shape).background(p.fill)){
                     DrawingCanvas(engine,Modifier.fillMaxSize().testTag("drawing-canvas"),
                         zoom,a.canvasChanged,a.zoomChanged,modelRevision=revision)
@@ -110,7 +117,7 @@ private fun paperSizeLabel(v:Double):String=if(v<1.0)
             }
             if(!focus){
                 if(!compactHeight){
-                    PaperDrawingBrushRow(p,paperBrushLabel(engine),brush,a,regular)
+                    PaperDrawingBrushRow(p,paperBrushLabel(engine),brush,a,regular,measured)
                     PaperDrawingSizeSlider(p,brush.size,a.sizeChanged,if(regular)(-12).dp else 0.dp)
                 }else {
                     Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(horizontal=14.dp),
@@ -129,7 +136,7 @@ private fun paperSizeLabel(v:Double):String=if(v<1.0)
 
 @Composable private fun PaperDrawingPortraitHeader(
     p:GrapseePaperPalette,title:String,saving:Boolean,canUndo:Boolean,canRedo:Boolean,
-    regular:Boolean,a:PaperDrawingPortraitActions
+    regular:Boolean,measured:Boolean,a:PaperDrawingPortraitActions
 ) {
     if(regular){
         Row(Modifier.fillMaxWidth().padding(start=6.dp,end=16.dp).heightIn(min=48.dp),
@@ -137,7 +144,9 @@ private fun paperSizeLabel(v:Double):String=if(v<1.0)
             PaperIconButton("ChevronLeft","Back",p,Modifier.testTag("drawing-back"),size=23.dp,action=a.back)
             Box(Modifier.weight(1f).heightIn(min=48.dp).testTag("drawing-title")
                 .clickable(role=Role.Button,onClick=a.rename),contentAlignment=Alignment.CenterStart){
-                PaperText(title,p,16.6f,true,maxLines=2)
+                // The actual 48dp action targets leave a 127.6dp title slot at 396dp.
+                // The small optical fit retains genuine names and a two-line long-title fallback.
+                PaperText(title,p,if(measured)16.1f else 16.6f,true,maxLines=2)
             }
             PaperIconButton("Undo2","Undo",p,Modifier.testTag("drawing-undo"),size=20.dp,
                 glyphOffsetX=14.dp,enabled=canUndo&&!saving,action=a.undo)
@@ -175,26 +184,26 @@ private fun paperSizeLabel(v:Double):String=if(v<1.0)
         }
     }
 }
-@Composable private fun PaperSketchbookRow(p:GrapseePaperPalette,zoom:Float,a:PaperDrawingPortraitActions,regular:Boolean){
-    Row(Modifier.fillMaxWidth().padding(start=16.dp,end=10.dp).heightIn(min=50.dp),verticalAlignment=Alignment.CenterVertically){
+@Composable private fun PaperSketchbookRow(p:GrapseePaperPalette,zoom:Float,a:PaperDrawingPortraitActions,regular:Boolean,measured:Boolean){
+    Row(Modifier.fillMaxWidth().padding(start=if(measured)22.dp else 16.dp,end=10.dp).heightIn(min=50.dp),verticalAlignment=Alignment.CenterVertically){
         Row(Modifier.weight(1f).heightIn(min=48.dp).testTag("drawing-sketchbook")
             .clickable(role=Role.Button,onClick=a.paper),verticalAlignment=Alignment.CenterVertically){
             GrapseePaperIcon("GalleryVerticalEnd",null,Modifier.size(18.dp),tint=p.secondary)
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(if(measured)10.dp else 12.dp))
             PaperText("Sketchbook",p,13f,true,color=p.secondary,maxLines=2)
             Spacer(Modifier.width(if(regular)7.dp else 3.dp))
             GrapseePaperIcon("ChevronDown",null,Modifier.size(13.dp),tint=p.secondary)
         }
         Box(Modifier.heightIn(min=48.dp).widthIn(min=56.dp).testTag("drawing-zoom")
             .clickable(role=Role.Button,onClick=a.zoom),contentAlignment=Alignment.Center){
-            PaperText("${(zoom*100).roundToInt()}%",p,12.5f,color=p.secondary)
+            PaperText("${(zoom*100).roundToInt()}%",p,12.5f,modifier=Modifier.offset(x=if(measured)(-3).dp else 0.dp),color=p.secondary)
         }
         PaperIconButton("Maximize","Focus canvas",p,Modifier.testTag("drawing-focus"),size=17.dp,tint=p.secondary,
             glyphOffsetX=if(regular)0.dp else 0.dp,action={a.focus(true)})
     }
 }
-@Composable private fun PaperDrawingBrushRow(p:GrapseePaperPalette,label:String,brush:DrawingBrushPreset,a:PaperDrawingPortraitActions,regular:Boolean){
-    Row(Modifier.fillMaxWidth().padding(start=16.dp,end=16.dp).heightIn(min=64.dp),verticalAlignment=Alignment.CenterVertically){
+@Composable private fun PaperDrawingBrushRow(p:GrapseePaperPalette,label:String,brush:DrawingBrushPreset,a:PaperDrawingPortraitActions,regular:Boolean,measured:Boolean){
+    Row(Modifier.fillMaxWidth().padding(start=if(measured)23.5.dp else 16.dp,end=16.dp).heightIn(min=64.dp),verticalAlignment=Alignment.CenterVertically){
         Row(Modifier.weight(1f).heightIn(min=48.dp).testTag("drawing-brush-panel")
             .clickable(role=Role.Button,onClick=a.brushes),verticalAlignment=Alignment.CenterVertically){
             GrapseePaperIcon("Paintbrush",null,Modifier.size(19.dp),tint=p.action)
@@ -204,7 +213,7 @@ private fun paperSizeLabel(v:Double):String=if(v<1.0)
             GrapseePaperIcon("ChevronDown",null,Modifier.size(13.dp),tint=p.secondary)
         }
         PaperText(paperSizeLabel(brush.size),p,13f,color=p.secondary,maxLines=1)
-        Spacer(Modifier.width(if(regular)8.dp else 2.dp))
+        Spacer(Modifier.width(if(measured)20.dp else if(regular)8.dp else 2.dp))
         Box(Modifier.size(48.dp).testTag("drawing-brush-colour").semantics{contentDescription="Choose brush colour ${brush.color}"}
             .clickable(role=Role.Button,onClick=a.colour),contentAlignment=Alignment.Center){
             val actual=paperDrawingInk(brush.color,p.action)
@@ -320,6 +329,7 @@ private fun paperToolIcon(tool:DrawingTool):String=when(tool.categoryId){
     val search=query.trim()
     BoxWithConstraints(Modifier.fillMaxSize().background(p.background).testTag("drawing-library")){
         val regular=maxWidth>=340.dp&&LocalDensity.current.fontScale<=1.2f
+        val measured=regular&&maxWidth>=380.dp&&maxHeight>=800.dp&&LocalDensity.current.fontScale<=1.05f
         Column(Modifier.fillMaxSize()){
             Spacer(Modifier.height(topGap))
             Box(Modifier.fillMaxWidth().heightIn(min=48.dp)){
@@ -366,18 +376,19 @@ private fun paperToolIcon(tool:DrawingTool):String=when(tool.categoryId){
                             GrapseePaperIcon("ChevronRight",null,Modifier.size(15.dp),tint=p.action)
                         }
                     }
-                    PaperDrawingFavourites(p,document,regular,a)
-                    Spacer(Modifier.height(14.dp))
+                    PaperDrawingFavourites(p,document,regular,measured,a)
+                    Spacer(Modifier.height(if(measured)16.5.dp else 14.dp))
                     HorizontalDivider(thickness=.7.dp,color=p.divider)
                     Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
-                        PaperText("All tools",p,18f,true,Modifier.weight(1f))
-                        GrapseePaperIcon("Smartphone",null,Modifier.size(14.dp),tint=p.secondary)
-                        Spacer(Modifier.width(8.dp));PaperText("Landscape",p,12f,color=p.secondary)
+                        PaperText("All tools",p,18f,true,Modifier.weight(1f).offset(y=if(measured)5.dp else 0.dp))
+                        GrapseePaperIcon("Smartphone",null,Modifier.offset(y=if(measured)5.dp else 0.dp).size(14.dp),tint=p.secondary)
+                        Spacer(Modifier.width(if(measured)36.dp else 8.dp))
+                        PaperText("Landscape",p,12f,modifier=Modifier.offset(y=if(measured)5.dp else 0.dp),color=p.secondary)
                     }
-                    PaperDrawingWorkspaceRows(p,paperDrawingWorkspaces,regular,a.advanced)
-                    Spacer(Modifier.height(18.dp))
+                    PaperDrawingWorkspaceRows(p,paperDrawingWorkspaces,regular,a.advanced,measured=measured)
+                    Spacer(Modifier.height(if(measured)12.dp else 18.dp))
                     Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
-                        GrapseePaperIcon("RotateCw",null,Modifier.padding(start=10.dp,end=8.dp).size(16.dp),tint=p.secondary)
+                        GrapseePaperIcon("RotateCw",null,Modifier.padding(start=if(measured)16.dp else 10.dp,end=if(measured)10.dp else 8.dp).size(16.dp),tint=p.secondary)
                         PaperText("Rotate your phone to use the advanced tools.",p,12.4f,color=p.secondary,maxLines=3)
                     }
                     // The exact 18-workspace reference is the landing view,
@@ -455,7 +466,7 @@ private fun paperToolIcon(tool:DrawingTool):String=when(tool.categoryId){
     }
 }
 
-@Composable private fun PaperDrawingFavourites(p:GrapseePaperPalette,document:DrawingDocument,regular:Boolean,a:PaperDrawingLibraryActions){
+@Composable private fun PaperDrawingFavourites(p:GrapseePaperPalette,document:DrawingDocument,regular:Boolean,measured:Boolean,a:PaperDrawingLibraryActions){
     val favourites=document.favorites.mapNotNull{key->DrawingCatalog.find(key)?.let{it to paperDrawingWorkspaces.firstOrNull{spec->spec.favouriteId==key}}}
     if(favourites.isEmpty()){
         Box(Modifier.fillMaxWidth().heightIn(min=70.dp),contentAlignment=Alignment.CenterStart){
@@ -474,25 +485,34 @@ private fun paperToolIcon(tool:DrawingTool):String=when(tool.categoryId){
                 Box(Modifier.offset(y=2.dp).size(46.dp,43.dp).clip(RoundedCornerShape(14.dp)).background(p.tint),contentAlignment=Alignment.Center){
                     GrapseePaperIcon(spec?.icon?:paperToolIcon(tool),null,Modifier.size(22.dp),tint=p.action)
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(if(measured)10.5.dp else 8.dp))
                 PaperText(spec?.badge?:tool.name,p,12.1f,true,maxLines=2)
             }
         }
     }
 }
-@Composable private fun PaperDrawingWorkspaceRows(p:GrapseePaperPalette,items:List<PaperDrawingWorkspaceSpec>,regular:Boolean,onOpen:(AdvancedDrawingPage)->Unit){
+@Composable private fun PaperDrawingWorkspaceRows(p:GrapseePaperPalette,items:List<PaperDrawingWorkspaceSpec>,regular:Boolean,onOpen:(AdvancedDrawingPage)->Unit,measured:Boolean=false){
     val columns=if(regular)2 else 1
     items.chunked(columns).forEachIndexed{index,row->
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
             row.forEach{spec->
                 Column(Modifier.weight(1f)){
-                    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("paper-drawing-workspace-${spec.page.id}")
-                        .clickable(role=Role.Button){onOpen(spec.page)},verticalAlignment=Alignment.CenterVertically){
+                    val hasRule=index<((items.size-1)/columns)
+                    // The reference has 45.6dp row pitch, smaller than a real Android
+                    // 48dp action. Keep the full target; paint the hairline within it.
+                    val rowRule=if(measured&&hasRule)Modifier.drawWithContent{
+                        drawContent();val stroke=.7.dp.toPx()
+                        drawLine(p.divider,Offset(1.dp.toPx(),size.height-stroke/2),
+                            Offset(size.width-4.dp.toPx(),size.height-stroke/2),stroke)
+                    }else Modifier
+                    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).then(rowRule).testTag("paper-drawing-workspace-${spec.page.id}")
+                        .clickable(role=Role.Button){onOpen(spec.page)}.padding(start=if(measured)2.dp else 0.dp),
+                        verticalAlignment=Alignment.CenterVertically){
                         GrapseePaperIcon(spec.icon,null,Modifier.size(18.dp),tint=p.action)
                         Spacer(Modifier.width(10.dp))
                         PaperText(spec.title,p,13.35f,true,Modifier.weight(1f),maxLines=2)
                     }
-                    if(index<((items.size-1)/columns))HorizontalDivider(thickness=.7.dp,color=p.divider)
+                    if(!measured&&hasRule)HorizontalDivider(thickness=.7.dp,color=p.divider)
                 }
             }
             repeat(columns-row.size){Spacer(Modifier.weight(1f))}

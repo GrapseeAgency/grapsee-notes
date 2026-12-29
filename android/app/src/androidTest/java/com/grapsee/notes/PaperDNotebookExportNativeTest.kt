@@ -39,7 +39,14 @@ class PaperDNotebookExportNativeTest {
         val n=node(id);screen.waitUntil(25000){runCatching{n.fetchSemanticsNode();true}.getOrDefault(false)}
         if(!shown(id))n.performScrollTo();await(id)
     }
+    private fun checkpoint(name:String){
+        // A plain flushed file records the last real action even if the
+        // ActivityScenario, UIAutomation or Compose blocks indefinitely.
+        File(dir,"diagnostic-native-stages.txt").appendText("${SystemClock.uptimeMillis()} actual stage=$name\n")
+        println("Paper local export: $name")
+    }
     private fun action(id:String,container:String?=null){
+        checkpoint("await actual action $id")
         if(container!=null&&screen.onAllNodesWithTag(id,useUnmergedTree=true).fetchSemanticsNodes().isEmpty()){
             await(container);screen.onNode((hasTestTag(container) or hasAnyAncestor(hasTestTag(container))) and
                 SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),useUnmergedTree=true).performScrollToNode(hasTestTag(id))
@@ -52,7 +59,7 @@ class PaperDNotebookExportNativeTest {
         if(b.width<before.size.width-1||b.height<before.size.height-1)n.performScrollTo()
         await(id);val real=n.fetchSemanticsNode();val r=real.boundsInRoot
         assertTrue("Actual fully visible 48dp control $id",r.width>=real.size.width-1&&r.height>=real.size.height-1&&r.width/density>=47.98f&&r.height/density>=47.98f)
-        n.assertIsEnabled();n.performTouchInput{click()}
+        n.assertIsEnabled();checkpoint("before actual touch $id");n.performTouchInput{click()};checkpoint("after actual touch $id")
     }
     private fun root():AccessibilityNodeInfo?=inst.uiAutomation.rootInActiveWindow?.takeIf{it.packageName?.toString() in docs}
     private fun nativeNodes(r:AccessibilityNodeInfo):List<AccessibilityNodeInfo>{
@@ -61,12 +68,13 @@ class PaperDNotebookExportNativeTest {
         return list
     }
     private fun waitDocs():AccessibilityNodeInfo{
+        checkpoint("await actual DocumentsUI owner")
         val end=SystemClock.uptimeMillis()+30000
-        while(SystemClock.uptimeMillis()<end){root()?.let{return it};SystemClock.sleep(150)}
+        while(SystemClock.uptimeMillis()<end){root()?.let{checkpoint("actual DocumentsUI owner="+it.packageName);return it};SystemClock.sleep(150)}
         error("Actual Android DocumentsUI did not open")
     }
     private fun live(name:String){
-        File(dir,"diagnostic-native-stages.txt").appendText("${SystemClock.uptimeMillis()} actual stage=$name\n")
+        checkpoint("capture actual window $name before UIAutomation")
         val r=inst.uiAutomation.rootInActiveWindow;val info=StringBuilder("NONCANONICAL actual native window package=${r?.packageName}\n")
         if(r!=null)for(n in nativeNodes(r)){
             val b=android.graphics.Rect();n.getBoundsInScreen(b)
@@ -74,9 +82,12 @@ class PaperDNotebookExportNativeTest {
                 .append(" frame=").append(b.toShortString()).append(" visible=").append(n.isVisibleToUser).append(" clickable=").append(n.isClickable).append('\n')
         }
         File(dir,"diagnostic-$name.txt").writeText(info.toString())
+        checkpoint("captured actual hierarchy $name; before screenshot")
         inst.uiAutomation.takeScreenshot()?.let{b->try{File(dir,"diagnostic-$name.png").outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}}finally{b.recycle()}}
+        checkpoint("actual screenshot attempt complete $name")
     }
     private fun systemClick(label:Set<String>){
+        checkpoint("await actual unique DocumentsUI action $label")
         val end=SystemClock.uptimeMillis()+20000
         while(SystemClock.uptimeMillis()<end){
             val r=root()
@@ -95,7 +106,7 @@ class PaperDNotebookExportNativeTest {
                         }else action=null
                     }
                 }
-                if(matches.size==1&&matches.values.single().performAction(AccessibilityNodeInfo.ACTION_CLICK))return
+                if(matches.size==1&&matches.values.single().performAction(AccessibilityNodeInfo.ACTION_CLICK)){checkpoint("actual DocumentsUI action accepted $label");return}
             }
             SystemClock.sleep(150)
         }
@@ -141,26 +152,33 @@ class PaperDNotebookExportNativeTest {
     @Test fun testNativeLocalNotebookExportCancelAndSave(){
         assertEquals("true",InstrumentationRegistry.getArguments().getString("paperDisposableAvd"))
         assertTrue(Build.VERSION.SDK_INT==35&&(Build.FINGERPRINT.contains("sdk_gphone")||Build.FINGERPRINT.contains("generic")))
-        assertTrue(dir.isDirectory||dir.mkdirs());assertFalse(book.exists())
-        PaperBatchDFixture.seed(ctx)
+        assertTrue(dir.isDirectory||dir.mkdirs());checkpoint("disposable flag and API35 verified; before real fixture seed");assertFalse(book.exists())
+        PaperBatchDFixture.seed(ctx);checkpoint("actual local fixture seed complete")
         assertTrue(ctx.getSharedPreferences("grapsee.appearance",Context.MODE_PRIVATE).edit().putString("style","paper").putString("mode","system").commit())
         assertTrue(ctx.getSharedPreferences("paper-profile",Context.MODE_PRIVATE).edit().putString("display-name","Arafat").commit())
+        checkpoint("actual theme and profile prefs set; before UIAutomation serviceInfo")
         val service=inst.uiAutomation.serviceInfo
         service.flags=service.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-        inst.uiAutomation.serviceInfo=service
+        inst.uiAutomation.serviceInfo=service;checkpoint("actual UIAutomation service configured")
         val name="Grapsee-notebook-qa-${java.util.UUID.randomUUID()}.json"
         val path="/sdcard/Download/$name"
+        checkpoint("before checking unique local synthetic destination absent")
         assertEquals("absent",shellBytes("if [ ! -e '$path' ]; then printf absent; fi").decodeToString())
         try{
+            checkpoint("before actual ActivityScenario launch")
             ActivityScenario.launch(NotesActivity::class.java).use{s->
+                checkpoint("actual ActivityScenario launched")
+                try{
                 screen.waitUntil(30000){var ready=false;s.onActivity{a->
                     val m=ViewModelProvider(a)[NotesModel::class.java]
                     val actualDark=(a.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES
                     val theme=InstrumentationRegistry.getArguments().getString("paperTheme")
                     assertTrue(theme in setOf("Light","Dark"));ready=m.readable&&!m.busy&&m.notes.size==30&&actualDark==(theme=="Dark")
                 };ready}
+                checkpoint("actual readable model with exact 30 notes and requested real theme")
                 action("tab-more");await("expanded-more");action("paper-more-settings","expanded-more");await("paper-settings")
                 action("paper-settings-sync","paper-settings");screen.waitUntil(25000){screen.onAllNodesWithTag("paper-backup-export",useUnmergedTree=true).fetchSemanticsNodes().size==1}
+                checkpoint("actual local export sheet and unique export action available")
                 val actual=Notebook(book.toPath()).snapshot()
                 assertEquals(30,actual.notes.size);assertEquals(4,actual.deletedNotes.size);assertEquals(4,actual.revisions.size)
                 assertTrue((actual.notes+actual.deletedNotes.map{it.note}+actual.revisions.map{it.note}).any{it.attachments.isNotEmpty()})
@@ -169,19 +187,22 @@ class PaperDNotebookExportNativeTest {
                 val disclosure=screen.onNodeWithText("This is not a full restorable backup.",substring=true,useUnmergedTree=true)
                 disclosure.assertExists();screen.onNodeWithText("Separate attachment and drawing files, unsaved drafts, local reminders, templates and preferences are not included.",substring=true,useUnmergedTree=true).assertExists()
                 screen.onNodeWithText("Grapsee does not upload or synchronize it.",substring=true,useUnmergedTree=true).assertExists()
+                checkpoint("actual disclosure and synthetic notebook verified; before inventory")
                 val before=book.readBytes();val original=inventory();File(dir,"diagnostic-export-notebook-before.json").writeBytes(before)
+                live("native-before-export-cancel")
                 action("paper-backup-export");waitDocs();live("native-cancel-picker")
                 // Actual device Back on the disposable external picker: no destination.
-                assertNotNull(root());shellBytes("input keyevent 4")
+                assertNotNull(root());checkpoint("before actual external Back, cancel no destination");shellBytes("input keyevent 4");checkpoint("after actual external Back")
                 revealText("paper-backup-result");node("paper-backup-result").assertTextContains("Export canceled. No copy was written.")
                 node("paper-backup-verified").assertDoesNotExist();val canceled=inventory();assertEquals(original,canceled);assertArrayEquals(before,book.readBytes())
                 live("native-cancel-return")
                 action("paper-backup-export");waitDocs();live("native-save-picker")
                 systemClick(setOf("Show roots","Open navigation drawer"));systemClick(setOf("Downloads"))
-                realFilename(name);live("native-exact-filename")
+                checkpoint("before actual unique native filename edit");realFilename(name);live("native-exact-filename")
                 systemClick(setOf("Save"))
                 revealText("paper-backup-verified");node("paper-backup-verified").assertTextContains("${before.size} bytes verified")
                 node("paper-backup-result").assertTextContains("Notebook copy saved and verified.")
+                checkpoint("actual app reports verified copy; before independently reading selected destination")
                 val copied=shellBytes("cat '$path'")
                 assertArrayEquals("Real native selected destination must contain exact notebook bytes",before,copied)
                 val after=inventory();assertEquals(original,after);assertArrayEquals(before,book.readBytes())
@@ -191,8 +212,13 @@ class PaperDNotebookExportNativeTest {
                     .put("privateAfterCancel",JSONObject(canceled)).put("privateAfterSave",JSONObject(after))
                     .put("scope","Exact saved notebook JSON only; separate attachment/drawing bytes, drafts, reminders, templates and preferences not included; not a full restorable backup")
                 File(dir,"diagnostic-export-integrity.json").writeText(report.toString(2));live("native-verified-save")
+                }catch(t:Throwable){
+                    // Capture the still-active real UI before closing the Activity.
+                    checkpoint("actual in-Activity failure: "+t.javaClass.simpleName+": "+t.message)
+                    runCatching{live("native-export-failure-before-disposal")};throw t
+                }
             }
-        }catch(t:Throwable){runCatching{live("native-export-failure")};throw t}
+        }catch(t:Throwable){checkpoint("actual outer failure: "+t.javaClass.simpleName+": "+t.message);throw t}
         finally{shellBytes("rm -f -- '$path'")}
     }
 }

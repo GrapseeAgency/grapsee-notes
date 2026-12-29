@@ -14,6 +14,7 @@ struct AdvancedCanvasWorkspace: View {
     let onSave: ()->Void
     @Environment(\.grapseePaperEnabled) private var paper
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.paperPreviewExitGate) private var previewExitGate
     private var paperLayers:Bool{paper && page == .layers}
     private var paperChrome:Bool{paper && [.layers,.selection,.shapes,.vectorPaths,.transform,.guides,.canvasPaper,.typography,.materials,.effects,.diagrams].contains(page)}
     private var paperPalette:GrapseePaperPalette{.init(dark:scheme == .dark)}
@@ -32,7 +33,7 @@ struct AdvancedCanvasWorkspace: View {
                     Rectangle().fill(paperPalette.divider).frame(height:0.7)
                 }else{
                 CanvasWorkspaceHeader(engine:$engine,zoom:$zoom,pan:$pan,focused:$focused,page:page,metrics:metrics,
-                                      onPageChange:onPageChange,onClose:onClose,onSave:{if page == .transform && !focused{applyRequest+=1}else{onSave()}},onMore:{options=true},onFit:{fitGeneration &+= 1})
+                                      onPageChange:onPageChange,onClose:onClose,onSave:{if page == .transform && !focused{applyRequest+=1}else{onSave()}},onMore:showMoreTools,onFit:{fitGeneration &+= 1})
                 }
                 if focused {
                     AdvancedCanvasPaper(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics)
@@ -72,28 +73,33 @@ struct AdvancedCanvasWorkspace: View {
         }.environment(\.advancedViewportFitGeneration,fitGeneration)
     }
 
+    private func protectingStaticPreview(_ action:@escaping()->Void){
+        if let previewExitGate{previewExitGate.request(action)}else{action()}
+    }
+    private func showMoreTools(){protectingStaticPreview{options=true}}
+
     @ViewBuilder private var workspaceBody:some View{
         switch page {
         case .layers:
-            AdvancedLayersWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+            AdvancedLayersWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:showMoreTools)
         case .selection:
-            AdvancedSelectionWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+            AdvancedSelectionWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:showMoreTools)
         case .shapes,.vectorPaths:
-            AdvancedVectorWorkspace(engine:$engine,zoom:$zoom,pan:pan,page:page,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+            AdvancedVectorWorkspace(engine:$engine,zoom:$zoom,pan:pan,page:page,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:showMoreTools)
         case .transform:
-            AdvancedTransformWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true},applyRequest:applyRequest)
+            AdvancedTransformWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:showMoreTools,applyRequest:applyRequest)
         case .guides:
-            AdvancedGuidesWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+            AdvancedGuidesWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:showMoreTools)
         case .typography:
-            AdvancedTypographyWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+            AdvancedTypographyWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:showMoreTools)
         case .materials:
-            AdvancedMaterialsWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+            AdvancedMaterialsWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:showMoreTools)
         case .effects:
-            AdvancedImageEffectsWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+            AdvancedImageEffectsWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:showMoreTools)
         case .diagrams:
-            AdvancedDiagramsWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+            AdvancedDiagramsWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:showMoreTools)
         case .canvasPaper:
-            AdvancedPaperWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:{options=true})
+            AdvancedPaperWorkspace(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onMore:showMoreTools)
         default:
             // Unregistered routes cannot enter here; close safely if a caller
             // supplies a later page before its real native component exists.
@@ -313,6 +319,7 @@ struct CanvasFooterStrip<Actions:View>:View{
     let onPageChange:(AdvancedDrawingPage)->Void
     let showFrames:Bool
     @Environment(\.advancedLayoutVisibility) private var layout
+    @Environment(\.paperPreviewExitGate) private var previewExitGate
     private let actions:Actions
     init(engine:Binding<DrawingEngine>,metrics:AdvancedMetrics,onPageChange:@escaping(AdvancedDrawingPage)->Void,showFrames:Bool=true,@ViewBuilder actions:()->Actions){
         _engine=engine;self.metrics=metrics;self.onPageChange=onPageChange;self.showFrames=showFrames;self.actions=actions()
@@ -327,7 +334,8 @@ struct CanvasFooterStrip<Actions:View>:View{
                         .modifier(AdvancedPlate(selected:true,radius:9))
                 }.accessibilityIdentifier("advanced-active-frame")
                 AdvancedIconButton(symbol:"plus",label:"Add frame",id:"advanced-add-frame",metrics:metrics,disabled:engine.document.frames.count>=60){
-                    if !engine.addFrame(){engine.reportError("The frame limit has been reached.")}
+                    let addFrame={if !engine.addFrame(){engine.reportError("The frame limit has been reached.")}}
+                    if let previewExitGate{previewExitGate.request(addFrame)}else{addFrame()}
                 }
                 Rectangle().fill(AdvancedTheme.border).frame(width:0.6,height:metrics.x(48))
             }
@@ -453,8 +461,8 @@ extension AdvancedCanvasWorkspace{
             Spacer(minLength:4)
             ScrollView(.horizontal,showsIndicators:false){
             HStack(spacing:0){
-            paperHeaderButton("Undo2","Undo drawing","advanced-canvas-undo",disabled:!engine.canUndo){_ = engine.undo()}
-            paperHeaderButton("Redo2","Redo drawing","advanced-canvas-redo",disabled:!engine.canRedo){_ = engine.redo()}
+            paperHeaderButton("Undo2","Undo drawing","advanced-canvas-undo",disabled:!engine.canUndo){protectingStaticPreview{_ = engine.undo()}}
+            paperHeaderButton("Redo2","Redo drawing","advanced-canvas-redo",disabled:!engine.canRedo){protectingStaticPreview{_ = engine.redo()}}
             Rectangle().fill(p.divider).frame(width:0.8,height:24).padding(.horizontal,6)
             Menu{
                 ForEach([0.25,0.5,0.75,1.0,1.28,1.5,2,3,4],id:\.self){value in
@@ -476,11 +484,11 @@ extension AdvancedCanvasWorkspace{
                         .foregroundStyle(p.text).frame(width:44,height:44).contentShape(Rectangle())
                 }.accessibilityLabel("Return to tools").accessibilityIdentifier("advanced-canvas-focus")
             }else{
-                paperHeaderButton("Maximize","Focus canvas","advanced-canvas-focus"){focused=true}
+                paperHeaderButton("Maximize","Focus canvas","advanced-canvas-focus"){protectingStaticPreview{focused=true}}
             }
             paperHeaderButton("Layers","Layers","advanced-canvas-layers"){focused=false;if page != .layers{onPageChange(.layers)}}
             paperHeaderButton("Share","Import and export","advanced-canvas-export"){onPageChange(.importExport)}
-            Button{options=true}label:{
+            Button(action:showMoreTools){
                 GrapseePaperIcon(name:"Ellipsis",size:20,color:p.text)
                     .frame(width:44,height:44).contentShape(Rectangle())
             }.accessibilityLabel("Workspace tools").accessibilityIdentifier("advanced-canvas-more")

@@ -131,7 +131,7 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
     PaperAdvancedChrome("Import & export",AdvancedDrawingPage.ImportExport,dark,
         PaperAdvancedActions(onClose,{engine.undo();onMutation()},{engine.redo();onMutation()},engine.canUndo,engine.canRedo,zoom,{dialog="zoom"},
             {focus=!focus;zoom=1f},{onPage(AdvancedDrawingPage.Layers)},{tab="export"},{dialog="pages"},onSave),modifier){pp,regular->
-        PaperAdvancedSplit(pp,regular,"",rail,focused=focus,main={
+        PaperAdvancedSplit(pp,regular,"workspaces",rail,focused=focus,main={
             Column(Modifier.fillMaxSize().padding(horizontal=if(regular)74.dp else 12.dp,vertical=if(regular)22.dp else 9.dp)){
                 Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(5.dp)).background(pp.surface).testTag("paper-export-preview"),contentAlignment=Alignment.Center){
                     preview?.let{Image(it.asImageBitmap(),"Actual drawing to export",Modifier.fillMaxSize().graphicsLayer(scaleX=zoom,scaleY=zoom),contentScale=ContentScale.Fit)}
