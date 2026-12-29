@@ -161,6 +161,11 @@ final class PaperBatchAJourneyUITests:XCTestCase {
         XCTAssertTrue(item.isHittable);XCTAssertEqual(item.value as? String,"Illustrated cover 7")
         return item
     }
+    private func leaveActualPaperReader(title:String,returnMarker:String){
+        wait("expanded-detail");wait("detail-title-resting")
+        XCTAssertEqual(el("detail-title-resting").label,title,"Must open the exact selected real note")
+        action("paper-page-back");wait(returnMarker);absent("expanded-detail")
+    }
     func testNativePaperFoldersJourney(){
         createForm();input("create-folder-name","Garden");action("paper-folder-cover-6");capture("02a")
         action("paper-folder-covers-all");wait("expanded-folder-covers");capture("02b")
@@ -180,7 +185,7 @@ final class PaperBatchAJourneyUITests:XCTestCase {
         let ordered=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in a.exists && b.exists && a.frame.minY<b.frame.minY}),object:nil)
         XCTAssertEqual(XCTWaiter.wait(for:[ordered],timeout:20),.completed)
         action("paper-folder-note-sort");app.buttons["Last edited"].tap()
-        action("paper-folder-note-"+uuid(2));wait("expanded-detail");tap("expanded-back");wait("paper-folder-list")
+        action("paper-folder-note-"+uuid(2));leaveActualPaperReader(title:"Product Roadmap",returnMarker:"paper-folder-list")
         action("paper-folder-back");wait("paper-folder-create")
         // Genuine nested folder creation, separate from reference state.
         action("paper-folder-create");input("create-folder-name","Nested research")
@@ -203,7 +208,7 @@ final class PaperBatchAJourneyUITests:XCTestCase {
         action("search-filter-notes");absent("search-tag-launch");XCTAssertEqual(el("paper-search-note-count").label,"4 notes")
         action("search-filter-tags");wait("search-tag-launch");absent("expanded-note-"+uuid(2))
         action("search-filter-all");wait("paper-search-note-count")
-        action("expanded-note-"+uuid(2));wait("expanded-detail");tap("expanded-back");wait("expanded-search")
+        action("expanded-note-"+uuid(2));leaveActualPaperReader(title:"Product Roadmap",returnMarker:"expanded-search");wait("paper-search-note-count")
         XCTAssertEqual(el("search-input").value as? String,"launch");XCTAssertEqual(el("paper-search-note-count").label,"4 notes")
         action("search-clear-query");wait("paper-search-discovery")
         action("paper-search-type-images");wait("paper-search-note-count");XCTAssertEqual(el("paper-search-note-count").label,"14 notes")
@@ -214,12 +219,43 @@ final class PaperBatchAJourneyUITests:XCTestCase {
         XCTAssertFalse(el("paper-recent-search-launch").exists);XCTAssertFalse(el("paper-recent-search-product roadmap").exists)
         proof("search-functional","Actual type counts/search four launch notes and tag, scope changes, actual note detail/Back query, image filter, stored history clear surviving process restart.")
     }
+    /** The compact native LazyVGrid materializes cells only after real
+     * scroll input. Do not wait on an off-screen ID before scrolling or
+     * substitute another cell. Actual target remains >=44pt and hittable. */
+    private func compactMaterialize(_ item:XCUIElement,routeMarker:String){
+        wait(routeMarker)
+        XCTAssertFalse(app.keyboards.firstMatch.exists,"Expected actual compact scroll without keyboard")
+        guard let scroll=app.scrollViews.allElementsBoundByIndex.filter({$0.isHittable && $0.frame.width>=app.frame.width*0.8 && $0.frame.height>44}).max(by:{$0.frame.height<$1.frame.height}) else{
+            XCTFail("Actual compact primary scroll not reachable on "+routeMarker);return
+        }
+        for attempt in 0..<16{
+            let viewport=scroll.frame.intersection(app.frame)
+            if item.exists{
+                if full(item,inside:viewport) && item.frame.width>=43.99 && item.frame.height>=43.99{return}
+                if item.frame.midY<viewport.midY{scroll.swipeDown()}else{scroll.swipeUp()}
+            }else{
+                // Search forward first; a previously scrolled returning
+                // form may start lower, so also traverse back if necessary.
+                if attempt<8{scroll.swipeUp()}else{scroll.swipeDown()}
+            }
+            Thread.sleep(forTimeInterval:0.18)
+        }
+        XCTFail("Exact actual compact cell did not materialize as a full 44pt target on "+routeMarker)
+    }
     func testNativePaperCompactAccessibility(){
         createForm();input("create-folder-name","Compact Garden")
-        action("paper-folder-covers-all");action("paper-folder-cover-6");action("paper-folder-cover-apply");action("save-folder")
-        absent("expanded-create-folder")
+        action("paper-folder-covers-all")
+        let cover=el("paper-folder-cover-6")
+        compactMaterialize(cover,routeMarker:"expanded-folder-covers");action("paper-folder-cover-6")
+        XCTAssertTrue(cover.isSelected);action("paper-folder-cover-apply")
+        wait("expanded-create-folder");XCTAssertEqual(el("create-folder-name").value as? String,"Compact Garden")
+        compactMaterialize(cover,routeMarker:"expanded-create-folder");XCTAssertTrue(cover.isSelected)
+        action("save-folder");absent("expanded-create-folder");wait("paper-folder-create")
+        let saved=app.buttons.matching(NSPredicate(format:"label == %@","Folder Compact Garden, 0 notes")).firstMatch
+        compactMaterialize(saved,routeMarker:"paper-folder-create")
+        XCTAssertEqual(saved.value as? String,"Illustrated cover 7")
         tap("notes-tab");action("search-notes");input("search-input","launch")
-        action("search-filter-notes");action("expanded-note-"+uuid(2));wait("expanded-detail")
-        proof("compact-functional","Actual compact large-text 44pt controls, scroll-reveal, real folder creation and search opens exact original note; not canonical screenshots.")
+        action("search-filter-notes");action("expanded-note-"+uuid(2));wait("expanded-detail");wait("detail-title-resting");XCTAssertEqual(el("detail-title-resting").label,"Product Roadmap")
+        proof("compact-functional","Actual compact large-text 44pt controls, lazy scroll materialization of exact cover 7, preserved selected choice/name and actual persisted folder card, real search opens exact original note; not canonical screenshots.")
     }
 }

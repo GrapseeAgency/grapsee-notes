@@ -507,9 +507,11 @@ struct ExpandedNotesPage: View {
         }
     }
     private var paperPalette:GrapseePaperPalette{.init(dark:dark)}
-    private func paperHeader(_ title:String,back:@escaping()->Void,trailing:String?=nil,action:(()->Void)?=nil)->some View{
-        ZStack{
-            PaperCopy(value:title,size:17.2,bold:true,color:paperPalette.text).accessibilityAddTraits(.isHeader)
+    private func paperHeader(_ title:String,back:@escaping()->Void,trailing:String?=nil,action:(()->Void)?=nil,routeID:String?=nil)->some View{
+        let heading=PaperCopy(value:title,size:17.2,bold:true,color:paperPalette.text).accessibilityAddTraits(.isHeader)
+        return ZStack{
+            if let routeID{heading.accessibilityIdentifier(routeID)}
+            else{heading}
             HStack{
                 Button(action:back){
                     GrapseePaperIcon(name:"ChevronLeft",size:22,color:paperPalette.text).frame(width:44,height:44).contentShape(Rectangle())
@@ -537,10 +539,10 @@ struct ExpandedNotesPage: View {
             let compact=viewport.size.height<790 && !ampleText
             VStack(spacing:0){
                 if paperCoverBrowser{
-                    paperHeader("Folder covers",back:paperCloseCoverBrowser,trailing:"Apply",action:paperApplyCover).disabled(paperPhotoLoading)
+                    paperHeader("Folder covers",back:paperCloseCoverBrowser,trailing:"Apply",action:paperApplyCover,routeID:"expanded-folder-covers").disabled(paperPhotoLoading)
                     ScrollView{paperCoverBrowserContent(compact:compact).disabled(paperPhotoLoading)}.scrollDismissesKeyboard(.interactively)
                 }else{
-                    paperHeader("Create folder",back:{createField=nil;onBack()}).disabled(folderSaving)
+                    paperHeader("Create folder",back:{createField=nil;onBack()},routeID:"expanded-create-folder").disabled(folderSaving)
                     ScrollView{
                         VStack(alignment:.leading,spacing:0){
                             VStack(spacing:8){
@@ -587,12 +589,21 @@ struct ExpandedNotesPage: View {
                                 }.frame(minHeight:compact ? 51:63).contentShape(Rectangle())
                             }.accessibilityIdentifier("paper-folder-location")
                             Rectangle().fill(p.divider).frame(height:0.7)
-                            Toggle(isOn:$paperPinFolder){
+                            // The whole visible row changes the real draft pin value. A native
+                            // Toggle alone exposes only its intrinsic 31pt switch hit frame.
+                            Button{
+                                createField=nil;paperPinFolder.toggle()
+                            }label:{
                                 HStack(spacing:12){
                                     GrapseePaperIcon(name:"Pin",size:20,color:p.text)
                                     PaperCopy(value:"Pin to top",size:15,color:p.text)
-                                }
-                            }.tint(p.primaryFill).frame(minHeight:compact ? 51:63).accessibilityIdentifier("paper-folder-pinned")
+                                    Spacer()
+                                    Toggle("Pin to top",isOn:$paperPinFolder).labelsHidden().tint(p.primaryFill)
+                                        .allowsHitTesting(false).accessibilityHidden(true)
+                                }.frame(minHeight:compact ? 51:63).contentShape(Rectangle())
+                            }.accessibilityLabel("Pin to top").accessibilityValue(paperPinFolder ? "1":"0")
+                                .accessibilityAddTraits(paperPinFolder ? .isSelected:[])
+                                .accessibilityIdentifier("paper-folder-pinned")
                         }.padding(.horizontal,22).padding(.bottom,8).frame(maxWidth:520).frame(maxWidth:.infinity)
                     }.scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden)
                     if !folderFeedback.isEmpty{
@@ -609,7 +620,6 @@ struct ExpandedNotesPage: View {
                 }
             }.frame(maxWidth:520).frame(maxWidth:.infinity)
         }.background(p.background.ignoresSafeArea()).foregroundStyle(p.text).tint(p.action).buttonStyle(.plain)
-            .accessibilityIdentifier(paperCoverBrowser ? "expanded-folder-covers":"expanded-create-folder")
             .sheet(isPresented:$paperLocationOpen){paperFolderLocationSheet}
             .onChange(of:paperPhotoSelection){selection in
                 guard let selection,paperCoverBrowser else{return}
@@ -843,7 +853,7 @@ struct ExpandedNotesPage: View {
                 paperHeader("Search",back:{paperSpeech.stop();searchFocused=false;onBack()},trailing:"Done",action:{
                     paperSpeech.stop();searchFocused=false
                     if !q.isEmpty{rememberThenOpen(q,onBack)}else{onBack()}
-                })
+                },routeID:"expanded-search")
                 ScrollView{
                     VStack(alignment:.leading,spacing:0){
                         paperSearchBox(p).padding(.top,compact ? 10:16)
@@ -869,7 +879,6 @@ struct ExpandedNotesPage: View {
                     newNote:{paperSpeech.stop();onNew(nil)},checklist:{paperSpeech.stop();onCreateChecklist()},scan:{paperSpeech.stop();onCreateScan()},draw:{paperSpeech.stop();onCreateDrawing()})
             }
         }.background(p.background.ignoresSafeArea()).foregroundStyle(p.text).tint(p.action).buttonStyle(.plain)
-            .accessibilityIdentifier("expanded-search")
     }
     private func paperSearchBox(_ p:GrapseePaperPalette)->some View{
         HStack(spacing:12){
@@ -1149,7 +1158,7 @@ struct ExpandedNotesPage: View {
             footer()
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
             .background(paperPalette.background.ignoresSafeArea()).foregroundStyle(paperPalette.text)
-            .buttonStyle(.plain).accessibilityIdentifier(pageIdentifier)
+            .buttonStyle(.plain).accessibilityElement(children:.contain).accessibilityIdentifier(pageIdentifier)
     }
     private func paperOrganizingRail(_ selected:String)->some View{
         PaperNavigationRail(p:paperPalette,selected:selected,notes:{onRoot("notes")},folders:{onRoot("folders")},

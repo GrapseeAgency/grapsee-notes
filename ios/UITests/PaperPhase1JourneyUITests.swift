@@ -395,7 +395,27 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         XCTAssertEqual(el(app,"note-title").value as? String,"Paper Phase 1 persistence")
         XCTAssertEqual(el(app,"note-body").value as? String,"Synthetic note")
         tap(app,"editor-cancel")
-        if el(app,"expanded-back").isHittable{tap(app,"expanded-back")}
+        let returned=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in
+            let reader=self.el(app,"expanded-detail"),home=self.el(app,"home-draw")
+            let paperBack=self.el(app,"paper-page-back"),legacyBack=self.el(app,"expanded-back")
+            return reader.exists && ((paperBack.exists && paperBack.isHittable) || (legacyBack.exists && legacyBack.isHittable)) || (!reader.exists && home.exists && home.isHittable)
+        }),object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[returned],timeout:20),.completed,"Actual editor Cancel must restore its note or Notes Home")
+        if el(app,"expanded-detail").exists{
+            if el(app,"paper-page-back").exists{
+                let readerTitle=el(app,"detail-title-resting")
+                XCTAssertTrue(readerTitle.waitForExistence(timeout:15));XCTAssertEqual(readerTitle.label,"Paper Phase 1 persistence")
+                target(app,"paper-page-back");tap(app,"paper-page-back")
+            }else{
+                // Retain the exact existing Legacy reader control if that
+                // appearance is genuinely active; never inject an alias.
+                XCTAssertTrue(app.staticTexts["Paper Phase 1 persistence"].firstMatch.exists)
+                target(app,"expanded-back");tap(app,"expanded-back")
+            }
+        }
+        XCTAssertTrue(el(app,"home-draw").waitForExistence(timeout:20))
+        XCTAssertTrue(el(app,"notes-tab").isSelected)
+        XCTAssertFalse(el(app,"expanded-detail").exists)
         diagnosticScreen="11.06"
         tap(app,"home-draw")
         XCTAssertTrue(el(app,"drawing-canvas").waitForExistence(timeout:20))
