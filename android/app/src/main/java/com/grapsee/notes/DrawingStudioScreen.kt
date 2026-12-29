@@ -286,108 +286,100 @@ private fun Modifier.studioSliderGesture(trackInsetPx:Float,onFraction:(Double)-
         }
     }
 }
-/** Actual Drawing Studio session. Both portrait screens share one document,
- * one controller and the exact same tools, not a fixture or a flattened mockup. */
-@Composable internal fun DrawingStudioScreen(engine:DrawingEngine,dark:Boolean,onBack:()->Unit,
-    onSave:suspend (DrawingDocument)->Unit,modifier:Modifier=Modifier,saveStatus:String="Draft",baseline:DrawingDocument=engine.document) {
-    val p=studioPalette(dark)
-    val context=LocalContext.current
-    remember(context.applicationContext){DrawingRaster.initialize(context.applicationContext);true}
-    val scope=rememberCoroutineScope()
-    var revision by remember(engine){mutableIntStateOf(0)}
-    var savedDocument by remember(engine){mutableStateOf(baseline)}
-    var everSaved by rememberSaveable(engine.document.id){mutableStateOf(saveStatus=="Saved")}
-    // A durable Save may complete in the VM after Activity recreation. Keep
-    // the local presentation synchronized with that exact persisted snapshot,
-    // never overwrite the live engine or hide edits made after the snapshot.
-    LaunchedEffect(baseline,saveStatus){
-        savedDocument=baseline
-        if(saveStatus=="Saved")everSaved=true
-    }
-    var advancedRouteId by rememberSaveable(engine.document.id){mutableStateOf<String?>(null)}
-    val advancedPage=AdvancedDrawingPage.fromId(advancedRouteId)?.takeIf{it in readyAdvancedDrawingPages}
-    // Always install this once beside the live editor. Activity recreation
-    // preserves the VM-owned DrawingEngine and the saved route; a true exit
-    // restores the exact previous portrait orientation request.
-    val landscapeReady=AdvancedWorkspaceOrientationEffect(active=advancedPage!=null)
-    var library by rememberSaveable(engine.document.id){mutableStateOf(false)}
-    var filter by rememberSaveable(engine.document.id){mutableStateOf(StudioFilter.All)}
-    var query by rememberSaveable(engine.document.id){mutableStateOf("")}
-    val pendingMedia=remember(engine){pendingMediaFor(engine)}
-    var panel by remember{mutableStateOf<StudioPanel?>(if(pendingMedia.replacement!=null)StudioPanel.ReplaceDrawing else null)}
-    var category by remember{mutableStateOf<DrawingCategory?>(null)}
-    var focusFamily by rememberSaveable(engine.document.id){mutableStateOf("Essential")}
-    var focusMode by rememberSaveable(engine.document.id){mutableStateOf(false)}
-    var brushExpanded by rememberSaveable(engine.document.id){mutableStateOf(true)}
-    var zoom by rememberSaveable(engine.document.id){mutableFloatStateOf(1f)}
-    var saving by remember{mutableStateOf(false)}
-    var workingMedia by remember{mutableStateOf(pendingMedia.export!=null)}
-    var message by remember{mutableStateOf<String?>(null)}
-    var titleInput by remember{mutableStateOf("")}
-    var textInput by remember{mutableStateOf("")}
-    var textStyle by rememberSaveable{mutableStateOf("serif")}
-    var presetInput by remember{mutableStateOf("")}
-    var widthInput by remember{mutableStateOf("")}
-    var heightInput by remember{mutableStateOf("")}
-    var layerDelete by remember{mutableStateOf<String?>(null)}
-    var frameDelete by remember{mutableStateOf<String?>(null)}
-    var textEditId by remember{mutableStateOf<String?>(null)}
-    var diagramText by remember{mutableStateOf(false)}
-    var textSize by remember{mutableDoubleStateOf(24.0)}
-    var textColour by remember{mutableStateOf(engine.brush.color)}
-    var textX by remember{mutableDoubleStateOf(.28)}
-    var textY by remember{mutableDoubleStateOf(.4)}
-    var dpiInput by remember{mutableStateOf("")}
-    var workspaceInput by remember{mutableStateOf("")}
-    var selectionRefine by remember{mutableDoubleStateOf(4.0)}
-    var effectChoice by remember{mutableStateOf("none")}
-    var effectAmount by remember{mutableDoubleStateOf(1.0)}
-    var transformX by remember{mutableDoubleStateOf(0.0)}
-    var transformY by remember{mutableDoubleStateOf(0.0)}
-    var transformScale by remember{mutableDoubleStateOf(1.0)}
-    var transformRotation by remember{mutableDoubleStateOf(0.0)}
-    var transformShearX by remember{mutableDoubleStateOf(0.0)}
-    var transformShearY by remember{mutableDoubleStateOf(0.0)}
-    var transformFlipX by remember{mutableStateOf(false)}
-    var transformFlipY by remember{mutableStateOf(false)}
-    var bendAmount by remember{mutableDoubleStateOf(0.0)}
-    var bendAxis by remember{mutableStateOf("horizontal")}
-    var anchorObjectId by remember { mutableStateOf<String?>(null) }
-    var anchorIndex by remember { mutableIntStateOf(0) }
+// Separately remember the presentation states. This keeps the DEX method
+// which composes the actual canvas out of ART's oversized register range,
+// without moving drawing data or replacing any native tool.
+// MutableState fields themselves remain the single authority for UI state.
+private data class StudioRestoredUi(
+    val everSaved:MutableState<Boolean>,
+    val advancedRouteId:MutableState<String?>,
+    val library:MutableState<Boolean>,
+    val filter:MutableState<StudioFilter>,
+    val query:MutableState<String>,
+    val focusFamily:MutableState<String>,
+    val focusMode:MutableState<Boolean>,
+    val brushExpanded:MutableState<Boolean>,
+    val zoom:MutableFloatState,
+    val textStyle:MutableState<String>
+)
 
-    // Reading the revision in the composition makes all native mutations,
-    // including a pointer-renderer mutation, immediately visible.
-    @Suppress("UNUSED_VARIABLE") val observedRevision=revision
-    val document=engine.document
-    val brush=engine.brush
-    val dirty=document!=savedDocument
-    val currentStatus=when { saving->"Saving…";dirty||!everSaved->"Draft";else->"Saved" }
-    val activeFrame=document.frames.firstOrNull{it.id==document.activeFrameId}?:document.frames.first()
-    fun refresh(){revision++}
-    fun mutate(action:()->Any?):Boolean = try{engine.clearReportedError();val result=action();refresh();if(result==false){message=engine.lastError?:"That action is not available for this layer, selection, or document limit.";false}else true}catch(e:Exception){message=e.message?.take(180)?:"That drawing action could not be completed.";false}
-    fun dismissPanel(){if(panel==StudioPanel.ReplaceDrawing){pendingMedia.replacement=null};panel=null}
-    fun requestBack(){when{
-        panel!=null->dismissPanel()
-        advancedRouteId!=null->advancedRouteId=null
-        library->{library=false;query="";filter=StudioFilter.All}
-        focusMode->focusMode=false
-        saving||workingMedia->message="Please wait for the current operation."
-        dirty->panel=StudioPanel.Discard
-        else->onBack()
-    }}
-    fun save(leave:Boolean=false){
-        if(saving||workingMedia)return
-        val snapshot=engine.document
-        saving=true
-        scope.launch {
-            try{onSave(snapshot);savedDocument=snapshot;everSaved=true;message="Drawing saved";if(leave&&engine.document==snapshot)onBack()}
-            catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){message=e.message?.take(180)?:"Couldn't save the drawing. Your work is still here."}
-            finally{saving=false;refresh()}
-        }
-    }
-    BackHandler { requestBack() }
+private class StudioUiState(engine:DrawingEngine,baseline:DrawingDocument,pendingMedia:StudioPendingMedia,
+    restored:StudioRestoredUi){
+    var revision by mutableIntStateOf(0)
+    var savedDocument by mutableStateOf(baseline)
+    var everSaved by restored.everSaved
+    var advancedRouteId by restored.advancedRouteId
+    var library by restored.library
+    var filter by restored.filter
+    var query by restored.query
+    var panel by mutableStateOf<StudioPanel?>(if(pendingMedia.replacement!=null)StudioPanel.ReplaceDrawing else null)
+    var category by mutableStateOf<DrawingCategory?>(null)
+    var focusFamily by restored.focusFamily
+    var focusMode by restored.focusMode
+    var brushExpanded by restored.brushExpanded
+    var zoom by restored.zoom
+    var saving by mutableStateOf(false)
+    var workingMedia by mutableStateOf(pendingMedia.export!=null)
+    var message by mutableStateOf<String?>(null)
+    var titleInput by mutableStateOf("")
+    var textInput by mutableStateOf("")
+    var textStyle by restored.textStyle
+    var presetInput by mutableStateOf("")
+    var widthInput by mutableStateOf("")
+    var heightInput by mutableStateOf("")
+    var layerDelete by mutableStateOf<String?>(null)
+    var frameDelete by mutableStateOf<String?>(null)
+    var textEditId by mutableStateOf<String?>(null)
+    var diagramText by mutableStateOf(false)
+    var textSize by mutableDoubleStateOf(24.0)
+    var textColour by mutableStateOf(engine.brush.color)
+    var textX by mutableDoubleStateOf(.28)
+    var textY by mutableDoubleStateOf(.4)
+    var dpiInput by mutableStateOf("")
+    var workspaceInput by mutableStateOf("")
+    var selectionRefine by mutableDoubleStateOf(4.0)
+    var effectChoice by mutableStateOf("none")
+    var effectAmount by mutableDoubleStateOf(1.0)
+    var transformX by mutableDoubleStateOf(0.0)
+    var transformY by mutableDoubleStateOf(0.0)
+    var transformScale by mutableDoubleStateOf(1.0)
+    var transformRotation by mutableDoubleStateOf(0.0)
+    var transformShearX by mutableDoubleStateOf(0.0)
+    var transformShearY by mutableDoubleStateOf(0.0)
+    var transformFlipX by mutableStateOf(false)
+    var transformFlipY by mutableStateOf(false)
+    var bendAmount by mutableDoubleStateOf(0.0)
+    var bendAxis by mutableStateOf("horizontal")
+    var anchorObjectId by mutableStateOf<String?>(null)
+    var anchorIndex by mutableIntStateOf(0)
+}
 
+@Composable private fun rememberStudioUiState(engine:DrawingEngine,baseline:DrawingDocument,saveStatus:String,pendingMedia:StudioPendingMedia):StudioUiState{
+    // Same original per-document saveable keys, values and default savers.
+    val restored=StudioRestoredUi(
+        everSaved=rememberSaveable(engine.document.id){mutableStateOf(saveStatus=="Saved")},
+        advancedRouteId=rememberSaveable(engine.document.id){mutableStateOf<String?>(null)},
+        library=rememberSaveable(engine.document.id){mutableStateOf(false)},
+        filter=rememberSaveable(engine.document.id){mutableStateOf(StudioFilter.All)},
+        query=rememberSaveable(engine.document.id){mutableStateOf("")},
+        focusFamily=rememberSaveable(engine.document.id){mutableStateOf("Essential")},
+        focusMode=rememberSaveable(engine.document.id){mutableStateOf(false)},
+        brushExpanded=rememberSaveable(engine.document.id){mutableStateOf(true)},
+        zoom=rememberSaveable(engine.document.id){mutableFloatStateOf(1f)},
+        textStyle=rememberSaveable{mutableStateOf("serif")}
+    )
+    // The data class compares the state objects, not their changing values.
+    // Keep one transient holder through recompositions and ordinary Save.
+    return remember(engine,restored){StudioUiState(engine,baseline,pendingMedia,restored)}
+}
+
+private class StudioMediaActions(
+    val launchSpecial:(String)->Unit,val sharePng:()->Unit,val launchExport:(String)->Unit,
+    val launchImage:()->Unit,val launchDrawing:()->Unit
+)
+
+@Composable private fun rememberStudioMediaActions(ui:StudioUiState,pendingMedia:StudioPendingMedia,engine:DrawingEngine,
+    context:android.content.Context,scope:kotlinx.coroutines.CoroutineScope,mutate:(()->Any?)->Boolean):StudioMediaActions=with(ui){
     fun stageReplacement(imported:DrawingDocument,label:String){
         // The existing note identity is retained. Contents only replace the
         // live draft after a separate confirmation, never merely after picking.
@@ -549,6 +541,83 @@ private fun Modifier.studioSliderGesture(trackInsetPx:Float,onFraction:(Double)-
         if(workingMedia||saving)return
         runCatching{importDrawing.launch(arrayOf("application/json","application/octet-stream"))}.onFailure{message="No file picker is available."}
     }
+    StudioMediaActions(::launchSpecial,::sharePng,::launchExport,::launchImage,::launchDrawing)
+}
+
+@Composable private fun StudioFeedback(p:StudioPalette,message:String?,workingMedia:Boolean,onDismiss:()->Unit,modifier:Modifier=Modifier){
+    if(message!=null||workingMedia){
+            Row(modifier.padding(top=63.dp,start=17.dp,end=17.dp).studioSurface(p,RoundedCornerShape(18.dp))
+                .padding(horizontal=13.dp,vertical=8.dp).testTag("drawing-feedback"),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                if(workingMedia)CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp,color=p.gold)
+                StudioText(message?:if(workingMedia)"Preparing drawing file…" else "",p,13,maxLines=3)
+                if(!workingMedia)StudioIconButton(p,StudioGlyph.Close,"Dismiss message","drawing-dismiss-feedback",onDismiss,size=25.dp)
+            }
+        }
+}
+
+/** Actual Drawing Studio session. Both portrait screens share one document,
+ * one controller and the exact same tools, not a fixture or a flattened mockup. */
+@Composable internal fun DrawingStudioScreen(engine:DrawingEngine,dark:Boolean,onBack:()->Unit,
+    onSave:suspend (DrawingDocument)->Unit,modifier:Modifier=Modifier,saveStatus:String="Draft",baseline:DrawingDocument=engine.document) {
+    val p=studioPalette(dark)
+    val context=LocalContext.current
+    remember(context.applicationContext){DrawingRaster.initialize(context.applicationContext);true}
+    val scope=rememberCoroutineScope()
+    val pendingMedia=remember(engine){pendingMediaFor(engine)}
+    val ui=rememberStudioUiState(engine,baseline,saveStatus,pendingMedia)
+    with(ui){
+    // A durable Save may complete in the VM after Activity recreation. Keep
+    // the local presentation synchronized with that exact persisted snapshot,
+    // never overwrite the live engine or hide edits made after the snapshot.
+    LaunchedEffect(baseline,saveStatus){
+        savedDocument=baseline
+        if(saveStatus=="Saved")everSaved=true
+    }
+    val advancedPage=AdvancedDrawingPage.fromId(advancedRouteId)?.takeIf{it in readyAdvancedDrawingPages}
+    // Always install this once beside the live editor. Activity recreation
+    // preserves the VM-owned DrawingEngine and the saved route; a true exit
+    // restores the exact previous portrait orientation request.
+    val landscapeReady=AdvancedWorkspaceOrientationEffect(active=advancedPage!=null)
+
+    // Reading the revision in the composition makes all native mutations,
+    // including a pointer-renderer mutation, immediately visible.
+    @Suppress("UNUSED_VARIABLE") val observedRevision=revision
+    val document=engine.document
+    val brush=engine.brush
+    val dirty=document!=savedDocument
+    val currentStatus=when { saving->"Saving…";dirty||!everSaved->"Draft";else->"Saved" }
+    val activeFrame=document.frames.firstOrNull{it.id==document.activeFrameId}?:document.frames.first()
+    fun refresh(){revision++}
+    fun mutate(action:()->Any?):Boolean = try{engine.clearReportedError();val result=action();refresh();if(result==false){message=engine.lastError?:"That action is not available for this layer, selection, or document limit.";false}else true}catch(e:Exception){message=e.message?.take(180)?:"That drawing action could not be completed.";false}
+    fun dismissPanel(){if(panel==StudioPanel.ReplaceDrawing){pendingMedia.replacement=null};panel=null}
+    fun requestBack(){when{
+        panel!=null->dismissPanel()
+        advancedRouteId!=null->advancedRouteId=null
+        library->{library=false;query="";filter=StudioFilter.All}
+        focusMode->focusMode=false
+        saving||workingMedia->message="Please wait for the current operation."
+        dirty->panel=StudioPanel.Discard
+        else->onBack()
+    }}
+    fun save(leave:Boolean=false){
+        if(saving||workingMedia)return
+        val snapshot=engine.document
+        saving=true
+        scope.launch {
+            try{onSave(snapshot);savedDocument=snapshot;everSaved=true;message="Drawing saved";if(leave&&engine.document==snapshot)onBack()}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){message=e.message?.take(180)?:"Couldn't save the drawing. Your work is still here."}
+            finally{saving=false;refresh()}
+        }
+    }
+    BackHandler { requestBack() }
+
+    val media=rememberStudioMediaActions(ui,pendingMedia,engine,context,scope,::mutate)
+    fun launchSpecial(kind:String)=media.launchSpecial(kind)
+    fun sharePng()=media.sharePng()
+    fun launchExport(format:String)=media.launchExport(format)
+    fun launchImage()=media.launchImage()
+    fun launchDrawing()=media.launchDrawing()
     fun openCategoryFor(id:String){
         category=DrawingCatalog.find(id)?.let{tool->DrawingCatalog.categories.firstOrNull{it.id==tool.categoryId}}
         panel=if(category!=null)StudioPanel.Category else StudioPanel.Brushes
@@ -745,14 +814,7 @@ private fun Modifier.studioSliderGesture(trackInsetPx:Float,onFraction:(Double)-
                 onBrushExpanded={brushExpanded=it},onFamily={focusFamily=it;panel=StudioPanel.Brushes},
                 onPickColour={chooseTool("color.pick")})
         }
-        if(message!=null||workingMedia){
-            Row(Modifier.align(Alignment.TopCenter).padding(top=63.dp,start=17.dp,end=17.dp).studioSurface(p,RoundedCornerShape(18.dp))
-                .padding(horizontal=13.dp,vertical=8.dp).testTag("drawing-feedback"),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                if(workingMedia)CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp,color=p.gold)
-                StudioText(message?:if(workingMedia)"Preparing drawing file…" else "",p,13,maxLines=3)
-                if(!workingMedia)StudioIconButton(p,StudioGlyph.Close,"Dismiss message","drawing-dismiss-feedback",{message=null},size=25.dp)
-            }
-        }
+        StudioFeedback(p,message,workingMedia,onDismiss={message=null},modifier=Modifier.align(Alignment.TopCenter))
         // Custom thematic modal, not a stock MaterialAlertDialog. All actions below
         // use the same controller and are read back immediately.
         panel?.let{open->
@@ -1240,6 +1302,7 @@ private fun Modifier.studioSliderGesture(trackInsetPx:Float,onFraction:(Double)-
             }
         }
     }
+    } // End UI state receiver.
 }
 private data class StudioHeaderAction(val glyph:StudioGlyph,val label:String,val tag:String,val selected:Boolean,val action:()->Unit)
 private data class StudioAction(val label:String,val glyph:StudioGlyph,val tag:String,val action:()->Unit)

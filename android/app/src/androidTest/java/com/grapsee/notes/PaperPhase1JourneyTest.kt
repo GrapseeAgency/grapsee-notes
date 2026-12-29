@@ -43,13 +43,57 @@ class PaperPhase1JourneyTest {
         screen.waitUntil(20000){runCatching{target.isDisplayed()}.getOrDefault(false)}
         target.performTouchInput{click()}
     }
+    private data class NativeImeState(val visible:Boolean,val bottom:Int,val inputWindow:Boolean,val availableHeight:Int){
+        val shown get()=visible||bottom>0||inputWindow
+    }
+    private fun nativeImeState(scenario:ActivityScenario<NotesActivity>):NativeImeState{
+        var visible=false;var bottom=0;var available=0
+        scenario.onActivity{activity->
+            val ime=android.view.WindowInsets.Type.ime()
+            val root=activity.window.decorView.rootWindowInsets
+            visible=root?.isVisible(ime)==true
+            bottom=root?.getInsets(ime)?.bottom?:0
+            val metrics=activity.windowManager.currentWindowMetrics
+            val bars=metrics.windowInsets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars())
+            available=metrics.bounds.height()-bars.top-bars.bottom
+        }
+        val imeWindow=inst.uiAutomation.windows.any{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD}
+        return NativeImeState(visible,bottom,imeWindow,available)
+    }
+    private fun fullBlankEditorViewport(scenario:ActivityScenario<NotesActivity>):Boolean{
+        val ime=nativeImeState(scenario)
+        val height=node("note-editor").fetchSemanticsNode().boundsInRoot.height
+        // Actual current native display/insets, not a reference pixel guess.
+        // The blank editor must occupy its entire usable height, not the
+        // temporary keyboard-resized composition observed in run 52465674854.
+        return !ime.shown&&ime.availableHeight>0&&height>=ime.availableHeight-1f
+    }
     private fun closeIme(scenario:ActivityScenario<NotesActivity>){
-        var shown=false
-        scenario.onActivity{a->shown=a.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())==true}
-        if(!shown)return
-        val command=inst.uiAutomation.executeShellCommand("input keyevent 4")
-        ParcelFileDescriptor.AutoCloseInputStream(command).use{it.readBytes()}
-        screen.waitForIdle()
+        try{
+            node("editor-title").assertIsFocused()
+            // Title focus can be visible before the OS keyboard transition.
+            // Wait for the genuine IME instead of a one-shot inset check.
+            screen.waitUntil(12000){nativeImeState(scenario).shown}
+            val command=inst.uiAutomation.executeShellCommand("input keyevent 4")
+            ParcelFileDescriptor.AutoCloseInputStream(command).use{it.readBytes()}
+            var hiddenSince=0L
+            // Keyboard window and native inset must be absent continuously
+            // while the full writing viewport returns. Keep focus/caret;
+            // never hide by tapping a different control or freezing frames.
+            screen.waitUntil(15000){
+                val ready=runCatching{fullBlankEditorViewport(scenario)}.getOrDefault(false)
+                val now=SystemClock.uptimeMillis()
+                if(!ready){hiddenSince=0L;false}else{
+                    if(hiddenSince==0L)hiddenSince=now
+                    now-hiddenSince>=500L
+                }
+            }
+            screen.waitForIdle()
+            node("editor-title").assertIsFocused()
+        }catch(failure:Throwable){
+            diagnostic("09-ime-settle",scenario,failure.toString())
+            throw failure
+        }
     }
     private fun target(id:String,minDp:Float=48f){
         await(id)
@@ -192,7 +236,10 @@ class PaperPhase1JourneyTest {
                     screen.onNodeWithText("Opening notebook…",useUnmergedTree=true).assertDoesNotExist()
                 }
                 "09"->{
-                    node("editor-title").assertExists();node("editor-body").assertExists();node("editor-save").assertExists()
+                    node("editor-title").assertExists();node("editor-title").assertIsFocused()
+                    node("editor-body").assertExists();node("editor-save").assertExists()
+                    val ime=nativeImeState(scenario)
+                    assertTrue("Native IME must be absent with full blank editor viewport: $ime",fullBlankEditorViewport(scenario))
                 }
                 "11.06"->{
                     for(number in listOf(201,202,203,204))node("advanced-layer-"+uuid(number)).assertExists()
@@ -235,7 +282,8 @@ class PaperPhase1JourneyTest {
             val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
             detail="page=${m.visiblePageStateKey},readable=${m.readable},busy=${m.busy},notes=${m.notes.size},draft=${m.draft?.draftId},drawing=${m.drawingSession?.engine?.document?.id},error=${m.error},activity=${System.identityHashCode(activity)},model=${System.identityHashCode(m)},lifecycle=${activity.lifecycle.currentState},focus=${activity.hasWindowFocus()},orientation=${activity.resources.configuration.orientation},clockAutoAdvance=${screen.mainClock.autoAdvance}"
         }}
-        File(dir,"diagnostic-$id.txt").writeText("DIAGNOSTIC ONLY; NO CANONICAL CAPTURE\n"+reason+"\n"+detail+"\n"+
+        val ime=runCatching{nativeImeState(scenario).toString()}.getOrDefault("native IME state unavailable")
+        File(dir,"diagnostic-$id.txt").writeText("DIAGNOSTIC ONLY; NO CANONICAL CAPTURE\n"+reason+"\n"+detail+"\nIME=$ime\n"+
             runCatching{screen.onRoot(useUnmergedTree=true).printToString(maxDepth=50)}.getOrDefault("Compose hierarchy unavailable"))
         inst.uiAutomation.takeScreenshot()?.let{picture->
             try{File(dir,"diagnostic-$id.png").outputStream().use{picture.compress(Bitmap.CompressFormat.PNG,100,it)}}
