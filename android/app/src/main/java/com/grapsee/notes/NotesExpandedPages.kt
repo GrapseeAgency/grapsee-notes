@@ -1202,7 +1202,7 @@ fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Un
             ExpandedDestination.Create->{PaperCreatePage(m,onBack,onNavigate,onScan);return}
             ExpandedDestination.Attachments->{PaperAttachmentsPage(m,onBack,onOpenAttachment);return}
             is ExpandedDestination.AttachmentPreview->{PaperAttachmentPreview(m,destination.noteId,destination.attachmentId,onBack,onOpenAttachment,sort=destination.sort);return}
-            ExpandedDestination.Templates->{val catalog=m.noteCatalog;val p=GrapseePaperPalette(notesDarkTheme());if(catalog!=null)PaperTemplateLibrary(m,catalog,p,onBack,draft=null,onUse={template,_->m.beginPaperTemplate(template)},fullDialog=false)else PaperPortraitPage(p,"paper-templates-loading"){PaperPageHeader(p,"Templates",onBack);PaperText(m.noteCatalogError?:"Opening templates…",p,14f)};return}
+            ExpandedDestination.Templates->{val catalog=m.noteCatalog;val p=GrapseePaperPalette(notesDarkTheme());val originPage=m.visiblePageStateKey;if(catalog!=null)PaperTemplateLibrary(m,catalog,p,onBack,draft=null,onUse={template,_->m.beginPaperTemplate(template,originPage)},fullDialog=false)else PaperPortraitPage(p,"paper-templates-loading"){PaperPageHeader(p,"Templates",onBack);PaperText(m.noteCatalogError?:"Opening templates…",p,14f)};return}
             is ExpandedDestination.ShareNote->{PaperShareNotePage(m,destination.id,onBack);return}
             is ExpandedDestination.Collection->{if(destination.id.startsWith("tag:"))PaperTagDetail(m,destination.id.substringAfter(':'),onBack,onNavigate)else PaperCollectionDetail(m,destination.id,onBack,onNavigate);return}
             ExpandedDestination.Favorites->{PaperFavoritesPage(m,onBack,onNavigate);return}

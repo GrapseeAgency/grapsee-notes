@@ -1494,6 +1494,14 @@
         "requiresDurableNotebook": true
       },
       {
+        "case": "origin",
+        "screens": [],
+        "androidMethod": "testNativePaperContextualCreateOriginJourney",
+        "iphoneMethod": "testNativePaperContextualCreateOriginJourney",
+        "proof": "origin-functional",
+        "requiresDurableNotebook": true
+      },
+      {
         "case": "reminder",
         "screens": [
           "19",

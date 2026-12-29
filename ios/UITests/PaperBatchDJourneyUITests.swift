@@ -344,9 +344,21 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         action("paper-tab-create");action("paper-create-note");wait("editor-folder")
         XCTAssertTrue(el("editor-folder").label.contains("All notes"),"Root Create genuinely unfiled")
         enterNote("Disposable D new note","Actual saved note from Create")
-        home();action("folders-tab");action("search-notes");wait("expanded-search");input("search-input","Product Roadmap")
+        home();action("folders-tab")
+        action("paper-folder-library-options");action("paper-folder-sort-name")
+        XCTAssertEqual(el("paper-folder-library-options").value as? String,"Name A–Z")
+        action("paper-folder-library-options");action("paper-folder-sort-original")
+        XCTAssertEqual(el("paper-folder-library-options").value as? String,"Original order")
+        action("paper-folder-library-options");action("paper-folder-find-folders")
+        input("paper-folder-library-search-input","Work");wait("paper-folder-work")
+        absent("paper-folder-travel");absent("paper-folder-journal")
+        action("search-notes");wait("expanded-search");input("search-input","Product Roadmap")
         wait("paper-search-results");action("paper-tab-create");wait("paper-create-page");action("paper-create-close");wait("expanded-search");wait("paper-search-results")
         XCTAssertEqual(el("search-input").value as? String,"Product Roadmap");wait("expanded-note-"+uuid(2));action("paper-page-back")
+        wait("paper-folder-library-search-input");XCTAssertEqual(el("paper-folder-library-search-input").value as? String,"Work")
+        wait("paper-folder-work");absent("paper-folder-travel");absent("paper-folder-journal")
+        XCTAssertEqual(el("paper-folder-library-options").value as? String,"Original order")
+        action("paper-folder-library-search-close");absent("paper-folder-library-search-input");wait("paper-folder-travel");wait("paper-folder-journal")
         actualWorkFolder();action("paper-tab-create");wait("paper-create-page");action("paper-create-close");wait("paper-folder-list");XCTAssertEqual(el("folder-page-title").label,"Work")
         actualWorkCreate("paper-create-note");enterNote("Disposable D Work note","Actual saved Work note from Create")
         actualWorkFolder();actualWorkCreate("paper-create-checklist")
@@ -377,6 +389,98 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@","27 notes")).firstMatch.exists)
         XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS %@","Disposable D new note")).firstMatch.waitForExistence(timeout:20))
         proof("create-functional","Actual All Notes sort/grid/list, seven real Create controls, exact global Search/Work return and actual root unfiled note plus saved Work note/checklist after restart. Actual scanner route Close retained Work draft; no iPhone simulator camera capture claimed. Independent actual notebook snapshot verifies original records.")
+    }
+    private func originRoot(){
+        action("notes-tab");wait("new-note")
+    }
+    private func originStart(_ work:Bool){
+        if work{actualWorkFolder()}else{originRoot()}
+        action("paper-tab-create");wait("paper-create-page")
+    }
+    private func originReturn(_ work:Bool){
+        if work{wait("paper-folder-list");XCTAssertEqual(el("folder-page-title").label,"Work")}
+        else{wait("new-note")}
+    }
+    private func drawingObjects()->Int?{
+        guard let value=el("drawing-canvas").value as? String,
+              let first=value.split(separator:";").first,first.hasPrefix("Objects ") else{return nil}
+        return Int(first.dropFirst("Objects ".count))
+    }
+    private func waitDrawingObjects(_ n:Int){
+        let e=XCTNSPredicateExpectation(predicate:NSPredicate{_,_ in self.drawingObjects()==n},object:app)
+        XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:30),.completed,"Actual editable drawing object count")
+    }
+    private func originDrawing(_ work:Bool,_ title:String){
+        originStart(work);action("paper-create-draw");wait("drawing-canvas");waitDrawingObjects(0)
+        XCTAssertFalse(el("drawing-undo").isEnabled);target("drawing-save");target("drawing-back")
+        let c=el("drawing-canvas");XCTAssertTrue(c.isHittable)
+        c.coordinate(withNormalizedOffset:CGVector(dx:0.25,dy:0.35)).press(forDuration:0.08,thenDragTo:c.coordinate(withNormalizedOffset:CGVector(dx:0.67,dy:0.55)),withVelocity:.slow,thenHoldForDuration:0.05)
+        waitDrawingObjects(1);action("drawing-title")
+        let field=app.textFields.matching(identifier:"drawing-title-field").firstMatch;XCTAssertTrue(field.waitForExistence(timeout:25))
+        let old=field.value as? String ?? "";field.tap()
+        field.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:old.count)+title)
+        XCTAssertEqual(field.value as? String,title);action("drawing-title-apply")
+        XCTAssertTrue(el("drawing-title").label.contains(title))
+        action("drawing-save")
+        let saved=XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Saved"),object:el("drawing-save"))
+        XCTAssertEqual(XCTWaiter.wait(for:[saved],timeout:40),.completed,"Actual durable drawing Save")
+        action("drawing-back");originReturn(work)
+    }
+    private func originTemplate(_ work:Bool,_ id:String,_ title:String,_ bodyAnchor:String){
+        originStart(work);action("paper-create-template");wait("paper-template-section-0")
+        action("editor-template-"+id);action("editor-template-apply");wait("note-title");wait("note-body");wait("editor-folder")
+        XCTAssertEqual(el("note-title").value as? String,title);XCTAssertTrue((el("note-body").value as? String)?.contains(bodyAnchor)==true)
+        XCTAssertTrue(el("editor-folder").label.contains(work ? "Work":"All notes"))
+        action("editor-save");absent("note-title");wait("paper-template-section-0")
+        action("paper-page-back");wait("paper-create-page");action("paper-create-close");originReturn(work)
+    }
+    private func originFolder(_ work:Bool,_ name:String){
+        originStart(work);action("paper-create-folder");wait("expanded-create-folder");wait("paper-folder-location")
+        XCTAssertTrue(el("paper-folder-location").label.contains(work ? "Work":"My folders"),"Actual contextual parent before any selection")
+        input("create-folder-name",name);action("save-folder");absent("expanded-create-folder")
+        wait("paper-create-page");action("paper-create-close");originReturn(work)
+    }
+    private func originRow(_ prefix:String,_ name:String)->XCUIElement{
+        let q=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@",prefix,name))
+        let item=q.firstMatch
+        for _ in 0..<12 where !item.exists || !item.isHittable{
+            if item.exists{reveal(item)}
+            else if let scroll=app.scrollViews.allElementsBoundByIndex.first(where:{$0.isHittable&&$0.frame.width>app.frame.width*0.65}){scroll.swipeUp()}
+            else{break}
+        }
+        XCTAssertTrue(item.waitForExistence(timeout:15),name);reveal(item);XCTAssertEqual(q.count,1)
+        XCTAssertTrue(item.isHittable);XCTAssertGreaterThanOrEqual(item.frame.width,43.99);XCTAssertGreaterThanOrEqual(item.frame.height,43.99)
+        return item
+    }
+    private func reopenOriginDrawing(_ work:Bool,_ title:String){
+        if work{actualWorkFolder();originRow("paper-folder-note-",title).tap()}
+        else{more("paper-more-all-notes");wait("paper-all-notes");action("paper-organize-list");originRow("expanded-note-",title).tap()}
+        wait("expanded-detail");XCTAssertEqual(el("detail-title-resting").label,title)
+        let q=app.descendants(matching:.any).matching(NSPredicate(format:"identifier BEGINSWITH %@", "detail-drawing-"))
+        let attachment=q.firstMatch;XCTAssertTrue(attachment.waitForExistence(timeout:25));XCTAssertEqual(q.count,1)
+        reveal(attachment);XCTAssertTrue(attachment.isHittable);attachment.tap()
+        wait("drawing-canvas");waitDrawingObjects(1);XCTAssertTrue(el("drawing-title").label.contains(title))
+        action("drawing-back");wait("expanded-detail");action("paper-page-back")
+    }
+    func testNativePaperContextualCreateOriginJourney(){
+        originDrawing(true,"Disposable D Work drawing")
+        originTemplate(true,"paper-weekly-planner","My week","My priorities")
+        originFolder(true,"Disposable D Work child")
+        originDrawing(false,"Disposable D root drawing")
+        originTemplate(false,"paper-meeting-notes","Team sync","Agenda")
+        originFolder(false,"Disposable D root folder")
+        app.terminate();app.launch()
+        reopenOriginDrawing(true,"Disposable D Work drawing");reopenOriginDrawing(false,"Disposable D root drawing")
+        actualWorkFolder();originRow("paper-folder-note-","My week").tap();wait("expanded-detail")
+        XCTAssertEqual(el("detail-title-resting").label,"My week");XCTAssertTrue(fullText("My priorities"));action("paper-page-back")
+        originRow("paper-subfolder-","Disposable D Work child").tap();wait("paper-folder-list")
+        XCTAssertEqual(el("folder-page-title").label,"Disposable D Work child")
+        originRoot();action("folders-tab");originRow("paper-folder-","Disposable D root folder").tap();wait("paper-folder-list")
+        XCTAssertEqual(el("folder-page-title").label,"Disposable D root folder")
+        more("paper-more-all-notes");wait("paper-all-notes");action("paper-organize-list")
+        originRow("expanded-note-","Team sync").tap();wait("expanded-detail");XCTAssertEqual(el("detail-title-resting").label,"Team sync")
+        XCTAssertTrue(fullText("Agenda"))
+        proof("origin-functional","Actual Work and root Create drawings: genuine native stroke and durable Save, exact editable drawing reopened after restart. Real local template applied with editable body, actual Work/unfiled scope; contextual child vs root folder verified. Independent persisted notebook/GDRAW validation checks exact ownership and source bytes.")
     }
     private func allowNotification(){
         let alert=springboard.alerts.firstMatch

@@ -73,4 +73,66 @@ final class DrawingNotesBridgeTests: XCTestCase {
         XCTAssertEqual(saved.attachments[0].name,"Illustration Study.gdraw")
         XCTAssertEqual(try decodeDrawingNoteAttachment(saved.attachments[0]),renamed)
     }
+
+    func testNewDrawingKeepsActualFolderAndExistingDrawingsIgnoreNewDestination()throws{
+        let directory=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:directory)}
+        let store=FileNotesStore(url:directory.appendingPathComponent("notes.json"))
+        var book=NotesBook(store:store);try book.reload()
+        let folder=try book.createFolder(name:"Drawing shelf",parentId:"work")
+        var engine=DrawingEngine(document:DrawingDocument(width:128,height:128))
+        XCTAssertTrue(engine.begin(DrawingPoint(x:0.2,y:0.2)))
+        engine.append(DrawingPoint(x:0.7,y:0.7));XCTAssertTrue(engine.end())
+        let document=engine.document
+        let draft=try makeDrawingNoteDraft(document:document,original:nil,newFolderID:folder.id)
+        XCTAssertEqual(draft.folderId,folder.id)
+        let saved=try book.saveDrawingEditorDraft(draft)
+        XCTAssertEqual(saved.folderId,folder.id)
+        XCTAssertEqual(saved.attachments.first?.sourceKind,.drawing)
+        XCTAssertEqual(try decodeDrawingNoteAttachment(XCTUnwrap(saved.attachments.first)),document)
+        var reopened=NotesBook(store:store);try reopened.reload()
+        let actual=try XCTUnwrap(reopened.notes.first{$0.id==saved.id})
+        XCTAssertEqual(actual.folderId,folder.id)
+        XCTAssertEqual(try decodeDrawingNoteAttachment(XCTUnwrap(actual.attachments.first)),document)
+
+        var renamed=document;renamed.title="Existing drawing edited"
+        let existing=try reopened.saveDrawingEditorDraft(makeDrawingNoteDraft(document:renamed,original:actual,newFolderID:"personal"))
+        XCTAssertEqual(existing.folderId,folder.id)
+        XCTAssertEqual(existing.attachments.first?.addedAt,actual.attachments.first?.addedAt)
+        XCTAssertEqual(existing.attachments.first?.sourceKind,actual.attachments.first?.sourceKind)
+
+        let global=DrawingDocument()
+        let unfiled=try reopened.saveDrawingEditorDraft(makeDrawingNoteDraft(document:global,original:nil))
+        XCTAssertNil(unfiled.folderId)
+        let stillUnfiled=try reopened.saveDrawingEditorDraft(makeDrawingNoteDraft(document:global,original:unfiled,newFolderID:folder.id))
+        XCTAssertNil(stillUnfiled.folderId,"Editing an existing unfiled drawing must not inherit a different caller folder")
+        XCTAssertEqual(reopened.notes.count,2)
+    }
+
+    func testMissingNewDrawingDestinationFailsClosedAndPreservesUnsavedSource()throws{
+        let directory=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:directory)}
+        let store=FileNotesStore(url:directory.appendingPathComponent("notes.json"))
+        var book=NotesBook(store:store);try book.reload()
+        let chosen=try book.createFolder(name:"Removed before drawing save")
+        var engine=DrawingEngine(document:DrawingDocument(width:128,height:128))
+        XCTAssertTrue(engine.begin(DrawingPoint(x:0.15,y:0.3)))
+        engine.append(DrawingPoint(x:0.8,y:0.6));XCTAssertTrue(engine.end())
+        let unsaved=engine.document
+        let draft=try makeDrawingNoteDraft(document:unsaved,original:nil,newFolderID:chosen.id)
+        // A separate real writer removes the empty folder before Save. The
+        // production editor write reloads this actual snapshot under its CAS.
+        var other=NotesBook(store:store);try other.reload();try other.deleteEmptyFolder(id:chosen.id)
+        let durable=try Data(contentsOf:store.url)
+        try book.reload()
+        XCTAssertThrowsError(try book.saveDrawingEditorDraft(draft)){error in
+            guard let bridgeError=error as? DrawingNotesBridgeError else{XCTFail("Unexpected save error: \(error)");return}
+            guard case .destinationFolderUnavailable=bridgeError else{XCTFail("Expected missing actual destination");return}
+        }
+        XCTAssertEqual(try Data(contentsOf:store.url),durable)
+        XCTAssertTrue(book.notes.isEmpty)
+        XCTAssertEqual(engine.document,unsaved)
+        XCTAssertEqual(try decodeDrawingNoteAttachment(XCTUnwrap(draft.attachments.first)),unsaved)
+        XCTAssertEqual(draft.folderId,chosen.id)
+    }
 }

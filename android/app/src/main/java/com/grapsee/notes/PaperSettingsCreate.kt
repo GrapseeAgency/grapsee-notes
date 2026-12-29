@@ -46,7 +46,7 @@ import kotlinx.coroutines.withContext
                 Column(verticalArrangement=Arrangement.spacedBy(17.dp)){
                     options.chunked(cols).forEachIndexed{rowIndex,row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(19.dp)){row.forEachIndexed{i,(label,asset,desc)->val index=rowIndex*cols+i
                         Column(Modifier.weight(1f).heightIn(min=148.dp).clip(RoundedCornerShape(16.dp)).background(p.background).border(.7.dp,p.divider,RoundedCornerShape(16.dp)).testTag("paper-create-${listOf("note","checklist","scan","draw")[index]}").clickable(enabled=m.readable&&!m.busy,role=Role.Button){
-                            onBack();when(index){0->m.open(null,folder);1->m.openChecklist(folder);2->{m.open(null,folder);if(m.draft!=null)onScan()};3->m.openDrawing(p.dark)}
+                            onBack();when(index){0->m.open(null,folder);1->m.openChecklist(folder);2->{m.open(null,folder);if(m.draft!=null)onScan()};3->m.openDrawing(p.dark,folder)}
                         }.padding(14.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                             val artWidth=listOf(73,51,48,74)[index].dp
                             PaperHomeArt(asset,p.dark,Modifier.size(artWidth,54.dp))

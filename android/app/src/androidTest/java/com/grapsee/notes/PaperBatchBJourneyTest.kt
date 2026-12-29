@@ -182,8 +182,15 @@ class PaperBatchBJourneyTest {
             }
             "07"->{
                 node("expanded-favorites").assertExists();node("tab-notes").assertIsSelected()
-                listOf(2,3).forEach{target("favorite-pinned-"+uuid(it))}
-                listOf(4,5,10,8).forEach{target("favorite-note-"+uuid(it));target("paper-unfavorite-"+uuid(it));node("paper-unfavorite-"+uuid(it)).assertIsSelected()}
+                val notes=Notebook(file).snapshot().notes
+                listOf(2,3).forEach{number->
+                    val n=notes.single{it.id==uuid(number)};target("favorite-pinned-"+n.id);target("paper-note-options-"+n.id);fullyText(n.displayTitle)
+                }
+                listOf(4,5,10,8).forEach{number->
+                    val n=notes.single{it.id==uuid(number)}
+                    target("favorite-note-"+n.id);textWithin("favorite-note-"+n.id,n.displayTitle)
+                    target("paper-unfavorite-"+n.id);node("paper-unfavorite-"+n.id).assertIsSelected()
+                }
             }
             "08"->{
                 node("expanded-detail").assertExists();fullyText("Product Roadmap");fullyText("January release");fullyText("Before we ship")
@@ -191,7 +198,13 @@ class PaperBatchBJourneyTest {
                 screen.onNode(hasText("Before we ship") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading),useUnmergedTree=true).assertIsDisplayed()
                 val note=Notebook(file).snapshot().notes.single{it.id==uuid(2)}
                 tasks(note).forEach{(i,t)->target("detail-check-$i");fullyText(t.text)}
-                target("detail-attachment-"+uuid(2002));fullyText("2 pages")
+                val file=note.attachments.single{it.id==uuid(2002)}
+                target("detail-tags")
+                val catalog=Notebook(this.file).snapshot().tags
+                note.tags.forEach{id->textWithin("detail-tags","#"+catalog.single{it.id==id}.name)}
+                target("detail-attachment-"+file.id);textWithin("detail-attachment-"+file.id,file.name)
+                textWithin("detail-attachment-"+file.id,"2 pages")
+                target("detail-attachment-remove-"+file.id)
                 listOf("detail-edit","detail-remind","detail-move","detail-archive","detail-delete").forEach{target(it)}
             }
             "08a"->{
@@ -347,7 +360,7 @@ class PaperBatchBJourneyTest {
             assertEquals(pinBefore.favorite,moved.favorite);assertEquals(24,Notebook(file).snapshot().notes.size)
         }
         ActivityScenario.launch(NotesActivity::class.java).use{s->ready(s);assertEquals("ideas",Notebook(file).snapshot().notes.single{it.id==uuid(2)}.folderId)}
-        proof("reader-functional","Actual independent pin/favourite, native rich tasks and actual two-page PDF, real move exact note to Ideas, body/runs/tags/attachments/flags unchanged and reload.")
+        proof("reader-functional","Actual independent pin/favourite, native rich tasks and actual same-note tags, genuine PDF filename/two-page metadata and separate Remove target, real move exact note to Ideas, body/runs/tags/attachments/flags unchanged and reload.")
     }
     @Test fun testNativePaperCompactAccessibility(){
         seed(true)

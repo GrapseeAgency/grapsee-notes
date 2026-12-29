@@ -27,6 +27,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.imageResource
@@ -108,6 +110,14 @@ private val paperHomeAssets=mapOf(
  * On narrower phones or enlarged text, the actual adaptive layout wins. */
 @Composable private fun paperReferenceOptics():Boolean =
     LocalConfiguration.current.screenWidthDp>=380 && LocalDensity.current.fontScale<=1.2f
+
+/** The approved two-column shelves and reader have more paper whitespace at
+ * their normal portrait viewport. Compact, landscape, IME and enlarged-text
+ * layouts keep their existing adaptive flow; real content is always scrollable. */
+@Composable internal fun paperMeasuredShelfOptics():Boolean {
+    val configuration=LocalConfiguration.current;val density=LocalDensity.current
+    return configuration.screenWidthDp>=380&&configuration.screenHeightDp>=800&&density.fontScale<=1.05f&&WindowInsets.ime.getBottom(density)==0
+}
 
 @Composable internal fun PaperHomeHeader(p:GrapseePaperPalette,dark:Boolean,search:()->Unit,notice:()->Unit,title:String="Grapsee Notes",unread:Int=0){
     Row(Modifier.fillMaxWidth().padding(start=22.dp,end=4.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
@@ -348,12 +358,16 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
 @Composable internal fun PaperBookCard(m:NotesModel,n:Note,p:GrapseePaperPalette,dark:Boolean,now:LocalDate,modifier:Modifier,
     onOpen:(Note?)->Unit,onDelete:(Note)->Unit,artInset:Dp=16.dp,tagPrefix:String="home-note-",folderGrid:Boolean=false,menuOverride:(@Composable ()->Unit)?=null,metadataOverride:String?=null){
     val optics=paperReferenceOptics()
+    val shelf=folderGrid&&paperMeasuredShelfOptics()
     val artY=if(optics)1.3.dp else 0.dp
     // These are isolated supplied stationery details, transparent over the
     // actual book body. Explicit user covers and other covers keep their own
     // appearance and the existing generic bookmark.
     val showCover=LocalPaperShowCovers.current&&n.hideCover!=true
-    val decorationResource=if(showCover&&n.customCover==null&&n.artIndex==null&&n.paperCoverIndex==null)when(Math.floorMod(n.id.hashCode(),4)){
+    // The folder/pinned shelf reference uses the original book body (whose
+    // elastic is already drawn flush) and its separate native ribbon shape.
+    // The Home-only overlay remains untouched, as do real custom cover choices.
+    val decorationResource=if(!shelf&&showCover&&n.customCover==null&&n.artIndex==null&&n.paperCoverIndex==null)when(Math.floorMod(n.id.hashCode(),4)){
         2->if(dark)R.drawable.paper_book0_decor_d else R.drawable.paper_book0_decor_l
         3->if(dark)R.drawable.paper_book1_decor_d else R.drawable.paper_book1_decor_l
         else->null
@@ -375,7 +389,10 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
                     lineTo(size.width/2f,size.height*.73f);lineTo(0f,size.height);close()
                 // Decorative ribbon pigments are opaque; unlike action
                     // colours they do not become muddy on dark notebook paper.
-                }).background(if(folderGrid){if(n.paperCoverIndex==1||n.paperCoverIndex!=2&&noteArtworkIndex(n)%2==0)Color(0xffbe87e3)else Color(0xfff5b629)}else if(noteArtworkIndex(n)%2==0)Color(if(dark)0xffc38fdf else 0xffc793df)
+                }).background(if(folderGrid){
+                    val lavender=if(shelf&&n.customCover==null&&n.artIndex==null&&n.paperCoverIndex==null&&Math.floorMod(n.id.hashCode(),4) in 2..3)Math.floorMod(n.id.hashCode(),4)==2 else n.paperCoverIndex==1||n.paperCoverIndex!=2&&noteArtworkIndex(n)%2==0
+                    if(lavender)Color(0xffbe87e3)else Color(0xfff5b629)
+                }else if(noteArtworkIndex(n)%2==0)Color(if(dark)0xffc38fdf else 0xffc793df)
                     else Color(if(dark)0xffedad28 else 0xfff6bd2e)))
             }
             if(decoration!=null)Canvas(Modifier.matchParentSize()){
@@ -388,8 +405,9 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
             }
         }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
-            Column(Modifier.weight(1f).clickable{onOpen(n)}.padding(top=if(optics)3.dp else 4.dp)) {
-                PaperText(n.displayTitle,p,13.4f,true,maxLines=if(LocalDensity.current.fontScale>1.2f)Int.MAX_VALUE else 2)
+            Column(Modifier.weight(1f).then(if(shelf)Modifier.heightIn(min=48.dp)else Modifier).clickable{onOpen(n)}.padding(top=if(shelf)5.dp else if(optics)3.dp else 4.dp)) {
+                PaperText(n.displayTitle,p,if(shelf)14.4f else 13.4f,true,maxLines=if(LocalDensity.current.fontScale>1.2f)Int.MAX_VALUE else 2)
+                if(shelf)Spacer(Modifier.height(2.dp))
                 PaperText(metadataOverride?:paperDate(n.updated,now),p,11.7f,color=p.secondary,maxLines=2)
             }
             if(menuOverride!=null)menuOverride()else PaperNoteMenu(m,n,p,onDelete,pinned=true)
@@ -610,7 +628,10 @@ internal val paperFolderChoiceColors=listOf(
     val canEdit=m.readable&&!m.busy
     val safeTop=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val topGap=(39.dp-safeTop).coerceIn(0.dp,13.dp)
-    BackHandler { if(search){search=false;query=""}else m.backFromFolders() }
+    val focus=LocalFocusManager.current;val keyboard=LocalSoftwareKeyboardController.current
+    fun blurFolderFilter(){focus.clearFocus(force=true);keyboard?.hide()}
+    fun clearFolderFilter(){blurFolderFilter();search=false;query=""}
+    BackHandler { if(search)clearFolderFilter()else m.backFromFolders() }
     val folderIds=remember(m.folders){m.folders.map{it.id}.toSet()}
     val counts=remember(m.notes){m.notes.filterNot{it.archived}.groupingBy{it.folderId}.eachCount()}
     val count=folderIds.sumOf{counts[it]?:0}
@@ -618,7 +639,7 @@ internal val paperFolderChoiceColors=listOf(
         Column(Modifier.widthIn(max=570.dp).fillMaxSize().statusBarsPadding().navigationBarsPadding()){
             Column(Modifier.weight(1f).verticalScroll(scroll).testTag("paper-folders-scroll")){
                 Spacer(Modifier.height(topGap))
-                PaperHomeHeader(p,dark,{search=!search;if(!search)query=""},{m.showExpanded(ExpandedDestination.Notifications)},title="Grapsee Folders",unread=m.paperReminders.unreadCount)
+                PaperHomeHeader(p,dark,{blurFolderFilter();m.showExpanded(ExpandedDestination.Search)},{m.showExpanded(ExpandedDestination.Notifications)},title="Grapsee Folders",unread=m.paperReminders.unreadCount)
                 if(search)PaperPopupTheme(p){
                     OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().padding(horizontal=22.dp).testTag("paper-folders-query"),
                         label={Text("Search folders")},singleLine=true)
@@ -630,10 +651,16 @@ internal val paperFolderChoiceColors=listOf(
                 Row(Modifier.fillMaxWidth().padding(start=22.dp,end=4.dp).heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically){
                     PaperText("All folders",p,18f,true,Modifier.weight(1f).testTag("folders-heading"))
                     Box{
-                        PaperIconButton("ArrowDownWideNarrow","Sort folders",p,tint=p.secondary,glyphOffsetX=(-2).dp){sortOpen=true}
+                        PaperIconButton("ArrowDownWideNarrow","Sort or find folders",p,Modifier.testTag("paper-folders-sort"),tint=p.secondary,glyphOffsetX=(-2).dp){sortOpen=true}
                         PaperDropdownMenu(p,sortOpen,{sortOpen=false}){
                             DropdownMenuItem(text={Text("Original order")},onClick={alpha=false;sortOpen=false})
                             DropdownMenuItem(text={Text("Name")},onClick={alpha=true;sortOpen=false})
+                            // Global header Search opens the actual 04 screen.
+                            // Keep the previous local filter as an explicit real menu action.
+                            DropdownMenuItem(text={Text("Find folders")},leadingIcon={GrapseePaperIcon("Search",null,Modifier.size(20.dp),tint=p.secondary)},
+                                modifier=Modifier.testTag("paper-choose-folder-filter"),onClick={sortOpen=false;search=true})
+                            if(search)DropdownMenuItem(text={Text("Clear folder filter")},leadingIcon={GrapseePaperIcon("CircleX",null,Modifier.size(20.dp),tint=p.secondary)},
+                                modifier=Modifier.testTag("paper-clear-folder-filter"),onClick={sortOpen=false;clearFolderFilter()})
                         }
                     }
                     PaperIconButton("FolderPlus","Create folder",p,Modifier.testTag("paper-create-folder"),tint=p.action,enabled=canEdit,glyphOffsetX=(-8).dp){m.showExpanded(ExpandedDestination.CreateFolder)}

@@ -5,12 +5,13 @@ import Foundation
 /// is used as the source of truth. The stable drawing UUID locates its own
 /// attachment; an unrelated note's writing and attachments are preserved.
 enum DrawingNotesBridgeError: LocalizedError {
-    case invalidDrawing, mismatchedAttachment, drawingTooLarge
+    case invalidDrawing, mismatchedAttachment, drawingTooLarge, destinationFolderUnavailable
     var errorDescription: String? {
         switch self {
         case .invalidDrawing: return "This drawing could not be read. Its existing contents were kept."
         case .mismatchedAttachment: return "This drawing no longer matches its saved note. Reopen it before saving."
         case .drawingTooLarge: return "This editable drawing is too large to save. Keep your drawing open and reduce imported image or layer size."
+        case .destinationFolderUnavailable: return "The folder where this drawing was started no longer exists. Your artwork is still open and unchanged. Export a copy to keep it."
         }
     }
 }
@@ -44,7 +45,7 @@ func decodeDrawingNoteAttachment(_ attachment: NoteAttachment) throws -> Drawing
     return document
 }
 
-func makeDrawingNoteDraft(document: DrawingDocument, original: Note?) throws -> EditorDraft {
+func makeDrawingNoteDraft(document: DrawingDocument, original: Note?, newFolderID:String?=nil) throws -> EditorDraft {
     guard document.isValid, let id = UUID(uuidString: document.id) else {
         throw DrawingNotesBridgeError.invalidDrawing
     }
@@ -64,7 +65,10 @@ func makeDrawingNoteDraft(document: DrawingDocument, original: Note?) throws -> 
         priorDrawingTitle=prior.title.trimmingCharacters(in:.whitespacesAndNewlines)
         if priorDrawingTitle?.isEmpty==true {priorDrawingTitle="Untitled Drawing"}
     }
-    var draft = EditorDraft(note: original, folderId: original?.folderId, kind: original?.kind ?? .note, id: id)
+    // A context folder belongs exclusively to a new drawing. In particular
+    // do not refile an existing unfiled drawing using a caller's folder.
+    let folderID=original==nil ? newFolderID:original?.folderId
+    var draft = EditorDraft(note: original, folderId: folderID, kind: original?.kind ?? .note, id: id)
     let title = document.title.trimmingCharacters(in: .whitespacesAndNewlines)
     let drawingTitle=title.isEmpty ? "Untitled Drawing" : title
     // Preserve a separately edited surrounding Note title; an untouched
@@ -90,4 +94,17 @@ func makeDrawingNoteDraft(document: DrawingDocument, original: Note?) throws -> 
                                                addedAt:Date(),sourceKind:.drawing))
     }
     return draft
+}
+
+/// Production callers must run this inside their serialized reload/CAS write.
+/// A removed destination never silently becomes an unfiled new drawing.
+extension NotesBook{
+    @discardableResult
+    mutating func saveDrawingEditorDraft(_ draft:EditorDraft,now:Date=Date())throws->Note{
+        guard isReadable else{throw NotesError.unreadable}
+        if draft.original==nil,let folderID=draft.folderId,!folders.contains(where:{$0.id==folderID}){
+            throw DrawingNotesBridgeError.destinationFolderUnavailable
+        }
+        return try saveEditorDraft(draft,now:now)
+    }
 }

@@ -19,7 +19,7 @@ jobs:
   android:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-d-native]') && !contains(github.event.head_commit.message, '[paper-batch-d-iphone-only]'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 155
+    timeout-minutes: 175
     env:
       ANDROID_SERIAL: emulator-5556
     steps:
@@ -134,14 +134,14 @@ jobs:
           adb install -r android/app/build/outputs/apk/debug/app-debug.apk
           adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           run_native(){
-            local label="$1" theme="$2" method="$3"
+            local label="$1" theme="$2" method="$3" seconds="${4:-540}"
             local dir="$EVIDENCE/raw/$label" status=0
             mkdir -p "$dir"
             adb shell pm clear com.grapsee.notes
             adb shell settings put system user_rotation 0
             if [ "$theme" = Dark ]; then adb shell cmd uimode night yes; else adb shell cmd uimode night no; fi
             adb shell cmd uimode night > "$dir/night.txt"
-            timeout 540 adb shell am instrument -w -e class "com.grapsee.notes.PaperBatchDJourneyTest#$method" -e paperTheme "$theme" -e paperDisposableAvd true com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$dir/test.log" || status=$?
+            timeout "$seconds" adb shell am instrument -w -e class "com.grapsee.notes.PaperBatchDJourneyTest#$method" -e paperTheme "$theme" -e paperDisposableAvd true com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$dir/test.log" || status=$?
             grep -q '^OK (1 test)' "$dir/test.log" || status=1
             if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Tests run:.*Failures: [1-9]' "$dir/test.log"; then status=1; fi
             printf '%s\n' "$status" > "$dir/status.txt"
@@ -153,6 +153,7 @@ jobs:
             run_native "$theme-history" "$theme" testNativePaperHistoryJourney
             run_native "$theme-settings" "$theme" testNativePaperSettingsJourney
             run_native "$theme-create" "$theme" testNativePaperAllCreateJourney
+            run_native "$theme-origin" "$theme" testNativePaperContextualCreateOriginJourney 900
             run_native "$theme-reminder" "$theme" testNativePaperReminderCalendarJourney
           done
           adb shell wm size 720x1280
@@ -191,7 +192,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [management, settings, reminder]
+        group: [management, settings, reminder, origin]
     # Each group builds exact source and runs only its named, independently
     # bounded native journeys. A group success is never scope completion.
     timeout-minutes: 285
@@ -287,6 +288,11 @@ jobs:
         timeout-minutes: 45
         shell: bash
         run: bash tools/paper-batch-d-iphone-case.sh Light-create testNativePaperAllCreateJourney light
+      - name: Verify actual Batch D Light-origin iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && matrix.group == 'origin' }}
+        timeout-minutes: 45
+        shell: bash
+        run: bash tools/paper-batch-d-iphone-case.sh Light-origin testNativePaperContextualCreateOriginJourney light
       - name: Capture actual Batch D Light-reminder iPhone journey
         if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && matrix.group == 'reminder' }}
         timeout-minutes: 45
@@ -312,6 +318,11 @@ jobs:
         timeout-minutes: 45
         shell: bash
         run: bash tools/paper-batch-d-iphone-case.sh Dark-create testNativePaperAllCreateJourney dark
+      - name: Verify actual Batch D Dark-origin iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && matrix.group == 'origin' }}
+        timeout-minutes: 45
+        shell: bash
+        run: bash tools/paper-batch-d-iphone-case.sh Dark-origin testNativePaperContextualCreateOriginJourney dark
       - name: Capture actual Batch D Dark-reminder iPhone journey
         if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && matrix.group == 'reminder' }}
         timeout-minutes: 45
@@ -328,7 +339,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for label in Light-management Dark-management Light-history Dark-history Light-settings Dark-settings Light-create Dark-create Light-reminder Dark-reminder compact; do
+          for label in Light-management Dark-management Light-history Dark-history Light-settings Dark-settings Light-create Dark-create Light-origin Dark-origin Light-reminder Dark-reminder compact; do
             DIR="$EVIDENCE/raw/$label"
             RESULT="$RUNNER_TEMP/paper-d-$label.xcresult"
             if [ -d "$RESULT" ] && [ ! -f "$DIR/manifest.json" ]; then
@@ -344,6 +355,7 @@ jobs:
           case "$PAPER_GROUP" in
             management) cases="management,history"; compact=(--no-compact);;
             settings) cases="settings,create"; compact=(--no-compact);;
+            origin) cases="origin"; compact=(--no-compact);;
             reminder) cases="reminder"; compact=();;
             *) exit 2;;
           esac
@@ -379,7 +391,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Download exact three independent iPhone receipts and raw frames
+      - name: Download exact four independent iPhone receipts and raw frames
         uses: actions/download-artifact@v4
         with:
           pattern: grapsee-paper-batch-d-iphone-partition-*-${{ github.run_attempt }}

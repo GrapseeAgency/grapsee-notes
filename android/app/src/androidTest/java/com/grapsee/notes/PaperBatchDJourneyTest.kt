@@ -20,6 +20,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -76,6 +77,44 @@ class PaperBatchDJourneyTest {
         val item=screen.onNodeWithText(value)
         screen.waitUntil(20000){runCatching{item.isDisplayed()}.getOrDefault(false)}
         item.performTouchInput{click()}
+    }
+    private fun dialogNode(label:String,unmerged:Boolean=false)=screen.onNode(hasText(label) and hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsProperties.IsDialog)),useUnmergedTree=unmerged)
+    private fun dialogAction(title:String,label:String){
+        val titleNode=dialogNode(title,true)
+        screen.waitUntil(20000){runCatching{titleNode.isDisplayed()}.getOrDefault(false)}
+        val item=dialogNode(label)
+        screen.waitUntil(20000){runCatching{item.assertIsEnabled();item.isDisplayed()}.getOrDefault(false)}
+        item.performTouchInput{click()}
+    }
+    private fun liveDStage(s:ActivityScenario<NotesActivity>,label:String){
+        val name="diagnostic-d-native-$label-"+SystemClock.elapsedRealtime()
+        val ui=inst.uiAutomation;val o=StringBuilder("NONCANONICAL actual live disposable Activity/window diagnostic\n")
+        runCatching{s.onActivity{a->val m=ViewModelProvider(a)[NotesModel::class.java]
+            o.append("route=").append(m.expandedDestination).append(" foldersOpen=").append(m.foldersOpen)
+                .append(" activeFolder=").append(m.activeFolder).append(" draft=").append(m.draft?.draftId)
+                .append(" busy=").append(m.busy).append(" readable=").append(m.readable).append(" error=").append(m.error)
+                .append(" focus=").append(a.hasWindowFocus()).append(" lifecycle=").append(a.lifecycle.currentState).append('\n')
+        }}
+        fun visit(n:AccessibilityNodeInfo,depth:Int){
+            if(depth>40)return
+            val r=android.graphics.Rect();n.getBoundsInScreen(r);o.append("  ".repeat(depth)).append(n.className)
+                .append(" id=").append(n.viewIdResourceName).append(" text=").append(n.text).append(" desc=").append(n.contentDescription)
+                .append(" frame=").append(r.toShortString()).append(" visible=").append(n.isVisibleToUser)
+                .append(" enabled=").append(n.isEnabled).append(" clickable=").append(n.isClickable).append('\n')
+            for(i in 0 until n.childCount)n.getChild(i)?.let{visit(it,depth+1)}
+        }
+        val root=ui.rootInActiveWindow;o.append("Active window package=").append(root?.packageName).append('\n');root?.let{visit(it,0)}
+        ui.windows.forEach{w->val r=android.graphics.Rect();w.getBoundsInScreen(r);o.append("Window type=").append(w.type)
+            .append(" focused=").append(w.isFocused).append(" frame=").append(r.toShortString()).append(" package=").append(w.root?.packageName).append('\n')}
+        o.append("Compose actual native semantics:\n").append(runCatching{screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60)}.getOrElse{it.toString()})
+        File(dir,"$name.txt").writeText(o.toString());ui.takeScreenshot()?.let{b->try{File(dir,"$name.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)}}finally{b.recycle()}}
+    }
+    private fun diagnosticTransition(s:ActivityScenario<NotesActivity>,label:String,block:()->Unit){
+        runCatching{liveDStage(s,label+"-before")}
+        try{block();runCatching{liveDStage(s,label+"-after")}}catch(t:Throwable){runCatching{liveDStage(s,label+"-failed-live")};throw t}
+    }
+    private fun actualEnabled(id:String){
+        screen.waitUntil(25000){runCatching{node(id).assertIsEnabled();fullyVisible(id)}.getOrDefault(false)}
     }
     private fun fullyVisible(id:String):Boolean=runCatching{
         val n=node(id).fetchSemanticsNode();val b=n.boundsInRoot
@@ -135,7 +174,7 @@ class PaperBatchDJourneyTest {
     }
     private fun proof(name:String,detail:String){
         File(dir,"diagnostic-$name-proof.txt").writeText("NONCANONICAL real native functional evidence\n"+detail)
-        if(name in setOf("management-functional","history-functional","settings-functional","create-functional","reminder-calendar-functional","compact-functional")){
+        if(name in setOf("management-functional","history-functional","settings-functional","create-functional","origin-functional","reminder-calendar-functional","compact-functional")){
             File(dir,"diagnostic-d-notebook.json").writeBytes(Files.readAllBytes(file))
             val actual=snapshot()
             val all=(actual.notes+actual.deletedNotes.map{it.note}+actual.revisions.map{it.note}).flatMap{it.attachments}.distinctBy{it.id to it.uri}
@@ -354,8 +393,13 @@ class PaperBatchDJourneyTest {
             action("paper-bin-restore-selected");tapText("Restore selected")
             screen.waitUntil(25000){snapshot().notes.any{it.id==uuid(62)}&&snapshot().deletedNotes.none{it.id==uuid(62)}}
             assertEquals(beforeRestore.deletedNotes.single{it.id==uuid(62)}.note,stored(62));assertEquals(beforeRestore.deletedNotes.filter{it.id!=uuid(62)},snapshot().deletedNotes)
-            await("paper-bin-restore-all");action("paper-bin-restore-all");tapText("Restore all")
-            screen.waitUntil(25000){snapshot().deletedNotes.isEmpty()}
+            diagnosticTransition(s,"bin-restore-all"){
+                awaitModel(s){!it.busy&&it.deletedNotes.map{r->r.id}==listOf(uuid(63))}
+                await("paper-bin-restore-all");actualEnabled("paper-bin-restore-all")
+                action("paper-bin-restore-all")
+                dialogAction("Restore all 1 notes?","Restore all")
+                screen.waitUntil(25000){snapshot().deletedNotes.isEmpty()}
+            }
             for(i in listOf(62,63))assertEquals(original.deletedNotes.single{it.id==uuid(i)}.note,stored(i))
         }
         ActivityScenario.launch(NotesActivity::class.java).use{s->
@@ -375,7 +419,14 @@ class PaperBatchDJourneyTest {
             ready(s);openActualNote(s,2);action("detail-options");action("detail-history")
             await("paper-version-history");action("paper-history-revision-"+uuid(500),"paper-version-history");capture("18",s)
             action("paper-history-compare","paper-version-history")
-            fullyText("Compare versions");text("Current").assertExists();text("Selected version").assertExists();tapText("Done")
+            diagnosticTransition(s,"history-compare"){
+                screen.waitUntil(20000){runCatching{dialogNode("Compare versions",true).isDisplayed()}.getOrDefault(false)}
+                // Same actual Current label exists underneath the real dialog.
+                // Require both unique headings in the modal, not the background.
+                dialogNode("Current",true).assertExists()
+                dialogNode("Selected version",true).assertExists()
+                dialogAction("Compare versions","Done")
+            }
             action("paper-history-restore");tapText("Cancel");assertEquals(original,stored(2))
             action("paper-history-restore");tapText("Restore")
             screen.waitUntil(25000){stored(2).body==prior.body&&stored(2).attachments==prior.attachments}
@@ -419,9 +470,12 @@ class PaperBatchDJourneyTest {
         }
         proof("settings-functional","Actual More/Settings/Appearance counts and profile, real theme switching, text size/default view/cover/illustration toggles and profile edit persist across Activity reopen; original theme remains available without changing notebook data.")
     }
+    private fun actualBaseFolder(m:NotesModel,id:String):Boolean=
+        m.foldersOpen&&m.activeFolder==id&&m.expandedDestination==null&&
+            m.folderBaseStateKey=="folder-base:folder:$id"&&m.visiblePageStateKey==m.folderBaseStateKey
     private fun openActualWork(s:ActivityScenario<NotesActivity>){
         action("tab-folders");await("folders-heading");action("paper-folder-work");await("paper-folder-detail")
-        awaitModel(s){it.expandedDestination==ExpandedDestination.Folder("work")};fullyText("Work")
+        awaitModel(s){actualBaseFolder(it,"work")};fullyText("Work")
     }
     private fun workCreate(s:ActivityScenario<NotesActivity>,id:String,checklist:Boolean=false){
         action("nav-create");await("paper-create");awaitModel(s){it.expandedDestination==ExpandedDestination.Create&&it.paperCreateParent=="work"}
@@ -475,10 +529,33 @@ class PaperBatchDJourneyTest {
             imeText(s,"editor-title","Disposable D new note");imeText(s,"editor-body","Actual saved note from Create")
             action("editor-save");awaitModel(s){it.draft==null&&!it.busy}
             screen.waitUntil(25000){snapshot().notes.any{it.title=="Disposable D new note"&&it.body=="Actual saved note from Create"&&it.folderId==null}}
-            action("tab-folders");await("folders-heading");action("paper-search");await("expanded-search");imeText(s,"search-input","Product Roadmap")
-            await("search-results-ready");action("nav-create");await("paper-create");action("paper-create-close");await("expanded-search");await("search-results-ready")
-            node("search-input").assertTextContains("Product Roadmap");await("search-note-"+uuid(2));back();await("folders-heading")
-            openActualWork(s);action("nav-create");await("paper-create");awaitModel(s){it.paperCreateParent=="work"};action("paper-create-close");await("paper-folder-detail");awaitModel(s){it.expandedDestination==ExpandedDestination.Folder("work")}
+            diagnosticTransition(s,"create-folder-root"){
+                awaitModel(s){it.draft==null&&!it.busy}
+                action("tab-folders");awaitModel(s){it.foldersOpen&&it.activeFolder==null&&it.expandedDestination==null&&it.folderBaseStateKey=="folder-base:library"}
+                await("folders-heading")
+            }
+            diagnosticTransition(s,"create-folder-local-filter"){
+                action("paper-folders-sort");action("paper-choose-folder-filter")
+                imeText(s,"paper-folders-query","Work")
+                await("paper-folder-work")
+                screen.waitUntil(25000){!exists("paper-folder-travel")&&!exists("paper-folder-journal")}
+                node("paper-folders-query").assertTextContains("Work")
+                awaitModel(s){it.foldersOpen&&it.activeFolder==null&&it.expandedDestination==null&&it.folderBaseStateKey=="folder-base:library"}
+                assertFalse(nativeIme(s))
+            }
+            diagnosticTransition(s,"create-global-search"){
+                action("paper-search");awaitModel(s){it.expandedDestination==ExpandedDestination.Search};await("expanded-search")
+                imeText(s,"search-input","Product Roadmap");await("search-results-ready");await("search-note-"+uuid(2))
+                action("nav-create");await("paper-create");action("paper-create-close");await("expanded-search");await("search-results-ready")
+                node("search-input").assertTextContains("Product Roadmap");await("search-note-"+uuid(2))
+                back();awaitModel(s){it.foldersOpen&&it.activeFolder==null&&it.expandedDestination==null&&it.folderBaseStateKey=="folder-base:library"};await("folders-heading")
+                await("paper-folders-query");node("paper-folders-query").assertTextContains("Work")
+                await("paper-folder-work");assertFalse(exists("paper-folder-travel"));assertFalse(exists("paper-folder-journal"))
+                assertFalse(nativeIme(s));action("paper-folders-sort");action("paper-clear-folder-filter") // Actual explicit local clear.
+                screen.waitUntil(25000){!exists("paper-folders-query")&&shown("folders-heading")}
+                reveal("paper-folder-travel");await("paper-folder-travel")
+            }
+            openActualWork(s);action("nav-create");await("paper-create");awaitModel(s){it.paperCreateParent=="work"};action("paper-create-close");await("paper-folder-detail");awaitModel(s){actualBaseFolder(it,"work")}
             workCreate(s,"paper-create-note");imeText(s,"editor-title","Disposable D Work note");imeText(s,"editor-body","Actual saved Work note from Create");action("editor-save");awaitModel(s){it.draft==null&&!it.busy}
             screen.waitUntil(25000){snapshot().notes.any{it.title=="Disposable D Work note"&&it.folderId=="work"&&it.body=="Actual saved Work note from Create"}}
             openActualWork(s);workCreate(s,"paper-create-checklist",true);imeText(s,"editor-title","Disposable D Work checklist");imeText(s,"checklist-task-0","D actual Work task")
@@ -496,6 +573,103 @@ class PaperBatchDJourneyTest {
         }
         proof("create-functional","Actual 24 active notes sorted/list/grid; seven genuine Create controls and exact origin on Close; real global Search retained query; root actual unfiled note, Work-origin actual saved note/checklist and native Camera2 scan→decoded one-page PDF, exact Work association and bytes after restart; all original records retained.")
     }
+    private fun drawingDocument(s:ActivityScenario<NotesActivity>):DrawingDocument{
+        var actual:DrawingDocument?=null;s.onActivity{actual=ViewModelProvider(it)[NotesModel::class.java].drawingSession?.engine?.document}
+        return requireNotNull(actual)
+    }
+    private fun createOrigin(s:ActivityScenario<NotesActivity>,folder:String?){
+        if(folder=="work")openActualWork(s)else{action("tab-notes");await("home-draw")}
+        action("nav-create");await("paper-create");awaitModel(s){it.expandedDestination==ExpandedDestination.Create&&it.paperCreateParent==folder}
+    }
+    private fun checkOriginReturn(s:ActivityScenario<NotesActivity>,folder:String?){
+        if(folder=="work"){await("paper-folder-detail");awaitModel(s){actualBaseFolder(it,"work")};fullyText("Work")}
+        else{await("home-draw");awaitModel(s){!it.foldersOpen&&it.activeFolder==null&&it.expandedDestination==null}}
+    }
+    private fun createOriginDrawing(s:ActivityScenario<NotesActivity>,folder:String?,name:String,key:String):DrawingDocument{
+        createOrigin(s,folder);action("paper-create-draw");await("drawing-canvas")
+        awaitModel(s){it.drawingSession?.engine?.document?.activeLayer?.objects?.isEmpty()==true}
+        val blank=drawingDocument(s);assertEquals(1200,blank.width);assertEquals(1600,blank.height)
+        assertTrue(blank.frames.single().layers.single().objects.isEmpty())
+        target("drawing-save");target("drawing-back");node("drawing-undo").assertIsNotEnabled()
+        node("drawing-canvas").performTouchInput{
+            val fit=minOf(width.toDouble()/blank.width,height.toDouble()/blank.height)
+            val x=(width-blank.width*fit)/2;val y=(height-blank.height*fit)/2
+            fun pt(a:Double,b:Double)=Offset((x+a*blank.width*fit).toFloat(),(y+b*blank.height*fit).toFloat())
+            down(pt(.25,.35));advanceEventTime(20);moveTo(pt(.42,.43));advanceEventTime(20);moveTo(pt(.68,.55));up()
+        }
+        awaitModel(s){it.drawingSession?.engine?.document?.activeLayer?.objects?.singleOrNull()?.let{a->a.kind=="stroke"&&a.points.size>1}==true}
+        action("drawing-title");await("drawing-title-input");node("drawing-title-input").performTextReplacement(name);action("drawing-title-apply")
+        awaitModel(s){it.drawingSession?.engine?.document?.title==name}
+        val edited=drawingDocument(s)
+        action("drawing-save")
+        awaitModel(s){m->!m.busy&&m.drawingSession?.baseline==edited&&m.drawingSession?.original?.folderId==folder&&m.drawingSession?.original?.id==edited.id}
+        screen.waitUntil(30000){snapshot().notes.any{it.id==edited.id&&it.title==name&&it.folderId==folder&&it.attachments.singleOrNull()?.id==edited.id}}
+        val saved=snapshot().notes.single{it.id==edited.id};val file=saved.attachments.single()
+        assertEquals(NoteAttachmentKind.DRAWING,file.sourceKind);assertEquals(drawingAttachmentMime,file.mime)
+        val data=bytes(file);assertEquals(edited,decodeDrawingNoteAttachment(file,data))
+        File(dir,"diagnostic-d-origin-drawing-$key.json").writeBytes(data)
+        action("drawing-back");awaitModel(s){it.drawingSession==null};checkOriginReturn(s,folder)
+        return edited
+    }
+    private fun createOriginTemplate(s:ActivityScenario<NotesActivity>,folder:String?,templateId:String){
+        val t=paperAdditionalTemplates.single{it.id==templateId}
+        createOrigin(s,folder);action("paper-create-template");await("note-template-chooser")
+        action("editor-template-"+t.id);tapText("Use template")
+        awaitModel(s){m->m.draft?.let{it.folderId==folder&&it.title==t.noteTitle&&it.body==t.body&&it.runs==t.runs}==true}
+        action("editor-save");awaitModel(s){it.draft==null&&!it.busy}
+        screen.waitUntil(30000){snapshot().notes.any{it.title==t.noteTitle&&it.folderId==folder&&it.body==t.body&&it.runs==t.runs&&it.attachments.isEmpty()}}
+        await("note-template-chooser");action("paper-page-back");await("paper-create");action("paper-create-close");checkOriginReturn(s,folder)
+    }
+    private fun createOriginFolder(s:ActivityScenario<NotesActivity>,parent:String?,name:String):NoteFolder{
+        createOrigin(s,parent);action("paper-create-folder");await("expanded-create-folder")
+        textWithin("paper-folder-location",if(parent=="work")"Work"else"My folders")
+        imeText(s,"create-folder-name",name);action("save-folder")
+        screen.waitUntil(30000){snapshot().folders.any{it.name==name&&it.parentId==parent}}
+        val folder=snapshot().folders.single{it.name==name};assertEquals(parent,folder.parentId)
+        await("paper-create");action("paper-create-close");checkOriginReturn(s,parent)
+        return folder
+    }
+    private fun reopenOriginDrawing(s:ActivityScenario<NotesActivity>,expected:DrawingDocument,folder:String?){
+        val n=snapshot().notes.single{it.id==expected.id};assertEquals(folder,n.folderId)
+        if(folder=="work"){openActualWork(s);action("folder-list-view")}
+        else{moreEntry("paper-more-all-notes");await("paper-all-notes");action("paper-all-list")}
+        action("folder-note-"+n.id,if(folder=="work")"paper-folder-detail"else"paper-all-notes")
+        await("expanded-detail");fullyText(expected.title);action("detail-drawing-"+expected.id)
+        await("drawing-canvas");awaitModel(s){it.drawingSession?.engine?.document==expected}
+        assertEquals(expected,decodeDrawingNoteAttachment(n.attachments.single(),bytes(n.attachments.single())))
+        action("drawing-back");await("expanded-detail");action("paper-page-back")
+    }
+    @Test fun testNativePaperContextualCreateOriginJourney(){
+        seed();val before=snapshot()
+        lateinit var workDrawing:DrawingDocument;lateinit var globalDrawing:DrawingDocument
+        lateinit var child:NoteFolder;lateinit var rootFolder:NoteFolder
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            ready(s)
+            diagnosticTransition(s,"origin-work-drawing"){workDrawing=createOriginDrawing(s,"work","Disposable D Work drawing","work")}
+            diagnosticTransition(s,"origin-work-template"){createOriginTemplate(s,"work","paper-weekly-planner")}
+            diagnosticTransition(s,"origin-work-child"){child=createOriginFolder(s,"work","Disposable D Work child")}
+            diagnosticTransition(s,"origin-root-drawing"){globalDrawing=createOriginDrawing(s,null,"Disposable D root drawing","root")}
+            diagnosticTransition(s,"origin-root-template"){createOriginTemplate(s,null,"paper-meeting-notes")}
+            diagnosticTransition(s,"origin-root-folder"){rootFolder=createOriginFolder(s,null,"Disposable D root folder")}
+            assertEquals(34,snapshot().notes.size);assertEquals(8,snapshot().folders.size)
+            assertTrue(before.notes.all{it in snapshot().notes});assertTrue(before.folders.all{it in snapshot().folders})
+            assertEquals(before.deletedNotes,snapshot().deletedNotes);assertEquals(before.revisions,snapshot().revisions)
+        }
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            ready(s,34)
+            diagnosticTransition(s,"origin-reopen-work-drawing"){reopenOriginDrawing(s,workDrawing,"work")}
+            diagnosticTransition(s,"origin-reopen-root-drawing"){reopenOriginDrawing(s,globalDrawing,null)}
+            openActualWork(s);action("folder-list-view")
+            val myWeek=snapshot().notes.single{it.title=="My week"}
+            action("folder-note-"+myWeek.id,"paper-folder-detail");await("expanded-detail");fullyText("My week");fullyText("My priorities");action("paper-page-back")
+            action("paper-child-folder-"+child.id,"paper-folder-detail");awaitModel(s){it.expandedDestination==ExpandedDestination.Folder(child.id)&&it.activeFolder==child.id&&it.folderBaseStateKey=="folder-base:folder:work"};fullyText(child.name)
+            action("tab-folders");await("folders-heading");action("paper-folder-"+rootFolder.id);awaitModel(s){actualBaseFolder(it,rootFolder.id)};fullyText(rootFolder.name)
+            moreEntry("paper-more-all-notes");await("paper-all-notes");action("paper-all-list")
+            val team=snapshot().notes.single{it.title=="Team sync"};assertEquals(null,team.folderId)
+            action("folder-note-"+team.id,"paper-all-notes");await("expanded-detail");fullyText("Team sync");fullyText("Agenda")
+        }
+        proof("origin-functional","Actual Work and root Create drawings: native real stroke, durable GDRAW bytes and exact editable reopen after restart. Work/global template native application, exact body/rich runs and folder owner; contextual child vs root folder actual locations, original notebook records retained.")
+    }
     private fun permissionGranted()=ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED
     private fun permissionRoot():AccessibilityNodeInfo?{
         val root=inst.uiAutomation.rootInActiveWindow?:return null
@@ -512,6 +686,34 @@ class PaperBatchDJourneyTest {
         }
         add(root,0);return found
     }
+    private fun exactPermissionChoice(root:AccessibilityNodeInfo,allow:Boolean):AccessibilityNodeInfo?{
+        val expected=if(allow)"Allow"else"Don't allow"
+        fun label(n:AccessibilityNodeInfo)=listOfNotNull(n.text?.toString(),n.contentDescription?.toString())
+            .any{it.replace('’','\'')==expected}
+        val candidates=linkedMapOf<String,AccessibilityNodeInfo>()
+        val queue=java.util.ArrayDeque<AccessibilityNodeInfo>();queue.add(root)
+        while(queue.isNotEmpty()){
+            val n=queue.removeFirst()
+            if(n.isVisibleToUser&&n.isEnabled&&label(n)){
+                var action:AccessibilityNodeInfo?=n
+                repeat(4){
+                    val parent=action
+                    if(parent!=null&&parent.packageName==root.packageName){
+                        if(parent.isVisibleToUser&&parent.isEnabled&&parent.isClickable){
+                            val r=android.graphics.Rect();parent.getBoundsInScreen(r)
+                            if(r.width()>0&&r.height()>0)candidates[parent.viewIdResourceName.orEmpty()+"|"+r.toShortString()]=parent
+                            action=null
+                        }else action=parent.parent
+                    }else action=null
+                }
+            }
+            for(i in 0 until n.childCount)n.getChild(i)?.let(queue::addLast)
+        }
+        // Android permission-controller resource names differ by runtime.
+        // Exact visible action label and unique genuine clickable node are
+        // required even if reporting the view ID is unavailable.
+        return candidates.values.singleOrNull()
+    }
     private fun answerActualPermission(allow:Boolean,label:String){
         val deadline=SystemClock.uptimeMillis()+18000
         var acted=false;var seen=listOf<String>()
@@ -520,12 +722,14 @@ class PaperBatchDJourneyTest {
             if(r!=null){
                 seen=allText(r)
                 val message=seen.joinToString(" ").lowercase()
-                if(message.contains("grapsee notes")&&message.contains("notification")){
-                    val suffix=if(allow)"permission_allow_button"else"permission_deny_button"
-                    val id=r.packageName.toString()+":id/"+suffix
-                    val candidates=r.findAccessibilityNodeInfosByViewId(id)
-                    val choice=candidates.singleOrNull{it.isVisibleToUser&&it.isClickable&&it.isEnabled}
-                    if(choice!=null){acted=choice.performAction(AccessibilityNodeInfo.ACTION_CLICK)}
+                if(message.contains("grapsee notes")&&message.contains("notification")&&
+                    seen.any{it=="Allow"}&&seen.any{it.replace('’','\'')=="Don't allow"}){
+                    val choice=exactPermissionChoice(r,allow)
+                    if(choice!=null&&permissionRoot()?.packageName==r.packageName){
+                        val bounds=android.graphics.Rect();choice.getBoundsInScreen(bounds)
+                        proof("permission-"+label+"-selected-button","Actual exact unique permission button id=${choice.viewIdResourceName} frame=${bounds.toShortString()}")
+                        acted=choice.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    }
                 }
             }
             if(!acted)SystemClock.sleep(150)
@@ -603,11 +807,21 @@ class PaperBatchDJourneyTest {
         val day=if(approved.isAfter(today.plusDays(1)))approved else today.plusDays(9)
         val due=day.atTime(9,0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         ActivityScenario.launch(NotesActivity::class.java).use{s->
-            ready(s);openActualNote(s,6);action("detail-remind");await("paper-reminder-setup")
-            screen.waitUntil(25000){runCatching{node("paper-reminder-confirm").assertIsEnabled();true}.getOrDefault(false)}
+            ready(s);openActualNote(s,6)
+            diagnosticTransition(s,"detail-reminder-open"){
+                awaitModel(s){it.readable&&!it.busy&&it.expandedDestination==ExpandedDestination.Detail(uuid(6))}
+                actualEnabled("detail-remind");action("detail-remind")
+                await("paper-reminder-setup");actualEnabled("paper-reminder-confirm")
+            }
             assertNull(permissionRoot());assertTrue(service.list().isEmpty());assertNoPendingAlarm("before-confirm")
             action("paper-reminder-manual","paper-reminder-setup");imeText(s,"paper-reminder-date",day.toString());imeText(s,"paper-reminder-time","09:00")
-            action("paper-reminder-confirm");answerActualPermission(true,"explicit-reminder-confirm")
+            diagnosticTransition(s,"reminder-explicit-confirm"){
+                actualEnabled("paper-reminder-confirm");assertFalse(permissionGranted());assertNull(permissionRoot())
+                action("paper-reminder-confirm")
+                // Actual unique visible OS permission button, no resource-name
+                // assumption, and actual observed grant remain mandatory.
+                answerActualPermission(true,"explicit-reminder-confirm")
+            }
             val scheduled=expectedScheduled(6,PaperReminderRepeat.ONCE,0);assertEquals(due,scheduled.dueAtMillis)
             assertFalse(scheduled.hasUnread);assertNull(scheduled.lastDeliveredAtMillis);assertPendingAlarm(scheduled,"once")
             expectedReminder=scheduled

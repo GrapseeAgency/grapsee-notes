@@ -172,6 +172,9 @@ private final class NotesState: ObservableObject {
     func saveEditor(_ draft: EditorDraft) async throws -> Note {
         try await editorWrite {try $0.saveEditorDraft(draft)}
     }
+    func saveDrawingEditor(_ draft:EditorDraft) async throws->Note{
+        try await editorWrite{try $0.saveDrawingEditorDraft(draft)}
+    }
     func deleteEditor(_ original:Note) async throws {
         try await editorWrite {try $0.deleteEditorNote(original)}
         await cancelReminderAfterNoteDelete(original.id)
@@ -248,9 +251,12 @@ private final class DrawingRoute: Identifiable {
     let id=UUID()
     let document:DrawingDocument
     let alreadySaved:Bool
+    // Only the deliberate new drawing inherits its caller's exact folder.
+    // Opening an existing saved drawing always keeps its own note metadata.
+    let newFolderID:String?
     var original:Note?
-    init(document:DrawingDocument,original:Note?=nil){
-        self.document=document;self.original=original;alreadySaved=original != nil
+    init(document:DrawingDocument,original:Note?=nil,newFolderID:String?=nil){
+        self.document=document;self.original=original;self.newFolderID=newFolderID;alreadySaved=original != nil
     }
 }
 
@@ -416,12 +422,12 @@ private struct NotesList: View {
                 drawingRoute=nil
             },onSave:{document in
                 guard drawingRoute?.id==session.id else{throw NotesError.changedOnDisk}
-                let original=session.original
+                let original=session.original,newFolderID=session.newFolderID
                 let draft=try await Task.detached(priority:.userInitiated){
-                    try makeDrawingNoteDraft(document:document,original:original)
+                    try makeDrawingNoteDraft(document:document,original:original,newFolderID:newFolderID)
                 }.value
                 guard drawingRoute?.id==session.id,session.original==original else{throw NotesError.changedOnDisk}
-                let committed=try await state.saveEditor(draft)
+                let committed=try await state.saveDrawingEditor(draft)
                 guard drawingRoute?.id==session.id else{throw NotesError.changedOnDisk}
                 session.original=committed
             },savedDrawings:{
@@ -772,6 +778,13 @@ private struct NotesList: View {
         navigation.select(destination)
         prunePaperCreateOrigins()
     }
+    private func validatedPaperCreateOrigin(_ expected:NotesNavigationState)->PaperCreateOrigin?{
+        guard let origin=paperCreateOrigin,origin.navigation==expected else{metadataError=true;return nil}
+        if let folderID=origin.folderID,state.book?.folders.contains(where:{$0.id==folderID}) != true{
+            metadataError=true;return nil
+        }
+        return origin
+    }
     private func openPaperCreateEditor(initialText:String="",initialScan:Bool=false){
         guard route==nil,drawingRoute==nil,recoveredDraft==nil,recoveredMediaCheckpoint==nil,openingEditorID==nil,
               preparingPreviewID==nil,preview==nil,state.mediaCheckpointStore != nil,state.draftStore != nil,
@@ -841,7 +854,7 @@ private struct NotesList: View {
             },
             createMenu:{openEditor(EditRoute(note:nil))},
             checklist:{openEditor(EditRoute(note:nil,initialText:"- [ ] "))},
-            scan:{openEditor(EditRoute(note:nil,initialScan:true))},draw:{openDrawing()},globalSearch:{navigate(.search,folderContext:paper ? active.wrappedValue:nil)},
+            scan:{openEditor(EditRoute(note:nil,initialScan:true))},draw:{openDrawing(folderID:paper ? active.wrappedValue:nil)},globalSearch:{navigate(.search,folderContext:paper ? active.wrappedValue:nil)},
             createPage:{navigate(.create,folderContext:active.wrappedValue)},notifications:{navigate(.notifications)},
             tags: { goRoot("tags") }, more: { goRoot("more") }, active: active)
     }
@@ -866,7 +879,12 @@ private struct NotesList: View {
                     guard current.notes.contains(where:{$0.id==id}) else{metadataError=true;return}
                 default:break
                 }
-                if target == .createFolder{paperRequestedFolderParent=nil}
+                if target == .createFolder{
+                    if page == .create{
+                        guard let origin=validatedPaperCreateOrigin(navigation) else{return}
+                        paperRequestedFolderParent=origin.folderID
+                    }else{paperRequestedFolderParent=nil}
+                }
                 navigate(target)
             }, onRoot: goRoot,
             onOpen: { openEditor(EditRoute(note: $0, folderId: $0.folderId)) },
@@ -879,7 +897,10 @@ private struct NotesList: View {
                 if page == .create{openPaperCreateEditor(initialScan:true)}
                 else{openEditor(EditRoute(note:nil,initialScan:true))}
             },
-            onCreateDrawing:{if page == .create{pop()};openDrawing()},
+            onCreateDrawing:{
+                if page == .create{openPaperCreateDrawing()}
+                else{openDrawing()}
+            },
             onNew: { folderID in
                 if page == .create{openPaperCreateEditor();return}
                 let origin: String?
@@ -1000,8 +1021,7 @@ private struct NotesList: View {
                 }
             },
             onUsePaperTemplate:{template in
-                guard expandedPageIsCurrent(page),page == .templates else{return}
-                openEditor(EditRoute(note:nil,initialTemplate:template))
+                openPaperTemplate(template,from:page)
             },
             onAddPaperDerivative:{noteID,source,name,data in
                 try await state.mutateAsync{current in
@@ -1062,6 +1082,22 @@ private struct NotesList: View {
             onOpenFolderLibrary:{if expandedPageIsCurrent(page){navigation.push(.folderLibrary)}})
     }
 
+    private func openPaperTemplate(_ template:NoteTemplate,from page:ExpandedDestination)->Bool{
+        guard page == .templates,expandedPageIsCurrent(page),template.isValid,
+              route==nil,drawingRoute==nil,recoveredDraft==nil,recoveredMediaCheckpoint==nil,openingEditorID==nil,
+              preparingPreviewID==nil,preview==nil,state.mediaCheckpointStore != nil,state.draftStore != nil,
+              state.book?.isReadable==true else{return false}
+        var folderID:String?=nil
+        if navigation.path.dropLast().last == .expanded(.create){
+            // The template gallery is genuinely a child of this exact Create
+            // route; recover that caller before constructing the new draft.
+            var owner=navigation;owner.path.removeLast()
+            guard let origin=validatedPaperCreateOrigin(owner) else{return false}
+            folderID=origin.folderID
+        }
+        openEditor(EditRoute(note:nil,folderId:folderID,initialTemplate:template))
+        return true
+    }
     private func expandedPageIsCurrent(_ page:ExpandedDestination)->Bool {
         if navigation.path.last == .expanded(page){return true}
         guard navigation.path.isEmpty else{return false}
@@ -1157,23 +1193,39 @@ private struct NotesList: View {
         })
     }
 
-    private func openDrawing(){
-        guard drawingRoute==nil,route==nil,requestedEditor==nil,recoveredMediaCheckpoint==nil,
-              openingEditorID==nil,attachmentRequest==nil,readingAttachment==nil,preparingPreviewID==nil,
-              preview==nil,!rootMutation,!reloadingNotebook,state.book?.isReadable==true else{return}
+    private var canOpenDrawing:Bool{
+        drawingRoute==nil && route==nil && requestedEditor==nil && recoveredMediaCheckpoint==nil &&
+            openingEditorID==nil && attachmentRequest==nil && readingAttachment==nil && preparingPreviewID==nil &&
+            preview==nil && !rootMutation && !reloadingNotebook && state.book?.isReadable==true
+    }
+    private func openPaperCreateDrawing(){
+        guard canOpenDrawing else{return}
+        guard expandedPageIsCurrent(.create),let origin=paperCreateOrigin,origin.navigation==navigation else{
+            metadataError=true;return
+        }
+        if let folderID=origin.folderID,state.book?.folders.contains(where:{$0.id==folderID}) != true{
+            metadataError=true;return
+        }
+        let folderID=origin.folderID
+        pop()
+        openDrawing(folderID:folderID)
+    }
+    private func openDrawing(folderID:String?=nil){
+        guard canOpenDrawing else{return}
+        if let folderID,state.book?.folders.contains(where:{$0.id==folderID}) != true{metadataError=true;return}
         #if DEBUG
         if PaperDrawingNativeFixture.requested{
             guard let fixture=try? PaperDrawingNativeFixture.drawing(base:newDrawingDocument())else{metadataError=true;return}
-            drawingRoute=DrawingRoute(document:fixture)
+            drawingRoute=DrawingRoute(document:fixture,newFolderID:folderID)
             return
         }
         if PaperPhase1Fixture.requested{
             guard let fixture=try? PaperPhase1Fixture.drawing() else{metadataError=true;return}
-            drawingRoute=DrawingRoute(document:fixture)
+            drawingRoute=DrawingRoute(document:fixture,newFolderID:folderID)
             return
         }
         #endif
-        drawingRoute=DrawingRoute(document:newDrawingDocument())
+        drawingRoute=DrawingRoute(document:newDrawingDocument(),newFolderID:folderID)
     }
     /// Only deliberate NEW drawing creation takes the chosen Paper default.
     /// Reopening/editing any existing GDRAW preserves its actual pixel space,

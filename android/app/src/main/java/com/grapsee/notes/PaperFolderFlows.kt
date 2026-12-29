@@ -186,6 +186,7 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
     val entries=remember(all,query,alphabetical){searchNotes(all,query).let{if(alphabetical)it.sortedBy{n->n.displayTitle.lowercase()}else it}}
     val children=remember(m.folders,folder.id,alphabetical,query){orderedChildFolders(m.folders,folder.id,alphabetical).filter{it.name.contains(query.trim(),true)}}
     val listState=rememberLazyListState();val gridState=rememberLazyListState();val ime=WindowInsets.ime.getBottom(LocalDensity.current)>0
+    val shelf=grid&&paperMeasuredShelfOptics();val shelfEnd=if(shelf)9.dp else 0.dp
     fun selectGrid(next:Boolean){
         if(next==grid)return
         val from=if(grid)gridState else listState;val to=if(next)gridState else listState
@@ -206,8 +207,8 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
                     DropdownMenuItem(text={Text(if(folder.pinned)"Unpin folder"else"Pin folder")},onClick={options=false;m.setPaperFolderPinned(folder.id,!folder.pinned)})
                 }}
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp),state=if(grid)gridState else listState){
-            item("hero"){Column{
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(start=22.dp,end=22.dp-shelfEnd),state=if(grid)gridState else listState){
+            item("hero"){Column(Modifier.padding(end=shelfEnd)){
                 Spacer(Modifier.height(if(regular)24.dp else 22.dp))
                 Row(Modifier.fillMaxWidth().heightIn(min=79.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(19.dp)){
                     PaperFolderArtwork(folder,p,Modifier.size(91.dp,79.dp));Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(if(regular)3.dp else 6.dp)){
@@ -224,12 +225,14 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
                     PaperIconButton("List","List view",p,Modifier.testTag("folder-list-view").semantics{selected=!grid},size=21.dp,tint=if(!grid)p.action else p.muted){selectGrid(false)}
                 }
             }}
-            if(children.isNotEmpty())items(children,key={"child-${it.id}"}){child->Row(Modifier.fillMaxWidth().heightIn(min=74.dp).testTag("paper-child-folder-${child.id}").clickable{m.showFolder(child.id)},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+            if(children.isNotEmpty())items(children,key={"child-${it.id}"}){child->Row(Modifier.fillMaxWidth().padding(end=shelfEnd).heightIn(min=74.dp).testTag("paper-child-folder-${child.id}").clickable{m.showFolder(child.id)},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
                 PaperFolderArtwork(child,p,Modifier.size(66.dp,52.dp));PaperText(child.name,p,14.8f,true,Modifier.weight(1f),maxLines=2);GrapseePaperIcon("ChevronRight",null,Modifier.size(16.dp),tint=p.secondary)
-            };PaperRule(p)}
+            };PaperRule(p,Modifier.padding(end=shelfEnd))}
             if(entries.isEmpty()&&children.isEmpty())item("empty"){PaperText(if(query.isBlank())"No notes in this folder yet."else"No matching notes.",p,14f,modifier=Modifier.padding(vertical=20.dp),color=p.secondary)}
-            if(grid)items(entries.chunked(2),key={"grid-${it.first().id}"}){row->Row(Modifier.fillMaxWidth().padding(start=4.dp,top=if(regular&&row.firstOrNull()?.id==entries.firstOrNull()?.id)5.dp else 0.dp,bottom=if(regular)18.dp else 22.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                row.forEach{n->PaperBookCard(m,n,p,p.dark,today,Modifier.weight(1f),{it?.let{m.showExpanded(ExpandedDestination.Detail(it.id))}},{deleteId=it.id},artInset=12.dp,tagPrefix="folder-note-",folderGrid=true)};if(row.size==1)Spacer(Modifier.weight(1f))
+            // Keep the wider metadata lane and both real 48dp options hits.
+            // At 396dp this gives book starts x26/x209 and bodies 160dp wide.
+            if(grid)items(entries.chunked(2),key={"grid-${it.first().id}"}){row->Row(Modifier.fillMaxWidth().padding(start=4.dp,top=if(regular&&row.firstOrNull()?.id==entries.firstOrNull()?.id)5.dp else 0.dp,bottom=if(shelf)16.dp else if(regular)18.dp else 22.dp),horizontalArrangement=Arrangement.spacedBy(if(shelf)9.dp else 5.dp)){
+                row.forEach{n->PaperBookCard(m,n,p,p.dark,today,Modifier.weight(1f),{it?.let{m.showExpanded(ExpandedDestination.Detail(it.id))}},{deleteId=it.id},artInset=if(shelf)14.dp else 12.dp,tagPrefix="folder-note-",folderGrid=true)};if(row.size==1)Spacer(Modifier.weight(1f))
             }} else items(entries,key={"note-${it.id}"}){n->PaperFolderNoteRow(p,m,n,today,{m.showExpanded(ExpandedDestination.Detail(n.id))},{deleteId=n.id},showDivider=n.id!=entries.lastOrNull()?.id)}
             item("tail"){Spacer(Modifier.height(18.dp))}
         }

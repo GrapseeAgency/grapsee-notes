@@ -398,7 +398,9 @@ data class NotesMutationReceipt(val sequence:Long,val operation:String,val targe
 internal data class NotesDrawingSession(
     val engine:DrawingEngine,
     val original:Note?=null,
-    val baseline:DrawingDocument=engine.document
+    val baseline:DrawingDocument=engine.document,
+    /** Location is captured only for a new unsaved drawing opened from Create. */
+    val initialFolderId:String?=null
 )
 class NotesModel(app: Application, private val savedState:SavedStateHandle) : AndroidViewModel(app) {
     private val appearancePreferences = app.getSharedPreferences("grapsee.appearance", android.content.Context.MODE_PRIVATE)
@@ -732,7 +734,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     internal val reminderDrawingOpenPending get()=drawingOpenPending
 
     /** The actual Home Draw action creates an untouched native canvas. */
-    internal fun openDrawing(dark:Boolean){
+    internal fun openDrawing(dark:Boolean,initialFolderId:String?=null){
         if(drawingSession!=null||drawingOpenPending)return
         if(draft!=null){error="Finish or close your current note to open the Drawing Studio.";return}
         val origin=visiblePageStateKey
@@ -743,9 +745,10 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 while(busy&&waits++<200&&visiblePageStateKey==origin)kotlinx.coroutines.delay(25)
                 if(visiblePageStateKey!=origin||draft!=null||drawingSession!=null)return@launch
                 if(busy||!readable){error="Notes are still loading or unavailable. Try Draw again after reloading.";return@launch}
+                if(!drawingOriginFolderAvailable(initialFolderId,folders)){error="This folder is no longer available. Choose an existing folder before starting a drawing.";return@launch}
                 error=null
                 val document=if(appearanceStyle==GrapseeAppearanceStyle.Paper)paperDrawingDocument(dark) else if(dark)DrawingDocument() else DrawingDocument(background="#F4E9D2",brush=DrawingBrushPreset(color="#3D4922"))
-                drawingSession=NotesDrawingSession(DrawingEngine(document))
+                drawingSession=NotesDrawingSession(DrawingEngine(document),initialFolderId=initialFolderId)
             }finally{drawingOpenPending=false;flushPending()}
         }
     }
@@ -805,12 +808,17 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 if(latest==null){error="This drawing changed. Reopen its note.";return@launch}
                 busy=true;error=null
                 try{
-                    val document=withContext(Dispatchers.IO){
-                        decodeDrawingNoteAttachment(attachment,readDrawingBytes(attachment))
+                    // The engine validates the complete decoded document
+                    // again. Build it inside the same worker rather than
+                    // blocking the UI with a large saved drawing's objects.
+                    val engine=withContext(Dispatchers.IO){
+                        decodeDrawingNoteEngine(attachment,readDrawingBytes(attachment))
                             ?:throw IOException("This attachment is not an editable drawing.")
                     }
                     if(visiblePageStateKey==origin&&draft==null&&drawingSession==null){
-                        drawingSession=NotesDrawingSession(DrawingEngine(document),latest)
+                        if(notes.any{it.id==latest.id&&attachment in it.attachments})
+                            drawingSession=NotesDrawingSession(engine,latest)
+                        else error="This drawing changed. Reopen its note."
                     }
                 }catch(e:CancellationException){throw e}
                 catch(_:Exception){error="Couldn't open this editable drawing. Its original file is kept."}
@@ -830,6 +838,8 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val session=drawingSession?:throw IOException("This drawing is no longer open.")
         if(!readable||busy||draft!=null||session.engine.document.id!=document.id)
             throw IOException("The notebook is busy or this drawing changed. Your work remains open.")
+        if(session.original==null&&!drawingOriginFolderAvailable(session.initialFolderId,folders))
+            throw IOException(missingDrawingOriginFolderMessage)
         busy=true
         var file:File?=null
         var attemptedCommit=false
@@ -858,7 +868,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 val uri=FileProvider.getUriForFile(app,app.packageName+".editorfiles",next)
                 NoteAttachment(document.id,drawingAttachmentName(title),drawingAttachmentMime,bytes.size.toLong(),uri.toString(),addedAt=existing?.addedAt?:if(existing==null)System.currentTimeMillis()else null,sourceKind=existing?.sourceKind?:if(existing==null)NoteAttachmentKind.DRAWING else null)
             }
-            val edit=withContext(Dispatchers.IO){makeDrawingNoteDraft(document,attachment,original,session.baseline.title)}
+            val edit=withContext(Dispatchers.IO){makeDrawingNoteDraft(document,attachment,original,session.baseline.title,session.initialFolderId)}
             attemptedCommit=true
             val next=withContext(Dispatchers.IO){book.commitDraft(expected,edit)}
             committed=true
@@ -875,8 +885,16 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             // deleting a file that an actual durable note already references.
             if(!committed&&(!attemptedCommit||e is NotebookChanged||e is IllegalArgumentException))
                 withContext(Dispatchers.IO){file?.delete()}
-            throw IOException(if(e is NotebookChanged)"This drawing note changed on disk. Close and reopen it before saving. Your drawing is kept open."
-                else "Couldn't save this drawing. Your canvas remains open.",e)
+            // The cached folder catalogue can lag an actual concurrent
+            // deletion. Never silently relocate an unsaved drawing.
+            val missingOrigin=e is NotebookChanged&&session.original==null&&session.initialFolderId!=null&&
+                withContext(Dispatchers.IO){runCatching{!drawingOriginFolderAvailable(session.initialFolderId,book.snapshot().folders)}.getOrDefault(false)}
+            throw IOException(when{
+                missingOrigin->missingDrawingOriginFolderMessage
+                e is NotebookChanged&&session.original==null->"The notebook changed on disk. Your canvas is kept open. Export the editable drawing before closing."
+                e is NotebookChanged->"This drawing note changed on disk. Close and reopen it before saving. Your drawing is kept open."
+                else->"Couldn't save this drawing. Your canvas remains open."
+            },e)
         }finally{
             busy=false
             flushPending()
@@ -1569,15 +1587,17 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             return
         }
         val latest=if(note==null)null else (notes.firstOrNull{it.id==note.id}?:return)
-        val assigned=if(latest==null)newFolder?.takeIf { id->folders.any { it.id==id } } else latest.folderId
-        beginDraft(Draft(latest, latest?.title.orEmpty(), latest?.body.orEmpty(), assigned))
+        val actual=if(latest!=null)Draft(latest,latest.title,latest.body,latest.folderId)
+            else newDraftAtCapturedFolder(newFolder,folders)?:run{error=missingNoteOriginFolderMessage;return}
+        beginDraft(actual)
         if(latest!=null&&expandedDestination!=ExpandedDestination.Detail(latest.id))queueViewed(latest.id)
         conflict = false; error = null
     }
     fun openChecklist(folderId:String?=null){
         if(busy||!readable||draft!=null)return
         if(offerRecovery())return
-        beginDraft(Draft(null,"","- [ ] ",folderId?.takeIf{id->folders.any{it.id==id}},checklist=true))
+        val actual=newDraftAtCapturedFolder(folderId,folders,checklist=true)?:run{error=missingNoteOriginFolderMessage;return}
+        beginDraft(actual)
         conflict=false
     }
     fun openInCollection(id:String) {
@@ -1623,11 +1643,12 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     fun changeNoteTheme(index:Int?){changeNoteAppearance(index,null,null)}
     fun changePaperColor(color:String?){val current=draft?:return;changeNoteAppearance(current.themeIndex,color,current.penColor)}
     fun changePenColor(color:String?){val current=draft?:return;changeNoteAppearance(current.themeIndex,current.paperColor,color)}
-    internal fun beginPaperTemplate(template:NoteTemplate):Boolean{
-        if(busy||!readable||draft!=null||!validNoteTemplate(template))return false
+    internal fun beginPaperTemplate(template:NoteTemplate,originPage:String):Boolean{
+        if(expandedDestination!=ExpandedDestination.Templates||visiblePageStateKey!=originPage||
+            busy||!readable||draft!=null||!validNoteTemplate(template))return false
         if(offerRecovery())return false
         val folder=(expandedStack.lastOrNull{it is ExpandedDestination.Folder} as? ExpandedDestination.Folder)?.id?:activeFolder
-        val base=Draft(null,"","",folder?.takeIf{id->folders.any{it.id==id}})
+        val base=newDraftAtCapturedFolder(folder,folders)?:run{error=missingNoteOriginFolderMessage;return false}
         val actual=applyNoteTemplate(base,template,false)?:return false
         beginDraft(actual);resetRichTyping();return true
     }

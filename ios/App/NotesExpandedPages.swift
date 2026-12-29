@@ -261,7 +261,7 @@ struct ExpandedNotesPage: View {
     let onArchiveTrash:([Note]) async throws->Void
     let onRestoreVersion:(Note,NoteRevision) async throws->Void
     let onDeleteVersion:(NoteRevision) async throws->Void
-    let onUsePaperTemplate:(NoteTemplate)->Void
+    let onUsePaperTemplate:(NoteTemplate)->Bool
     let onAddPaperDerivative:(UUID,NoteAttachment,String,Data) async throws->Void
     let onRemovePaperAttachments:(NotesSnapshot,[(noteId:UUID,attachmentId:String)]) async throws->Void
     let onToggleChecklist: (Note,Int) async throws -> Void
@@ -1204,7 +1204,7 @@ struct ExpandedNotesPage: View {
         case .detail(let id):paperNoteReader(id)
         case .moveNote(let id):paperMovePage(id)
         case .attachments:paperAttachmentLibrary
-        case .templates:PaperTemplateShelf(store:PaperTemplateStore(url:book.store.url.deletingLastPathComponent().appendingPathComponent("paper-templates-v1.json"),builtIns:paperAdditionalTemplates+noteTemplates),close:onBack,onChoose:{template,_ in onUsePaperTemplate(template);return true})
+        case .templates:PaperTemplateShelf(store:PaperTemplateStore(url:book.store.url.deletingLastPathComponent().appendingPathComponent("paper-templates-v1.json"),builtIns:paperAdditionalTemplates+noteTemplates),close:onBack,onChoose:{template,_ in onUsePaperTemplate(template)})
         case .archive:paperArchivePage
         case .bin:paperBinPage
         case .versions(let id):paperVersionHistory(id)

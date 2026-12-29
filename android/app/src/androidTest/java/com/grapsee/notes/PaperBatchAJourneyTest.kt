@@ -224,7 +224,10 @@ class PaperBatchAJourneyTest {
                 node(if(id=="03")"folder-list-view"else"folder-grid-view").assertIsSelected()
                 target("folder-sort-notes");target("folder-grid-view");target("folder-list-view")
                 val need=if(id=="03")workIDs else workIDs.take(4)
-                need.forEach{target("folder-note-"+uuid(it))}
+                need.forEach{
+                    target("folder-note-"+uuid(it))
+                    if(id=="03a")target("paper-note-options-"+uuid(it))
+                }
                 text("6 notes").assertIsDisplayed()
             }
             "04"->{
@@ -311,6 +314,25 @@ class PaperBatchAJourneyTest {
             val saved=Notebook(file).snapshot().folders.single{it.name=="Garden"}
             await("folders-heading");action("paper-folder-work");await("paper-folder-detail")
             capture("03",s);action("folder-grid-view");capture("03a",s)
+            // The reference intentionally peeks the third shelf row. Real
+            // finger scrolling must expose both complete editable note cards
+            // and their independent 48dp options without altering the capture.
+            for(i in workIDs.drop(4)){
+                val note=Notebook(file).snapshot().notes.single{it.id==uuid(i)}
+                val tag="folder-note-"+note.id
+                val scroll=screen.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and hasAnyAncestor(hasTestTag("paper-folder-detail")),useUnmergedTree=true)
+                for(attempt in 0 until 6){
+                    if(fullyVisible(tag)&&fullyVisible("paper-note-options-"+note.id))break
+                    scroll.performTouchInput{swipeUp()}
+                }
+                target(tag);target("paper-note-options-"+note.id);action(tag);await("expanded-detail")
+                screen.waitUntil(25000){var exact=false;s.onActivity{a->val m=ViewModelProvider(a)[NotesModel::class.java];exact=m.readable&&!m.busy&&m.expandedDestination==ExpandedDestination.Detail(note.id)};exact}
+                textWithin("expanded-detail",note.displayTitle)
+                screen.onNodeWithTag("paper-page-back",useUnmergedTree=false).assertContentDescriptionEquals("Back")
+                action("paper-page-back");await("paper-folder-detail");node("folder-grid-view").assertIsSelected()
+            }
+            val shelfScroll=screen.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and hasAnyAncestor(hasTestTag("paper-folder-detail")),useUnmergedTree=true)
+            for(attempt in 0 until 6){if(fullyVisible("folder-list-view"))break;shelfScroll.performTouchInput{swipeDown()}}
             action("folder-list-view");action("folder-sort-notes");tapText("Name")
             // Real order under Name differs from Last edited.
             screen.waitUntil(20000){runCatching{
@@ -334,7 +356,7 @@ class PaperBatchAJourneyTest {
             assertTrue(actual.folders.any{it.name=="Garden"&&it.paperIllustration==6})
             assertTrue(actual.folders.any{it.name=="Nested research"&&it.parentId=="work"&&it.pinned})
         }
-        File(dir,"diagnostic-folder-functional-proof.txt").writeText("Actual form/browse/cancel/apply, persisted paper illustration, actual list/grid and sort, saved nested location+pin, fresh model reload. Six original Work note identities preserved.")
+        File(dir,"diagnostic-folder-functional-proof.txt").writeText("Actual form/browse/cancel/apply, persisted paper illustration, actual list/grid, both third-row books physically scrolled and exact reader/Back, independent options hits, sort, saved nested location+pin, fresh model reload. Six original Work note identities preserved.")
     }
     private fun assertProductReader(s:ActivityScenario<NotesActivity>){
         screen.waitUntil(25000){var exact=false;s.onActivity{a->

@@ -18,8 +18,31 @@ def attached_expected():
         (2002,"Current launch.txt","Current launch attachment — v5"),(2102,"Prior launch.txt","Prior launch attachment — v4"),
         (2040,"Ferry ticket.txt","Synthetic ferry booking attachment"),(2060,"Winter itinerary.txt","Synthetic deleted note attachment — restore retains bytes")]}
 def by_id(rows):return {key(x["id"]):x for x in rows}
+def origin_drawing_bytes(root,platform,all_notes):
+    expected={}
+    for suffix,folder,title in [("work","work","Disposable D Work drawing"),("root",None,"Disposable D root drawing")]:
+        row=[n for n in all_notes if n.get("title")==title]
+        assert len(row)==1 and row[0].get("folderId")==folder
+        n=row[0];assert not n["body"] and len(n.get("attachments",[]))==1
+        a=n["attachments"][0]
+        assert key(a["id"])==key(n["id"]) and a["name"]==title+".gdraw"
+        assert a.get("sourceKind","").lower()=="drawing"
+        if platform=="android":
+            assert a.get("mime")=="application/vnd.grapsee.drawing+json"
+            p=root/f"diagnostic-d-origin-drawing-{suffix}.json";data=p.read_bytes();assert len(data)==a["size"]
+        else:data=base64.b64decode(a["data"],validate=True)
+        d=json.loads(data)
+        assert key(d["id"])==key(a["id"]) and d["title"]==title and (d["width"],d["height"])==(1200,1600)
+        assert d["schemaVersion"] in (1,2) and len(d["frames"])==1 and len(d["frames"][0]["layers"])==1
+        objects=d["frames"][0]["layers"][0]["objects"]
+        assert len(objects)==1 and objects[0]["kind"]=="stroke" and len(objects[0]["points"])>1
+        assert len({(p["x"],p["y"]) for p in objects[0]["points"]})>1
+        expected[key(a["id"])]=(a["name"],hashlib.sha256(data).hexdigest())
+    return expected
+
 def check_media(root,platform,all_notes,case):
     wanted=attached_expected();actual={}
+    if case=="origin":wanted.update(origin_drawing_bytes(root,platform,all_notes))
     if platform=="android" and case=="create":
         scans=[n for n in all_notes if n.get("title")=="Disposable D Work scan"]
         assert len(scans)==1 and scans[0].get("folderId")=="work"
@@ -45,8 +68,16 @@ def verify_notebook(root,platform,case):
     file=root/"diagnostic-d-notebook.json"
     book=json.loads(file.read_text());notes=by_id(book["notes"]);deleted={key(x["note"]["id"]):x for x in book.get("deletedNotes",[])};revisions=by_id(book.get("revisions",[]))
     assert len(notes)==len(book["notes"]) and len(deleted)==len(book.get("deletedNotes",[])) and not set(notes)&set(deleted)
-    assert len(book["folders"])==6 and len(book["collections"])==3
-    assert set(x["id"] for x in book["folders"])=={"work","personal","journal","ideas","study","travel"}
+    assert len(book["collections"])==3
+    original_folders={"work","personal","journal","ideas","study","travel"}
+    folders=by_id(book["folders"])
+    if case=="origin":
+        assert len(folders)==8 and original_folders<=set(folders)
+        added_folders={folders[i]["name"]:folders[i] for i in set(folders)-original_folders}
+        assert set(added_folders)=={"Disposable D Work child","Disposable D root folder"}
+        assert added_folders["Disposable D Work child"].get("parentId")=="work"
+        assert added_folders["Disposable D root folder"].get("parentId") is None
+    else:assert len(folders)==6 and set(folders)==original_folders
     original={uid(i) for i in [2,3,4,5,10,8,6,*range(100,117)]}
     assert original<=set(notes)
     assert len(revisions)==len(book.get("revisions",[]))
@@ -98,6 +129,17 @@ def verify_notebook(root,platform,case):
             if platform=="android":
                 scan=created["Disposable D Work scan"]
                 assert scan.get("folderId")=="work" and scan["body"]=="Real local scan from Work" and len(scan["attachments"])==1
+        elif case=="origin":
+            assert len(added)==4
+            created={notes[i]["title"]:notes[i] for i in added}
+            assert set(created)=={"Disposable D Work drawing","Disposable D root drawing","My week","Team sync"}
+            for title,folder,body,headings in [
+                ("My week","work","My priorities\n1. \n2. \n3. \nMonday\nTuesday\nWednesday\nThursday\nFriday\nSaturday\nSunday",["My priorities","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]),
+                ("Team sync",None,"Date: \nAttendees: \nAgenda\nTopics: \nDecisions\nNotes: \nActions\nOwner: \nDue date: ",["Agenda","Decisions","Actions"])]:
+                n=created[title];assert n.get("folderId")==folder and n["body"]==body and not n.get("attachments")
+                runs=n.get("runs",n.get("richRuns",[]));assert len(runs)==len(headings)
+                assert [body[r["start"]:r["end"]].rstrip("\n") for r in runs]==headings
+                assert all(r["key"]=="heading" and r["value"]=="2" for r in runs)
         elif case=="compact":
             assert len(added)==1
             n=notes[added.pop()]

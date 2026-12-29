@@ -1123,8 +1123,9 @@ struct NotesFoldersView: View {
     private var current: NoteFolder? { folders.first { $0.id == active } }
     private var visible: [NoteFolder] {
         let source=paper ? orderedChildFolders(folders,parentId:nil,alphabetical:sorted):folders
+        let term=paper ? query.trimmingCharacters(in:.whitespacesAndNewlines):query
         let rows = source.filter { (filter == "all" || $0.id == filter) &&
-            (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)) }
+            (term.isEmpty || $0.name.localizedCaseInsensitiveContains(term)) }
         return !paper && sorted ? rows.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending } : rows
     }
     private func back() {
@@ -2175,7 +2176,7 @@ extension NotesFoldersView {
             VStack(spacing:0){
             ScrollView{
                 VStack(alignment:.leading,spacing:0){
-                    PaperBrand(title:"Grapsee Folders",p:palette,dark:paperDark,search:globalSearch,notifications:notifications)
+                    PaperBrand(title:"Grapsee Folders",p:palette,dark:paperDark,search:{folderSearchFocused=false;globalSearch()},notifications:notifications)
                     HStack(spacing:8){
                         VStack(alignment:.leading,spacing:6){
                             PaperCopy(value:"\(folders.count) folders · \(activeNoteCount) notes",size:12.5,color:palette.secondary)
@@ -2192,25 +2193,61 @@ extension NotesFoldersView {
                     HStack{
                         PaperCopy(value:"All folders",size:18,bold:true,color:palette.text)
                         Spacer()
-                        Button{sorted.toggle()}label:{
-                            GrapseePaperIcon(name:"ArrowDownWideNarrow",size:22,color:sorted ? palette.action:palette.secondary).frame(width:44,height:44).contentShape(Rectangle())
-                        }.accessibilityLabel(sorted ? "Restore folder order":"Sort by name")
+                        Menu{
+                            Button{sorted=false}label:{
+                                if !sorted{Label("Original order",systemImage:"checkmark")}else{Text("Original order")}
+                            }.accessibilityIdentifier("paper-folder-sort-original")
+                            Button{sorted=true}label:{
+                                if sorted{Label("Name A–Z",systemImage:"checkmark")}else{Text("Name A–Z")}
+                            }.accessibilityIdentifier("paper-folder-sort-name")
+                            Button{
+                                if search{paperCloseFolderLibrarySearch()}
+                                else{search=true;folderSearchFocused=true}
+                            }label:{Label(search ? "Hide folder search":"Find folders",systemImage:"magnifyingglass")}
+                                .accessibilityIdentifier("paper-folder-find-folders")
+                        }label:{
+                            GrapseePaperIcon(name:"ArrowDownWideNarrow",size:22,color:sorted || search ? palette.action:palette.secondary)
+                                .frame(width:44,height:44).contentShape(Rectangle())
+                        }.accessibilityLabel("Folder sort and search").accessibilityValue(sorted ? "Name A–Z":"Original order")
+                            .accessibilityIdentifier("paper-folder-library-options")
                         Button(action:createFolder){
                             GrapseePaperIcon(name:"FolderPlus",size:23,color:palette.action).frame(width:44,height:44).contentShape(Rectangle())
                         }.accessibilityLabel("Create folder").accessibilityIdentifier("paper-folder-create")
                     }.padding(.leading,22).padding(.trailing,13).padding(.top,4)
-                    if visible.isEmpty {PaperCopy(value:"No folders yet.",size:13,color:palette.secondary).padding(22)}
+                    if search{paperFolderLibrarySearch(palette).padding(.horizontal,22).padding(.top,4).padding(.bottom,3)}
+                    if visible.isEmpty {
+                        PaperCopy(value:query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "No folders yet.":"No matching folders",size:13,color:palette.secondary).padding(22)
+                    }
                     else{
                         LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:21),count:ampleText ? 1:2),alignment:.leading,spacing:rowGap){
                             ForEach(visible){folder in paperFolderCell(folder,palette,artHeight:artHeight)}
                         }.padding(.horizontal,24).padding(.top,4).padding(.bottom,4)
                     }
                 }.frame(maxWidth:560).frame(maxWidth:.infinity)
-            }.scrollIndicators(.hidden)
+            }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
             PaperNavigationRail(p:palette,selected:"Folders",createPage:createPage,notes:goNotesRoot,folders:goFoldersRoot,tags:tags,more:more,
                                 newNote:createMenu,checklist:checklist,scan:scan,draw:draw)
             }
         }.background(palette.background.ignoresSafeArea()).buttonStyle(.plain)
+    }
+    private func paperCloseFolderLibrarySearch(){
+        folderSearchFocused=false;query="";search=false
+    }
+    private func paperFolderLibrarySearch(_ palette:GrapseePaperPalette)->some View{
+        HStack(spacing:8){
+            GrapseePaperIcon(name:"Search",size:18,color:palette.secondary)
+            TextField("Find folders",text:$query).font(GrapseePaperTypography.font(14))
+                .focused($folderSearchFocused).submitLabel(.search).onSubmit{folderSearchFocused=false}
+                .frame(minHeight:44).accessibilityIdentifier("paper-folder-library-search-input")
+            if !query.isEmpty{
+                Button{query=""}label:{
+                    GrapseePaperIcon(name:"CircleX",size:18,color:palette.secondary).frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("Clear folder search").accessibilityIdentifier("paper-folder-library-search-clear")
+            }
+            Button(action:paperCloseFolderLibrarySearch){
+                GrapseePaperIcon(name:"X",size:18,color:palette.secondary).frame(width:44,height:44).contentShape(Rectangle())
+            }.accessibilityLabel("Close folder search").accessibilityIdentifier("paper-folder-library-search-close")
+        }.padding(.leading,12).background(palette.fill,in:RoundedRectangle(cornerRadius:14))
     }
     private func paperOpenFolder(_ folder:NoteFolder){
         if let active,active != folder.id{paperFolderTrail.append(active)}

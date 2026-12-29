@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Seal complete D iPhone scope only from all three genuine independent partitions."""
+"""Seal complete D iPhone scope only from all four genuine independent partitions."""
 import argparse,hashlib,json,pathlib,shutil,sys
 p=argparse.ArgumentParser();p.add_argument("input",type=pathlib.Path);p.add_argument("output",type=pathlib.Path);p.add_argument("--registry",type=pathlib.Path,required=True);p.add_argument("--commit",required=True);p.add_argument("--run",required=True)
 a=p.parse_args()
 a.output.mkdir(parents=True,exist_ok=False)
 def sha(f):return hashlib.sha256(f.read_bytes()).hexdigest()
 registry=json.loads(a.registry.read_text())
-groups={"management":({"management","history"},False),"settings":({"settings","create"},False),"reminder":({"reminder"},True)}
+groups={"management":({"management","history"},False),"settings":({"settings","create"},False),"reminder":({"reminder"},True),"origin":({"origin"},False)}
 all_cases=registry["nativeJourneys"]["D"]
 expected={(theme,s):(j["case"],theme) for theme in ("Light","Dark") for j in all_cases for s in j["screens"]}
 rows={};journeys={};details={};errors=[]
