@@ -1078,7 +1078,8 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                 if(paper&&!hasPalette&&!ime){
                     PaperEditorMeta(paperPalette,if(d.tags.isEmpty())"Add tags"else m.tags.filter{it.id in d.tags}.joinToString(", "){it.name},
                         enabled=!m.busy&&!m.saveRequested,onTags={closePalette();dismissIme();dialog="tags"},
-                        onReminder={dialog="paper-reminder"})
+                        onReminder={closePalette();dismissIme();dialog="paper-reminder"},
+                        hasReminder=m.paperReminders.items.any{it.draftId==d.draftId&&it.status==PaperReminderStatus.STAGED})
                     Spacer(Modifier.height((room*.1f).coerceAtMost(72.dp)))
                 }
                 if(hasPalette){
@@ -1156,9 +1157,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
             }
         }
         when(dialog){
-            "paper-reminder"->EditorDialog(s,"Reminders",{dialog=""}){
-                EditorText(s,"Reminders are not available in this version. Nothing has been scheduled.",28)
-            }
+            "paper-reminder"->if(paper)PaperDraftReminderDialog(paperPalette,m,d.draftId){dialog=""}
             "link"->EditorDialog(s,"Link address",::cancelLink,dismissLabel="Cancel"){
                 val request=linkRequest
                 if(request==null)EditorText(s,"Select the text again to add a link.",28)

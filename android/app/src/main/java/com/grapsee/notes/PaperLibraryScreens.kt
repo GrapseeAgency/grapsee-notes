@@ -88,13 +88,6 @@ private val paperHomeAssets=mapOf(
         Image(painterResource(if(dark)night else light),null,modifier,contentScale=ContentScale.Fit)
     }
 }
-@Composable private fun PaperNotice(p:GrapseePaperPalette,feature:String,dismiss:()->Unit){
-    PaperPopupTheme(p){
-        AlertDialog(onDismissRequest=dismiss,containerColor=p.surface,title={PaperText(feature,p,18f,true)},
-            text={PaperText("Notes notifications and reminders are not available in this version. Nothing has been scheduled.",p,14f)},
-            confirmButton={TextButton(onClick=dismiss){PaperText("OK",p,15f,true,color=p.action)}})
-    }
-}
 @Composable private fun PaperHeader(p:GrapseePaperPalette,dark:Boolean,title:String,search:()->Unit,notice:()->Unit){
     Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
         Box(Modifier.width(29.dp).height(35.dp)){
@@ -104,7 +97,7 @@ private val paperHomeAssets=mapOf(
         PaperText(title,p,16.7f,true,Modifier.weight(1f),maxLines=2)
         Box(Modifier.size(48.dp).testTag("paper-search").semantics{contentDescription="Search"}.clickable(role=Role.Button,onClick=search),
             contentAlignment=Alignment.Center){PaperHomeArt("search",dark,Modifier.size(28.dp,28.dp))}
-        PaperIconButton("Bell","Notifications",p,action=notice)
+        PaperIconButton("Bell","Notifications",p,Modifier.testTag("paper-notifications"),action=notice)
     }
 }
 
@@ -113,7 +106,7 @@ private val paperHomeAssets=mapOf(
 @Composable private fun paperReferenceOptics():Boolean =
     LocalConfiguration.current.screenWidthDp>=380 && LocalDensity.current.fontScale<=1.2f
 
-@Composable private fun PaperHomeHeader(p:GrapseePaperPalette,dark:Boolean,search:()->Unit,notice:()->Unit,title:String="Grapsee Notes"){
+@Composable private fun PaperHomeHeader(p:GrapseePaperPalette,dark:Boolean,search:()->Unit,notice:()->Unit,title:String="Grapsee Notes",unread:Int=0){
     Row(Modifier.fillMaxWidth().padding(start=22.dp,end=4.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
         Box(Modifier.width(29.dp).height(35.dp)){
             PaperHomeArt("feather",dark,Modifier.requiredSize(37.dp,35.dp).offset(x=(-3.3).dp))
@@ -124,8 +117,10 @@ private val paperHomeAssets=mapOf(
             contentAlignment=Alignment.Center){
             PaperHomeArt("search",dark,Modifier.offset(x=7.dp).size(28.dp))
         }
-        Box(Modifier.size(48.dp).clickable(role=Role.Button,onClick=notice),contentAlignment=Alignment.Center){
-            GrapseePaperIcon("Bell","Notifications",Modifier.offset(x=(-3.5).dp).size(22.dp),tint=p.text)
+        Box(Modifier.size(48.dp).testTag("paper-notifications").clickable(role=Role.Button,onClick=notice),contentAlignment=Alignment.Center){
+            GrapseePaperIcon("Bell",if(unread>0)"Notifications, $unread unread"else"Notifications",Modifier.offset(x=(-3.5).dp).size(22.dp),tint=p.text)
+            if(unread>0)Box(Modifier.align(Alignment.Center).offset(x=5.dp,y=(-8).dp).size(7.dp)
+                .clip(RoundedCornerShape(50)).background(p.action))
         }
     }
 }
@@ -444,7 +439,7 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
         Column(Modifier.widthIn(max=570.dp).fillMaxSize().statusBarsPadding().navigationBarsPadding()){
             Column(Modifier.weight(1f).verticalScroll(scroll).testTag("home-scroll")){
                 Spacer(Modifier.height(topGap))
-                PaperHomeHeader(p,dark,{m.showExpanded(ExpandedDestination.Search)},{notice=true})
+                PaperHomeHeader(p,dark,{m.showExpanded(ExpandedDestination.Search)},{notice=true},unread=m.paperReminders.unreadCount)
                 Spacer(Modifier.height(if(safeTop>=40.dp)0.dp else 6.dp))
                 Box(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
                     PaperHomeHero(p,dark,today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM",Locale.getDefault())),if(name.isBlank())"Hello"else"Hello, "+name)
@@ -528,7 +523,7 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
             PaperTabs(m,p,"notes",{onOpen(null)},onScan,onDraw)
         }
     }
-    if(notice)PaperNotice(p,"Notifications"){notice=false}
+    if(notice)PaperReminderInbox(p,m){notice=false}
 }
 
 // Stable stationery identities, shared with the iPhone Paper folder
@@ -617,7 +612,7 @@ private val paperFolderChoiceColors=listOf(
         Column(Modifier.widthIn(max=570.dp).fillMaxSize().statusBarsPadding().navigationBarsPadding()){
             Column(Modifier.weight(1f).verticalScroll(scroll).testTag("paper-folders-scroll")){
                 Spacer(Modifier.height(topGap))
-                PaperHomeHeader(p,dark,{search=!search;if(!search)query=""},{notice=true},title="Grapsee Folders")
+                PaperHomeHeader(p,dark,{search=!search;if(!search)query=""},{notice=true},title="Grapsee Folders",unread=m.paperReminders.unreadCount)
                 if(search)PaperPopupTheme(p){
                     OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().padding(horizontal=22.dp).testTag("paper-folders-query"),
                         label={Text("Search folders")},singleLine=true)
@@ -676,5 +671,5 @@ private val paperFolderChoiceColors=listOf(
             PaperTabs(m,p,"folders",{m.open(null)},onDraw={m.openDrawing(dark)})
         }
     }
-    if(notice)PaperNotice(p,"Notifications"){notice=false}
+    if(notice)PaperReminderInbox(p,m){notice=false}
 }

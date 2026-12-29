@@ -64,6 +64,7 @@ class NotesActivity : ComponentActivity() {
     private var voiceFile:File?=null
     private var voiceDraft:String?=null
     private var voiceModel:NotesModel?=null
+    private var reminderModel:NotesModel?=null
     private fun mediaFile(extension:String):File=File(File(filesDir,"editor-media").apply{mkdirs()},UUID.randomUUID().toString()+"."+extension)
     private fun mediaUri(file:File):Uri=FileProvider.getUriForFile(this,packageName+".editorfiles",file)
     private fun pickedAttachment(uri:Uri,model:NotesModel):NoteAttachment {
@@ -117,6 +118,11 @@ class NotesActivity : ComponentActivity() {
         }else{file?.delete();Toast.makeText(this,"No recording was saved.",Toast.LENGTH_SHORT).show()}
     }
     override fun onStop(){stopVoice();super.onStop()}
+    override fun onResume(){super.onResume();reminderModel?.takeIf{it.readable}?.paperReminders?.refresh()}
+    override fun onNewIntent(intent:Intent){
+        super.onNewIntent(intent);setIntent(intent)
+        reminderModel?.acceptPaperReminderIntent(intent)
+    }
     override fun onDestroy(){stopVoice();super.onDestroy()}
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -125,6 +131,8 @@ class NotesActivity : ComponentActivity() {
         // Preserve real Android navigation controls while the Home backdrop extends behind them.
         if (android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         val model = ViewModelProvider(this)[NotesModel::class.java]
+        reminderModel=model
+        if(savedInstanceState==null)model.acceptPaperReminderIntent(intent)
         val picker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             val noteId=model.pendingAttachment
             model.pendingAttachment=null
@@ -172,11 +180,33 @@ class NotesActivity : ComponentActivity() {
         val customCoverPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             model.finishCustomCoverPicker(uri)
         }
+        // Appended result registration preserves all established picker IDs.
+        // A permission prompt can originate only in the explicit setup/retry.
+        val reminderPermission=registerForActivityResult(ActivityResultContracts.RequestPermission()){granted->
+            model.paperReminders.permissionResult(granted)
+        }
+        val requestReminderPermission:(PaperReminder?)->Unit={reminder->
+            if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
+                model.paperReminders.preparePermission(reminder)
+                try{reminderPermission.launch(Manifest.permission.POST_NOTIFICATIONS)}catch(_:Exception){model.paperReminders.permissionResult(false)}
+            }else model.paperReminders.refresh()
+        }
+        val openReminderSettings:()->Unit={
+            try{startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,packageName))}
+            catch(_:Exception){Toast.makeText(this,"Notification settings are unavailable.",Toast.LENGTH_SHORT).show()}
+        }
         setContent {
             // Collect the VM's actual presentation state at the Activity root,
             // rather than relying on an implicit child snapshot read to switch
             // from the preserved Detail route into the drawing workspace.
             val activeDrawing by model.drawingPresentation.collectAsState()
+            // A legitimate delivered reminder opens its actual note only
+            // when the user's current draft/drawing/recovery is safe.
+            val pendingDetailPicker by model.pendingAttachmentPresentation.collectAsState()
+            LaunchedEffect(model.pendingPaperReminderIntent,model.readable,model.busy,model.draft?.draftId,activeDrawing,
+                model.showRecoveryPrompt,pendingDetailPicker,model.reminderDrawingOpenPending){
+                model.openPendingPaperReminder()
+            }
             val dark = model.appearanceMode.resolveDark(isSystemInDarkTheme())
             val paper = model.appearanceStyle == GrapseeAppearanceStyle.Paper
             val palette = if (dark) darkColorScheme(primary = Color(0xffa1cfbb))
@@ -207,7 +237,8 @@ class NotesActivity : ComponentActivity() {
             }
             // Do not key/recreate the route, draft, or drawing session on mode
             // changes. Preserve the legacy colour scheme for the other screens.
-            CompositionLocalProvider(LocalGrapseePaper provides paper, LocalNotesDark provides dark) {
+            CompositionLocalProvider(LocalGrapseePaper provides paper, LocalNotesDark provides dark,
+                LocalPaperReminderPermission provides requestReminderPermission,LocalPaperReminderSettings provides openReminderSettings) {
             MaterialTheme(colorScheme = palette) { NotesScreen(model,drawing=activeDrawing,
                 onPickAttachment=pick@{ id->
                     if(model.pendingAttachment!=null||model.busy||!model.readable||model.notes.none{it.id==id})return@pick
@@ -331,6 +362,40 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         appearancePreferences.edit().putString("mode", mode.storedValue).apply()
     }
     private val book = Notebook(app.filesDir.toPath().resolve("notes-v1.json"))
+    internal val paperReminders=PaperReminderController(app,viewModelScope)
+    internal var pendingPaperReminderIntent by mutableStateOf<Intent?>(null);private set
+    private var pendingReminderReloaded=false
+    internal fun acceptPaperReminderIntent(intent:Intent){
+        if(intent.action==PaperReminderService.OPEN_ACTION&&intent.data!=null){
+            pendingReminderReloaded=false
+            pendingPaperReminderIntent=Intent(intent.action).setData(intent.data)
+        }
+    }
+    private fun reminderNavigationSafe()=readable&&!busy&&draft==null&&drawingSession==null&&!drawingOpenPending&&!showRecoveryPrompt&&pendingAttachment==null
+    internal suspend fun openPendingPaperReminder(){
+        val intent=pendingPaperReminderIntent?:return
+        if(!reminderNavigationSafe())return
+        val target=paperReminders.resolve(intent)
+        if(pendingPaperReminderIntent!==intent||!reminderNavigationSafe())return
+        if(target==null){pendingPaperReminderIntent=null;return}
+        // A note committed by another window may exist on disk but not in
+        // this snapshot yet. Reload once without replacing active work.
+        if(notes.none{it.id==target}){
+            if(!pendingReminderReloaded){pendingReminderReloaded=true;reload()}else pendingPaperReminderIntent=null
+            return
+        }
+        pendingPaperReminderIntent=null
+        showExpanded(ExpandedDestination.Detail(target))
+        if(expandedDestination==ExpandedDestination.Detail(target))paperReminders.acknowledge(intent)
+    }
+    internal fun openPaperReminderNote(noteId:String,reminderId:String):Boolean{
+        if(!reminderNavigationSafe()||notes.none{it.id==noteId})return false
+        val reminder=paperReminders.items.firstOrNull{it.id==reminderId&&it.noteId==noteId&&it.status!=PaperReminderStatus.CANCELED}?:return false
+        showExpanded(ExpandedDestination.Detail(noteId))
+        val opened=expandedDestination==ExpandedDestination.Detail(noteId)
+        if(opened&&reminder.status==PaperReminderStatus.DELIVERED)paperReminders.acknowledge(reminderId)
+        return opened
+    }
     private val draftStore=DraftFileStore(app.filesDir.toPath().resolve("saved-editor-draft.json"))
     internal var noteCatalog by mutableStateOf<NotePersonalizationCatalog?>(null);private set
     internal fun noteTheme(index:Int?):NoteTheme?=noteCatalog?.themes?.firstOrNull{it.index==index}
@@ -495,6 +560,14 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             notes.any{it.committedDraftId==recovered.draftId&&!committedDraftMatches(it,recovered)}
         showRecoveryPrompt=false
     }
+    private suspend fun cancelDiscardedPaperReminder(id:String){
+        if(draft?.draftId==id||savedDraft?.draftId==id||handoffRecord?.draft?.draftId==id||savedDraftBroken||handoffBroken)return
+        val retained=withContext(Dispatchers.IO){
+            try{draftStore.load()?.draftId==id||handoffStore.loadHandoff()?.draft?.draftId==id}
+            catch(e:CancellationException){throw e}catch(_:Exception){true}
+        }
+        if(!retained)paperReminders.discarded(id)
+    }
     fun discardSavedDraft(){
         if(busy||draft!=null)return
         savedCheckpointConflict=false;handoffCheckpointConflict=false
@@ -515,6 +588,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 withContext(Dispatchers.IO){handoffStore.discardUnreadableExpected()}
                 handoffBroken=false;setPendingMedia(null);setPendingMediaResult(null)
             }
+            listOfNotNull(previous?.draftId,media?.draft?.draftId).distinct().forEach{cancelDiscardedPaperReminder(it)}
             showRecoveryPrompt=false
         }
     }
@@ -555,7 +629,8 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     internal var drawingSession:NotesDrawingSession?
         get()=mutableDrawingPresentation.value
         private set(value){mutableDrawingPresentation.value=value}
-    private var drawingOpenPending=false
+    private var drawingOpenPending by mutableStateOf(false)
+    internal val reminderDrawingOpenPending get()=drawingOpenPending
 
     /** The actual Home Draw action creates an untouched native canvas. */
     internal fun openDrawing(dark:Boolean){
@@ -1005,6 +1080,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     var pendingVoiceDraftId:String?
         get()=savedState["editor.pendingVoiceDraft"]
         set(value){savedState["editor.pendingVoiceDraft"]=value}
+    internal val pendingAttachmentPresentation=savedState.getStateFlow<String?>("notes.pendingAttachment",null)
     var pendingAttachment:String?
         get()=savedState["notes.pendingAttachment"]
         set(value){savedState["notes.pendingAttachment"]=value}
@@ -1350,6 +1426,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         readable = true
         val unused=deferredUnusedMediaUris.toList();deferredUnusedMediaUris.clear()
         unused.forEach{releaseIfUnused(it)}
+        paperReminders.refresh()
     }
 
     fun open(note: Note?, newFolder: String? = if(expandedDestination==null||expandedDestination is ExpandedDestination.Folder)activeFolder else null) {
@@ -1623,13 +1700,15 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val expected=snapshot()
         perform("delete-note",id){
             publish(withContext(Dispatchers.IO){book.removeSnapshot(expected,id)})
+            paperReminders.deleted(id)
             if(expandedDestination==ExpandedDestination.Detail(id))expandedBack()
         }
     }
     fun close(feedback:String?=null){
         if(busy||isRecordingVoice||saveRequested)return
         val d=draft?:return
-        if(savedDraft?.draftId==d.draftId||handoffRecord?.draft?.draftId==d.draftId||savedCheckpointConflict||handoffCheckpointConflict){
+        if(savedDraft?.draftId==d.draftId||handoffRecord?.draft?.draftId==d.draftId||savedCheckpointConflict||handoffCheckpointConflict||
+            paperReminders.items.any{it.draftId==d.draftId&&it.status==PaperReminderStatus.STAGED}){
             perform("discard-draft",d.draftId){
                 val checkpoint=savedDraft
                 if(checkpoint?.draftId==d.draftId&&!savedCheckpointConflict){
@@ -1639,6 +1718,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 if(!handoffCheckpointConflict)clearMediaHandoffFor(d.draftId)
                 draft=null;conflict=false;clearEditorHistory()
                 savedCheckpointConflict=false;handoffCheckpointConflict=false
+                cancelDiscardedPaperReminder(d.draftId)
                 if(recoverableDraft)showRecoveryPrompt=true
                 saveFeedback=feedback
             }
@@ -1646,6 +1726,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             draft=null;conflict=false
             if(readable)error=null
             clearEditorHistory();saveFeedback=feedback;flushPending()
+            viewModelScope.launch{cancelDiscardedPaperReminder(d.draftId)}
         }
     }
 
@@ -1692,7 +1773,12 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             draft=null;conflict=false;showRecoveryPrompt=recoverableDraft
             savedCheckpointConflict=false;handoffCheckpointConflict=false
             clearEditorHistory()
-            saveFeedback=if(copyAsNew)"Note saved as a separate copy." else "Note saved."
+            // The actual note is already durably committed. Reminder IO,
+            // denied permission or an elapsed time cannot undo that success.
+            val savedNote=next.notes.singleOrNull{committedDraftMatches(it,d)}
+            val reminderFeedback=if(d.draftId!=active.draftId)paperReminders.rekeyed(active.draftId)
+                else savedNote?.let{paperReminders.saved(d.draftId,it.id)}
+            saveFeedback=listOfNotNull(if(copyAsNew)"Note saved as a separate copy." else "Note saved.",reminderFeedback).joinToString(" ")
             if(id==null&&d.needsAttachment&&d.attachments.isEmpty()){
                 next.notes.firstOrNull{it.committedDraftId==d.draftId}?.let{showExpanded(ExpandedDestination.Detail(it.id))}
             }
@@ -1705,6 +1791,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val expected=snapshot()
         perform("delete-note",id) {
             publish(withContext(Dispatchers.IO){book.removeSnapshot(expected,id)})
+            paperReminders.deleted(id)
             val oldDraft=draft
             val checkpoint=savedDraft
             if(oldDraft!=null&&checkpoint?.draftId==oldDraft.draftId&&!savedCheckpointConflict){
@@ -1714,6 +1801,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             if(oldDraft!=null&&!handoffCheckpointConflict)try{clearMediaHandoffFor(oldDraft.draftId)}catch(_:Exception){refreshCheckpointConflict()}
             draft = null;clearEditorHistory()
             savedCheckpointConflict=false;handoffCheckpointConflict=false
+            oldDraft?.let{cancelDiscardedPaperReminder(it.draftId)}
             if(recoverableDraft)showRecoveryPrompt=true
             if(expandedDestination==ExpandedDestination.Detail(id))expandedBack()
         }

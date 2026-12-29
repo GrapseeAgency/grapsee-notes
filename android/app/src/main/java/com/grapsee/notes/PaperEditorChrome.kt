@@ -60,7 +60,7 @@ import androidx.compose.ui.unit.dp
     }
     }
 }
-@Composable internal fun PaperEditorMeta(p:GrapseePaperPalette,tags:String,enabled:Boolean,onTags:()->Unit,onReminder:()->Unit){
+@Composable internal fun PaperEditorMeta(p:GrapseePaperPalette,tags:String,enabled:Boolean,onTags:()->Unit,onReminder:()->Unit,hasReminder:Boolean=false){
     val reference=LocalConfiguration.current.screenWidthDp>=380&&LocalDensity.current.fontScale<=1.2f
     val opticalY=if(reference)1.dp else 0.dp
     Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
@@ -69,7 +69,7 @@ import androidx.compose.ui.unit.dp
             GrapseePaperIcon("Tags",null,Modifier.offset(y=opticalY).size(17.dp),tint=p.secondary)
             PaperText(tags,p,13f,modifier=Modifier.offset(y=opticalY),color=p.secondary,maxLines=2)
         }
-        PaperIconButton("BellPlus","Reminder",p,Modifier.testTag("editor-reminder"),size=18.dp,tint=p.secondary,enabled=enabled,glyphOffsetX=12.dp,action=onReminder)
+        PaperIconButton("BellPlus",if(hasReminder)"Reminder set"else"Reminder",p,Modifier.testTag("editor-reminder"),size=18.dp,tint=if(hasReminder)p.action else p.secondary,enabled=enabled,glyphOffsetX=12.dp,action=onReminder)
     }
 }
 @Composable internal fun PaperEditorToolbar(p:GrapseePaperPalette,enabled:Boolean,recording:Boolean,
