@@ -22,10 +22,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     env:
-      EVIDENCE: ${{ runner.temp }}/paper-android
-      ANDROID_AVD_HOME: ${{ runner.temp }}/paper-avd
       ANDROID_SERIAL: emulator-5556
     steps:
+      - name: Initialize Android runner-local evidence paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'EVIDENCE=%s\nANDROID_AVD_HOME=%s\n' "$RUNNER_TEMP/paper-android" "$RUNNER_TEMP/paper-avd" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/paper-android" "$RUNNER_TEMP/paper-avd"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -159,10 +163,13 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[paper-phase1-native-evidence]')
     runs-on: macos-15
     timeout-minutes: 65
-    env:
-      EVIDENCE: ${{ runner.temp }}/paper-iphone
-      DERIVED: ${{ runner.temp }}/paper-iphone-derived
     steps:
+      - name: Initialize iPhone runner-local evidence paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'EVIDENCE=%s\nDERIVED=%s\n' "$RUNNER_TEMP/paper-iphone" "$RUNNER_TEMP/paper-iphone-derived" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/paper-iphone" "$RUNNER_TEMP/paper-iphone-derived"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
