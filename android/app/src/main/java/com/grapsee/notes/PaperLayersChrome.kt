@@ -178,17 +178,23 @@ private tailrec fun Context.paperLayersActivity():Activity?=when(this){
         Slider(value=current,onValueChange=onValue,enabled=enabled,valueRange=0f..1f,steps=0,
             modifier=Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start=4.dp,end=6.dp).height(48.dp)
                 .testTag("advanced-layer-opacity").semantics{contentDescription="Opacity";stateDescription=percent},
+            // Material3 measures its real Slider interaction/semantics
+            // node from max(thumb.height, track.height), independently of
+            // the outer minimumInteractiveComponentSize padding. Give both
+            // actual slots a full 48dp height; paint only the thin artwork
+            // inside those slots. No extra fake hit target or semantics.
             thumb={
-                Canvas(Modifier.size(12.2.dp).offset(y=if(reference)7.dp else 0.dp)){
+                Canvas(Modifier.size(12.2.dp,48.dp)){
                     val outline=1.7.dp.toPx()
                     val radius=(size.minDimension-outline)/2f
-                    drawCircle(p.surface,radius)
-                    drawCircle(if(enabled)p.action else p.muted,radius,style=Stroke(outline))
+                    val center=Offset(size.width/2f,size.height/2f+if(reference)7.dp.toPx() else 0f)
+                    drawCircle(p.surface,radius,center)
+                    drawCircle(if(enabled)p.action else p.muted,radius,center,style=Stroke(outline))
                 }
             },
             track={state->
-                Canvas(Modifier.fillMaxWidth().height(3.6.dp).offset(y=if(reference)7.dp else 0.dp)){
-                    val y=size.height/2
+                Canvas(Modifier.fillMaxWidth().height(48.dp)){
+                    val y=size.height/2f+if(reference)7.dp.toPx() else 0f
                     val thickness=3.6.dp.toPx()
                     drawLine(p.divider,Offset(0f,y),Offset(size.width,y),thickness,StrokeCap.Round)
                     val portion=state.value.coerceIn(0f,1f)
