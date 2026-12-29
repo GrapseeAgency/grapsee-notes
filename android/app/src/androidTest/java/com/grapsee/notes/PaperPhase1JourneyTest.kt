@@ -95,6 +95,48 @@ class PaperPhase1JourneyTest {
             (rootOwner==ctx.packageName || states.any{it.first})
         return WindowOwnership(appOwnsWindow,"expected=${ctx.packageName},activity=$actualPackage,activityFocus=$focus,viewShown=$shown,activeRoot=${rootOwner ?: "<null>"},windows=[${states.joinToString("; "){it.second}}]")
     }
+    /** Hosted run 52459658322 exposed an OS-owned Pixel Launcher ANR,
+     * not a Grapsee Notes ANR. Only this exact foreign system dialog may
+     * be dismissed, once per fresh disposable AVD. Preserve the raw
+     * blocking overlay separately, and still require real activity focus. */
+    private fun recoverConfirmedLauncherAnr(id:String):Boolean {
+        val ui=inst.uiAutomation
+        // Only the explicitly provisioned disposable CI AVD, never a
+        // physical/local test phone, may use this infrastructure recovery.
+        if(InstrumentationRegistry.getArguments().getString("paperDisposableAvd")!="true")return false
+        val emulator=ParcelFileDescriptor.AutoCloseInputStream(
+            ui.executeShellCommand("getprop ro.kernel.qemu")
+        ).use{it.bufferedReader().readText().trim()}=="1"
+        if(!emulator)return false
+        val root=ui.rootInActiveWindow ?: return false
+        if(root.packageName?.toString()!="android")return false
+        val title="Pixel Launcher isn't responding"
+        if(root.findAccessibilityNodeInfosByText(title).none{it.text?.toString()==title})return false
+        val close=root.findAccessibilityNodeInfosByText("Close app").firstOrNull{it.text?.toString()=="Close app"} ?: return false
+        var actionable:android.view.accessibility.AccessibilityNodeInfo?=close
+        repeat(4){
+            val candidate=actionable ?: return false
+            if(candidate.packageName?.toString()!="android")return false
+            if(candidate.isClickable){
+                // Marker is in shell-owned space on the wiped runner AVD.
+                // A later theme/test process must not hide a second ANR.
+                val acquired=ParcelFileDescriptor.AutoCloseInputStream(
+                    ui.executeShellCommand("mkdir /data/local/tmp/grapsee-paper-launcher-anr-recovered 2>/dev/null && echo recovered-once")
+                ).use{it.bufferedReader().readText().trim()}=="recovered-once"
+                if(!acquired)return false
+                ui.takeScreenshot()?.let{diagnostic->
+                    try{File(dir,"diagnostic-$id-pixel-launcher-anr.png").outputStream().use{
+                        diagnostic.compress(Bitmap.CompressFormat.PNG,100,it)
+                    }}finally{diagnostic.recycle()}
+                }
+                val clicked=candidate.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                android.util.Log.w("PaperPhase1Capture","Exact foreign Pixel Launcher ANR; once-only OS Close app action=$clicked")
+                return clicked
+            }
+            actionable=candidate.parent
+        }
+        return false
+    }
     private fun capture(id:String,scenario:ActivityScenario<NotesActivity>){
         screen.waitForIdle()
         val ui=inst.uiAutomation
@@ -116,6 +158,11 @@ class PaperPhase1JourneyTest {
         }
         while(SystemClock.uptimeMillis()<deadline){
             val before=windowOwnership(scenario);record("before",before)
+            if(!before.owned&&recoverConfirmedLauncherAnr(id)){
+                history.add("Recovered exact Android-owned Pixel Launcher ANR; diagnostic only")
+                SystemClock.sleep(350)
+                continue
+            }
             if(before.owned){
                 val candidate=ui.takeScreenshot()
                 val after=windowOwnership(scenario);record("after",after)
@@ -222,6 +269,34 @@ class PaperPhase1JourneyTest {
         val before=seed(theme)
         ActivityScenario.launch(NotesActivity::class.java).use{scenario->
             await("home-new-note")
+            // Quick actions and greeting appear before the model's actual
+            // Dispatchers.IO notebook reload. Wait for the exact persisted
+            // synthetic IDs; never reseed or skip the real UI assertions.
+            try{
+                screen.waitUntil(25000){
+                    var ready=false
+                    scenario.onActivity{activity->
+                        val model=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                        ready=model.readable&&!model.busy&&model.notes.map{it.id}.toSet()==before.notes.map{it.id}.toSet()
+                    }
+                    ready
+                }
+                for(number in listOf(2,3,4,5))await("home-note-"+uuid(number))
+            }catch(failure:Throwable){
+                assertTrue(dir.isDirectory||dir.mkdirs())
+                var status=""
+                scenario.onActivity{activity->
+                    val model=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                    status="readable=${model.readable},busy=${model.busy},notes=${model.notes.size},error=${model.error}"
+                }
+                File(dir,"diagnostic-01-fixture-load.txt").writeText(status+"\n"+
+                    runCatching{screen.onRoot(useUnmergedTree=true).printToString(maxDepth=50)}.getOrDefault("Compose hierarchy unavailable"))
+                inst.uiAutomation.takeScreenshot()?.let{diagnostic->
+                    try{File(dir,"diagnostic-01-fixture-load.png").outputStream().use{diagnostic.compress(Bitmap.CompressFormat.PNG,100,it)}}
+                    finally{diagnostic.recycle()}
+                }
+                throw failure
+            }
             screen.onNodeWithText("Hello, Arafat").assertExists()
             screen.onNodeWithText("Product Roadmap").assertExists()
             screen.onNodeWithText("Meeting Notes").assertExists()
