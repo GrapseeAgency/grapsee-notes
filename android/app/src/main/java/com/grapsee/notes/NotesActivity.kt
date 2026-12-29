@@ -591,7 +591,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(customCoverCandidateDraftId!=null&&customCoverCandidateDraftId!=value.draftId ||
             previousCustomCoverDraftId!=null&&previousCustomCoverDraftId!=value.draftId ||
             coverRequestDraftId!=null&&coverRequestDraftId!=value.draftId)clearPendingCustomCover()
-        saveFeedback=null;emptySavePrompt=false
+        dismissSaveFeedback();emptySavePrompt=false
         draft=richEditorDraft(value);undoStack=emptyList();redoStack=emptyList();resetRichTyping()
         savedCheckpointConflict=false;handoffCheckpointConflict=false
         stagedGrantUris.clear();stagedGrantUris.addAll(value.attachments.map{it.uri})
@@ -704,7 +704,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             draft=null;conflict=false;showRecoveryPrompt=false
             savedCheckpointConflict=false;handoffCheckpointConflict=false
             clearEditorHistory()
-            saveFeedback="Draft saved. Resume it from Notes."
+            setSaveFeedback("Draft saved. Resume it from Notes.")
         }
     }
     private fun clearEditorHistory(){
@@ -1295,13 +1295,19 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     val saveRequested get()=acceptedSave!=null
     var emptySavePrompt by mutableStateOf(false);private set
     fun dismissEmptySavePrompt(){emptySavePrompt=false}
-    var saveFeedback by mutableStateOf<String?>(null);private set
-    fun dismissSaveFeedback(){saveFeedback=null}
+    private data class SaveFeedback(val message:String,val requiresDismissal:Boolean)
+    private var activeSaveFeedback by mutableStateOf<SaveFeedback?>(null)
+    val saveFeedback get()=activeSaveFeedback?.message
+    val saveFeedbackRequiresDismissal get()=activeSaveFeedback?.requiresDismissal==true
+    private fun setSaveFeedback(message:String?,requiresDismissal:Boolean=false){
+        activeSaveFeedback=message?.let{SaveFeedback(it,requiresDismissal)}
+    }
+    fun dismissSaveFeedback(){setSaveFeedback(null)}
     fun requestSave(asDraft:Boolean=false):Boolean{
         val running=lastMutation?.takeIf{busy&&it.state==NotesMutationState.RUNNING}?.operation
         val request=acceptDraftSave(draft,acceptedSave,running,asDraft)?:return false
         acceptedSave=request;acceptedSaveReady=false
-        saveFeedback=null;emptySavePrompt=false
+        dismissSaveFeedback();emptySavePrompt=false
         // Focus loss / IME commits are native input events; settle them with
         // a bounded model-owned delay, independent of composition frames.
         viewModelScope.launch{
@@ -2012,12 +2018,12 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 savedCheckpointConflict=false;handoffCheckpointConflict=false
                 cancelDiscardedPaperReminder(d.draftId)
                 if(recoverableDraft)showRecoveryPrompt=true
-                saveFeedback=feedback
+                setSaveFeedback(feedback)
             }
         }else{
             draft=null;conflict=false
             if(readable)error=null
-            clearEditorHistory();saveFeedback=feedback;flushPending()
+            clearEditorHistory();setSaveFeedback(feedback);flushPending()
             viewModelScope.launch{cancelDiscardedPaperReminder(d.draftId)}
         }
     }
@@ -2070,7 +2076,10 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             val savedNote=next.notes.singleOrNull{committedDraftMatches(it,d)}
             val reminderFeedback=if(d.draftId!=active.draftId)paperReminders.rekeyed(active.draftId)
                 else savedNote?.let{paperReminders.saved(d.draftId,it.id)}
-            saveFeedback=listOfNotNull(if(copyAsNew)"Note saved as a separate copy." else "Note saved.",reminderFeedback).joinToString(" ")
+            // Combined actual reminder status must remain available for
+            // explicit review in Paper, including a failed or pending alarm.
+            setSaveFeedback(listOfNotNull(if(copyAsNew)"Note saved as a separate copy." else "Note saved.",reminderFeedback).joinToString(" "),
+                requiresDismissal=reminderFeedback!=null)
             if(id==null&&d.needsAttachment&&d.attachments.isEmpty()){
                 next.notes.firstOrNull{it.committedDraftId==d.draftId}?.let{showExpanded(ExpandedDestination.Detail(it.id))}
             }
@@ -2212,7 +2221,9 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
     val close = { if(m.isRecordingVoice)onVoice() else if (m.draft?.changed == true) confirmation = "discard" else m.close() }
     BackHandler(enabled = d != null&&paperScanDraft==null) { if (!m.busy&&!m.saveRequested) close() }
     BackHandler(enabled=d==null&&m.expandedDestination!=null){m.expandedBack()}
+    val inlineReceipt=if(paperRoute&&d==null)m.saveFeedback?.let{PaperSaveReceipt(it,m::dismissSaveFeedback)}else null
     Surface(Modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalPaperSaveReceipt provides inlineReceipt){
         if (d == null) {
             val expanded=m.expandedDestination
             val key=m.visiblePageStateKey
@@ -2239,7 +2250,10 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
             if(paperScanDraft==d.draftId&&paperScanToken!=null)PaperScannerPage(m,d.draftId,paperScanToken!!){m.cancelPaperScanHandoff(d.draftId,paperScanToken.orEmpty());scannerOpenedLive=false;paperScanDraft=null;paperScanToken=null}
             else ReferenceNotesEditor(m,d,close,{if(!m.isRecordingVoice)confirmation="delete"},onPickDraftAttachment,scanAction,onVoice,onOpenAttachment,onPickCover=onPickCover)
         }
-        if(d==null&&m.saveFeedback!=null){
+        }
+        // Preserve the established Original theme feedback presentation.
+        // Paper owns a measured in-layout footer, never a touch-blocking overlay.
+        if(!paperRoute&&d==null&&m.saveFeedback!=null){
             Box(Modifier.fillMaxSize().statusBarsPadding().padding(top=5.dp,start=20.dp,end=20.dp),contentAlignment=Alignment.TopCenter){
                 Row(Modifier.widthIn(max=300.dp).clip(RoundedCornerShape(18.dp)).background(editorSurface)
                     .border(1.dp,editorAccent,RoundedCornerShape(18.dp)).padding(start=14.dp,end=3.dp,top=3.dp,bottom=3.dp)
@@ -2255,7 +2269,11 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
             }
         }
     }
-    LaunchedEffect(m.saveFeedback){if(m.saveFeedback!=null){kotlinx.coroutines.delay(4300);m.dismissSaveFeedback()}}
+    LaunchedEffect(m.saveFeedback,m.saveFeedbackRequiresDismissal,paperRoute){
+        if(m.saveFeedback!=null&&(!paperRoute||!m.saveFeedbackRequiresDismissal)){
+            kotlinx.coroutines.delay(4300);m.dismissSaveFeedback()
+        }
+    }
     if(d==null&&m.showRecoveryPrompt&&m.recoverableDraft&&m.readable&&!m.busy){
         MaterialTheme(colorScheme=editorScheme){
             AlertDialog(onDismissRequest=m::dismissRecoveryPrompt,shape=RoundedCornerShape(22.dp),containerColor=editorSurface,

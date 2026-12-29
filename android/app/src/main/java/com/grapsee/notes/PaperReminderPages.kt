@@ -42,7 +42,7 @@ private fun reminderDateLabel(value:Long,zoneId:String?=null)=Instant.ofEpochMil
     LaunchedEffect(Unit){controller.refresh()}
     val active=controller.items.filter{it.status!=PaperReminderStatus.CANCELED&&it.status!=PaperReminderStatus.STAGED}.sortedByDescending{it.dueAtMillis}
     val today=LocalDate.now();val groups=active.groupBy{val date=reminderDateTime(it.lastDeliveredAtMillis?:it.nextDueAtMillis?:it.dueAtMillis).toLocalDate();when(date){today->"Today";today.minusDays(1)->"Yesterday";else->if(date>today)"Upcoming"else"Earlier"}}
-    PaperPortraitPage(p,"paper-reminder-inbox"){
+    PaperPortraitPage(p,"paper-reminder-inbox",receiptInTabs=true){
         PaperPageHeader(p,"Notifications",onBack){Box{
             PaperIconButton("Settings2","Notification options",p,Modifier.testTag("paper-reminder-inbox-options"),enabled=!controller.busy){inboxOptions=true}
             PaperDropdownMenu(p,inboxOptions,{inboxOptions=false}){

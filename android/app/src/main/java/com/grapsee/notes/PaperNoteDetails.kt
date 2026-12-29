@@ -45,7 +45,7 @@ import java.util.Locale
     val shelf=paperMeasuredShelfOptics()&&!editing;val shelfEnd=if(shelf)9.dp else 0.dp
     val all=m.notes.filterNot{it.archived};val pinned=all.filter{it.pinned}.let{if(alphabet)it.sortedBy{n->n.displayTitle.lowercase(Locale.ROOT)}else it.sortedByDescending{n->n.updated}}
     val favorite=all.filter{it.favorite}.let{if(alphabet)it.sortedBy{n->n.displayTitle.lowercase(Locale.ROOT)}else it.sortedByDescending{n->n.updated}}
-    PaperPortraitPage(p,"expanded-favorites"){
+    PaperPortraitPage(p,"expanded-favorites",receiptInTabs=true){
         PaperPageHeader(p,"Pinned & favourites",onBack){PaperTextAction(p,if(editing)"Done"else"Edit","paper-favorite-edit"){editing=!editing}}
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(start=22.dp,end=22.dp-shelfEnd)){
             item("pinned"){Spacer(Modifier.height(if(shelf)14.dp else if(paperBatchBOptics())20.dp else 10.dp));Row(Modifier.fillMaxWidth().padding(end=shelfEnd).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(shelf)8.dp else 9.dp)){

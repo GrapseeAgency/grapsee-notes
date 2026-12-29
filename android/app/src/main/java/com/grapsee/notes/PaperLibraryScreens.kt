@@ -141,6 +141,7 @@ private val paperHomeAssets=mapOf(
 @Composable internal fun PaperTabs(m:NotesModel,p:GrapseePaperPalette,selectedTab:String,onCreate:()->Unit,onScan:(()->Unit)?=null,onDraw:()->Unit,homeMarks:Boolean=selectedTab=="notes"){
     var createMenu by rememberSaveable{mutableStateOf(false)}
     val optics=paperReferenceOptics()
+    PaperSaveReceiptFooter(p)
     HorizontalDivider(thickness=.7.dp,color=p.divider)
     Row(Modifier.fillMaxWidth().heightIn(min=56.dp).padding(horizontal=8.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
         listOf("notes" to "FileText","folders" to "Folder","create" to "Plus","tags" to "Tag","more" to "LayoutGrid").forEach{(id,icon)->
@@ -463,7 +464,7 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
     val pinned=m.notes.filter{it.pinned&&!it.archived}.sortedByDescending{it.updated}
     val recent=recentHomeNotes(m.notes.filterNot{it.pinned}).let{if(sortTitle)it.sortedBy{n->n.displayTitle.lowercase()}else it}
     Box(Modifier.fillMaxSize().background(p.background),contentAlignment=Alignment.TopCenter){
-        Column(Modifier.widthIn(max=570.dp).fillMaxSize().statusBarsPadding().navigationBarsPadding()){
+        Column(Modifier.widthIn(max=570.dp).fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()){
             Column(Modifier.weight(1f).verticalScroll(scroll).testTag("home-scroll")){
                 Spacer(Modifier.height(topGap))
                 PaperHomeHeader(p,dark,{m.showExpanded(ExpandedDestination.Search)},{m.showExpanded(ExpandedDestination.Notifications)},unread=m.paperReminders.unreadCount)
@@ -640,7 +641,7 @@ internal val paperFolderChoiceColors=listOf(
     val counts=remember(m.notes){m.notes.filterNot{it.archived}.groupingBy{it.folderId}.eachCount()}
     val count=folderIds.sumOf{counts[it]?:0}
     Box(Modifier.fillMaxSize().background(p.background),contentAlignment=Alignment.TopCenter){
-        Column(Modifier.widthIn(max=570.dp).fillMaxSize().statusBarsPadding().navigationBarsPadding()){
+        Column(Modifier.widthIn(max=570.dp).fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()){
             Column(Modifier.weight(1f).verticalScroll(scroll).testTag("paper-folders-scroll")){
                 Spacer(Modifier.height(topGap))
                 PaperHomeHeader(p,dark,{blurFolderFilter();m.showExpanded(ExpandedDestination.Search)},{m.showExpanded(ExpandedDestination.Notifications)},title="Grapsee Folders",unread=m.paperReminders.unreadCount)

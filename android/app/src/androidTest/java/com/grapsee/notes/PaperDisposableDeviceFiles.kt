@@ -17,10 +17,29 @@ import java.io.ByteArrayOutputStream
 internal class PaperDisposableDeviceFile private constructor(
     val name:String,private val automation:UiAutomation,private val checkpoint:(String)->Unit
 ){
+    internal data class StatIdentity(val kind:String,val device:Long,val inode:Long,val bytes:Long)
+    internal data class StatResult(val identity:StatIdentity?,val explicitlyMissing:Boolean)
     companion object {
         private val uuid="[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
         private val accepted=Regex("(?:GrapseePaperC-$uuid-copy[.]png|Grapsee-notebook-qa-$uuid[.]json|GrapseePaperMP4-$uuid[.]mp4)")
         internal fun validName(value:String)=accepted.matches(value)
+        private const val downloadDirectory="/sdcard/Download"
+        // Toybox stat uses lstat by default (so an unexpected symlink is
+        // never a regular file), and %F/%d/%i/%s are its real file type,
+        // device, inode and length fields. A missing path is an explicit
+        // exact path-specific ENOENT diagnostic, never merely empty stdout.
+        internal fun classifyStat(path:String,stdout:String,stderr:String):StatResult?{
+            val out=stdout.trimEnd('\r','\n');val err=stderr.trimEnd('\r','\n')
+            if(out.isEmpty() && err in setOf("stat: '$path': No such file or directory","stat: $path: No such file or directory"))
+                return StatResult(null,true)
+            if(err.isNotEmpty())return null
+            val parts=out.split(',');if(parts.size!=4)return null
+            val kind=parts[0];if(kind !in setOf("directory","regular file"))return null
+            val device=parts[1].toLongOrNull()?.takeIf{it>=0}?:return null
+            val inode=parts[2].toLongOrNull()?.takeIf{it>0}?:return null
+            val bytes=parts[3].toLongOrNull()?.takeIf{it>=0}?:return null
+            return StatResult(StatIdentity(kind,device,inode,bytes),false)
+        }
         fun begin(name:String,checkpoint:(String)->Unit={}):PaperDisposableDeviceFile{
             require(InstrumentationRegistry.getArguments().getString("paperDisposableAvd")=="true")
             require(Build.VERSION.SDK_INT==35&&(Build.FINGERPRINT.contains("sdk_gphone")||Build.FINGERPRINT.contains("generic")))
@@ -30,10 +49,12 @@ internal class PaperDisposableDeviceFile private constructor(
             return result
         }
     }
-    private val path="/sdcard/Download/$name"
+    private val path="$downloadDirectory/$name"
+    private var verifiedReadIdentity:StatIdentity?=null
+    private data class DeviceOutput(val stdout:ByteArray,val stderr:ByteArray)
     /** Read stdout AND stderr using public API34+ pipe descriptors and
      * bounded poll, avoiding indefinite readBytes on a failed command. */
-    private fun execute(command:String,maxBytes:Int):ByteArray{
+    private fun execute(command:String,maxBytes:Int):DeviceOutput{
         checkpoint("before actual direct device command: "+command.substringBefore(' '))
         val descriptors=automation.executeShellCommandRwe(command)
         require(descriptors.size==3)
@@ -62,18 +83,28 @@ internal class PaperDisposableDeviceFile private constructor(
                     results[i].write(buffer,0,read)
                 }
             }
-            val err=results[1].toByteArray()
-            check(err.isEmpty()){"Actual device command failed: "+err.decodeToString().take(500)}
-            checkpoint("actual direct device command returned: "+command.substringBefore(' '))
-            return results[0].toByteArray()
+            val out=results[0].toByteArray();val err=results[1].toByteArray()
+            checkpoint("actual direct device command returned: "+command.substringBefore(' ')+" stdoutBytes=${out.size} stderrBytes=${err.size}")
+            return DeviceOutput(out,err)
         }finally{descriptors.forEach{runCatching{it.close()}}}
     }
-    private fun names():List<String>{
-        val actual=execute("ls -1a /sdcard/Download",1024*1024).decodeToString().lineSequence().filter{it.isNotEmpty()}.toList()
-        check("." in actual&&".." in actual){"Actual native Downloads directory listing not verified"}
-        return actual
+    private fun stat(exactPath:String):StatResult{
+        require(exactPath==downloadDirectory||exactPath==path)
+        val actual=execute("stat -c %F,%d,%i,%s $exactPath",1024)
+        val stdout=actual.stdout.decodeToString();val stderr=actual.stderr.decodeToString()
+        // Only the directory and allowlisted synthetic UUID path are ever
+        // queried; retain their actual bounded diagnostics, never list user
+        // files or log the content of exported files.
+        checkpoint("actual stat path=$exactPath stdout=${stdout.take(500).trimEnd()} stderr=${stderr.take(500).trimEnd()}")
+        return checkNotNull(classifyStat(exactPath,stdout,stderr)){"Actual native stat result not verified for $exactPath"}
     }
-    fun assertAbsent(){check(names().none{it==name}){"Unique disposable destination already exists"}}
+    private fun verifyDownloadDirectory(){
+        check(stat(downloadDirectory).identity?.kind=="directory"){"Actual native Downloads directory not verified"}
+    }
+    fun assertAbsent(){
+        verifyDownloadDirectory()
+        check(stat(path).explicitlyMissing){"Unique disposable destination already exists"}
+    }
     /** Actual OS-owned visible filename, including provider variants that
      * hide the extension. The subsequent byte read requires exact full name. */
     fun renamePicker(defaultName:String){
@@ -111,20 +142,29 @@ internal class PaperDisposableDeviceFile private constructor(
         error("Actual native filename field did not retain chosen name")
     }
     fun read():ByteArray{
-        check(names().count{it==name}==1){"Exact native selected output not found"}
-        val kind=execute("stat -c %F $path",1024).decodeToString().trim()
-        check(kind=="regular file"){"Actual selected output is not a regular file: $kind"}
-        val bytes=execute("cat $path",64*1024*1024)
-        check(bytes.isNotEmpty()){"Actual native output is empty"}
-        checkpoint("actual exact selected output read: ${bytes.size} bytes")
+        verifyDownloadDirectory()
+        val before=checkNotNull(stat(path).identity){"Exact native selected output not found"}
+        check(before.kind=="regular file"&&before.bytes in 1..64L*1024*1024){"Actual selected output is not a bounded nonempty regular file"}
+        val actual=execute("cat $path",64*1024*1024)
+        check(actual.stderr.isEmpty()){"Actual read failed: "+actual.stderr.decodeToString().take(500)}
+        val bytes=actual.stdout
+        check(bytes.size.toLong()==before.bytes && stat(path).identity==before){"Actual selected file length or identity changed during read"}
+        verifiedReadIdentity=before
+        checkpoint("actual exact selected output read: ${bytes.size} bytes, device=${before.device} inode=${before.inode}")
         return bytes
     }
     /** The unique actual filename was proved absent before use. Never
-     * remove a different or preexisting device path. */
+     * remove a different or preexisting device path. An already read file
+     * must still have the exact verified identity before cleanup. */
     fun cleanup(){
-        if(names().any{it==name}){
-            check(execute("stat -c %F $path",1024).decodeToString().trim()=="regular file")
-            check(execute("rm -f -- $path",1024).isEmpty())
+        verifyDownloadDirectory()
+        val current=stat(path)
+        if(!current.explicitlyMissing){
+            val identity=checkNotNull(current.identity)
+            check(identity.kind=="regular file")
+            check(verifiedReadIdentity==null||verifiedReadIdentity==identity){"Actual selected file identity changed before cleanup; not removing"}
+            val removal=execute("rm -f -- $path",1024)
+            check(removal.stdout.isEmpty()&&removal.stderr.isEmpty()){"Actual disposable file cleanup failed: "+removal.stderr.decodeToString().take(500)}
         }
         assertAbsent()
     }

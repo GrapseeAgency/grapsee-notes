@@ -116,6 +116,20 @@ class PaperBatchDJourneyTest {
     private fun actualEnabled(id:String){
         screen.waitUntil(25000){runCatching{node(id).assertIsEnabled();fullyVisible(id)}.getOrDefault(false)}
     }
+    private fun actualSystemButtonFullyVisible(label:String):Boolean=runCatching{
+        val root=inst.uiAutomation.rootInActiveWindow?:return@runCatching false
+        if(root.packageName!=ctx.packageName)return@runCatching false
+        val frames=mutableListOf<android.graphics.Rect>()
+        fun visit(n:AccessibilityNodeInfo){
+            if(n.contentDescription?.toString()==label&&n.isVisibleToUser&&n.isEnabled&&n.isClickable){
+                val bounds=android.graphics.Rect();n.getBoundsInScreen(bounds);frames.add(bounds)
+            }
+            for(i in 0 until n.childCount)n.getChild(i)?.let{visit(it)}
+        }
+        visit(root)
+        val density=ctx.resources.displayMetrics.density
+        frames.size==1&&frames.single().width()/density>=47.98f&&frames.single().height()/density>=47.98f
+    }.getOrDefault(false)
     private fun fullyVisible(id:String):Boolean=runCatching{
         val n=node(id).fetchSemanticsNode();val b=n.boundsInRoot
         node(id).isDisplayed()&&n.size.width>0&&n.size.height>0&&b.width>=n.size.width-1f&&b.height>=n.size.height-1f
@@ -265,7 +279,7 @@ class PaperBatchDJourneyTest {
             }
             "20"->{
                 fullyText("Arafat");fullyText("24 notes · 6 folders");node("tab-more").assertIsSelected()
-                listOf("paper-more-all-notes","more-favorites","paper-more-collections","more-templates","more-attachments","more-archive","paper-more-bin","paper-more-settings").forEach{target(it)}
+                listOf("paper-more-all-notes","more-favorites","paper-more-collections","more-templates","more-attachments","more-archive","more-bin","paper-more-settings").forEach{target(it)}
             }
             "21"->{
                 fullyText("Arafat");fullyText("Settings")
@@ -372,7 +386,7 @@ class PaperBatchDJourneyTest {
             val restored=stored(40);val archived=afterOpen
             assertEquals(archived.copy(archived=false,archivedAt=null),restored)
             assertArrayEquals(bytes(archived.attachments.single()),bytes(restored.attachments.single()))
-            back();await("expanded-more");action("paper-more-bin");await("paper-bin");assertActualOrder("paper-bin-note-",(60..63).toList());capture("17",s)
+            back();await("expanded-more");action("more-bin");await("paper-bin");assertActualOrder("paper-bin-note-",(60..63).toList());capture("17",s)
             action("paper-bin-sort");action("paper-bin-sort-1");assertActualOrder("paper-bin-note-",(63 downTo 60).toList())
             action("paper-bin-sort");action("paper-bin-sort-2");assertActualOrder("paper-bin-note-",listOf(61,63,62,60))
             action("paper-bin-sort");action("paper-bin-sort-0");assertActualOrder("paper-bin-note-",(60..63).toList())
@@ -416,7 +430,16 @@ class PaperBatchDJourneyTest {
     @Test fun testNativePaperHistoryJourney(){
         seed();val original=stored(2);val prior=snapshot().revisions.single{it.id==uuid(500)}.note
         ActivityScenario.launch(NotesActivity::class.java).use{s->
-            ready(s);openActualNote(s,2);action("detail-options");action("detail-history")
+            ready(s);openActualNote(s,2)
+            // Opening the actual Reader records a real view timestamp. Wait
+            // for that durable write, prove all other original fields, then
+            // compare Cancel against the exact post-navigation snapshot.
+            screen.waitUntil(25000){val viewed=stored(2).viewed;viewed!=null&&viewed>=(original.viewed?:0L)}
+            awaitModel(s){it.readable&&!it.busy}
+            val readerOriginal=stored(2)
+            assertEquals(original,readerOriginal.copy(viewed=original.viewed))
+            val beforeHistory=snapshot()
+            action("detail-options");action("detail-history")
             await("paper-version-history");action("paper-history-revision-"+uuid(500),"paper-version-history");capture("18",s)
             action("paper-history-compare","paper-version-history")
             diagnosticTransition(s,"history-compare"){
@@ -427,7 +450,7 @@ class PaperBatchDJourneyTest {
                 dialogNode("Selected version",true).assertExists()
                 dialogAction("Compare versions","Done")
             }
-            action("paper-history-restore");tapText("Cancel");assertEquals(original,stored(2))
+            action("paper-history-restore");tapText("Cancel");assertEquals(readerOriginal,stored(2));assertEquals(beforeHistory,snapshot())
             action("paper-history-restore");tapText("Restore")
             screen.waitUntil(25000){stored(2).body==prior.body&&stored(2).attachments==prior.attachments}
             val current=stored(2);assertEquals(prior.runs,current.runs);assertEquals(prior.paperCoverIndex,current.paperCoverIndex)
@@ -535,8 +558,28 @@ class PaperBatchDJourneyTest {
             action("paper-create-close");await("paper-all-notes")
             action("nav-create");await("paper-create");awaitModel(s){it.paperCreateParent==null};action("paper-create-note");await("editor-title");awaitModel(s){it.draft!=null&&it.draft?.folderId==null}
             imeText(s,"editor-title","Disposable D new note");imeText(s,"editor-body","Actual saved note from Create")
-            action("editor-save");awaitModel(s){it.draft==null&&!it.busy}
-            screen.waitUntil(25000){snapshot().notes.any{it.title=="Disposable D new note"&&it.body=="Actual saved note from Create"&&it.folderId==null}}
+            diagnosticTransition(s,"create-save-receipt-layout"){
+                action("editor-save")
+                await("paper-all-notes");await("note-save-receipt")
+                // Verify the live real status while it is visible, not after
+                // its normal timer. The prior overlay physically obstructed
+                // Search, even when Compose reported a full-size button.
+                screen.waitUntil(3000){shown("note-save-receipt")&&actualSystemButtonFullyVisible("Search")}
+                textWithin("note-save-receipt","Note saved.")
+                target("paper-search");target("note-save-receipt-dismiss")
+                val receipt=node("note-save-receipt").fetchSemanticsNode().boundsInRoot
+                val header=node("paper-search").fetchSemanticsNode().boundsInRoot
+                assertTrue("Actual footer must not obstruct the real Search header",header.bottom<=receipt.top+1f)
+                val tabs=listOf("tab-notes","tab-folders","nav-create","tab-tags","tab-more")
+                val tabBounds=tabs.associateWith{id->target(id);node(id).fetchSemanticsNode().boundsInRoot}
+                assertTrue("Actual footer must reserve layout above all five real tab targets",tabBounds.values.all{receipt.bottom<=it.top+1f})
+                assertTrue(shown("note-save-receipt"));actualEnabled("note-save-receipt-dismiss")
+                action("note-save-receipt-dismiss")
+                screen.waitUntil(10000){!exists("note-save-receipt")&&actualSystemButtonFullyVisible("Search")}
+                proof("save-receipt-layout","Actual visible Note saved. footer=$receipt, real Search=$header, real 48dp tabs=$tabBounds; actual explicit Dismiss removed footer; native system Search remained fully visible.")
+                awaitModel(s){it.draft==null&&!it.busy}
+                screen.waitUntil(25000){snapshot().notes.any{it.title=="Disposable D new note"&&it.body=="Actual saved note from Create"&&it.folderId==null}}
+            }
             diagnosticTransition(s,"create-folder-root"){
                 awaitModel(s){it.draft==null&&!it.busy}
                 action("tab-folders");awaitModel(s){it.foldersOpen&&it.activeFolder==null&&it.expandedDestination==null&&it.folderBaseStateKey=="folder-base:library"}
@@ -552,6 +595,16 @@ class PaperBatchDJourneyTest {
                 assertFalse(nativeIme(s))
             }
             diagnosticTransition(s,"create-global-search"){
+                // Actual save-confirmation overlay previously clipped this
+                // Search button to seven physical pixels in system AX. Use
+                // its genuine dismiss action (or its observed disappearance)
+                // and require the full system-visible touch target as well.
+                val saveDismiss=screen.onNodeWithContentDescription("Dismiss save confirmation")
+                if(runCatching{saveDismiss.isDisplayed()}.getOrDefault(false)){
+                    saveDismiss.assertIsEnabled().performTouchInput{click()}
+                }
+                screen.waitUntil(25000){!runCatching{saveDismiss.isDisplayed()}.getOrDefault(false)&&actualSystemButtonFullyVisible("Search")}
+                target("paper-search")
                 action("paper-search");awaitModel(s){it.expandedDestination==ExpandedDestination.Search};await("expanded-search")
                 imeText(s,"search-input","Product Roadmap");await("search-results-ready");await("search-note-"+uuid(2))
                 action("nav-create");await("paper-create");action("paper-create-close");await("expanded-search");await("search-results-ready")
@@ -837,9 +890,16 @@ class PaperBatchDJourneyTest {
         }
         ActivityScenario.launch(NotesActivity::class.java).use{s->
             ready(s);val r=requireNotNull(expectedReminder);assertEquals(r,expectedScheduled(6,PaperReminderRepeat.WEEKLY,15));assertPendingAlarm(r,"reopen-weekly")
-            action("paper-notifications");await("paper-reminder-inbox");action("paper-reminder-cancel-"+r.id,"paper-reminder-inbox")
-            waitOnDevice(25000,"Actual recurring row not canceled"){service.list().any{it.id==r.id&&it.status==PaperReminderStatus.CANCELED}}
-            assertNoPendingAlarm("canceled")
+            action("paper-notifications");await("paper-reminder-inbox")
+            diagnosticTransition(s,"reminder-weekly-cancel"){
+                val cancel="paper-reminder-cancel-"+r.id
+                awaitModel(s){it.readable&&!it.busy}
+                actualEnabled(cancel)
+                assertEquals(r,service.list().single{it.id==r.id})
+                action(cancel,"paper-reminder-inbox")
+                waitOnDevice(25000,"Actual recurring row not canceled"){service.list().any{it.id==r.id&&it.status==PaperReminderStatus.CANCELED}}
+                assertNoPendingAlarm("canceled")
+            }
             val final=snapshot();assertEquals(before.notes.map{it.copy(viewed=null)},final.notes.map{it.copy(viewed=null)})
             assertEquals(before.revisions,final.revisions);assertEquals(before.deletedNotes,final.deletedNotes)
         }

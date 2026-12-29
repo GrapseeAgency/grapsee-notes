@@ -197,7 +197,7 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
     }
     fun back(){if(searching){searching=false;query="";focus.clearFocus();keyboard?.hide()}else m.backFromFolders()}
     BackHandler{back()}
-    PaperPortraitPage(p,"paper-folder-detail"){
+    PaperPortraitPage(p,"paper-folder-detail",receiptInTabs=!ime){
         PaperPageHeader(p,"Folder",::back){
             PaperIconButton("Search","Search notes",p,Modifier.testTag("folder-search"),size=20.dp){searching=!searching;if(!searching)query=""}
             Box{PaperIconButton("Ellipsis","Folder options",p,Modifier.testTag("folder-options"),size=20.dp){options=true}

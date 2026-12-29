@@ -152,7 +152,7 @@ private data class PaperAttachmentDecodedFrame(val identity:PaperAttachmentDecod
     }
     fun tap(row:PaperAttachmentRow){if(selecting){val k=key(row);if(k in chosen){chosen=ArrayList(chosen-k);selectionTargets.remove(k)}else{chosen=ArrayList(chosen+k);selectionTargets[k]=row}}else if(isDrawingNoteAttachment(row.attachment))onOpen(row.attachment)else m.showExpanded(ExpandedDestination.AttachmentPreview(row.note.id,row.attachment.id,sort))}
     val measured=paperCMeasuredOptics()
-    PaperPortraitPage(p,"paper-attachments"){
+    PaperPortraitPage(p,"paper-attachments",receiptInTabs=!selecting){
         PaperPageHeader(p,"Attachments",onBack){PaperTextAction(p,if(selecting)"Done"else"Select","paper-attachments-select"){selecting=!selecting;chosen=arrayListOf();selectionTargets.clear()}}
         Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
             if(measured)Spacer(Modifier.height(14.dp))

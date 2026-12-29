@@ -180,7 +180,7 @@ private class PaperVoiceHandle{
     // Per-route saveable scroll plus actual result projection identity. Do
     // not clamp a saved result anchor against the temporary loading list.
     val scroll=rememberProjectionScroll("$scope:$typeKey:$titleSort:$query",entries)
-    PaperPortraitPage(p,"expanded-search"){
+    PaperPortraitPage(p,"expanded-search",receiptInTabs=!ime){
         PaperPageHeader(p,"Search",{blur();onBack()}){PaperTextAction(p,"Done","search-submit"){if(query.isBlank()&&!showResults){blur();onBack()}else submit()}}
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp).testTag("paper-search-list"),state=scroll){
             item("header"){Column{

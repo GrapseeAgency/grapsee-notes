@@ -20,7 +20,7 @@ jobs:
   android:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-phase1-native-evidence]') && !contains(github.event.head_commit.message, '[paper-phase1-iphone-only]'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 85
     env:
       ANDROID_SERIAL: emulator-5556
     steps:
@@ -113,72 +113,126 @@ jobs:
           cat "$EVIDENCE/emulator-version.txt"
           timeout 20 emulator -accel-check | tee "$EVIDENCE/emulator-acceleration.txt"
           mkdir -p "$ANDROID_AVD_HOME"
-          printf 'no\n' | avdmanager create avd --name paper-phase1 --package "$IMAGE" --device pixel_7
-          emulator -avd paper-phase1 -port 5556 -wipe-data -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on > "$EVIDENCE/emulator.log" 2>&1 &
-          trap 'timeout 20 adb emu kill || true' EXIT
-          timeout 90 adb wait-for-device
-          for _ in $(seq 1 100); do
-            [ "$(timeout 8 adb shell getprop sys.boot_completed | tr -d "\r" || true)" = "1" ] && break
-            sleep 1
-          done
-          test "$(timeout 8 adb shell getprop sys.boot_completed | tr -d "\r")" = 1
-          test "$(adb shell getprop ro.build.version.sdk | tr -d "\r")" = 35
-          adb shell input keyevent 82
-          adb shell wm size 891x1980
-          adb shell wm density 360
-          adb shell settings put system font_scale 1.0
-          adb shell settings put system accelerometer_rotation 0
-          adb shell settings put system user_rotation 0
-          adb shell wm size | tee "$EVIDENCE/wm-size.txt"
-          adb shell wm density | tee "$EVIDENCE/wm-density.txt"
-          adb shell getprop ro.build.fingerprint >"$EVIDENCE/device-os.txt"
-          adb install -r android/app/build/outputs/apk/debug/app-debug.apk
-          adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          for theme in Light Dark; do
-            DIR="$EVIDENCE/raw/$theme"
-            mkdir -p "$DIR"
-            # These are newly created, disposable simulator app installs only.
-            adb shell pm clear com.grapsee.notes
-            adb shell settings put system user_rotation 0
-            if [ "$theme" = Dark ]; then adb shell cmd uimode night yes; else adb shell cmd uimode night no; fi
-            adb shell cmd uimode night >"$DIR/night.txt"
-            status=0
-            timeout 420 adb shell am instrument -w -e class 'com.grapsee.notes.PaperPhase1JourneyTest#testNativePaperReferenceJourney' -e paperTheme "$theme" -e paperDisposableAvd true com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$DIR/test.log" || status=$?
-            grep -q '^OK (1 test)' "$DIR/test.log" || status=1
-            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Tests run:.*Failures: [1-9]' "$DIR/test.log"; then status=1; fi
-            printf '%s\n' "$status" >"$DIR/status.txt"
-            # Preserve actual disposable runner ANR records for attribution.
-            # Do not set global hide_error_dialogs or suppress Notes ANRs.
-            timeout 20 adb shell dumpsys activity lastanr >"$DIR/diagnostic-last-anr.txt" 2>&1 || true
-            adb pull /sdcard/Android/data/com.grapsee.notes/files/paper-phase1/. "$DIR/" || true
-          done
-          # Separate custom-folder migration and real native creation journey.
-          # Only this disposable AVD app is cleared, after the canonical frames.
-          DIR="$EVIDENCE/raw/custom-folder"; mkdir -p "$DIR"
-          adb shell pm clear com.grapsee.notes
-          adb shell settings put system user_rotation 0
-          adb shell cmd uimode night no
-          status=0
-          timeout 420 adb shell am instrument -w -e class 'com.grapsee.notes.PaperPhase1JourneyTest#testNativePaperCustomFolderAppearance' -e paperDisposableAvd true com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$DIR/test.log" || status=$?
-          grep -q '^OK (1 test)' "$DIR/test.log" || status=1
-          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Tests run:.*Failures: [1-9]' "$DIR/test.log"; then status=1; fi
-          printf '%s\n' "$status" >"$DIR/status.txt"
-          adb pull /sdcard/Android/data/com.grapsee.notes/files/paper-phase1/. "$DIR/" || true
-          # Separate compact/large-text check. No replacement or resizing of
-          # reference captures. The AVD is still this disposable test device.
-          DIR="$EVIDENCE/raw/compact"; mkdir -p "$DIR"
-          adb shell pm clear com.grapsee.notes
-          adb shell wm size 720x1280
-          adb shell wm density 360
-          adb shell settings put system font_scale 1.5
-          adb shell settings put system user_rotation 0
-          adb shell cmd uimode night no
-          status=0
-          timeout 420 adb shell am instrument -w -e class 'com.grapsee.notes.PaperPhase1JourneyTest#testNativePaperCompactAccessibility' -e paperTheme Light com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$DIR/test.log" || status=$?
-          grep -q '^OK (1 test)' "$DIR/test.log" || status=1
-          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Tests run:.*Failures: [1-9]' "$DIR/test.log"; then status=1; fi
-          printf '%s\n' "$status" >"$DIR/status.txt"
-          adb pull /sdcard/Android/data/com.grapsee.notes/files/paper-phase1/. "$DIR/" || true
+          # Each genuine journey gets its own fresh official AVD. In the
+          # f4d hosted run a Pixel Launcher ANR from initial boot blocked both
+          # canonical themes AND the later Legacy custom-folder IME. Never
+          # dismiss such a modal or let a previous guest contaminate a case.
+          current_pid=""
+          stop_device() {
+            if [ -z "$current_pid" ]; then return 0; fi
+            timeout 20 adb emu kill >/dev/null 2>&1 || kill "$current_pid" 2>/dev/null || true
+            for _ in $(seq 1 60); do
+              kill -0 "$current_pid" 2>/dev/null || break
+              sleep 1
+            done
+            if kill -0 "$current_pid" 2>/dev/null; then
+              echo 'Disposable emulator did not terminate; refusing to overlap AVDs' >&2; return 1
+            fi
+            wait "$current_pid" || true
+            current_pid=""
+          }
+          trap 'stop_device || true' EXIT
+          launcher_ready() {
+            local label="$1" dir="$2" stable=0 actual=""
+            # Verify the actual OS current focused window repeatedly. Do not
+            # suppress dialogs, force-stop launcher, or accept an app capture
+            # behind the Android-owned error/permission window.
+            for _ in $(seq 1 45); do
+              actual="$(timeout 10 adb shell dumpsys window windows | tr -d '\r' | grep -m 1 'mCurrentFocus=' || true)"
+              printf '%s %s\n' "$label" "$actual" >> "$dir/diagnostic-avd-launcher-focus.txt"
+              if [[ "$actual" == *'com.google.android.apps.nexuslauncher/'* ]]; then
+                stable=$((stable+1))
+                if [ "$stable" -ge 3 ]; then return 0; fi
+              else
+                stable=0
+              fi
+              sleep 2
+            done
+            return 1
+          }
+          prepare_device() {
+            local label="$1" port="$2" theme="$3" wanted_size="$4" font="$5" dir="$EVIDENCE/raw/$1"
+            local avd="paper-phase1-$label" sdk boot actual_name actual_serial actual_size actual_density actual_font fingerprint
+            export ANDROID_SERIAL="emulator-$port"
+            printf 'no\n' | avdmanager create avd --name "$avd" --package "$IMAGE" --device pixel_7 || return 1
+            emulator -avd "$avd" -port "$port" -wipe-data -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on > "$EVIDENCE/emulator-$label.log" 2>&1 &
+            current_pid=$!
+            timeout 90 adb wait-for-device || return 1
+            for _ in $(seq 1 100); do
+              [ "$(timeout 8 adb shell getprop sys.boot_completed | tr -d "\r" || true)" = "1" ] && break
+              sleep 1
+            done
+            boot="$(timeout 8 adb shell getprop sys.boot_completed | tr -d '\r')" || return 1
+            sdk="$(timeout 8 adb shell getprop ro.build.version.sdk | tr -d '\r')" || return 1
+            actual_serial="$(timeout 8 adb get-serialno | tr -d '\r')" || return 1
+            actual_name="$(timeout 15 adb emu avd name | tr -d '\r' | head -n 1)" || return 1
+            [ "$boot" = 1 ] && [ "$sdk" = 35 ] && [ "$actual_serial" = "$ANDROID_SERIAL" ] && [ "$actual_name" = "$avd" ] || return 1
+            timeout 15 adb shell input keyevent 82 || return 1
+            launcher_ready before-viewport "$dir" || return 1
+            # Configure the requested genuine device viewport only after the
+            # launcher has drawn and owns a stable actual focused window.
+            timeout 15 adb shell wm size "$wanted_size" || return 1
+            timeout 15 adb shell wm density 360 || return 1
+            timeout 15 adb shell settings put system font_scale "$font" || return 1
+            timeout 15 adb shell settings put system accelerometer_rotation 0 || return 1
+            timeout 15 adb shell settings put system user_rotation 0 || return 1
+            if [ "$theme" = Dark ]; then timeout 15 adb shell cmd uimode night yes || return 1
+            else timeout 15 adb shell cmd uimode night no || return 1; fi
+            actual_size="$(timeout 10 adb shell wm size | tr -d '\r' | tail -n 1)" || return 1
+            actual_density="$(timeout 10 adb shell wm density | tr -d '\r' | tail -n 1)" || return 1
+            actual_font="$(timeout 10 adb shell settings get system font_scale | tr -d '\r')" || return 1
+            [[ "$actual_size" == "Override size: $wanted_size" || "$actual_size" == "Physical size: $wanted_size" ]] || return 1
+            [[ "$actual_density" == 'Override density: 360' || "$actual_density" == 'Physical density: 360' ]] || return 1
+            [ "$actual_font" = "$font" ] || return 1
+            fingerprint="$(timeout 10 adb shell getprop ro.build.fingerprint | tr -d '\r')" || return 1
+            [[ "$fingerprint" == *sdk_gphone* || "$fingerprint" == *generic* ]] || return 1
+            if [ -f "$EVIDENCE/device-os.txt" ]; then [ "$(cat "$EVIDENCE/device-os.txt")" = "$fingerprint" ] || return 1
+            else printf '%s\n' "$fingerprint" >"$EVIDENCE/device-os.txt"; fi
+            if [ "$label" = Light ]; then
+              timeout 10 adb shell wm size | tee "$EVIDENCE/wm-size.txt" || return 1
+              timeout 10 adb shell wm density | tee "$EVIDENCE/wm-density.txt" || return 1
+            fi
+            timeout 120 adb install -r android/app/build/outputs/apk/debug/app-debug.apk || return 1
+            timeout 120 adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk || return 1
+            timeout 30 adb shell pm clear com.grapsee.notes || return 1
+            timeout 15 adb shell cmd uimode night >"$dir/night.txt" || return 1
+            launcher_ready after-install "$dir" || return 1
+            printf 'avd=%s\nserial=%s\nSDK=%s\nboot=%s\nsize=%s\ndensity=%s\nfont=%s\nfingerprint=%s\n' "$actual_name" "$actual_serial" "$sdk" "$boot" "$actual_size" "$actual_density" "$actual_font" "$fingerprint" >"$dir/diagnostic-avd-readiness.txt"
+          }
+          run_native() {
+            local label="$1" port="$2" theme="$3" method="$4" wanted_size="$5" font="$6" status=0
+            local dir="$EVIDENCE/raw/$label"
+            mkdir -p "$dir"
+            if prepare_device "$label" "$port" "$theme" "$wanted_size" "$font"; then
+              case "$label" in
+                Light|Dark)
+                  timeout 420 adb shell am instrument -w -e class "com.grapsee.notes.PaperPhase1JourneyTest#$method" -e paperTheme "$theme" -e paperDisposableAvd true com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$dir/test.log" || status=$? ;;
+                custom-folder)
+                  timeout 420 adb shell am instrument -w -e class "com.grapsee.notes.PaperPhase1JourneyTest#$method" -e paperDisposableAvd true com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$dir/test.log" || status=$? ;;
+                compact)
+                  timeout 420 adb shell am instrument -w -e class "com.grapsee.notes.PaperPhase1JourneyTest#$method" -e paperTheme Light com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$dir/test.log" || status=$? ;;
+                *) return 1 ;;
+              esac
+              grep -q '^OK (1 test)' "$dir/test.log" || status=1
+              if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Tests run:.*Failures: [1-9]' "$dir/test.log"; then status=1; fi
+            else
+              status=1
+              printf 'Actual fresh official AVD preflight failed; instrumentation not started.\n' >"$dir/test.log"
+            fi
+            printf '%s\n' "$status" >"$dir/status.txt"
+            timeout 20 adb shell dumpsys activity lastanr >"$dir/diagnostic-last-anr.txt" 2>&1 || true
+            if [ "$status" != 0 ]; then
+              timeout 20 adb shell dumpsys window >"$dir/diagnostic-native-window.txt" 2>&1 || true
+              timeout 20 adb shell dumpsys input_method >"$dir/diagnostic-native-input-method.txt" 2>&1 || true
+              timeout 20 adb exec-out screencap -p >"$dir/diagnostic-native-failure-display.png" || rm -f "$dir/diagnostic-native-failure-display.png"
+            fi
+            timeout 30 adb pull /sdcard/Android/data/com.grapsee.notes/files/paper-phase1/. "$dir/" || true
+            stop_device
+          }
+          run_native Light 5556 Light testNativePaperReferenceJourney 891x1980 1.0
+          run_native Dark 5558 Dark testNativePaperReferenceJourney 891x1980 1.0
+          run_native custom-folder 5560 Light testNativePaperCustomFolderAppearance 891x1980 1.0
+          run_native compact 5562 Light testNativePaperCompactAccessibility 720x1280 1.5
       - name: Seal Android evidence and fail missing/failed captures
         if: always()
         shell: bash

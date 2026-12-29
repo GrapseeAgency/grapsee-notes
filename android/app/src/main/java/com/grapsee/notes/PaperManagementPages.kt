@@ -88,7 +88,7 @@ private fun paperTimeLabel(time:Long)=DateFormat.getDateTimeInstance(DateFormat.
     val p=GrapseePaperPalette(notesDarkTheme());val s=m.snapshot();val active=s.notes.filterNot{it.archived};val name=m.paperDisplayName.trim();val context=LocalContext.current;val catalog=m.noteCatalog
     val regular=paperDMeasuredOptics()
     val templateCount by produceState<Int?>(null,catalog){value=catalog?.let{actual->withContext(Dispatchers.IO){runCatching{val built=actual.templates+paperAdditionalTemplates;PaperTemplateStore(context.filesDir.toPath().resolve("paper-templates-v1.json"),built).snapshot().templates(built).size}.getOrNull()}}}
-    PaperPortraitPage(p,"expanded-more"){
+    PaperPortraitPage(p,"expanded-more",receiptInTabs=true){
         PaperHomeHeader(p,p.dark,{onNavigate(ExpandedDestination.Search)},{onNavigate(ExpandedDestination.Notifications)},title="Grapsee More",unread=m.paperReminders.unreadCount)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp)){
             Row(Modifier.fillMaxWidth().heightIn(min=139.dp).padding(end=if(regular)9.dp else 0.dp),verticalAlignment=Alignment.CenterVertically){
@@ -118,7 +118,7 @@ private fun paperTimeLabel(time:Long)=DateFormat.getDateTimeInstance(DateFormat.
     var grid by rememberSaveable{mutableStateOf(m.paperDefaultGrid)};var sort by rememberSaveable{mutableIntStateOf(0)};var menu by rememberSaveable{mutableStateOf(false)};var delete by rememberSaveable{mutableStateOf<String?>(null)}
     val sorted=when(sort){1->active.sortedBy{it.displayTitle.lowercase(Locale.ROOT)};2->active.sortedBy{it.updated};else->active.sortedByDescending{it.updated}}
     val today=LocalDate.now()
-    PaperPortraitPage(p,"paper-all-notes"){
+    PaperPortraitPage(p,"paper-all-notes",receiptInTabs=true){
         PaperHomeHeader(p,p.dark,{onNavigate(ExpandedDestination.Search)},{onNavigate(ExpandedDestination.Notifications)},unread=m.paperReminders.unreadCount)
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp)){
             item("hero"){PaperManagementHero(p,"All notes","${active.size} notes · ${m.folders.size} folders",R.drawable.paper_k0);PaperRule(p);Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
@@ -205,7 +205,7 @@ internal fun orderPaperArchiveNotes(notes:List<Note>,sort:Int):List<Note> = when
     fun open(n:Note){onNavigate(ExpandedDestination.Detail(n.id))}
     fun toggle(n:Note){if(n.id in selectionSnapshots)selectionSnapshots.remove(n.id)else selectionSnapshots[n.id]=n}
     @Composable fun options(n:Note){PaperArchivedNoteMenu(m,n,p,{onNavigate(ExpandedDestination.Detail(it))},{s,note->confirm=s to listOf(note)},{failure=it})}
-    PaperPortraitPage(p,"paper-archive"){
+    PaperPortraitPage(p,"paper-archive",receiptInTabs=!selecting){
         PaperPageHeader(p,"Archive",onBack){PaperTextAction(p,if(selecting)"Done"else"Select","paper-archive-select",!m.busy){selecting=!selecting;selectionSnapshots.clear()}}
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp)){
             item("hero"){

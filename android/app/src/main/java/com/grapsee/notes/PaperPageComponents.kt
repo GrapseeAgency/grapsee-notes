@@ -1,6 +1,8 @@
 package com.grapsee.notes
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -9,6 +11,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -22,20 +26,56 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.constrainHeight
 
-/** Shared live Paper page shell. Genuine platform bars and IME own their
- * insets; never paint the reference status/gesture pixels. */
-@Composable internal fun PaperPortraitPage(p:GrapseePaperPalette,tag:String,content:@Composable ColumnScope.()->Unit){
+internal data class PaperSaveReceipt(val message:String,val dismiss:()->Unit)
+internal val LocalPaperSaveReceipt=staticCompositionLocalOf<PaperSaveReceipt?>{null}
+
+/** A real layout child: list/page content is remeasured rather than allowing
+ * a transient confirmation to intercept the header or bottom navigation. */
+@Composable internal fun PaperSaveReceiptFooter(p:GrapseePaperPalette,receipt:PaperSaveReceipt?=LocalPaperSaveReceipt.current){
+    if(receipt==null)return
+    Box(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),contentAlignment=Alignment.Center){
+        val shape=RoundedCornerShape(18.dp)
+        Row(Modifier.widthIn(max=300.dp).fillMaxWidth().clip(shape).background(p.surface)
+            .border(1.dp,p.action,shape).padding(start=14.dp,end=3.dp,top=3.dp,bottom=3.dp)
+            .testTag("note-save-receipt").semantics{liveRegion=LiveRegionMode.Polite},
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            GrapseePaperIcon("Check",null,Modifier.size(23.dp),tint=p.action)
+            // Full status remains readable/scrollable even at large text sizes.
+            PaperText(receipt.message,p,15f,true,Modifier.weight(1f).heightIn(max=120.dp).verticalScroll(rememberScrollState()))
+            Box(Modifier.size(48.dp).testTag("note-save-receipt-dismiss").clickable(role=Role.Button,onClick=receipt.dismiss)
+                .semantics{contentDescription="Dismiss save confirmation"},contentAlignment=Alignment.Center){
+                GrapseePaperIcon("X",null,Modifier.size(20.dp),tint=p.action)
+            }
+        }
+    }
+}
+
+/** Shared live Paper page shell. The actual page content stays in a stable
+ * composition and reserves a real receipt band when present. Tabbed pages
+ * put it directly above their tab strip; if that strip is hidden (IME or
+ * selection), use the actual standalone footer instead. */
+@Composable internal fun PaperPortraitPage(p:GrapseePaperPalette,tag:String,content:@Composable ColumnScope.()->Unit)=
+    PaperPortraitPage(p,tag,false,content)
+@Composable internal fun PaperPortraitPage(p:GrapseePaperPalette,tag:String,receiptInTabs:Boolean,content:@Composable ColumnScope.()->Unit){
     val status=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val gap=(39.dp-status).coerceIn(0.dp,13.dp)
+    val receipt=LocalPaperSaveReceipt.current
     Box(Modifier.fillMaxSize().background(p.background),contentAlignment=Alignment.TopCenter){
         Column(Modifier.widthIn(max=570.dp).fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().testTag(tag)){
-            Spacer(Modifier.height(gap));content()
+            Spacer(Modifier.height(gap))
+            Column(Modifier.weight(1f).fillMaxWidth()){
+                CompositionLocalProvider(LocalPaperSaveReceipt provides if(receiptInTabs)receipt else null){content()}
+            }
+            if(!receiptInTabs)PaperSaveReceiptFooter(p,receipt)
         }
     }
 }
