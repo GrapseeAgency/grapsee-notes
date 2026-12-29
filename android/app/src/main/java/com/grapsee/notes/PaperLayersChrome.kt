@@ -39,7 +39,7 @@ import kotlin.math.roundToInt
                 PaperHomeArt("feather",dark,Modifier.size(24.dp))
                 Spacer(Modifier.width(10.dp))
                 PaperText("Layers & compositing",p,17.2f,true,Modifier.weight(1f),maxLines=2)
-                Row(Modifier.widthIn(max=maxWidth*.59f).horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically){
+                Row(Modifier.widthIn(max=m.width*.59f).horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically){
                     PaperIconButton("Undo2","Undo drawing edit",p,Modifier.testTag("advanced-drawing-undo"),enabled=s.engine.canUndo){s.perform{s.engine.undo()}}
                     PaperIconButton("Redo2","Redo drawing edit",p,Modifier.testTag("advanced-drawing-redo"),enabled=s.engine.canRedo){s.perform{s.engine.redo()}}
                     Box(Modifier.width(1.dp).height(24.dp).background(p.divider))
