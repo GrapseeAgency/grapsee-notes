@@ -91,5 +91,11 @@ internal fun readCustomCover(row:JSONObject):CustomNoteCover? {
  * exclusive. No candidate is committed until the user presses Apply. */
 fun Draft.withCover(index:Int?,custom:CustomNoteCover?):Draft? {
     if(!validNoteAppearance(index,themeIndex,paperColor,penColor,custom))return null
-    return copy(artIndex=index,customCover=custom)
+    return copy(artIndex=index,customCover=custom,paperCoverIndex=null)
+}
+
+/** Explicit Paper choice; other explicit covers are cleared only on Apply. */
+fun Draft.withPaperCover(index:Int?):Draft? {
+    if(!validNoteAppearance(null,themeIndex,paperColor,penColor,null,index))return null
+    return copy(artIndex=null,customCover=null,paperCoverIndex=index)
 }

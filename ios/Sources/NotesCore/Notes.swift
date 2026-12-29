@@ -185,6 +185,8 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
     var folderId: String? = nil
     var artworkIndex: Int? = nil
     var customCover:NoteCoverImage? = nil
+    /// Explicit Paper p5 thumbnail, p6, p7; never the automatic identity.
+    var paperCoverIndex:Int? = nil
     var themeIndex: Int? = nil
     var paperColor:String? = nil
     var penColor:String? = nil
@@ -213,12 +215,12 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
 
     init(id: UUID, title: String, body: String, updatedAt: Date, folderId: String? = nil,
          pinned: Bool = false, favorite: Bool = false, archived: Bool = false,
-         tags: [String] = [], attachments: [NoteAttachment] = [], artworkIndex: Int? = nil, customCover:NoteCoverImage?=nil, themeIndex: Int? = nil,paperColor:String?=nil,penColor:String?=nil,kind: NoteKind = .note, richVersion: Int? = nil, richRuns: [RichRun] = [], legacyTextSource: String? = nil) {
+         tags: [String] = [], attachments: [NoteAttachment] = [], artworkIndex: Int? = nil, customCover:NoteCoverImage?=nil, themeIndex: Int? = nil,paperColor:String?=nil,penColor:String?=nil,kind: NoteKind = .note, richVersion: Int? = nil, richRuns: [RichRun] = [], legacyTextSource: String? = nil, paperCoverIndex:Int?=nil) {
         self.id = id; self.title = title; self.body = body; self.updatedAt = updatedAt; self.folderId = folderId
-        self.pinned = pinned; self.favorite = favorite; self.archived = archived; self.tags = tags; self.attachments = attachments; self.artworkIndex = artworkIndex; self.customCover=customCover; self.themeIndex=themeIndex;self.paperColor=paperColor;self.penColor=penColor; self.kind = kind; self.richVersion = richVersion; self.richRuns = richRuns; self.legacyTextSource = legacyTextSource
+        self.pinned = pinned; self.favorite = favorite; self.archived = archived; self.tags = tags; self.attachments = attachments; self.artworkIndex = artworkIndex; self.customCover=customCover;self.paperCoverIndex=paperCoverIndex; self.themeIndex=themeIndex;self.paperColor=paperColor;self.penColor=penColor; self.kind = kind; self.richVersion = richVersion; self.richRuns = richRuns; self.legacyTextSource = legacyTextSource
     }
     private enum CodingKeys: String, CodingKey {
-        case id, title, body, updatedAt, viewedAt, folderId, artworkIndex,customCover, themeIndex,paperColor,penColor, richVersion, legacyTextSource
+        case id, title, body, updatedAt, viewedAt, folderId, artworkIndex,customCover,paperCoverIndex, themeIndex,paperColor,penColor, richVersion, legacyTextSource
         case storedRichRuns = "richRuns"
         case storedKind = "kind"
         case storedPinned = "pinned", storedFavorite = "favorite", storedArchived = "archived"
@@ -229,7 +231,7 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
         guard lhs.id==rhs.id, Array(lhs.title.utf16)==Array(rhs.title.utf16),
               Array(lhs.body.utf16)==Array(rhs.body.utf16), lhs.updatedAt==rhs.updatedAt,
               lhs.viewedAt==rhs.viewedAt, lhs.folderId==rhs.folderId else{return false}
-        guard lhs.artworkIndex==rhs.artworkIndex,lhs.customCover==rhs.customCover, lhs.themeIndex==rhs.themeIndex,lhs.paperColor==rhs.paperColor,lhs.penColor==rhs.penColor, lhs.richVersion==rhs.richVersion,
+        guard lhs.artworkIndex==rhs.artworkIndex,lhs.customCover==rhs.customCover,lhs.paperCoverIndex==rhs.paperCoverIndex, lhs.themeIndex==rhs.themeIndex,lhs.paperColor==rhs.paperColor,lhs.penColor==rhs.penColor, lhs.richVersion==rhs.richVersion,
               lhs.legacyTextSource.map({Array($0.utf16)})==rhs.legacyTextSource.map({Array($0.utf16)}),
               lhs.storedRichRuns==rhs.storedRichRuns, lhs.storedKind==rhs.storedKind else{return false}
         return lhs.storedPinned==rhs.storedPinned && lhs.storedFavorite==rhs.storedFavorite &&
@@ -277,6 +279,13 @@ func plainShareNoteBody(_ note:Note)->String {
     return additional.isEmpty ? body : body+"\n\nLinks:\n"+additional.joined(separator:"\n")
 }
 
+let paperNoteCoverCount=3
+let paperFolderIllustrationCount=9
+
+func validPaperCover(_ index:Int?,artworkIndex:Int?,customCover:NoteCoverImage?)->Bool {
+    index.map{(0..<paperNoteCoverCount).contains($0) && artworkIndex==nil && customCover==nil} ?? true
+}
+
 struct NoteFolder: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let name: String
@@ -285,23 +294,76 @@ struct NoteFolder: Codable, Equatable, Identifiable, Sendable {
     private var storedIcon: Int? = nil
     private var storedDescription: String? = nil
     private var storedCover: Int? = nil
+    let paperIllustration:Int?
+    private var storedPinned:Bool?
+    var pinned:Bool {storedPinned ?? false}
+    let parentId:String?
+    let customCover:NoteCoverImage?
+    var hasPaperMetadata:Bool {paperIllustration != nil || pinned || parentId != nil || customCover != nil}
     var color: Int { storedColor ?? 0 }
     var icon: Int { storedIcon ?? 0 }
     var description: String { storedDescription ?? "" }
     var cover: Int { storedCover ?? -1 }
-    init(id: String, name: String, art: Int, color: Int = 0, icon: Int = 0, description: String = "", cover: Int = -1) {
+    init(id: String, name: String, art: Int, color: Int = 0, icon: Int = 0, description: String = "", cover: Int = -1,
+         paperIllustration:Int?=nil,pinned:Bool=false,parentId:String?=nil,customCover:NoteCoverImage?=nil) {
         self.id = id; self.name = name; self.art = art
         storedColor = color == 0 ? nil : color; storedIcon = icon == 0 ? nil : icon
         storedDescription = description.isEmpty ? nil : description
         storedCover = cover == -1 ? nil : cover
+        self.paperIllustration=paperIllustration;storedPinned=pinned ? true : nil
+        self.parentId=parentId;self.customCover=customCover
     }
     private enum CodingKeys: String, CodingKey {
         case id, name, art
         case storedColor = "color", storedIcon = "icon", storedDescription = "description", storedCover = "cover"
+        case paperIllustration,parentId,customCover
+        case storedPinned = "pinned"
     }
 
     static let starters: [NoteFolder] = ["Personal", "Work", "Study", "Projects", "Ideas", "Reading"]
         .enumerated().map { NoteFolder(id: $0.element.lowercased(), name: $0.element, art: $0.offset) }
+}
+
+/// Immediate children only, stable pinned first (and optional name ordering).
+func orderedChildFolders(_ folders:[NoteFolder],parentId:String?=nil,alphabetical:Bool=false)->[NoteFolder] {
+    let indexed=folders.enumerated().filter{$0.element.parentId==parentId}
+    return indexed.sorted{a,b in
+        if a.element.pinned != b.element.pinned{return a.element.pinned}
+        let an=nameKey(a.element.name), bn=nameKey(b.element.name)
+        if alphabetical && an != bn{return an<bn}
+        return a.offset<b.offset
+    }.map(\.element)
+}
+
+/// Iterative traversal so malformed inputs cannot cause unbounded recursion.
+func folderDescendantIDs(_ folders:[NoteFolder],rootID:String)->Set<String> {
+    let byParent=Dictionary(grouping:folders,by:{$0.parentId})
+    var seen:Set<String>=[rootID], pending=[rootID]
+    while let current=pending.popLast(){
+        for child in byParent[current] ?? [] where seen.insert(child.id).inserted{pending.append(child.id)}
+    }
+    seen.remove(rootID)
+    return seen
+}
+
+private func validFolderGraph(_ folders:[NoteFolder])->Bool {
+    var byId:[String:NoteFolder]=[:], finished=Set<String>()
+    for f in folders{
+        guard byId.updateValue(f,forKey:f.id)==nil else{return false}
+    }
+    for f in folders{
+        var cursor:String?=f.id, path=Set<String>()
+        while let id=cursor,!finished.contains(id){
+            guard path.insert(id).inserted,let node=byId[id] else{return false}
+            cursor=node.parentId
+        }
+        finished.formUnion(path)
+    }
+    return true
+}
+private func validPaperFolder(_ folder:NoteFolder)->Bool {
+    (folder.paperIllustration.map{(0..<paperFolderIllustrationCount).contains($0)} ?? true) &&
+    (folder.customCover.map{$0.isValid && folder.paperIllustration==nil} ?? true)
 }
 
 struct NotesSnapshot: Equatable, Sendable {
@@ -379,7 +441,7 @@ struct FileNotesStore: Sendable {
     private func decodeSnapshot(_ data: Data) throws -> NotesSnapshot {
         let decoder = JSONDecoder()
         let version = try decoder.decode(Header.self, from: data).version
-        guard [1,2,3,4,5,6].contains(version) else {
+        guard [1,2,3,4,5,6,7].contains(version) else {
             throw NotesError.invalidDocument
         }
         let document = try decoder.decode(Document.self, from: data)
@@ -395,7 +457,10 @@ struct FileNotesStore: Sendable {
             guard let stored = document.folders else { throw NotesError.invalidDocument }
             folders = stored
         }
-        guard Set(folders.map(\.id)).count == folders.count,
+        // A downgraded schema must not be used to smuggle new fields into an older binary.
+        guard version>=7 || (!(document.folders ?? []).contains(where:{$0.hasPaperMetadata}) &&
+                              !document.notes.contains(where:{$0.paperCoverIndex != nil})) else{throw NotesError.invalidDocument}
+        guard validFolderGraph(folders),folders.allSatisfy(validPaperFolder),
               Set(folders.map { nameKey($0.name) }).count == folders.count,
               folders.allSatisfy({ !$0.id.isEmpty && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.name.utf16.count <= 120 && (0...5).contains($0.art) }),
               document.notes.allSatisfy({ note in note.folderId == nil || folders.contains { $0.id == note.folderId } }) else {
@@ -418,7 +483,7 @@ struct FileNotesStore: Sendable {
               folders.allSatisfy({ (0...7).contains($0.color) && (0...15).contains($0.icon) && $0.description.utf16.count <= 160 && (-1...5).contains($0.cover) }),
               recent.count <= 12, uniqueNames(recent, name: { $0 }), recent.allSatisfy({ !$0.isEmpty && $0.utf16.count <= 240 }),
               document.notes.allSatisfy({ note in
-                  (note.artworkIndex.map { (0...19).contains($0) } ?? true) && (note.customCover.map{$0.isValid && note.artworkIndex==nil} ?? true) && (note.themeIndex.map{(0...19).contains($0)} ?? true) && validNoteColor(note.paperColor) && validNoteColor(note.penColor) && RichTextCore.valid(body:note.body,version:note.richVersion,runs:note.richRuns) &&
+                  (note.artworkIndex.map { (0...19).contains($0) } ?? true) && (note.customCover.map{$0.isValid && note.artworkIndex==nil} ?? true) && validPaperCover(note.paperCoverIndex,artworkIndex:note.artworkIndex,customCover:note.customCover) && (note.themeIndex.map{(0...19).contains($0)} ?? true) && validNoteColor(note.paperColor) && validNoteColor(note.penColor) && RichTextCore.valid(body:note.body,version:note.richVersion,runs:note.richRuns) &&
                   (note.legacyTextSource==nil || note.richVersion==1) && Set(note.tags).count == note.tags.count && Set(note.tags).isSubset(of: tagIDs)
                   && Set(note.attachments.map(\.id)).count == note.attachments.count
                   && note.attachments.allSatisfy { !$0.id.isEmpty && validName($0.name) && !$0.data.isEmpty && $0.byteCount <= 10*1024*1024 }
@@ -434,7 +499,9 @@ struct FileNotesStore: Sendable {
         // An idempotent action still checks disk freshness, but never rewrites
         // the notebook and attachment bytes if nothing actually changed.
         guard next != expected else { return }
-        let data = try JSONEncoder().encode(Document(version: 6, notes: next.notes, folders: next.folders, tags: next.tags, collections: next.collections, recentSearches: next.recentSearches))
+        // Fail closed on old binaries only when genuinely new metadata is present.
+        let version=next.folders.contains(where:{$0.hasPaperMetadata}) || next.notes.contains(where:{$0.paperCoverIndex != nil}) ? 7 : 6
+        let data = try JSONEncoder().encode(Document(version: version, notes: next.notes, folders: next.folders, tags: next.tags, collections: next.collections, recentSearches: next.recentSearches))
         // Validate the complete encoded document before touching the on-disk
         // notebook; a malformed mutation must not replace the last valid snapshot.
         guard try decodeSnapshot(data) == next else { throw NotesError.invalidDocument }
@@ -531,7 +598,7 @@ struct NotesBook: Sendable {
         var value = notes.first(where: { $0.id == id }) ?? Note(id: id ?? newID, title: title, body: body, updatedAt: now, folderId: targetFolder,richVersion:1)
         if value.richVersion == 1 {value.richRuns=RichTextCore.remap(old:value.body,new:body,runs:value.richRuns)}
         value.title = title; value.body = body; value.updatedAt = now; value.folderId = targetFolder
-        if assignArtwork { value.artworkIndex = artworkIndex;value.customCover=nil }
+        if assignArtwork { value.artworkIndex = artworkIndex;value.customCover=nil;value.paperCoverIndex=nil }
         if assignTheme {value.themeIndex=themeIndex;value.paperColor=nil;value.penColor=nil}
         // Collection-origin metadata belongs to the initial atomic save. Editing
         // an existing note must not implicitly modify its labels or archive status.
@@ -612,7 +679,7 @@ struct NotesBook: Sendable {
         }
         var value = current ?? Note(id: draft.id, title: draft.title, body: draft.body, updatedAt: now)
         value.title = draft.title; value.body = draft.body; value.updatedAt = now
-        value.folderId = draft.folderId; value.kind = draft.kind; value.artworkIndex = draft.artworkIndex;value.customCover=draft.customCover;value.themeIndex=draft.themeIndex;value.paperColor=draft.paperColor;value.penColor=draft.penColor
+        value.folderId = draft.folderId; value.kind = draft.kind; value.artworkIndex = draft.artworkIndex;value.customCover=draft.customCover;value.paperCoverIndex=draft.paperCoverIndex;value.themeIndex=draft.themeIndex;value.paperColor=draft.paperColor;value.penColor=draft.penColor
         value.richVersion=draft.richVersion;value.richRuns=draft.richRuns
         if draft.richVersion==1 { value.preserveLegacySource(draft.effectiveLegacySource) }
         value.tags = draft.tags; value.pinned = draft.pinned; value.favorite = draft.favorite
@@ -649,15 +716,44 @@ struct NotesBook: Sendable {
         try commit(notes.filter { $0.id != id })
     }
 
-    mutating func createFolder(name: String, color: Int = 0, icon: Int = 0, description: String = "", cover: Int = -1) throws {
+    @discardableResult
+    mutating func createFolder(name: String, color: Int = 0, icon: Int = 0, description: String = "", cover: Int = -1,
+                               paperIllustration:Int?=nil,pinned:Bool=false,parentId:String?=nil,customCover:NoteCoverImage?=nil) throws -> NoteFolder {
         guard isReadable else { throw NotesError.unreadable }
         let clean = cleaned(name)
         guard validName(clean), !folders.contains(where: { nameKey($0.name) == nameKey(clean) }),
               (0...7).contains(color), (0...15).contains(icon),
               description.utf16.count <= 160, (-1...5).contains(cover) else { throw NotesError.invalidFolder }
-        let next = folders + [NoteFolder(id: UUID().uuidString, name: clean, art: cover >= 0 ? cover : folders.count % 6,
-                                         color: color, icon: icon, description: description, cover: cover)]
-        try commit(notes, nextFolders: next)
+        let value=NoteFolder(id: UUID().uuidString, name: clean, art: cover >= 0 ? cover : folders.count % 6,
+                             color:color,icon:icon,description:description,cover:cover,paperIllustration:paperIllustration,
+                             pinned:pinned,parentId:parentId,customCover:customCover)
+        let next=folders+[value]
+        guard validPaperFolder(value),validFolderGraph(next) else{throw NotesError.invalidFolder}
+        try commit(notes,nextFolders:next)
+        return value
+    }
+
+    /// Explicit edit preserves durable folder identity, children and original art.
+    mutating func updateFolder(id:String,name:String,color:Int,icon:Int,description:String,cover:Int,
+                               paperIllustration:Int?,pinned:Bool,parentId:String?,customCover:NoteCoverImage?) throws {
+        guard isReadable else{throw NotesError.unreadable}
+        guard let old=folders.first(where:{$0.id==id}) else{throw NotesError.invalidFolder}
+        let clean=cleaned(name)
+        guard validName(clean),!folders.contains(where:{$0.id != id && nameKey($0.name)==nameKey(clean)}),
+              (0...7).contains(color),(0...15).contains(icon),description.utf16.count<=160,(-1...5).contains(cover) else{throw NotesError.invalidFolder}
+        let value=NoteFolder(id:id,name:clean,art:old.art,color:color,icon:icon,description:description,cover:cover,
+                             paperIllustration:paperIllustration,pinned:pinned,parentId:parentId,customCover:customCover)
+        let next=folders.map{$0.id==id ? value : $0}
+        guard validPaperFolder(value),validFolderGraph(next) else{throw NotesError.invalidFolder}
+        try commit(notes,nextFolders:next)
+    }
+
+    /// No cascade or silent relocation: require an explicitly selected empty leaf.
+    mutating func deleteEmptyFolder(id:String) throws {
+        guard isReadable else{throw NotesError.unreadable}
+        guard folders.contains(where:{$0.id==id}),
+              !folders.contains(where:{$0.parentId==id}),!notes.contains(where:{$0.folderId==id}) else{throw NotesError.invalidFolder}
+        try commit(notes,nextFolders:folders.filter{$0.id != id})
     }
 
     @discardableResult

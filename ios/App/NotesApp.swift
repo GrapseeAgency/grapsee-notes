@@ -82,6 +82,13 @@ private final class NotesState: ObservableObject {
         if let book{store=book.store}
         else {
             #if DEBUG
+            if PaperBatchAFixture.requested{
+                guard let fixtureStore=try? PaperBatchAFixture.store() else{return}
+                let revision=bookRevision
+                let loaded=await Task.detached(priority:.userInitiated){var current=NotesBook(store:fixtureStore);try? current.reload();return current}.value
+                if bookRevision==revision{book=loaded}
+                return
+            }
             if PaperPhase1Fixture.requested {
                 guard let fixtureStore=try? PaperPhase1Fixture.store() else{return}
                 let revision=bookRevision
@@ -272,6 +279,7 @@ private struct NotesList: View {
     @State private var reloadingNotebook=false
     @State private var rootMutation=false
     @State private var navigation = NotesNavigationState()
+    @State private var paperRequestedFolderParent:String?
     @State private var attachmentRequest: AttachmentPickerRequest?
     @State private var activeAttachmentRequest: AttachmentPickerRequest?
     @State private var readingAttachment: AttachmentPickerRequest?
@@ -744,7 +752,20 @@ private struct NotesList: View {
             goHome: goHome, goNotesRoot: {goRoot("notes")}, goFoldersRoot: {goRoot("folders")},
             detailBackToCaller: detailBackToCaller, open: { navigate(.detail($0.id)) },
             newNote: { openEditor(EditRoute(note: nil, folderId: $0)) },
-            createFolder: { navigate(.createFolder) },
+            createFolder: { paperRequestedFolderParent=nil;navigate(.createFolder) },
+            createChildFolder:{parent in paperRequestedFolderParent=parent;navigate(.createFolder)},
+            checklistHere:{id in openEditor(EditRoute(note:nil,folderId:id,initialText:"- [ ] "))},
+            scanHere:{id in openEditor(EditRoute(note:nil,folderId:id,initialScan:true))},
+            onPinNote:{paperMetadata($0,pinned:!$0.pinned)},onFavoriteNote:{paperMetadata($0,favorite:!$0.favorite)},
+            onArchiveNote:{paperMetadata($0,archived:true)},onDeleteNote:{deleteTarget=$0},
+            onUpdateFolder:{expected,name,pinned in
+                try await state.mutateAsync{current in
+                    guard current.folders.first(where:{$0.id==expected.id})==expected else{throw NotesError.changedOnDisk}
+                    try current.updateFolder(id:expected.id,name:name,color:expected.color,icon:expected.icon,
+                        description:expected.description,cover:expected.cover,paperIllustration:expected.paperIllustration,
+                        pinned:pinned,parentId:expected.parentId,customCover:expected.customCover)
+                }
+            },
             createMenu:{openEditor(EditRoute(note:nil))},
             checklist:{openEditor(EditRoute(note:nil,initialText:"- [ ] "))},
             scan:{openEditor(EditRoute(note:nil,initialScan:true))},draw:{openDrawing()},globalSearch:{navigate(.search)},
@@ -762,9 +783,14 @@ private struct NotesList: View {
                         guard current.tags.contains(where:{$0.id==String(id.dropFirst(4))}) else{metadataError=true;return}
                     }else if !current.allCollections.contains(where:{$0.id==id}){metadataError=true;return}
                 }
+                if target == .createFolder{paperRequestedFolderParent=nil}
                 navigate(target)
             }, onRoot: goRoot,
             onOpen: { openEditor(EditRoute(note: $0, folderId: $0.folderId)) },
+            onRead:{navigate(.detail($0.id))},
+            onCreateChecklist:{openEditor(EditRoute(note:nil,initialText:"- [ ] "))},
+            onCreateScan:{openEditor(EditRoute(note:nil,initialScan:true))},
+            onCreateDrawing:{openDrawing()},
             onNew: { folderID in
                 let origin: String?
                 switch page {
@@ -779,7 +805,14 @@ private struct NotesList: View {
                 openEditor(EditRoute(note: nil, initialCollectionID: origin))
             },
             onCreateFolder: { name, color, icon, description, cover in
-                try await state.mutateAsync { try $0.createFolder(name: name, color: color, icon: icon, description: description, cover: cover) }
+                try await state.mutateAsync { _ = try $0.createFolder(name: name, color: color, icon: icon, description: description, cover: cover) }
+            },
+            paperInitialFolderParent:paperRequestedFolderParent,
+            onCreatePaperFolder:{name,choice,description,parent,pin in
+                try await state.mutateAsync{current in
+                    _ = try current.createFolder(name:name,color:choice.color,icon:choice.icon,description:description,
+                        cover:choice.legacyCover,paperIllustration:choice.illustration,pinned:pin,parentId:parent,customCover:choice.custom)
+                }
             },
             onCreateTag: { name, color in try await state.mutateAsync { _ = try $0.createTag(name: name, color: color) } },
             onEditTag:{expected,name,color in

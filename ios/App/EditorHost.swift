@@ -107,7 +107,7 @@ private enum EditorMediaError: LocalizedError {
     }
 }
 
-private enum EditorMedia {
+enum EditorMedia {
     static func readLocal(_ url: URL) throws -> Data {
         let resource = try url.resourceValues(forKeys: [.isRegularFileKey,.fileSizeKey])
         let bound = 10*1024*1024
@@ -471,7 +471,7 @@ struct EditorHost: View {
         Task { @MainActor in
             await onReload()
             var copy=EditorDraft(note:nil,folderId:current.folderId,kind:current.kind)
-            copy.title=current.title;copy.body=current.body;copy.artworkIndex=current.artworkIndex;copy.customCover=current.customCover;copy.themeIndex=current.themeIndex;copy.paperColor=current.paperColor;copy.penColor=current.penColor
+            copy.title=current.title;copy.body=current.body;copy.artworkIndex=current.artworkIndex;copy.paperCoverIndex=current.paperCoverIndex;copy.customCover=current.customCover;copy.themeIndex=current.themeIndex;copy.paperColor=current.paperColor;copy.penColor=current.penColor
             copy.richVersion=current.richVersion;copy.richRuns=current.richRuns;copy.typingStyles=current.typingStyles;copy.legacyTextSource=current.effectiveLegacySource
             copy.tags=current.tags;copy.pinned=current.pinned;copy.favorite=current.favorite;copy.archived=current.archived;copy.attachments=current.attachments
             history=EditorHistory(copy);finishing=false;save()

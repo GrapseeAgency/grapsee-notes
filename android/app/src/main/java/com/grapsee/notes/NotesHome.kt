@@ -913,7 +913,11 @@ private fun FolderRail(p:HomePalette,z:HomeMeasure,home:()->Unit,folders:()->Uni
 
 @Composable
 fun NotesFolders(m:NotesModel) {
-    if(LocalGrapseePaper.current&&m.activeFolder==null){PaperFolderLibrary(m);return}
+    if(LocalGrapseePaper.current){
+        val actual=m.folders.firstOrNull{it.id==m.activeFolder}
+        if(m.activeFolder==null){PaperFolderLibrary(m);return}
+        if(actual!=null){PaperFolderDetail(m,actual);return}
+    }
     val p=homePalette(notesDarkTheme())
     var filter by rememberSaveable { mutableStateOf("all") }
     var search by rememberSaveable { mutableStateOf(false) }

@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Collect untouched native per-batch capture bytes; no visual parity claim."""
+import argparse,hashlib,json,pathlib,shutil,struct,sys
+THEMES=("Light","Dark")
+BASELINE="0f8d87d446d63b9dc667a1a6edf11a5a48e9c28a"
+
+def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+def dimensions(p):
+    h=p.read_bytes()[:24]
+    if h[:16]!=bytes.fromhex("89504e470d0a1a0a0000000d49484452") or len(h)!=24:raise ValueError("Invalid raw PNG")
+    w,h=struct.unpack(">II",h[16:])
+    if not(0<w<=4096 and 0<h<=4096):raise ValueError("Invalid raw dimensions")
+    return w,h
+
+def manifest_attachments(folder):
+    data=json.loads((folder/"manifest.json").read_text())
+    return [item for group in data for item in group.get("attachments",[])]
+
+def exact_attachment(folder,name,ext):
+    candidates=[x for x in manifest_attachments(folder)
+                if x.get("exportedFileName","").endswith(ext)
+                and (x.get("suggestedHumanReadableName","")==name or
+                     x.get("suggestedHumanReadableName","").startswith(name+"_"))]
+    if len(candidates)!=1:raise ValueError(f"{name}: {len(candidates)} genuine named attachments")
+    f=pathlib.Path(candidates[0]["exportedFileName"])
+    if f.name!=str(f):raise ValueError("Unexpected attachment path")
+    return folder/f
+
+def raw_capture(folder,platform,screen):
+    stem="paper-"+screen
+    if platform=="android":return folder/(stem+".png"),folder/(stem+"-hierarchy.txt")
+    return exact_attachment(folder,stem,".png"),exact_attachment(folder,stem+"-hierarchy",".txt")
+
+def copy_exact(src,dest):
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    if dest.exists():raise ValueError("Refusing to overwrite real native evidence")
+    shutil.copyfile(src,dest)
+    if sha(src)!=sha(dest):raise ValueError("Evidence altered in transit")
+
+def native_pass(folder,platform):
+    log=folder/"test.log";status=folder/"status.txt"
+    marker="OK (1 test)" if platform=="android" else "** TEST SUCCEEDED **"
+    return log.is_file() and status.is_file() and status.read_text().strip()=="0" and marker in log.read_text(errors="replace")
+
+def proof(folder,platform,label):
+    if platform=="android":return folder/("diagnostic-"+label+"-proof.txt")
+    return exact_attachment(folder,"diagnostic-paper-"+label+"-proof",".txt")
+
+def preserve_diagnostics(folder,root):
+    if not (folder/"manifest.json").is_file():return []
+    output=[]
+    for a in manifest_attachments(folder):
+        name=a.get("suggestedHumanReadableName","")
+        f=pathlib.Path(a.get("exportedFileName",""))
+        if not name.startswith("diagnostic-paper-") or f.suffix not in (".txt",".png"):continue
+        if f.name!=str(f):raise ValueError("Unexpected diagnostic filename")
+        src=folder/f;dest=folder/("diagnostic-"+f.name)
+        copy_exact(src,dest)
+        output.append(dict(label=name,path=str(dest.relative_to(root)),sha256=sha(dest),kind="diagnostic-only"))
+    return output
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("root",type=pathlib.Path);p.add_argument("--registry",type=pathlib.Path,required=True)
+    p.add_argument("--scope",required=True);p.add_argument("--platform",choices=("android","iphone"),required=True)
+    p.add_argument("--commit",required=True);p.add_argument("--run",required=True);p.add_argument("--device",required=True)
+    p.add_argument("--os",required=True);p.add_argument("--viewport",required=True);p.add_argument("--build-proof",type=pathlib.Path,required=True)
+    a=p.parse_args();root=a.root;root.mkdir(parents=True,exist_ok=True)
+    registry=json.loads(a.registry.read_text());batch=registry["batches"][a.scope]["ids"]
+    journeys=registry["nativeJourneys"][a.scope]
+    assert sorted(batch)==sorted([id for j in journeys for id in j["screens"]])
+    records={r["id"]:r for r in registry["records"] if r["id"] in batch}
+    assert set(records)==set(batch)
+    receipt=dict(schema=1,task="paper-native-batch",scope=a.scope,baseline=BASELINE,registrySHA256=sha(a.registry),commit=a.commit,run=a.run,platform=a.platform,device=a.device,os=a.os,viewport=a.viewport,
+                 kind="native-emulator" if a.platform=="android" else "native-simulator",
+                 captureMethod="UiAutomation.takeScreenshot" if a.platform=="android" else "XCUIScreen.main.screenshot",
+                 fixture="paper-batch-"+a.scope.lower()+"-reference-v1",rows=[],journeys=[],diagnostics=[])
+    if a.build_proof.is_file():
+        receipt["buildProofSHA256"]=sha(a.build_proof)
+    build_ok=bool(receipt.get("buildProofSHA256")) and ("sha="+a.commit) in a.build_proof.read_text()
+    for theme in THEMES:
+        for j in journeys:
+            folder=root/"raw"/(theme+"-"+j["case"])
+            passed=native_pass(folder,a.platform)
+            result=dict(theme=theme,case=j["case"],passed=False,
+                        testLogSHA256=sha(folder/"test.log") if (folder/"test.log").is_file() else None)
+            try:
+                pr=proof(folder,a.platform,j["proof"])
+                if not pr.is_file() or pr.stat().st_size==0:raise ValueError("Missing actual functional proof")
+                result.update(passed=passed,proofSHA256=sha(pr))
+            except (OSError,ValueError,KeyError,TypeError) as e:result["reason"]=str(e)
+            receipt["journeys"].append(result)
+            for screen in j["screens"]:
+                ref=records[screen]
+                row=dict(screen=screen,theme=theme,case=j["case"],status="MISSING",journeyPassed=passed,
+                         referenceSHA256=ref["lightAndDark"][theme]["sha256"])
+                receipt["rows"].append(row)
+                try:
+                    img,h=raw_capture(folder,a.platform,screen);w,height=dimensions(img)
+                    orientation_ok=(w>height)==(ref["orientation"]=="landscape")
+                    if not orientation_ok or not h.is_file() or not h.stat().st_size:raise ValueError("Wrong orientation or no actual hierarchy")
+                    dest=root/"captures"/theme/pathlib.Path(ref["lightAndDark"][theme]["reference"]).name
+                    copy_exact(img,dest);copy_exact(h,dest.with_suffix(".txt"))
+                    row.update(status="CAPTURED",width=w,height=height,referenceSize=ref["referenceDimensions"],
+                               exactFrameDimensions=[w,height]==ref["referenceDimensions"],capture=str(dest.relative_to(root)),
+                               sha256=sha(dest),hierarchy=str(dest.with_suffix(".txt").relative_to(root)),hierarchySHA256=sha(dest.with_suffix(".txt")),
+                               original=str(img.relative_to(root)),testLogSHA256=result["testLogSHA256"])
+                except (OSError,ValueError,KeyError,TypeError) as e:row["reason"]=str(e)
+            if a.platform=="iphone":
+                try:receipt["diagnostics"].extend(preserve_diagnostics(folder,root))
+                except (OSError,ValueError,KeyError,TypeError) as e:receipt.setdefault("diagnosticErrors",[]).append(str(e))
+    compact=root/"raw"/"compact"
+    compact_result=dict(case="compact",passed=False,testLogSHA256=sha(compact/"test.log") if (compact/"test.log").is_file() else None)
+    try:
+        pr=proof(compact,a.platform,"compact-functional")
+        if not pr.is_file() or pr.stat().st_size==0:raise ValueError("No actual compact proof")
+        compact_result.update(passed=native_pass(compact,a.platform),proofSHA256=sha(pr))
+    except (OSError,ValueError,KeyError,TypeError) as e:compact_result["reason"]=str(e)
+    receipt["journeys"].append(compact_result)
+    if a.platform=="iphone":
+        try:receipt["diagnostics"].extend(preserve_diagnostics(compact,root))
+        except (OSError,ValueError,KeyError,TypeError) as e:receipt.setdefault("diagnosticErrors",[]).append(str(e))
+    expected=2*len(batch);captured=[r for r in receipt["rows"] if r["status"]=="CAPTURED"]
+    unique=len({r["sha256"] for r in captured})==expected
+    receipt["expectedFrames"]=expected;receipt["actualCaptureCount"]=len(captured)
+    receipt["evidenceComplete"]=build_ok and len(captured)==expected and unique and all(r["journeyPassed"] for r in captured)
+    receipt["nativeFunctionalGate"]=receipt["evidenceComplete"] and all(x["passed"] for x in receipt["journeys"])
+    receipt["visualFidelity"]="NOT EVALUATED; raw PNG comparisons independent"
+    with (root/"receipt.json").open("x") as f:json.dump(receipt,f,indent=2)
+    print(json.dumps(receipt,indent=2))
+    return 0 if receipt["nativeFunctionalGate"] else 1
+if __name__=="__main__":sys.exit(main())

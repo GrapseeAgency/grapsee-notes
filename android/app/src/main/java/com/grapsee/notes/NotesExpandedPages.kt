@@ -611,7 +611,7 @@ private fun ExpNoteRow(base:ExpandedStyle,n:Note,snap:NotebookSnapshot,m:NotesMo
  * projection deliberately renders no stale cards, so its short header must
  * not overwrite the saved scroll position when returning from Note Detail. */
 @Composable
-private fun rememberProjectionScroll(scopeKey:String,expectedCount:Int?):LazyListState{
+internal fun rememberProjectionScroll(scopeKey:String,expectedCount:Int?):LazyListState{
     val state=rememberLazyListState()
     var savedKey by rememberSaveable{mutableStateOf(scopeKey)}
     var savedIndex by rememberSaveable{mutableIntStateOf(0)}
@@ -1164,6 +1164,13 @@ private fun ExpMore(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()
 }
 @Composable
 fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,onRoot:(String)->Unit,onPickAttachment:(String)->Unit,onOpenAttachment:(NoteAttachment)->Unit){
+    if(LocalGrapseePaper.current){
+        when(destination){
+            ExpandedDestination.CreateFolder->{PaperCreateFolder(m,onBack);return}
+            ExpandedDestination.Search->{PaperSearchPage(m,onBack,onNavigate,onRoot);return}
+            else->Unit
+        }
+    }
     val dark=notesDarkTheme();val snap=m.snapshot()
     val kind=when(destination){ExpandedDestination.CreateFolder->"create";ExpandedDestination.Search->"search";ExpandedDestination.Tags->"tags";is ExpandedDestination.Collection->"collection";ExpandedDestination.Favorites->"favorites";ExpandedDestination.More->"more";is ExpandedDestination.Detail->"detail";else->"search"}
     Box(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter){

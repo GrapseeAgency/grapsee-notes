@@ -942,9 +942,13 @@ private struct CustomCoverThumbnail:View {
 struct NotesCoverArtwork:View {
     let custom:NoteCoverImage?
     let asset:String
+    var paperIndex:Int?=nil
     var body:some View {
         Group {
             if let custom{CustomCoverThumbnail(cover:custom)}
+            else if let paperIndex,PaperNoteArtwork.addedCovers.indices.contains(paperIndex){
+                Image(PaperNoteArtwork.addedCovers[paperIndex]).resizable().scaledToFill()
+            }
             else {Image(asset).resizable().scaledToFill()}
         }
     }
@@ -1261,6 +1265,7 @@ struct ReferenceNoteEditor: View {
     private enum PendingCommit:Equatable {case save,draft}
     @State private var pendingCommit:PendingCommit?
     @State private var stagedArtwork:Int?
+    @State private var stagedPaperCoverIndex:Int?
     @State private var coverCatalogPage=0
     @State private var themeCatalogPage=0
     @State private var templateCatalogPage=0
@@ -1395,12 +1400,12 @@ struct ReferenceNoteEditor: View {
                     ScrollView {
                         VStack(alignment:.leading,spacing:21*u) {
                             titleField(u)
-                            if draft.customCover != nil || draft.artworkIndex != nil {
-                                NotesCoverArtwork(custom:draft.customCover,asset:prefix+"expand_thumb_"+String(draft.artworkIndex ?? 0))
+                            if draft.customCover != nil || draft.artworkIndex != nil || draft.paperCoverIndex != nil {
+                                NotesCoverArtwork(custom:draft.customCover,asset:prefix+"expand_thumb_"+String(draft.artworkIndex ?? 0),paperIndex:draft.paperCoverIndex)
                                     .frame(height:170*u).frame(maxWidth:.infinity).clipped()
                                     .clipShape(RoundedRectangle(cornerRadius:12)).accessibilityLabel("Selected note cover")
                                     .accessibilityIdentifier("editor-selected-cover")
-                                    .accessibilityValue(draft.customCover != nil ? "Custom image":"Artwork "+String((draft.artworkIndex ?? 0)+1))
+                                    .accessibilityValue(draft.customCover != nil ? "Custom image":draft.paperCoverIndex.map{"Paper artwork "+String($0+1)} ?? "Artwork "+String((draft.artworkIndex ?? 0)+1))
                             }
                             if checklist {checklistMetadata(u);checklistContent(u)}
                             else {
@@ -1474,7 +1479,7 @@ struct ReferenceNoteEditor: View {
         }
         .onChange(of:customCoverCandidate){candidate in
             guard let candidate else{return}
-            stagedCustomCover=candidate;stagedArtwork=nil;coverError=""
+            stagedCustomCover=candidate;stagedArtwork=nil;stagedPaperCoverIndex=nil;coverError=""
             DispatchQueue.main.async{sheet = .artwork}
         }
         .overlay {
@@ -1593,7 +1598,7 @@ struct ReferenceNoteEditor: View {
     private func afterEditorSheetDismiss(){
         if coverPickerRequested {
             coverPickerRequested=false
-            stagedCustomCover=nil;stagedArtwork=nil
+            stagedCustomCover=nil;stagedArtwork=nil;stagedPaperCoverIndex=nil
             onClearCustomCoverCandidate()
             DispatchQueue.main.async{onChooseCustomCover()}
         } else if let action=dismissedOption {
@@ -1606,14 +1611,14 @@ struct ReferenceNoteEditor: View {
             DispatchQueue.main.async{sheet=next}
         } else {
             // Candidate bytes are never retained as a canceled draft choice.
-            stagedCustomCover=nil;stagedArtwork=nil
+            stagedCustomCover=nil;stagedArtwork=nil;stagedPaperCoverIndex=nil
             stagedTemplate=nil;templateExpanded=false
             onClearCustomCoverCandidate()
         }
     }
     private func openArtwork(){
         guard !mediaBusy && !commitInProgress else{return}
-        stagedArtwork=draft.artworkIndex;stagedCustomCover=draft.customCover;coverError=""
+        stagedArtwork=draft.artworkIndex;stagedPaperCoverIndex=draft.paperCoverIndex;stagedCustomCover=draft.customCover;coverError=""
         coverCatalogPage=(draft.artworkIndex ?? 0)/Self.catalogPageSize
         onClearCustomCoverCandidate()
         showEditorSheet(.artwork)
@@ -1629,6 +1634,7 @@ struct ReferenceNoteEditor: View {
     }
     private var coverSelectionLabel:String{
         if draft.customCover != nil{return "Custom image"}
+        if let index=draft.paperCoverIndex{return "Paper artwork "+String(index+1)}
         return draft.artworkIndex.flatMap{index in noteCovers.first{$0.index==index}?.title} ?? "Automatic"
     }
     private var themeSelectionLabel:String{
@@ -1655,7 +1661,7 @@ struct ReferenceNoteEditor: View {
     }
     private func personalizationBar(_ u:CGFloat)->some View{
         HStack(spacing:7){
-            appearancePill("photo.on.rectangle","Cover",status:coverSelectionLabel,id:"editor-direct-cover",selected:draft.customCover != nil || draft.artworkIndex != nil,action:openArtwork)
+            appearancePill("photo.on.rectangle","Cover",status:coverSelectionLabel,id:"editor-direct-cover",selected:draft.customCover != nil || draft.artworkIndex != nil || draft.paperCoverIndex != nil,action:openArtwork)
             appearancePill("paintpalette","Theme",status:themeSelectionLabel,id:"editor-direct-theme",selected:draft.themeIndex != nil || draft.paperColor != nil || draft.penColor != nil,action:openTheme)
             appearancePill("doc.on.doc","Templates",status:"Choose a layout",id:"editor-direct-templates",selected:false,action:openTemplates)
         }.disabled(mediaBusy || commitInProgress)
@@ -2579,16 +2585,16 @@ struct ReferenceNoteEditor: View {
     }
     @ViewBuilder private var selectedCoverPreview:some View {
         let preset=stagedArtwork.flatMap{index in noteCovers.first{$0.index==index}}
-        if stagedCustomCover != nil || preset != nil{
+        if stagedCustomCover != nil || preset != nil || stagedPaperCoverIndex != nil{
             let custom=stagedCustomCover != nil
             VStack(alignment:.leading,spacing:7){
-                NotesCoverArtwork(custom:stagedCustomCover,asset:preset.map{prefix+"expand_thumb_"+String($0.index)} ?? "")
+                NotesCoverArtwork(custom:stagedCustomCover,asset:preset.map{prefix+"expand_thumb_"+String($0.index)} ?? "",paperIndex:stagedPaperCoverIndex)
                     .frame(height:dynamicType.isAccessibilitySize ? 82:124).frame(maxWidth:.infinity)
                     .clipped().clipShape(RoundedRectangle(cornerRadius:12))
                 HStack(alignment:.top,spacing:8){
                     Image(systemName:"photo.on.rectangle").foregroundStyle(gold)
                     VStack(alignment:.leading,spacing:3){
-                        Text(custom ? "Custom cover preview":preset?.title ?? "Cover preview")
+                        Text(custom ? "Custom cover preview":stagedPaperCoverIndex.map{"Paper artwork "+String($0+1)} ?? preset?.title ?? "Cover preview")
                             .font(.system(.headline,design:.serif))
                         Text(custom ? "Your selected image. Tap Done to apply.":preset?.meaning ?? "")
                             .font(.caption).foregroundStyle(tertiary).lineLimit(2)
@@ -2607,6 +2613,7 @@ struct ReferenceNoteEditor: View {
                 var copy=draft
                 let accepted:Bool
                 if let selected=stagedCustomCover{accepted=copy.setCustomCover(selected)}
+                else if let selected=stagedPaperCoverIndex{accepted=copy.selectPaperCover(selected)}
                 else{accepted=copy.selectArtwork(stagedArtwork)}
                 if accepted{draft=copy;onClearCustomCoverCandidate();sheet=nil}
                 else{coverError="This cover could not be applied. Your current note is unchanged."}
@@ -2620,13 +2627,27 @@ struct ReferenceNoteEditor: View {
                     optionRow("photo.badge.plus","Import your own image","Choose an image from Files, then preview and apply.",id:"editor-custom-cover-import"){
                         coverPickerRequested=true;sheet=nil
                     }.disabled(mediaBusy || saving)
-                    Button{stagedArtwork=nil;stagedCustomCover=nil}label:{
-                        HStack{Label("Automatic",systemImage:"sparkles");Spacer();selectedMark(stagedArtwork==nil && stagedCustomCover==nil)}
-                            .padding(12).frame(minHeight:44).background(pickerBorder(stagedArtwork==nil && stagedCustomCover==nil))
-                    }.buttonStyle(EditorPressStyle()).accessibilityIdentifier("editor-artwork-automatic").accessibilityAddTraits(stagedArtwork==nil && stagedCustomCover==nil ? .isSelected:[])
+                    Button{stagedArtwork=nil;stagedPaperCoverIndex=nil;stagedCustomCover=nil}label:{
+                        HStack{Label("Automatic",systemImage:"sparkles");Spacer();selectedMark(stagedArtwork==nil && stagedPaperCoverIndex==nil && stagedCustomCover==nil)}
+                            .padding(12).frame(minHeight:44).background(pickerBorder(stagedArtwork==nil && stagedPaperCoverIndex==nil && stagedCustomCover==nil))
+                    }.buttonStyle(EditorPressStyle()).accessibilityIdentifier("editor-artwork-automatic").accessibilityAddTraits(stagedArtwork==nil && stagedPaperCoverIndex==nil && stagedCustomCover==nil ? .isSelected:[])
+                    if paper || stagedPaperCoverIndex != nil{
+                        HStack(spacing:6){
+                            ForEach(PaperNoteArtwork.addedCovers.indices,id:\.self){index in
+                                Button{stagedPaperCoverIndex=index;stagedArtwork=nil;stagedCustomCover=nil}label:{
+                                    VStack(alignment:.leading,spacing:4){
+                                        Image(PaperNoteArtwork.addedCovers[index]).resizable().scaledToFill()
+                                            .frame(height:72).frame(maxWidth:.infinity).clipped().clipShape(RoundedRectangle(cornerRadius:8))
+                                        HStack{Text("Paper "+String(index+1)).font(.caption);Spacer(minLength:0);selectedMark(stagedPaperCoverIndex==index)}
+                                    }.padding(5).background(pickerBorder(stagedPaperCoverIndex==index)).contentShape(Rectangle())
+                                }.buttonStyle(EditorPressStyle()).accessibilityLabel("Paper artwork "+String(index+1))
+                                    .accessibilityIdentifier("editor-paper-artwork-"+String(index)).accessibilityAddTraits(stagedPaperCoverIndex==index ? .isSelected:[])
+                            }
+                        }
+                    }
                     if noteCovers.isEmpty{Text("Cover collection unavailable.").font(.footnote).foregroundStyle(tertiary)}
                     catalogGrid(catalogSlice(noteCovers,page:coverCatalogPage)){cover in
-                            Button {stagedArtwork=cover.index;stagedCustomCover=nil} label:{
+                            Button {stagedArtwork=cover.index;stagedPaperCoverIndex=nil;stagedCustomCover=nil} label:{
                                 VStack(alignment:.leading,spacing:5) {
                                     Image(prefix+"expand_thumb_"+String(cover.index)).resizable().scaledToFill()
                                         .frame(height:90).frame(maxWidth:.infinity).clipped().clipShape(RoundedRectangle(cornerRadius:9))
@@ -3001,8 +3022,8 @@ extension ReferenceNoteEditor{
                 ScrollView{
                     VStack(alignment:.leading,spacing:18){
                         titleField(u)
-                        if draft.customCover != nil || draft.artworkIndex != nil{
-                            NotesCoverArtwork(custom:draft.customCover,asset:prefix+"expand_thumb_"+String(draft.artworkIndex ?? 0))
+                        if draft.customCover != nil || draft.artworkIndex != nil || draft.paperCoverIndex != nil{
+                            NotesCoverArtwork(custom:draft.customCover,asset:prefix+"expand_thumb_"+String(draft.artworkIndex ?? 0),paperIndex:draft.paperCoverIndex)
                                 .frame(height:130).clipShape(RoundedRectangle(cornerRadius:12))
                                 .accessibilityLabel("Selected note cover").accessibilityIdentifier("editor-selected-cover")
                         }

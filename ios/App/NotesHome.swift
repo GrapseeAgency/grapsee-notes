@@ -768,7 +768,7 @@ struct NotesHome: View {
                 HStack(spacing: 20 * scale) {
                     // A selected cover is tied to this note, while existing
                     // automatic Home covers retain the accepted slot art.
-                    NotesCoverArtwork(custom:note.customCover,asset:palette.prefix + (note.artworkIndex.map{"expand_thumb_"+String($0)} ?? "thumb"+String(slot)))
+                    NotesCoverArtwork(custom:note.customCover,asset:palette.prefix + (note.artworkIndex.map{"expand_thumb_"+String($0)} ?? "thumb"+String(slot)),paperIndex:note.paperCoverIndex)
                         .frame(width: 157 * scale, height: 98 * scale)
                         .clipShape(RoundedRectangle(cornerRadius: 23 * scale))
                         .accessibilityHidden(true)
@@ -1079,6 +1079,14 @@ struct NotesFoldersView: View {
     let open: (Note) -> Void
     let newNote: (String) -> Void
     let createFolder: () -> Void
+    var createChildFolder:(String)->Void={_ in}
+    var checklistHere:(String)->Void={_ in}
+    var scanHere:(String)->Void={_ in}
+    var onPinNote:(Note)->Void={_ in}
+    var onFavoriteNote:(Note)->Void={_ in}
+    var onArchiveNote:(Note)->Void={_ in}
+    var onDeleteNote:(Note)->Void={_ in}
+    var onUpdateFolder:(NoteFolder,String,Bool) async throws->Void={_,_,_ in}
     var createMenu: () -> Void = {}
     var checklist: () -> Void = {}
     var scan: () -> Void = {}
@@ -1095,21 +1103,30 @@ struct NotesFoldersView: View {
     @State private var query = ""
     @State private var sorted = false
     @State private var detailSorted = false
+    @State private var paperFolderGrid=false
+    @State private var paperFolderTrail:[String]=[]
+    @State private var paperVisibleNote:UUID?
+    @State private var paperRenameFolder:NoteFolder?
+    @State private var paperRenameName=""
+    @State private var paperFolderFeedback:String?
+    @State private var paperFolderBusy=false
     @FocusState private var folderSearchFocused: Bool
     @State private var options = false
 
     private var p: NotesPalette { NotesPalette(dark: scheme == .dark) }
     private var current: NoteFolder? { folders.first { $0.id == active } }
     private var visible: [NoteFolder] {
-        let rows = folders.filter { (filter == "all" || $0.id == filter) &&
+        let source=paper ? orderedChildFolders(folders,parentId:nil,alphabetical:sorted):folders
+        let rows = source.filter { (filter == "all" || $0.id == filter) &&
             (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)) }
-        return sorted ? rows.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending } : rows
+        return !paper && sorted ? rows.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending } : rows
     }
     private func back() {
         if search {folderSearchFocused=false;query="";search=false}
         else if options {options=false}
         else if active != nil {
-            if detailBackToCaller {goHome()}
+            if paper,let previous=paperFolderTrail.popLast(){active=previous;query="";search=false;paperVisibleNote=nil}
+            else if detailBackToCaller {goHome()}
             else {active=nil;query="";search=false;detailSorted=false}
         }
         else {goHome()}
@@ -1130,7 +1147,9 @@ struct NotesFoldersView: View {
         }.accessibilityLabel(label)
     }
     @ViewBuilder var body: some View {
-        if paper && current == nil { paperLibrary } else { legacyLibrary }
+        if paper{
+            if let current{paperFolderDetail(current)}else{paperLibrary}
+        }else{legacyLibrary}
     }
 
     private var legacyLibrary: some View {
@@ -1276,7 +1295,9 @@ struct NotesFoldersView: View {
     }
 
     @ViewBuilder private func folderArt(_ folder:NoteFolder,_ s:CGFloat)->some View {
-        if NoteFolder.starters.contains(where: { $0.id == folder.id }) &&
+        if folder.paperIllustration != nil || folder.customCover != nil{
+            PaperFolderArtwork(folder:folder,dark:p.dark).frame(width:132*s,height:98*s)
+        }else if NoteFolder.starters.contains(where: { $0.id == folder.id }) &&
             (!paper || (folder.cover < 0 && folder.color==0 && folder.icon==0)) {
             Image(p.prefix+"folder_"+String(folder.art)).resizable().scaledToFit()
                 .frame(width:132*s,height:98*s).offset(x:(p.dark ? 1 : 3)*s,y:(p.dark ? 5 : 0)*s).accessibilityHidden(true)
@@ -1340,8 +1361,8 @@ struct NotesFoldersView: View {
             ForEach(rows) { note in
                 Button {folderSearchFocused=false;open(note)} label: {
                     HStack(alignment:.center,spacing:10){
-                        if note.customCover != nil || note.artworkIndex != nil{
-                            NotesCoverArtwork(custom:note.customCover,asset:p.prefix+"expand_thumb_"+String(note.artworkIndex ?? 0))
+                        if note.customCover != nil || note.artworkIndex != nil || note.paperCoverIndex != nil{
+                            NotesCoverArtwork(custom:note.customCover,asset:p.prefix+"expand_thumb_"+String(note.artworkIndex ?? 0),paperIndex:note.paperCoverIndex)
                                 .frame(width:158*s,height:97*s).clipShape(RoundedRectangle(cornerRadius:15*s)).accessibilityHidden(true)
                         }
                         VStack(alignment:.leading){
@@ -1381,7 +1402,90 @@ struct NotesFoldersView: View {
 
 // Grapsee Paper Phase 1. The artwork is isolated from the handover; layout,
 // content and controls remain native. Legacy screens above are not removed.
-private struct PaperCopy: View {
+struct PaperNoteArtwork:View {
+    let note:Note
+    let dark:Bool
+    static let addedCovers=["paper_p5_thumb","paper_p6","paper_p7"]
+    var body:some View{
+        let suffix=dark ? "d":"l"
+        let automatic=["paper_p2","paper_p3","paper_book0"+suffix,"paper_book1"+suffix][note.resolvedArtworkIndex%4]
+        let explicit=note.paperCoverIndex.flatMap{Self.addedCovers.indices.contains($0) ? Self.addedCovers[$0]:nil}
+        let legacy=note.artworkIndex.map{(dark ? "dark_":"light_")+"expand_thumb_"+String($0)}
+        NotesCoverArtwork(custom:note.customCover,asset:explicit ?? legacy ?? automatic).accessibilityHidden(true)
+    }
+}
+
+struct PaperFolderArtwork:View{
+    static let defaultIllustrations:[String:Int]=["work":0,"personal":1,"journal":2,"ideas":3,"study":4,"travel":5,"projects":6,"reading":7]
+    static let colors:[UInt32]=[0x7a854b,0xb8bca4,0x89a4a7,0xc9977b,0xd4aa62,0xb2a2bd,0xd1a0a1]
+    static let symbols=["folder","book","leaf","laptopcomputer","square.3.layers.3d","leaf.arrow.circlepath","lightbulb","star","mountain.2","photo","graduationcap","briefcase","heart","ellipsis"]
+    let illustration:Int?
+    let color:Int
+    let icon:Int
+    let legacyCover:Int
+    let custom:NoteCoverImage?
+    let dark:Bool
+    static func illustration(for folder:NoteFolder)->Int?{
+        if let explicit=folder.paperIllustration{return (0..<9).contains(explicit) ? explicit:nil}
+        if folder.cover<0 && folder.color==0 && folder.icon==0 && folder.customCover==nil{return defaultIllustrations[folder.id]}
+        return nil
+    }
+    init(folder:NoteFolder,dark:Bool){
+        illustration=Self.illustration(for:folder);color=folder.color;icon=folder.icon;legacyCover=folder.cover;custom=folder.customCover;self.dark=dark
+    }
+    init(illustration:Int?,color:Int=0,icon:Int=0,legacyCover:Int = -1,custom:NoteCoverImage?=nil,dark:Bool){
+        self.illustration=illustration;self.color=color;self.icon=icon;self.legacyCover=legacyCover;self.custom=custom;self.dark=dark
+    }
+    var body:some View{
+        if let illustration,(0..<9).contains(illustration),custom==nil{
+            Image("paper_f"+String(illustration)).resizable().scaledToFit()
+                .opacity(dark ? 0.93:1).accessibilityHidden(true)
+        }else{
+            GeometryReader{geo in
+                let value=Self.colors[min(max(0,color),Self.colors.count-1)]
+                let tone=Color(red:Double((value>>16)&255)/255,green:Double((value>>8)&255)/255,blue:Double(value&255)/255)
+                let width=min(geo.size.width,geo.size.height*1.18)
+                let height=min(geo.size.height,width/1.18)
+                ZStack{
+                    Image(systemName:"folder.fill").resizable().scaledToFit().foregroundStyle(tone)
+                    if custom != nil || (0..<4).contains(legacyCover){
+                        NotesCoverArtwork(custom:custom,asset:(dark ? "dark_":"light_")+"expand_cover_"+String(max(0,legacyCover)))
+                            .frame(width:width*0.68,height:height*0.58).clipShape(RoundedRectangle(cornerRadius:width*0.05))
+                    }
+                    Image(systemName:Self.symbols[min(max(0,icon),Self.symbols.count-1)])
+                        .font(.system(size:max(14,width*0.25),weight:.medium))
+                        .foregroundStyle(.white).shadow(color:.black.opacity(0.5),radius:1.5)
+                }.frame(width:width,height:height).frame(maxWidth:.infinity,maxHeight:.infinity)
+            }.accessibilityHidden(true)
+        }
+    }
+}
+
+func paperNotebookDate(_ date:Date)->String{
+    var now=Date(),calendar=Calendar.current
+    let formatter=DateFormatter()
+    #if DEBUG
+    if PaperBatchAFixture.requested || PaperPhase1Fixture.requested{
+        now=PaperBatchAFixture.requested ? PaperBatchAFixture.now:PaperPhase1Fixture.now
+        calendar.timeZone=TimeZone(secondsFromGMT:0)!
+        formatter.locale=Locale(identifier:"en_US");formatter.timeZone=calendar.timeZone
+    }
+    #endif
+    formatter.timeStyle = .short
+    let hour=formatter.string(from:date)
+    if calendar.isDate(date,inSameDayAs:now){return "Today, "+hour}
+    if let yesterday=calendar.date(byAdding:.day,value:-1,to:now),calendar.isDate(date,inSameDayAs:yesterday){return "Yesterday, "+hour}
+    let days=calendar.dateComponents([.day],from:calendar.startOfDay(for:date),to:calendar.startOfDay(for:now)).day ?? 99
+    formatter.timeStyle = .none
+    formatter.dateFormat=(2...4).contains(days) ? "EEEE":"d MMMM"
+    return formatter.string(from:date)+", "+hour
+}
+
+private struct PaperFolderScrollFrames:PreferenceKey{
+    static var defaultValue:[UUID:CGRect]=[:]
+    static func reduce(value:inout [UUID:CGRect],nextValue:()->[UUID:CGRect]){value.merge(nextValue()){_,new in new}}
+}
+struct PaperCopy: View {
     let value:String
     let size:CGFloat
     var bold=false
@@ -1391,7 +1495,7 @@ private struct PaperCopy: View {
             .tracking(GrapseePaperTypography.tracking(size,bold:bold)).foregroundStyle(color)
     }
 }
-private struct PaperRibbon:Shape {
+struct PaperRibbon:Shape {
     func path(in r:CGRect)->Path{
         Path{p in
             p.move(to:CGPoint(x:r.minX,y:r.minY))
@@ -1403,10 +1507,10 @@ private struct PaperRibbon:Shape {
         }
     }
 }
-private func paperDots(_ color:Color)->some View {
+func paperDots(_ color:Color)->some View {
     GrapseePaperIcon(name:"Ellipsis",size:20,color:color)
 }
-private struct PaperHomeArt:View {
+struct PaperHomeArt:View {
     let name:String
     let dark:Bool
     var body:some View {
@@ -1414,7 +1518,7 @@ private struct PaperHomeArt:View {
             .accessibilityHidden(true).allowsHitTesting(false)
     }
 }
-private struct PaperNavigationRail:View {
+struct PaperNavigationRail:View {
     let p:GrapseePaperPalette
     let selected:String
     var useHomeMarks:Bool=false
@@ -1790,12 +1894,7 @@ extension NotesHome {
         }.accessibilityLabel(label).accessibilityIdentifier(identifier)
     }
     private func paperNoteCover(_ note:Note)->some View{
-        // Preserve user-selected covers, and bind automatic artwork to
-        // immutable note identity rather than route, pin state or list order.
-        let suffix=paperDark ? "d":"l"
-        let automatic=["paper_p2","paper_p3","paper_book0"+suffix,"paper_book1"+suffix][note.resolvedArtworkIndex%4]
-        let asset=note.artworkIndex.map{(paperDark ? "dark_":"light_")+"expand_thumb_"+String($0)} ?? automatic
-        return NotesCoverArtwork(custom:note.customCover,asset:asset)
+        PaperNoteArtwork(note:note,dark:paperDark)
     }
     private func paperNoteMenu(_ note:Note,_ p:GrapseePaperPalette)->some View {
         Menu {
@@ -1969,26 +2068,223 @@ extension NotesFoldersView {
         }.background(palette.background.ignoresSafeArea()).buttonStyle(.plain)
     }
     private func paperOpenFolder(_ folder:NoteFolder){
-        folderSearchFocused=false;active=folder.id;query="";search=false;options=false;detailSorted=false
+        if let active,active != folder.id{paperFolderTrail.append(active)}
+        else if active==nil{paperFolderTrail=[]}
+        folderSearchFocused=false;active=folder.id;query="";search=false;options=false;detailSorted=false;paperVisibleNote=nil
+    }
+    private func paperFolderNotes(_ folder:NoteFolder)->[Note]{
+        let term=Data(query.trimmingCharacters(in:.whitespacesAndNewlines).lowercased().precomposedStringWithCanonicalMapping.utf8)
+        func matches(_ text:String)->Bool{term.isEmpty || Data(text.lowercased().precomposedStringWithCanonicalMapping.utf8).range(of:term) != nil}
+        let actual=notes.filter{$0.folderId==folder.id && !$0.archived && (matches($0.title) || matches(searchableNoteText($0)))}
+        return actual.sorted{a,b in
+            if detailSorted{
+                let order=a.displayTitle.localizedCaseInsensitiveCompare(b.displayTitle)
+                return order == .orderedSame ? a.id.uuidString<b.id.uuidString:order == .orderedAscending
+            }
+            return a.updatedAt==b.updatedAt ? a.id.uuidString<b.id.uuidString:a.updatedAt>b.updatedAt
+        }
+    }
+    private func paperFolderDetail(_ folder:NoteFolder)->some View{
+        let p=paperPalette,rows=paperFolderNotes(folder)
+        let count=notes.filter{$0.folderId==folder.id && !$0.archived}.count
+        let children=orderedChildFolders(folders,parentId:folder.id)
+        return GeometryReader{viewport in
+            let compact=viewport.size.height<780 && !ampleText
+            VStack(spacing:0){
+                ZStack{
+                    PaperCopy(value:"Folder",size:17.2,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
+                    HStack(spacing:0){
+                        Button(action:back){GrapseePaperIcon(name:"ChevronLeft",size:22,color:p.text).frame(width:44,height:44).contentShape(Rectangle())}
+                            .accessibilityLabel("Back").accessibilityIdentifier("paper-folder-back")
+                        Spacer()
+                        Button{search.toggle();folderSearchFocused=search;if !search{query=""}}label:{
+                            GrapseePaperIcon(name:search ? "X":"Search",size:22,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
+                        }.accessibilityLabel(search ? "Close folder search":"Search this folder").accessibilityIdentifier("paper-folder-search")
+                        Menu{
+                            Button("New note here"){newNote(folder.id)}
+                            Button("Create subfolder"){createChildFolder(folder.id)}
+                            Button(folder.pinned ? "Unpin folder":"Pin to top"){paperUpdateFolder(folder,name:folder.name,pinned:!folder.pinned)}
+                            Button("Rename folder"){paperRenameName=folder.name;paperRenameFolder=folder}
+                        }label:{paperDots(p.text).frame(width:44,height:44).contentShape(Rectangle())}
+                            .accessibilityLabel("Folder options").accessibilityIdentifier("paper-folder-detail-options")
+                    }
+                }.padding(.horizontal,8).frame(minHeight:44)
+                ScrollViewReader{proxy in
+                    ScrollView{
+                        VStack(alignment:.leading,spacing:0){
+                            HStack(spacing:18){
+                                PaperFolderArtwork(folder:folder,dark:paperDark).frame(width:91,height:79)
+                                VStack(alignment:.leading,spacing:8){
+                                    PaperCopy(value:folder.name,size:28,bold:true,color:p.text).accessibilityIdentifier("folder-page-title")
+                                    PaperCopy(value:"\(count) "+(count==1 ? "note":"notes"),size:13,color:p.secondary)
+                                };Spacer(minLength:0)
+                            }.padding(.top,compact ? 8:16).padding(.bottom,compact ? 14:24)
+                            if search{
+                                HStack(spacing:8){
+                                    GrapseePaperIcon(name:"Search",size:18,color:p.secondary)
+                                    TextField("Search this folder",text:$query).focused($folderSearchFocused).submitLabel(.search)
+                                        .onSubmit{folderSearchFocused=false}.accessibilityIdentifier("paper-folder-search-input")
+                                    if !query.isEmpty{Button{query=""}label:{GrapseePaperIcon(name:"X",size:18,color:p.secondary).frame(width:44,height:44).contentShape(Rectangle())}.accessibilityLabel("Clear search")}
+                                }.padding(.leading,14).padding(.trailing,2).frame(minHeight:44).background(p.fill,in:RoundedRectangle(cornerRadius:14)).padding(.bottom,8)
+                            }
+                            Rectangle().fill(p.divider).frame(height:0.7)
+                            HStack(spacing:0){
+                                Menu{
+                                    Button("Last edited"){detailSorted=false}
+                                    Button("Title A–Z"){detailSorted=true}
+                                }label:{
+                                    HStack(spacing:8){
+                                        GrapseePaperIcon(name:"ArrowDownWideNarrow",size:20,color:p.secondary)
+                                        PaperCopy(value:detailSorted ? "Title A–Z":"Last edited",size:13,bold:true,color:p.secondary)
+                                        GrapseePaperIcon(name:"ChevronDown",size:13,color:p.secondary)
+                                    }.frame(minHeight:44).contentShape(Rectangle())
+                                }.accessibilityLabel("Sort notes").accessibilityValue(detailSorted ? "Title A to Z":"Last edited")
+                                    .accessibilityIdentifier("paper-folder-note-sort")
+                                Spacer()
+                                paperFolderViewButton("LayoutGrid","Grid view",selected:paperFolderGrid){
+                                    let anchor=paperVisibleNote;paperFolderGrid=true
+                                    if let anchor{DispatchQueue.main.async{proxy.scrollTo(anchor,anchor:.top)}}
+                                }
+                                paperFolderViewButton("List","List view",selected:!paperFolderGrid){
+                                    let anchor=paperVisibleNote;paperFolderGrid=false
+                                    if let anchor{DispatchQueue.main.async{proxy.scrollTo(anchor,anchor:.top)}}
+                                }
+                            }.padding(.top,compact ? 3:6)
+                            if !children.isEmpty{
+                                PaperCopy(value:"Subfolders",size:16,bold:true,color:p.text).padding(.vertical,8)
+                                ForEach(children){child in
+                                    Button{paperOpenFolder(child)}label:{
+                                        HStack(spacing:12){
+                                            PaperFolderArtwork(folder:child,dark:paperDark).frame(width:53,height:46)
+                                            PaperCopy(value:child.name,size:14,bold:true,color:p.text)
+                                            Spacer();GrapseePaperIcon(name:"ChevronRight",size:15,color:p.secondary)
+                                        }.frame(minHeight:52).contentShape(Rectangle())
+                                    }.accessibilityIdentifier("paper-subfolder-"+child.id)
+                                }
+                            }
+                            if rows.isEmpty{
+                                PaperCopy(value:query.isEmpty ? "No notes in this folder yet.":"No matching notes.",size:14,color:p.secondary)
+                                    .padding(.vertical,32)
+                            }else if paperFolderGrid{
+                                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:20),count:ampleText ? 1:2),spacing:compact ? 14:22){
+                                    ForEach(rows){note in
+                                        paperFolderGridCell(note,p).id(note.id)
+                                            .background(GeometryReader{g in Color.clear.preference(key:PaperFolderScrollFrames.self,value:[note.id:g.frame(in:.named("paper-folder-scroll"))])})
+                                    }
+                                }.padding(.top,7).padding(.horizontal,4)
+                            }else{
+                                LazyVStack(spacing:0){
+                                    ForEach(rows){note in
+                                        paperFolderNoteRow(note,p,compact:compact).id(note.id)
+                                            .background(GeometryReader{g in Color.clear.preference(key:PaperFolderScrollFrames.self,value:[note.id:g.frame(in:.named("paper-folder-scroll"))])})
+                                    }
+                                }.padding(.top,4)
+                            }
+                        }.padding(.horizontal,22).padding(.bottom,12).frame(maxWidth:560).frame(maxWidth:.infinity)
+                    }.coordinateSpace(name:"paper-folder-scroll").scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
+                        .accessibilityIdentifier(paperFolderGrid ? "paper-folder-grid":"paper-folder-list")
+                        .onPreferenceChange(PaperFolderScrollFrames.self){frames in
+                            if let first=frames.filter({$0.value.maxY>0 && $0.value.minY<viewport.size.height-90}).min(by:{$0.value.minY<$1.value.minY})?.key{
+                                if paperVisibleNote != first{paperVisibleNote=first}
+                            }
+                        }
+                }
+                PaperNavigationRail(p:p,selected:"Folders",notes:goNotesRoot,folders:goFoldersRoot,tags:tags,more:more,
+                    newNote:{newNote(folder.id)},checklist:{checklistHere(folder.id)},scan:{scanHere(folder.id)},draw:draw)
+            }.disabled(paperFolderBusy).overlay{
+                if paperFolderBusy{ProgressView("Updating folder…").padding(12).background(p.surface,in:Capsule())}
+                else if let feedback=paperFolderFeedback{
+                    NotesDecisionCard(title:"Folder update unavailable",message:feedback,confirm:"OK",action:{paperFolderFeedback=nil},dismiss:{paperFolderFeedback=nil})
+                }
+            }
+        }.background(p.background.ignoresSafeArea()).buttonStyle(.plain)
+            .sheet(item:$paperRenameFolder){item in
+                VStack(alignment:.leading,spacing:16){
+                    PaperCopy(value:"Rename folder",size:20,bold:true,color:p.text)
+                    TextField("Folder name",text:$paperRenameName).textFieldStyle(.roundedBorder).accessibilityIdentifier("paper-folder-rename-input")
+                    HStack{
+                        Button("Cancel"){paperRenameFolder=nil}.frame(minHeight:44).disabled(paperFolderBusy)
+                        Spacer()
+                        Button("Save"){paperUpdateFolder(item,name:paperRenameName,pinned:item.pinned)}.frame(minHeight:44).disabled(paperFolderBusy)
+                    }
+                    if let feedback=paperFolderFeedback{Text(feedback).foregroundStyle(p.destructive)}
+                }.padding(24).foregroundStyle(p.text).background(p.background.ignoresSafeArea()).presentationDetents([.medium])
+                    .interactiveDismissDisabled(paperFolderBusy)
+            }
+    }
+    private func paperUpdateFolder(_ folder:NoteFolder,name:String,pinned:Bool){
+        guard !paperFolderBusy else{return}
+        paperFolderBusy=true;paperFolderFeedback=nil
+        Task{@MainActor in
+            defer{paperFolderBusy=false}
+            do{try await onUpdateFolder(folder,name,pinned);paperRenameFolder=nil}
+            catch{paperFolderFeedback="The folder could not be updated. Your saved folder remains unchanged."}
+        }
+    }
+    private func paperFolderViewButton(_ icon:String,_ label:String,selected:Bool,action:@escaping()->Void)->some View{
+        Button(action:action){
+            GrapseePaperIcon(name:icon,size:20,color:selected ? paperPalette.action:paperPalette.muted)
+                .frame(width:44,height:44).contentShape(Rectangle())
+        }.accessibilityLabel(label).accessibilityAddTraits(selected ? .isSelected:[])
+            .accessibilityIdentifier(label=="Grid view" ? "paper-folder-view-grid":"paper-folder-view-list")
+    }
+    private func paperFolderNoteMenu(_ note:Note,_ p:GrapseePaperPalette)->some View{
+        Menu{
+            Button("Open note"){open(note)}
+            Button(note.pinned ? "Unpin":"Pin"){onPinNote(note)}
+            Button(note.favorite ? "Remove favorite":"Favorite"){onFavoriteNote(note)}
+            Button("Archive"){onArchiveNote(note)}
+            Button("Delete",role:.destructive){onDeleteNote(note)}
+        }label:{paperDots(p.text).frame(width:44,height:44).contentShape(Rectangle())}
+            .accessibilityLabel("Options for "+note.displayTitle)
+    }
+    private func paperFolderNoteRow(_ note:Note,_ p:GrapseePaperPalette,compact:Bool)->some View{
+        VStack(spacing:0){
+            HStack(spacing:13){
+                Button{folderSearchFocused=false;open(note)}label:{
+                    HStack(spacing:14){
+                        PaperNoteArtwork(note:note,dark:paperDark).frame(width:55,height:44).clipShape(RoundedRectangle(cornerRadius:10))
+                        VStack(alignment:.leading,spacing:4){
+                            PaperCopy(value:note.displayTitle,size:14.8,bold:true,color:p.text).lineLimit(2)
+                            PaperCopy(value:paperNotebookDate(note.updatedAt),size:12.3,color:p.secondary)
+                        };Spacer(minLength:0)
+                    }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                }.accessibilityIdentifier("paper-folder-note-"+note.id.uuidString)
+                paperFolderNoteMenu(note,p)
+            }.frame(minHeight:compact ? 73:87)
+            Rectangle().fill(p.divider).frame(height:0.7).padding(.leading,69)
+        }
+    }
+    private func paperFolderGridCell(_ note:Note,_ p:GrapseePaperPalette)->some View{
+        VStack(alignment:.leading,spacing:2){
+            Button{open(note)}label:{
+                PaperNoteArtwork(note:note,dark:paperDark).frame(maxWidth:.infinity)
+                    .aspectRatio(160.0/177.0,contentMode:.fit).clipped().clipShape(RoundedRectangle(cornerRadius:11))
+                    .overlay(alignment:.leading){Rectangle().fill(Color.black.opacity(0.14)).frame(width:2).padding(.leading,11)}
+            }.accessibilityLabel(note.displayTitle).accessibilityIdentifier("paper-folder-note-"+note.id.uuidString)
+            PaperRibbon().fill(p.action.opacity(0.65)).frame(width:10,height:12).padding(.leading,10)
+            HStack(spacing:0){
+                Button{open(note)}label:{
+                    VStack(alignment:.leading,spacing:3){
+                        PaperCopy(value:note.displayTitle,size:14.4,bold:true,color:p.text).lineLimit(2)
+                        PaperCopy(value:paperNotebookDate(note.updatedAt),size:11.7,color:p.secondary)
+                    }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                }
+                paperFolderNoteMenu(note,p)
+            }
+        }
     }
     private func paperFolderCell(_ folder:NoteFolder,_ p:GrapseePaperPalette,artHeight:CGFloat)->some View{
         let folderCount=notes.filter{$0.folderId==folder.id && !$0.archived}.count
-        let artIndex:[String:Int]=["work":0,"personal":1,"journal":2,"ideas":3,"study":4,"travel":5,"projects":6,"reading":7]
-        let index=artIndex[folder.id] ?? abs(folder.art % 9)
-        let stationery=artIndex[folder.id] != nil && folder.cover < 0 && folder.color==0 && folder.icon==0
+        let illustration=PaperFolderArtwork.illustration(for:folder)
+        let appearance=folder.customCover != nil ? "Custom photo":
+            (illustration.map{folder.paperIllustration != nil ? "Illustrated cover "+String($0+1):"Illustrated stationery"} ?? folderArtworkAccessibilityValue(folder))
         return VStack(alignment:.leading,spacing:0){
             Button{paperOpenFolder(folder)}label:{
-                // Respect manually created/customized folders rather than
-                // overwriting their explicitly chosen cover and icon.
-                if stationery {
-                    Image("paper_f"+String(index)).resizable().scaledToFit()
-                        .opacity(paperDark ? 0.93:1).frame(maxWidth:163).frame(height:artHeight)
-                }else{
-                    folderArt(folder,1.1).frame(maxWidth:.infinity).aspectRatio(147.0/124,contentMode:.fit)
-                }
+                PaperFolderArtwork(folder:folder,dark:paperDark).frame(maxWidth:163).frame(height:artHeight)
+                    .contentShape(Rectangle())
             }.accessibilityLabel("Folder "+folder.name+", "+String(folderCount)+" notes")
-            .accessibilityIdentifier("paper-folder-"+folder.id)
-            .accessibilityValue(stationery ? "Illustrated stationery":folderArtworkAccessibilityValue(folder))
+                .accessibilityIdentifier("paper-folder-"+folder.id).accessibilityValue(appearance)
             HStack(spacing:0){
                 Button{paperOpenFolder(folder)}label:{
                     VStack(alignment:.leading,spacing:1){

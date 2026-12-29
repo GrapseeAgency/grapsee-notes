@@ -365,7 +365,7 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         XCTAssertTrue(app.staticTexts["My folders"].waitForExistence(timeout:10))
         tap(app,"paper-folder-work")
         XCTAssertTrue(title(app,"Product Roadmap").waitForExistence(timeout:10))
-        let folderBack=app.buttons["Back"]
+        let folderBack=el(app,"paper-folder-back")
         XCTAssertTrue(folderBack.waitForExistence(timeout:10));folderBack.tap()
         XCTAssertTrue(app.staticTexts["My folders"].waitForExistence(timeout:10))
         tap(app,"notes-tab")
@@ -552,24 +552,41 @@ final class PaperPhase1JourneyUITests:XCTestCase {
             let nameField=el(app,"create-folder-name")
             XCTAssertTrue(nameField.waitForExistence(timeout:20));reveal(app,nameField)
             nameField.tap();nameField.typeText(name)
+            if paper{
+                XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:10))
+                nameField.typeText("\n")
+                XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:app.keyboards.firstMatch)],timeout:15),.completed)
+                waitNativeValue(nameField,name)
+                target(app,"paper-folder-covers-all");tap(app,"paper-folder-covers-all")
+                XCTAssertTrue(el(app,"expanded-folder-covers").waitForExistence(timeout:15))
+                target(app,"paper-cover-segment-1");tap(app,"paper-cover-segment-1")
+                XCTAssertTrue(el(app,"paper-cover-segment-1").isSelected)
+            }
             for id in ["folder-color-3","folder-icon-2"]{
+                if paper{target(app,id)}
                 tap(app,id);XCTAssertTrue(el(app,id).isSelected)
             }
-            let desc=el(app,"create-folder-description");reveal(app,desc)
+            let desc=el(app,paper ? "paper-folder-description":"create-folder-description");reveal(app,desc)
             XCTAssertTrue(desc.isHittable);desc.tap();desc.typeText(description)
             let done=el(app,"create-folder-keyboard-done")
+            if paper{XCTAssertTrue(done.waitForExistence(timeout:10),"Actual focused Paper description keyboard Done")}
             if done.exists{reveal(app,done);XCTAssertTrue(done.isHittable);done.tap()}
             XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(
                 predicate:NSPredicate(format:"exists == false"),object:app.keyboards.firstMatch)],timeout:15),.completed)
-            waitNativeValue(nameField,name);waitNativeValue(desc,description)
+            if !paper{waitNativeValue(nameField,name)}
+            else{XCTAssertTrue(app.staticTexts[name].firstMatch.exists)}
+            waitNativeValue(desc,description)
             XCTAssertTrue(el(app,"folder-color-3").isSelected);XCTAssertTrue(el(app,"folder-icon-2").isSelected)
             let coverID="folder-cover-"+String(cover)
             let choice=el(app,coverID),save=el(app,"save-folder")
             XCTAssertTrue(choice.waitForExistence(timeout:15));reveal(app,choice)
-            XCTAssertTrue(save.waitForExistence(timeout:15))
+            let header=el(app,"paper-folder-cover-apply")
+            if paper{XCTAssertTrue(header.waitForExistence(timeout:15))}
+            else{XCTAssertTrue(save.waitForExistence(timeout:15))}
             func aboveFooter()->Bool{
                 let rect=app.frame
-                let visible=CGRect(x:rect.minX,y:rect.minY,width:rect.width,height:save.frame.minY-rect.minY)
+                let visible=paper ? CGRect(x:rect.minX,y:header.frame.maxY,width:rect.width,height:rect.maxY-header.frame.maxY)
+                    : CGRect(x:rect.minX,y:rect.minY,width:rect.width,height:save.frame.minY-rect.minY)
                 return frameFullyVisible(choice,in:visible)
             }
             for _ in 0..<4{
@@ -579,8 +596,24 @@ final class PaperPhase1JourneyUITests:XCTestCase {
                 })else{break}
                 scroll.swipeUp()
             }
-            XCTAssertTrue(aboveFooter(),"Real cover must be above Save footer with actual keyboard dismissed")
+            XCTAssertTrue(aboveFooter(),"Real cover must be unobstructed by actual fixed header/footer with keyboard dismissed")
+            if paper{target(app,coverID)}
             choice.tap();XCTAssertTrue(choice.isSelected)
+            if paper{
+                target(app,"paper-folder-cover-apply");tap(app,"paper-folder-cover-apply")
+                waitNativeValue(nameField,name)
+                // Reopen the real browser: all applied metadata must remain
+                // the actual selection captured in its view model.
+                target(app,"paper-folder-covers-all");tap(app,"paper-folder-covers-all")
+                XCTAssertTrue(el(app,"expanded-folder-covers").waitForExistence(timeout:15))
+                target(app,"paper-cover-segment-1");tap(app,"paper-cover-segment-1")
+                XCTAssertTrue(el(app,"folder-color-3").isSelected)
+                XCTAssertTrue(el(app,"folder-icon-2").isSelected)
+                XCTAssertTrue(el(app,coverID).isSelected)
+                waitNativeValue(el(app,"paper-folder-description"),description)
+                target(app,"paper-folder-cover-apply");tap(app,"paper-folder-cover-apply")
+                waitNativeValue(nameField,name)
+            }
             target(app,"save-folder");tap(app,"save-folder")
             XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(
                 predicate:NSPredicate(format:"exists == false"),object:nameField)],timeout:25),.completed)
@@ -673,8 +706,9 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         separateArt(migrated.1,covered.1)
         tap(app,covered.0)
         XCTAssertTrue(app.staticTexts["Copper design"].waitForExistence(timeout:20))
-        XCTAssertFalse(el(app,"folder-page-title").exists,"Must actually open folder, not remain in library")
-        let back=app.buttons["Back"];XCTAssertTrue(back.waitForExistence(timeout:15));back.tap()
+        XCTAssertTrue(el(app,"paper-folder-list").waitForExistence(timeout:15),"Must actually open real Paper folder detail, not remain in library")
+        XCTAssertEqual(el(app,"folder-page-title").label,"Copper design")
+        let back=el(app,"paper-folder-back");XCTAssertTrue(back.waitForExistence(timeout:15));back.tap()
         waitPaperCount(8)
         app.terminate();launch("paper");waitPaperCount(8)
         let reloadedPlain=try actualCard("Copper research",cover:false)

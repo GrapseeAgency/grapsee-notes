@@ -1,4 +1,9 @@
 import SwiftUI
+import PhotosUI
+import CoreTransferable
+import UniformTypeIdentifiers
+import Speech
+import AVFoundation
 
 private struct ExpandedPressStyle:ButtonStyle{
     func makeBody(configuration:Configuration)->some View{
@@ -56,6 +61,105 @@ private struct ExpandedFinish: View {
 }
 // The artwork is purely decorative. All titles, data, forms and actions below
 // are native SwiftUI and are calculated from the local notebook.
+/// A real, bounded photo selected through the platform picker. Import the
+/// selected still-file with the same validated private PNG path as note covers.
+private struct PaperFolderPickedPhoto:Transferable,Sendable {
+    let cover:NoteCoverImage
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType:.image,shouldAttemptToOpenInPlace:false){ received in
+            PaperFolderPickedPhoto(cover:try EditorMedia.readCover(received.file))
+        }
+    }
+}
+/// On-device search dictation is available only when Apple's recognizer
+/// explicitly supports local recognition for the current language. No audio
+/// is stored, exported, sent to a server, or used after leaving Search.
+@MainActor private final class PaperOfflineSearchSpeech:ObservableObject{
+    @Published private(set) var listening=false
+    @Published private(set) var preparing=false
+    @Published private(set) var feedback:String?
+    private var recognizer:SFSpeechRecognizer?
+    private var engine:AVAudioEngine?
+    private var request:SFSpeechAudioBufferRecognitionRequest?
+    private var task:SFSpeechRecognitionTask?
+    private var token:UUID?
+    private var installedTap=false
+    private var sessionActive=false
+    private var previousSession:(AVAudioSession.Category,AVAudioSession.Mode,AVAudioSession.CategoryOptions)?
+    func start(onText:@escaping(String,Bool)->Void){
+        guard !listening,!preparing else{return}
+        // Unsupported locales/devices cannot trigger a permission prompt or
+        // fall back to Apple's network recognition path.
+        guard let local=SFSpeechRecognizer(locale:Locale.current),local.supportsOnDeviceRecognition,local.isAvailable else{
+            feedback="Offline voice search is unavailable for this language or device. You can still type your search."
+            return
+        }
+        let id=UUID();token=id;preparing=true;feedback=nil;recognizer=local
+        Task{@MainActor in
+            let authorization:SFSpeechRecognizerAuthorizationStatus
+            if SFSpeechRecognizer.authorizationStatus()==.notDetermined{
+                authorization=await withCheckedContinuation{c in SFSpeechRecognizer.requestAuthorization{c.resume(returning:$0)}}
+            }else{authorization=SFSpeechRecognizer.authorizationStatus()}
+            guard token==id else{return}
+            guard authorization == .authorized else{stop();feedback="Speech recognition was not allowed. Type your search or enable it in Settings.";return}
+            let session=AVAudioSession.sharedInstance()
+            let microphone:Bool
+            switch session.recordPermission{
+            case .granted:microphone=true
+            case .undetermined:microphone=await withCheckedContinuation{c in session.requestRecordPermission{c.resume(returning:$0)}}
+            default:microphone=false
+            }
+            guard token==id else{return}
+            guard microphone else{stop();feedback="Microphone access was not allowed. Typed search still works.";return}
+            guard local.supportsOnDeviceRecognition,local.isAvailable else{stop();feedback="Offline voice search is not available right now.";return}
+            do{
+                previousSession=(session.category,session.mode,session.categoryOptions)
+                try session.setCategory(.record,mode:.measurement,options:[])
+                try session.setActive(true);sessionActive=true
+                let audio=AVAudioEngine(),input=audio.inputNode
+                let format=input.outputFormat(forBus:0)
+                guard format.sampleRate>0,format.channelCount>0 else{stop();feedback="A usable microphone is not available.";return}
+                let buffer=SFSpeechAudioBufferRecognitionRequest()
+                buffer.requiresOnDeviceRecognition=true
+                buffer.shouldReportPartialResults=true
+                buffer.taskHint = .search
+                request=buffer;engine=audio
+                input.installTap(onBus:0,bufferSize:1024,format:format){pcm,_ in buffer.append(pcm)}
+                installedTap=true
+                let recognition=local.recognitionTask(with:buffer){[weak self] result,error in
+                    Task{@MainActor in
+                        guard let self,self.token==id else{return}
+                        if let result{
+                            onText(result.bestTranscription.formattedString,result.isFinal)
+                            if result.isFinal{self.stop();return}
+                        }
+                        if error != nil{self.stop();self.feedback="Offline recognition could not finish. You can edit or type your search."}
+                    }
+                }
+                task=recognition
+                audio.prepare();try audio.start();preparing=false;listening=true
+            }catch{stop();feedback="The microphone could not start. You can still type your search."}
+        }
+    }
+    func stop(){
+        token=nil
+        if let engine{engine.stop();if installedTap{engine.inputNode.removeTap(onBus:0)}}
+        installedTap=false;request?.endAudio();task?.cancel();request=nil;task=nil;engine=nil;recognizer=nil
+        let session=AVAudioSession.sharedInstance()
+        if sessionActive{try? session.setActive(false,options:.notifyOthersOnDeactivation)}
+        if let previousSession{try? session.setCategory(previousSession.0,mode:previousSession.1,options:previousSession.2)}
+        previousSession=nil;sessionActive=false;listening=false;preparing=false
+    }
+}
+
+struct PaperFolderDraftChoice:Equatable,Sendable{
+    var illustration:Int?=0
+    var color:Int=0
+    var icon:Int=0
+    var legacyCover:Int = -1
+    var custom:NoteCoverImage?
+}
+
 struct ExpandedNotesPage: View {
     let book: NotesBook
     let destination: ExpandedDestination
@@ -64,9 +168,15 @@ struct ExpandedNotesPage: View {
     let onNavigate: (ExpandedDestination) -> Void
     let onRoot: (String) -> Void
     let onOpen: (Note) -> Void
+    var onRead:(Note)->Void={_ in}
+    var onCreateChecklist:()->Void={}
+    var onCreateScan:()->Void={}
+    var onCreateDrawing:()->Void={}
     let onNew: (String?) -> Void
     let onNewFavoriteContext: (String) -> Void
     let onCreateFolder: (String,Int,Int,String,Int) async throws -> Void
+    var paperInitialFolderParent:String?=nil
+    var onCreatePaperFolder:(String,PaperFolderDraftChoice,String,String?,Bool) async throws->Void={_,_,_,_,_ in}
     let onCreateTag: (String,Int) async throws -> Void
     let onEditTag: (NoteTag,String,Int) async throws -> Void
     let onDeleteTag: (NoteTag) async throws -> Void
@@ -86,6 +196,8 @@ struct ExpandedNotesPage: View {
     let onOpenFolderLibrary: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.scenePhase) private var paperScenePhase
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.displayScale) private var pixels
     @ScaledMetric(relativeTo:.body) private var textScale:CGFloat=1
@@ -96,6 +208,20 @@ struct ExpandedNotesPage: View {
     @State private var cover = 0
     @State private var folderSaving=false
     @State private var folderFeedback=""
+    @State private var paperFolderChoice=PaperFolderDraftChoice()
+    @State private var paperFolderCandidate=PaperFolderDraftChoice()
+    @State private var paperCoverBrowser=false
+    @State private var paperCoverSegment=0
+    @State private var paperDescriptionCandidate=""
+    @State private var paperParentID:String?
+    @State private var paperParentInitialized=false
+    @State private var paperPinFolder=false
+    @State private var paperLocationOpen=false
+    @State private var paperPhotoSelection:PhotosPickerItem?
+    @State private var paperPhotoLoading=false
+    @State private var paperPhotoToken:UUID?
+    @State private var paperPhotoError:String?
+    @AppStorage("grapsee.paper.folderNotebookSetSaved") private var paperNotebookSetSaved=false
     @State private var sheetSaving=false
     @State private var pageMutationBusy=false
     @State private var mutationLabel="Updating…"
@@ -104,6 +230,8 @@ struct ExpandedNotesPage: View {
     private enum CreateField: Hashable {case name, description}
     @FocusState private var createField: CreateField?
     @State private var category = 0
+    @State private var paperSearchType:PaperSearchFileType?
+    @StateObject private var paperSpeech=PaperOfflineSearchSpeech()
     @State private var selectedBrowseTagID:String?
     @State private var pendingFavoriteContext: String? = nil
     @State private var order = 0
@@ -187,6 +315,63 @@ struct ExpandedNotesPage: View {
         }
     }
     var body: some View {
+        Group{
+            if paper && create{paperCreateFolderPage}
+            else if paper && destination == .search{paperSearchPage}
+            else{legacyExpandedPage}
+        }
+        .toolbar {
+            if create {
+                ToolbarItemGroup(placement:.keyboard) {
+                    Spacer()
+                    Button("Done"){createField=nil}.accessibilityIdentifier("create-folder-done")
+                }
+            }
+        }
+        .disabled(pageMutationBusy)
+        .overlay{
+            if showError{
+                NotesDecisionCard(title:"Unable to save",message:error,confirm:"OK",headerGlyph:"exclamationmark.circle",confirmGlyph:"checkmark",action:{showError=false},dismiss:{showError=false})
+            }else if showHelp{
+                NotesDecisionCard(title:"Create Folder",message:"Name your folder and choose its color, icon and artwork. A description is optional.",confirm:"OK",headerGlyph:"folder.badge.plus",action:{showHelp=false},dismiss:{showHelp=false})
+            }else if showAttachmentDelete{
+                NotesDecisionCard(title:"Remove attachment?",message:"The attached copy will be removed from this note. The original file is kept.",confirm:"Remove",cancel:"Cancel",destructive:true,headerGlyph:"paperclip",confirmGlyph:"trash",action:{
+                    showAttachmentDelete=false
+                    if let id=pendingAttachmentNote,let file=pendingAttachment{run("Removing attachment…"){try await onRemoveAttachment(id,file)}}
+                    pendingAttachmentNote=nil;pendingAttachment=nil
+                },dismiss:{showAttachmentDelete=false;pendingAttachmentNote=nil;pendingAttachment=nil})
+            }else if pageMutationBusy && sheet==nil{
+                VStack{
+                    ProgressView(mutationLabel).padding(12).background(paper ? paperPalette.surface:fill,in:Capsule())
+                        .accessibilityIdentifier("expanded-mutation-progress")
+                    Spacer()
+                }.padding(.top,14).allowsHitTesting(false)
+            }
+        }
+        .sheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } }),onDismiss: {
+            if let context=pendingFavoriteContext {pendingFavoriteContext=nil;onNewFavoriteContext(context)}
+            if shouldPopAfterDelete {shouldPopAfterDelete=false;onBack()}
+        }) {
+            if sheet=="favoriteContext" { favoriteContextSheet }
+            else if sheet=="deleteNote" { deleteNoteSheet }
+            else { editSheet }
+        }
+        .onAppear{
+            pageActive=true
+            if paper && create && !paperParentInitialized{
+                paperParentInitialized=true;paperParentID=paperInitialFolderParent
+            }
+        }
+        .onDisappear{pageActive=false;paperPhotoToken=nil;paperSpeech.stop()}
+        .onChange(of:paperScenePhase){phase in if phase == .background{paperSpeech.stop()}}
+        .onChange(of:searchFocused){focused in if focused{paperSpeech.stop()}}
+        .onChange(of: destination) { _ in
+            category=0;order=0;grid=false;collectionFilterVisible=false;collectionFilterText=""
+            searchFocused=false;collectionFilterFocused=false;createField=nil
+        }
+        .onChange(of: sheet) { _ in sheetError = "" }
+    }
+    private var legacyExpandedPage:some View{
         GeometryReader { geo in
             let unit = min(geo.size.width, 520) / 934
             ZStack(alignment: .bottom) {
@@ -217,51 +402,605 @@ struct ExpandedNotesPage: View {
             }
             .foregroundStyle(ink)
         }
-        .toolbar {
-            if create {
-                ToolbarItemGroup(placement:.keyboard) {
-                    Spacer()
-                    Button("Done"){createField=nil}.accessibilityIdentifier("create-folder-done")
+    }
+    private var paperPalette:GrapseePaperPalette{.init(dark:dark)}
+    private func paperHeader(_ title:String,back:@escaping()->Void,trailing:String?=nil,action:(()->Void)?=nil)->some View{
+        ZStack{
+            PaperCopy(value:title,size:17.2,bold:true,color:paperPalette.text).accessibilityAddTraits(.isHeader)
+            HStack{
+                Button(action:back){
+                    GrapseePaperIcon(name:"ChevronLeft",size:22,color:paperPalette.text).frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("Back").accessibilityIdentifier("paper-page-back")
+                Spacer()
+                if let trailing,let action{
+                    Button(action:action){
+                        PaperCopy(value:trailing,size:15,bold:true,color:paperPalette.action).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.accessibilityIdentifier(trailing=="Apply" ? "paper-folder-cover-apply":"paper-search-done")
                 }
             }
-        }
-        .disabled(pageMutationBusy)
-        .overlay{
-            if showError{
-                NotesDecisionCard(title:"Unable to save",message:error,confirm:"OK",headerGlyph:"exclamationmark.circle",confirmGlyph:"checkmark",action:{showError=false},dismiss:{showError=false})
-            }else if showHelp{
-                NotesDecisionCard(title:"Create Folder",message:"Name your folder and choose its color, icon and artwork. A description is optional.",confirm:"OK",headerGlyph:"folder.badge.plus",action:{showHelp=false},dismiss:{showHelp=false})
-            }else if showAttachmentDelete{
-                NotesDecisionCard(title:"Remove attachment?",message:"The attached copy will be removed from this note. The original file is kept.",confirm:"Remove",cancel:"Cancel",destructive:true,headerGlyph:"paperclip",confirmGlyph:"trash",action:{
-                    showAttachmentDelete=false
-                    if let id=pendingAttachmentNote,let file=pendingAttachment{run("Removing attachment…"){try await onRemoveAttachment(id,file)}}
-                    pendingAttachmentNote=nil;pendingAttachment=nil
-                },dismiss:{showAttachmentDelete=false;pendingAttachmentNote=nil;pendingAttachment=nil})
-            }else if pageMutationBusy && sheet==nil{
-                VStack{
-                    ProgressView(mutationLabel).padding(12).background(fill,in:Capsule())
-                        .accessibilityIdentifier("expanded-mutation-progress")
+        }.padding(.horizontal,14).frame(minHeight:44)
+    }
+    private func paperFolderPreview(_ choice:PaperFolderDraftChoice,width:CGFloat,height:CGFloat)->some View{
+        PaperFolderArtwork(illustration:choice.illustration,color:choice.color,icon:choice.icon,legacyCover:choice.legacyCover,
+                           custom:choice.custom,dark:dark).frame(width:width,height:height)
+    }
+    private var paperFolderDisplayName:String{
+        let trimmed=name.trimmingCharacters(in:.whitespacesAndNewlines)
+        return trimmed.isEmpty ? "New folder":trimmed
+    }
+    private var paperCreateFolderPage:some View{
+        let p=paperPalette
+        return GeometryReader{viewport in
+            let compact=viewport.size.height<790 && !ampleText
+            VStack(spacing:0){
+                if paperCoverBrowser{
+                    paperHeader("Folder covers",back:paperCloseCoverBrowser,trailing:"Apply",action:paperApplyCover).disabled(paperPhotoLoading)
+                    ScrollView{paperCoverBrowserContent(compact:compact).disabled(paperPhotoLoading)}.scrollDismissesKeyboard(.interactively)
+                }else{
+                    paperHeader("Create folder",back:{createField=nil;onBack()}).disabled(folderSaving)
+                    ScrollView{
+                        VStack(alignment:.leading,spacing:0){
+                            VStack(spacing:8){
+                                paperFolderPreview(paperFolderChoice,width:compact ? 170:180,height:compact ? 140:148)
+                                PaperCopy(value:paperFolderDisplayName,size:18,bold:true,color:p.text).accessibilityIdentifier("paper-folder-live-name")
+                                PaperCopy(value:"0 notes",size:13,color:p.secondary)
+                            }.frame(maxWidth:.infinity).padding(.top,compact ? 8:16).padding(.bottom,compact ? 16:25)
+                            PaperCopy(value:"Folder name",size:15,bold:true,color:p.text).padding(.bottom,9)
+                            HStack(spacing:12){
+                                GrapseePaperIcon(name:"Folder",size:19,color:p.secondary)
+                                TextField("Folder name",text:$name).font(GrapseePaperTypography.font(14))
+                                    .focused($createField,equals:.name).submitLabel(.done).onSubmit{createField=nil}
+                                    .accessibilityIdentifier("create-folder-name").onChange(of:name){_ in folderFeedback=""}
+                                if !name.isEmpty{
+                                    Button{name=""}label:{GrapseePaperIcon(name:"CircleX",size:18,color:p.secondary).frame(width:44,height:44).contentShape(Rectangle())}
+                                        .accessibilityLabel("Clear folder name").accessibilityIdentifier("paper-folder-clear-name")
+                                }
+                            }.padding(.leading,12).padding(.trailing,2).frame(minHeight:44).background(p.fill,in:RoundedRectangle(cornerRadius:14))
+                            HStack{
+                                PaperCopy(value:"Folder cover",size:18,bold:true,color:p.text)
+                                Spacer()
+                                Button(action:paperOpenCoverBrowser){
+                                    HStack(spacing:7){
+                                        PaperCopy(value:"View all",size:13,bold:true,color:p.action)
+                                        GrapseePaperIcon(name:"ChevronRight",size:14,color:p.action)
+                                    }.frame(minHeight:44).contentShape(Rectangle())
+                                }.accessibilityIdentifier("paper-folder-covers-all")
+                            }.padding(.top,compact ? 16:24)
+                            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),count:ampleText ? 2:4),spacing:compact ? 5:8){
+                                ForEach(0..<8){index in
+                                    paperCoverChoice(index:index,selected:paperFolderChoice.custom==nil && paperFolderChoice.illustration==index,height:compact ? 60:69){
+                                        createField=nil;paperFolderChoice.illustration=index;paperFolderChoice.custom=nil;paperFolderChoice.legacyCover = -1
+                                    }
+                                }
+                            }.padding(.top,5).padding(.bottom,compact ? 10:17)
+                            Rectangle().fill(p.divider).frame(height:0.7)
+                            Button{createField=nil;paperLocationOpen=true}label:{
+                                HStack(spacing:12){
+                                    GrapseePaperIcon(name:"FolderTree",size:20,color:p.text)
+                                    PaperCopy(value:"Location",size:15,color:p.text)
+                                    Spacer()
+                                    PaperCopy(value:book.folders.first{$0.id==paperParentID}?.name ?? "My folders",size:13,color:p.secondary).lineLimit(1)
+                                    GrapseePaperIcon(name:"ChevronRight",size:15,color:p.muted)
+                                }.frame(minHeight:compact ? 51:63).contentShape(Rectangle())
+                            }.accessibilityIdentifier("paper-folder-location")
+                            Rectangle().fill(p.divider).frame(height:0.7)
+                            Toggle(isOn:$paperPinFolder){
+                                HStack(spacing:12){
+                                    GrapseePaperIcon(name:"Pin",size:20,color:p.text)
+                                    PaperCopy(value:"Pin to top",size:15,color:p.text)
+                                }
+                            }.tint(p.primaryFill).frame(minHeight:compact ? 51:63).accessibilityIdentifier("paper-folder-pinned")
+                        }.padding(.horizontal,22).padding(.bottom,8).frame(maxWidth:520).frame(maxWidth:.infinity)
+                    }.scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden)
+                    if !folderFeedback.isEmpty{
+                        Text(folderFeedback).font(.caption).foregroundStyle(p.destructive).padding(.horizontal,22)
+                            .accessibilityIdentifier("folder-save-feedback")
+                    }
+                    Button(action:savePaperFolder){
+                        HStack(spacing:10){
+                            if folderSaving{ProgressView().tint(p.onPrimary)}
+                            else{GrapseePaperIcon(name:"Plus",size:21,color:p.onPrimary)}
+                            PaperCopy(value:folderSaving ? "Creating…":"Create folder",size:15.3,bold:true,color:p.onPrimary)
+                        }.frame(maxWidth:.infinity,minHeight:49).background(p.primaryFill,in:RoundedRectangle(cornerRadius:15)).contentShape(Rectangle())
+                    }.disabled(folderSaving).padding(.horizontal,22).padding(.bottom,8).accessibilityIdentifier("save-folder")
+                }
+            }.frame(maxWidth:520).frame(maxWidth:.infinity)
+        }.background(p.background.ignoresSafeArea()).foregroundStyle(p.text).tint(p.action).buttonStyle(.plain)
+            .accessibilityIdentifier(paperCoverBrowser ? "expanded-folder-covers":"expanded-create-folder")
+            .sheet(isPresented:$paperLocationOpen){paperFolderLocationSheet}
+            .onChange(of:paperPhotoSelection){selection in
+                guard let selection,paperCoverBrowser else{return}
+                let token=UUID();paperPhotoToken=token;paperPhotoLoading=true;paperPhotoError=nil
+                Task{@MainActor in
+                    defer{if paperPhotoToken==token{paperPhotoLoading=false;paperPhotoToken=nil;paperPhotoSelection=nil}}
+                    do{
+                        guard let picked=try await selection.loadTransferable(type:PaperFolderPickedPhoto.self) else{throw NotesError.invalidMetadata}
+                        guard paperPhotoToken==token,paperCoverBrowser else{return}
+                        paperFolderCandidate.custom=picked.cover;paperFolderCandidate.illustration=nil;paperFolderCandidate.legacyCover = -1
+                    }catch{if paperPhotoToken==token{paperPhotoError="That image could not be imported. Your current cover has not changed."}}
+                }
+            }
+    }
+    private func paperCoverChoice(index:Int,selected:Bool,height:CGFloat,action:@escaping()->Void)->some View{
+        let p=paperPalette
+        return Button(action:action){
+            ZStack(alignment:.bottomTrailing){
+                RoundedRectangle(cornerRadius:14).fill(selected ? p.tint:Color.clear)
+                    .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(selected ? p.action:Color.clear,lineWidth:1.6))
+                Image("paper_f"+String(index)).resizable().scaledToFit().opacity(dark ? 0.93:1)
+                    .padding(7).frame(maxWidth:.infinity,maxHeight:.infinity)
+                if selected{
+                    Circle().fill(p.primaryFill).frame(width:21,height:21)
+                        .overlay(GrapseePaperIcon(name:"Check",size:13,color:p.onPrimary))
+                        .padding(2)
+                }
+            }.frame(height:max(44,height)).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel("Illustrated cover "+String(index+1))
+            .accessibilityIdentifier("paper-folder-cover-"+String(index)).accessibilityAddTraits(selected ? .isSelected:[])
+    }
+    private func paperOpenCoverBrowser(){
+        createField=nil;paperFolderCandidate=paperFolderChoice;paperDescriptionCandidate=description
+        paperCoverSegment=paperFolderChoice.custom != nil ? 2:paperFolderChoice.illustration==nil ? 1:0
+        paperCoverBrowser=true;paperPhotoError=nil
+    }
+    private func paperCloseCoverBrowser(){
+        guard !paperPhotoLoading else{return}
+        createField=nil;paperCoverBrowser=false;paperPhotoSelection=nil;paperPhotoToken=nil;paperPhotoError=nil
+    }
+    private func paperApplyCover(){
+        guard !paperPhotoLoading else{return}
+        paperFolderChoice=paperFolderCandidate;description=paperDescriptionCandidate;paperCloseCoverBrowser()
+    }
+    private func paperCoverBrowserContent(compact:Bool)->some View{
+        let p=paperPalette
+        return VStack(alignment:.leading,spacing:0){
+            VStack(spacing:12){
+                paperFolderPreview(paperFolderCandidate,width:compact ? 185:194,height:compact ? 150:158)
+                PaperCopy(value:paperFolderDisplayName,size:18,bold:true,color:p.text)
+            }.frame(maxWidth:.infinity).padding(.top,compact ? 12:20).padding(.bottom,compact ? 20:28)
+            HStack(spacing:0){
+                ForEach(0..<3){index in
+                    Button{createField=nil;paperCoverSegment=index}label:{
+                        PaperCopy(value:["Illustrated","Colours","My photos"][index],size:13,bold:paperCoverSegment==index,color:paperCoverSegment==index ? p.action:p.secondary)
+                            .frame(maxWidth:.infinity,minHeight:44)
+                            .background(paperCoverSegment==index ? p.selectedSegment:Color.clear,in:RoundedRectangle(cornerRadius:12))
+                            .contentShape(Rectangle())
+                    }.accessibilityIdentifier("paper-cover-segment-"+String(index)).accessibilityAddTraits(paperCoverSegment==index ? .isSelected:[])
+                }
+            }.padding(3).background(p.fill,in:RoundedRectangle(cornerRadius:14))
+            if paperCoverSegment==0{
+                HStack{
+                    PaperCopy(value:"Notebook set",size:18,bold:true,color:p.text)
                     Spacer()
-                }.padding(.top,14).allowsHitTesting(false)
+                    Button{paperNotebookSetSaved.toggle()}label:{
+                        GrapseePaperIcon(name:"Bookmark",size:21,color:paperNotebookSetSaved ? p.action:p.secondary).frame(width:44,height:44).contentShape(Rectangle())
+                    }.accessibilityLabel(paperNotebookSetSaved ? "Remove notebook set bookmark":"Bookmark notebook set")
+                    .accessibilityAddTraits(paperNotebookSetSaved ? .isSelected:[]).accessibilityIdentifier("paper-folder-bookmark-set")
+                }.padding(.top,compact ? 18:34)
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:ampleText ? 2:3),spacing:compact ? 9:13){
+                    ForEach(0..<9){index in
+                        paperCoverChoice(index:index,selected:paperFolderCandidate.custom==nil && paperFolderCandidate.illustration==index,height:compact ? 94:104){
+                            paperFolderCandidate.illustration=index;paperFolderCandidate.custom=nil;paperFolderCandidate.legacyCover = -1
+                        }
+                    }
+                }.padding(.top,9)
+            }else if paperCoverSegment==1{
+                PaperCopy(value:"Folder colour",size:18,bold:true,color:p.text).padding(.top,18)
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:44,maximum:ampleText ? 96:55),spacing:6)],spacing:8){
+                    ForEach(palette.indices,id:\.self){index in
+                        Button{
+                            paperFolderCandidate.color=index;paperFolderCandidate.illustration=nil;paperFolderCandidate.custom=nil;paperFolderCandidate.legacyCover = -1
+                        }label:{
+                            Circle().fill(rgb(palette[index])).frame(width:30,height:30)
+                                .overlay{if paperFolderCandidate.illustration==nil && paperFolderCandidate.custom==nil && paperFolderCandidate.color==index{GrapseePaperIcon(name:"Check",size:14,color:.white)}}
+                                .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                        }.accessibilityLabel("Folder color "+String(index+1)).accessibilityIdentifier("folder-color-"+String(index))
+                            .accessibilityAddTraits(paperFolderCandidate.illustration==nil && paperFolderCandidate.custom==nil && paperFolderCandidate.color==index ? .isSelected:[])
+                    }
+                }.padding(.vertical,8)
+                PaperCopy(value:"Folder icon",size:17,bold:true,color:p.text).padding(.top,8)
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:44,maximum:ampleText ? 96:55),spacing:6)],spacing:8){
+                    ForEach(icons.indices,id:\.self){index in
+                        Button{
+                            paperFolderCandidate.icon=index;paperFolderCandidate.illustration=nil;paperFolderCandidate.custom=nil
+                        }label:{
+                            Image(systemName:icons[index]).font(.system(size:20)).foregroundStyle(paperFolderCandidate.illustration==nil && paperFolderCandidate.custom==nil && paperFolderCandidate.icon==index ? p.action:p.secondary)
+                                .frame(minWidth:44,minHeight:44)
+                                .background(paperFolderCandidate.illustration==nil && paperFolderCandidate.custom==nil && paperFolderCandidate.icon==index ? p.tint:p.fill,in:RoundedRectangle(cornerRadius:10)).contentShape(Rectangle())
+                        }.accessibilityLabel(icons[index]).accessibilityIdentifier("folder-icon-"+String(index))
+                            .accessibilityAddTraits(paperFolderCandidate.illustration==nil && paperFolderCandidate.custom==nil && paperFolderCandidate.icon==index ? .isSelected:[])
+                    }
+                }.padding(.vertical,8)
+                PaperCopy(value:"Cover artwork (legacy)",size:16,bold:true,color:p.text).padding(.top,12)
+                ScrollView(.horizontal,showsIndicators:false){
+                    HStack{
+                        ForEach(-1..<4,id:\.self){i in
+                            Button{
+                                paperFolderCandidate.legacyCover=i;paperFolderCandidate.illustration=nil;paperFolderCandidate.custom=nil
+                            }label:{
+                                Group{
+                                    if i<0{GrapseePaperIcon(name:"X",size:22,color:p.secondary)}
+                                    else{Image(prefix+"expand_cover_"+String(i)).resizable().scaledToFill().frame(width:65,height:65).clipped()}
+                                }.frame(width:65,height:65).background(p.fill,in:RoundedRectangle(cornerRadius:9))
+                                    .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(paperFolderCandidate.illustration==nil && paperFolderCandidate.custom==nil && paperFolderCandidate.legacyCover==i ? p.action:Color.clear,lineWidth:1.5)).contentShape(Rectangle())
+                            }.accessibilityLabel(i<0 ? "No cover":"Cover "+String(i+1)).accessibilityIdentifier("folder-cover-"+String(i))
+                                .accessibilityAddTraits(paperFolderCandidate.illustration==nil && paperFolderCandidate.custom==nil && paperFolderCandidate.legacyCover==i ? .isSelected:[])
+                        }
+                    }
+                }.padding(.vertical,8)
+                HStack{
+                    PaperCopy(value:"Description (optional)",size:16,bold:true,color:p.text)
+                    Spacer()
+                    if createField == .description{
+                        Button{createField=nil}label:{
+                            PaperCopy(value:"Done",size:14,bold:true,color:p.action).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                        }.accessibilityIdentifier("create-folder-keyboard-done")
+                    }
+                }.padding(.top,12)
+                TextEditor(text:$paperDescriptionCandidate).focused($createField,equals:.description).scrollContentBackground(.hidden).frame(minHeight:88)
+                    .padding(7).background(p.fill,in:RoundedRectangle(cornerRadius:12)).accessibilityIdentifier("paper-folder-description")
+            }else{
+                PaperCopy(value:"My photos",size:18,bold:true,color:p.text).padding(.top,20)
+                if let photo=paperFolderCandidate.custom{
+                    NotesCoverArtwork(custom:photo,asset:"").frame(height:150).frame(maxWidth:.infinity).clipped().clipShape(RoundedRectangle(cornerRadius:12))
+                }
+                PhotosPicker(selection:$paperPhotoSelection,matching:.images){
+                    HStack{
+                        GrapseePaperIcon(name:"ImagePlus",size:21,color:p.action)
+                        PaperCopy(value:"Choose a photo",size:15,bold:true,color:p.action)
+                        Spacer();GrapseePaperIcon(name:"ChevronRight",size:15,color:p.action)
+                    }.padding(.horizontal,12).frame(minHeight:52).background(p.fill,in:RoundedRectangle(cornerRadius:12)).contentShape(Rectangle())
+                }.disabled(paperPhotoLoading).accessibilityIdentifier("paper-folder-photo-picker").padding(.top,12)
+                if paperFolderCandidate.custom != nil{
+                    Button{paperFolderCandidate.custom=nil;paperFolderCandidate.illustration=0;paperFolderCandidate.legacyCover = -1}label:{
+                        PaperCopy(value:"Remove photo",size:14,bold:true,color:p.destructive).frame(minHeight:44)
+                    }.disabled(paperPhotoLoading).accessibilityIdentifier("paper-folder-photo-remove")
+                }
+                if paperPhotoLoading{ProgressView("Importing selected photo…")}
+                if let paperPhotoError{Text(paperPhotoError).foregroundStyle(p.destructive).font(.caption)}
+                PaperCopy(value:"Only the selected, private still-image copy is stored in the folder.",size:12,color:p.secondary).padding(.top,8)
+            }
+        }.padding(.horizontal,22).padding(.bottom,16).frame(maxWidth:520).frame(maxWidth:.infinity)
+    }
+    private var paperFolderLocationSheet:some View{
+        let p=paperPalette
+        return VStack(spacing:6){
+            paperHeader("Location",back:{paperLocationOpen=false})
+            ScrollView{
+                VStack(spacing:8){
+                    Button{paperParentID=nil;paperLocationOpen=false}label:{
+                        HStack{
+                            GrapseePaperIcon(name:"Folder",size:24,color:p.action)
+                            PaperCopy(value:"My folders",size:15,bold:true,color:p.text)
+                            Spacer();if paperParentID==nil{GrapseePaperIcon(name:"Check",size:19,color:p.action)}
+                        }.padding(.horizontal,10).frame(minHeight:48).contentShape(Rectangle())
+                    }.accessibilityIdentifier("paper-folder-parent-root")
+                    ForEach(book.folders){folder in
+                        Button{paperParentID=folder.id;paperLocationOpen=false}label:{
+                            HStack(spacing:10){
+                                PaperFolderArtwork(folder:folder,dark:dark).frame(width:48,height:42)
+                                PaperCopy(value:folder.name,size:15,bold:true,color:p.text)
+                                Spacer();if paperParentID==folder.id{GrapseePaperIcon(name:"Check",size:19,color:p.action)}
+                            }.padding(.horizontal,10).frame(minHeight:48).contentShape(Rectangle())
+                        }.accessibilityIdentifier("paper-folder-parent-"+folder.id)
+                    }
+                }.padding(.horizontal,18)
+            }
+        }.background(p.background.ignoresSafeArea()).buttonStyle(.plain).presentationDetents([.medium,.large])
+    }
+    private func savePaperFolder(){
+        guard !folderSaving,!paperPhotoLoading else{return}
+        let clean=name.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !clean.isEmpty,clean.utf16.count<=120 else{folderFeedback="Enter a folder name of 1–120 characters.";createField = .name;return}
+        guard !book.folders.contains(where:{$0.name.caseInsensitiveCompare(clean)==.orderedSame}) else{folderFeedback="Choose a unique folder name.";return}
+        guard description.utf16.count<=160 else{folderFeedback="Use 160 characters or fewer in the description.";return}
+        let selection=paperFolderChoice,desc=description,parent=paperParentID,pin=paperPinFolder
+        folderSaving=true;folderFeedback="";createField=nil
+        Task{@MainActor in
+            defer{folderSaving=false}
+            do{try await onCreatePaperFolder(clean,selection,desc,parent,pin);onBack()}
+            catch{folderFeedback="The folder was not saved. Your choices are still here."}
+        }
+    }
+
+    private enum PaperSearchFileType:String,CaseIterable,Identifiable,Hashable{
+        case images,checklists,scans,recordings,drawings,files
+        var id:String{rawValue}
+        var title:String{rawValue.capitalized}
+        var icon:String{
+            switch self{
+            case .images:return "Image";case .checklists:return "ListChecks";case .scans:return "ScanLine"
+            case .recordings:return "Mic";case .drawings:return "PenTool";case .files:return "Paperclip"
             }
         }
-        .sheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } }),onDismiss: {
-            if let context=pendingFavoriteContext {pendingFavoriteContext=nil;onNewFavoriteContext(context)}
-            if shouldPopAfterDelete {shouldPopAfterDelete=false;onBack()}
-        }) {
-            if sheet=="favoriteContext" { favoriteContextSheet }
-            else if sheet=="deleteNote" { deleteNoteSheet }
-            else { editSheet }
+        // Existing private attachments carry a filename and actual bytes.
+        // The app's scanner uses Scanned document.pdf; imported ordinary
+        // PDFs remain files. Drawings are recognized by the existing codec.
+        static func attachmentType(_ attachment:NoteAttachment)->PaperSearchFileType{
+            if isDrawingNoteAttachment(attachment){return .drawings}
+            let name=attachment.name.lowercased(),ext=(name as NSString).pathExtension
+            if ext=="pdf" && name.hasPrefix("scanned document"){return .scans}
+            if let type=UTType(filenameExtension:ext){
+                if type.conforms(to:.image){return .images}
+                if type.conforms(to:.audio){return .recordings}
+            }
+            return .files
         }
-
-        .onAppear{pageActive=true}
-        .onDisappear{pageActive=false}
-        .onChange(of: destination) { _ in
-            category=0;order=0;grid=false;collectionFilterVisible=false;collectionFilterText=""
-            searchFocused=false;collectionFilterFocused=false;createField=nil
+        func matches(_ note:Note)->Bool{
+            if self == .checklists{return note.kind == .checklist}
+            return note.attachments.contains{Self.attachmentType($0)==self}
         }
-        .onChange(of: sheet) { _ in sheetError = "" }
     }
+    private var paperSearchPage:some View{
+        let p=paperPalette
+        let q=query.trimmingCharacters(in:.whitespacesAndNewlines)
+        let hasResults = !q.isEmpty || category != 0 || paperSearchType != nil
+        return GeometryReader{viewport in
+            let compact=viewport.size.height<790 && !ampleText
+            VStack(spacing:0){
+                paperHeader("Search",back:{paperSpeech.stop();searchFocused=false;onBack()},trailing:"Done",action:{
+                    paperSpeech.stop();searchFocused=false
+                    if !q.isEmpty{rememberThenOpen(q,onBack)}else{onBack()}
+                })
+                ScrollView{
+                    VStack(alignment:.leading,spacing:0){
+                        paperSearchBox(p).padding(.top,compact ? 10:16)
+                        paperSearchScopes(p).padding(.top,compact ? 9:13)
+                        if let paperSearchType{
+                            Button{self.paperSearchType=nil;category=0}label:{
+                                HStack{
+                                    GrapseePaperIcon(name:paperSearchType.icon,size:17,color:p.action)
+                                    PaperCopy(value:paperSearchType.title,size:13,bold:true,color:p.action)
+                                    GrapseePaperIcon(name:"X",size:14,color:p.action)
+                                }.padding(.horizontal,10).frame(minHeight:44).background(p.tint,in:RoundedRectangle(cornerRadius:10)).contentShape(Rectangle())
+                            }.accessibilityLabel("Clear "+paperSearchType.title+" filter").accessibilityIdentifier("paper-search-clear-type")
+                        }
+                        if let feedback=paperSpeech.feedback{
+                            PaperCopy(value:feedback,size:12,color:p.secondary).padding(.top,5).accessibilityIdentifier("paper-search-voice-feedback")
+                        }
+                        if hasResults{paperSearchResults(q,p,compact:compact)}
+                        else{paperSearchDiscover(p,compact:compact)}
+                    }.padding(.horizontal,22).padding(.bottom,10).frame(maxWidth:560).frame(maxWidth:.infinity)
+                }.scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden)
+                PaperNavigationRail(p:p,selected:"Notes",notes:{paperSpeech.stop();onRoot("Notes")},folders:{paperSpeech.stop();onRoot("Folders")},
+                    tags:{paperSpeech.stop();onRoot("Tags")},more:{paperSpeech.stop();onRoot("More")},
+                    newNote:{paperSpeech.stop();onNew(nil)},checklist:{paperSpeech.stop();onCreateChecklist()},scan:{paperSpeech.stop();onCreateScan()},draw:{paperSpeech.stop();onCreateDrawing()})
+            }
+        }.background(p.background.ignoresSafeArea()).foregroundStyle(p.text).tint(p.action).buttonStyle(.plain)
+            .accessibilityIdentifier("expanded-search")
+    }
+    private func paperSearchBox(_ p:GrapseePaperPalette)->some View{
+        HStack(spacing:12){
+            GrapseePaperIcon(name:"Search",size:20,color:p.secondary)
+            TextField("Search your notes",text:$query).font(GrapseePaperTypography.font(14))
+                .focused($searchFocused).submitLabel(.search).onSubmit{paperSpeech.stop();submitSearch()}
+                .accessibilityIdentifier("search-input")
+            if query.isEmpty || paperSpeech.listening || paperSpeech.preparing{
+                Button{
+                    searchFocused=false
+                    if paperSpeech.listening || paperSpeech.preparing{paperSpeech.stop();if !query.isEmpty{submitSearch()}}
+                    else{
+                        paperSpeech.start{recognized,final in
+                            guard pageActive,destination == .search else{return}
+                            query=recognized
+                            if final{submitSearch()}
+                        }
+                    }
+                }label:{
+                    if paperSpeech.preparing{ProgressView().frame(width:44,height:44)}
+                    else{GrapseePaperIcon(name:paperSpeech.listening ? "Square":"Mic",size:20,color:paperSpeech.listening ? p.action:p.secondary)
+                        .frame(width:44,height:44).contentShape(Rectangle())}
+                }.accessibilityLabel(paperSpeech.listening ? "Stop voice search":paperSpeech.preparing ? "Cancel voice search":"Voice search")
+                    .accessibilityIdentifier("paper-search-voice")
+            }else{
+                Button{query="";paperSearchType=nil;paperSpeech.stop()}label:{
+                    GrapseePaperIcon(name:"CircleX",size:18,color:p.secondary).frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("Clear search").accessibilityIdentifier("search-clear-query")
+            }
+        }.padding(.leading,12).padding(.trailing,2).frame(minHeight:44).background(p.fill,in:RoundedRectangle(cornerRadius:14))
+    }
+    private func paperSearchScopes(_ p:GrapseePaperPalette)->some View{
+        HStack(spacing:4){
+            ScrollView(.horizontal,showsIndicators:false){
+                HStack(spacing:6){
+                    ForEach(0..<4){index in
+                        Button{category=index;paperSearchType=nil;searchFocused=false}label:{
+                            HStack(spacing:5){
+                                if index != 0{GrapseePaperIcon(name:["","FileText","Folder","Tag"][index],size:16,color:category==index ? p.action:p.secondary)}
+                                PaperCopy(value:["All","Notes","Folders","Tags"][index],size:12.4,bold:true,color:category==index ? p.action:p.secondary).lineLimit(1)
+                            }.padding(.horizontal,11).frame(height:31).background(category==index ? p.tint:p.fill,in:Capsule())
+                                .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                        }.accessibilityIdentifier("search-filter-"+["all","notes","folders","tags"][index])
+                            .accessibilityAddTraits(category==index ? .isSelected:[])
+                    }
+                }
+            }
+            Menu{
+                Button("Recently updated"){order=0}
+                Button("Title A–Z"){order=1}
+                Divider()
+                Button("All results"){category=0;paperSearchType=nil}
+                Button("Collections"){category=4;paperSearchType=nil}
+                ForEach(PaperSearchFileType.allCases){kind in
+                    Button(kind.title){category=1;paperSearchType=kind}
+                }
+            }label:{
+                GrapseePaperIcon(name:"SlidersHorizontal",size:21,color:category==4 || paperSearchType != nil ? p.action:p.secondary)
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }.accessibilityLabel("Search options").accessibilityIdentifier("expanded-options")
+                .accessibilityValue(category==4 ? "Collections":order==0 ? "Recently updated":"Title A to Z")
+        }
+    }
+    private func paperSearchDiscover(_ p:GrapseePaperPalette,compact:Bool)->some View{
+        let active=book.notes.filter{!$0.archived}
+        var counts:[PaperSearchFileType:Int]=[:]
+        counts[.checklists]=active.filter{$0.kind == .checklist}.count
+        for note in active{for attachment in note.attachments{counts[PaperSearchFileType.attachmentType(attachment),default:0]+=1}}
+        return VStack(alignment:.leading,spacing:0){
+            HStack{
+                PaperCopy(value:"Recent searches",size:18,bold:true,color:p.text)
+                Spacer()
+                Button{run("Clearing search history…"){try await onClearSearch()}}label:{
+                    PaperCopy(value:"Clear",size:13,bold:true,color:p.action).frame(minHeight:44)
+                }.disabled(book.recentSearches.isEmpty).accessibilityIdentifier("paper-search-clear-history")
+            }.padding(.top,compact ? 8:14)
+            if book.recentSearches.isEmpty{PaperCopy(value:"No recent searches",size:13,color:p.secondary).padding(.vertical,14)}
+            ForEach(book.recentSearches,id:\.self){recent in
+                Button{query=recent;submitSearch()}label:{
+                    HStack(spacing:14){
+                        GrapseePaperIcon(name:"History",size:20,color:p.secondary)
+                        PaperCopy(value:recent,size:14,color:p.text).lineLimit(2)
+                        Spacer();GrapseePaperIcon(name:"ArrowUpLeft",size:16,color:p.muted)
+                    }.frame(minHeight:44).contentShape(Rectangle())
+                }.accessibilityIdentifier("paper-recent-search-"+recent)
+            }
+            Rectangle().fill(p.divider).frame(height:0.7).padding(.top,9)
+            HStack{
+                PaperCopy(value:"Find by type",size:22,bold:true,color:p.text)
+                    .overlay(alignment:.bottomTrailing){PaperHomeArt(name:"greeting_stroke",dark:dark).frame(width:55,height:7).offset(y:5)}
+                Spacer()
+                Image("paper_k1").resizable().scaledToFit().frame(width:112,height:78).accessibilityHidden(true)
+            }.padding(.top,compact ? 11:18).padding(.bottom,8)
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:ampleText ? 1:2),spacing:compact ? 9:14){
+                ForEach(PaperSearchFileType.allCases){kind in
+                    Button{paperSearchType=kind;category=1;searchFocused=false}label:{
+                        HStack(spacing:10){
+                            GrapseePaperIcon(name:kind.icon,size:21,color:p.action)
+                            PaperCopy(value:kind.title,size:14,bold:true,color:p.text).lineLimit(2)
+                            Spacer(minLength:0);PaperCopy(value:String(counts[kind,default:0]),size:12.5,color:p.secondary)
+                        }.padding(.horizontal,13).frame(minHeight:compact ? 52:56).background(p.fill,in:RoundedRectangle(cornerRadius:15)).contentShape(Rectangle())
+                    }.accessibilityLabel(kind.title+", "+String(counts[kind,default:0]))
+                        .accessibilityIdentifier("paper-search-type-"+kind.rawValue)
+                }
+            }
+            if !book.tags.isEmpty{
+                ScrollView(.horizontal,showsIndicators:false){
+                    HStack(spacing:7){ForEach(book.tags){tag in paperSearchTag(tag,p)}}
+                }.padding(.top,compact ? 12:20)
+            }
+        }.accessibilityIdentifier("paper-search-discovery")
+    }
+    private func paperSearchTag(_ tag:NoteTag,_ p:GrapseePaperPalette)->some View{
+        Button{query=tag.name;paperSearchType=nil;category=0;submitSearch()}label:{
+            PaperCopy(value:"#"+tag.name,size:13,bold:true,color:p.action).padding(.horizontal,12).frame(height:30)
+                .background(p.tint,in:RoundedRectangle(cornerRadius:10)).frame(minHeight:44).contentShape(Rectangle())
+        }.accessibilityIdentifier("paper-search-tag-"+tag.id)
+    }
+    private func paperSearchResults(_ q:String,_ p:GrapseePaperPalette,compact:Bool)->some View{
+        let result=book.searchNotebook(q)
+        let matches=result.notes.filter{paperSearchType?.matches($0) ?? true}
+        let rows=order==0 ? matches:matches.sorted{a,b in
+            let comp=a.displayTitle.localizedCaseInsensitiveCompare(b.displayTitle)
+            return comp == .orderedSame ? a.id.uuidString<b.id.uuidString:comp == .orderedAscending
+        }
+        let folders=(q.isEmpty && category != 2) || paperSearchType != nil ? []:result.folders
+        let tags=(q.isEmpty && category != 3) || paperSearchType != nil ? []:result.tags
+        let collections=(q.isEmpty && category != 4) || paperSearchType != nil ? []:result.collections
+        return VStack(alignment:.leading,spacing:5){
+            if category==0 || category==1{
+                HStack{
+                    PaperCopy(value:"\(rows.count) "+(rows.count==1 ? "note":"notes"),size:18,bold:true,color:p.text)
+                        .accessibilityIdentifier("paper-search-note-count")
+                    Spacer()
+                    Menu{
+                        Button("Last edited"){order=0}
+                        Button("Title A–Z"){order=1}
+                    }label:{GrapseePaperIcon(name:"ArrowDownWideNarrow",size:21,color:p.secondary).frame(width:44,height:44).contentShape(Rectangle())}
+                        .accessibilityLabel("Sort results").accessibilityIdentifier("paper-search-sort")
+                }
+                LazyVStack(spacing:0){
+                    ForEach(rows){note in paperSearchNoteRow(note,query:q,p,compact:compact)}
+                }
+                if rows.isEmpty{PaperCopy(value:"No matching notes",size:13,color:p.secondary).padding(.vertical,12)}
+            }
+            if (category==0 || category==2) && !folders.isEmpty{
+                PaperCopy(value:"\(folders.count) "+(folders.count==1 ? "folder":"folders"),size:18,bold:true,color:p.text).padding(.top,12)
+                ForEach(folders){folder in
+                    Button{rememberThenOpen(q){onOpenFolder(folder.id)}}label:{
+                        HStack(spacing:12){
+                            PaperFolderArtwork(folder:folder,dark:dark).frame(width:53,height:46)
+                            PaperCopy(value:folder.name,size:15,bold:true,color:p.text)
+                            Spacer();GrapseePaperIcon(name:"ChevronRight",size:15,color:p.secondary)
+                        }.frame(minHeight:55).contentShape(Rectangle())
+                    }.accessibilityIdentifier("search-folder-"+folder.id)
+                }
+            }
+            if (category==0 || category==3) && !tags.isEmpty{
+                PaperCopy(value:"\(tags.count) "+(tags.count==1 ? "tag":"tags"),size:18,bold:true,color:p.text).padding(.top,18)
+                ScrollView(.horizontal,showsIndicators:false){
+                    HStack(spacing:6){
+                        ForEach(tags){tag in
+                            Button{rememberThenOpen(q){onNavigate(.collection("tag:"+tag.id))}}label:{
+                                PaperCopy(value:"#"+tag.name,size:13,bold:true,color:p.action).padding(.horizontal,12).frame(height:30)
+                                    .background(p.tint,in:RoundedRectangle(cornerRadius:10)).frame(minHeight:44).contentShape(Rectangle())
+                            }.accessibilityIdentifier("search-tag-"+tag.id)
+                        }
+                    }
+                }
+            }
+            if (category==0 || category==4) && !collections.isEmpty{
+                PaperCopy(value:"\(collections.count) collections",size:18,bold:true,color:p.text).padding(.top,12)
+                ForEach(collections){collection in
+                    Button{rememberThenOpen(q){onNavigate(collection.id=="favorites" ? .favorites:.collection(collection.id))}}label:{
+                        HStack{
+                            GrapseePaperIcon(name:"Layers",size:21,color:p.action)
+                            PaperCopy(value:collection.name,size:15,bold:true,color:p.text)
+                            Spacer();GrapseePaperIcon(name:"ChevronRight",size:15,color:p.secondary)
+                        }.frame(minHeight:48).contentShape(Rectangle())
+                    }.accessibilityIdentifier("search-collection-"+collection.id)
+                }
+            }
+            if (category==2 && folders.isEmpty) || (category==3 && tags.isEmpty) || (category==4 && collections.isEmpty){
+                PaperCopy(value:"No matching results",size:13,color:p.secondary).padding(.vertical,22)
+            }
+        }.padding(.top,compact ? 8:14).accessibilityIdentifier("paper-search-results")
+    }
+    private func paperSearchSnippet(_ note:Note,query:String,p:GrapseePaperPalette)->Text{
+        let body=visibleNoteBody(note).split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ")
+        let source=body.isEmpty ? note.displayTitle:body
+        let found=query.isEmpty ? nil:source.range(of:query,options:.caseInsensitive)
+        let snippet:String
+        if let found{
+            let start=source.index(found.lowerBound,offsetBy:-36,limitedBy:source.startIndex) ?? source.startIndex
+            let end=source.index(found.upperBound,offsetBy:60,limitedBy:source.endIndex) ?? source.endIndex
+            snippet=(start==source.startIndex ? "":"…")+String(source[start..<end])+(end==source.endIndex ? "":"…")
+        }else{snippet=String(source.prefix(100))}
+        var styled=AttributedString(snippet)
+        if !query.isEmpty,let match=snippet.range(of:query,options:.caseInsensitive),let range=Range<AttributedString.Index>(match,in:styled){
+            styled[range].foregroundColor=p.text
+            styled[range].backgroundColor=dark ? Color(red:0.37,green:0.26,blue:0.10):Color(red:1,green:0.89,blue:0.54)
+            styled[range].font=GrapseePaperTypography.font(12.8,bold:true)
+        }
+        return Text(styled).font(GrapseePaperTypography.font(12.8)).foregroundColor(p.secondary)
+    }
+    private func paperSearchNoteRow(_ note:Note,query:String,_ p:GrapseePaperPalette,compact:Bool)->some View{
+        let folderName=book.folders.first{$0.id==note.folderId}?.name
+        return VStack(spacing:0){
+            HStack(alignment:.top,spacing:12){
+                Button{rememberThenOpen(query){onRead(note)}}label:{
+                    HStack(alignment:.top,spacing:13){
+                        PaperNoteArtwork(note:note,dark:dark).frame(width:57,height:57).clipShape(RoundedRectangle(cornerRadius:11))
+                        VStack(alignment:.leading,spacing:4){
+                            PaperCopy(value:note.displayTitle,size:15,bold:true,color:p.text).lineLimit(2)
+                            paperSearchSnippet(note,query:query,p:p).lineLimit(2)
+                            PaperCopy(value:(folderName.map{$0+" · "} ?? "")+paperNotebookDate(note.updatedAt),size:11.5,color:p.muted).lineLimit(2)
+                        }.frame(maxWidth:.infinity,alignment:.leading)
+                    }.frame(maxWidth:.infinity,minHeight:57,alignment:.leading).contentShape(Rectangle())
+                }.accessibilityIdentifier("expanded-note-"+note.id.uuidString)
+                Menu{
+                    Button("Open note"){rememberThenOpen(query){onRead(note)}}
+                    Button("Edit note"){rememberThenOpen(query){onOpen(note)}}
+                    Button(note.pinned ? "Unpin":"Pin"){run{try await onMetadata(note,!note.pinned,nil,nil,nil)}}
+                    Button(note.favorite ? "Remove favorite":"Favorite"){run{try await onMetadata(note,nil,!note.favorite,nil,nil)}}
+                    Button("Archive"){run{try await onMetadata(note,nil,nil,true,nil)}}
+                    Button("Delete",role:.destructive){pendingDeleteNote=note;shouldPopAfterDelete=false;sheet="deleteNote"}
+                }label:{paperDots(p.text).frame(width:44,height:44).contentShape(Rectangle())}
+                    .accessibilityLabel("Options for "+note.displayTitle)
+            }.padding(.vertical,compact ? 10:14)
+            Rectangle().fill(p.divider).frame(height:0.7).padding(.leading,70)
+        }
+    }
+
     private var scenery: some View {
         Canvas { context,size in
             let art = context.resolve(Image(prefix + scene))
@@ -435,8 +1174,8 @@ struct ExpandedNotesPage: View {
         if value.isEmpty{action();return}
         run("Saving search…",{try await onRememberSearch(value)},onSuccess:action)
     }
-    private func illustration(_ index: Int, _ u: CGFloat,wide:Bool=false,custom:NoteCoverImage?=nil) -> some View {
-        NotesCoverArtwork(custom:custom,asset:prefix + "expand_thumb_" + String((0..<20).contains(index) ? index : 0))
+    private func illustration(_ index: Int, _ u: CGFloat,wide:Bool=false,custom:NoteCoverImage?=nil,paperIndex:Int?=nil) -> some View {
+        NotesCoverArtwork(custom:custom,asset:prefix + "expand_thumb_" + String((0..<20).contains(index) ? index : 0),paperIndex:paperIndex)
             .frame(width:(ampleText ? 128 : wide ? 204 : 176)*u,height:(wide ? 118 : 104)*u).clipShape(RoundedRectangle(cornerRadius:18*u))
             .overlay(RoundedRectangle(cornerRadius:18*u).stroke(gold.opacity(0.24),lineWidth:0.6)).accessibilityHidden(true)
     }
@@ -483,7 +1222,7 @@ struct ExpandedNotesPage: View {
         return HStack(alignment:.top,spacing:14*u) {
             Button { if case .search=destination {rememberThenOpen(query){onNavigate(.detail(note.id))}}else{onNavigate(.detail(note.id))} } label: {
                 HStack(spacing:14*u) {
-                    illustration(noteArtIndex(note),u,wide:context != nil,custom:note.customCover)
+                    illustration(noteArtIndex(note),u,wide:context != nil,custom:note.customCover,paperIndex:note.paperCoverIndex)
                     VStack(alignment:.leading,spacing:5*u) {
                         text(note.displayTitle,29,u,serif:true,bold:true).foregroundColor(noteColors?.pen ?? (dark ? rgb(0xffeed3):rgb(0x11181c))).lineLimit(ampleText ? 3:1)
                         text(noteExcerpt(note),21,u).foregroundColor((note.penColor != nil ? noteColors?.pen:noteColors?.muted) ?? (dark ? rgb(0xe8e1d6):rgb(0x262a28))).lineLimit(ampleText ? 4:2)
@@ -804,7 +1543,7 @@ struct ExpandedNotesPage: View {
             onNavigate(.detail(note.id))
         } label: {
             VStack(alignment:.leading,spacing:8*u) {
-                NotesCoverArtwork(custom:note.customCover,asset:prefix+"expand_thumb_"+String(noteArtIndex(note)))
+                NotesCoverArtwork(custom:note.customCover,asset:prefix+"expand_thumb_"+String(noteArtIndex(note)),paperIndex:note.paperCoverIndex)
                     .frame(height:110*u).frame(maxWidth:.infinity).clipped()
                     .clipShape(RoundedRectangle(cornerRadius:12*u)).accessibilityHidden(true)
                 text(note.displayTitle,27,u,serif:true,bold:true).lineLimit(2).foregroundColor(colors?.pen ?? ink)
@@ -1009,8 +1748,8 @@ struct ExpandedNotesPage: View {
         if let note=book.notes.first(where: {$0.id==id}) {
             VStack(alignment:.leading,spacing:22*u) {
                 detailHeader(note,u)
-                if note.customCover != nil || note.artworkIndex != nil {
-                    NotesCoverArtwork(custom:note.customCover,asset:prefix+"expand_thumb_"+String(note.artworkIndex ?? 0))
+                if note.customCover != nil || note.artworkIndex != nil || note.paperCoverIndex != nil {
+                    NotesCoverArtwork(custom:note.customCover,asset:prefix+"expand_thumb_"+String(note.artworkIndex ?? 0),paperIndex:note.paperCoverIndex)
                         .frame(height:180*u).frame(maxWidth:.infinity).clipped().clipShape(RoundedRectangle(cornerRadius:18*u))
                         .overlay(RoundedRectangle(cornerRadius:18*u).strokeBorder(gold.opacity(0.35),lineWidth:0.8))
                         .accessibilityLabel("Selected note cover").accessibilityIdentifier("detail-note-cover")

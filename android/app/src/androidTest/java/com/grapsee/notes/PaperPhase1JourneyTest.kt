@@ -979,11 +979,12 @@ class PaperPhase1JourneyTest {
         fun reveal(id:String){
             awaitExists(id);node(id).performScrollTo();await(id)
         }
-        fun clickChoice(id:String){
-            // Existing Create Folder is not one of the four restyled screens.
-            // Keep its real reachable choice controls; do not claim the old
-            // form meets Paper touch-size gates, or rewrite that screen here.
-            reveal(id);fullyVisible(node(id),id);tap(id);node(id).assertIsSelected()
+        fun clickChoice(id:String,paper:Boolean){
+            // Legacy remains the original reachable choice path. New Paper
+            // 02b has actual 48dp controls and preserves the same metadata.
+            reveal(id);fullyVisible(node(id),id)
+            if(paper)target(id)
+            tap(id);node(id).assertIsSelected()
         }
         fun create(s:ActivityScenario<NotesActivity>,before:NotebookSnapshot,paper:Boolean,
                    name:String,color:Int,icon:Int,cover:Int,description:String):NoteFolder{
@@ -996,8 +997,27 @@ class PaperPhase1JourneyTest {
             }
             await("expanded-create-folder")
             reveal("create-folder-name");node("create-folder-name").performTextReplacement(name)
-            clickChoice("folder-color-"+color)
-            clickChoice("folder-icon-"+icon)
+            if(paper){
+                // The genuine new covers browser owns the existing custom
+                // choices. Enter it through its real visible View all button,
+                // after the actual input window has settled and dismissed.
+                screen.waitUntil(12000){nativeImeState(s).shown}
+                node("create-folder-name").performImeAction()
+                var hiddenSince=0L
+                screen.waitUntil(15000){
+                    if(nativeImeState(s).shown){hiddenSince=0L;false}else{
+                        val now=SystemClock.uptimeMillis()
+                        if(hiddenSince==0L)hiddenSince=now
+                        now-hiddenSince>=500L
+                    }
+                }
+                reveal("paper-folder-view-all");target("paper-folder-view-all");tap("paper-folder-view-all")
+                await("paper-folder-covers")
+                reveal("paper-folder-cover-category-1");target("paper-folder-cover-category-1");tap("paper-folder-cover-category-1")
+                node("paper-folder-cover-category-1").assertIsSelected()
+            }
+            clickChoice("folder-color-"+color,paper)
+            clickChoice("folder-icon-"+icon,paper)
             reveal("create-folder-description");node("create-folder-description").performTextReplacement(description)
             // Actual cf1d native failure showed the keyboard and the fixed
             // Save footer covering the cover choice despite its semantics
@@ -1018,13 +1038,13 @@ class PaperPhase1JourneyTest {
             try{
                 node("create-folder-description").assertIsFocused()
                 trace("After native description input")
-                screen.waitUntil(12000){nativeImeState(s).shown&&model(s){it.expandedDestination==ExpandedDestination.CreateFolder}}
+                screen.waitUntil(12000){nativeImeState(s).shown&&model(s){it.expandedDestination==ExpandedDestination.CreateFolder}&&(!paper||visible("paper-folder-covers"))}
                 trace("Immediately before real Back (IME visible)")
                 ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("input keyevent 4")).use{it.readBytes()}
                 trace("Immediately after real Back")
                 var hiddenSince=0L
                 screen.waitUntil(15000){
-                    val hidden=runCatching{!nativeImeState(s).shown&&model(s){it.expandedDestination==ExpandedDestination.CreateFolder}}.getOrDefault(false)
+                    val hidden=runCatching{!nativeImeState(s).shown&&model(s){it.expandedDestination==ExpandedDestination.CreateFolder}&&(!paper||visible("paper-folder-covers"))}.getOrDefault(false)
                     val now=SystemClock.uptimeMillis()
                     if(!hidden){hiddenSince=0L;false}else{
                         if(hiddenSince==0L)hiddenSince=now
@@ -1036,8 +1056,9 @@ class PaperPhase1JourneyTest {
                 runCatching{trace("Failure: "+failure.toString())}
                 throw failure
             }
-            await("expanded-create-folder")
-            node("create-folder-name").assertTextContains(name)
+            await(if(paper)"paper-folder-covers"else"expanded-create-folder")
+            if(!paper)node("create-folder-name").assertTextContains(name)
+            else screen.onNodeWithText(name,useUnmergedTree=true).assertExists()
             node("create-folder-description").assertTextContains(description)
             node("folder-color-"+color).assertIsSelected()
             node("folder-icon-"+icon).assertIsSelected()
@@ -1046,11 +1067,13 @@ class PaperPhase1JourneyTest {
             fun unobstructedCover():Boolean=runCatching{
                 val item=node(choiceID).fetchSemanticsNode()
                 val b=item.boundsInRoot
-                val form=node("expanded-create-folder").fetchSemanticsNode().boundsInRoot
-                val footer=node("save-folder").fetchSemanticsNode().boundsInRoot
+                val form=node(if(paper)"paper-folder-covers"else"expanded-create-folder").fetchSemanticsNode().boundsInRoot
+                val entry=if(paper)node("paper-folder-cover-apply").fetchSemanticsNode().boundsInRoot
+                    else node("save-folder").fetchSemanticsNode().boundsInRoot
                 node(choiceID).isDisplayed()&&item.size.height>0&&
                     b.height>=item.size.height-1f&&b.width>=item.size.width-1f&&
-                    b.top>=form.top&&b.bottom<=form.bottom&&b.bottom<=footer.top-1f&&
+                    b.top>=form.top&&b.bottom<=form.bottom&&
+                    (if(paper)b.top>=entry.bottom+1f else b.bottom<=entry.top-1f)&&
                     !nativeImeState(s).shown
             }.getOrDefault(false)
             // Genuine scroll in the existing form, only if its real footer
@@ -1064,9 +1087,25 @@ class PaperPhase1JourneyTest {
                 scrolling.performTouchInput{swipeUp()}
                 screen.waitForIdle()
             }
-            assertTrue("Actual cover choice must be fully above fixed Save footer with native IME absent: "+choiceID,unobstructedCover())
+            assertTrue("Actual cover choice must be unobstructed by fixed native header/footer with IME absent: "+choiceID,unobstructedCover())
             fullyVisible(node(choiceID),choiceID+" fully visible after genuine IME dismissal")
+            if(paper)target(choiceID)
             tap(choiceID);node(choiceID).assertIsSelected()
+            if(paper){
+                target("paper-folder-cover-apply");tap("paper-folder-cover-apply")
+                await("expanded-create-folder")
+                node("create-folder-name").assertTextContains(name)
+                reveal("paper-folder-view-all");target("paper-folder-view-all");tap("paper-folder-view-all")
+                await("paper-folder-covers")
+                reveal("paper-folder-cover-category-1");target("paper-folder-cover-category-1");tap("paper-folder-cover-category-1")
+                node("folder-color-"+color).assertIsSelected()
+                node("folder-icon-"+icon).assertIsSelected()
+                node(choiceID).assertIsSelected()
+                node("create-folder-description").assertTextContains(description)
+                target("paper-folder-cover-apply");tap("paper-folder-cover-apply")
+                await("expanded-create-folder")
+                node("create-folder-name").assertTextContains(name)
+            }
             target("save-folder");tap("save-folder")
             screen.waitUntil(25000){runCatching{
                 Notebook(file).snapshot().folders.any{it.name==name&&it.color==color&&it.icon==icon&&it.cover==cover&&it.description==description}

@@ -334,6 +334,7 @@ sealed interface ExpandedDestination {
 
 
 enum class NotesMutationState { RUNNING, SUCCEEDED, FAILED }
+internal data class PaperFolderCreateReceipt(val sequence:Long,val id:String)
 data class NotesMutationReceipt(val sequence:Long,val operation:String,val target:String?,val state:NotesMutationState)
 internal data class NotesDrawingSession(
     val engine:DrawingEngine,
@@ -1133,9 +1134,12 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     }
     fun showFolders() { root("folders") }
     fun showNotes() { root("notes") }
+    internal val folderParentForCreate get()=(expandedStack.dropLast(1).lastOrNull{it is ExpandedDestination.Folder} as? ExpandedDestination.Folder)?.id
+        ?:(destination as? NotesDestination.Folder)?.id
     fun showFolder(id:String) {
         if(draft!=null||!readable||folders.none{it.id==id})return
-        if(expandedDestination==ExpandedDestination.FolderLibrary)showExpanded(ExpandedDestination.Folder(id))
+        val parent=activeFolder
+        if(expandedDestination==ExpandedDestination.FolderLibrary||parent!=null&&folders.any{it.id==id&&it.parentId==parent})showExpanded(ExpandedDestination.Folder(id))
         else if(expandedDestination==null)navigate(NotesNavigation.OpenFolder(id))
     }
     fun backFromFolders() {
@@ -1634,9 +1638,49 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val expected=snapshot()
         perform(kind,target) { publish(withContext(Dispatchers.IO){operation(expected)}) }
     }
-    fun createFolder(name:String,color:Int=0,icon:Int=0,description:String="",cover:Int=-1) {
+    internal var lastCreatedFolderReceipt by mutableStateOf(savedState.get<ArrayList<String>>("paper.lastCreatedFolder")?.takeIf{it.size==2}?.let{fields->fields[0].toLongOrNull()?.let{PaperFolderCreateReceipt(it,fields[1])}});private set
+    private fun recordCreatedFolder(value:PaperFolderCreateReceipt?){lastCreatedFolderReceipt=value;savedState["paper.lastCreatedFolder"]=value?.let{arrayListOf(it.sequence.toString(),it.id)}}
+    fun createFolder(name:String,color:Int=0,icon:Int=0,description:String="",cover:Int=-1,paperIllustration:Int?=null,
+        pinned:Boolean=false,parentId:String?=null,customCover:CustomNoteCover?=null) {
         if(!readable||busy||name.trim().isEmpty()||name.trim().length>120||folders.any{it.name.equals(name.trim(),true)})return
-        mutate("create-folder",name.trim()) {book.createFolder(it,name,color,icon,description,cover)}
+        val expected=snapshot();val oldIds=expected.folders.map{it.id}.toSet()
+        recordCreatedFolder(null)
+        perform("create-folder",name.trim()){
+            val sequence=lastMutation?.takeIf{it.operation=="create-folder"&&it.state==NotesMutationState.RUNNING}?.sequence
+            val next=withContext(Dispatchers.IO){book.createFolder(expected,name,color,icon,description,cover,paperIllustration,pinned,parentId,customCover)}
+            val actual=next.folders.singleOrNull{it.id !in oldIds}
+            publish(next)
+            if(sequence!=null&&actual!=null)recordCreatedFolder(PaperFolderCreateReceipt(sequence,actual.id))
+        }
+    }
+    internal fun setPaperFolderPinned(id:String,pinned:Boolean){
+        val f=folders.firstOrNull{it.id==id}?:return
+        if(!readable||busy)return
+        mutate("update-folder",id){book.updateFolder(it,id,f.name,f.color,f.icon,f.description,f.cover,f.paperIllustration,pinned,f.parentId,f.customCover)}
+    }
+    private var paperFolderFormId:String?=null
+    private var paperFolderPhoto by mutableStateOf<CustomNoteCover?>(null)
+    private var paperFolderCandidate by mutableStateOf<CustomNoteCover?>(null)
+    private var folderPhotoGeneration=0L
+    internal var paperFolderPhotoBusy by mutableStateOf(false);private set
+    internal var paperFolderPhotoError by mutableStateOf<String?>(null);private set
+    internal fun beginPaperFolderForm(id:String){if(paperFolderFormId!=id){folderPhotoGeneration++;paperFolderFormId=id;paperFolderPhoto=null;paperFolderCandidate=null;paperFolderPhotoBusy=false;paperFolderPhotoError=null}}
+    internal fun endPaperFolderForm(id:String){if(paperFolderFormId==id){folderPhotoGeneration++;paperFolderFormId=null;paperFolderPhoto=null;paperFolderCandidate=null;paperFolderPhotoBusy=false;paperFolderPhotoError=null}}
+    internal fun paperFolderCurrentPhoto(id:String)=paperFolderPhoto.takeIf{paperFolderFormId==id}
+    internal fun paperFolderCandidatePhoto(id:String)=paperFolderCandidate.takeIf{paperFolderFormId==id}
+    internal fun resetPaperFolderCandidate(id:String){if(paperFolderFormId==id){folderPhotoGeneration++;paperFolderCandidate=paperFolderPhoto;paperFolderPhotoBusy=false;paperFolderPhotoError=null}}
+    internal fun applyPaperFolderCandidate(id:String){if(paperFolderFormId==id&&!paperFolderPhotoBusy)paperFolderPhoto=paperFolderCandidate}
+    internal fun paperFolderPhotoFailure(id:String){if(paperFolderFormId==id)paperFolderPhotoError="Photo picker unavailable."}
+    internal fun pickPaperFolderPhoto(id:String,uri:Uri?){
+        if(uri==null||paperFolderFormId!=id||paperFolderPhotoBusy)return
+        val generation=++folderPhotoGeneration;paperFolderPhotoBusy=true;paperFolderPhotoError=null
+        viewModelScope.launch{
+            try{
+                val image=withContext(Dispatchers.IO){normalizeCustomNoteCover(getApplication<Application>(),uri)}
+                if(paperFolderFormId==id&&generation==folderPhotoGeneration)paperFolderCandidate=image
+            }catch(e:CancellationException){throw e}catch(_:Exception){if(paperFolderFormId==id&&generation==folderPhotoGeneration)paperFolderPhotoError="Couldn't read this photo. Your previous choice is kept."}
+            finally{if(paperFolderFormId==id&&generation==folderPhotoGeneration)paperFolderPhotoBusy=false}
+        }
     }
     fun setNoteMetadata(id:String,pinned:Boolean?=null,favorite:Boolean?=null,archived:Boolean?=null,tags:List<String>?=null,attachments:List<NoteAttachment>?=null) {
         if(notes.none{it.id==id})return

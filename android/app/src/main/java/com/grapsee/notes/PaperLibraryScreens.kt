@@ -125,7 +125,7 @@ private val paperHomeAssets=mapOf(
     }
 }
 
-@Composable private fun PaperTabs(m:NotesModel,p:GrapseePaperPalette,selectedTab:String,onCreate:()->Unit,onScan:(()->Unit)?=null,onDraw:()->Unit){
+@Composable internal fun PaperTabs(m:NotesModel,p:GrapseePaperPalette,selectedTab:String,onCreate:()->Unit,onScan:(()->Unit)?=null,onDraw:()->Unit,homeMarks:Boolean=selectedTab=="notes"){
     var createMenu by rememberSaveable{mutableStateOf(false)}
     val optics=paperReferenceOptics()
     HorizontalDivider(thickness=.7.dp,color=p.divider)
@@ -150,15 +150,14 @@ private val paperHomeAssets=mapOf(
                         DropdownMenuItem(text={Text("New folder")},leadingIcon={GrapseePaperIcon("FolderPlus",null,tint=p.action)},onClick={createMenu=false;m.showExpanded(ExpandedDestination.CreateFolder)})
                     }
                 }else{
-                    val homeMarks=selectedTab=="notes"
                     val markX=if(optics&&homeMarks)when(id){"notes"->1.dp;"folders"->1.8.dp;"tags"->(-1.3).dp;else->2.2.dp} else 0.dp
                     Column(Modifier.offset(x=markX),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)){
                         if(homeMarks){
                             val markWidth=when(id){"notes"->29.33.dp;"folders"->30.22.dp;"tags"->34.67.dp;else->36.44.dp}
                             PaperHomeArt(when(id){"notes"->"notes_current";"folders"->"folder_tab";"tags"->"tag_tab";else->"more_tab"},
                                 p.dark,Modifier.offset(y=if(optics)2.2.dp else 0.dp).width(markWidth).height(24.dp))
-                        }else GrapseePaperIcon(icon,null,Modifier.offset(y=if(optics)3.dp else 0.dp).size(22.dp),tint=if(chosen)p.action else p.text,navigation=true,
-                            fill=if(chosen)p.tint else Color.Unspecified)
+                        }else GrapseePaperIcon(icon,null,Modifier.offset(y=if(optics)3.dp else 0.dp).size(22.dp),tint=if(chosen&&id=="notes")p.onPrimary else if(chosen)p.action else p.text,navigation=true,
+                            fill=if(chosen&&id=="notes")p.primaryFill else if(chosen)p.tint else Color.Unspecified)
                         PaperText(id.replaceFirstChar{it.uppercase()},p,11.5f,chosen,Modifier.offset(y=if(optics&&homeMarks)(-1).dp else if(optics&&selectedTab=="folders")1.5.dp else 0.dp),color=if(chosen)p.action else p.secondary,maxLines=1)
                     }
                 }
@@ -284,13 +283,13 @@ private val paperHomeAssets=mapOf(
         }
     }
 }
-private fun paperDate(timestamp:Long,now:LocalDate):String{
+internal fun paperDate(timestamp:Long,now:LocalDate):String{
     val date=Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())
     val time=date.format(DateTimeFormatter.ofPattern("h:mm a",Locale.getDefault()))
     val day=when(date.toLocalDate()){now->"Today";now.minusDays(1)->"Yesterday";else->date.format(DateTimeFormatter.ofPattern("MMM d",Locale.getDefault()))}
     return "$day, $time"
 }
-@Composable private fun PaperNoteMenu(m:NotesModel,n:Note,p:GrapseePaperPalette,onDelete:(Note)->Unit,pinned:Boolean=false){
+@Composable internal fun PaperNoteMenu(m:NotesModel,n:Note,p:GrapseePaperPalette,onDelete:(Note)->Unit,pinned:Boolean=false){
     var more by rememberSaveable(n.id){mutableStateOf(false)}
     Box{
         if(pinned){
@@ -316,13 +315,18 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
     }
 }
 
-@Composable private fun PaperNoteArt(n:Note,dark:Boolean,p:GrapseePaperPalette,modifier:Modifier,book:Boolean){
+@Composable internal fun PaperNoteArt(n:Note,dark:Boolean,p:GrapseePaperPalette,modifier:Modifier,book:Boolean){
     // The illustration selection is stable for actual notes. Explicit saved covers
     // have priority; automatic Paper covers reuse the same deterministic index.
     val art=noteArtworkIndex(n)
     val shape=RoundedCornerShape(if(book)11.dp else 10.dp)
     val custom=n.customCover
     if(custom!=null)CustomNoteCoverImage(custom,dark,modifier.clip(shape),"Chosen cover")
+    else if(n.paperCoverIndex!=null){
+        val resource=listOf(R.drawable.paper_p5_thumb,R.drawable.paper_p6,R.drawable.paper_p7).getOrNull(n.paperCoverIndex)
+        if(resource!=null)Image(painterResource(resource),null,modifier.clip(shape),contentScale=ContentScale.Crop,alpha=if(dark).87f else 1f)
+        else NoteCoverImage(art,dark,modifier.clip(shape))
+    }
     else if(n.artIndex!=null)NoteCoverImage(art,dark,modifier.clip(shape))
     else {
         // Same artwork identity in the pinned and recent presentations.
@@ -340,21 +344,21 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
             alpha=if(index<2&&dark).87f else 1f)
     }
 }
-@Composable private fun PaperBookCard(m:NotesModel,n:Note,p:GrapseePaperPalette,dark:Boolean,now:LocalDate,modifier:Modifier,
-    onOpen:(Note?)->Unit,onDelete:(Note)->Unit){
+@Composable internal fun PaperBookCard(m:NotesModel,n:Note,p:GrapseePaperPalette,dark:Boolean,now:LocalDate,modifier:Modifier,
+    onOpen:(Note?)->Unit,onDelete:(Note)->Unit,artInset:Dp=16.dp,tagPrefix:String="home-note-"){
     val optics=paperReferenceOptics()
     val artY=if(optics)1.3.dp else 0.dp
     // These are isolated supplied stationery details, transparent over the
     // actual book body. Explicit user covers and other covers keep their own
     // appearance and the existing generic bookmark.
-    val decorationResource=if(n.customCover==null&&n.artIndex==null)when(Math.floorMod(n.id.hashCode(),4)){
+    val decorationResource=if(n.customCover==null&&n.artIndex==null&&n.paperCoverIndex==null)when(Math.floorMod(n.id.hashCode(),4)){
         2->if(dark)R.drawable.paper_book0_decor_d else R.drawable.paper_book0_decor_l
         3->if(dark)R.drawable.paper_book1_decor_d else R.drawable.paper_book1_decor_l
         else->null
     }else null
     val decoration=decorationResource?.let{ImageBitmap.imageResource(it)}
     Column(modifier){
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(end=16.dp).testTag("home-note-"+n.id).semantics{contentDescription=n.displayTitle}.clickable(role=Role.Button){onOpen(n)}){
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(end=artInset).testTag(tagPrefix+n.id).semantics{contentDescription=n.displayTitle}.clickable(role=Role.Button){onOpen(n)}){
             // Reserve the scaled decoration tail before the actual metadata
             // text area, including the latter's existing top padding. This
             // keeps wider books' real artwork out of the title/timestamp.
@@ -536,7 +540,7 @@ private val paperFolderArtwork=mapOf(
 )
 // Exactly the existing create-folder chooser's seven colour swatches.
 // Persisted older values outside the chooser retain its legacy clamp.
-private val paperFolderChoiceColors=listOf(
+internal val paperFolderChoiceColors=listOf(
     Color(0xff777844),Color(0xff9eaa91),Color(0xff8ca5ac),Color(0xffc28e72),
     Color(0xffd4aa6a),Color(0xffa49aaf),Color(0xffd7a59b)
 )
@@ -544,8 +548,9 @@ private val paperFolderChoiceColors=listOf(
 /** A user's folder is real stationery in their chosen colour, carrying
  * their actual cover and selected glyph. Do not silently replace those
  * fields with one of the six built-in illustrations. */
-@Composable private fun PaperFolderArtwork(folder:NoteFolder,p:GrapseePaperPalette,modifier:Modifier=Modifier){
-    val supplied=paperFolderArtwork[folder.id]?.takeIf{folder.color==0&&folder.icon==0&&folder.cover<0}
+@Composable internal fun PaperFolderArtwork(folder:NoteFolder,p:GrapseePaperPalette,modifier:Modifier=Modifier){
+    val supplied=folder.paperIllustration?.let{paperFolderIllustrations.getOrNull(it)}
+        ?:paperFolderArtwork[folder.id]?.takeIf{folder.customCover==null&&folder.color==0&&folder.icon==0&&folder.cover<0}
     if(supplied!=null){
         Image(painterResource(supplied),null,modifier,contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
         return
@@ -581,11 +586,13 @@ private val paperFolderChoiceColors=listOf(
             drawPath(front,tint)
             drawPath(front,p.divider,style=Stroke(1.dp.toPx()))
         }
-        if(cover!=null)Image(painterResource(cover),"Chosen folder cover",
+        if(folder.customCover!=null)CustomNoteCoverImage(folder.customCover,p.dark,
+            Modifier.align(Alignment.BottomCenter).padding(bottom=8.dp).fillMaxWidth(.82f).fillMaxHeight(.62f).clip(RoundedCornerShape(7.dp)),"Chosen folder photo")
+        else if(cover!=null)Image(painterResource(cover),"Chosen folder cover",
             Modifier.align(Alignment.BottomCenter).padding(bottom=8.dp).fillMaxWidth(.82f).fillMaxHeight(.62f)
                 .clip(RoundedCornerShape(7.dp)).testTag("paper-folder-cover-"+folder.id+"-"+folder.cover),contentScale=ContentScale.Crop)
-        Box(Modifier.align(if(cover!=null)Alignment.BottomEnd else Alignment.Center)
-            .then(if(cover!=null)Modifier.padding(end=8.dp,bottom=8.dp).size(34.dp).clip(CircleShape).background(tint)
+        Box(Modifier.align(if(cover!=null||folder.customCover!=null)Alignment.BottomEnd else Alignment.Center)
+            .then(if(cover!=null||folder.customCover!=null)Modifier.padding(end=8.dp,bottom=8.dp).size(34.dp).clip(CircleShape).background(tint)
                 else Modifier.offset(y=8.dp).size(40.dp)),contentAlignment=Alignment.Center){
             ExpandedFolderChoiceIcon(folder.icon,iconInk,Modifier.size(26.dp).testTag("paper-folder-icon-"+folder.id+"-"+folder.icon))
         }
@@ -600,7 +607,7 @@ private val paperFolderChoiceColors=listOf(
     var alpha by rememberSaveable{mutableStateOf(false)}
     var notice by rememberSaveable{mutableStateOf(false)}
     val scroll=rememberScrollState()
-    val folders=m.folders.filter{it.name.contains(query.trim(),true)}.let{if(alpha)it.sortedBy{f->f.name.lowercase()}else it}
+    val folders=orderedChildFolders(m.folders,null,alpha).filter{it.name.contains(query.trim(),true)}
     val canEdit=m.readable&&!m.busy
     val safeTop=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val topGap=(39.dp-safeTop).coerceIn(0.dp,13.dp)
@@ -657,6 +664,7 @@ private val paperFolderChoiceColors=listOf(
                                             PaperDropdownMenu(p,menu,{menu=false}){
                                                 DropdownMenuItem(text={Text("Open folder")},onClick={menu=false;m.showFolder(folderId)})
                                                 DropdownMenuItem(text={Text("New note")},onClick={menu=false;m.open(null,folderId)})
+                                                DropdownMenuItem(text={Text(if(folder.pinned)"Unpin folder"else"Pin folder")},onClick={menu=false;m.setPaperFolderPinned(folder.id,!folder.pinned)})
                                             }
                                         }
                                     }
