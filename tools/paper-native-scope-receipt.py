@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Collect untouched native per-batch capture bytes; no visual parity claim."""
-import argparse,hashlib,json,pathlib,shutil,struct,sys
+import argparse,hashlib,json,pathlib,shutil,struct,sys,importlib.util
 THEMES=("Light","Dark")
 BASELINE="0f8d87d446d63b9dc667a1a6edf11a5a48e9c28a"
 
@@ -82,6 +82,14 @@ def verify_export_proof(folder,platform):
             raise ValueError("Independent actual PDFKit/ImageIO export validation missing")
     return dict(exportManifestSHA256=sha(manifest),actualExports=entries)
 
+def verify_durable_d(folder,platform,case):
+    script=pathlib.Path(__file__).with_name("paper-d-native-proof.py")
+    spec=importlib.util.spec_from_file_location("paper_d_native_proof",script)
+    if spec is None or spec.loader is None:raise ValueError("Missing independent D native proof validator")
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    try:return module.verify(folder,platform,case)
+    except AssertionError as e:raise ValueError("Actual D persisted notebook/OS evidence failed: "+repr(e)) from e
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("root",type=pathlib.Path);p.add_argument("--registry",type=pathlib.Path,required=True)
@@ -122,6 +130,7 @@ def main():
                 if not pr.is_file() or pr.stat().st_size==0:raise ValueError("Missing actual functional proof")
                 result.update(proofSHA256=sha(pr))
                 if j.get("requiresExportBytes"):result.update(verify_export_proof(folder,a.platform))
+                if j.get("requiresDurableNotebook"):result["durableNativeProof"]=verify_durable_d(folder,a.platform,j["case"])
                 result["passed"]=passed
             except (OSError,ValueError,KeyError,TypeError) as e:result["reason"]=str(e)
             receipt["journeys"].append(result)
@@ -141,6 +150,11 @@ def main():
                                sha256=sha(dest),hierarchy=str(dest.with_suffix(".txt").relative_to(root)),hierarchySHA256=sha(dest.with_suffix(".txt")),
                                original=str(img.relative_to(root)),testLogSHA256=result["testLogSHA256"])
                 except (OSError,ValueError,KeyError,TypeError) as e:row["reason"]=str(e)
+            if a.scope=="D":
+                for row in receipt["rows"]:
+                    if row.get("screen")=="19":row["referenceStateDifference"]="Actual OS-confirmed future local reminder; no fabricated historical delivery, collaboration or completion events"
+                    if row.get("screen")=="17":row["referenceStateDifference"]="No automatic permanent deletion authorized; actual elapsed retention and explicit deletion only"
+                    if row.get("screen")=="23":row["referenceStateDifference"]="Actual future local date; no device clock override"
             if a.platform=="iphone":
                 try:receipt["diagnostics"].extend(preserve_diagnostics(folder,root))
                 except (OSError,ValueError,KeyError,TypeError) as e:receipt.setdefault("diagnosticErrors",[]).append(str(e))
@@ -150,7 +164,9 @@ def main():
         try:
             pr=proof(compact,a.platform,"compact-functional")
             if not pr.is_file() or pr.stat().st_size==0:raise ValueError("No actual compact proof")
-            compact_result.update(passed=native_pass(compact,a.platform),proofSHA256=sha(pr))
+            compact_result.update(proofSHA256=sha(pr))
+            if a.scope=="D":compact_result["durableNativeProof"]=verify_durable_d(compact,a.platform,"compact")
+            compact_result["passed"]=native_pass(compact,a.platform)
         except (OSError,ValueError,KeyError,TypeError) as e:compact_result["reason"]=str(e)
         receipt["journeys"].append(compact_result)
         if a.platform=="iphone":

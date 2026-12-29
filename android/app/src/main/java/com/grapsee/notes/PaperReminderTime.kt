@@ -1,6 +1,7 @@
 package com.grapsee.notes
 
 import java.time.LocalDate
+import java.time.Instant
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
@@ -13,3 +14,6 @@ internal fun paperReminderDue(date:String,time:String,zone:ZoneId,now:Long):Long
     val offset=zone.rules.getValidOffsets(local).single()
     local.toInstant(offset).toEpochMilli().takeIf{it>now}
 }.getOrNull()
+
+/** The calendar and actual wall-clock validation share the selected zone. */
+internal fun paperReminderCalendarToday(nowMillis:Long,zone:ZoneId):LocalDate=Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()

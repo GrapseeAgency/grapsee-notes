@@ -47,9 +47,9 @@ internal fun paperCoverResource(index:Int,dark:Boolean):Int?=when(index){
     0->R.drawable.paper_p5_thumb;1->R.drawable.paper_p6;2->R.drawable.paper_p7;3->R.drawable.paper_p4_thumb;4->R.drawable.paper_p8
     5->if(dark)R.drawable.paper_book0d else R.drawable.paper_book0l
     6->if(dark)R.drawable.paper_book1d else R.drawable.paper_book1l
-    7->R.drawable.paper_p2;8->R.drawable.paper_p3;9->R.drawable.paper_p11;else->null
+    7->R.drawable.paper_p2;8->R.drawable.paper_p3;9->R.drawable.paper_p11;10->R.drawable.paper_p9;11->R.drawable.paper_p10;12->R.drawable.paper_p12;else->null
 }
-private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowers","Kingfisher","Sleeping cat","Mountain journal","Daisy notebook","Cottage garden","Cherries","Coffee and croissant")
+private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowers","Kingfisher","Sleeping cat","Mountain journal","Daisy notebook","Cottage garden","Cherries","Coffee and croissant","Golden memories","Quiet afternoon","Winter stationery")
 @Composable internal fun PaperChecklistProgress(p:GrapseePaperPalette,body:String){
     val rows=draftChecklistLines(body).filter{it.second.text.isNotBlank()};val complete=rows.count{it.second.checked};val fraction=if(rows.isEmpty())0f else complete.toFloat()/rows.size
     Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
@@ -141,7 +141,7 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
     val categories=listOf("All","Nature","Floral","Food","Animals")
     // Approved stationery gallery uses real cover identities, not fixture
     // note IDs. The persisted IDs remain unchanged, only browse order varies.
-    val ids=when(category){"Nature"->listOf(5,3,0,7,2,1);"Floral"->listOf(6,2);"Food"->listOf(8,9);"Animals"->listOf(3,4);else->listOf(5,6,3,0,8,7,9,2,4,1)}
+    val ids=when(category){"Nature"->listOf(5,3,0,7,2,1);"Floral"->listOf(6,2);"Food"->listOf(8,9);"Animals"->listOf(3,4);else->listOf(5,6,3,0,8,7,9,2,4,1,10,11,12)}
     val classics=if(category=="All")catalog.covers else catalog.covers.filter{(it.title+" "+it.meaning).contains(category.removeSuffix("s"),true)}
     PaperFullPageDialog(p,onCancel){PaperPortraitPage(p,"note-cover-chooser"){
         PaperPageHeader(p,"Choose cover",onCancel){PaperTextAction(p,"Apply","editor-art-apply",enabled){failed=!onApply(paper,legacy,custom,mode==3)}}

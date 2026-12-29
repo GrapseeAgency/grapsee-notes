@@ -332,7 +332,7 @@ private data class PaperScanPreviewFrame(val identity:PaperScanPreviewIdentity,v
         val index=current.coerceIn(pages.indices);val id=pages[index];val actualEdit=ScanEdits.decode(edits.getOrNull(index))
         fun samePage()=ticketLive()&&pages.getOrNull(current)==id
         fun update(edit:ScanEdits){if(!working&&samePage()&&current in edits.indices)edits=ArrayList(edits).also{it[current]=edit.encode()}}
-        PaperScanReview(p,context,id,current,pages.size,actualEdit,working,error,
+        PaperScanReview(p,context,id,current,pages.size,actualEdit,working,error,ocrLanguage=m.paperOcrLanguage,
             onBack={if(!working)review=false},onPage={if(!working&&samePage())current=it.coerceIn(pages.indices)},onEdit=::update,
             onRetake={if(!working&&samePage()){replacing=current;review=false}},onAdd={if(!working&&samePage()&&pages.size<30){replacing=null;review=false}},onSave={
                 if(working||m.busy||!samePage()||ScanEdits.decode(edits.getOrNull(current))!=actualEdit)return@PaperScanReview
@@ -399,11 +399,12 @@ private data class PaperScanPreviewFrame(val identity:PaperScanPreviewIdentity,v
     }},confirmButton={TextButton(onClick={scannerSettings=false}){Text("Done")}})}
     if(discard)PaperPopupTheme(p){AlertDialog(onDismissRequest={discard=false},title={Text("Discard scans?")},text={Text("Only the current uncommitted scanner pages will be deleted. Your note remains unchanged.")},confirmButton={TextButton(enabled=!working,onClick=::discardExact){Text("Discard")}},dismissButton={TextButton(onClick={discard=false}){Text("Keep editing")}})}
 }
-@Composable private fun PaperScanReview(p:GrapseePaperPalette,context:Context,id:String,index:Int,count:Int,edits:ScanEdits,working:Boolean,error:String?,onBack:()->Unit,onPage:(Int)->Unit,onEdit:(ScanEdits)->Unit,onRetake:()->Unit,onAdd:()->Unit,onSave:()->Unit){
+@Composable private fun PaperScanReview(p:GrapseePaperPalette,context:Context,id:String,index:Int,count:Int,edits:ScanEdits,working:Boolean,error:String?,ocrLanguage:String,onBack:()->Unit,onPage:(Int)->Unit,onEdit:(ScanEdits)->Unit,onRetake:()->Unit,onAdd:()->Unit,onSave:()->Unit){
     val scope=rememberCoroutineScope()
     val originalIdentity=PaperScanPreviewIdentity(id)
     val frameIdentity=PaperScanPreviewIdentity(id,edits.encode())
     val latestFrameIdentity by rememberUpdatedState(frameIdentity)
+    val latestOcrLanguage by rememberUpdatedState(ocrLanguage)
     val originalFrame by produceState<PaperScanPreviewFrame?>(null,originalIdentity){
         value=null
         value=withContext(Dispatchers.IO){runCatching{PaperScanPreviewFrame(originalIdentity,paperScanBitmap(paperScanFile(context,id),1800))}.getOrNull()}
@@ -415,8 +416,8 @@ private data class PaperScanPreviewFrame(val identity:PaperScanPreviewIdentity,v
     }
     val result=renderedFrame?.takeIf{it.identity==frameIdentity}?.bitmap
     var crop by rememberSaveable(id){mutableStateOf(false)}
-    var ocr by rememberSaveable(id,edits.encode()){mutableStateOf<String?>(null)}
-    var ocrBusy by remember(id,edits){mutableStateOf(false)}
+    var ocr by rememberSaveable(id,edits.encode(),ocrLanguage){mutableStateOf<String?>(null)}
+    var ocrBusy by remember(id,edits,ocrLanguage){mutableStateOf(false)}
     PaperPortraitPage(p,"paper-scan-review"){
         PaperPageHeader(p,"Review scan",onBack,backEnabled=!working){PaperTextAction(p,if(working)"Saving…"else"Save PDF","paper-scan-save",!working&&result!=null,onSave)}
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp),horizontalAlignment=Alignment.CenterHorizontally){
@@ -447,7 +448,7 @@ private data class PaperScanPreviewFrame(val identity:PaperScanPreviewIdentity,v
             Row(Modifier.fillMaxWidth().heightIn(min=48.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){PaperIconButton("ChevronLeft","Previous page",p,Modifier.testTag("paper-scan-prev"),enabled=index>0&&!working){onPage(index-1)};PaperText("Page ${index+1} of $count",p,14f,true);PaperIconButton("ChevronRight","Next page",p,Modifier.testTag("paper-scan-next"),enabled=index+1<count&&!working){onPage(index+1)}}
             error?.let{PaperText(it,p,13f,color=p.destructive,maxLines=4)}
         }
-        PaperRule(p);val actions=listOf(Triple("Retake","ScanLine",onRetake),Triple("Crop","Crop",{crop=!crop}),Triple("Rotate","RotateCw",{onEdit(edits.copy(rotation=(edits.rotation+90)%360))}),Triple(if(ocrBusy)"Reading…"else"Text","TextSelect",{val image=result;if(image!=null&&!ocrBusy){ocrBusy=true;scope.launch{try{val text=withContext(Dispatchers.IO){AdvancedOfflineOcr.recognize(context,image,"eng+ben")}.ifBlank{"No text recognized."};if(latestFrameIdentity==frameIdentity)ocr=text}catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e;if(latestFrameIdentity==frameIdentity)ocr="Offline text recognition unavailable for this page."}finally{ocrBusy=false}}}}),Triple("Add page","FilePlus",onAdd))
+        PaperRule(p);val actions=listOf(Triple("Retake","ScanLine",onRetake),Triple("Crop","Crop",{crop=!crop}),Triple("Rotate","RotateCw",{onEdit(edits.copy(rotation=(edits.rotation+90)%360))}),Triple(if(ocrBusy)"Reading…"else"Text","TextSelect",{val image=result;if(image!=null&&!ocrBusy){ocrBusy=true;scope.launch{try{val text=withContext(Dispatchers.IO){AdvancedOfflineOcr.recognize(context,image,ocrLanguage)}.ifBlank{"No text recognized."};if(latestFrameIdentity==frameIdentity&&latestOcrLanguage==ocrLanguage)ocr=text}catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e;if(latestFrameIdentity==frameIdentity&&latestOcrLanguage==ocrLanguage)ocr="Offline text recognition unavailable for this page."}finally{ocrBusy=false}}}}),Triple("Add page","FilePlus",onAdd))
         Row(Modifier.fillMaxWidth().heightIn(min=64.dp),verticalAlignment=Alignment.CenterVertically){actions.forEachIndexed{i,(label,icon,action)->Column(Modifier.weight(1f).heightIn(min=48.dp).testTag(listOf("paper-scan-retake","paper-scan-crop","paper-scan-rotate","paper-scan-ocr","paper-scan-add-page")[i]).clickable(enabled=!working&&(i!=4||count<30)&&(i !in 1..2||original!=null)&&(i!=3||!ocrBusy&&result!=null),onClick=action),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){GrapseePaperIcon(icon,null,Modifier.size(21.dp),tint=p.text);Spacer(Modifier.height(5.dp));PaperText(label,p,11.2f,maxLines=2)}}}
         if(ocr!=null)PaperPopupTheme(p){AlertDialog(onDismissRequest={ocr=null},title={Text("Recognized text")},text={Column(Modifier.verticalScroll(rememberScrollState())){androidx.compose.foundation.text.selection.SelectionContainer{Text(ocr.orEmpty())}}},confirmButton={TextButton(onClick={ocr=null}){Text("Done")}})}
     }

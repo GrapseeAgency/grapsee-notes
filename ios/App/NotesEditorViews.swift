@@ -185,6 +185,9 @@ final class NotesWritingLayout:NSLayoutManager {
         }
     }
 }
+private var notesCaretMotionAllowed:Bool{
+    !UIAccessibility.isReduceMotionEnabled && (UserDefaults.standard.object(forKey:"grapsee.paper.animateCursor") as? Bool ?? true)
+}
 private func notesCaretExpandAnimation()->CAKeyframeAnimation{
     let pulse=CAKeyframeAnimation(keyPath:"transform.scale.y")
     pulse.values=[1.0,0.22,1.0]
@@ -245,10 +248,10 @@ final class NotesWritingView:UITextView {
     }
     private func resumeIdleAfterTyping(){
         stopIdle()
-        guard canShow,!UIAccessibility.isReduceMotionEnabled else{return}
+        guard canShow,notesCaretMotionAllowed else{return}
         let generation=idleGeneration
         let work=DispatchWorkItem{[weak self] in
-            guard let self=self,self.idleGeneration==generation,self.canShow,!UIAccessibility.isReduceMotionEnabled else{return}
+            guard let self=self,self.idleGeneration==generation,self.canShow,notesCaretMotionAllowed else{return}
             self.scheduledIdle=nil
             // Center-pivoted VS Code expand-style blink. The opacity stays at 1;
             // the caret is full height while typing and pulses vertically only when idle.
@@ -272,7 +275,7 @@ final class NotesWritingView:UITextView {
             writingCaret.isHidden=false
             if tintColor != .clear {tintColor = .clear}
             if !shown || activity {resumeIdleAfterTyping()}
-            else if UIAccessibility.isReduceMotionEnabled {stopIdle()}
+            else if !notesCaretMotionAllowed {stopIdle()}
             shown=true
         } else {
             // Real selection handles and IME caret stay native. Never allow a
@@ -323,10 +326,10 @@ private final class NotesWritingField:UITextField{
     }
     private func schedule(){
         stop()
-        guard eligible,!UIAccessibility.isReduceMotionEnabled else{return}
+        guard eligible,notesCaretMotionAllowed else{return}
         let expected=generation
         let item=DispatchWorkItem{[weak self] in
-            guard let self=self,self.generation==expected,self.eligible,!UIAccessibility.isReduceMotionEnabled else{return}
+            guard let self=self,self.generation==expected,self.eligible,notesCaretMotionAllowed else{return}
             self.pending=nil;self.pulseView.layer.add(notesCaretExpandAnimation(),forKey:"grapsee.fieldCaret.expand")
         }
         pending=item;DispatchQueue.main.asyncAfter(deadline:.now()+0.45,execute:item)
@@ -344,7 +347,7 @@ private final class NotesWritingField:UITextField{
         pulseView.backgroundColor=writingInk;pulseView.isHidden=false
         bringSubviewToFront(pulseView)
         if tintColor != .clear{tintColor = .clear}
-        if !showing || activity{schedule()}else if UIAccessibility.isReduceMotionEnabled{stop()}
+        if !showing || activity{schedule()}else if !notesCaretMotionAllowed{stop()}
         showing=true
     }
 }
@@ -1061,6 +1064,52 @@ private final class EditorViewBlockProjection:ObservableObject {
 
 /// A real device-local reminder is staged against the existing draft
 /// identity. The scheduling service is not invoked until durable note Save.
+/// Presentation only: recurrence plans and real scheduler/receipt states are
+/// supplied by the sidecar. Never infer a delivery from the clock.
+enum PaperReminderPresentation{
+    static func repeatLabel(_ value:PaperReminderRepeat)->String{
+        switch value{case .once:return "Never";case .daily:return "Every day";case .weekly:return "Every week"}
+    }
+    static func alertLabel(_ value:Int)->String{
+        switch value{case 0:return "At the time";case 60:return "1 hour before";default:return "\(value) minutes before"}
+    }
+    static func date(_ value:Date,zoneID:String?)->String{
+        let formatter=DateFormatter()
+        formatter.dateStyle = .medium;formatter.timeStyle = .short
+        if let zoneID,let zone=TimeZone(identifier:zoneID){formatter.timeZone=zone}
+        return formatter.string(from:value)
+    }
+    static func time(_ value:Date,zoneID:String?)->String{
+        let formatter=DateFormatter();formatter.dateStyle = .none;formatter.timeStyle = .short
+        if let zoneID,let zone=TimeZone(identifier:zoneID){formatter.timeZone=zone}
+        return formatter.string(from:value)
+    }
+    static func plan(selection:Date,existing:PaperReminder?,loadedDate:Date?,repeatMode:PaperReminderRepeat,alertMinutes:Int,zoneID:String)->PaperReminderPlan{
+        let candidate=PaperReminderPlan(dueAt:selection,repeatMode:repeatMode,alertMinutes:alertMinutes,zoneID:zoneID)
+        // The next event is displayed for an existing recurring series. An
+        // unchanged editor must retain its original wall-clock anchor.
+        if let existing,selection==(loadedDate ?? existing.nextDueAt ?? existing.dueAt),
+            candidate.repeatMode==existing.repeatMode,candidate.alertMinutes==existing.alertMinutes,candidate.zoneID==existing.zoneID{
+            return existing.plan
+        }
+        return candidate
+    }
+    static func canConfirm(_ plan:PaperReminderPlan,existing:PaperReminder?,now:Date=Date())->Bool{
+        guard plan.valid else{return false}
+        if let existing,existing.plan==plan{return plan.next(after:now) != nil}
+        return plan.dueAt.addingTimeInterval(-Double(plan.alertMinutes)*60)>now
+    }
+    static func status(_ row:PaperReminder)->String{
+        guard row.status == .scheduled,row.repeatMode != .once else{return row.status.displayLabel}
+        if row.nativeRepeating==true{return "Repeating reminder confirmed on this device"}
+        if let count=row.confirmedOccurrenceCount,count>0,let through=row.confirmedThrough{
+            return "\(count) upcoming alert\(count==1 ? "":"s") confirmed through "+date(through,zoneID:row.zoneID)
+        }
+        return "Next repeating alert is not yet confirmed"
+    }
+    static func eventDate(_ row:PaperReminder)->Date{row.lastDeliveredAt ?? row.nextDueAt ?? row.dueAt}
+}
+
 struct PaperReminderDraftSheet: View{
     let service:PaperReminderService?
     let draftID:UUID
@@ -1069,6 +1118,10 @@ struct PaperReminderDraftSheet: View{
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @State private var dueAt=Date().addingTimeInterval(3600)
+    @State private var loadedDate:Date?
+    @State private var repeatMode:PaperReminderRepeat = .once
+    @State private var alertMinutes=0
+    @State private var zoneID=TimeZone.current.identifier
     @State private var minimumDate=Date()
     @State private var staged:PaperReminder?
     @State private var busy=false
@@ -1076,6 +1129,10 @@ struct PaperReminderDraftSheet: View{
     @State private var readable=true
     @State private var message:String?
     private var palette:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var selectedPlan:PaperReminderPlan{
+        PaperReminderPresentation.plan(selection:dueAt,existing:staged,loadedDate:loadedDate,repeatMode:repeatMode,alertMinutes:alertMinutes,zoneID:zoneID)
+    }
+    private var validSelection:Bool{PaperReminderPresentation.canConfirm(selectedPlan,existing:staged)}
     var body:some View{
         ScrollView{
             VStack(alignment:.leading,spacing:16){
@@ -1091,8 +1148,8 @@ struct PaperReminderDraftSheet: View{
                     .font(GrapseePaperTypography.font(15)).foregroundStyle(palette.secondary).fixedSize(horizontal:false,vertical:true)
                 if let staged{
                     VStack(alignment:.leading,spacing:5){
-                        Text(staged.dueAt.formatted(date:.abbreviated,time:.shortened)).font(.headline)
-                        Text(staged.status == .staged && staged.dueAt<=Date() ? "The staged time passed. Choose a new time before saving.":staged.status.displayLabel)
+                        Text(PaperReminderPresentation.date(staged.nextDueAt ?? staged.dueAt,zoneID:staged.zoneID)).font(.headline)
+                        Text(staged.status == .staged && staged.plan.next(after:Date())==nil ? "The staged alert time passed. Choose a new time before saving.":PaperReminderPresentation.status(staged))
                             .font(.subheadline).foregroundStyle(palette.secondary)
                     }.accessibilityIdentifier("paper-reminder-staged")
                 }
@@ -1100,6 +1157,25 @@ struct PaperReminderDraftSheet: View{
                     .datePickerStyle(.compact).frame(minHeight:44)
                     .disabled(busy || loading)
                     .accessibilityIdentifier("paper-reminder-date")
+                    .environment(\.timeZone,TimeZone(identifier:zoneID) ?? .current)
+                Menu{
+                    ForEach(PaperReminderRepeat.allCases,id:\.rawValue){value in
+                        Button{repeatMode=value}label:{if repeatMode==value{Label(PaperReminderPresentation.repeatLabel(value),systemImage:"checkmark")}else{Text(PaperReminderPresentation.repeatLabel(value))}}
+                    }
+                }label:{reminderOption("Repeat",value:PaperReminderPresentation.repeatLabel(repeatMode))}
+                    .disabled(busy || loading).accessibilityLabel("Repeat").accessibilityValue(PaperReminderPresentation.repeatLabel(repeatMode))
+                    .accessibilityIdentifier("paper-reminder-repeat")
+                Menu{
+                    ForEach([0,5,15,60],id:\.self){value in Button{alertMinutes=value}label:{if alertMinutes==value{Label(PaperReminderPresentation.alertLabel(value),systemImage:"checkmark")}else{Text(PaperReminderPresentation.alertLabel(value))}}}
+                }label:{reminderOption("Alert",value:PaperReminderPresentation.alertLabel(alertMinutes))}
+                    .disabled(busy || loading).accessibilityLabel("Alert").accessibilityValue(PaperReminderPresentation.alertLabel(alertMinutes))
+                    .accessibilityIdentifier("paper-reminder-alert")
+                if repeatMode != .once || alertMinutes>0{
+                    Text("Time zone: "+zoneID).font(.footnote).foregroundStyle(palette.secondary)
+                    if zoneID != TimeZone.current.identifier{Button("Use current device time zone"){zoneID=TimeZone.current.identifier}.frame(minHeight:44).disabled(busy)}
+                }
+                if !validSelection && !loading{Text("Choose a future alert time, allowing for the selected early alert.").font(.footnote).foregroundStyle(palette.secondary)}
+
                 if let message{
                     Text(message).font(.subheadline).foregroundStyle(palette.destructive)
                         .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("paper-reminder-feedback")
@@ -1109,7 +1185,7 @@ struct PaperReminderDraftSheet: View{
                     Text(staged==nil ? "Set reminder":"Update reminder").font(GrapseePaperTypography.font(15,bold:true))
                         .foregroundStyle(palette.onPrimary).frame(maxWidth:.infinity,minHeight:44)
                         .background(palette.primaryFill,in:RoundedRectangle(cornerRadius:12)).contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(service==nil || !readable || busy || loading || dueAt<=Date())
+                }.buttonStyle(.plain).disabled(service==nil || !readable || busy || loading || !validSelection)
                     .accessibilityIdentifier("paper-reminder-confirm")
                 if staged != nil{
                     Button(role:.destructive,action:cancelStaged){
@@ -1135,12 +1211,27 @@ struct PaperReminderDraftSheet: View{
                 staged=try service.staged(draftID:draftID)
                 onChanged(staged != nil)
             }
-            if let staged,staged.dueAt>minimumDate{dueAt=staged.dueAt}
+            if let staged{adopt(staged)}
         }catch{readable=false;message="Reminders could not be read. The existing selection was not changed."}
     }
+    private func adopt(_ row:PaperReminder){
+        repeatMode=row.repeatMode;alertMinutes=row.alertMinutes;zoneID=row.zoneID ?? TimeZone.current.identifier
+        let displayed=row.nextDueAt ?? row.dueAt
+        if row.plan.next(after:Date()) != nil{
+            if displayed>=minimumDate{dueAt=displayed}
+            else if let next=row.plan.next(after:Date()){dueAt=next.dueAt}
+            loadedDate=dueAt
+        }else{
+            dueAt=Date().addingTimeInterval(max(3600,Double(row.alertMinutes)*60+60));loadedDate=nil
+        }
+    }
+    private func reminderOption(_ title:String,value:String)->some View{
+        HStack{Text(title).font(GrapseePaperTypography.font(14));Spacer();Text(value).font(GrapseePaperTypography.font(13,bold:true));GrapseePaperIcon(name:"ChevronDown",size:14,color:palette.secondary)}
+            .frame(minHeight:44).contentShape(Rectangle())
+    }
     private func confirm(){
-        guard let service,readable,!busy,!loading,dueAt>Date() else{return}
-        let chosen=dueAt,confirmedSelection=staged
+        guard let service,readable,!busy,!loading,validSelection else{return}
+        let chosen=selectedPlan,confirmedSelection=staged
         busy=true;message=nil
         Task{@MainActor in
             defer{busy=false}
@@ -1151,16 +1242,16 @@ struct PaperReminderDraftSheet: View{
                     // an unchanged time preserves the existing staged ID.
                     let current=try service.staged(draftID:draftID)
                     guard current==confirmedSelection else{
-                        staged=current;onChanged(current != nil)
+                        staged=current;loadedDate=nil;if let current{adopt(current)};onChanged(current != nil)
                         message="The staged reminder changed. Review its current time before applying a change."
                         return
                     }
-                    if let current,current.dueAt==chosen{
+                    if let current,current.plan==chosen{
                         staged=current
                     }else{
-                        staged=try await service.stage(draftID:draftID,dueAt:chosen,expected:confirmedSelection,checkExpected:true)
+                        staged=try await service.stage(draftID:draftID,dueAt:chosen.dueAt,expected:confirmedSelection,checkExpected:true,repeatMode:chosen.repeatMode,alertMinutes:chosen.alertMinutes,zoneID:chosen.zoneID ?? zoneID)
                     }
-                    onChanged(true)
+                    loadedDate=dueAt;onChanged(true)
                     let permission=try? await service.requestPermission()
                     if permission==true{dismiss()}
                     else{
@@ -1176,27 +1267,27 @@ struct PaperReminderDraftSheet: View{
                 // saved-note intent: the service records FAILED from the
                 // actual OS authorization state without adding a notification.
                 let permission=try? await service.requestPermission()
-                guard chosen>Date() else{
-                    message="That time passed while permission was pending. Choose a new time.";return
+                guard PaperReminderPresentation.canConfirm(chosen,existing:confirmedSelection) else{
+                    message="That alert time passed while permission was pending. Choose a new time.";return
                 }
                 let current=try await service.list().first{$0.noteID==savedNoteID && $0.status != .canceled}
                 // Replacing a saved reminder requires the user to confirm
                 // a new time. Reject an unseen concurrent replacement/cancel.
                 guard current==confirmedSelection else{
-                    staged=current
+                    staged=current;loadedDate=nil;if let current{adopt(current)}
                     message="This reminder changed while you were editing. Review its current time before applying a change."
                     return
                 }
                 let result:PaperReminder
-                if let current,current.dueAt==chosen{
+                if let current,current.plan==chosen{
                     if current.status == .failed{
                         result=try await service.retry(id:current.id,expectedGeneration:current.generation)
                     }
                     else{result=current}
                 }else{
-                    result=try await service.scheduleSaved(noteID:savedNoteID,dueAt:chosen,expected:confirmedSelection,checkExpected:true)
+                    result=try await service.scheduleSaved(noteID:savedNoteID,dueAt:chosen.dueAt,expected:confirmedSelection,checkExpected:true,repeatMode:chosen.repeatMode,alertMinutes:chosen.alertMinutes,zoneID:chosen.zoneID ?? zoneID)
                 }
-                staged=result
+                staged=result;loadedDate=dueAt
                 if result.status != .scheduled{
                     message=result.failure ?? (permission==false ?
                         "Notification permission is disabled. The local reminder is retained; scheduling is not confirmed.":
@@ -1215,8 +1306,10 @@ struct PaperReminderDraftSheet: View{
             do{
                 if savedNoteID != nil{
                     guard let staged else{return}
-                    try await service.cancel(id:staged.id)
-                }else{try service.cancelDraft(draftID:draftID);onChanged(false)}
+                    let latest=try await service.list().first{$0.noteID==savedNoteID && $0.status != .canceled}
+                    guard latest==staged else{self.staged=latest;loadedDate=nil;if let latest{adopt(latest)};message="The reminder changed. Review its current status before removing it.";return}
+                    try await service.cancel(id:staged.id,expected:staged,checkExpected:true)
+                }else{try service.cancelDraft(draftID:draftID,expected:staged,checkExpected:true);onChanged(false)}
                 staged=nil;dismiss()
             }catch{message="The reminder cancellation could not be verified. Refresh its status before trying again."}
         }
@@ -1324,6 +1417,7 @@ struct ReferenceNoteEditor: View {
     @State private var titleFocused=false
     @State private var taskFocused=false
     @State private var paperTaskViewOverride:Bool?
+    @AppStorage("grapsee.paper.editorLayout") private var paperEditorLayout="automatic"
     @State private var paperCompletedExpanded=true
     @State private var paperClearCompleted=false
     @State private var paperDueCandidate=Date()
@@ -1479,7 +1573,8 @@ struct ReferenceNoteEditor: View {
         }
         .onAppear{
             if paper && paperTaskViewOverride==nil{
-                paperTaskViewOverride=paperChecklistView
+                if checklist && paperEditorLayout != "automatic"{paperTaskViewOverride=paperEditorLayout=="checklist"}
+                else{paperTaskViewOverride=paperChecklistView}
             }
         }
         .onChange(of:draft.body){_ in
@@ -3106,11 +3201,11 @@ extension ReferenceNoteEditor{
     }
 
 
-    private var paperCoverCatalogOrder:[Int]{[5,6,3,0,8,7,9,2,4,1]}
+    private var paperCoverCatalogOrder:[Int]{[5,6,3,0,8,7,9,2,4,1,10,11,12]}
     private func paperCoverCategoryMatches(_ index:Int)->Bool{
         switch paperCoverCategory{
-        case "Nature":return [5,3,0,7].contains(index)
-        case "Floral":return [5,6,2].contains(index)
+        case "Nature":return [5,3,0,7,10,11].contains(index)
+        case "Floral":return [5,6,2,12].contains(index)
         case "Food":return [8,9].contains(index)
         case "Animals":return [3,4].contains(index)
         default:return true
@@ -3126,7 +3221,7 @@ extension ReferenceNoteEditor{
         }
     }
     private func paperCoverTitle(_ index:Int)->String{
-        let titles=["Sailboat at dusk","Notebook and pencil","Purple irises","Kingfisher by the river","Sleeping kitten","Mountain meadow","Daisy and bee","Moonlit cottage","Cherries","Tea and croissant"]
+        let titles=["Sailboat at dusk","Notebook and pencil","Purple irises","Kingfisher by the river","Sleeping kitten","Mountain meadow","Daisy and bee","Moonlit cottage","Cherries","Tea and croissant","Sailboat at sea","Moonlit cabin","Daisy stationery"]
         return titles.indices.contains(index) ? titles[index]:"Paper artwork"
     }
     private var paperAutomaticAsset:String{

@@ -672,6 +672,33 @@ class PaperPhase1JourneyTest {
             diagnostic("popup-"+id,scenario,failure.toString());throw failure
         }
     }
+    private fun verifyActualPaperCreatePage(scenario:ActivityScenario<NotesActivity>,theme:String){
+        try{
+            await("paper-create");scenario.onActivity{a->
+                val m=androidx.lifecycle.ViewModelProvider(a)[NotesModel::class.java]
+                assertEquals(ExpandedDestination.Create,m.expandedDestination)
+                assertNull(m.draft);assertNull(m.drawingSession)
+            }
+            val tiles=listOf("paper-create-note","paper-create-checklist","paper-create-scan","paper-create-draw",
+                "paper-create-template","paper-create-folder","paper-create-tag","paper-create-close")
+            tiles.forEach{target(it);fullyVisible(node(it),"Actual Create native target "+it)}
+            val root=node("paper-create");fullyVisible(root,"Actual dedicated Create viewport")
+            screen.waitForIdle();val raw=root.captureToImage().asAndroidBitmap()
+            val image=if(raw.config==Bitmap.Config.HARDWARE)requireNotNull(raw.copy(Bitmap.Config.ARGB_8888,false))else raw
+            try{
+                val background=if(theme=="Dark")0xff121121.toInt()else 0xfffefaf7.toInt()
+                val foreground=if(theme=="Dark")0xfff9f7ff.toInt()else 0xff181434.toInt()
+                fun near(a:Int,b:Int)=listOf(16,8,0).all{shift->kotlin.math.abs((a shr shift and 255)-(b shr shift and 255))<=4}
+                val pixels=IntArray(image.width*image.height);image.getPixels(pixels,0,image.width,0,0,image.width,image.height)
+                val bg=pixels.count{near(it,background)};val fg=pixels.count{near(it,foreground)}
+                assertTrue("Actual $theme Create uses active Paper background",bg>pixels.size*.25)
+                assertTrue("Actual $theme Create text uses active Paper foreground",fg>15)
+                File(dir,"diagnostic-create-page-palette.txt").writeText("Actual dedicated Create native pixels, not a reference capture; background=$bg, foreground=$fg, all 7 real actions and close.")
+            }finally{if(image!==raw)image.recycle()}
+            diagnostic("create-page",scenario,"Actual app-owned Create destination and visible actions/palette")
+            tap("paper-create-close");await("home-new-note");node("tab-notes").assertIsSelected()
+        }catch(t:Throwable){diagnostic("create-page",scenario,t.toString());throw t}
+    }
     private fun dismissActualPopup(){
         ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("input keyevent 4")).use{it.readBytes()}
         screen.waitUntil(10000){screen.onAllNodesWithTag("paper-popup-menu",useUnmergedTree=true).fetchSemanticsNodes().isEmpty()}
@@ -717,8 +744,7 @@ class PaperPhase1JourneyTest {
             assertEquals(1,screen.onAllNodesWithTag("nav-create",useUnmergedTree=true).fetchSemanticsNodes().size)
             capture("01",scenario)
             tap("nav-create")
-            verifyActualPaperMenu(scenario,theme,"home-create",listOf("New note","Checklist","Scan","Draw","New folder"))
-            dismissActualPopup()
+            verifyActualPaperCreatePage(scenario,theme)
             await("home-new-note");node("tab-notes").assertIsSelected()
             target("home-new-note");target("home-checklist");target("home-scan");target("home-draw")
             target("nav-create");target("tab-folders")

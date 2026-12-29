@@ -201,7 +201,7 @@ private class PaperVoiceHandle{
                 Spacer(Modifier.height(7.dp));PaperRule(p);Spacer(Modifier.height(15.dp))
                 Row(Modifier.fillMaxWidth().heightIn(min=78.dp),verticalAlignment=Alignment.CenterVertically){
                     Column(Modifier.weight(1f)){PaperText("Find by type",p,21f,true,maxLines=2);PaperHomeArt("greeting_stroke",p.dark,Modifier.align(Alignment.CenterHorizontally).size(55.dp,8.dp))}
-                    Image(painterResource(R.drawable.paper_k1),null,Modifier.size(112.dp,78.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
+                    if(LocalPaperIllustrations.current)Image(painterResource(R.drawable.paper_k1),null,Modifier.size(112.dp,78.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
                 };Spacer(Modifier.height(13.dp))
                 PaperSearchType.entries.chunked(if(LocalDensity.current.fontScale>1.4f)1 else 2).forEach{row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
                     row.forEach{t->Row(Modifier.weight(1f).heightIn(min=56.dp).clip(RoundedCornerShape(15.dp)).background(p.fill).testTag("paper-search-type-${t.name.lowercase()}").clickable{typeKey=t.name;scope=1;blur()}.padding(horizontal=14.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){

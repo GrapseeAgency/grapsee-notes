@@ -15,7 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Highest checkpoint schema understood by this reader; no new fields are forced. */
-internal const val draftReadSchemaVersion=7
+internal const val draftReadSchemaVersion=8
 
 data class Draft(val original:Note?, val title:String, val body:String, val folderId:String?=original?.folderId,
     val newTags:List<String> = emptyList(), val newFavorite:Boolean=false, val newArchived:Boolean=false,
@@ -230,6 +230,8 @@ internal class DraftFileStore(private val path:Path){
             if(version<5)require(!value.has("paperCoverIndex"))
             if(version<6&&!value.isNull("paperCoverIndex"))require(value.draftInt("paperCoverIndex")<3)
             if(version<7)require(!value.has("checklistDueAt")&&!value.has("hideCover")&&(value.isNull("paperCoverIndex")||value.draftInt("paperCoverIndex")<5))
+            if(version<8)require(!value.has("archivedAt")&&(value.isNull("paperCoverIndex")||value.draftInt("paperCoverIndex")<10))
+            if(editor)require(!value.has("archivedAt"))
         }
         requiresRichFields(o,true)
         val savedId=o.draftString("draftId")
@@ -247,7 +249,7 @@ internal class DraftFileStore(private val path:Path){
                 if(v.isNull("richVersion"))null else (v.get("richVersion") as? Int?:throw InvalidNotebook()),richRunsFromJson(v),
                 if(v.isNull("legacyTextSource"))null else v.draftString("legacyTextSource"),
                 if(v.isNull("themeIndex"))null else v.draftInt("themeIndex"),if(v.isNull("paperColor"))null else v.draftString("paperColor"),
-                if(v.isNull("penColor"))null else v.draftString("penColor"),readCustomCover(v),if(v.isNull("paperCoverIndex"))null else v.draftInt("paperCoverIndex"),if(v.isNull("checklistDueAt"))null else v.draftLong("checklistDueAt"),if(v.isNull("hideCover"))null else (v.get("hideCover") as? Boolean?:throw InvalidNotebook()))
+                if(v.isNull("penColor"))null else v.draftString("penColor"),readCustomCover(v),if(v.isNull("paperCoverIndex"))null else v.draftInt("paperCoverIndex"),if(v.isNull("checklistDueAt"))null else v.draftLong("checklistDueAt"),if(v.isNull("archivedAt"))null else v.draftLong("archivedAt"),if(v.isNull("hideCover"))null else (v.get("hideCover") as? Boolean?:throw InvalidNotebook()))
         }
         val draft=Draft(original,o.draftString("title"),o.draftString("body"),str("folder"),list("newTags"),
             o.draftBool("newFavorite"),o.draftBool("newArchived"),o.draftBool("needsAttachment"),o.draftBool("newPinned"),
@@ -257,7 +259,8 @@ internal class DraftFileStore(private val path:Path){
             if(o.has("initialRuns"))richRunsFromJson(o,"initialRuns")else original?.runs?:emptyList(),str("legacyTextSource"),
             if(o.isNull("themeIndex"))null else o.draftInt("themeIndex"),str("paperColor"),str("penColor"),readCustomCover(o),if(o.isNull("paperCoverIndex"))null else o.draftInt("paperCoverIndex"),if(o.isNull("checklistDueAt"))null else o.draftLong("checklistDueAt"),if(o.isNull("hideCover"))null else (o.get("hideCover") as? Boolean?:throw InvalidNotebook()))
         require(validNoteAppearance(draft.artIndex,draft.themeIndex,draft.paperColor,draft.penColor,draft.customCover,draft.paperCoverIndex,draft.hideCover))
-        if(original!=null)require(validNoteAppearance(original.artIndex,original.themeIndex,original.paperColor,original.penColor,original.customCover,original.paperCoverIndex,original.hideCover))
+        if(original!=null)require(validNoteAppearance(original.artIndex,original.themeIndex,original.paperColor,original.penColor,original.customCover,original.paperCoverIndex,original.hideCover)&&
+            (original.archived||original.archivedAt==null))
         require((draft.richVersion==null&&draft.runs.isEmpty()&&draft.legacyTextSource==null)||(draft.richVersion==1&&validRichRuns(draft.body,draft.runs)))
         require(validRichRuns(draft.initialRichBody?:draft.original?.body?:if(draft.initialChecklist)"- [ ] " else "",draft.initialRuns))
         if(original!=null) require((original.richVersion==null&&original.runs.isEmpty()&&original.legacyTextSource==null)||(original.richVersion==1&&validRichRuns(original.body,original.runs)))
@@ -277,7 +280,7 @@ internal class DraftFileStore(private val path:Path){
     private fun writeLocked(d:Draft,handoff:MediaHandoffTicket?=null){
         require(handoff==null||handoff.draftId==d.draftId&&validHandoffSelection(handoff,d.body))
         require(validNoteAppearance(d.artIndex,d.themeIndex,d.paperColor,d.penColor,d.customCover,d.paperCoverIndex,d.hideCover))
-        d.original?.let{require(validNoteAppearance(it.artIndex,it.themeIndex,it.paperColor,it.penColor,it.customCover,it.paperCoverIndex,it.hideCover))}
+        d.original?.let{require(validNoteAppearance(it.artIndex,it.themeIndex,it.paperColor,it.penColor,it.customCover,it.paperCoverIndex,it.hideCover)&&(it.archived||it.archivedAt==null))}
         require((d.richVersion==null&&d.runs.isEmpty()&&d.legacyTextSource==null)||(d.richVersion==1&&validRichRuns(d.body,d.runs)))
         require(validRichRuns(d.initialRichBody?:d.original?.body?:if(d.initialChecklist)"- [ ] " else "",d.initialRuns))
         fun attachments(items:List<NoteAttachment>)=JSONArray().apply{items.forEach{put(noteAttachmentJson(it))}}
@@ -288,9 +291,10 @@ internal class DraftFileStore(private val path:Path){
             .put("richVersion",n.richVersion?:JSONObject.NULL).put("runs",richRunsJson(n.runs))
             .put("themeIndex",n.themeIndex?:JSONObject.NULL).put("paperColor",n.paperColor?:JSONObject.NULL).put("penColor",n.penColor?:JSONObject.NULL)
             .put("customCover",customCoverJson(n.customCover))
-            .apply{n.legacyTextSource?.let{put("legacyTextSource",it)}; n.paperCoverIndex?.let{put("paperCoverIndex",it)}; n.checklistDueAt?.let{put("checklistDueAt",it)};n.hideCover?.let{put("hideCover",it)}}}
+            .apply{n.legacyTextSource?.let{put("legacyTextSource",it)}; n.paperCoverIndex?.let{put("paperCoverIndex",it)}; n.checklistDueAt?.let{put("checklistDueAt",it)};n.hideCover?.let{put("hideCover",it)};n.archivedAt?.let{put("archivedAt",it)}}}
         // Older editors must reject this checkpoint instead of dropping its styling.
         val version=when{
+            d.original?.archivedAt!=null||(d.paperCoverIndex?:-1)>=10||(d.original?.paperCoverIndex?:-1)>=10->8
             (d.paperCoverIndex?:-1)>=5||(d.original?.paperCoverIndex?:-1)>=5||d.checklistDueAt!=null||d.original?.checklistDueAt!=null||d.hideCover!=null||d.original?.hideCover!=null||
                 d.attachments.any{it.hasPaperMetadata}||d.original?.attachments?.any{it.hasPaperMetadata}==true->7
             (d.paperCoverIndex?:-1)>=3||(d.original?.paperCoverIndex?:-1)>=3->6
@@ -328,7 +332,8 @@ internal class DraftFileStore(private val path:Path){
     fun releaseIfUnreferenced(other:DraftFileStore,uri:String,release:()->Unit):Boolean=synchronized(writerLock){
         val clear=try{
             val here=loadRecord()?.first;val there=other.loadRecord()?.first
-            here?.attachments?.none{it.uri==uri}!=false&&there?.attachments?.none{it.uri==uri}!=false
+            fun holds(d:Draft?)=d?.let{(it.attachments+it.original?.attachments.orEmpty()).any{a->a.uri==uri}}==true
+            !holds(here)&&!holds(there)
         }catch(_:Exception){false}
         if(clear)release()
         clear

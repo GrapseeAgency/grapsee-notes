@@ -10,9 +10,15 @@ struct GrapseeNotesApp: App {
     @UIApplicationDelegateAdaptor(AdvancedWorkspaceOrientationDelegate.self) private var orientationDelegate
     @AppStorage("grapsee.appearance.style") private var appearanceStyle="paper"
     @AppStorage("grapsee.appearance.mode") private var appearanceMode="system"
+    @AppStorage("grapsee.paper.textSize") private var paperTextSize="system"
+    @Environment(\.dynamicTypeSize) private var systemTextSize
+    private var resolvedTextSize:DynamicTypeSize{
+        if systemTextSize.isAccessibilitySize || appearanceStyle=="legacy" || paperTextSize=="system"{return systemTextSize}
+        return paperTextSize=="large" ? .xLarge:paperTextSize=="extraLarge" ? .xxxLarge:.large
+    }
     var body: some Scene {
         WindowGroup {
-            NotesList().environment(\.grapseePaperEnabled,appearanceStyle != "legacy")
+            NotesList().environment(\.grapseePaperEnabled,appearanceStyle != "legacy").dynamicTypeSize(resolvedTextSize)
                 .preferredColorScheme(appearanceMode=="dark" ? .dark : appearanceMode=="light" ? .light:nil)
         }
     }
@@ -52,7 +58,7 @@ private final class NotesState: ObservableObject {
             let wasStaged=try service.staged(draftID:draftID) != nil
             if let reminder=try await service.noteSaved(draftID:draftID,noteID:noteID){
                 if wasStaged && reminder.status == .scheduled{
-                    reminderNotice="Your note was saved. Reminder scheduled on this device for "+reminder.dueAt.formatted(date:.abbreviated,time:.shortened)+"."
+                    reminderNotice="Your note was saved. "+PaperReminderPresentation.status(reminder)+". Next alert: "+PaperReminderPresentation.date(reminder.triggerAt,zoneID:reminder.zoneID)+"."
                 }else if wasStaged && reminder.status == .delivered{
                     reminderNotice="Your note was saved. The reminder was delivered."
                 }else if wasStaged || reminder.status == .pending{
@@ -84,10 +90,11 @@ private final class NotesState: ObservableObject {
             #if DEBUG
             // Explicit disposable fixture flags always choose their private
             // isolated store. Failure must never fall through to user notes.
-            if PaperBatchCFixture.requested || PaperBatchBFixture.requested || PaperBatchAFixture.requested || PaperPhase1Fixture.requested{
+            if PaperBatchDFixture.requested || PaperBatchCFixture.requested || PaperBatchBFixture.requested || PaperBatchAFixture.requested || PaperPhase1Fixture.requested{
                 let fixtureStore:FileNotesStore
                 do{
-                    if PaperBatchCFixture.requested{fixtureStore=try PaperBatchCFixture.store()}
+                    if PaperBatchDFixture.requested{fixtureStore=try PaperBatchDFixture.store()}
+                    else if PaperBatchCFixture.requested{fixtureStore=try PaperBatchCFixture.store()}
                     else if PaperBatchBFixture.requested{fixtureStore=try PaperBatchBFixture.store()}
                     else if PaperBatchAFixture.requested{fixtureStore=try PaperBatchAFixture.store()}
                     else{fixtureStore=try PaperPhase1Fixture.store()}
@@ -259,6 +266,16 @@ private struct EditRoute: Identifiable {
     var previousMediaCheckpoint: EditorMediaCheckpoint? = nil
 }
 
+/// Ephemeral route ownership, not a remembered folder preference. An explicit
+/// Create opened from a real folder must retain that exact destination.
+private struct PaperCreateOrigin{
+    let navigation:NotesNavigationState
+    let folderID:String?
+    func belongs(to current:NotesNavigationState)->Bool{
+        navigation.root==current.root && current.path.starts(with:navigation.path)
+    }
+}
+
 @MainActor
 private struct NotesList: View {
     @Environment(\.grapseePaperEnabled) private var paper
@@ -282,6 +299,8 @@ private struct NotesList: View {
     @State private var rootMutation=false
     @State private var navigation = NotesNavigationState()
     @State private var paperRequestedFolderParent:String?
+    @State private var paperCreateOrigin:PaperCreateOrigin?
+    @State private var paperFolderSearchOrigins:[PaperCreateOrigin]=[]
     @State private var attachmentRequest: AttachmentPickerRequest?
     @State private var activeAttachmentRequest: AttachmentPickerRequest?
     @State private var readingAttachment: AttachmentPickerRequest?
@@ -302,6 +321,7 @@ private struct NotesList: View {
         },set:{ path in
             guard navigation.root==owner,navigation.path != path else{return}
             navigation.path=path
+            prunePaperCreateOrigins()
         })
     }
 
@@ -332,13 +352,14 @@ private struct NotesList: View {
                         }, draw:{openDrawing()}, open: { navigate(.detail($0.id)) }, search: {
                             navigate(.search)
                         }, viewAll: {
-                            navigate(.search)
+                            navigate(paper ? .allNotes:.search)
                         }, delete: { deleteTarget = $0 },
                         folders: { goRoot("folders") }, folderCount: book.folders.count,
                         tagCount: book.tags.count, collectionCount: book.allCollections.count,
                         archiveCount: book.collectionNotes(id: "archived").count,
                         tags: { goRoot("tags") }, collections: { if paper{navigate(.collections)}else{goRoot("tags")} },
-                        archive: { navigate(.collection("archived")) }, more: { goRoot("more") })
+                        archive: { navigate(paper ? .archive:.collection("archived")) }, more: { goRoot("more") },
+                        createPage:{navigate(.create)},notifications:{navigate(.notifications)})
                     }
                 } else {
                     unavailable
@@ -549,8 +570,8 @@ private struct NotesList: View {
                     },
                     action: { requestedEditor=nil;self.draftRecoveryError=nil }, dismiss: { requestedEditor=nil;self.draftRecoveryError=nil })
             } else if let note = deleteTarget {
-                NotesDecisionCard(title: "Delete this note?", message: "Only this local note and its attached copies will be removed.",
-                    confirm: "Delete note", cancel: "Cancel", destructive: true,
+                NotesDecisionCard(title: "Move note to Bin?", message: "This local note and its attached copies can be restored from Recently Deleted.",
+                    confirm: "Move to Bin", cancel: "Cancel", destructive: true,
                     action: {
                         guard !rootMutation else{return}
                         rootMutation=true;deleteTarget=nil
@@ -617,6 +638,9 @@ private struct NotesList: View {
                 guard let found=book.notes.first(where:{$0.id==original.id}) else{throw NotesError.missingNote}
                 latest=found
             }else{latest=nil}
+            if latest==nil,let folderID=request.folderId,!book.folders.contains(where:{$0.id==folderID}){
+                throw NotesError.invalidMetadata
+            }
             next.draft=try book.makeEditorDraft(note: latest, folderId: request.folderId,
                 initialCollectionID: request.initialCollectionID, kind: request.initialText.isEmpty ? .note : .checklist)
             if let template=request.initialTemplate{
@@ -694,12 +718,34 @@ private struct NotesList: View {
         await state.reload()
         if let book=state.book,book.isReadable {
             navigation.reconcile(notes:book.notes,folders:book.folders,tags:book.tags,collections:book.collections)
+            prunePaperCreateOrigins()
         }
     }
 
-    private func navigate(_ page: ExpandedDestination) {
+    private func prunePaperCreateOrigins(){
+        let current=navigation
+        if let origin=paperCreateOrigin,!origin.belongs(to:current){paperCreateOrigin=nil}
+        paperFolderSearchOrigins.removeAll{!$0.belongs(to:current)}
+    }
+    private func navigate(_ page: ExpandedDestination,folderContext:String?=nil) {
         let next = AppRoute.expanded(page)
         guard navigation.path.last != next else { return }
+        if page == .create{
+            let searchOrigin=paperFolderSearchOrigins.last{origin in
+                origin.navigation.root==navigation.root && origin.navigation.path==navigation.path
+            }
+            let folderID=folderContext ?? searchOrigin?.folderID
+            if let folderID,state.book?.folders.contains(where:{$0.id==folderID}) != true{metadataError=true;return}
+            navigation.push(next)
+            paperCreateOrigin=PaperCreateOrigin(navigation:navigation,folderID:folderID)
+            return
+        }
+        if page == .search,let folderContext{
+            guard state.book?.folders.contains(where:{$0.id==folderContext})==true else{metadataError=true;return}
+            navigation.push(next)
+            paperFolderSearchOrigins.append(PaperCreateOrigin(navigation:navigation,folderID:folderContext))
+            return
+        }
         // Each pushed Search owns its native query state, so an independently
         // opened Search cannot overwrite an earlier Search when returning.
         if case .detail(let id)=page {
@@ -717,10 +763,28 @@ private struct NotesList: View {
     }
     private func pop() {
         navigation.back()
+        prunePaperCreateOrigins()
     }
     private func goRoot(_ root: String) {
         guard let destination = NotesRootDestination(rawValue: root.lowercased()) else { return }
         navigation.select(destination)
+        prunePaperCreateOrigins()
+    }
+    private func openPaperCreateEditor(initialText:String="",initialScan:Bool=false){
+        guard route==nil,drawingRoute==nil,recoveredDraft==nil,recoveredMediaCheckpoint==nil,openingEditorID==nil,
+              preparingPreviewID==nil,preview==nil,state.mediaCheckpointStore != nil,state.draftStore != nil,
+              state.book?.isReadable==true else{return}
+        guard expandedPageIsCurrent(.create),let origin=paperCreateOrigin,origin.navigation==navigation else{
+            metadataError=true;return
+        }
+        if let folderID=origin.folderID,state.book?.folders.contains(where:{$0.id==folderID}) != true{
+            // A real previously selected folder may have disappeared. Do not
+            // silently turn this request into an unfiled note.
+            metadataError=true;return
+        }
+        let request=EditRoute(note:nil,folderId:origin.folderID,initialText:initialText,initialScan:initialScan)
+        pop()
+        openEditor(request)
     }
 
     // Bounded, deterministic ranking mirrors the legacy recent-home query
@@ -775,7 +839,8 @@ private struct NotesList: View {
             },
             createMenu:{openEditor(EditRoute(note:nil))},
             checklist:{openEditor(EditRoute(note:nil,initialText:"- [ ] "))},
-            scan:{openEditor(EditRoute(note:nil,initialScan:true))},draw:{openDrawing()},globalSearch:{navigate(.search)},
+            scan:{openEditor(EditRoute(note:nil,initialScan:true))},draw:{openDrawing()},globalSearch:{navigate(.search,folderContext:paper ? active.wrappedValue:nil)},
+            createPage:{navigate(.create,folderContext:active.wrappedValue)},notifications:{navigate(.notifications)},
             tags: { goRoot("tags") }, more: { goRoot("more") }, active: active)
     }
 
@@ -795,7 +860,7 @@ private struct NotesList: View {
                     if let id,!current.tags.contains(where:{$0.id==id}){metadataError=true;return}
                 case .collectionForm(let id):
                     if let id,!current.collections.contains(where:{$0.id==id}){metadataError=true;return}
-                case .moveNote(let id):
+                case .moveNote(let id),.versions(let id),.reminder(let id):
                     guard current.notes.contains(where:{$0.id==id}) else{metadataError=true;return}
                 default:break
                 }
@@ -804,10 +869,17 @@ private struct NotesList: View {
             }, onRoot: goRoot,
             onOpen: { openEditor(EditRoute(note: $0, folderId: $0.folderId)) },
             onRead:{navigate(.detail($0.id))},
-            onCreateChecklist:{openEditor(EditRoute(note:nil,initialText:"- [ ] "))},
-            onCreateScan:{openEditor(EditRoute(note:nil,initialScan:true))},
-            onCreateDrawing:{openDrawing()},
+            onCreateChecklist:{
+                if page == .create{openPaperCreateEditor(initialText:"- [ ] ")}
+                else{openEditor(EditRoute(note:nil,initialText:"- [ ] "))}
+            },
+            onCreateScan:{
+                if page == .create{openPaperCreateEditor(initialScan:true)}
+                else{openEditor(EditRoute(note:nil,initialScan:true))}
+            },
+            onCreateDrawing:{if page == .create{pop()};openDrawing()},
             onNew: { folderID in
+                if page == .create{openPaperCreateEditor();return}
                 let origin: String?
                 switch page {
                 case .collection(let id): origin = id
@@ -896,6 +968,33 @@ private struct NotesList: View {
                     guard let latest=current.notes.first(where:{$0.id==expected.id}),
                           expected.sameEditorVersion(latest) else{throw NotesError.changedOnDisk}
                     try current.moveNote(id:expected.id,folderId:target,expected:latest)
+                }
+            },
+            onRestoreTrash:{expected,remap,folder,tags in
+                try await state.mutateAsync{current in
+                    guard current.deletedNotes.first(where:{$0.id==expected.id})==expected else{throw NotesError.changedOnDisk}
+                    try current.restoreDeleted(id:expected.id,remap:remap,folderId:folder,tagIDs:tags)
+                }
+            },
+            onRestoreTrashAll:{expected in try await state.mutateAsync{try $0.restoreAllDeleted(expected:expected)}},
+            onPurgeTrashAll:{expected in try await state.mutateAsync{try $0.permanentlyDeleteAll(expected:expected)}},
+            onRestoreTrashSelection:{expected in try await state.mutateAsync{try $0.restoreDeletedBatch(expected:expected)}},
+            onPurgeTrashSelection:{expected in try await state.mutateAsync{try $0.permanentlyDeleteBatch(expected:expected)}},
+            onArchiveRestore:{expected in try await state.mutateAsync{try $0.restoreArchived(expected:expected)}},
+            onArchiveTrash:{expected in
+                try await state.mutateAsync{try $0.moveToTrashBatch(expected:expected)}
+                for note in expected{await state.cancelReminderAfterNoteDelete(note.id)}
+            },
+            onRestoreVersion:{expected,revision in
+                try await state.mutateAsync{current in
+                    guard current.revisions.contains(revision),let latest=current.notes.first(where:{$0.id==expected.id}),expected.sameEditorVersion(latest) else{throw NotesError.changedOnDisk}
+                    try current.restoreRevision(noteId:expected.id,revisionId:revision.id,expected:latest)
+                }
+            },
+            onDeleteVersion:{revision in
+                try await state.mutateAsync{current in
+                    guard current.revisions.contains(revision) else{throw NotesError.changedOnDisk}
+                    try current.deleteRevision(noteId:revision.noteId,revisionId:revision.id)
                 }
             },
             onUsePaperTemplate:{template in

@@ -15,7 +15,16 @@ final class PaperCollectionTagMoveTests:XCTestCase {
         let b=try book.save(id:nil,title:"Second",body:"Keep archive")
         let original=try book.createTag(name:"Original",color:2)
         try book.setNoteMetadata(id:a.id,favorite:true,tags:[original.id])
-        try book.setNoteMetadata(id:b.id,archived:true)
+        // Real pre-D archival metadata has no date. Exercise the legacy
+        // v6->v8->v6 tag guard without fabricating a new archive timestamp.
+        var legacy=try XCTUnwrap(JSONSerialization.jsonObject(with:Data(contentsOf:store.url)) as? [String:Any])
+        var records=try XCTUnwrap(legacy["notes"] as? [[String:Any]])
+        let index=try XCTUnwrap(records.firstIndex{($0["id"] as? String).flatMap(UUID.init(uuidString:))==b.id})
+        records[index]["archived"]=true;legacy["notes"]=records
+        let legacyBytes=try JSONSerialization.data(withJSONObject:legacy)
+        try legacyBytes.write(to:store.url,options:.atomic);try book.reload()
+        XCTAssertEqual(book.notes.last?.archived,true);XCTAssertNil(book.notes.last?.archivedAt)
+        XCTAssertEqual(try Data(contentsOf:store.url),legacyBytes)
         XCTAssertEqual(try version(store.url),6)
         let before=book.notes
         let tag=try book.createTag(name:"New pinned",color:3,pinned:true,noteIDs:[a.id,b.id])

@@ -58,7 +58,7 @@ private fun collectionSubtitle(c:NoteCollection,s:NotebookSnapshot)=c.descriptio
     Row(Modifier.fillMaxWidth().heightIn(min=108.dp),verticalAlignment=Alignment.CenterVertically){
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)){
             PaperText(count,p,13f,color=p.secondary,maxLines=3);PaperText(title,p,29f,true,maxLines=3);PaperHomeArt("greeting_stroke",p.dark,Modifier.align(Alignment.CenterHorizontally).size(55.dp,8.dp))
-        };Image(painterResource(R.drawable.paper_k2),null,Modifier.size(107.dp,88.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
+        };if(LocalPaperIllustrations.current)Image(painterResource(R.drawable.paper_k2),null,Modifier.size(107.dp,88.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
     }
 }
 @Composable private fun PaperSection(p:GrapseePaperPalette,title:String,icon:String?,actionLabel:String?=null,tag:String="",onAction:(()->Unit)?=null){
@@ -92,14 +92,12 @@ private fun collectionSubtitle(c:NoteCollection,s:NotebookSnapshot)=c.descriptio
     }
 }
 @Composable internal fun PaperTagsPage(m:NotesModel,onNavigate:(ExpandedDestination)->Unit){
-    val p=GrapseePaperPalette(notesDarkTheme());val s=m.snapshot();var notice by rememberSaveable{mutableStateOf(false)}
-    val tagsScroll=rememberLazyListState()
-    if(notice){PaperReminderInbox(p,m){notice=false};return}
+    val p=GrapseePaperPalette(notesDarkTheme());val s=m.snapshot()
     val tags=s.tags.sortedByDescending{it.pinned};val columns=if(LocalDensity.current.fontScale>1.4f)1 else 2
     val counts=remember(s.notes){s.notes.filterNot{it.archived}.flatMap{it.tags}.groupingBy{it}.eachCount()}
     PaperPortraitPage(p,"expanded-tags"){
-        PaperHomeHeader(p,p.dark,{onNavigate(ExpandedDestination.Search)},{notice=true},title="Grapsee Tags",unread=m.paperReminders.unreadCount)
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp),state=tagsScroll){
+        PaperHomeHeader(p,p.dark,{onNavigate(ExpandedDestination.Search)},{onNavigate(ExpandedDestination.Notifications)},title="Grapsee Tags",unread=m.paperReminders.unreadCount)
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp)){
             item("hero"){PaperTagHero(p,"My tags","${tags.size} tags · ${s.collections.size} collections");Spacer(Modifier.height(10.dp));PaperSection(p,"Tags","Tag","Plus","add-tag"){onNavigate(ExpandedDestination.CreateTag())}}
             items(tags.chunked(columns),key={"tag-row-${it.first().id}"}){row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
                 row.forEach{t->PaperTagCard(p,t,counts[t.id]?:0,Modifier.weight(1f)){onNavigate(ExpandedDestination.Collection("tag:${t.id}"))}};repeat(columns-row.size){Spacer(Modifier.weight(1f))}
@@ -148,7 +146,7 @@ private fun collectionSubtitle(c:NoteCollection,s:NotebookSnapshot)=c.descriptio
     PaperPortraitPage(p,"paper-create-tag"){
         PaperPageHeader(p,if(editId==null)"Create tag"else"Edit tag",onBack,backEnabled=seq==null&&!m.busy)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),horizontalAlignment=Alignment.CenterHorizontally){
-            Spacer(Modifier.height(25.dp));Image(painterResource(R.drawable.paper_k2),null,Modifier.size(126.dp,98.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
+            Spacer(Modifier.height(25.dp));if(LocalPaperIllustrations.current)Image(painterResource(R.drawable.paper_k2),null,Modifier.size(126.dp,98.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
             Spacer(Modifier.height(17.dp));val chipColor=if(color==6)p.tint else paperTagColors[color.coerceIn(paperTagColors.indices)].copy(alpha=if(p.dark).24f else .20f)
             Box(Modifier.heightIn(min=37.dp).clip(RoundedCornerShape(12.dp)).background(chipColor).padding(horizontal=17.dp,vertical=8.dp)){PaperText("#${name.ifBlank{"tag"}}",p,18f,true,color=if(color==6)p.action else p.text,maxLines=2)}
             Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
@@ -279,7 +277,7 @@ private fun ruleOptions(k:PaperCollectionRuleKind,s:NotebookSnapshot):List<Paper
     val p=GrapseePaperPalette(notesDarkTheme());var deletePending by rememberSaveable(id){mutableStateOf(false)}
     LaunchedEffect(deletePending,m.busy,m.tags){if(deletePending&&!m.busy){if(m.tags.none{it.id==id})onBack();deletePending=false}}
     val tag=m.tags.firstOrNull{it.id==id}?:run{PaperPortraitPage(p,"paper-tag-missing"){PaperPageHeader(p,"Tag",onBack);PaperText("This tag is unavailable.",p,14f,modifier=Modifier.padding(22.dp))};return}
-    var grid by rememberSaveable(id){mutableStateOf(false)};var alphabetical by rememberSaveable(id){mutableStateOf(false)};var menu by rememberSaveable{mutableStateOf(false)};var deleteTag by rememberSaveable{mutableStateOf(false)};var deleteId by rememberSaveable{mutableStateOf<String?>(null)}
+    var grid by rememberSaveable(id){mutableStateOf(m.paperDefaultGrid)};var alphabetical by rememberSaveable(id){mutableStateOf(false)};var menu by rememberSaveable{mutableStateOf(false)};var deleteTag by rememberSaveable{mutableStateOf(false)};var deleteId by rememberSaveable{mutableStateOf<String?>(null)}
     val notes=m.notes.filter{!it.archived&&id in it.tags}.let{if(alphabetical)it.sortedBy{n->n.displayTitle.lowercase(Locale.ROOT)}else it.sortedByDescending{n->n.updated}}
     val today=LocalDate.now()
     PaperPortraitPage(p,"paper-tag-detail"){
@@ -288,7 +286,7 @@ private fun ruleOptions(k:PaperCollectionRuleKind,s:NotebookSnapshot):List<Paper
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp),state=rememberLazyListState()){
             item("hero"){if(paperBatchBOptics())Spacer(Modifier.height(12.dp));Row(Modifier.fillMaxWidth().heightIn(min=108.dp),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){PaperText("#${tag.name}",p,29f,true,color=p.action,maxLines=3);PaperText("${notes.size} notes",p,13f,color=p.secondary)}
-                Image(painterResource(R.drawable.paper_k2),null,Modifier.size(100.dp,84.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
+                if(LocalPaperIllustrations.current)Image(painterResource(R.drawable.paper_k2),null,Modifier.size(100.dp,84.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
             };Spacer(Modifier.height(if(paperBatchBOptics())11.dp else 15.dp));PaperRule(p);PaperCollectionSort(p,grid,alphabetical,{grid=it},{alphabetical=it})}
             if(notes.isEmpty())item("empty"){PaperText("No notes with this tag.",p,14f,color=p.secondary,modifier=Modifier.padding(vertical=12.dp))}
             if(grid)items(notes.chunked(2),key={"grid-${it.first().id}"}){row->Row(Modifier.fillMaxWidth().padding(bottom=20.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){row.forEach{n->PaperBookCard(m,n,p,p.dark,today,Modifier.weight(1f),{it?.let{note->onNavigate(ExpandedDestination.Detail(note.id))}},{deleteId=it.id},artInset=12.dp,tagPrefix="paper-tag-note-")};if(row.size==1)Spacer(Modifier.weight(1f))}}
@@ -336,7 +334,7 @@ private fun ruleOptions(k:PaperCollectionRuleKind,s:NotebookSnapshot):List<Paper
     val p=GrapseePaperPalette(notesDarkTheme());val s=m.snapshot();var deletePending by rememberSaveable(id){mutableStateOf(false)}
     LaunchedEffect(deletePending,m.busy,m.collections){if(deletePending&&!m.busy){if(m.collections.none{it.id==id})onBack();deletePending=false}}
     val collection=(smartCollections+s.collections).firstOrNull{it.id==id}?:run{PaperPortraitPage(p,"paper-collection-missing"){PaperPageHeader(p,"Smart collection",onBack);PaperText("This collection is unavailable.",p,14f,modifier=Modifier.padding(22.dp))};return}
-    var grid by rememberSaveable(id){mutableStateOf(false)};var alphabetical by rememberSaveable(id){mutableStateOf(false)};var find by rememberSaveable{mutableStateOf(false)};var query by rememberSaveable{mutableStateOf("")};var menu by rememberSaveable{mutableStateOf(false)};var delete by rememberSaveable{mutableStateOf(false)};var deleteId by rememberSaveable{mutableStateOf<String?>(null)}
+    var grid by rememberSaveable(id){mutableStateOf(m.paperDefaultGrid)};var alphabetical by rememberSaveable(id){mutableStateOf(false)};var find by rememberSaveable{mutableStateOf(false)};var query by rememberSaveable{mutableStateOf("")};var menu by rememberSaveable{mutableStateOf(false)};var delete by rememberSaveable{mutableStateOf(false)};var deleteId by rememberSaveable{mutableStateOf<String?>(null)}
     val all=remember(s,id){collectionNotes(s,id)};val notes=remember(all,query,alphabetical){searchNotes(all,query).let{if(alphabetical)it.sortedBy{n->n.displayTitle.lowercase(Locale.ROOT)}else it}}
     val tasksLeft=all.sumOf{n->if(!n.rich||n.checklist)draftChecklistLines(n.body).count{!it.second.checked&&it.second.text.isNotBlank()}else 0}
     val isTask=collection.rules?.any{it.kind==PaperCollectionRuleKind.CHECKLIST}==true;val custom=s.collections.any{it.id==id};val today=LocalDate.now()

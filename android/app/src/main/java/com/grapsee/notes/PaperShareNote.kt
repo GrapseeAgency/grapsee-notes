@@ -188,7 +188,7 @@ private fun exportPaperCoverCopy(context:Context,note:Note,dark:Boolean):File{
     PaperPortraitPage(p,"paper-share-note"){PaperPageHeader(p,"Share note",onBack,backEnabled=!busy)
         if(note==null){PaperText("This note no longer exists.",p,15f,modifier=Modifier.padding(22.dp));return@PaperPortraitPage}
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp),horizontalAlignment=Alignment.CenterHorizontally){
-            Spacer(Modifier.height(22.dp));PaperNoteArt(note,p.dark,p,Modifier.size(116.dp,129.dp),true);Spacer(Modifier.height(24.dp));PaperText(note.displayTitle,p,20f,true,maxLines=3);PaperText("Updated "+java.text.DateFormat.getDateInstance().format(java.util.Date(note.updated)),p,13f,color=p.secondary);Spacer(Modifier.height(44.dp))
+            Spacer(Modifier.height(22.dp));PaperNoteArt(note,p.dark,p,Modifier.size(116.dp,129.dp),true,respectPreference=false);Spacer(Modifier.height(24.dp));PaperText(note.displayTitle,p,20f,true,maxLines=3);PaperText("Updated "+java.text.DateFormat.getDateInstance().format(java.util.Date(note.updated)),p,13f,color=p.secondary);Spacer(Modifier.height(44.dp))
             PaperText("Share as",p,18f,true,Modifier.fillMaxWidth())
             PaperShareFormat.entries.forEachIndexed{i,f->Row(Modifier.fillMaxWidth().heightIn(min=70.dp).testTag("paper-share-format-$i").semantics{this.selected=format==i}.clickable(enabled=!busy,role=Role.RadioButton){format=i},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
                 val active=format==i

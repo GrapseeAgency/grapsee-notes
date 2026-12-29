@@ -38,7 +38,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable internal fun PaperFavoritesPage(m:NotesModel,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit){
-    val p=GrapseePaperPalette(notesDarkTheme());val now=LocalDate.now();var alphabet by rememberSaveable{mutableStateOf(false)};var grid by rememberSaveable{mutableStateOf(false)};var editing by rememberSaveable{mutableStateOf(false)};var menu by rememberSaveable{mutableStateOf(false)};var deleteId by rememberSaveable{mutableStateOf<String?>(null)}
+    val p=GrapseePaperPalette(notesDarkTheme());val now=LocalDate.now();var alphabet by rememberSaveable{mutableStateOf(false)};var grid by rememberSaveable{mutableStateOf(m.paperDefaultGrid)};var editing by rememberSaveable{mutableStateOf(false)};var menu by rememberSaveable{mutableStateOf(false)};var deleteId by rememberSaveable{mutableStateOf<String?>(null)}
     val all=m.notes.filterNot{it.archived};val pinned=all.filter{it.pinned}.let{if(alphabet)it.sortedBy{n->n.displayTitle.lowercase(Locale.ROOT)}else it.sortedByDescending{n->n.updated}}
     val favorite=all.filter{it.favorite}.let{if(alphabet)it.sortedBy{n->n.displayTitle.lowercase(Locale.ROOT)}else it.sortedByDescending{n->n.updated}}
     PaperPortraitPage(p,"expanded-favorites"){
@@ -117,7 +117,7 @@ internal data class PaperReaderAttachmentRemoval(val snapshot:NotebookSnapshot,v
 @Composable internal fun PaperNoteDetail(m:NotesModel,noteId:String,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,onPickAttachment:(String)->Unit,onOpenAttachment:(NoteAttachment)->Unit){
     val p=GrapseePaperPalette(notesDarkTheme());val n=m.notes.firstOrNull{it.id==noteId}?:run{PaperPortraitPage(p,"expanded-detail"){PaperPageHeader(p,"Note",onBack);PaperText("This note is unavailable.",p,14f,modifier=Modifier.padding(22.dp))};return}
     val colors=noteWritingColors(m.noteTheme(n.themeIndex),p.dark,n.checklist,n.paperColor,n.penColor);val ink=if(colors.customized)colors.pen else p.text;val muted=if(colors.customBackground)colors.muted else p.secondary
-    var menu by rememberSaveable{mutableStateOf(false)};var tags by rememberSaveable{mutableStateOf(false)};var reminder by rememberSaveable{mutableStateOf(false)};var delete by rememberSaveable{mutableStateOf(false)};var remove by rememberSaveable{mutableStateOf<String?>(null)};var removePending by rememberSaveable{mutableStateOf(false)};var removeTarget by remember{mutableStateOf<PaperReaderAttachmentRemoval?>(null)};var removeError by remember{mutableStateOf<String?>(null)}
+    var menu by rememberSaveable{mutableStateOf(false)};var tags by rememberSaveable{mutableStateOf(false)};var delete by rememberSaveable{mutableStateOf(false)};var remove by rememberSaveable{mutableStateOf<String?>(null)};var removePending by rememberSaveable{mutableStateOf(false)};var removeTarget by remember{mutableStateOf<PaperReaderAttachmentRemoval?>(null)};var removeError by remember{mutableStateOf<String?>(null)}
     LaunchedEffect(removePending,m.busy,n.attachments,m.lastMutation){
         if(removePending&&!m.busy){
             if(n.attachments.none{it.id==remove}){remove=null;removeError=null}
@@ -125,17 +125,14 @@ internal data class PaperReaderAttachmentRemoval(val snapshot:NotebookSnapshot,v
             removeTarget=null;removePending=false
         }
     }
-    val detailScroll=rememberScrollState()
-    if(reminder){PaperSavedReminderDialog(p,m,n.id){reminder=false};return}
-
     PaperPortraitPage(p,"expanded-detail"){
         PaperPageHeader(p,"Note",onBack){
             PaperIconButton("Pin",if(n.pinned)"Unpin"else"Pin",p,Modifier.testTag("detail-pin").semantics{selected=n.pinned},size=19.dp,tint=if(n.pinned)p.action else p.text,enabled=!m.busy){m.setNoteMetadata(n.id,pinned=!n.pinned)}
             PaperIconButton("Share","Share note",p,Modifier.testTag("detail-share"),size=20.dp){onNavigate(ExpandedDestination.ShareNote(n.id))}
             Box{PaperIconButton("Ellipsis","Note options",p,Modifier.testTag("detail-options"),size=20.dp){menu=true};PaperDropdownMenu(p,menu,{menu=false}){
-                DropdownMenuItem(text={Text("Edit tags")},onClick={menu=false;tags=true});DropdownMenuItem(text={Text("Add attachment")},modifier=Modifier.testTag("detail-add-attachment"),onClick={menu=false;onPickAttachment(n.id)});DropdownMenuItem(text={Text(if(n.archived)"Restore from archive"else"Archive")},onClick={menu=false;m.setNoteMetadata(n.id,archived=!n.archived)});DropdownMenuItem(text={Text("Delete",color=p.destructive)},onClick={menu=false;delete=true})}}
+                DropdownMenuItem(text={Text("Version history")},modifier=Modifier.testTag("detail-history"),onClick={menu=false;onNavigate(ExpandedDestination.History(n.id))});DropdownMenuItem(text={Text("Edit tags")},onClick={menu=false;tags=true});DropdownMenuItem(text={Text("Add attachment")},modifier=Modifier.testTag("detail-add-attachment"),onClick={menu=false;onPickAttachment(n.id)});DropdownMenuItem(text={Text(if(n.archived)"Restore from archive"else"Archive")},onClick={menu=false;m.setNoteMetadata(n.id,archived=!n.archived)});DropdownMenuItem(text={Text("Delete",color=p.destructive)},onClick={menu=false;delete=true})}}
         }
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(detailScroll).then(if(colors.customBackground)Modifier.background(colors.background)else Modifier)){
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).then(if(colors.customBackground)Modifier.background(colors.background)else Modifier)){
             Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
             if(paperBatchBOptics())Spacer(Modifier.height(5.dp))
             Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){Row(Modifier.weight(1f).heightIn(min=48.dp).testTag("detail-folder").clickable{onNavigate(ExpandedDestination.MoveNote(n.id))},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
@@ -168,7 +165,7 @@ internal data class PaperReaderAttachmentRemoval(val snapshot:NotebookSnapshot,v
             }
         }
         PaperRule(p);Row(Modifier.fillMaxWidth().heightIn(min=64.dp).padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
-            val actions=listOf(Triple("Edit","Pencil",{m.open(n)}),Triple("Remind","Bell",{reminder=true}),Triple("Move","FolderInput",{onNavigate(ExpandedDestination.MoveNote(n.id))}),Triple(if(n.archived)"Restore"else"Archive","Archive",{m.setNoteMetadata(n.id,archived=!n.archived)}),Triple("Delete","Trash2",{delete=true}))
+            val actions=listOf(Triple("Edit","Pencil",{m.open(n)}),Triple("Remind","Bell",{onNavigate(ExpandedDestination.Reminder(n.id))}),Triple("Move","FolderInput",{onNavigate(ExpandedDestination.MoveNote(n.id))}),Triple(if(n.archived)"Restore"else"Archive","Archive",{m.setNoteMetadata(n.id,archived=!n.archived)}),Triple("Delete","Trash2",{delete=true}))
             actions.forEachIndexed{i,(label,icon,action)->Column(Modifier.weight(1f).heightIn(min=54.dp).testTag(listOf("detail-edit","detail-remind","detail-move",if(n.archived)"detail-restore"else"detail-archive","detail-delete")[i]).clickable(enabled=m.readable&&!m.busy,onClick=action),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                 GrapseePaperIcon(icon,null,Modifier.size(20.dp),tint=if(i==4)p.destructive else p.text);Spacer(Modifier.height(5.dp));PaperText(label,p,11.2f,color=if(i==4)p.destructive else p.secondary,maxLines=2)
             }}

@@ -251,7 +251,7 @@ class PaperReminderJourneyTest {
         val inactive=listOf("home-new-note","folders-heading","expanded-tags","tab-notes","tab-folders","tab-tags","editor-title","editor-body","editor-save","expanded-detail")
         screen.waitUntil(25000){runCatching{inactive.all{screen.onAllNodesWithTag(it,useUnmergedTree=true).fetchSemanticsNodes().isEmpty()}}.getOrDefault(false)}
         inactive.forEach{screen.onNodeWithTag(it,useUnmergedTree=true).assertDoesNotExist()}
-        val controls=if(route=="paper-reminder-setup")listOf("paper-reminder-confirm","paper-reminder-dismiss")else listOf("paper-reminder-inbox-close")
+        val controls=if(route=="paper-reminder-setup")listOf("paper-reminder-confirm","paper-page-back")else listOf("paper-page-back")
         controls.forEach{id->await(id);val frame=node(id).fetchSemanticsNode().boundsInRoot;val density=ctx.resources.displayMetrics.density
             assertTrue("Actual $id target must be >=48dp wide",frame.width/density>=47.98f)
             assertTrue("Actual $id target must be >=48dp tall",frame.height/density>=47.98f)
@@ -302,17 +302,25 @@ class PaperReminderJourneyTest {
             runCatching{liveReminderStage(s,"setup-actual")}
         }catch(t:Throwable){runCatching{liveReminderStage(s,"failed-before-disposal")};throw t}
     }
-    private fun chooseReminder(s:ActivityScenario<NotesActivity>,minutes:Long=60){
-        checkpoint("opening actual editor reminder setup")
-        openActualReminder(s)
-        if(minutes==60L)tap("paper-reminder-in-hour")
-        else{
-            val whenDue=ZonedDateTime.now().plusMinutes(minutes).withSecond(0).withNano(0)
-            text("paper-reminder-date",whenDue.toLocalDate().toString())
-            text("paper-reminder-time",whenDue.toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm")))
-            hideWritingKeyboard(s,"paper-reminder-setup")
-        }
+    private fun fillCalendarReminder(s:ActivityScenario<NotesActivity>,minutes:Long){
+        exclusiveReminderRoute("paper-reminder-setup")
+        screen.onNodeWithTag("paper-reminder-inbox",useUnmergedTree=true).assertDoesNotExist()
+        val whenDue=ZonedDateTime.now().plusMinutes(minutes).withSecond(0).withNano(0)
+        // The new dedicated native calendar retains exact manual date/time,
+        // rather than substituting a fake hour shortcut.
+        screen.waitUntil(20000){screen.onAllNodesWithTag("paper-reminder-manual",useUnmergedTree=true).fetchSemanticsNodes().size==1}
+        node("paper-reminder-manual").performScrollTo();tap("paper-reminder-manual")
+        text("paper-reminder-date",whenDue.toLocalDate().toString())
+        text("paper-reminder-time",whenDue.toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm")))
+        hideWritingKeyboard(s,"paper-reminder-setup")
+        node("paper-reminder-date").assertTextContains(whenDue.toLocalDate().toString())
+        node("paper-reminder-time").assertTextContains(whenDue.toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm")))
         tap("paper-reminder-confirm")
+    }
+    private fun chooseReminder(s:ActivityScenario<NotesActivity>,minutes:Long=60){
+        checkpoint("opening actual dedicated editor reminder calendar")
+        openActualReminder(s)
+        fillCalendarReminder(s,minutes)
     }
     private fun saveNote(s:ActivityScenario<NotesActivity>,draft:String,title:String,body:String):Note{
         checkpoint("actual editor Save, await exact committed draft")
@@ -343,16 +351,16 @@ class PaperReminderJourneyTest {
             // Merely opening a real empty inbox and a draft setup must never
             // prompt for OS permission or create an alarm.
             inbox();assertEquals(emptyList<PaperReminder>(),service.list());assertNull(permissionRoot())
-            tap("paper-reminder-inbox-close");await("home-new-note")
+            tap("paper-page-back");await("home-new-note")
             tap("tab-folders");await("folders-heading");inbox();assertEquals(emptyList<PaperReminder>(),service.list());assertNull(permissionRoot())
-            tap("paper-reminder-inbox-close");await("folders-heading")
+            tap("paper-page-back");await("folders-heading")
             tap("tab-tags");await("expanded-tags");inbox();assertEquals(emptyList<PaperReminder>(),service.list());assertNull(permissionRoot())
-            tap("paper-reminder-inbox-close");await("expanded-tags")
+            tap("paper-page-back");await("expanded-tags")
             tap("tab-notes");await("home-new-note")
             val draft=beginDraft(s,"Private reminder proof","Synthetic local contents")
             openActualReminder(s)
             assertNull(permissionRoot());assertFalse(permissionGranted());assertEquals(emptyList<PaperReminder>(),service.list())
-            tap("paper-reminder-dismiss");assertNoPendingAlarm("before-explicit-confirm")
+            tap("paper-page-back");await("editor-reminder");assertNoPendingAlarm("before-explicit-confirm")
             chooseReminder(s,60)
             answerActualPermission(false,"deny")
             val staged=actualRecord{it.draftId==draft&&it.status==PaperReminderStatus.STAGED}
@@ -370,7 +378,7 @@ class PaperReminderJourneyTest {
             statusRow(scheduled,"Scheduled on this device")
             assertPendingAlarm(scheduled,"retry-scheduled")
             assertArrayEquals("Reminder retry does not rewrite saved note bytes",savedBytes,java.nio.file.Files.readAllBytes(notebook))
-            tap("paper-reminder-inbox-close")
+            tap("paper-page-back");await("home-new-note")
             // Explicitly stage a NEW separate unpublished draft after grant;
             // the existing scheduled note is unaffected by discard.
             val other=beginDraft(s,"Unpublished discard","Synthetic draft only")
@@ -386,11 +394,9 @@ class PaperReminderJourneyTest {
             assertNoPendingAlarm("after-real-cancel")
             // Real explicit saved-note scheduling then actual note deletion
             // must remove its exact alarm; never write a reminder-only note.
-            tap("paper-reminder-new")
+            tap("paper-reminder-inbox-options");tap("paper-reminder-new")
             tap("paper-reminder-select-"+note.id)
-            exclusiveReminderRoute("paper-reminder-setup")
-            screen.onNodeWithTag("paper-reminder-inbox",useUnmergedTree=true).assertDoesNotExist()
-            tap("paper-reminder-in-hour");tap("paper-reminder-confirm")
+            fillCalendarReminder(s,60)
             val rescheduled=actualRecord{it.noteId==note.id&&it.status==PaperReminderStatus.SCHEDULED}
             assertPendingAlarm(rescheduled,"before-real-delete")
             tap("paper-reminder-open-"+rescheduled.id);await("expanded-detail")

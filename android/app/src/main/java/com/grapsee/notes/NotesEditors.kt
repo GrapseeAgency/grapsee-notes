@@ -596,7 +596,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
     var slash by remember(d.draftId){mutableStateOf<SlashQuery?>(null)}
     var slashField by remember(d.draftId){mutableStateOf<String?>(null)}
     var introOpen by rememberSaveable(d.draftId){mutableStateOf(false)}
-    var directFormat by rememberSaveable(d.draftId){mutableStateOf(d.original!=null)}
+    var directFormat by rememberSaveable(d.draftId){mutableStateOf(d.original!=null&&m.paperEditorFormatting)}
     var linkRequest by remember(d.draftId){mutableStateOf<LinkRequest?>(null)}
     var linkUrl by remember(d.draftId){mutableStateOf("")}
     var linkError by remember(d.draftId){mutableStateOf<String?>(null)}
@@ -879,7 +879,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
     // model-owned draft/undo, actual writing scroll and the selected field
     // above the route; never construct another zero-size native Dialog.
     if(paper&&dialog=="paper-reminder"){
-        PaperDraftReminderDialog(paperPalette,m,d.draftId){
+        PaperDraftReminderFullPage(paperPalette,m,d.draftId){
             dialog=""
             val live=m.draft
             selected?.let{old->if(live?.draftId==d.draftId)fieldTarget(live,old.id)?.let{target->

@@ -1,0 +1,404 @@
+import XCTest
+import UIKit
+
+/// Actual disposable Batch D management and reminder native journeys.
+/// Every capture comes from real app-owned rendered display.
+final class PaperBatchDJourneyUITests:XCTestCase {
+    private var app:XCUIApplication!
+    private var diagnosticScreen="16"
+    override func setUpWithError()throws{
+        continueAfterFailure=false
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Explicit native fixture restricted to disposable Simulator")
+        #else
+        app=XCUIApplication()
+        app.launchArguments=["--paper-batch-d-fixture","--paper-reminder-proof"]
+        app.launch()
+        XCTAssertTrue(el("new-note").waitForExistence(timeout:25))
+        #endif
+    }
+    override func tearDownWithError()throws{
+        if (testRun?.failureCount ?? 0)>0,let app{
+            let a=XCTAttachment(data:XCUIScreen.main.screenshot().pngRepresentation,uniformTypeIdentifier:"public.png")
+            a.name="diagnostic-paper-"+diagnosticScreen+"-route";a.lifetime = .keepAlways;add(a)
+            let h=XCTAttachment(string:"NO CANONICAL CAPTURE\n"+app.debugDescription)
+            h.name="diagnostic-paper-"+diagnosticScreen+"-route-hierarchy";h.lifetime = .keepAlways;add(h)
+        }
+        try super.tearDownWithError()
+    }
+    private func uuid(_ n:Int)->String{
+        String(format:"00000000-0000-4000-8000-%012x",n).uppercased()
+    }
+    private func el(_ id:String)->XCUIElement{
+        // Exact UIKit field types/identifiers from the genuine editor.
+        if id=="note-title"{return app.textFields.matching(identifier:id).firstMatch}
+        if id=="note-body"{return app.textViews.matching(identifier:id).firstMatch}
+        return app.descendants(matching:.any).matching(identifier:id).firstMatch
+    }
+    private func wait(_ id:String){XCTAssertTrue(el(id).waitForExistence(timeout:25),id)}
+    private func absent(_ id:String){
+        let e=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:el(id))
+        XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:20),.completed,id)
+    }
+    private func reveal(_ item:XCUIElement){
+        for _ in 0..<10 where !item.isHittable{
+            guard let scroll=app.scrollViews.allElementsBoundByIndex.first(where:{
+                $0.isHittable && $0.frame.height>44 && $0.descendants(matching:.any).matching(identifier:item.identifier).firstMatch.exists
+            })else{break}
+            if item.frame.midY<scroll.frame.midY{scroll.swipeDown()}else{scroll.swipeUp()}
+        }
+    }
+    private func full(_ item:XCUIElement,inside viewport:CGRect?=nil,hit:Bool=true)->Bool{
+        guard item.exists,!item.frame.isEmpty,!item.frame.isNull else{return false}
+        let scope=viewport ?? app.frame
+        return scope.insetBy(dx:-0.5,dy:-0.5).contains(item.frame) && (!hit || item.isHittable)
+    }
+    private func primaryScroll(_ id:String)->CGRect?{
+        app.scrollViews.allElementsBoundByIndex.first(where:{
+            $0.frame.width>=app.frame.width*0.8 && $0.descendants(matching:.any).matching(identifier:id).firstMatch.exists
+        }).map{$0.frame.intersection(app.frame)}
+    }
+    private func target(_ id:String,revealFirst:Bool=true){
+        wait(id);let item=el(id)
+        if revealFirst{
+            reveal(item)
+            if let scroll=app.scrollViews.allElementsBoundByIndex.first(where:{
+                $0.isHittable && $0.frame.width>=app.frame.width*0.8 && $0.descendants(matching:.any).matching(identifier:id).firstMatch.exists
+            }){
+                let viewport=scroll.frame.intersection(app.frame)
+                for _ in 0..<8 where !full(item,inside:viewport){
+                    if item.frame.midY<viewport.midY{scroll.swipeDown()}else{scroll.swipeUp()}
+                }
+                XCTAssertTrue(full(item,inside:viewport),id+" must be within actual scroll viewport")
+            }
+        }
+        XCTAssertTrue(full(item),id+" must be fully visible and hittable")
+        XCTAssertGreaterThanOrEqual(item.frame.width,43.99,id+" width")
+        XCTAssertGreaterThanOrEqual(item.frame.height,43.99,id+" height")
+    }
+    @discardableResult private func tap(_ id:String)->XCUIElement{
+        wait(id);let item=el(id);reveal(item)
+        XCTAssertTrue(item.isHittable && item.isEnabled,id);item.tap();return item
+    }
+    private func action(_ id:String){target(id);tap(id)}
+    private func input(_ id:String,_ value:String){
+        tap(id);let field=el(id)
+        field.typeText(value);XCTAssertEqual(field.value as? String,value)
+        // Actual native keyboard Done/Search submit, not a fake replacement.
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:10))
+        field.typeText("\n")
+        let e=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:app.keyboards.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:20),.completed)
+        XCTAssertEqual(field.value as? String,value)
+    }
+    private func fullText(_ label:String,inside viewport:CGRect?=nil)->Bool{
+        let item=app.staticTexts[label].firstMatch
+        return full(item,inside:viewport,hit:false)
+    }
+    private func waitLabel(_ item:XCUIElement,_ expected:String){
+        let e=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND label CONTAINS %@",expected),object:item)
+        XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:20),.completed)
+    }
+    private func proof(_ label:String,_ text:String){
+        let h=XCTAttachment(string:"NONCANONICAL native functional evidence\n"+text)
+        h.name="diagnostic-paper-"+label+"-proof";h.lifetime = .keepAlways;add(h)
+    }
+    private func detailFile(_ filename:String)->XCUIElement{
+        app.descendants(matching:.any).matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","detail-attachment-",filename)).firstMatch
+    }
+    private let archivedTitles=["Summer ferry times","Bedtime stories","Lake house booking","Wetland field trip","Café shortlist","Notes from the cabin"]
+    private let deletedTitles=["Winter break","Breakfast club","Postcards from home","Habit tracker"]
+    private let recentTitles=["Product Roadmap","Meeting Notes","Ideas & Experiments","Weekend Plans","Birds of the wetlands","A river in bloom","Launch checklist"]
+    private let recentIDs=[2,3,4,5,10,8,6]
+    private var reminderID:String?
+    private var selectedDay:String?
+    private let springboard=XCUIApplication(bundleIdentifier:"com.apple.springboard")
+    private func controlState(_ ids:[String],viewport:CGRect?=nil)->String?{
+        for id in ids{
+            let n=el(id)
+            if !full(n,inside:viewport,hit:n.exists && n.isEnabled) || n.frame.width<43.99 || n.frame.height<43.99{return "Missing/clipped/small "+id}
+        }
+        return nil
+    }
+    private func rowState(_ prefix:String,_ ids:[Int],_ labels:[String])->String?{
+        guard let id=ids.first,let v=primaryScroll(prefix+uuid(id)) else{return "Reference actual scroll missing"}
+        for (i,n) in ids.enumerated(){
+            let row=el(prefix+uuid(n))
+            if !full(row,inside:v) || !row.label.contains(labels[i]) || row.frame.height<43.99 || row.frame.width<43.99{return "Wrong/clipped row: "+labels[i]}
+        }
+        return nil
+    }
+    private func routeState(_ id:String)->String?{
+        guard app.state == .runningForeground,app.frame.width<app.frame.height,!app.keyboards.firstMatch.exists else{return "Actual foreground portrait/no IME required"}
+        switch id{
+        case "16":
+            guard el("paper-archive").exists,fullText("Archived notes"),fullText("6 notes"),el("more-tab").isSelected else{return "Actual archive route/count"}
+            return rowState("paper-archived-",Array(40...45),archivedTitles) ?? controlState(Array(40...45).map{"paper-archive-options-"+uuid($0)}) ?? controlState(["paper-page-back","paper-select-mode","paper-archive-search","paper-organize-sort","paper-organize-grid","paper-organize-list"])
+        case "17":
+            guard el("paper-bin").exists,fullText("Recently deleted"),fullText("4 notes") else{return "Actual bin route/count"}
+            return rowState("paper-bin-note-",Array(60...63),deletedTitles) ?? controlState(Array(60...63).map{"paper-bin-restore-"+uuid($0)}) ?? controlState(["paper-page-back","paper-bin-restore-all","paper-bin-delete-all"])
+        case "18":
+            guard el("paper-versions").exists,fullText("Product Roadmap"),el("paper-version-"+uuid(500)).isSelected,
+                  app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@","The launch date is 15 January.")).firstMatch.exists else{return "Actual selected saved material version"}
+            return controlState(["paper-version-current","paper-version-compare","paper-version-restore"]+Array(500...503).map{"paper-version-"+uuid($0)})
+        case "19":
+            guard el("paper-notifications-page").exists,fullText("0 unread"),fullText("Updates"),let r=reminderID,
+                  el("paper-notification-"+r).exists,el("paper-notification-status-"+r).label.lowercased().contains("scheduled"),
+                  el("paper-notification-"+r).descendants(matching:.staticText).matching(NSPredicate(format:"label == %@","Launch checklist")).firstMatch.exists else{return "Actual scheduled future local reminder, no fabricated unread"}
+            return controlState(["paper-notifications-close","paper-notification-open-"+r,"paper-notification-change-"+r,"paper-notification-cancel-"+r])
+        case "20":
+            guard el("expanded-more").exists,fullText("Arafat"),fullText("24 notes · 6 folders"),el("more-tab").isSelected else{return "Actual More profile/count route"}
+            return controlState(["paper-more-all-notes","more-favorites","paper-more-collections","more-templates","more-attachments","more-archive","paper-more-bin","paper-more-settings"])
+        case "21":
+            guard el("paper-settings").exists,fullText("Settings"),el("paper-settings-profile").label.contains("Arafat") else{return "Actual Settings route/profile"}
+            return controlState(["paper-settings-profile","paper-settings-appearance","paper-settings-editor","paper-settings-notifications","paper-settings-language","paper-settings-privacy","paper-settings-backup","paper-settings-storage","paper-settings-help"])
+        case "21a":
+            guard el("paper-appearance").exists,fullText("Theme"),el("paper-appearance-mode-system").isSelected,
+                  el("paper-appearance-covers").value as? String=="1",el("paper-appearance-illustrations").value as? String=="1",
+                  el("paper-appearance-default-view").label.contains("Grid") else{return "Actual appearance preference state"}
+            return controlState(["paper-appearance-preview-light","paper-appearance-preview-dark","paper-appearance-mode-light","paper-appearance-mode-dark","paper-appearance-mode-system","paper-appearance-text-size","paper-appearance-default-view","paper-appearance-covers","paper-appearance-illustrations"])
+        case "23":
+            guard fullText("Reminder"),fullText("Launch checklist"),let day=selectedDay,el(day).isSelected,
+                  el("paper-reminder-repeat").value as? String=="Never",el("paper-reminder-alert").value as? String=="At the time",
+                  el("paper-reminder-remove-stage").isEnabled else{return "Actual selected existing one-shot reminder"}
+            return controlState(["paper-reminder-back","paper-reminder-confirm","paper-reminder-prev-month","paper-reminder-next-month",day,"paper-reminder-time","paper-reminder-repeat","paper-reminder-alert","paper-reminder-remove-stage"])
+        case "24":
+            guard el("paper-all-notes").exists,fullText("All notes"),fullText("24 notes · 6 folders"),el("notes-tab").isSelected else{return "Actual All Notes route/count"}
+            return rowState("expanded-note-",recentIDs,recentTitles) ?? controlState(["paper-organize-sort","paper-organize-grid","paper-organize-list"])
+        case "24a":
+            guard el("paper-create-page").exists,fullText("Create"),fullText("Start a page") else{return "Actual Create route"}
+            return controlState(["paper-create-close","paper-create-note","paper-create-checklist","paper-create-scan","paper-create-draw","paper-create-template","paper-create-folder","paper-create-tag"])
+        default:return "Unknown D screen"
+        }
+    }
+    private func capture(_ id:String){
+        diagnosticScreen=id
+        let deadline=Date().addingTimeInterval(45);var last="No actual frame"
+        while Date()<deadline{
+            if let error=routeState(id){last=error;Thread.sleep(forTimeInterval:0.2);continue}
+            Thread.sleep(forTimeInterval:0.25)
+            let before=XCUIScreen.main.screenshot().pngRepresentation
+            Thread.sleep(forTimeInterval:0.25)
+            let frame=XCUIScreen.main.screenshot().pngRepresentation
+            if before != frame{last="Static native display still moving";continue}
+            if let error=routeState(id){last=error;continue}
+            guard let image=UIImage(data:frame)?.cgImage,image.width<image.height else{last="Wrong native display orientation";continue}
+            let a=XCTAttachment(data:frame,uniformTypeIdentifier:"public.png");a.name="paper-"+id;a.lifetime = .keepAlways;add(a)
+            let deviation=id=="19" ? " Actual scheduled future reminder with OS-confirmed pending request. No fabricated unread, collaboration or past delivery; reference data inevitably differs.":id=="17" ? " Real deleted snapshots; no unauthorized automatic purge.":id=="23" ? " Future local date selected, no device clock override.":""
+            let h=XCTAttachment(string:"Actual foreground route/fixture/visible targets before and after identical entire native frames. No crop/resize."+deviation+"\n"+app.debugDescription)
+            h.name="paper-"+id+"-hierarchy";h.lifetime = .keepAlways;add(h);return
+        }
+        XCTFail("No valid actual native D capture "+id+": "+last)
+    }
+    private func more(_ route:String){
+        wait("more-tab");action("more-tab");wait("expanded-more");action(route)
+    }
+    private func home(){
+        for _ in 0..<6 where !el("new-note").exists {
+            let back=el("paper-page-back"),notes=el("notes-tab"),close=el("paper-notifications-close")
+            if back.exists && back.isHittable{tap("paper-page-back")}
+            else if notes.exists && notes.isHittable{tap("notes-tab")}
+            else if close.exists && close.isHittable{tap("paper-notifications-close")}
+        }
+        wait("new-note")
+    }
+    private func openProduct(_ n:Int=2,_ title:String="Product Roadmap"){
+        home();action("folders-tab");action("paper-folder-work");wait("paper-folder-list")
+        action("paper-folder-note-"+uuid(n));wait("expanded-detail")
+        XCTAssertEqual(el("detail-title-resting").label,title)
+    }
+    private func menuText(_ text:String){
+        let item=app.buttons[text].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout:20),text);XCTAssertTrue(item.isHittable);item.tap()
+    }
+    private func enterNote(_ title:String,_ body:String){
+        wait("note-title");tap("note-title");el("note-title").typeText(title)
+        let writing=el("note-body");XCTAssertTrue(writing.waitForExistence(timeout:20));writing.tap();writing.typeText(body)
+        action("editor-save");absent("note-title")
+    }
+    private func waitMissing(_ id:String){
+        let e=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:el(id))
+        XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:25),.completed,id)
+    }
+    private func assertActualArchiveOrder(_ ids:[Int]){
+        let rows=ids.map{el("paper-archived-"+uuid($0))}
+        let e=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in
+            guard rows.allSatisfy({$0.exists}) else{return false}
+            return zip(rows,rows.dropFirst()).allSatisfy{$0.0.frame.minY<$0.1.frame.minY}
+        }),object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:20),.completed,"Actual archive row order must reflect requested real metadata")
+    }
+    func testNativePaperArchiveBinJourney(){
+        more("more-archive");wait("paper-archive");action("paper-organize-list")
+        XCTAssertEqual(el("paper-organize-sort").value as? String,"Date archived")
+        assertActualArchiveOrder(Array(40...45));capture("16")
+        action("paper-organize-sort");menuText("Oldest first");assertActualArchiveOrder(Array((40...45).reversed()))
+        action("paper-organize-sort");menuText("Title A–Z");assertActualArchiveOrder([41,44,42,45,40,43])
+        action("paper-organize-sort");action("paper-archive-sort-date");assertActualArchiveOrder(Array(40...45))
+        XCTAssertEqual(el("paper-organize-sort").value as? String,"Date archived")
+        action("paper-archive-options-"+uuid(40));menuText("Restore note");waitMissing("paper-archived-"+uuid(40))
+        action("paper-page-back");wait("expanded-more");action("paper-more-bin");wait("paper-bin");capture("17")
+        action("paper-bin-restore-"+uuid(60));waitMissing("paper-bin-note-"+uuid(60))
+        action("paper-select-mode");action("paper-bin-note-"+uuid(61));action("paper-bin-delete-all")
+        menuText("Cancel");XCTAssertTrue(el("paper-bin-note-"+uuid(61)).exists)
+        action("paper-bin-delete-all");menuText("Permanently delete");waitMissing("paper-bin-note-"+uuid(61))
+        if el("paper-select-mode").label=="Done"{action("paper-select-mode")}
+        action("paper-bin-restore-all");waitMissing("paper-bin-note-"+uuid(62));waitMissing("paper-bin-note-"+uuid(63))
+        app.terminate();app.launch();more("more-archive");wait("paper-archive");action("paper-organize-list")
+        action("paper-select-mode");action("paper-archived-"+uuid(41));action("paper-archive-trash-selected");menuText("Move to Bin")
+        waitMissing("paper-archived-"+uuid(41));action("paper-page-back");wait("expanded-more");action("paper-more-bin")
+        wait("paper-bin-note-"+uuid(41));XCTAssertTrue(el("paper-bin-note-"+uuid(41)).label.contains("Bedtime stories"))
+        proof("management-functional","Actual archive restore and individual trash restore, explicit cancel then permanent delete of only synthetic selected record, bulk restore, genuine restart and selected archive→Bin. Independent actual persisted notebook bytes required.")
+    }
+    func testNativePaperHistoryJourney(){
+        openProduct();action("detail-more");menuText("Version history");wait("paper-versions")
+        action("paper-version-"+uuid(500));capture("18")
+        action("paper-version-compare");XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@","Current")).firstMatch.waitForExistence(timeout:20))
+        if app.buttons["Done"].exists{menuText("Done")}else{action("paper-page-back")}
+        action("paper-version-restore");menuText("Cancel")
+        action("paper-version-restore");menuText("Restore version");wait("paper-version-current")
+        action("paper-version-"+uuid(503));action("paper-version-delete");menuText("Cancel")
+        XCTAssertTrue(el("paper-version-"+uuid(503)).exists)
+        action("paper-version-delete");menuText("Delete version");waitMissing("paper-version-"+uuid(503))
+        app.terminate();app.launch();openProduct()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@","The launch date is 15 January.")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["Prior launch.txt"].exists)
+        proof("history-functional","Actual selected material version, comparison, canceled restore then explicitly confirmed true restore, prior current retained, selected historical deletion with Cancel safeguard; actual reopened reader text and old attachment. Independent persisted notebook verification required.")
+    }
+    func testNativePaperSettingsJourney(){
+        action("more-tab");capture("20");action("paper-more-settings");wait("paper-settings");capture("21")
+        action("paper-settings-appearance");wait("paper-appearance")
+        action("paper-appearance-default-view");menuText("Grid");capture("21a")
+        action("paper-appearance-mode-dark");XCTAssertTrue(el("paper-appearance-mode-dark").isSelected)
+        action("paper-appearance-mode-light");XCTAssertTrue(el("paper-appearance-mode-light").isSelected)
+        action("paper-appearance-mode-system");XCTAssertTrue(el("paper-appearance-mode-system").isSelected)
+        action("paper-appearance-text-size");menuText("Large")
+        action("paper-appearance-default-view");menuText("List")
+        action("paper-appearance-covers");XCTAssertEqual(el("paper-appearance-covers").value as? String,"0")
+        action("paper-appearance-illustrations");XCTAssertEqual(el("paper-appearance-illustrations").value as? String,"0")
+        action("paper-page-back");wait("paper-settings");action("paper-settings-profile")
+        wait("paper-profile-name");tap("paper-profile-name");el("paper-profile-name").typeText("Local Review Profile")
+        action("paper-profile-save");wait("paper-settings-profile")
+        app.terminate();app.launch();more("paper-more-settings");wait("paper-settings")
+        XCTAssertTrue(el("paper-settings-profile").label.contains("Local Review Profile"))
+        action("paper-settings-appearance");XCTAssertEqual(el("paper-appearance-covers").value as? String,"0")
+        XCTAssertEqual(el("paper-appearance-illustrations").value as? String,"0")
+        XCTAssertTrue(el("paper-appearance-default-view").label.contains("List"))
+        XCTAssertTrue(el("paper-appearance-text-size").label.contains("Large"))
+        action("paper-appearance-text-size");menuText("System")
+        action("paper-appearance-default-view");menuText("Grid")
+        action("paper-appearance-covers");action("paper-appearance-illustrations")
+        action("paper-appearance-style");menuText("Original Grapsee");wait("new-note")
+        proof("settings-functional","Real More/Settings/Appearance native controls, genuine theme modes, grid/text size/covers/illustrations profile preferences persist on native restart, Original Grapsee retained; actual notebook still intact (independent persisted notebook validation).")
+    }
+    private func actualWorkFolder(){
+        home();action("folders-tab");action("paper-folder-work");wait("paper-folder-list")
+        XCTAssertEqual(el("folder-page-title").label,"Work")
+    }
+    private func actualWorkCreate(_ kind:String){
+        action("paper-tab-create");wait("paper-create-page");action(kind);wait("note-title");wait("editor-folder")
+        XCTAssertTrue(el("editor-folder").label.contains("Work"),"Actual draft must inherit the real Work folder")
+    }
+    func testNativePaperAllCreateJourney(){
+        more("paper-more-all-notes");wait("paper-all-notes");action("paper-organize-list");capture("24")
+        action("paper-organize-sort");menuText("Title A–Z");XCTAssertTrue(el("paper-organize-sort").value as? String=="Title A–Z")
+        action("paper-organize-grid");action("paper-organize-list");action("paper-organize-sort");menuText("Last edited")
+        action("paper-tab-create");wait("paper-create-page");capture("24a")
+        action("paper-create-close");wait("paper-all-notes")
+        action("paper-tab-create");action("paper-create-note");wait("editor-folder")
+        XCTAssertTrue(el("editor-folder").label.contains("All notes"),"Root Create genuinely unfiled")
+        enterNote("Disposable D new note","Actual saved note from Create")
+        home();action("folders-tab");action("search-notes");wait("expanded-search");input("search-input","Product Roadmap")
+        wait("paper-search-results");action("paper-tab-create");wait("paper-create-page");action("paper-create-close");wait("expanded-search");wait("paper-search-results")
+        XCTAssertEqual(el("search-input").value as? String,"Product Roadmap");wait("expanded-note-"+uuid(2));action("paper-page-back")
+        actualWorkFolder();action("paper-tab-create");wait("paper-create-page");action("paper-create-close");wait("paper-folder-list");XCTAssertEqual(el("folder-page-title").label,"Work")
+        actualWorkCreate("paper-create-note");enterNote("Disposable D Work note","Actual saved Work note from Create")
+        actualWorkFolder();actualWorkCreate("paper-create-checklist")
+        let title=el("note-title");title.tap();title.typeText("Disposable D Work checklist")
+        let task=el("checklist-task-input");wait("checklist-task-input");tap("checklist-task-input");task.typeText("D actual Work task");task.typeText("\n")
+        let savedTask=app.descendants(matching:.any).matching(NSPredicate(format:"identifier BEGINSWITH %@ AND identifier != %@ AND (label CONTAINS %@ OR value CONTAINS %@)","checklist-task-","checklist-task-input","D actual Work task","D actual Work task")).firstMatch
+        XCTAssertTrue(savedTask.waitForExistence(timeout:20),"Actual committed checklist task")
+        action("editor-save");absent("note-title")
+        // The native scanner route itself must carry the actual Work draft.
+        // Never claim a physical capture on a simulator without camera data.
+        actualWorkFolder();action("paper-tab-create");wait("paper-create-page");action("paper-create-scan")
+        let allowAlert=app.alerts.firstMatch
+        if allowAlert.waitForExistence(timeout:3){
+            let deny=allowAlert.buttons.matching(NSPredicate(format:"label == %@ OR label == %@","Don’t Allow","Don't Allow")).firstMatch
+            if deny.exists && deny.isHittable{deny.tap()}
+        }
+        wait("paper-scan-close");action("paper-scan-close");wait("note-title");wait("editor-folder")
+        XCTAssertTrue(el("editor-folder").label.contains("Work"),"Actual scanner Close preserves Work draft")
+        action("editor-cancel")
+        if app.buttons["Discard changes"].waitForExistence(timeout:3){menuText("Discard changes")}
+        absent("note-title")
+        app.terminate();app.launch();actualWorkFolder()
+        for name in ["Disposable D Work note","Disposable D Work checklist"]{
+            let row=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","paper-folder-note-",name)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout:25),name);reveal(row);XCTAssertTrue(row.isHittable)
+        }
+        more("paper-more-all-notes");action("paper-organize-list");wait("paper-all-notes")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@","27 notes")).firstMatch.exists)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS %@","Disposable D new note")).firstMatch.waitForExistence(timeout:20))
+        proof("create-functional","Actual All Notes sort/grid/list, seven real Create controls, exact global Search/Work return and actual root unfiled note plus saved Work note/checklist after restart. Actual scanner route Close retained Work draft; no iPhone simulator camera capture claimed. Independent actual notebook snapshot verifies original records.")
+    }
+    private func allowNotification(){
+        let alert=springboard.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout:25),"Actual OS permission only on explicit confirmation")
+        let message=alert.staticTexts.allElementsBoundByIndex.map{$0.label}.joined(separator:" ").lowercased()
+        XCTAssertTrue(message.contains("grapsee notes")&&message.contains("notification"))
+        let allow=alert.buttons["Allow"];XCTAssertTrue(allow.exists&&allow.isHittable);allow.tap()
+        let e=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:alert)
+        XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:20),.completed)
+        proof("permission-allow",message)
+    }
+    private func findReminder()->String{
+        let status=app.descendants(matching:.any).matching(NSPredicate(format:"identifier BEGINSWITH %@","paper-notification-status-")).firstMatch
+        let e=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND label CONTAINS[c] %@","Scheduled"),object:status)
+        XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:35),.completed)
+        let id=String(status.identifier.dropFirst("paper-notification-status-".count));XCTAssertNotNil(UUID(uuidString:id))
+        return id
+    }
+    func testNativePaperReminderCalendarJourney(){
+        let cal=Calendar.current
+        let approved=cal.date(from:DateComponents(year:2027,month:1,day:7,hour:9))!
+        let day=approved>Date().addingTimeInterval(172800) ? approved:cal.date(byAdding:.day,value:9,to:Date())!
+        let components=cal.dateComponents([.year,.month,.day],from:day)
+        let dayID="paper-reminder-day-\(components.year!)-\(components.month!)-\(components.day!)";selectedDay=dayID
+        openProduct(6,"Launch checklist");action("detail-remind");wait("paper-reminder-confirm")
+        XCTAssertFalse(springboard.alerts.firstMatch.exists)
+        for _ in 0..<3 where !el(dayID).exists{action("paper-reminder-next-month")}
+        action(dayID);XCTAssertTrue(el(dayID).isSelected)
+        action("paper-reminder-time")
+        wait("paper-reminder-datepicker-time")
+        let wheels=el("paper-reminder-datepicker-time").pickerWheels.allElementsBoundByIndex
+        XCTAssertTrue((2...3).contains(wheels.count),"Actual native time picker wheel")
+        wheels[0].adjust(toPickerWheelValue:"9");wheels[1].adjust(toPickerWheelValue:"00")
+        if wheels.count==3{wheels[2].adjust(toPickerWheelValue:"AM")}
+        menuText("Apply");XCTAssertFalse(springboard.alerts.firstMatch.exists)
+        action("paper-reminder-confirm");allowNotification();wait("expanded-detail")
+        action("detail-remind");wait("paper-reminder-confirm");capture("23")
+        action("paper-reminder-confirm");wait("expanded-detail")
+        home();action("paper-notifications");wait("paper-notifications-page");reminderID=findReminder();capture("19")
+        let first=requireReminderID();action("paper-notification-open-"+first);wait("expanded-detail")
+        XCTAssertEqual(el("detail-title-resting").label,"Launch checklist")
+        action("detail-remind");action("paper-reminder-repeat");menuText("Every week")
+        action("paper-reminder-alert");menuText("15 minutes before");action("paper-reminder-confirm");wait("expanded-detail")
+        app.terminate();app.launch();home();action("paper-notifications");wait("paper-notifications-page")
+        let recurring=findReminder();XCTAssertNotEqual(first,recurring)
+        action("paper-notification-cancel-"+recurring);waitMissing("paper-notification-"+recurring)
+        proof("reminder-calendar-functional","Explicit actual disposable permission, future one-shot local notification, same plan confirmation and genuine future 0-unread inbox; real note opens, real weekly and early alert recurrence, durable reopening and cancel. Independent actual OS pending request/time/cancellation proof required; no simulated delivery or clock override.")
+    }
+    private func requireReminderID()->String{
+        guard let r=reminderID else{XCTFail("Actual reminder row missing");return "invalid"}
+        return r
+    }
+    func testNativePaperCompactAccessibility(){
+        more("paper-more-settings");action("paper-settings-appearance")
+        action("paper-appearance-covers");XCTAssertEqual(el("paper-appearance-covers").value as? String,"0")
+        action("paper-appearance-covers");XCTAssertEqual(el("paper-appearance-covers").value as? String,"1")
+        action("paper-page-back");action("paper-page-back");action("paper-tab-create");action("paper-create-note")
+        enterNote("D compact real note","Compact accessible writing")
+        proof("compact-functional","Actual compact native Settings/Appearance reachable switches and dedicated Create→editor typed/saved using fully visible ≥44pt controls; private notebook observer validates real saved record.")
+    }
+}

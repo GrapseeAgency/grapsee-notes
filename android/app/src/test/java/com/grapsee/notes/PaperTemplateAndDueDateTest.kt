@@ -99,7 +99,7 @@ class PaperTemplateAndDueDateTest {
         assertTrue(clear.changed)
         drafts.writeExpected(draft,clear)
         assertEquals(7,version(dpath)) // original still needs protective schema
-        val reset=book.commitDraft(saved,clear);assertEquals(6,version(bpath))
+        val reset=book.commitDraft(saved,clear);assertEquals(10,version(bpath));assertEquals(note,reset.revisions.single().note)
         assertNull(reset.notes.single().checklistDueAt);assertEquals(note.id,reset.notes.single().id);assertEquals(note.body,reset.notes.single().body)
     }
     @Test fun genuineAttachmentMetadataPendingDraftAndDurableVersionsPreserveUnknownLegacy(){
@@ -119,7 +119,7 @@ class PaperTemplateAndDueDateTest {
         val original=s.notes.single()
         val changed=b.removeAttachment(s,original.id,scan.id)
         assertEquals(listOf(legacy),changed.notes.single().attachments)
-        assertEquals(6,version(dir.resolve("book.json")))
+        assertEquals(10,version(dir.resolve("book.json")));assertEquals(original,changed.revisions.single().note)
         assertNull(changed.notes.single().attachments.single().sourceKind)
         assertEquals(original.body,changed.notes.single().body)
     }

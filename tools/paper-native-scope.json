@@ -1447,6 +1447,63 @@
         "proof": "share-functional",
         "requiresExportBytes": true
       }
+    ],
+    "D": [
+      {
+        "case": "management",
+        "screens": [
+          "16",
+          "17"
+        ],
+        "androidMethod": "testNativePaperArchiveBinJourney",
+        "iphoneMethod": "testNativePaperArchiveBinJourney",
+        "proof": "management-functional",
+        "requiresDurableNotebook": true
+      },
+      {
+        "case": "history",
+        "screens": [
+          "18"
+        ],
+        "androidMethod": "testNativePaperHistoryJourney",
+        "iphoneMethod": "testNativePaperHistoryJourney",
+        "proof": "history-functional",
+        "requiresDurableNotebook": true
+      },
+      {
+        "case": "settings",
+        "screens": [
+          "20",
+          "21",
+          "21a"
+        ],
+        "androidMethod": "testNativePaperSettingsJourney",
+        "iphoneMethod": "testNativePaperSettingsJourney",
+        "proof": "settings-functional",
+        "requiresDurableNotebook": true
+      },
+      {
+        "case": "create",
+        "screens": [
+          "24",
+          "24a"
+        ],
+        "androidMethod": "testNativePaperAllCreateJourney",
+        "iphoneMethod": "testNativePaperAllCreateJourney",
+        "proof": "create-functional",
+        "requiresDurableNotebook": true
+      },
+      {
+        "case": "reminder",
+        "screens": [
+          "19",
+          "23"
+        ],
+        "androidMethod": "testNativePaperReminderCalendarJourney",
+        "iphoneMethod": "testNativePaperReminderCalendarJourney",
+        "proof": "reminder-calendar-functional",
+        "requiresDurableNotebook": true
+      }
     ]
   }
 }

@@ -22,7 +22,17 @@ class PaperCollectionTagMoveTest {
         val original=s.tags.single()
         val first=s.notes.first();val second=s.notes.last()
         s=b.updateNoteMetadata(s,first.id,tags=listOf(original.id),favorite=true)
-        s=b.updateNoteMetadata(s,second.id,archived=true)
+        // A pre-D archived record has no trustworthy archival timestamp.
+        // Preserve that exact legacy flag while exercising B's v6->v8->v6
+        // tag schema; an actual NEW archive now deliberately emits v10.
+        val legacy=JSONObject(String(Files.readAllBytes(path),Charsets.UTF_8))
+        val records=legacy.getJSONArray("notes")
+        for(i in 0 until records.length())if(records.getJSONObject(i).getString("id")==second.id)
+            records.getJSONObject(i).put("archived",true)
+        val legacyBytes=legacy.toString().toByteArray()
+        Files.write(path,legacyBytes);s=b.snapshot()
+        assertTrue(s.notes.last().archived);assertNull(s.notes.last().archivedAt)
+        assertArrayEquals(legacyBytes,Files.readAllBytes(path))
         assertEquals(6,version())
         val before=s.notes
         s=b.createTag(s,"New pinned",3,pinned=true,noteIds=listOf(first.id,second.id))

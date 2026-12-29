@@ -1,5 +1,50 @@
 import Foundation
 
+public enum PaperReminderRepeat:String,Codable,CaseIterable,Sendable { case once,daily,weekly }
+struct PaperReminderOccurrence:Equatable,Sendable { let dueAt:Date; let triggerAt:Date }
+/// Resolve the original wall clock in its captured time zone, every day/week.
+struct PaperReminderPlan:Equatable,Sendable {
+    let dueAt:Date
+    let repeatMode:PaperReminderRepeat
+    let alertMinutes:Int
+    let zoneID:String?
+    var extended:Bool {repeatMode != .once || alertMinutes != 0}
+    init(dueAt:Date,repeatMode:PaperReminderRepeat = .once,alertMinutes:Int=0,zoneID:String?=nil){
+        self.dueAt=dueAt;self.repeatMode=repeatMode;self.alertMinutes=alertMinutes
+        self.zoneID=(repeatMode != .once || alertMinutes != 0) ? zoneID:nil
+    }
+    var valid:Bool {
+        guard dueAt.timeIntervalSince1970.isFinite,dueAt.timeIntervalSince1970>0,[0,5,15,60].contains(alertMinutes) else{return false}
+        if extended {guard let zoneID,zoneID.utf8.count<=100,TimeZone(identifier:zoneID) != nil else{return false}}
+        return extended || zoneID==nil
+    }
+    func next(after:Date)->PaperReminderOccurrence? {
+        guard valid,after.timeIntervalSince1970.isFinite else{return nil}
+        let seconds=Double(alertMinutes)*60
+        if repeatMode == .once{
+            let trigger=dueAt.addingTimeInterval(-seconds)
+            return trigger>after ? PaperReminderOccurrence(dueAt:dueAt,triggerAt:trigger):nil
+        }
+        guard let zoneID,let zone=TimeZone(identifier:zoneID) else{return nil}
+        var cal=Calendar(identifier:.gregorian);cal.timeZone=zone
+        let anchor=cal.dateComponents([.hour,.minute,.second],from:dueAt)
+        let fraction=dueAt.timeIntervalSince1970-floor(dueAt.timeIntervalSince1970)
+        let start=cal.startOfDay(for:dueAt),nowDay=cal.startOfDay(for:after)
+        let stride=repeatMode == .daily ? 1:7
+        let distance=cal.dateComponents([.day],from:start,to:nowDay).day ?? 0
+        var ordinal=max(0,Int(floor(Double(distance)/Double(stride)))-1)
+        for _ in 0..<6 {
+            guard let day=cal.date(byAdding:.day,value:ordinal*stride,to:start),
+                  let event=cal.nextDate(after:day.addingTimeInterval(-1),matching:anchor,matchingPolicy:.nextTimePreservingSmallerComponents,repeatedTimePolicy:.first,direction:.forward) else{return nil}
+            let resolved=ordinal==0 ? dueAt:event.addingTimeInterval(fraction)
+            let trigger=resolved.addingTimeInterval(-seconds)
+            if resolved>=dueAt && trigger>after{return PaperReminderOccurrence(dueAt:resolved,triggerAt:trigger)}
+            ordinal+=1
+        }
+        return nil
+    }
+}
+
 /// Independent one-shot local reminder. Scheduled means OS acceptance, never
 /// inferred delivery. The sidecar has no title/body/attachment content.
 enum PaperReminderStatus:String,Codable,CaseIterable,Sendable {
@@ -26,6 +71,36 @@ struct PaperReminder:Codable,Equatable,Identifiable,Sendable {
     var failure:String?=nil
     /// Match the exact persisted generation on every native receipt/callback.
     var generation:UUID=UUID()
+    // Optional on disk: old once-only v1 records decode without changing bytes.
+    var storedRepeatMode:PaperReminderRepeat?=nil
+    var storedAlertMinutes:Int?=nil
+    var zoneID:String?=nil
+    var nextDueAt:Date?=nil
+    var lastDeliveredAt:Date?=nil
+    var lastDeliveredGeneration:UUID?=nil
+    var snoozedUntil:Date?=nil
+    var snoozeGeneration:UUID?=nil
+    var snoozeStatus:PaperReminderStatus?=nil
+    var confirmedThrough:Date?=nil
+    var confirmedOccurrenceCount:Int?=nil
+    var nativeRepeating:Bool?=nil
+    var lastDeliveredTriggerAt:Date?=nil
+    var repeatMode:PaperReminderRepeat {storedRepeatMode ?? .once}
+    var alertMinutes:Int {storedAlertMinutes ?? 0}
+    var plan:PaperReminderPlan {PaperReminderPlan(dueAt:dueAt,repeatMode:repeatMode,alertMinutes:alertMinutes,zoneID:zoneID)}
+    var triggerAt:Date {(nextDueAt ?? dueAt).addingTimeInterval(-Double(alertMinutes)*60)}
+    var hasUnread:Bool {!acknowledged && (status == .delivered || lastDeliveredAt != nil) && status != .canceled}
+    var extended:Bool {plan.extended || lastDeliveredAt != nil || snoozedUntil != nil}
+    var receiptGeneration:UUID {lastDeliveredGeneration ?? generation}
+    enum CodingKeys:String,CodingKey {
+        case id,draftID,noteID,dueAt,status,acknowledged,failure,generation
+        case storedRepeatMode="repeatMode",storedAlertMinutes="alertMinutes",zoneID,nextDueAt,lastDeliveredAt,lastDeliveredGeneration,snoozedUntil,snoozeGeneration,snoozeStatus,confirmedThrough,confirmedOccurrenceCount,nativeRepeating,lastDeliveredTriggerAt
+    }
+    mutating func configure(_ plan:PaperReminderPlan,next:PaperReminderOccurrence){
+        storedRepeatMode=plan.extended ? plan.repeatMode:nil
+        storedAlertMinutes=plan.extended ? plan.alertMinutes:nil
+        zoneID=plan.zoneID;nextDueAt=plan.repeatMode == .once ? nil:next.dueAt
+    }
 }
 struct PaperReminderPromotion:Equatable,Sendable {
     let current:PaperReminder
@@ -65,10 +140,28 @@ struct PaperReminderStore {
         let current=rows.filter{$0.noteID != nil && $0.status != .canceled}
         guard Set(current.compactMap(\.noteID)).count==current.count else{return false}
         return rows.allSatisfy{r in
-            let timestamp=r.dueAt.timeIntervalSince1970
-            guard timestamp.isFinite,timestamp>0 else{return false}
-            if r.status == .staged{return r.draftID != nil && r.noteID == nil && !r.acknowledged && r.failure==nil}
-            guard r.noteID != nil, !r.acknowledged || r.status == .delivered || r.status == .canceled else{return false}
+            guard r.plan.valid else{return false}
+            guard (r.storedRepeatMode==nil)==(r.storedAlertMinutes==nil),
+                  (r.storedRepeatMode != nil)==r.plan.extended,
+                  (r.zoneID != nil)==r.plan.extended else{return false}
+            if r.confirmedThrough != nil || r.confirmedOccurrenceCount != nil || r.nativeRepeating != nil {
+                guard r.repeatMode != .once else{return false}
+                if let count=r.confirmedOccurrenceCount {guard (0...8).contains(count)else{return false}}
+                if r.nativeRepeating==true {guard r.confirmedThrough==nil && r.confirmedOccurrenceCount==nil else{return false}}
+                else {guard let count=r.confirmedOccurrenceCount,(count==0)==(r.confirmedThrough==nil)else{return false}}
+            }
+            if let trigger=r.lastDeliveredTriggerAt{guard trigger.timeIntervalSince1970.isFinite,r.lastDeliveredAt != nil else{return false}}
+            if let next=r.nextDueAt{
+                guard r.repeatMode != .once,next.timeIntervalSince1970.isFinite,next>=r.dueAt else{return false}
+            }
+            guard (r.lastDeliveredAt==nil)==(r.lastDeliveredGeneration==nil),
+                  (r.snoozedUntil==nil)==(r.snoozeGeneration==nil),
+                  (r.snoozedUntil==nil)==(r.snoozeStatus==nil) else{return false}
+            if let delivered=r.lastDeliveredAt {guard delivered.timeIntervalSince1970.isFinite,delivered.timeIntervalSince1970>0 else{return false}}
+            if let snoozed=r.snoozedUntil {guard snoozed.timeIntervalSince1970.isFinite,snoozed.timeIntervalSince1970>0,
+                r.snoozeStatus.map({[PaperReminderStatus.pending,.scheduled,.failed].contains($0)})==true else{return false}}
+            if r.status == .staged{return r.draftID != nil && r.noteID == nil && !r.acknowledged && r.failure==nil && r.lastDeliveredAt==nil && r.snoozeGeneration==nil}
+            guard r.noteID != nil, !r.acknowledged || r.lastDeliveredAt != nil || r.status == .delivered || r.status == .canceled else{return false}
             if r.status == .failed || r.status == .expired {return r.failure.map{!$0.isEmpty && $0.utf16.count<=200} ?? false}
             return r.failure==nil
         }
@@ -87,14 +180,15 @@ struct PaperReminderStore {
         }catch{throw PaperReminderError.unreadable}
         do{
             let value=try JSONDecoder().decode(Document.self,from:data)
-            guard value.version==1,valid(value.reminders) else{throw PaperReminderError.unreadable}
+            guard [1,2].contains(value.version),valid(value.reminders),
+                  value.version==2 || !value.reminders.contains(where:{$0.extended}) else{throw PaperReminderError.unreadable}
             return value.reminders
         }catch{throw PaperReminderError.unreadable}
     }
     private func writeLocked(_ rows:[PaperReminder])throws{
         guard rows.count<=Self.maxRows else{throw PaperReminderError.limit}
         guard valid(rows) else{throw PaperReminderError.invalidTransition}
-        let data=try JSONEncoder().encode(Document(version:1,reminders:rows))
+        let data=try JSONEncoder().encode(Document(version:rows.contains(where:{$0.extended}) ? 2:1,reminders:rows))
         guard data.count<=Self.maxBytes else{throw PaperReminderError.limit}
         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
         #if os(iOS)
@@ -115,28 +209,37 @@ struct PaperReminderStore {
         try locked{try readLocked().sorted{a,b in a.dueAt==b.dueAt ? a.id.uuidString<b.id.uuidString:a.dueAt<b.dueAt}}
     }
     func staged(draftID:UUID)throws->PaperReminder?{try list().first{$0.status == .staged && $0.draftID==draftID}}
-    func stage(draftID:UUID,dueAt:Date,expected:PaperReminder?=nil,checkExpected:Bool=false)throws->PaperReminder{
+    func stage(draftID:UUID,dueAt:Date,expected:PaperReminder?=nil,checkExpected:Bool=false,
+               repeatMode:PaperReminderRepeat = .once,alertMinutes:Int=0,zoneID:String=TimeZone.current.identifier)throws->PaperReminder{
         try mutate{rows in
-            guard dueAt.timeIntervalSince1970.isFinite,dueAt>now() else{throw PaperReminderError.invalidTime}
+            let plan=PaperReminderPlan(dueAt:dueAt,repeatMode:repeatMode,alertMinutes:alertMinutes,zoneID:zoneID)
+            guard plan.valid else{throw PaperReminderError.invalidTime}
             let current=rows.first{$0.status == .staged && $0.draftID==draftID}
             if checkExpected && current != expected{throw PaperReminderError.stale}
-            if let current,current.dueAt==dueAt{return (rows,current)}
-            let row=PaperReminder(id:newID(),draftID:draftID,noteID:nil,dueAt:dueAt,status:.staged,generation:newID())
+            if let current,current.plan==plan{return (rows,current)}
+            guard dueAt>now(),let next=plan.next(after:now()),next.dueAt==dueAt else{throw PaperReminderError.invalidTime}
+            var row=PaperReminder(id:newID(),draftID:draftID,noteID:nil,dueAt:dueAt,status:.staged,generation:newID())
+            row.configure(plan,next:next)
             return (rows.filter{!($0.status == .staged && $0.draftID==draftID)}+[row],row)
         }
     }
-    func cancelDraft(draftID:UUID)throws{
-        try mutate{rows in (rows.filter{!($0.status == .staged && $0.draftID==draftID)},())}
+    func cancelDraft(draftID:UUID,expected:PaperReminder?=nil,checkExpected:Bool=false)throws{
+        try mutate{rows in
+            let current=rows.first{$0.status == .staged && $0.draftID==draftID}
+            if checkExpected && current != expected{throw PaperReminderError.stale}
+            return (rows.filter{!($0.status == .staged && $0.draftID==draftID)},())
+        }
     }
     private func canceled(_ r:PaperReminder)->PaperReminder{
         var next=r;next.status = .canceled;next.acknowledged=true;next.failure=nil
+        next.confirmedThrough=nil;next.confirmedOccurrenceCount=nil;next.nativeRepeating=nil
         // Retain the exact request generation for cancel/restart cleanup;
         // status alone invalidates its stale OS callbacks.
         return next
     }
     private func pending(_ r:PaperReminder,noteID:UUID)->PaperReminder{
         var next=r;next.noteID=noteID;next.acknowledged=false;next.generation=newID()
-        if r.dueAt>now(){next.status = .pending;next.failure=nil}
+        if let occurrence=r.plan.next(after:now()){next.status = .pending;next.failure=nil;next.configure(r.plan,next:occurrence)}
         else{next.status = .expired;next.failure="The chosen time passed before scheduling"}
         return next
     }
@@ -153,21 +256,27 @@ struct PaperReminderStore {
             return (updated,PaperReminderPromotion(current:current,replaced:replaced))
         }
     }
-    func createSaved(noteID:UUID,dueAt:Date,expected:PaperReminder?=nil,checkExpected:Bool=false)throws->PaperReminderPromotion{
+    func createSaved(noteID:UUID,dueAt:Date,expected:PaperReminder?=nil,checkExpected:Bool=false,
+                     repeatMode:PaperReminderRepeat = .once,alertMinutes:Int=0,zoneID:String=TimeZone.current.identifier)throws->PaperReminderPromotion{
         try mutate{rows in
-            guard dueAt.timeIntervalSince1970.isFinite,dueAt>now() else{throw PaperReminderError.invalidTime}
+            let plan=PaperReminderPlan(dueAt:dueAt,repeatMode:repeatMode,alertMinutes:alertMinutes,zoneID:zoneID)
+            guard plan.valid else{throw PaperReminderError.invalidTime}
             let replaced=rows.filter{$0.noteID==noteID && $0.status != .canceled}
             let current=replaced.first
             if checkExpected && current != expected{throw PaperReminderError.stale}
-            if let current,current.dueAt==dueAt{return (rows,PaperReminderPromotion(current:current,replaced:[]))}
+            if let current,current.plan==plan{return (rows,PaperReminderPromotion(current:current,replaced:[]))}
+            guard dueAt>now(),let next=plan.next(after:now()),next.dueAt==dueAt else{throw PaperReminderError.invalidTime}
             let ids=Set(replaced.map(\.id))
-            let r=PaperReminder(id:newID(),draftID:nil,noteID:noteID,dueAt:dueAt,status:.pending,generation:newID())
+            var r=PaperReminder(id:newID(),draftID:nil,noteID:noteID,dueAt:dueAt,status:.pending,generation:newID())
+            r.configure(plan,next:next)
             return (rows.map{ids.contains($0.id) ? canceled($0):$0}+[r],PaperReminderPromotion(current:r,replaced:replaced))
         }
     }
-    func cancel(id:UUID)throws->PaperReminder?{
+    func cancel(id:UUID,expected:PaperReminder?=nil,checkExpected:Bool=false)throws->PaperReminder?{
         try mutate{rows in
-            guard let row=rows.first(where:{$0.id==id && $0.status != .canceled}) else{return (rows,nil)}
+            let current=rows.first{$0.id==id && $0.status != .canceled}
+            if checkExpected && current != expected{throw PaperReminderError.stale}
+            guard let row=current else{return (rows,nil)}
             if row.status == .staged{return (rows.filter{$0.id != id},row)}
             return (rows.map{$0.id==id ? canceled($0):$0},row)
         }
@@ -181,8 +290,9 @@ struct PaperReminderStore {
     func retry(id:UUID,expectedGeneration:UUID?=nil)throws->PaperReminder{
         try mutate{rows in
             guard var row=rows.first(where:{$0.id==id && $0.status == .failed && (expectedGeneration==nil || $0.generation==expectedGeneration)}) else{throw PaperReminderError.stale}
-            guard row.dueAt>now() else{throw PaperReminderError.invalidTime}
-            row.status = .pending;row.acknowledged=false;row.failure=nil;row.generation=newID()
+            guard let occurrence=row.plan.next(after:now()) else{throw PaperReminderError.invalidTime}
+            row.status = .pending;row.failure=nil;row.generation=newID();row.configure(row.plan,next:occurrence)
+            row.confirmedThrough=nil;row.confirmedOccurrenceCount=nil;row.nativeRepeating=nil
             return (rows.map{$0.id==id ? row:$0},row)
         }
     }
@@ -201,14 +311,91 @@ struct PaperReminderStore {
             if to == .failed || to == .expired{
                 guard let failure,!failure.isEmpty,failure.utf16.count<=200 else{throw PaperReminderError.invalidTransition}
                 row.failure=failure
+                row.confirmedThrough=nil;row.confirmedOccurrenceCount=nil;row.nativeRepeating=nil
             }else{guard failure==nil else{throw PaperReminderError.invalidTransition};row.failure=nil}
-            row.status=to;row.acknowledged=false
+            row.status=to;if row.lastDeliveredAt==nil{row.acknowledged=false}
             return (rows.map{$0.id==id ? row:$0},row)
         }
     }
-    func acknowledge(id:UUID)throws->Bool{
+    func advance(id:UUID,generation:UUID,after:Date,keepGeneration:Bool=false)throws->PaperReminder?{
         try mutate{rows in
-            guard var row=rows.first(where:{$0.id==id && $0.status == .delivered})else{return (rows,false)}
+            guard var r=rows.first(where:{$0.id==id && $0.generation==generation && $0.repeatMode != .once && [.pending,.scheduled].contains($0.status)}),
+                  let next=r.plan.next(after:after) else{return (rows,nil)}
+            if next.dueAt==(r.nextDueAt ?? r.dueAt){return (rows,r)}
+            r.nextDueAt=next.dueAt;if !keepGeneration{r.status = .pending}
+            if !keepGeneration{r.generation=newID()}
+            return (rows.map{$0.id==id ? r:$0},r)
+        }
+    }
+    /// Actual OS request/date evidence, never the mere elapsed due time.
+    func delivered(id:UUID,generation:UUID,observedAt:Date,keepGeneration:Bool=false,occurrenceTrigger:Date?=nil)throws->PaperReminder?{
+        try mutate{rows in
+            guard var r=rows.first(where:{$0.id==id && $0.status != .canceled && $0.status != .staged})else{return (rows,nil)}
+            let snoozed=r.snoozeGeneration==generation && r.snoozeStatus == .scheduled
+            let regular=r.generation==generation && [.pending,.scheduled].contains(r.status)
+            guard snoozed || regular,observedAt.timeIntervalSince1970.isFinite,observedAt.timeIntervalSince1970>0 else{return (rows,nil)}
+            if let date=r.lastDeliveredAt,date>=observedAt{return (rows,r)}
+            if snoozed {guard let time=r.snoozedUntil,observedAt>=time else{return (rows,nil)}}
+            else if let occurrenceTrigger,r.repeatMode != .once{
+                // Absolute queued occurrence ID proves its intended event
+                // independently of a newer pending recurrence.
+                guard let occurrence=r.plan.next(after:occurrenceTrigger.addingTimeInterval(-0.001)),
+                      abs(occurrence.triggerAt.timeIntervalSince(occurrenceTrigger))<=0.001,
+                      observedAt>=occurrenceTrigger else{return (rows,nil)}
+            }else if observedAt<r.triggerAt{return (rows,nil)}
+            r.acknowledged=false
+            if snoozed{
+                r.lastDeliveredAt=observedAt;r.lastDeliveredGeneration=generation;r.lastDeliveredTriggerAt=nil
+                r.snoozedUntil=nil;r.snoozeGeneration=nil;r.snoozeStatus=nil
+            }else if r.repeatMode == .once{
+                if r.extended{r.lastDeliveredAt=observedAt;r.lastDeliveredGeneration=generation}
+                r.status = .delivered
+            }else{
+                guard let next=r.plan.next(after:max(observedAt,now()))else{return (rows,nil)}
+                r.lastDeliveredAt=observedAt;r.lastDeliveredGeneration=generation;r.lastDeliveredTriggerAt=occurrenceTrigger;r.nextDueAt=next.dueAt
+                r.status=keepGeneration ? .scheduled:.pending;r.failure=nil
+                if !keepGeneration{r.generation=newID()}
+            }
+            return (rows.map{$0.id==id ? r:$0},r)
+        }
+    }
+    func snooze(id:UUID,expectedGeneration:UUID,until:Date,expected:PaperReminder?=nil,checkExpected:Bool=false)throws->PaperReminder{
+        try mutate{rows in
+            guard var r=rows.first(where:{$0.id==id && $0.status != .canceled &&
+                ($0.generation==expectedGeneration || $0.lastDeliveredGeneration==expectedGeneration) &&
+                ($0.status == .delivered || $0.lastDeliveredAt != nil)})else{throw PaperReminderError.stale}
+            if checkExpected && r != expected{throw PaperReminderError.stale}
+            guard until.timeIntervalSince1970.isFinite,until>now()else{throw PaperReminderError.invalidTime}
+            r.snoozedUntil=until;r.snoozeGeneration=newID();r.snoozeStatus = .pending
+            return (rows.map{$0.id==id ? r:$0},r)
+        }
+    }
+    func settleSnooze(id:UUID,generation:UUID,accepted:Bool)throws->PaperReminder?{
+        try mutate{rows in
+            guard var r=rows.first(where:{$0.id==id && $0.snoozeGeneration==generation && $0.status != .canceled &&
+                ($0.snoozeStatus == .pending || $0.snoozeStatus == .scheduled)})else{return (rows,nil)}
+            r.snoozeStatus=accepted ? .scheduled:.failed
+            return (rows.map{$0.id==id ? r:$0},r)
+        }
+    }
+    /// Only after actual native pending request enumeration. A finite queue
+    /// receipt never means that the entire recurrence is scheduled someday.
+    func confirmRecurrence(id:UUID,generation:UUID,count:Int,through:Date?,repeating:Bool=false)throws->PaperReminder?{
+        try mutate{rows in
+            guard var r=rows.first(where:{$0.id==id && $0.generation==generation && $0.repeatMode != .once && [.pending,.scheduled].contains($0.status)})else{return (rows,nil)}
+            guard (0...8).contains(count),repeating ? (count==1 && through==nil):((count==0)==(through==nil)) else{throw PaperReminderError.invalidTransition}
+            r.nativeRepeating=repeating ? true:nil
+            r.confirmedThrough=through;r.confirmedOccurrenceCount=repeating ? nil:count
+            if count>0{r.status = .scheduled;r.failure=nil}
+            return (rows.map{$0.id==id ? r:$0},r)
+        }
+    }
+    func acknowledge(id:UUID,expectedGeneration:UUID?=nil,expectedDeliveredAt:Date?=nil)throws->Bool{
+        try mutate{rows in
+            guard var row=rows.first(where:{$0.id==id && $0.status != .canceled &&
+                ($0.status == .delivered || $0.lastDeliveredAt != nil) &&
+                (expectedGeneration==nil || $0.receiptGeneration==expectedGeneration) &&
+                (expectedDeliveredAt==nil || $0.lastDeliveredAt==expectedDeliveredAt)})else{return (rows,false)}
             row.acknowledged=true
             return (rows.map{$0.id==id ? row:$0},true)
         }

@@ -164,7 +164,8 @@ final class PaperFolderCoverPersistenceTests:XCTestCase {
         try raw.write(to:drafts.url,options:.atomic)
         let reset=try book.saveEditorDraft(edit)
         XCTAssertNil(reset.paperCoverIndex);XCTAssertEqual(reset.customCover,photo)
-        XCTAssertEqual(try version(store.url),6);XCTAssertEqual(reset.body,note.body)
+        XCTAssertEqual(try version(store.url),10);XCTAssertEqual(reset.body,note.body)
+        XCTAssertEqual(book.revisions.first?.note,note)
         XCTAssertEqual(reset.id,note.id)
     }
 }

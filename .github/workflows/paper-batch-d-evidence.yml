@@ -1,0 +1,400 @@
+# Scope D native evidence only; existing Phase 1 and local reminder checks independent.
+name: Grapsee Paper Batch D native evidence
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      save_native_builds:
+        description: "Retain exact Android debug APK and unsigned iPhone Simulator app separately from native evidence."
+        required: false
+        default: false
+        type: boolean
+permissions:
+  contents: read
+concurrency:
+  group: paper-batch-d-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  android:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-d-native]') && !contains(github.event.head_commit.message, '[paper-batch-d-iphone-only]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 155
+    env:
+      ANDROID_SERIAL: emulator-5556
+    steps:
+      - name: Initialize Android runner-local evidence paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'EVIDENCE=%s\nANDROID_AVD_HOME=%s\n' "$RUNNER_TEMP/paper-batch-d-android" "$RUNNER_TEMP/paper-batch-d-avd" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/paper-batch-d-android" "$RUNNER_TEMP/paper-batch-d-avd"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record exact revision and build native Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -x "$JAVA_HOME_17_X64/bin/java"
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          python3 tools/check-writing-command-parity.py --self-test --require-callout --require-opening-lead
+          python3 tools/check-note-personalization.py --self-test
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          (
+            cd android
+            bash gradlew --no-daemon -Pandroid.builder.sdkDownload=false :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+          ) 2>&1 | tee "$EVIDENCE/build.log"
+          sha256sum android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk > "$EVIDENCE/build-proof.txt"
+          printf 'sha=%s\n' "$GITHUB_SHA" >> "$EVIDENCE/build-proof.txt"
+      - name: Retain exact Android debug app only when requested
+        if: (github.event_name == 'workflow_dispatch' && inputs.save_native_builds) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-d-builds]'))
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/paper-batch-d-android-build"
+          mkdir -p "$OUT"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$OUT/Grapsee-Notes-$GITHUB_SHA-debug.apk"
+          ( cd "$OUT"; sha256sum ./*.apk > SHA256SUMS.txt )
+          printf 'source_sha=%s\nvariant=debug\nreview only; no release signing or Play Store claim\n' "$GITHUB_SHA" > "$OUT/build-receipt.txt"
+      - name: Upload requested Android build artifact
+        if: (github.event_name == 'workflow_dispatch' && inputs.save_native_builds) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-d-builds]'))
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-paper-batch-d-android-debug-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paper-batch-d-android-build/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Capture actual Batch D native Android journeys
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          test -c /dev/kvm
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then sudo -n chmod a+rw /dev/kvm; fi
+          test -r /dev/kvm && test -w /dev/kvm
+          IMAGE="system-images;android-35;google_apis;x86_64"
+          IMAGE_DIR="$ANDROID_HOME/system-images/android-35/google_apis/x86_64"
+          # Official API35 image and emulator only, using runner-approved licenses.
+          if ! command -v emulator >/dev/null; then timeout 300 sdkmanager --install emulator </dev/null; fi
+          if [ ! -s "$IMAGE_DIR/source.properties" ]; then timeout 600 sdkmanager --install "$IMAGE" </dev/null; fi
+          test -s "$IMAGE_DIR/source.properties"
+          cp "$IMAGE_DIR/source.properties" "$EVIDENCE/image-source.properties"
+          # Confirmed in hosted runs 52457492430 and 52457228693: the official
+          # emulator QEMU needs Ubuntu libpulse.so.0 even with -no-audio.
+          # As in native.yml, repair exactly this dependency once on the
+          # disposable runner; never skip or substitute native capture.
+          if ! timeout 20 emulator -version >"$EVIDENCE/emulator-version-before.txt" 2>&1; then
+            cat "$EVIDENCE/emulator-version-before.txt" >&2
+            grep -F 'libpulse.so.0: cannot open shared object file' "$EVIDENCE/emulator-version-before.txt" >/dev/null
+            QEMU="$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+            test -x "$QEMU"
+            command -v ldd >/dev/null
+            ldd "$QEMU" >"$EVIDENCE/qemu-libraries-before.txt" 2>&1 || true
+            grep -E 'libpulse[.]so[.]0[[:space:]]+=>[[:space:]]+not found' "$EVIDENCE/qemu-libraries-before.txt" >/dev/null
+            command -v apt-get >/dev/null
+            timeout 75 sudo -n apt-get update >"$EVIDENCE/libpulse-package-index.txt" 2>&1
+            timeout 90 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libpulse0 >"$EVIDENCE/libpulse-install.txt" 2>&1
+            ldd "$QEMU" >"$EVIDENCE/qemu-libraries-after.txt" 2>&1
+            if grep -E 'libpulse[.]so[.]0[[:space:]]+=>[[:space:]]+not found' "$EVIDENCE/qemu-libraries-after.txt" >/dev/null; then
+              echo 'Official libpulse0 dependency remains unresolved' >&2; exit 1
+            fi
+            grep -E 'libpulse[.]so[.]0[[:space:]]+=>[[:space:]]+/' "$EVIDENCE/qemu-libraries-after.txt" >/dev/null
+            dpkg-query -W -f='libpulse0=${Version}\n' libpulse0 >"$EVIDENCE/libpulse-version.txt"
+            timeout 20 emulator -version >"$EVIDENCE/emulator-version.txt" 2>&1
+          else
+            cp "$EVIDENCE/emulator-version-before.txt" "$EVIDENCE/emulator-version.txt"
+          fi
+          cat "$EVIDENCE/emulator-version.txt"
+          timeout 20 emulator -accel-check | tee "$EVIDENCE/emulator-acceleration.txt"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd --name paper-batch-d --package "$IMAGE" --device pixel_7
+          emulator -avd paper-batch-d -port 5556 -wipe-data -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on > "$EVIDENCE/emulator.log" 2>&1 &
+          trap 'timeout 20 adb emu kill || true' EXIT
+          timeout 90 adb wait-for-device
+          for _ in $(seq 1 100); do
+            [ "$(timeout 8 adb shell getprop sys.boot_completed | tr -d "\r" || true)" = "1" ] && break
+            sleep 1
+          done
+          test "$(timeout 8 adb shell getprop sys.boot_completed | tr -d "\r")" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d "\r")" = 35
+          adb shell input keyevent 82
+          adb shell wm size 891x1980
+          adb shell wm density 360
+          adb shell settings put system font_scale 1.0
+          adb shell settings put system accelerometer_rotation 0
+          adb shell settings put system user_rotation 0
+          adb shell wm size | tee "$EVIDENCE/wm-size.txt"
+          adb shell wm density | tee "$EVIDENCE/wm-density.txt"
+          adb shell getprop ro.build.fingerprint >"$EVIDENCE/device-os.txt"
+          adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+          adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          run_native(){
+            local label="$1" theme="$2" method="$3"
+            local dir="$EVIDENCE/raw/$label" status=0
+            mkdir -p "$dir"
+            adb shell pm clear com.grapsee.notes
+            adb shell settings put system user_rotation 0
+            if [ "$theme" = Dark ]; then adb shell cmd uimode night yes; else adb shell cmd uimode night no; fi
+            adb shell cmd uimode night > "$dir/night.txt"
+            timeout 540 adb shell am instrument -w -e class "com.grapsee.notes.PaperBatchDJourneyTest#$method" -e paperTheme "$theme" -e paperDisposableAvd true com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$dir/test.log" || status=$?
+            grep -q '^OK (1 test)' "$dir/test.log" || status=1
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Tests run:.*Failures: [1-9]' "$dir/test.log"; then status=1; fi
+            printf '%s\n' "$status" > "$dir/status.txt"
+            timeout 20 adb shell dumpsys activity lastanr > "$dir/diagnostic-last-anr.txt" 2>&1 || true
+            adb pull /sdcard/Android/data/com.grapsee.notes/files/paper-batch-d/. "$dir/" || true
+          }
+          for theme in Light Dark; do
+            run_native "$theme-management" "$theme" testNativePaperArchiveBinJourney
+            run_native "$theme-history" "$theme" testNativePaperHistoryJourney
+            run_native "$theme-settings" "$theme" testNativePaperSettingsJourney
+            run_native "$theme-create" "$theme" testNativePaperAllCreateJourney
+            run_native "$theme-reminder" "$theme" testNativePaperReminderCalendarJourney
+          done
+          adb shell wm size 720x1280
+          adb shell wm density 360
+          adb shell settings put system font_scale 1.5
+          run_native compact Light testNativePaperCompactAccessibility
+      - name: Seal exact Batch D Android evidence independently
+        if: always()
+        shell: bash
+        run: |
+          python3 tools/paper-native-scope-receipt.py "$EVIDENCE" --registry tools/paper-native-scope.json --scope D --platform android --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" --device "Pixel 7 API35 official AVD" --os "$(cat "$EVIDENCE/device-os.txt" 2>/dev/null || echo unavailable)" --viewport "891x1980 density360; actual native dimensions" --build-proof "$EVIDENCE/build-proof.txt"
+      - name: Retain actual Batch D Android evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-paper-batch-d-android-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/paper-batch-d-android/captures/
+            ${{ runner.temp }}/paper-batch-d-android/receipt.json
+            ${{ runner.temp }}/paper-batch-d-android/*.txt
+            ${{ runner.temp }}/paper-batch-d-android/*.log
+            ${{ runner.temp }}/paper-batch-d-android/*.properties
+            ${{ runner.temp }}/paper-batch-d-android/raw/*/test.log
+            ${{ runner.temp }}/paper-batch-d-android/raw/*/status.txt
+            ${{ runner.temp }}/paper-batch-d-android/raw/*/night.txt
+            ${{ runner.temp }}/paper-batch-d-android/raw/*/diagnostic-*.txt
+            ${{ runner.temp }}/paper-batch-d-android/raw/*/diagnostic-*.png
+            ${{ runner.temp }}/paper-batch-d-android/raw/*/diagnostic-*.json
+            ${{ runner.temp }}/paper-batch-d-android/raw/*/diagnostic-*.pdf
+            ${{ runner.temp }}/paper-batch-d-android/raw/*/diagnostic-*.md
+          if-no-files-found: error
+          retention-days: 1
+  iphone:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-d-native]') && !contains(github.event.head_commit.message, '[paper-batch-d-android-only]'))
+    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [management, settings, reminder]
+    # Each group builds exact source and runs only its named, independently
+    # bounded native journeys. A group success is never scope completion.
+    timeout-minutes: 285
+    env:
+      PAPER_GROUP: ${{ matrix.group }}
+    steps:
+      - name: Initialize iPhone runner-local evidence paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'EVIDENCE=%s\nDERIVED=%s\n' "$RUNNER_TEMP/paper-batch-d-iphone" "$RUNNER_TEMP/paper-batch-d-iphone-derived" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/paper-batch-d-iphone" "$RUNNER_TEMP/paper-batch-d-iphone-derived"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test exact iPhone source
+        id: paper_iphone_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          xcodebuild -version | tee "$EVIDENCE/xcode-version.txt"
+          ( cd ios; swift test ) 2>&1 | tee "$EVIDENCE/core-tests.log"
+          DEVICE="$(xcrun simctl list devicetypes --json | python3 -c 'import sys,json; d=json.load(sys.stdin)["devicetypes"]; print(next(x["identifier"] for x in d if x["name"] == "iPhone 16"))')"
+          RUNTIME="$(xcrun simctl list runtimes --json | python3 -c 'import sys,json; d=json.load(sys.stdin)["runtimes"]; print(next(x["identifier"] for x in reversed(d) if x["isAvailable"] and x["name"].startswith("iOS")))')"
+          UDID="$(xcrun simctl create "Paper Batch D build" "$DEVICE" "$RUNTIME")"
+          trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+          # Validate native simulator CLI on this disposable build device
+          # before the expensive app compile. Only help output is optional;
+          # every actual setting command must succeed. This device is deleted
+          # after building; the reference/compact devices are still separate.
+          ( xcrun simctl help status_bar || true; xcrun simctl help ui || true ) > "$EVIDENCE/simctl-help.txt" 2>&1
+          (
+            xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+            xcrun simctl status_bar "$UDID" clear
+            xcrun simctl ui "$UDID" appearance light
+            xcrun simctl ui "$UDID" appearance dark
+            xcrun simctl ui "$UDID" content_size accessibility-medium
+            xcrun simctl ui "$UDID" content_size
+          ) 2>&1 | tee "$EVIDENCE/simctl-preflight.log"
+          (
+            cd ios
+            xcodebuild build-for-testing -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
+          ) 2>&1 | tee "$EVIDENCE/build.log"
+          xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID"
+          trap - EXIT
+          APP="$DERIVED/Build/Products/Debug-iphonesimulator/GrapseeNotes.app"
+          test -f "$APP/GrapseeNotes"
+          shasum -a 256 "$APP/GrapseeNotes" > "$EVIDENCE/build-proof.txt"
+          printf 'sha=%s\nsimulator_architectures=%s\n' "$GITHUB_SHA" "$(xcrun lipo -archs "$APP/GrapseeNotes")" >> "$EVIDENCE/build-proof.txt"
+      - name: Retain exact unsigned iPhone Simulator app only when requested
+        if: (github.event_name == 'workflow_dispatch' && inputs.save_native_builds) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-d-builds]'))
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$DERIVED/Build/Products/Debug-iphonesimulator/GrapseeNotes.app"
+          OUT="$RUNNER_TEMP/paper-batch-d-iphone-build"
+          mkdir -p "$OUT"
+          # Normal built app, before installing any test-only artwork. No
+          # XCTest runner, DerivedData, saved data, or test recordings.
+          test ! -e "$APP/paper-phase1-scene.jpg"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/Grapsee-Notes-$GITHUB_SHA-iPhone-Simulator.app.zip"
+          ( cd "$OUT"; shasum -a 256 ./*.zip > SHA256SUMS.txt )
+          shasum -a 256 "$APP/GrapseeNotes" > "$OUT/executable-sha256.txt"
+          printf 'source_sha=%s\nvariant=Debug-iphonesimulator\narchitecture_policy=ONLY_ACTIVE_ARCH=YES\nsimulator_architectures=%s\nunsigned simulator app; NOT a device-signed IPA\n' "$GITHUB_SHA" "$(xcrun lipo -archs "$APP/GrapseeNotes")" > "$OUT/build-receipt.txt"
+      - name: Upload requested iPhone Simulator build artifact
+        if: (github.event_name == 'workflow_dispatch' && inputs.save_native_builds) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-d-builds]'))
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-paper-batch-d-iphone-simulator-${{ matrix.group }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paper-batch-d-iphone-build/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Capture actual Batch D Light-management iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && matrix.group == 'management' }}
+        timeout-minutes: 45
+        shell: bash
+        run: bash tools/paper-batch-d-iphone-case.sh Light-management testNativePaperArchiveBinJourney light
+      - name: Capture actual Batch D Light-history iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && matrix.group == 'management' }}
+        timeout-minutes: 45
+        shell: bash
+        run: bash tools/paper-batch-d-iphone-case.sh Light-history testNativePaperHistoryJourney light
+      - name: Capture actual Batch D Light-settings iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && matrix.group == 'settings' }}
+        timeout-minutes: 45
+        shell: bash
+        run: bash tools/paper-batch-d-iphone-case.sh Light-settings testNativePaperSettingsJourney light
+      - name: Capture actual Batch D Light-create iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && matrix.group == 'settings' }}
+        timeout-minutes: 45
+        shell: bash
+        run: bash tools/paper-batch-d-iphone-case.sh Light-create testNativePaperAllCreateJourney light
+      - name: Capture actual Batch D Light-reminder iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && matrix.group == 'reminder' }}
+        timeout-minutes: 45
+        shell: bash
+        run: bash tools/paper-batch-d-iphone-case.sh Light-reminder testNativePaperReminderCalendarJourney light
+      - name: Capture actual Batch D Dark-management iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && matrix.group == 'management' }}
+        timeout-minutes: 45
+        shell: bash
+        run: bash tools/paper-batch-d-iphone-case.sh Dark-management testNativePaperArchiveBinJourney dark
+      - name: Capture actual Batch D Dark-history iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && matrix.group == 'management' }}
+        timeout-minutes: 45
+        shell: bash
+        run: bash tools/paper-batch-d-iphone-case.sh Dark-history testNativePaperHistoryJourney dark
+      - name: Capture actual Batch D Dark-settings iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && matrix.group == 'settings' }}
+        timeout-minutes: 45
+        shell: bash
+        run: bash tools/paper-batch-d-iphone-case.sh Dark-settings testNativePaperSettingsJourney dark
+      - name: Capture actual Batch D Dark-create iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && matrix.group == 'settings' }}
+        timeout-minutes: 45
+        shell: bash
+        run: bash tools/paper-batch-d-iphone-case.sh Dark-create testNativePaperAllCreateJourney dark
+      - name: Capture actual Batch D Dark-reminder iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && matrix.group == 'reminder' }}
+        timeout-minutes: 45
+        shell: bash
+        run: bash tools/paper-batch-d-iphone-case.sh Dark-reminder testNativePaperReminderCalendarJourney dark
+      - name: Capture actual Batch D compact iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && matrix.group == 'reminder' }}
+        timeout-minutes: 40
+        shell: bash
+        run: bash tools/paper-batch-d-iphone-case.sh compact testNativePaperCompactAccessibility dark
+      - name: Recover actual partial Batch D XCTest attachments
+        if: always()
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          for label in Light-management Dark-management Light-history Dark-history Light-settings Dark-settings Light-create Dark-create Light-reminder Dark-reminder compact; do
+            DIR="$EVIDENCE/raw/$label"
+            RESULT="$RUNNER_TEMP/paper-d-$label.xcresult"
+            if [ -d "$RESULT" ] && [ ! -f "$DIR/manifest.json" ]; then
+              mkdir -p "$DIR"
+              xcrun xcresulttool export attachments --path "$RESULT" --output-path "$DIR" || true
+            fi
+          done
+      - name: Seal exact independent Batch D iPhone partition
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$PAPER_GROUP" in
+            management) cases="management,history"; compact=(--no-compact);;
+            settings) cases="settings,create"; compact=(--no-compact);;
+            reminder) cases="reminder"; compact=();;
+            *) exit 2;;
+          esac
+          python3 tools/paper-native-scope-receipt.py "$EVIDENCE" --registry tools/paper-native-scope.json --scope D --platform iphone --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" --device "$(cat "$EVIDENCE/device.txt" 2>/dev/null || echo unavailable)" --os "$(cat "$EVIDENCE/runtime.txt" 2>/dev/null || echo unavailable)" --viewport "Actual native iPhone display; no forced density or resizing" --build-proof "$EVIDENCE/build-proof.txt" --cases "$cases" --group "$PAPER_GROUP" "${compact[@]}"
+      - name: Retain real Batch D iPhone partition evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-paper-batch-d-iphone-partition-${{ matrix.group }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/paper-batch-d-iphone/captures/
+            ${{ runner.temp }}/paper-batch-d-iphone/receipt.json
+            ${{ runner.temp }}/paper-batch-d-iphone/*.txt
+            ${{ runner.temp }}/paper-batch-d-iphone/*.log
+            ${{ runner.temp }}/paper-batch-d-iphone/raw/*/test.log
+            ${{ runner.temp }}/paper-batch-d-iphone/raw/*/status.txt
+            ${{ runner.temp }}/paper-batch-d-iphone/raw/*/manifest.json
+            ${{ runner.temp }}/paper-batch-d-iphone/raw/*/diagnostic-*.png
+            ${{ runner.temp }}/paper-batch-d-iphone/raw/*/diagnostic-*.txt
+            ${{ runner.temp }}/paper-batch-d-iphone/raw/*/diagnostic-*.pdf
+            ${{ runner.temp }}/paper-batch-d-iphone/raw/*/diagnostic-*.md
+            ${{ runner.temp }}/paper-batch-d-iphone/raw/*/diagnostic-*.json
+            ${{ runner.temp }}/paper-batch-d-iphone/raw/*/diagnostic-*.log
+            ${{ runner.temp }}/paper-batch-d-iphone/raw/compact/content-size.txt
+          if-no-files-found: error
+          retention-days: 1
+  iphone-aggregate:
+    needs: [iphone]
+    if: always() && !cancelled() && needs.iphone.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download exact three independent iPhone receipts and raw frames
+        uses: actions/download-artifact@v4
+        with:
+          pattern: grapsee-paper-batch-d-iphone-partition-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paper-d-iphone-partitions
+          merge-multiple: false
+      - name: Independently seal all genuine iPhone partitions
+        if: always()
+        shell: bash
+        run: |
+          python3 tools/paper-batch-d-aggregate.py "$RUNNER_TEMP/paper-d-iphone-partitions" "$RUNNER_TEMP/paper-d-iphone-aggregate" --registry tools/paper-native-scope.json --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+      - name: Retain actual aggregate receipt and unmodified captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-paper-batch-d-iphone-combined-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paper-d-iphone-aggregate/
+          if-no-files-found: error
+          retention-days: 1

@@ -178,7 +178,7 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun PaperFolderDetail(m:NotesModel,folder:NoteFolder){
     val p=GrapseePaperPalette(notesDarkTheme());val today=LocalDate.now();val regular=folderReferenceOptics()
-    var grid by rememberSaveable(folder.id){mutableStateOf(false)};var alphabetical by rememberSaveable(folder.id){mutableStateOf(false)}
+    var grid by rememberSaveable(folder.id){mutableStateOf(m.paperDefaultGrid)};var alphabetical by rememberSaveable(folder.id){mutableStateOf(false)}
     var searching by rememberSaveable(folder.id){mutableStateOf(false)};var query by rememberSaveable(folder.id){mutableStateOf("")}
     var options by rememberSaveable{mutableStateOf(false)};var sort by rememberSaveable{mutableStateOf(false)};var deleteId by rememberSaveable{mutableStateOf<String?>(null)}
     val focus=LocalFocusManager.current;val keyboard=LocalSoftwareKeyboardController.current
@@ -255,6 +255,6 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
     val note=m.notes.firstOrNull{it.id==id}
     LaunchedEffect(pending,m.busy,note){if(pending&&!m.busy){if(note==null)dismiss();pending=false}}
     if(note==null)return
-    PaperPopupTheme(p){AlertDialog(onDismissRequest={if(!pending)dismiss()},containerColor=p.surface,title={PaperText("Delete this note?",p,20f,true)},text={Column{PaperText("Remove ${note.displayTitle} from your notebook?",p,14f,maxLines=5);m.error?.let{PaperText(it,p,13f,color=p.destructive,maxLines=4)}}},
+    PaperPopupTheme(p){AlertDialog(onDismissRequest={if(!pending)dismiss()},containerColor=p.surface,title={PaperText("Delete this note?",p,20f,true)},text={Column{PaperText("Move ${note.displayTitle} to Recently deleted? You can restore the note and its attachments there.",p,14f,maxLines=5);m.error?.let{PaperText(it,p,13f,color=p.destructive,maxLines=4)}}},
         confirmButton={TextButton(onClick={pending=true;m.removeNote(id)},enabled=m.readable&&!m.busy&&!pending,modifier=Modifier.testTag("confirm-delete-note")){PaperText(if(pending)"Deleting…"else"Delete",p,14f,true,color=p.destructive)}},dismissButton={TextButton(onClick=dismiss,enabled=!pending){Text("Cancel")}})}
 }

@@ -237,7 +237,10 @@ class NotesActivity : ComponentActivity() {
             }
             // Do not key/recreate the route, draft, or drawing session on mode
             // changes. Preserve the legacy colour scheme for the other screens.
+            val physicalDensity=androidx.compose.ui.platform.LocalDensity.current
+            val effectiveDensity=if(paper)androidx.compose.ui.unit.Density(physicalDensity.density,physicalDensity.fontScale*listOf(.9f,1f,1.15f)[model.paperTextSize])else physicalDensity
             CompositionLocalProvider(LocalGrapseePaper provides paper, LocalNotesDark provides dark,
+                androidx.compose.ui.platform.LocalDensity provides effectiveDensity,LocalPaperShowCovers provides (!paper||model.paperShowCovers),LocalPaperIllustrations provides (!paper||model.paperShowIllustrations),
                 LocalPaperReminderPermission provides requestReminderPermission,LocalPaperReminderSettings provides openReminderSettings) {
             MaterialTheme(colorScheme = palette) { NotesScreen(model,drawing=activeDrawing,
                 onPickAttachment=pick@{ id->
@@ -305,7 +308,15 @@ sealed interface ExpandedDestination {
     data class CreateTag(val id:String?=null):ExpandedDestination
     data class CreateCollection(val id:String?=null):ExpandedDestination
     data object CollectionsLibrary:ExpandedDestination
+    data object AllNotes:ExpandedDestination
+    data object Archive:ExpandedDestination
+    data object Bin:ExpandedDestination
+    data class History(val noteId:String):ExpandedDestination
     data object Notifications:ExpandedDestination
+    data object Settings:ExpandedDestination
+    data object Appearance:ExpandedDestination
+    data class Reminder(val noteId:String):ExpandedDestination
+    data object Create:ExpandedDestination
     data object Attachments:ExpandedDestination
     data class AttachmentPreview(val noteId:String,val attachmentId:String,val sort:Int=0):ExpandedDestination
     data object Templates:ExpandedDestination
@@ -323,7 +334,8 @@ sealed interface ExpandedDestination {
         CreateFolder->"createFolder";Search->"search";Tags->"tags";Favorites->"favorites";More->"more";FolderLibrary->"folderLibrary"
         is CreateTag->if(id==null)"createTag"else"createTag:$id"
         is CreateCollection->if(id==null)"createCollection"else"createCollection:$id"
-        CollectionsLibrary->"collectionsLibrary";Notifications->"notifications"
+        CollectionsLibrary->"collectionsLibrary"
+        AllNotes->"allNotes";Archive->"archive";Bin->"bin";is History->"history:$noteId";Notifications->"notifications";Settings->"settings";Appearance->"appearance";is Reminder->"reminder:$noteId";Create->"createPaper"
         Attachments->"attachments";Templates->"templates";is ShareNote->"shareNote:$id";is AttachmentPreview->"attachmentPreview:$noteId:$attachmentId:$sort"
         is MoveNote->"moveNote:$id"
         is Collection->"collection:"+id
@@ -338,7 +350,15 @@ sealed interface ExpandedDestination {
             value=="createCollection"->CreateCollection()
             value.startsWith("createCollection:")&&value.length>17->CreateCollection(value.substringAfter(':'))
             value=="collectionsLibrary"->CollectionsLibrary
+            value=="allNotes"->AllNotes
+            value=="archive"->Archive
+            value=="bin"->Bin
             value=="notifications"->Notifications
+            value=="settings"->Settings
+            value=="appearance"->Appearance
+            value=="createPaper"->Create
+            value.startsWith("history:")&&value.length>8->History(value.substringAfter(':'))
+            value.startsWith("reminder:")&&value.length>9->Reminder(value.substringAfter(':'))
             value=="attachments"->Attachments
             value=="templates"->Templates
             value.startsWith("shareNote:")&&value.length>10->ShareNote(value.substringAfter(':'))
@@ -388,6 +408,21 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         appearanceMode = mode
         appearancePreferences.edit().putString("mode", mode.storedValue).apply()
     }
+    private val paperProfilePreferences=app.getSharedPreferences("paper-profile",android.content.Context.MODE_PRIVATE)
+    internal var paperDisplayName by mutableStateOf(paperProfilePreferences.getString("display-name","").orEmpty());private set
+    internal var paperTextSize by mutableIntStateOf(appearancePreferences.getInt("paper-text-size",1).coerceIn(0,2));private set
+    internal var paperDefaultGrid by mutableStateOf(appearancePreferences.getBoolean("paper-grid",false));private set
+    internal var paperShowCovers by mutableStateOf(appearancePreferences.getBoolean("paper-covers",true));private set
+    internal var paperShowIllustrations by mutableStateOf(appearancePreferences.getBoolean("paper-illustrations",true));private set
+    internal var paperEditorFormatting by mutableStateOf(appearancePreferences.getBoolean("paper-direct-formatting",true));private set
+    internal var paperOcrLanguage by mutableStateOf(appearancePreferences.getString("paper-ocr-language","eng+ben").takeIf{it in setOf("eng","ben","eng+ben")}?:"eng+ben");private set
+    internal fun setPaperDisplayName(name:String){paperDisplayName=name.trim().take(120);paperProfilePreferences.edit().putString("display-name",paperDisplayName).apply()}
+    internal fun setPaperTextSize(value:Int){paperTextSize=value.coerceIn(0,2);appearancePreferences.edit().putInt("paper-text-size",paperTextSize).apply()}
+    internal fun setPaperGrid(value:Boolean){paperDefaultGrid=value;appearancePreferences.edit().putBoolean("paper-grid",value).apply()}
+    internal fun setPaperCovers(value:Boolean){paperShowCovers=value;appearancePreferences.edit().putBoolean("paper-covers",value).apply()}
+    internal fun setPaperIllustrations(value:Boolean){paperShowIllustrations=value;appearancePreferences.edit().putBoolean("paper-illustrations",value).apply()}
+    internal fun setPaperEditorFormatting(value:Boolean){paperEditorFormatting=value;appearancePreferences.edit().putBoolean("paper-direct-formatting",value).apply()}
+    internal fun setPaperOcrLanguage(value:String){if(value in setOf("eng","ben","eng+ben")){paperOcrLanguage=value;appearancePreferences.edit().putString("paper-ocr-language",value).apply()}}
     private val book = Notebook(app.filesDir.toPath().resolve("notes-v1.json"))
     internal val paperReminders=PaperReminderController(app,viewModelScope)
     internal var pendingPaperReminderIntent by mutableStateOf<Intent?>(null);private set
@@ -415,12 +450,12 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         showExpanded(ExpandedDestination.Detail(target))
         if(expandedDestination==ExpandedDestination.Detail(target))paperReminders.acknowledge(intent)
     }
-    internal fun openPaperReminderNote(noteId:String,reminderId:String):Boolean{
+    internal fun openPaperReminderNote(noteId:String,reminderId:String,expectedReceipt:String):Boolean{
         if(!reminderNavigationSafe()||notes.none{it.id==noteId})return false
         val reminder=paperReminders.items.firstOrNull{it.id==reminderId&&it.noteId==noteId&&it.status!=PaperReminderStatus.CANCELED}?:return false
         showExpanded(ExpandedDestination.Detail(noteId))
         val opened=expandedDestination==ExpandedDestination.Detail(noteId)
-        if(opened&&reminder.status==PaperReminderStatus.DELIVERED)paperReminders.acknowledge(reminderId)
+        if(opened&&reminder.hasUnread&&reminder.receiptGeneration()==expectedReceipt)paperReminders.acknowledge(reminderId,expectedReceipt)
         return opened
     }
     private val draftStore=DraftFileStore(app.filesDir.toPath().resolve("saved-editor-draft.json"))
@@ -640,11 +675,13 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         uris.forEach{releaseIfUnused(it)}
     }
     var notes by mutableStateOf<List<Note>>(emptyList()); private set
+    internal var deletedNotes by mutableStateOf<List<DeletedNote>>(emptyList());private set
+    internal var revisions by mutableStateOf<List<NoteRevision>>(emptyList());private set
     var folders by mutableStateOf<List<NoteFolder>>(emptyList()); private set
     var tags by mutableStateOf<List<NoteTag>>(emptyList()); private set
     var collections by mutableStateOf<List<NoteCollection>>(emptyList()); private set
     var recentSearches by mutableStateOf<List<String>>(emptyList()); private set
-    fun snapshot()=NotebookSnapshot(notes,folders,tags,collections,recentSearches)
+    fun snapshot()=NotebookSnapshot(notes,folders,tags,collections,recentSearches,deletedNotes,revisions)
     // One authoritative session for open/save/close and root presentation.
     // In particular, opening a saved attachment must never leave a live
     // engine hidden behind its owning note's separate navigation destination.
@@ -809,12 +846,12 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     }
 
     private fun publish(s:NotebookSnapshot) {
-        val removedUris=unreferencedAttachmentUris(notes,s.notes)
-        notes=s.notes; folders=s.folders; tags=s.tags; collections=s.collections; recentSearches=s.recentSearches
+        val removedUris=unreferencedAttachmentUris(snapshot(),s)
+        notes=s.notes; folders=s.folders; tags=s.tags; collections=s.collections; recentSearches=s.recentSearches;deletedNotes=s.deletedNotes;revisions=s.revisions
         removedUris.forEach { releaseIfUnused(it) }
     }
     private fun releaseIfUnused(uri:String){
-        if(notes.any{n->n.attachments.any{it.uri==uri}}||pendingAttachments.any{it.second.uri==uri}||
+        if(uri in snapshot().referencedAttachmentUris()||pendingAttachments.any{it.second.uri==uri}||
             draft?.attachments?.any{it.uri==uri}==true||savedDraft?.attachments?.any{it.uri==uri}==true||
             handoffRecord?.draft?.attachments?.any{it.uri==uri}==true||pendingMediaResult?.attachment?.uri==uri||
             undoStack.any{d->d.attachments.any{it.uri==uri}}||redoStack.any{d->d.attachments.any{it.uri==uri}})return
@@ -823,7 +860,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             draftStore.releaseIfUnreferenced(handoffStore,uri){
                 // Another Activity may have committed a note since this VM
                 // last loaded. Unknown/corrupt persisted state fails closed.
-                val durableRef=runCatching{book.snapshot().notes.any{n->n.attachments.any{it.uri==uri}}}.getOrDefault(true)
+                val durableRef=runCatching{uri in book.snapshot().referencedAttachmentUris()}.getOrDefault(true)
                 if(durableRef)return@releaseIfUnreferenced
                 liveAttachmentReferences.releaseIfUnreferenced(uri){
                 val parsed=Uri.parse(uri)
@@ -1175,6 +1212,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     }
     fun showFolders() { root("folders") }
     fun showNotes() { root("notes") }
+    internal val paperCreateParent get()=(expandedStack.dropLast(1).lastOrNull{it is ExpandedDestination.Folder} as? ExpandedDestination.Folder)?.id?:activeFolder
     internal val folderParentForCreate get()=(expandedStack.dropLast(1).lastOrNull{it is ExpandedDestination.Folder} as? ExpandedDestination.Folder)?.id
         ?:(destination as? NotesDestination.Folder)?.id
     fun showFolder(id:String) {
@@ -1497,10 +1535,10 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(latest!=null&&expandedDestination!=ExpandedDestination.Detail(latest.id))queueViewed(latest.id)
         conflict = false; error = null
     }
-    fun openChecklist(){
+    fun openChecklist(folderId:String?=null){
         if(busy||!readable||draft!=null)return
         if(offerRecovery())return
-        beginDraft(Draft(null,"","- [ ] ",null,checklist=true))
+        beginDraft(Draft(null,"","- [ ] ",folderId?.takeIf{id->folders.any{it.id==id}},checklist=true))
         conflict=false
     }
     fun openInCollection(id:String) {
@@ -1549,7 +1587,8 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     internal fun beginPaperTemplate(template:NoteTemplate):Boolean{
         if(busy||!readable||draft!=null||!validNoteTemplate(template))return false
         if(offerRecovery())return false
-        val base=Draft(null,"","",null)
+        val folder=(expandedStack.lastOrNull{it is ExpandedDestination.Folder} as? ExpandedDestination.Folder)?.id?:activeFolder
+        val base=Draft(null,"","",folder?.takeIf{id->folders.any{it.id==id}})
         val actual=applyNoteTemplate(base,template,false)?:return false
         beginDraft(actual);resetRichTyping();return true
     }
@@ -1860,6 +1899,34 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         pendingHistory=enqueueSearchHistory(pendingHistory,SearchHistoryWrite.Clear)
         flushPending()
     }
+    internal fun restorePaperArchived(expected:NotebookSnapshot,selected:List<Note>):Boolean{
+        if(!readable||busy||snapshot()!=expected||selected.isEmpty())return false
+        perform("restore-archive",null){publish(withContext(Dispatchers.IO){book.restoreArchived(expected,selected)})};return true
+    }
+    internal fun trashPaperNotes(expected:NotebookSnapshot,selected:List<Note>):Boolean{
+        if(!readable||busy||snapshot()!=expected||selected.isEmpty())return false
+        perform("trash-notes",null){publish(withContext(Dispatchers.IO){book.moveToTrashBatch(expected,selected)});selected.forEach{paperReminders.deleted(it.id)}};return true
+    }
+    internal fun restorePaperDeleted(expected:NotebookSnapshot,row:DeletedNote,remap:Boolean=false,folderId:String?=null,tagIds:List<String>?=null):Boolean{
+        if(!readable||busy||snapshot()!=expected||row !in expected.deletedNotes)return false
+        perform("restore-deleted",row.id){publish(withContext(Dispatchers.IO){book.restoreDeleted(expected,row.id,remap,folderId,tagIds)})};return true
+    }
+    internal fun restorePaperDeletedBatch(expected:NotebookSnapshot,selected:List<DeletedNote>):Boolean{
+        if(!readable||busy||snapshot()!=expected||selected.isEmpty())return false
+        perform("restore-deleted",null){publish(withContext(Dispatchers.IO){book.restoreDeletedBatch(expected,selected)})};return true
+    }
+    internal fun deletePaperTrash(expected:NotebookSnapshot,selected:List<DeletedNote>):Boolean{
+        if(!readable||busy||snapshot()!=expected||selected.isEmpty())return false
+        perform("permanent-delete",null){publish(withContext(Dispatchers.IO){book.permanentlyDeleteBatch(expected,selected)})};return true
+    }
+    internal fun restorePaperRevision(expected:NotebookSnapshot,note:Note,revision:NoteRevision):Boolean{
+        if(!readable||busy||snapshot()!=expected||revision.noteId!=note.id)return false
+        perform("restore-revision",note.id){publish(withContext(Dispatchers.IO){book.restoreRevision(expected,note.id,revision.id,note)})};return true
+    }
+    internal fun deletePaperRevision(expected:NotebookSnapshot,revision:NoteRevision):Boolean{
+        if(!readable||busy||snapshot()!=expected||revision !in expected.revisions)return false
+        perform("delete-revision",revision.id){publish(withContext(Dispatchers.IO){book.deleteRevision(expected,revision.noteId,revision.id)})};return true
+    }
     fun removeNote(id:String){
         if(!readable||busy||notes.none{it.id==id})return
         val expected=snapshot()
@@ -2045,7 +2112,7 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
         }
     }
 
-    val paperRoute = LocalGrapseePaper.current && (d!=null||m.expandedDestination!=ExpandedDestination.More)
+    val paperRoute = LocalGrapseePaper.current
     val paperPalette = if(paperRoute) GrapseePaperPalette(dark) else null
     // App-owned confirmations and save feedback inherit the active design
     // within the approved slice. Other routes retain the previous appearance.
@@ -2095,7 +2162,7 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
                 {if(m.visiblePageStateKey==key&&m.expandedDestination==expanded)m.showExpanded(it)},
                 {if(m.visiblePageStateKey==key&&m.expandedDestination==expanded)m.root(it)},
                 {if(m.visiblePageStateKey==key&&m.expandedDestination==expanded)onPickAttachment(it)},
-                {if(m.visiblePageStateKey==key&&m.expandedDestination==expanded)onOpenAttachment(it)})}
+                {if(m.visiblePageStateKey==key&&m.expandedDestination==expanded)onOpenAttachment(it)},onScan=scanAction)}
             else if (m.foldersOpen) pageState.SaveableStateProvider(key){NotesFolders(m)} else NotesHome(m, homeScroll, resultScroll, recentExpanded=!homeRecentCompact,onRecentExpanded={homeRecentCompact=!it},onOpen = {
                 if(it==null)m.open(null) else m.showExpanded(ExpandedDestination.Detail(it.id))
             }, onDelete = { note ->
@@ -2156,7 +2223,7 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
         if(note!=null) MaterialTheme(colorScheme=editorScheme) {
             AlertDialog(onDismissRequest={if(!directDeletePending)directDeleteId=null},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
                 title={NotesOverlayTitle("Delete this note?",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,paper=paperRoute)},text={Column{
-                    Text("Remove “"+note.displayTitle+"” from your notebook?")
+                    Text("Move “"+note.displayTitle+"” to Recently deleted? You can restore it there.")
                     m.error?.let{Text(it,color=MaterialTheme.colorScheme.error)}
                 }},
                 confirmButton={NotesOverlayAction(if(directDeletePending)"Deleting…" else "Delete",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,enabled=m.readable&&!m.busy&&!directDeletePending,destructive=true){directDeletePending=true;m.removeNote(id)}},
@@ -2168,7 +2235,7 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
         val deleting = confirmation == "delete"
         AlertDialog(onDismissRequest = { confirmation = "" },containerColor=editorSurface,shape=RoundedCornerShape(22.dp),
             title = { NotesOverlayTitle(if(deleting)"Delete this note?" else "Discard changes?",if(deleting)ExpandedGlyph.Trash else ExpandedGlyph.Arrow,editorInk,editorAccent,editorSurface,paper=paperRoute) },
-            text = { Text(if (deleting) "This removes this note from your notebook." else "Your edits haven't been saved.") },
+            text = { Text(if (deleting) "This moves the saved note to Recently deleted, preserving its original contents." else "Your edits haven't been saved.") },
             confirmButton = { NotesOverlayAction(if(deleting)"Delete" else "Discard",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,enabled=!m.busy,destructive=true){
                 confirmation = ""
                 if (deleting) m.delete() else m.close()

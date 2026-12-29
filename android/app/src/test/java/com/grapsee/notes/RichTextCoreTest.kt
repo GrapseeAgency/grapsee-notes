@@ -302,7 +302,8 @@ class RichTextCoreTest {
         val old=original.notes.single()
         val migrated=n.commitDraft(original,richEditorDraft(Draft(old,old.title,old.body)).copy(title="New"))
         val file=JSONObject(String(Files.readAllBytes(path)))
-        assertEquals(6,file.getInt("version"))
+        assertEquals(10,file.getInt("version")) // actual prior revision is new v10 metadata
+        assertEquals(old,migrated.revisions.single().note)
         assertTrue(migrated.notes.single().rich)
         assertEquals(migrated,n.snapshot())
         // The former future schema is now a genuine supported Paper schema.
@@ -313,13 +314,13 @@ class RichTextCoreTest {
         assertArrayEquals(newest,Files.readAllBytes(path))
         // All destructive older-schema downgrades still fail; reject the
         // very next unknown schema and a far-future schema as well.
-        for(badVersion in listOf(3,4,5,notebookReadSchemaVersion+1,Int.MAX_VALUE)){
+        for(badVersion in listOf(3,4,5,6,7,8,9,notebookReadSchemaVersion+1,Int.MAX_VALUE)){
             val bytes=file.put("version",badVersion).toString().toByteArray()
             Files.write(path,bytes)
             assertThrows(InvalidNotebook::class.java){n.snapshot()}
             assertArrayEquals(bytes,Files.readAllBytes(path))
         }
-        file.put("version",6).getJSONArray("notes").getJSONObject(0).remove("runs")
+        file.put("version",notebookReadSchemaVersion).getJSONArray("notes").getJSONObject(0).remove("runs")
         val incomplete=file.toString().toByteArray()
         Files.write(path,incomplete)
         assertThrows(InvalidNotebook::class.java){n.snapshot()}

@@ -104,7 +104,8 @@ final class PaperTemplateAndDueDateTests:XCTestCase{
         try draftStore.save(edit,expected:draft);XCTAssertEqual(try version(draftStore.url),7)
         let reset=try book.saveEditorDraft(edit)
         XCTAssertEqual(reset.id,note.id);XCTAssertEqual(reset.body,note.body);XCTAssertNil(reset.checklistDueAt)
-        XCTAssertEqual(try version(file.url),6)
+        XCTAssertEqual(book.revisions.first?.note,note)
+        XCTAssertEqual(try version(file.url),10)
     }
     func testActualAttachmentMetadataDraftMediaAndDurableUnknownLegacy()throws{
         let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString);defer{try? FileManager.default.removeItem(at:dir)}
@@ -123,7 +124,8 @@ final class PaperTemplateAndDueDateTests:XCTestCase{
         XCTAssertEqual(try version(file.url),9);XCTAssertEqual(note.attachments,[legacy,scan])
         var reopened=NotesBook(store:file);try reopened.reload();XCTAssertEqual(reopened.notes,[note])
         try reopened.removeAttachment(id:note.id,attachmentID:scan.id)
-        XCTAssertEqual(reopened.notes.first?.attachments,[legacy]);XCTAssertEqual(try version(file.url),6)
+        XCTAssertEqual(reopened.notes.first?.attachments,[legacy]);XCTAssertEqual(try version(file.url),10)
+        XCTAssertEqual(reopened.revisions.first?.note,note)
         XCTAssertNil(reopened.notes.first?.attachments.first?.sourceKind);XCTAssertEqual(reopened.notes.first?.body,note.body)
     }
 

@@ -21,15 +21,26 @@ class PaperHiddenCoverTest{
         assertEquals(7,JSONObject(String(Files.readAllBytes(draftPath))).getInt("version"))
         assertEquals(removed,drafts.load())
         val saved=b.commitDraft(original,removed);val hidden=saved.notes.single()
-        assertEquals(n.id,hidden.id);assertEquals(n.body,hidden.body);assertEquals(true,hidden.hideCover);assertNull(hidden.artIndex);assertEquals(9,version());assertEquals(saved,b.snapshot())
+        assertEquals(n.id,hidden.id);assertEquals(n.body,hidden.body);assertEquals(true,hidden.hideCover);assertNull(hidden.artIndex);assertEquals(10,version());assertEquals(saved,b.snapshot());assertEquals(n,saved.revisions.single().note)
         assertEquals(saved,b.commitDraft(saved,removed))
         val actual=Files.readAllBytes(path)
-        val downgraded=JSONObject(String(actual)).put("version",8).toString().toByteArray()
-        Files.write(path,downgraded);assertThrows(Exception::class.java){b.snapshot()};assertArrayEquals(downgraded,Files.readAllBytes(path));Files.write(path,actual)
+        for(v in listOf(8,9)){val downgraded=JSONObject(String(actual)).put("version",v).toString().toByteArray()
+            Files.write(path,downgraded);assertThrows(Exception::class.java){b.snapshot()};assertArrayEquals(downgraded,Files.readAllBytes(path))};Files.write(path,actual)
         val restored=Draft(hidden,hidden.title,hidden.body).withCover(null,null)!!
         assertNull(restored.hideCover);assertNull(restored.artIndex)
-        val automatic=b.commitDraft(saved,restored);assertEquals(6,version());assertNull(automatic.notes.single().hideCover)
+        val automatic=b.commitDraft(saved,restored);assertEquals(10,version());assertNull(automatic.notes.single().hideCover);assertTrue(automatic.revisions.any{it.note.hideCover==true})
         assertNull(Draft(hidden,hidden.title,hidden.body).withPaperCover(2)!!.hideCover)
+    }
+    @Test fun realRevisionRestorePreservesActualHideFlagAndPriorArtwork(){
+        val b=Notebook(path,now={1_800_000_000_000L})
+        val initial=b.commitDraft(b.snapshot(),Draft(null,"Note","Text").withCover(5,null)!!)
+        val original=initial.notes.single();val removed=b.commitDraft(initial,Draft(original,original.title,original.body).withoutCover()!!)
+        val hidden=removed.notes.single();val prior=removed.revisions.single()
+        assertEquals(original,prior.note);assertEquals(true,hidden.hideCover)
+        val after=b.restoreRevision(removed,hidden.id,prior.id,hidden)
+        assertEquals(5,after.notes.single().artIndex);assertNull(after.notes.single().hideCover)
+        assertEquals(hidden,after.revisions.first().note)
+        assertEquals(after,b.snapshot())
     }
     @Test fun conflictingHiddenAndSelectedOrFalseFlagFailClosed(){
         val b=Notebook(path);val s=b.saveSnapshot(b.snapshot(),null,"Original","Keep")

@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import java.util.concurrent.Executors
+import java.time.ZoneId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,26 +50,32 @@ internal class PaperReminderService(context:Context){
     }
     fun list():List<PaperReminder> = synchronized(effectsLock){store.list()}
     fun staged(draftId:String):PaperReminder?=synchronized(effectsLock){store.staged(draftId)}
-    fun stage(draftId:String,dueAtMillis:Long,expected:PaperReminder?=null,checkExpected:Boolean=false):PaperReminder=synchronized(effectsLock){store.stage(draftId,dueAtMillis,expected,checkExpected)}
-    fun cancelDraft(draftId:String){synchronized(effectsLock){store.cancelDraft(draftId)}}
-    private fun uri(r:PaperReminder)=Uri.Builder().scheme("grapsee-notes").authority(HOST).appendPath(r.id).appendPath(r.generation).build()
+    fun stage(draftId:String,dueAtMillis:Long,expected:PaperReminder?=null,checkExpected:Boolean=false,
+        repeatMode:PaperReminderRepeat=PaperReminderRepeat.ONCE,alertMinutes:Int=0,zoneId:String=ZoneId.systemDefault().id):PaperReminder=synchronized(effectsLock){
+        store.stage(draftId,dueAtMillis,expected,checkExpected,repeatMode,alertMinutes,zoneId)
+    }
+    fun cancelDraft(draftId:String,expected:PaperReminder?=null,checkExpected:Boolean=false){synchronized(effectsLock){store.cancelDraft(draftId,expected,checkExpected)}}
+    private fun uri(r:PaperReminder,generation:String=r.generation)=Uri.Builder().scheme("grapsee-notes").authority(HOST).appendPath(r.id).appendPath(generation).build()
     private fun token(intent:Intent,action:String):Pair<String,String>?{
         if(intent.action!=action)return null
         val u=intent.data?:return null
         if(u.scheme!="grapsee-notes"||u.authority!=HOST||u.pathSegments.size!=2)return null
         return u.pathSegments[0] to u.pathSegments[1]
     }
-    private fun alarmIntent(r:PaperReminder,create:Boolean):PendingIntent?{
-        val intent=Intent(ctx,PaperReminderReceiver::class.java).setAction(ALARM_ACTION).setData(uri(r))
+    private fun alarmIntent(r:PaperReminder,create:Boolean,generation:String=r.generation):PendingIntent?{
+        val intent=Intent(ctx,PaperReminderReceiver::class.java).setAction(ALARM_ACTION).setData(uri(r,generation))
         val flags=PendingIntent.FLAG_IMMUTABLE or (if(create)PendingIntent.FLAG_UPDATE_CURRENT else PendingIntent.FLAG_NO_CREATE)
         return PendingIntent.getBroadcast(ctx,0,intent,flags)
     }
-    private fun openIntent(r:PaperReminder):PendingIntent{
-        val i=Intent(ctx,NotesActivity::class.java).setAction(OPEN_ACTION).setData(uri(r)).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    private fun openIntent(r:PaperReminder,generation:String=r.generation):PendingIntent{
+        val i=Intent(ctx,NotesActivity::class.java).setAction(OPEN_ACTION).setData(uri(r,generation)).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         return PendingIntent.getActivity(ctx,0,i,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
+    private fun removeAlarm(r:PaperReminder,generation:String=r.generation){
+        alarmIntent(r,false,generation)?.let{pending->alarms?.cancel(pending);pending.cancel()}
+    }
     private fun removeOS(r:PaperReminder){
-        alarmIntent(r,false)?.let{pending->alarms?.cancel(pending);pending.cancel()}
+        listOfNotNull(r.generation,r.snoozeGeneration,r.lastDeliveredGeneration,r.unconfirmedGeneration).distinct().forEach{removeAlarm(r,it)}
         notifications?.cancel(r.id,0)
     }
     private fun ensureChannel(){
@@ -82,13 +89,17 @@ internal class PaperReminderService(context:Context){
         if(to==PaperReminderStatus.DELIVERED)deliveredRevision.value=deliveredRevision.value+1L
         return next
     }
-    private fun activate(r:PaperReminder):PaperReminder{
+    private fun activate(initial:PaperReminder):PaperReminder{
+        var r=initial
         if(r.status!=PaperReminderStatus.PENDING&&r.status!=PaperReminderStatus.SCHEDULED)return r
-        if(r.dueAtMillis<=System.currentTimeMillis()){
-            removeOS(r);return update(r,PaperReminderStatus.EXPIRED,"The reminder time has passed; choose a new time")
+        if(r.triggerAtMillis<=System.currentTimeMillis()){
+            removeAlarm(r)
+            if(r.repeatMode!=PaperReminderRepeat.ONCE)
+                r=store.advance(r.id,r.generation)?:throw IllegalStateException("Recurring reminder changed")
+            else return update(r,PaperReminderStatus.EXPIRED,"The reminder time has passed; choose a new time")
         }
         if(!hasPermission()){
-            removeOS(r);return update(r,PaperReminderStatus.FAILED,"Notifications are disabled. Enable them and retry before the chosen time.")
+            removeAlarm(r);return update(r,PaperReminderStatus.FAILED,"Notifications are disabled. Enable them and retry.")
         }
         ensureChannel()
         val alarm=alarms?:return update(r,PaperReminderStatus.FAILED,"The Android alarm service is not available")
@@ -96,7 +107,7 @@ internal class PaperReminderService(context:Context){
         try{
             // Inexact one-shot local scheduling. No exact-alarm privilege,
             // internet, long-running service or guaranteed delivery.
-            alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,r.dueAtMillis,pi)
+            alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,r.triggerAtMillis,pi)
         }catch(e:Exception){
             alarm.cancel(pi);pi.cancel()
             return update(r,PaperReminderStatus.FAILED,"Android could not schedule this reminder. Retry before the chosen time.")
@@ -116,23 +127,54 @@ internal class PaperReminderService(context:Context){
         require(actual.committedDraftId==draftId){"The saved note identity did not match the staged reminder"}
         store.promote(draftId,noteId)?.let(::schedulePromotion)
     }
-    fun scheduleSaved(noteId:String,dueAtMillis:Long,expected:PaperReminder?=null,checkExpected:Boolean=false):PaperReminder=synchronized(effectsLock){
+    fun scheduleSaved(noteId:String,dueAtMillis:Long,expected:PaperReminder?=null,checkExpected:Boolean=false,
+        repeatMode:PaperReminderRepeat=PaperReminderRepeat.ONCE,alertMinutes:Int=0,zoneId:String=ZoneId.systemDefault().id):PaperReminder=synchronized(effectsLock){
         require(liveNote(noteId)!=null){"The note is not saved"}
-        schedulePromotion(store.createSaved(noteId,dueAtMillis,expected,checkExpected))
+        schedulePromotion(store.createSaved(noteId,dueAtMillis,expected,checkExpected,repeatMode,alertMinutes,zoneId))
     }
-    fun cancel(id:String){synchronized(effectsLock){store.cancel(id)?.let(::removeOS)}}
+    fun cancel(id:String,expected:PaperReminder?=null,checkExpected:Boolean=false){synchronized(effectsLock){store.cancel(id,expected,checkExpected)?.let(::removeOS)}}
     fun retry(id:String,expectedGeneration:String?=null):PaperReminder=synchronized(effectsLock){
         val old=store.list().firstOrNull{it.id==id&&(expectedGeneration==null||it.generation==expectedGeneration)}?:throw IllegalStateException("Reminder changed before retry")
         require(old.noteId?.let{liveNote(it)}!=null){"The note no longer exists"}
-        val next=store.retry(id,expectedGeneration);removeOS(old);activate(next)
+        val next=store.retry(id,expectedGeneration);removeAlarm(old);activate(next)
     }
-    fun acknowledge(id:String){synchronized(effectsLock){if(store.acknowledge(id))notifications?.cancel(id,0)}}
+    fun acknowledge(id:String,expectedGeneration:String?=null){synchronized(effectsLock){
+        if(store.acknowledge(id,expectedGeneration))notifications?.cancel(id,0)
+    }}
+    private fun activateSnooze(r:PaperReminder):PaperReminder{
+        val generation=r.snoozeGeneration?:return r
+        val time=r.snoozedUntilMillis?:return r
+        if(r.snoozeStatus !in setOf(PaperReminderStatus.PENDING,PaperReminderStatus.SCHEDULED))return r
+        val alarm=alarms
+        if(time<=System.currentTimeMillis()||!hasPermission()||alarm==null){
+            removeAlarm(r,generation);return store.settleSnooze(r.id,generation,false)?:r
+        }
+        ensureChannel()
+        val token=alarmIntent(r,true,generation)?:return store.settleSnooze(r.id,generation,false)?:r
+        try{alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,time,token)}
+        catch(e:Exception){alarm.cancel(token);token.cancel();return store.settleSnooze(r.id,generation,false)?:r}
+        return try{store.settleSnooze(r.id,generation,true)?:throw IllegalStateException("Snooze changed")}
+        catch(e:Exception){alarm.cancel(token);token.cancel();throw e}
+    }
+    fun snooze(id:String,expectedGeneration:String,untilMillis:Long,expected:PaperReminder?=null,checkExpected:Boolean=false):PaperReminder=synchronized(effectsLock){
+        val old=store.list().firstOrNull{it.id==id}?:throw IllegalStateException("Reminder changed")
+        require(old.noteId?.let{liveNote(it)}!=null){"The note no longer exists"}
+        val next=store.snooze(id,expectedGeneration,untilMillis,expected,checkExpected)
+        old.snoozeGeneration?.let{removeAlarm(old,it)}
+        activateSnooze(next)
+    }
     fun noteDeleted(noteId:String){synchronized(effectsLock){
         if(liveNote(noteId)==null)store.cancelNote(noteId).forEach(::removeOS)
     }}
-    private fun observedDelivery(r:PaperReminder):Boolean=notifications?.activeNotifications?.any{
-        it.tag==r.id&&it.id==0&&it.notification.extras.getString(GENERATION)==r.generation
-    }==true
+    private fun observedDelivery(r:PaperReminder,generation:String=r.generation):Long?=notifications?.activeNotifications?.firstOrNull{
+        it.tag==r.id&&it.id==0&&it.notification.extras.getString(GENERATION)==generation
+    }?.postTime
+    private fun recordDelivery(r:PaperReminder,generation:String,observedAt:Long):PaperReminder?{
+        val next=store.delivered(r.id,generation,observedAt)?:return null
+        if(next!=r)deliveredRevision.value=deliveredRevision.value+1L
+        if(next.status==PaperReminderStatus.PENDING)activate(next)
+        return next
+    }
     /** Recover exact committed staged intentions after a crash, rearm future
      * accepted alarms after the normal unlocked boot/package replacement;
      * failed/expired records do not silently prompt or schedule again. */
@@ -147,60 +189,86 @@ internal class PaperReminderService(context:Context){
             val match=actual.singleOrNull{it.committedDraftId==r.draftId}
             if(match!=null&&r.draftId!=null)store.promote(r.draftId,match.id)?.let(::schedulePromotion)
         }
+        store.list().forEach{r->
+            r.unconfirmedGeneration?.let{generation->observedDelivery(r,generation)?.let{recordDelivery(r,generation,it)}}
+        }
         store.list().forEach{r->when(r.status){
             PaperReminderStatus.PENDING->activate(r)
             PaperReminderStatus.SCHEDULED->{
-                if(observedDelivery(r))update(r,PaperReminderStatus.DELIVERED)
-                else if(!hasPermission()){removeOS(r);update(r,PaperReminderStatus.FAILED,"Notifications are disabled. Enable them and retry before the chosen time.")}
+                val receipt=observedDelivery(r)
+                if(receipt!=null)recordDelivery(r,r.generation,receipt)
+                else if(!hasPermission()){removeAlarm(r);update(r,PaperReminderStatus.FAILED,"Notifications are disabled. Enable them and retry.")}
                 else if(rearmAll||alarmIntent(r,false)==null)activate(r)
             }
             else->Unit
         }}
+        store.list().forEach{r->
+            val generation=r.snoozeGeneration
+            if(r.status!=PaperReminderStatus.CANCELED&&generation!=null&&r.snoozeStatus in setOf(PaperReminderStatus.PENDING,PaperReminderStatus.SCHEDULED)){
+                val receipt=observedDelivery(r,generation)
+                if(receipt!=null)recordDelivery(r,generation,receipt)
+                else if(rearmAll||r.snoozeStatus==PaperReminderStatus.PENDING||alarmIntent(r,false,generation)==null)activateSnooze(r)
+            }
+        }
         store.list()
     }
     /** Validate actual delivered ID/generation and real persisted note; the
      * Activity decides when safe to route, without replacing an active draft. */
     fun noteFromNotification(intent:Intent):String?=synchronized(effectsLock){
         val (id,generation)=token(intent,OPEN_ACTION)?:return@synchronized null
-        val r=store.list().firstOrNull{it.id==id&&it.generation==generation&&it.status==PaperReminderStatus.DELIVERED}?:return@synchronized null
+        val candidate=store.list().firstOrNull{it.id==id&&it.status!=PaperReminderStatus.CANCELED}?:return@synchronized null
+        if(candidate.unconfirmedGeneration==generation)observedDelivery(candidate,generation)?.let{recordDelivery(candidate,generation,it)}
+        val r=store.list().firstOrNull{it.id==id&&it.receiptGeneration()==generation&&it.status!=PaperReminderStatus.CANCELED&&
+            (it.status==PaperReminderStatus.DELIVERED||it.lastDeliveredAtMillis!=null)}?:return@synchronized null
         r.noteId?.takeIf{liveNote(it)!=null}
     }
     fun acknowledgeNotification(intent:Intent){synchronized(effectsLock){
         val (id,generation)=token(intent,OPEN_ACTION)?:return@synchronized
-        val r=store.list().firstOrNull{it.id==id&&it.generation==generation&&it.status==PaperReminderStatus.DELIVERED}?:return@synchronized
-        if(r.noteId?.let{liveNote(it)}!=null)acknowledge(id)
+        val r=store.list().firstOrNull{it.id==id&&it.receiptGeneration()==generation&&it.status!=PaperReminderStatus.CANCELED&&
+            (it.status==PaperReminderStatus.DELIVERED||it.lastDeliveredAtMillis!=null)}?:return@synchronized
+        if(r.noteId?.let{liveNote(it)}!=null)acknowledge(id,generation)
     }}
     internal fun receive(intent:Intent){synchronized(effectsLock){
         val (id,generation)=token(intent,ALARM_ACTION)?:return@synchronized
-        val row=store.list().firstOrNull{it.id==id&&it.generation==generation&&it.status==PaperReminderStatus.SCHEDULED}?:return@synchronized
-        if(row.dueAtMillis>System.currentTimeMillis())return@synchronized
+        val row=store.list().firstOrNull{it.id==id&&it.status!=PaperReminderStatus.CANCELED}?:return@synchronized
+        val snoozed=row.snoozeGeneration==generation&&row.snoozeStatus==PaperReminderStatus.SCHEDULED
+        val regular=row.generation==generation&&row.status==PaperReminderStatus.SCHEDULED
+        if(!snoozed&&!regular)return@synchronized
+        val trigger=if(snoozed)row.snoozedUntilMillis?:return@synchronized else row.triggerAtMillis
+        if(trigger>System.currentTimeMillis())return@synchronized
         if(row.noteId?.let{liveNote(it)}==null){store.cancel(id)?.let(::removeOS);return@synchronized}
-        if(!hasPermission()){removeOS(row);update(row,PaperReminderStatus.FAILED,"Notification permission or channel is disabled");return@synchronized}
+        fun failed(reason:String){
+            removeAlarm(row,generation)
+            if(snoozed)store.settleSnooze(row.id,generation,false)
+            else update(row,PaperReminderStatus.FAILED,reason)
+        }
+        if(!hasPermission()){failed("Notification permission or channel is disabled");return@synchronized}
         ensureChannel()
-        val manager=notifications?:run{update(row,PaperReminderStatus.FAILED,"Android notifications unavailable");return@synchronized}
-        if(observedDelivery(row)){update(row,PaperReminderStatus.DELIVERED);return@synchronized}
+        val manager=notifications?:run{failed("Android notifications unavailable");return@synchronized}
+        val previous=observedDelivery(row,generation)
+        if(previous!=null){recordDelivery(row,generation,previous);return@synchronized}
         try{
             val n=Notification.Builder(ctx,CHANNEL).setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle("Grapsee Notes").setContentText("You have a note reminder.")
                 .setCategory(Notification.CATEGORY_REMINDER).setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setExtras(Bundle().apply{putString(GENERATION,row.generation)})
+                .setExtras(Bundle().apply{putString(GENERATION,generation)})
                 // Acknowledge only after the actual note route opens; keep
                 // the posted notification available for the OS receipt.
-                .setAutoCancel(false).setContentIntent(openIntent(row)).build()
+                .setAutoCancel(false).setContentIntent(openIntent(row,generation)).build()
             manager.notify(row.id,0,n)
             // notify() alone is not evidence. Observe the actual posted app
             // notification; no fake unread count or inferred delivery.
             val deadline=SystemClock.elapsedRealtime()+750
-            var seen=false
-            do{seen=observedDelivery(row);if(!seen)SystemClock.sleep(50)}while(!seen&&SystemClock.elapsedRealtime()<deadline)
-            if(seen)update(row,PaperReminderStatus.DELIVERED)
-            // If notify returned but the OS did not yet expose the item,
-            // remain truthfully scheduled/unconfirmed. A later real active
-            // notification snapshot can establish delivery; no fake unread.
+            var seen:Long?=null
+            do{seen=observedDelivery(row,generation);if(seen==null)SystemClock.sleep(50)}while(seen==null&&SystemClock.elapsedRealtime()<deadline)
+            if(seen!=null)recordDelivery(row,generation,seen)
+            else if(regular&&row.repeatMode!=PaperReminderRepeat.ONCE){
+                // Continue the authorized recurring series even if this
+                // particular occurrence wasn't confirmed. Never infer unread.
+                store.advance(row.id,generation,retainUnconfirmed=true)?.let(::activate)
+            }
         }catch(e:Exception){
-            // If an actual post is present but its sidecar write failed, leave
-            // the scheduled record intact for a later genuine reconciliation.
-            if(!observedDelivery(row))update(row,PaperReminderStatus.FAILED,"Android could not confirm notification delivery")
+            if(observedDelivery(row,generation)==null)failed("Android could not confirm notification delivery")
         }
     }}
 }

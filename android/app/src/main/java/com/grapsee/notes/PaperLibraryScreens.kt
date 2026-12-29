@@ -85,6 +85,8 @@ private val paperHomeAssets=mapOf(
     "view_filter" to (R.drawable.paper_home_view_filter_l to R.drawable.paper_home_view_filter_d),
 )
 @Composable internal fun PaperHomeArt(name:String,dark:Boolean,modifier:Modifier=Modifier){
+    if(!LocalPaperIllustrations.current&&name in setOf("sleeping_kitten","greeting_stroke")){Spacer(modifier);return}
+    if(!LocalPaperIllustrations.current&&name in setOf("new_note","checklist","scan","draw","folders","tags","collections","archive")){GrapseePaperIcon(when(name){"new_note"->"FilePlus";"checklist"->"ListChecks";"scan"->"ScanLine";"draw"->"Brush";"folders"->"Folder";"tags"->"Tags";"collections"->"Layers";else->"Archive"},null,modifier,tint=GrapseePaperPalette(dark).action);return}
     paperHomeAssets[name]?.let{(light,night)->
         Image(painterResource(if(dark)night else light),null,modifier,contentScale=ContentScale.Fit)
     }
@@ -134,22 +136,12 @@ private val paperHomeAssets=mapOf(
         listOf("notes" to "FileText","folders" to "Folder","create" to "Plus","tags" to "Tag","more" to "LayoutGrid").forEach{(id,icon)->
             val chosen=id==selectedTab
             Box(Modifier.weight(1f).heightIn(min=52.dp).testTag(if(id=="create")"nav-create" else "tab-"+id).semantics{selected=chosen;contentDescription=id.replaceFirstChar{it.uppercase()}}
-                .clickable(role=Role.Tab,enabled=id!="create"||m.readable&&!m.busy){if(id=="create")createMenu=true else m.root(id)},
+                .clickable(role=Role.Tab,enabled=id!="create"||m.readable&&!m.busy){if(id=="create")m.showExpanded(ExpandedDestination.Create) else m.root(id)},
                 contentAlignment=Alignment.Center){
                 if(id=="create") {
                     // Both approved Home and Folders use the same original
                     // central create mark. The surrounding button is still native.
                     PaperHomeArt("create",p.dark,Modifier.offset(y=if(optics)1.dp else 0.dp).size(44.44.dp,47.11.dp))
-                    // The dedicated 24a page is not part of this visual phase.
-                    // A live native menu exposes the existing creation routes
-                    // instead of silently treating the central plus as New Note.
-                    PaperDropdownMenu(p,createMenu,{createMenu=false}){
-                        DropdownMenuItem(text={Text("New note")},leadingIcon={GrapseePaperIcon("FilePlus",null,tint=p.action)},onClick={createMenu=false;onCreate()})
-                        DropdownMenuItem(text={Text("Checklist")},leadingIcon={GrapseePaperIcon("ListChecks",null,tint=p.action)},onClick={createMenu=false;m.openChecklist()})
-                        if(onScan!=null)DropdownMenuItem(text={Text("Scan")},leadingIcon={GrapseePaperIcon("ScanLine",null,tint=p.action)},onClick={createMenu=false;onScan()})
-                        DropdownMenuItem(text={Text("Draw")},leadingIcon={GrapseePaperIcon("Brush",null,tint=p.action)},onClick={createMenu=false;onDraw()})
-                        DropdownMenuItem(text={Text("New folder")},leadingIcon={GrapseePaperIcon("FolderPlus",null,tint=p.action)},onClick={createMenu=false;m.showExpanded(ExpandedDestination.CreateFolder)})
-                    }
                 }else{
                     val markX=if(optics&&homeMarks)when(id){"notes"->1.dp;"folders"->1.8.dp;"tags"->(-1.3).dp;else->2.2.dp} else 0.dp
                     Column(Modifier.offset(x=markX),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)){
@@ -173,7 +165,7 @@ private val paperHomeAssets=mapOf(
         if(compact){
             Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)){
                 PaperHomeGreeting(p,dark,subtitle,"My folders",headingSize=29f,strokeWidth=75.dp)
-                Image(painterResource(R.drawable.paper_k0),null,
+                if(LocalPaperIllustrations.current)Image(painterResource(R.drawable.paper_k0),null,
                     Modifier.align(Alignment.End).width(107.dp).height(88.dp),alpha=if(dark).93f else 1f,contentScale=ContentScale.Fit)
             }
         }else Row(Modifier.fillMaxWidth().heightIn(min=102.dp),verticalAlignment=Alignment.CenterVertically){
@@ -182,7 +174,7 @@ private val paperHomeAssets=mapOf(
                     titleNudgeY=(-3).dp,strokeNudgeY=(-2.5).dp,subtitleNudgeY=if(paperReferenceOptics())(-2.2).dp else 0.dp)
             }
             Spacer(Modifier.width(6.dp))
-            Image(painterResource(R.drawable.paper_k0),null,
+            if(LocalPaperIllustrations.current)Image(painterResource(R.drawable.paper_k0),null,
                 Modifier.offset(x=(-3).dp,y=(-4.5).dp).width(107.dp).height(88.dp),alpha=if(dark).93f else 1f,contentScale=ContentScale.Fit)
         }
     }
@@ -316,8 +308,9 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
     }
 }
 
-@Composable internal fun PaperNoteArt(n:Note,dark:Boolean,p:GrapseePaperPalette,modifier:Modifier,book:Boolean){
+@Composable internal fun PaperNoteArt(n:Note,dark:Boolean,p:GrapseePaperPalette,modifier:Modifier,book:Boolean,respectPreference:Boolean=true){
     if(n.hideCover==true){Box(modifier.testTag("paper-note-cover-hidden-"+n.id).clip(RoundedCornerShape(10.dp)).background(p.fill),contentAlignment=Alignment.Center){GrapseePaperIcon("FileText","No cover",Modifier.size(22.dp),tint=p.muted)};return}
+    if(respectPreference&&!LocalPaperShowCovers.current){Box(modifier.clip(RoundedCornerShape(10.dp)).background(p.fill),contentAlignment=Alignment.Center){GrapseePaperIcon("FileText",null,Modifier.size(22.dp),tint=p.secondary)};return}
     // The illustration selection is stable for actual notes. Explicit saved covers
     // have priority; automatic Paper covers reuse the same deterministic index.
     val art=noteArtworkIndex(n)
@@ -353,13 +346,14 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
     }
 }
 @Composable internal fun PaperBookCard(m:NotesModel,n:Note,p:GrapseePaperPalette,dark:Boolean,now:LocalDate,modifier:Modifier,
-    onOpen:(Note?)->Unit,onDelete:(Note)->Unit,artInset:Dp=16.dp,tagPrefix:String="home-note-",folderGrid:Boolean=false){
+    onOpen:(Note?)->Unit,onDelete:(Note)->Unit,artInset:Dp=16.dp,tagPrefix:String="home-note-",folderGrid:Boolean=false,menuOverride:(@Composable ()->Unit)?=null,metadataOverride:String?=null){
     val optics=paperReferenceOptics()
     val artY=if(optics)1.3.dp else 0.dp
     // These are isolated supplied stationery details, transparent over the
     // actual book body. Explicit user covers and other covers keep their own
     // appearance and the existing generic bookmark.
-    val decorationResource=if(n.hideCover!=true&&n.customCover==null&&n.artIndex==null&&n.paperCoverIndex==null)when(Math.floorMod(n.id.hashCode(),4)){
+    val showCover=LocalPaperShowCovers.current&&n.hideCover!=true
+    val decorationResource=if(showCover&&n.customCover==null&&n.artIndex==null&&n.paperCoverIndex==null)when(Math.floorMod(n.id.hashCode(),4)){
         2->if(dark)R.drawable.paper_book0_decor_d else R.drawable.paper_book0_decor_l
         3->if(dark)R.drawable.paper_book1_decor_d else R.drawable.paper_book1_decor_l
         else->null
@@ -376,7 +370,7 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
                 // The supplied pinned artwork itself is exactly 360×399.
                 PaperNoteArt(n,dark,p,Modifier.offset(y=artY).fillMaxWidth().aspectRatio(360f/399f).shadow(3.dp,RoundedCornerShape(11.dp)),true)
                 if(decoration!=null)Spacer(Modifier.height(tail))
-                else if(n.hideCover!=true)Box(Modifier.padding(start=if(folderGrid)bookWidth*(10f/160f)else 11.dp).offset(y=artY).size(if(folderGrid)bookWidth*(10f/160f)else 9.dp,if(folderGrid)bookWidth*(11f/160f)else 12.dp).clip(GenericShape{size,_->
+                else if(showCover)Box(Modifier.padding(start=if(folderGrid)bookWidth*(10f/160f)else 11.dp).offset(y=artY).size(if(folderGrid)bookWidth*(10f/160f)else 9.dp,if(folderGrid)bookWidth*(11f/160f)else 12.dp).clip(GenericShape{size,_->
                     moveTo(0f,0f);lineTo(size.width,0f);lineTo(size.width,size.height)
                     lineTo(size.width/2f,size.height*.73f);lineTo(0f,size.height);close()
                 // Decorative ribbon pigments are opaque; unlike action
@@ -396,9 +390,9 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
             Column(Modifier.weight(1f).clickable{onOpen(n)}.padding(top=if(optics)3.dp else 4.dp)) {
                 PaperText(n.displayTitle,p,13.4f,true,maxLines=if(LocalDensity.current.fontScale>1.2f)Int.MAX_VALUE else 2)
-                PaperText(paperDate(n.updated,now),p,11.7f,color=p.secondary,maxLines=2)
+                PaperText(metadataOverride?:paperDate(n.updated,now),p,11.7f,color=p.secondary,maxLines=2)
             }
-            PaperNoteMenu(m,n,p,onDelete,pinned=true)
+            if(menuOverride!=null)menuOverride()else PaperNoteMenu(m,n,p,onDelete,pinned=true)
         }
     }
 }
@@ -438,13 +432,9 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
 @Composable internal fun PaperNotesHome(m:NotesModel,scroll:ScrollState,onOpen:(Note?)->Unit,onDelete:(Note)->Unit,onScan:()->Unit,onDraw:()->Unit){
     val dark=notesDarkTheme();val p=GrapseePaperPalette(dark)
     val today=LocalDate.now()
-    val context=LocalContext.current
-    val name=remember{context.getSharedPreferences("paper-profile",0).getString("display-name",null)?.trim().orEmpty()}
-    var notice by rememberSaveable{mutableStateOf(false)}
+    val name=m.paperDisplayName.trim()
     var filter by rememberSaveable{mutableStateOf(false)}
     var sortTitle by rememberSaveable{mutableStateOf(false)}
-    val recentScroll=rememberScrollState()
-    if(notice){PaperReminderInbox(p,m){notice=false};return}
     val canEdit=m.readable&&!m.busy
     val safeTop=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val topGap=(39.dp-safeTop).coerceIn(0.dp,13.dp)
@@ -454,7 +444,7 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
         Column(Modifier.widthIn(max=570.dp).fillMaxSize().statusBarsPadding().navigationBarsPadding()){
             Column(Modifier.weight(1f).verticalScroll(scroll).testTag("home-scroll")){
                 Spacer(Modifier.height(topGap))
-                PaperHomeHeader(p,dark,{m.showExpanded(ExpandedDestination.Search)},{notice=true},unread=m.paperReminders.unreadCount)
+                PaperHomeHeader(p,dark,{m.showExpanded(ExpandedDestination.Search)},{m.showExpanded(ExpandedDestination.Notifications)},unread=m.paperReminders.unreadCount)
                 Spacer(Modifier.height(if(safeTop>=40.dp)0.dp else 6.dp))
                 Box(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
                     PaperHomeHero(p,dark,today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM",Locale.getDefault())),if(name.isBlank())"Hello"else"Hello, "+name)
@@ -506,7 +496,7 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
                     else if(recent.isNotEmpty()){
                         // Two reference rows fit the nested list, with all
                         // eight of the real recent slots reachable by scrolling.
-                        Column(Modifier.heightIn(max=124.dp).verticalScroll(recentScroll).testTag("home-recent-list")){
+                        Column(Modifier.heightIn(max=124.dp).verticalScroll(rememberScrollState()).testTag("home-recent-list")){
                             recent.forEachIndexed{i,n->
                                 PaperRecentRow(m,n,p,dark,today,onOpen,onDelete,divider=i<recent.lastIndex)
                             }
@@ -523,7 +513,7 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
                 Row(Modifier.fillMaxWidth().padding(horizontal=10.dp).heightIn(min=72.dp),verticalAlignment=Alignment.CenterVertically){
                     listOf("Folders" to "folders","Tags" to "tags","Collections" to "collections","Archive" to "archive").forEach{(title,id)->
                         Column(Modifier.weight(1f).heightIn(min=72.dp).testTag(if(id=="folders")"quick-folder-access"else"paper-quick-"+id)
-                            .clickable(role=Role.Button){when(id){"folders"->m.showFolders();"archive"->m.showExpanded(ExpandedDestination.Collection("archived"));"collections"->m.showExpanded(ExpandedDestination.CollectionsLibrary);else->m.showExpanded(ExpandedDestination.Tags)}},
+                            .clickable(role=Role.Button){when(id){"folders"->m.showFolders();"archive"->m.showExpanded(ExpandedDestination.Archive);"collections"->m.showExpanded(ExpandedDestination.CollectionsLibrary);else->m.showExpanded(ExpandedDestination.Tags)}},
                             horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                             val regular=LocalDensity.current.fontScale<=1.2f
                             val artWidth=when(id){"folders"->32.dp;"tags"->34.22.dp;"collections"->36.dp;else->35.56.dp}
@@ -615,9 +605,7 @@ internal val paperFolderChoiceColors=listOf(
     var query by rememberSaveable{mutableStateOf("")}
     var sortOpen by rememberSaveable{mutableStateOf(false)}
     var alpha by rememberSaveable{mutableStateOf(false)}
-    var notice by rememberSaveable{mutableStateOf(false)}
     val scroll=rememberScrollState()
-    if(notice){PaperReminderInbox(p,m){notice=false};return}
     val folders=orderedChildFolders(m.folders,null,alpha).filter{it.name.contains(query.trim(),true)}
     val canEdit=m.readable&&!m.busy
     val safeTop=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -630,7 +618,7 @@ internal val paperFolderChoiceColors=listOf(
         Column(Modifier.widthIn(max=570.dp).fillMaxSize().statusBarsPadding().navigationBarsPadding()){
             Column(Modifier.weight(1f).verticalScroll(scroll).testTag("paper-folders-scroll")){
                 Spacer(Modifier.height(topGap))
-                PaperHomeHeader(p,dark,{search=!search;if(!search)query=""},{notice=true},title="Grapsee Folders",unread=m.paperReminders.unreadCount)
+                PaperHomeHeader(p,dark,{search=!search;if(!search)query=""},{m.showExpanded(ExpandedDestination.Notifications)},title="Grapsee Folders",unread=m.paperReminders.unreadCount)
                 if(search)PaperPopupTheme(p){
                     OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().padding(horizontal=22.dp).testTag("paper-folders-query"),
                         label={Text("Search folders")},singleLine=true)

@@ -21,7 +21,7 @@ internal class PaperReminderController(app:Application,private val scope:Corouti
     private val service=PaperReminderService(app)
     private val mutex=Mutex()
     var items by mutableStateOf<List<PaperReminder>>(emptyList());private set
-    val unreadCount get()=items.count{it.status==PaperReminderStatus.DELIVERED&&!it.acknowledged}
+    val unreadCount get()=items.count{it.hasUnread}
     var allowed by mutableStateOf(false);private set
     var loaded by mutableStateOf(false);private set
     var busy by mutableStateOf(false);private set
@@ -50,20 +50,21 @@ internal class PaperReminderController(app:Application,private val scope:Corouti
         }
     }
     fun refresh(){run({reconcile()})}
-    fun stage(draftId:String,due:Long,expected:PaperReminder?,complete:(PaperReminder)->Unit){
-        run({stage(draftId,due,expected=expected,checkExpected=true)},complete)
+    fun stage(draftId:String,due:Long,expected:PaperReminder?,repeat:PaperReminderRepeat=expected?.repeatMode?:PaperReminderRepeat.ONCE,alertMinutes:Int=expected?.alertMinutes?:0,zoneId:String=expected?.zoneId?:java.time.ZoneId.systemDefault().id,complete:(PaperReminder)->Unit){
+        run({stage(draftId,due,expected=expected,checkExpected=true,repeatMode=repeat,alertMinutes=alertMinutes,zoneId=zoneId)},complete)
     }
-    fun schedule(noteId:String,due:Long,expected:PaperReminder?,complete:(PaperReminder)->Unit){
+    fun schedule(noteId:String,due:Long,expected:PaperReminder?,repeat:PaperReminderRepeat=expected?.repeatMode?:PaperReminderRepeat.ONCE,alertMinutes:Int=expected?.alertMinutes?:0,zoneId:String=expected?.zoneId?:java.time.ZoneId.systemDefault().id,complete:(PaperReminder)->Unit){
         run({
             // An explicit unchanged failed-time confirmation is a retry of
             // this exact record. Other unchanged times preserve their ID.
-            if(expected?.status==PaperReminderStatus.FAILED&&expected.dueAtMillis==due)retry(expected.id,expected.generation)
-            else scheduleSaved(noteId,due,expected=expected,checkExpected=true)
+            if(expected?.status==PaperReminderStatus.FAILED&&expected.plan==PaperReminderPlan.create(due,repeat,alertMinutes,zoneId))retry(expected.id,expected.generation)
+            else scheduleSaved(noteId,due,expected=expected,checkExpected=true,repeatMode=repeat,alertMinutes=alertMinutes,zoneId=zoneId)
         },complete)
     }
     fun retry(reminder:PaperReminder,complete:(PaperReminder)->Unit){run({retry(reminder.id,reminder.generation)},complete)}
-    fun cancel(id:String){run({cancel(id)})}
-    fun acknowledge(id:String){scope.launch{independent{transaction{acknowledge(id)}}}}
+    fun cancel(reminder:PaperReminder){run({cancel(reminder.id,expected=reminder,checkExpected=true)})}
+    fun acknowledge(id:String,expectedGeneration:String?=items.firstOrNull{it.id==id}?.receiptGeneration()){scope.launch{independent{transaction{acknowledge(id,expectedGeneration)}}}}
+    fun snooze(reminder:PaperReminder,untilMillis:Long,complete:(PaperReminder)->Unit){run({snooze(reminder.id,reminder.receiptGeneration(),untilMillis,expected=reminder,checkExpected=true)},complete)}
     fun preparePermission(reminder:PaperReminder?){retryAfterPermission=reminder?.takeIf{it.status==PaperReminderStatus.FAILED}}
     fun permissionResult(granted:Boolean){
         val expected=retryAfterPermission;retryAfterPermission=null
@@ -71,7 +72,7 @@ internal class PaperReminderController(app:Application,private val scope:Corouti
             // Retry only the exact reminder from the explicit setup, never
             // other denied/stale reminders or a newly replaced record.
             scope.launch{independent{transaction{
-                val actual=list().firstOrNull{it.id==expected.id&&it.generation==expected.generation&&it.status==PaperReminderStatus.FAILED&&it.dueAtMillis>System.currentTimeMillis()}
+                val actual=list().firstOrNull{it.id==expected.id&&it.generation==expected.generation&&it.status==PaperReminderStatus.FAILED&&it.triggerAtMillis>System.currentTimeMillis()}
                 if(actual!=null)retry(actual.id,actual.generation)else null
             }}}
         }else refresh()

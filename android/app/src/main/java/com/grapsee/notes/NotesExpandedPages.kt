@@ -1146,7 +1146,7 @@ private fun ExpDetail(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:Stri
     note.attachments.drop(3).forEach{a->Row(verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f).then(if(isDrawingNoteAttachment(a))Modifier.testTag("detail-drawing-"+a.id).semantics{contentDescription="Open drawing "+a.name}else Modifier)){ExpSimpleRow(s,a.name,if(isDrawingNoteAttachment(a))"Editable drawing"else expAttachmentSize(a.size),if(isDrawingNoteAttachment(a))ExpandedGlyph.Draw else ExpandedGlyph.Note){onOpenAttachment(a)}};ExpButton(s,"Remove",modifier=Modifier.testTag("detail-attachment-remove-"+a.id)){removingAttachment=a}}}
     removingAttachment?.let{a->AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!attachmentPending)removingAttachment=null},title={ExpOverlayHeading(s,"Remove attachment?",ExpandedGlyph.Paperclip)},text={Text("This removes the attachment from this note. The original file is kept.")},confirmButton={ExpOverlayAction(s,if(attachmentPending)"Removing…" else "Remove",ExpandedGlyph.Trash,Modifier.testTag("confirm-remove-attachment"),enabled=m.readable&&!m.busy&&!attachmentPending,destructive=true){attachmentPending=true;m.removeAttachment(id,a.id)}},dismissButton={ExpOverlayAction(s,"Cancel",ExpandedGlyph.Close,primary=false,enabled=!attachmentPending){removingAttachment=null}})}
     if(tags){var chosen by remember{mutableStateOf(note.tags.toSet())};AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(tagPending==null)tags=false},title={ExpOverlayHeading(s,"Note tags",ExpandedGlyph.Tag)},text={Column(Modifier.verticalScroll(rememberScrollState())){snap.tags.forEach{t->Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("note-tag-"+t.name).toggleable(t.id in chosen,enabled=tagPending==null,role=Role.Checkbox,onValueChange={if(tagPending==null)chosen=if(it)chosen+t.id else chosen-t.id}),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){Checkbox(t.id in chosen,onCheckedChange=null,enabled=tagPending==null);ExpandedIcon(ExpandedGlyph.Tag,expColors[t.color.coerceIn(0,6)],Modifier.size(22.dp));Text(t.name,color=s.ink)}};if(snap.tags.isEmpty())Text("Create tags in Tags & Smart Collections.")}},confirmButton={ExpOverlayAction(s,if(tagPending==null)"Save" else "Saving…",ExpandedGlyph.Tick,Modifier.testTag("save-note-tags"),enabled=m.readable&&!m.busy&&tagPending==null){if(chosen==note.tags.toSet())tags=false else {tagPending=chosen;m.setNoteMetadata(id,tags=chosen.toList())}}},dismissButton={ExpOverlayAction(s,"Cancel",ExpandedGlyph.Close,primary=false,enabled=tagPending==null){tags=false}})}
-    if(confirmDelete)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!deletePending)confirmDelete=false},title={ExpOverlayHeading(s,"Delete note?",ExpandedGlyph.Trash)},text={Text("This permanently removes the note.")},confirmButton={ExpOverlayAction(s,if(deletePending)"Deleting…" else "Delete",ExpandedGlyph.Trash,Modifier.testTag("confirm-delete-note"),enabled=m.readable&&!m.busy&&!deletePending,destructive=true){deletePending=true;m.removeNote(id)}},dismissButton={ExpOverlayAction(s,"Cancel",ExpandedGlyph.Close,primary=false,enabled=!deletePending){confirmDelete=false}})
+    if(confirmDelete)AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!deletePending)confirmDelete=false},title={ExpOverlayHeading(s,"Delete note?",ExpandedGlyph.Trash)},text={Text("This moves the note to Recently deleted. You can restore it and its attachments there.")},confirmButton={ExpOverlayAction(s,if(deletePending)"Deleting…" else "Delete",ExpandedGlyph.Trash,Modifier.testTag("confirm-delete-note"),enabled=m.readable&&!m.busy&&!deletePending,destructive=true){deletePending=true;m.removeNote(id)}},dismissButton={ExpOverlayAction(s,"Cancel",ExpandedGlyph.Close,primary=false,enabled=!deletePending){confirmDelete=false}})
 }
 @Composable
 private fun ExpMore(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,onRoot:(String)->Unit){
@@ -1157,25 +1157,31 @@ private fun ExpMore(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()
     ExpSimpleRow(s,"New Note","Capture a thought in your notebook.",ExpandedGlyph.Draw,tag="more-new-note",enabled=m.readable&&!m.busy){m.open(null)}
     ExpSimpleRow(s,"Folders","${snap.folders.size} folders",ExpandedGlyph.Folder,tag="more-folders"){onNavigate(ExpandedDestination.FolderLibrary)}
     ExpSimpleRow(s,"Create Folder","Create a folder for your notes.",ExpandedGlyph.Add,tag="more-create-folder"){onNavigate(ExpandedDestination.CreateFolder)}
+    ExpSimpleRow(s,"All notes","${active.size} notes",ExpandedGlyph.Note,tag="more-all-notes"){onNavigate(ExpandedDestination.AllNotes)}
     ExpSimpleRow(s,"Search","Find your notes, folders and tags.",ExpandedGlyph.Search,tag="more-search"){onNavigate(ExpandedDestination.Search)}
     Spacer(Modifier.height(s.d(20)))
     ExpSection(s,"Collections",ExpandedGlyph.Collection)
     ExpSimpleRow(s,"Templates","Choose or create your templates",ExpandedGlyph.Note,tag="more-templates"){onNavigate(ExpandedDestination.Templates)};ExpSimpleRow(s,"Attachments","${snap.notes.sumOf{it.attachments.size}} files",ExpandedGlyph.Paperclip,tag="more-attachments"){onNavigate(ExpandedDestination.Attachments)}
     ExpSimpleRow(s,"Pinned & Favorite Notes","${active.count{it.pinned||it.favorite}} notes",ExpandedGlyph.Star,tag="more-favorites"){onNavigate(ExpandedDestination.Favorites)}
     ExpSimpleRow(s,"Tags & Smart Collections","${snap.tags.size} tags · ${snap.collections.size} custom collections",ExpandedGlyph.Tag,tag="more-tags"){onNavigate(ExpandedDestination.Tags)}
+    ExpSimpleRow(s,"Archived Notes","${snap.notes.count{it.archived}} notes",ExpandedGlyph.Archive,tag="more-archive"){onNavigate(ExpandedDestination.Archive)}
     ExpSimpleRow(s,"Notifications","Local note reminders",ExpandedGlyph.Bell,tag="more-notifications"){onNavigate(ExpandedDestination.Notifications)}
-    ExpSimpleRow(s,"Archived Notes","${snap.notes.count{it.archived}} notes",ExpandedGlyph.Archive,tag="more-archive"){onNavigate(ExpandedDestination.Collection("archived"))}
+    ExpSimpleRow(s,"Recently Deleted","${snap.deletedNotes.size} notes",ExpandedGlyph.Trash,tag="more-bin"){onNavigate(ExpandedDestination.Bin)}
+    ExpSimpleRow(s,"Settings","Appearance and local preferences",ExpandedGlyph.Adjust,tag="more-settings"){onNavigate(ExpandedDestination.Settings)}
 }
-/** Existing original-theme page implementations retain their exact route.
- * A stored/new-only destination with no legacy implementation must open
- * its real native page, never a blank fallback column. */
+/** Original routes retain their established implementation; every real
+ * new-only destination has a native fallback after style/restored route changes. */
 internal fun useNativePaperExpandedRoute(paper:Boolean,destination:ExpandedDestination):Boolean=paper||
     destination is ExpandedDestination.CreateTag||destination is ExpandedDestination.CreateCollection||
     destination==ExpandedDestination.CollectionsLibrary||destination is ExpandedDestination.MoveNote||
     destination==ExpandedDestination.Attachments||destination is ExpandedDestination.AttachmentPreview||
-    destination==ExpandedDestination.Templates||destination is ExpandedDestination.ShareNote||destination==ExpandedDestination.Notifications
+    destination==ExpandedDestination.Templates||destination is ExpandedDestination.ShareNote||
+    destination==ExpandedDestination.AllNotes||destination==ExpandedDestination.Create||
+    destination==ExpandedDestination.Settings||destination==ExpandedDestination.Appearance||
+    destination==ExpandedDestination.Bin||destination is ExpandedDestination.History||
+    destination==ExpandedDestination.Archive||destination==ExpandedDestination.Notifications||destination is ExpandedDestination.Reminder
 @Composable
-fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,onRoot:(String)->Unit,onPickAttachment:(String)->Unit,onOpenAttachment:(NoteAttachment)->Unit){
+fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit,onRoot:(String)->Unit,onPickAttachment:(String)->Unit,onOpenAttachment:(NoteAttachment)->Unit,onScan:()->Unit={}){
     if(useNativePaperExpandedRoute(LocalGrapseePaper.current,destination)){
         when(destination){
             ExpandedDestination.CreateFolder->{PaperCreateFolder(m,onBack);return}
@@ -1184,7 +1190,16 @@ fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Un
             is ExpandedDestination.CreateTag->{PaperEditTag(m,destination.id,onBack);return}
             is ExpandedDestination.CreateCollection->{PaperEditCollection(m,destination.id,onBack);return}
             ExpandedDestination.CollectionsLibrary->{PaperCollectionsLibrary(m,onBack,onNavigate);return}
-            ExpandedDestination.Notifications->{PaperReminderInbox(GrapseePaperPalette(notesDarkTheme()),m,onBack);return}
+            ExpandedDestination.More->{PaperMorePage(m,onNavigate);return}
+            ExpandedDestination.AllNotes->{PaperAllNotesPage(m,onNavigate);return}
+            ExpandedDestination.Archive->{PaperArchivePage(m,onBack,onNavigate);return}
+            ExpandedDestination.Bin->{PaperBinPage(m,onBack);return}
+            is ExpandedDestination.History->{PaperVersionHistory(m,destination.noteId,onBack);return}
+            ExpandedDestination.Settings->{PaperSettingsPage(m,onBack,onNavigate);return}
+            ExpandedDestination.Appearance->{PaperAppearancePage(m,onBack);return}
+            ExpandedDestination.Notifications->{PaperNotificationsPage(m,onBack,onNavigate);return}
+            is ExpandedDestination.Reminder->{PaperSavedReminderPage(GrapseePaperPalette(notesDarkTheme()),m,destination.noteId,onBack);return}
+            ExpandedDestination.Create->{PaperCreatePage(m,onBack,onNavigate,onScan);return}
             ExpandedDestination.Attachments->{PaperAttachmentsPage(m,onBack,onOpenAttachment);return}
             is ExpandedDestination.AttachmentPreview->{PaperAttachmentPreview(m,destination.noteId,destination.attachmentId,onBack,onOpenAttachment,sort=destination.sort);return}
             ExpandedDestination.Templates->{val catalog=m.noteCatalog;val p=GrapseePaperPalette(notesDarkTheme());if(catalog!=null)PaperTemplateLibrary(m,catalog,p,onBack,draft=null,onUse={template,_->m.beginPaperTemplate(template)},fullDialog=false)else PaperPortraitPage(p,"paper-templates-loading"){PaperPageHeader(p,"Templates",onBack);PaperText(m.noteCatalogError?:"Opening templates…",p,14f)};return}

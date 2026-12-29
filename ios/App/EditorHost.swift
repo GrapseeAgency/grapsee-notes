@@ -344,8 +344,8 @@ struct EditorHost: View {
                         alternative:"Save draft", alternativeAction:saveDraft,
                         action: discard, dismiss: { confirmation=nil })
                 case .delete:
-                    NotesDecisionCard(title:"Delete this note?",message:"Only the saved local note and its app-private copies will be removed.",
-                        confirm:"Delete note",cancel:"Keep editing",destructive:true,
+                    NotesDecisionCard(title:"Move note to Bin?",message:"The saved local note and its attached copies can be restored from Recently Deleted.",
+                        confirm:"Move to Bin",cancel:"Keep editing",destructive:true,
                         action: { finish("Deleting note…") { try await onDelete(history.current);await clearExplicitDraftAfterCommit() } },dismiss:{ confirmation=nil })
                 case .error:
                     NotesDecisionCard(title:"Editor unavailable",message:errorText,confirm:"Reload notebook",cancel:"Keep editing",

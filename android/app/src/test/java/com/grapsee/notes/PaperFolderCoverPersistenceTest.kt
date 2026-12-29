@@ -166,7 +166,8 @@ class PaperFolderCoverPersistenceTest {
         Files.write(checkpointPath,raw)
         val reset=b.commitDraft(saved,photoEdit)
         assertEquals(photo,reset.notes.single().customCover)
-        assertNull(reset.notes.single().paperCoverIndex);assertEquals(6,version())
+        assertNull(reset.notes.single().paperCoverIndex);assertEquals(10,version())
+        assertEquals(note,reset.revisions.single().note)
         assertEquals(note.body,reset.notes.single().body)
         assertEquals(note.id,reset.notes.single().id)
     }

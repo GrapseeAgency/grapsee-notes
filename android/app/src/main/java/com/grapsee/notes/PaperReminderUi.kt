@@ -116,7 +116,7 @@ private val reminderTimeFormat=DateTimeFormatter.ofPattern("HH:mm",java.util.Loc
                     if(m.draft?.draftId==draftId){if(!controller.allowed)permission(null);onDismiss()}
                 }
             }
-        },onRemove={if(m.draft?.draftId==draftId&&existing!=null){controller.cancel(existing.id)}})
+        },onRemove={if(m.draft?.draftId==draftId&&existing!=null){controller.cancel(existing)}})
 }
 
 @Composable internal fun PaperReminderInbox(p:GrapseePaperPalette,m:NotesModel,onDismiss:()->Unit){
@@ -169,7 +169,7 @@ private val reminderTimeFormat=DateTimeFormatter.ofPattern("HH:mm",java.util.Loc
                             PaperText(status,p,12.8f,color=p.action,maxLines=3)
                             r.failure?.let{PaperText(it,p,12.8f,color=p.destructive,maxLines=5)}
                             if(note!=null){
-                                TextButton(onClick={if(m.openPaperReminderNote(note.id,r.id))onDismiss()},enabled=m.readable&&!m.busy&&!controller.busy,
+                                TextButton(onClick={if(m.openPaperReminderNote(note.id,r.id,r.receiptGeneration()))onDismiss()},enabled=m.readable&&!m.busy&&!controller.busy,
                                     modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-open-${r.id}")){Text("Open note")}
                                 TextButton(onClick={editingNote=note.id},enabled=m.readable&&!m.busy&&!controller.busy,
                                     modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-change-${r.id}")){Text("Change time")}
@@ -178,7 +178,7 @@ private val reminderTimeFormat=DateTimeFormatter.ofPattern("HH:mm",java.util.Loc
                                 TextButton(onClick={controller.retry(r){result->if(!controller.allowed)permission(result.takeIf{it.status==PaperReminderStatus.FAILED})}},enabled=!controller.busy,
                                     modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-retry-${r.id}")){Text("Retry")}
                             }
-                            TextButton(onClick={controller.cancel(r.id)},enabled=!controller.busy,modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-cancel-${r.id}")){
+                            TextButton(onClick={controller.cancel(r)},enabled=!controller.busy,modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-cancel-${r.id}")){
                                 PaperText("Cancel reminder",p,13f,true,color=p.destructive)
                             }
                             HorizontalDivider(color=p.divider)
@@ -190,7 +190,7 @@ private val reminderTimeFormat=DateTimeFormatter.ofPattern("HH:mm",java.util.Loc
                         Column(Modifier.fillMaxWidth().testTag("paper-reminder-${r.id}"),verticalArrangement=Arrangement.spacedBy(3.dp)){
                             PaperText("Draft reminder · ${reminderDate(r.dueAtMillis)}",p,13f,true,maxLines=3)
                             PaperText("Not scheduled until the note is saved.",p,12.8f,color=p.secondary,maxLines=3)
-                            TextButton(onClick={controller.cancel(r.id)},enabled=!controller.busy,modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-cancel-${r.id}")){Text("Remove draft reminder")}
+                            TextButton(onClick={controller.cancel(r)},enabled=!controller.busy,modifier=Modifier.heightIn(min=48.dp).testTag("paper-reminder-cancel-${r.id}")){Text("Remove draft reminder")}
                         }
                     }
                 }
@@ -221,5 +221,5 @@ private val reminderTimeFormat=DateTimeFormatter.ofPattern("HH:mm",java.util.Loc
         if(m.readable&&!m.busy&&m.notes.any{it.id==noteId})controller.schedule(noteId,due,expected){result->
             if(!controller.allowed)permission(result.takeIf{it.status==PaperReminderStatus.FAILED});onDismiss()
         }
-    },onRemove={existing?.let{controller.cancel(it.id)}})
+    },onRemove={existing?.let{controller.cancel(it)}})
 }
