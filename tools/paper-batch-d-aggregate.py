@@ -46,7 +46,7 @@ for g,(cases,compact) in groups.items():
                 import importlib.util
                 spec=importlib.util.spec_from_file_location("paper_d_native_proof",pathlib.Path(__file__).with_name("paper-d-native-proof.py"))
                 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-                assert module.verify(raw,"iphone",j["case"])==j["durableNativeProof"]
+                assert module.same_receipt_result(module.verify(raw,"iphone",j["case"]),j["durableNativeProof"])
             journeys[key]=dict(j,group=g)
     except (AssertionError,KeyError,OSError,TypeError,ValueError) as e:errors.append(g+": "+repr(e))
 for key,(case,theme) in expected.items():

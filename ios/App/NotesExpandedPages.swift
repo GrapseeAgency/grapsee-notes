@@ -210,6 +210,7 @@ struct ExpandedNotesPage: View {
     @State private var paperPurgeConfirm=false
     @State private var paperArchiveDeleteSelection:[Note]?
     @State private var paperArchiveDeleteConfirm=false
+    @State private var paperArchiveFolderFilter:PaperArchiveFolderFilter = .all
     @State private var paperSelectedRevision:UUID?
     @State private var paperCompareVersion=false
     @State private var paperRestoreVersionConfirm=false
@@ -486,6 +487,7 @@ struct ExpandedNotesPage: View {
         .onChange(of:searchFocused){focused in if focused{paperSpeech.stop()}}
         .onChange(of: destination) { _ in
             category=0;order=0;grid=false;collectionFilterVisible=false;collectionFilterText=""
+            paperArchiveFolderFilter = .all
             searchFocused=false;collectionFilterFocused=false;createField=nil;paperOrganizerFocus=nil
         }
         .onChange(of: sheet) { _ in sheetError = "" }
@@ -2685,13 +2687,63 @@ struct ExpandedNotesPage: View {
         let formatter=DateFormatter();formatter.setLocalizedDateFormatFromTemplate("d MMMM")
         return "Archived "+formatter.string(from:date)
     }
+    private enum PaperArchiveFolderFilter:Equatable{case all,unfiled,folder(String)}
+    private var paperArchiveFolderFilterTitle:String{
+        switch paperArchiveFolderFilter{
+        case .all:return "All folders"
+        case .unfiled:return "Unfiled"
+        case .folder(let id):return book.folders.first{$0.id==id}?.name ?? "Folder unavailable"
+        }
+    }
+    private func paperArchiveMatchesFolder(_ note:Note)->Bool{
+        switch paperArchiveFolderFilter{
+        case .all:return true
+        case .unfiled:return note.folderId==nil
+        case .folder(let id):return book.folders.contains{$0.id==id} && note.folderId==id
+        }
+    }
+    private func paperArchiveFilterOption(_ title:String,value:PaperArchiveFolderFilter,id:String)->some View{
+        Button{
+            guard value != paperArchiveFolderFilter else{return}
+            paperOrganizerFocus=nil;paperArchiveFolderFilter=value
+            // An explicitly changed scope must not keep hidden notes selected
+            // for accidental bulk restore/trash. No note data changes here.
+            if paperMultiSelect{paperSelectedNotes=[]}
+        }label:{
+            if value==paperArchiveFolderFilter{Label(title,systemImage:"checkmark")}
+            else{Text(title)}
+        }.accessibilityIdentifier(id).accessibilityAddTraits(value==paperArchiveFolderFilter ? .isSelected:[])
+    }
+    private var paperArchiveFolderMenu:some View{
+        let folders=book.folders.sorted{a,b in
+            let comparison=a.name.localizedCaseInsensitiveCompare(b.name)
+            return comparison == .orderedSame ? a.id<b.id:comparison == .orderedAscending
+        }
+        return Menu{
+            paperArchiveFilterOption("All folders",value:.all,id:"paper-archive-filter-all")
+            paperArchiveFilterOption("Unfiled",value:.unfiled,id:"paper-archive-filter-unfiled")
+            ForEach(folders){folder in
+                paperArchiveFilterOption(folder.name,value:.folder(folder.id),id:"paper-archive-filter-folder-"+folder.id)
+            }
+        }label:{
+            GrapseePaperIcon(name:"SlidersHorizontal",size:20,color:paperArchiveFolderFilter == .all ? paperPalette.secondary:paperPalette.action)
+                .frame(width:44,height:44).contentShape(Rectangle())
+        }.accessibilityIdentifier("paper-archive-filter").accessibilityLabel("Filter archive by folder")
+            .accessibilityValue(paperArchiveFolderFilterTitle).accessibilityHint(paperMultiSelect ? "Changing the folder filter clears current selection.":"Choose which folder's archived notes to show.")
+    }
     private var paperArchivePage:some View{
         let all=book.notes.filter(\.archived)
-        let visible=paperOrdered(all.filter{paperContains($0.displayTitle+" "+searchableNoteText($0),query)},archiveDates:true)
+        let matching=all.filter{paperArchiveMatchesFolder($0) && paperContains($0.displayTitle+" "+searchableNoteText($0),query)}
+        let visible=paperOrdered(matching,archiveDates:true)
         let selected=all.filter{paperSelectedNotes.contains($0.id)}
+        let filtered=paperArchiveFolderFilter != .all || !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+        let count=filtered ? "\(visible.count) of \(all.count) notes":"\(all.count) notes"
         return paperOrganized(header:{paperSelectionHeader("Archive")},content:{
-            paperLibraryHero("Archived notes",subtitle:"\(all.count) notes",asset:"paper_k4").padding(.top,8)
-            paperOrganizerField("Search archive",glyph:"Search",value:$query,id:"paper-archive-search",clear:true).padding(.top,16)
+            paperLibraryHero("Archived notes",subtitle:count,asset:"paper_k4").padding(.top,8)
+            HStack(spacing:0){
+                paperOrganizerField("Search archive",glyph:"Search",value:$query,id:"paper-archive-search",clear:true)
+                paperArchiveFolderMenu
+            }.padding(.top,16)
             paperSortBar(archiveDates:true).padding(.top,19)
             if grid && !paperMultiSelect{
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:22),count:ampleText ? 1:2),spacing:20){

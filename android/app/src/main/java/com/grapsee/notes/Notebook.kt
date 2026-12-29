@@ -6,10 +6,13 @@ import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.WRITE
+import java.nio.file.StandardOpenOption.READ
 import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
@@ -354,6 +357,8 @@ fun searchNotes(notes: List<Note>, query: String): List<Note> {
 class NotebookChanged : IOException("Notebook changed on disk")
 class InvalidNotebook : IOException("Unreadable notebook")
 
+internal const val MAX_PAPER_NOTEBOOK_EXPORT_BYTES=64*1024*1024
+
 /** One app-private book; callers show a new snapshot only after an atomic write succeeds. */
 class Notebook(
     private val file: Path,
@@ -365,9 +370,29 @@ class Notebook(
     fun read(): List<Note> = snapshot().notes
     fun snapshot(): NotebookSnapshot = synchronized(writerLock) { readLocked() }
 
+    /** Exact validated file bytes, acquired under the same lock as writes.
+     * No serializer, migration, source write or sidecar lookup is involved. */
+    internal fun validatedExportBytes(expected:NotebookSnapshot,maximumBytes:Int=MAX_PAPER_NOTEBOOK_EXPORT_BYTES):ByteArray=synchronized(writerLock){
+        require(maximumBytes in 1..MAX_PAPER_NOTEBOOK_EXPORT_BYTES)
+        val attrs=Files.readAttributes(file,BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)
+        val size=attrs.size()
+        if(!attrs.isRegularFile||size<=0L||size>maximumBytes.toLong())throw InvalidNotebook()
+        val bytes=ByteArray(size.toInt())
+        Files.newInputStream(file,READ,LinkOption.NOFOLLOW_LINKS).use{input->
+            var offset=0
+            while(offset<bytes.size){val n=input.read(bytes,offset,bytes.size-offset);if(n<=0)throw NotebookChanged();offset+=n}
+            if(input.read()!=-1)throw NotebookChanged()
+        }
+        if(decodeNotebook(bytes)!=expected)throw NotebookChanged()
+        bytes
+    }
+
     private fun readLocked(): NotebookSnapshot {
         if (Files.isSymbolicLink(file)) throw InvalidNotebook()
         val bytes = try { Files.readAllBytes(file) } catch (_: NoSuchFileException) { return NotebookSnapshot(emptyList(), starterFolders) }
+        return decodeNotebook(bytes)
+    }
+    private fun decodeNotebook(bytes:ByteArray):NotebookSnapshot {
         val json = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
         // Android's JSONObject getters coerce strings; reject malformed known fields instead.
         val reader = org.json.JSONTokener(json)

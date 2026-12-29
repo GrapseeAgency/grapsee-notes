@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   iphone:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[paper-drawing-native-iphone]') || contains(github.event.head_commit.message, '[paper-drawing-native]')))
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[paper-drawing-native-iphone]') || (contains(github.event.head_commit.message, '[paper-drawing-native]') && !contains(github.event.head_commit.message, '[paper-drawing-android-only]'))))
     runs-on: macos-15-intel
     strategy:
       fail-fast: false

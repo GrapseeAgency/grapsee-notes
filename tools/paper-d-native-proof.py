@@ -6,6 +6,11 @@ fixture/typed status as a native scheduling receipt.
 import argparse,base64,hashlib,json,pathlib,plistlib,re,shutil,subprocess
 DUE_TOLERANCE_SECONDS=1
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+def same_receipt_result(actual,sealed):
+    """Compare exact JSON structure of independently verified durable proof.
+    JSON serialization represents Python tuples (attachment name, SHA256) as
+    arrays. Normalize only that representation, never field values/bytes."""
+    return json.loads(json.dumps(actual,allow_nan=False))==sealed
 def uid(n):return f"00000000-0000-4000-8000-{n:012x}"
 def key(s):return s.lower()
 def attached_expected():

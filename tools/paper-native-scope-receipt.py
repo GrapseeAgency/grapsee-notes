@@ -104,6 +104,32 @@ def verify_drawing_mp4(folder,platform):
         if (v["width"],v["height"],v["frames"])!=(1920,1080,10) or abs(v["fps"]-15)>.1 or abs(v["duration"]-10/15)>.075:
             raise ValueError("Actual native AVFoundation dimensions/encoded samples/timing mismatch")
         result.update(drawingMP4NativeValidationSHA256=sha(validation),drawingMP4ObserverSHA256=sha(observed))
+    else:
+        # Android's true timeline includes each scene's regular 12fps grid
+        # AND its actual persisted clip boundaries. Verify the independent
+        # MediaExtractor observation against this exact variable-time plan.
+        validation=folder/"diagnostic-drawing-export-validation.json"
+        v=json.loads(validation.read_text())
+        if v["sha256"]!=result["drawingMP4SHA256"] or v["bytes"]!=len(data):
+            raise ValueError("Actual Android native MP4/MediaExtractor byte identity mismatch")
+        if (v["width"],v["height"],v["trackCount"],v["videoMime"],v["sourceFrameCount"],v["configuredRate"])!=(1920,1080,1,"video/avc",8,12) or v["nativeDecodedNonblank"] is not True:
+            raise ValueError("Wrong actual Android encoded video track/decoded fixture")
+        expected=[];offset=0;clips=0
+        for scene in v["scenes"]:
+            d=scene["durationMs"];starts=scene["clipStartMs"]
+            if type(d) is not int or not 0<d<=120000 or not starts or any(type(t) is not int or not 0<=t<d for t in starts):
+                raise ValueError("Invalid actual declared source timing")
+            clips+=len(starts)
+            grid=[i*1000//12 for i in range((d*12+999)//1000)]
+            expected.extend((offset+t)*1000 for t in sorted(set(grid+starts)));offset+=d
+        actual=v["actualPresentationUs"];empty=v["emptyTerminalMarkersUs"]
+        if clips!=8 or offset!=v["sourceDurationMs"] or not expected or v["expectedPresentationUs"]!=expected or len(actual)!=len(expected) or actual!=sorted(set(actual)) or any(type(t) is not int for t in actual) or any(abs(a-b)>1000 for a,b in zip(expected,actual)):
+            raise ValueError("Actual Android native video sample count or variable timestamps mismatch")
+        if len(empty)>1 or any(type(t) is not int or abs(t-offset*1000)>1000 for t in empty):
+            raise ValueError("Unexpected empty native encoded video sample")
+        if abs(v["actualDurationMs"]-offset)>2 or abs(v["actualTrackDurationUs"]-offset*1000)>2000:
+            raise ValueError("Actual Android native video duration mismatch")
+        result.update(drawingMP4NativeValidationSHA256=sha(validation),drawingMP4ActualEncodedSamples=len(actual),drawingMP4ActualDurationMs=v["actualDurationMs"])
     return result
 
 def main():
@@ -153,7 +179,9 @@ def main():
             receipt["journeys"].append(result)
             for screen in j["screens"]:
                 ref=records[screen]
-                row=dict(screen=screen,theme=theme,case=j["case"],status="MISSING",journeyPassed=passed,
+                # A raw capture and green test log are diagnostic only until every
+                # required independently verified functional proof passes.
+                row=dict(screen=screen,theme=theme,case=j["case"],status="MISSING",journeyPassed=result["passed"],
                          referenceSHA256=ref["lightAndDark"][theme]["sha256"])
                 receipt["rows"].append(row)
                 try:

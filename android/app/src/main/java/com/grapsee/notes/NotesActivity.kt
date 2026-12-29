@@ -195,7 +195,20 @@ class NotesActivity : ComponentActivity() {
             try{startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,packageName))}
             catch(_:Exception){Toast.makeText(this,"Notification settings are unavailable.",Toast.LENGTH_SHORT).show()}
         }
+        // Append to the existing actual Activity result registrations. A
+        // CreateDocument request is launched only for an explicit export tap.
+        val notebookExportPicker=registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
+            model.finishPaperNotebookExportPicker(uri)
+        }
         setContent {
+            val exportState=model.paperNotebookExport.state
+            LaunchedEffect(exportState.token,exportState.phase,model.expandedDestination){
+                val token=exportState.token
+                if(token!=null&&exportState.phase==PaperNotebookExportPhase.READY&&model.claimPaperNotebookExportPicker(token)){
+                    try{notebookExportPicker.launch(PAPER_NOTEBOOK_EXPORT_NAME)}
+                    catch(_:Exception){model.failPaperNotebookExportPicker(token)}
+                }
+            }
             // Collect the VM's actual presentation state at the Activity root,
             // rather than relying on an implicit child snapshot read to switch
             // from the preserved Detail route into the drawing workspace.
@@ -424,6 +437,31 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     internal fun setPaperEditorFormatting(value:Boolean){paperEditorFormatting=value;appearancePreferences.edit().putBoolean("paper-direct-formatting",value).apply()}
     internal fun setPaperOcrLanguage(value:String){if(value in setOf("eng","ben","eng+ben")){paperOcrLanguage=value;appearancePreferences.edit().putString("paper-ocr-language",value).apply()}}
     private val book = Notebook(app.filesDir.toPath().resolve("notes-v1.json"))
+    internal val paperNotebookExport=PaperNotebookExportController(app,book,viewModelScope)
+    private var pendingNotebookExportPicker:String?
+        get()=savedState["paper.notebook-export-picker"]
+        set(value){savedState["paper.notebook-export-picker"]=value}
+    private fun paperNotebookExportRouteIsCurrent()=expandedDestination==ExpandedDestination.Settings&&readable&&!busy&&draft==null&&drawingSession==null&&!showRecoveryPrompt
+    internal val paperNotebookExportAwaitingRestoredPicker:Boolean
+        get()=pendingNotebookExportPicker!=null&&paperNotebookExport.state.phase==PaperNotebookExportPhase.IDLE
+    internal val paperNotebookExportCanStart:Boolean
+        get()=paperNotebookExportRouteIsCurrent()&&pendingNotebookExportPicker==null&&paperNotebookExport.state.phase==PaperNotebookExportPhase.IDLE
+    internal fun preparePaperNotebookExport():Boolean{
+        if(!paperNotebookExportCanStart)return false
+        return paperNotebookExport.prepare(snapshot())
+    }
+    internal fun claimPaperNotebookExportPicker(token:String):Boolean{
+        if(!paperNotebookExportRouteIsCurrent()||pendingNotebookExportPicker!=null){paperNotebookExport.cancelUnwritten();return false}
+        if(!paperNotebookExport.claimPicker(token))return false
+        pendingNotebookExportPicker=token;return true
+    }
+    internal fun finishPaperNotebookExportPicker(uri:Uri?){
+        val token=pendingNotebookExportPicker;pendingNotebookExportPicker=null
+        paperNotebookExport.destination(token,uri,paperNotebookExportRouteIsCurrent())
+    }
+    internal fun failPaperNotebookExportPicker(token:String){
+        if(pendingNotebookExportPicker==token){pendingNotebookExportPicker=null;paperNotebookExport.pickerFailed(token)}
+    }
     internal val paperReminders=PaperReminderController(app,viewModelScope)
     internal var pendingPaperReminderIntent by mutableStateOf<Intent?>(null);private set
     private var pendingReminderReloaded=false
@@ -1167,6 +1205,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     val livePageStateKeys get()=expandedStateKeys+if(destination!=NotesDestination.Home)
         listOf("folder-base:library",folderBaseStateKey).distinct() else emptyList()
     private fun setExpanded(stack:List<ExpandedDestination>){
+        if(stack.lastOrNull()!=ExpandedDestination.Settings)paperNotebookExport.cancelUnwritten()
         expandedStack=stack; savedState["notes.expanded"]=ArrayList(stack.map { it.saveValue() })
         pruneSearchQueries()
         pendingEdit=null // A popped/replaced page must never launch a delayed editor.

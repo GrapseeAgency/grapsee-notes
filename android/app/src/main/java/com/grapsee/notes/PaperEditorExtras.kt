@@ -220,14 +220,17 @@ internal data class PaperTemplateUseTarget(val template:NoteTemplate,val draft:D
     val ordered=available.sortedBy{t->val ix=paperAdditionalTemplates.indexOfFirst{it.id==t.id};if(ix<0)100 else ix}
     val rows=ordered.filter{t->query.isBlank()||(t.title+" "+t.description+" "+t.noteTitle+" "+t.body).contains(query,true)}.filter{t->when(category){"Planning"->listOf("week","planner","project","goal","habit","plan").any{it in (t.title+" "+t.description).lowercase()};"Journal"->listOf("journal","diary","reflection","memory").any{it in (t.title+" "+t.description).lowercase()};"Work"->listOf("meeting","project","work","brief","agenda").any{it in (t.title+" "+t.description).lowercase()};"Personal"->listOf("journal","habit","reading","personal","diary").any{it in (t.title+" "+t.description).lowercase()};"Study"->listOf("reading","study","learn","lecture").any{it in (t.title+" "+t.description).lowercase()};else->true}}
     val selected=all.firstOrNull{it.id==chosen}
-    val screen:@Composable ()->Unit={PaperPortraitPage(p,"note-template-chooser"){
+    val screen:@Composable ()->Unit={val measured=paperCMeasuredOptics();PaperPortraitPage(p,"note-template-chooser"){
         PaperPageHeader(p,"Templates",onClose){PaperIconButton("Search","Search templates",p,Modifier.testTag("paper-template-search")){searchVisible=!searchVisible;if(!searchVisible)query=""};PaperIconButton("Plus","New template",p,Modifier.testTag("paper-template-create"),enabled=snapshot!=null&&!busy){custom=true}}
-        Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){PaperSegment(p,listOf("Explore","Saved","My templates"),tab,"paper-templates-tab"){tab=it;category="All"}
+        Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
+            if(measured)Spacer(Modifier.height(14.dp))
+            PaperSegment(p,listOf("Explore","Saved","My templates"),tab,"paper-templates-tab"){tab=it;category="All"}
+            if(measured)Spacer(Modifier.height(11.dp))
             if(searchVisible)PaperInputField(p,query,{query=it},"Search templates","paper-template-query","Search")
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf("All","Planning","Work","Journal","Study").forEach{label->Box(Modifier.heightIn(min=48.dp).widthIn(min=48.dp).clickable{category=label}.testTag("paper-template-category-$label"),contentAlignment=Alignment.Center){Box(Modifier.clip(RoundedCornerShape(12.dp)).background(if(category==label)p.tint else p.fill).padding(horizontal=13.dp,vertical=8.dp)){PaperText(label,p,13f,color=if(category==label)p.action else p.secondary)}}}}
         }
         if(error!=null){PaperText(error!!,p,13f,color=p.destructive,modifier=Modifier.padding(horizontal=22.dp));PaperTextAction(p,"Retry","paper-template-retry"){refresh()}}
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp),contentPadding=PaddingValues(top=if(measured)24.dp else 0.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
             if(snapshot==null)item("loading"){PaperText("Opening templates…",p,14f,color=p.secondary)}
             else if(rows.isEmpty())item("empty"){PaperText("No templates here. Create or save a template to see it.",p,14f,color=p.secondary)}
             items(rows.chunked(2),key={it.first().id}){row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(14.dp)){row.forEach{t->
@@ -242,7 +245,7 @@ internal data class PaperTemplateUseTarget(val template:NoteTemplate,val draft:D
                         PaperIconButton("Bookmark",if(t.id in snapshot?.favoriteIds.orEmpty())"Remove saved template"else"Save template",p,Modifier.align(Alignment.TopEnd).testTag("paper-template-favorite-${t.id}").semantics{this.selected=t.id in snapshot?.favoriteIds.orEmpty()},size=18.dp,tint=if(t.id in snapshot?.favoriteIds.orEmpty())p.action else p.secondary,enabled=!busy){persist{store.setFavorite(it,t.id,t.id !in it.favoriteIds)}}
                     }
                     PaperText(t.title,p,14.5f,true,Modifier.padding(top=8.dp),maxLines=2)
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(if(measured)17.dp else 24.dp))
                 }
             };repeat(2-row.size){Spacer(Modifier.weight(1f))}}}
         }

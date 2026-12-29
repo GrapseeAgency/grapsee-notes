@@ -491,6 +491,10 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         let resolution=el(app,"advanced-export-resolution")
         XCTAssertEqual(format.value as? String,"MP4 video","Exact actual native MP4 format must be selected")
         XCTAssertEqual(resolution.value as? String,"1920 × 1080","Actual original frame dimensions")
+        XCTAssertEqual(el(app,"paper-export-fps").value as? String,"12 fps","Exact native canonical reference rate before functional editing")
+        XCTAssertEqual(el(app,"paper-export-range").value as? String,"All frames","Exact actual canonical range")
+        let metadata=app.staticTexts.matching(NSPredicate(format:"label == %@","8 frames · 12 fps")).firstMatch
+        XCTAssertTrue(metadata.waitForExistence(timeout:20));XCTAssertTrue(frameVisible(app,metadata,hit:false),"True current drawing metadata must be visible")
         capture(app,marker:"paper-export-preview",controls:["paper-export-mode","paper-import-mode","paper-export-format","advanced-export-resolution","paper-export-fps","paper-export-range","advanced-export-submit"],content:["paper-export-metadata","paper-export-rendered-image"])
         choose(app,"paper-export-fps","15 fps")
         XCTAssertEqual(el(app,"paper-export-fps").value as? String,"15 fps","Exact actual native frame rate")

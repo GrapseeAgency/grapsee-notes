@@ -603,8 +603,8 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
     var bodyLayoutHeight by remember(d.draftId){mutableIntStateOf(0)}
     val structuralEdits=remember(d.draftId){mutableStateListOf<StructuralWritingEdit>()}
     fun closePalette(){palette=false;manualTarget=null;slash=null;slashField=null;query=""}
-    fun restoreTarget(id:String,range:TextRange,showIme:Boolean=false){
-        generation+=1;restore=RestoreWriterSelection(id,range,generation,showIme)
+    fun restoreTarget(id:String,range:TextRange,showIme:Boolean=false,restoreFocus:Boolean=true){
+        generation+=1;restore=RestoreWriterSelection(id,range,generation,showIme,restoreFocus)
     }
     fun dismissPalette(){
         val captured=manualTarget;closePalette()
@@ -883,7 +883,9 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
             dialog=""
             val live=m.draft
             selected?.let{old->if(live?.draftId==d.draftId)fieldTarget(live,old.id)?.let{target->
-                restoreTarget(target.id,TextRange(old.range.start.coerceIn(0,target.text.length),old.range.end.coerceIn(0,target.text.length)),showIme=false)
+                // Returning from Reminder preserves the real saved selection but
+                // does not focus a newly composed text field and unexpectedly reopen the IME.
+                restoreTarget(target.id,TextRange(old.range.start.coerceIn(0,target.text.length),old.range.end.coerceIn(0,target.text.length)),showIme=false,restoreFocus=false)
             }}
         }
         return
@@ -1488,7 +1490,10 @@ private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
                     }else{
                         Box(Modifier.size(48.dp).testTag("checklist-toggle-"+row.line).clickable(enabled=!m.busy&&!m.saveRequested){m.toggleDraftChecklist(row.line)}
                             .semantics{contentDescription=if(row.task.checked)"Mark incomplete"else "Mark complete";selected=row.task.checked},contentAlignment=Alignment.Center){
-                            Box(Modifier.size(if(paper)18.dp else 20.dp).clip(if(paper)RoundedCornerShape(4.dp)else CircleShape).background(if(row.task.checked)if(paper)paperPalette.action else s.green else Color.Transparent).border(1.dp,if(row.task.checked)if(paper)paperPalette.action else s.green else s.gold,if(paper)RoundedCornerShape(4.dp)else CircleShape),contentAlignment=Alignment.Center){
+                            val shape=if(paper)RoundedCornerShape(5.dp)else CircleShape
+                            val checkedFill=if(paper)paperPalette.primaryFill else s.green
+                            val outline=if(row.task.checked)checkedFill else if(paper)paperPalette.muted else s.gold
+                            Box(Modifier.size(if(paper)18.dp else 20.dp).clip(shape).background(if(row.task.checked)checkedFill else Color.Transparent).border(if(paper)1.5.dp else 1.dp,outline,shape),contentAlignment=Alignment.Center){
                                 if(row.task.checked)EditorIcon(s,ExpandedGlyph.Tick,Modifier.size(14.dp),Color.White)
                             }
                         }

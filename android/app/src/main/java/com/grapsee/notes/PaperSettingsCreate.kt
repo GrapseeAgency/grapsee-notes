@@ -1,6 +1,7 @@
 package com.grapsee.notes
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -66,6 +67,10 @@ import kotlinx.coroutines.withContext
 }
 @Composable internal fun PaperSettingsPage(m:NotesModel,onBack:()->Unit,onNavigate:(ExpandedDestination)->Unit){
     val p=GrapseePaperPalette(notesDarkTheme());val context=LocalContext.current;var sheet by rememberSaveable{mutableStateOf<String?>(null)};val permission=LocalPaperReminderSettings.current
+    val export=m.paperNotebookExport;val exportState=export.state
+    val exporting=exportState.phase==PaperNotebookExportPhase.WRITING
+    fun closeSheet(){if(!exporting){if(sheet=="sync")export.cancelUnwritten();sheet=null}}
+    BackHandler(enabled=exporting){}
     val storage by produceState<Long?>(null){value=withContext(Dispatchers.IO){runCatching{context.filesDir.walkTopDown().filter{it.isFile}.map{it.length()}.fold(0L){sum,b->if(Long.MAX_VALUE-sum<b)Long.MAX_VALUE else sum+b}}.getOrNull()}}
     PaperPortraitPage(p,"paper-settings"){
         PaperPageHeader(p,"Settings",onBack)
@@ -89,18 +94,33 @@ import kotlinx.coroutines.withContext
         }
     }
     if(sheet!=null){val kind=sheet!!;var name by rememberSaveable(kind){mutableStateOf(m.paperDisplayName)}
-        PaperPopupTheme(p){AlertDialog(onDismissRequest={sheet=null},title={Text(when(kind){"profile"->"Local profile";"editor"->"Editor";"notifications"->"Notifications";"language"->"Recognition language";"privacy"->"Privacy";"sync"->"Offline notebook";"storage"->"Local storage";else->"About Grapsee Notes"})},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        PaperPopupTheme(p){AlertDialog(onDismissRequest=::closeSheet,title={Text(when(kind){"profile"->"Local profile";"editor"->"Editor";"notifications"->"Notifications";"language"->"Recognition language";"privacy"->"Privacy";"sync"->"Offline notebook";"storage"->"Local storage";else->"About Grapsee Notes"})},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
             when(kind){
                 "profile"->{OutlinedTextField(name,{name=it.take(120)},label={Text("Display name")},modifier=Modifier.fillMaxWidth().testTag("paper-profile-name"));PaperText("This name is saved only on this device.",p,13f,color=p.secondary)}
                 "editor"->{Row(Modifier.fillMaxWidth().heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically){PaperText("Show direct formatting when editing",p,14f,modifier=Modifier.weight(1f),maxLines=3);PaperFolderPinSwitch(p,m.paperEditorFormatting,true,tag="paper-settings-direct-formatting",onToggle=m::setPaperEditorFormatting)};PaperText("The full formatting palette remains available in every note.",p,13f,color=p.secondary)}
                 "notifications"->{PaperText("Local reminders use private notifications. Their content never includes your note text.",p,14f);PaperTextAction(p,"Android notification settings","paper-settings-os-notifications",onClick=permission);PaperTextAction(p,"Reminder inbox","paper-settings-inbox"){sheet=null;onNavigate(ExpandedDestination.Notifications)}}
                 "language"->{PaperText("Choose the bundled offline language for document text recognition. App text remains English.",p,13f,color=p.secondary);listOf("eng" to "English","ben" to "Bengali","eng+ben" to "English and Bengali").forEach{(id,label)->Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable{m.setPaperOcrLanguage(id)}.testTag("paper-ocr-language-$id"),verticalAlignment=Alignment.CenterVertically){RadioButton(m.paperOcrLanguage==id,onClick=null);Text(label)}}}
                 "privacy"->PaperText("Notes, drafts, illustrations and local reminders are stored privately on this device. Camera, microphone and file access are requested only for the feature you choose. External sharing happens only when you select an app.",p,14f,maxLines=12)
-                "sync"->PaperText("This app stores and edits notes offline. There is no account connection or cloud synchronization configured.",p,14f,maxLines=6)
+                "sync"->{
+                    PaperText("Cloud synchronization is not available. Export a copy of the saved notebook file: notes, folders, tags, collections, archive, Bin and saved versions.",p,14f,maxLines=9)
+                    PaperText("The JSON contains private note content, attachment references and any embedded cover artwork. Separate attachment and drawing files, unsaved drafts, local reminders, templates and preferences are not included. This is not a full restorable backup.",p,13f,color=p.secondary,maxLines=12)
+                    PaperText("You choose where the copy is saved through Android. Grapsee does not upload or synchronize it.",p,13f,color=p.secondary,maxLines=5)
+                    PaperPrimary(p,when(exportState.phase){
+                        PaperNotebookExportPhase.PREPARING->"Preparing copy…"
+                        PaperNotebookExportPhase.READY,PaperNotebookExportPhase.PICKER_OPEN->"Choosing destination…"
+                        PaperNotebookExportPhase.WRITING->"Saving and verifying…"
+                        else->"Export notebook file"
+                    },"paper-backup-export",m.paperNotebookExportCanStart,"Download"){m.preparePaperNotebookExport()}
+                    if(m.paperNotebookExportAwaitingRestoredPicker)PaperText("An interrupted Android file picker is still returning. Close it before starting another export.",p,13f,color=p.secondary,maxLines=5)
+                    if(exportState.phase in setOf(PaperNotebookExportPhase.PREPARING,PaperNotebookExportPhase.READY))
+                        PaperTextAction(p,"Cancel export","paper-backup-cancel"){export.cancelUnwritten()}
+                    exportState.message?.let{PaperText(it,p,13f,true,Modifier.testTag("paper-backup-result"),color=if(exportState.verifiedBytes!=null)p.action else p.secondary,maxLines=8)}
+                    exportState.verifiedBytes?.let{n->PaperText("$n bytes verified",p,12f,modifier=Modifier.testTag("paper-backup-verified"),color=p.secondary)}
+                }
                 "storage"->{PaperText("App-private files: "+(storage?.let{String.format(java.util.Locale.getDefault(),"%.1f MB",it/1048576.0)}?:"Unavailable"),p,15f,true);PaperText("${m.notes.size} notes · ${m.deletedNotes.size} deleted · ${m.revisions.size} historical versions",p,13f);PaperText("Files from other apps remain in their original locations. Removing the app may remove its private notebook.",p,13f,color=p.secondary)}
                 else->PaperText("Grapsee Notes is an offline notebook and creative studio. Core note editing, checklists, local drawings and sharing are available within the app.",p,14f,maxLines=8)
             }
-        }},confirmButton={TextButton(onClick={if(kind=="profile")m.setPaperDisplayName(name);sheet=null}){Text(if(kind=="profile")"Save"else"Done")}},dismissButton={if(kind=="profile")TextButton(onClick={sheet=null}){Text("Cancel")}})}
+        }},confirmButton={TextButton(enabled=!exporting,onClick={if(kind=="profile")m.setPaperDisplayName(name);closeSheet()}){Text(if(kind=="profile")"Save"else"Done")}},dismissButton={if(kind=="profile")TextButton(onClick=::closeSheet){Text("Cancel")}})}
     }
 }
 @Composable private fun PaperModeMiniature(m:NotesModel,dark:Boolean,modifier:Modifier){

@@ -15,6 +15,8 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -47,7 +49,7 @@ import kotlinx.coroutines.delay
 /** Offsets here and in Android IME/Compose are UTF-16 offsets. Content and
  * composition are never rebuilt from displayed strings or Markdown delimiters. */
 internal data class WriterSelection(val id:String,val range:TextRange,val origin:Int,val composing:Boolean=false)
-internal data class RestoreWriterSelection(val id:String,val range:TextRange,val generation:Int,val showIme:Boolean=false)
+internal data class RestoreWriterSelection(val id:String,val range:TextRange,val generation:Int,val showIme:Boolean=false,val restoreFocus:Boolean=true)
 internal data class SlashQuery(val start:Int,val end:Int,val query:String)
 
 /** Recover the *actual* edit from Android's before/after selection and marked
@@ -323,9 +325,12 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
         if(latestRestore?.generation!=target.generation||!latestEnabled)return@LaunchedEffect
         val a=target.range.start.coerceIn(0,text.length);val b=target.range.end.coerceIn(0,text.length)
         val re=TextFieldValue(text,TextRange(a,b));stored=re;appliedGeneration=target.generation
-        structuralTurn.newFocus()
-        focus.requestFocus();latestActive(WriterSelection(id,re.selection,origin))
-        if(target.showIme){
+        if(target.restoreFocus){
+            structuralTurn.newFocus()
+            focus.requestFocus()
+        }
+        latestActive(WriterSelection(id,re.selection,origin))
+        if(target.restoreFocus&&target.showIme){
             withFrameNanos{}
             if(latestRestore?.generation==target.generation&&latestEnabled&&focused)keyboard?.show()
         }
@@ -358,6 +363,13 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
             }
         }
     }
+    // Native IME/Compose selection stays real. Use the effective Paper note
+    // accent for its handle/highlight; legacy inherits its original theme.
+    val inheritedSelectionColors=LocalTextSelectionColors.current
+    val selectionColors=remember(paperHeadings,accent,inheritedSelectionColors){
+        if(paperHeadings)TextSelectionColors(accent,accent.copy(alpha=.30f))else inheritedSelectionColors
+    }
+    CompositionLocalProvider(LocalTextSelectionColors provides selectionColors){
     BasicTextField(value=value,onValueChange={proposed->
         if(!enabled)return@BasicTextField
         val hasBreaks=!allowBreaks&&('\n' in proposed.text||'\r' in proposed.text)
@@ -480,4 +492,5 @@ internal fun styledWriting(text:String,origin:Int,all:List<RichRun>,size:TextUni
             }
         }
     })
+    }
 }

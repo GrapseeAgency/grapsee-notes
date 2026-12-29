@@ -188,6 +188,7 @@ jobs:
             ${{ runner.temp }}/paper-drawing-android/raw/*/diagnostic-*.txt
             ${{ runner.temp }}/paper-drawing-android/raw/*/diagnostic-*.png
             ${{ runner.temp }}/paper-drawing-android/raw/*/diagnostic-real-export.mp4
+            ${{ runner.temp }}/paper-drawing-android/raw/*/diagnostic-drawing-export-validation.json
             ${{ runner.temp }}/paper-drawing-android/raw/*/paper-*-hierarchy.txt
             ${{ runner.temp }}/paper-drawing-android/raw/*/paper-*.png
           if-no-files-found: error

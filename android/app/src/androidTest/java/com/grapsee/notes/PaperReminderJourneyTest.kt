@@ -10,6 +10,9 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowInsets
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -60,7 +63,8 @@ class PaperReminderJourneyTest {
         checkpoint("disposable validation complete")
         val ui=inst.uiAutomation
         val flags=ui.serviceInfo
-        flags.flags=flags.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        flags.flags=flags.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+            android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
         ui.serviceInfo=flags
         checkpoint("real interactive-window access configured")
     }
@@ -149,25 +153,71 @@ class PaperReminderJourneyTest {
         }
         add(root,0);return found
     }
+    /** Exact actual notification prompt only, never a permission grant via
+     * shell, injection, or an unrelated system authorization. */
+    private fun permissionWindow(root:AccessibilityNodeInfo,label:String){
+        val info=StringBuilder("Actual PermissionController package=").append(root.packageName).append('\n')
+        fun visit(n:AccessibilityNodeInfo,depth:Int){
+            if(depth>40)return
+            val r=android.graphics.Rect();n.getBoundsInScreen(r)
+            info.append("  ".repeat(depth)).append(n.className).append(" id=").append(n.viewIdResourceName)
+                .append(" text=").append(n.text).append(" desc=").append(n.contentDescription).append(" frame=").append(r.toShortString())
+                .append(" visible=").append(n.isVisibleToUser).append(" enabled=").append(n.isEnabled).append(" clickable=").append(n.isClickable).append('\n')
+            for(i in 0 until n.childCount)n.getChild(i)?.let{visit(it,depth+1)}
+        }
+        visit(root,0);remember("permission-"+label+"-window",info.toString());screenshot("permission-"+label)
+    }
+    private fun exactPermissionChoice(root:AccessibilityNodeInfo,allow:Boolean):AccessibilityNodeInfo?{
+        val expected=if(allow)"Allow"else"Don't allow"
+        fun label(n:AccessibilityNodeInfo)=listOfNotNull(n.text?.toString(),n.contentDescription?.toString())
+            .any{it.replace('’','\'')==expected}
+        val candidates=linkedMapOf<String,AccessibilityNodeInfo>()
+        val queue=java.util.ArrayDeque<AccessibilityNodeInfo>();queue.add(root)
+        while(queue.isNotEmpty()){
+            val n=queue.removeFirst()
+            if(n.isVisibleToUser&&n.isEnabled&&label(n)){
+                var action:AccessibilityNodeInfo?=n
+                repeat(4){
+                    val parent=action
+                    if(parent!=null&&parent.packageName==root.packageName){
+                        if(parent.isVisibleToUser&&parent.isEnabled&&parent.isClickable){
+                            val r=android.graphics.Rect();parent.getBoundsInScreen(r)
+                            if(r.width()>0&&r.height()>0)candidates[parent.viewIdResourceName.orEmpty()+"|"+r.toShortString()]=parent
+                            action=null
+                        }else action=parent.parent
+                    }else action=null
+                }
+            }
+            for(i in 0 until n.childCount)n.getChild(i)?.let(queue::addLast)
+        }
+        // Android permission-controller resource names differ by runtime.
+        // Exact visible action label and unique genuine clickable node are
+        // required even if reporting the view ID is unavailable.
+        return candidates.values.singleOrNull()
+    }
     private fun answerActualPermission(allow:Boolean,label:String){
         checkpoint("await actual PermissionController "+label)
         val deadline=SystemClock.uptimeMillis()+18000
-        var acted=false;var seen=listOf<String>()
+        var acted=false;var seen=listOf<String>();var captured=false
         while(SystemClock.uptimeMillis()<deadline&&!acted){
             val r=permissionRoot()
             if(r!=null){
                 seen=allText(r)
                 val message=seen.joinToString(" ").lowercase()
-                if(message.contains("grapsee notes")&&message.contains("notification")){
-                    val suffix=if(allow)"permission_allow_button"else"permission_deny_button"
-                    val id=r.packageName.toString()+":id/"+suffix
-                    val candidates=r.findAccessibilityNodeInfosByViewId(id)
-                    val choice=candidates.singleOrNull{it.isVisibleToUser&&it.isClickable&&it.isEnabled}
-                    if(choice!=null){screenshot("permission-"+label);acted=choice.performAction(AccessibilityNodeInfo.ACTION_CLICK)}
+                if(message.contains("grapsee notes")&&message.contains("notification")&&
+                    seen.any{it=="Allow"}&&seen.any{it.replace('’','\'')=="Don't allow"}){
+                    if(!captured){runCatching{permissionWindow(r,label)};captured=true}
+                    val choice=exactPermissionChoice(r,allow)
+                    if(choice!=null&&permissionRoot()?.packageName==r.packageName){
+                        val bounds=android.graphics.Rect();choice.getBoundsInScreen(bounds)
+                        remember("permission-"+label+"-selected-button","Actual exact unique permission button id=${choice.viewIdResourceName} frame=${bounds.toShortString()}")
+                        acted=choice.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    }
                 }
             }
             if(!acted)SystemClock.sleep(150)
         }
+        if(!acted)permissionRoot()?.let{runCatching{permissionWindow(it,label+"-not-acted")}}
         remember("permission-"+label,"Actual PermissionController text: "+seen.joinToString(" | ")+"\nactual action="+acted)
         assertTrue("Expected actual Grapsee notification permission dialog and real button",acted)
         screen.waitUntil(15000){permissionRoot()==null&&permissionGranted()==allow}
@@ -287,18 +337,50 @@ class PaperReminderJourneyTest {
     }
     private fun openActualReminder(s:ActivityScenario<NotesActivity>){
         try{
-            await("editor-reminder")
+            val draft=actualDraft(s);var backs=0
             fun fullTarget():Boolean=runCatching{
-                val n=node("editor-reminder").fetchSemanticsNode();val b=n.boundsInRoot;val density=ctx.resources.displayMetrics.density
-                node("editor-reminder").assertIsEnabled()
-                b.width>=n.size.width-1f&&b.height>=n.size.height-1f&&b.width/density>=47.98f&&b.height/density>=47.98f
+                if(imeShown(s)||actualDraft(s)!=draft)return@runCatching false
+                val item=node("editor-reminder");val n=item.fetchSemanticsNode();val b=n.boundsInRoot;val density=ctx.resources.displayMetrics.density
+                item.assertIsEnabled()
+                item.isDisplayed()&&b.width>=n.size.width-1f&&b.height>=n.size.height-1f&&b.width/density>=47.98f&&b.height/density>=47.98f
             }.getOrDefault(false)
-            if(!fullTarget())runCatching{node("editor-reminder").performScrollTo()}
-            screen.waitUntil(20000){fullTarget()}
+            fun awaitRealTarget(){
+                val deadline=SystemClock.uptimeMillis()+22000;var stableSince=0L
+                while(SystemClock.uptimeMillis()<deadline){
+                    assertEquals("Same actual draft before opening reminder",draft,actualDraft(s))
+                    if(imeShown(s)){
+                        // The real writing field may regain focus after
+                        // returning from the setup. Only dismiss an actual
+                        // observed IME; never send Back to a hidden keyboard.
+                        assertTrue("Repeated actual keyboard return",backs<2);backs++
+                        checkpoint("actual returned IME covers Reminder; physical Back")
+                        runCatching{liveReminderStage(s,"returned-keyboard")}
+                        hideWritingKeyboard(s,"editor-title");stableSince=0
+                    }else if(fullTarget()){
+                        val now=SystemClock.uptimeMillis()
+                        if(stableSince==0L)stableSince=now
+                        if(now-stableSince>=700)return
+                    }else{
+                        stableSince=0
+                        if(runCatching{screen.onAllNodesWithTag("editor-reminder",useUnmergedTree=true).fetchSemanticsNodes().size==1}.getOrDefault(false)){
+                            runCatching{node("editor-reminder").performScrollTo()}
+                        }
+                    }
+                    SystemClock.sleep(100)
+                }
+                fail("Actual 48dp reminder control and native hidden IME did not settle on same draft")
+            }
+            awaitRealTarget()
             runCatching{liveReminderStage(s,"before-tap")}
-            tap("editor-reminder")
+            // Actual diagnostic/AX collection can span IME transition; check
+            // native visibility continuously again before physical input.
+            awaitRealTarget();assertEquals(draft,actualDraft(s));assertFalse(imeShown(s));assertTrue(fullTarget())
+            checkpoint("tap actual enabled editor-reminder")
+            node("editor-reminder").performTouchInput{click()}
+            checkpoint("tap completed editor-reminder")
             runCatching{liveReminderStage(s,"after-tap-transition")}
             exclusiveReminderRoute("paper-reminder-setup")
+            assertEquals(draft,actualDraft(s))
             runCatching{liveReminderStage(s,"setup-actual")}
         }catch(t:Throwable){runCatching{liveReminderStage(s,"failed-before-disposal")};throw t}
     }
@@ -341,6 +423,40 @@ class PaperReminderJourneyTest {
         if(expectHome)await("home-new-note")
     }
 
+    private fun currentBodySelection():TextRange=node("editor-body").fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange]
+    private fun assertExactWritingDraft(s:ActivityScenario<NotesActivity>,id:String,title:String,body:String){
+        assertEquals(id,actualDraft(s))
+        node("editor-title").assertTextContains(title);node("editor-body").assertTextContains(body)
+        s.onActivity{a->val draft=requireNotNull(ViewModelProvider(a)[NotesModel::class.java].draft)
+            assertEquals(id,draft.draftId);assertEquals(title,draft.title);assertEquals(body,draft.body)
+        }
+    }
+    private fun verifyReminderReturnWithoutFocus(s:ActivityScenario<NotesActivity>,id:String,title:String,body:String,selection:TextRange){
+        await("editor-title")
+        // The same real writing field returns at its actual saved cursor,
+        // without automatically refocusing or opening a native keyboard.
+        val until=SystemClock.uptimeMillis()+1500
+        do{
+            assertExactWritingDraft(s,id,title,body)
+            assertEquals(selection,currentBodySelection())
+            node("editor-body").assertIsNotFocused()
+            assertFalse("Dismiss reminder must not reactivate native IME",imeShown(s))
+            SystemClock.sleep(100)
+        }while(SystemClock.uptimeMillis()<until)
+        runCatching{liveReminderStage(s,"dismiss-kept-writing-cursor")}
+        remember("dismiss-preserved-cursor","Actual same draft=$id selection=$selection, title/body unchanged, writing field unfocused and native IME continuously absent")
+        // The user remains able to deliberately focus and actually type.
+        tap("editor-body")
+        screen.waitUntil(12000){imeShown(s)}
+        node("editor-body").assertIsFocused()
+        node("editor-body").performTextReplacement(body+"!")
+        assertExactWritingDraft(s,id,title,body+"!")
+        node("editor-body").performTextReplacement(body)
+        assertExactWritingDraft(s,id,title,body)
+        hideWritingKeyboard(s)
+        remember("dismiss-deliberate-typing","Actual user-visible tap regained writing focus and native keyboard, real text edited and restored, exact original draft unchanged for later save")
+    }
+
     @Test fun testNativeReminderDeniedThenRetryAndCancel(){
         checkpoint("deny/retry/cancel test entered")
         disposable()
@@ -358,9 +474,16 @@ class PaperReminderJourneyTest {
             tap("paper-page-back");await("expanded-tags")
             tap("tab-notes");await("home-new-note")
             val draft=beginDraft(s,"Private reminder proof","Synthetic local contents")
+            // Choose a genuine non-end cursor through the real editable
+            // field's accessibility action. Never inject the editor state.
+            node("editor-body").performSemanticsAction(SemanticsActions.SetSelection){set->assertTrue(set(7,7,false))}
+            val chosen=currentBodySelection()
+            assertEquals(TextRange(7),chosen)
             openActualReminder(s)
             assertNull(permissionRoot());assertFalse(permissionGranted());assertEquals(emptyList<PaperReminder>(),service.list())
-            tap("paper-page-back");await("editor-reminder");assertNoPendingAlarm("before-explicit-confirm")
+            tap("paper-page-back");await("editor-reminder")
+            verifyReminderReturnWithoutFocus(s,draft,"Private reminder proof","Synthetic local contents",chosen)
+            assertNoPendingAlarm("before-explicit-confirm")
             chooseReminder(s,60)
             answerActualPermission(false,"deny")
             val staged=actualRecord{it.draftId==draft&&it.status==PaperReminderStatus.STAGED}

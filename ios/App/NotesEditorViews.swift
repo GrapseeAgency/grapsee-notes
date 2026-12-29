@@ -3228,19 +3228,31 @@ extension ReferenceNoteEditor{
         let value=draft.id.uuidString.lowercased().utf8.reduce(0){($0*31+Int($1))%8}
         return ["paper_p2","paper_p3",dark ? "paper_book0d":"paper_book0l",dark ? "paper_book1d":"paper_book1l"][value%4]
     }
+    private var paperCoverPreviewValue:String{
+        if stagedHideCover{return "No cover"}
+        if stagedCustomCover != nil{return "Custom image"}
+        if let index=stagedPaperCoverIndex{return paperCoverTitle(index)}
+        if let index=stagedArtwork{return "Artwork "+String(index+1)}
+        return "Automatic cover"
+    }
+    private var paperHiddenCoverPreview:some View{
+        RoundedRectangle(cornerRadius:11).fill(paperPalette.fill)
+            .overlay{paperEditorText("No cover",13,bold:true,color:paperPalette.secondary)}
+    }
+    @ViewBuilder private func paperCoverPreviewContent(asset:String)->some View{
+        if stagedHideCover{paperHiddenCoverPreview}
+        else{NotesCoverArtwork(custom:stagedCustomCover,asset:asset,paperIndex:stagedPaperCoverIndex)}
+    }
     private var paperCoverPreviewActual:some View{
-        let asset=stagedArtwork.map{prefix+"expand_thumb_"+String($0)} ?? paperAutomaticAsset
-        return Group{
-            if stagedHideCover{
-                RoundedRectangle(cornerRadius:11).fill(paperPalette.fill)
-                    .overlay{paperEditorText("No cover",13,bold:true,color:paperPalette.secondary)}
-            }else{
-                NotesCoverArtwork(custom:stagedCustomCover,asset:asset,paperIndex:stagedPaperCoverIndex)
-            }
-        }.frame(width:122,height:136).clipped().clipShape(RoundedRectangle(cornerRadius:11))
+        let asset:String
+        if let index=stagedArtwork{asset=prefix+"expand_thumb_"+String(index)}
+        else{asset=paperAutomaticAsset}
+        let identifier:String=stagedCustomCover != nil ? "editor-custom-cover-preview":"editor-preset-cover-preview"
+        let value:String=paperCoverPreviewValue
+        return paperCoverPreviewContent(asset:asset)
+            .frame(width:122,height:136).clipped().clipShape(RoundedRectangle(cornerRadius:11))
             .accessibilityElement(children:.ignore).accessibilityLabel("Selected cover preview")
-            .accessibilityIdentifier(stagedCustomCover != nil ? "editor-custom-cover-preview":"editor-preset-cover-preview")
-            .accessibilityValue(stagedHideCover ? "No cover":stagedCustomCover != nil ? "Custom image":stagedPaperCoverIndex.map(paperCoverTitle) ?? stagedArtwork.map{"Artwork "+String($0+1)} ?? "Automatic cover")
+            .accessibilityIdentifier(identifier).accessibilityValue(value)
     }
     private func paperApplyCover(){
         var copy=draft

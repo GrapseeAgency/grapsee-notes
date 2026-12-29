@@ -132,8 +132,9 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         guard app.state == .runningForeground,app.frame.width<app.frame.height,!app.keyboards.firstMatch.exists else{return "Actual foreground portrait/no IME required"}
         switch id{
         case "16":
-            guard el("paper-archive").exists,fullText("Archived notes"),fullText("6 notes"),el("more-tab").isSelected else{return "Actual archive route/count"}
-            return rowState("paper-archived-",Array(40...45),archivedTitles) ?? controlState(Array(40...45).map{"paper-archive-options-"+uuid($0)}) ?? controlState(["paper-page-back","paper-select-mode","paper-archive-search","paper-organize-sort","paper-organize-grid","paper-organize-list"])
+            guard el("paper-archive").exists,fullText("Archived notes"),fullText("6 notes"),el("more-tab").isSelected,
+                  el("paper-archive-filter").value as? String=="All folders" else{return "Actual archive route/count/default folder filter"}
+            return rowState("paper-archived-",Array(40...45),archivedTitles) ?? controlState(Array(40...45).map{"paper-archive-options-"+uuid($0)}) ?? controlState(["paper-page-back","paper-select-mode","paper-archive-search","paper-archive-filter","paper-organize-sort","paper-organize-grid","paper-organize-list"])
         case "17":
             guard el("paper-bin").exists,fullText("Recently deleted"),fullText("4 notes") else{return "Actual bin route/count"}
             return rowState("paper-bin-note-",Array(60...63),deletedTitles) ?? controlState(Array(60...63).map{"paper-bin-restore-"+uuid($0)}) ?? controlState(["paper-page-back","paper-bin-restore-all","paper-bin-delete-all"])
@@ -228,10 +229,45 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         }),object:nil)
         XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:20),.completed,"Actual archive row order must reflect requested real metadata")
     }
+    private func archiveFolder(_ option:String,_ title:String){
+        action("paper-archive-filter");let item=el("paper-archive-filter-"+option)
+        XCTAssertTrue(item.waitForExistence(timeout:20));XCTAssertTrue(item.isHittable);item.tap()
+        let menu=el("paper-archive-filter")
+        let value=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND value == %@",title),object:menu)
+        XCTAssertEqual(XCTWaiter.wait(for:[value],timeout:20),.completed,"Actual selected folder filter")
+        XCTAssertEqual(el("paper-organize-sort").value as? String,"Date archived")
+    }
+    private func archiveCount(_ label:String){
+        let count=app.staticTexts[label].firstMatch
+        XCTAssertTrue(count.waitForExistence(timeout:20));XCTAssertTrue(full(count,hit:false),"Actual filtered count must be visible")
+    }
     func testNativePaperArchiveBinJourney(){
         more("more-archive");wait("paper-archive");action("paper-organize-list")
         XCTAssertEqual(el("paper-organize-sort").value as? String,"Date archived")
         assertActualArchiveOrder(Array(40...45));capture("16")
+        // Exercise genuine saved folder membership after the unmodified
+        // canonical state. Changing filters must never mutate archive data.
+        archiveFolder("folder-travel","Travel");archiveCount("1 of 6 notes")
+        wait("paper-archived-"+uuid(40));for id in 41...45{waitMissing("paper-archived-"+uuid(id))}
+        archiveFolder("folder-journal","Journal");archiveCount("5 of 6 notes")
+        assertActualArchiveOrder(Array(41...45));waitMissing("paper-archived-"+uuid(40))
+        // Real selected Journal record must not survive a scope change.
+        action("paper-select-mode");action("paper-archived-"+uuid(41))
+        XCTAssertTrue(el("paper-archived-"+uuid(41)).isSelected)
+        XCTAssertTrue(el("paper-archive-trash-selected").isEnabled)
+        archiveFolder("unfiled","Unfiled");archiveCount("0 of 6 notes")
+        for id in 40...45{waitMissing("paper-archived-"+uuid(id))}
+        XCTAssertTrue(app.staticTexts["No matching archived notes"].waitForExistence(timeout:20))
+        XCTAssertFalse(el("paper-archive-trash-selected").isEnabled);XCTAssertFalse(el("paper-archive-restore-selected").isEnabled)
+        archiveFolder("all","All folders");archiveCount("6 notes")
+        wait("paper-archived-"+uuid(41));XCTAssertFalse(el("paper-archived-"+uuid(41)).isSelected)
+        action("paper-select-mode");assertActualArchiveOrder(Array(40...45))
+        // Search and selected sort remain real independent filters.
+        input("paper-archive-search","Bedtime");archiveCount("1 of 6 notes");wait("paper-archived-"+uuid(41))
+        archiveFolder("folder-travel","Travel");archiveCount("0 of 6 notes")
+        XCTAssertEqual(el("paper-archive-search").value as? String,"Bedtime")
+        archiveFolder("all","All folders");archiveCount("1 of 6 notes");wait("paper-archived-"+uuid(41))
+        action("paper-archive-search-clear");archiveCount("6 notes");assertActualArchiveOrder(Array(40...45))
         action("paper-organize-sort");menuText("Oldest first");assertActualArchiveOrder(Array((40...45).reversed()))
         action("paper-organize-sort");menuText("Title A–Z");assertActualArchiveOrder([41,44,42,45,40,43])
         action("paper-organize-sort");action("paper-archive-sort-date");assertActualArchiveOrder(Array(40...45))
@@ -248,7 +284,7 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         action("paper-select-mode");action("paper-archived-"+uuid(41));action("paper-archive-trash-selected");menuText("Move to Bin")
         waitMissing("paper-archived-"+uuid(41));action("paper-page-back");wait("expanded-more");action("paper-more-bin")
         wait("paper-bin-note-"+uuid(41));XCTAssertTrue(el("paper-bin-note-"+uuid(41)).label.contains("Bedtime stories"))
-        proof("management-functional","Actual archive restore and individual trash restore, explicit cancel then permanent delete of only synthetic selected record, bulk restore, genuine restart and selected archive→Bin. Independent actual persisted notebook bytes required.")
+        proof("management-functional","Actual archive folder filters/query/date sort preserve all real saved rows, scope clears hidden selection, archive restore and individual trash restore, explicit cancel then permanent delete of only synthetic selected record, bulk restore, genuine restart and selected archive→Bin. Independent actual persisted notebook bytes required.")
     }
     func testNativePaperHistoryJourney(){
         openProduct();action("detail-more");menuText("Version history");wait("paper-versions")

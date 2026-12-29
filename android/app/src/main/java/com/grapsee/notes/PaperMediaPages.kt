@@ -41,7 +41,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -63,6 +65,15 @@ import java.util.Date
 import java.util.UUID
 
 internal data class PaperAttachmentRow(val note:Note,val attachment:NoteAttachment)
+/** Reference-only noninteractive spacing. Do not spend the safe content
+ * viewport on decorative gaps when a keyboard, large text, or compact
+ * window is actually active. Native touch targets remain unchanged. */
+@Composable internal fun paperCMeasuredOptics():Boolean{
+    val configuration=LocalConfiguration.current
+    val density=LocalDensity.current
+    return configuration.screenWidthDp>=380&&configuration.screenHeightDp>=800&&
+        density.fontScale<=1.05f&&WindowInsets.ime.getBottom(density)==0
+}
 internal fun paperAttachmentKind(a:NoteAttachment):NoteAttachmentKind=when{
     a.sourceKind==NoteAttachmentKind.SCAN->NoteAttachmentKind.SCAN
     a.sourceKind==NoteAttachmentKind.DRAWING->NoteAttachmentKind.DRAWING
@@ -76,6 +87,13 @@ private fun sortedPaperAttachments(notes:List<Note>,sort:Int):List<PaperAttachme
     return when(sort){1->rows.sortedWith(compareBy<PaperAttachmentRow>{it.attachment.name.lowercase(java.util.Locale.ROOT)}.thenBy{it.attachment.id});2->rows.sortedWith(compareByDescending<PaperAttachmentRow>{it.attachment.size}.thenBy{it.attachment.id});else->rows.sortedWith(compareByDescending<PaperAttachmentRow>{it.attachment.addedAt?:it.note.updated}.thenBy{it.attachment.id})}
 }
 private fun mediaIcon(a:NoteAttachment)=when(paperAttachmentKind(a)){NoteAttachmentKind.IMAGE->"Image";NoteAttachmentKind.SCAN->"ScanText";NoteAttachmentKind.AUDIO->"AudioLines";NoteAttachmentKind.DRAWING->"PenTool";else->if(a.mime=="application/pdf")"FileText"else"Paperclip"}
+/** The pigment follows the actual media kind. A scanned PDF is still a
+ * scan, rather than being coloured like an ordinary PDF by its suffix. */
+internal fun paperAttachmentPigment(p:GrapseePaperPalette,a:NoteAttachment):Color=when(paperAttachmentKind(a)){
+    NoteAttachmentKind.SCAN->p.blue
+    NoteAttachmentKind.FILE->if(a.mime=="application/pdf")p.destructive else p.action
+    else->p.action
+}
 internal fun decodePaperLocalImage(context:Context,uri:Uri,limit:Int=2048,maxPixels:Long=4_194_304):Bitmap {
     val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
     val input=context.contentResolver.openInputStream(uri)?:throw IOException("Image is unavailable.");input.use{BitmapFactory.decodeStream(it,null,bounds)}
@@ -117,7 +135,7 @@ private data class PaperAttachmentDecodedFrame(val identity:PaperAttachmentDecod
     val preview=paperMediaBitmap(a,limit=360);val bitmap=preview.bitmap
     Box(modifier.clip(RoundedCornerShape(11.dp)).background(p.fill),contentAlignment=Alignment.Center){
         if(bitmap!=null)Image(bitmap.asImageBitmap(),a.name,Modifier.fillMaxSize().testTag("paper-attachment-decoded-"+a.id),contentScale=ContentScale.Crop)
-        else GrapseePaperIcon(mediaIcon(a),a.name,Modifier.size(25.dp),tint=p.action)
+        else GrapseePaperIcon(mediaIcon(a),a.name,Modifier.size(25.dp),tint=paperAttachmentPigment(p,a))
     }
 }
 @Composable internal fun PaperAttachmentsPage(m:NotesModel,onBack:()->Unit,onOpen:(NoteAttachment)->Unit){
@@ -133,18 +151,23 @@ private data class PaperAttachmentDecodedFrame(val identity:PaperAttachmentDecod
         return live
     }
     fun tap(row:PaperAttachmentRow){if(selecting){val k=key(row);if(k in chosen){chosen=ArrayList(chosen-k);selectionTargets.remove(k)}else{chosen=ArrayList(chosen+k);selectionTargets[k]=row}}else if(isDrawingNoteAttachment(row.attachment))onOpen(row.attachment)else m.showExpanded(ExpandedDestination.AttachmentPreview(row.note.id,row.attachment.id,sort))}
+    val measured=paperCMeasuredOptics()
     PaperPortraitPage(p,"paper-attachments"){
         PaperPageHeader(p,"Attachments",onBack){PaperTextAction(p,if(selecting)"Done"else"Select","paper-attachments-select"){selecting=!selecting;chosen=arrayListOf();selectionTargets.clear()}}
-        Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){PaperInputField(p,query,{query=it},"Search attachments","paper-attachments-query","Search"){
+        Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
+            if(measured)Spacer(Modifier.height(14.dp))
+            PaperInputField(p,query,{query=it},"Search attachments","paper-attachments-query","Search"){
             Box{PaperIconButton("SlidersHorizontal","Attachment filters",p,Modifier.testTag("paper-attachments-filter-options"),size=19.dp){filterMenu=true}
                 PaperDropdownMenu(p,filterMenu,{filterMenu=false}){listOf("All","Photos","Files","Scans","Audio","Drawings").forEachIndexed{i,label->DropdownMenuItem(text={Text(label)},leadingIcon={if(i==filter)GrapseePaperIcon("Check",null,tint=p.action)},onClick={filter=i;filterMenu=false})}}
             }
-        };Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        }
+            if(measured)Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
             listOf("All","Photos","Files","Scans","Audio","Drawings").forEachIndexed{i,label->Box(Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("paper-attachments-filter-$i").clickable{filter=i}.semantics{selected=filter==i},contentAlignment=Alignment.Center){Box(Modifier.clip(RoundedCornerShape(14.dp)).background(if(filter==i)p.tint else p.fill).padding(horizontal=12.dp,vertical=9.dp)){PaperText(label,p,12.8f,color=if(filter==i)p.action else p.secondary)}}}
         }}
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp)){
             if(images.isNotEmpty()){
-                item("images-heading"){Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){PaperText("Images",p,19f,true,Modifier.weight(1f));if(filter==0)PaperTextAction(p,"View all","paper-attachments-view-images"){filter=1};Box{PaperIconButton("ArrowDownWideNarrow","Sort attachments",p,Modifier.testTag("paper-attachments-sort"),size=19.dp){sortMenu=true};PaperDropdownMenu(p,sortMenu,{sortMenu=false}){listOf("Last added","Name","Size").forEachIndexed{i,label->DropdownMenuItem(text={Text(label)},onClick={sort=i;sortMenu=false})}}}}}
+                item("images-heading"){if(measured)Spacer(Modifier.height(14.dp));Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){PaperText("Images",p,19f,true,Modifier.weight(1f));if(filter==0)PaperTextAction(p,"View all","paper-attachments-view-images"){filter=1};Box{PaperIconButton("ArrowDownWideNarrow","Sort attachments",p,Modifier.testTag("paper-attachments-sort"),size=19.dp){sortMenu=true};PaperDropdownMenu(p,sortMenu,{sortMenu=false}){listOf("Last added","Name","Size").forEachIndexed{i,label->DropdownMenuItem(text={Text(label)},onClick={sort=i;sortMenu=false})}}}};if(measured)Spacer(Modifier.height(12.dp))}
                 items((if(filter==0)images.take(3)else images).chunked(3),key={"images-"+key(it.first())}){row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp)){
                     row.forEach{media->Box(Modifier.weight(1f).height(117.dp).testTag("paper-attachment-image-${media.attachment.id}").clickable{tap(media)}){
                         PaperAttachmentThumb(p,media.attachment,Modifier.fillMaxSize())
@@ -152,10 +175,11 @@ private data class PaperAttachmentDecodedFrame(val identity:PaperAttachmentDecod
                     }};repeat(3-row.size){Spacer(Modifier.weight(1f))}
                 };Spacer(Modifier.height(8.dp))}
             }
-            if(filter!=1)item("recent"){Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(top=if(images.isNotEmpty())20.dp else 0.dp),verticalAlignment=Alignment.CenterVertically){PaperText(if(filter==0)"Recent files"else listOf("","Photos","Files","Scans","Audio","Drawings")[filter],p,19f,true,Modifier.weight(1f));if(images.isEmpty())Box{PaperIconButton("ArrowDownWideNarrow","Sort attachments",p,Modifier.testTag("paper-attachments-sort"),size=19.dp){sortMenu=true};PaperDropdownMenu(p,sortMenu,{sortMenu=false}){listOf("Last added","Name","Size").forEachIndexed{i,label->DropdownMenuItem(text={Text(label)},onClick={sort=i;sortMenu=false})}}}}}
+            if(filter!=1)item("recent"){if(measured&&images.isNotEmpty())Spacer(Modifier.height(3.dp));Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(top=if(images.isNotEmpty())20.dp else 0.dp),verticalAlignment=Alignment.CenterVertically){PaperText(if(filter==0)"Recent files"else listOf("","Photos","Files","Scans","Audio","Drawings")[filter],p,19f,true,Modifier.weight(1f));if(images.isEmpty())Box{PaperIconButton("ArrowDownWideNarrow","Sort attachments",p,Modifier.testTag("paper-attachments-sort"),size=19.dp){sortMenu=true};PaperDropdownMenu(p,sortMenu,{sortMenu=false}){listOf("Last added","Name","Size").forEachIndexed{i,label->DropdownMenuItem(text={Text(label)},onClick={sort=i;sortMenu=false})}}}};if(measured&&images.isNotEmpty())Spacer(Modifier.height(13.dp))}
             items(if(filter==1)emptyList()else filtered.filter{paperAttachmentKind(it.attachment)!=NoteAttachmentKind.IMAGE},key={key(it)}){row->val a=row.attachment
                 Row(Modifier.fillMaxWidth().heightIn(min=76.dp).testTag("paper-attachment-${a.id}").clickable(role=Role.Button){tap(row)},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(13.dp)){
-                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(p.tint),contentAlignment=Alignment.Center){GrapseePaperIcon(mediaIcon(a),null,Modifier.size(23.dp),tint=p.action)}
+                    val pigment=paperAttachmentPigment(p,a)
+                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(pigment.copy(alpha=34f/255f)),contentAlignment=Alignment.Center){GrapseePaperIcon(mediaIcon(a),null,Modifier.size(22.dp),tint=pigment)}
                     Column(Modifier.weight(1f)){PaperText(a.name,p,14.8f,true,maxLines=2);PaperText(paperAttachmentMetadata(a)+" · "+row.note.displayTitle,p,12.1f,color=p.secondary,maxLines=2)
                         a.addedAt?.let{PaperText(DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it)),p,11f,color=p.muted)}
                     }
@@ -284,11 +308,12 @@ private data class PaperAttachmentEditFrame(val source:NoteAttachment,val mode:S
             finally{working=false}
         }
     }
+    val measured=paperCMeasuredOptics()
     PaperPortraitPage(p,"paper-attachment-preview"){
         PaperPageHeader(p,if(imageIndex>=0)"${imageIndex+1} of ${imageCollection.size}"else if(preview.pageCount>0)"Page ${page+1} of ${preview.pageCount}"else"Attachment",::leavePreview,backEnabled=!working){PaperIconButton("Share","Share attachment",p,Modifier.testTag("paper-attachment-share"),enabled=canInteract()){if(!canInteract())return@PaperIconButton;try{val intent=Intent(Intent.ACTION_SEND).setType(a.mime).putExtra(Intent.EXTRA_STREAM,Uri.parse(a.uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);context.startActivity(Intent.createChooser(intent,"Share attachment"))}catch(_:Exception){message="No sharing app is available."}}}
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())){
             Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){Spacer(Modifier.height(20.dp));PaperText(a.name,p,21f,true,Modifier.testTag("paper-preview-file-name"),maxLines=4);val kind=when(paperAttachmentKind(a)){NoteAttachmentKind.IMAGE->"Image";NoteAttachmentKind.SCAN->"Scan";NoteAttachmentKind.AUDIO->"Audio";NoteAttachmentKind.DRAWING->"Drawing";else->if(a.mime=="application/pdf")"PDF"else"File"};PaperText(kind+" · "+paperAttachmentBytes(a),p,12.7f,modifier=Modifier.testTag("paper-preview-file-metadata"),color=p.secondary,maxLines=3)}
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(if(measured&&imageIndex>=0&&bitmap!=null)43.dp else 22.dp))
             if(bitmap!=null)Box(Modifier.fillMaxWidth().aspectRatio(1f).background(p.fill).clip(RoundedCornerShape(3.dp)).pointerInput(a.id,imageIndex,imageCollection){var drag=0f;detectHorizontalDragGestures(onDragStart={drag=0f},onDragEnd={if(zoom==1f&&kotlin.math.abs(drag)>60f)browse(if(drag<0)1 else -1)},onHorizontalDrag={change,delta->change.consume();drag+=delta})}.clickable(enabled=canInteract()){if(canInteract())zoomDialog=true},contentAlignment=Alignment.Center){
                 Image(bitmap.asImageBitmap(),a.name,Modifier.fillMaxSize().testTag("paper-preview-actual-image").then(if(zoom>1f)Modifier.graphicsLayer(scaleX=zoom,scaleY=zoom)else Modifier),contentScale=ContentScale.Fit)
             }else Column(Modifier.fillMaxWidth().heightIn(min=220.dp).padding(22.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
@@ -304,7 +329,27 @@ private data class PaperAttachmentEditFrame(val source:NoteAttachment,val mode:S
                     imageCollection.indices.forEach{i->Box(Modifier.size(if(imageIndex==i)7.dp else 5.dp).clip(androidx.compose.foundation.shape.CircleShape).background(if(imageIndex==i)p.action else p.muted))}
                 }
             }
-            Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){PaperRule(p);Row(Modifier.fillMaxWidth().heightIn(min=70.dp).testTag("paper-preview-parent-note").clickable(enabled=canInteract()){if(canInteract())m.showExpanded(ExpandedDestination.Detail(note.id))},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){GrapseePaperIcon("FileText",null,Modifier.size(24.dp),tint=p.action);Column(Modifier.weight(1f)){PaperText("In this note",p,12f,color=p.secondary);PaperText(note.displayTitle,p,15f,true,maxLines=2);PaperText(m.folders.firstOrNull{it.id==note.folderId}?.name?:"All notes",p,12f,color=p.secondary)};GrapseePaperIcon("ChevronRight",null,Modifier.size(18.dp),tint=p.secondary)}
+            Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
+                val measuredImage=measured&&imageIndex>=0&&bitmap!=null
+                if(measuredImage)Spacer(Modifier.height(12.dp))
+                PaperRule(p)
+                if(measuredImage){
+                    Spacer(Modifier.height(7.dp))
+                    PaperText("In this note",p,13f,true,color=p.secondary)
+                    Spacer(Modifier.height(8.dp))
+                }
+                Row(Modifier.fillMaxWidth().heightIn(min=70.dp).testTag("paper-preview-parent-note").clickable(enabled=canInteract()){if(canInteract())m.showExpanded(ExpandedDestination.Detail(note.id))},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+                    // The existing owner determines its cover and visibility.
+                    // Respect the user's cover preference and never substitute
+                    // the attachment being previewed for an unrelated note.
+                    PaperNoteArt(note,p.dark,p,Modifier.size(55.dp,44.dp),false)
+                    Column(Modifier.weight(1f)){
+                        if(!measuredImage)PaperText("In this note",p,12f,color=p.secondary)
+                        PaperText(note.displayTitle,p,15f,true,maxLines=2)
+                        PaperText(m.folders.firstOrNull{it.id==note.folderId}?.name?:"All notes",p,12f,color=p.secondary)
+                    }
+                    GrapseePaperIcon("ChevronRight",null,Modifier.size(18.dp),tint=p.secondary)
+                }
                 message?.let{PaperText(it,p,13f,color=p.secondary,maxLines=4)}
             }
         }

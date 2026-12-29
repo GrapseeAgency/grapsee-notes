@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -203,7 +205,18 @@ class PaperDrawingNativeJourneyTest {
             screen.onNodeWithContentDescription("Actual evaluated animation frame",useUnmergedTree=true).assertIsDisplayed()
             (1..8).forEach{screen.onNodeWithContentDescription("Actual frame $it",useUnmergedTree=true).assertIsDisplayed()}
         }
-        if(id=="11.19")screen.onNodeWithContentDescription("Actual drawing to export",useUnmergedTree=true).assertIsDisplayed()
+        if(id=="11.19"){
+            screen.onNodeWithContentDescription("Actual drawing to export",useUnmergedTree=true).assertIsDisplayed()
+            assertEquals("A river in bloom",expected.title);assertEquals(1920,expected.width);assertEquals(1080,expected.height)
+            assertEquals(8,expected.frames.size);assertEquals(12,requireNotNull(expected.advancedAnimationState).fps)
+            // Real selected choices and preview metadata must be visible
+            // together, not merely a menu was tapped before a stale frame.
+            listOf("paper-export-format" to "MP4 video","paper-export-resolution" to "1920 × 1080",
+                "paper-export-fps" to "12 fps","paper-export-range" to "All frames").forEach{(tag,label)->
+                screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag(tag)),useUnmergedTree=true).assertIsDisplayed()
+            }
+            assertTrue(textVisible("A river in bloom"));assertTrue(textVisible("8 frames · 12 fps"))
+        }
         if(id=="11.20")listOf("Botanical ink","Pencil study","Felt lettering","Dry charcoal").forEach{screen.onNodeWithContentDescription("Rendered $it sample",useUnmergedTree=true).assertIsDisplayed()}
         if(id=="11.04")assertTrue(engineCheck(s){abs((it.advancedBrushState.selectedProfile.settings.taper?:-1.0)-.47)<.001&&it.advancedBrushState.selectedProfile.settings.pressureEnabled!=false})
         if(id=="11.05")assertTrue(engineCheck(s){it.advancedSelectionSettings.antiAlias})
@@ -250,9 +263,76 @@ class PaperDrawingNativeJourneyTest {
         external("Actual Downloads unavailable"){clickExternal{it.equals("Downloads",true)}};external("Actual Save unavailable"){clickExternal{it.equals("Save",true)}}
         screen.waitUntil(45000){runCatching{screen.onNodeWithText("Exported",substring=true,useUnmergedTree=true).isDisplayed()}.getOrDefault(false)}
         val bytes=shell("cat '/sdcard/Download/A river in bloom.mp4'");assertTrue(bytes.size>1024&&bytes.copyOfRange(4,8).toString(Charsets.US_ASCII)=="ftyp")
-        val f=File(out,"diagnostic-real-export.mp4");f.writeBytes(bytes);val media=MediaMetadataRetriever()
-        try{media.setDataSource(f.absolutePath);assertEquals("1920",media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));assertEquals("1080",media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));assertTrue((media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong()?:0)>0);assertEquals(doc,document(s))}finally{media.release()}
-        return "Actual native MP4 ${bytes.size}B sha=${sha(bytes)}"
+        val f=File(out,"diagnostic-real-export.mp4");f.writeBytes(bytes)
+        val state=requireNotNull(doc.advancedAnimationState)
+        assertEquals(8,doc.frames.size);assertEquals(12,state.fps)
+        // Independently derive the true source-time grid from durable
+        // editable clips. Include actual clip boundaries; the result is
+        // intentionally variable spacing, not a fake constant 12fps count.
+        var total=0
+        val expected=mutableListOf<Long>();val sceneProof=JSONArray()
+        for(scene in state.scenes){
+            val clipStarts=scene.clips.map{it.startMs}
+            val grid=(0 until (scene.durationMs*12+999)/1000).map{it*1000/12}
+            val starts=(grid+clipStarts).distinct().sorted()
+            expected+=starts.map{(total+it)*1000L}
+            sceneProof.put(JSONObject().put("durationMs",scene.durationMs).put("clipStartMs",JSONArray(clipStarts)))
+            total+=scene.durationMs
+        }
+        assertEquals(requireNotNull(state.exportSamples()).map{it.globalTimeMs*1000L},expected)
+        assertTrue(expected.isNotEmpty()&&expected.first()==0L)
+        // Source grid is quantized to integer milliseconds. Permit at most
+        // 1ms presentation-time and 2ms duration readback rounding, never
+        // permit a missing/duplicated frame or the wrong clip boundary.
+        val extractor=MediaExtractor();val actualPts=mutableListOf<Long>();val emptyMarkers=mutableListOf<Long>()
+        var trackDuration=0L
+        try{
+            extractor.setDataSource(f.absolutePath)
+            assertEquals("Exactly one real silent video track",1,extractor.trackCount)
+            val format=extractor.getTrackFormat(0)
+            assertEquals(MediaFormat.MIMETYPE_VIDEO_AVC,format.getString(MediaFormat.KEY_MIME))
+            assertEquals(1920,format.getInteger(MediaFormat.KEY_WIDTH));assertEquals(1080,format.getInteger(MediaFormat.KEY_HEIGHT))
+            trackDuration=format.getLong(MediaFormat.KEY_DURATION)
+            extractor.selectTrack(0)
+            while(extractor.sampleTrackIndex>=0){
+                assertEquals(0,extractor.sampleTrackIndex)
+                val time=extractor.sampleTime;val size=extractor.sampleSize
+                assertTrue(time>=0&&size>=0)
+                // An empty terminal muxer marker sets the last duration;
+                // it is not an encoded video sample and may be omitted
+                // entirely by MediaExtractor. Never ignore empty frames.
+                if(size>0)actualPts+=time else{assertTrue(abs(time-total*1000L)<=1000L);emptyMarkers+=time}
+                assertTrue(actualPts.size<=expected.size&&emptyMarkers.size<=1)
+                if(!extractor.advance())break
+            }
+        }finally{extractor.release()}
+        val sorted=actualPts.sorted()
+        assertEquals("Actual muxed sample count",expected.size,sorted.size)
+        assertTrue("Actual muxed presentation timestamps must be unique",sorted.distinct().size==sorted.size)
+        expected.zip(sorted).forEach{(wanted,got)->assertTrue("Actual muxed timestamp $got vs expected $wanted",abs(wanted-got)<=1000L)}
+        assertTrue("Actual video track duration must match timeline",abs(trackDuration-total*1000L)<=2000L)
+        val media=MediaMetadataRetriever();var duration=0L
+        try{
+            media.setDataSource(f.absolutePath)
+            assertEquals("1920",media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH))
+            assertEquals("1080",media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT))
+            duration=requireNotNull(media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull())
+            assertTrue("Actual native file duration",abs(duration-total.toLong())<=2L)
+            val decoded=requireNotNull(media.getFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC))
+            try{
+                assertEquals(1920,decoded.width);assertEquals(1080,decoded.height)
+                val colors=mutableSetOf<Int>()
+                for(y in 0 until 8)for(x in 0 until 8)colors+=decoded.getPixel((x*2+1)*decoded.width/16,(y*2+1)*decoded.height/16)
+                assertTrue("Actual native encoded drawing image is not blank",colors.size>1)
+            }finally{decoded.recycle()}
+            assertEquals(doc,document(s))
+        }finally{media.release()}
+        File(out,"diagnostic-drawing-export-validation.json").writeText(JSONObject().put("name",f.name).put("sha256",sha(bytes)).put("bytes",bytes.size)
+            .put("width",1920).put("height",1080).put("trackCount",1).put("videoMime",MediaFormat.MIMETYPE_VIDEO_AVC)
+            .put("sourceFrameCount",doc.frames.size).put("configuredRate",12).put("sourceDurationMs",total).put("actualDurationMs",duration).put("actualTrackDurationUs",trackDuration)
+            .put("scenes",sceneProof).put("expectedPresentationUs",JSONArray(expected)).put("actualPresentationUs",JSONArray(sorted)).put("emptyTerminalMarkersUs",JSONArray(emptyMarkers))
+            .put("nativeDecodedNonblank",true).toString(2))
+        return "Actual native MP4 ${bytes.size}B sha=${sha(bytes)}; ${sorted.size} actual encoded video samples at exact variable source timeline boundaries, duration=${duration}ms"
     }
     private fun functional(id:String,s:ActivityScenario<NotesActivity>,before:DrawingDocument):String{
         when(id){
