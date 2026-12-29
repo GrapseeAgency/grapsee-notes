@@ -65,17 +65,41 @@ struct AdvancedStylusWorkspace:View{
     private var profile:some View{
         ModernStudioSection(title:"Stylus Profile",subtitle:"Application input profile · offline",icon:"pencil.tip",metrics:metrics){
             HStack(alignment:.center,spacing:metrics.gap){
-                VStack(alignment:.leading,spacing:6){
-                    Label("Grapsee custom input settings",systemImage:"slider.horizontal.3").font(.headline)
-                    if let sample{
-                        Label(sample.pencil ? "Apple Pencil input observed":"Touch input observed",systemImage:sample.pencil ? "applepencil":"hand.tap").font(.caption).foregroundStyle(ModernStudioTheme.highlight).accessibilityIdentifier("advanced-stylus-input-observed")
-                        Text("Pressure: "+(sample.pressure.map{String(format:"%.0f%%",$0*100)} ?? "Unavailable")+" · Tilt: "+(sample.tilt.map{String(format:"%.0f°",$0*90)} ?? "Unavailable")).font(.caption).foregroundStyle(ModernStudioTheme.secondary)
-                    }else{Text("No input sample yet. Draw on the test pad to inspect actual touch or Pencil events.").font(.caption).foregroundStyle(ModernStudioTheme.secondary)}
-                    Text("Accessory connection, charge and hardware calibration are managed by iOS.").font(.caption2).foregroundStyle(ModernStudioTheme.secondary)
-                }.frame(maxWidth:.infinity,alignment:.leading)
-                Image("advanced_modern_stylus_pen").resizable().scaledToFill().frame(width:metrics.x(410),height:max(70,metrics.x(128))).clipped().accessibilityHidden(true).allowsHitTesting(false)
+                profileDetails
+                profileArtwork
             }
         }
+    }
+    private var profileDetails:some View{
+        VStack(alignment:.leading,spacing:6){
+            Label("Grapsee custom input settings",systemImage:"slider.horizontal.3").font(.headline)
+            if let sample{
+                profileObserved(sample)
+                profileReading(sample)
+            }else{
+                Text("No input sample yet. Draw on the test pad to inspect actual touch or Pencil events.")
+                    .font(.caption).foregroundStyle(ModernStudioTheme.secondary)
+            }
+            Text("Accessory connection, charge and hardware calibration are managed by iOS.")
+                .font(.caption2).foregroundStyle(ModernStudioTheme.secondary)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+    private func profileObserved(_ sample:StylusReceipt)->some View{
+        let title:String=sample.pencil ? "Apple Pencil input observed":"Touch input observed"
+        let icon:String=sample.pencil ? "applepencil":"hand.tap"
+        return Label(title,systemImage:icon).font(.caption).foregroundStyle(ModernStudioTheme.highlight)
+            .accessibilityIdentifier("advanced-stylus-input-observed")
+    }
+    private func profileReading(_ sample:StylusReceipt)->some View{
+        let pressure:String=sample.pressure.map{String(format:"%.0f%%",$0*100)} ?? "Unavailable"
+        let tilt:String=sample.tilt.map{String(format:"%.0f°",$0*90)} ?? "Unavailable"
+        let reading:String="Pressure: "+pressure+" · Tilt: "+tilt
+        return Text(reading).font(.caption).foregroundStyle(ModernStudioTheme.secondary)
+    }
+    private var profileArtwork:some View{
+        Image("advanced_modern_stylus_pen").resizable().scaledToFill()
+            .frame(width:metrics.x(410),height:max(70,metrics.x(128))).clipped()
+            .accessibilityHidden(true).allowsHitTesting(false)
     }
     private var pressurePanel:some View{
         ModernStudioSection(title:"Pressure Sensitivity",subtitle:"Control pressure response for actual strokes",icon:"waveform.path",metrics:metrics){
@@ -198,7 +222,7 @@ private struct TiltAngleDiagram:View{
         let end=CGPoint(x:start.x+cos(angle)*radius,y:start.y-sin(angle)*radius)
         var line=Path();line.move(to:start);line.addLine(to:end);context.stroke(line,with:.color(ModernStudioTheme.highlight),lineWidth:2.5)
         context.fill(Path(ellipseIn:CGRect(x:end.x-4,y:end.y-4,width:8,height:8)),with:.color(ModernStudioTheme.highlight))
-        context.draw(Text(tilt==nil ? "Range preview":String(format:"%.0f°",(tilt ?? 0)*90)).font(.caption2).foregroundStyle(ModernStudioTheme.secondary),at:CGPoint(x:size.width*0.53,y:size.height*0.16))
+        context.draw(Text(tilt==nil ? "Range preview":String(format:"%.0f°",(tilt ?? 0)*90)).font(.caption2).foregroundColor(ModernStudioTheme.secondary),at:CGPoint(x:size.width*0.53,y:size.height*0.16))
     }.accessibilityHidden(true)}
 }
 private struct StylusSamplePad:UIViewRepresentable{

@@ -704,7 +704,7 @@ private struct TimelineScale:View{
     let duration:Int,timeMs:Int
     var body:some View{Canvas{context,size in
         let count=max(1,min(8,duration/1000));var path=Path()
-        for i in 0...count{let x=CGFloat(i)*size.width/CGFloat(count),time=Double(i*duration)/Double(count*1000);path.move(to:CGPoint(x:x,y:0));path.addLine(to:CGPoint(x:x,y:size.height));context.draw(Text(String(format:"%.1fs",time)).font(.system(size:9)).foregroundStyle(ModernStudioTheme.secondary),at:CGPoint(x:min(size.width-15,max(15,x)),y:9))};context.stroke(path,with:.color(ModernStudioTheme.border),lineWidth:0.6)
+        for i in 0...count{let x=CGFloat(i)*size.width/CGFloat(count),time=Double(i*duration)/Double(count*1000);path.move(to:CGPoint(x:x,y:0));path.addLine(to:CGPoint(x:x,y:size.height));context.draw(Text(String(format:"%.1fs",time)).font(.system(size:9)).foregroundColor(ModernStudioTheme.secondary),at:CGPoint(x:min(size.width-15,max(15,x)),y:9))};context.stroke(path,with:.color(ModernStudioTheme.border),lineWidth:0.6)
         let x=CGFloat(timeMs)*size.width/CGFloat(max(1,duration));var cursor=Path();cursor.move(to:CGPoint(x:x,y:0));cursor.addLine(to:CGPoint(x:x,y:size.height));context.stroke(cursor,with:.color(ModernStudioTheme.highlight),lineWidth:1.2)
     }.accessibilityHidden(true)}
 }
