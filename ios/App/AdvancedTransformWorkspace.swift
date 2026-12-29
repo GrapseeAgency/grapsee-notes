@@ -8,6 +8,13 @@ import UIKit
 struct AdvancedTransformWorkspace:View{
     @Binding var engine:DrawingEngine
     @Environment(\.advancedLayoutVisibility) private var layout
+    @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    @State private var paperAlign=false
+    @State private var paperSnapCentre=true
+    @State private var paperMoreTransform=false
+    @State private var paperProjection:DrawingRulerProjection?
     @Binding var zoom:Double
     let pan:Bool
     let metrics:AdvancedMetrics
@@ -53,6 +60,8 @@ struct AdvancedTransformWorkspace:View{
     ]
     var body:some View{
         ZStack{
+            if paper{paperTransformWorkspace}
+            else{
             VStack(spacing:metrics.gap){
                 HStack(spacing:metrics.gap){
                     if layout.left{CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(86));modePanel.frame(width:metrics.x(205))}
@@ -61,13 +70,98 @@ struct AdvancedTransformWorkspace:View{
                 }.frame(maxHeight:.infinity)
                 footer
             }.padding(.horizontal,metrics.edge)
+            }
             if confirmWholeLayer{wholeLayerConfirmation}
             if warpBusy{Color.black.opacity(0.28).ignoresSafeArea();ProgressView("Deforming actual image pixels…").padding(13).modifier(AdvancedPlate(radius:13))}
             if !message.isEmpty{VStack{Spacer();Text(message).padding(10).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-transform-feedback")}.allowsHitTesting(false)}
         }.onAppear{_ = engine.selectTool("transform.move");syncPivot();loadWarpSource()}
-            .onChange(of:engine.selection){_ in syncPivot();loadWarpSource()}
+            .onChange(of:engine.selection){_ in if paper{resetInputs()};syncPivot();loadWarpSource()}
             .onChange(of:mode){_ in loadWarpSource()}
             .onChange(of:applyRequest){_ in applyDraft()}
+    }
+
+    private var paperTransformWorkspace:some View{
+        PaperAdvancedColumns(engine:$engine,page:.transform,onPage:onPageChange,onClose:onClose,onMore:onMore,showLeft:layout.left,showRight:layout.right,center:{
+            if let candidate=paperPreviewCandidate,let quad=paperTransformedBounds,let original=bounds,!paperAlign{
+                PaperAdvancedLiveCanvas(engine:.constant(candidate),zoom:$zoom,pan:false,showGuides:false,
+                    onViewport:{paperProjection=$0},overlayContent:{projection in
+                        AnyView(PaperTransformDraftHandles(quad:quad,sourceBounds:original,pivot:GeometryPoint(x:pivotX,y:pivotY),projection:projection,
+                            visibleCentreGuides:paperSnapCentre,dx:$dx,dy:$dy,scale:$scaleX,scaleY:$scaleY,angle:$angle,keepRatio:keepRatio))
+                    })
+            }else{
+                PaperAdvancedLiveCanvas(engine:$engine,zoom:$zoom,pan:pan,showGuides:layout.guides,onViewport:{paperProjection=$0})
+            }
+        },inspector:{
+            ScrollView(.vertical,showsIndicators:false){
+                VStack(alignment:.leading,spacing:7){
+                    PaperAdvancedSegments(items:[false,true],selection:paperAlign,title:{$0 ? "Align":"Transform"},
+                        id:{$0 ? "paper-transform-align":"paper-transform-mode"},choose:{paperAlign=$0})
+                    if paperAlign{alignmentControls}
+                    else{paperTransformInputs}
+                    DisclosureGroup(isExpanded:$paperMoreTransform){
+                        selectionReadout
+                        if ["free","scale","rotate","skew"].contains(mode){affineControls}
+                        else if mode=="warp"{bendControls}else{rasterWarpControls}
+                        alignmentControls
+                        pivotControls
+                        snappingControls
+                        footer
+                    }label:{PaperCopy(value:"More transform controls",size:12,bold:true,color:p.secondary).frame(minHeight:44)}
+                        .accessibilityIdentifier("paper-transform-more")
+                }.padding(.horizontal,18).padding(.vertical,15)
+            }.accessibilityIdentifier("advanced-transform-inspector")
+        })
+    }
+    private var paperTransformInputs:some View{
+        VStack(alignment:.leading,spacing:10){
+            let selected=mode=="free" && keepRatio ? "uniform":mode
+            PaperAdvancedMenu(title:"Mode",items:["uniform"]+modes.map(\.id),selection:selected,
+                label:{value in value=="uniform" ? "Uniform":modes.first(where:{$0.id==value})?.title ?? value.capitalized},
+                id:"paper-transform-transform-mode",choose:{value in
+                    resetInputs();mode=value=="uniform" ? "free":value;keepRatio=value=="uniform";_ = engine.selectTool("transform.move")
+                })
+            if ["free","scale","rotate","skew"].contains(mode){
+                PaperAdvancedSlider(title:"Scale",value:scaleXBinding,range:10...max(200,scaleX),step:1,scale:1,suffix:"%",id:"paper-transform-scale")
+                if !keepRatio{
+                    PaperAdvancedSlider(title:"Scale Y",value:scaleYBinding,range:10...max(200,scaleY),step:1,scale:1,suffix:"%",id:"paper-transform-scale-y")
+                }
+                PaperAdvancedSlider(title:"Rotation",value:$angle,range:-180...180,step:1,scale:1,suffix:"°",id:"advanced-transform-rotation")
+                Toggle("Snap to centre",isOn:$paperSnapCentre).font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44)
+                    .accessibilityIdentifier("paper-transform-snap-centre")
+                PaperAdvancedPrimary(title:"Apply",id:"advanced-transform-apply",disabled:!hasSelection || engine.document.activeLayer.locked || paperPreviewCandidate==nil){applyDraft()}
+            }else if mode=="warp"{bendControls}else{rasterWarpControls}
+        }
+    }
+    /// The exact same affine transform used by Apply computes preview on a
+    /// value copy only. The original document/history is untouched until Apply.
+    private var paperTranslation:GeometryPoint{
+        let request=GeometryPoint(x:dx,y:dy)
+        guard paper,paperSnapCentre,let box=bounds else{return request}
+        let pivot=GeometryPoint(x:pivotX,y:pivotY),v=box.center-pivot
+        let a=angle*Double.pi/180,tx=(v.x+skewX*v.y)*scaleX/100,ty=(v.y+skewY*v.x)*scaleY/100
+        let center=pivot+request+GeometryPoint(x:cos(a)*tx-sin(a)*ty,y:sin(a)*tx+cos(a)*ty)
+        let target=GeometryPoint(x:Double(engine.document.width)/2,y:Double(engine.document.height)/2)
+        let tolerance=10/max(0.01,paperProjection?.pointsPerPixel ?? 0.5)
+        return request+GeometryPoint(x:abs(center.x-target.x)<=tolerance ? target.x-center.x:0,y:abs(center.y-target.y)<=tolerance ? target.y-center.y:0)
+    }
+    private var paperTransformedBounds:GeometryPath?{
+        guard let box=bounds,box.width>0.001,box.height>0.001 else{return nil}
+        let points=[GeometryPoint(x:box.x,y:box.y),.init(x:box.x+box.width,y:box.y),.init(x:box.x+box.width,y:box.y+box.height),.init(x:box.x,y:box.y+box.height)]
+        let path=GeometryPath(nodes:points.map{.init(point:$0)},closed:true)
+        return try? DrawingGeometry.transform(path:path,translation:paperTranslation,scaleX:scaleX/100,scaleY:scaleY/100,rotation:angle,
+            origin:GeometryPoint(x:pivotX,y:pivotY),skewX:skewX,skewY:skewY)
+    }
+    private var paperPreviewCandidate:DrawingEngine?{
+        guard hasSelection,["free","scale","rotate","skew"].contains(mode),paperTransformedBounds != nil,
+              [dx,dy,scaleX,scaleY,angle,skewX,skewY,pivotX,pivotY].allSatisfy(\.isFinite) else{return nil}
+        var candidate=engine
+        let translation=paperTranslation
+        if translation.length>0.000001 || scaleX != 100 || scaleY != 100 || angle != 0 || skewX != 0 || skewY != 0{
+            guard candidate.transformAdvancedSelection(translation:translation,scaleX:scaleX/100,scaleY:scaleY/100,rotation:angle,
+                skewX:skewX,skewY:skewY,pivot:GeometryPoint(x:pivotX,y:pivotY)) else{return nil}
+        }
+        candidate.clearSelection()
+        return candidate
     }
     private var rail:[CanvasRailAction]{[
         CanvasRailAction(id:"select",title:"Select",icon:"square.dashed",action:{onPageChange(.selection)}),
@@ -297,7 +391,7 @@ struct AdvancedTransformWorkspace:View{
         if ["perspective","distort","mesh","liquify"].contains(mode){applyWarp();return}
         guard ["free","scale","rotate","skew"].contains(mode)else{toast("No transform mode selected");return}
         guard [dx,dy,scaleX,scaleY,angle,skewX,skewY,pivotX,pivotY].allSatisfy(\.isFinite),(10...800).contains(scaleX),(10...800).contains(scaleY)else{toast("Use finite scale values between 10% and 800%");return}
-        if engine.transformAdvancedSelection(translation:GeometryPoint(x:dx,y:dy),scaleX:scaleX/100,scaleY:scaleY/100,rotation:angle,skewX:skewX,skewY:skewY,pivot:GeometryPoint(x:pivotX,y:pivotY)){
+        if engine.transformAdvancedSelection(translation:paper ? paperTranslation:GeometryPoint(x:dx,y:dy),scaleX:scaleX/100,scaleY:scaleY/100,rotation:angle,skewX:skewX,skewY:skewY,pivot:GeometryPoint(x:pivotX,y:pivotY)){
             resetInputs();syncPivot();toast("Transform applied. Undo is available.")
         }else{toast(engine.lastError ?? "Transform could not be applied")}
     }
@@ -316,6 +410,94 @@ struct AdvancedTransformWorkspace:View{
     private func format(_ value:Double)->String{String(format:"%.1f",value)}
     private func apply(_ success:Bool,_ failure:String){if !success{toast(engine.lastError ?? failure)}else{syncPivot()}}
     private func toast(_ text:String){message=text;Task{@MainActor in try? await Task.sleep(nanoseconds:2_400_000_000);if message==text{message=""}}}
+}
+
+
+/// Genuine affine draft boundaries projected from the same native canvas.
+/// Dragging uses the actual document transform parameters, with no history
+/// mutation until the inspector's explicit Apply.
+private struct PaperTransformDraftHandles:View{
+    let quad:GeometryPath
+    let sourceBounds:GeometryRect
+    let pivot:GeometryPoint
+    let projection:DrawingRulerProjection?
+    let visibleCentreGuides:Bool
+    @Binding var dx:Double
+    @Binding var dy:Double
+    @Binding var scale:Double
+    @Binding var scaleY:Double
+    @Binding var angle:Double
+    let keepRatio:Bool
+    @Environment(\.colorScheme) private var scheme
+    @State private var initial:(String,GeometryPoint,Double,Double,Double,Double,Double)?
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        Canvas{context,_ in
+            guard let projection,quad.nodes.count==4 else{return}
+            let points=quad.nodes.map{projection.paperScreen($0.point)},center=CGPoint(x:points.map(\.x).reduce(0,+)/4,y:points.map(\.y).reduce(0,+)/4)
+            if visibleCentreGuides{
+                var guides=Path()
+                let cx=Double(projection.pageWidth)/2,cy=Double(projection.pageHeight)/2
+                guides.move(to:projection.paperScreen(.init(x:cx,y:0)));guides.addLine(to:projection.paperScreen(.init(x:cx,y:Double(projection.pageHeight))))
+                guides.move(to:projection.paperScreen(.init(x:0,y:cy)));guides.addLine(to:projection.paperScreen(.init(x:Double(projection.pageWidth),y:cy)))
+                context.stroke(guides,with:.color(p.action.opacity(0.6)),lineWidth:0.8)
+            }
+            context.stroke(projection.paperPath(quad),with:.color(p.action),lineWidth:1.5)
+            var handles=points
+            for i in points.indices{let next=points[(i+1)%4];handles.append(CGPoint(x:(points[i].x+next.x)/2,y:(points[i].y+next.y)/2))}
+            let top=handles[4],distance=max(1,hypot(top.x-center.x,top.y-center.y))
+            let rotation=CGPoint(x:top.x+18*(top.x-center.x)/distance,y:top.y+18*(top.y-center.y)/distance)
+            var arm=Path();arm.move(to:top);arm.addLine(to:rotation);context.stroke(arm,with:.color(p.action),lineWidth:1)
+            handles.append(rotation)
+            for point in handles{
+                let rect=CGRect(x:point.x-4.5,y:point.y-4.5,width:9,height:9)
+                context.fill(Path(ellipseIn:rect),with:.color(p.surface));context.stroke(Path(ellipseIn:rect),with:.color(p.action),lineWidth:1.4)
+            }
+        }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:2).onChanged{drag in
+            guard let projection,quad.nodes.count==4 else{return}
+            if initial==nil{
+                let points=quad.nodes.map{projection.paperScreen($0.point)}
+                let center=CGPoint(x:points.map(\.x).reduce(0,+)/4,y:points.map(\.y).reduce(0,+)/4)
+                let top=CGPoint(x:(points[0].x+points[1].x)/2,y:(points[0].y+points[1].y)/2),d=max(1,hypot(top.x-center.x,top.y-center.y))
+                let turn=CGPoint(x:top.x+18*(top.x-center.x)/d,y:top.y+18*(top.y-center.y)/d)
+                let corners=points.map{hypot($0.x-drag.startLocation.x,$0.y-drag.startLocation.y)}
+                let edges=points.indices.map{index in let next=points[(index+1)%4];return CGPoint(x:(points[index].x+next.x)/2,y:(points[index].y+next.y)/2)}
+                let edgeDistances=edges.map{hypot($0.x-drag.startLocation.x,$0.y-drag.startLocation.y)}
+                let kind:String
+                if hypot(turn.x-drag.startLocation.x,turn.y-drag.startLocation.y)<18{kind="rotate"}
+                else if (corners.min() ?? 1000)<22{kind="scale"}
+                else if let edge=edgeDistances.indices.min(by:{edgeDistances[$0]<edgeDistances[$1]}),edgeDistances[edge]<22{
+                    kind=keepRatio ? "scale":(edge%2==0 ? "scale-y":"scale-x")
+                }else{kind="move"}
+                initial=(kind,projection.paperDocument(drag.startLocation),dx,dy,scale,scaleY,angle)
+            }
+            guard let initial else{return}
+            let world=projection.paperDocument(drag.location),delta=world-initial.1
+            switch initial.0{
+            case "scale":
+                let origin=sourceBounds.center+GeometryPoint(x:initial.2,y:initial.3)
+                let ratio=max(0.1,min(8,(world-origin).length/max(0.001,(initial.1-origin).length)))
+                scale=min(800,max(10,initial.4*ratio));if keepRatio{scaleY=scale}else{scaleY=min(800,max(10,initial.5*ratio))}
+            case "scale-x","scale-y":
+                let origin=sourceBounds.center+GeometryPoint(x:initial.2,y:initial.3)
+                let radians=initial.6*Double.pi/180
+                func local(_ point:GeometryPoint)->GeometryPoint{
+                    let v=point-origin;return GeometryPoint(x:cos(radians)*v.x+sin(radians)*v.y,y:-sin(radians)*v.x+cos(radians)*v.y)
+                }
+                let old=local(initial.1),now=local(world)
+                if initial.0=="scale-x"{scale=min(800,max(10,initial.4*abs(now.x)/max(0.001,abs(old.x))))}
+                else{scaleY=min(800,max(10,initial.5*abs(now.y)/max(0.001,abs(old.y))))}
+            case "rotate":
+                let origin=pivot+GeometryPoint(x:initial.2,y:initial.3),before=initial.1-origin,after=world-origin
+                let change=(atan2(after.y,after.x)-atan2(before.y,before.x))*180/Double.pi
+                var next=(initial.6+change).truncatingRemainder(dividingBy:360)
+                if next>180{next-=360}else if next < -180{next+=360};angle=next
+            default:dx=initial.2+delta.x;dy=initial.3+delta.y
+            }
+        }.onEnded{_ in initial=nil})
+        .accessibilityLabel("Transform draft. Drag to move, drag corner to scale, or rotation handle to rotate.")
+        .accessibilityIdentifier("paper-transform-draft")
+    }
 }
 
 /// Native controls over the chosen user's actual image; gestures edit the

@@ -21,9 +21,11 @@ struct AdvancedDrawingWorkspace: View {
     @Environment(\.grapseePaperEnabled) private var paper
     @Environment(\.colorScheme) private var scheme
     private var paperLayers:Bool{paper && page == .layers}
+    private var paperWorkspace:Bool{paper && [.layers,.brushLibrary,.brushEditor,.selection,.colourStudio,.shapes,.vectorPaths,.transform,.guides,.canvasPaper,.typography,.materials,.effects,.diagrams,.stylus,.animation,.importExport,.presets].contains(page)}
     private var paperPalette:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @State private var useCompactWorkspace=false
     @State private var compactScrollLocked=false
+    @State private var compactPanes=Set<String>()
     private var activeLayout:AdvancedWorkspaceLayout?{
         guard let state=engine.document.advancedToolPresetState,let id=state.activeLayoutId,let layout=state.layoutPresets.first(where:{$0.id==id})?.layout,layout.routeId==page.rawValue else{return nil};return layout
     }
@@ -44,7 +46,7 @@ struct AdvancedDrawingWorkspace: View {
                 // Paper Layers has responsive native columns and a
                 // scrolling header; fit the real landscape safe viewport.
                 // Other workspaces retain their existing minimum-width path.
-                let usableWidth = paperLayers ? geometry.size.width : max(geometry.size.width, 790)
+                let usableWidth = paperWorkspace ? geometry.size.width : max(geometry.size.width, 790)
                 let metrics = AdvancedMetrics(width: usableWidth, height: geometry.size.height, reference: base)
                 if usableWidth > geometry.size.width + 1 {
                     ScrollView(.horizontal, showsIndicators: true) {
@@ -57,10 +59,11 @@ struct AdvancedDrawingWorkspace: View {
         }
         }
         .environment(\.advancedLayoutVisibility,visibility)
-        .background((paperLayers ? paperPalette.background:(page.modern ? ModernStudioTheme.background:AdvancedTheme.background)).ignoresSafeArea())
-        .foregroundStyle(paperLayers ? paperPalette.text:AdvancedTheme.ink)
-        .tint(paperLayers ? paperPalette.action:AdvancedTheme.olive)
-        .environment(\.colorScheme, paperLayers ? scheme:.dark)
+        .background((paperWorkspace ? paperPalette.background:(page.modern ? ModernStudioTheme.background:AdvancedTheme.background)).ignoresSafeArea())
+        .foregroundStyle(paperWorkspace ? paperPalette.text:AdvancedTheme.ink)
+        .tint(paperWorkspace ? paperPalette.action:AdvancedTheme.olive)
+        .environment(\.colorScheme, paperWorkspace ? scheme:.dark)
+        .environment(\.advancedPaperLayerOverlay,paperWorkspace)
         .buttonStyle(AdvancedPress())
         .accessibilityIdentifier("advanced-workspace-" + page.rawValue)
     }
@@ -96,38 +99,89 @@ struct AdvancedDrawingWorkspace: View {
         let metrics=AdvancedMetrics(width:width,height:height,reference:referenceWidth(page))
         return ScrollViewReader{proxy in
             VStack(spacing:0){
-                HStack(spacing:3){
-                    Button(action:onClose){Image(systemName:"arrow.left").frame(width:40,height:42)}.accessibilityLabel("Back to Drawing Studio").accessibilityIdentifier("advanced-compact-back")
-                    ForEach(["Tools","Canvas","Inspector"],id:\.self){target in
-                        Button {
-                            if UIAccessibility.isReduceMotionEnabled {proxy.scrollTo("compact-"+target,anchor:.center)}
-                            else {withAnimation(.easeOut(duration:0.18)){proxy.scrollTo("compact-"+target,anchor:.center)}}
-                        } label:{Image(systemName:target=="Tools" ? "paintbrush":target=="Canvas" ? "rectangle.inset.filled":"slider.horizontal.3").frame(width:42,height:42)}
-                        .accessibilityLabel("Show "+target).accessibilityIdentifier("advanced-compact-jump-"+target.lowercased())
-                    }
-                    Spacer(minLength:1)
-                    Button{compactScrollLocked.toggle()}label:{Image(systemName:compactScrollLocked ? "lock.fill":"lock.open").frame(width:42,height:42).modifier(AdvancedPlate(selected:compactScrollLocked,radius:7))}
-                        .accessibilityLabel(compactScrollLocked ? "Unlock workspace scrolling":"Lock scrolling for drawing").accessibilityIdentifier("advanced-compact-lock-scroll").accessibilityAddTraits(compactScrollLocked ? .isSelected:[])
-                    if paperLayers{
-                        Button(action:onSave){
-                            Text("Save").font(GrapseePaperTypography.font(12,bold:true)).foregroundStyle(paperPalette.onPrimary)
-                                .frame(width:46,height:30).background(paperPalette.primaryFill,in:RoundedRectangle(cornerRadius:10))
-                                .frame(minHeight:44).contentShape(Rectangle())
-                        }.accessibilityIdentifier("paper-compact-save")
-                    }
-                    Button{useCompactWorkspace=false;compactScrollLocked=false}label:{Image(systemName:"iphone.landscape").frame(width:42,height:42)}
-                        .accessibilityLabel("Return to rotation guidance").accessibilityIdentifier("advanced-compact-rotation-wait")
-                }.padding(.horizontal,5).modifier(AdvancedPlate(radius:8))
+                compactHeader(proxy)
                 ScrollView([.horizontal,.vertical],showsIndicators:true){
                     workspacePage(metrics).frame(width:width,height:height)
-                        .background{HStack(spacing:0){ForEach(["Tools","Canvas","Inspector"],id:\.self){target in Color.clear.frame(maxWidth:.infinity).id("compact-"+target)}}.accessibilityHidden(true)}
+                        .environment(\.advancedCompactPaneAnchors,true)
+                        .onPreferenceChange(AdvancedCompactPanePreference.self){compactPanes=$0}
+                        .background{compactFallbackAnchors(width:width).accessibilityHidden(true)}
                         .background{CompactScrollGate(locked:compactScrollLocked).frame(width:1,height:1).allowsHitTesting(false)}
                 }.accessibilityIdentifier("advanced-compact-workspace-scroll")
             }
-        }
+        }.onDisappear{compactPanes=[]}
 
     }
 
+    private func compactCanJump(_ target:String)->Bool{
+        if !compactPanes.isEmpty{return compactPanes.contains(target)}
+        // Detailed/legacy layouts retain their existing fallback sections.
+        // Custom layout presets never pretend a hidden panel is present.
+        if target=="Tools"{return visibility.left}
+        if target=="Inspector"{return visibility.right}
+        return true
+    }
+    private func compactJump(_ target:String,proxy:ScrollViewProxy){
+        guard compactCanJump(target) else{return}
+        let destination=(compactPanes.contains(target) ? "compact-pane-":"compact-fallback-")+target
+        if UIAccessibility.isReduceMotionEnabled{proxy.scrollTo(destination,anchor:.center)}
+        else{withAnimation(.easeOut(duration:0.18)){proxy.scrollTo(destination,anchor:.center)}}
+    }
+    private func compactIcon(_ glyph:String)->some View{
+        Image(systemName:glyph).frame(width:44,height:44).contentShape(Rectangle())
+    }
+    private func compactHeader(_ proxy:ScrollViewProxy)->some View{
+        HStack(spacing:0){
+            Button(action:onClose){compactIcon("arrow.left")}
+                .accessibilityLabel("Back to Drawing Studio").accessibilityIdentifier("advanced-compact-back")
+            // Pin Back and the actual Save. On narrow portrait windows only
+            // the middle controls scroll; no overlapping or sub-44pt targets.
+            ScrollView(.horizontal,showsIndicators:true){
+                HStack(spacing:2){
+                    ForEach(["Tools","Canvas","Inspector"],id:\.self){target in
+                        Button{compactJump(target,proxy:proxy)}label:{
+                            compactIcon(target=="Tools" ? "paintbrush":target=="Canvas" ? "rectangle.inset.filled":"slider.horizontal.3")
+                        }.disabled(!compactCanJump(target)).accessibilityLabel("Show "+target)
+                            .accessibilityIdentifier("advanced-compact-jump-"+target.lowercased())
+                    }
+                    Button{compactScrollLocked.toggle()}label:{
+                        compactIcon(compactScrollLocked ? "lock.fill":"lock.open")
+                            .modifier(AdvancedPlate(selected:compactScrollLocked,radius:7))
+                    }.accessibilityLabel(compactScrollLocked ? "Unlock workspace scrolling":"Lock scrolling for drawing")
+                        .accessibilityIdentifier("advanced-compact-lock-scroll").accessibilityAddTraits(compactScrollLocked ? .isSelected:[])
+                    Button{useCompactWorkspace=false;compactScrollLocked=false;compactPanes=[]}label:{compactIcon("iphone.landscape")}
+                        .accessibilityLabel("Return to rotation guidance").accessibilityIdentifier("advanced-compact-rotation-wait")
+                }.padding(.horizontal,2)
+            }.frame(minHeight:44).accessibilityIdentifier("advanced-compact-header-scroll")
+            if paperWorkspace{
+                Button(action:onSave){
+                    Text("Save").font(GrapseePaperTypography.font(12,bold:true)).foregroundStyle(paperPalette.onPrimary)
+                        .frame(width:46,height:30).background(paperPalette.primaryFill,in:RoundedRectangle(cornerRadius:10))
+                        .frame(width:50,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("Save drawing").accessibilityIdentifier("paper-compact-save")
+            }
+        }.padding(.horizontal,5).modifier(AdvancedPlate(radius:8))
+    }
+    private func compactFallbackAnchors(width:CGFloat)->some View{
+        // Detailed/legacy layouts that do not publish genuine Paper pane
+        // anchors retain their actual historical left-to-right pane order.
+        // A normal mirrored Paper layout uses its real pane IDs instead.
+        let mirror=paperWorkspace && !compactPanes.isEmpty && engine.document.advancedInputSettings?.drawingHand=="left"
+        let order=mirror ? ["Inspector","Canvas","Tools"]:["Tools","Canvas","Inspector"]
+        let rail:CGFloat=visibility.left ? (page == .layers ? 57:58):0
+        let standard=max(206,min(270,width*0.307))
+        let inspector:CGFloat=visibility.right ? (page == .layers ? max(238,width*0.305):page == .colourStudio ? max(standard,270):standard):0
+        func paneWidth(_ pane:String)->CGFloat{
+            if !paperWorkspace{return width/3}
+            if pane=="Tools"{return max(1,rail)}
+            if pane=="Inspector"{return max(1,inspector)}
+            return max(1,width-rail-inspector)
+        }
+        return HStack(spacing:0){
+            ForEach(order,id:\.self){target in
+                Color.clear.frame(width:paneWidth(target)).id("compact-fallback-"+target)
+            }
+        }
+    }
     private var rotationWaiting: some View {
         VStack(spacing: 20) {
             AdvancedBrandLeaf().frame(width: 66, height: 66)
@@ -570,6 +624,327 @@ struct AdvancedRail: View {
     }
 }
 
+
+/// Paper landscape chrome used across the actual creative workspace routes.
+/// The editor supplies its own real state/actions: zoom always controls the
+/// displayed preview/canvas, Undo/Redo the actual corresponding history.
+struct PaperAdvancedHeader:View{
+    let title:String
+    @Binding var zoom:Double
+    @Binding var focus:Bool
+    let canUndo:Bool
+    let canRedo:Bool
+    let undo:()->Void
+    let redo:()->Void
+    let onClose:()->Void
+    let onLayers:()->Void
+    let onExport:()->Void
+    let onMore:()->Void
+    let onSave:()->Void
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private func icon(_ glyph:String,_ label:String,_ id:String,disabled:Bool=false,action:@escaping()->Void)->some View{
+        Button(action:action){
+            GrapseePaperIcon(name:glyph,size:20,color:disabled ? p.muted:p.text).frame(width:44,height:44).contentShape(Rectangle())
+        }.disabled(disabled).accessibilityLabel(label).accessibilityIdentifier(id)
+    }
+    var body:some View{
+        VStack(spacing:0){
+            HStack(spacing:0){
+                icon("ChevronLeft","Back to Drawing Studio","paper-advanced-back",action:onClose)
+                Image("paper_home_feather_"+(p.dark ? "d":"l")).resizable().scaledToFit().frame(width:30,height:29).padding(.trailing,7).accessibilityHidden(true)
+                PaperCopy(value:title,size:17.5,bold:true,color:p.text).lineLimit(2).layoutPriority(1)
+                Spacer(minLength:4)
+                ScrollView(.horizontal,showsIndicators:false){
+                    HStack(spacing:0){
+                        icon("Undo2","Undo","paper-advanced-undo",disabled:!canUndo,action:undo)
+                        icon("Redo2","Redo","paper-advanced-redo",disabled:!canRedo,action:redo)
+                        Rectangle().fill(p.divider).frame(width:0.7,height:25).padding(.horizontal,6)
+                        Menu{
+                            ForEach([0.25,0.5,0.75,1.0,1.5,2,3,4],id:\.self){value in Button("\(Int(value*100))%"){zoom=value}}
+                            Button("Fit preview"){zoom=1}
+                        }label:{
+                            HStack(spacing:5){
+                                GrapseePaperIcon(name:"ZoomIn",size:16,color:p.secondary)
+                                PaperCopy(value:"\(Int((zoom*100).rounded()))%",size:12,bold:true,color:p.text)
+                                GrapseePaperIcon(name:"ChevronDown",size:11,color:p.secondary)
+                            }.padding(.horizontal,8).frame(height:32).background(p.fill,in:RoundedRectangle(cornerRadius:12))
+                                .frame(minHeight:44).contentShape(Rectangle())
+                        }.accessibilityLabel("Preview zoom").accessibilityValue("\(Int((zoom*100).rounded())) percent").accessibilityIdentifier("paper-advanced-zoom")
+                        icon("Maximize","Focus preview","paper-advanced-focus"){focus.toggle()}
+                        icon("Layers","Layers","paper-advanced-layers",action:onLayers)
+                        icon("Share","Import and export","paper-advanced-export",action:onExport)
+                        icon("Ellipsis","Workspace options","paper-advanced-more",action:onMore)
+                    }
+                }.frame(minWidth:44,maxWidth:400)
+                Button(action:onSave){
+                    PaperCopy(value:"Save",size:14,bold:true,color:p.onPrimary).frame(width:72,height:36)
+                        .background(p.primaryFill,in:RoundedRectangle(cornerRadius:12)).frame(minHeight:44).contentShape(Rectangle())
+                }.accessibilityLabel("Save drawing").accessibilityIdentifier("paper-advanced-save")
+            }.padding(.horizontal,12).frame(minHeight:54)
+            Rectangle().fill(p.divider).frame(height:0.7)
+        }.background(p.background)
+    }
+}
+
+struct PaperAdvancedRail:View{
+    @Binding var engine:DrawingEngine
+    let page:AdvancedDrawingPage
+    let onPage:(AdvancedDrawingPage)->Void
+    let onClose:()->Void
+    let onMore:()->Void
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var active:String{
+        switch page{
+        case .brushLibrary,.brushEditor,.colourStudio,.materials,.stylus:return "brush"
+        case .selection:return "select"
+        case .effects:return "pointer"
+        case .vectorPaths,.shapes,.transform:return "vector"
+        case .typography:return "text"
+        default:return "more"
+        }
+    }
+    private var items:[(String,String,String)]=[("pointer","MousePointer2","Canvas"),("brush","Brush","Brushes"),("eraser","Eraser","Eraser"),
+        ("select","Lasso","Selection"),("vector","PenTool","Vector"),("text","Type","Text"),("more","LayoutGrid","More")]
+    var body:some View{
+        ScrollView(.vertical,showsIndicators:false){
+            VStack(spacing:0){
+                ForEach(items.indices,id:\.self){index in
+                    let item=items[index],selected=item.0==active
+                    Button{
+                        switch item.0{
+                        case "pointer":onClose()
+                        case "brush":onPage(.brushLibrary)
+                        case "eraser":if engine.selectTool("erase.hard"){onClose()}
+                        case "select":onPage(.selection)
+                        case "vector":onPage(.vectorPaths)
+                        case "text":onPage(.typography)
+                        default:onMore()
+                        }
+                    }label:{
+                        GrapseePaperIcon(name:item.1,size:20,color:selected ? p.action:p.text)
+                            .frame(width:36,height:35).background(selected ? p.tint:Color.clear,in:RoundedRectangle(cornerRadius:12))
+                            .frame(width:44,height:44).contentShape(Rectangle())
+                    }.accessibilityIdentifier("paper-advanced-tool-"+item.0).accessibilityLabel(item.2).accessibilityAddTraits(selected ? .isSelected:[])
+                }
+            }.frame(maxWidth:.infinity).padding(.vertical,2)
+        }.frame(width:58).background(p.background)
+            .overlay(alignment:.trailing){Rectangle().fill(p.divider).frame(width:0.7)}
+            .accessibilityIdentifier("paper-advanced-rail")
+    }
+}
+
+private struct AdvancedCompactPaneAnchorsKey:EnvironmentKey{static let defaultValue=false}
+extension EnvironmentValues{
+    fileprivate var advancedCompactPaneAnchors:Bool{
+        get{self[AdvancedCompactPaneAnchorsKey.self]}
+        set{self[AdvancedCompactPaneAnchorsKey.self]=newValue}
+    }
+}
+private struct AdvancedCompactPanePreference:PreferenceKey{
+    static let defaultValue:Set<String>=[]
+    static func reduce(value:inout Set<String>,nextValue:()->Set<String>){value.formUnion(nextValue())}
+}
+private struct AdvancedCompactPaneModifier:ViewModifier{
+    @Environment(\.advancedCompactPaneAnchors) private var enabled
+    let name:String
+    @ViewBuilder func body(content:Content)->some View{
+        if enabled{
+            content.id("compact-pane-"+name).preference(key:AdvancedCompactPanePreference.self,value:[name])
+        }else{content}
+    }
+}
+extension View{
+    /// A genuine visible pane, not an evenly divided invisible proxy.
+    func advancedCompactPane(_ name:String)->some View{modifier(AdvancedCompactPaneModifier(name:name))}
+}
+/// Real adaptive three-column workspace. The actual inspector scrolls if the
+/// native safe height cannot contain the 44pt control targets; no clipping.
+struct PaperAdvancedColumns<Center:View,Inspector:View>:View{
+    @Binding var engine:DrawingEngine
+    let page:AdvancedDrawingPage
+    let onPage:(AdvancedDrawingPage)->Void
+    let onClose:()->Void
+    let onMore:()->Void
+    var showLeft:Bool=true
+    var showRight:Bool=true
+    // A single workspace may need a larger real native inspector hit grid.
+    // Preserve the standard geometry elsewhere and the compact scroll fallback.
+    var preferredInspectorWidth:CGFloat?=nil
+    @ViewBuilder var center:()->Center
+    @ViewBuilder var inspector:()->Inspector
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var leftHanded:Bool{engine.document.advancedInputSettings?.drawingHand=="left"}
+    private func rail(_ mirrored:Bool)->some View{
+        PaperAdvancedRail(engine:$engine,page:page,onPage:onPage,onClose:onClose,onMore:onMore)
+            .overlay(alignment:mirrored ? .leading:.trailing){Rectangle().fill(p.divider).frame(width:0.7)}
+            .advancedCompactPane("Tools")
+    }
+    private func panel(_ geometry:GeometryProxy)->some View{
+        let standard=max(206,min(270,geometry.size.width*0.307))
+        // Retain at least 300pt in the center and the true 58pt rail.
+        // When the system refuses a roomy landscape, the existing scrollable
+        // inspector remains reachable without shrinking any touch targets.
+        let roomy=geometry.size.width >= (preferredInspectorWidth ?? standard)+358
+        let width=roomy ? max(standard,preferredInspectorWidth ?? standard):standard
+        return inspector().frame(width:width,height:geometry.size.height).background(p.background)
+            .advancedCompactPane("Inspector")
+    }
+    var body:some View{
+        GeometryReader{geometry in
+            HStack(spacing:0){
+                if leftHanded{
+                    if showRight{panel(geometry);Rectangle().fill(p.divider).frame(width:0.7)}
+                    center().frame(maxWidth:.infinity,maxHeight:.infinity).background(p.fill).advancedCompactPane("Canvas")
+                    if showLeft{rail(true)}
+                }else{
+                    if showLeft{rail(false)}
+                    center().frame(maxWidth:.infinity,maxHeight:.infinity).background(p.fill).advancedCompactPane("Canvas")
+                    if showRight{Rectangle().fill(p.divider).frame(width:0.7);panel(geometry)}
+                }
+            }
+        }
+    }
+}
+
+struct PaperAdvancedLiveCanvas:View{
+    @Binding var engine:DrawingEngine
+    @Binding var zoom:Double
+    let pan:Bool
+    var showGuides:Bool=true
+    var diagramEditing:Bool=false
+    var diagramControls:NativeDiagramControls?=nil
+    var vectorControls:NativeVectorControls?=nil
+    var onViewport:((DrawingRulerProjection)->Void)?=nil
+    var overlayContent:((DrawingRulerProjection?)->AnyView)?=nil
+    @State private var projection:DrawingRulerProjection?
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        GeometryReader{geo in
+            let aspect=CGFloat(engine.document.width)/CGFloat(max(1,engine.document.height))
+            let insetX=min(25,max(6,geo.size.width*0.045))
+            let insetY=min(18,max(5,geo.size.height*0.047))
+            let availableWidth=max(1,geo.size.width-2*insetX),availableHeight=max(1,geo.size.height-2*insetY)
+            let width=min(availableWidth,availableHeight*aspect),height=width/max(0.01,aspect)
+            ZStack{
+                DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showGuides,diagramEditing:diagramEditing,
+                    diagramControls:diagramControls,vectorControls:vectorControls,onViewport:{value in projection=value;onViewport?(value)})
+                if let overlayContent{overlayContent(projection)}
+            }.frame(width:max(1,width),height:max(1,height)).clipShape(RoundedRectangle(cornerRadius:5))
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+        }.background(p.fill).accessibilityIdentifier("advanced-native-drawing-canvas")
+    }
+}
+
+extension DrawingRulerProjection{
+    /// The exact world-to-viewport projection provided by the native renderer.
+    func paperScreen(_ point:GeometryPoint)->CGPoint{
+        let dx=(point.x-Double(pageWidth)/2)*pointsPerPixel,dy=(point.y-Double(pageHeight)/2)*pointsPerPixel
+        return CGPoint(x:center.x+cos(angle)*dx-sin(angle)*dy,y:center.y+sin(angle)*dx+cos(angle)*dy)
+    }
+    func paperDocument(_ point:CGPoint)->GeometryPoint{
+        let x=Double(point.x)-center.x,y=Double(point.y)-center.y,scale=max(1e-8,pointsPerPixel)
+        return GeometryPoint(x:Double(pageWidth)/2+(cos(angle)*x+sin(angle)*y)/scale,
+            y:Double(pageHeight)/2+(-sin(angle)*x+cos(angle)*y)/scale)
+    }
+    func paperPath(_ contour:GeometryPath)->Path{
+        var path=Path()
+        guard let first=contour.nodes.first else{return path}
+        path.move(to:paperScreen(first.point))
+        for (a,b) in zip(contour.nodes,contour.nodes.dropFirst()){
+            path.addCurve(to:paperScreen(b.point),control1:paperScreen(a.outgoing ?? a.point),control2:paperScreen(b.incoming ?? b.point))
+        }
+        if contour.closed,let last=contour.nodes.last{
+            path.addCurve(to:paperScreen(first.point),control1:paperScreen(last.outgoing ?? last.point),control2:paperScreen(first.incoming ?? first.point))
+            path.closeSubpath()
+        }
+        return path
+    }
+}
+struct PaperAdvancedSegments<Item:Hashable>:View{
+    let items:[Item]
+    let selection:Item
+    let title:(Item)->String
+    let id:(Item)->String
+    let choose:(Item)->Void
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        HStack(spacing:3){
+            ForEach(items,id:\.self){value in
+                Button{choose(value)}label:{
+                    PaperCopy(value:title(value),size:13,bold:value==selection,color:value==selection ? p.action:p.secondary)
+                        .frame(maxWidth:.infinity,minHeight:36)
+                        .background(value==selection ? p.selectedSegment:Color.clear,in:RoundedRectangle(cornerRadius:11))
+                        .frame(minHeight:44).contentShape(Rectangle())
+                }.accessibilityIdentifier(id(value)).accessibilityAddTraits(value==selection ? .isSelected:[])
+            }
+        }.padding(3).background(p.fill,in:RoundedRectangle(cornerRadius:13))
+    }
+}
+
+struct PaperAdvancedMenu<Item:Hashable>:View{
+    let title:String
+    let items:[Item]
+    let selection:Item
+    let label:(Item)->String
+    let id:String
+    let choose:(Item)->Void
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        Menu{
+            ForEach(items,id:\.self){value in
+                Button{choose(value)}label:{
+                    if value==selection{Label(label(value),systemImage:"checkmark")}else{Text(label(value))}
+                }
+            }
+        }label:{
+            HStack{
+                PaperCopy(value:title,size:13,color:p.text)
+                Spacer(minLength:4)
+                PaperCopy(value:label(selection),size:13,bold:true,color:p.secondary)
+                GrapseePaperIcon(name:"ChevronDown",size:14,color:p.secondary)
+            }.frame(minHeight:44).contentShape(Rectangle())
+        }.accessibilityIdentifier(id).accessibilityLabel(title).accessibilityValue(label(selection))
+    }
+}
+struct PaperAdvancedSlider:View{
+    let title:String
+    @Binding var value:Double
+    let range:ClosedRange<Double>
+    var step:Double=0.01
+    var scale:Double=100
+    var suffix:String="%"
+    let id:String
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var reading:String{"\(Int((value*scale).rounded()))"+suffix}
+    var body:some View{
+        VStack(alignment:.leading,spacing:0){
+            HStack{PaperCopy(value:title,size:13,color:p.text);Spacer();PaperCopy(value:reading,size:12.5,bold:true,color:p.action)}
+            Slider(value:$value,in:range,step:step).tint(p.primaryFill).frame(minHeight:44)
+                .accessibilityLabel(title).accessibilityValue(reading).accessibilityIdentifier(id)
+        }
+    }
+}
+struct PaperAdvancedPrimary:View{
+    let title:String
+    let id:String
+    var disabled=false
+    let action:()->Void
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        Button(action:action){
+            PaperCopy(value:title,size:14,bold:true,color:p.onPrimary).frame(maxWidth:.infinity,minHeight:39)
+                .background(p.primaryFill,in:RoundedRectangle(cornerRadius:13)).frame(minHeight:44).contentShape(Rectangle())
+        }.disabled(disabled).opacity(disabled ? 0.55:1).accessibilityIdentifier(id)
+    }
+}
 struct AdvancedDataFile: FileDocument {
     static var readableContentTypes: [UTType] { [.json,.data] }
     let data: Data

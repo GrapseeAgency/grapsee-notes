@@ -14,6 +14,11 @@ enum AdvancedTextRenderer{
             let matrix=CGAffineTransform(a:1,b:0,c:italic ? 0.18:0,d:1,tx:0,ty:0)
             let descriptor=UIFontDescriptor(name:name,matrix:matrix).addingAttributes([UIFontDescriptor.AttributeName(rawValue:kCTFontVariationAttribute as String):[NSNumber(value:0x77676874):NSNumber(value:min(900,max(100,weight)))]])
             result=UIFont(descriptor:descriptor,size:size)
+        case "caveat":
+            guard let d=caveatDescriptor(weight:weight) else{return nil}
+            let original=CTFontCreateWithFontDescriptor(d,size,nil),name=CTFontCopyPostScriptName(original) as String
+            let matrix=CGAffineTransform(a:1,b:0,c:italic ? 0.22:0,d:1,tx:0,ty:0)
+            result=UIFont(descriptor:UIFontDescriptor(name:name,matrix:matrix),size:size)
         case "cormorant-garamond","fraunces":
             let stem=family=="fraunces" ? "Fraunces":"CormorantGaramond",file=stem+(italic ? "-Italic":"-Roman")
             guard let url=Bundle.main.url(forResource:file,withExtension:"ttf",subdirectory:"AdvancedFonts") ?? Bundle.main.url(forResource:file,withExtension:"ttf") else{return nil}
@@ -31,6 +36,22 @@ enum AdvancedTextRenderer{
         default:return nil
         }
         fonts.setObject(result,forKey:key);return result
+    }
+    private static let caveatRegular=loadCaveat("Caveat-Regular")
+    private static let caveatBold=loadCaveat("Caveat-Bold")
+    private static func loadCaveat(_ file:String)->CTFontDescriptor? {
+        guard let url=Bundle.main.url(forResource:file,withExtension:"ttf",subdirectory:"AdvancedFonts"),
+              let descriptors=CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor],
+              let descriptor=descriptors.first else{return nil}
+        CTFontManagerRegisterFontsForURL(url as CFURL,.process,nil)
+        let font=CTFontCreateWithFontDescriptor(descriptor,14,nil)
+        guard CTFontCopyPostScriptName(font) as String == file else{return nil}
+        return descriptor
+    }
+    private static func caveatDescriptor(weight:Int)->CTFontDescriptor? {
+        if weight==400{return caveatRegular}
+        if weight==700{return caveatBold}
+        return nil
     }
     private static let bengaliDescriptor: CTFontDescriptor? = {
         guard let url=Bundle.main.url(forResource:"NotoSerifBengali",withExtension:"ttf",subdirectory:"AdvancedFonts"),
@@ -55,6 +76,11 @@ enum AdvancedTextRenderer{
             let d=CTFontDescriptorCreateCopyWithAttributes(base,attrs)
             if style.italic{var shear=CGAffineTransform(a:1,b:0,c:0.18,d:1,tx:0,ty:0);return CTFontCreateWithFontDescriptor(d,size,&shear)}
             return CTFontCreateWithFontDescriptor(d,size,nil)
+        }
+        if style.family=="caveat"{
+            guard let descriptor=caveatDescriptor(weight:style.weight) else{return nil}
+            if style.italic{var shear=CGAffineTransform(a:1,b:0,c:0.22,d:1,tx:0,ty:0);return CTFontCreateWithFontDescriptor(descriptor,size,&shear)}
+            return CTFontCreateWithFontDescriptor(descriptor,size,nil)
         }
         if style.family=="cormorant-garamond" || style.family=="fraunces"{
             let stem=style.family=="fraunces" ? "Fraunces":"CormorantGaramond",file=stem+(style.italic ? "-Italic":"-Roman")

@@ -95,7 +95,8 @@ internal fun GeometryRegion.mapToRect(rect:GeometryRect):GeometryRegion{
     }
 }
 @Composable internal fun AdvancedShapeWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
-    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier){
+    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier,
+    paperNative:Boolean=false,onFullControls:()->Unit={}){
     var tab by rememberSaveable{mutableStateOf("shape")};var family by rememberSaveable{mutableStateOf("shapes")}
     var shape by rememberSaveable{mutableStateOf("rectangle")};var sides by rememberSaveable{mutableIntStateOf(6)}
     var inner by rememberSaveable{mutableDoubleStateOf(.48)};var radius by rememberSaveable{mutableDoubleStateOf(20.0)}
@@ -106,7 +107,8 @@ internal fun GeometryRegion.mapToRect(rect:GeometryRect):GeometryRegion{
     val selected=doc.activeLayer.objects.firstOrNull{it.id in engine.selection&&it.vectorRegion!=null}
     val region=selected?.let{engine.advancedVectorRegion(it.id)}
     val actualStyle=selected?.advancedVectorStyle?:style
-    AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Shapes,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier){p,m,s->
+    AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Shapes,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,
+        paperNative=paperNative,onFullControls=onFullControls){p,m,s->
         fun updateStyle(next:AdvancedVectorStyle){
             if(selected!=null&&region!=null){s.perform{engine.updateAdvancedVector(selected.id,region,next)}}else style=next
         }
@@ -119,6 +121,28 @@ internal fun GeometryRegion.mapToRect(rect:GeometryRect):GeometryRegion{
             }
         }
         fun boolean(op:String){s.perform{engine.combineAdvancedVectors(engine.selection.toList(),op)}}
+        if(paperNative&&LocalGrapseePaper.current){
+            val pp=GrapseePaperPalette(dark);val regular=paperGeometryRegular(m)
+            PaperAdvancedSplit(pp,regular,"workspaces",{id->if(id=="workspaces")onFullControls()else s.navigate(id)},main={
+                PaperAdvancedLiveDrawing(pp,regular,s)
+            },inspector={
+                PaperText("Shape",pp,16.5f,true,Modifier.padding(vertical=13.dp))
+                PaperAdvancedIconChoices(pp,listOf(Triple("rectangle","Square","Rectangle"),Triple("ellipse","Circle","Ellipse"),
+                    Triple("triangle","Triangle","Triangle"),Triple("polygon","Hexagon","Polygon"),
+                    Triple("star","Star","Star"),Triple("line","Minus","Line")),shape,"advanced-shape-choice"){shape=it}
+                Spacer(Modifier.height(5.dp))
+                PaperAdvancedStepper(pp,"Sides",sides,3..24,"advanced-shape-sides"){sides=it;shape="polygon"}
+                PaperAdvancedRange(pp,"Stroke width",actualStyle.strokeWidth,0.0..128.0,"advanced-vector-stroke-width",display={"${it.roundToInt()} px"}){
+                    updateStyle(actualStyle.copy(strokeWidth=it,strokeColor=actualStyle.strokeColor?:engine.brush.color))
+                }
+                PaperAdvancedToggle(pp,"Snap to grid",engine.advancedGuideState.gridSnap,"advanced-shape-grid-snap"){
+                    s.perform{engine.setAdvancedGuideState(engine.advancedGuideState.copy(gridSnap=it))}
+                }
+                PaperAdvancedPrimary(pp,"Insert shape","advanced-shape-insert",!doc.activeLayer.locked,::addShape)
+                if(region!=null)PaperText("Selected shape is editable on the canvas.",pp,11.5f,color=pp.secondary,maxLines=3)
+            })
+            return@AdvancedCanvasFrame
+        }
         Column(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(m.gap)){
             Row(Modifier.weight(1f).fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(m.gap)){
                 AdvRail(p,m,listOf(AdvTab("pen","Pen",StudioGlyph.Ink),AdvTab("brush","Brush",StudioGlyph.Brush),AdvTab("eraser","Eraser",StudioGlyph.Eraser),
@@ -192,7 +216,8 @@ internal fun GeometryRegion.mapToRect(rect:GeometryRect):GeometryRegion{
     }
 }
 @Composable internal fun AdvancedVectorWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
-    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier){
+    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier,
+    paperNative:Boolean=false,onFullControls:()->Unit={}){
     var tab by rememberSaveable{mutableStateOf("path")};var contourIndex by rememberSaveable{mutableIntStateOf(0)}
     var nodeIndex by rememberSaveable{mutableIntStateOf(0)};var offset by rememberSaveable{mutableDoubleStateOf(12.0)}
     var tolerance by rememberSaveable{mutableDoubleStateOf(1.5)};var multi by rememberSaveable{mutableStateOf(false)}
@@ -208,7 +233,7 @@ internal fun GeometryRegion.mapToRect(rect:GeometryRect):GeometryRegion{
     val node=contour?.nodes?.getOrNull(nodeIndex.coerceIn(0,(contour.nodes.lastIndex).coerceAtLeast(0)))
     LaunchedEffect(selected?.id,direct.cursor){val cursor=direct.cursor?.takeIf{it.id==selected?.id};contourIndex=cursor?.contour?:0;nodeIndex=cursor?.node?:0}
     LaunchedEffect(contourIndex,nodeIndex){selected?.let{direct.inspect(it.id,contourIndex,nodeIndex)}}
-    AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.VectorPaths,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,vectorDirect=direct,
+    AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.VectorPaths,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,vectorDirect=direct,paperNative=paperNative,onFullControls=onFullControls,
         footer={p,m,s->AdvArtworkFooter(p,m,s,listOf(AdvTab("select","Select",StudioGlyph.Select),AdvTab("pen","Pen",StudioGlyph.Ink),AdvTab("node","Edit Path",StudioGlyph.Vector),
             AdvTab("simplify","Simplify",StudioGlyph.Vector),AdvTab("smooth","Smooth",StudioGlyph.Vector),AdvTab("offset","Offset",StudioGlyph.Transform),
             AdvTab("boolean","Boolean",StudioGlyph.Duplicate),AdvTab("shape","Convert to Shape",StudioGlyph.Shapes)),includeArtwork=false,
@@ -226,6 +251,47 @@ internal fun GeometryRegion.mapToRect(rect:GeometryRect):GeometryRegion{
             }
         }
         fun styleUpdate(style:AdvancedVectorStyle){if(selected!=null&&region!=null)s.perform{engine.updateAdvancedVector(selected.id,region,style)}}
+        if(paperNative&&LocalGrapseePaper.current){
+            val pp=GrapseePaperPalette(dark);val regular=paperGeometryRegular(m)
+            fun convert(mode:String){
+                val current=contour?:return;val index=nodeIndex.coerceIn(current.nodes.indices)
+                changePath{listOf(DrawingGeometry.convertNode(it,index,mode))}
+            }
+            PaperAdvancedSplit(pp,regular,"vector-paths",{id->when(id){
+                "vector-paths"->{switchMode(s,AdvancedDirectPath.Mode.NODE);tab="path"}
+                "workspaces"->onFullControls()
+                else->s.navigate(id)
+            }},main={PaperAdvancedLiveDrawing(pp,regular,s,vectorDirect=direct)},inspector={
+                PaperAdvancedSegment(pp,listOf("path" to "Path","style" to "Style"),if(tab=="style")"style"else"path","advanced-vector-tab"){tab=it}
+                if(direct.mode==AdvancedDirectPath.Mode.PEN){
+                    PaperText("Tap or drag to place real Bézier anchors.",pp,12f,color=pp.secondary,modifier=Modifier.padding(vertical=8.dp),maxLines=4)
+                    PaperAdvancedPrimary(pp,"Close path","advanced-pen-close",direct.count>=3){s.perform{direct.finish(engine,true)}}
+                    PaperAdvancedPrimary(pp,"Finish open","advanced-pen-finish",direct.count>=2){s.perform{direct.finish(engine,false)}}
+                    PaperAdvancedPrimary(pp,"Cancel path","advanced-pen-cancel"){direct.discard();switchMode(s,AdvancedDirectPath.Mode.NODE)}
+                }else if(contour==null||node==null){
+                    PaperText("Select a vector path, or create a new one.",pp,12.5f,color=pp.secondary,modifier=Modifier.padding(vertical=12.dp),maxLines=4)
+                    PaperAdvancedPrimary(pp,"New path","advanced-vector-new-path"){switchMode(s,AdvancedDirectPath.Mode.PEN)}
+                    PaperAdvancedPrimary(pp,"Shapes","advanced-vector-open-shapes"){s.onPageChange(AdvancedDrawingPage.Shapes)}
+                }else if(tab=="style"){
+                    AdvancedVectorStyleControls(p,m,selected?.advancedVectorStyle?:AdvancedVectorStyle(),::styleUpdate)
+                }else{
+                    Spacer(Modifier.height(8.dp))
+                    PaperAdvancedChoice(pp,"Node type",if(node.mode=="corner")"corner"else"smooth",listOf("corner" to "Corner","smooth" to "Smooth"),
+                        "paper-vector-node-type",onPick=::convert)
+                    PaperAdvancedChoice(pp,"Handles",node.mode,listOf("corner" to "Independent","smooth" to "Aligned","symmetric" to "Mirrored"),
+                        "paper-vector-handle-mode",onPick=::convert)
+                    PaperAdvancedIconChoices(pp,listOf(Triple("corner","Hexagon","Corner node"),Triple("smooth","PenTool","Smooth node"),
+                        Triple("symmetric","Link2","Mirrored handles")),node.mode,"paper-vector-node-icons",::convert)
+                    PaperAdvancedToggle(pp,"Snap to points",engine.advancedGuideState.snapObjects==true,"paper-vector-snap-points"){
+                        s.perform{engine.setAdvancedGuideState(engine.advancedGuideState.copy(snapObjects=it))}
+                    }
+                    PaperAdvancedPrimary(pp,if(contour.closed)"Open path"else"Close path","paper-vector-toggle-path",contour.closed||contour.nodes.size>=3){
+                        changePath{listOf(it.copy(closed=!it.closed))}
+                    }
+                }
+            })
+            return@AdvancedCanvasFrame
+        }
         Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.spacedBy(m.gap)){
             AdvRail(p,m,listOf(AdvTab("selection","Select",StudioGlyph.Select),AdvTab("pen","Pen",StudioGlyph.Ink),AdvTab("node","Node",StudioGlyph.Vector),
                 AdvTab("shapes","Shape",StudioGlyph.Shapes),AdvTab("typography","Text",StudioGlyph.Text),AdvTab("vector-paths","Path",StudioGlyph.Vector),

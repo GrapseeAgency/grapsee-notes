@@ -185,7 +185,8 @@ import kotlin.math.roundToInt
 }
 
 @Composable internal fun AdvancedSelectionWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
-    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier){
+    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier,
+    paperNative:Boolean=false,onFullControls:()->Unit={}){
     var tab by rememberSaveable{mutableStateOf(AdvancedDrawingNavigationHint.consume(engine,AdvancedDrawingPage.Selection)?:"selection")}
     var amount by rememberSaveable{mutableDoubleStateOf(0.0)}
     var edge by rememberSaveable{mutableDoubleStateOf(engine.advancedSelectionSettings.feather)}
@@ -193,7 +194,8 @@ import kotlin.math.roundToInt
     val scope=rememberCoroutineScope()
     LaunchedEffect(engine){if(engine.setAdvancedSelection(mode=engine.advancedSelectionSettings.mode))onMutation()}
     AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Selection,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,
-        saveLabel="Done",onFinish=onClose){p,m,s->
+        saveLabel=if(paperNative)"Save"else"Done",onFinish=if(paperNative)null else onClose,
+        paperNative=paperNative,onFullControls=onFullControls){p,m,s->
         val raster=engine.rasterSelection;val layer=s.document.activeLayer;val selected=engine.selection.isNotEmpty()||raster!=null
         val settings=engine.advancedSelectionSettings
         val pixels by produceState<Int?>(null,raster){value=if(raster==null)null else withContext(Dispatchers.Default){raster.pixels.count{(it ushr 24)!=0}}}
@@ -249,6 +251,12 @@ import kotlin.math.roundToInt
             when(id){"transform"->transform();"clear"->s.perform{engine.clearSelection()}
                 "add","subtract","intersect","replace"->s.perform{engine.setAdvancedSelection(combine=id)}
                 "invert"->refine(true);else->s.perform{engine.setAdvancedSelection(mode=id)}}
+        }
+        if(paperNative&&LocalGrapseePaper.current){
+            PaperSelectionWorkspaceBody(GrapseePaperPalette(dark),m.width>=760.dp&&m.height>=260.dp&&!m.largeText,s,
+                tab,{tab=it},settings,edge,selected,busy,layer,pixels,::pick,{edge=it;s.perform{engine.setAdvancedSelection(feather=it)}},
+                ::mask,onFullControls,{refine()},{s.perform{engine.clearSelection()}},::transform)
+            return@AdvancedCanvasFrame
         }
         Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.spacedBy(m.gap)){
             AdvRail(p,m,rail,tab,{id->if(id=="selection"||id=="masking")tab=id else s.navigate(id)},Modifier.weight(.063f),tag="advanced-selection-rail")

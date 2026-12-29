@@ -90,10 +90,11 @@ private final class NotesState: ObservableObject {
             #if DEBUG
             // Explicit disposable fixture flags always choose their private
             // isolated store. Failure must never fall through to user notes.
-            if PaperBatchDFixture.requested || PaperBatchCFixture.requested || PaperBatchBFixture.requested || PaperBatchAFixture.requested || PaperPhase1Fixture.requested{
+            if PaperDrawingNativeFixture.requested || PaperBatchDFixture.requested || PaperBatchCFixture.requested || PaperBatchBFixture.requested || PaperBatchAFixture.requested || PaperPhase1Fixture.requested{
                 let fixtureStore:FileNotesStore
                 do{
-                    if PaperBatchDFixture.requested{fixtureStore=try PaperBatchDFixture.store()}
+                    if PaperDrawingNativeFixture.requested{fixtureStore=try PaperDrawingNativeFixture.store()}
+                    else if PaperBatchDFixture.requested{fixtureStore=try PaperBatchDFixture.store()}
                     else if PaperBatchCFixture.requested{fixtureStore=try PaperBatchCFixture.store()}
                     else if PaperBatchBFixture.requested{fixtureStore=try PaperBatchBFixture.store()}
                     else if PaperBatchAFixture.requested{fixtureStore=try PaperBatchAFixture.store()}
@@ -278,6 +279,7 @@ private struct PaperCreateOrigin{
 
 @MainActor
 private struct NotesList: View {
+    @Environment(\.colorScheme) private var drawingColorScheme
     @Environment(\.grapseePaperEnabled) private var paper
     @Environment(\.scenePhase) private var scenePhase
     @State private var refreshingReminders=false
@@ -451,7 +453,7 @@ private struct NotesList: View {
                 return document
             },onNew:{
                 session.original=nil
-                return DrawingDocument()
+                return newDrawingDocument()
             })
         }
         .sheet(item: $route, onDismiss: finishEditorExit) { route in
@@ -1160,13 +1162,38 @@ private struct NotesList: View {
               openingEditorID==nil,attachmentRequest==nil,readingAttachment==nil,preparingPreviewID==nil,
               preview==nil,!rootMutation,!reloadingNotebook,state.book?.isReadable==true else{return}
         #if DEBUG
+        if PaperDrawingNativeFixture.requested{
+            guard let fixture=try? PaperDrawingNativeFixture.drawing(base:newDrawingDocument())else{metadataError=true;return}
+            drawingRoute=DrawingRoute(document:fixture)
+            return
+        }
         if PaperPhase1Fixture.requested{
             guard let fixture=try? PaperPhase1Fixture.drawing() else{metadataError=true;return}
             drawingRoute=DrawingRoute(document:fixture)
             return
         }
         #endif
-        drawingRoute=DrawingRoute(document:DrawingDocument())
+        drawingRoute=DrawingRoute(document:newDrawingDocument())
+    }
+    /// Only deliberate NEW drawing creation takes the chosen Paper default.
+    /// Reopening/editing any existing GDRAW preserves its actual pixel space,
+    /// background, profile, brush and layers regardless of app appearance.
+    private func newDrawingDocument()->DrawingDocument{
+        guard paper else{return DrawingDocument()}
+        let dark=drawingColorScheme == .dark
+        // The newly registered Studio pen is a real pressure-sensitive
+        // profile; its taper/spacing/smoothing are saved with this new drawing.
+        let profile=AdvancedBrushCatalog.builtIns.first(where:{$0.id=="advanced.paper-studio-pen"})
+        let ink=dark ? "#BA9CFF":"#6923DA"
+        if let profile{
+            let settings=profile.settings
+            return DrawingDocument(schemaVersion:2,title:"Untitled drawing",width:1200,height:1600,background:dark ? "#191827":"#FFFFFF",
+                paperTexture:false,brush:DrawingBrushPreset(name:profile.name,toolId:profile.baseToolId,color:ink,size:settings.size,
+                    opacity:settings.opacity,smoothing:settings.smoothing,pressure:settings.pressureEnabled ?? true,advancedBrush:settings),
+                advancedBrushState:AdvancedBrushState(selectedId:profile.id,favorites:[profile.id]),advancedPaperSurface:"smooth").normalizedPaperSchema()
+        }
+        return DrawingDocument(title:"Untitled drawing",width:1200,height:1600,background:dark ? "#191827":"#FFFFFF",
+            paperTexture:false,brush:DrawingBrushPreset(name:"Studio pen",toolId:"ink.fine",color:ink,size:6),advancedPaperSurface:"smooth")
     }
 
     private func openDrawingAttachment(_ attachment:NoteAttachment,owner:Note){

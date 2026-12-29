@@ -22,6 +22,14 @@ private struct GuideSetupFile:FileDocument {
 struct AdvancedGuidesWorkspace:View{
     @Binding var engine:DrawingEngine
     @Environment(\.advancedLayoutVisibility) private var layout
+    @Environment(\.grapseePaperEnabled) private var paperEnabled
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    @State private var paperGuideDraft:AdvancedGuideState?
+    @State private var paperGuideExpected:AdvancedGuideState?
+    @State private var paperGuideDocumentID:String?
+    @State private var paperGuideMore=false
+    @State private var paperGuideRulers=false
     @Binding var zoom:Double
     let pan:Bool
     let metrics:AdvancedMetrics
@@ -51,6 +59,8 @@ struct AdvancedGuidesWorkspace:View{
     private let perspectiveKinds=["one","two","three","curved"]
     var body:some View{
         ZStack{
+            if paperEnabled{paperGuidesWorkspace}
+            else{
             VStack(spacing:metrics.gap){
                 HStack(spacing:metrics.gap){
                     if layout.left{CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(86))}
@@ -59,13 +69,94 @@ struct AdvancedGuidesWorkspace:View{
                 }.frame(maxHeight:.infinity)
                 if layout.bottom{footer}
             }.padding(.horizontal,metrics.edge)
+            }
             if busy{Color.black.opacity(0.24).ignoresSafeArea();ProgressView("Reading guide setup…").padding(13).modifier(AdvancedPlate(radius:15))}
             if !message.isEmpty{VStack{Spacer();Text(message).padding(9).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-guides-feedback")}.allowsHitTesting(false)}
+        }
+        .onAppear{if paperEnabled{resetPaperGuideDraft()}}
+        .onChange(of:engine.document.id){_ in if paperEnabled{resetPaperGuideDraft()}}
+        .onChange(of:engine.document.advancedGuideState){value in
+            guard paperEnabled,value != paperGuideExpected else{return}
+            if paperGuideDraft != paperGuideExpected{toast("Guide setup changed. Review the current guide before applying another draft.")}
+            resetPaperGuideDraft()
         }
         .onDisappear{engine.clearAdvancedMeasurement()}
         .fileImporter(isPresented:$importing,allowedContentTypes:[.json]){result in readSetup(result)}
         .fileExporter(isPresented:$exporting,document:guideFile,contentType:.json,defaultFilename:"Grapsee-Guide-Setup"){result in
             if case .success = result{toast("Guide setup exported")};guideFile=nil
+        }
+    }
+
+    private var actualPaperGuideDraft:AdvancedGuideState{
+        paperGuideDraft ?? state
+    }
+    private func resetPaperGuideDraft(){
+        paperGuideExpected=document.advancedGuideState;paperGuideDocumentID=document.id
+        var draft=state
+        if draft.mode=="none"{
+            draft.mode="perspective";draft.perspectiveKind="two";draft.vanishingPoints=defaultVanishing("two")
+            draft.opacity=0.4;draft.guideSnap=true;draft.horizon=true
+            draft.color=p.dark ? "#BA9CFF":"#6923DA"
+        }
+        paperGuideDraft=draft
+    }
+    private func editPaperGuide(_ edit:(inout AdvancedGuideState)->Void){
+        var candidate=actualPaperGuideDraft;edit(&candidate)
+        guard candidate.isValid() else{toast("Invalid guide geometry");return}
+        paperGuideDraft=candidate
+    }
+    private func applyPaperGuides(){
+        guard paperGuideDocumentID==document.id,paperGuideExpected==document.advancedGuideState else{
+            resetPaperGuideDraft();toast("The current drawing's guides changed. Review the new settings.");return
+        }
+        let candidate=actualPaperGuideDraft
+        if candidate==document.advancedGuideState{toast("These guides are already active.");return}
+        if engine.setAdvancedGuideState(candidate){paperGuideExpected=candidate;paperGuideDraft=candidate;toast("Guides applied to this drawing.")}
+        else{toast(engine.lastError ?? "Guide setup could not be applied")}
+    }
+    private var paperGuidesWorkspace:some View{
+        PaperAdvancedColumns(engine:$engine,page:.guides,onPage:onPageChange,onClose:onClose,onMore:onMore,showLeft:layout.left,showRight:layout.right,center:{
+            if paperGuideRulers{
+                AdvancedCanvasPaper(engine:$engine,zoom:$zoom,pan:pan,metrics:metrics,rulers:rulers).padding(.horizontal,14).padding(.vertical,10)
+            }else{
+                PaperAdvancedLiveCanvas(engine:$engine,zoom:$zoom,pan:pan,showGuides:false,overlayContent:{projection in
+                    AnyView(PaperGuideDraftOverlay(state:actualPaperGuideDraft,projection:projection,onMove:{index,point in
+                        editPaperGuide{value in if value.vanishingPoints.indices.contains(index){value.vanishingPoints[index]=point}}
+                    }))
+                })
+            }
+        },inspector:{
+            ScrollView(.vertical,showsIndicators:false){
+                VStack(alignment:.leading,spacing:6){
+                    PaperAdvancedSegments(items:[false,true],selection:paperGuideRulers,title:{$0 ? "Rulers":"Perspective"},
+                        id:{$0 ? "advanced-guides-tab-ruler":"advanced-guides-tab-perspective"},choose:{paperGuideRulers=$0})
+                    if paperGuideRulers{rulerControls;measureControls}
+                    else{paperPerspectiveInputs}
+                    DisclosureGroup(isExpanded:$paperGuideMore){
+                        gridControls
+                        perspectiveControls
+                        assistControls
+                        layerPanel.frame(minHeight:220)
+                        footer
+                    }label:{PaperCopy(value:"More guide controls",size:12,bold:true,color:p.secondary).frame(minHeight:44)}
+                        .accessibilityIdentifier("paper-guides-more")
+                }.padding(.horizontal,18).padding(.vertical,15)
+            }.accessibilityIdentifier("advanced-guides-inspector")
+        })
+    }
+    private var paperPerspectiveInputs:some View{
+        VStack(alignment:.leading,spacing:9){
+            PaperAdvancedMenu(title:"Guide",items:perspectiveKinds,selection:actualPaperGuideDraft.perspectiveKind,label:{kind in kind=="one" ? "One-point":kind=="two" ? "Two-point":kind=="three" ? "Three-point":"Curved"},
+                id:"paper-guides-perspective-kind",choose:{kind in
+                    editPaperGuide{$0.mode="perspective";$0.perspectiveKind=kind;$0.vanishingPoints=defaultVanishing(kind)}
+                })
+            PaperAdvancedSlider(title:"Grid opacity",value:Binding(get:{actualPaperGuideDraft.opacity},set:{value in editPaperGuide{$0.opacity=value}}),
+                range:0...1,id:"advanced-guides-opacity")
+            Toggle("Snap to guides",isOn:Binding(get:{actualPaperGuideDraft.guideSnap},set:{value in editPaperGuide{$0.guideSnap=value}}))
+                .font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44).accessibilityIdentifier("advanced-guides-snap-guide")
+            Toggle("Show horizon",isOn:Binding(get:{actualPaperGuideDraft.horizon},set:{value in editPaperGuide{$0.horizon=value}}))
+                .font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44).accessibilityIdentifier("advanced-guides-horizon")
+            PaperAdvancedPrimary(title:"Set guides",id:"paper-guides-apply"){applyPaperGuides()}
         }
     }
     private var rail:[CanvasRailAction]{[
@@ -293,6 +384,51 @@ struct AdvancedGuidesWorkspace:View{
 }
 
 /// Native guide icon preview derived from the same actual construction geometry.
+
+private struct PaperGuideDraftOverlay:View{
+    let state:AdvancedGuideState
+    let projection:DrawingRulerProjection?
+    let onMove:(Int,GeometryPoint)->Void
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    @State private var moving:Int?
+    var body:some View{
+        Canvas{context,_ in
+            guard let projection else{return}
+            let box=GeometryRect(x:0,y:0,width:Double(projection.pageWidth),height:Double(projection.pageHeight))
+            if state.mode=="perspective",
+               let grid=try? DrawingTechnicalGuides.grid(rect:box,type:"square",spacingX:max(8,state.spacingX),spacingY:max(8,state.spacingX),divisions:1){
+                for item in grid{context.stroke(projection.paperPath(item),with:.color(p.divider.opacity(0.65)),lineWidth:0.5)}
+            }
+            if let paths=try? state.paths(width:projection.pageWidth,height:projection.pageHeight){
+                for item in paths{context.stroke(projection.paperPath(item),with:.color(AdvancedTheme.colour(state.color).opacity(state.opacity)),lineWidth:0.7)}
+            }
+            if state.mode=="perspective"{
+                for point in state.vanishingPoints{
+                    let world=GeometryPoint(x:point.x*box.width,y:point.y*box.height)
+                    let screen=projection.paperScreen(world)
+                    let ring=CGRect(x:screen.x-6,y:screen.y-6,width:12,height:12)
+                    var cross=Path();cross.move(to:CGPoint(x:screen.x-11,y:screen.y));cross.addLine(to:CGPoint(x:screen.x+11,y:screen.y))
+                    cross.move(to:CGPoint(x:screen.x,y:screen.y-11));cross.addLine(to:CGPoint(x:screen.x,y:screen.y+11))
+                    context.stroke(cross,with:.color(p.action),lineWidth:1);context.stroke(Path(ellipseIn:ring),with:.color(p.action),lineWidth:1.6)
+                }
+            }
+        }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged{drag in
+            guard let projection,state.mode=="perspective" else{return}
+            if moving==nil{
+                let candidates=state.vanishingPoints.enumerated().map{offset,point in
+                    (offset,projection.paperScreen(.init(x:point.x*Double(projection.pageWidth),y:point.y*Double(projection.pageHeight))))
+                }
+                if let hit=candidates.min(by:{hypot($0.1.x-drag.startLocation.x,$0.1.y-drag.startLocation.y)<hypot($1.1.x-drag.startLocation.x,$1.1.y-drag.startLocation.y)}),
+                   hypot(hit.1.x-drag.startLocation.x,hit.1.y-drag.startLocation.y)<=22{moving=hit.0}
+            }
+            guard let moving else{return}
+            let world=projection.paperDocument(drag.location)
+            onMove(moving,GeometryPoint(x:max(-2,min(3,world.x/Double(projection.pageWidth))),y:max(-2,min(3,world.y/Double(projection.pageHeight)))))
+        }.onEnded{_ in moving=nil})
+            .accessibilityLabel("Live perspective guide draft. Drag an actual vanishing point.").accessibilityIdentifier("paper-guide-draft")
+    }
+}
 private struct GuideMiniature:View{
     let state:AdvancedGuideState
     var body:some View{

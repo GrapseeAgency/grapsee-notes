@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,7 +31,8 @@ import kotlin.math.roundToInt
     }
 }
 @Composable internal fun AdvancedTransformWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
-    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier){
+    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier,
+    paperNative:Boolean=false,onFullControls:()->Unit={}){
     var tab by rememberSaveable{mutableStateOf(AdvancedDrawingNavigationHint.consume(engine,AdvancedDrawingPage.Transform)?:"transform")}
     var mode by rememberSaveable{mutableStateOf("free")}
     var tx by rememberSaveable{mutableDoubleStateOf(0.0)};var ty by rememberSaveable{mutableDoubleStateOf(0.0)}
@@ -38,6 +40,7 @@ import kotlin.math.roundToInt
     var angle by rememberSaveable{mutableDoubleStateOf(0.0)}
     var skewX by rememberSaveable{mutableDoubleStateOf(0.0)};var skewY by rememberSaveable{mutableDoubleStateOf(0.0)}
     var pivotX by rememberSaveable{mutableDoubleStateOf(.5)};var pivotY by rememberSaveable{mutableDoubleStateOf(.5)}
+    var snapCentre by rememberSaveable{mutableStateOf(false)}
     var linked by rememberSaveable{mutableStateOf(true)};var equalGaps by rememberSaveable{mutableStateOf(true)}
     var notice by remember{mutableStateOf<String?>(null)};var warpDialog by rememberSaveable{mutableStateOf<String?>(null)}
     val doc=engine.document;val bounds=engine.advancedSelectionBounds
@@ -47,7 +50,10 @@ import kotlin.math.roundToInt
         val b=engine.advancedSelectionBounds?:run{notice="Select artwork first.";return}
         engine.clearReportedError()
         try{
-            if(engine.transformAdvancedSelection(GeometryPoint(tx,ty),sx,sy,angle,skewX,skewY,GeometryPoint(b.x+b.width*pivotX,b.y+b.height*pivotY))){
+            val centred=paperNative&&snapCentre
+            val translation=if(centred)GeometryPoint(doc.width/2.0-b.center.x,doc.height/2.0-b.center.y)else GeometryPoint(tx,ty)
+            val pivot=if(centred)b.center else GeometryPoint(b.x+b.width*pivotX,b.y+b.height*pivotY)
+            if(engine.transformAdvancedSelection(translation,sx,sy,angle,skewX,skewY,pivot)){
                 onMutation();reset();notice="Transform applied to actual selected artwork."
             }else notice=engine.lastError?:"This transform is not valid for the selected artwork."
         }catch(e:Exception){notice=e.message?.take(160)?:"Could not transform this selection."}
@@ -60,7 +66,66 @@ import kotlin.math.roundToInt
         notice="Fit dimensions prepared. Apply to commit."
     }
     AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Transform,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,
-        saveLabel="Apply",onFinish=::applyTransform){p,m,s->
+        saveLabel=if(paperNative)"Save"else"Apply",onFinish=if(paperNative)null else ::applyTransform,
+        paperNative=paperNative,onFullControls=onFullControls){p,m,s->
+        if(paperNative&&LocalGrapseePaper.current){
+            val pp=GrapseePaperPalette(dark);val regular=paperGeometryRegular(m)
+            PaperAdvancedSplit(pp,regular,"pan",{id->when(id){
+                "pan"->{s.chooseTool("transform.move");tab="transform"}
+                "workspaces"->onFullControls()
+                else->s.navigate(id)
+            }},main={
+                val currentBounds=bounds
+                val pending=currentBounds!=null&&(tx!=0.0||ty!=0.0||sx!=1.0||sy!=1.0||angle!=0.0||skewX!=0.0||skewY!=0.0||snapCentre)
+                val ids=engine.selection
+                // Preview from the actual selected object IDs in a cloned
+                // document and the exact engine transform math. The user's
+                // source document/history stay intact until Apply.
+                val draft=remember(doc,ids,tx,ty,sx,sy,angle,skewX,skewY,pivotX,pivotY,snapCentre){
+                    if(!pending||currentBounds==null)null else runCatching{
+                        val copy=DrawingEngine(doc)
+                        ids.forEach{copy.selectAdvancedObject(it,true)}
+                        val translation=if(snapCentre)GeometryPoint(doc.width/2.0-currentBounds.center.x,doc.height/2.0-currentBounds.center.y)else GeometryPoint(tx,ty)
+                        val pivot=if(snapCentre)currentBounds.center else GeometryPoint(currentBounds.x+currentBounds.width*pivotX,currentBounds.y+currentBounds.height*pivotY)
+                        copy.takeIf{it.transformAdvancedSelection(translation,sx,sy,angle,skewX,skewY,pivot)}
+                    }.getOrNull()
+                }
+                if(draft==null)PaperAdvancedLiveDrawing(pp,regular,s)
+                else Box(Modifier.fillMaxSize().padding(horizontal=if(regular)25.dp else 9.dp,vertical=if(regular)18.dp else 9.dp)
+                    .testTag("paper-transform-preview")){
+                    DrawingCanvas(draft,Modifier.fillMaxSize(),s.zoom,onChanged={},onZoomChanged=s.setZoom,navigationOnly=true,modelRevision=revision)
+                }
+            },inspector={
+                PaperAdvancedSegment(pp,listOf("transform" to "Transform","align" to "Align"),if(tab=="align")"align"else"transform","advanced-transform-tab"){tab=it}
+                Spacer(Modifier.height(8.dp))
+                if(bounds==null){
+                    PaperText("Select actual artwork to transform.",pp,12.5f,color=pp.secondary,maxLines=3)
+                    PaperAdvancedPrimary(pp,"Select all on active layer","advanced-transform-select-all"){s.perform{engine.selectAll()}}
+                }else if(tab=="align"){
+                    PaperAdvancedIconChoices(pp,listOf(Triple("left","AlignLeft","Align left"),Triple("center-x","AlignCenter","Align center"),Triple("right","AlignRight","Align right")),
+                        "","paper-transform-align"){id->s.perform{engine.alignAdvancedSelection(id)}}
+                    PaperAdvancedToggle(pp,"Equal gaps",equalGaps,"advanced-transform-equal-gaps"){equalGaps=it}
+                    PaperAdvancedPrimary(pp,"Distribute horizontally","advanced-transform-distribute-horizontal",engine.selection.size>=3){s.perform{engine.distributeAdvancedSelection("horizontal",equalGaps)}}
+                    PaperAdvancedPrimary(pp,"Distribute vertically","advanced-transform-distribute-vertical",engine.selection.size>=3){s.perform{engine.distributeAdvancedSelection("vertical",equalGaps)}}
+                }else{
+                    PaperAdvancedChoice(pp,"Mode",if(linked)"uniform"else"free",listOf("uniform" to "Uniform","free" to "Free"),"paper-transform-mode"){
+                        linked=it=="uniform";if(linked)sy=sx
+                    }
+                    PaperAdvancedRange(pp,"Scale",kotlin.math.abs(sx),.01..16.0,"paper-transform-scale",display={"${(it*100).roundToInt()}%"},logarithmic=true){
+                        sx=it*kotlin.math.sign(sx);if(linked)sy=it*kotlin.math.sign(sy)
+                    }
+                    if(!linked)PaperAdvancedRange(pp,"Vertical scale",kotlin.math.abs(sy),.01..16.0,"paper-transform-vertical-scale",display={"${(it*100).roundToInt()}%"},logarithmic=true){sy=it*kotlin.math.sign(sy)}
+                    PaperAdvancedRange(pp,"Rotation",angle,-180.0..180.0,"advanced-transform-rotation",display={"${it.roundToInt()}°"}){angle=it}
+                    PaperAdvancedToggle(pp,"Snap to centre",snapCentre,"paper-transform-snap-centre"){snapCentre=it}
+                    PaperAdvancedPrimary(pp,"Apply","advanced-transform-apply",true,::applyTransform)
+                    TextButton(onClick={reset();snapCentre=false},modifier=Modifier.heightIn(min=48.dp).testTag("advanced-transform-reset")){
+                        PaperText("Reset draft",pp,12.5f,color=pp.action)
+                    }
+                }
+                notice?.let{PaperText(it,pp,11.5f,color=pp.secondary,maxLines=3)}
+            })
+            return@AdvancedCanvasFrame
+        }
         val rail=listOf(AdvTab("selection","Select",StudioGlyph.Select),AdvTab("move","Move",StudioGlyph.Transform),AdvTab("transform","Transform",StudioGlyph.Transform),
             AdvTab("align","Align",StudioGlyph.Guides),AdvTab("distribute","Distribute",StudioGlyph.Guides),AdvTab("arrange","Arrange",StudioGlyph.Layers),
             AdvTab("guides","Guide",StudioGlyph.Guides),AdvTab("grid","Grid",StudioGlyph.Grid),AdvTab("snap","Snap",StudioGlyph.Select))

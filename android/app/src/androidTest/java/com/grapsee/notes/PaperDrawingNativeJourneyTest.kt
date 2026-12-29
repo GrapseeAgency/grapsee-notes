@@ -1,0 +1,385 @@
+package com.grapsee.notes
+
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.view.WindowInsets
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.core.content.FileProvider
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.ln
+
+/** One independent disposable actual native journey for each E–I reference.
+ * Reference pixels are NEVER provided as the app's screenshot/preview. The
+ * fixture contains actual editable GDRAW artwork. Each id has its own fresh
+ * app, original untouched native frame and actual functional/storage proof. */
+@RunWith(AndroidJUnit4::class)
+class PaperDrawingNativeJourneyTest {
+    @get:Rule val screen=createEmptyComposeRule()
+    private val inst=InstrumentationRegistry.getInstrumentation()
+    private val ctx get()=inst.targetContext
+    private val args get()=InstrumentationRegistry.getArguments()
+    private val bookFile get()=ctx.filesDir.toPath().resolve("notes-v1.json")
+    private val out get()=File(requireNotNull(ctx.getExternalFilesDir(null)),"paper-drawing-native")
+    private val noteId="00000000-0000-4000-8000-000000000002"
+    private val routes=mapOf("11.03" to "brush-library","11.04" to "brush-editor","11.05" to "selection","11.07" to "colour-studio",
+        "11.08" to "shapes","11.09" to "vector-paths","11.10" to "transform","11.11" to "guides","11.12" to "canvas-paper",
+        "11.13" to "typography","11.14" to "materials","11.15" to "effects","11.16" to "diagrams","11.17" to "stylus",
+        "11.18" to "animation","11.19" to "import-export","11.20" to "presets")
+    private fun node(id:String)=screen.onNodeWithTag(id,useUnmergedTree=true)
+    private fun shown(id:String)=runCatching{node(id).isDisplayed()}.getOrDefault(false)
+    private fun exists(id:String)=runCatching{screen.onAllNodesWithTag(id,useUnmergedTree=true).fetchSemanticsNodes().size==1}.getOrDefault(false)
+    private fun await(id:String)=screen.waitUntil(30000){shown(id)}
+    private fun waitExists(id:String)=screen.waitUntil(30000){exists(id)}
+    private fun full(id:String):Boolean=runCatching{val n=node(id).fetchSemanticsNode();val b=n.boundsInRoot
+        shown(id)&&n.size.width>0&&n.size.height>0&&b.width>=n.size.width-1f&&b.height>=n.size.height-1f}.getOrDefault(false)
+    private fun target(id:String){assertTrue("Clipped actual control $id",full(id));val b=node(id).fetchSemanticsNode().boundsInRoot;val d=ctx.resources.displayMetrics.density
+        assertTrue("$id actual width ${b.width/d}dp",b.width/d>=47.98f);assertTrue("$id actual height ${b.height/d}dp",b.height/d>=47.98f)}
+    private fun reveal(id:String){waitExists(id);if(!full(id))node(id).performScrollTo();await(id);target(id)}
+    private fun tap(id:String){reveal(id);node(id).performTouchInput{click()}}
+    private fun choice(id:String,option:String){tap(id);tap("$id-$option")}
+    private fun progress(id:String,fraction:Double){reveal(id);node(id).performSemanticsAction(SemanticsActions.SetProgress){set->assertTrue(set(fraction.toFloat().coerceIn(0f,1f)))}}
+    private fun brushFraction(px:Double)=ln(px/.5)/ln(512.0/.5)
+    private fun textVisible(t:String)=runCatching{screen.onNodeWithText(t,useUnmergedTree=true).isDisplayed()}.getOrDefault(false)
+    private fun model(s:ActivityScenario<NotesActivity>,check:(NotesModel)->Boolean):Boolean{var actual=false;s.onActivity{actual=check(ViewModelProvider(it)[NotesModel::class.java])};return actual}
+    private fun engineCheck(s:ActivityScenario<NotesActivity>,check:(DrawingEngine)->Boolean):Boolean=model(s){m->m.drawingSession?.engine?.let(check)==true}
+    private fun document(s:ActivityScenario<NotesActivity>):DrawingDocument{var result:DrawingDocument?=null;s.onActivity{result=ViewModelProvider(it)[NotesModel::class.java].drawingSession?.engine?.document};return requireNotNull(result)}
+    private fun shell(command:String)=ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(command)).use{it.readBytes()}
+    private fun bars(s:ActivityScenario<NotesActivity>,landscape:Boolean):Boolean{
+        var ok=false;s.onActivity{a->val b=a.window.decorView.rootWindowInsets
+            val status=b?.isVisible(WindowInsets.Type.statusBars())==true;val nav=b?.isVisible(WindowInsets.Type.navigationBars())==true
+            val cfg=a.resources.configuration;val orientation=cfg.orientation==(if(landscape)Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT)
+            val correctTheme=(cfg.uiMode and Configuration.UI_MODE_NIGHT_MASK==Configuration.UI_MODE_NIGHT_YES)==(args.getString("paperTheme")=="Dark")
+            ok=orientation&&correctTheme&&status!=landscape&&nav&&b?.isVisible(WindowInsets.Type.ime())!=true&&
+                (b?.getInsets(WindowInsets.Type.ime())?.bottom?:0)==0&&a.hasWindowFocus()&&a.window.decorView.isShown}
+        return ok&&inst.uiAutomation.rootInActiveWindow?.packageName?.toString()==ctx.packageName&&
+            inst.uiAutomation.windows.none{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD}
+    }
+    private fun orient(s:ActivityScenario<NotesActivity>,tag:String,landscape:Boolean){screen.waitUntil(35000){shown(tag)&&bars(s,landscape)};assertTrue(bars(s,landscape))}
+    private fun committed(s:ActivityScenario<NotesActivity>):Boolean{
+        repeat(2){val latch=CountDownLatch(1);var registered=false;s.onActivity{a->val v=a.window.decorView
+            if(v.isHardwareAccelerated&&v.isShown&&v.hasWindowFocus()){v.viewTreeObserver.registerFrameCommitCallback{latch.countDown()};registered=true;v.postInvalidateOnAnimation()}}
+            if(!registered||!latch.await(3,TimeUnit.SECONDS))return false}
+        SystemClock.sleep(300);return true
+    }
+    private fun seed(id:String,theme:String):DrawingDocument?{
+        assertEquals("true",args.getString("paperDisposableAvd"));assertTrue(Build.VERSION.SDK_INT==35&&(Build.FINGERPRINT.contains("sdk_gphone")||Build.FINGERPRINT.contains("generic")))
+        assertTrue(theme in listOf("Light","Dark"));assertFalse(java.nio.file.Files.exists(bookFile));assertFalse(File(ctx.filesDir,"saved-editor-draft.json").exists());assertFalse(File(ctx.filesDir,"handoff-editor-draft.json").exists())
+        assertTrue(out.isDirectory||out.mkdirs())
+        java.nio.file.Files.write(bookFile,JSONObject().put("version",2).put("notes",JSONArray()).put("folders",JSONArray()).toString().toByteArray(),StandardOpenOption.CREATE_NEW)
+        check(ctx.getSharedPreferences("grapsee.appearance",Context.MODE_PRIVATE).edit().putString("style","paper").putString("mode","system").commit())
+        if(id in listOf("11.01","11.02"))return null
+        val doc=PaperDrawingNativeFixture.document(id,theme=="Dark"){name->inst.context.assets.open(name).use{it.readBytes()}}
+        val bytes=drawingDocumentBytes(doc);val media=File(File(ctx.filesDir,"editor-media").apply{mkdirs()},doc.id+".gdraw");media.writeBytes(bytes)
+        val uri=FileProvider.getUriForFile(ctx,ctx.packageName+".editorfiles",media)
+        val attach=NoteAttachment(doc.id,drawingAttachmentName(doc.title),drawingAttachmentMime,bytes.size.toLong(),uri.toString())
+        val book=Notebook(bookFile,newId={noteId});val saved=book.saveSnapshot(book.snapshot(),null,"Paper drawing reference fixture","Synthetic editable source",null,newAttachments=listOf(attach))
+        assertEquals(1,saved.notes.size);assertEquals(doc,decodeDrawingNoteAttachment(attach,bytes));return doc
+    }
+    private fun load(s:ActivityScenario<NotesActivity>,fixture:DrawingDocument?):DrawingDocument{
+        screen.waitUntil(30000){model(s){it.readable&&!it.busy&&it.notes.size==(if(fixture==null)0 else 1)}};await("home-draw")
+        if(fixture==null){tap("home-draw")}
+        else{
+            // Real note detail and actual authorized private GDRAW tile.
+            val row=screen.onNodeWithText("Paper drawing reference fixture",useUnmergedTree=true)
+            screen.waitUntil(20000){runCatching{row.isDisplayed()}.getOrDefault(false)};row.performTouchInput{click()}
+            tap("detail-drawing-${fixture.id}")
+        }
+        orient(s,"drawing-canvas",false)
+        val doc=document(s);if(fixture!=null)assertEquals(fixture,doc)else{assertTrue(doc.frames.single().layers.single().objects.isEmpty());assertEquals(6.0,doc.brush.size,.01);assertEquals("advanced.paper-studio-pen",doc.advancedBrushState?.selectedId);assertEquals(2,doc.schemaVersion)}
+        return doc
+    }
+    private fun open(s:ActivityScenario<NotesActivity>,route:String){tap("drawing-more");tap("drawing-open-advanced-$route");orient(s,"advanced-drawing-$route",true)}
+    /** UI-space touches are converted through actual current viewport fit;
+     * points below are authored document coordinates, not screenshot pixels. */
+    private fun gesture(id:String,doc:DrawingDocument,points:List<Pair<Double,Double>>){await(id);node(id).performTouchInput{
+        val f=minOf(width.toDouble()/doc.width,height.toDouble()/doc.height);val x=(width-doc.width*f)/2;val y=(height-doc.height*f)/2
+        fun at(p:Pair<Double,Double>)=Offset((x+p.first*doc.width*f).toFloat(),(y+p.second*doc.height*f).toFloat())
+        down(at(points.first()));for(p in points.drop(1)){advanceEventTime(16);moveTo(at(p))};up()}}
+    private fun at(id:String,doc:DrawingDocument,x:Double,y:Double){gesture(id,doc,listOf(x to y))}
+    private fun configure(id:String,s:ActivityScenario<NotesActivity>){val doc=document(s)
+        when(id){
+            "11.05"->{choice("paper-selection-tool","freehand");choice("paper-selection-mode","add");progress("advanced-selection-feather",4.0/64)
+                if(node("paper-selection-antialias").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected)!=true)tap("paper-selection-antialias")
+                // Actual freehand bird contour on the independently loaded image.
+                val points=listOf(212.0 to 193.0,230.0 to 149.0,268.0 to 139.0,305.0 to 153.0,320.0 to 178.0,349.0 to 196.0,372.0 to 218.0,310.0 to 199.0,296.0 to 218.0,287.0 to 268.0,252.0 to 288.0,257.0 to 306.0,216.0 to 309.0,172.0 to 335.0,170.0 to 300.0,177.0 to 215.0,212.0 to 193.0)
+                gesture("advanced-live-canvas",doc,points.map{(x,y)->(x-83)/502 to (y-74)/282})
+                screen.waitUntil(30000){engineCheck(s){it.rasterSelection!=null}}}
+            "11.08"->{tap("advanced-shape-choice-polygon")}
+            "11.09"->{
+                // Select a genuine curved flower petal, not fixture screenshot.
+                at("advanced-live-canvas",doc,.483,.32);await("paper-vector-node-type");choice("paper-vector-node-type","smooth");choice("paper-vector-handle-mode","symmetric")
+                if(!engineCheck(s){it.advancedGuideState.snapObjects==true})tap("paper-vector-snap-points")}
+            "11.10"->{at("advanced-live-canvas",doc,.5,.5);await("paper-transform-scale");progress("paper-transform-scale",ln(1.25/.01)/ln(16.0/.01));progress("advanced-transform-rotation",173.0/360);tap("paper-transform-snap-centre")}
+            "11.13"->{at("advanced-live-canvas",doc,.43,.35);choice("advanced-text-family","caveat");choice("paper-text-style","bold");progress("advanced-text-font-size",brushFraction(51.0))}
+            "11.14"->{tap("advanced-material-kind-stamps");tap("paper-sticker-k6");progress("advanced-material-stamp-size",brushFraction(148.0));progress("advanced-material-stamp-opacity",.97)}
+            "11.15"->{progress("advanced-effect-exposure",.55);progress("advanced-effect-contrast",.57);progress("advanced-effect-saturation",.62);progress("advanced-effect-temperature",.53)}
+            "11.19"->{choice("paper-export-format","mp4");choice("paper-export-fps","12");choice("paper-export-range","all")}
+        }
+    }
+    private fun landmarks(id:String):List<String> = when(id){
+        "11.01"->listOf("drawing-save","drawing-brush-size","drawing-tools","drawing-toolbar-brush","drawing-toolbar-colour")
+        "11.02"->paperDrawingWorkspaces.map{"paper-drawing-workspace-${it.page.id}"}+
+            listOf("drawing-library-canvas","drawing-library-settings","drawing-search","paper-drawing-edit-favourites")
+        "11.03"->listOf("advanced-brush-profile-advanced.paper-studio-pen","advanced-brush-profile-advanced.paper-fine-liner","advanced-brush-profile-advanced.paper-sumi-ink","advanced-brush-profile-advanced.broad-nib","advanced-brush-profile-advanced.paper-dry-ink","advanced-brush-profile-advanced.paper-felt-pen","advanced-brush-size","advanced-brush-opacity","advanced-brush-open-editor")
+        "11.04"->listOf("advanced-brush-shape","advanced-brush-spacing","advanced-brush-smoothing","advanced-brush-taper","advanced-brush-pressure-enabled","paper-brush-test-canvas")
+        "11.05"->listOf("paper-selection-tool","paper-selection-mode","advanced-selection-feather","paper-selection-antialias","advanced-selection-add-mask")
+        "11.07"->listOf("paper-colour-palette-choice","advanced-colour-eyedropper","advanced-colour-hex","advanced-colour-r","advanced-colour-g","advanced-colour-b")+
+            (0..17).map{"paper-colour-palette-$it"}
+        "11.08"->listOf("advanced-shape-choice-polygon","advanced-shape-sides-plus","advanced-vector-stroke-width","advanced-shape-grid-snap","advanced-shape-insert")
+        "11.09"->listOf("paper-vector-node-type","paper-vector-handle-mode","paper-vector-snap-points","paper-vector-toggle-path")
+        "11.10"->listOf("paper-transform-mode","paper-transform-scale","advanced-transform-rotation","paper-transform-snap-centre","advanced-transform-apply")
+        "11.11"->listOf("paper-guide-mode","advanced-guide-opacity","advanced-guide-guide-snap","advanced-guide-horizon","paper-guide-apply")
+        "11.12"->listOf("paper-canvas-size","advanced-paper-width","paper-canvas-link","advanced-paper-height","paper-canvas-resolution","advanced-paper-transparent","advanced-paper-apply")
+        "11.13"->listOf("advanced-text-family","paper-text-style","advanced-text-font-size","advanced-text-bold","advanced-text-italic","paper-text-apply")
+        "11.14"->listOf("paper-sticker-k0","paper-sticker-k8","paper-sticker-set","advanced-material-stamp-size","advanced-material-stamp-opacity","paper-sticker-rotate","paper-place-stamp")
+        "11.15"->listOf("advanced-effect-exposure","advanced-effect-contrast","advanced-effect-saturation","advanced-effect-temperature","paper-effect-apply")
+        "11.16"->listOf("paper-diagram-layout","paper-diagram-branches","advanced-diagram-add-node")
+        "11.17"->listOf("advanced-stylus-pressure-curve","paper-stylus-pressure-enabled","advanced-stylus-tilt-enabled","advanced-stylus-palm-rejection","paper-stylus-double-tap","paper-stylus-drawing-hand")
+        "11.18"->listOf("advanced-animation-play","paper-animation-fps","paper-animation-loop","paper-animation-onion","paper-animation-onion-opacity","advanced-animation-export")+(0..7).map{"paper-animation-frame-$it"}
+        "11.19"->listOf("paper-export-format","paper-export-resolution","paper-export-fps","paper-export-range","paper-export-start")
+        "11.20"->listOf("paper-preset-size","paper-preset-opacity","paper-preset-include-colour","paper-preset-use")
+        else->error(id)
+    }
+    private var stateIssue="not yet checked"
+    private fun canonicalState(id:String,s:ActivityScenario<NotesActivity>,expected:DrawingDocument):Boolean=runCatching{
+        val route=routes[id];assertTrue(bars(s,route!=null));assertEquals(expected,document(s));assertTrue(expected.isValid())
+        val root=if(route!=null)"advanced-drawing-$route" else if(id=="11.01")"paper-drawing-canvas-portrait"else"drawing-library"
+        node(root).assertIsDisplayed();landmarks(id).forEach(::target)
+        if(route!=null){target("advanced-drawing-back");target("advanced-drawing-save")}
+        assertFalse(textVisible("Rendering actual scene…"));assertFalse(textVisible("Rendering actual drawing…"))
+        if(id=="11.18"){node("paper-animation-frame-3").assertIsSelected();assertTrue(textVisible("Frame 4 of 8"));assertEquals(8,expected.frames.size)}
+        if(id=="11.05"){node("paper-selection-antialias").assertIsSelected();assertTrue(engineCheck(s){it.rasterSelection!=null&&it.advancedSelectionSettings.mode=="freehand"&&it.advancedSelectionSettings.combine=="add"&&abs(it.advancedSelectionSettings.feather-4.0)<.1})}
+        if(id=="11.03"){
+            assertTrue(engineCheck(s){it.advancedBrushState.selectedId=="advanced.paper-studio-pen"})
+            listOf("advanced.paper-studio-pen","advanced.paper-fine-liner","advanced.paper-sumi-ink","advanced.broad-nib","advanced.paper-dry-ink","advanced.paper-felt-pen").forEach{node("advanced-brush-card-preview-$it-rendered").assertIsDisplayed()}
+            node("advanced-brush-main-preview-rendered").assertIsDisplayed()
+        }
+        if(id=="11.04")(0..2).forEach{node("paper-brush-test-sample-$it-rendered").assertIsDisplayed()}
+        if(id=="11.15")screen.onNodeWithContentDescription("Compare actual original and edited artwork",useUnmergedTree=true).assertIsDisplayed()
+        if(id=="11.02"){
+            assertEquals(4,expected.favorites.size)
+            expected.favorites.forEach{id->target("paper-drawing-favourite-tile-$id")}
+        }
+        if(id=="11.07"){
+            val inks=requireNotNull(expected.advancedColourState).recentColors
+            assertEquals(6,inks.size)
+            inks.indices.forEach{target("advanced-colour-recent-$it")}
+        }
+        if(id=="11.12"){
+            node("paper-canvas-link").assertIsNotSelected()
+            screen.onNodeWithContentDescription("Actual pending canvas artwork",useUnmergedTree=true).assertIsDisplayed()
+            node("paper-canvas-preview-width").assertContentDescriptionEquals("Preview width ${expected.width} px")
+            node("paper-canvas-preview-height").assertContentDescriptionEquals("Preview height ${expected.height} px")
+        }
+        if(id=="11.17")node("paper-stylus-pressure-sample").assertIsDisplayed()
+        if(id=="11.18"){
+            screen.onNodeWithContentDescription("Actual evaluated animation frame",useUnmergedTree=true).assertIsDisplayed()
+            (1..8).forEach{screen.onNodeWithContentDescription("Actual frame $it",useUnmergedTree=true).assertIsDisplayed()}
+        }
+        if(id=="11.19")screen.onNodeWithContentDescription("Actual drawing to export",useUnmergedTree=true).assertIsDisplayed()
+        if(id=="11.20")listOf("Botanical ink","Pencil study","Felt lettering","Dry charcoal").forEach{screen.onNodeWithContentDescription("Rendered $it sample",useUnmergedTree=true).assertIsDisplayed()}
+        if(id=="11.04")assertTrue(engineCheck(s){abs((it.advancedBrushState.selectedProfile.settings.taper?:-1.0)-.47)<.001&&it.advancedBrushState.selectedProfile.settings.pressureEnabled!=false})
+        if(id=="11.05")assertTrue(engineCheck(s){it.advancedSelectionSettings.antiAlias})
+        if(id=="11.17")assertTrue(expected.advancedInputSettings?.let{it.pressureEnabled==true&&it.pencilDoubleTap=="eraser"&&it.drawingHand=="right"}==true)
+        if(id=="11.18")assertTrue(expected.advancedAnimationState?.let{it.loopPlayback==true&&it.onionPrevious==1&&it.onionNext==0&&abs(it.onionOpacity-.32)<.001}==true)
+        if(id=="11.20"){assertEquals(setOf("Botanical ink","Pencil study","Felt lettering","Dry charcoal"),expected.advancedBrushState!!.custom.map{it.name}.toSet());assertEquals("advanced.paper-studio-pen",requireNotNull(expected.advancedBrushState).selectedProfile.sourceBrushId)}
+        stateIssue="valid";true
+    }.onFailure{stateIssue=it.message?:it.toString()}.getOrDefault(false)
+    private fun sha(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it)}
+    private fun capture(id:String,s:ActivityScenario<NotesActivity>,expected:DrawingDocument){
+        val ui=inst.uiAutomation;val flags=ui.serviceInfo;flags.flags=flags.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;ui.serviceInfo=flags
+        val deadline=SystemClock.uptimeMillis()+50000
+        while(SystemClock.uptimeMillis()<deadline){
+            if(!canonicalState(id,s,expected)||!committed(s)||!canonicalState(id,s,expected)){SystemClock.sleep(250);continue}
+            val a=ui.takeScreenshot()?:continue;val b=try{SystemClock.sleep(350);ui.takeScreenshot()}catch(e:Exception){a.recycle();throw e}
+            try{if(b==null||!a.sameAs(b)||!canonicalState(id,s,expected))continue
+                val landscape=id in routes;val want=if(landscape)1980 to 891 else 891 to 1980
+                assertEquals(want.first,b.width);assertEquals(want.second,b.height)
+                File(out,"paper-$id.png").outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}
+                File(out,"paper-$id-hierarchy.txt").writeText("Actual window=${ui.rootInActiveWindow?.packageName}; orientation=${if(landscape)"landscape"else"portrait"}; GDRAW=${expected.id} sha=${sha(drawingDocumentBytes(expected))}\n"+screen.onRoot(useUnmergedTree=true).printToString(maxDepth=50))
+                return
+            }finally{a.recycle();b?.recycle()}
+        }
+        fail("No stable, exact-size, target-owned canonical native state for $id: $stateIssue")
+    }
+    private fun persisted(expected:DrawingDocument):Boolean=runCatching{
+        val a=Notebook(bookFile).snapshot().notes.flatMap{it.attachments}.single{it.id==expected.id}
+        val bytes=ctx.contentResolver.openInputStream(Uri.parse(a.uri))?.use{it.readBytes()}?:return false
+        decodeDrawingNoteAttachment(a,bytes)==expected
+    }.getOrDefault(false)
+    private fun clickExternal(match:(String)->Boolean):Boolean{
+        val root=inst.uiAutomation.rootInActiveWindow?:return false
+        if(root.packageName?.toString()?.contains("documentsui",true)!=true)return false
+        fun visit(n:AccessibilityNodeInfo):Boolean{if(n.isVisibleToUser&&listOfNotNull(n.text?.toString(),n.contentDescription?.toString()).any(match)){
+            var parent:AccessibilityNodeInfo?=n;repeat(5){val a=parent;if(a!=null){if(a.isClickable&&a.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true;parent=a.parent}}}
+            for(i in 0 until n.childCount)if(n.getChild(i)?.let(::visit)==true)return true;return false}
+        return visit(root)
+    }
+    private fun external(reason:String,action:()->Boolean){val until=SystemClock.uptimeMillis()+20000;while(SystemClock.uptimeMillis()<until){if(action())return;SystemClock.sleep(250)};fail(reason)}
+    private fun exportMp4(s:ActivityScenario<NotesActivity>,doc:DrawingDocument):String{
+        assertTrue("Reference requires actual compatible MP4 export on this test device",AdvancedAnimationExportMedia.availableVideoFormats(1920,1080,12).contains("mp4"))
+        tap("paper-export-start");external("Actual native document destination did not open"){inst.uiAutomation.rootInActiveWindow?.packageName?.toString()?.contains("documentsui",true)==true}
+        external("Actual destination roots unavailable"){clickExternal{it.equals("Show roots",true)||it.equals("Open navigation drawer",true)}}
+        external("Actual Downloads unavailable"){clickExternal{it.equals("Downloads",true)}};external("Actual Save unavailable"){clickExternal{it.equals("Save",true)}}
+        screen.waitUntil(45000){runCatching{screen.onNodeWithText("Exported",substring=true,useUnmergedTree=true).isDisplayed()}.getOrDefault(false)}
+        val bytes=shell("cat '/sdcard/Download/A river in bloom.mp4'");assertTrue(bytes.size>1024&&bytes.copyOfRange(4,8).toString(Charsets.US_ASCII)=="ftyp")
+        val f=File(out,"diagnostic-real-export.mp4");f.writeBytes(bytes);val media=MediaMetadataRetriever()
+        try{media.setDataSource(f.absolutePath);assertEquals("1920",media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));assertEquals("1080",media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));assertTrue((media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong()?:0)>0);assertEquals(doc,document(s))}finally{media.release()}
+        return "Actual native MP4 ${bytes.size}B sha=${sha(bytes)}"
+    }
+    private fun functional(id:String,s:ActivityScenario<NotesActivity>,before:DrawingDocument):String{
+        when(id){
+            "11.01"->{gesture("drawing-canvas",before,listOf(.2 to .4,.35 to .43,.6 to .52,.8 to .57));screen.waitUntil(15000){document(s).activeLayer.objects.size==1}}
+            "11.02"->{
+                tap("drawing-search");node("drawing-search").performTextReplacement("Brush editor")
+                screen.waitUntil(15000){shown("paper-drawing-workspace-brush-editor")&&!exists("paper-drawing-workspace-brush-library")}
+                node("drawing-search").performImeAction();orient(s,"drawing-library",false)
+                tap("drawing-clear-search");screen.waitUntil(15000){shown("paper-drawing-workspace-brush-library")&&shown("paper-drawing-edit-favourites")}
+                assertEquals(before,document(s))
+                tap("paper-drawing-edit-favourites")
+                val editor=paperDrawingWorkspaces.single{it.page==AdvancedDrawingPage.BrushEditor}
+                assertFalse(editor.favouriteId in before.favorites)
+                val toggle="paper-drawing-favourite-${editor.page.id}"
+                tap(toggle);node(toggle).assertIsSelected();assertTrue(editor.favouriteId in document(s).favorites)
+                tap(toggle);node(toggle).assertIsNotSelected();assertEquals(before,document(s))
+                tap("paper-drawing-favourites-done")
+                tap("paper-drawing-workspace-brush-library");orient(s,"advanced-drawing-brush-library",true)
+                tap("advanced-drawing-back");orient(s,"drawing-canvas",false);assertEquals(before,document(s))
+                return "Actual search filter/IME/clear, real editor favourite/restore, Tools→landscape→portrait; genuine blank unchanged"
+            }
+            "11.03"->{tap("advanced-brush-profile-advanced.paper-fine-liner");screen.waitUntil(10000){engineCheck(s){it.advancedBrushState.selectedId=="advanced.paper-fine-liner"}}}
+            "11.04"->{progress("advanced-brush-taper",.73);assertEquals(.73,requireNotNull(document(s).brush.advancedBrush?.taper),.01)}
+            "11.05"->{tap("advanced-selection-add-mask");screen.waitUntil(35000){document(s).activeLayer.rasterMaskBase64!=null||document(s).activeLayer.mask.isNotEmpty()}}
+            "11.07"->{
+                fun inkField(tag:String,text:String,want:String){
+                    tap(tag);node(tag).performTextReplacement(text);node(tag).performImeAction()
+                    screen.waitUntil(15000){document(s).brush.color.equals(want,true)}
+                    orient(s,"advanced-drawing-colour-studio",true)
+                }
+                inkField("advanced-colour-hex","#123456","#123456")
+                inkField("advanced-colour-r","64","#403456")
+                inkField("advanced-colour-g","80","#405056")
+                inkField("advanced-colour-b","96","#405060")
+                tap("paper-colour-palette-0")
+                assertEquals(paperNotebookSwatches.first().uppercase(),document(s).brush.color.uppercase())
+                assertNotEquals(before.brush.color,document(s).brush.color)
+            }
+            "11.08"->{tap("advanced-shape-insert");assertTrue(document(s).activeLayer.objects.size>before.activeLayer.objects.size)}
+            "11.09"->{tap("paper-vector-toggle-path");assertNotEquals(before.activeLayer.objects,document(s).activeLayer.objects)}
+            "11.10"->{tap("advanced-transform-apply");assertNotEquals(before.activeLayer.objects,document(s).activeLayer.objects)}
+            "11.11"->{progress("advanced-guide-opacity",.65);tap("paper-guide-apply");assertEquals(.65,document(s).advancedGuideState!!.opacity,.02)}
+            "11.12"->{
+                tap("paper-canvas-link");node("paper-canvas-link").assertIsSelected()
+                reveal("advanced-paper-width");node("advanced-paper-width").performTextReplacement("1800")
+                // A valid live draft already updates the actual preview,
+                // before Done and without committing the source document.
+                screen.waitUntil(20000){runCatching{node("paper-canvas-preview-width").assertContentDescriptionEquals("Preview width 1800 px");node("paper-canvas-preview-height").assertContentDescriptionEquals("Preview height 1200 px");true}.getOrDefault(false)}
+                assertEquals(before,document(s))
+                node("advanced-paper-width").performImeAction()
+                tap("advanced-paper-apply");assertEquals(1800,document(s).width);assertEquals(1200,document(s).height)
+                choice("paper-canvas-size","16:9")
+                screen.waitUntil(20000){runCatching{node("paper-canvas-preview-width").assertContentDescriptionEquals("Preview width 1920 px");node("paper-canvas-preview-height").assertContentDescriptionEquals("Preview height 1080 px");true}.getOrDefault(false)}
+                assertEquals(1800,document(s).width)
+                tap("advanced-paper-apply");assertEquals(1920,document(s).width);assertEquals(1080,document(s).height)
+            }
+            "11.13"->{choice("paper-text-style","regular");tap("paper-text-apply");screen.waitUntil(20000){document(s).activeLayer.objects.any{it.advancedText?.family=="caveat"&&it.advancedText?.weight==400}}}
+            "11.14"->{tap("paper-place-stamp");screen.waitUntil(35000){document(s).activeLayer.objects.any{it.advancedAssetName=="Artist cat"}}}
+            "11.15"->{tap("paper-effect-apply");assertEquals(.3,document(s).activeLayer.advancedImageEffects!!.adjustments.exposure,.03)}
+            "11.16"->{tap("advanced-diagram-add-node");await("advanced-diagram-node-title");node("advanced-diagram-node-title").performTextReplacement("Native branch proof")
+                var ime=false;s.onActivity{ime=it.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime())==true}
+                if(ime){shell("input keyevent 4");screen.waitUntil(20000){var visible=false;s.onActivity{visible=it.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime())==true};!visible}}
+                tap("advanced-diagram-node-apply");screen.waitUntil(20000){document(s).activeLayer.advancedDiagramGraph?.nodes?.any{it.title=="Native branch proof"}==true}}
+            "11.17"->{
+                tap("advanced-stylus-tilt-enabled");assertEquals(false,document(s).advancedInputSettings?.tiltEnabled)
+                choice("paper-stylus-drawing-hand","left");assertEquals("left",document(s).advancedInputSettings?.drawingHand)
+                fun mirrored(rail:String,inspector:String):Boolean=runCatching{node(rail).fetchSemanticsNode().boundsInRoot.left>node(inspector).fetchSemanticsNode().boundsInRoot.right}.getOrDefault(false)
+                screen.waitUntil(10000){mirrored("paper-advanced-rail","paper-advanced-inspector")}
+                tap("advanced-drawing-layers-button");orient(s,"advanced-drawing-layers",true)
+                screen.waitUntil(15000){mirrored("advanced-layers-rail","advanced-layers-inspector")}
+            }
+            "11.18"->{
+                choice("paper-animation-loop","once");assertEquals(false,document(s).advancedAnimationState?.loopPlayback)
+                progress("paper-animation-onion-opacity",.56)
+                val tuned=requireNotNull(document(s).advancedAnimationState)
+                assertEquals(.56,requireNotNull(tuned.onionPreviousOpacity),.02)
+                assertEquals(null,tuned.onionNextOpacity);assertEquals(.32,tuned.onionOpacity,.001)
+                val old=document(s)
+                tap("paper-animation-add-frame");screen.waitUntil(20000){document(s).frames.size==9&&document(s).advancedAnimationState?.activeScene?.clips?.size==9};val latest=document(s)
+                tap("advanced-drawing-undo");screen.waitUntil(15000){document(s)==old}
+                tap("advanced-drawing-redo");screen.waitUntil(15000){document(s)==latest}
+            }
+            "11.19"->return exportMp4(s,before)
+            "11.20"->{progress("paper-preset-size",brushFraction(9.0));tap("paper-preset-use");orient(s,"drawing-canvas",false)
+                val used=document(s);assertEquals(9.0,used.brush.size,.05);assertEquals("#1A8976",used.brush.color);assertEquals("ink.fine",used.brush.toolId)
+                assertEquals(5.0,used.advancedBrushState!!.custom.single{it.name=="Botanical ink"}.settings.size,0.0)}
+        }
+        val after=document(s);assertTrue("Actual UI operation changed the editable drawing for $id",before!=after);assertTrue(after.isValid())
+        val saveTag=if(shown("advanced-drawing-save"))"advanced-drawing-save"else"drawing-save";tap(saveTag)
+        screen.waitUntil(40000){persisted(after)&&model(s){!it.busy}}
+        assertTrue(persisted(after))
+        return "Actual editable model changed ${sha(drawingDocumentBytes(before))} → ${sha(drawingDocumentBytes(after))}; real saved GDRAW decoded byte-source matches live state"
+    }
+    @Test fun compactWorkspaceJourney(){
+        // Separate small native viewport + large font, no canonical PNG.
+        assertNull(seed("11.01",requireNotNull(args.getString("paperTheme"))))
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            val before=load(s,null)
+            s.onActivity{assertTrue(it.resources.configuration.fontScale>=1.49f);assertEquals(720,it.resources.displayMetrics.widthPixels)}
+            tap("drawing-tools");orient(s,"drawing-library",false)
+            tap("paper-drawing-workspace-brush-library");orient(s,"advanced-drawing-brush-library",true)
+            reveal("advanced-brush-size");progress("advanced-brush-size",brushFraction(14.0))
+            assertEquals(14.0,document(s).brush.size,.1)
+            reveal("advanced-brush-open-editor");tap("advanced-brush-open-editor");orient(s,"advanced-drawing-brush-editor",true)
+            reveal("advanced-brush-smoothing");progress("advanced-brush-smoothing",.42)
+            assertEquals(.42,document(s).brush.smoothing,.02)
+            tap("advanced-drawing-back");orient(s,"drawing-canvas",false)
+            val after=document(s);assertEquals(before.id,after.id);assertEquals(before.frames,after.frames)
+            assertEquals(.42,after.brush.smoothing,.02)
+            File(out,"diagnostic-compact-functional-proof.txt").writeText("NONCANONICAL actual compact accessibility evidence; real native portrait→Tools→landscape library/editor→portrait; 48dp reachable controls, real brush settings changed, source artwork unchanged; viewport=${ctx.resources.displayMetrics.widthPixels}x${ctx.resources.displayMetrics.heightPixels}, fontScale=${ctx.resources.configuration.fontScale}")
+        }
+    }
+    @Test fun referenceAndFunctionalJourney(){
+        val id=requireNotNull(args.getString("paperDrawingId"));require(id in PaperDrawingNativeFixture.ids)
+        val theme=requireNotNull(args.getString("paperTheme"));val fixture=seed(id,theme)
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            try{
+                val initial=load(s,fixture)
+                if(id=="11.02"){tap("drawing-tools");orient(s,"drawing-library",false)}else routes[id]?.let{open(s,it)}
+                configure(id,s)
+                val state=document(s);assertEquals(initial.id,state.id);capture(id,s,state)
+                val proof=functional(id,s,state)
+                if(id in routes&&shown("advanced-drawing-back")){tap("advanced-drawing-back");orient(s,"drawing-canvas",false)}
+                assertEquals(initial.id,document(s).id);assertTrue(bars(s,false))
+                File(out,"diagnostic-drawing-$id-proof.txt").writeText("NONCANONICAL actual native functional evidence\n$id $theme\n$proof\nPortrait→workspace→portrait actual native window verified.")
+            }catch(e:Throwable){File(out,"diagnostic-$id-failure.txt").writeText(e.stackTraceToString()+"\n"+runCatching{screen.onRoot(useUnmergedTree=true).printToString(maxDepth=50)}.getOrDefault("No hierarchy"))
+                inst.uiAutomation.takeScreenshot()?.let{b->try{File(out,"diagnostic-$id-failure.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)}}finally{b.recycle()}};throw e}
+        }
+    }
+}

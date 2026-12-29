@@ -1,10 +1,19 @@
 package com.grapsee.notes
 
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.testTag
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -13,7 +22,8 @@ private val diagramKinds=listOf("mind-map","flowchart","org-chart","concept-map"
 private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchart","org-chart" to "Org Chart","concept-map" to "Concept Map",
     "uml" to "UML Diagram","timeline" to "Timeline","process-flow" to "Process Flow","venn" to "Venn Diagram","fishbone" to "Fishbone","matrix" to "Matrix")
 @Composable internal fun AdvancedDiagramsWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
-    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier){
+    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier,
+    paperNative:Boolean=false,onFullControls:()->Unit={}){
     var paintScope by rememberSaveable{mutableStateOf("diagram")}
     var tab by rememberSaveable{mutableStateOf("style")}
     var diagramEditing by rememberSaveable{mutableStateOf(true)}
@@ -35,7 +45,7 @@ private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchar
     var draftStyle by remember(doc.activeLayerId){mutableStateOf(doc.activeLayer.advancedDiagramStyle?:AdvancedDiagramStyle())}
     val style=doc.activeLayer.advancedDiagramStyle?:draftStyle
     AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Diagrams,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,
-        footer={p,m,s->AdvArtworkFooter(p,m,s,listOf(AdvTab("templates","Templates",StudioGlyph.Paper),AdvTab("elements","Elements",StudioGlyph.Diagram),
+        paperNative=paperNative,onFullControls=onFullControls,footer={p,m,s->AdvArtworkFooter(p,m,s,listOf(AdvTab("templates","Templates",StudioGlyph.Paper),AdvTab("elements","Elements",StudioGlyph.Diagram),
             AdvTab("stickers","Stickers",StudioGlyph.Stamp),AdvTab("icons","Icons",StudioGlyph.Grid),AdvTab("colour-studio","Colour Palette",StudioGlyph.Colour),
             AdvTab("materials","Materials",StudioGlyph.Layers),AdvTab("presets","Presets",StudioGlyph.Star)),includeArtwork=false,onPick={id->when(id){
                 "templates"->dialog="templates";"elements"->{name="";dialog="new"};"icons"->dialog="icons"
@@ -84,7 +94,63 @@ private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchar
             AdvTab("highlight","Highlighter",StudioGlyph.Ink),AdvTab("eraser","Eraser",StudioGlyph.Eraser),AdvTab("shapes","Shape",StudioGlyph.Shapes),
             AdvTab("diagrams","Diagram",StudioGlyph.Diagram),AdvTab("typography","Text",StudioGlyph.Text),AdvTab("connector","Connector",StudioGlyph.Vector),
             AdvTab("sticker","Sticker",StudioGlyph.Stamp),AdvTab("import-export","Import",StudioGlyph.Import))
-        Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.spacedBy(m.gap)){
+        if(paperNative&&LocalGrapseePaper.current){
+            val pp=GrapseePaperPalette(dark);val regular=paperGeometryRegular(m)
+            fun newBranch(){
+                nodeId=selected?.id?:graph?.rootId?:graph?.nodes?.firstOrNull()?.id
+                smartConnect=true;name="";dialog="new"
+            }
+            val actualShape=selected?.shape?:newShape
+            val actualFill=selected?.paint?.fillColor?:style.fillColor
+            PaperAdvancedSplit(pp,regular,"workspaces",{id->if(id=="workspaces")onFullControls()else{s.navigate(id)}},main={
+                PaperAdvancedLiveDrawing(pp,regular,s,diagramEditing=true,selectedDiagramEdgeId=edgeId,
+                    onDiagramEdgeSelected={id->edgeId=id;nodeId=null;selectedNodes=arrayListOf();paintScope="edge"},
+                    onDiagramNodeSelected={id->nodeId=id;paintScope=if(id==null)"diagram"else"node";selectedNodes=ArrayList(listOfNotNull(id));edgeId=null})
+            },inspector={
+                Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+                    PaperText(if(kind in setOf("mind-map","concept-map"))"Mind map"else diagramNames[kind].orEmpty(),pp,16.5f,true,Modifier.weight(1f),maxLines=2)
+                    PaperIconButton("Plus","Add branch",pp,Modifier.testTag("paper-diagram-add"),size=20.dp,tint=pp.action,action=::newBranch)
+                }
+                Spacer(Modifier.height(4.dp))
+                PaperAdvancedChoice(pp,"Layout",kind,listOf("concept-map" to "Radial","mind-map" to "Branching","flowchart" to "Flowchart","org-chart" to "Organisation",
+                    "timeline" to "Timeline","matrix" to "Matrix","process-flow" to "Process flow","venn" to "Venn","fishbone" to "Fishbone","uml" to "UML"),
+                    "paper-diagram-layout",onPick=::chooseKind)
+                PaperAdvancedChoice(pp,"Branches",edge?.style?:connector,listOf("curve" to "Curved","straight" to "Straight","elbow" to "Elbow","dashed" to "Dashed","arrow" to "Arrow"),
+                    "paper-diagram-branches"){id->
+                    connector=id
+                    if(graph!=null){val changed=graph.copy(edges=graph.edges.map{if(edge!=null&&it.id!=edge.id)it else it.copy(style=id)})
+                        update(changed)
+                    }
+                }
+                PaperAdvancedChoice(pp,"Node shape",actualShape,listOf("rounded-rectangle" to "Rounded","rectangle" to "Rectangle","ellipse" to "Ellipse",
+                    "circle" to "Circle","ribbon" to "Ribbon","cloud" to "Cloud","diamond" to "Diamond"),"advanced-diagram-node-shape"){shape->
+                    if(graph!=null&&selected!=null)update(graph.copy(nodes=graph.nodes.map{if(it.id==selected.id)it.copy(shape=shape)else it}))
+                    else newShape=shape
+                }
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(0.dp)){
+                    listOf("#9360ED","#FC8A98","#EE9C60","#6BC49A","#4CAABD","#6799E7").forEachIndexed{index,hex->
+                        val chosen=actualFill.equals(hex,true)
+                        Box(Modifier.size(48.dp).testTag("paper-diagram-colour-$index").semantics{contentDescription="Node colour $hex";this.selected=chosen}
+                            .clickable(role=Role.Button){
+                                if(graph!=null&&selected!=null){
+                                    val color=if(index==0)"#FFFFFF"else"#181434"
+                                    val next=(selected.paint?:AdvancedDiagramNodePaint()).copy(fillColor=hex,textColor=color)
+                                    update(graph.copy(nodes=graph.nodes.map{if(it.id==selected.id)it.copy(paint=next)else it}))
+                                }else changeStyle(style.copy(fillColor=hex,textColor=if(index==0)"#FFFFFF"else"#181434"))
+                            },contentAlignment=Alignment.Center){
+                            Box(Modifier.size(30.dp).then(if(chosen)Modifier.border(1.5.dp,pp.action,CircleShape).padding(3.dp)else Modifier)
+                                .clip(CircleShape).background(Color(android.graphics.Color.parseColor(hex))),contentAlignment=Alignment.Center){
+                                if(chosen)GrapseePaperIcon("Check",null,Modifier.size(14.dp),tint=Color.White)
+                            }
+                        }
+                    }
+                }
+                PaperAdvancedPrimary(pp,if(graph==null)"Add first node"else"Add branch","advanced-diagram-add-node",!doc.activeLayer.locked,::newBranch)
+                if(selected!=null)androidx.compose.material3.TextButton(onClick={name=selected.title;dialog="rename"},modifier=Modifier.heightIn(min=48.dp).testTag("paper-diagram-rename")){
+                    PaperText("Edit node label",pp,12.5f,color=pp.action)
+                }
+            })
+        }else Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.spacedBy(m.gap)){
             AdvRail(p,m,rail,"diagrams",{id->diagramEditing=id in setOf("selection","diagrams","connector");when(id){"selection","diagrams"->tab="data";"connector"->{if(selected!=null)dialog="connect"else s.report("Select a node first.")}
                 "highlight"->{s.chooseTool("ink.brush");s.perform{engine.setBrush(opacity=.35,size=30.0)}};"sticker"->s.chooseTool("material.sticker");else->s.navigate(id)}},
                 Modifier.weight(.058f),tag="advanced-diagram-rail")

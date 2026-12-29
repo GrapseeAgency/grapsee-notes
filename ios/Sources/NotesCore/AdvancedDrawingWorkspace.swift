@@ -170,7 +170,8 @@ public enum AdvancedColourMath {
         AdvancedPalette(id:"builtin-countryside-dawn",name:"Countryside Dawn",colors:["#6C8586","#E3CCA8","#D5AB72","#BF896C","#8A666B"]),
         AdvancedPalette(id:"builtin-night-bloom",name:"Night Bloom",colors:["#85979B","#536A7A","#47425A","#684C58","#8C5556"]),
         AdvancedPalette(id:"builtin-quiet-ink",name:"Quiet Ink",colors:["#171E21","#404A47","#7B827B","#C5C1AD","#F1E9D8"]),
-        AdvancedPalette(id:"builtin-botanical-gold",name:"Botanical Gold",colors:["#354B35","#6D8047","#A6A26B","#E7BC76","#C98357"])
+        AdvancedPalette(id:"builtin-botanical-gold",name:"Botanical Gold",colors:["#354B35","#6D8047","#A6A26B","#E7BC76","#C98357"]),
+        AdvancedPalette(id:"builtin-paper-notebook",name:"Notebook",colors:["#FC8A98","#EE9C60","#EDBD39","#6BC49A","#4CAABD","#6799E7","#7423D1","#A780F8","#CDADF1","#9F99D3","#555699","#353361","#164368","#285C81","#3FA9C8","#75C8DB","#7DDAB8","#388A79"])
     ]
 }
 public struct AdvancedPalette:Codable,Equatable,Identifiable,Sendable {
@@ -185,7 +186,7 @@ public struct AdvancedPalette:Codable,Equatable,Identifiable,Sendable {
         }
         let idValid=(1...80).contains(id.utf8.count) && idIsAscii
         let nameValid = !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && name.utf8.count<=240
-        let colorValid=(2...12).contains(colors.count) && Set(colors).count==colors.count &&
+        let colorValid=(2...18).contains(colors.count) && Set(colors).count==colors.count &&
             colors.allSatisfy{AdvancedColourMath.canonical($0)==$0}
         return idValid && nameValid && colorValid
     }
@@ -210,7 +211,7 @@ public struct AdvancedColourState:Codable,Equatable,Sendable {
         return Self(savedPalettes:savedPalettes,recentColors:Array(([c]+recentColors.filter{$0 != c}).prefix(24)),activePaletteId:activePaletteId)
     }
     public func adding(name:String,colors:[String],id:String=UUID().uuidString.lowercased())->Self?{
-        guard (2...12).contains(colors.count),savedPalettes.count<64,!savedPalettes.contains(where:{$0.id==id})else{return nil}
+        guard (2...18).contains(colors.count),savedPalettes.count<64,!savedPalettes.contains(where:{$0.id==id})else{return nil}
         let normalized=colors.compactMap{AdvancedColourMath.canonical($0)};guard normalized.count==colors.count else{return nil}
         let p=AdvancedPalette(id:id,name:name.trimmingCharacters(in:.whitespacesAndNewlines),colors:normalized)
         guard p.isValid else{return nil}

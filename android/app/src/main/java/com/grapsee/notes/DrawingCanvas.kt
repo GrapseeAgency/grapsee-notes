@@ -640,7 +640,7 @@ object DrawingRaster {
     fun advancedSelection(document:DrawingDocument,settings:AdvancedSelectionSettings,points:List<DrawingPoint>):DrawingRasterSelection{
         require(document.isValid()&&settings.isValid()&&points.isNotEmpty())
         val w=document.width;val h=document.height;require(DrawingEditRaster.fits(w,h)){"Selection requires at most 4,194,304 full-resolution paper pixels."}
-        if(settings.mode in setOf("rectangle","ellipse","freehand","polygon"))return AdvancedSelection.shape(w,h,settings.mode,points)?:error("Draw a region with a visible area.")
+        if(settings.mode in setOf("rectangle","ellipse","freehand","polygon"))return AdvancedSelection.shape(w,h,settings.mode,points,settings.antiAlias)?:error("Draw a region with a visible area.")
         val source=if(settings.mode=="subject")document.copy(transparentPaper=true)else document
         val image=render(source)
         try{val pixels=IntArray(image.width*image.height);image.getPixels(pixels,0,image.width,0,0,image.width,image.height)

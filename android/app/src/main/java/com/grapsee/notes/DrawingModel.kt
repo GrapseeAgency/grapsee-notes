@@ -164,12 +164,38 @@ data class DrawingDocument(
     val fingerDrawing:Boolean?=null,val twoFingerUndo:Boolean?=null,val transparentPaper:Boolean?=null,
     val advancedBrushState:AdvancedBrushState?=null,val advancedColourState:AdvancedColourState?=null,
     val advancedPaperSurface:String?=null,val advancedGuideState:AdvancedGuideState?=null,val advancedMaterialFavorites:List<String>?=null,
-    val advancedAnimationState:AdvancedAnimationState?=null,val advancedToolPresetState:AdvancedToolPresetState?=null,val advancedInputSettings:AdvancedInputSettings?=null
+    val advancedAnimationState:AdvancedAnimationState?=null,val advancedToolPresetState:AdvancedToolPresetState?=null,val advancedInputSettings:AdvancedInputSettings?=null,
+    val advancedSelectionAntiAlias:Boolean?=null,val paperFeatures:List<String>?=null
 ) {
+    fun requiredPaperFeatures():List<String>{
+        val actual=ArrayList<String>()
+        val brushMetadata=brush.advancedBrush?.hasPaperGeometry==true||
+            presets.any{it.advancedBrush?.hasPaperGeometry==true}||workspacePresets.orEmpty().any{it.brush.advancedBrush?.hasPaperGeometry==true}||
+            advancedBrushState?.hasPaperGeometry==true||advancedToolPresetState?.hasPaperProfileReferences==true||
+            frames.any{f->f.layers.any{l->l.objects.any{it.advancedBrush?.hasPaperGeometry==true}}}
+        if(brushMetadata)actual.add("brush-geometry")
+        if(advancedColourState?.savedPalettes?.any{it.colors.size>12}==true)actual.add("palette-18")
+        if(advancedSelectionAntiAlias==true)actual.add("selection-antialias")
+        if(advancedBrushState?.hasPaperPresetMetadata==true)actual.add("brush-preset-metadata")
+        if(advancedInputSettings?.hasPaperInput==true)actual.add("stylus-input")
+        if(advancedAnimationState?.hasPaperAnimation==true)actual.add("animation-playback")
+        return actual.sorted()
+    }
+    fun normalizedPaperSchema():DrawingDocument{
+        val features=requiredPaperFeatures()
+        val version=if(features.isEmpty())1 else 2
+        val marker=features.takeIf{it.isNotEmpty()};val aa=advancedSelectionAntiAlias?.takeIf{it}
+        // Do not substitute an equal-but-distinct document owner. Native
+        // inspector/gesture stale-target guards compare immutable identity.
+        if(schemaVersion==version&&paperFeatures==marker&&advancedSelectionAntiAlias==aa)return this
+        return copy(schemaVersion=version,paperFeatures=marker,advancedSelectionAntiAlias=aa)
+    }
     val activeFrame get() = frames.first { it.id == activeFrameId }
     val activeLayer get() = activeFrame.layers.first { it.id == activeLayerId }
     fun isValid(): Boolean {
-        if (schemaVersion != 1 || !validDrawingId(id) || title.length !in 1..240 || width !in 64..4096 ||
+        val features=requiredPaperFeatures()
+        if (schemaVersion != (if(features.isEmpty())1 else 2)||paperFeatures!=features.takeIf{it.isNotEmpty()}||
+            advancedSelectionAntiAlias==false || !validDrawingId(id) || title.length !in 1..240 || width !in 64..4096 ||
             height !in 64..4096 || width.toLong()*height > 16777216 || !validDrawingColor(background) ||
             !validDrawingColor(secondaryColor) || !guide.isValid() || !brush.isValid() ||
             frames.size !in 1..60 || frames.map { it.id }.toSet().size != frames.size || frames.any { !it.isValid() } ||
@@ -337,8 +363,8 @@ internal class LayerBlendEdit internal constructor(
 ){internal var consumed=false}
 
 class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
-    init { require(initial.isValid()) }
-    var document: DrawingDocument = initial
+    init { require((initial.schemaVersion==1&&initial.paperFeatures==null||initial.isValid())&&initial.normalizedPaperSchema().isValid()) }
+    var document: DrawingDocument = initial.normalizedPaperSchema()
         private set
     var toolId: String = activeBrushTool(initial.brush.toolId)
         private set
@@ -365,19 +391,32 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     val advancedBrushState:AdvancedBrushState get()=document.advancedBrushState?:AdvancedBrushState()
     val canUndoAdvancedBrushEdit get()=advancedPast.isNotEmpty()
     val canRedoAdvancedBrushEdit get()=advancedFuture.isNotEmpty()
-    private fun applyAdvancedState(state:AdvancedBrushState,activate:Boolean=true):Boolean{
+    private fun applyAdvancedState(state:AdvancedBrushState,activate:Boolean=true,includeColor:Boolean=false):Boolean{
         if(!state.isValid()){reportError("The advanced brush library limit was reached or a setting is invalid.");return false}
         val profile=state.selectedProfile;val s=profile.settings
+        val color=profile.presetColor.takeIf{activate&&includeColor}
         val next=if(activate)brush.copy(name=profile.name,toolId=profile.baseToolId,size=s.size,opacity=s.opacity,smoothing=s.smoothing,
-            pressure=true,tilt=true,advancedBrush=s)else brush
+            pressure=true,tilt=true,advancedBrush=s,color=color?:brush.color)else brush
         if(!next.isValid())return false
         if(activate){clearAdvancedMeasurement();toolId=profile.baseToolId;advancedSelectionActive=false;advancedPolygonVertices=emptyList()}
-        preferences(document.copy(advancedBrushState=state,brush=next));return true
+        preferences(document.copy(advancedBrushState=state,brush=next,advancedColourState=color?.let{advancedColourState.recording(it)}?:document.advancedColourState));return true
     }
-    fun selectAdvancedBrush(id:String):Boolean{
+    fun selectAdvancedBrush(id:String):Boolean=selectAdvancedBrush(id,includeColor=true)
+    fun selectAdvancedBrush(id:String,includeColor:Boolean):Boolean{
         val state=advancedBrushState.selecting(id)?:return false
         if(state.selectedId!=advancedBrushState.selectedId){advancedPast.clear();advancedFuture.clear()}
-        return applyAdvancedState(state)
+        return applyAdvancedState(state,includeColor=includeColor)
+    }
+    /** Apply an explicit candidate without altering the saved profile. */
+    fun applyPaperBrushPreset(id:String,sourceBrushId:String?=null,settings:AdvancedBrushSettings,includeColor:Boolean):Boolean{
+        val old=advancedBrushState
+        if(!settings.isValid()||sourceBrushId!=null&&old.allProfiles.none{it.id==sourceBrushId})return false
+        val selected=old.selecting(id)?:return false
+        val state=selected.copy(draftSettings=settings.copy(pressureCurve=settings.pressureCurve.toList()),draftSourceBrushId=sourceBrushId?.takeUnless{it==id})
+        if(!applyAdvancedState(state,includeColor=includeColor))return false
+        if(old.selectedId!=id||old.draftSourceBrushId!=state.draftSourceBrushId){advancedPast.clear();advancedFuture.clear()}
+        else if(old.selectedProfile.settings!=settings){advancedPast.addLast(old.selectedProfile.settings);while(advancedPast.size>32)advancedPast.removeFirst();advancedFuture.clear()}
+        return true
     }
     fun updateAdvancedBrushSettings(settings:AdvancedBrushSettings):Boolean{
         if(!settings.isValid()){reportError("Choose valid advanced brush settings.");return false}
@@ -387,7 +426,12 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         if(!applyAdvancedState(state.copy(draftSettings=snapshot)))return false
         advancedPast.addLast(old);while(advancedPast.size>32)advancedPast.removeFirst();advancedFuture.clear();return true
     }
-    fun resetAdvancedBrush():Boolean=updateAdvancedBrushSettings(advancedBrushState.savedSelectedProfile.settings)
+    fun resetAdvancedBrush():Boolean{
+        val state=advancedBrushState
+        if(state.draftSourceBrushId==null)return updateAdvancedBrushSettings(state.savedSelectedProfile.settings)
+        if(!applyAdvancedState(state.copy(draftSettings=null,draftSourceBrushId=null)))return false
+        advancedPast.clear();advancedFuture.clear();return true
+    }
     fun undoAdvancedBrushEdit():Boolean{
         if(advancedPast.isEmpty())return false
         val old=advancedBrushState.selectedProfile.settings;val next=advancedPast.removeLast()
@@ -400,8 +444,9 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         if(!applyAdvancedState(advancedBrushState.copy(draftSettings=next))){advancedFuture.addLast(next);return false}
         advancedPast.addLast(old);return true
     }
-    fun saveAdvancedBrush(name:String,asNew:Boolean=true):Boolean{
-        val saved=advancedBrushState.saved(name,asNew)?:run{reportError("Name the brush or free a custom brush slot.");return false}
+    fun saveAdvancedBrush(name:String,asNew:Boolean=true):Boolean=saveAdvancedBrush(name,asNew,includeColor=null)
+    fun saveAdvancedBrush(name:String,asNew:Boolean=true,includeColor:Boolean?):Boolean{
+        val saved=advancedBrushState.saved(name,asNew,includeColor,brush.color)?:run{reportError("Name the brush or free a custom brush slot.");return false}
         if(!applyAdvancedState(saved))return false
         advancedPast.clear();advancedFuture.clear();return true
     }
@@ -452,7 +497,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         preferences(document.copy(secondaryColor=fg,advancedColourState=advancedColourState.recording(bg)));return true
     }
     fun saveAdvancedPalette(name:String,colors:List<String>):Boolean{
-        val next=advancedColourState.adding(name,colors)?:run{reportError("Choose 2–12 unique valid colours and a palette name.");return false}
+        val next=advancedColourState.adding(name,colors)?:run{reportError("Choose 2–18 unique valid colours and a palette name.");return false}
         preferences(document.copy(advancedColourState=next));return true
     }
     fun removeAdvancedPalette(id:String):Boolean{
@@ -892,14 +937,15 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     fun reportError(message:String){lastError=message.take(240)}
     fun clearReportedError(){lastError=null}
     private var advancedPolygonVertices:List<DrawingPoint> = emptyList()
-    var advancedSelectionSettings=AdvancedSelectionSettings()
+    var advancedSelectionSettings=AdvancedSelectionSettings(antiAlias=initial.advancedSelectionAntiAlias==true)
         private set
     var advancedSelectionActive=false
         private set
-    fun setAdvancedSelection(mode:String?=null,combine:String?=null,tolerance:Int?=null,feather:Double?=null):Boolean{
+    fun setAdvancedSelection(mode:String?=null,combine:String?=null,tolerance:Int?=null,feather:Double?=null,antiAlias:Boolean?=null):Boolean{
         val before=advancedSelectionSettings
-        val next=before.copy(mode=mode?:before.mode,combine=combine?:before.combine,tolerance=tolerance?:before.tolerance,feather=feather?:before.feather)
+        val next=before.copy(mode=mode?:before.mode,combine=combine?:before.combine,tolerance=tolerance?:before.tolerance,feather=feather?:before.feather,antiAlias=antiAlias?:before.antiAlias)
         if(!next.isValid()){reportError("Invalid advanced selection settings.");return false}
+        if(next.antiAlias!=before.antiAlias)preferences(document.copy(advancedSelectionAntiAlias=next.antiAlias.takeIf{it}))
         clearAdvancedMeasurement();if(next.mode!=before.mode)advancedPolygonVertices=emptyList();advancedSelectionSettings=next;advancedSelectionActive=true;toolId="select.lasso";return true
     }
     fun finishAdvancedSelectionGesture():List<DrawingPoint>{
@@ -1026,7 +1072,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         return translatePreview(last.x-first.x,last.y-first.y) ?: document
     }
     private fun commit(proposed:DrawingDocument):Boolean {
-        val value=pruneAnimation(proposed);lastError=null
+        val value=pruneAnimation(proposed).normalizedPaperSchema();lastError=null
         if(value==document) return true
         if(!value.isValid()){lastError="Drawing limit reached or this operation is outside the canvas";return false}
         val changedLayer=value.activeLayerId!=document.activeLayerId || value.activeFrameId!=document.activeFrameId || value.width!=document.width || value.height!=document.height
@@ -1038,13 +1084,13 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     }
     private fun preferences(value:DrawingDocument) {
         if(value.brush.isValid()&&validDrawingColor(value.secondaryColor)&&value.presets.size<=64&&value.presets.all{it.isValid()}&&
-            value.favorites.size<=128&&value.recent.size<=24&&value.advancedBrushState?.isValid()!=false&&value.advancedColourState?.isValid()!=false&&value.frames.any{it.id==value.activeFrameId&&it.layers.any{l->l.id==value.activeLayerId}})document=value.copy(advancedToolPresetState=value.advancedToolPresetState?.let{state->val ids=toolPresetTargets(state,value.advancedBrushState?:AdvancedBrushState());state.copy(shortcuts=state.shortcuts?.filterValues{it in ids},tags=state.tags?.filterKeys{it in ids}?.takeIf{it.isNotEmpty()})})
+            value.favorites.size<=128&&value.recent.size<=24&&value.advancedBrushState?.isValid()!=false&&value.advancedColourState?.isValid()!=false&&value.frames.any{it.id==value.activeFrameId&&it.layers.any{l->l.id==value.activeLayerId}})document=value.copy(advancedToolPresetState=value.advancedToolPresetState?.let{state->val ids=toolPresetTargets(state,value.advancedBrushState?:AdvancedBrushState());state.copy(shortcuts=state.shortcuts?.filterValues{it in ids},tags=state.tags?.filterKeys{it in ids}?.takeIf{it.isNotEmpty()})}).normalizedPaperSchema()
     }
     private fun preservePreferences(value:DrawingDocument)=value.copy(brush=document.brush,presets=document.presets,
         favorites=document.favorites,recent=document.recent,secondaryColor=document.secondaryColor,swatches=document.swatches,
-        workspacePresets=document.workspacePresets,fingerDrawing=document.fingerDrawing,twoFingerUndo=document.twoFingerUndo,advancedBrushState=document.advancedBrushState,advancedColourState=document.advancedColourState,advancedMaterialFavorites=document.advancedMaterialFavorites,advancedToolPresetState=document.advancedToolPresetState,advancedInputSettings=document.advancedInputSettings)
+        workspacePresets=document.workspacePresets,fingerDrawing=document.fingerDrawing,twoFingerUndo=document.twoFingerUndo,advancedBrushState=document.advancedBrushState,advancedColourState=document.advancedColourState,advancedMaterialFavorites=document.advancedMaterialFavorites,advancedToolPresetState=document.advancedToolPresetState,advancedInputSettings=document.advancedInputSettings,advancedSelectionAntiAlias=document.advancedSelectionAntiAlias).normalizedPaperSchema()
     fun replaceDocument(value:DrawingDocument) {
-        require(value.isValid()); document=value; toolId=activeBrushTool(value.brush.toolId); advancedSelectionActive=false;clearAdvancedMeasurement();past.clear();future.clear();advancedPast.clear();advancedFuture.clear();clearSelection();cancel()
+        require(value.isValid()); document=value; toolId=activeBrushTool(value.brush.toolId);advancedSelectionSettings=AdvancedSelectionSettings(antiAlias=value.advancedSelectionAntiAlias==true); advancedSelectionActive=false;clearAdvancedMeasurement();past.clear();future.clear();advancedPast.clear();advancedFuture.clear();clearSelection();cancel()
     }
     fun undo():Boolean {
         cancel(); if(past.isEmpty()) return false
@@ -1174,10 +1220,62 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val f=DrawingFrame(name=if(name=="Frame")"Frame ${document.frames.size+1}" else name.trim().take(120))
         return commit(document.copy(frames=document.frames+f,activeFrameId=f.id,activeLayerId=f.layers.first().id))
     }
-    fun duplicateFrame():Boolean {
-        val current=document.activeFrame;val f=current.copy(id=drawingId(),name=(current.name+" copy").take(120),
-            layers=current.layers.map { l -> l.copy(id=drawingId(),objects=l.objects.map{it.copy(id=drawingId())}) })
+    private fun copiedFrame(source:DrawingFrame):Pair<DrawingFrame,Map<String,String>>?{
+        // Legacy frame IDs are layer-scoped; timeline IDs are global. Preserve
+        // valid legacy layer-local references, and never guess across layers.
+        val occurrences=source.layers.flatMap{it.objects}.groupingBy{it.id}.eachCount()
+        val localIds=source.layers.associate{layer->layer.id to layer.objects.associate{it.id to drawingId()}}
+        val uniqueIds=localIds.values.flatMap{it.entries}.filter{occurrences[it.key]==1}.associate{it.key to it.value}
+        val layerIds=source.layers.associate{it.id to drawingId()}
+        val folderIds=source.layerFolders.orEmpty().associate{it.id to drawingId()}
+        // A stroke may reference a source stroke that is no longer present (historical
+        // relation). Keep that genuine provenance, remapping every internal reference.
+        val layers=source.layers.map{layer->
+            val ids=localIds.getValue(layer.id)
+            fun mapped(id:String)=ids[id]?:uniqueIds[id]
+            val refs=layer.objects.flatMap{listOfNotNull(it.advancedTextPathObjectId,it.sourceStrokeId)}
+            if(refs.any{mapped(it)==null&&(occurrences[it]?:0)>1})return null
+            val graph=layer.advancedDiagramGraph?.let{g->
+                val nodeIds=g.nodes.associate{it.id to drawingId()}
+                g.copy(nodes=g.nodes.map{it.copy(id=nodeIds.getValue(it.id))},
+                    edges=g.edges.map{it.copy(id=drawingId(),fromId=nodeIds.getValue(it.fromId),toId=nodeIds.getValue(it.toId))},
+                    rootId=g.rootId?.let{nodeIds.getValue(it)})
+            }
+            layer.copy(id=layerIds.getValue(layer.id),folderId=layer.folderId?.let{folderIds.getValue(it)},
+                objects=layer.objects.map{it.copy(id=ids.getValue(it.id),
+                    advancedTextPathObjectId=it.advancedTextPathObjectId?.let(::mapped),
+                    sourceStrokeId=it.sourceStrokeId?.let{old->mapped(old)?:old})},advancedDiagramGraph=graph)
+        }
+        val folders=source.layerFolders?.map{it.copy(id=folderIds.getValue(it.id),parentId=it.parentId?.let{old->folderIds.getValue(old)})}
+        return source.copy(id=drawingId(),name=(source.name+" copy").take(120),layers=layers,layerFolders=folders) to layerIds
+    }
+    fun duplicateFrame():Boolean{
+        val f=copiedFrame(document.activeFrame)?.first?:run{reportError("Frame has ambiguous artwork identifiers.");return false}
         return commit(document.copy(frames=document.frames+f,activeFrameId=f.id,activeLayerId=f.layers.last().id))
+    }
+    /** Append actual artwork and a real clip to the active scene in one undoable transaction. */
+    fun appendAdvancedAnimationFrame(duplicate:Boolean,sourceFrameId:String?=null,initialState:AdvancedAnimationState?=null):Boolean{
+        if(document.frames.size>=60){reportError("The drawing already has 60 frames.");return false}
+        val source=document.frames.firstOrNull{it.id==(sourceFrameId?:document.activeFrameId)}?:return false
+        val state=document.advancedAnimationState?:initialState?:run{
+            var elapsed=0
+            val clips=document.frames.map{frame->AdvancedFrameClip(frame.id,elapsed,frame.durationMs).also{elapsed+=frame.durationMs}}
+            val scene=AdvancedAnimationScene(name="Scene 1",durationMs=elapsed,clips=clips)
+            AdvancedAnimationState(listOf(scene),scene.id,fps=12,onionPrevious=1,onionNext=0,onionOpacity=.32)
+        }
+        if(!animationReferences(state,document)){reportError("Animation references artwork that no longer exists.");return false}
+        if(document.advancedAnimationState==null&&(state.scenes.flatMap{it.clips}.map{it.frameId}.toSet()!=document.frames.map{it.id}.toSet()||
+            state.scenes.any{it.tracks.isNotEmpty()||it.motionPaths.isNotEmpty()})){reportError("The new timeline must represent the existing frames.");return false}
+        val copied=if(duplicate)copiedFrame(source)?:run{reportError("Frame has ambiguous artwork identifiers.");return false}else null
+        val frame=copied?.first?:DrawingFrame(name="Frame ${document.frames.size+1}",durationMs=(1000.0/state.fps).roundToInt().coerceAtLeast(40))
+        val scene=state.activeScene
+        if(scene.durationMs+frame.durationMs>120000||scene.clips.size>=120){reportError("The scene has reached its frame or duration limit.");return false}
+        val nextScene=scene.copy(durationMs=scene.durationMs+frame.durationMs,clips=scene.clips+AdvancedFrameClip(frame.id,scene.durationMs,frame.durationMs))
+        val nextState=state.copy(scenes=state.scenes.map{if(it.id==scene.id)nextScene else it},playheadMs=scene.durationMs)
+        val nextLayer=if(source.id==document.activeFrameId)copied?.second?.get(document.activeLayerId)?:frame.layers.last().id else frame.layers.last().id
+        val next=document.copy(frames=document.frames+frame,activeFrameId=frame.id,activeLayerId=nextLayer,advancedAnimationState=nextState).normalizedPaperSchema()
+        if(!next.isValid()){reportError("The animation has reached a limit or contains invalid references.");return false}
+        return commit(next)
     }
     fun selectFrame(id:String):Boolean {
         val f=document.frames.find { it.id==id } ?:return false
@@ -1243,7 +1341,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
             snapPoint(p.x,p.y) else p.x to p.y
         val active=gestureBrush?:brush
         val time=if(active.advancedBrush!=null)p.elapsedMs?.takeIf{validNumber(it,0.0,3600000.0)}else null
-        return DrawingPoint(x.coerceIn(0.0,1.0),y.coerceIn(0.0,1.0),if(active.pressure)p.pressure.coerceIn(0.0,1.0) else 1.0,
+        return DrawingPoint(x.coerceIn(0.0,1.0),y.coerceIn(0.0,1.0),if(active.pressure&&document.advancedInputSettings?.pressureEnabled!=false)p.pressure.coerceIn(0.0,1.0) else 1.0,
             if(active.tilt)p.tilt.coerceIn(0.0,1.0) else 0.0,time)
     }
     fun begin(point:DrawingPoint,sampledColor:String?=null):Boolean {
@@ -1251,7 +1349,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val kind=DrawingCatalog.find(toolId)?.kind ?: return false
         if(advancedMeasurementActive||advancedSelectionActive){val p=normalized(point)?:return false;gesture.add(p);return true}
         prepareObjectSnap();if(document.advancedGuideState?.symmetry?.let{it!="none"}==true)mirrorIds=List(3){drawingId()}
-        if(kind=="stroke"&&brush.advancedBrush!=null)gestureBrush=brush
+        if(kind=="stroke"&&brush.advancedBrush!=null)gestureBrush=if(document.advancedInputSettings?.pressureEnabled==false)brush.copy(advancedBrush=brush.advancedBrush?.copy(pressureEnabled=false))else brush
         val p=normalized(point) ?: return false
         if(kind !in setOf("pick","select") && !layerEditable()){lastError=layerEditError();return false}
         if(kind=="erase"&&document.activeLayer.alphaLock==true){reportError("Turn off Alpha Lock before erasing.");return false}
@@ -1771,7 +1869,9 @@ object DrawingDocumentCodec {
             DrawingGuide(g.getString("kind"),g.getDouble("spacing"),g.getBoolean("snap")),
             if(o.isNull("fingerDrawing"))null else o.getBoolean("fingerDrawing"),if(o.isNull("twoFingerUndo"))null else o.getBoolean("twoFingerUndo"))
     }
-    fun encode(document:DrawingDocument):String {
+    fun encode(input:DrawingDocument):String {
+        require(input.schemaVersion==1&&input.paperFeatures==null||input.isValid())
+        val document=input.normalizedPaperSchema()
         require(document.isValid())
         val s=obj("schemaVersion" to document.schemaVersion,"id" to document.id,"title" to document.title,"width" to document.width,
             "height" to document.height,"background" to document.background,"frames" to arr(document.frames.map(::frame)),
@@ -1781,7 +1881,7 @@ object DrawingDocumentCodec {
             "recent" to arr(document.recent),"brush" to brush(document.brush),"secondaryColor" to document.secondaryColor,
             "resolutionDpi" to document.resolutionDpi,"swatches" to document.swatches?.let(::arr),
             "workspacePresets" to document.workspacePresets?.let{arr(it.map(::workspace))},
-            "fingerDrawing" to document.fingerDrawing,"twoFingerUndo" to document.twoFingerUndo,"transparentPaper" to document.transparentPaper).apply{document.advancedBrushState?.let{put("advancedBrushState",AdvancedBrushCodec.state(it))};document.advancedColourState?.let{put("advancedColourState",AdvancedColourCodec.encode(it))};document.advancedPaperSurface?.let{put("advancedPaperSurface",it)};document.advancedGuideState?.let{put("advancedGuideState",AdvancedGuideCodec.encode(it))};document.advancedMaterialFavorites?.let{put("advancedMaterialFavorites",JSONArray(it))};document.advancedAnimationState?.let{put("advancedAnimationState",AdvancedAnimationCodec.encode(it))};document.advancedToolPresetState?.let{put("advancedToolPresetState",AdvancedToolPresetCodec.encode(it))};document.advancedInputSettings?.let{put("advancedInputSettings",AdvancedInputCodec.encode(it))}}.toString()
+            "fingerDrawing" to document.fingerDrawing,"twoFingerUndo" to document.twoFingerUndo,"transparentPaper" to document.transparentPaper).apply{document.advancedBrushState?.let{put("advancedBrushState",AdvancedBrushCodec.state(it))};document.advancedColourState?.let{put("advancedColourState",AdvancedColourCodec.encode(it))};document.advancedPaperSurface?.let{put("advancedPaperSurface",it)};document.advancedGuideState?.let{put("advancedGuideState",AdvancedGuideCodec.encode(it))};document.advancedMaterialFavorites?.let{put("advancedMaterialFavorites",JSONArray(it))};document.advancedAnimationState?.let{put("advancedAnimationState",AdvancedAnimationCodec.encode(it))};document.advancedToolPresetState?.let{put("advancedToolPresetState",AdvancedToolPresetCodec.encode(it))};document.advancedInputSettings?.let{put("advancedInputSettings",AdvancedInputCodec.encode(it))};document.advancedSelectionAntiAlias?.let{put("advancedSelectionAntiAlias",it)};document.paperFeatures?.let{put("paperFeatures",JSONArray(it))}}.toString()
         require(s.toByteArray(Charsets.UTF_8).size<=maximumBytes){"Drawing exceeds the editable document size limit"}
         return s
     }
@@ -1796,7 +1896,9 @@ object DrawingDocumentCodec {
             if(o.isNull("resolutionDpi"))null else o.getInt("resolutionDpi"),
             o.optJSONArray("swatches")?.let{strings(it,64)},o.optJSONArray("workspacePresets")?.let{parse(it,32,::workspace)},
             if(o.isNull("fingerDrawing"))null else o.getBoolean("fingerDrawing"),if(o.isNull("twoFingerUndo"))null else o.getBoolean("twoFingerUndo"),if(o.isNull("transparentPaper"))null else o.getBoolean("transparentPaper"),if(o.isNull("advancedBrushState"))null else AdvancedBrushCodec.state(o.getJSONObject("advancedBrushState")),
-            if(o.isNull("advancedColourState"))null else AdvancedColourCodec.decode(o.getJSONObject("advancedColourState")),if(o.isNull("advancedPaperSurface"))null else o.getString("advancedPaperSurface"),if(o.isNull("advancedGuideState"))null else AdvancedGuideCodec.decode(o.getJSONObject("advancedGuideState")),if(o.isNull("advancedMaterialFavorites"))null else o.getJSONArray("advancedMaterialFavorites").let{a->require(a.length()<=64);(0 until a.length()).map{a.getString(it)}},if(o.isNull("advancedAnimationState"))null else AdvancedAnimationCodec.decode(o.getJSONObject("advancedAnimationState")),if(o.isNull("advancedToolPresetState"))null else AdvancedToolPresetCodec.decode(o.getJSONObject("advancedToolPresetState")),if(o.isNull("advancedInputSettings"))null else AdvancedInputCodec.decode(o.getJSONObject("advancedInputSettings")))
+            if(o.isNull("advancedColourState"))null else AdvancedColourCodec.decode(o.getJSONObject("advancedColourState")),if(o.isNull("advancedPaperSurface"))null else o.getString("advancedPaperSurface"),if(o.isNull("advancedGuideState"))null else AdvancedGuideCodec.decode(o.getJSONObject("advancedGuideState")),if(o.isNull("advancedMaterialFavorites"))null else o.getJSONArray("advancedMaterialFavorites").let{a->require(a.length()<=64);(0 until a.length()).map{a.getString(it)}},if(o.isNull("advancedAnimationState"))null else AdvancedAnimationCodec.decode(o.getJSONObject("advancedAnimationState")),if(o.isNull("advancedToolPresetState"))null else AdvancedToolPresetCodec.decode(o.getJSONObject("advancedToolPresetState")),if(o.isNull("advancedInputSettings"))null else AdvancedInputCodec.decode(o.getJSONObject("advancedInputSettings")),
+            if(o.isNull("advancedSelectionAntiAlias"))null else (o.get("advancedSelectionAntiAlias") as? Boolean?:error("Invalid anti-alias setting")),
+            if(o.isNull("paperFeatures"))null else o.getJSONArray("paperFeatures").let{a->require(a.length()<=16);(0 until a.length()).map{a.get(it) as? String?:error("Invalid paper feature")}})
         require(document.isValid()){"Invalid drawing document"}
         return document
     }

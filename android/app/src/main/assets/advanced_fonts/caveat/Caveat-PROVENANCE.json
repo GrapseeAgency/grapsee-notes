@@ -1,0 +1,23 @@
+[
+  {
+    "file": "Caveat-Regular.ttf",
+    "source": "assets/fonts/caveat/Caveat_400Regular.ttf",
+    "sha256": "271ee7c4a60b1be2ba13a66990e7475c76c982ac6e906c9db25139976282f6b8",
+    "bytes": 256968,
+    "license": "SIL OFL 1.1"
+  },
+  {
+    "file": "Caveat-Bold.ttf",
+    "source": "assets/fonts/caveat/Caveat_700Bold.ttf",
+    "sha256": "b42cc772f3528d9150c29d6051e2ed3fd472ad4e584c73fe1500ee628d6b1ac0",
+    "bytes": 257316,
+    "license": "SIL OFL 1.1"
+  },
+  {
+    "file": "Caveat-OFL.txt",
+    "source": "assets/fonts/caveat/OFL.txt",
+    "sha256": "1f9d81d094273d82f3898a1ee8b598a717d050ecbf5ff7bede105b704880157b",
+    "bytes": 4385,
+    "license": "SIL OFL 1.1"
+  }
+]

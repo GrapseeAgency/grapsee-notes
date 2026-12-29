@@ -54,14 +54,21 @@ object AdvancedBrushRaster{
             if(start==null||end==null||end<=start)return 0.0
             return clamp(distance/(end-start)/1.5).pow(settings.speedCurve)
         }
-        fun dab(x:Double,y:Double,p:Double,t:Double,speed:Double,direction:Double){
+        fun taperFactor(distance:Double):Double{
+            val strength=settings.taper?:0.0
+            if(strength<=0||total<=1e-8)return 1.0
+            val window=min(total*.5,max(size*2,total*.2))
+            val q=(min(distance,total-distance)/window).coerceIn(0.0,1.0)
+            return max(.08,1-strength*(1-q*q*(3-2*q)))
+        }
+        fun dab(x:Double,y:Double,p:Double,t:Double,speed:Double,direction:Double,travel:Double){
             if(result.size>=maximumDabs)return
-            val response=pressure(p,settings.pressureCurve)
+            val response=if(settings.pressureEnabled==false)1.0 else pressure(p,settings.pressureCurve)
             val widthFactor=(1-settings.pressureSize)+settings.pressureSize*(.12+.88*response)
             val tiltFactor=1+settings.tiltSize*clamp(t)*.85
             val speedFactor=1-settings.speedSize*speed*.72
             val randomSize=1+(rng.next()*2-1)*settings.jitter*.48
-            val diameter=(size*widthFactor*tiltFactor*speedFactor*randomSize).coerceIn(.4,1024.0)
+            val diameter=(size*widthFactor*tiltFactor*speedFactor*randomSize*taperFactor(travel)).coerceIn(.4,1024.0)
             val scatterAngle=rng.next()*2*PI
             val scatterRadius=sqrt(rng.next())*diameter*settings.scatter*.72
             val angle=settings.angle+(if(settings.rotateWithStroke)direction else 0.0)+settings.tiltAngle*clamp(t)+(rng.next()*2-1)*settings.jitter*130
@@ -73,23 +80,23 @@ object AdvancedBrushRaster{
         val first=samples.first()
         val firstDirection=samples.getOrNull(1)?.let{atan2(y(it)-y(first),x(it)-x(first))*180/PI}?:0.0
         val firstSpeed=samples.getOrNull(1)?.let{segmentSpeed(first,it,hypot(x(it)-x(first),y(it)-y(first)))}?:0.0
-        dab(x(first),y(first),first.pressure,first.tilt,firstSpeed,firstDirection)
-        var remaining=step
+        dab(x(first),y(first),first.pressure,first.tilt,firstSpeed,firstDirection,0.0)
+        var remaining=step;var travelled=0.0
         for(i in 1 until samples.size){
             val a=samples[i-1];val b=samples[i];val dx=x(b)-x(a);val dy=y(b)-y(a);val distance=hypot(dx,dy)
             if(distance<1e-8)continue
             val direction=atan2(dy,dx)*180/PI;val speed=segmentSpeed(a,b,distance)
             while(remaining<=distance&&result.size<maximumDabs-1){
                 val u=remaining/distance
-                dab(x(a)+dx*u,y(a)+dy*u,a.pressure+(b.pressure-a.pressure)*u,a.tilt+(b.tilt-a.tilt)*u,speed,direction)
+                dab(x(a)+dx*u,y(a)+dy*u,a.pressure+(b.pressure-a.pressure)*u,a.tilt+(b.tilt-a.tilt)*u,speed,direction,travelled+remaining)
                 remaining+=step
             }
-            remaining-=distance
+            remaining-=distance;travelled+=distance
             if(result.size>=maximumDabs-1)break
         }
         if(samples.size>1&&remaining<step-.01){
             val a=samples[samples.lastIndex-1];val b=samples.last();val distance=hypot(x(b)-x(a),y(b)-y(a))
-            if(distance>1e-8)dab(x(b),y(b),b.pressure,b.tilt,segmentSpeed(a,b,distance),atan2(y(b)-y(a),x(b)-x(a))*180/PI)
+            if(distance>1e-8)dab(x(b),y(b),b.pressure,b.tilt,segmentSpeed(a,b,distance),atan2(y(b)-y(a),x(b)-x(a))*180/PI,total)
         }
         return result
     }

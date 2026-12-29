@@ -70,6 +70,7 @@ internal val commonDrawingRail=listOf(
 @Composable internal fun AdvancedCanvasFrame(engine:DrawingEngine,dark:Boolean,page:AdvancedDrawingPage,revision:Int,
     onMutation:()->Unit,onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,
     modifier:Modifier=Modifier,saveLabel:String="Save",onFinish:(()->Unit)?=null,vectorDirect:AdvancedDirectPath?=null,
+    paperNative:Boolean=false,onFullControls:(()->Unit)?=null,
     footer:(@Composable (AdvancedStudioPalette,AdvancedStudioMeasure,AdvancedCanvasSession)->Unit)?=null,
     body:@Composable (AdvancedStudioPalette,AdvancedStudioMeasure,AdvancedCanvasSession)->Unit){
     var zoom by rememberSaveable(engine.document.id){mutableFloatStateOf(1f)}
@@ -132,7 +133,8 @@ internal val commonDrawingRail=listOf(
                 AdvButton(p,m,"Clear active tool set","advanced-drawing-toolset-clear",{session.perform{engine.clearAdvancedToolSet()};dialog=null},Modifier.fillMaxWidth())
             }
             "pages"->AdvDialog(p,m,"Drawing Studio Workspaces","advanced-drawing-page-menu",{dialog=null}){
-                if(page==AdvancedDrawingPage.Layers&&LocalGrapseePaper.current){
+                if(paperNative&&onFullControls!=null)AdvButton(p,m,"All advanced controls","paper-advanced-full-controls",{dialog=null;onFullControls()},Modifier.fillMaxWidth(),StudioGlyph.Settings)
+                if((page==AdvancedDrawingPage.Layers&&LocalGrapseePaper.current)||paperNative){
                     AdvButton(p,m,"Pan canvas","advanced-drawing-pan",{panMode=!panMode;dialog=null},Modifier.fillMaxWidth(),StudioGlyph.Transform,panMode)
                     AdvButton(p,m,"Toggle canvas grid","advanced-drawing-grid",{
                         session.perform{engine.setGuide(engine.document.guide.copy(kind=if(engine.document.guide.kind=="grid")"none"else"grid"))};dialog=null
@@ -148,6 +150,31 @@ internal val commonDrawingRail=listOf(
     }
     if(page==AdvancedDrawingPage.Layers&&LocalGrapseePaper.current){
         PaperLayersFrame(dark,session,modifier,{focus=!focus;zoom=1f},{dialog="zoom"},{dialog="pages"},workspaceBody)
+    }else if(paperNative&&LocalGrapseePaper.current){
+        PaperAdvancedChrome(when(page){
+                AdvancedDrawingPage.Selection->"Selection & masking"
+                AdvancedDrawingPage.Shapes->"Shapes & geometry"
+                AdvancedDrawingPage.VectorPaths->"Vector path editor"
+                AdvancedDrawingPage.Transform->"Transform & align"
+                AdvancedDrawingPage.Guides->"Rulers, grids & perspective"
+                AdvancedDrawingPage.CanvasPaper->"Canvas & paper"
+                AdvancedDrawingPage.Typography->"Text & calligraphy"
+                AdvancedDrawingPage.Materials->"Materials & stamps"
+                AdvancedDrawingPage.Effects->"Image editing & effects"
+                AdvancedDrawingPage.Diagrams->"Diagrams & mind maps"
+                else->page.title
+            },page,dark,
+            PaperAdvancedActions(session.onClose,
+                {session.perform{if(vectorDirect?.pending==true)vectorDirect.undoAnchor()else engine.undo()}},
+                {session.perform{engine.redo()}},engine.canUndo||vectorDirect?.pending==true,engine.canRedo&&vectorDirect?.pending!=true,
+                zoom,{dialog="zoom"},{focus=!focus;zoom=1f},{session.onPageChange(AdvancedDrawingPage.Layers)},
+                {session.onPageChange(AdvancedDrawingPage.ImportExport)},{dialog="pages"},{route(onFinish?:onSave)},saveLabel),modifier){_,_->
+            BoxWithConstraints(Modifier.fillMaxSize()){
+                val m=AdvancedStudioMeasure((maxWidth.value/1536).coerceIn(.32f,1.25f),maxWidth,maxHeight,
+                    androidx.compose.ui.platform.LocalDensity.current.fontScale>1.15f)
+                workspaceBody(paperAdvancedDialogPalette(dark),m)
+            }
+        }
     }else{
     AdvancedStudioFrame(title,page.id,dark,session.onClose,modifier,referenceWidth=if(page==AdvancedDrawingPage.Layers)1536 else 1672,modern=page.modern,
         actions={p,m->

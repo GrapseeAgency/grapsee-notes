@@ -14,6 +14,13 @@ private enum VectorWorkspaceTab:String,CaseIterable,Identifiable{
 struct AdvancedVectorWorkspace:View{
     @Binding var engine:DrawingEngine
     @Environment(\.advancedLayoutVisibility) private var layout
+    @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    @State private var paperMoreGeometry=false
+    @State private var paperSnapGrid=true
+    @State private var paperSnapPoints=true
+    @State private var paperProjection:DrawingRulerProjection?
     @Binding var zoom:Double
     let pan:Bool
     let page:AdvancedDrawingPage
@@ -72,8 +79,9 @@ struct AdvancedVectorWorkspace:View{
         return AdvancedVectorStyle(fillColor:fillEnabled ? fillColor:nil,strokeColor:strokeEnabled ? strokeColor:nil,strokeWidth:strokeWidth,opacity:opacity,lineCap:lineCap,lineJoin:lineJoin,dash:dash,shapeLabel:pretty(shape),fillOpacity:fillOpacity,strokeOpacity:strokeOpacity)
     }
     private var draftPath:GeometryPath?{
-        guard let p=try? DrawingGeometry.shape(id:shape,rect:GeometryRect(x:x,y:y,width:w,height:h),sides:sides,innerRatio:innerRatio,radius:radius) else{return nil}
-        return try? DrawingGeometry.transform(path:p,rotation:rotation,origin:GeometryPoint(x:x+w/2,y:y+h/2))
+        let rect=paper && !vectorPage ? paperDraftRect:GeometryRect(x:x,y:y,width:w,height:h)
+        guard let p=try? DrawingGeometry.shape(id:shape,rect:rect,sides:sides,innerRatio:innerRatio,radius:radius) else{return nil}
+        return try? DrawingGeometry.transform(path:p,rotation:rotation,origin:rect.center)
     }
     private var shapeGroups:[String:[String]]{[
         "Shapes":["rectangle","rounded-rectangle","circle","ellipse","triangle","diamond","heart","cloud","crescent"],
@@ -83,6 +91,8 @@ struct AdvancedVectorWorkspace:View{
     ]}
     var body:some View{
         ZStack{
+            if paper{paperVectorWorkspace}
+            else{
             VStack(spacing:metrics.gap){
                 HStack(spacing:metrics.gap){
                     if layout.left{CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(76));if vectorPage{objectPanel.frame(width:metrics.x(225))}}
@@ -91,14 +101,150 @@ struct AdvancedVectorWorkspace:View{
                 }.frame(maxHeight:.infinity)
                 if layout.bottom{if vectorPage{vectorFooter}else{shapeFooter}}
             }.padding(.horizontal,metrics.edge)
+            }
             if !message.isEmpty{
                 VStack{Spacer();Text(message).padding(9).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-vector-feedback")}.allowsHitTesting(false)
             }
-        }.onAppear{tab=vectorPage ? .path:.shape;setInitialDraft();syncSelection()}
+        }.onAppear{
+            tab=vectorPage ? .path:.shape;setInitialDraft()
+            if paper && !vectorPage && selected.isEmpty{
+                shape="hexagon";sides=6;strokeWidth=2;fillEnabled=true;fillOpacity=0.12
+                let dw=Double(engine.document.width),dh=Double(engine.document.height)
+                w=dw*0.36;h=dh*0.74;x=(dw-w)/2;y=(dh-h)/2
+            }
+            syncSelection()
+        }
             .onChange(of:engine.selection){_ in syncSelection()}
             .onChange(of:contourIndex){_ in nodeIndex=0;syncNode()}
             .onChange(of:nodeIndex){_ in syncNode()}
     }
+
+    private var paperStep:Double{
+        let value=engine.document.advancedGuideState?.spacingX ?? 48
+        return min(256,max(8,value))
+    }
+    private var paperDraftRect:GeometryRect{
+        guard paperSnapGrid else{return GeometryRect(x:x,y:y,width:w,height:h)}
+        let step=paperStep
+        func snap(_ v:Double)->Double{(v/step).rounded()*step}
+        return GeometryRect(x:snap(x),y:snap(y),width:max(step,snap(w)),height:max(step,snap(h)))
+    }
+    private var paperVectorWorkspace:some View{
+        PaperAdvancedColumns(engine:$engine,page:page,onPage:onPageChange,onClose:onClose,onMore:onMore,showLeft:layout.left,showRight:layout.right,
+            center:{
+                if vectorPage{
+                    PaperAdvancedLiveCanvas(engine:$engine,zoom:$zoom,pan:pan,showGuides:layout.guides,vectorControls:vectorControls,onViewport:{paperProjection=$0})
+                        .onChange(of:documentContext){_ in pen=nil;penContext=nil}
+                }else{
+                    PaperAdvancedLiveCanvas(engine:$engine,zoom:$zoom,pan:pan,showGuides:layout.guides,onViewport:{paperProjection=$0},overlayContent:{projection in
+                        AnyView(PaperShapeDraftOverlay(path:draftPath,projection:projection,fillColor:fillEnabled ? AdvancedTheme.colour(fillColor).opacity(fillOpacity):nil,
+                            strokeColor:strokeEnabled ? AdvancedTheme.colour(strokeColor).opacity(strokeOpacity):p.action,strokeWidth:strokeWidth,
+                            showGrid:paperSnapGrid && engine.document.advancedGuideState?.mode != "square",gridSpacing:paperStep,x:$x,y:$y,width:$w,height:$h))
+                    })
+                }
+            },inspector:{
+                ScrollView(.vertical,showsIndicators:false){
+                    VStack(alignment:.leading,spacing:5){
+                        if vectorPage{paperPathInspector}else{paperShapeInspector}
+                    }.padding(.horizontal,18).padding(.vertical,15)
+                }.accessibilityIdentifier("advanced-vector-inspector")
+            })
+    }
+    private var paperShapeInspector:some View{
+        VStack(alignment:.leading,spacing:6){
+            HStack{
+                PaperCopy(value:"Shape",size:17,bold:true,color:p.text)
+                Spacer()
+                Button{paperMoreGeometry=true}label:{GrapseePaperIcon(name:"Plus",size:20,color:p.action).frame(width:44,height:44).contentShape(Rectangle())}
+                    .accessibilityLabel("More shape geometry").accessibilityIdentifier("paper-shape-add-options")
+            }
+            ScrollView(.horizontal,showsIndicators:false){
+                HStack(spacing:0){
+                    ForEach(["rectangle","circle","triangle","hexagon","star"],id:\.self){id in
+                        let glyph=id=="rectangle" ? "Square":id=="circle" ? "Circle":id=="triangle" ? "Triangle":id=="hexagon" ? "Hexagon":"Star"
+                        Button{shape=id;if id=="hexagon"{sides=6};if id=="triangle"{sides=3}}label:{
+                            GrapseePaperIcon(name:glyph,size:21,color:shape==id ? p.action:p.text)
+                                .frame(width:38,height:37).background(shape==id ? p.tint:Color.clear,in:RoundedRectangle(cornerRadius:11))
+                                .frame(width:44,height:44).contentShape(Rectangle())
+                        }.accessibilityLabel(pretty(id)).accessibilityIdentifier("advanced-shape-card-"+id)
+                            .accessibilityAddTraits(shape==id ? .isSelected:[])
+                    }
+                }
+            }
+            PaperAdvancedMenu(title:"Sides",items:Array(3...32),selection:sides,label:{String($0)},id:"paper-shape-sides",choose:{value in
+                sides=value
+                if shape != "star" && shape != "burst"{shape=value==6 ? "hexagon":value==3 ? "triangle":"polygon"}
+            })
+            PaperAdvancedSlider(title:"Stroke width",value:$strokeWidth,range:0.5...100,step:0.5,scale:1,suffix:" px",id:"advanced-vector-stroke-width")
+            Toggle("Snap to grid",isOn:$paperSnapGrid).font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44)
+                .accessibilityIdentifier("paper-shape-snap-grid")
+            PaperAdvancedPrimary(title:"Insert shape",id:"advanced-shape-insert",disabled:draftPath==nil || engine.document.activeLayer.locked || !engine.document.activeLayer.visible){insertDraft()}
+            DisclosureGroup(isExpanded:$paperMoreGeometry){
+                shapeInputs
+                geometryInputs
+                advancedInputs
+                shapeFooter
+            }label:{PaperCopy(value:"More shapes & geometry",size:12.5,bold:true,color:p.secondary).frame(minHeight:44)}
+                .accessibilityIdentifier("paper-shape-more")
+        }
+    }
+    private var paperPathInspector:some View{
+        VStack(alignment:.leading,spacing:5){
+            PaperAdvancedSegments(items:[VectorWorkspaceTab.path,.style],selection:tab,title:{$0.title},
+                id:{"advanced-vector-tab-"+$0.rawValue},choose:{tab=$0})
+            if tab == .style{styleInputs}
+            else if let node,let contour,pen==nil{
+                PaperAdvancedMenu(title:"Node type",items:["corner","smooth"],selection:node.mode=="corner" ? "corner":"smooth",
+                    label:pretty,id:"paper-vector-node-type",choose:{mode in mutatePath{try DrawingGeometry.convertNode(path:$0,index:nodeIndex,mode:mode)}})
+                PaperAdvancedMenu(title:"Handles",items:["corner","smooth","symmetric"],selection:node.mode,
+                    label:{mode in mode=="symmetric" ? "Mirrored":mode=="smooth" ? "Aligned":"Independent"},id:"paper-vector-handles",
+                    choose:{mode in mutatePath{try DrawingGeometry.convertNode(path:$0,index:nodeIndex,mode:mode)}})
+                ScrollView(.horizontal,showsIndicators:false){
+                    HStack(spacing:0){
+                        paperPathIcon("Plus","Add node","advanced-vector-add-node"){mutatePath{try DrawingGeometry.insertNode(path:$0,segment:min(nodeIndex,$0.nodes.count-($0.closed ? 1:2)))}}
+                        paperPathIcon("Minus","Remove node","advanced-vector-remove-node"){mutatePath{try DrawingGeometry.removeNode(path:$0,index:nodeIndex)}}
+                        paperPathIcon("Scissors","Break contour","advanced-vector-break"){breakContour()}
+                        paperPathIcon("Link2","Join contours","advanced-vector-join"){joinContours()}
+                        paperPathIcon("FlipHorizontal2","Reverse contour","advanced-vector-reverse"){mutatePath{try DrawingGeometry.reverse(path:$0)}}
+                    }
+                }
+                Toggle("Snap to points",isOn:$paperSnapPoints).font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44)
+                    .accessibilityIdentifier("paper-vector-snap-points")
+                PaperAdvancedPrimary(title:contour.closed ? "Open path":"Close path",id:"advanced-vector-path-closed",disabled:contour.nodes.count<3 || engine.document.activeLayer.locked){
+                    mutatePath{value in var next=value;next.closed.toggle();return next}
+                }
+            }else{penTools}
+            DisclosureGroup(isExpanded:$paperMoreGeometry){
+                objectPanel.frame(minHeight:160)
+                if tab == .path{pathInputs}
+                advancedInputs
+                vectorFooter
+            }label:{PaperCopy(value:"More path controls",size:12.5,bold:true,color:p.secondary).frame(minHeight:44)}
+                .accessibilityIdentifier("paper-vector-more")
+        }
+    }
+    private func paperPathIcon(_ glyph:String,_ label:String,_ id:String,action:@escaping()->Void)->some View{
+        Button(action:action){
+            GrapseePaperIcon(name:glyph,size:18,color:p.text).frame(width:36,height:34).background(p.fill,in:RoundedRectangle(cornerRadius:10))
+                .frame(width:44,height:44).contentShape(Rectangle())
+        }.disabled(engine.document.activeLayer.locked).accessibilityLabel(label).accessibilityIdentifier(id)
+    }
+    private func snapVectorPoint(_ point:GeometryPoint,excluding:Int)->GeometryPoint{
+        let tolerance=10/max(0.01,paperProjection?.pointsPerPixel ?? 0.5)
+        var candidates:[GeometryPoint]=[]
+        for object in objects{
+            guard let region=engine.advancedVectorRegion(object.id) else{continue}
+            for (contourOffset,contour) in region.contours.enumerated(){
+                for (offset,node) in contour.nodes.enumerated(){
+                    if object.id==active?.id && contourOffset==contourIndex && offset==excluding{continue}
+                    candidates.append(node.point)
+                }
+            }
+        }
+        guard let nearest=candidates.min(by:{($0-point).length<($1-point).length}),(nearest-point).length<=tolerance else{return point}
+        return nearest
+    }
+
     private var rail:[CanvasRailAction]{[
         CanvasRailAction(id:"brush",title:"Brush",icon:"paintbrush",action:{onPageChange(.brushLibrary)}),
         CanvasRailAction(id:"erase",title:"Eraser",icon:"eraser",action:{_ = engine.selectTool("erase.hard")}),
@@ -125,17 +271,23 @@ struct AdvancedVectorWorkspace:View{
             return NativeVectorControls(sourceID:documentContext+"/pen",path:nil,nodeIndex:0,draft:pen.nodes,
                 onSelect:{_ in},onMove:{_,_,_ in},onAdd:{node in
                     guard self.penContext==self.documentContext,var value=self.pen else{return}
-                    if value.append(node,width:engine.document.width,height:engine.document.height){self.pen=value}
+                    var anchored=node
+                    if paper && paperSnapPoints{
+                        let snapped=snapVectorPoint(node.point,excluding:-1),delta=snapped-node.point
+                        anchored.point=snapped;anchored.incoming=node.incoming.map{$0+delta};anchored.outgoing=node.outgoing.map{$0+delta}
+                    }
+                    if value.append(anchored,width:engine.document.width,height:engine.document.height){self.pen=value}
                     else{toast("Anchor overlaps the last point, exceeds the limit, or is outside the paper")}
-                },onClose:{finishPen(true)})
+                },onClose:{finishPen(true)},appearanceColor:paper ? UIColor(p.action):nil,nodeFill:paper ? UIColor(p.surface):nil)
         }
         guard let contour,let active else{return nil}
         return NativeVectorControls(sourceID:documentContext+"/"+active.id+"/\(contourIndex)",path:contour,nodeIndex:nodeIndex,draft:nil,
             onSelect:{index in nodeIndex=index;syncNode()},onMove:{index,point,handle in
                 nodeIndex=index
-                if let handle{mutatePath{p in try DrawingGeometry.setHandle(path:p,index:index,incoming:handle,point:point,mode:p.nodes[index].mode)}}
-                else{mutatePath{try DrawingGeometry.moveNode(path:$0,index:index,point:point)}}
-            },onAdd:{_ in},onClose:{})
+                let target=paper && paperSnapPoints && handle==nil ? snapVectorPoint(point,excluding:index):point
+                if let handle{mutatePath{p in try DrawingGeometry.setHandle(path:p,index:index,incoming:handle,point:target,mode:p.nodes[index].mode)}}
+                else{mutatePath{try DrawingGeometry.moveNode(path:$0,index:index,point:target)}}
+            },onAdd:{_ in},onClose:{},appearanceColor:paper ? UIColor(p.action):nil,nodeFill:paper ? UIColor(p.surface):nil)
     }
     private func beginPen(){
         guard !engine.document.activeLayer.locked,engine.document.activeLayer.visible else{toast("Select a visible, unlocked layer");return}
@@ -451,6 +603,85 @@ struct AdvancedVectorWorkspace:View{
     private func toast(_ text:String){message=text;Task{@MainActor in try? await Task.sleep(nanoseconds:2_400_000_000);if message==text{message=""}}}
 }
 
+
+/// Draft geometry over the actual native paper, projected through the same
+/// native world transform. Drag body to move or a vertex to resize the real
+/// insertion draft. Nothing is inserted into the document before Insert.
+private struct PaperShapeDraftOverlay:View{
+    let path:GeometryPath?
+    let projection:DrawingRulerProjection?
+    let fillColor:Color?
+    let strokeColor:Color
+    let strokeWidth:Double
+    let showGrid:Bool
+    let gridSpacing:Double
+    @Binding var x:Double
+    @Binding var y:Double
+    @Binding var width:Double
+    @Binding var height:Double
+    @Environment(\.colorScheme) private var scheme
+    @State private var initial:(GeometryRect,GeometryPoint,Bool)?
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        Canvas{context,_ in
+            guard let projection else{return}
+            if showGrid,gridSpacing.isFinite,gridSpacing>0{
+                var guides=Path()
+                let rows=min(512,Int(Double(projection.pageHeight)/gridSpacing)),cols=min(512,Int(Double(projection.pageWidth)/gridSpacing))
+                for i in 0...cols{
+                    let x=Double(i)*gridSpacing
+                    guides.move(to:projection.paperScreen(.init(x:x,y:0)));guides.addLine(to:projection.paperScreen(.init(x:x,y:Double(projection.pageHeight))))
+                }
+                for i in 0...rows{
+                    let y=Double(i)*gridSpacing
+                    guides.move(to:projection.paperScreen(.init(x:0,y:y)));guides.addLine(to:projection.paperScreen(.init(x:Double(projection.pageWidth),y:y)))
+                }
+                context.stroke(guides,with:.color(p.divider),lineWidth:0.55)
+            }
+            guard let path else{return}
+            let curve=projection.paperPath(path)
+            if let fillColor{context.fill(curve,with:.color(fillColor))}
+            context.stroke(curve,with:.color(strokeColor),lineWidth:max(1.5,CGFloat(strokeWidth*projection.pointsPerPixel)))
+            if path.closed,path.nodes.count>=3,path.nodes.count<=8,let bounds=try? DrawingGeometry.bounds(path:path){
+                var rays=Path()
+                for node in path.nodes{rays.move(to:projection.paperScreen(bounds.center));rays.addLine(to:projection.paperScreen(node.point))}
+                context.stroke(rays,with:.color(p.action.opacity(0.6)),lineWidth:0.65)
+            }
+            for node in path.nodes{
+                let point=projection.paperScreen(node.point),rect=CGRect(x:point.x-4.5,y:point.y-4.5,width:9,height:9)
+                context.fill(Path(ellipseIn:rect),with:.color(p.surface));context.stroke(Path(ellipseIn:rect),with:.color(p.action),lineWidth:1.4)
+            }
+        }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:2).onChanged{drag in
+            guard let projection,let path else{return}
+            if initial==nil{
+                let world=projection.paperDocument(drag.startLocation)
+                let handle=path.nodes.contains{hypot(projection.paperScreen($0.point).x-drag.startLocation.x,projection.paperScreen($0.point).y-drag.startLocation.y)<=22}
+                initial=(GeometryRect(x:x,y:y,width:width,height:height),world,handle)
+            }
+            guard let initial else{return}
+            let next=projection.paperDocument(drag.location)
+            if initial.2{
+                let center=initial.0.center,base=max(1,(initial.1-center).length),ratio=max(0.1,min(5,(next-center).length/base))
+                width=min(Double(projection.pageWidth)*2,max(1,initial.0.width*ratio))
+                height=min(Double(projection.pageHeight)*2,max(1,initial.0.height*ratio))
+                x=center.x-width/2;y=center.y-height/2
+            }else{
+                x=max(-Double(projection.pageWidth),min(Double(projection.pageWidth),initial.0.x+next.x-initial.1.x))
+                y=max(-Double(projection.pageHeight),min(Double(projection.pageHeight),initial.0.y+next.y-initial.1.y))
+            }
+        }.onEnded{_ in initial=nil})
+        .accessibilityLabel("Editable shape draft. Drag to move; drag a vertex to resize.")
+        .accessibilityIdentifier("paper-shape-draft")
+        .accessibilityAdjustableAction{direction in
+            switch direction{
+            case .increment:width=max(1,width+gridSpacing);height=max(1,height+gridSpacing)
+            case .decrement:width=max(1,width-gridSpacing);height=max(1,height-gridSpacing)
+            @unknown default:break
+            }
+        }
+    }
+}
+
 /// Preview of the real vector contour, preserving its Bézier handles. This
 /// simple preview does not alter the drawing and is not seeded artwork.
 struct VectorRegionPreview:View{
@@ -507,6 +738,8 @@ struct NativeVectorGesture {
     let onMove:(Int,GeometryPoint,Bool?)->Void
     let onAdd:(GeometryNode)->Void
     let onClose:()->Void
+    var appearanceColor:UIColor?=nil
+    var nodeFill:UIColor?=nil
 
     func start(at p:GeometryPoint,scale:Double)->NativeVectorGesture?{
         guard scale.isFinite,scale>0 else{return nil}
@@ -537,7 +770,7 @@ struct NativeVectorGesture {
     }
     func draw(in ctx:CGContext,scale:Double,gesture:NativeVectorGesture?){
         guard scale>0,scale.isFinite else{return}
-        let unit=CGFloat(1/scale),accent=UIColor(red:0.91,green:0.78,blue:0.37,alpha:1),ink=UIColor(red:0.14,green:0.18,blue:0.16,alpha:1)
+        let unit=CGFloat(1/scale),accent=appearanceColor ?? UIColor(red:0.91,green:0.78,blue:0.37,alpha:1),ink=nodeFill ?? UIColor(red:0.14,green:0.18,blue:0.16,alpha:1)
         var nodes=draft ?? path?.nodes ?? []
         var selected=nodeIndex
         var closed=path?.closed ?? false
@@ -560,7 +793,7 @@ struct NativeVectorGesture {
         ctx.saveGState();defer{ctx.restoreGState()}
         ctx.setLineDash(phase:0,lengths:[]);ctx.setLineWidth(unit*1.5);ctx.setLineCap(.round)
         ctx.setStrokeColor(accent.cgColor)
-        if draft != nil || gesture?.moved==true {
+        if draft != nil || gesture?.moved==true || appearanceColor != nil {
             let preview=CGMutablePath();preview.move(to:cg(first.point))
             for (a,b) in zip(nodes,nodes.dropFirst()){preview.addCurve(to:cg(b.point),control1:cg(a.outgoing ?? a.point),control2:cg(b.incoming ?? b.point))}
             if closed,let last=nodes.last{preview.addCurve(to:cg(first.point),control1:cg(last.outgoing ?? last.point),control2:cg(first.incoming ?? first.point));preview.closeSubpath()}
@@ -577,7 +810,7 @@ struct NativeVectorGesture {
             }
             let r=unit*(chosen ? 5:3.5),rect=CGRect(x:p.x-r,y:p.y-r,width:r*2,height:r*2)
             ctx.setFillColor((chosen ? accent:ink).cgColor)
-            if draft != nil && i==0{ctx.fillEllipse(in:rect);ctx.strokeEllipse(in:rect)}else{ctx.fill(rect);ctx.stroke(rect)}
+            if appearanceColor != nil || draft != nil && i==0{ctx.fillEllipse(in:rect);ctx.strokeEllipse(in:rect)}else{ctx.fill(rect);ctx.stroke(rect)}
         }
     }
 }

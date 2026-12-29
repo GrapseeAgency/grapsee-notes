@@ -9,7 +9,7 @@ class AdvancedBrushEngineTest{
     private fun dabs(s:AdvancedBrushSettings,pts:List<DrawingPoint> = points)=AdvancedBrushRaster.dabs(pts,256.0,192.0,36.0,s,"actual-synthetic-stroke")
     @Test fun actualCatalogUniqueMaterialAndNames(){
         val all=AdvancedBrushCatalog.builtIns
-        assertEquals(49,all.size);assertEquals(all.size,all.map{it.id}.toSet().size);assertTrue(all.all{it.isValid()})
+        assertEquals(54,all.size);assertEquals(all.size,all.map{it.id}.toSet().size);assertTrue(all.all{it.isValid()})
         assertEquals(all.size,all.map{it.settings}.toSet().size)
         assertTrue(AdvancedBrushCatalog.categories.filter{it!="Custom"}.all{cat->all.any{it.category==cat}})
         for(name in listOf("Studio Pencil","Soft Sketch","Mechanical Pencil","Textured Pencil","Charcoal Stick","Compressed Charcoal","Conte Pencil","Graphite Wash","Soft Round","Inking Pen","Watercolour Wash","Oil Paint","Charcoal Grain","Soft Airbrush","Cloud Texture"))

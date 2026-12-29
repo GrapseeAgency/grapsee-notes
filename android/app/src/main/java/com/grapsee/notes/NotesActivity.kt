@@ -706,7 +706,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 if(visiblePageStateKey!=origin||draft!=null||drawingSession!=null)return@launch
                 if(busy||!readable){error="Notes are still loading or unavailable. Try Draw again after reloading.";return@launch}
                 error=null
-                val document=if(dark)DrawingDocument() else DrawingDocument(background="#F4E9D2",brush=DrawingBrushPreset(color="#3D4922"))
+                val document=if(appearanceStyle==GrapseeAppearanceStyle.Paper)paperDrawingDocument(dark) else if(dark)DrawingDocument() else DrawingDocument(background="#F4E9D2",brush=DrawingBrushPreset(color="#3D4922"))
                 drawingSession=NotesDrawingSession(DrawingEngine(document))
             }finally{drawingOpenPending=false;flushPending()}
         }

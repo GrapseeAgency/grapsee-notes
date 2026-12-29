@@ -1,6 +1,6 @@
 package com.grapsee.notes
 import kotlin.math.*
-data class AdvancedSelectionSettings(val mode:String="rectangle",val combine:String="replace",val tolerance:Int=24,val feather:Double=0.0){
+data class AdvancedSelectionSettings(val mode:String="rectangle",val combine:String="replace",val tolerance:Int=24,val feather:Double=0.0,val antiAlias:Boolean=false){
     fun isValid()=mode in setOf("rectangle","ellipse","freehand","polygon","magic","colour-range","subject","quick")&&combine in setOf("replace","add","subtract","intersect")&&tolerance in 0..64&&feather.isFinite()&&feather in 0.0..64.0
 }
 /** Straight white RGB with real alpha, bounded selection raster. */
@@ -10,8 +10,9 @@ object AdvancedSelection{
     private fun bounds(w:Int,h:Int)=DrawingEditRaster.fits(w,h)
     private fun result(p:IntArray,w:Int,h:Int)=DrawingRasterSelection(w,h,p).takeIf{it.isValid()}
     private fun similar(a:Int,b:Int,t:Int):Boolean=(0..3).all{shift->abs((a ushr (8*shift) and 255)-(b ushr (8*shift) and 255))<=t}
-    fun shape(width:Int,height:Int,mode:String,points:List<DrawingPoint>):DrawingRasterSelection?{
+    fun shape(width:Int,height:Int,mode:String,points:List<DrawingPoint>,antiAlias:Boolean=false):DrawingRasterSelection?{
         if(!bounds(width,height)||points.size<2||points.any{!it.isValid()})return null
+        if(antiAlias)return smoothShape(width,height,mode,points)
         val out=IntArray(width*height);val a=points.first();val b=points.last();val left=min(a.x,b.x)*width;val right=max(a.x,b.x)*width;val top=min(a.y,b.y)*height;val bottom=max(a.y,b.y)*height
         if(mode=="rectangle"||mode=="ellipse"){
             if(right-left<.5||bottom-top<.5)return null;val cx=(left+right)/2;val cy=(top+bottom)/2;val rx=(right-left)/2;val ry=(bottom-top)/2
@@ -21,19 +22,91 @@ object AdvancedSelection{
             for(y in 0 until height){val py=(y+.5)/height;val spans=ArrayList<Double>();for(i in ps.indices){val p=ps[i];val q=ps[(i+1)%ps.size];if((p.y>py)!=(q.y>py))spans.add((p.x+(py-p.y)*(q.x-p.x)/(q.y-p.y))*width)};spans.sort();var i=0;while(i+1<spans.size){val start=ceil(spans[i]-.5).toInt().coerceIn(0,width);val end=ceil(spans[i+1]-.5).toInt().coerceIn(0,width);for(x in start until end)out[y*width+x]=-1;i+=2}}
         }else return null;return result(out,width,height)
     }
+    /** Subpixel coverage, not a feather radius. Rectangle coverage is
+     * analytic, ellipse evaluates only boundary cells, polygon integrates
+     * exact horizontal span coverage at four sub-row samples. */
+    private fun smoothShape(w:Int,h:Int,mode:String,points:List<DrawingPoint>):DrawingRasterSelection?{
+        val out=IntArray(w*h)
+        fun cover(value:Double)=pixel((value.coerceIn(0.0,1.0)*255).roundToInt())
+        fun overlap(a:Double,b:Double,x:Int)=max(0.0,min(b,x+1.0)-max(a,x.toDouble()))
+        if(mode=="rectangle"||mode=="ellipse"){
+            val a=points.first();val b=points.last()
+            val left=min(a.x,b.x)*w;val right=max(a.x,b.x)*w;val top=min(a.y,b.y)*h;val bottom=max(a.y,b.y)*h
+            if(right-left<.5||bottom-top<.5)return null
+            val cx=(left+right)/2;val cy=(top+bottom)/2;val rx=(right-left)/2;val ry=(bottom-top)/2
+            fun ellipse(x:Double,y:Double)=((x-cx)/rx).pow(2)+((y-cy)/ry).pow(2)
+            for(y in max(0,floor(top).toInt()) until min(h,ceil(bottom).toInt()))for(x in max(0,floor(left).toInt()) until min(w,ceil(right).toInt())){
+                val c=if(mode=="rectangle")overlap(left,right,x)*overlap(top,bottom,y)else{
+                    val nearX=cx.coerceIn(x.toDouble(),x+1.0);val nearY=cy.coerceIn(y.toDouble(),y+1.0)
+                    val farX=if(abs(x-cx)>abs(x+1-cx))x.toDouble()else x+1.0
+                    val farY=if(abs(y-cy)>abs(y+1-cy))y.toDouble()else y+1.0
+                    if(ellipse(farX,farY)<=1)1.0 else if(ellipse(nearX,nearY)>=1)0.0 else{
+                        var n=0;for(sy in 0..3)for(sx in 0..3)if(ellipse(x+(sx+.5)/4,y+(sy+.5)/4)<=1)n++
+                        n/16.0
+                    }
+                }
+                out[y*w+x]=cover(c)
+            }
+        }else if(mode=="freehand"||mode=="polygon"){
+            if(points.size<3)return null
+            val n=min(points.size,512);val ps=(0 until n).map{points[it*points.lastIndex/(n-1)]};val sums=DoubleArray(w)
+            val top=max(0,floor(ps.minOf{it.y}*h).toInt());val bottom=min(h,ceil(ps.maxOf{it.y}*h).toInt())
+            for(y in top until bottom){
+                sums.fill(0.0)
+                for(sy in 0..3){
+                    val py=(y+(sy+.5)/4)/h
+                    val spans=ArrayList<Double>()
+                    for(index in ps.indices){val p=ps[index];val q=ps[(index+1)%ps.size];if((p.y>py)!=(q.y>py))spans.add((p.x+(py-p.y)*(q.x-p.x)/(q.y-p.y))*w)}
+                    spans.sort();var k=0
+                    while(k+1<spans.size){
+                        val left=spans[k];val right=spans[k+1]
+                        for(x in floor(left).toInt().coerceIn(0,w) until ceil(right).toInt().coerceIn(0,w))sums[x]+=overlap(left,right,x)*.25
+                        k+=2
+                    }
+                }
+                for(x in 0 until w)out[y*w+x]=cover(sums[x])
+            }
+        }else return null
+        return result(out,w,h)
+    }
+    /** Reconstruct hard raster boundaries at one-pixel support only.
+     * Existing partial alpha from actual subject segmentation is retained
+     * verbatim; unlike feather, no wider radius or blur is applied. */
+    private fun antialiasRaster(mask:DrawingRasterSelection?):DrawingRasterSelection?{
+        if(mask==null||!mask.isBinary)return mask
+        val w=mask.width;val h=mask.height;val p=mask.pixels;val out=p.copyOf()
+        fun value(x:Int,y:Int)=alpha(p[y.coerceIn(0,h-1)*w+x.coerceIn(0,w-1)]).toDouble()
+        for(y in 0 until h)for(x in 0 until w){
+            val c=value(x,y)
+            if((-1..1).all{dy->(-1..1).all{dx->value(x+dx,y+dy)==c}})continue
+            var sum=0.0
+            // Bilinear reconstruction of pixel-center indicator, integrated
+            // on four fixed subpixel positions per axis. Bound samples to
+            // the original raster, preserving fully selected paper edges.
+            for(sy in 0..3)for(sx in 0..3){
+                val px=x+(sx+.5)/4-.5;val py=y+(sy+.5)/4-.5
+                val ix=floor(px).toInt();val iy=floor(py).toInt();val u=px-ix;val v=py-iy
+                sum+=(value(ix,iy)*(1-u)+value(ix+1,iy)*u)*(1-v)+(value(ix,iy+1)*(1-u)+value(ix+1,iy+1)*u)*v
+            }
+            out[y*w+x]=pixel((sum/16).roundToInt())
+        }
+        return result(out,w,h)
+    }
+
     /** Connected color, global range, multi-seed scribble, or alpha/edge-based foreground (not semantic AI). */
     fun pixels(source:IntArray,width:Int,height:Int,settings:AdvancedSelectionSettings,points:List<DrawingPoint>):DrawingRasterSelection?{
         if(!bounds(width,height)||source.size!=width*height||!settings.isValid()||points.isEmpty()||points.any{!it.isValid()})return null
         fun x(p:DrawingPoint)=(p.x*(width-1)).roundToInt().coerceIn(0,width-1)
         fun y(p:DrawingPoint)=(p.y*(height-1)).roundToInt().coerceIn(0,height-1)
-        if(settings.mode=="subject")return try{foreground(source,width,height,points.last(),settings.tolerance)}catch(_:IllegalArgumentException){null}
+        fun edge(m:DrawingRasterSelection?)=if(settings.antiAlias)antialiasRaster(m)else m
+        if(settings.mode=="subject")return edge(try{foreground(source,width,height,points.last(),settings.tolerance)}catch(_:IllegalArgumentException){null})
         val out=IntArray(source.size)
         when(settings.mode){
-            "magic"->return DrawingPixelTools.selectRegion(source,width,height,x(points.last()),y(points.last()),settings.tolerance)
+            "magic"->return edge(DrawingPixelTools.selectRegion(source,width,height,x(points.last()),y(points.last()),settings.tolerance))
             "colour-range"->{val target=source[y(points.last())*width+x(points.last())];for(i in source.indices)if(similar(source[i],target,settings.tolerance))out[i]=-1}
             "quick"->{val n=min(12,points.size);val seeds=(0 until n).map{points[if(n==1)0 else it*points.lastIndex/(n-1)]}.map{y(it)*width+x(it)}.distinct();for(seed in seeds){if(out[seed]!=0)continue;val candidate=DrawingPixelTools.selectRegion(source,width,height,seed%width,seed/width,settings.tolerance)?:continue;for(i in out.indices)if(candidate.pixels[i]!=0)out[i]=-1}}
             else->return null
-        };return result(out,width,height)
+        };return edge(result(out,width,height))
     }
     /**
      * Interactive local foreground, not semantic recognition. For transparent artwork, select

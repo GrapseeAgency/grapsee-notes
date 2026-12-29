@@ -17,6 +17,11 @@ private enum TypographyOverlay:String,Identifiable{
 @MainActor
 struct AdvancedTypographyWorkspace:View{
     @Binding var engine:DrawingEngine
+    @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.colorScheme) private var scheme
+    @State private var paperCalligraphy=false
+    @State private var paperMore=false
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @Environment(\.advancedLayoutVisibility) private var layout
     @Binding var zoom:Double
     let pan:Bool
@@ -34,7 +39,7 @@ struct AdvancedTypographyWorkspace:View{
     @State private var message=""
     @FocusState private var inputFocused:Bool
 
-    private let families=["cormorant-garamond","fraunces","noto-serif-bengali","system-serif","system-sans","system-mono"]
+    private let families=["caveat","cormorant-garamond","fraunces","noto-serif-bengali","system-serif","system-sans","system-mono"]
     private var textObjects:[DrawingObject]{engine.document.activeLayer.objects.filter{$0.kind=="text" && $0.shape != "diagram-note"}}
     private var selectedObject:DrawingObject?{textObjects.first{$0.id==selectedID}}
     private var vectorObjects:[DrawingObject]{engine.document.activeLayer.objects.filter{$0.vectorRegion != nil}}
@@ -45,6 +50,7 @@ struct AdvancedTypographyWorkspace:View{
     }
     var body:some View{
         ZStack{
+            if paper{paperTypographyPage}else{
             VStack(spacing:metrics.gap){
                 HStack(spacing:metrics.gap){
                     if layout.left{CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(90));toolPanel.frame(width:metrics.x(270))}
@@ -53,14 +59,79 @@ struct AdvancedTypographyWorkspace:View{
                 }.frame(maxHeight:.infinity)
                 footer
             }.padding(.horizontal,metrics.edge)
+            }
             if let overlay{overlayView(overlay)}
             if !message.isEmpty{VStack{Spacer();Text(message).padding(9).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-typography-feedback")}.allowsHitTesting(false)}
         }.onAppear{
             style.fillColor=engine.brush.color;x=Double(engine.document.width)*0.23;y=Double(engine.document.height)*0.32
             if let item=textObjects.last(where:{engine.selection.contains($0.id)}){select(item)}
+            else if paper,textObjects.count==1,let item=textObjects.first{select(item)}
         }.onChange(of:engine.selection){_ in if let item=textObjects.last(where:{engine.selection.contains($0.id)}){select(item)}}
             .onChange(of:engine.document.activeLayerId){_ in selectedID=nil;content=""}
             .onChange(of:selectedObject){item in if let item{select(item)}}
+    }
+    private var paperTypographyPage:some View{
+        PaperAdvancedColumns(engine:$engine,page:.typography,onPage:onPageChange,onClose:onClose,onMore:onMore,showLeft:layout.left,showRight:layout.right,center:{
+            PaperAdvancedLiveCanvas(engine:$engine,zoom:$zoom,pan:pan,showGuides:layout.guides)
+        },inspector:{
+            ScrollView(.vertical,showsIndicators:false){
+                VStack(alignment:.leading,spacing:1){
+                    PaperAdvancedSegments(items:[false,true],selection:paperCalligraphy,title:{$0 ? "Calligraphy":"Text"},
+                        id:{$0 ? "paper-typography-calligraphy":"paper-typography-text"},choose:{value in
+                            paperCalligraphy=value;inputFocused=false
+                            if value{calligraphy()}else{_ = engine.selectTool("select.rect")}
+                        })
+                    if paperCalligraphy{
+                        PaperCopy(value:"Draw lettering directly on the canvas.",size:13,color:p.secondary).padding(.vertical,5)
+                        Button("Choose calligraphy pen"){calligraphy()}.frame(minHeight:44).accessibilityIdentifier("paper-calligraphy-pen")
+                        Button("Brush settings"){onPageChange(.brushEditor)}.frame(minHeight:44)
+                    }else{
+                        paperTextProperties
+                    }
+                    DisclosureGroup(isExpanded:$paperMore){
+                        toolPanel.frame(minHeight:240)
+                        inspector.frame(minHeight:280)
+                    }label:{PaperCopy(value:"More text tools",size:13,bold:true,color:p.secondary).frame(minHeight:44)}
+                        .accessibilityIdentifier("paper-typography-more")
+                }.padding(.horizontal,18).padding(.vertical,15)
+            }.accessibilityIdentifier("advanced-typography-inspector")
+        })
+    }
+    private var paperTextProperties:some View{
+        VStack(alignment:.leading,spacing:0){
+            PaperAdvancedMenu(title:"Typeface",items:families,selection:style.family,label:familyName,id:"advanced-typography-font",choose:setFamily)
+            let weights=style.family=="caveat" ? [400,700]:style.family=="cormorant-garamond" ? [300,400,500,600,700]:Array(stride(from:100,to:900,by:100))+[900]
+            PaperAdvancedMenu(title:"Style",items:weights,selection:style.weight,
+                label:{value in switch value{case 100:return "Thin";case 200:return "Extra light";case 300:return "Light";case 400:return "Regular";case 500:return "Medium";case 600:return "Semibold";case 700:return "Bold";case 800:return "Extra bold";default:return "Black"}},
+                id:"paper-typography-style",choose:{style.weight=$0})
+            PaperAdvancedSlider(title:"Size",value:$style.fontSize,range:1...512,step:1,scale:1,suffix:" px",id:"advanced-typography-size")
+            ScrollView(.horizontal,showsIndicators:false){HStack(spacing:0){
+                paperTextToggle("AlignLeft","Align left","advanced-typography-align-left",selected:style.alignment=="left"){style.alignment="left"}
+                paperTextToggle("AlignCenter","Align center","advanced-typography-align-center",selected:style.alignment=="center"){style.alignment="center"}
+                paperTextToggle("AlignRight","Align right","advanced-typography-align-right",selected:style.alignment=="right"){style.alignment="right"}
+                paperTextToggle("Bold","Bold","advanced-typography-bold",selected:style.weight>=600){style.weight=style.weight>=600 ? 400:700}
+                paperTextToggle("Italic","Italic","advanced-typography-italic",selected:style.italic){style.italic.toggle()}
+            }}.frame(maxWidth:.infinity)
+            if selectedObject==nil{paperTextInput}
+            PaperAdvancedPrimary(title:"Apply text",id:"advanced-typography-apply",disabled:engine.document.activeLayer.locked || content.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty){applyText()}
+            if selectedObject != nil{
+                paperTextInput
+                Button("New text"){newText();inputFocused=true}.frame(minHeight:44).accessibilityIdentifier("paper-typography-new")
+            }
+        }
+    }
+    private var paperTextInput:some View{
+        TextField("Type your text",text:$content,axis:.vertical).font(GrapseePaperTypography.font(13))
+            .focused($inputFocused).lineLimit(1...4).submitLabel(.done).onSubmit{inputFocused=false}
+            .padding(6).frame(minHeight:44).background(p.fill,in:RoundedRectangle(cornerRadius:10))
+            .accessibilityIdentifier("advanced-typography-text-input")
+    }
+    private func paperTextToggle(_ icon:String,_ title:String,_ id:String,selected:Bool,action:@escaping()->Void)->some View{
+        Button(action:action){
+            GrapseePaperIcon(name:icon,size:17,color:selected ? p.action:p.text).frame(width:34,height:33)
+                .background(selected ? p.tint:Color.clear,in:RoundedRectangle(cornerRadius:9))
+                .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+        }.accessibilityLabel(title).accessibilityIdentifier(id).accessibilityAddTraits(selected ? .isSelected:[])
     }
     private var rail:[CanvasRailAction]{[
         CanvasRailAction(id:"select",title:"Select",icon:"square.dashed",action:{_ = engine.selectTool("select.rect")}),
@@ -166,8 +237,8 @@ struct AdvancedTypographyWorkspace:View{
         VStack(alignment:.leading,spacing:7){
             AdvancedTitle(title:"Typography",metrics:metrics){EmptyView()}
             AdvancedMenu(title:"Family",values:families,selected:style.family,label:familyName,onPick:setFamily,metrics:metrics,id:"advanced-typography-style-family")
-            let minWeight=style.family=="cormorant-garamond" ? 300:100,maxWeight=style.family=="cormorant-garamond" ? 700:900
-            AdvancedValueSlider(title:"Weight",value:Binding(get:{Double(style.weight)},set:{style.weight=Int($0)}),bounds:Double(minWeight)...Double(maxWeight),step:100,metrics:metrics,id:"advanced-typography-weight",suffix:"")
+            let minWeight=style.family=="caveat" ? 400:style.family=="cormorant-garamond" ? 300:100,maxWeight=(style.family=="caveat" || style.family=="cormorant-garamond") ? 700:900
+            AdvancedValueSlider(title:"Weight",value:Binding(get:{Double(style.weight)},set:{style.weight=Int($0)}),bounds:Double(minWeight)...Double(maxWeight),step:style.family=="caveat" ? 300:100,metrics:metrics,id:"advanced-typography-weight",suffix:"")
             AdvancedValueSlider(title:"Size",value:$style.fontSize,bounds:1...512,step:1,metrics:metrics,id:"advanced-typography-style-size",suffix:"px")
             formattingRow
             metricsRow
@@ -336,15 +407,16 @@ struct AdvancedTypographyWorkspace:View{
         guard !text.isEmpty,text.utf16.count<=2000,x.isFinite,y.isFinite else{toast("Enter text and valid position");return}
         inputFocused=false
         let point=GeometryPoint(x:x,y:y)
-        if let selectedID,selectedObject != nil{
+        if let selectedID{
+            guard selectedObject != nil else{toast("The selected text no longer exists. Select it again.");return}
             if engine.updateAdvancedText(selectedID,text:text,at:point,style:style){toast("Text updated. Undo is available.")}else{toast(engine.lastError ?? "Text properties could not be applied")}
         }else if engine.insertAdvancedText(text,at:point,style:style){
             if let added=engine.document.activeLayer.objects.last(where:{$0.kind=="text"}){select(added)}
             toast("Editable text added")
         }else{toast(engine.lastError ?? "Text could not be inserted")}
     }
-    private func setFamily(_ value:String){style.family=value;if value=="cormorant-garamond"{style.weight=min(700,max(300,style.weight))}}
-    private func familyName(_ value:String)->String{switch value{case "cormorant-garamond":return "Cormorant Garamond";case "fraunces":return "Fraunces";case "noto-serif-bengali":return "Noto Serif Bengali";case "system-serif":return "System Serif";case "system-sans":return "System Sans";default:return "System Mono"}}
+    private func setFamily(_ value:String){style.family=value;if value=="caveat"{style.weight=style.weight>=600 ? 700:400}else if value=="cormorant-garamond"{style.weight=min(700,max(300,style.weight))}}
+    private func familyName(_ value:String)->String{switch value{case "caveat":return "Caveat";case "cormorant-garamond":return "Cormorant Garamond";case "fraunces":return "Fraunces";case "noto-serif-bengali":return "Noto Serif Bengali";case "system-serif":return "System Serif";case "system-sans":return "System Sans";default:return "System Mono"}}
     private func sampleStyle(_ family:String)->AdvancedTextStyle{var value=style;value.family=family;value.fontSize=72;value.weight=400;return value}
     private func number(_ title:String,_ value:Binding<Double>,suffix:String,id:String)->some View{
         HStack(spacing:3){Text(title).font(.caption2);TextField(title,value:value,format:.number.precision(.fractionLength(0...2)).grouping(.never)).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing).accessibilityIdentifier(id);Text(suffix).font(.caption2)}.padding(5).modifier(AdvancedPlate(radius:8,subtle:true))

@@ -90,6 +90,22 @@ def verify_durable_d(folder,platform,case):
     try:return module.verify(folder,platform,case)
     except AssertionError as e:raise ValueError("Actual D persisted notebook/OS evidence failed: "+repr(e)) from e
 
+def verify_drawing_mp4(folder,platform):
+    file=folder/"diagnostic-real-export.mp4"
+    data=file.read_bytes()
+    if len(data)<1024 or data[4:8]!=b"ftyp":raise ValueError("Actual native drawing MP4 not present")
+    result={"drawingMP4SHA256":sha(file),"drawingMP4Bytes":len(data)}
+    if platform=="iphone":
+        observed=folder/"diagnostic-drawing-export-manifest.json"
+        validation=folder/"diagnostic-drawing-export-validation.json"
+        m=json.loads(observed.read_text());v=json.loads(validation.read_text())
+        if m["sha256"]!=result["drawingMP4SHA256"] or v["sha256"]!=m["sha256"] or m["bytes"]!=len(data) or v["bytes"]!=len(data):
+            raise ValueError("Actual native MP4 observer/AVFoundation byte identity mismatch")
+        if (v["width"],v["height"],v["frames"])!=(1920,1080,10) or abs(v["fps"]-15)>.1 or abs(v["duration"]-10/15)>.075:
+            raise ValueError("Actual native AVFoundation dimensions/encoded samples/timing mismatch")
+        result.update(drawingMP4NativeValidationSHA256=sha(validation),drawingMP4ObserverSHA256=sha(observed))
+    return result
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("root",type=pathlib.Path);p.add_argument("--registry",type=pathlib.Path,required=True)
@@ -115,7 +131,7 @@ def main():
     receipt=dict(schema=1,task="paper-native-batch",scope=a.scope,baseline=BASELINE,registrySHA256=sha(a.registry),commit=a.commit,run=a.run,platform=a.platform,device=a.device,os=a.os,viewport=a.viewport,
                  kind="native-emulator" if a.platform=="android" else "native-simulator",
                  captureMethod="UiAutomation.takeScreenshot" if a.platform=="android" else "XCUIScreen.main.screenshot",
-                 fixture="paper-batch-"+a.scope.lower()+"-reference-v1",rows=[],journeys=[],diagnostics=[])
+                 fixture=("paper-drawing-native-reference-v1" if a.scope in {"E","F","G","H","I"} else "paper-batch-"+a.scope.lower()+"-reference-v1"),rows=[],journeys=[],diagnostics=[])
     if a.build_proof.is_file():
         receipt["buildProofSHA256"]=sha(a.build_proof)
     build_ok=bool(receipt.get("buildProofSHA256")) and ("sha="+a.commit) in a.build_proof.read_text()
@@ -131,6 +147,7 @@ def main():
                 result.update(proofSHA256=sha(pr))
                 if j.get("requiresExportBytes"):result.update(verify_export_proof(folder,a.platform))
                 if j.get("requiresDurableNotebook"):result["durableNativeProof"]=verify_durable_d(folder,a.platform,j["case"])
+                if a.scope in {"E","F","G","H","I"} and j["case"]=="11.19":result.update(verify_drawing_mp4(folder,a.platform))
                 result["passed"]=passed
             except (OSError,ValueError,KeyError,TypeError) as e:result["reason"]=str(e)
             receipt["journeys"].append(result)

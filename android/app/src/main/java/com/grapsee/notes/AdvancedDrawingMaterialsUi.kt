@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,10 +62,11 @@ private val stampCatalog=listOf("stamp.leaf" to "Leaf","stamp.flower" to "Flower
     }
 }
 @Composable internal fun AdvancedMaterialsWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
-    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier){
+    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier,
+    paperNative:Boolean=false,onFullControls:()->Unit={}){
     val hint=remember{AdvancedDrawingNavigationHint.consume(engine,AdvancedDrawingPage.Materials)}
     var category by rememberSaveable{mutableStateOf("all")}
-    var kind by rememberSaveable{mutableStateOf(if(hint=="stamps"||hint=="patterns")"stamps"else if(hint=="textures")"textures"else"materials")}
+    var kind by rememberSaveable{mutableStateOf(if(hint=="stamps"||hint=="patterns"||paperNative&&hint==null)"stamps"else if(hint=="textures")"textures"else"materials")}
     var tab by rememberSaveable{mutableStateOf("properties")}
     var library by rememberSaveable{mutableStateOf(false)}
     var favoritesOnly by rememberSaveable{mutableStateOf(false)}
@@ -73,6 +75,10 @@ private val stampCatalog=listOf("stamp.leaf" to "Leaf","stamp.flower" to "Flower
     var feedback by remember{mutableStateOf<String?>(null)}
     val scope=rememberCoroutineScope();val context=LocalContext.current
     val doc=engine.document;val layer=doc.activeLayer
+    var catKey by rememberSaveable(doc.id){mutableStateOf("k6")}
+    var catSize by rememberSaveable(doc.id){mutableDoubleStateOf(engine.brush.size)}
+    var catOpacity by rememberSaveable(doc.id){mutableDoubleStateOf(engine.brush.opacity)}
+    var rotateCat by rememberSaveable(doc.id){mutableStateOf(false)}
     val material=layer.advancedMaterial
     val value=material?:AdvancedMaterialOverlay()
     val favorites=doc.advancedMaterialFavorites.orEmpty()
@@ -125,7 +131,7 @@ private val stampCatalog=listOf("stamp.leaf" to "Leaf","stamp.flower" to "Flower
         }
     }
     AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Materials,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,
-        footer={p,m,s->
+        paperNative=paperNative,onFullControls=onFullControls,footer={p,m,s->
             Row(Modifier.fillMaxWidth().advPanel(p,m.d(36,18f)).padding(m.gap).horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(m.gap)){
                 AdvButton(p,m,"Preset Packs","advanced-material-pack-menu",{library=true},glyph=StudioGlyph.Layers,chosen=true)
                 AdvFavouriteIcon(p,m,"Show favourite materials","advanced-material-show-favorites",favoritesOnly,{favoritesOnly=!favoritesOnly},outlinedButton=true)
@@ -145,6 +151,53 @@ private val stampCatalog=listOf("stamp.leaf" to "Leaf","stamp.flower" to "Flower
     ){p,m,s->
         fun update(next:AdvancedMaterialOverlay){s.perform{engine.setAdvancedMaterial(next)}}
         fun choose(id:String){update(value.copy(materialId=id,customImage=null))}
+        if(paperNative&&LocalGrapseePaper.current){
+            val pp=GrapseePaperPalette(dark);val regular=paperGeometryRegular(m)
+            val cat=paperCatStamps.firstOrNull{it.key==catKey}?:paperCatStamps.first()
+            val resource=remember(context,cat){paperCatResource(context,cat)}
+            fun placeCat(){
+                if(resource==0||busy)return
+                val original=engine.document
+                val requestedSize=catSize;val requestedOpacity=catOpacity;val rotate=rotateCat
+                busy=true
+                scope.launch{
+                    try{
+                        val bytes=withContext(Dispatchers.IO){context.resources.openRawResource(resource).use{it.readBytesBounded(2*1024*1024)}}
+                        require(engine.document==original){"The drawing changed. Choose the sticker again."}
+                        val obj=paperCatStampMark(original,cat,bytes,requestedSize,requestedOpacity,rotate)
+                        if(s.perform{engine.insertObjects(listOf(obj))}){
+                            s.perform{engine.selectAdvancedObject(obj.id)}
+                            s.onClose()
+                        }
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(e:Exception){s.report(e.message?.take(150)?:"Could not place the sticker.")}
+                    finally{busy=false}
+                }
+            }
+            PaperAdvancedSplit(pp,regular,"brush",{id->if(id=="workspaces")onFullControls()else if(id=="brush")kind="stamps"else s.navigate(id)},main={
+                if(kind=="stamps")PaperCatStampSheet(pp,regular,catKey,s.zoom,{catKey=it.key})
+                else PaperAdvancedLiveDrawing(pp,regular,s)
+            },inspector={
+                PaperAdvancedSegment(pp,listOf("materials" to "Materials","stamps" to "Stamps"),if(kind=="stamps")"stamps"else"materials","advanced-material-kind"){kind=it}
+                Spacer(Modifier.height(8.dp))
+                if(kind=="stamps"){
+                    PaperAdvancedChoice(pp,"Set","grapsee-cats",listOf("grapsee-cats" to "Grapsee cats","custom" to "Custom sticker library"),"paper-sticker-set"){
+                        if(it=="custom")onFullControls()
+                    }
+                    PaperAdvancedRange(pp,"Size",catSize,.5..512.0,"advanced-material-stamp-size",display={"${it.roundToInt()} px"},logarithmic=true){catSize=it}
+                    PaperAdvancedRange(pp,"Opacity",catOpacity,0.0..1.0,"advanced-material-stamp-opacity"){catOpacity=it}
+                    PaperAdvancedToggle(pp,"Rotate to stroke",rotateCat,"paper-sticker-rotate"){rotateCat=it}
+                    PaperAdvancedPrimary(pp,if(busy)"Placing…"else"Place stamp","paper-place-stamp",resource!=0&&!busy&&!layer.locked,::placeCat)
+                }else{
+                    PaperAdvancedChoice(pp,"Surface",value.materialId,profiles.map{it.id to it.name},"paper-material-surface",onPick=::choose)
+                    PaperAdvancedRange(pp,"Texture strength",value.strength,0.0..1.0,"paper-material-strength"){update(value.copy(strength=it))}
+                    PaperAdvancedPrimary(pp,"Apply material","paper-material-apply",!layer.locked){update(value)}
+                    PaperAdvancedPrimary(pp,"Import texture","paper-material-import",!busy){pickerMode="texture";picker.launch(arrayOf("image/*"))}
+                }
+                feedback?.let{PaperText(it,pp,11.5f,color=pp.secondary,maxLines=3)}
+            })
+            return@AdvancedCanvasFrame
+        }
         val rail=listOf(AdvTab("selection","Select",StudioGlyph.Select),AdvTab("brush","Brush",StudioGlyph.Brush),AdvTab("eraser","Eraser",StudioGlyph.Eraser),
             AdvTab("blend","Blend",StudioGlyph.Blend),AdvTab("fill","Fill",StudioGlyph.Fill),AdvTab("shapes","Shape",StudioGlyph.Shapes),AdvTab("typography","Text",StudioGlyph.Text),
             AdvTab("materials","Material",StudioGlyph.Layers),AdvTab("import-export","Import",StudioGlyph.Import))

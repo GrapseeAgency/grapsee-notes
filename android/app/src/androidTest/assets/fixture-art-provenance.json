@@ -1,0 +1,112 @@
+[
+  {
+    "file": "paper-drawing-qa-bird.png",
+    "sha256": "cd65c7755f5344b97b0e63a701e858b84259e7c7fd7a9ac39e8441e89affa6c7",
+    "source": "p4.png",
+    "sourceSHA256": "4522a32629318ea8ea895a7dfe6a017f0036885513a3317636580d2938b027ca",
+    "sourceSize": [
+      1190,
+      1322
+    ],
+    "sourceCrop": [
+      0,
+      249,
+      1190,
+      917
+    ],
+    "size": [
+      1190,
+      668
+    ],
+    "codec": "PNG",
+    "purpose": "real editable image mark in disposable GDRAW, never UI screen background"
+  },
+  {
+    "file": "paper-drawing-qa-text-scene.png",
+    "sha256": "e06199fbc3f62dd9db32b434d4864d22172f21fc7fc7cc3e489480e6ccd26e68",
+    "source": "p5.png",
+    "sourceSHA256": "066c616e52e85a0b7d30bdd468fccb02f6150686a3d336d68c7a5562d722794c",
+    "sourceSize": [
+      1254,
+      1254
+    ],
+    "sourceCrop": [
+      0,
+      28,
+      1254,
+      732
+    ],
+    "size": [
+      1254,
+      704
+    ],
+    "codec": "PNG",
+    "purpose": "real editable image mark in disposable GDRAW, never UI screen background"
+  },
+  {
+    "file": "paper-drawing-qa-animation-scene.jpg",
+    "sha256": "3fc6cc85e6f01e24cad470a69630bea0a4fcd23f57c356bdcce9d77484f91f7c",
+    "source": "p5.png",
+    "sourceSHA256": "066c616e52e85a0b7d30bdd468fccb02f6150686a3d336d68c7a5562d722794c",
+    "sourceSize": [
+      1254,
+      1254
+    ],
+    "sourceCrop": [
+      0,
+      283,
+      1254,
+      948
+    ],
+    "size": [
+      1254,
+      665
+    ],
+    "codec": "JPEG",
+    "purpose": "real editable image mark in disposable GDRAW, never UI screen background"
+  },
+  {
+    "file": "paper-drawing-qa-transfer-scene.jpg",
+    "sha256": "a9ac7bdb8943ea7e87488ad7a3553360a47ea8a3a709760624e7824e5a3ebc34",
+    "source": "p5.png",
+    "sourceSHA256": "066c616e52e85a0b7d30bdd468fccb02f6150686a3d336d68c7a5562d722794c",
+    "sourceSize": [
+      1254,
+      1254
+    ],
+    "sourceCrop": [
+      0,
+      247,
+      1254,
+      952
+    ],
+    "size": [
+      1254,
+      705
+    ],
+    "codec": "JPEG",
+    "purpose": "real editable image mark in disposable GDRAW, never UI screen background"
+  },
+  {
+    "file": "paper-drawing-qa-cat.png",
+    "sha256": "1f3916d6c3e00db13aeef1daa9d5cf7697c658d25d1f9a8606e584de30c02a47",
+    "source": "k6.png",
+    "sourceSHA256": "1f3916d6c3e00db13aeef1daa9d5cf7697c658d25d1f9a8606e584de30c02a47",
+    "sourceSize": [
+      319,
+      231
+    ],
+    "sourceCrop": [
+      0,
+      0,
+      319,
+      231
+    ],
+    "size": [
+      319,
+      231
+    ],
+    "codec": "original PNG",
+    "purpose": "actual editable alpha image mark"
+  }
+]

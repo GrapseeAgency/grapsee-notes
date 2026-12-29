@@ -153,25 +153,48 @@ public struct DrawingDocument: Codable, Equatable, Sendable, Identifiable {
     public var onionSkin:Bool;public var guide:DrawingGuide;public var paperTexture:Bool;public var presets:[DrawingBrushPreset]
     public var favorites:[String];public var recent:[String];public var brush:DrawingBrushPreset;public var secondaryColor:String
     public var resolutionDpi:Int?;public var swatches:[String]?;public var workspacePresets:[DrawingWorkspacePreset]?
-    public var fingerDrawing:Bool?;public var twoFingerUndo:Bool?;public var transparentPaper:Bool?;public var advancedBrushState:AdvancedBrushState?;public var advancedColourState:AdvancedColourState?;public var advancedPaperSurface:String?;public var advancedGuideState:AdvancedGuideState?;public var advancedMaterialFavorites:[String]?;public var advancedAnimationState:AdvancedAnimationState?;public var advancedToolPresetState:AdvancedToolPresetState?;public var advancedInputSettings:AdvancedInputSettings?
+    public var fingerDrawing:Bool?;public var twoFingerUndo:Bool?;public var transparentPaper:Bool?;public var advancedBrushState:AdvancedBrushState?;public var advancedColourState:AdvancedColourState?;public var advancedPaperSurface:String?;public var advancedGuideState:AdvancedGuideState?;public var advancedMaterialFavorites:[String]?;public var advancedAnimationState:AdvancedAnimationState?;public var advancedToolPresetState:AdvancedToolPresetState?;public var advancedInputSettings:AdvancedInputSettings?;public var advancedSelectionAntiAlias:Bool?;public var paperFeatures:[String]?
     public init(schemaVersion:Int=1,id:String=UUID().uuidString.lowercased(),title:String="Untitled Drawing",
       width:Int=1080,height:Int=1536,background:String="#181B19",frames:[DrawingFrame]=[DrawingFrame()],
       activeFrameId:String?=nil,activeLayerId:String?=nil,onionSkin:Bool=false,guide:DrawingGuide=DrawingGuide(),
       paperTexture:Bool=true,presets:[DrawingBrushPreset]=[],
       favorites:[String]=["pencil.sketch","paint.oil","texture.grain","stamp.flower"],recent:[String]=[],
       brush:DrawingBrushPreset=DrawingBrushPreset(),secondaryColor:String="#FFFFFF",resolutionDpi:Int?=nil,
-      swatches:[String]?=nil,workspacePresets:[DrawingWorkspacePreset]?=nil,fingerDrawing:Bool?=nil,twoFingerUndo:Bool?=nil,transparentPaper:Bool?=nil,advancedBrushState:AdvancedBrushState?=nil,advancedColourState:AdvancedColourState?=nil,advancedPaperSurface:String?=nil,advancedGuideState:AdvancedGuideState?=nil,advancedMaterialFavorites:[String]?=nil,advancedAnimationState:AdvancedAnimationState?=nil,advancedToolPresetState:AdvancedToolPresetState?=nil,advancedInputSettings:AdvancedInputSettings?=nil){
+      swatches:[String]?=nil,workspacePresets:[DrawingWorkspacePreset]?=nil,fingerDrawing:Bool?=nil,twoFingerUndo:Bool?=nil,transparentPaper:Bool?=nil,advancedBrushState:AdvancedBrushState?=nil,advancedColourState:AdvancedColourState?=nil,advancedPaperSurface:String?=nil,advancedGuideState:AdvancedGuideState?=nil,advancedMaterialFavorites:[String]?=nil,advancedAnimationState:AdvancedAnimationState?=nil,advancedToolPresetState:AdvancedToolPresetState?=nil,advancedInputSettings:AdvancedInputSettings?=nil,advancedSelectionAntiAlias:Bool?=nil,paperFeatures:[String]?=nil){
         self.schemaVersion=schemaVersion;self.id=id;self.title=title;self.width=width;self.height=height;self.background=background;self.frames=frames
         self.activeFrameId=activeFrameId ?? frames.first?.id ?? "";self.activeLayerId=activeLayerId ?? frames.first?.layers.first?.id ?? ""
         self.onionSkin=onionSkin;self.guide=guide;self.paperTexture=paperTexture;self.presets=presets
         self.favorites=favorites;self.recent=recent;self.brush=brush;self.secondaryColor=secondaryColor
         self.resolutionDpi=resolutionDpi;self.swatches=swatches;self.workspacePresets=workspacePresets
-        self.fingerDrawing=fingerDrawing;self.twoFingerUndo=twoFingerUndo;self.transparentPaper=transparentPaper;self.advancedBrushState=advancedBrushState;self.advancedColourState=advancedColourState;self.advancedPaperSurface=advancedPaperSurface;self.advancedGuideState=advancedGuideState;self.advancedMaterialFavorites=advancedMaterialFavorites;self.advancedAnimationState=advancedAnimationState;self.advancedToolPresetState=advancedToolPresetState;self.advancedInputSettings=advancedInputSettings
+        self.fingerDrawing=fingerDrawing;self.twoFingerUndo=twoFingerUndo;self.transparentPaper=transparentPaper;self.advancedBrushState=advancedBrushState;self.advancedColourState=advancedColourState;self.advancedPaperSurface=advancedPaperSurface;self.advancedGuideState=advancedGuideState;self.advancedMaterialFavorites=advancedMaterialFavorites;self.advancedAnimationState=advancedAnimationState;self.advancedToolPresetState=advancedToolPresetState;self.advancedInputSettings=advancedInputSettings;self.advancedSelectionAntiAlias=advancedSelectionAntiAlias;self.paperFeatures=paperFeatures
+    }
+    public func requiredPaperFeatures()->[String]{
+        var features=[String]()
+        let storedBrush=brush.advancedBrush?.hasPaperGeometry==true || presets.contains{$0.advancedBrush?.hasPaperGeometry==true} ||
+            (workspacePresets ?? []).contains{$0.brush.advancedBrush?.hasPaperGeometry==true}
+        let storedLibrary=advancedBrushState?.hasPaperGeometry==true || advancedToolPresetState?.hasPaperProfileReferences==true
+        let storedMarks=frames.contains{f in f.layers.contains{l in l.objects.contains{$0.advancedBrush?.hasPaperGeometry==true}}}
+        if storedBrush || storedLibrary || storedMarks{features.append("brush-geometry")}
+        if advancedColourState?.savedPalettes.contains(where:{$0.colors.count>12})==true{features.append("palette-18")}
+        if advancedSelectionAntiAlias==true{features.append("selection-antialias")}
+        if advancedBrushState?.hasPaperPresetMetadata==true{features.append("brush-preset-metadata")}
+        if advancedInputSettings?.hasPaperInput==true{features.append("stylus-input")}
+        if advancedAnimationState?.hasPaperAnimation==true{features.append("animation-playback")}
+        return features.sorted()
+    }
+    public func normalizedPaperSchema()->DrawingDocument{
+        let features=requiredPaperFeatures(),version=features.isEmpty ? 1:2
+        let marker=features.isEmpty ? nil:features
+        let aa:Bool?=advancedSelectionAntiAlias==true ? true:nil
+        if schemaVersion==version && paperFeatures==marker && advancedSelectionAntiAlias==aa{return self}
+        var d=self;d.schemaVersion=version;d.paperFeatures=marker;d.advancedSelectionAntiAlias=aa
+        return d
     }
     public var activeFrame:DrawingFrame{frames.first{$0.id==activeFrameId} ?? frames.first ?? DrawingFrame()}
     public var activeLayer:DrawingLayer{activeFrame.layers.first{$0.id==activeLayerId} ?? activeFrame.layers.first ?? DrawingLayer()}
     public var isValid:Bool {
-        guard schemaVersion==1,validDrawingID(id),(1...240).contains(title.count),(64...4096).contains(width),(64...4096).contains(height),
+        let features=requiredPaperFeatures()
+        guard schemaVersion==(features.isEmpty ? 1:2),paperFeatures==(features.isEmpty ? nil:features),advancedSelectionAntiAlias != false,validDrawingID(id),(1...240).contains(title.count),(64...4096).contains(width),(64...4096).contains(height),
           width*height<=16777216,validDrawingColor(background),validDrawingColor(secondaryColor),guide.isValid,brush.isValid,
           (1...60).contains(frames.count),Set(frames.map{$0.id}).count==frames.count,frames.allSatisfy({$0.isValid}),
           presets.count<=64,Set(presets.map{$0.id}).count==presets.count,presets.allSatisfy({$0.isValid}),
@@ -379,7 +402,9 @@ public enum DrawingCatalog {
 public enum DrawingDocumentCodec {
     public static let maximumBytes=8*1024*1024
     public enum Failure:Error{case invalidDocument,tooLarge}
-    public static func encode(_ doc:DrawingDocument)throws->Data{
+    public static func encode(_ input:DrawingDocument)throws->Data{
+        guard input.schemaVersion==1 && input.paperFeatures==nil || input.isValid else{throw Failure.invalidDocument}
+        let doc=input.normalizedPaperSchema()
         guard doc.isValid else{throw Failure.invalidDocument}
         let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
         let data=try encoder.encode(doc)
@@ -428,25 +453,40 @@ public struct DrawingEngine {
     private var layerOpacityGesture:LayerOpacityGesture?
     public var canUndo:Bool{!past.isEmpty};public var canRedo:Bool{!future.isEmpty}
     public init(document:DrawingDocument=DrawingDocument()){
-        self.document=document.isValid ? document : DrawingDocument();self.toolId=Self.activeBrushTool(self.document.brush.toolId)
+        let normalized=document.normalizedPaperSchema()
+        self.document=(document.schemaVersion==1 && document.paperFeatures==nil || document.isValid) && normalized.isValid ? normalized:DrawingDocument()
+        self.toolId=Self.activeBrushTool(self.document.brush.toolId)
+        self.advancedSelectionSettings=AdvancedSelectionSettings(antiAlias:self.document.advancedSelectionAntiAlias==true)
     }
     public var advancedBrushState:AdvancedBrushState{document.advancedBrushState ?? AdvancedBrushState()}
     public var canUndoAdvancedBrushEdit:Bool{!advancedPast.isEmpty}
     public var canRedoAdvancedBrushEdit:Bool{!advancedFuture.isEmpty}
-    @discardableResult private mutating func applyAdvancedState(_ state:AdvancedBrushState,activate:Bool=true)->Bool{
+    @discardableResult private mutating func applyAdvancedState(_ state:AdvancedBrushState,activate:Bool=true,includeColor:Bool=false)->Bool{
         guard state.isValid else{reportError("The advanced brush library limit was reached or a setting is invalid.");return false}
         var d=document;let profile=state.selectedProfile,settings=profile.settings
         if activate{
             d.brush.name=profile.name;d.brush.toolId=profile.baseToolId;advancedSelectionActive=false;d.brush.size=settings.size;d.brush.opacity=settings.opacity
             d.brush.smoothing=settings.smoothing;d.brush.pressure=true;d.brush.tilt=true;d.brush.advancedBrush=settings
+            if includeColor,let color=profile.presetColor{d.brush.color=color;d.advancedColourState=advancedColourState.recording(color)}
             guard d.brush.isValid else{return false};cancel();toolId=profile.baseToolId
         }
         d.advancedBrushState=state;preferences(d);return true
     }
-    @discardableResult public mutating func selectAdvancedBrush(_ id:String)->Bool{
+    @discardableResult public mutating func selectAdvancedBrush(_ id:String)->Bool{selectAdvancedBrush(id,includeColor:true)}
+    @discardableResult public mutating func selectAdvancedBrush(_ id:String,includeColor:Bool)->Bool{
         guard let next=advancedBrushState.selecting(id)else{return false}
         if next.selectedId != advancedBrushState.selectedId{advancedPast.removeAll();advancedFuture.removeAll()}
-        return applyAdvancedState(next)
+        return applyAdvancedState(next,includeColor:includeColor)
+    }
+    /// Apply an explicit candidate without altering the saved profile.
+    @discardableResult public mutating func applyPaperBrushPreset(id:String,sourceBrushID:String?=nil,settings:AdvancedBrushSettings,includeColor:Bool)->Bool{
+        let old=advancedBrushState
+        guard settings.isValid,sourceBrushID.map({id in old.allProfiles.contains{$0.id==id}}) ?? true,var next=old.selecting(id)else{return false}
+        next.draftSettings=settings;next.draftSourceBrushId=sourceBrushID==id ? nil:sourceBrushID
+        guard applyAdvancedState(next,includeColor:includeColor)else{return false}
+        if old.selectedId != id || old.draftSourceBrushId != next.draftSourceBrushId{advancedPast.removeAll();advancedFuture.removeAll()}
+        else if old.selectedProfile.settings != settings{advancedPast.append(old.selectedProfile.settings);if advancedPast.count>32{advancedPast.removeFirst()};advancedFuture.removeAll()}
+        return true
     }
     @discardableResult public mutating func updateAdvancedBrushSettings(_ settings:AdvancedBrushSettings)->Bool{
         guard settings.isValid else{reportError("Choose valid advanced brush settings.");return false}
@@ -455,7 +495,12 @@ public struct DrawingEngine {
         state.draftSettings=settings;guard applyAdvancedState(state)else{return false}
         advancedPast.append(old);if advancedPast.count>32{advancedPast.removeFirst()};advancedFuture.removeAll();return true
     }
-    @discardableResult public mutating func resetAdvancedBrush()->Bool{updateAdvancedBrushSettings(advancedBrushState.savedSelectedProfile.settings)}
+    @discardableResult public mutating func resetAdvancedBrush()->Bool{
+        var state=advancedBrushState
+        if state.draftSourceBrushId==nil{return updateAdvancedBrushSettings(state.savedSelectedProfile.settings)}
+        state.draftSettings=nil;state.draftSourceBrushId=nil
+        guard applyAdvancedState(state)else{return false};advancedPast.removeAll();advancedFuture.removeAll();return true
+    }
     @discardableResult public mutating func undoAdvancedBrushEdit()->Bool{
         guard let next=advancedPast.popLast()else{return false}
         var state=advancedBrushState;let old=state.selectedProfile.settings;state.draftSettings=next
@@ -466,8 +511,9 @@ public struct DrawingEngine {
         var state=advancedBrushState;let old=state.selectedProfile.settings;state.draftSettings=next
         guard applyAdvancedState(state)else{advancedFuture.append(next);return false};advancedPast.append(old);return true
     }
-    @discardableResult public mutating func saveAdvancedBrush(_ name:String,asNew:Bool=true)->Bool{
-        guard let state=advancedBrushState.saved(name,asNew:asNew)else{reportError("Name the brush or free a custom brush slot.");return false}
+    @discardableResult public mutating func saveAdvancedBrush(_ name:String,asNew:Bool=true)->Bool{saveAdvancedBrush(name,asNew:asNew,includeColor:nil)}
+    @discardableResult public mutating func saveAdvancedBrush(_ name:String,asNew:Bool=true,includeColor:Bool?)->Bool{
+        guard let state=advancedBrushState.saved(name,asNew:asNew,includeColor:includeColor,selectedColor:brush.color)else{reportError("Name the brush or free a custom brush slot.");return false}
         guard applyAdvancedState(state)else{return false};advancedPast.removeAll();advancedFuture.removeAll();return true
     }
     @discardableResult public mutating func deleteAdvancedBrush(_ id:String)->Bool{
@@ -513,7 +559,7 @@ public struct DrawingEngine {
         setBrush(color:bg);var d=document;d.secondaryColor=fg;d.advancedColourState=advancedColourState.recording(bg);preferences(d);return true
     }
     @discardableResult public mutating func saveAdvancedPalette(_ name:String,colors:[String])->Bool{
-        guard let next=advancedColourState.adding(name:name,colors:colors)else{reportError("Choose 2–12 unique valid colours and a palette name.");return false}
+        guard let next=advancedColourState.adding(name:name,colors:colors)else{reportError("Choose 2–18 unique valid colours and a palette name.");return false}
         var d=document;d.advancedColourState=next;preferences(d);return true
     }
     @discardableResult public mutating func removeAdvancedPalette(_ id:String)->Bool{
@@ -843,10 +889,11 @@ public struct DrawingEngine {
     private var advancedPolygonVertices:[DrawingPoint]=[]
     public private(set) var advancedSelectionSettings=AdvancedSelectionSettings()
     public private(set) var advancedSelectionActive=false
-    @discardableResult public mutating func setAdvancedSelection(mode:String?=nil,combine:String?=nil,tolerance:Int?=nil,feather:Double?=nil)->Bool{
+    @discardableResult public mutating func setAdvancedSelection(mode:String?=nil,combine:String?=nil,tolerance:Int?=nil,feather:Double?=nil,antiAlias:Bool?=nil)->Bool{
         let old=advancedSelectionSettings
-        let next=AdvancedSelectionSettings(mode:mode ?? old.mode,combine:combine ?? old.combine,tolerance:tolerance ?? old.tolerance,feather:feather ?? old.feather)
+        let next=AdvancedSelectionSettings(mode:mode ?? old.mode,combine:combine ?? old.combine,tolerance:tolerance ?? old.tolerance,feather:feather ?? old.feather,antiAlias:antiAlias ?? old.antiAlias)
         guard next.isValid else{reportError("Invalid advanced selection settings.");return false}
+        if old.antiAlias != next.antiAlias{var d=document;d.advancedSelectionAntiAlias=next.antiAlias ? true:nil;preferences(d)}
         clearAdvancedMeasurement();if old.mode != next.mode{advancedPolygonVertices=[]};advancedSelectionSettings=next;advancedSelectionActive=true;toolId="select.lasso";return true
     }
     public mutating func finishAdvancedSelectionGesture()->[DrawingPoint]{
@@ -961,7 +1008,7 @@ public struct DrawingEngine {
     }
     @discardableResult private mutating func commit(_ proposed:DrawingDocument)->Bool{
         finishPendingLayerOpacityGesture()
-        let value=pruneAnimation(proposed)
+        let value=pruneAnimation(proposed).normalizedPaperSchema()
         lastError=nil
         if value==document{return true};guard value.isValid else{lastError="Drawing limit reached or this operation is outside the canvas";return false}
         let changedLayer=value.activeLayerId != document.activeLayerId || value.activeFrameId != document.activeFrameId || value.width != document.width || value.height != document.height
@@ -972,15 +1019,15 @@ public struct DrawingEngine {
         finishPendingLayerOpacityGesture()
         if value.brush.isValid && validDrawingColor(value.secondaryColor) && value.presets.count<=64 &&
           value.presets.allSatisfy({$0.isValid}) && value.favorites.count<=128 && value.recent.count<=24 && value.advancedBrushState?.isValid != false && value.advancedColourState?.isValid != false &&
-          value.frames.contains(where:{$0.id==value.activeFrameId && $0.layers.contains(where:{$0.id==value.activeLayerId})}){var d=value;if var state=d.advancedToolPresetState{let ids=toolPresetTargets(state,brushes:d.advancedBrushState ?? AdvancedBrushState());state.shortcuts=state.shortcuts?.filter{ids.contains($0.value)};state.tags=state.tags?.filter{ids.contains($0.key)};if state.tags?.isEmpty==true{state.tags=nil};d.advancedToolPresetState=state};document=d}
+          value.frames.contains(where:{$0.id==value.activeFrameId && $0.layers.contains(where:{$0.id==value.activeLayerId})}){var d=value;if var state=d.advancedToolPresetState{let ids=toolPresetTargets(state,brushes:d.advancedBrushState ?? AdvancedBrushState());state.shortcuts=state.shortcuts?.filter{ids.contains($0.value)};state.tags=state.tags?.filter{ids.contains($0.key)};if state.tags?.isEmpty==true{state.tags=nil};d.advancedToolPresetState=state};document=d.normalizedPaperSchema()}
     }
     private func preservePreferences(_ value:DrawingDocument)->DrawingDocument{
         var d=value;d.brush=document.brush;d.presets=document.presets;d.favorites=document.favorites
         d.recent=document.recent;d.secondaryColor=document.secondaryColor;d.swatches=document.swatches
-        d.workspacePresets=document.workspacePresets;d.fingerDrawing=document.fingerDrawing;d.twoFingerUndo=document.twoFingerUndo;d.advancedBrushState=document.advancedBrushState;d.advancedColourState=document.advancedColourState;d.advancedMaterialFavorites=document.advancedMaterialFavorites;d.advancedToolPresetState=document.advancedToolPresetState;d.advancedInputSettings=document.advancedInputSettings;return d
+        d.workspacePresets=document.workspacePresets;d.fingerDrawing=document.fingerDrawing;d.twoFingerUndo=document.twoFingerUndo;d.advancedBrushState=document.advancedBrushState;d.advancedColourState=document.advancedColourState;d.advancedMaterialFavorites=document.advancedMaterialFavorites;d.advancedToolPresetState=document.advancedToolPresetState;d.advancedInputSettings=document.advancedInputSettings;d.advancedSelectionAntiAlias=document.advancedSelectionAntiAlias;return d.normalizedPaperSchema()
     }
     @discardableResult public mutating func replaceDocument(_ value:DrawingDocument)->Bool{
-        guard value.isValid else{return false};finishPendingLayerOpacityGesture();document=value;toolId=Self.activeBrushTool(value.brush.toolId);advancedSelectionActive=false;clearAdvancedMeasurement();past.removeAll();future.removeAll();advancedPast.removeAll();advancedFuture.removeAll();clearSelection();cancel();return true
+        guard value.isValid else{return false};finishPendingLayerOpacityGesture();document=value;toolId=Self.activeBrushTool(value.brush.toolId);advancedSelectionSettings=AdvancedSelectionSettings(antiAlias:value.advancedSelectionAntiAlias==true);advancedSelectionActive=false;clearAdvancedMeasurement();past.removeAll();future.removeAll();advancedPast.removeAll();advancedFuture.removeAll();clearSelection();cancel();return true
     }
     @discardableResult public mutating func undo()->Bool{
         cancel();guard let d=past.popLast() else{return false};future.append(document);document=preservePreferences(d);clearSelection();return true
@@ -1172,10 +1219,73 @@ public struct DrawingEngine {
         var d=document;let f=DrawingFrame(name:name=="Frame" ? "Frame \(d.frames.count+1)":String(name.trimmingCharacters(in:.whitespacesAndNewlines).prefix(120)))
         d.frames.append(f);d.activeFrameId=f.id;d.activeLayerId=f.layers[0].id;return commit(d)
     }
+    private func copiedFrame(_ source:DrawingFrame)->(DrawingFrame,[String:String])?{
+        // Preserve valid layer-scoped legacy identities; never guess a
+        // cross-layer reference when the old identifier is truly ambiguous.
+        let occurrences=Dictionary(grouping:source.layers.flatMap{$0.objects},by:{$0.id})
+        let localIDs=Dictionary(uniqueKeysWithValues:source.layers.map{layer in (layer.id,Dictionary(uniqueKeysWithValues:layer.objects.map{($0.id,drawingID())}))})
+        var uniqueIDs=[String:String]()
+        for ids in localIDs.values{for (id,newID) in ids where occurrences[id]?.count==1{uniqueIDs[id]=newID}}
+        for layer in source.layers{
+            let ids=localIDs[layer.id]!
+            let refs=layer.objects.flatMap{[$0.advancedTextPathObjectId,$0.sourceStrokeId].compactMap{$0}}
+            if refs.contains(where:{ids[$0]==nil && uniqueIDs[$0]==nil && (occurrences[$0]?.count ?? 0)>1}){return nil}
+        }
+        let layerIDs=Dictionary(uniqueKeysWithValues:source.layers.map{($0.id,drawingID())})
+        let folderIDs=Dictionary(uniqueKeysWithValues:(source.layerFolders ?? []).map{($0.id,drawingID())})
+        var frame=source;frame.id=drawingID();frame.name=String((source.name+" copy").prefix(120))
+        frame.layers=source.layers.map{layer in
+            var l=layer;l.id=layerIDs[layer.id]!;l.folderId=layer.folderId.flatMap{folderIDs[$0]}
+            let ids=localIDs[layer.id]!
+            func mapped(_ id:String)->String?{ids[id] ?? uniqueIDs[id]}
+            l.objects=layer.objects.map{object in
+                var o=object;o.id=ids[object.id]!
+                o.advancedTextPathObjectId=object.advancedTextPathObjectId.flatMap(mapped)
+                // Preserve genuine historical provenance when the source was already absent.
+                o.sourceStrokeId=object.sourceStrokeId.map{mapped($0) ?? $0}
+                return o
+            }
+            if var graph=layer.advancedDiagramGraph{
+                let nodeIDs=Dictionary(uniqueKeysWithValues:graph.nodes.map{($0.id,drawingID())})
+                graph.nodes=graph.nodes.map{node in var n=node;n.id=nodeIDs[node.id]!;return n}
+                graph.edges=graph.edges.map{edge in var e=edge;e.id=drawingID();e.fromId=nodeIDs[edge.fromId]!;e.toId=nodeIDs[edge.toId]!;return e}
+                graph.rootId=graph.rootId.flatMap{nodeIDs[$0]};l.advancedDiagramGraph=graph
+            }
+            return l
+        }
+        frame.layerFolders=source.layerFolders?.map{folder in var f=folder;f.id=folderIDs[folder.id]!;f.parentId=folder.parentId.flatMap{folderIDs[$0]};return f}
+        return (frame,layerIDs)
+    }
     @discardableResult public mutating func duplicateFrame()->Bool{
-        var d=document;var f=d.activeFrame;f.id=drawingID();f.name=String((f.name+" copy").prefix(120))
-        f.layers=f.layers.map{var l=$0;l.id=drawingID();l.objects=l.objects.map{var o=$0;o.id=drawingID();return o};return l}
+        var d=document
+        guard let f=copiedFrame(d.activeFrame)?.0 else{reportError("Frame has ambiguous artwork identifiers.");return false}
         d.frames.append(f);d.activeFrameId=f.id;d.activeLayerId=f.layers.last!.id;return commit(d)
+    }
+    /// Append actual artwork and a real clip to the active scene in one undoable transaction.
+    @discardableResult public mutating func appendAdvancedAnimationFrame(duplicate:Bool,sourceFrameID:String?=nil,initialState:AdvancedAnimationState?=nil)->Bool{
+        guard document.frames.count<60 else{reportError("The drawing already has 60 frames.");return false}
+        guard let source=document.frames.first(where:{$0.id==(sourceFrameID ?? document.activeFrameId)})else{return false}
+        var state:AdvancedAnimationState
+        if let stored=document.advancedAnimationState ?? initialState{state=stored}else{
+            var elapsed=0;let clips=document.frames.map{frame in let clip=AdvancedFrameClip(frameId:frame.id,startMs:elapsed,durationMs:frame.durationMs);elapsed+=frame.durationMs;return clip}
+            let scene=AdvancedAnimationScene(name:"Scene 1",durationMs:elapsed,clips:clips)
+            state=AdvancedAnimationState(scenes:[scene],activeSceneId:scene.id,fps:12,onionPrevious:1,onionNext:0,onionOpacity:0.32)
+        }
+        guard animationReferences(state,document:document),var scene=state.activeScene else{reportError("Animation references artwork that no longer exists.");return false}
+        if document.advancedAnimationState==nil{
+            guard Set(state.scenes.flatMap{$0.clips}.map{$0.frameId})==Set(document.frames.map{$0.id}),state.scenes.allSatisfy({$0.tracks.isEmpty && $0.motionPaths.isEmpty})else{reportError("The new timeline must represent the existing frames.");return false}
+        }
+        let copied=duplicate ? copiedFrame(source):nil
+        if duplicate && copied==nil{reportError("Frame has ambiguous artwork identifiers.");return false}
+        let frame=copied?.0 ?? DrawingFrame(name:"Frame \(document.frames.count+1)",durationMs:max(40,Int((1000/Double(state.fps)).rounded())))
+        let start=scene.durationMs
+        guard start+frame.durationMs<=120000,scene.clips.count<120 else{reportError("The scene has reached its frame or duration limit.");return false}
+        scene.durationMs+=frame.durationMs;scene.clips.append(AdvancedFrameClip(frameId:frame.id,startMs:start,durationMs:frame.durationMs))
+        state.scenes=state.scenes.map{$0.id==scene.id ? scene:$0};state.playheadMs=start
+        var d=document;d.frames.append(frame);d.activeFrameId=frame.id
+        d.activeLayerId=source.id==document.activeFrameId ? copied?.1[document.activeLayerId] ?? frame.layers.last!.id:frame.layers.last!.id
+        d.advancedAnimationState=state;d=d.normalizedPaperSchema()
+        guard d.isValid else{reportError("The animation has reached a limit or contains invalid references.");return false};return commit(d)
     }
     @discardableResult public mutating func selectFrame(_ id:String)->Bool{
         guard let f=document.frames.first(where:{$0.id==id}),let l=f.layers.last else{return false}
@@ -1238,13 +1348,13 @@ public struct DrawingEngine {
         let (x,y)=snapped.map{($0.x/Double(document.width),$0.y/Double(document.height))} ?? (guide==nil && document.guide.snap && modes.contains(DrawingCatalog.find(toolId)?.kind ?? "") ? snapPoint(p.x,p.y):(p.x,p.y))
         let active=gestureBrush ?? brush
         let time=active.advancedBrush != nil ? p.elapsedMs.flatMap{validNumber($0,0,3600000) ? $0:nil}:nil
-        return DrawingPoint(x:min(1,max(0,x)),y:min(1,max(0,y)),pressure:active.pressure ? min(1,max(0,p.pressure)):1,tilt:active.tilt ? min(1,max(0,p.tilt)):0,elapsedMs:time)
+        return DrawingPoint(x:min(1,max(0,x)),y:min(1,max(0,y)),pressure:active.pressure && document.advancedInputSettings?.pressureEnabled != false ? min(1,max(0,p.pressure)):1,tilt:active.tilt ? min(1,max(0,p.tilt)):0,elapsedMs:time)
     }
     @discardableResult public mutating func begin(_ point:DrawingPoint,sampledColor:String?=nil)->Bool{
         cancel();lastError=nil;guard let kind=DrawingCatalog.find(toolId)?.kind else{return false}
         if advancedMeasurementActive || advancedSelectionActive{guard let p=normalized(point)else{return false};gesture=[p];return true}
         prepareObjectSnap();if let symmetry=document.advancedGuideState?.symmetry,symmetry != "none"{mirrorIds=(0..<3).map{_ in drawingID()}}
-        if kind=="stroke",brush.advancedBrush != nil{gestureBrush=brush}
+        if kind=="stroke",brush.advancedBrush != nil{var snapshot=brush;if document.advancedInputSettings?.pressureEnabled==false{snapshot.advancedBrush?.pressureEnabled=false};gestureBrush=snapshot}
         guard let p=normalized(point)else{return false}
         if !["pick","select"].contains(kind),!layerEditable(document.activeLayer){lastError=layerEditError(document.activeLayer);return false}
         if kind=="erase",document.activeLayer.alphaLock==true{reportError("Turn off Alpha Lock before erasing.");return false}

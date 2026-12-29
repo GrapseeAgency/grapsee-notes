@@ -260,11 +260,12 @@ private class PaperBlendInteraction{
     val reference=realLandscape&&viewportWidth>=760.dp&&maxHeight>=310.dp&&LocalDensity.current.fontScale<=1.15f
     val hit=if(reference)40.dp else 48.dp
     val inspectorWidth=(viewportWidth*(270f/880f)).coerceAtLeast(216.dp)
-    Row(Modifier.fillMaxSize()){
+    PaperHandedWorkspaceRow(Modifier.fillMaxSize()){natural->
         if(LocalAdvancedWorkspaceLayout.current?.showLeftPanel!=false){
-            PaperLayersRail(p,s,reference,onLayerActions)
+            CompositionLocalProvider(LocalLayoutDirection provides natural){PaperLayersRail(p,s,reference,onLayerActions)}
             Box(Modifier.width(.7.dp).fillMaxHeight().background(p.divider))
         }
+        CompositionLocalProvider(LocalLayoutDirection provides natural){
         Box(Modifier.weight(1f).fillMaxHeight().background(p.fill)
             .padding(start=25.dp,end=25.dp,top=18.dp,bottom=if(reference)15.dp else 18.dp),
             contentAlignment=Alignment.Center){
@@ -274,8 +275,10 @@ private class PaperBlendInteraction{
                 onChanged={s.onMutation();s.engine.lastError?.let(s.report)},onZoomChanged=s.setZoom,modelRevision=s.revision,
                 navigationOnly=s.panMode,showAdvancedGuides=LocalAdvancedWorkspaceLayout.current?.showGuides!=false)
         }
+        }
         if(showInspector){
             Box(Modifier.width(.7.dp).fillMaxHeight().background(p.divider))
+            CompositionLocalProvider(LocalLayoutDirection provides natural){
             Column(Modifier.fillMaxHeight().then(if(reference)Modifier.width(inspectorWidth)
                     else Modifier.fillMaxWidth(.31f).widthIn(min=216.dp))
                 .padding(start=12.dp,end=if(reference)19.dp else 12.dp,top=6.dp,bottom=6.dp)
@@ -389,10 +392,12 @@ private class PaperBlendInteraction{
                     }
                 }
             }
+            }
         }
     }
     }
 }
+
 @Composable private fun PaperLayerThumbnail(doc:DrawingDocument,id:String,modifier:Modifier){
     val bitmap by produceState<Bitmap?>(null,doc,id){
         value=withContext(Dispatchers.Default){

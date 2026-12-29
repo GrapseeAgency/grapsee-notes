@@ -45,6 +45,22 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         XCTAssertTrue(item.isHittable,"Unreachable \(id)")
         item.tap()
     }
+    /// E replaces the Paper Tools catalogue with actual individually routed
+    /// native workspaces. Preserve all existing Layer engine assertions but
+    /// enter through the live Paper 11.02 Layers button, including lazy scroll.
+    private func openPaperLayers(_ app:XCUIApplication){
+        tap(app,"drawing-tools-grid")
+        let list=el(app,"drawing-library-scroll")
+        let destination=el(app,"paper-drawing-workspace-layers")
+        XCTAssertTrue(list.waitForExistence(timeout:20),"Actual Paper Tools library missing")
+        for _ in 0..<8{
+            if destination.exists && destination.isHittable{break}
+            XCTAssertTrue(list.isHittable,"Actual Paper Tools scroll unavailable")
+            list.swipeUp()
+        }
+        target(app,"paper-drawing-workspace-layers")
+        tap(app,"paper-drawing-workspace-layers")
+    }
     private func target(_ app:XCUIApplication,_ id:String,min:CGFloat=44){
         let item=el(app,id)
         XCTAssertTrue(item.waitForExistence(timeout:12))
@@ -419,9 +435,7 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         diagnosticScreen="11.06"
         tap(app,"home-draw")
         XCTAssertTrue(el(app,"drawing-canvas").waitForExistence(timeout:20))
-        tap(app,"drawing-tools-grid")
-        tap(app,"drawing-category-layers")
-        tap(app,"drawing-open-advanced-layers")
+        openPaperLayers(app)
         // Never force landscape externally. Application owns its rotation.
         orientation(app,landscape:true)
         let top=el(app,"advanced-layer-select-"+uuid(204))
@@ -494,8 +508,9 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         // after an app process restart. Do not re-enter debug sample creation.
         tap(app,"advanced-canvas-back")
         orientation(app,landscape:false)
-        let status=el(app,"drawing-status")
-        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"label CONTAINS %@", "Saved"),object:status)],timeout:15),.completed)
+        let status=el(app,"drawing-save")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Saved"),object:status)],timeout:20),.completed,
+                       "Actual Paper Save control did not confirm durable Saved state")
         tap(app,"drawing-back")
         XCTAssertTrue(el(app,"home-draw").waitForExistence(timeout:15))
         app.terminate();app.launch()
@@ -503,7 +518,7 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         XCTAssertTrue(drawingNote.waitForExistence(timeout:15));reveal(app,drawingNote)
         XCTAssertTrue(drawingNote.isHittable);drawingNote.tap()
         tap(app,"detail-drawing-"+uuid(200))
-        tap(app,"drawing-tools-grid");tap(app,"drawing-category-layers");tap(app,"drawing-open-advanced-layers")
+        openPaperLayers(app)
         orientation(app,landscape:true)
         XCTAssertTrue(el(app,"advanced-layer-visible-"+uuid(204)).waitForExistence(timeout:15))
         XCTAssertTrue(el(app,"advanced-layer-visible-"+uuid(204)).label.contains("Show"),"Hidden layer state did not survive native Save/reopen")

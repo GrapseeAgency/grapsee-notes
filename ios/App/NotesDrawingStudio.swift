@@ -14,16 +14,18 @@ struct DrawingStudioSaved: Identifiable, Sendable {
 
 private struct StudioPalette {
     let dark: Bool
-    var canvas:Color { dark ? Color(red:31.0/255,green:34.0/255,blue:32.0/255) : Color(red:0.98,green:0.95,blue:0.85) }
-    var background:Color { dark ? Color(red:9.0/255,green:13.0/255,blue:12.0/255) : Color(red:0.97,green:0.94,blue:0.85) }
-    var top:Color { dark ? Color(red:32.0/255,green:39.0/255,blue:29.0/255) : Color(red:1,green:0.98,blue:0.92) }
-    var surface:Color { dark ? Color(red:13.0/255,green:19.0/255,blue:15.0/255) : Color(red:0.94,green:0.90,blue:0.77) }
-    var ink:Color { dark ? Color(red:245.0/255,green:235.0/255,blue:208.0/255) : Color(red:0.18,green:0.19,blue:0.09) }
-    var glyph:Color { dark ? Color(red:0.99,green:0.92,blue:0.65) : Color(red:0.39,green:0.35,blue:0.11) }
-    var secondary:Color { dark ? Color(red:0.80,green:0.77,blue:0.66) : Color(red:0.38,green:0.37,blue:0.29) }
-    var outline:Color { dark ? Color(red:0.51,green:0.49,blue:0.34).opacity(0.75) : Color(red:0.63,green:0.56,blue:0.36).opacity(0.8) }
-    var selected:Color { Color(red:0.39,green:0.45,blue:0.13) }
-    var selectedInk:Color { Color(red:1,green:0.98,blue:0.83) }
+    var paper:Bool=false
+    private var paperPalette:GrapseePaperPalette{.init(dark:dark)}
+    var canvas:Color { if paper{return paperPalette.surface};return dark ? Color(red:31.0/255,green:34.0/255,blue:32.0/255) : Color(red:0.98,green:0.95,blue:0.85) }
+    var background:Color { if paper{return paperPalette.background};return dark ? Color(red:9.0/255,green:13.0/255,blue:12.0/255) : Color(red:0.97,green:0.94,blue:0.85) }
+    var top:Color { if paper{return paperPalette.surface};return dark ? Color(red:32.0/255,green:39.0/255,blue:29.0/255) : Color(red:1,green:0.98,blue:0.92) }
+    var surface:Color { if paper{return paperPalette.fill};return dark ? Color(red:13.0/255,green:19.0/255,blue:15.0/255) : Color(red:0.94,green:0.90,blue:0.77) }
+    var ink:Color { if paper{return paperPalette.text};return dark ? Color(red:245.0/255,green:235.0/255,blue:208.0/255) : Color(red:0.18,green:0.19,blue:0.09) }
+    var glyph:Color { if paper{return paperPalette.action};return dark ? Color(red:0.99,green:0.92,blue:0.65) : Color(red:0.39,green:0.35,blue:0.11) }
+    var secondary:Color { if paper{return paperPalette.secondary};return dark ? Color(red:0.80,green:0.77,blue:0.66) : Color(red:0.38,green:0.37,blue:0.29) }
+    var outline:Color { if paper{return paperPalette.divider};return dark ? Color(red:0.51,green:0.49,blue:0.34).opacity(0.75) : Color(red:0.63,green:0.56,blue:0.36).opacity(0.8) }
+    var selected:Color { if paper{return paperPalette.primaryFill};return Color(red:0.39,green:0.45,blue:0.13) }
+    var selectedInk:Color { if paper{return paperPalette.onPrimary};return Color(red:1,green:0.98,blue:0.83) }
 }
 
 private struct StudioSurface: ViewModifier {
@@ -33,12 +35,16 @@ private struct StudioSurface: ViewModifier {
     func body(content:Content)->some View {
         let outline=selected ? palette.glyph : palette.outline
         content.background {
-            RoundedRectangle(cornerRadius:radius).fill(LinearGradient(
-                colors:selected ? [palette.selected.opacity(0.96),Color(red:0.16,green:0.22,blue:0.05)] : [palette.top,palette.surface],
-                startPoint:.topLeading,endPoint:.bottomTrailing))
+            if palette.paper{
+                RoundedRectangle(cornerRadius:radius).fill(selected ? palette.selected.opacity(0.14):palette.top)
+            }else{
+                RoundedRectangle(cornerRadius:radius).fill(LinearGradient(
+                    colors:selected ? [palette.selected.opacity(0.96),Color(red:0.16,green:0.22,blue:0.05)] : [palette.top,palette.surface],
+                    startPoint:.topLeading,endPoint:.bottomTrailing))
+            }
         }
         .overlay(RoundedRectangle(cornerRadius:radius).strokeBorder(outline,lineWidth:selected ? 0.9:0.55))
-        .overlay(RoundedRectangle(cornerRadius:radius).inset(by:2).strokeBorder(.white.opacity(selected ? 0.14:0.035),lineWidth:0.45))
+        .overlay(RoundedRectangle(cornerRadius:radius).inset(by:2).strokeBorder(.white.opacity(palette.paper ? 0:selected ? 0.14:0.035),lineWidth:0.45))
     }
 }
 
@@ -218,6 +224,10 @@ struct DrawingStudioView: View {
     let onNew:()->DrawingDocument
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.grapseePaperEnabled) private var paper
+    @AppStorage("grapsee.paper.studio.favorites") private var paperFavoriteIDs="brush-library,layers,colour-studio,vector-paths"
+    @State private var paperEditFavorites=false
+    @State private var paperCatalogVisible=false
     @State private var engine:DrawingEngine
     @State private var saved:DrawingDocument?
     @State private var opened:DrawingDocument
@@ -294,7 +304,8 @@ struct DrawingStudioView: View {
         _saved=State(initialValue:alreadySaved ? document:nil)
         self.onClose=onClose;self.onSave=onSave;self.savedDrawings=savedDrawings;self.onOpen=onOpen;self.onNew=onNew
     }
-    private var p:StudioPalette {StudioPalette(dark:scheme == .dark)}
+    private var p:StudioPalette {StudioPalette(dark:scheme == .dark,paper:paper)}
+    private var paperPalette:GrapseePaperPalette{.init(dark:scheme == .dark)}
     private var dirty:Bool {engine.document != (saved ?? opened)}
     private var status:String {saving ? "Saving…" : busy ? "Working…" : (saved != nil && !dirty ? "Saved":"Draft")}
     private var currentTool:DrawingTool? {DrawingCatalog.find(engine.toolId)}
@@ -326,7 +337,9 @@ struct DrawingStudioView: View {
                         .allowsHitTesting(panel==nil && !busy)
                 }else{
                 ZStack{
-                    if p.dark && library{
+                    if paper{
+                        paperPalette.background.ignoresSafeArea()
+                    }else if p.dark && library{
                         Color(red:12.0/255,green:18.0/255,blue:13.0/255).ignoresSafeArea()
                         Canvas{context,size in
                             guard u>0,size.width>0,size.height>0 else{return}
@@ -341,7 +354,10 @@ struct DrawingStudioView: View {
                         p.background.ignoresSafeArea()
                         LinearGradient(colors:p.dark ? [Color(red:10.0/255,green:16.0/255,blue:14.0/255),p.background,Color(red:6.0/255,green:11.0/255,blue:10.0/255)] : [p.top,p.background,p.surface],startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea()
                     }
-                    if library {toolsLibrary(u,dense:dense,safeTop:geometry.safeAreaInsets.top)}
+                    if paper{
+                        if library{paperStudioTools}
+                        else{paperCanvasPage(geometry.size)}
+                    }else if library {toolsLibrary(u,dense:dense,safeTop:geometry.safeAreaInsets.top)}
                     else{canvasPage(u,dense:dense)}
                 }.frame(width:width,height:geometry.size.height)
                     .frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -375,7 +391,9 @@ struct DrawingStudioView: View {
         .onAppear {
             guard !touched else{return}
             touched=true
-            if saved == nil{
+            // Paper's initial blank is created by the actual new-document
+            // route. Never recolour an existing drawing or a test fixture.
+            if saved == nil && !paper{
                 var blank=engine.document
                 if scheme == .light{blank.background="#F4E9D2";blank.brush.color="#3D4922"}
                 engine=DrawingEngine(document:blank);opened=blank
@@ -390,6 +408,7 @@ struct DrawingStudioView: View {
         }
         .onChange(of:engine.document.activeLayerId){_ in syncLayerInputs()}
         .onChange(of:engine.document.activeFrameId){_ in syncFrameInputs()}
+        .sheet(isPresented:$paperEditFavorites){paperWorkspaceFavoriteEditor}
         .fileImporter(isPresented:$importing,allowedContentTypes:importKind.contentTypes,allowsMultipleSelection:false,onCompletion:importImage)
         .sheet(item:$shareItem,onDismiss:{
             if let shareCleanup{try? FileManager.default.removeItem(at:shareCleanup);self.shareCleanup=nil};if exportFile != nil{panel = .exportPreview}
@@ -410,6 +429,361 @@ struct DrawingStudioView: View {
             }
         }
         .alert("Drawing Studio",isPresented:Binding(get:{error != nil},set:{if !$0{error=nil}})){Button("OK"){error=nil}} message:{Text(error ?? "")}
+    }
+
+    // MARK: Grapsee Paper 11.01 and 11.02
+    // The same DrawingEngine, real renderer and native save/import lifecycle
+    // are used by the Paper and retained legacy presentations.
+    private func paperStudioIcon(_ glyph:String,label:String,id:String,selected:Bool=false,disabled:Bool=false,action:@escaping()->Void)->some View{
+        Button(action:action){
+            GrapseePaperIcon(name:glyph,size:21,color:disabled ? paperPalette.muted:selected ? paperPalette.action:paperPalette.text)
+                .frame(width:44,height:44).contentShape(Rectangle())
+        }.disabled(disabled).accessibilityLabel(label).accessibilityIdentifier(id).accessibilityAddTraits(selected ? .isSelected:[])
+    }
+    private var paperStudioSave:some View{
+        Button(action:save){
+            PaperCopy(value:"Save",size:14,bold:true,color:paperPalette.onPrimary)
+                .frame(width:54,height:34).background(paperPalette.primaryFill,in:RoundedRectangle(cornerRadius:12))
+                .frame(minWidth:54,minHeight:44).contentShape(Rectangle())
+        }.disabled(busy || saving).accessibilityLabel("Save drawing")
+            .accessibilityValue(status).accessibilityIdentifier("drawing-save")
+    }
+    private var paperStudioTitle:some View{
+        Button{openRename()}label:{
+            PaperCopy(value:engine.document.title,size:16.2,bold:true,color:paperPalette.text).lineLimit(1).minimumScaleFactor(0.84)
+                .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+        }.accessibilityLabel("Drawing title: "+engine.document.title).accessibilityIdentifier("drawing-title")
+    }
+    private var paperCanvasHeader:some View{
+        VStack(spacing:0){
+            if typeSize.isAccessibilitySize{
+                HStack(spacing:0){paperStudioIcon("ChevronLeft",label:"Back",id:"drawing-back",action:closeRequest);paperStudioTitle;paperStudioSave}
+                HStack(spacing:0){
+                    Spacer()
+                    paperStudioIcon("Undo2",label:"Undo",id:"drawing-undo",disabled:!engine.canUndo){engine.undo()}
+                    paperStudioIcon("Redo2",label:"Redo",id:"drawing-redo",disabled:!engine.canRedo){engine.redo()}
+                    paperStudioIcon("Ellipsis",label:"Drawing options",id:"drawing-more"){panel = .more}
+                }
+            }else{
+                HStack(spacing:0){
+                    paperStudioIcon("ChevronLeft",label:"Back",id:"drawing-back",action:closeRequest)
+                    paperStudioTitle
+                    paperStudioIcon("Undo2",label:"Undo",id:"drawing-undo",disabled:!engine.canUndo){engine.undo()}
+                    paperStudioIcon("Redo2",label:"Redo",id:"drawing-redo",disabled:!engine.canRedo){engine.redo()}
+                    paperStudioIcon("Ellipsis",label:"Drawing options",id:"drawing-more"){panel = .more}
+                    paperStudioSave
+                }
+            }
+            Rectangle().fill(paperPalette.divider).frame(height:0.7).padding(.top,5)
+        }.padding(.horizontal,7)
+    }
+    private var paperCanvasSubheader:some View{
+        HStack(spacing:4){
+            Menu{
+                Button("Saved drawings"){loadSavedDrawings()}
+                Button("New blank drawing"){if dirty{panel = .confirmNew}else{newDocument()}}
+                Button("Canvas & paper"){openAdvancedWorkspace(.canvasPaper)}
+                Button("Advanced tools"){library=true;paperCatalogVisible=false;query=""}
+            }label:{
+                HStack(spacing:9){
+                    GrapseePaperIcon(name:"GalleryVerticalEnd",size:18,color:paperPalette.secondary)
+                    PaperCopy(value:"Sketchbook",size:13.5,bold:true,color:paperPalette.secondary)
+                    GrapseePaperIcon(name:"ChevronDown",size:15,color:paperPalette.secondary)
+                }.frame(minHeight:44).contentShape(Rectangle())
+            }.accessibilityLabel("Sketchbook options").accessibilityIdentifier("paper-drawing-sketchbook")
+            Spacer(minLength:0)
+            Menu{
+                ForEach([0.25,0.5,0.75,1.0,1.5,2,3,4],id:\.self){factor in zoomOption(factor)}
+                Button("Fit canvas"){zoom=1;pan=false}
+                Button(pan ? "Return to drawing":"Pan canvas"){pan.toggle()}
+            }label:{
+                PaperCopy(value:"\(Int((zoom*100).rounded()))%",size:12.8,color:paperPalette.secondary).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            }.accessibilityLabel("Zoom \(Int((zoom*100).rounded())) percent").accessibilityIdentifier("drawing-zoom")
+            paperStudioIcon("Maximize",label:"Focus canvas",id:"drawing-focus"){focusCanvas=true}
+        }.padding(.horizontal,15).frame(minHeight:50)
+    }
+    private func paperCanvasPage(_ viewport:CGSize)->some View{
+        VStack(spacing:0){
+            if focusCanvas{
+                HStack{
+                    paperStudioIcon("ChevronLeft",label:"Return to controls",id:"drawing-focus-exit"){focusCanvas=false}
+                    PaperCopy(value:engine.document.title,size:14,bold:true,color:paperPalette.text)
+                    Spacer()
+                    paperStudioSave
+                }.padding(.horizontal,8)
+            }else{paperCanvasHeader;paperCanvasSubheader}
+            GeometryReader{geo in
+                // Fit the real output aspect; its colour/texture is unchanged.
+                let ratio=CGFloat(engine.document.width)/CGFloat(max(1,engine.document.height))
+                let availableW=max(1,geo.size.width-26),availableH=max(1,geo.size.height-30)
+                let w=min(availableW,availableH*ratio),h=w/max(0.01,ratio)
+                DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan)
+                    .frame(width:max(1,w),height:max(1,h)).clipShape(RoundedRectangle(cornerRadius:4))
+                    .shadow(color:paperPalette.shadow.opacity(0.35),radius:4,y:1)
+                    .frame(maxWidth:.infinity,maxHeight:.infinity)
+            }.frame(minHeight:viewport.height<490 ? 100:135).background(paperPalette.fill)
+            if !focusCanvas{
+                paperCanvasBrushStrip
+                Rectangle().fill(paperPalette.divider).frame(height:0.7)
+                paperCanvasToolRail
+            }
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            .accessibilityIdentifier("paper-drawing-canvas-page")
+    }
+    private var paperCanvasBrushStrip:some View{
+        VStack(spacing:0){
+            HStack(spacing:9){
+                Button{panel = .brushes}label:{
+                    HStack(spacing:10){
+                        GrapseePaperIcon(name:"Paintbrush",size:20,color:paperPalette.action)
+                        PaperCopy(value:engine.brush.name,size:14,bold:true,color:paperPalette.text).lineLimit(1)
+                        GrapseePaperIcon(name:"ChevronDown",size:15,color:paperPalette.secondary)
+                    }.frame(minHeight:44).contentShape(Rectangle())
+                }.accessibilityLabel("Brush: "+engine.brush.name).accessibilityIdentifier("drawing-brush-preview")
+                Spacer(minLength:0)
+                PaperCopy(value:"\(Int(engine.brush.size.rounded())) px",size:12.8,color:paperPalette.secondary)
+                Button{openColour()}label:{
+                    ZStack{
+                        Circle().strokeBorder(paperPalette.action,lineWidth:1.15).frame(width:33,height:33)
+                        Circle().fill(color(engine.brush.color)).frame(width:26,height:26)
+                    }.frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("Current pen colour").accessibilityValue(engine.brush.color).accessibilityIdentifier("drawing-colour-swatch")
+            }.padding(.top,10)
+            // A genuine logarithmic 0.5–512 px brush size control; retains
+            // full range and supports native accessibility-adjustable values.
+            Slider(value:Binding(get:{log(max(0.5,engine.brush.size))},set:{engine.setBrush(size:exp($0))}),in:log(0.5)...log(512.0))
+                .tint(paperPalette.primaryFill).frame(minHeight:44)
+                .accessibilityLabel("Brush size").accessibilityValue("\(Int(engine.brush.size.rounded())) pixels")
+                .accessibilityIdentifier("drawing-brush-size")
+        }.padding(.horizontal,23).padding(.bottom,9)
+    }
+    private var paperCanvasToolRail:some View{
+        let kind=currentTool?.kind ?? ""
+        let selected=kind=="erase" ? "Eraser":kind=="select" ? "Select":"Brush"
+        let items:[(String,String,String)]=[("Brush","Brush","brush"),("Eraser","Eraser","eraser"),("Select","Lasso","select"),("Layers","Layers","layers"),("Colour","Palette","colour"),("Tools","LayoutGrid","tools")]
+        return HStack(spacing:0){
+            ForEach(items.indices,id:\.self){index in
+                let item=items[index]
+                let active=selected==item.0
+                Button{
+                    switch item.2{
+                    case "brush":
+                        if kind != "stroke"{
+                            let previous=engine.document.recent.first(where:{DrawingCatalog.find($0)?.kind=="stroke"}) ?? "ink.fine"
+                            activate(previous)
+                        }
+                        panel = .brushes
+                    case "eraser":activate("erase.hard")
+                    case "select":openAdvancedWorkspace(.selection)
+                    case "layers":openAdvancedWorkspace(.layers)
+                    case "colour":openAdvancedWorkspace(.colourStudio)
+                    default:query="";library=true;paperCatalogVisible=false
+                    }
+                }label:{
+                    VStack(spacing:5){
+                        GrapseePaperIcon(name:item.1,size:20,color:active ? paperPalette.action:paperPalette.text)
+                        PaperCopy(value:item.0,size:11.4,color:active ? paperPalette.action:paperPalette.text)
+                    }.frame(maxWidth:.infinity,minHeight:57).contentShape(Rectangle())
+                }.accessibilityIdentifier(item.2=="tools" ? "drawing-tools-grid":"drawing-"+item.2)
+                    .accessibilityLabel(item.0).accessibilityAddTraits(active ? .isSelected:[])
+            }
+        }.padding(.horizontal,5).padding(.vertical,4)
+    }
+    private static let paperWorkspaceItems:[(AdvancedDrawingPage,String,String,String)]=[
+        (.brushLibrary,"Brush library","Paintbrush","Brushes"),(.brushEditor,"Brush editor","SlidersHorizontal","Brush editor"),
+        (.selection,"Selection & masks","Lasso","Selection"),(.layers,"Layers","Layers","Layers"),
+        (.colourStudio,"Colour studio","Palette","Colour"),(.shapes,"Geometry & rulers","Shapes","Geometry"),
+        (.vectorPaths,"Vector editor","PenTool","Vector"),(.transform,"Transform & align","Scaling","Transform"),
+        (.guides,"Perspective","Grid2X2","Perspective"),(.canvasPaper,"Canvas & paper","LayoutTemplate","Canvas"),
+        (.typography,"Calligraphy","PenLine","Calligraphy"),(.materials,"Materials & stamps","Stamp","Materials"),
+        (.effects,"Image editing","WandSparkles","Effects"),(.diagrams,"Mind map","Network","Mind map"),
+        (.stylus,"Stylus settings","Pencil","Stylus"),(.animation,"Animation","Film","Animation"),
+        (.importExport,"Import & export","Import","Import & export"),(.presets,"Tool presets","Bookmark","Presets")]
+    private var paperFavoritePages:[AdvancedDrawingPage]{
+        var seen=Set<AdvancedDrawingPage>()
+        return paperFavoriteIDs.split(separator:",").compactMap{AdvancedDrawingPage(rawValue:String($0))}
+            .filter{seen.insert($0).inserted && AdvancedDrawingWorkspace.availablePages.contains($0)}.prefix(4).map{$0}
+    }
+    private func paperWorkspaceIcon(_ page:AdvancedDrawingPage)->String{Self.paperWorkspaceItems.first(where:{$0.0==page})?.2 ?? "LayoutGrid"}
+    private func paperWorkspaceShortName(_ page:AdvancedDrawingPage)->String{Self.paperWorkspaceItems.first(where:{$0.0==page})?.3 ?? page.title}
+    private var paperWorkspaceSearch:[(AdvancedDrawingPage,String,String,String)]{
+        let term=query.trimmingCharacters(in:.whitespacesAndNewlines)
+        return term.isEmpty ? Self.paperWorkspaceItems:Self.paperWorkspaceItems.filter{($0.0.title+" "+$0.1+" "+$0.3).localizedCaseInsensitiveContains(term)}
+    }
+    private var paperStudioTools:some View{
+        VStack(spacing:0){
+            ZStack{
+                PaperCopy(value:paperCatalogVisible ? "Tool catalogue":"Drawing Studio",size:17.2,bold:true,color:paperPalette.text)
+                HStack{
+                    paperStudioIcon("ChevronLeft",label:"Back",id:"drawing-library-back"){
+                        librarySearchFocused=false
+                        if paperCatalogVisible{paperCatalogVisible=false;query=""}else{library=false}
+                    }
+                    Spacer()
+                    Menu{
+                        Button("Drawing settings"){librarySearchFocused=false;panel = .settings}
+                        Button(paperCatalogVisible ? "Advanced workspaces":"Individual tools & brush packs"){paperCatalogVisible.toggle();query="";filter = .all}
+                        Button("Edit favourite workspaces"){paperEditFavorites=true}
+                    }label:{GrapseePaperIcon(name:"SlidersHorizontal",size:21,color:paperPalette.text).frame(width:44,height:44).contentShape(Rectangle())}
+                        .accessibilityLabel("Drawing Studio options").accessibilityIdentifier("drawing-library-settings")
+                }.padding(.horizontal,9)
+            }
+            ScrollView{
+                VStack(alignment:.leading,spacing:0){
+                    HStack(spacing:11){
+                        GrapseePaperIcon(name:"Search",size:18,color:paperPalette.secondary)
+                        TextField("Find a tool",text:$query)
+                            .font(GrapseePaperTypography.font(14)).foregroundStyle(paperPalette.text)
+                            .focused($librarySearchFocused).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .submitLabel(.search).onSubmit{librarySearchFocused=false}.accessibilityIdentifier("drawing-search")
+                        if !query.isEmpty{paperStudioIcon("X",label:"Clear search",id:"paper-drawing-search-clear"){query=""}}
+                    }.padding(.horizontal,14).frame(minHeight:44).background(paperPalette.fill,in:RoundedRectangle(cornerRadius:14))
+                        .padding(.top,12).padding(.bottom,22)
+                    if paperCatalogVisible{paperToolCatalog}
+                    else{paperWorkspaceLibrary}
+                }.padding(.horizontal,22).padding(.bottom,20)
+            }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively).accessibilityIdentifier("drawing-library-scroll")
+        }.accessibilityIdentifier("drawing-library")
+    }
+    private var paperWorkspaceLibrary:some View{
+        VStack(alignment:.leading,spacing:0){
+            if query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{
+                HStack(spacing:9){
+                    GrapseePaperIcon(name:"Star",size:21,color:paperPalette.action)
+                    PaperCopy(value:"Favourites",size:18,bold:true,color:paperPalette.text)
+                    Spacer()
+                    Button{paperEditFavorites=true}label:{
+                        HStack(spacing:5){PaperCopy(value:"Edit",size:13,bold:true,color:paperPalette.action);GrapseePaperIcon(name:"ChevronRight",size:16,color:paperPalette.action)}
+                            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.accessibilityIdentifier("paper-drawing-favorites-edit")
+                }
+                if paperFavoritePages.isEmpty{PaperCopy(value:"Add your favourite workspaces using Edit.",size:13,color:paperPalette.secondary).padding(.vertical,15)}
+                else{
+                    LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:typeSize.isAccessibilitySize ? 2:4),spacing:10){
+                        ForEach(paperFavoritePages,id:\.self){page in
+                            Button{openAdvancedWorkspace(page)}label:{
+                                VStack(spacing:8){
+                                    GrapseePaperIcon(name:paperWorkspaceIcon(page),size:23,color:paperPalette.action).frame(width:46,height:44)
+                                        .background(paperPalette.tint,in:RoundedRectangle(cornerRadius:13))
+                                    PaperCopy(value:paperWorkspaceShortName(page),size:12.4,bold:true,color:paperPalette.text).multilineTextAlignment(.center)
+                                }.frame(maxWidth:.infinity,minHeight:75).contentShape(Rectangle())
+                            }.accessibilityIdentifier("paper-drawing-favorite-"+page.rawValue)
+                        }
+                    }.padding(.top,2).padding(.bottom,17)
+                }
+                Rectangle().fill(paperPalette.divider).frame(height:0.7)
+            }
+            HStack{
+                PaperCopy(value:query.isEmpty ? "All tools":"Matching workspaces",size:18,bold:true,color:paperPalette.text)
+                Spacer()
+                GrapseePaperIcon(name:"Smartphone",size:15,color:paperPalette.secondary)
+                PaperCopy(value:"Landscape",size:12.8,color:paperPalette.secondary)
+            }.padding(.vertical,16)
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:14,alignment:.leading),count:typeSize.isAccessibilitySize ? 1:2),spacing:0){
+                ForEach(paperWorkspaceSearch.indices,id:\.self){index in
+                    let item=paperWorkspaceSearch[index]
+                    VStack(spacing:0){
+                        Button{openAdvancedWorkspace(item.0)}label:{
+                            HStack(spacing:10){
+                                GrapseePaperIcon(name:item.2,size:18,color:paperPalette.action)
+                                PaperCopy(value:item.1,size:14,bold:true,color:paperPalette.text).fixedSize(horizontal:false,vertical:true)
+                                Spacer(minLength:0)
+                            }.frame(maxWidth:.infinity,minHeight:45).contentShape(Rectangle())
+                        }.accessibilityIdentifier("paper-drawing-workspace-"+item.0.rawValue)
+                            .accessibilityLabel(item.0.title)
+                        Rectangle().fill(paperPalette.divider).frame(height:0.7)
+                    }
+                }
+            }
+            if !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{
+                let matches=DrawingCatalog.tools.filter{toolMatches($0)}
+                PaperCopy(value:"Individual tools",size:16,bold:true,color:paperPalette.text).padding(.vertical,17)
+                if matches.isEmpty{PaperCopy(value:"No matching individual tools.",size:13,color:paperPalette.secondary)}
+                else{ForEach(matches){paperIndividualTool($0)}}
+            }
+            HStack(spacing:12){
+                GrapseePaperIcon(name:"RotateCw",size:18,color:paperPalette.secondary)
+                PaperCopy(value:"Rotate your phone to use the advanced tools.",size:12.4,color:paperPalette.secondary)
+            }.frame(maxWidth:.infinity,alignment:.center).padding(.top,22)
+        }
+    }
+    private func paperIndividualTool(_ tool:DrawingTool)->some View{
+        HStack(spacing:0){
+            Button{activate(tool.id)}label:{
+                HStack(spacing:12){
+                    GrapseePaperIcon(name:AdvancedDrawingPage.forCategory(tool.categoryId).map(paperWorkspaceIcon) ?? "Brush",size:20,color:paperPalette.action)
+                    VStack(alignment:.leading,spacing:4){
+                        PaperCopy(value:tool.name,size:14,bold:true,color:paperPalette.text)
+                        PaperCopy(value:tool.description,size:12,color:paperPalette.secondary)
+                    }
+                    Spacer()
+                }.frame(minHeight:53).contentShape(Rectangle())
+            }.accessibilityIdentifier("drawing-tool-"+tool.id)
+            paperStudioIcon("Star",label:engine.document.favorites.contains(tool.id) ? "Remove from favourites":"Add to favourites",
+                id:"drawing-favourite-"+tool.id,selected:engine.document.favorites.contains(tool.id)){engine.toggleFavorite(tool.id)}
+        }
+    }
+    private var paperToolCatalog:some View{
+        VStack(alignment:.leading,spacing:8){
+            ScrollView(.horizontal,showsIndicators:false){
+                HStack(spacing:5){
+                    ForEach(StudioFilter.allCases,id:\.self){value in
+                        Button{filter=value;query=""}label:{
+                            PaperCopy(value:value.name,size:12,bold:filter==value,color:filter==value ? paperPalette.action:paperPalette.secondary)
+                                .padding(.horizontal,10).frame(minHeight:44).background(filter==value ? paperPalette.tint:paperPalette.fill,in:Capsule()).contentShape(Rectangle())
+                        }.accessibilityIdentifier("drawing-filter-"+value.rawValue).accessibilityAddTraits(filter==value ? .isSelected:[])
+                    }
+                }
+            }
+            if !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{ForEach(DrawingCatalog.tools.filter{toolMatches($0)}){paperIndividualTool($0)}}
+            else{
+                switch filter{
+                case .all:ForEach(DrawingCatalog.tools){paperIndividualTool($0)}
+                case .recent:
+                    if recentTools.isEmpty{PaperCopy(value:"Use a tool to add it to recent tools.",size:13,color:paperPalette.secondary)}
+                    ForEach(recentTools){paperIndividualTool($0)}
+                case .favourites:
+                    if favoriteTools.isEmpty{PaperCopy(value:"Star a tool to make it a favourite.",size:13,color:paperPalette.secondary)}
+                    ForEach(favoriteTools){paperIndividualTool($0)}
+                case .custom:presetRows
+                case .packs:
+                    ForEach(DrawingCatalog.families,id:\.self){group in
+                        Button{family=group;panel = .brushes}label:{
+                            HStack{PaperCopy(value:group,size:15,bold:true,color:paperPalette.text);Spacer();GrapseePaperIcon(name:"ChevronRight",size:18,color:paperPalette.secondary)}
+                                .frame(minHeight:50).contentShape(Rectangle())
+                        }.accessibilityIdentifier("drawing-pack-"+group.lowercased())
+                    }
+                }
+            }
+        }
+    }
+    private var paperWorkspaceFavoriteEditor:some View{
+        VStack(spacing:0){
+            HStack{
+                PaperCopy(value:"Favourite workspaces",size:19,bold:true,color:paperPalette.text);Spacer()
+                Button("Done"){paperEditFavorites=false}.frame(minHeight:44).accessibilityIdentifier("paper-drawing-favorites-done")
+            }.padding(.horizontal,18).padding(.top,8)
+            PaperCopy(value:"Choose up to four workspaces.",size:13,color:paperPalette.secondary).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,18)
+            ScrollView{
+                ForEach(Self.paperWorkspaceItems.indices,id:\.self){index in
+                    let item=Self.paperWorkspaceItems[index],selected=paperFavoritePages.contains(item.0)
+                    Button{
+                        var pages=paperFavoritePages
+                        if selected{pages.removeAll{$0==item.0}}
+                        else if pages.count<4{pages.append(item.0)}
+                        paperFavoriteIDs=pages.map(\.rawValue).joined(separator:",")
+                    }label:{
+                        HStack(spacing:13){
+                            GrapseePaperIcon(name:item.2,size:20,color:paperPalette.action)
+                            PaperCopy(value:item.1,size:15,bold:true,color:paperPalette.text)
+                            Spacer()
+                            GrapseePaperIcon(name:selected ? "Check":"Plus",size:20,color:selected ? paperPalette.action:paperPalette.secondary)
+                        }.padding(.horizontal,18).frame(minHeight:47).contentShape(Rectangle())
+                    }.disabled(!selected && paperFavoritePages.count>=4).accessibilityIdentifier("paper-drawing-favorite-edit-"+item.0.rawValue)
+                        .accessibilityAddTraits(selected ? .isSelected:[])
+                }
+            }
+        }.background(paperPalette.background.ignoresSafeArea()).buttonStyle(.plain)
     }
 
     // MARK: Canvas reference geometry (934 × 1684 source)
@@ -1059,7 +1433,7 @@ struct DrawingStudioView: View {
                 Color.black.opacity(0.47).ignoresSafeArea().onTapGesture{dismissPanel()}.accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:11){
                     HStack{
-                        Text(panelTitle(current)).font(.system(size:21,weight:.semibold,design:.serif)).foregroundStyle(p.ink)
+                        Text(panelTitle(current)).font(paper ? GrapseePaperTypography.font(21,bold:true):Font.system(size:21,weight:.semibold,design:.serif)).foregroundStyle(p.ink)
                         Spacer();Button{dismissPanel()}label:{Image(systemName:"xmark").frame(width:44,height:44).foregroundStyle(p.glyph)}.accessibilityIdentifier("drawing-panel-close").accessibilityLabel("Close panel")
                     }
                     ScrollView { VStack(alignment:.leading,spacing:10){panelContent(current)} }
@@ -1980,7 +2354,7 @@ struct DrawingStudioView: View {
     private func closeRequest(){if busy{return};if dirty{panel = .confirmClose}else{onClose()}}
     private func newDocument(){
         var doc=onNew()
-        if scheme == .light{doc.background="#F4E9D2";doc.brush.color="#3D4922"}
+        if !paper && scheme == .light{doc.background="#F4E9D2";doc.brush.color="#3D4922"}
         engine=DrawingEngine(document:doc);opened=engine.document;saved=nil;pendingOpen=nil;zoom=1.0;pan=false;library=false;syncColourInputs();dismissPanel()
     }
     private func loadSavedDrawings(){

@@ -782,7 +782,14 @@ private class StudioMediaActions(
     LaunchedEffect(message){if(message!=null){delay(4300);message=null}}
 
     val paperLayers=LocalGrapseePaper.current&&advancedPage==AdvancedDrawingPage.Layers&&landscapeReady
-    val studioBackground=if(paperLayers)Brush.linearGradient(listOf(GrapseePaperPalette(dark).background,GrapseePaperPalette(dark).background))
+    val paperPortrait=LocalGrapseePaper.current&&advancedPage==null
+    val paperAdvanced=LocalGrapseePaper.current&&landscapeReady&&advancedPage in setOf(AdvancedDrawingPage.BrushLibrary,
+        AdvancedDrawingPage.BrushEditor,AdvancedDrawingPage.ColourStudio,AdvancedDrawingPage.Selection,AdvancedDrawingPage.Shapes,
+        AdvancedDrawingPage.VectorPaths,AdvancedDrawingPage.Transform,AdvancedDrawingPage.Guides,AdvancedDrawingPage.CanvasPaper,
+        AdvancedDrawingPage.Typography,AdvancedDrawingPage.Materials,AdvancedDrawingPage.Effects,AdvancedDrawingPage.Diagrams,
+        AdvancedDrawingPage.Stylus,AdvancedDrawingPage.Animation,AdvancedDrawingPage.ImportExport,AdvancedDrawingPage.Presets)
+    val paperCompact=LocalGrapseePaper.current&&advancedPage!=null&&!landscapeReady
+    val studioBackground=if(paperLayers||paperPortrait||paperAdvanced||paperCompact)Brush.linearGradient(listOf(GrapseePaperPalette(dark).background,GrapseePaperPalette(dark).background))
         else Brush.verticalGradient(listOf(p.background,p.lower))
     Box(modifier.fillMaxSize().background(studioBackground).statusBarsPadding().navigationBarsPadding().testTag("drawing-studio")) {
         if(advancedPage!=null){
@@ -792,6 +799,17 @@ private class StudioMediaActions(
             else AdvancedCompactWorkspace(advancedPage,engine,dark,revision,
                 onMutation={refresh();engine.lastError?.let{message=it}},onPageChange=::openAdvanced,onClose={advancedRouteId=null},
                 onSave={save()},onPortraitTool=::returnToPortraitTool)
+        }else if(library&&paperPortrait){
+            PaperDrawingStudioPortrait(dark,document,query,{query=it},filter.id,engine.toolId,
+                PaperDrawingLibraryActions(
+                    back={library=false;query="";filter=StudioFilter.All},settings={panel=StudioPanel.Settings},
+                    advanced=::openAdvanced,category={category=it;panel=StudioPanel.Category},
+                    tool=::chooseTool,favourite={mutate{engine.toggleFavorite(it)}},
+                    filter={id->StudioFilter.entries.firstOrNull{it.id==id}?.let{filter=it}},
+                    presets={panel=StudioPanel.Presets},pack={focusFamily=it;panel=StudioPanel.Brushes},
+                    applyPreset={id->if(mutate{engine.applyPreset(id)}){focusFamily=DrawingCatalog.find(engine.toolId)?.family?:"Essential";library=false;panel=null}},
+                    applyWorkspace={id->if(mutate{engine.applyWorkspacePreset(id)}){focusFamily=DrawingCatalog.find(engine.toolId)?.family?:"Essential";library=false;panel=null;message="Workspace restored"}}
+                ))
         }else if(library){
             ReferenceStudioLibrary(p,document,query,{query=it},filter,{filter=it},engine.toolId,
                 onBack={library=false;query="";filter=StudioFilter.All},
@@ -801,6 +819,18 @@ private class StudioMediaActions(
                 onApplyPreset={id->if(mutate{engine.applyPreset(id)}){focusFamily=DrawingCatalog.find(engine.toolId)?.family?:"Essential";library=false;panel=null}},
                 onApplyWorkspace={id->if(mutate{engine.applyWorkspacePreset(id)}){focusFamily=DrawingCatalog.find(engine.toolId)?.family?:"Essential";library=false;panel=null;message="Workspace restored"}},
                 onPack={focusFamily=it;panel=StudioPanel.Brushes},onFullscreen={library=false;focusMode=true})
+        }else if(paperPortrait){
+            PaperDrawingCanvasPortrait(engine,dark,revision,zoom,saving,focusMode,
+                PaperDrawingPortraitActions(
+                    back={requestBack()},rename={titleInput=document.title;panel=StudioPanel.Title},
+                    undo={mutate{engine.undo()}},redo={mutate{engine.redo()}},more={panel=StudioPanel.More},save={save()},
+                    paper={initialisePaper();panel=StudioPanel.Paper},zoom={panel=StudioPanel.Zoom},focus={focusMode=it},
+                    brushes={focusFamily=DrawingCatalog.find(engine.toolId)?.family?:"Essential";panel=StudioPanel.Brushes},
+                    eraser={chooseTool("erase.hard")},select={chooseTool("select.lasso")},
+                    layers={panel=StudioPanel.Layers},colour={panel=StudioPanel.Colour},tools=::openTools,
+                    canvasChanged={refresh();engine.lastError?.let{message=it}},zoomChanged={zoom=it},
+                    sizeChanged={mutate{engine.setBrush(size=it)}}
+                ))
         }else{
             ReferenceStudioCanvas(p,engine,document,brush,revision,zoom,currentStatus,saving,focusMode,brushExpanded,focusFamily,
                 onBack={requestBack()},onUndo={mutate{engine.undo()}},onRedo={mutate{engine.redo()}},

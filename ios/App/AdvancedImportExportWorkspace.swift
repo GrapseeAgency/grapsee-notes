@@ -47,11 +47,24 @@ private struct NormalizedStudioImage:Sendable{
 /// Files picker provides local/cloud providers; no invented sign-in or sync.
 @MainActor
 struct AdvancedImportExportWorkspace:View{
+    var modern=ModernStudioAppearance()
     @Binding var engine:DrawingEngine
     @Environment(\.advancedLayoutVisibility) private var layout
     let metrics:AdvancedMetrics
     let onPageChange:(AdvancedDrawingPage)->Void
     let onNativeImport:(String)->Void
+    let onClose:()->Void
+    let onPaperMore:()->Void
+    let paperZoom:Double
+    let paperFullTools:Bool
+    let paperExportRequest:Int
+    @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.colorScheme) private var scheme
+    @State private var paperFPS=24
+    @State private var paperRange="All frames"
+    @State private var paperMore=false
+    @State private var operationGeneration=UUID()
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @State private var exportMode=false
     @State private var imageImporter=false
     @State private var assetKind:LocalAssetKind = .image
@@ -92,10 +105,12 @@ struct AdvancedImportExportWorkspace:View{
     private var selectedAssetIndex:Int?{assets.firstIndex{$0.id==selectedAssetId}}
     var body:some View{
         ZStack{
+            if paper && !paperFullTools{paperImportExportPage}else{
             HStack(spacing:metrics.gap){
                 if layout.left{importPanel.frame(width:metrics.x(321))}
                 VStack(spacing:metrics.gap){HStack(spacing:metrics.gap){assetLibrary.frame(width:metrics.x(342));previewPanel.frame(maxWidth:.infinity)}.frame(maxHeight:.infinity);if layout.bottom{queuePanel.frame(height:max(106,metrics.height*0.34))}}.frame(maxWidth:.infinity,maxHeight:.infinity)
                 if layout.right{exportPanel.frame(width:metrics.x(361))}
+            }.background(modern.background).foregroundStyle(modern.ink)
             }
             if sourceDialog{sourceOverlay}
             if libraryDialog{libraryOverlay}
@@ -103,7 +118,12 @@ struct AdvancedImportExportWorkspace:View{
             if showRecognized{scanOverlay}
             if busy{Color.black.opacity(0.35).ignoresSafeArea();ProgressView("Working with actual files…").padding(15).modifier(ModernStudioPlate(radius:14))}
             if !message.isEmpty{VStack{Spacer();Text(message).font(.caption).padding(10).modifier(ModernStudioPlate(radius:9)).padding(8).accessibilityIdentifier("advanced-import-export-feedback")}.allowsHitTesting(false)}
-        }.onAppear{syncDimensions();if selectedAssetId==nil{selectedAssetId=assets.last?.id}}.onChange(of:doc.id){_ in useAsset=false;selectedAssetId=assets.last?.id;syncDimensions()}.onChange(of:format){_ in if !resolutionChoices.contains(resolution){syncDimensions()}}.onChange(of:assets){items in if !items.contains(where:{$0.id==selectedAssetId}){selectedAssetId=items.last?.id}}
+        }.onAppear{
+            syncDimensions();if selectedAssetId==nil{selectedAssetId=assets.last?.id}
+            if paper{exportMode=true;paperFPS=doc.advancedAnimationState?.fps ?? 24;if doc.advancedAnimationState != nil{format = .mp4}}
+        }.onChange(of:doc.id){_ in useAsset=false;selectedAssetId=assets.last?.id;syncDimensions();paperFPS=doc.advancedAnimationState?.fps ?? 24;paperRange="All frames"}
+            .onChange(of:paperExportRequest){_ in if paper{exportMode=true;exportQueue()}}
+            .onDisappear{operationGeneration=UUID()}.onChange(of:format){_ in if !resolutionChoices.contains(resolution){syncDimensions()}}.onChange(of:assets){items in if !items.contains(where:{$0.id==selectedAssetId}){selectedAssetId=items.last?.id}}
             .fileImporter(isPresented:$imageImporter,allowedContentTypes:assetKind.contentTypes,allowsMultipleSelection:true){readImages($0)}
             .fullScreenCover(item:$importRoute){route in
                 if route == .camera{NativeStudioCamera(onImage:{image in importRoute=nil;prepareCapture(image,scan:false)},onCancel:{importRoute=nil})}
@@ -111,11 +131,126 @@ struct AdvancedImportExportWorkspace:View{
             }
             .sheet(item:$shareBatch,onDismiss:{if let cleanup{try? FileManager.default.removeItem(at:cleanup)};cleanup=nil}){batch in NativeBatchShare(urls:batch.files)}
     }
+    private var paperAvailableFormats:[AdvancedOutputFormat]{
+        AdvancedOutputFormat.allCases.filter{$0 != .webm || webmAvailable}
+    }
+    private func paperFormatName(_ value:AdvancedOutputFormat)->String{
+        switch value{case .mp4:return "MP4 video";case .webm:return "WebM video";case .gif:return "GIF animation";default:return value.title}
+    }
+    private var paperRangeChoices:[String]{doc.advancedAnimationState != nil ? ["All frames","Current scene"]:["All frames","Current frame"]}
+    private var paperImportExportPage:some View{
+        PaperAdvancedColumns(engine:$engine,page:.importExport,onPage:onPageChange,onClose:onClose,onMore:onPaperMore,showLeft:layout.left,showRight:layout.right,center:{
+            VStack(alignment:.leading,spacing:4){
+                PaperModernZoom(value:paperZoom){paperExportPreview}
+                    .frame(maxHeight:.infinity)
+                if exportMode{
+                    HStack{
+                        PaperCopy(value:useAsset ? (selectedAsset?.name ?? doc.title):doc.title,size:15,bold:true,color:p.text).lineLimit(1)
+                        Spacer(minLength:4)
+                        PaperCopy(value:paperExportMetadata,size:12,color:p.secondary).lineLimit(1).minimumScaleFactor(0.72)
+                    }.accessibilityIdentifier("paper-export-metadata")
+                }else{
+                    Button("Show current drawing"){selectedAssetId=nil;useAsset=false;syncDimensions()}.font(GrapseePaperTypography.font(13,bold:true))
+                        .frame(minHeight:44).accessibilityIdentifier("advanced-import-preview-drawing")
+                }
+            }.padding(.horizontal,18).padding(.vertical,10)
+        },inspector:{
+            ScrollView(.vertical,showsIndicators:false){
+                VStack(alignment:.leading,spacing:0){
+                    PaperAdvancedSegments(items:[false,true],selection:exportMode,title:{$0 ? "Export":"Import"},
+                        id:{$0 ? "paper-export-mode":"paper-import-mode"},choose:{exportMode=$0})
+                    if exportMode{paperExportControls}else{paperImportControls}
+                    DisclosureGroup(isExpanded:$paperMore){
+                        if exportMode{exportPanel.frame(minHeight:280);queuePanel.frame(minHeight:160)}
+                        else{importPanel.frame(minHeight:280);assetLibrary.frame(minHeight:200)}
+                    }label:{PaperCopy(value:exportMode ? "More export options":"More import options",size:13,bold:true,color:p.secondary).frame(minHeight:44)}
+                    .accessibilityIdentifier("paper-import-export-more")
+                }.padding(.horizontal,18).padding(.vertical,15)
+            }.accessibilityIdentifier("advanced-export-settings")
+        })
+    }
+    private var paperExportPreview:some View{
+        GeometryReader{geo in
+            let aspect=CGFloat(doc.width)/CGFloat(max(1,doc.height))
+            let width=min(max(1,geo.size.width*0.84),max(1,geo.size.height-8)*aspect)
+            let height=width/max(0.01,aspect)
+            ZStack{
+                p.surface
+                if (!exportMode || useAsset),let selectedAsset{ImportedAssetPreview(asset:selectedAsset,document:doc)}
+                else{PaperExportDocumentPreview(document:doc)}
+            }.frame(width:width,height:height).clipShape(RoundedRectangle(cornerRadius:5))
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+        }.accessibilityIdentifier("paper-export-preview")
+    }
+    private var paperExportMetadata:String{
+        if useAsset,let selectedAsset{return assetInfo(selectedAsset)}
+        if format.animation{
+            if let state=paperTimeline(){return "\(state.scenes.reduce(0){$0+$1.clips.count}) frames · \(state.fps) fps"}
+            return "\(doc.frames.count) frames"
+        }
+        return "\(doc.width) × \(doc.height) px"
+    }
+    private var paperExportControls:some View{
+        VStack(alignment:.leading,spacing:0){
+            PaperAdvancedMenu(title:"Format",items:paperAvailableFormats,selection:format,label:paperFormatName,id:"paper-export-format",choose:{value in
+                format=value
+                if format.animation{useAsset=false;syncDimensions()}
+            })
+            PaperAdvancedMenu(title:"Resolution",items:resolutionChoices,selection:resolution,
+                label:{value in paperResolutionName(value)},id:"advanced-export-resolution",choose:chooseResolution)
+            if resolution=="Custom"{HStack{integerField("W",$width,id:"advanced-export-width");integerField("H",$height,id:"advanced-export-height")}}
+            if format.animation{
+                PaperAdvancedMenu(title:"Frame rate",items:AdvancedAnimationState.allowedFps,selection:paperFPS,label:{"\($0) fps"},id:"paper-export-fps",choose:{paperFPS=$0})
+                PaperAdvancedMenu(title:"Range",items:paperRangeChoices,selection:paperRangeChoices.contains(paperRange) ? paperRange:"All frames",label:{$0},id:"paper-export-range",choose:{paperRange=$0})
+            }
+            PaperAdvancedPrimary(title:queue.isEmpty ? (format == .mp4 || format == .webm ? "Export video":format.animation ? "Export animation":"Export "+format.title):"Export \(queue.count) items",
+                id:"advanced-export-submit",disabled:busy){exportQueue()}
+            if !receipt.isEmpty{PaperCopy(value:receipt,size:11,color:p.secondary).accessibilityIdentifier("advanced-export-receipt")}
+        }
+    }
+    private func paperResolutionName(_ value:String)->String{
+        if value==resolution{return "\(width) × \(height)"}
+        switch value{case "Original":return "\(doc.width) × \(doc.height) (original)"
+        case "1080p":return "1920 × 1080"
+        case "4K":return "3840 × 2160"
+        default:return value}
+    }
+    private var paperImportControls:some View{
+        VStack(alignment:.leading,spacing:4){
+            PaperAdvancedPrimary(title:"Import from Files",id:"paper-import-files",disabled:busy){sourceDialog=true}
+            Button("Import image"){chooseAssets(.image)}.frame(minHeight:44).accessibilityIdentifier("paper-import-image")
+            Button("Import SVG"){onNativeImport("svg")}.frame(minHeight:44).accessibilityIdentifier("paper-import-svg")
+            Button("Import PSD"){onNativeImport("psd")}.frame(minHeight:44).accessibilityIdentifier("paper-import-psd")
+            Button("Existing assets"){libraryDialog=true}.frame(minHeight:44).accessibilityIdentifier("paper-import-assets")
+            if let selectedAsset{PaperCopy(value:selectedAsset.name,size:13,bold:true,color:p.text)}
+        }
+    }
+    /// Use an immutable validated export-only timeline. Neither selecting FPS
+    /// nor selecting a range mutates the drawing, its frames or undo history.
+    private func paperTimeline()->AdvancedAnimationState?{
+        if var timeline=doc.advancedAnimationState{
+            if paperRange=="Current scene",let scene=timeline.activeScene{
+                timeline.scenes=[scene];timeline.playheadMs=min(timeline.playheadMs,scene.durationMs)
+            }
+            timeline.fps=paperFPS
+            return timeline.isValid ? timeline:nil
+        }
+        let frames=paperRange=="Current frame" ? [doc.activeFrame]:doc.frames
+        var start=0
+        let clips=frames.map{frame in
+            defer{start+=frame.durationMs}
+            return AdvancedFrameClip(frameId:frame.id,startMs:start,durationMs:frame.durationMs)
+        }
+        guard start>0 else{return nil}
+        let scene=AdvancedAnimationScene(name:"Export",durationMs:start,clips:clips)
+        let state=AdvancedAnimationState(scenes:[scene],activeSceneId:scene.id,fps:paperFPS)
+        return state.isValid ? state:nil
+    }
     private var importPanel:some View{
         ModernStudioPanel(metrics:metrics,id:"advanced-import-panel",padding:10){VStack(alignment:.leading,spacing:7){
             HStack(spacing:4){ModernStudioButton(title:"Import",metrics:metrics,selected:!exportMode,id:"advanced-io-tab-import"){exportMode=false};ModernStudioButton(title:"Export",metrics:metrics,selected:exportMode,id:"advanced-io-tab-export"){exportMode=true}}
             Text(exportMode ? "Choose Export Source":"Import Assets").font(.headline)
-            Text(exportMode ? "Queue your actual drawing or a local imported image.":"Bring local files, references and resources into your project.").font(.caption).foregroundStyle(ModernStudioTheme.secondary)
+            Text(exportMode ? "Queue your actual drawing or a local imported image.":"Bring local files, references and resources into your project.").font(.caption).foregroundStyle(modern.secondary)
             ScrollView(.vertical,showsIndicators:true){VStack(spacing:5){
                 if exportMode{
                     actionCard("Current drawing","Actual editable project",icon:"doc",id:"advanced-export-source-drawing"){useAsset=false;syncDimensions()}
@@ -137,22 +272,22 @@ struct AdvancedImportExportWorkspace:View{
             }}
         }}
     }
-    private func actionCard(_ title:String,_ subtitle:String,icon:String,id:String,action:@escaping()->Void)->some View{Button(action:action){HStack(spacing:7){Image(systemName:icon).font(.system(size:metrics.font(27,floor:17))).foregroundStyle(ModernStudioTheme.highlight).frame(width:max(32,metrics.x(49)),height:max(36,metrics.x(54)));VStack(alignment:.leading,spacing:3){Text(title).font(.system(size:metrics.font(19,floor:12),weight:.semibold));Text(subtitle).font(.system(size:metrics.font(14,floor:10))).foregroundStyle(ModernStudioTheme.secondary).lineLimit(2)};Spacer(minLength:1);Image(systemName:"chevron.right").font(.caption)}.padding(5).frame(minHeight:metrics.hit(66)).modifier(ModernStudioPlate(radius:10)).contentShape(Rectangle())}.accessibilityIdentifier(id)}
+    private func actionCard(_ title:String,_ subtitle:String,icon:String,id:String,action:@escaping()->Void)->some View{Button(action:action){HStack(spacing:7){Image(systemName:icon).font(.system(size:metrics.font(27,floor:17))).foregroundStyle(modern.highlight).frame(width:max(32,metrics.x(49)),height:max(36,metrics.x(54)));VStack(alignment:.leading,spacing:3){Text(title).font(.system(size:metrics.font(19,floor:12),weight:.semibold));Text(subtitle).font(.system(size:metrics.font(14,floor:10))).foregroundStyle(modern.secondary).lineLimit(2)};Spacer(minLength:1);Image(systemName:"chevron.right").font(.caption)}.padding(5).frame(minHeight:metrics.hit(66)).modifier(ModernStudioPlate(radius:10)).contentShape(Rectangle())}.accessibilityIdentifier(id)}
     private var assetLibrary:some View{
-        ModernStudioPanel(metrics:metrics,id:"advanced-imported-assets",padding:8){VStack(alignment:.leading,spacing:6){HStack{Text("Imported Assets (\(assets.count))").font(.headline).lineLimit(1).minimumScaleFactor(0.7);Spacer();ModernStudioIcon(icon:queueGrid ? "square.grid.2x2":"list.bullet",label:"Change asset list layout",id:"advanced-assets-layout",metrics:metrics){queueGrid.toggle()};ModernStudioIcon(icon:"plus",label:"Import assets",id:"advanced-import-assets-add",metrics:metrics){sourceDialog=true}};ModernStudioRule();ScrollView(.vertical,showsIndicators:true){if queueGrid{LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:6){ForEach(assets){item in assetCard(item)}}}else{LazyVStack(spacing:4){ForEach(assets){item in assetCard(item)}}};if assets.isEmpty{VStack(spacing:8){Image(systemName:"folder").font(.system(size:33)).foregroundStyle(ModernStudioTheme.secondary);Text("No imported assets yet").font(.caption);ModernStudioButton(title:"Choose Files",icon:"plus",metrics:metrics,selected:true,id:"advanced-import-empty"){sourceDialog=true}}.padding(8)}}}}
+        ModernStudioPanel(metrics:metrics,id:"advanced-imported-assets",padding:8){VStack(alignment:.leading,spacing:6){HStack{Text("Imported Assets (\(assets.count))").font(.headline).lineLimit(1).minimumScaleFactor(0.7);Spacer();ModernStudioIcon(icon:queueGrid ? "square.grid.2x2":"list.bullet",label:"Change asset list layout",id:"advanced-assets-layout",metrics:metrics){queueGrid.toggle()};ModernStudioIcon(icon:"plus",label:"Import assets",id:"advanced-import-assets-add",metrics:metrics){sourceDialog=true}};ModernStudioRule();ScrollView(.vertical,showsIndicators:true){if queueGrid{LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:6){ForEach(assets){item in assetCard(item)}}}else{LazyVStack(spacing:4){ForEach(assets){item in assetCard(item)}}};if assets.isEmpty{VStack(spacing:8){Image(systemName:"folder").font(.system(size:33)).foregroundStyle(modern.secondary);Text("No imported assets yet").font(.caption);ModernStudioButton(title:"Choose Files",icon:"plus",metrics:metrics,selected:true,id:"advanced-import-empty"){sourceDialog=true}}.padding(8)}}}}
     }
-    private func assetCard(_ item:ImportAsset)->some View{Button{selectedAssetId=item.id;useAsset=false}label:{VStack(alignment:.leading,spacing:4){ImportedAssetPreview(asset:item,document:doc).frame(height:max(55,metrics.x(queueGrid ? 108:72))).modifier(ModernStudioPlate(selected:item.id==selectedAssetId,radius:9));Text(item.name).font(.system(size:metrics.font(15,floor:10))).lineLimit(1).minimumScaleFactor(0.65);Text(item.kind.uppercased()).font(.caption2).foregroundStyle(ModernStudioTheme.secondary)}.padding(4).modifier(ModernStudioPlate(selected:item.id==selectedAssetId,radius:9))}.accessibilityIdentifier("advanced-import-asset-"+item.id).accessibilityAddTraits(item.id==selectedAssetId ? .isSelected:[])}
+    private func assetCard(_ item:ImportAsset)->some View{Button{selectedAssetId=item.id;useAsset=false}label:{VStack(alignment:.leading,spacing:4){ImportedAssetPreview(asset:item,document:doc).frame(height:max(55,metrics.x(queueGrid ? 108:72))).modifier(ModernStudioPlate(selected:item.id==selectedAssetId,radius:9));Text(item.name).font(.system(size:metrics.font(15,floor:10))).lineLimit(1).minimumScaleFactor(0.65);Text(item.kind.uppercased()).font(.caption2).foregroundStyle(modern.secondary)}.padding(4).modifier(ModernStudioPlate(selected:item.id==selectedAssetId,radius:9))}.accessibilityIdentifier("advanced-import-asset-"+item.id).accessibilityAddTraits(item.id==selectedAssetId ? .isSelected:[])}
     private var previewPanel:some View{
-        ModernStudioPanel(metrics:metrics,id:"advanced-asset-preview",padding:8){VStack(alignment:.leading,spacing:5){HStack{Text(selectedAsset?.name ?? doc.title).font(.headline).lineLimit(1).minimumScaleFactor(0.68);Spacer(minLength:2);Text(selectedAsset.map{assetInfo($0)} ?? "\(doc.width) × \(doc.height) px").font(.caption2).foregroundStyle(ModernStudioTheme.secondary).lineLimit(1).minimumScaleFactor(0.65)};ZStack{ModernStudioTheme.background;if let selectedAsset{ImportedAssetPreview(asset:selectedAsset,document:doc)}else{StudioDocumentPreview(document:doc)}}.clipShape(RoundedRectangle(cornerRadius:10)).frame(maxWidth:.infinity,maxHeight:.infinity).overlay(alignment:.center){HStack{ModernStudioIcon(icon:"chevron.left",label:"Previous asset",id:"advanced-import-preview-prev",metrics:metrics,disabled:assets.count<2){navigateAsset(-1)};Spacer();ModernStudioIcon(icon:"chevron.right",label:"Next asset",id:"advanced-import-preview-next",metrics:metrics,disabled:assets.count<2){navigateAsset(1)}}.padding(4)};ScrollView(.horizontal,showsIndicators:false){HStack(spacing:4){ForEach(assets){item in Button{selectedAssetId=item.id}label:{ImportedAssetPreview(asset:item,document:doc).frame(width:max(44,metrics.x(67)),height:max(36,metrics.x(49))).modifier(ModernStudioPlate(selected:item.id==selectedAssetId,radius:6))}.accessibilityIdentifier("advanced-import-preview-thumb-"+item.id)}}};ModernStudioButton(title:"Use current drawing instead",icon:"doc",metrics:metrics,id:"advanced-import-preview-drawing"){selectedAssetId=nil;useAsset=false;syncDimensions()}}}
+        ModernStudioPanel(metrics:metrics,id:"advanced-asset-preview",padding:8){VStack(alignment:.leading,spacing:5){HStack{Text(selectedAsset?.name ?? doc.title).font(.headline).lineLimit(1).minimumScaleFactor(0.68);Spacer(minLength:2);Text(selectedAsset.map{assetInfo($0)} ?? "\(doc.width) × \(doc.height) px").font(.caption2).foregroundStyle(modern.secondary).lineLimit(1).minimumScaleFactor(0.65)};ZStack{modern.background;if let selectedAsset{ImportedAssetPreview(asset:selectedAsset,document:doc)}else{StudioDocumentPreview(document:doc)}}.clipShape(RoundedRectangle(cornerRadius:10)).frame(maxWidth:.infinity,maxHeight:.infinity).overlay(alignment:.center){HStack{ModernStudioIcon(icon:"chevron.left",label:"Previous asset",id:"advanced-import-preview-prev",metrics:metrics,disabled:assets.count<2){navigateAsset(-1)};Spacer();ModernStudioIcon(icon:"chevron.right",label:"Next asset",id:"advanced-import-preview-next",metrics:metrics,disabled:assets.count<2){navigateAsset(1)}}.padding(4)};ScrollView(.horizontal,showsIndicators:false){HStack(spacing:4){ForEach(assets){item in Button{selectedAssetId=item.id}label:{ImportedAssetPreview(asset:item,document:doc).frame(width:max(44,metrics.x(67)),height:max(36,metrics.x(49))).modifier(ModernStudioPlate(selected:item.id==selectedAssetId,radius:6))}.accessibilityIdentifier("advanced-import-preview-thumb-"+item.id)}}};ModernStudioButton(title:"Use current drawing instead",icon:"doc",metrics:metrics,id:"advanced-import-preview-drawing"){selectedAssetId=nil;useAsset=false;syncDimensions()}}}
     }
     private var queuePanel:some View{
-        ModernStudioPanel(metrics:metrics,id:"advanced-export-queue",padding:8){VStack(spacing:5){HStack{Label("Batch Export Queue (\(queue.count))",systemImage:"square.3.layers.3d").font(.headline);Spacer(minLength:2);ModernStudioButton(title:"Add Item",icon:"plus",metrics:metrics,selected:true,id:"advanced-export-queue-add"){addJob()}.frame(width:max(72,metrics.x(117)));ModernStudioButton(title:"Remove All",icon:"trash",metrics:metrics,id:"advanced-export-queue-clear",disabled:queue.isEmpty){queue=[];receipt=""}.frame(width:max(74,metrics.x(122)))};ModernStudioRule();ScrollView(.vertical,showsIndicators:true){VStack(spacing:4){ForEach(queue){job in queueRow(job)};if queue.isEmpty{Text("Queue an actual source with its chosen export settings.").font(.caption).foregroundStyle(ModernStudioTheme.secondary)}};if !receipt.isEmpty{Text(receipt).font(.caption2).foregroundStyle(ModernStudioTheme.highlight).accessibilityIdentifier("advanced-export-receipt")}}}}
+        ModernStudioPanel(metrics:metrics,id:"advanced-export-queue",padding:8){VStack(spacing:5){HStack{Label("Batch Export Queue (\(queue.count))",systemImage:"square.3.layers.3d").font(.headline);Spacer(minLength:2);ModernStudioButton(title:"Add Item",icon:"plus",metrics:metrics,selected:true,id:"advanced-export-queue-add"){addJob()}.frame(width:max(72,metrics.x(117)));ModernStudioButton(title:"Remove All",icon:"trash",metrics:metrics,id:"advanced-export-queue-clear",disabled:queue.isEmpty){queue=[];receipt=""}.frame(width:max(74,metrics.x(122)))};ModernStudioRule();ScrollView(.vertical,showsIndicators:true){VStack(spacing:4){ForEach(queue){job in queueRow(job)};if queue.isEmpty{Text("Queue an actual source with its chosen export settings.").font(.caption).foregroundStyle(modern.secondary)}};if !receipt.isEmpty{Text(receipt).font(.caption2).foregroundStyle(modern.highlight).accessibilityIdentifier("advanced-export-receipt")}}}}
     }
-    private func queueRow(_ job:ExportJob)->some View{HStack(spacing:5){Image(systemName:job.format.icon).foregroundStyle(ModernStudioTheme.highlight);Text(job.title).font(.caption).lineLimit(1);Spacer(minLength:2);Text("\(job.plan.encodedWidth) × \(job.plan.encodedHeight)").font(.caption2);Image(systemName:"arrow.right").font(.caption2);Text(job.format.title).font(.caption).padding(4).modifier(ModernStudioPlate(selected:true,radius:5));Text(job.format == .jpg ? "\(Int(job.quality*100))%":"Snapshot").font(.caption2);ModernStudioIcon(icon:"xmark",label:"Remove queue item",id:"advanced-export-queue-remove-"+job.id.uuidString,metrics:metrics){queue.removeAll{$0.id==job.id}}}.padding(5).modifier(ModernStudioPlate(radius:7))}
+    private func queueRow(_ job:ExportJob)->some View{HStack(spacing:5){Image(systemName:job.format.icon).foregroundStyle(modern.highlight);Text(job.title).font(.caption).lineLimit(1);Spacer(minLength:2);Text("\(job.plan.encodedWidth) × \(job.plan.encodedHeight)").font(.caption2);Image(systemName:"arrow.right").font(.caption2);Text(job.format.title).font(.caption).padding(4).modifier(ModernStudioPlate(selected:true,radius:5));Text(job.format == .jpg ? "\(Int(job.quality*100))%":"Snapshot").font(.caption2);ModernStudioIcon(icon:"xmark",label:"Remove queue item",id:"advanced-export-queue-remove-"+job.id.uuidString,metrics:metrics){queue.removeAll{$0.id==job.id}}}.padding(5).modifier(ModernStudioPlate(radius:7))}
     private var exportPanel:some View{
-        ModernStudioPanel(metrics:metrics,id:"advanced-export-settings",padding:10){VStack(alignment:.leading,spacing:6){Text("Export Settings").font(.headline);ScrollView(.vertical,showsIndicators:true){VStack(alignment:.leading,spacing:8){Text("Format").font(.caption.weight(.semibold));formatGrid;ModernStudioRule();Text("Resolution").font(.caption.weight(.semibold));ModernStudioMenu(title:"",values:resolutionChoices,selection:resolution,label:{$0},metrics:metrics,id:"advanced-export-resolution"){chooseResolution($0)};HStack(spacing:4){integerField("W",$width,id:"advanced-export-width");integerField("H",$height,id:"advanced-export-height")}.disabled(resolution=="Original" || resolution.hasPrefix("Fit "));if format.animation{Text("Animation preserves aspect ratio; MP4 and available WebM may pad odd dimensions by one pixel. Choose an explicit fit size if the original exceeds 2048 px.").font(.caption2).foregroundStyle(ModernStudioTheme.secondary)};Text("Colour Profile").font(.caption.weight(.semibold));Label("sRGB · native export",systemImage:"circle.grid.cross").font(.caption).padding(6).modifier(ModernStudioPlate(radius:8));if format == .png || format == .jpg{ModernStudioToggle(title:"Embed sRGB ICC profile",value:$embedColourProfile,id:"advanced-export-embed-colour-profile")};if format == .jpg{ModernStudioValue(title:"Quality",value:$quality,range:0.1...1,step:0.01,metrics:metrics,id:"advanced-export-quality",scale:100)}else{Text("Lossless or native format quality").font(.caption2).foregroundStyle(ModernStudioTheme.secondary)};if format == .psd{ModernStudioToggle(title:"Preserve editable PSD layers",value:$preserveLayers,id:"advanced-export-preserve-layers")};if format == .png || format == .svg{ModernStudioToggle(title:"Transparent background",value:$transparency,id:"advanced-export-transparent")};ModernStudioButton(title:"Advanced Options",icon:"slider.horizontal.3",metrics:metrics,id:"advanced-export-advanced"){exportAdvanced=true};Text(useAsset ? "Source: selected image":"Source: current drawing").font(.caption2).foregroundStyle(ModernStudioTheme.secondary)}};ModernStudioButton(title:queue.isEmpty ? "Export Current Source":"Export \(queue.count) Items",icon:"square.and.arrow.up",metrics:metrics,selected:true,id:"advanced-export-submit",disabled:busy){exportQueue()};ModernStudioButton(title:"Add to Batch Queue",icon:"plus",metrics:metrics,id:"advanced-export-add-item",disabled:queue.count>=8){addJob()}}}
+        ModernStudioPanel(metrics:metrics,id:"advanced-export-settings",padding:10){VStack(alignment:.leading,spacing:6){Text("Export Settings").font(.headline);ScrollView(.vertical,showsIndicators:true){VStack(alignment:.leading,spacing:8){Text("Format").font(.caption.weight(.semibold));formatGrid;ModernStudioRule();Text("Resolution").font(.caption.weight(.semibold));ModernStudioMenu(title:"",values:resolutionChoices,selection:resolution,label:{$0},metrics:metrics,id:"advanced-export-resolution"){chooseResolution($0)};HStack(spacing:4){integerField("W",$width,id:"advanced-export-width");integerField("H",$height,id:"advanced-export-height")}.disabled(resolution=="Original" || resolution.hasPrefix("Fit "));if format.animation{Text("Animation preserves aspect ratio; MP4 and available WebM may pad odd dimensions by one pixel. Choose an explicit fit size if the original exceeds 2048 px.").font(.caption2).foregroundStyle(modern.secondary)};Text("Colour Profile").font(.caption.weight(.semibold));Label("sRGB · native export",systemImage:"circle.grid.cross").font(.caption).padding(6).modifier(ModernStudioPlate(radius:8));if format == .png || format == .jpg{ModernStudioToggle(title:"Embed sRGB ICC profile",value:$embedColourProfile,id:"advanced-export-embed-colour-profile")};if format == .jpg{ModernStudioValue(title:"Quality",value:$quality,range:0.1...1,step:0.01,metrics:metrics,id:"advanced-export-quality",scale:100)}else{Text("Lossless or native format quality").font(.caption2).foregroundStyle(modern.secondary)};if format == .psd{ModernStudioToggle(title:"Preserve editable PSD layers",value:$preserveLayers,id:"advanced-export-preserve-layers")};if format == .png || format == .svg{ModernStudioToggle(title:"Transparent background",value:$transparency,id:"advanced-export-transparent")};ModernStudioButton(title:"Advanced Options",icon:"slider.horizontal.3",metrics:metrics,id:"advanced-export-advanced"){exportAdvanced=true};Text(useAsset ? "Source: selected image":"Source: current drawing").font(.caption2).foregroundStyle(modern.secondary)}};ModernStudioButton(title:queue.isEmpty ? "Export Current Source":"Export \(queue.count) Items",icon:"square.and.arrow.up",metrics:metrics,selected:true,id:"advanced-export-submit",disabled:busy){exportQueue()};ModernStudioButton(title:"Add to Batch Queue",icon:"plus",metrics:metrics,id:"advanced-export-add-item",disabled:queue.count>=8){addJob()}}}
     }
-    private var formatGrid:some View{LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:3),spacing:4){ForEach(AdvancedOutputFormat.allCases){item in Button{if item == .webm && !webmAvailable{toast("WebM requires an available native encoder; choose MP4, GIF or PNG sequence")}else{format=item}}label:{VStack(spacing:3){Image(systemName:item.icon).font(.system(size:metrics.font(27,floor:15))).foregroundStyle(ModernStudioTheme.highlight);Text(item.title).font(.system(size:metrics.font(15,floor:10),weight:.semibold)).lineLimit(1).minimumScaleFactor(0.6);Text(formatSubtitle(item)).font(.caption2).lineLimit(1).minimumScaleFactor(0.6)}.frame(maxWidth:.infinity,minHeight:metrics.hit(66)).padding(3).modifier(ModernStudioPlate(selected:format==item,radius:9))}.accessibilityIdentifier("advanced-export-format-"+item.rawValue)};Button{format = .svg;toast("Illustrator interchange uses real SVG. Proprietary .ai is not generated.")}label:{VStack(spacing:3){Image(systemName:"point.topleft.down.curvedto.point.bottomright.up").foregroundStyle(ModernStudioTheme.highlight);Text("AI / SVG").font(.caption.weight(.semibold));Text("Interchange").font(.caption2)}.frame(maxWidth:.infinity,minHeight:metrics.hit(66)).modifier(ModernStudioPlate(radius:9))}.accessibilityIdentifier("advanced-export-format-ai-interchange")}}
+    private var formatGrid:some View{LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:3),spacing:4){ForEach(AdvancedOutputFormat.allCases){item in Button{if item == .webm && !webmAvailable{toast("WebM requires an available native encoder; choose MP4, GIF or PNG sequence")}else{format=item}}label:{VStack(spacing:3){Image(systemName:item.icon).font(.system(size:metrics.font(27,floor:15))).foregroundStyle(modern.highlight);Text(item.title).font(.system(size:metrics.font(15,floor:10),weight:.semibold)).lineLimit(1).minimumScaleFactor(0.6);Text(formatSubtitle(item)).font(.caption2).lineLimit(1).minimumScaleFactor(0.6)}.frame(maxWidth:.infinity,minHeight:metrics.hit(66)).padding(3).modifier(ModernStudioPlate(selected:format==item,radius:9))}.accessibilityIdentifier("advanced-export-format-"+item.rawValue)};Button{format = .svg;toast("Illustrator interchange uses real SVG. Proprietary .ai is not generated.")}label:{VStack(spacing:3){Image(systemName:"point.topleft.down.curvedto.point.bottomright.up").foregroundStyle(modern.highlight);Text("AI / SVG").font(.caption.weight(.semibold));Text("Interchange").font(.caption2)}.frame(maxWidth:.infinity,minHeight:metrics.hit(66)).modifier(ModernStudioPlate(radius:9))}.accessibilityIdentifier("advanced-export-format-ai-interchange")}}
     private func formatSubtitle(_ value:AdvancedOutputFormat)->String{switch value{case .png:return "Lossless";case .jpg:return "Smaller image";case .svg:return "Vector / raster";case .psd:return "Layers";case .pdf:return "Document";case .gdraw:return "Editable";case .gif,.mp4:return "Animation";case .webm:return webmAvailable ? "Native video":"Encoder unavailable";case .pngSequence:return "Frames"}}
     private var sourceOverlay:some View{ZStack{Color.black.opacity(0.55).ignoresSafeArea().onTapGesture{sourceDialog=false};VStack(alignment:.leading,spacing:9){HStack{Text("Choose import format").font(.headline);Spacer();ModernStudioIcon(icon:"xmark",label:"Close",id:"advanced-import-source-close",metrics:metrics){sourceDialog=false}};Text("Files uses accessible device and document providers. PDF/compatible Illustrator pages become images; OBJ becomes a geometry-only 2D preview.").font(.caption);ScrollView(.vertical){VStack(spacing:6){ModernStudioButton(title:"Image files",icon:"photo",metrics:metrics,id:"advanced-import-images"){sourceDialog=false;chooseAssets(.image)};ModernStudioButton(title:"Editable SVG",icon:"point.topleft.down.curvedto.point.bottomright.up",metrics:metrics,id:"advanced-import-svg"){sourceDialog=false;onNativeImport("svg")};ModernStudioButton(title:"PDF / PDF-compatible Illustrator",icon:"doc.richtext",metrics:metrics,id:"advanced-import-pdf"){sourceDialog=false;chooseAssets(.pdf)};ModernStudioButton(title:"OBJ local 2D preview",icon:"cube",metrics:metrics,id:"advanced-import-obj"){sourceDialog=false;chooseAssets(.obj)};ModernStudioButton(title:"Layered Photoshop PSD",icon:"square.3.layers.3d",metrics:metrics,id:"advanced-import-psd"){sourceDialog=false;onNativeImport("psd")};ModernStudioButton(title:"Grapsee editable project",icon:"doc",metrics:metrics,id:"advanced-import-gdraw"){sourceDialog=false;onNativeImport("project")}}}}.padding(16).frame(maxHeight:metrics.height*0.82).frame(width:min(430,metrics.width*0.55)).modifier(ModernStudioPlate(radius:18)).accessibilityAddTraits(.isModal)}}
     private var advancedOverlay:some View{ZStack{Color.black.opacity(0.55).ignoresSafeArea().onTapGesture{exportAdvanced=false};VStack(alignment:.leading,spacing:8){HStack{Text("Advanced Export Options").font(.headline);Spacer();ModernStudioIcon(icon:"xmark",label:"Close",id:"advanced-export-options-close",metrics:metrics){exportAdvanced=false}};Text("Raster output is normalized sRGB. SVG may contain raster layers where vector rendering is not lossless. Editable PSD is supported for compatible RGB 8-bit layers. Gdraw preserves native content. Animation export uses real scene timing and supported codec limits.").font(.caption);ModernStudioToggle(title:"Use selected imported image",value:Binding(get:{useAsset},set:{value in if !value || selectedAsset?.object.imageBase64 != nil{useAsset=value;syncDimensions()}else{toast("Select an imported raster asset first")}}),id:"advanced-export-use-asset");ModernStudioButton(title:"Done",icon:"checkmark",metrics:metrics,selected:true,id:"advanced-export-options-done"){exportAdvanced=false}}.padding(15).frame(width:min(430,metrics.width*0.6)).modifier(ModernStudioPlate(radius:18)).accessibilityAddTraits(.isModal)}}
@@ -164,7 +299,7 @@ struct AdvancedImportExportWorkspace:View{
                 ModernStudioButton(title:"Textures and stamps",icon:"leaf",metrics:metrics,id:"advanced-import-library-materials"){libraryDialog=false;onPageChange(.materials)}
                 ModernStudioButton(title:"Editable shapes",icon:"square.on.circle",metrics:metrics,id:"advanced-import-library-shapes"){libraryDialog=false;onPageChange(.shapes)}
                 ModernStudioButton(title:"Local OBJ 2D preview",icon:"cube",metrics:metrics,id:"advanced-import-library-obj"){libraryDialog=false;chooseAssets(.obj)}
-                Text("Geometry-only OBJ files are rendered off-line. No 3D model editing or external materials.").font(.caption2).foregroundStyle(ModernStudioTheme.secondary)
+                Text("Geometry-only OBJ files are rendered off-line. No 3D model editing or external materials.").font(.caption2).foregroundStyle(modern.secondary)
             }.padding(15).frame(width:min(440,metrics.width*0.6)).modifier(ModernStudioPlate(radius:14)).accessibilityAddTraits(.isModal)
         }
     }
@@ -228,7 +363,7 @@ struct AdvancedImportExportWorkspace:View{
     private func assetInfo(_ item:ImportAsset)->String{if let data=item.object.imageBase64.flatMap({Data(base64Encoded:$0)}),let dimensions=NativeAssetCodec.dimensions(data){return "\(dimensions.0) × \(dimensions.1) · \(data.count/1024) KiB"};return "Editable vector"}
     private func syncDimensions(){if useAsset,let item=selectedAsset,let data=item.object.imageBase64.flatMap({Data(base64Encoded:$0)}),let d=NativeAssetCodec.dimensions(data){width=d.0;height=d.1}else{width=doc.width;height=doc.height};resolution="Original"}
     private var resolutionChoices:[String]{
-        format.animation && doc.advancedAnimationState != nil ? ["Original","Fit 2048","Fit 1080","Fit 720","Custom"]:["Original","Custom","1080p","4K"]
+        format.animation && (paper || doc.advancedAnimationState != nil) ? ["Original","Fit 2048","Fit 1080","Fit 720","Custom"]:["Original","Custom","1080p","4K"]
     }
     private func chooseResolution(_ value:String){
         resolution=value
@@ -251,15 +386,35 @@ struct AdvancedImportExportWorkspace:View{
         if asset != nil && !format.raster{toast("Choose PNG, JPG or PDF for a raster asset. Export the drawing for vector/project formats.");return nil}
         let sourceDimensions:(Int,Int)
         if let asset,let bytes=asset.object.imageBase64.flatMap({Data(base64Encoded:$0)}),let dimensions=NativeAssetCodec.dimensions(bytes){sourceDimensions=dimensions}else{sourceDimensions=(doc.width,doc.height)}
-        let timeline=doc.advancedAnimationState
+        var snapshot=doc
+        if paper && format.animation{
+            guard let timeline=paperTimeline()else{toast("The chosen frame range or timing is outside supported export limits.");return nil}
+            snapshot.advancedAnimationState=timeline
+            guard snapshot.isValid else{toast("The export snapshot is not valid.");return nil}
+        }
+        let timeline=snapshot.advancedAnimationState
         let sampleCount=format.animation ? timeline?.exportSamples(maxFrames:format == .gif ? 120:7200)?.count:nil
         do{
             let plan=try AdvancedExportPlan.make(format:format.rawValue,sourceWidth:sourceDimensions.0,sourceHeight:sourceDimensions.1,requestedWidth:width,requestedHeight:height,preserveLayers:preserveLayers,legacyFrameCount:doc.frames.count,timelineSampleCount:sampleCount,hasTimeline:timeline != nil,layerCount:doc.activeFrame.layers.count,webmAvailable:webmAvailable)
-            return ExportJob(title:asset?.name ?? doc.title,document:doc,asset:asset,format:format,width:plan.width,height:plan.height,quality:quality,transparent:transparency,preserveLayers:preserveLayers,embedColourProfile:embedColourProfile,plan:plan)
+            return ExportJob(title:asset?.name ?? doc.title,document:snapshot,asset:asset,format:format,width:plan.width,height:plan.height,quality:quality,transparent:transparency,preserveLayers:preserveLayers,embedColourProfile:embedColourProfile,plan:plan)
         }catch{toast((error as? LocalizedError)?.errorDescription ?? "Export dimensions could not be validated");return nil}
     }
     private func addJob(){guard queue.count<8,let job=job()else{return};queue.append(job);toast("Immutable export snapshot added")}
-    private func exportQueue(){let selected=queue.isEmpty ? job().map{[$0]} ?? []:queue;guard !selected.isEmpty else{return};busy=true;Task{@MainActor in defer{busy=false};do{let batch=try await Task.detached(priority:.userInitiated){try await NativeBatchExporter.prepare(selected)}.value;receipt="Rendered \(batch.files.count) actual files · \(batch.byteCount) bytes · "+batch.dimensionReceipts.joined(separator:"; ");cleanup=batch.directory;shareBatch=batch}catch{toast((error as? LocalizedError)?.errorDescription ?? "Export failed; no source artwork was changed")}}}
+    private func exportQueue(){
+        let selected=queue.isEmpty ? job().map{[$0]} ?? []:queue
+        guard !busy,!selected.isEmpty else{return}
+        let generation=operationGeneration
+        busy=true
+        Task{@MainActor in
+            defer{busy=false}
+            do{
+                let batch=try await Task.detached(priority:.userInitiated){try await NativeBatchExporter.prepare(selected)}.value
+                guard generation==operationGeneration else{try? FileManager.default.removeItem(at:batch.directory);return}
+                receipt="Rendered \(batch.files.count) actual files · \(batch.byteCount) bytes · "+batch.dimensionReceipts.joined(separator:"; ")
+                cleanup=batch.directory;shareBatch=batch
+            }catch{if generation==operationGeneration{toast((error as? LocalizedError)?.errorDescription ?? "Export failed; no source artwork was changed")}}
+        }
+    }
     private func integerField(_ title:String,_ value:Binding<Int>,id:String)->some View{HStack{Text(title).font(.caption2);TextField(title,value:value,format:.number.grouping(.never)).keyboardType(.numberPad).multilineTextAlignment(.trailing).accessibilityIdentifier(id);Text("px").font(.caption2)}.padding(5).modifier(ModernStudioPlate(radius:8))}
     private func toast(_ value:String){message=value;Task{@MainActor in try? await Task.sleep(nanoseconds:2_400_000_000);if message==value{message=""}}}
 }
@@ -316,14 +471,48 @@ private enum NativeAssetCodec{
     }
 }
 private struct ImportedAssetPreview:View{
+    var modern=ModernStudioAppearance()
     let asset:ImportAsset,document:DrawingDocument
     @State private var image:UIImage?
-    var body:some View{ZStack{ModernStudioTheme.background;if let image{Image(uiImage:image).resizable().scaledToFit()}else if let vector=asset.object.vectorRegion{VectorRegionPreview(region:vector,fill:asset.object.advancedVectorStyle?.fillColor,stroke:asset.object.advancedVectorStyle?.strokeColor)}else{Image(systemName:"photo").foregroundStyle(ModernStudioTheme.secondary)}}.clipped().clipShape(RoundedRectangle(cornerRadius:6)).task(id:asset.object){let raw=asset.object.imageBase64;let bytes=await Task.detached(priority:.utility){raw.flatMap{Data(base64Encoded:$0)}}.value;guard !Task.isCancelled else{return};image=bytes.flatMap{UIImage(data:$0)}}.accessibilityHidden(true)}
+    var body:some View{ZStack{modern.background;if let image{Image(uiImage:image).resizable().scaledToFit()}else if let vector=asset.object.vectorRegion{VectorRegionPreview(region:vector,fill:asset.object.advancedVectorStyle?.fillColor,stroke:asset.object.advancedVectorStyle?.strokeColor)}else{Image(systemName:"photo").foregroundStyle(modern.secondary)}}.clipped().clipShape(RoundedRectangle(cornerRadius:6)).task(id:asset.object){let raw=asset.object.imageBase64;let bytes=await Task.detached(priority:.utility){raw.flatMap{Data(base64Encoded:$0)}}.value;guard !Task.isCancelled else{return};image=bytes.flatMap{UIImage(data:$0)}}.accessibilityHidden(true)}
 }
 private struct StudioDocumentPreview:View{
+    var modern=ModernStudioAppearance()
     let document:DrawingDocument
     @State private var image:UIImage?
-    var body:some View{ZStack{ModernStudioTheme.background;if let image{Image(uiImage:image).resizable().scaledToFit()}}.task(id:document){let snapshot=document;let bytes=try? await Task.detached(priority:.utility){try DrawingStudioRenderer.framePreviewData(document:snapshot,frameId:snapshot.activeFrameId,maximumSide:600)}.value;guard !Task.isCancelled else{return};image=bytes.flatMap{UIImage(data:$0)}}.accessibilityHidden(true)}
+    var body:some View{ZStack{modern.background;if let image{Image(uiImage:image).resizable().scaledToFit()}}.task(id:document){let snapshot=document;let bytes=try? await Task.detached(priority:.utility){try DrawingStudioRenderer.framePreviewData(document:snapshot,frameId:snapshot.activeFrameId,maximumSide:600)}.value;guard !Task.isCancelled else{return};image=bytes.flatMap{UIImage(data:$0)}}.accessibilityHidden(true)}
+}
+/// Paper export preview uses the actual decoded current-document rendering.
+/// A stale previous document or renderer failure is never presented as ready.
+private struct PaperExportDocumentPreview:View{
+    let document:DrawingDocument
+    @Environment(\.colorScheme) private var scheme
+    @State private var image:UIImage?
+    @State private var displayed:DrawingDocument?
+    @State private var failed=false
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        ZStack{
+            p.surface
+            if displayed==document,let image{
+                Image(uiImage:image).resizable().scaledToFit()
+                    .accessibilityLabel("Rendered current drawing")
+                    .accessibilityValue("\(document.title), \(document.width) × \(document.height) pixels")
+                    .accessibilityIdentifier("paper-export-rendered-image")
+            }else if displayed==document && failed{
+                PaperCopy(value:"The current drawing could not be previewed.",size:13,color:p.secondary)
+                    .accessibilityIdentifier("paper-export-preview-failure")
+            }else{ProgressView("Rendering actual drawing…").font(.caption)}
+        }.task(id:document){
+            let snapshot=document
+            let bytes=try? await Task.detached(priority:.utility){
+                try DrawingStudioRenderer.framePreviewData(document:snapshot,frameId:snapshot.activeFrameId,maximumSide:600)
+            }.value
+            guard !Task.isCancelled else{return}
+            let decoded=bytes.flatMap{UIImage(data:$0)}
+            image=decoded;failed=decoded==nil;displayed=snapshot
+        }
+    }
 }
 private enum NativeBatchExporter{
     static func prepare(_ jobs:[ExportJob])async throws->PreparedExportBatch{

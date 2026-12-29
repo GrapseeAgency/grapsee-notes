@@ -123,12 +123,13 @@ object AdvancedColourMath {
         AdvancedPalette("builtin-countryside-dawn","Countryside Dawn",listOf("#6C8586","#E3CCA8","#D5AB72","#BF896C","#8A666B")),
         AdvancedPalette("builtin-night-bloom","Night Bloom",listOf("#85979B","#536A7A","#47425A","#684C58","#8C5556")),
         AdvancedPalette("builtin-quiet-ink","Quiet Ink",listOf("#171E21","#404A47","#7B827B","#C5C1AD","#F1E9D8")),
-        AdvancedPalette("builtin-botanical-gold","Botanical Gold",listOf("#354B35","#6D8047","#A6A26B","#E7BC76","#C98357"))
+        AdvancedPalette("builtin-botanical-gold","Botanical Gold",listOf("#354B35","#6D8047","#A6A26B","#E7BC76","#C98357")),
+        AdvancedPalette("builtin-paper-notebook","Notebook",listOf("#FC8A98","#EE9C60","#EDBD39","#6BC49A","#4CAABD","#6799E7","#7423D1","#A780F8","#CDADF1","#9F99D3","#555699","#353361","#164368","#285C81","#3FA9C8","#75C8DB","#7DDAB8","#388A79"))
     )
 }
 data class AdvancedPalette(val id:String=UUID.randomUUID().toString(),val name:String,val colors:List<String>) {
     fun isValid()=id.matches(Regex("[A-Za-z0-9._-]{1,80}"))&&name.isNotBlank()&&name.toByteArray(Charsets.UTF_8).size<=240&&
-        colors.size in 2..12&&colors.distinct().size==colors.size&&colors.all{AdvancedColourMath.canonical(it)==it}
+        colors.size in 2..18&&colors.distinct().size==colors.size&&colors.all{AdvancedColourMath.canonical(it)==it}
 }
 data class AdvancedColourState(val savedPalettes:List<AdvancedPalette> = emptyList(),val recentColors:List<String> = emptyList(),
     val activePaletteId:String?=null) {
@@ -140,7 +141,7 @@ data class AdvancedColourState(val savedPalettes:List<AdvancedPalette> = emptyLi
         return copy(recentColors=(listOf(c)+recentColors.filter{it!=c}).take(24))
     }
     fun adding(name:String,colors:List<String>,id:String=UUID.randomUUID().toString()):AdvancedColourState? {
-        if(colors.size !in 2..12)return null
+        if(colors.size !in 2..18)return null
         val normalized=colors.map{AdvancedColourMath.canonical(it)?:return null}
         val p=AdvancedPalette(id,name.trim(),normalized)
         if(savedPalettes.size>=64||savedPalettes.any{it.id==id}||!p.isValid())return null
@@ -163,7 +164,7 @@ object AdvancedColourCodec {
         val palettes=obj.getJSONArray("savedPalettes");val recent=obj.getJSONArray("recentColors")
         require(palettes.length()<=64&&recent.length()<=24)
         val list=(0 until palettes.length()).map{i->
-            val p=palettes.getJSONObject(i);val colors=p.getJSONArray("colors");require(colors.length() in 2..12)
+            val p=palettes.getJSONObject(i);val colors=p.getJSONArray("colors");require(colors.length() in 2..18)
             AdvancedPalette(p.getString("id"),p.getString("name"),(0 until colors.length()).map{colors.getString(it)})
         }
         val active=if(obj.isNull("activePaletteId"))null else obj.getString("activePaletteId")

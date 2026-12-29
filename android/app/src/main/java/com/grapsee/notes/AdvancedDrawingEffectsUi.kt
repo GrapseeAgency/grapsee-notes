@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 private val advancedEffectGroups=listOf("enhance","colour-grade","artistic","lighting","atmosphere","vintage","creative","ai-assist","nature","frame")
@@ -25,15 +26,19 @@ private fun effectPreviewDocument(doc:DrawingDocument,id:String):DrawingDocument
     return doc.copy(frames=doc.frames.map{if(it.id==frame.id)frame else it})
 }
 @Composable internal fun AdvancedEffectsWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
-    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier){
+    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier,
+    paperNative:Boolean=false,onFullControls:()->Unit={}){
     var tab by rememberSaveable{mutableStateOf(AdvancedDrawingNavigationHint.consume(engine,AdvancedDrawingPage.Effects)?:"adjust")}
     var group by rememberSaveable{mutableStateOf("enhance")}
     var search by rememberSaveable{mutableStateOf("")}
     var browsing by rememberSaveable{mutableStateOf(false)}
     var operation by rememberSaveable{mutableStateOf<String?>(null)}
     val doc=engine.document;val layer=doc.activeLayer;val stack=layer.advancedImageEffects?:AdvancedEffectStack()
+    var paperDraft by remember(doc.id,layer.id,layer.advancedImageEffects){mutableStateOf(stack)}
     val cards=listOf("original","vivid","cinematic","warm","moody","pastel")
     AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Effects,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,
+        paperNative=paperNative,onFullControls=onFullControls,
+        onFinish=if(paperNative){{val ok=paperDraft==stack||engine.setAdvancedImageEffects(paperDraft);onMutation();if(ok)onSave()}}else null,
         footer={p,m,s->
             Row(Modifier.fillMaxWidth().advPanel(p,m.d(34,17f)).padding(m.gap).horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(m.gap)){
                 AdvancedArtworkThumb(p,m,doc,Modifier.width(m.d(91,53f)).height(m.d(72,43f)),"advanced-effect-source-preview")
@@ -59,6 +64,31 @@ private fun effectPreviewDocument(doc:DrawingDocument,id:String):DrawingDocument
         fun addEffect(id:String){
             if(stack.effects.size>=12){s.report("An effect stack can contain up to12 real effects.");return}
             update(stack.copy(effects=stack.effects+AdvancedImageEffect(id)))
+        }
+        if(paperNative&&LocalGrapseePaper.current){
+            val pp=GrapseePaperPalette(dark);val regular=paperGeometryRegular(m);val a=paperDraft.adjustments
+            fun apply(){if(s.perform{engine.setAdvancedImageEffects(paperDraft)})s.report("Changes applied to the actual selected layer.")}
+            PaperAdvancedSplit(pp,regular,"pan",{id->if(id=="workspaces")onFullControls()else if(id=="pan")tab="adjust"else s.navigate(id)},main={
+                PaperEffectComparison(pp,regular,doc,paperDraft,s.zoom)
+            },inspector={
+                PaperAdvancedSegment(pp,listOf("adjust" to "Adjust","effects" to "Effects"),if(tab=="effects"||tab=="filters")"effects"else"adjust","advanced-effect-tab"){tab=it}
+                Spacer(Modifier.height(7.dp))
+                if(tab=="adjust"){
+                    PaperAdvancedRange(pp,"Exposure",a.exposure,-3.0..3.0,"advanced-effect-exposure",display={"%+.1f".format(java.util.Locale.ROOT,it)}){paperDraft=paperDraft.copy(adjustments=a.copy(exposure=it))}
+                    PaperAdvancedRange(pp,"Contrast",a.contrast,-1.0..1.0,"advanced-effect-contrast",display={"%+d".format((it*100).roundToInt())}){paperDraft=paperDraft.copy(adjustments=a.copy(contrast=it))}
+                    PaperAdvancedRange(pp,"Saturation",a.saturation,-1.0..1.0,"advanced-effect-saturation",display={"%+d".format((it*100).roundToInt())}){paperDraft=paperDraft.copy(adjustments=a.copy(saturation=it))}
+                    PaperAdvancedRange(pp,"Warmth",a.temperature,-1.0..1.0,"advanced-effect-temperature",display={"%+d".format((it*100).roundToInt())}){paperDraft=paperDraft.copy(adjustments=a.copy(temperature=it))}
+                }else{
+                    PaperAdvancedChoice(pp,"Effect",paperDraft.effects.lastOrNull()?.effectId?:"original",
+                        listOf("original" to "Original")+AdvancedImageCatalog.effects.filter{it.id!="restore-learned"}.map{it.id to it.name},"paper-effect-choice"){
+                        paperDraft=if(it=="original")paperDraft.copy(effects=emptyList())else paperDraft.copy(effects=listOf(AdvancedImageEffect(it)))
+                    }
+                    PaperAdvancedPrimary(pp,"Reset adjustments","paper-effect-reset-adjustments"){paperDraft=paperDraft.copy(adjustments=AdvancedImageAdjustments())}
+                    PaperText("Full effects, local restoration, crop and masks are available in all advanced controls.",pp,11.7f,color=pp.secondary,maxLines=4)
+                }
+                PaperAdvancedPrimary(pp,"Apply changes","paper-effect-apply",!layer.locked,::apply)
+            })
+            return@AdvancedCanvasFrame
         }
         val rail=listOf(AdvTab("selection","Select",StudioGlyph.Select),AdvTab("brush","Brush",StudioGlyph.Brush),AdvTab("eraser","Eraser",StudioGlyph.Eraser),
             AdvTab("smudge","Smudge",StudioGlyph.Blend),AdvTab("blur","Blur",StudioGlyph.Blend),AdvTab("dodge","Dodge",StudioGlyph.Brush),AdvTab("burn","Burn",StudioGlyph.Fill),

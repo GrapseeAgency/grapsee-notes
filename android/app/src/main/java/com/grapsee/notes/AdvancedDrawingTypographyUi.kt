@@ -20,11 +20,18 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
-private val advancedTextFamilies=linkedMapOf("cormorant-garamond" to "Cormorant Garamond","fraunces" to "Fraunces","noto-serif-bengali" to "Noto Serif Bengali",
-    "system-serif" to "Serif","system-sans" to "Sans","system-mono" to "Monospace")
-private fun textWeightRange(family:String)=if(family=="cormorant-garamond")300..700 else 100..900
+private val advancedTextFamilies get()=linkedMapOf("cormorant-garamond" to "Cormorant Garamond","fraunces" to "Fraunces","noto-serif-bengali" to "Noto Serif Bengali",
+    "system-serif" to "Serif","system-sans" to "Sans","system-mono" to "Monospace").apply{
+        if(AdvancedTextStyle(family="caveat").isValid())put("caveat","Caveat")
+    }
+private fun textWeightRange(family:String)=when(family){"cormorant-garamond"->300..700;"caveat"->400..700;else->100..900}
+private fun actualTextWeight(family:String,weight:Int)=if(family=="caveat")if(weight>=550)700 else 400 else weight.coerceIn(textWeightRange(family))
+private fun supportsTextItalic(family:String)=family!="caveat"||AdvancedTextStyle(family="caveat",weight=400,italic=true).isValid()
+private fun withTextFamily(style:AdvancedTextStyle,id:String)=style.copy(family=id,weight=actualTextWeight(id,style.weight),
+    italic=style.italic&&supportsTextItalic(id))
 @Composable private fun NativeTypefaceSample(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,style:AdvancedTextStyle,modifier:Modifier=Modifier,value:String="Aa"){
     val context=LocalContext.current
     val face=remember(context.applicationContext,style.family,style.weight,style.italic){
@@ -33,14 +40,15 @@ private fun textWeightRange(family:String)=if(family=="cormorant-garamond")300..
     }
     if(face==null)AdvText("Font unavailable",p,m,14,modifier,muted=true,center=true)
     else Canvas(modifier.testTag("advanced-text-font-sample")){
-        val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{typeface=face;color=p.gold.toArgb();textSize=size.height*.56f;if(style.family=="noto-serif-bengali"&&style.italic)textSkewX=-.22f;textAlign=Paint.Align.CENTER}
+        val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{typeface=face;color=p.gold.toArgb();textSize=size.height*.56f;if((style.family=="noto-serif-bengali"||style.family=="caveat")&&style.italic)textSkewX=-.22f;textAlign=Paint.Align.CENTER}
         val shown=style.rendered(value.replace('\n',' ').take(42));val measured=paint.measureText(shown)
         if(measured>size.width*.92f)paint.textSize*=size.width*.92f/measured
         drawContext.canvas.nativeCanvas.drawText(shown,size.width/2,size.height/2-(paint.ascent()+paint.descent())/2,paint)
     }
 }
 @Composable internal fun AdvancedTypographyWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
-    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier){
+    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier,
+    paperNative:Boolean=false,onFullControls:()->Unit={}){
     var tab by rememberSaveable{mutableStateOf("text")};var action by rememberSaveable{mutableStateOf("add")}
     var selectedId by rememberSaveable{mutableStateOf<String?>(null)}
     var entry by rememberSaveable{mutableStateOf(false)};var fonts by rememberSaveable{mutableStateOf(false)}
@@ -56,11 +64,19 @@ private fun textWeightRange(family:String)=if(family=="cormorant-garamond")300..
             text=selected.text;x=selected.points.first().x*doc.width;y=selected.points.first().y*doc.height}
         else if(selectedId!=null)selectedId=null
     }
+    LaunchedEffect(paperNative){
+        if(paperNative&&engine.selectTool("transform.move"))onMutation()
+    }
+    LaunchedEffect(engine.selection,doc.activeLayerId,paperNative){
+        if(paperNative){
+            selectedId=doc.activeLayer.objects.firstOrNull{it.id in engine.selection&&it.kind=="text"}?.id
+        }
+    }
     val recentStyles=doc.activeFrame.layers.flatMap{l->l.objects.mapNotNull{it.advancedText}}.distinct().takeLast(3).reversed()
     val focus=LocalFocusManager.current;val ime=LocalSoftwareKeyboardController.current
     fun newText(value:String="",style:AdvancedTextStyle=draft){selectedId=null;draft=style;text=value;x=doc.width*.16;y=doc.height*.35;entry=true}
     AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Typography,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,
-        footer={p,m,s->AdvArtworkFooter(p,m,s,listOf(AdvTab("font","Font Library",StudioGlyph.Text),AdvTab("calligraphy","Calligraphy Set",StudioGlyph.Ink),
+        paperNative=paperNative,onFullControls=onFullControls,footer={p,m,s->AdvArtworkFooter(p,m,s,listOf(AdvTab("font","Font Library",StudioGlyph.Text),AdvTab("calligraphy","Calligraphy Set",StudioGlyph.Ink),
             AdvTab("effects","Text Effects",StudioGlyph.Effects),AdvTab("decorative","Decorative",StudioGlyph.Text),AdvTab("ornaments","Ornaments",StudioGlyph.Leaf),
             AdvTab("swashes","Letters & Swashes",StudioGlyph.Text),AdvTab("templates","Templates",StudioGlyph.Paper),AdvTab("typography","Typography",StudioGlyph.Text),
             AdvTab("presets","Presets",StudioGlyph.Settings)),onPick={id->when(id){"font"->fonts=true;"effects"->tab="effects";"typography"->tab="text"
@@ -80,7 +96,65 @@ private fun textWeightRange(family:String)=if(family=="cormorant-garamond")300..
         val rail=listOf(AdvTab("selection","Select",StudioGlyph.Select),AdvTab("brush","Brush",StudioGlyph.Brush),AdvTab("pencil","Pencil",StudioGlyph.Pencil),
             AdvTab("eraser","Eraser",StudioGlyph.Eraser),AdvTab("typography","Text",StudioGlyph.Text),AdvTab("calligraphy","Calligraphy",StudioGlyph.Ink),
             AdvTab("shapes","Shape",StudioGlyph.Shapes),AdvTab("fill","Fill",StudioGlyph.Fill),AdvTab("colour-studio","Colour",StudioGlyph.Colour),AdvTab("layers","Layer",StudioGlyph.Layers))
-        Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.spacedBy(m.gap)){
+        if(paperNative&&LocalGrapseePaper.current){
+            val pp=GrapseePaperPalette(dark);val regular=paperGeometryRegular(m)
+            // The supplied Caveat label is shown only when the actual native
+            // engine/model recognises it; never substitute a fake system font.
+            val choices=buildList{
+                if(AdvancedTextStyle(family="caveat").isValid())add("caveat" to "Caveat")
+                addAll(advancedTextFamilies.toList())
+            }.distinctBy{it.first}
+            PaperAdvancedSplit(pp,regular,"typography",{id->when(id){
+                "typography"->tab="text"
+                "workspaces"->onFullControls()
+                else->s.navigate(id)
+            }},main={
+                val preview=remember(doc,selected?.id,draft,text,x,y,tab){
+                    if(tab=="text"&&selected!=null&&text.isNotBlank()&&(draft!=selected.advancedText||text!=selected.text)){
+                        runCatching{
+                            DrawingEngine(doc).let{copy->if(copy.updateAdvancedText(selected.id,text,GeometryPoint(x,y),draft)){
+                                copy.selectAdvancedObject(selected.id);copy
+                            }else null}
+                        }.getOrNull()
+                    }else null
+                }
+                if(preview==null)PaperAdvancedLiveDrawing(pp,regular,s)
+                else androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().padding(horizontal=if(regular)25.dp else 9.dp,vertical=if(regular)18.dp else 9.dp).testTag("paper-typography-draft-preview")){
+                    DrawingCanvas(preview,Modifier.fillMaxSize(),s.zoom,onChanged={},onZoomChanged=s.setZoom,navigationOnly=true,modelRevision=revision)
+                }
+            },inspector={
+                PaperAdvancedSegment(pp,listOf("text" to "Text","calligraphy" to "Calligraphy"),if(tab=="calligraphy")"calligraphy"else"text","advanced-text-tab"){
+                    tab=it;if(it=="calligraphy")s.chooseTool("ink.calligraphy")else s.chooseTool("transform.move")
+                }
+                Spacer(Modifier.height(8.dp))
+                if(tab=="calligraphy"){
+                    PaperAdvancedRange(pp,"Pen size",engine.brush.size,.5..512.0,"paper-calligraphy-size",display={"${it.roundToInt()} px"},logarithmic=true){s.perform{engine.setBrush(size=it)}}
+                    PaperAdvancedRange(pp,"Ink opacity",engine.brush.opacity,0.0..1.0,"paper-calligraphy-opacity"){s.perform{engine.setBrush(opacity=it)}}
+                    PaperAdvancedPrimary(pp,"Brush library","paper-calligraphy-brushes"){s.onPageChange(AdvancedDrawingPage.BrushLibrary)}
+                }else{
+                    PaperAdvancedChoice(pp,"Typeface",draft.family,choices,"advanced-text-family"){id->draft=withTextFamily(draft,id)}
+                    val styleId=if(draft.weight>=600&&draft.italic)"bold-italic"else if(draft.weight>=600)"bold"else if(draft.italic)"italic"else"regular"
+                    PaperAdvancedChoice(pp,"Style",styleId,(listOf("regular" to "Regular","bold" to "Bold")+if(supportsTextItalic(draft.family))listOf("italic" to "Italic","bold-italic" to "Bold italic")else emptyList()),"paper-text-style"){
+                        draft=draft.copy(weight=if(it.startsWith("bold"))700 else 400,italic=it.contains("italic"))
+                    }
+                    PaperAdvancedRange(pp,"Size",draft.fontSize,.5..512.0,"advanced-text-font-size",display={"${it.roundToInt()} px"},logarithmic=true){draft=draft.copy(fontSize=it)}
+                    PaperAdvancedIconChoices(pp,listOf(Triple("left","AlignLeft","Align left"),Triple("center","AlignCenter","Align center"),
+                        Triple("right","AlignRight","Align right")),draft.alignment,"advanced-text-alignment"){draft=draft.copy(alignment=it)}
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        PaperIconButton("Bold","Bold text",pp,Modifier.testTag("advanced-text-bold"),tint=if(draft.weight>=600)pp.action else pp.text){
+                            draft=draft.copy(weight=if(draft.weight>=600)400 else 700)
+                        }
+                        PaperIconButton("Italic","Italic text",pp,Modifier.testTag("advanced-text-italic"),tint=if(draft.italic)pp.action else pp.text,enabled=supportsTextItalic(draft.family)){draft=draft.copy(italic=!draft.italic)}
+                        androidx.compose.material3.TextButton(onClick={if(selected==null)newText()else{text=selected.text;entry=true}},modifier=Modifier.weight(1f).heightIn(min=48.dp).testTag("advanced-text-edit")){
+                            PaperText(if(selected==null)"Add text"else"Edit text",pp,12.5f,color=pp.action,maxLines=2)
+                        }
+                    }
+                    PaperAdvancedPrimary(pp,"Apply text","paper-text-apply",!doc.activeLayer.locked){
+                        if(text.isBlank()||selected==null){entry=true}else place()
+                    }
+                }
+            })
+        }else Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.spacedBy(m.gap)){
             AdvRail(p,m,rail,"typography",{id->when(id){"calligraphy"->s.chooseTool("ink.calligraphy");"typography"->tab="text";else->s.navigate(id)}},
                 Modifier.weight(.057f),tag="advanced-typography-rail")
             AdvPane(p,m,Modifier.weight(.165f),tag="advanced-typography-tools"){
@@ -115,12 +189,15 @@ private fun textWeightRange(family:String)=if(family=="cormorant-garamond")300..
                     }
                     Row(horizontalArrangement=Arrangement.spacedBy(m.gap)){
                         AdvButton(p,m,"B","advanced-text-bold",{update(draft.copy(weight=if(draft.weight>=600)400 else 700))},Modifier.weight(1f),chosen=draft.weight>=600,compact=true)
-                        AdvButton(p,m,"I","advanced-text-italic",{update(draft.copy(italic=!draft.italic))},Modifier.weight(1f),chosen=draft.italic,compact=true)
+                        AdvButton(p,m,"I","advanced-text-italic",{update(draft.copy(italic=!draft.italic))},Modifier.weight(1f),chosen=draft.italic,enabled=supportsTextItalic(draft.family),compact=true)
                         AdvButton(p,m,"U","advanced-text-underline",{update(draft.copy(underline=!draft.underline))},Modifier.weight(1f),chosen=draft.underline,compact=true)
                         AdvButton(p,m,"S","advanced-text-strike",{update(draft.copy(strike=!draft.strike))},Modifier.weight(1f),chosen=draft.strike,compact=true)
                     }
                     AdvTabs(p,m,listOf("left","center","right").map{AdvTab(it,geometryLabel(it))},draft.alignment,"advanced-text-alignment",{update(draft.copy(alignment=it))},Modifier.fillMaxWidth())
-                    if(Build.VERSION.SDK_INT>=28||!draft.family.startsWith("system-")){
+                    if(draft.family=="caveat"){
+                        AdvTabs(p,m,listOf(AdvTab("400","Regular"),AdvTab("700","Bold")),draft.weight.toString(),
+                            "advanced-text-weight",{update(draft.copy(weight=it.toInt()))},Modifier.fillMaxWidth())
+                    }else if(Build.VERSION.SDK_INT>=28||!draft.family.startsWith("system-")){
                         val weights=textWeightRange(draft.family)
                         AdvSlider(p,m,"Weight","advanced-text-weight",draft.weight.toDouble(),weights.first.toDouble()..weights.last.toDouble(),
                             {update(draft.copy(weight=(it/10).roundToInt()*10))},format={it.roundToInt().toString()})
@@ -185,9 +262,9 @@ private fun textWeightRange(family:String)=if(family=="cormorant-garamond")300..
         }
         if(fonts)AdvDialog(p,m,"Font Library","advanced-text-font-picker",{fonts=false}){
             advancedTextFamilies.forEach{(id,label)->Row(Modifier.fillMaxWidth().advPanel(p,m.radius,id==draft.family).padding(m.gap).testTag("advanced-text-font-$id")
-                .clickable{update(draft.copy(family=id,weight=draft.weight.coerceIn(textWeightRange(id))));fonts=false},verticalAlignment=Alignment.CenterVertically,
+                .clickable{update(withTextFamily(draft,id));fonts=false},verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.spacedBy(m.gap)){
-                NativeTypefaceSample(p,m,draft.copy(family=id,weight=draft.weight.coerceIn(textWeightRange(id))),Modifier.width(m.d(106,56f)).height(m.d(65,37f)))
+                NativeTypefaceSample(p,m,withTextFamily(draft,id),Modifier.width(m.d(106,56f)).height(m.d(65,37f)))
                 AdvText(label,p,m,21,Modifier.weight(1f))
             }}
         }

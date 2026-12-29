@@ -101,7 +101,9 @@ data class AdvancedAnimationSample(val sceneId:String,val frameId:String,val tim
 data class AdvancedOnionSample(val sample:AdvancedAnimationSample,val opacity:Double,val previous:Boolean)
 data class AdvancedExportSample(val sceneId:String,val frameId:String,val sceneTimeMs:Int,val globalTimeMs:Int,val durationMs:Int)
 data class AdvancedAnimationState(val scenes:List<AdvancedAnimationScene>,val activeSceneId:String,val fps:Int=24,val playheadMs:Int=0,
-    val onionPrevious:Int=1,val onionNext:Int=1,val onionOpacity:Double=.4){
+    val onionPrevious:Int=1,val onionNext:Int=1,val onionOpacity:Double=.4,
+    val onionPreviousOpacity:Double?=null,val onionNextOpacity:Double?=null,val loopPlayback:Boolean?=null){
+    val hasPaperAnimation get()=onionPreviousOpacity!=null||onionNextOpacity!=null||loopPlayback!=null
     companion object{
         val allowedFps=listOf(12,15,24,25,30,48,60)
         fun fromFrame(frameId:String,name:String="Scene 1",durationMs:Int=5000):AdvancedAnimationState?{
@@ -112,6 +114,7 @@ data class AdvancedAnimationState(val scenes:List<AdvancedAnimationScene>,val ac
     val activeScene get()=scenes.first{it.id==activeSceneId}
     fun isValid()=scenes.size in 1..16&&scenes.map{it.id}.distinct().size==scenes.size&&scenes.all{it.isValid()}&&scenes.sumOf{it.durationMs.toLong()}<=600000&&
         scenes.sumOf{s->s.tracks.sumOf{it.keyframes.size}}<=20000&&fps in allowedFps&&onionPrevious in 0..8&&onionNext in 0..8&&animFinite(onionOpacity,0.0,1.0)&&
+        (onionPreviousOpacity==null||animFinite(onionPreviousOpacity,0.0,1.0))&&(onionNextOpacity==null||animFinite(onionNextOpacity,0.0,1.0))&&
         scenes.firstOrNull{it.id==activeSceneId}?.let{playheadMs in 0..it.durationMs}==true
     fun referencesExist(frameIds:Set<String>,objectIds:Set<String>,layerIds:Set<String>)=isValid()&&scenes.all{s->
         s.clips.all{it.frameId in frameIds}&&s.tracks.all{if(it.targetKind=="object")it.targetId in objectIds else it.targetId in layerIds}&&
@@ -132,6 +135,8 @@ data class AdvancedAnimationState(val scenes:List<AdvancedAnimationScene>,val ac
     fun settingFps(value:Int)=copy(fps=value).takeIf{it.isValid()}
     fun seeking(timeMs:Int)=copy(playheadMs=timeMs).takeIf{it.isValid()}
     fun settingOnion(previous:Int,next:Int,opacity:Double)=copy(onionPrevious=previous,onionNext=next,onionOpacity=opacity).takeIf{it.isValid()}
+    fun settingOnionOpacities(previous:Double?,next:Double?)=copy(onionPreviousOpacity=previous,onionNextOpacity=next).takeIf{it.isValid()}
+    fun settingLoopPlayback(enabled:Boolean?)=copy(loopPlayback=enabled).takeIf{it.isValid()}
     fun upsertingKeyframe(sceneId:String,targetId:String,targetKind:String,channel:String,timeMs:Int,value:Double,easing:String,timingCurve:AdvancedTimingCurve?=null):AdvancedAnimationState?{
         val s=scenes.find{it.id==sceneId}?:return null;val track=s.tracks.find{it.targetId==targetId&&it.targetKind==targetKind&&it.channel==channel}
         val k=AdvancedAnimationKeyframe(timeMs,value,easing,timingCurve)
@@ -152,8 +157,8 @@ data class AdvancedAnimationState(val scenes:List<AdvancedAnimationScene>,val ac
         return AdvancedAnimationSample(sceneId,s.frameAt(time),time,m.values.toList())}
     fun onionSamples():List<AdvancedOnionSample>{
         if(!isValid())return emptyList();val out=mutableListOf<AdvancedOnionSample>()
-        for(i in onionPrevious downTo 1){val t=playheadMs-1000*i/fps;if(t>=0)evaluate(activeSceneId,t)?.let{out+=AdvancedOnionSample(it,onionOpacity/(i+1),true)}}
-        for(i in onionNext downTo 1){val t=playheadMs+1000*i/fps;if(t<activeScene.durationMs)evaluate(activeSceneId,t)?.let{out+=AdvancedOnionSample(it,onionOpacity/(i+1),false)}}
+        for(i in onionPrevious downTo 1){val t=playheadMs-1000*i/fps;if(t>=0)evaluate(activeSceneId,t)?.let{out+=AdvancedOnionSample(it,(onionPreviousOpacity?:onionOpacity)/(i+1),true)}}
+        for(i in onionNext downTo 1){val t=playheadMs+1000*i/fps;if(t<activeScene.durationMs)evaluate(activeSceneId,t)?.let{out+=AdvancedOnionSample(it,(onionNextOpacity?:onionOpacity)/(i+1),false)}}
         return out}
     /** Exact variable duration sample plan includes every short scene/clip boundary.
      * Fixed-rate video encoders must explicitly quantize to their timescale. */
@@ -177,7 +182,9 @@ object AdvancedAnimationCodec{
     private fun path(p:AdvancedMotionPath)=obj("id" to p.id,"targetId" to p.targetId,"targetKind" to p.targetKind,"startMs" to p.startMs,"endMs" to p.endMs,"easing" to p.easing,"segments" to JSONArray(p.segments.map(::segment))).apply{p.timingCurve?.let{put("timingCurve",timing(it))}}
     private fun clip(c:AdvancedFrameClip)=obj("frameId" to c.frameId,"startMs" to c.startMs,"durationMs" to c.durationMs)
     private fun scene(s:AdvancedAnimationScene)=obj("id" to s.id,"name" to s.name,"durationMs" to s.durationMs,"clips" to JSONArray(s.clips.map(::clip)),"tracks" to JSONArray(s.tracks.map(::track)),"motionPaths" to JSONArray(s.motionPaths.map(::path)))
-    fun encode(s:AdvancedAnimationState):JSONObject{require(s.isValid());return obj("scenes" to JSONArray(s.scenes.map(::scene)),"activeSceneId" to s.activeSceneId,"fps" to s.fps,"playheadMs" to s.playheadMs,"onionPrevious" to s.onionPrevious,"onionNext" to s.onionNext,"onionOpacity" to s.onionOpacity)}
+    fun encode(s:AdvancedAnimationState):JSONObject{require(s.isValid());return obj("scenes" to JSONArray(s.scenes.map(::scene)),"activeSceneId" to s.activeSceneId,"fps" to s.fps,"playheadMs" to s.playheadMs,"onionPrevious" to s.onionPrevious,"onionNext" to s.onionNext,"onionOpacity" to s.onionOpacity).apply{
+        s.onionPreviousOpacity?.let{put("onionPreviousOpacity",it)};s.onionNextOpacity?.let{put("onionNextOpacity",it)};s.loopPlayback?.let{put("loopPlayback",it)}
+    }}
     private fun <T> list(o:JSONObject,k:String,max:Int,fn:(JSONObject)->T):List<T>{val a=o.getJSONArray(k);require(a.length()<=max);return (0 until a.length()).map{fn(a.getJSONObject(it))}}
     private fun number(o:JSONObject,k:String):Double{val v=o.get(k);require(v is Number);return v.toDouble().also{require(it.isFinite())}}
     private fun integer(o:JSONObject,k:String):Int{val n=number(o,k);require(n>=Int.MIN_VALUE&&n<=Int.MAX_VALUE&&n==n.toInt().toDouble());return n.toInt()}
@@ -193,7 +200,10 @@ object AdvancedAnimationCodec{
     private fun readTrack(o:JSONObject)=AdvancedAnimationTrack(o.getString("id"),o.getString("targetId"),o.getString("targetKind"),o.getString("channel"),list(o,"keyframes",512,::readKey))
     private fun readClip(o:JSONObject)=AdvancedFrameClip(o.getString("frameId"),integer(o,"startMs"),integer(o,"durationMs"))
     private fun readScene(o:JSONObject)=AdvancedAnimationScene(o.getString("id"),o.getString("name"),integer(o,"durationMs"),list(o,"clips",120,::readClip),list(o,"tracks",256,::readTrack),list(o,"motionPaths",32,::readPath))
-    fun decode(o:JSONObject)=AdvancedAnimationState(list(o,"scenes",16,::readScene),o.getString("activeSceneId"),integer(o,"fps"),integer(o,"playheadMs"),integer(o,"onionPrevious"),integer(o,"onionNext"),number(o,"onionOpacity")).also{require(it.isValid())}
+    fun decode(o:JSONObject)=AdvancedAnimationState(list(o,"scenes",16,::readScene),o.getString("activeSceneId"),integer(o,"fps"),integer(o,"playheadMs"),integer(o,"onionPrevious"),integer(o,"onionNext"),number(o,"onionOpacity"),
+        if(o.isNull("onionPreviousOpacity"))null else number(o,"onionPreviousOpacity"),
+        if(o.isNull("onionNextOpacity"))null else number(o,"onionNextOpacity"),
+        if(o.isNull("loopPlayback"))null else (o.get("loopPlayback") as? Boolean?:error("Invalid playback loop"))).also{require(it.isValid())}
 }
 
 /** An actual editable key, independent of the playhead. Selection lives in the

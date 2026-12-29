@@ -45,14 +45,21 @@ public enum AdvancedBrushRaster{
             guard let start=a.elapsedMs,let end=b.elapsedMs,end>start else{return 0}
             return pow(clamp(distance/(end-start)/1.5),settings.speedCurve)
         }
-        func dab(_ x:Double,_ y:Double,_ p:Double,_ t:Double,_ velocity:Double,_ direction:Double){
+        func taperFactor(_ distance:Double)->Double{
+            let strength=settings.taper ?? 0
+            if strength<=0 || total<=1e-8{return 1}
+            let window=min(total*0.5,max(size*2,total*0.2))
+            let q=clamp(min(distance,total-distance)/window)
+            return max(0.08,1-strength*(1-q*q*(3-2*q)))
+        }
+        func dab(_ x:Double,_ y:Double,_ p:Double,_ t:Double,_ velocity:Double,_ direction:Double,_ travel:Double){
             guard result.count<maximumDabs else{return}
-            let response=pressure(p,settings.pressureCurve)
+            let response=settings.pressureEnabled==false ? 1:pressure(p,settings.pressureCurve)
             let widthFactor=(1-settings.pressureSize)+settings.pressureSize*(0.12+0.88*response)
             let tiltFactor=1+settings.tiltSize*clamp(t)*0.85
             let speedFactor=1-settings.speedSize*velocity*0.72
             let randomSize=1+(rng.next()*2-1)*settings.jitter*0.48
-            let diameter=clamp(size*widthFactor*tiltFactor*speedFactor*randomSize,0.4,1024)
+            let diameter=clamp(size*widthFactor*tiltFactor*speedFactor*randomSize*taperFactor(travel),0.4,1024)
             let scatterAngle=rng.next()*2*Double.pi
             let scatterRadius=sqrt(rng.next())*diameter*settings.scatter*0.72
             let rotation=settings.rotateWithStroke ? direction:0
@@ -67,23 +74,23 @@ public enum AdvancedBrushRaster{
         let first=samples[0]
         let firstDirection=samples.count>1 ? atan2(y(samples[1])-y(first),x(samples[1])-x(first))*180/Double.pi:0
         let firstSpeed=samples.count>1 ? speed(first,samples[1],hypot(x(samples[1])-x(first),y(samples[1])-y(first))):0
-        dab(x(first),y(first),first.pressure,first.tilt,firstSpeed,firstDirection)
-        var remaining=step
+        dab(x(first),y(first),first.pressure,first.tilt,firstSpeed,firstDirection,0)
+        var remaining=step,travelled=0.0
         for (a,b) in zip(samples,samples.dropFirst()){
             let dx=x(b)-x(a),dy=y(b)-y(a),distance=hypot(dx,dy)
             if distance<1e-8{continue}
             let direction=atan2(dy,dx)*180/Double.pi,velocity=speed(a,b,distance)
             while remaining<=distance && result.count<maximumDabs-1{
                 let u=remaining/distance
-                dab(x(a)+dx*u,y(a)+dy*u,a.pressure+(b.pressure-a.pressure)*u,a.tilt+(b.tilt-a.tilt)*u,velocity,direction)
+                dab(x(a)+dx*u,y(a)+dy*u,a.pressure+(b.pressure-a.pressure)*u,a.tilt+(b.tilt-a.tilt)*u,velocity,direction,travelled+remaining)
                 remaining+=step
             }
-            remaining-=distance
+            remaining-=distance;travelled+=distance
             if result.count>=maximumDabs-1{break}
         }
         if samples.count>1,remaining<step-0.01,let b=samples.last{
             let a=samples[samples.count-2],distance=hypot(x(b)-x(a),y(b)-y(a))
-            if distance>1e-8{dab(x(b),y(b),b.pressure,b.tilt,speed(a,b,distance),atan2(y(b)-y(a),x(b)-x(a))*180/Double.pi)}
+            if distance>1e-8{dab(x(b),y(b),b.pressure,b.tilt,speed(a,b,distance),atan2(y(b)-y(a),x(b)-x(a))*180/Double.pi,total)}
         }
         return result
     }

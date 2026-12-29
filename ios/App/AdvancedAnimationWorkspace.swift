@@ -36,10 +36,19 @@ private struct PhysicsBakePreview:Sendable{
 /// explicit playback and native rendered previews. No fictitious scene artwork.
 @MainActor
 struct AdvancedAnimationWorkspace:View{
+    var modern=ModernStudioAppearance()
     @Binding var engine:DrawingEngine
     @Environment(\.advancedLayoutVisibility) private var layout
     let metrics:AdvancedMetrics
     let onPageChange:(AdvancedDrawingPage)->Void
+    let onClose:()->Void
+    let onPaperMore:()->Void
+    let paperZoom:Double
+    let paperFullTools:Bool
+    @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.colorScheme) private var scheme
+    @State private var paperMore=false
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @State private var tab:AnimationInspectorTab = .animation
     @State private var timeMs=0
     @State private var playing=false
@@ -110,6 +119,15 @@ struct AdvancedAnimationWorkspace:View{
     @State private var pendingPreview:AnimationPreviewRequest?
     @State private var previewWorker:Task<Void,Never>?
     @State private var renderedFrameMs:Int?
+    @State private var paperRenderedRequest:AnimationPreviewRequest?
+    @State private var paperFailedRequest:AnimationPreviewRequest?
+    private struct PaperOnionDrag{
+        let document:DrawingDocument
+        let original:AdvancedAnimationState
+        let previous:Bool
+        var value:Double
+    }
+    @State private var paperOnionDrag:PaperOnionDrag?
     private var animation:AdvancedAnimationState?{engine.document.advancedAnimationState}
     private var scene:AdvancedAnimationScene?{animation?.activeScene}
     private var duration:Int{scene?.durationMs ?? 1000}
@@ -118,7 +136,7 @@ struct AdvancedAnimationWorkspace:View{
     private var targets:[AnimationTarget]{displayedFrame.layers.flatMap{layer in [AnimationTarget(id:layer.id,kind:"layer",name:layer.name,icon:"square.3.layers.3d")]+layer.objects.filter{$0.kind != "erase" && $0.shape != "region-cut"}.map{item in AnimationTarget(id:item.id,kind:"object",name:objectName(item),icon:objectIcon(item))}}}
     private var selectedTrack:AdvancedAnimationTrack?{scene?.tracks.first{$0.targetId==target?.id && $0.targetKind==target?.kind && $0.channel==channel.rawValue}}
     private var request:AnimationPreviewRequest?{
-        guard let animation=dragCandidate?.state ?? self.animation,let scene else{return nil}
+        guard let animation=dragCandidate?.state ?? paperOnionPreviewState ?? self.animation,let scene else{return nil}
         // Bounded playback preview requests are intentionally coarser than
         // the export sample plan. Final export retains exact scene timing.
         let t=playing ? min(scene.durationMs,Int((Double(timeMs)/1000*Double(min(12,fps))).rounded(.down)*1000/Double(min(12,fps)))):timeMs
@@ -126,10 +144,12 @@ struct AdvancedAnimationWorkspace:View{
     }
     var body:some View{
         ZStack{
+            if paper && !paperFullTools{paperAnimationPage}else{
             HStack(spacing:metrics.gap){
                 if layout.left{sceneAndLayers.frame(width:metrics.x(313))}
                 VStack(spacing:metrics.gap){viewport.frame(maxHeight:.infinity);if layout.bottom{timeline.frame(height:max(135,metrics.height*0.41))}}.frame(maxWidth:.infinity,maxHeight:.infinity)
                 if layout.right{inspector.frame(width:metrics.x(383))}
+            }.background(modern.background).foregroundStyle(modern.ink)
             }
             if addingScene || editingScene{sceneOverlay}
             if motionEditor{motionOverlay}
@@ -153,7 +173,136 @@ struct AdvancedAnimationWorkspace:View{
         .task(id:playing){await playbackLoop()}
         .onChange(of:request){value in enqueuePreview(value)}
         .onAppear{enqueuePreview(request)}
-        .onDisappear{previewWorker?.cancel();previewWorker=nil;pendingPreview=nil;playing=false;clearDrag()}
+        .onChange(of:paperFullTools){_ in paperOnionDrag=nil}
+        .onDisappear{previewWorker?.cancel();previewWorker=nil;pendingPreview=nil;playing=false;clearDrag();paperOnionDrag=nil}
+    }
+    private var paperFrameSlots:[(frameId:String,start:Int)]{
+        if let scene{return scene.clips.map{(frameId:$0.frameId,start:$0.startMs)}}
+        var t=0;return engine.document.frames.map{frame in defer{t+=frame.durationMs};return (frame.id,t)}
+    }
+    private var paperCurrentFrame:Int{
+        if scene != nil{return max(0,paperFrameSlots.lastIndex(where:{$0.start<=timeMs}) ?? 0)}
+        return paperFrameSlots.firstIndex(where:{$0.frameId==engine.document.activeFrameId}) ?? 0
+    }
+    private var paperAnimationPage:some View{
+        PaperAdvancedColumns(engine:$engine,page:.animation,onPage:onPageChange,onClose:onClose,onMore:onPaperMore,showLeft:layout.left,showRight:layout.right,center:{
+            VStack(spacing:0){
+                PaperModernZoom(value:paperZoom){paperAnimationPreview}
+                    .frame(maxHeight:.infinity)
+                if layout.bottom{paperPlayback;paperFrameStrip}
+            }.padding(.horizontal,10).padding(.vertical,4)
+        },inspector:{
+            ScrollView(.vertical,showsIndicators:false){
+                VStack(alignment:.leading,spacing:0){
+                    HStack{
+                        PaperCopy(value:"Playback",size:16.5,bold:true,color:p.text)
+                        Spacer()
+                        paperAnimationButton("Repeat","Toggle repeat playback","paper-animation-loop",selected:animation?.loopPlayback==true,disabled:animation==nil){
+                            if var next=animation{next.loopPlayback=next.loopPlayback != true;commit(next)}
+                        }
+                    }
+                    if animation != nil{
+                        PaperAdvancedMenu(title:"Frame rate",items:AdvancedAnimationState.allowedFps,selection:fps,label:{"\($0) fps"},id:"advanced-animation-fps",choose:{value in if let next=animation?.settingFps(value){commit(next)}})
+                        PaperAdvancedMenu(title:"Loop",items:[false,true],selection:animation?.loopPlayback==true,label:{$0 ? "Forever":"Once"},id:"paper-animation-loop-menu",choose:{value in
+                            if var next=animation{next.loopPlayback=value;commit(next)}
+                        })
+                        Toggle("Onion skin",isOn:$showOnion).font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44)
+                            .accessibilityIdentifier("advanced-animation-onion-enabled")
+                        if (animation?.onionPrevious ?? 0)>0{
+                            paperOnionSlider(title:"Previous frame",previous:true,id:"advanced-animation-onion-opacity")
+                        }
+                        if (animation?.onionNext ?? 0)>0{
+                            paperOnionSlider(title:"Next frame",previous:false,id:"paper-animation-next-onion-opacity")
+                        }
+                        PaperAdvancedPrimary(title:"Export animation",id:"advanced-animation-export"){playing=false;onPageChange(.importExport)}
+                    }else{
+                        PaperCopy(value:"Create a real timeline from your artwork.",size:13,color:p.secondary)
+                        PaperAdvancedPrimary(title:"Create timeline",id:"advanced-animation-add-scene-bottom"){beginScene()}
+                    }
+                    DisclosureGroup(isExpanded:$paperMore){
+                        sceneAndLayers.frame(minHeight:360)
+                        timeline.frame(minHeight:280)
+                        inspector.frame(minHeight:280)
+                    }label:{PaperCopy(value:"More animation tools",size:13,bold:true,color:p.secondary).frame(minHeight:44)}
+                    .accessibilityIdentifier("paper-animation-more")
+                }.padding(.horizontal,18).padding(.vertical,15)
+            }.accessibilityIdentifier("advanced-animation-inspector")
+        })
+    }
+    private var paperAnimationPreview:some View{
+        GeometryReader{geo in
+            let aspect=CGFloat(engine.document.width)/CGFloat(engine.document.height)
+            let width=min(geo.size.width*0.86,max(1,geo.size.height-4)*aspect)
+            let height=width/max(0.01,aspect)
+            ZStack{
+                p.surface
+                if let preview,let rendered=paperRenderedRequest,let current=request,
+                   rendered==current || (playing && rendered.document==current.document && rendered.sceneId==current.sceneId){
+                    // At rest, an older render may never appear as the newly
+                    // selected frame. Active playback may display a coalesced
+                    // actual earlier sample, identified by its exact render time.
+                    Image(uiImage:preview).resizable().scaledToFit()
+                        .accessibilityLabel("Rendered animation frame")
+                        .accessibilityValue("\(rendered.timeMs) milliseconds")
+                        .accessibilityIdentifier(rendered==current ? "paper-animation-rendered-frame":"paper-animation-sampled-frame")
+                }else if previewFailed && paperFailedRequest==request{
+                    PaperCopy(value:"Animation preview exceeds supported render limits.",size:13,color:p.secondary)
+                        .accessibilityIdentifier("paper-animation-preview-failure")
+                }else if animation==nil{
+                    AnimationFrameThumbnail(document:engine.document,id:engine.document.activeFrameId).scaledToFit()
+                }else{ProgressView("Rendering actual frame…")}
+            }.frame(width:max(1,width),height:max(1,height)).clipShape(RoundedRectangle(cornerRadius:5))
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+        }.accessibilityIdentifier("advanced-animation-frame-preview")
+    }
+    private func paperAnimationButton(_ glyph:String,_ title:String,_ id:String,selected:Bool=false,disabled:Bool=false,action:@escaping()->Void)->some View{
+        Button(action:action){
+            Group{
+                if glyph=="Pause"{Image(systemName:"pause.fill").font(.system(size:17)).foregroundStyle(p.action)}
+                else{GrapseePaperIcon(name:glyph,size:17,color:selected ? p.action:p.text)}
+            }.frame(width:44,height:44).contentShape(Rectangle())
+        }.disabled(disabled).opacity(disabled ? 0.45:1).accessibilityLabel(title).accessibilityIdentifier(id).accessibilityAddTraits(selected ? .isSelected:[])
+    }
+    private var paperPlayback:some View{
+        HStack(spacing:0){
+            paperAnimationButton("SkipBack","Previous frame","advanced-animation-previous",disabled:paperCurrentFrame<=0){paperSeekFrame(paperCurrentFrame-1)}
+            paperAnimationButton(playing ? "Pause":"Play",playing ? "Pause":"Play","advanced-animation-play",selected:true,disabled:animation==nil){if timeMs>=duration{timeMs=0};playing.toggle()}
+            paperAnimationButton("SkipForward","Next frame","advanced-animation-next",disabled:paperCurrentFrame+1>=paperFrameSlots.count){paperSeekFrame(paperCurrentFrame+1)}
+            Spacer(minLength:1)
+            PaperCopy(value:"Frame \(paperCurrentFrame+1) of \(paperFrameSlots.count)",size:12.3,bold:true,color:p.text)
+                .lineLimit(1).minimumScaleFactor(0.75).accessibilityIdentifier("paper-animation-frame-counter")
+            Spacer(minLength:1)
+            paperAnimationButton("CopyPlus","Duplicate current frame","paper-animation-copy-frame"){paperAppendFrame(duplicate:true)}
+            paperAnimationButton("Plus","Add frame","paper-animation-add-frame"){paperAppendFrame(duplicate:false)}
+        }
+    }
+    private var paperFrameStrip:some View{
+        GeometryReader{geo in
+            let count=max(1,min(8,paperFrameSlots.count))
+            let spacing:CGFloat=3
+            let width=min(65,max(44,(geo.size.width-4-CGFloat(count-1)*spacing)/CGFloat(count)))
+            ScrollView(.horizontal,showsIndicators:false){
+                LazyHStack(spacing:spacing){
+                    ForEach(Array(paperFrameSlots.enumerated()),id:\.offset){item in
+                        PaperAnimationFrameTile(document:engine.document,frameID:item.element.frameId,index:item.offset+1,
+                            width:width,selected:item.offset==paperCurrentFrame,onChoose:{paperSeekFrame(item.offset)})
+                    }
+                }.padding(.horizontal,2)
+            }.accessibilityIdentifier("paper-animation-frame-strip")
+        }.frame(height:65)
+    }
+    private func paperSeekFrame(_ index:Int){
+        guard paperFrameSlots.indices.contains(index)else{return}
+        playing=false
+        let slot=paperFrameSlots[index]
+        if scene != nil{seek(slot.start);_ = engine.seekAdvancedAnimation(slot.start)}else{_ = engine.selectFrame(slot.frameId)}
+    }
+    private func paperAppendFrame(duplicate:Bool){
+        playing=false
+        let source=paperFrameSlots.indices.contains(paperCurrentFrame) ? paperFrameSlots[paperCurrentFrame].frameId:engine.document.activeFrameId
+        guard engine.appendAdvancedAnimationFrame(duplicate:duplicate,sourceFrameID:source) else{toast(engine.lastError ?? "The frame could not be appended");return}
+        if let start=scene?.clips.last?.startMs{seek(start)}
+        syncTarget()
     }
     private var sceneAndLayers:some View{
         VStack(spacing:metrics.gap){
@@ -162,7 +311,7 @@ struct AdvancedAnimationWorkspace:View{
                     HStack{Label("Scene Timeline",systemImage:"film").font(.headline);Spacer();ModernStudioIcon(icon:"plus",label:"Add scene",id:"advanced-animation-add-scene",metrics:metrics){beginScene()}}
                     ScrollView(.vertical,showsIndicators:true){VStack(spacing:5){
                         ForEach(animation?.scenes ?? []){item in sceneRow(item)}
-                        if animation==nil{Text("Create a scene from your current real drawing frame.").font(.caption).foregroundStyle(ModernStudioTheme.secondary)}
+                        if animation==nil{Text("Create a scene from your current real drawing frame.").font(.caption).foregroundStyle(modern.secondary)}
                     }}
                     ModernStudioButton(title:animation==nil ? "Create Timeline":"Add Scene",icon:"plus",metrics:metrics,selected:true,id:"advanced-animation-add-scene-bottom"){beginScene()}
                 }
@@ -192,19 +341,19 @@ struct AdvancedAnimationWorkspace:View{
     }
     private func targetRow(_ item:AnimationTarget)->some View{
         let layer=displayedFrame.layers.first{$0.id==item.id}
-        return Button{target=item;syncKeyValue()}label:{HStack(spacing:5){Image(systemName:layer?.visible==false ? "eye.slash":item.icon).foregroundStyle(ModernStudioTheme.highlight);Text(item.name).font(.system(size:metrics.font(17,floor:11))).lineLimit(1);Spacer(minLength:1);if layer?.locked==true{Image(systemName:"lock.fill").foregroundStyle(ModernStudioTheme.secondary)};if target==item{Image(systemName:"checkmark.circle.fill").foregroundStyle(ModernStudioTheme.highlight)}}.padding(6).padding(.leading,item.kind=="object" ? 12:0).frame(minHeight:metrics.hit(42)).modifier(ModernStudioPlate(selected:target==item,radius:7)).contentShape(Rectangle())}.accessibilityIdentifier("advanced-animation-target-"+item.id)
+        return Button{target=item;syncKeyValue()}label:{HStack(spacing:5){Image(systemName:layer?.visible==false ? "eye.slash":item.icon).foregroundStyle(modern.highlight);Text(item.name).font(.system(size:metrics.font(17,floor:11))).lineLimit(1);Spacer(minLength:1);if layer?.locked==true{Image(systemName:"lock.fill").foregroundStyle(modern.secondary)};if target==item{Image(systemName:"checkmark.circle.fill").foregroundStyle(modern.highlight)}}.padding(6).padding(.leading,item.kind=="object" ? 12:0).frame(minHeight:metrics.hit(42)).modifier(ModernStudioPlate(selected:target==item,radius:7)).contentShape(Rectangle())}.accessibilityIdentifier("advanced-animation-target-"+item.id)
     }
     private var viewport:some View{
         ModernStudioPanel(metrics:metrics,id:"advanced-animation-viewport",padding:5){
             VStack(spacing:4){
                 ZStack{
-                    ModernStudioTheme.background
+                    modern.background
                     if let preview{Image(uiImage:preview).resizable().scaledToFit().accessibilityLabel("Rendered animation frame at \(renderedFrameMs ?? 0) milliseconds")}
-                    else if previewFailed{Text("Animation preview cannot be rendered within supported limits.").font(.caption).foregroundStyle(ModernStudioTheme.secondary)}
+                    else if previewFailed{Text("Animation preview cannot be rendered within supported limits.").font(.caption).foregroundStyle(modern.secondary)}
                     else if animation==nil{AnimationFrameThumbnail(document:engine.document,id:engine.document.activeFrameId).scaledToFit()}
                     else{ProgressView("Rendering actual frame…").font(.caption)}
                 }.clipShape(RoundedRectangle(cornerRadius:10)).frame(maxWidth:.infinity,maxHeight:.infinity).accessibilityIdentifier("advanced-animation-frame-preview")
-                if playing,let renderedFrameMs{Text("Preview sample "+timecode(renderedFrameMs)+" · full timing retained on export").font(.caption2).foregroundStyle(ModernStudioTheme.secondary)}
+                if playing,let renderedFrameMs{Text("Preview sample "+timecode(renderedFrameMs)+" · full timing retained on export").font(.caption2).foregroundStyle(modern.secondary)}
                 playbackBar
             }
         }
@@ -236,11 +385,11 @@ struct AdvancedAnimationWorkspace:View{
                     ModernStudioIcon(icon:"film",label:"Frame clips",id:"advanced-animation-clips-open",metrics:metrics,disabled:animation==nil){clipFrameId=engine.document.activeFrameId;clipStart=timeMs;clipDuration=max(40,min(1000,duration-timeMs));clipEditor=true;playing=false}
                     }}
                     Spacer(minLength:0)
-                    VStack(alignment:.trailing){Text("\(scene?.tracks.count ?? 0) tracks").font(.caption);if !pickedKeys.isEmpty{Text("\(pickedKeys.count) selected").font(.caption2).foregroundStyle(ModernStudioTheme.highlight).accessibilityIdentifier("advanced-animation-selected-count")}}
+                    VStack(alignment:.trailing){Text("\(scene?.tracks.count ?? 0) tracks").font(.caption);if !pickedKeys.isEmpty{Text("\(pickedKeys.count) selected").font(.caption2).foregroundStyle(modern.highlight).accessibilityIdentifier("advanced-animation-selected-count")}}
                 }
-                if let reason=dragError{Text(reason).font(.caption2).foregroundStyle(ModernStudioTheme.highlight).accessibilityIdentifier("advanced-animation-drag-conflict")}
-                else if dragCandidate != nil{Text(String(format:"%+d ms · release to move",dragDelta)).font(.caption2.monospacedDigit()).foregroundStyle(ModernStudioTheme.highlight).accessibilityIdentifier("advanced-animation-drag-offset")}
-                Slider(value:Binding(get:{Double(timeMs)},set:{value in playing=false;seek(Int(value))}),in:0...Double(max(1,duration)),step:1).tint(ModernStudioTheme.accent).accessibilityIdentifier("advanced-animation-playhead")
+                if let reason=dragError{Text(reason).font(.caption2).foregroundStyle(modern.highlight).accessibilityIdentifier("advanced-animation-drag-conflict")}
+                else if dragCandidate != nil{Text(String(format:"%+d ms · release to move",dragDelta)).font(.caption2.monospacedDigit()).foregroundStyle(modern.highlight).accessibilityIdentifier("advanced-animation-drag-offset")}
+                Slider(value:Binding(get:{Double(timeMs)},set:{value in playing=false;seek(Int(value))}),in:0...Double(max(1,duration)),step:1).tint(modern.accent).accessibilityIdentifier("advanced-animation-playhead")
                 ScrollView(.vertical,showsIndicators:true){VStack(spacing:4){
                     if let scene{
                         HStack(spacing:5){
@@ -253,8 +402,8 @@ struct AdvancedAnimationWorkspace:View{
                                 TimelineTrackStrip(track:track,previewTrack:dragCandidate?.state.activeScene?.tracks.first{$0.id==track.id},duration:scene.durationMs,timeMs:timeMs,selected:dragCandidate?.selection ?? pickedKeys,onBegin:{at,tolerance in startStrip(track,at:at,tolerance:tolerance)},onMove:{at in moveStrip(at:at)},onFinish:{at,moved in finishStrip(at:at,moved:moved)},onCancel:clearDrag).frame(height:max(35,metrics.x(42))).modifier(ModernStudioPlate(selected:track.id==selectedTrack?.id,radius:5))
                             }.accessibilityIdentifier("advanced-animation-track-"+track.id)
                         }
-                        if scene.tracks.isEmpty{Text("Select a layer or object, choose a property, then add real keyframes.").font(.caption).foregroundStyle(ModernStudioTheme.secondary)}
-                        ForEach(scene.motionPaths){path in Text("Motion path · \(path.segments.count) segments · \(timecode(path.startMs))–\(timecode(path.endMs))").font(.caption).foregroundStyle(ModernStudioTheme.highlight).accessibilityIdentifier("advanced-animation-motion-"+path.id)}
+                        if scene.tracks.isEmpty{Text("Select a layer or object, choose a property, then add real keyframes.").font(.caption).foregroundStyle(modern.secondary)}
+                        ForEach(scene.motionPaths){path in Text("Motion path · \(path.segments.count) segments · \(timecode(path.startMs))–\(timecode(path.endMs))").font(.caption).foregroundStyle(modern.highlight).accessibilityIdentifier("advanced-animation-motion-"+path.id)}
                     }
                 }}
             }
@@ -263,7 +412,7 @@ struct AdvancedAnimationWorkspace:View{
     private var keyEditOverlay:some View{
         ModernAnimationOverlay(title:"Timeline keys",metrics:metrics,onClose:{keyEditor=false}){
             Text("\(pickedKeys.count) selected · \(keyClipboard?.entries.count ?? 0) copied").font(.caption).accessibilityIdentifier("advanced-animation-clipboard-count")
-            Text("Tap a diamond to select. Drag it to move the selection. Empty space scrubs. Edits never overwrite an occupied key.").font(.caption).foregroundStyle(ModernStudioTheme.secondary)
+            Text("Tap a diamond to select. Drag it to move the selection. Empty space scrubs. Edits never overwrite an occupied key.").font(.caption).foregroundStyle(modern.secondary)
             ModernStudioToggle(title:"Add or remove keys from selection",value:$multiKeyMode,id:"advanced-animation-key-multi-toggle")
             HStack{
                 ModernStudioButton(title:"Copy",icon:"doc.on.doc",metrics:metrics,id:"advanced-animation-key-copy",disabled:pickedKeys.isEmpty){copyPicked()}
@@ -386,7 +535,12 @@ struct AdvancedAnimationWorkspace:View{
             ModernStudioToggle(title:"Show previous/next frames",value:$showOnion,id:"advanced-animation-onion-enabled")
             ModernStudioValue(title:"Previous Frames",value:Binding(get:{Double(animation?.onionPrevious ?? 1)},set:{value in setOnion(previous:Int(value))}),range:0...8,step:1,metrics:metrics,id:"advanced-animation-onion-previous",suffix:"")
             ModernStudioValue(title:"Next Frames",value:Binding(get:{Double(animation?.onionNext ?? 1)},set:{value in setOnion(next:Int(value))}),range:0...8,step:1,metrics:metrics,id:"advanced-animation-onion-next",suffix:"")
-            ModernStudioValue(title:"Opacity",value:Binding(get:{animation?.onionOpacity ?? 0.4},set:{value in setOnion(opacity:value)}),range:0...1,step:0.01,metrics:metrics,id:"advanced-animation-onion-opacity",scale:100)
+            if paper{
+                paperOnionSlider(title:"Previous opacity",previous:true,id:"paper-animation-onion-previous-detail")
+                paperOnionSlider(title:"Next opacity",previous:false,id:"paper-animation-onion-next-detail")
+            }else{
+                ModernStudioValue(title:"Opacity",value:Binding(get:{animation?.onionOpacity ?? 0.4},set:{value in setOnion(opacity:value)}),range:0...1,step:0.01,metrics:metrics,id:"advanced-animation-onion-opacity",scale:100)
+            }
         }
     }
     private var keyPanel:some View{
@@ -411,12 +565,12 @@ struct AdvancedAnimationWorkspace:View{
     }
     private var propertyPanel:some View{
         ModernStudioSection(title:"Transform (Selected)",icon:"scope",metrics:metrics){
-            Text(target?.name ?? "Select an actual layer or object").font(.caption).foregroundStyle(ModernStudioTheme.secondary)
+            Text(target?.name ?? "Select an actual layer or object").font(.caption).foregroundStyle(modern.secondary)
             ModernStudioMenu(title:"Property",values:AdvancedAnimationChannel.allCases,selection:channel,label:{pretty($0.rawValue)},metrics:metrics,id:"advanced-animation-channel"){channel=$0;syncKeyValue()}
             let scale=channel == .translationX ? Double(engine.document.width):channel == .translationY ? Double(engine.document.height):channel == .scaleX || channel == .scaleY || channel == .opacity ? 100:1
             let suffix=channel == .translationX || channel == .translationY ? "px":channel == .rotation ? "°":"%"
             HStack{Text("Value").font(.caption);TextField("Value",value:Binding(get:{keyValue*scale},set:{value in if value.isFinite{keyValue=value/scale}}),format:.number.precision(.fractionLength(0...3)).grouping(.never)).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing).accessibilityIdentifier("advanced-animation-key-value");Text(suffix)}.padding(6).modifier(ModernStudioPlate(radius:8))
-            Text("At \(timecode(timeMs)) · normalized motion on this drawing").font(.caption2).foregroundStyle(ModernStudioTheme.secondary)
+            Text("At \(timecode(timeMs)) · normalized motion on this drawing").font(.caption2).foregroundStyle(modern.secondary)
             ModernStudioButton(title:"Add / Update Keyframe",icon:"plus.diamond",metrics:metrics,selected:true,id:"advanced-animation-key-apply",disabled:target==nil || animation==nil){putKey()}
         }
     }
@@ -424,7 +578,7 @@ struct AdvancedAnimationWorkspace:View{
         ModernAnimationOverlay(title:editingScene ? "Edit Scene":"Add Scene",metrics:metrics,onClose:{addingScene=false;editingScene=false}){
             TextField("Scene name",text:$sceneName).textFieldStyle(.roundedBorder).focused($sceneNameFocused).submitLabel(.done).onSubmit{sceneNameFocused=false}.accessibilityIdentifier("advanced-animation-scene-name")
             integerField("Duration (ms)",$sceneDuration,id:"advanced-animation-scene-duration")
-            Text("The scene contains the actual active drawing frame. Additional frame clips can be added in the timeline.").font(.caption).foregroundStyle(ModernStudioTheme.secondary)
+            Text("The scene contains the actual active drawing frame. Additional frame clips can be added in the timeline.").font(.caption).foregroundStyle(modern.secondary)
             ModernStudioButton(title:editingScene ? "Apply Scene":"Create Scene",icon:"checkmark",metrics:metrics,selected:true,id:"advanced-animation-scene-confirm"){saveScene()}
         }
     }
@@ -442,26 +596,26 @@ struct AdvancedAnimationWorkspace:View{
             Text(target?.name ?? "No selected target").font(.headline)
             ModernStudioMenu(title:"Motion",values:["gravity-bounce","damped-spring"],selection:physicsSettings.kind,label:{$0=="gravity-bounce" ? "Gravity & bounce":"Damped spring"},metrics:metrics,id:"advanced-animation-physics-kind"){physicsSettings.kind=$0}
             ModernStudioMenu(title:"Axis",values:["translation-x","translation-y"],selection:physicsChannel,label:{$0=="translation-x" ? "X · canvas width":"Y · canvas height"},metrics:metrics,id:"advanced-animation-physics-axis"){physicsChannel=$0}
-            Text("Positions are relative to the selected canvas dimension (−3…3). Velocity uses dimensions/sec (−6…6).").font(.caption2).foregroundStyle(ModernStudioTheme.secondary)
+            Text("Positions are relative to the selected canvas dimension (−3…3). Velocity uses dimensions/sec (−6…6).").font(.caption2).foregroundStyle(modern.secondary)
             HStack{integerField("From ms",$physicsStart,id:"advanced-animation-physics-start-time");integerField("To ms",$physicsEnd,id:"advanced-animation-physics-end-time")}
             HStack{numberField("Start",$physicsSettings.startValue,id:"advanced-animation-physics-start");numberField(physicsSettings.kind=="gravity-bounce" ? "Floor":"Equilibrium",$physicsSettings.destination,id:"advanced-animation-physics-destination")}
             numberField("Initial velocity",$physicsSettings.initialVelocity,id:"advanced-animation-physics-velocity")
             if physicsSettings.kind=="gravity-bounce"{
-                Text("Gravity along the positive axis, 0.01–20 dimensions/s². Bounce restitution 0–0.95.").font(.caption2).foregroundStyle(ModernStudioTheme.secondary)
+                Text("Gravity along the positive axis, 0.01–20 dimensions/s². Bounce restitution 0–0.95.").font(.caption2).foregroundStyle(modern.secondary)
                 HStack{numberField("Gravity",$physicsSettings.gravity,id:"advanced-animation-physics-gravity");numberField("Restitution",$physicsSettings.restitution,id:"advanced-animation-physics-restitution")}
             }else{
-                Text("Spring frequency 0.1–6 Hz; damping ratio 0–3.").font(.caption2).foregroundStyle(ModernStudioTheme.secondary)
+                Text("Spring frequency 0.1–6 Hz; damping ratio 0–3.").font(.caption2).foregroundStyle(modern.secondary)
                 HStack{numberField("Frequency Hz",$physicsSettings.frequencyHz,id:"advanced-animation-physics-frequency");numberField("Damping ratio",$physicsSettings.dampingRatio,id:"advanced-animation-physics-damping")}
             }
             ModernStudioMenu(title:"Initial sample rate",values:AdvancedAnimationState.allowedFps,selection:physicsSettings.sampleHz,label:{"\($0) Hz"},metrics:metrics,id:"advanced-animation-physics-rate"){physicsSettings.sampleHz=$0}
             ModernStudioToggle(title:"Replace existing translation keys only in this interval",value:$physicsReplace,id:"advanced-animation-physics-replace")
-            if physicsReplace{Text("Explicit replacement is enabled for the selected axis and time interval. Other keys and tracks stay intact.").font(.caption2).foregroundStyle(ModernStudioTheme.highlight)}
+            if physicsReplace{Text("Explicit replacement is enabled for the selected axis and time interval. Other keys and tracks stay intact.").font(.caption2).foregroundStyle(modern.highlight)}
             if let preview=physicsCurrentPreview{
                 PhysicsTrackPlot(keys:preview.keys).frame(height:max(64,metrics.x(100))).modifier(ModernStudioPlate(radius:9))
                 Text("\(preview.keys.count) editable keys").font(.caption.weight(.semibold)).accessibilityIdentifier("advanced-animation-physics-key-count")
-                if let first=preview.keys.first,let last=preview.keys.last{Text(String(format:"%.3f → %.3f · %d–%d ms",first.value,last.value,first.timeMs,last.timeMs)).font(.caption2).foregroundStyle(ModernStudioTheme.secondary)}
+                if let first=preview.keys.first,let last=preview.keys.last{Text(String(format:"%.3f → %.3f · %d–%d ms",first.value,last.value,first.timeMs,last.timeMs)).font(.caption2).foregroundStyle(modern.secondary)}
             }
-            if !physicsError.isEmpty{Text(physicsError).font(.caption2).foregroundStyle(ModernStudioTheme.highlight).accessibilityIdentifier("advanced-animation-physics-error")}
+            if !physicsError.isEmpty{Text(physicsError).font(.caption2).foregroundStyle(modern.highlight).accessibilityIdentifier("advanced-animation-physics-error")}
             HStack(spacing:6){
                 ModernStudioButton(title:physicsWorking ? "Calculating…":"Preview",icon:"waveform.path",metrics:metrics,id:"advanced-animation-physics-preview",disabled:physicsWorking){previewPhysics()}
                 ModernStudioButton(title:"Apply",icon:"checkmark",metrics:metrics,selected:true,id:"advanced-animation-physics-apply",disabled:physicsWorking || physicsCurrentPreview==nil){applyPhysics()}
@@ -607,6 +761,73 @@ struct AdvancedAnimationWorkspace:View{
         let path=AdvancedMotionPath(id:editingMotionId ?? UUID().uuidString.lowercased(),targetId:target.id,targetKind:target.kind,startMs:motionStart,endMs:motionEnd,easing:motionEasing,segments:motionSegments,timingCurve:motionEasing=="custom" ? motionCurve:nil)
         if let next=animation.settingMotionPath(sceneId:scene.id,path:path){commit(next);motionEditor=false}else{toast("Set valid connected nonzero segments and scene duration")}
     }
+    // Previous and next are independent persisted Paper values. Existing
+    // drawings without overrides continue to read the legacy common opacity.
+    private func effectiveOnion(_ state:AdvancedAnimationState,previous:Bool)->Double{
+        (previous ? state.onionPreviousOpacity:state.onionNextOpacity) ?? state.onionOpacity
+    }
+    private func paperOnionState(_ state:AdvancedAnimationState,previous:Bool,value:Double)->AdvancedAnimationState?{
+        guard value.isFinite,(0...1).contains(value) else{return nil}
+        return state.settingOnionOpacities(previous:previous ? value:state.onionPreviousOpacity,
+            next:previous ? state.onionNextOpacity:value)
+    }
+    private var paperOnionPreviewState:AdvancedAnimationState?{
+        guard paper,let draft=paperOnionDrag,draft.document==engine.document,draft.original==animation else{return nil}
+        return paperOnionState(draft.original,previous:draft.previous,value:draft.value)
+    }
+    private func paperOnionValue(previous:Bool)->Double{
+        if let draft=paperOnionDrag,draft.previous==previous,draft.document==engine.document,draft.original==animation{return draft.value}
+        guard let animation else{return 0.4}
+        return effectiveOnion(animation,previous:previous)
+    }
+    private func editPaperOnion(previous:Bool,value:Double){
+        guard value.isFinite,(0...1).contains(value) else{return}
+        if var draft=paperOnionDrag{
+            guard draft.previous==previous,draft.document==engine.document,draft.original==animation else{
+                paperOnionDrag=nil;toast("The animation changed. Adjust its current onion settings again.");return
+            }
+            draft.value=value;paperOnionDrag=draft
+            return
+        }
+        // Native accessibility adjustments may set a value without a pointer
+        // sequence. Commit that single explicit adjustment directly.
+        guard let animation,effectiveOnion(animation,previous:previous) != value,
+              let next=paperOnionState(animation,previous:previous,value:value)else{return}
+        commit(next)
+    }
+    private func paperOnionEditing(previous:Bool,editing:Bool){
+        if editing{
+            guard let animation else{return}
+            paperOnionDrag = .init(document:engine.document,original:animation,previous:previous,
+                value:effectiveOnion(animation,previous:previous))
+        }else{
+            guard let draft=paperOnionDrag,draft.previous==previous else{return}
+            paperOnionDrag=nil
+            guard draft.document==engine.document,draft.original==animation else{
+                toast("The animation changed. Adjust its current onion settings again.");return
+            }
+            guard effectiveOnion(draft.original,previous:previous) != draft.value,
+                  let next=paperOnionState(draft.original,previous:previous,value:draft.value)else{return}
+            // A genuine continuous drag previews actual rendering, but only
+            // its final validated value enters document history.
+            commit(next)
+        }
+    }
+    private func paperOnionSlider(title:String,previous:Bool,id:String)->some View{
+        let reading="\(Int((paperOnionValue(previous:previous)*100).rounded()))%"
+        return VStack(alignment:.leading,spacing:0){
+            HStack{
+                PaperCopy(value:title,size:13,color:p.text);Spacer()
+                PaperCopy(value:reading,size:12.5,bold:true,color:p.action)
+            }
+            Slider(value:Binding(get:{paperOnionValue(previous:previous)},set:{editPaperOnion(previous:previous,value:$0)}),
+                in:0...1,step:0.01,onEditingChanged:{paperOnionEditing(previous:previous,editing:$0)})
+                .tint(p.primaryFill).frame(minHeight:44)
+                .accessibilityLabel(title).accessibilityValue(reading).accessibilityIdentifier(id)
+        }.onDisappear{
+            if paperOnionDrag?.previous==previous{paperOnionDrag=nil}
+        }
+    }
     private func setOnion(previous:Int?=nil,next:Int?=nil,opacity:Double?=nil){guard let animation,let updated=animation.settingOnion(previous:previous ?? animation.onionPrevious,next:next ?? animation.onionNext,opacity:opacity ?? animation.onionOpacity)else{return};commit(updated)}
     private func reorderScene(_ id:String,delta:Int){guard let animation,let index=animation.scenes.firstIndex(where:{$0.id==id}),let next=animation.reorderingScene(id,index:index+delta)else{return};commit(next)}
     private func commit(_ next:AdvancedAnimationState){let currentTime=next.activeSceneId==animation?.activeSceneId ? min(timeMs,next.activeScene?.durationMs ?? 0):next.playheadMs;let value=next.seeking(currentTime) ?? next;if !engine.setAdvancedAnimationState(value){toast(engine.lastError ?? "Animation edit could not be applied")}}
@@ -625,7 +846,7 @@ struct AdvancedAnimationWorkspace:View{
     private func timingOverlay(_ context:TimingEditContext)->some View{
         ModernAnimationOverlay(title:"Custom timing curve",metrics:metrics,onClose:{timingEditor=nil}){
             Text(context.destination == .selectedKeys ? "Outgoing interpolation for "+String(context.selection.count)+" selected keys." : context.destination == .motionDraft ? "Timing for this path. Save the motion path to apply it to the scene." : "Timing for the next Add / Update Keyframe.").font(.caption)
-            Text("Drag either handle. Horizontal position is time; vertical position is progress.").font(.caption).foregroundStyle(ModernStudioTheme.secondary)
+            Text("Drag either handle. Horizontal position is time; vertical position is progress.").font(.caption).foregroundStyle(modern.secondary)
             AdvancedTimingHandles(curve:$timingDraft).frame(height:140)
             HStack{numberField("1 · time",$timingDraft.x1,id:"advanced-timing-x1");numberField("progress",$timingDraft.y1,id:"advanced-timing-y1")}
             HStack{numberField("2 · time",$timingDraft.x2,id:"advanced-timing-x2");numberField("progress",$timingDraft.y2,id:"advanced-timing-y2")}
@@ -654,10 +875,21 @@ struct AdvancedAnimationWorkspace:View{
     private func syncTarget(){if let target,targets.contains(target){return};target=targets.first;syncKeyValue()}
     private func syncKeyValue(){let live=dragCandidate?.state.activeScene?.tracks.first{$0.targetId==target?.id && $0.targetKind==target?.kind && $0.channel==channel.rawValue};keyValue=(live ?? selectedTrack)?.valueAt(timeMs) ?? channel.neutral}
     private func selectTrack(_ track:AdvancedAnimationTrack){target=targets.first{$0.id==track.targetId && $0.kind==track.targetKind};channel=AdvancedAnimationChannel(rawValue:track.channel) ?? .translationX;readTiming(track.keyframes.first(where:{$0.timeMs==timeMs}));syncKeyValue()}
-    private func playbackLoop()async{guard playing else{return};let initial=timeMs,start=Date();while !Task.isCancelled && playing{let elapsed=Int(Date().timeIntervalSince(start)*1000);timeMs=min(duration,initial+max(0,elapsed));if timeMs>=duration{playing=false;break};try? await Task.sleep(nanoseconds:UInt64(1_000_000_000/max(1,min(24,fps))))};if !Task.isCancelled{syncKeyValue()}}
+    private func playbackLoop()async{
+        guard playing else{return};let initial=timeMs,start=Date()
+        while !Task.isCancelled && playing{
+            let elapsed=max(0,Int(Date().timeIntervalSince(start)*1000)),position=initial+elapsed
+            if position>=duration{
+                if animation?.loopPlayback==true{timeMs=position%max(1,duration)}
+                else{timeMs=duration;playing=false;break}
+            }else{timeMs=position}
+            try? await Task.sleep(nanoseconds:UInt64(1_000_000_000/max(1,min(24,fps))))
+        }
+        if !Task.isCancelled{syncKeyValue()}
+    }
     private func enqueuePreview(_ value:AnimationPreviewRequest?){
         pendingPreview=value
-        guard value != nil else{preview=nil;return}
+        guard value != nil else{preview=nil;paperRenderedRequest=nil;paperFailedRequest=nil;previewFailed=false;return}
         guard previewWorker==nil else{return}
         previewWorker=Task{@MainActor in await renderPendingPreviews()}
     }
@@ -676,8 +908,16 @@ struct AdvancedAnimationWorkspace:View{
                 // playback a completed older sample is honest, its exact time
                 // remains labelled, and a single coalesced worker catches up.
                 guard let current=request,current.document==next.document,current.sceneId==next.sceneId else{continue}
-                if playing || current==next{preview=UIImage(data:data);previewFailed=preview==nil;renderedFrameMs=next.timeMs}
-            }catch{guard !Task.isCancelled else{return};if request==next{preview=nil;previewFailed=true}}
+                if playing || current==next{
+                    let decoded=UIImage(data:data)
+                    preview=decoded;previewFailed=decoded==nil;renderedFrameMs=next.timeMs
+                    paperRenderedRequest=decoded==nil ? nil:next
+                    paperFailedRequest=decoded==nil ? next:nil
+                }
+            }catch{
+                guard !Task.isCancelled else{return}
+                if request==next{preview=nil;previewFailed=true;paperRenderedRequest=nil;paperFailedRequest=next}
+            }
         }
     }
     private func objectName(_ item:DrawingObject)->String{if item.kind=="text"{return String(item.text.prefix(40))};if let label=item.advancedVectorStyle?.shapeLabel{return label};return DrawingCatalog.find(item.toolId)?.name ?? item.kind.capitalized}
@@ -696,19 +936,70 @@ private struct ModernAnimationOverlay<Content:View>:View{
     var body:some View{ZStack{Color.black.opacity(0.55).ignoresSafeArea().onTapGesture(perform:onClose);VStack(alignment:.leading,spacing:8){HStack{Text(title).font(.headline);Spacer();ModernStudioIcon(icon:"xmark",label:"Close",id:"advanced-animation-overlay-close",metrics:metrics,action:onClose)};ModernStudioRule();ScrollView{VStack(alignment:.leading,spacing:7){content}}}.padding(14).frame(width:min(490,metrics.width*0.62),height:min(450,metrics.height*0.82)).modifier(ModernStudioPlate(radius:18)).accessibilityAddTraits(.isModal)}}
 }
 private struct AnimationFrameThumbnail:View{
+    var modern=ModernStudioAppearance()
     let document:DrawingDocument,id:String
     @State private var preview:UIImage?
-    var body:some View{ZStack{ModernStudioTheme.background;if let preview{Image(uiImage:preview).resizable().scaledToFit()}}.clipShape(RoundedRectangle(cornerRadius:6)).task(id:document){let doc=document,frame=id;let data=try? await Task.detached(priority:.utility){try DrawingStudioRenderer.framePreviewData(document:doc,frameId:frame,maximumSide:240)}.value;guard !Task.isCancelled else{return};preview=data.flatMap{UIImage(data:$0)}}.accessibilityHidden(true)}
+    var body:some View{ZStack{modern.background;if let preview{Image(uiImage:preview).resizable().scaledToFit()}}.clipShape(RoundedRectangle(cornerRadius:6)).task(id:document){let doc=document,frame=id;let data=try? await Task.detached(priority:.utility){try DrawingStudioRenderer.framePreviewData(document:doc,frameId:frame,maximumSide:240)}.value;guard !Task.isCancelled else{return};preview=data.flatMap{UIImage(data:$0)}}.accessibilityHidden(true)}
+}
+/// Visible Paper frame cells report only successfully decoded native
+/// thumbnail bytes for their exact document and frame, never a loading tile.
+private struct PaperAnimationFrameTile:View{
+    let document:DrawingDocument,frameID:String
+    let index:Int
+    let width:CGFloat
+    let selected:Bool
+    let onChoose:()->Void
+    @Environment(\.colorScheme) private var scheme
+    @State private var thumbnail:UIImage?
+    @State private var displayed:Key?
+    @State private var failed=false
+    private struct Key:Equatable{let document:DrawingDocument;let frameID:String}
+    private var key:Key{.init(document:document,frameID:frameID)}
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var status:String{
+        if displayed != key{return "Rendering"}
+        return thumbnail != nil ? "Rendered":failed ? "Preview unavailable":"Rendering"
+    }
+    var body:some View{
+        Button(action:onChoose){
+            ZStack(alignment:.bottomLeading){
+                ZStack{
+                    p.fill
+                    if displayed==key,let thumbnail{Image(uiImage:thumbnail).resizable().scaledToFit()}
+                    else if displayed==key && failed{GrapseePaperIcon(name:"Image",size:18,color:p.muted)}
+                    else{ProgressView().controlSize(.small)}
+                }.frame(width:max(1,width-4),height:53).clipShape(RoundedRectangle(cornerRadius:5))
+                    .accessibilityHidden(true)
+                PaperCopy(value:String(index),size:10.8,bold:true,color:.white).padding(4)
+                    .background(.black.opacity(0.65),in:RoundedRectangle(cornerRadius:6)).padding(2)
+            }.frame(width:width,height:63).background(p.fill,in:RoundedRectangle(cornerRadius:8))
+                .overlay{if selected{RoundedRectangle(cornerRadius:8).strokeBorder(p.primaryFill,lineWidth:2)}}
+                .contentShape(Rectangle())
+        }.accessibilityIdentifier("paper-animation-frame-"+String(index))
+            .accessibilityLabel("Frame "+String(index)).accessibilityValue(status)
+            .accessibilityAddTraits(selected ? .isSelected:[])
+            .task(id:key){
+                let snapshot=key
+                let bytes=try? await Task.detached(priority:.utility){
+                    try DrawingStudioRenderer.framePreviewData(document:snapshot.document,frameId:snapshot.frameID,maximumSide:240)
+                }.value
+                guard !Task.isCancelled else{return}
+                let decoded=bytes.flatMap{UIImage(data:$0)}
+                thumbnail=decoded;failed=decoded==nil;displayed=snapshot
+            }
+    }
 }
 private struct TimelineScale:View{
+    var modern=ModernStudioAppearance()
     let duration:Int,timeMs:Int
     var body:some View{Canvas{context,size in
         let count=max(1,min(8,duration/1000));var path=Path()
-        for i in 0...count{let x=CGFloat(i)*size.width/CGFloat(count),time=Double(i*duration)/Double(count*1000);path.move(to:CGPoint(x:x,y:0));path.addLine(to:CGPoint(x:x,y:size.height));context.draw(Text(String(format:"%.1fs",time)).font(.system(size:9)).foregroundColor(ModernStudioTheme.secondary),at:CGPoint(x:min(size.width-15,max(15,x)),y:9))};context.stroke(path,with:.color(ModernStudioTheme.border),lineWidth:0.6)
-        let x=CGFloat(timeMs)*size.width/CGFloat(max(1,duration));var cursor=Path();cursor.move(to:CGPoint(x:x,y:0));cursor.addLine(to:CGPoint(x:x,y:size.height));context.stroke(cursor,with:.color(ModernStudioTheme.highlight),lineWidth:1.2)
+        for i in 0...count{let x=CGFloat(i)*size.width/CGFloat(count),time=Double(i*duration)/Double(count*1000);path.move(to:CGPoint(x:x,y:0));path.addLine(to:CGPoint(x:x,y:size.height));context.draw(Text(String(format:"%.1fs",time)).font(.system(size:9)).foregroundColor(modern.secondary),at:CGPoint(x:min(size.width-15,max(15,x)),y:9))};context.stroke(path,with:.color(modern.border),lineWidth:0.6)
+        let x=CGFloat(timeMs)*size.width/CGFloat(max(1,duration));var cursor=Path();cursor.move(to:CGPoint(x:x,y:0));cursor.addLine(to:CGPoint(x:x,y:size.height));context.stroke(cursor,with:.color(modern.highlight),lineWidth:1.2)
     }.accessibilityHidden(true)}
 }
 private struct TimelineTrackStrip:View{
+    var modern=ModernStudioAppearance()
     let track:AdvancedAnimationTrack,previewTrack:AdvancedAnimationTrack?,duration:Int,timeMs:Int,selected:Set<AdvancedTimelineKeyRef>
     let onBegin:(Int,Int)->Void,onMove:(Int)->Void,onFinish:(Int,Bool)->Void,onCancel:()->Void
     var body:some View{
@@ -717,18 +1008,18 @@ private struct TimelineTrackStrip:View{
                 let actual=previewTrack ?? track,d=CGFloat(max(1,duration)),w=size.width,cy=size.height/2
                 func x(_ t:Int)->CGFloat{CGFloat(t)*w/d}
                 if let a=actual.keyframes.first,let b=actual.keyframes.last{
-                    context.fill(Path(roundedRect:CGRect(x:x(a.timeMs),y:5,width:max(2,x(b.timeMs)-x(a.timeMs)),height:max(1,size.height-10)),cornerRadius:4),with:.color(ModernStudioTheme.accent.opacity(0.38)))
+                    context.fill(Path(roundedRect:CGRect(x:x(a.timeMs),y:5,width:max(2,x(b.timeMs)-x(a.timeMs)),height:max(1,size.height-10)),cornerRadius:4),with:.color(modern.accent.opacity(0.38)))
                 }
                 // Each selected/candidate diamond lives at its exact scene time, including endpoints.
                 for k in actual.keyframes{
                     let active=selected.contains(.init(trackId:actual.id,timeMs:k.timeMs)),r:CGFloat=active ? 6:4
                     let cx=min(max(r,x(k.timeMs)),max(r,w-r))
                     var diamond=Path();diamond.move(to:CGPoint(x:cx,y:cy-r));diamond.addLine(to:CGPoint(x:cx+r,y:cy));diamond.addLine(to:CGPoint(x:cx,y:cy+r));diamond.addLine(to:CGPoint(x:cx-r,y:cy));diamond.closeSubpath()
-                    context.fill(diamond,with:.color(active ? .white:ModernStudioTheme.highlight))
-                    if active{context.stroke(diamond,with:.color(ModernStudioTheme.accent),lineWidth:2)}
+                    context.fill(diamond,with:.color(active ? .white:modern.highlight))
+                    if active{context.stroke(diamond,with:.color(modern.accent),lineWidth:2)}
                 }
                 var cursor=Path();cursor.move(to:CGPoint(x:x(timeMs),y:0));cursor.addLine(to:CGPoint(x:x(timeMs),y:size.height))
-                context.stroke(cursor,with:.color(ModernStudioTheme.highlight),lineWidth:1)
+                context.stroke(cursor,with:.color(modern.highlight),lineWidth:1)
             }
             TimelineContactSurface(duration:duration,onBegin:onBegin,onMove:onMove,onFinish:onFinish,onCancel:onCancel)
         }
@@ -784,6 +1075,7 @@ private final class TimelineContactView:UIView,UIGestureRecognizerDelegate{
 
 
 private struct AdvancedTimingHandles:View{
+    var modern=ModernStudioAppearance()
     @Binding var curve:AdvancedTimingCurve
     private let inset:CGFloat=22
     var body:some View{
@@ -796,14 +1088,14 @@ private struct AdvancedTimingHandles:View{
             ZStack{
                 Canvas{ctx,_ in
                     var handles=Path();handles.move(to:start);handles.addLine(to:a);handles.move(to:b);handles.addLine(to:end)
-                    ctx.stroke(handles,with:.color(ModernStudioTheme.secondary),style:StrokeStyle(lineWidth:1,dash:[3,3]))
+                    ctx.stroke(handles,with:.color(modern.secondary),style:StrokeStyle(lineWidth:1,dash:[3,3]))
                     var line=Path();line.move(to:start);line.addCurve(to:end,control1:a,control2:b)
-                    ctx.stroke(line,with:.color(ModernStudioTheme.highlight),lineWidth:2)
+                    ctx.stroke(line,with:.color(modern.highlight),lineWidth:2)
                 }
                 ForEach([1,2],id:\.self){index in
                     let p=index==1 ? a:b
                     Text(String(index)).font(.caption.bold()).frame(width:22,height:22)
-                        .background(Circle().fill(ModernStudioTheme.accent)).frame(width:44,height:44)
+                        .background(Circle().fill(modern.accent)).frame(width:44,height:44)
                         .contentShape(Rectangle())
                         .highPriorityGesture(DragGesture(minimumDistance:0,coordinateSpace:.named("advanced-timing-plane")).onChanged{v in
                             let x=min(1,max(0,Double((v.location.x-inset)/w))),y=min(1,max(0,1-Double((v.location.y-inset)/h)))
@@ -822,13 +1114,15 @@ private struct AdvancedTimingHandles:View{
 }
 
 private struct EasingCurvePreview:View{
+    var modern=ModernStudioAppearance()
     let easing:String
     var curve:AdvancedTimingCurve?=nil
-    var body:some View{Canvas{context,size in let margin:CGFloat=7,w=max(1,size.width-2*margin),h=max(1,size.height-2*margin);var p=Path();for i in 0...40{let t=Double(i)/40,v=AdvancedAnimationEasing.value(easing,fraction:t,curve:curve) ?? t;let point=CGPoint(x:margin+w*CGFloat(t),y:margin+h*CGFloat(1-v));if i==0{p.move(to:point)}else{p.addLine(to:point)}};context.stroke(p,with:.color(ModernStudioTheme.highlight),style:StrokeStyle(lineWidth:2,lineCap:.round))}.accessibilityHidden(true)}
+    var body:some View{Canvas{context,size in let margin:CGFloat=7,w=max(1,size.width-2*margin),h=max(1,size.height-2*margin);var p=Path();for i in 0...40{let t=Double(i)/40,v=AdvancedAnimationEasing.value(easing,fraction:t,curve:curve) ?? t;let point=CGPoint(x:margin+w*CGFloat(t),y:margin+h*CGFloat(1-v));if i==0{p.move(to:point)}else{p.addLine(to:point)}};context.stroke(p,with:.color(modern.highlight),style:StrokeStyle(lineWidth:2,lineCap:.round))}.accessibilityHidden(true)}
 }
 
 /// Display the exact cubic controls currently being edited, rather than a stock easing illustration.
 private struct MotionPathPlot:View{
+    var modern=ModernStudioAppearance()
     let segments:[AdvancedMotionSegment],index:Int
     var body:some View{Canvas{context,size in
         let points=segments.flatMap{[$0.start,$0.control1,$0.control2,$0.end]}
@@ -842,11 +1136,11 @@ private struct MotionPathPlot:View{
         }
         for (i,segment) in segments.enumerated(){
             var path=Path();path.move(to:point(segment.start));path.addCurve(to:point(segment.end),control1:point(segment.control1),control2:point(segment.control2))
-            context.stroke(path,with:.color(i==index ? ModernStudioTheme.highlight:ModernStudioTheme.secondary),lineWidth:i==index ? 2.4:1.2)
+            context.stroke(path,with:.color(i==index ? modern.highlight:modern.secondary),lineWidth:i==index ? 2.4:1.2)
             if i==index{
                 var controls=Path();controls.move(to:point(segment.start));controls.addLine(to:point(segment.control1));controls.move(to:point(segment.end));controls.addLine(to:point(segment.control2))
-                context.stroke(controls,with:.color(ModernStudioTheme.secondary),style:StrokeStyle(lineWidth:1,dash:[3,3]))
-                for p in [segment.start,segment.control1,segment.control2,segment.end]{let c=point(p);context.fill(Path(ellipseIn:CGRect(x:c.x-3,y:c.y-3,width:6,height:6)),with:.color(ModernStudioTheme.highlight))}
+                context.stroke(controls,with:.color(modern.secondary),style:StrokeStyle(lineWidth:1,dash:[3,3]))
+                for p in [segment.start,segment.control1,segment.control2,segment.end]{let c=point(p);context.fill(Path(ellipseIn:CGRect(x:c.x-3,y:c.y-3,width:6,height:6)),with:.color(modern.highlight))}
             }
         }
     }.accessibilityHidden(true)}
@@ -854,6 +1148,7 @@ private struct MotionPathPlot:View{
 
 /// Plot actual editable baked keys, not a fabricated easing illustration.
 private struct PhysicsTrackPlot:View{
+    var modern=ModernStudioAppearance()
     let keys:[AdvancedAnimationKeyframe]
     var body:some View{Canvas{context,size in
         guard keys.count>=2,let first=keys.first,let last=keys.last,last.timeMs>first.timeMs else{return}
@@ -866,6 +1161,6 @@ private struct PhysicsTrackPlot:View{
             let p=CGPoint(x:x,y:y)
             if index==0{line.move(to:p)}else{line.addLine(to:p)}
         }
-        context.stroke(line,with:.color(ModernStudioTheme.highlight),style:StrokeStyle(lineWidth:2,lineCap:.round,lineJoin:.round))
+        context.stroke(line,with:.color(modern.highlight),style:StrokeStyle(lineWidth:2,lineCap:.round,lineJoin:.round))
     }.accessibilityLabel("Preview of \(keys.count) actual editable physics keys")}
 }

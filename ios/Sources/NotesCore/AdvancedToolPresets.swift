@@ -53,6 +53,10 @@ public struct AdvancedToolPresetState:Codable,Equatable,Sendable{
     public init(vectorPresets:[AdvancedVectorPreset]=[],effectPresets:[AdvancedEffectPreset]=[],toolSets:[AdvancedToolSet]=[],layoutPresets:[AdvancedLayoutPreset]=[],activeLayoutId:String?=nil,activeToolSetId:String?=nil,shortcuts:[String:String]?=nil,tags:[String:[String]]?=nil,favorites:[String]?=nil){
         self.vectorPresets=vectorPresets;self.effectPresets=effectPresets;self.toolSets=toolSets;self.layoutPresets=layoutPresets;self.activeLayoutId=activeLayoutId;self.activeToolSetId=activeToolSetId;self.shortcuts=shortcuts;self.tags=tags;self.favorites=favorites
     }
+    public var hasPaperProfileReferences:Bool{
+        let refs=Array((shortcuts ?? [:]).values)+Array((tags ?? [:]).keys)+(favorites ?? [])
+        return refs.contains{AdvancedBrushCatalog.paperProfileIds.contains($0)}
+    }
     public var isValid:Bool{
         guard [vectorPresets.count,effectPresets.count,toolSets.count,layoutPresets.count].allSatisfy({$0<=32}),vectorPresets.allSatisfy(\.isValid),effectPresets.allSatisfy(\.isValid),toolSets.allSatisfy(\.isValid),layoutPresets.allSatisfy(\.isValid)else{return false}
         let ids=vectorPresets.map(\.id)+effectPresets.map(\.id)+toolSets.map(\.id)+layoutPresets.map(\.id)
@@ -123,11 +127,11 @@ public enum AdvancedToolPresetCodec{
         let clean=try bounded(bytes);var validator=try PortablePresetJson(clean);try validator.check();let state=try JSONDecoder().decode(AdvancedToolPresetState.self,from:clean);guard state.isValid else{throw DrawingGeometryError.invalid("Invalid custom tool preset state")};return state
     }
     public static func export(_ state:AdvancedToolPresetState)throws->Data{
-        guard state.isValid else{throw DrawingGeometryError.invalid("Invalid custom tool preset state")};let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys];return try bounded(encoder.encode(Pack(format:format,schemaVersion:1,state:state)))
+        guard state.isValid else{throw DrawingGeometryError.invalid("Invalid custom tool preset state")};let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys];return try bounded(encoder.encode(Pack(format:format,schemaVersion:state.hasPaperProfileReferences ? 2:1,state:state)))
     }
     public static func importPack(_ bytes:Data)throws->AdvancedToolPresetState{
         let clean=try bounded(bytes);var validator=try PortablePresetJson(clean);try validator.check();let pack=try JSONDecoder().decode(Pack.self,from:clean)
-        guard pack.format==format,pack.schemaVersion==1,pack.state.isValid else{throw DrawingGeometryError.invalid("Invalid or unsupported tool pack")};return pack.state
+        guard pack.format==format,pack.schemaVersion==(pack.state.hasPaperProfileReferences ? 2:1),pack.state.isValid else{throw DrawingGeometryError.invalid("Invalid or unsupported tool pack")};return pack.state
     }
     public static func encode(state:AdvancedToolPresetState)throws->Data{try encode(state)}
     public static func decode(bytes:Data)throws->AdvancedToolPresetState{try decode(bytes)}
@@ -151,11 +155,12 @@ public struct AdvancedStudioPresetLibrary:Codable,Equatable,Sendable{
         self.tools=canonical
     }
     public static func capture(brushes:AdvancedBrushState,tools:AdvancedToolPresetState)->Self{
-        var b=brushes,t=tools;b.selectedId=empty.brushes.selectedId;b.draftSettings=nil;b.recent=[];t.activeLayoutId=nil;t.activeToolSetId=nil
+        var b=brushes,t=tools;b.selectedId=empty.brushes.selectedId;b.draftSettings=nil;b.draftSourceBrushId=nil;b.recent=[];t.activeLayoutId=nil;t.activeToolSetId=nil
         return Self(brushes:b,tools:t)
     }
+    public var requiredSchemaVersion:Int{brushes.hasPaperGeometry || brushes.hasPaperPresetMetadata || tools.hasPaperProfileReferences ? 2:1}
     public var isValid:Bool{
-        guard brushes.selectedId==Self.empty.brushes.selectedId,brushes.draftSettings==nil,brushes.recent.isEmpty,tools.activeLayoutId==nil,tools.activeToolSetId==nil,brushes.isValid,tools.isValid else{return false}
+        guard brushes.selectedId==Self.empty.brushes.selectedId,brushes.draftSettings==nil,brushes.draftSourceBrushId==nil,brushes.recent.isEmpty,tools.activeLayoutId==nil,tools.activeToolSetId==nil,brushes.isValid,tools.isValid else{return false}
         let ids=brushes.allProfiles.map(\.id)+tools.vectorPresets.map(\.id)+tools.effectPresets.map(\.id)+tools.toolSets.map(\.id)+tools.layoutPresets.map(\.id)
         let unique=Set(ids)
         return unique.count==ids.count && (tools.tags?.keys.allSatisfy{unique.contains($0)} ?? true) && (tools.shortcuts?.values.allSatisfy{unique.contains($0)} ?? true)
@@ -165,7 +170,7 @@ public struct AdvancedStudioPresetLibrary:Codable,Equatable,Sendable{
         guard isValid else{throw DrawingGeometryError.invalid("Invalid saved preset library or missing referenced brush.")}
         _=try AdvancedToolPresetCodec.export(tools)
         let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
-        let data=try encoder.encode(Envelope(format:Self.format,schemaVersion:1,brushes:brushes,tools:tools))
+        let data=try encoder.encode(Envelope(format:Self.format,schemaVersion:requiredSchemaVersion,brushes:brushes,tools:tools))
         guard data.count<=Self.maxBytes else{throw DrawingGeometryError.invalid("Preset library exceeds 2 MiB; save fewer definitions.")};return data
     }
     public static func decode(_ bytes:Data)throws->Self{
@@ -173,13 +178,14 @@ public struct AdvancedStudioPresetLibrary:Codable,Equatable,Sendable{
         var validator=try PortablePresetJson(bytes);try validator.check()
         guard let root=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],Set(root.keys)==Set(["format","schemaVersion","brushes","tools"])else{throw DrawingGeometryError.invalid("Unsupported preset library.")}
         let raw=try JSONDecoder().decode(Envelope.self,from:bytes)
-        guard raw.format==format,raw.schemaVersion==1 else{throw DrawingGeometryError.invalid("Unsupported preset library.")}
+        guard raw.format==format,(1...2).contains(raw.schemaVersion) else{throw DrawingGeometryError.invalid("Unsupported preset library.")}
         let library=Self(brushes:raw.brushes,tools:raw.tools)
+        guard raw.schemaVersion==library.requiredSchemaVersion else{throw DrawingGeometryError.invalid("Unsupported preset library feature version.")}
         let canonical=try JSONSerialization.jsonObject(with:library.encoded())
         try exactFields(root,canonical)
         return library
     }
-    private static let optionalFields:Set<String>=["draftSettings","stabilization","tipSource","textureSource","activeLayoutId","activeToolSetId","shortcuts","tags","favorites","incoming","outgoing","fillColor","strokeColor","fillRule"]
+    private static let optionalFields:Set<String>=["draftSettings","stabilization","tipSource","textureSource","taper","pressureEnabled","presetColor","sourceBrushId","draftSourceBrushId","activeLayoutId","activeToolSetId","shortcuts","tags","favorites","incoming","outgoing","fillColor","strokeColor","fillRule"]
     private static func exactFields(_ actual:Any,_ canonical:Any)throws{
         if let a=actual as? [String:Any],let c=canonical as? [String:Any]{
             for (key,value) in c{if let other=a[key]{try exactFields(other,value)}else{guard optionalFields.contains(key),value is NSNull else{throw DrawingGeometryError.invalid("Missing library field \(key)")}}}
@@ -213,9 +219,9 @@ public struct AdvancedStudioPresetInstall:Sendable{
         let oldBrush=document.advancedBrushState ?? AdvancedBrushState(),oldTool=document.advancedToolPresetState ?? AdvancedToolPresetState()
         let merged=try AdvancedStudioPresetLibrary.capture(brushes:oldBrush,tools:oldTool).merging(library)
         var brush=merged.brushes,tool=merged.tools,candidate=document
-        brush.selectedId=oldBrush.selectedId;brush.draftSettings=oldBrush.draftSettings;brush.recent=oldBrush.recent
+        brush.selectedId=oldBrush.selectedId;brush.draftSettings=oldBrush.draftSettings;brush.draftSourceBrushId=oldBrush.draftSourceBrushId;brush.recent=oldBrush.recent
         tool.activeLayoutId=oldTool.activeLayoutId;tool.activeToolSetId=oldTool.activeToolSetId
-        candidate.advancedBrushState=brush;candidate.advancedToolPresetState=tool
+        candidate.advancedBrushState=brush;candidate.advancedToolPresetState=tool;candidate=candidate.normalizedPaperSchema()
         guard candidate.isValid else{throw DrawingGeometryError.invalid("Combined preset library exceeds this drawing's limits.")}
         return Self(source:document,candidate:candidate)
     }

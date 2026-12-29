@@ -800,11 +800,17 @@ class PaperPhase1JourneyTest {
             val originalBars=nativeBars(scenario)
             assertTrue("Actual portrait drawing must have visible status and navigation before entering Layers: $originalBars",
                 originalBars.statusVisible&&originalBars.statusTop>0&&originalBars.navigationVisible&&originalBars.navigationExtent>0)
-            // Existing More menu has the actual advanced landscape routes.
-            // The portrait Layers panel has layer edit controls but no route.
-            tap("drawing-more")
-            if(!visible("drawing-open-advanced-layers"))node("drawing-open-advanced-layers").performScrollTo()
-            tap("drawing-open-advanced-layers")
+            // Paper E has a genuine dedicated Tools library. Use the
+            // visible native Layers workspace route, not the retired old More
+            // menu selector. Keep the actual prior editable attachment.
+            target("drawing-tools");tap("drawing-tools");await("drawing-library")
+            val layersWorkspace="paper-drawing-workspace-layers"
+            if(!visible(layersWorkspace)){
+                val scroller=screen.onNode((hasTestTag("drawing-library-scroll") or hasAnyAncestor(hasTestTag("drawing-library"))) and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),useUnmergedTree=true)
+                if(!runCatching{node(layersWorkspace).fetchSemanticsNode();true}.getOrDefault(false))scroller.performScrollToNode(hasTestTag(layersWorkspace))
+                else node(layersWorkspace).performScrollTo()
+            }
+            target(layersWorkspace);tap(layersWorkspace)
             orientation(Configuration.ORIENTATION_LANDSCAPE,scenario)
             await("advanced-layer-"+uuid(204))
             screen.onNodeWithText("Red sail").assertExists()

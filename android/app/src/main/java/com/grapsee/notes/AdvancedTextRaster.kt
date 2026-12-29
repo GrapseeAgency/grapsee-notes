@@ -13,6 +13,25 @@ object AdvancedTextRaster{
         val key="$family/$weight/$italic";fonts[key]?.let{return it}
         val result=when(family){
             "serif","system-serif","sans","system-sans","mono","system-mono"->{val base=when(family){"sans","system-sans"->Typeface.SANS_SERIF;"mono","system-mono"->Typeface.MONOSPACE;else->Typeface.SERIF};if(android.os.Build.VERSION.SDK_INT>=28)Typeface.create(base,weight.coerceIn(100,900),italic)else Typeface.create(base,(if(weight>=600)Typeface.BOLD else Typeface.NORMAL) or (if(italic)Typeface.ITALIC else Typeface.NORMAL))}
+            "caveat"->{
+                // The approved bundle has two genuine static faces, not a
+                // variable font. Use exact weights and a real synthetic shear
+                // at draw time, matching the existing Bengali slant behavior.
+                if(weight!=400&&weight!=700)return null
+                val manager=assets?:return null
+                val file="advanced_fonts/caveat/Caveat-"+(if(weight==700)"Bold" else "Regular")+".ttf"
+                val bengali="advanced_fonts/noto-serif-bengali/NotoSerifBengali.ttf"
+                val custom=if(android.os.Build.VERSION.SDK_INT>=29)runCatching{
+                    val primary=android.graphics.fonts.Font.Builder(manager,file).setWeight(weight)
+                        .setSlant(android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT).build()
+                    val fallback=android.graphics.fonts.Font.Builder(manager,bengali).setWeight(weight)
+                        .setFontVariationSettings("'wght' $weight").build()
+                    Typeface.CustomFallbackBuilder(android.graphics.fonts.FontFamily.Builder(primary).build())
+                        .addCustomFallback(android.graphics.fonts.FontFamily.Builder(fallback).build())
+                        .setSystemFallback("serif").setStyle(android.graphics.fonts.FontStyle(weight,android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT)).build()
+                }.getOrNull()else null
+                custom?:runCatching{Typeface.Builder(manager,file).setWeight(weight).setItalic(false).setFallback("serif").build()}.getOrNull()
+            }
             "cormorant-garamond","fraunces","noto-serif-bengali"->{
                 val manager=assets?:return null;val bengali="advanced_fonts/noto-serif-bengali/NotoSerifBengali.ttf"
                 val stem=if(family=="cormorant-garamond")"CormorantGaramond" else "Fraunces"
@@ -39,7 +58,7 @@ object AdvancedTextRaster{
         val style=objectValue.advancedText?:return;val anchor=objectValue.points.firstOrNull()?:return
         val scale=w.toFloat()/sourceWidth;val x=(anchor.x*w).toFloat();val y=(anchor.y*h).toFloat();val fs=(style.fontSize*scale).toFloat().coerceAtLeast(.5f)
         val font=typeface(style.family,style.weight,style.italic)?:Typeface.create(Typeface.SERIF,if(style.italic)Typeface.ITALIC else Typeface.NORMAL)
-        val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.FILTER_BITMAP_FLAG).apply{typeface=font;textSize=fs;if(style.family=="noto-serif-bengali"&&style.italic)textSkewX=-.22f;letterSpacing=(style.tracking/style.fontSize).toFloat().coerceIn(-1f,4f);isUnderlineText=style.underline;isStrikeThruText=style.strike;textAlign=when(style.alignment){"center"->Paint.Align.CENTER;"right"->Paint.Align.RIGHT;else->Paint.Align.LEFT};strokeJoin=Paint.Join.ROUND;strokeCap=Paint.Cap.ROUND}
+        val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.FILTER_BITMAP_FLAG).apply{typeface=font;textSize=fs;if((style.family=="noto-serif-bengali"||style.family=="caveat")&&style.italic)textSkewX=-.22f;letterSpacing=(style.tracking/style.fontSize).toFloat().coerceIn(-1f,4f);isUnderlineText=style.underline;isStrikeThruText=style.strike;textAlign=when(style.alignment){"center"->Paint.Align.CENTER;"right"->Paint.Align.RIGHT;else->Paint.Align.LEFT};strokeJoin=Paint.Join.ROUND;strokeCap=Paint.Cap.ROUND}
         fun opacity(a:Double)= (255*objectValue.opacity*a).roundToInt().coerceIn(0,255)
         c.save();c.rotate(objectValue.rotation.toFloat(),x,y);c.scale(objectValue.scaleX.toFloat(),objectValue.scaleY.toFloat(),x,y);c.translate(x,y);c.skew(objectValue.skewX.toFloat(),objectValue.skewY.toFloat());c.translate(-x,-y)
         try{style.rendered(objectValue.text).lines().forEachIndexed{index,line->

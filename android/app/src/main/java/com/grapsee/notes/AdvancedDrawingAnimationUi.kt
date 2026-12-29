@@ -359,7 +359,12 @@ private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,m
                         {saveState(state.settingOnion(it.roundToInt(),state.onionNext,state.onionOpacity))},format={it.roundToInt().toString()})
                     AdvSlider(p,m,"Next Frames","advanced-animation-onion-next",state.onionNext.toDouble(),0.0..8.0,
                         {saveState(state.settingOnion(state.onionPrevious,it.roundToInt(),state.onionOpacity))},format={it.roundToInt().toString()})
-                    AdvSlider(p,m,"Opacity","advanced-animation-onion-opacity",state.onionOpacity,0.0..1.0,{saveState(state.settingOnion(state.onionPrevious,state.onionNext,it))})
+                    if(LocalGrapseePaper.current||state.onionPreviousOpacity!=null||state.onionNextOpacity!=null){
+                        AdvSlider(p,m,"Previous opacity","advanced-animation-onion-opacity",state.onionPreviousOpacity?:state.onionOpacity,0.0..1.0,
+                            {saveState(state.settingOnionOpacities(it,state.onionNextOpacity))})
+                        AdvSlider(p,m,"Next opacity","advanced-animation-next-onion-opacity",state.onionNextOpacity?:state.onionOpacity,0.0..1.0,
+                            {saveState(state.settingOnionOpacities(state.onionPreviousOpacity,it))})
+                    }else AdvSlider(p,m,"Opacity","advanced-animation-onion-opacity",state.onionOpacity,0.0..1.0,{saveState(state.settingOnion(state.onionPrevious,state.onionNext,it))})
                     AdvSectionTitle(p,m,"Keyframe")
                     Row(horizontalArrangement=Arrangement.spacedBy(m.d(5,3f))){
                         AdvIcon(p,m,StudioGlyph.Plus,"Add or update keyframe","advanced-animation-key-add",::addKey,enabled=targetId!=null)

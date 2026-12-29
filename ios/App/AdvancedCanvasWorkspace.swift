@@ -15,6 +15,7 @@ struct AdvancedCanvasWorkspace: View {
     @Environment(\.grapseePaperEnabled) private var paper
     @Environment(\.colorScheme) private var scheme
     private var paperLayers:Bool{paper && page == .layers}
+    private var paperChrome:Bool{paper && [.layers,.selection,.shapes,.vectorPaths,.transform,.guides,.canvasPaper,.typography,.materials,.effects,.diagrams].contains(page)}
     private var paperPalette:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @State private var zoom=1.0
     @State private var pan=false
@@ -25,8 +26,8 @@ struct AdvancedCanvasWorkspace: View {
 
     var body:some View {
         ZStack{
-            VStack(spacing:paperLayers ? 0:metrics.gap){
-                if paperLayers{
+            VStack(spacing:paperChrome ? 0:metrics.gap){
+                if paperChrome{
                     paperLayerHeader
                     Rectangle().fill(paperPalette.divider).frame(height:0.7)
                 }else{
@@ -39,7 +40,7 @@ struct AdvancedCanvasWorkspace: View {
                 }else{
                     workspaceBody
                 }
-            }.padding(.bottom,paperLayers ? 0:metrics.edge)
+            }.padding(.bottom,paperChrome ? 0:metrics.edge)
             if options {
                 ZStack{
                     Color.black.opacity(0.48).ignoresSafeArea().onTapGesture{options=false}
@@ -418,6 +419,22 @@ private struct CheckerTile:View{
 // Only 11.06 uses this header. The zoom, pan, focus, undo/redo, save and
 // route transitions remain owned by the existing workspace model.
 extension AdvancedCanvasWorkspace{
+    private var paperTitle:String{
+        switch page{
+        case .layers:return "Layers & compositing"
+        case .selection:return "Selection & masking"
+        case .shapes:return "Shapes & geometry"
+        case .vectorPaths:return "Vector path editor"
+        case .transform:return "Transform & align"
+        case .guides:return "Rulers, grids & perspective"
+        case .canvasPaper:return "Canvas & paper"
+        case .typography:return "Text & calligraphy"
+        case .materials:return "Materials & stamps"
+        case .effects:return "Image editing & effects"
+        case .diagrams:return "Diagrams & mind maps"
+        default:return page.title
+        }
+    }
     private func paperHeaderButton(_ name:String,_ label:String,_ id:String,disabled:Bool=false,action:@escaping()->Void)->some View{
         Button(action:action){
             GrapseePaperIcon(name:name,size:20,color:disabled ? paperPalette.muted:paperPalette.text)
@@ -430,7 +447,7 @@ extension AdvancedCanvasWorkspace{
             paperHeaderButton("ChevronLeft","Back to Drawing Studio","advanced-canvas-back",action:onClose)
             Image("paper_home_feather_"+(scheme == .dark ? "d":"l")).resizable().scaledToFit()
                 .frame(width:25,height:26).accessibilityHidden(true).padding(.horizontal,6)
-            Text("Layers & compositing").font(GrapseePaperTypography.font(17.5,bold:true))
+            Text(paperTitle).font(GrapseePaperTypography.font(17.5,bold:true))
                 .tracking(GrapseePaperTypography.tracking(17.5,bold:true)).foregroundStyle(p.text)
                 .lineLimit(2).layoutPriority(1)
             Spacer(minLength:4)
@@ -461,7 +478,7 @@ extension AdvancedCanvasWorkspace{
             }else{
                 paperHeaderButton("Maximize","Focus canvas","advanced-canvas-focus"){focused=true}
             }
-            paperHeaderButton("Layers","Layers","advanced-canvas-layers"){focused=false}
+            paperHeaderButton("Layers","Layers","advanced-canvas-layers"){focused=false;if page != .layers{onPageChange(.layers)}}
             paperHeaderButton("Share","Import and export","advanced-canvas-export"){onPageChange(.importExport)}
             Button{options=true}label:{
                 GrapseePaperIcon(name:"Ellipsis",size:20,color:p.text)

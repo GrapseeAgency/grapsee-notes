@@ -23,6 +23,12 @@ private enum ColourStudioOverlay:String {
 struct AdvancedColourWorkspace:View {
     @Binding var engine:DrawingEngine
     @Environment(\.advancedLayoutVisibility) private var layout
+    @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    @State private var paperDetailed=false
+    @State private var paperZoom=1.0
+    @State private var paperPaletteID="builtin-paper-notebook"
     let metrics:AdvancedMetrics
     let onPageChange:(AdvancedDrawingPage)->Void
     let onClose:()->Void
@@ -71,6 +77,8 @@ struct AdvancedColourWorkspace:View {
 
     var body:some View{
         ZStack {
+            if paper && !paperDetailed{paperColourPage}
+            else{
             VStack(spacing:metrics.gap){
                 header
                 if fullWheel {
@@ -85,6 +93,7 @@ struct AdvancedColourWorkspace:View {
                     }.padding(.horizontal,metrics.edge).frame(maxHeight:.infinity)
                 }
             }.padding(.bottom,metrics.edge)
+            }
             if !message.isEmpty{
                 VStack{Spacer();Text(message).font(.system(size:metrics.font(17),design:.serif))
                     .padding(10).modifier(AdvancedPlate(radius:12)).padding(8)
@@ -98,8 +107,121 @@ struct AdvancedColourWorkspace:View {
         .onAppear{
             guard !started else{return};started=true
             synchronize(force:true);generatorSeed=foreground
+            if let id=state.activePaletteId{paperPaletteID=id}
         }
         .onChange(of:foreground){_ in synchronize(force:false)}
+    }
+
+
+    // Paper 11.07: true hue/S/V input, exact RGB/HEX and the actual saved
+    // palette catalogue. No invented recent colors or saved personal data.
+    private var paperColourPage:some View{
+        VStack(spacing:0){
+            PaperAdvancedHeader(title:"Colour studio",zoom:$paperZoom,focus:$fullWheel,canUndo:engine.canUndo,canRedo:engine.canRedo,
+                undo:{_ = engine.undo()},redo:{_ = engine.redo()},onClose:onClose,onLayers:{onPageChange(.layers)},onExport:{onPageChange(.importExport)},
+                onMore:{overlay = .more},onSave:onSave)
+            if fullWheel{paperColourWheelPanel.padding(.horizontal,25).padding(.vertical,18)}
+            else{
+                PaperAdvancedColumns(engine:$engine,page:.colourStudio,onPage:onPageChange,onClose:onClose,onMore:{overlay = .more},
+                    showLeft:layout.left,showRight:layout.right,preferredInspectorWidth:270,
+                    center:{paperColourWheelPanel.padding(.horizontal,25).padding(.vertical,18)},
+                    inspector:{paperColourInspector})
+            }
+        }
+    }
+    private var paperColourWheelPanel:some View{
+        GeometryReader{geometry in
+            HStack(spacing:16){
+                PaperSquareHSVWheel(hue:hue,saturation:saturation,brightness:brightness,onSet:{h,s,b in setHSB(h,s,b)})
+                    .frame(width:max(80,min(geometry.size.height-24,geometry.size.width*0.56)))
+                    .scaleEffect(paperZoom).clipped().frame(maxWidth:.infinity,maxHeight:.infinity)
+                ScrollView(.vertical,showsIndicators:false){
+                    VStack(alignment:.leading,spacing:5){
+                        ColorPicker(selection:nativeColour(foreground:true),supportsOpacity:false){
+                            RoundedRectangle(cornerRadius:12).fill(AdvancedTheme.colour(foreground)).frame(height:75)
+                        }.frame(minHeight:75).accessibilityLabel("Current foreground colour").accessibilityValue(foreground).accessibilityIdentifier("advanced-colour-foreground")
+                        HStack{
+                            PaperCopy(value:"Hex",size:12.5,color:p.secondary)
+                            Spacer(minLength:3)
+                            TextField("Hex",text:$hexInput).font(GrapseePaperTypography.font(13,bold:true)).foregroundStyle(p.text)
+                                .textInputAutocapitalization(.characters).autocorrectionDisabled().focused($inputFocus,equals:.hex)
+                                .submitLabel(.done).onSubmit{applyHexInput()}.multilineTextAlignment(.trailing).frame(minHeight:44)
+                                .accessibilityIdentifier("advanced-colour-hex")
+                        }.padding(.top,5)
+                        Rectangle().fill(p.divider).frame(height:0.7)
+                        ForEach(0..<3){channel in
+                            HStack{
+                                PaperCopy(value:["R","G","B"][channel],size:12.5,color:p.secondary)
+                                Spacer(minLength:3)
+                                TextField(["Red","Green","Blue"][channel],value:rgbBinding(channel),format:.number.precision(.fractionLength(0)).grouping(.never))
+                                    .font(GrapseePaperTypography.font(13,bold:true)).foregroundStyle(p.text).keyboardType(.numberPad)
+                                    .multilineTextAlignment(.trailing).frame(minHeight:44)
+                                    .accessibilityIdentifier("advanced-colour-"+["r","g","b"][channel])
+                            }
+                        }
+                    }.padding(.vertical,12)
+                }.scrollDismissesKeyboard(.interactively).frame(width:max(98,min(135,geometry.size.width*0.31)))
+            }.padding(.horizontal,20).frame(maxWidth:.infinity,maxHeight:.infinity)
+        }.background(p.surface,in:RoundedRectangle(cornerRadius:6)).accessibilityIdentifier("advanced-colour-wheel-panel")
+            .toolbar{ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){applyHexInput();UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)}}}
+    }
+    private var paperPaletteChoices:[AdvancedPalette]{
+        AdvancedColourMath.libraryPalettes+state.savedPalettes
+    }
+    private var paperActivePalette:AdvancedPalette?{
+        paperPaletteChoices.first(where:{$0.id==paperPaletteID}) ?? paperPaletteChoices.first(where:{$0.id=="builtin-paper-notebook"}) ?? paperPaletteChoices.first
+    }
+    private var paperColourInspector:some View{
+        ScrollView(.vertical,showsIndicators:false){
+            VStack(alignment:.leading,spacing:1){
+                HStack{
+                    PaperCopy(value:"Palette",size:17,bold:true,color:p.text)
+                    Spacer()
+                    Button{
+                        if engine.selectTool("color.pick"){onClose()}else{toast("Colour picker unavailable")}
+                    }label:{GrapseePaperIcon(name:"Pipette",size:21,color:p.action).frame(width:44,height:44).contentShape(Rectangle())}
+                        .accessibilityLabel("Sample artwork colour").accessibilityIdentifier("advanced-colour-eyedropper")
+                }.padding(.horizontal,17)
+                if let palette=paperActivePalette{
+                    PaperAdvancedMenu(title:"Saved sets",items:paperPaletteChoices.map(\.id),selection:palette.id,
+                        label:{id in paperPaletteChoices.first(where:{$0.id==id})?.name ?? "Palette"},id:"paper-colour-saved-set",choose:{id in
+                            paperPaletteID=id
+                        }).padding(.horizontal,17)
+                    ScrollView(.horizontal,showsIndicators:false){
+                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(44),spacing:0),count:6),spacing:0){
+                            ForEach(palette.colors,id:\.self){value in paperColourTile(value,round:false,id:"paper-colour-swatch-"+String(value.dropFirst()))}
+                        }.padding(.horizontal,3)
+                    }
+                }
+                PaperCopy(value:"Recent",size:14,bold:true,color:p.text).padding(.horizontal,17).padding(.top,17).padding(.bottom,6)
+                if state.recentColors.isEmpty{PaperCopy(value:"Choose a colour to start your history.",size:12,color:p.secondary).padding(.horizontal,17).padding(.bottom,12)}
+                else{
+                    ScrollView(.horizontal,showsIndicators:false){
+                        HStack(spacing:0){
+                            ForEach(state.recentColors,id:\.self){value in paperColourTile(value,round:true,id:"advanced-colour-recent-"+String(value.dropFirst()))}
+                        }.padding(.horizontal,3)
+                    }
+                }
+                Button{paperDetailed=true}label:{
+                    PaperCopy(value:"More colour tools",size:12,bold:true,color:p.secondary).frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                }.padding(.horizontal,17).accessibilityIdentifier("paper-colour-more-tools")
+            }.padding(.vertical,10)
+        }.accessibilityIdentifier("advanced-colour-library-panel")
+    }
+    private func paperColourTile(_ value:String,round:Bool,id:String)->some View{
+        let selected=foreground.uppercased()==value.uppercased()
+        return Button{applyForeground(value,opacity:opacity);synchronize(force:true)}label:{
+            ZStack{
+                if round{
+                    Circle().fill(AdvancedTheme.colour(value)).frame(width:29,height:29)
+                    if selected{Circle().strokeBorder(p.action,lineWidth:1.5).frame(width:36,height:36)}
+                }else{
+                    RoundedRectangle(cornerRadius:8).fill(AdvancedTheme.colour(value)).frame(width:30,height:29)
+                    if selected{RoundedRectangle(cornerRadius:10).strokeBorder(p.action,lineWidth:1.5).frame(width:36,height:35)}
+                }
+                if selected{GrapseePaperIcon(name:"Check",size:16,color:Color.white).shadow(color:.black.opacity(0.6),radius:1)}
+            }.frame(width:44,height:44).contentShape(Rectangle())
+        }.accessibilityLabel("Use colour "+value).accessibilityIdentifier(id).accessibilityAddTraits(selected ? .isSelected:[])
     }
 
     private var header:some View {
@@ -447,10 +569,10 @@ struct AdvancedColourWorkspace:View {
     private var manualSection:some View{
         VStack(alignment:.leading,spacing:8){
             Text("Custom palette").font(.system(size:metrics.font(23,floor:14),weight:.semibold,design:.serif))
-            Text("Collect up to 12 exact colours. Save it in this drawing or copy its HEX values.")
+            Text("Collect up to 18 exact colours. Save it in this drawing or copy its HEX values.")
                 .font(.caption).foregroundStyle(AdvancedTheme.secondary)
             AdvancedChip(title:"Add foreground colour",symbol:"plus",metrics:metrics,id:"advanced-colour-manual-add"){
-                guard manualColours.count<12,!manualColours.contains(foreground)else{toast("This colour is present or the palette is full");return}
+                guard manualColours.count<18,!manualColours.contains(foreground)else{toast("This colour is present or the palette is full");return}
                 manualColours.append(foreground)
             }
             ForEach(manualColours,id:\.self){value in
@@ -558,6 +680,7 @@ struct AdvancedColourWorkspace:View {
             Text("Hue chooses the colour family. The triangle mixes the pure hue with white and black; each control changes the actual foreground pen colour.")
             Text("Harmony and generator palettes are computed locally from your foreground. Built-in palettes are separate from your saved palettes. The opacity control changes the actual brush opacity.")
         case .more:
+            if paper{AdvancedChip(title:paperDetailed ? "Return to Paper workspace":"Detailed colour tools",symbol:"slider.horizontal.3",metrics:metrics,id:"paper-colour-detail-toggle"){paperDetailed.toggle();overlay=nil}}
             ForEach(AdvancedDrawingWorkspace.availablePages,id:\.rawValue){page in
                 AdvancedChip(title:page.title,metrics:metrics,id:"advanced-colour-route-"+page.rawValue){overlay=nil;onPageChange(page)}
             }
@@ -604,14 +727,14 @@ struct AdvancedColourWorkspace:View {
         inputFocus=nil;applyForeground(value,opacity:opacity);synchronize(force:true)
     }
     private func savePendingPalette(){
-        guard engine.saveAdvancedPalette(paletteName,colors:pendingPalette) else{toast("Enter a name and 2–12 distinct valid colours");return}
+        guard engine.saveAdvancedPalette(paletteName,colors:pendingPalette) else{toast("Enter a name and 2–18 distinct valid colours");return}
         inputFocus=nil;overlay=nil;toast("Palette added. Save drawing to keep it.")
     }
     private func beginSave(name:String,colors:[String]){
         inputFocus=nil
         var seen=Set<String>()
         pendingPalette=colors.filter{seen.insert($0).inserted}
-        guard (2...12).contains(pendingPalette.count)else{toast("Choose at least two distinct colours");return}
+        guard (2...18).contains(pendingPalette.count)else{toast("Choose at least two distinct colours");return}
         paletteName=name;overlay = .savePalette
     }
     private func pretty(_ value:String)->String{value.replacingOccurrences(of:"-",with:" ").capitalized}
@@ -622,6 +745,63 @@ struct AdvancedColourWorkspace:View {
 
 /// Native hue ring and exact barycentric HSV triangle; pointer and keyboard
 /// accessibility use the same normalized colour maths as numeric fields.
+
+/// Genuine square saturation/value editing and hue ring. Coordinate math
+/// updates the same real foreground brush as RGB/HEX and native ColorPicker.
+private struct PaperSquareHSVWheel:View{
+    let hue:Double
+    let saturation:Double
+    let brightness:Double
+    let onSet:(Double,Double,Double)->Void
+    @State private var ringDrag:Bool?
+    var body:some View{
+        GeometryReader{geo in
+            let side=min(geo.size.width,geo.size.height)
+            let center=CGPoint(x:side/2,y:side/2)
+            let ring=side*0.092,radius=(side-ring)/2
+            let rect=CGRect(x:side*0.225,y:side*0.225,width:side*0.55,height:side*0.55)
+            let angle=CGFloat(hue*Double.pi/180)
+            let huePoint=CGPoint(x:center.x+radius*cos(angle),y:center.y+radius*sin(angle))
+            let sv=CGPoint(x:rect.minX+rect.width*CGFloat(saturation),y:rect.minY+rect.height*CGFloat(1-brightness))
+            ZStack(alignment:.topLeading){
+                Circle().strokeBorder(AngularGradient(colors:[.red,.yellow,.green,.cyan,.blue,Color(hue:5.0/6,saturation:1,brightness:1),.red],center:.center),lineWidth:ring)
+                    .frame(width:side,height:side)
+                ZStack{
+                    LinearGradient(colors:[.white,Color(hue:hue/360,saturation:1,brightness:1)],startPoint:.leading,endPoint:.trailing)
+                    LinearGradient(colors:[.clear,.black],startPoint:.top,endPoint:.bottom)
+                }.frame(width:rect.width,height:rect.height).clipShape(RoundedRectangle(cornerRadius:6)).position(x:rect.midX,y:rect.midY)
+                marker(Color(hue:hue/360,saturation:1,brightness:1)).position(huePoint)
+                marker(Color(hue:hue/360,saturation:saturation,brightness:brightness)).position(sv)
+            }.frame(width:side,height:side).contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance:0).onChanged{value in
+                    let point=value.location,dx=point.x-center.x,dy=point.y-center.y
+                    if ringDrag==nil{ringDrag = !rect.contains(point)}
+                    if ringDrag==true{
+                        let degrees=atan2(Double(dy),Double(dx))*180/Double.pi
+                        onSet((degrees+360).truncatingRemainder(dividingBy:360),saturation,brightness)
+                    }else{
+                        let s=max(0,min(1,Double((point.x-rect.minX)/max(1,rect.width))))
+                        let v=max(0,min(1,1-Double((point.y-rect.minY)/max(1,rect.height))))
+                        onSet(hue,s,v)
+                    }
+                }.onEnded{_ in ringDrag=nil})
+                .position(x:geo.size.width/2,y:geo.size.height/2)
+        }.aspectRatio(1,contentMode:.fit)
+            .accessibilityElement(children:.ignore).accessibilityLabel("Hue and saturation brightness wheel")
+            .accessibilityValue("Hue \(Int(hue.rounded())) degrees, Saturation \(Int(saturation*100)) percent, Brightness \(Int(brightness*100)) percent")
+            .accessibilityAdjustableAction{direction in
+                switch direction{
+                case .increment:onSet((hue+1).truncatingRemainder(dividingBy:360),saturation,brightness)
+                case .decrement:onSet((hue+359).truncatingRemainder(dividingBy:360),saturation,brightness)
+                @unknown default:break
+                }
+            }.accessibilityIdentifier("advanced-colour-wheel")
+    }
+    private func marker(_ color:Color)->some View{
+        Circle().fill(color).overlay(Circle().strokeBorder(Color.white,lineWidth:2))
+            .overlay(Circle().strokeBorder(.black.opacity(0.5),lineWidth:0.6)).frame(width:16,height:16).allowsHitTesting(false)
+    }
+}
 private struct HSVWheel:View {
     let hue:Double,saturation:Double,brightness:Double
     let onSet:(Double,Double,Double)->Void

@@ -14,6 +14,10 @@ private enum PaperWorkspaceTab:String,CaseIterable,Identifiable{
 struct AdvancedPaperWorkspace:View{
     @Binding var engine:DrawingEngine
     @Environment(\.advancedLayoutVisibility) private var layout
+    @Environment(\.grapseePaperEnabled) private var paperEnabled
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    @State private var paperMoreOptions=false
     @Binding var zoom:Double
     let pan:Bool
     let metrics:AdvancedMetrics
@@ -26,6 +30,8 @@ struct AdvancedPaperWorkspace:View{
     @State private var dpiInput=300
     @State private var lockRatio=false
     @State private var aspectRatio=1.0
+    private enum PaperDimensionFocus:Hashable{case width,height}
+    @FocusState private var paperDimensionFocus:PaperDimensionFocus?
     @State private var useSurfaceColour=true
     @State private var presetExpanded=true
     @State private var message=""
@@ -41,6 +47,8 @@ struct AdvancedPaperWorkspace:View{
 
     var body:some View{
         ZStack{
+            if paperEnabled{paperCanvasSettings}
+            else{
             VStack(spacing:metrics.gap){
                 HStack(spacing:metrics.gap){
                     if layout.left{CanvasWorkspaceRail(metrics:metrics,items:railItems,onMore:onMore).frame(width:metrics.x(83))}
@@ -49,6 +57,7 @@ struct AdvancedPaperWorkspace:View{
                 }.frame(maxHeight:.infinity)
                 if layout.bottom{bottomNavigation}
             }.padding(.horizontal,metrics.edge)
+            }
             if !message.isEmpty{
                 VStack{Spacer();Text(message).font(.caption).padding(10).modifier(AdvancedPlate(radius:12)).padding(8)
                     .accessibilityIdentifier("advanced-paper-feedback")}
@@ -58,6 +67,136 @@ struct AdvancedPaperWorkspace:View{
             .onChange(of:document.width){_ in sync()}
             .onChange(of:document.height){_ in sync()}
             .onChange(of:document.resolutionDpi){_ in sync()}
+    }
+
+    private var paperCanvasSettings:some View{
+        PaperAdvancedColumns(engine:$engine,page:.canvasPaper,onPage:onPageChange,onClose:onClose,onMore:onMore,showLeft:layout.left,showRight:layout.right,center:{
+            paperCanvasDimensionsPreview
+        },inspector:{
+            ScrollView(.vertical,showsIndicators:false){
+                VStack(alignment:.leading,spacing:7){
+                    PaperAdvancedSegments(items:[PaperWorkspaceTab.canvas,.paper],selection:tab == .canvas ? .canvas:.paper,title:{$0.title},
+                        id:{"advanced-paper-tab-"+$0.rawValue},choose:{tab=$0})
+                    if tab == .canvas{paperCanvasDimensionInputs}
+                    else{surfaceSection}
+                    DisclosureGroup(isExpanded:$paperMoreOptions){
+                        if tab != .canvas{dimensionsSection}
+                        backgroundSection
+                        advancedSection
+                        layersPanel.frame(minHeight:230)
+                        presetRow
+                    }label:{PaperCopy(value:"More canvas options",size:12.5,bold:true,color:p.secondary).frame(minHeight:44)}
+                        .accessibilityIdentifier("paper-canvas-more")
+                }.padding(.horizontal,18).padding(.vertical,15)
+            }.scrollDismissesKeyboard(.interactively).accessibilityIdentifier("advanced-paper-settings")
+        })
+    }
+    private var paperDraftPreset:String{
+        AdvancedPaperPresets.ids.first{id in
+            guard let dimensions=AdvancedPaperPresets.fromId(id,dpi:dpiInput)else{return false}
+            return dimensions.width==widthInput && dimensions.height==heightInput
+        } ?? "custom"
+    }
+    private var paperCanvasDimensionInputs:some View{
+        VStack(alignment:.leading,spacing:9){
+            PaperAdvancedMenu(title:"Size",items:AdvancedPaperPresets.ids,selection:paperDraftPreset,
+                label:{id in id=="custom" ? "Custom":id.uppercased()},id:"advanced-paper-size-preset",choose:{id in
+                    guard id != "custom" else{return}
+                    guard let size=AdvancedPaperPresets.fromId(id,dpi:dpiInput) else{toast("Preset exceeds supported dimensions at this DPI");return}
+                    widthInput=size.width;heightInput=size.height
+                    if lockRatio{aspectRatio=Double(widthInput)/Double(max(1,heightInput))}
+                })
+            if paperDimensionFocus != nil{
+                HStack{
+                    Spacer()
+                    Button("Done"){
+                        paperDimensionFocus=nil
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+                    }.font(GrapseePaperTypography.font(13,bold:true)).foregroundStyle(p.action)
+                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                        .accessibilityIdentifier("paper-dimension-keyboard-done")
+                }
+            }
+            HStack(spacing:2){
+                paperDimensionField("Width",value:widthBinding,id:"advanced-paper-width")
+                Button{
+                    lockRatio.toggle();if lockRatio{aspectRatio=Double(max(1,widthInput))/Double(max(1,heightInput))}
+                }label:{
+                    GrapseePaperIcon(name:"Link2",size:17,color:lockRatio ? p.action:p.muted)
+                        .frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel(lockRatio ? "Unlock aspect ratio":"Lock aspect ratio").accessibilityIdentifier("advanced-paper-lock-ratio")
+                    .accessibilityAddTraits(lockRatio ? .isSelected:[])
+                paperDimensionField("Height",value:heightBinding,id:"advanced-paper-height")
+            }
+            PaperAdvancedMenu(title:"Resolution",items:Array(Set([72,96,150,200,240,300,600,1200,dpiInput])).sorted(),selection:dpiInput,
+                label:{"\($0) dpi"},id:"advanced-paper-resolution-list",choose:{dpiInput=$0})
+            Toggle("Transparent",isOn:Binding(get:{document.transparentPaper ?? false},set:{enabled in
+                apply(engine.setTransparentPaper(enabled),"Paper transparency could not be changed")
+            })).font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44).accessibilityIdentifier("advanced-paper-transparent")
+            PaperAdvancedPrimary(title:"Resize canvas",id:"advanced-paper-dimensions-apply",disabled:!AdvancedPaperPresets.valid(width:widthInput,height:heightInput) || !(36...1200).contains(dpiInput)){
+                paperDimensionFocus=nil
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil);applyDimensions()
+            }
+        }
+    }
+    private func paperDimensionField(_ title:String,value:Binding<Int>,id:String)->some View{
+        HStack(spacing:3){
+            TextField(title,value:value,format:.number.grouping(.never)).keyboardType(.numberPad)
+                .font(GrapseePaperTypography.font(13,bold:true)).multilineTextAlignment(.trailing)
+                .focused($paperDimensionFocus,equals:id=="advanced-paper-width" ? .width:.height)
+                .accessibilityLabel(title).accessibilityIdentifier(id)
+            PaperCopy(value:"px",size:11.8,bold:true,color:p.text)
+        }.padding(.horizontal,7).frame(maxWidth:.infinity,minHeight:44).background(p.fill,in:RoundedRectangle(cornerRadius:11))
+    }
+    private var paperCanvasCandidate:DrawingEngine{
+        var candidate=engine
+        guard AdvancedPaperPresets.valid(width:widthInput,height:heightInput),(36...1200).contains(dpiInput),
+            widthInput != document.width || heightInput != document.height || dpiInput != actualDpi
+        else{candidate.clearSelection();return candidate}
+        if !candidate.setAdvancedPaperDimensions(width:widthInput,height:heightInput,dpi:dpiInput){candidate=engine}
+        candidate.clearSelection();return candidate
+    }
+    private var paperCanvasDimensionsPreview:some View{
+        let candidate=paperCanvasCandidate,doc=candidate.document
+        return VStack(spacing:10){
+            HStack(spacing:12){
+                Rectangle().fill(p.secondary).frame(height:0.7)
+                PaperCopy(value:"\(doc.width) px",size:11,bold:true,color:p.secondary).fixedSize()
+                    .frame(minWidth:82,minHeight:23).background(p.fill,in:RoundedRectangle(cornerRadius:7))
+                    .accessibilityLabel("Canvas width").accessibilityValue("\(doc.width) px")
+                    .accessibilityIdentifier("paper-canvas-width-readout")
+                Rectangle().fill(p.secondary).frame(height:0.7)
+            }.padding(.horizontal,25)
+            HStack(spacing:8){
+                VStack(spacing:10){
+                    Rectangle().fill(p.secondary).frame(width:0.7)
+                    PaperCopy(value:"\(doc.height) px",size:11,bold:true,color:p.secondary).fixedSize()
+                        .frame(minWidth:80,minHeight:24).background(p.fill,in:RoundedRectangle(cornerRadius:6))
+                        .rotationEffect(.degrees(-90)).frame(width:24,height:80)
+                        .accessibilityLabel("Canvas height").accessibilityValue("\(doc.height) px")
+                        .accessibilityIdentifier("paper-canvas-height-readout")
+                    Rectangle().fill(p.secondary).frame(width:0.7)
+                }.frame(width:24)
+                PaperAdvancedLiveCanvas(engine:.constant(candidate),zoom:$zoom,pan:false,showGuides:false).allowsHitTesting(false)
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            PaperCopy(value:paperSurfaceName(doc),size:13,bold:true,color:p.secondary)
+                .accessibilityValue(doc.transparentPaper==true ? "Stored background "+doc.background.uppercased():doc.background.uppercased())
+                .accessibilityIdentifier("paper-canvas-surface-name")
+        }.padding(.horizontal,24).padding(.vertical,14).accessibilityIdentifier("advanced-paper-viewport")
+    }
+    private func paperSurfaceName(_ doc:DrawingDocument)->String{
+        if doc.transparentPaper==true{return "Transparent"}
+        // A colour-family label comes from the actual custom RGB, not a
+        // list of reference fixture hexes. Accessibility retains the exact
+        // stored backing colour so a family name never loses information.
+        let hex=doc.background.uppercased()
+        if hex.count==7,hex.first=="#",let rgb=UInt32(hex.dropFirst(),radix:16){
+            let r=(rgb>>16)&255,g=(rgb>>8)&255,b=rgb&255
+            if r>=244,g>=230,(190...235).contains(b),r>=g,g>b{return "Warm ivory"}
+            if min(r,g,b)>=248,max(r,g,b)-min(r,g,b)<=4{return "White"}
+        }
+        if let surface=doc.advancedPaperSurface.flatMap({AdvancedPaperSurface(rawValue:$0)}){return surface.rawValue.capitalized+" · "+doc.background.uppercased()}
+        return doc.background.uppercased()
     }
     private var railItems:[CanvasRailAction]{[
         route("select","Select","square.dashed",.selection),

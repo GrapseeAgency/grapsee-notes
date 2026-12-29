@@ -3,7 +3,11 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-private enum DiagramWorkspaceTab:String,CaseIterable,Identifiable{case style,layout,data,export;var id:String{rawValue};var title:String{rawValue.capitalized}}
+private enum DiagramWorkspaceTab:String,CaseIterable,Identifiable{
+    case style,layout,data,export
+    var id:String{rawValue}
+    var title:String{rawValue.capitalized}
+}
 enum DiagramCanvasElement:Equatable {case node(String),connector(String)}
 struct NativeDiagramControls {
     let selection:DiagramCanvasElement?
@@ -76,6 +80,10 @@ private struct PortableDiagram:Codable,Sendable{let schema:Int;let graph:Geometr
 @MainActor
 struct AdvancedDiagramsWorkspace:View{
     @Binding var engine:DrawingEngine
+    @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.colorScheme) private var scheme
+    @State private var paperMore=false
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @Environment(\.advancedLayoutVisibility) private var layout
     @Binding var zoom:Double
     let pan:Bool
@@ -129,6 +137,7 @@ struct AdvancedDiagramsWorkspace:View{
     private let kinds=["mind-map","flowchart","org-chart","concept-map","uml","timeline","process-flow","venn","fishbone","matrix"]
     var body:some View{
         ZStack{
+            if paper{paperDiagramPage}else{
             VStack(spacing:metrics.gap){
                 HStack(spacing:metrics.gap){
                     if layout.left{CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(86));diagramTools.frame(width:metrics.x(235))}
@@ -137,12 +146,82 @@ struct AdvancedDiagramsWorkspace:View{
                 }.frame(maxHeight:.infinity)
                 footer
             }.padding(.horizontal,metrics.edge)
+            }
             if creatingNode{nodeOverlay}
             if confirmingRemove{removeOverlay}
             if !message.isEmpty{VStack{Spacer();Text(message).padding(10).modifier(AdvancedPlate(radius:11)).padding(8).accessibilityIdentifier("advanced-diagram-feedback")}.allowsHitTesting(false)}
         }.onAppear{syncGraph()}.onChange(of:document.activeLayerId){_ in syncGraph()}.onChange(of:graph){_ in reconcileSelection()}.onChange(of:savedPaint){_ in refreshPaint()}
             .fileExporter(isPresented:$exporting,document:file,contentType:.json,defaultFilename:"Grapsee-Diagram"){result in if case .success = result{toast("Diagram exported as editable setup")};file=nil}
             .fileImporter(isPresented:$importing,allowedContentTypes:[.json]){importGraph($0)}
+    }
+    private var paperDiagramPage:some View{
+        PaperAdvancedColumns(engine:$engine,page:.diagrams,onPage:onPageChange,onClose:onClose,onMore:onMore,showLeft:layout.left,showRight:layout.right,center:{
+            ZStack{
+                PaperAdvancedLiveCanvas(engine:$engine,zoom:$zoom,pan:pan,showGuides:layout.guides,
+                    diagramEditing:editingGraph && !pan,diagramControls:editingGraph ? diagramControls:nil)
+                if graph==nil{Button("Add first node"){beginNode()}.font(GrapseePaperTypography.font(14,bold:true))
+                    .padding(12).background(p.surface,in:RoundedRectangle(cornerRadius:12)).accessibilityIdentifier("paper-diagram-first-node")}
+            }
+        },inspector:{
+            ScrollView(.vertical,showsIndicators:false){
+                VStack(alignment:.leading,spacing:1){
+                    HStack{
+                        Menu{
+                            ForEach(kinds,id:\.self){value in Button(kindTitle(value)){selectKind(value)}}
+                        }label:{
+                            HStack(spacing:3){
+                                PaperCopy(value:kindTitle(kind),size:16.5,bold:true,color:p.text)
+                                GrapseePaperIcon(name:"ChevronDown",size:13,color:p.secondary)
+                            }.frame(minHeight:44).contentShape(Rectangle())
+                        }.accessibilityIdentifier("paper-diagram-kind").accessibilityLabel("Diagram type").accessibilityValue(kindTitle(kind))
+                        Spacer()
+                        Button{beginNode()}label:{GrapseePaperIcon(name:"Plus",size:19,color:p.action).frame(width:44,height:44).contentShape(Rectangle())}
+                            .disabled(document.activeLayer.locked).accessibilityLabel("Add branch").accessibilityIdentifier("paper-diagram-add")
+                    }
+                    PaperAdvancedMenu(title:"Layout",items:[true,false],selection:autoLayout,
+                        label:{$0 ? (kind=="mind-map" ? "Radial":"Automatic"):"Manual"},id:"paper-diagram-layout",choose:{value in
+                            autoLayout=value;if value{layoutGraph()}
+                        })
+                    PaperAdvancedMenu(title:"Branches",items:["curve","straight","elbow","dashed","arrow"],selection:connectorStyle,
+                        label:{$0=="curve" ? "Curved":$0.capitalized},id:"paper-diagram-branches",choose:paperConnectorStyle)
+                    PaperAdvancedMenu(title:"Node shape",items:["rounded-rectangle","rectangle","ellipse","circle","ribbon","cloud","diamond"],
+                        selection:selectedNode?.shape ?? newNodeShape,label:{$0=="rounded-rectangle" ? "Rounded":$0.capitalized},
+                        id:"paper-diagram-shape",choose:{value in newNodeShape=value;if selectedNode != nil{shape=value;applyNodeShape()}})
+                    HStack(spacing:0){
+                        ForEach(["#6A23DA","#523DA8","#5B9EDB","#D98953"],id:\.self){color in
+                            let selected=savedPaint.fillColor.uppercased()==color
+                            Button{
+                                guard graph != nil else{toast("Add a diagram node before changing its colour.");return}
+                                if paintTarget == .connector{choosePaint(.diagram)}
+                                style.fillColor=color;commitStyle()
+                            }label:{
+                                Circle().fill(AdvancedTheme.colour(color)).frame(width:28,height:28)
+                                    .overlay{if selected{Circle().strokeBorder(p.text,lineWidth:1.5).padding(-3)}}
+                                    .frame(width:44,height:44).contentShape(Rectangle())
+                            }.disabled(document.activeLayer.locked).accessibilityLabel("Node colour "+color)
+                                .accessibilityAddTraits(selected ? .isSelected:[]).accessibilityIdentifier("paper-diagram-color-"+String(color.dropFirst()))
+                        }
+                    }
+                    PaperAdvancedPrimary(title:graph==nil ? "Add first node":"Add branch",id:"advanced-diagram-add-node",disabled:document.activeLayer.locked){beginNode()}
+                    DisclosureGroup(isExpanded:$paperMore){
+                        diagramTools.frame(minHeight:280)
+                        inspector.frame(minHeight:280)
+                        if layout.bottom{footer}
+                    }label:{PaperCopy(value:"More diagram tools",size:13,bold:true,color:p.secondary).frame(minHeight:44)}
+                    .accessibilityIdentifier("paper-diagram-more")
+                }.padding(.horizontal,18).padding(.vertical,15)
+            }.accessibilityIdentifier("advanced-diagram-inspector")
+        })
+    }
+    private func paperConnectorStyle(_ value:String){
+        connectorStyle=value
+        guard var next=graph else{return}
+        if let id=selectedEdgeId,let i=next.edges.firstIndex(where:{$0.id==id}){
+            next.edges[i].style=value
+        }else{
+            for i in next.edges.indices{next.edges[i].style=value}
+        }
+        if !applyGraph(next,layout:false){connectorStyle=selectedEdge?.style ?? graph?.edges.first?.style ?? "curve"}
     }
     private var rail:[CanvasRailAction]{[
         .init(id:"select",title:"Select",icon:"square.dashed",selected:editingGraph,action:{editingGraph=true}),.init(id:"ink",title:"Pen",icon:"pencil.tip",action:{editingGraph=false;_ = engine.selectTool("ink.fine")}),.init(id:"brush",title:"Brush",icon:"paintbrush",action:{editingGraph=false;onPageChange(.brushLibrary)}),.init(id:"highlighter",title:"Highlighter",icon:"highlighter",action:{editingGraph=false;_ = engine.selectTool("paint.watercolour")}),.init(id:"eraser",title:"Eraser",icon:"eraser",action:{editingGraph=false;_ = engine.selectTool("erase.hard")}),.init(id:"shapes",title:"Shape",icon:"square.on.circle",action:{onPageChange(.shapes)}),.init(id:"diagram",title:"Diagram",icon:"point.3.connected.trianglepath.dotted",selected:true,action:{editingGraph=true;tab = .data}),.init(id:"text",title:"Text",icon:"textformat",action:{onPageChange(.typography)}),.init(id:"connector",title:"Connector",icon:"point.topleft.down.curvedto.point.bottomright.up",action:{tab = .style}),.init(id:"sticker",title:"Sticker",icon:"star",action:{onPageChange(.materials)}),.init(id:"import",title:"Import",icon:"photo",action:{onPageChange(.importExport)})
@@ -267,7 +346,7 @@ struct AdvancedDiagramsWorkspace:View{
     private var nodeOverlay:some View{ZStack{Color.black.opacity(0.48).ignoresSafeArea().onTapGesture{creatingNode=false};VStack(alignment:.leading,spacing:8){HStack{Text(graph==nil ? "Create Diagram":"Add Node").font(.headline);Spacer();AdvancedIconButton(symbol:"xmark",label:"Close",id:"advanced-diagram-node-overlay-close",metrics:metrics){creatingNode=false}};TextField("Node title",text:$nodeTitle).textFieldStyle(.roundedBorder).accessibilityIdentifier("advanced-diagram-create-title");HStack{field("Width",$nodeW,id:"advanced-diagram-create-width");field("Height",$nodeH,id:"advanced-diagram-create-height")};AdvancedChip(title:"Create Node",symbol:"plus",metrics:metrics,selected:true,id:"advanced-diagram-node-create"){addNode()}}.padding(16).frame(width:min(430,metrics.width*0.6)).modifier(AdvancedPlate(radius:18)).accessibilityAddTraits(.isModal)}}
     private var removeOverlay:some View{ZStack{Color.black.opacity(0.48).ignoresSafeArea().onTapGesture{confirmingRemove=false};VStack(spacing:8){Text("Remove this node and its attached connectors?").font(.headline);Text("Undo is available.").font(.caption);AdvancedChip(title:"Remove",symbol:"trash",metrics:metrics,selected:true,id:"advanced-diagram-node-delete-confirm"){confirmingRemove=false;removeNode()};AdvancedChip(title:"Cancel",metrics:metrics,id:"advanced-diagram-node-delete-cancel"){confirmingRemove=false}}.padding(15).frame(width:min(430,metrics.width*0.56)).modifier(AdvancedPlate(radius:18)).accessibilityAddTraits(.isModal)}}
     private func syncGraph(){
-        kind=graph?.kind ?? "mind-map";selectedNodeId=graph?.nodes.first?.id;selectedEdgeId=nil
+        kind=graph?.kind ?? "mind-map";selectedNodeId=graph?.nodes.first?.id;selectedEdgeId=nil;connectorStyle=graph?.edges.first?.style ?? "curve"
         if let n=selectedNode{nodeFields(n)}
         choosePaint(.diagram)
     }

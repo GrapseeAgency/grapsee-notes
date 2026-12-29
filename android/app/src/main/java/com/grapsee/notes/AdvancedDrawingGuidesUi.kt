@@ -50,8 +50,9 @@ private fun guideTemplates():List<DrawingGuideTemplate> = listOf(
     }
 }
 @Composable internal fun AdvancedGuidesWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
-    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier){
-    var tab by rememberSaveable{mutableStateOf(AdvancedDrawingNavigationHint.consume(engine,AdvancedDrawingPage.Guides)?:"grid")}
+    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier,
+    paperNative:Boolean=false,onFullControls:()->Unit={}){
+    var tab by rememberSaveable{mutableStateOf(AdvancedDrawingNavigationHint.consume(engine,AdvancedDrawingPage.Guides)?:if(paperNative)"perspective"else"grid")}
     var modeGroup by rememberSaveable{mutableStateOf("perspective")}
     var ioBusy by remember{mutableStateOf(false)}
     var feedback by remember{mutableStateOf<String?>(null)}
@@ -91,7 +92,7 @@ private fun guideTemplates():List<DrawingGuideTemplate> = listOf(
     LaunchedEffect(engine){if(engine.document.advancedGuideState==null){engine.setAdvancedGuideState(value);onMutation()}}
     DisposableEffect(engine){onDispose{if(engine.advancedMeasurementActive)engine.clearAdvancedMeasurement()}}
     AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Guides,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,
-        footer={p,m,s->
+        paperNative=paperNative,onFullControls=onFullControls,footer={p,m,s->
             Row(Modifier.fillMaxWidth().advPanel(p,m.radius).padding(m.gap).horizontalScroll(rememberScrollState()),
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(m.gap)){
                 listOf("perspective" to "Perspective Templates","grid" to "Grid Presets","guides" to "Guide Presets").forEach{(id,label)->
@@ -113,6 +114,38 @@ private fun guideTemplates():List<DrawingGuideTemplate> = listOf(
             val points=when(kind){"two"->listOf(GeometryPoint(-.4,.5),GeometryPoint(1.4,.5));"three"->listOf(GeometryPoint(-.4,.55),GeometryPoint(1.4,.55),GeometryPoint(.5,-1.2))
                 else->listOf(GeometryPoint(.5,.5))}
             change(value.copy(mode="perspective",perspectiveKind=kind,vanishingPoints=points))
+        }
+        if(paperNative&&LocalGrapseePaper.current){
+            val pp=GrapseePaperPalette(dark);val regular=paperGeometryRegular(m)
+            val rulers=tab in listOf("ruler","measure")
+            PaperAdvancedSplit(pp,regular,"workspaces",{id->if(id=="workspaces")onFullControls()else s.navigate(id)},main={
+                if(rulers)PaperDimensionRulers(p,m,s,Modifier.fillMaxSize().padding(horizontal=if(regular)25.dp else 9.dp,vertical=if(regular)18.dp else 9.dp))
+                else PaperAdvancedLiveDrawing(pp,regular,s)
+            },inspector={
+                PaperAdvancedSegment(pp,listOf("perspective" to "Perspective","ruler" to "Rulers"),if(rulers)"ruler"else"perspective","advanced-guide-tab"){
+                    tab=it
+                    if(it=="ruler")s.perform{engine.beginAdvancedMeasurement()}else if(engine.advancedMeasurementActive)s.perform{engine.clearAdvancedMeasurement()}
+                }
+                Spacer(Modifier.height(8.dp))
+                if(rulers){
+                    PaperAdvancedChoice(pp,"Unit",value.measurementUnit,listOf("px" to "Pixels","mm" to "Millimetres","cm" to "Centimetres","in" to "Inches","pt" to "Points","m" to "Metres"),
+                        "paper-guide-unit"){change(value.copy(measurementUnit=it))}
+                    PaperAdvancedPrimary(pp,"Start measurement","paper-guide-start-measuring"){s.perform{engine.beginAdvancedMeasurement()}}
+                    PaperText("Tap two positions on your real canvas to measure the distance.",pp,12f,color=pp.secondary,maxLines=5)
+                }else{
+                    val guideId=if(value.mode=="perspective")value.perspectiveKind else value.mode
+                    PaperAdvancedChoice(pp,"Guide",guideId,listOf("one" to "One-point","two" to "Two-point","three" to "Three-point","curved" to "Curved",
+                        "square" to "Square grid","rectangular" to "Rectangular","isometric" to "Isometric","none" to "None"),"paper-guide-mode"){
+                        if(it in listOf("one","two","three","curved"))choosePerspective(it)else change(value.copy(mode=it))
+                    }
+                    PaperAdvancedRange(pp,"Grid opacity",value.opacity,0.0..1.0,"advanced-guide-opacity"){change(value.copy(opacity=it))}
+                    PaperAdvancedToggle(pp,"Snap to guides",value.guideSnap,"advanced-guide-guide-snap"){change(value.copy(guideSnap=it))}
+                    PaperAdvancedToggle(pp,"Show horizon",value.horizon,"advanced-guide-horizon"){change(value.copy(horizon=it))}
+                    PaperAdvancedPrimary(pp,"Set guides","paper-guide-apply"){s.perform{engine.setAdvancedGuideState(value)}}
+                }
+                feedback?.let{PaperText(it,pp,11.5f,color=pp.secondary,maxLines=3)}
+            })
+            return@AdvancedCanvasFrame
         }
         val rail=listOf(AdvTab("selection","Select",StudioGlyph.Select),AdvTab("brush","Brush",StudioGlyph.Brush),AdvTab("eraser","Eraser",StudioGlyph.Eraser),
             AdvTab("blend","Blend",StudioGlyph.Blend),AdvTab("fill","Fill",StudioGlyph.Fill),AdvTab("typography","Text",StudioGlyph.Text),

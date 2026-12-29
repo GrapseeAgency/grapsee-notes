@@ -62,8 +62,13 @@ import kotlin.math.roundToInt
 internal data class AdvancedStudioPalette(
     val dark:Boolean,val background:Color,val low:Color,val panel:Color,val edge:Color,val gold:Color,
     val ink:Color,val soft:Color,val olive:Color,val selectedTop:Color,val selectedBottom:Color,
-    val track:Color,val danger:Color,val modern:Boolean=false
+    val track:Color,val danger:Color,val modern:Boolean=false,val paper:Boolean=false
 )
+internal fun paperAdvancedDialogPalette(dark:Boolean):AdvancedStudioPalette{
+    val p=GrapseePaperPalette(dark)
+    return AdvancedStudioPalette(dark,p.background,p.fill,p.surface,p.divider,p.action,p.text,p.secondary,
+        p.action,p.tint,p.tint,p.divider,p.destructive,modern=true,paper=true)
+}
 internal fun advancedStudioPalette(dark:Boolean,modern:Boolean=false)=if(modern&&dark)AdvancedStudioPalette(true,
     Color(0xff10111b),Color(0xff0a0b15),Color(0xff191927),Color(0xff38354d),Color(0xffdecdfb),
     Color(0xfff0edf8),Color(0xffbab5d1),Color(0xffa76cff),Color(0xff6b39c3),Color(0xff382565),
@@ -88,6 +93,8 @@ internal data class AdvancedStudioMeasure(val factor:Float,val width:Dp,val heig
 }
 internal fun Modifier.advPanel(p:AdvancedStudioPalette,radius:Dp,chosen:Boolean=false,muted:Boolean=false):Modifier {
     val shape=RoundedCornerShape(radius)
+    if(p.paper)return clip(shape).background(if(chosen)p.selectedTop else if(muted)p.low else p.panel)
+        .border(if(chosen)1.dp else .65.dp,if(chosen)p.gold else p.edge,shape)
     val colors=when{
         chosen->listOf(p.selectedTop,p.selectedBottom)
         muted->listOf(p.panel.copy(alpha=.62f),p.low.copy(alpha=.68f))
@@ -100,16 +107,16 @@ internal fun Modifier.advPanel(p:AdvancedStudioPalette,radius:Dp,chosen:Boolean=
 @Composable internal fun AdvText(text:String,p:AdvancedStudioPalette,m:AdvancedStudioMeasure,
     px:Int=18,modifier:Modifier=Modifier,strong:Boolean=false,muted:Boolean=false,chosen:Boolean=false,
     maxLines:Int=1,center:Boolean=false,min:Float=10f,serif:Boolean=!p.modern){
-    Text(text=text,modifier=modifier,color=if(chosen)Color(0xfffaf2d9)else if(muted)p.soft else p.ink,
-        fontFamily=if(serif)FontFamily.Serif else FontFamily.SansSerif,
+    Text(text=text,modifier=modifier,color=if(chosen&&p.paper)p.gold else if(chosen)Color(0xfffaf2d9)else if(muted)p.soft else p.ink,
+        fontFamily=if(p.paper)GrapseePaperTypography.family else if(serif)FontFamily.Serif else FontFamily.SansSerif,
         fontWeight=if(strong)FontWeight.SemiBold else FontWeight.Normal,fontSize=m.f(px,min),
         lineHeight=(m.f(px,min).value*1.2f).sp,maxLines=maxLines,overflow=TextOverflow.Ellipsis,
         textAlign=if(center)TextAlign.Center else TextAlign.Start)
 }
 @Composable internal fun AdvIcon(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,glyph:StudioGlyph,description:String,
     tag:String,onClick:()->Unit,chosen:Boolean=false,enabled:Boolean=true,modifier:Modifier=Modifier,px:Int=49){
-    val tint=when{!enabled->p.soft.copy(alpha=.4f);chosen->Color(0xfffaf1d1);else->p.gold}
-    Box(modifier.size(m.d(px,32f)).advPanel(p,100.dp,chosen).testTag(tag).semantics{
+    val tint=when{!enabled->p.soft.copy(alpha=.4f);p.paper&&chosen->p.gold;p.paper->p.ink;chosen->Color(0xfffaf1d1);else->p.gold}
+    Box(modifier.size(m.d(px,if(p.paper)48f else 32f)).advPanel(p,100.dp,chosen).testTag(tag).semantics{
         contentDescription=description;selected=chosen
     }.clickable(enabled=enabled,role=Role.Button,onClick=onClick),contentAlignment=Alignment.Center){
         StudioGlyphView(glyph,tint,Modifier.size(m.d(25,16f)))
@@ -118,16 +125,16 @@ internal fun Modifier.advPanel(p:AdvancedStudioPalette,radius:Dp,chosen:Boolean=
 @Composable internal fun AdvButton(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,label:String,tag:String,onClick:()->Unit,
     modifier:Modifier=Modifier,glyph:StudioGlyph?=null,chosen:Boolean=false,enabled:Boolean=true,
     px:Int=49,danger:Boolean=false,compact:Boolean=false){
-    Row(modifier.heightIn(min=m.d(px,if(compact)26f else 33f)).advPanel(p,m.d(15,7f),chosen)
+    Row(modifier.heightIn(min=m.d(px,if(p.paper)48f else if(compact)26f else 33f)).advPanel(p,m.d(15,7f),chosen)
         .testTag(tag).semantics{selected=chosen}
         .clickable(enabled=enabled,role=Role.Button,onClick=onClick)
         .padding(horizontal=m.d(if(compact)9 else 13,5f),vertical=m.d(4,2f)),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
         if(glyph!=null){
-            StudioGlyphView(glyph,if(danger)p.danger else if(chosen)Color(0xfffaf1d1)else p.gold,Modifier.size(m.d(24,15f)))
+            StudioGlyphView(glyph,if(danger)p.danger else if(p.paper&&chosen)p.gold else if(p.paper)p.ink else if(chosen)Color(0xfffaf1d1)else p.gold,Modifier.size(m.d(24,15f)))
             Spacer(Modifier.width(m.d(8,3f)))
         }
-        if(danger)Text(label,color=p.danger,fontFamily=FontFamily.Serif,fontSize=m.f(17))
+        if(danger)Text(label,color=p.danger,fontFamily=if(p.paper)GrapseePaperTypography.family else FontFamily.Serif,fontSize=m.f(17))
         else AdvText(label,p,m,if(compact)16 else 18,chosen=chosen,muted=!enabled,maxLines=2,center=true)
     }
 }
@@ -157,7 +164,7 @@ internal data class AdvTab(val id:String,val label:String,val icon:StudioGlyph?=
     }
 }
 @Composable internal fun AdvToggle(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,label:String,tag:String,value:Boolean,onChange:(Boolean)->Unit){
-    Row(Modifier.fillMaxWidth().heightIn(min=m.item).testTag(tag).semantics{selected=value;contentDescription=label}
+    Row(Modifier.fillMaxWidth().heightIn(min=if(p.paper)m.item.coerceAtLeast(48.dp)else m.item).testTag(tag).semantics{selected=value;contentDescription=label}
         .clickable(role=Role.Switch){onChange(!value)},verticalAlignment=Alignment.CenterVertically){
         AdvText(label,p,m,17,Modifier.weight(1f),maxLines=2)
         Box(Modifier.width(m.d(53,31f)).height(m.d(28,18f)).advPanel(p,99.dp,value).padding(m.d(3,2f)),
@@ -169,9 +176,9 @@ internal data class AdvTab(val id:String,val label:String,val icon:StudioGlyph?=
 @Composable internal fun AdvField(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,value:String,onValue:(String)->Unit,
     tag:String,modifier:Modifier=Modifier,placeholder:String="",keyboard:KeyboardType=KeyboardType.Text,onCommit:(()->Unit)?=null){
     val focus=LocalFocusManager.current;val ime=LocalSoftwareKeyboardController.current
-    BasicTextField(value,onValue,modifier.heightIn(min=m.d(42,31f)).advPanel(p,m.d(10,5f))
+    BasicTextField(value,onValue,modifier.heightIn(min=m.d(42,if(p.paper)48f else 31f)).advPanel(p,m.d(10,5f))
         .padding(horizontal=m.d(11,6f),vertical=m.d(7,4f)).testTag(tag),
-        textStyle=TextStyle(color=p.ink,fontFamily=FontFamily.Serif,fontSize=m.f(17)),singleLine=true,
+        textStyle=TextStyle(color=p.ink,fontFamily=if(p.paper)GrapseePaperTypography.family else FontFamily.Serif,fontSize=m.f(17)),singleLine=true,
         cursorBrush=SolidColor(p.gold),keyboardOptions=KeyboardOptions(keyboardType=keyboard,imeAction=ImeAction.Done),
         keyboardActions=KeyboardActions(onDone={onCommit?.invoke();focus.clearFocus();ime?.hide()}),
         decorationBox={inner->Box{if(value.isEmpty())AdvText(placeholder,p,m,16,muted=true);inner()}})
@@ -207,7 +214,7 @@ internal data class AdvTab(val id:String,val label:String,val icon:StudioGlyph?=
                 AdvText(format(actual),p,m,16)
             }
         }
-        Canvas(Modifier.fillMaxWidth().height(m.d(30,22f)).pointerInput(minimum,maximum,inset){
+        Canvas(Modifier.fillMaxWidth().height(m.d(30,if(p.paper)48f else 22f)).pointerInput(minimum,maximum,inset){
             awaitEachGesture{
                 val down=awaitFirstDown(requireUnconsumed=false)
                 val slop=viewConfiguration.touchSlop
@@ -249,8 +256,10 @@ internal val LocalAdvancedWorkspaceLayout=compositionLocalOf<AdvancedWorkspaceLa
     modifier:Modifier=Modifier,referenceWidth:Int=1672,modern:Boolean=false,actions:@Composable RowScope.(AdvancedStudioPalette,AdvancedStudioMeasure)->Unit={_,_->},
     footer:(@Composable (AdvancedStudioPalette,AdvancedStudioMeasure)->Unit)?=null,
     body:@Composable (AdvancedStudioPalette,AdvancedStudioMeasure)->Unit){
-    val p=advancedStudioPalette(dark,modern)
-    BoxWithConstraints(modifier.fillMaxSize().background(Brush.verticalGradient(listOf(p.background,p.low))).testTag("advanced-drawing-$id")){
+    val paper=LocalGrapseePaper.current&&id in setOf("brush-library","brush-editor","colour-studio","selection","shapes","vector-paths","transform","guides","canvas-paper","typography","materials","effects","diagrams","stylus","animation","import-export","presets")
+    val p=if(paper)paperAdvancedDialogPalette(dark)else advancedStudioPalette(dark,modern)
+    val background=if(paper)Brush.linearGradient(listOf(p.background,p.background))else Brush.verticalGradient(listOf(p.background,p.low))
+    BoxWithConstraints(modifier.fillMaxSize().background(background).testTag("advanced-drawing-$id")){
         val m=AdvancedStudioMeasure((maxWidth.value/referenceWidth).coerceIn(.32f,1.25f),maxWidth,maxHeight,
             androidx.compose.ui.platform.LocalDensity.current.fontScale>1.2f)
         Column(Modifier.fillMaxSize().padding(horizontal=m.d(12,6f),vertical=m.d(6,3f)),verticalArrangement=Arrangement.spacedBy(m.gap)){
@@ -305,7 +314,7 @@ internal val LocalAdvancedWorkspaceLayout=compositionLocalOf<AdvancedWorkspaceLa
 }
 @Composable internal fun AdvCategoryRow(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,label:String,tag:String,onClick:()->Unit,
     glyph:StudioGlyph,selected:Boolean=false,count:Int?=null){
-    Row(Modifier.fillMaxWidth().heightIn(min=m.d(39,31f)).then(if(selected)Modifier.advPanel(p,m.d(15,7f),true)else Modifier)
+    Row(Modifier.fillMaxWidth().heightIn(min=m.d(39,if(p.paper)48f else 31f)).then(if(selected)Modifier.advPanel(p,m.d(15,7f),true)else Modifier)
         .testTag(tag).semantics{this.selected=selected}.clickable(role=Role.Button,onClick=onClick)
         .padding(horizontal=m.d(9,5f),vertical=m.d(3,2f)),verticalAlignment=Alignment.CenterVertically,
         horizontalArrangement=Arrangement.spacedBy(m.d(9,5f))){
@@ -320,7 +329,7 @@ internal val LocalAdvancedWorkspaceLayout=compositionLocalOf<AdvancedWorkspaceLa
     Column(modifier.fillMaxHeight().advPanel(p,m.radius).padding(m.d(6,3f)).verticalScroll(rememberScrollState()).testTag(tag),
         verticalArrangement=Arrangement.spacedBy(m.d(7,4f)),horizontalAlignment=Alignment.CenterHorizontally){
         items.forEach{item->
-            Column(Modifier.fillMaxWidth().heightIn(min=m.d(73,35f))
+            Column(Modifier.fillMaxWidth().heightIn(min=m.d(73,if(p.paper)48f else 35f))
                 .then(if(item.id==selected)Modifier.advPanel(p,m.d(17,8f),true)else Modifier)
                 .testTag("$tag-${item.id}").semantics{this.selected=item.id==selected}
                 .clickable(role=Role.Button){onSelected(item.id)}.padding(vertical=m.d(8,3f)),
@@ -334,7 +343,7 @@ internal val LocalAdvancedWorkspaceLayout=compositionLocalOf<AdvancedWorkspaceLa
 
 @Composable internal fun AdvFavouriteIcon(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,description:String,tag:String,
     value:Boolean,onClick:()->Unit,modifier:Modifier=Modifier,outlinedButton:Boolean=false,px:Int=39){
-    Box(modifier.size(m.d(px,29f)).then(if(outlinedButton)Modifier.advPanel(p,99.dp)else Modifier)
+    Box(modifier.size(m.d(px,if(p.paper)48f else 29f)).then(if(outlinedButton)Modifier.advPanel(p,99.dp)else Modifier)
         .testTag(tag).semantics{contentDescription=description;selected=value}.clickable(role=Role.Button,onClick=onClick),
         contentAlignment=Alignment.Center){
         Canvas(Modifier.size(m.d(25,17f))){

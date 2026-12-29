@@ -83,6 +83,8 @@ public struct AdvancedBrushSettings:Codable,Equatable,Sendable{
     public var textureBlend:String
     public var grainStrength:Double
     public var stabilization:Double?;public var tipSource,textureSource:AdvancedBrushSource?
+    public var taper:Double?;public var pressureEnabled:Bool?
+    public var hasPaperGeometry:Bool{taper != nil || pressureEnabled != nil}
     public init(size:Double=24.0,
         opacity:Double=1.0,
         flow:Double=0.92,
@@ -110,7 +112,7 @@ public struct AdvancedBrushSettings:Codable,Equatable,Sendable{
         textureKind:String="paper",
         textureScale:Double=1.0,
         textureBlend:String="multiply",
-        grainStrength:Double=0.0,stabilization:Double?=nil,tipSource:AdvancedBrushSource?=nil,textureSource:AdvancedBrushSource?=nil){
+        grainStrength:Double=0.0,stabilization:Double?=nil,tipSource:AdvancedBrushSource?=nil,textureSource:AdvancedBrushSource?=nil,taper:Double?=nil,pressureEnabled:Bool?=nil){
         self.size=size
         self.opacity=opacity
         self.flow=flow
@@ -138,12 +140,12 @@ public struct AdvancedBrushSettings:Codable,Equatable,Sendable{
         self.textureKind=textureKind
         self.textureScale=textureScale
         self.textureBlend=textureBlend
-        self.grainStrength=grainStrength;self.stabilization=stabilization;self.tipSource=tipSource;self.textureSource=textureSource
+        self.grainStrength=grainStrength;self.stabilization=stabilization;self.tipSource=tipSource;self.textureSource=textureSource;self.taper=taper;self.pressureEnabled=pressureEnabled
     }
     public var isValid:Bool{
         guard finiteBrush(size,0.5,512),finiteBrush(angle,-180,180),finiteBrush(tiltAngle,0,180),finiteBrush(speedCurve,0.25,4),
           finiteBrush(textureScale,0.2,4),spacing>=0.04,roundness>=0.05 else{return false}
-        return tipSource?.isValid != false && textureSource?.isValid != false && (stabilization.map{finiteBrush($0,0,1)} ?? true) && [opacity,flow,smoothing,spacing,hardness,roundness,scatter,jitter,pressureSize,pressureOpacity,tiltSize,tiltOpacity,speedSize,speedOpacity,grainStrength].allSatisfy{finiteBrush($0,0,1)} &&
+        return tipSource?.isValid != false && textureSource?.isValid != false && (stabilization.map{finiteBrush($0,0,1)} ?? true) && (taper.map{finiteBrush($0,0,1)} ?? true) && [opacity,flow,smoothing,spacing,hardness,roundness,scatter,jitter,pressureSize,pressureOpacity,tiltSize,tiltOpacity,speedSize,speedOpacity,grainStrength].allSatisfy{finiteBrush($0,0,1)} &&
           AdvancedBrushCatalog.shapes.contains(shape)&&AdvancedBrushCatalog.textures.contains(textureKind)&&AdvancedBrushCatalog.textureBlends.contains(textureBlend) &&
           pressureCurve.count==4&&pressureCurve.allSatisfy{finiteBrush($0,0,1)}&&zip(pressureCurve,pressureCurve.dropFirst()).allSatisfy{$0.0<=$0.1}
     }
@@ -151,12 +153,15 @@ public struct AdvancedBrushSettings:Codable,Equatable,Sendable{
 public struct AdvancedBrushProfile:Codable,Equatable,Sendable,Identifiable{
     public var id:String;public var name:String;public var category:String;public var subtitle:String;public var baseToolId:String
     public var origin:String;public var settings:AdvancedBrushSettings
-    public init(id:String,name:String,category:String,subtitle:String,baseToolId:String,origin:String="built-in",settings:AdvancedBrushSettings=AdvancedBrushSettings()){
-        self.id=id;self.name=name;self.category=category;self.subtitle=subtitle;self.baseToolId=baseToolId;self.origin=origin;self.settings=settings
+    public var presetColor:String?;public var sourceBrushId:String?
+    public var hasPaperPresetMetadata:Bool{presetColor != nil || sourceBrushId != nil}
+    public init(id:String,name:String,category:String,subtitle:String,baseToolId:String,origin:String="built-in",settings:AdvancedBrushSettings=AdvancedBrushSettings(),presetColor:String?=nil,sourceBrushId:String?=nil){
+        self.id=id;self.name=name;self.category=category;self.subtitle=subtitle;self.baseToolId=baseToolId;self.origin=origin;self.settings=settings;self.presetColor=presetColor;self.sourceBrushId=sourceBrushId
     }
     public var isValid:Bool{
         validAdvancedID(id)&&(1...120).contains(name.count)&&AdvancedBrushCatalog.categories.contains(category)&&subtitle.count<=160 &&
-        DrawingCatalog.find(baseToolId)?.kind=="stroke"&&["built-in","custom","imported"].contains(origin)&&settings.isValid
+        DrawingCatalog.find(baseToolId)?.kind=="stroke"&&["built-in","custom","imported"].contains(origin)&&settings.isValid &&
+        (presetColor.map{AdvancedColourMath.canonical($0)==$0} ?? true) && (sourceBrushId.map{validAdvancedID($0)} ?? true)
     }
 }
 public struct AdvancedBrushCollection:Codable,Equatable,Sendable,Identifiable{
@@ -165,6 +170,7 @@ public struct AdvancedBrushCollection:Codable,Equatable,Sendable,Identifiable{
     public var isValid:Bool{validAdvancedID(id)&&(1...120).contains(name.count)&&(1...128).contains(brushIds.count)&&Set(brushIds).count==brushIds.count&&brushIds.allSatisfy(validAdvancedID)}
 }
 public enum AdvancedBrushCatalog{
+    public static let paperProfileIds:Set<String> = ["advanced.paper-studio-pen","advanced.paper-fine-liner","advanced.paper-sumi-ink","advanced.paper-dry-ink","advanced.paper-felt-pen"]
     public static let categories=["Pencils & Graphite","Pens & Ink","Calligraphy","Painting","Watercolour","Oils & Acrylic","Charcoal & Chalk","Pastel","Textured","Effects","Spray & Particles","Nature","Pattern & Stamp","Custom"]
     public static let shapes=["round-soft","round-hard","square","diamond","star","grain","bristle","cloud","speckle","ring","leaf","flower","cross"]
     public static let textures=["paper","canvas","grain","fabric","chalk"]
@@ -223,48 +229,68 @@ public enum AdvancedBrushCatalog{
         result.append(p("cross-stamp","Cross Stamp","Pattern & Stamp","Hatched · Repeat","ink.fine",AdvancedBrushSettings(size:33.0,flow:0.91,spacing:0.91,hardness:0.92,angle:13.0,shape:"cross",pressureSize:0.1)))
         result.append(p("dotted-border","Dotted Border","Pattern & Stamp","Even · Spaced","ink.fine",AdvancedBrushSettings(size:20.0,flow:1.0,spacing:1.0,hardness:1.0,shape:"round-hard",pressureSize:0.0,pressureOpacity:0.0)))
         result.append(p("felt-marker","Felt Marker","Painting","Smooth · Firm","paint.acrylic",AdvancedBrushSettings(size:32.0,flow:0.74,spacing:0.11,hardness:0.83,roundness:0.48,angle:15.0,shape:"round-hard",grainStrength:0.04)))
+        result.append(p("paper-studio-pen","Studio pen","Pens & Ink","Clean · Tapered","ink.fine",AdvancedBrushSettings(size:6.0,flow:1.0,smoothing:0.65,spacing:0.12,hardness:0.97,shape:"round-hard",pressureSize:0.75,pressureOpacity:0.02,taper:0.47)))
+        result.append(p("paper-fine-liner","Fine liner","Pens & Ink","Precise · Uniform","ink.fine",AdvancedBrushSettings(size:3.0,flow:1.0,smoothing:0.56,spacing:0.06,hardness:1.0,shape:"round-hard",pressureSize:0.0,pressureOpacity:0.0,tiltSize:0.0)))
+        result.append(p("paper-sumi-ink","Sumi ink","Pens & Ink","Expressive · Wet","ink.brush",AdvancedBrushSettings(size:32.0,flow:0.82,smoothing:0.70,spacing:0.10,hardness:0.64,shape:"bristle",roundness:0.58,rotateWithStroke:true,pressureSize:0.92,pressureOpacity:0.27,tiltSize:0.48,grainStrength:0.23,taper:0.81)))
+        result.append(p("paper-dry-ink","Dry ink","Pens & Ink","Broken · Textured","ink.dip",AdvancedBrushSettings(size:18.0,flow:0.68,smoothing:0.56,spacing:0.17,hardness:0.82,shape:"grain",roundness:0.74,scatter:0.04,jitter:0.12,pressureSize:0.62,pressureOpacity:0.2,textureEnabled:true,textureKind:"paper",grainStrength:0.86,taper:0.30)))
+        result.append(p("paper-felt-pen","Felt pen","Pens & Ink","Soft · Opaque","ink.fine",AdvancedBrushSettings(size:13.0,flow:0.94,smoothing:0.62,spacing:0.10,hardness:0.76,shape:"round-hard",roundness:0.95,pressureSize:0.16,pressureOpacity:0.08,tiltSize:0.10,taper:0.14)))
         return result
     }()
 }
 public struct AdvancedBrushState:Codable,Equatable,Sendable{
     public var selectedId:String;public var draftSettings:AdvancedBrushSettings?
     public var custom:[AdvancedBrushProfile];public var imported:[AdvancedBrushProfile];public var favorites:[String];public var recent:[String]
-    public var collections:[AdvancedBrushCollection]
+    public var collections:[AdvancedBrushCollection];public var draftSourceBrushId:String?
+    public var hasPaperPresetMetadata:Bool{draftSourceBrushId != nil || (custom+imported).contains{$0.hasPaperPresetMetadata}}
     public init(selectedId:String="advanced.studio-pencil",draftSettings:AdvancedBrushSettings?=nil,custom:[AdvancedBrushProfile]=[],imported:[AdvancedBrushProfile]=[],
-                favorites:[String]=[],recent:[String]=[],collections:[AdvancedBrushCollection]=[]){
-        self.selectedId=selectedId;self.draftSettings=draftSettings;self.custom=custom;self.imported=imported;self.favorites=favorites;self.recent=recent;self.collections=collections
+                favorites:[String]=[],recent:[String]=[],collections:[AdvancedBrushCollection]=[],draftSourceBrushId:String?=nil){
+        self.selectedId=selectedId;self.draftSettings=draftSettings;self.custom=custom;self.imported=imported;self.favorites=favorites;self.recent=recent;self.collections=collections;self.draftSourceBrushId=draftSourceBrushId
+    }
+    public var hasPaperGeometry:Bool{
+        if draftSettings?.hasPaperGeometry==true || (custom+imported).contains(where:{$0.settings.hasPaperGeometry}){return true}
+        let references=[selectedId]+(draftSourceBrushId.map{[$0]} ?? [])+favorites+recent+collections.flatMap{$0.brushIds}
+        return references.contains{AdvancedBrushCatalog.paperProfileIds.contains($0)}
     }
     public var allProfiles:[AdvancedBrushProfile]{AdvancedBrushCatalog.builtIns+custom+imported}
     public var savedSelectedProfile:AdvancedBrushProfile{allProfiles.first{$0.id==selectedId} ?? AdvancedBrushCatalog.builtIns[0]}
-    public var selectedProfile:AdvancedBrushProfile{var p=savedSelectedProfile;p.settings=draftSettings ?? p.settings;return p}
+    public var selectedProfile:AdvancedBrushProfile{
+        var p=savedSelectedProfile;p.settings=draftSettings ?? p.settings
+        if let source=draftSourceBrushId.flatMap({id in allProfiles.first{$0.id==id}}){p.baseToolId=source.baseToolId;p.sourceBrushId=source.id}
+        return p
+    }
     public var editableCount:Int{custom.count+imported.count}
     public var isValid:Bool{
         guard editableCount<=128,custom.allSatisfy({$0.origin=="custom"&&$0.isValid}),imported.allSatisfy({$0.origin=="imported"&&$0.isValid}),
           draftSettings?.isValid != false,favorites.count<=256,recent.count<=32,collections.count<=32 else{return false}
         let ids=allProfiles.map{$0.id},set=Set(ids)
-        return ids.count==set.count&&set.contains(selectedId)&&Set(favorites).count==favorites.count&&Set(recent).count==recent.count &&
+        return ids.count==set.count&&set.contains(selectedId)&&(draftSourceBrushId==nil || (draftSettings != nil && draftSourceBrushId.map{set.contains($0)}==true))&&Set(favorites).count==favorites.count&&Set(recent).count==recent.count &&
           (favorites+recent).allSatisfy{set.contains($0)}&&Set(collections.map{$0.id}).count==collections.count &&
           collections.allSatisfy{$0.isValid&&$0.brushIds.allSatisfy{set.contains($0)}}
     }
     public func selecting(_ id:String)->AdvancedBrushState?{
         guard allProfiles.contains(where:{$0.id==id})else{return nil}
-        var next=self;if id != selectedId{next.draftSettings=nil};next.selectedId=id
+        var next=self;if id != selectedId{next.draftSettings=nil;next.draftSourceBrushId=nil};next.selectedId=id
         next.recent=Array(([id]+recent.filter{$0 != id}).prefix(32));return next
     }
-    public func saved(_ name:String,asNew:Bool)->AdvancedBrushState?{
+    public func saved(_ name:String,asNew:Bool,includeColor:Bool?=nil,selectedColor:String?=nil)->AdvancedBrushState?{
         let title=name.trimmingCharacters(in:.whitespacesAndNewlines);guard (1...120).contains(title.count)else{return nil}
-        var next=self;var value=selectedProfile;value.name=title
+        var next=self;var value=selectedProfile
+        if includeColor==true{guard let c=selectedColor.flatMap({AdvancedColourMath.canonical($0)})else{return nil};value.presetColor=c}
+        else if includeColor==false{value.presetColor=nil}
+        if let source=draftSourceBrushId{value.sourceBrushId=source}
+        else if value.sourceBrushId==nil,includeColor != nil,value.origin != "custom"{value.sourceBrushId=value.id}
+        value.name=title
         if !asNew,let index=custom.firstIndex(where:{$0.id==selectedId}){next.custom[index]=value}
         else{value.id=advancedID("custom");value.category="Custom";value.origin="custom";next.custom.append(value)}
-        next.selectedId=value.id;next.draftSettings=nil;next.recent=Array(([value.id]+recent.filter{$0 != value.id}).prefix(32))
+        next.selectedId=value.id;next.draftSettings=nil;next.draftSourceBrushId=nil;next.recent=Array(([value.id]+recent.filter{$0 != value.id}).prefix(32))
         return next.isValid ? next:nil
     }
     public func removing(_ id:String)->AdvancedBrushState?{
-        guard (custom+imported).contains(where:{$0.id==id})else{return nil}
+        guard (custom+imported).contains(where:{$0.id==id}),draftSourceBrushId != id || selectedId==id else{return nil}
         var next=self;next.custom.removeAll{$0.id==id};next.imported.removeAll{$0.id==id}
         next.favorites.removeAll{$0==id};next.recent.removeAll{$0==id}
         next.collections=collections.compactMap{item in var c=item;c.brushIds.removeAll{$0==id};return c.brushIds.isEmpty ? nil:c}
-        if selectedId==id{next.selectedId=AdvancedBrushCatalog.builtIns[0].id;next.draftSettings=nil};return next
+        if selectedId==id{next.selectedId=AdvancedBrushCatalog.builtIns[0].id;next.draftSettings=nil;next.draftSourceBrushId=nil};return next
     }
     public func addingCollection(_ name:String,brushIds:[String])->AdvancedBrushState?{
         var seen=Set<String>();var next=self
@@ -286,16 +312,20 @@ public struct AdvancedBrushPack:Codable,Equatable,Sendable{
     public init(schemaVersion:Int=1,kind:String="grapsee-brush-pack",profiles:[AdvancedBrushProfile],collections:[AdvancedBrushCollection]=[]){
         self.schemaVersion=schemaVersion;self.kind=kind;self.profiles=profiles;self.collections=collections
     }
+    public var requiredSchemaVersion:Int{profiles.contains{$0.settings.hasPaperGeometry || $0.hasPaperPresetMetadata || AdvancedBrushCatalog.paperProfileIds.contains($0.id)} ? 2:1}
+    public func normalizedSchema()->AdvancedBrushPack{var p=self;p.schemaVersion=requiredSchemaVersion;return p}
     public var isValid:Bool{
         let ids=Set(profiles.map{$0.id})
-        return schemaVersion==1&&kind=="grapsee-brush-pack"&&(1...128).contains(profiles.count)&&ids.count==profiles.count&&profiles.allSatisfy{$0.isValid} &&
+        return schemaVersion==requiredSchemaVersion&&kind=="grapsee-brush-pack"&&(1...128).contains(profiles.count)&&ids.count==profiles.count&&profiles.allSatisfy{$0.isValid} &&
             collections.count<=32&&Set(collections.map{$0.id}).count==collections.count&&collections.allSatisfy{$0.isValid&&$0.brushIds.allSatisfy{ids.contains($0)}}
     }
 }
 public enum AdvancedBrushCodec{
     public static let maximumPackBytes=512*1024
     public enum Failure:Error{case invalidPack,tooLarge}
-    public static func encodePack(_ pack:AdvancedBrushPack)throws->Data{
+    public static func encodePack(_ input:AdvancedBrushPack)throws->Data{
+        guard (1...2).contains(input.schemaVersion) else{throw Failure.invalidPack}
+        let pack=input.normalizedSchema()
         guard pack.isValid else{throw Failure.invalidPack}
         let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys];let data=try encoder.encode(pack)
         guard data.count<=maximumPackBytes else{throw Failure.tooLarge};return data

@@ -50,7 +50,8 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
     ?:uri.lastPathSegment?.substringAfterLast('/')?:"Imported file"
 
 @Composable internal fun AdvancedImportExportWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
-    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier){
+    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier,
+    paperNative:Boolean=false,onFullControls:()->Unit={}){
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     val doc=engine.document
     val assets=AdvancedImportExportMedia.assets(doc)
@@ -196,6 +197,19 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
             }catch(e:Exception){info=e.message;pendingOutput=null;keep=false}catch(e:OutOfMemoryError){info="Export exceeded device memory; choose a smaller explicit output.";pendingOutput=null;keep=false}
             finally{busy=false;if(!keep)folder.deleteRecursively()}
         }
+    }
+    if(paperNative&&LocalGrapseePaper.current&&dialog==null){
+        // Any real import confirmation/scan/PDF dialog still uses the
+        // original full dialog implementation below until it is dismissed.
+        PaperAdvancedTransferLanding(engine,dark,revision,busy,info,onMutation,onPageChange,onClose,onPortraitTool,onSave,onFullControls,
+            onImport={pick("device")},onCamera={capture("camera")},onClipboard=::clipboard,
+            onImageExport={id,w,h->
+                format=id;width=w;height=h
+                if(id=="jpg")transparent=false
+                if(id !in setOf("png","jpg"))embedded=false
+                export(false)
+            },modifier=modifier)
+        return
     }
     AdvancedStudioFrame("11.19  Import & Export Studio","import-export",dark,onClose,modifier,modern=true,
         actions={p,m->AdvButton(p,m,"Assets","advanced-assets-tab",{tab="assets"},chosen=tab=="assets",compact=true)

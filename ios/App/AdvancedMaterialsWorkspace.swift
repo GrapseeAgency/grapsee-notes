@@ -20,6 +20,20 @@ private enum MaterialInspectorTab:String,CaseIterable,Identifiable{
 @MainActor
 struct AdvancedMaterialsWorkspace:View{
     @Binding var engine:DrawingEngine
+    @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    @State private var paperSet="Grapsee cats"
+    @State private var paperStamp=6
+    @State private var paperSize=148.0
+    @State private var paperOpacity=0.97
+    @State private var paperRotate=false
+    @State private var paperAccessibleAngle=0.0
+    @State private var paperSearch=false
+    @State private var paperPlacement=false
+    @State private var paperPlacementTarget:DrawingDocument?
+    @State private var paperMore=false
+    private let paperStamps=[0,1,2,3,6,7,5,8]
     @Environment(\.advancedLayoutVisibility) private var layout
     @Binding var zoom:Double
     let pan:Bool
@@ -46,6 +60,7 @@ struct AdvancedMaterialsWorkspace:View{
     private var stampTools:[DrawingTool]{DrawingCatalog.tools.filter{$0.kind=="stamp"}}
     var body:some View{
         ZStack{
+            if paper{paperMaterialsPage}else{
             VStack(spacing:metrics.gap){
                 HStack(spacing:metrics.gap){
                     if layout.left{CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(82));libraryPanel.frame(width:metrics.x(318))}
@@ -54,14 +69,136 @@ struct AdvancedMaterialsWorkspace:View{
                 }.frame(maxHeight:.infinity)
                 if layout.bottom{footer}
             }.padding(.horizontal,metrics.edge)
+            }
             if showingPacks{packsOverlay}
             if showingStickers {AdvancedStickerShelfView(engine:$engine,metrics:metrics,close:{showingStickers=false})}
             if !message.isEmpty{VStack{Spacer();Text(message).padding(9).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-material-feedback")}.allowsHitTesting(false)}
             if textureBusy{Color.black.opacity(0.25).ignoresSafeArea();ProgressView("Preparing selected texture…").padding(12).modifier(AdvancedPlate(radius:12))}
         }.fileImporter(isPresented:$importingTexture,allowedContentTypes:[.image]){readTexture($0)}
-            .onAppear{draft=activeLayer.advancedMaterial ?? profiles.first.map{AdvancedMaterialOverlay(materialId:$0.id)}}
-            .onChange(of:activeLayer.id){_ in draft=activeLayer.advancedMaterial ?? profiles.first.map{AdvancedMaterialOverlay(materialId:$0.id)}}
+            .onAppear{if paper{shelf = .stamps};draft=activeLayer.advancedMaterial ?? profiles.first.map{AdvancedMaterialOverlay(materialId:$0.id)}}
+            .onChange(of:activeLayer.id){_ in paperPlacement=false;paperPlacementTarget=nil;draft=activeLayer.advancedMaterial ?? profiles.first.map{AdvancedMaterialOverlay(materialId:$0.id)}}
             .onChange(of:activeLayer.advancedMaterial){value in if let value{draft=value}}
+    }
+    private func paperStampName(_ value:Int)->String{
+        ["Reading kitten","Curious kitten","Creative kitten","Study kitten","Resting kitten","Playful kitten","Stationery kitten","Reminder kitten","Notebook kitten"][min(8,max(0,value))]
+    }
+    private var paperMaterialsPage:some View{
+        PaperAdvancedColumns(engine:$engine,page:.materials,onPage:onPageChange,onClose:onClose,onMore:onMore,showLeft:layout.left,showRight:layout.right,center:{
+            if shelf == .stamps && paperSet=="Grapsee cats"{
+                if paperPlacement{paperStampPlacement}else{paperStampGallery}
+            }else{
+                VStack(spacing:0){
+                    if shelf == .stamps{stampList}else{libraryPanel}
+                    PaperAdvancedLiveCanvas(engine:$engine,zoom:$zoom,pan:pan,showGuides:layout.guides)
+                }.padding(8)
+            }
+        },inspector:{
+            ScrollView(.vertical,showsIndicators:false){
+                VStack(alignment:.leading,spacing:2){
+                    PaperAdvancedSegments(items:[MaterialShelfTab.materials,.stamps],selection:shelf == .textures ? .materials:shelf,
+                        title:{$0.title},id:{"advanced-material-tab-"+$0.rawValue},choose:{value in shelf=value;paperPlacement=false;paperPlacementTarget=nil})
+                    if shelf == .stamps{
+                        PaperAdvancedMenu(title:"Set",items:["Grapsee cats","Drawing stamps"],selection:paperSet,label:{$0},id:"paper-material-stamp-set",choose:{value in paperSet=value;paperPlacement=false;paperPlacementTarget=nil})
+                        if paperSet=="Grapsee cats"{
+                            PaperAdvancedSlider(title:"Size",value:$paperSize,range:8...512,step:1,scale:1,suffix:" px",id:"paper-material-stamp-size")
+                            PaperAdvancedSlider(title:"Opacity",value:$paperOpacity,range:0...1,step:0.01,id:"paper-material-stamp-opacity")
+                            Toggle("Rotate to stroke",isOn:$paperRotate).font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44)
+                                .accessibilityIdentifier("paper-material-rotate-stroke")
+                            PaperAdvancedPrimary(title:paperPlacement ? "Back to stamps":"Place stamp",id:"paper-material-place-stamp",disabled:!paperPlacement && activeLayer.locked){
+                                if paperPlacement{paperPlacement=false;paperPlacementTarget=nil}
+                                else{paperPlacementTarget=engine.document;paperPlacement=true}
+                            }
+                            if paperPlacement{
+                                if paperRotate{PaperAdvancedSlider(title:"Placement angle",value:$paperAccessibleAngle,range:-180...180,step:1,scale:1,suffix:"°",id:"paper-material-placement-angle")}
+                                Button("Place at canvas centre"){
+                                    placePaperStamp(at:.init(x:Double(engine.document.width)/2,y:Double(engine.document.height)/2),angle:paperRotate ? paperAccessibleAngle:0)
+                                }.frame(minHeight:44).accessibilityIdentifier("paper-stamp-place-centre")
+                            }
+                            Button("My stickers"){showingStickers=true}.frame(minHeight:44).accessibilityIdentifier("paper-material-my-stickers")
+                        }else{inspector.frame(minHeight:260)}
+                    }else{
+                        inspector.frame(minHeight:250)
+                    }
+                    DisclosureGroup(isExpanded:$paperMore){
+                        libraryPanel.frame(minHeight:260)
+                        inspector.frame(minHeight:270)
+                        if layout.bottom{footer}
+                    }label:{PaperCopy(value:"More materials & textures",size:13,bold:true,color:p.secondary).frame(minHeight:44)}
+                    .accessibilityIdentifier("paper-material-more")
+                }.padding(.horizontal,18).padding(.vertical,15)
+            }.accessibilityIdentifier("advanced-material-inspector")
+        })
+    }
+    private var paperStampGallery:some View{
+        GeometryReader{geo in
+            let columns=Array(repeating:GridItem(.flexible(),spacing:8),count:geo.size.width>=320 ? 4:2)
+            let cellHeight=max(82,min(106,(geo.size.height-54)/2))
+            VStack(alignment:.leading,spacing:0){
+                HStack{
+                    if paperSearch{
+                        TextField("Find a stamp",text:$search).font(GrapseePaperTypography.font(14)).submitLabel(.search).accessibilityIdentifier("paper-material-search")
+                    }else{PaperCopy(value:"Notebook stickers",size:17,bold:true,color:p.text)}
+                    Spacer(minLength:4)
+                    Button{paperSearch.toggle();if !paperSearch{search=""}}label:{
+                        GrapseePaperIcon(name:paperSearch ? "X":"Search",size:17,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
+                    }.accessibilityLabel(paperSearch ? "Close search":"Search stamps").accessibilityIdentifier("paper-stamp-search-toggle")
+                }
+                ScrollView(.vertical,showsIndicators:false){
+                    LazyVGrid(columns:columns,spacing:9){
+                        ForEach(paperStamps.filter{search.isEmpty || paperStampName($0).localizedCaseInsensitiveContains(search)},id:\.self){value in
+                            Button{paperStamp=value}label:{
+                                Image("paper_k\(value)").resizable().scaledToFit().padding(6)
+                                    .frame(maxWidth:.infinity).frame(height:cellHeight)
+                                    .background(value==paperStamp ? p.tint:Color.clear,in:RoundedRectangle(cornerRadius:13))
+                                    .contentShape(Rectangle())
+                            }.accessibilityLabel(paperStampName(value)).accessibilityIdentifier("paper-material-stamp-\(value)")
+                                .accessibilityAddTraits(value==paperStamp ? .isSelected:[])
+                        }
+                    }
+                }
+            }.padding(.horizontal,16).padding(.vertical,6).background(p.surface,in:RoundedRectangle(cornerRadius:5))
+                .padding(.horizontal,14).padding(.vertical,12)
+        }.accessibilityIdentifier("paper-material-stamp-gallery")
+    }
+    private var paperStampPlacement:some View{
+        ZStack(alignment:.top){
+            PaperAdvancedLiveCanvas(engine:$engine,zoom:$zoom,pan:pan,showGuides:layout.guides,overlayContent:{projection in
+                AnyView(GeometryReader{geo in
+                    Rectangle().fill(Color.clear).contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onEnded{gesture in
+                        guard let projection else{return}
+                        let origin=projection.paperDocument(gesture.startLocation),end=projection.paperDocument(gesture.location)
+                        let dx=end.x-origin.x,dy=end.y-origin.y
+                        if paperRotate && hypot(dx,dy)<2{toast("Drag in the direction of the stroke to place a rotated stamp.");return}
+                        placePaperStamp(at:origin,angle:paperRotate ? atan2(dy,dx)*180/Double.pi:0)
+                    }).accessibilityLabel("Place selected stamp")
+                    .accessibilityHint(paperRotate ? "Drag to set the direction of the stamp":"Tap a position on the canvas")
+                    .accessibilityAddTraits(.isButton).accessibilityAction{
+                        placePaperStamp(at:.init(x:Double(engine.document.width)/2,y:Double(engine.document.height)/2),angle:paperRotate ? paperAccessibleAngle:0)
+                    }.accessibilityIdentifier("paper-stamp-placement-canvas")
+                })
+            })
+            PaperCopy(value:paperRotate ? "Drag to place and rotate the stamp":"Tap the artwork to place the stamp",size:12,bold:true,color:p.text)
+                .padding(8).background(p.surface,in:RoundedRectangle(cornerRadius:8)).allowsHitTesting(false)
+        }
+    }
+    private func placePaperStamp(at point:GeometryPoint,angle:Double){
+        guard paperPlacement,let expected=paperPlacementTarget,engine.document==expected,!activeLayer.locked,
+            let source=UIImage(named:"paper_k\(paperStamp)"),let cg=source.cgImage else{paperPlacement=false;paperPlacementTarget=nil;toast("The artwork changed or the stamp is unavailable. Choose Place again.");return}
+        let doc=engine.document,w=Double(doc.width),h=Double(doc.height)
+        guard point.x>=0,point.y>=0,point.x<=w,point.y<=h else{toast("Choose a point within the artwork");return}
+        let ratio=Double(cg.width)/Double(cg.height)
+        let displayW=min(w,min(paperSize,paperSize*ratio)),displayH=min(h,displayW/ratio)
+        let x=max(0,min(w-displayW,point.x-displayW/2)),y=max(0,min(h-displayH,point.y-displayH/2))
+        let longest=Double(max(cg.width,cg.height)),scale=min(1,512/max(1,longest))
+        let pixelSize=CGSize(width:max(1,Double(cg.width)*scale),height:max(1,Double(cg.height)*scale))
+        let format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=false
+        let png=UIGraphicsImageRenderer(size:pixelSize,format:format).pngData{_ in source.draw(in:CGRect(origin:.zero,size:pixelSize))}
+        let object=DrawingObject(kind:"image",toolId:"import.image",points:[.init(x:x/w,y:y/h),.init(x:(x+displayW)/w,y:(y+displayH)/h)],
+            opacity:paperOpacity,imageBase64:png.base64EncodedString(),rotation:angle,advancedAssetName:paperStampName(paperStamp),advancedAssetKind:"png")
+        guard engine.insertObjects([object])else{toast(engine.lastError ?? "Stamp could not be added");return}
+        _ = engine.selectAdvancedObject(object.id)
+        paperPlacementTarget=engine.document
+        toast("Stamp placed on the artwork. Undo is available.")
     }
     private var rail:[CanvasRailAction]{[
         .init(id:"select",title:"Select",icon:"square.dashed",action:{onPageChange(.selection)}),.init(id:"brush",title:"Brush",icon:"paintbrush",action:{onPageChange(.brushLibrary)}),.init(id:"eraser",title:"Eraser",icon:"eraser",action:{_ = engine.selectTool("erase.hard")}),.init(id:"blend",title:"Blend",icon:"drop",action:{_ = engine.selectTool("blend.smudge")}),.init(id:"fill",title:"Fill",icon:"paintbucket",action:{_ = engine.selectTool("fill.solid")}),.init(id:"shapes",title:"Shape",icon:"square.on.circle",action:{onPageChange(.shapes)}),.init(id:"text",title:"Text",icon:"textformat",action:{onPageChange(.typography)}),.init(id:"materials",title:"Material",icon:"square.3.layers.3d",selected:true,action:{shelf = .materials}),.init(id:"import",title:"Import",icon:"photo",action:{onPageChange(.importExport)})

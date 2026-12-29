@@ -73,6 +73,14 @@ private enum BrushOverlay: String, Identifiable {
 struct AdvancedBrushWorkspace: View {
     @Binding var engine: DrawingEngine
     @Environment(\.advancedLayoutVisibility) private var layout
+    @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    @State private var paperDetailed=false
+    @State private var paperFocused=false
+    @State private var paperZoom=1.0
+    @State private var paperStrokeTab=true
+    @State private var paperBrushReceipts:[String:PaperBrushRenderReceipt]=[:]
     let page: AdvancedDrawingPage
     let metrics: AdvancedMetrics
     let onPageChange: (AdvancedDrawingPage) -> Void
@@ -145,7 +153,8 @@ struct AdvancedBrushWorkspace: View {
 
     var body: some View {
         ZStack {
-            if page == .brushEditor { editorPage }
+            if paper && !paperDetailed{paperBrushPage}
+            else if page == .brushEditor { editorPage }
             else { libraryPage }
             if !message.isEmpty {
                 VStack { Spacer()
@@ -160,6 +169,8 @@ struct AdvancedBrushWorkspace: View {
                 ProgressView("Preparing brush file…").padding(20).modifier(AdvancedPlate(radius:16))
                     .accessibilityIdentifier("advanced-brush-busy")
             }
+        }.onAppear{
+            if paper && category=="All Brushes"{category=state.selectedProfile.category}
         }.fileImporter(isPresented:$importing,allowedContentTypes:sourceImport == nil ? [.json,.data]:[.image],allowsMultipleSelection:false,onCompletion:finishImport)
             .fileExporter(isPresented:$exporting,document:exportFile,contentType:.json,defaultFilename:exportName){result in
                 switch result {
@@ -168,6 +179,170 @@ struct AdvancedBrushWorkspace: View {
                     if (error as NSError).code != NSUserCancelledError {toast("The brush file could not be exported")}
                 }
             }
+    }
+
+
+    // Paper 11.03 and 11.04 use the same selected real profile, settings,
+    // favourites, file transfers and actual save/brush history as the legacy tool.
+    private var paperBrushPage:some View{
+        VStack(spacing:0){
+            PaperAdvancedHeader(title:page == .brushEditor ? "Brush editor":"Brush & pencil library",zoom:$paperZoom,focus:$paperFocused,
+                canUndo:page == .brushEditor ? engine.canUndoAdvancedBrushEdit:engine.canUndo,
+                canRedo:page == .brushEditor ? engine.canRedoAdvancedBrushEdit:engine.canRedo,
+                undo:{if page == .brushEditor{_ = engine.undoAdvancedBrushEdit()}else{_ = engine.undo()}},
+                redo:{if page == .brushEditor{_ = engine.redoAdvancedBrushEdit()}else{_ = engine.redo()}},
+                onClose:onClose,onLayers:{onPageChange(.layers)},onExport:{onPageChange(.importExport)},onMore:{overlay = .more},onSave:onSave)
+            if paperFocused{
+                if page == .brushEditor{paperBrushTest}
+                else{paperBrushLargeSample.frame(maxWidth:.infinity,maxHeight:.infinity).padding(18)}
+            }else{
+                PaperAdvancedColumns(engine:$engine,page:page,onPage:onPageChange,onClose:onClose,onMore:{overlay = .more},
+                    showLeft:layout.left,showRight:layout.right,center:{
+                        if page == .brushEditor{paperBrushTest}else{paperBrushShelf}
+                    },inspector:{
+                        ScrollView(.vertical,showsIndicators:false){
+                            VStack(alignment:.leading,spacing:4){
+                                if page == .brushEditor{paperBrushEditorControls}else{paperBrushLibraryInspector}
+                            }.padding(.horizontal,18).padding(.vertical,15)
+                        }.accessibilityIdentifier(page == .brushEditor ? "advanced-editor-properties":"advanced-library-settings")
+                    })
+            }
+        }
+    }
+    private var paperBrushShelf:some View{
+        GeometryReader{geometry in
+            HStack(spacing:0){
+                ScrollView(.vertical,showsIndicators:false){
+                    VStack(alignment:.leading,spacing:0){
+                        PaperCopy(value:"Brush sets",size:15,bold:true,color:p.text).padding(.vertical,8).padding(.horizontal,10)
+                        ForEach(paperBrushGroups.indices,id:\.self){index in
+                            let item=paperBrushGroups[index],active=category==item.0
+                            Button{category=item.0;origin = .all;collectionFilter=nil}label:{
+                                HStack(spacing:8){
+                                    GrapseePaperIcon(name:item.2,size:18,color:active ? p.action:p.secondary)
+                                    PaperCopy(value:item.1,size:12.8,bold:active,color:active ? p.action:p.text).lineLimit(1).minimumScaleFactor(0.78)
+                                    Spacer(minLength:0)
+                                }.padding(.horizontal,10).frame(minHeight:44).background(active ? p.tint:Color.clear,in:RoundedRectangle(cornerRadius:12)).contentShape(Rectangle())
+                            }.accessibilityIdentifier("advanced-brush-category-"+slug(item.0)).accessibilityAddTraits(active ? .isSelected:[])
+                        }
+                    }.padding(.horizontal,8).padding(.vertical,6)
+                }.frame(width:max(106,min(150,geometry.size.width*0.28))).background(p.background)
+                    .accessibilityIdentifier("advanced-library-categories")
+                ScrollView(.vertical,showsIndicators:false){
+                    LazyVStack(spacing:6.5){
+                        if paperProfiles.isEmpty{PaperCopy(value:"No brushes in this set",size:13,color:p.secondary).padding(18)}
+                        else{ForEach(paperProfiles,id:\.id){profile in paperBrushCard(profile)}}
+                    }.padding(.horizontal,14).padding(.vertical,8)
+                }.accessibilityIdentifier("advanced-brush-list-scroll")
+            }
+        }
+    }
+    private var paperBrushGroups:[(String,String,String)]{
+        let key:[(String,String,String)]=[("Favorites","Favourites","Star"),("Pens & Ink","Inking","PenLine"),("Pencils & Graphite","Pencils","Pencil"),
+            ("Watercolour","Watercolour","Droplets"),("Painting","Markers","Highlighter"),("Textured","Textures","Blend")]
+        let included=Set(key.map{$0.0})
+        return key+[("All Brushes","All brushes","LayoutGrid"),("Recent","Recent","Clock3")]+AdvancedBrushCatalog.categories
+            .filter{!included.contains($0)}.map{($0,$0,"Brush")}
+    }
+    private var paperProfiles:[AdvancedBrushProfile]{
+        guard category=="Pens & Ink",origin == .all,collectionFilter==nil,query.isEmpty,sort == .catalog else{return visibleProfiles}
+        // All six named Paper profiles are real registered brush records;
+        // old catalogue items remain available without renaming identities.
+        let ordered=["advanced.paper-studio-pen","advanced.paper-fine-liner","advanced.paper-sumi-ink","advanced.broad-nib","advanced.paper-dry-ink","advanced.paper-felt-pen"]
+        let preferred=ordered.compactMap{id in profiles.first{$0.id==id}}
+        return preferred+visibleProfiles.filter{profile in !ordered.contains(profile.id)}
+    }
+    private func paperBrushStatus(slot:String,key:String)->String{
+        guard let receipt=paperBrushReceipts[slot],receipt.key==key else{return "Rendering"}
+        return receipt.status.rawValue
+    }
+    private func paperBrushCard(_ profile:AdvancedBrushProfile)->some View{
+        let chosen=state.selectedId==profile.id,starred=state.favorites.contains(profile.id)
+        let sample=chosen ? state.selectedProfile:profile
+        let sampleInk=chosen ? paperAccentHex:paperInkHex
+        let sampleKey=AdvancedBrushSample.signature(profile:sample,mode:"stroke",colour:sampleInk,pixelWidth:280,pixelHeight:80)
+        return HStack(spacing:2){
+            Button{select(profile.id)}label:{
+                HStack(spacing:7){
+                    PaperCopy(value:profile.name,size:14,bold:true,color:chosen ? p.action:p.text).lineLimit(1).minimumScaleFactor(0.72)
+                        .frame(minWidth:80,alignment:.leading)
+                    AdvancedBrushSample(profile:sample,mode:"stroke",colour:sampleInk,pixelWidth:280,pixelHeight:80,
+                        paperReceipt:{paperBrushReceipts[profile.id]=$0})
+                        .frame(maxWidth:.infinity).frame(height:36)
+                }.frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("advanced-brush-profile-"+profile.id)
+                .accessibilityValue(paperBrushStatus(slot:profile.id,key:sampleKey))
+                .accessibilityAddTraits(chosen ? .isSelected:[])
+            Button{engine.toggleAdvancedBrushFavorite(profile.id)}label:{
+                GrapseePaperIcon(name:"Star",size:16,color:starred ? p.amber:p.muted,fill:starred ? p.amber:nil)
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }.accessibilityLabel(starred ? "Remove "+profile.name+" from favourites":"Favourite "+profile.name)
+                .accessibilityIdentifier("advanced-brush-favourite-"+profile.id).accessibilityAddTraits(starred ? .isSelected:[])
+        }.padding(.horizontal,8).background(chosen ? p.tint:p.surface,in:RoundedRectangle(cornerRadius:10))
+            .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(chosen ? p.action:Color.clear,lineWidth:1))
+    }
+    private var paperAccentHex:String{p.dark ? "#BA9CFF":"#6923DA"}
+    private var paperInkHex:String{p.dark ? "#F9F7FF":"#181434"}
+    private var paperBrushLargeSample:some View{
+        let profile=state.selectedProfile,ink=engine.brush.color
+        let sampleKey=AdvancedBrushSample.signature(profile:profile,mode:"stroke",colour:ink,pixelWidth:660,pixelHeight:180)
+        return AdvancedBrushSample(profile:profile,mode:"stroke",colour:ink,pixelWidth:660,pixelHeight:180,
+            paperReceipt:{paperBrushReceipts["$current"]=$0})
+            .scaleEffect(paperZoom).frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
+            .background(p.fill,in:RoundedRectangle(cornerRadius:13))
+            .accessibilityElement(children:.ignore).accessibilityLabel("Current brush stroke preview")
+            .accessibilityValue(paperBrushStatus(slot:"$current",key:sampleKey))
+            .accessibilityIdentifier("advanced-library-stroke-preview")
+    }
+    private var paperBrushLibraryInspector:some View{
+        VStack(alignment:.leading,spacing:5){
+            HStack{
+                PaperCopy(value:state.selectedProfile.name,size:17,bold:true,color:p.text).lineLimit(2)
+                Spacer(minLength:3)
+                let favorite=state.favorites.contains(state.selectedId)
+                Button{engine.toggleAdvancedBrushFavorite(state.selectedId)}label:{
+                    GrapseePaperIcon(name:"Star",size:19,color:favorite ? p.amber:p.action,fill:favorite ? p.amber:nil)
+                        .frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel(favorite ? "Remove current brush from favourites":"Favourite current brush")
+                    .accessibilityIdentifier("advanced-brush-preview-favourite").accessibilityAddTraits(favorite ? .isSelected:[])
+            }
+            paperBrushLargeSample.frame(height:80).padding(.bottom,8)
+            paperBrushSlider("Size",\.size,range:0.5...512,step:0.5,scale:1,suffix:" px",id:"advanced-brush-size")
+            paperBrushSlider("Opacity",\.opacity,id:"advanced-brush-opacity")
+            PaperAdvancedPrimary(title:"Edit brush",id:"paper-brush-edit"){onPageChange(.brushEditor)}
+        }
+    }
+    private func paperBrushSlider(_ title:String,_ key:WritableKeyPath<AdvancedBrushSettings,Double>,range:ClosedRange<Double>=0...1,
+                                  step:Double=0.01,scale:Double=100,suffix:String="%",id:String)->some View{
+        PaperAdvancedSlider(title:title,value:Binding(get:{draft[keyPath:key]},set:{value in change(key,value)}),range:range,step:step,scale:scale,suffix:suffix,id:id)
+    }
+    private var paperBrushEditorControls:some View{
+        VStack(alignment:.leading,spacing:5){
+            PaperAdvancedSegments(items:[true,false],selection:paperStrokeTab,title:{$0 ? "Stroke":"Dynamics"},
+                id:{$0 ? "paper-brush-editor-stroke":"paper-brush-editor-dynamics"},choose:{paperStrokeTab=$0})
+            if paperStrokeTab{
+                PaperAdvancedMenu(title:"Tip shape",items:tipKinds,selection:draft.shape,
+                    label:{$0=="round-hard" || $0=="round-soft" ? "Round":pretty($0)},id:"advanced-brush-shape-source",
+                    choose:{var s=draft;s.shape=$0;s.tipSource=nil;update(s)})
+                paperBrushSlider("Spacing",\.spacing,range:0.04...1,id:"advanced-brush-property-spacing")
+                paperBrushSlider("Smoothing",\.smoothing,id:"advanced-brush-property-smoothing")
+                // The paired F core defines independent real geometry taper
+                // and the actual pressure bypass, not proxies for unrelated controls.
+                PaperAdvancedSlider(title:"Taper",value:Binding(get:{draft.taper ?? 0},set:{value in var next=draft;next.taper=value;update(next)}),
+                    range:0...1,id:"paper-brush-taper")
+                Toggle("Pressure",isOn:Binding(get:{draft.pressureEnabled ?? true},set:{value in var next=draft;next.pressureEnabled=value;update(next)}))
+                    .font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44).accessibilityIdentifier("paper-brush-pressure")
+            }else{
+                dynamicsRows(stacked:true)
+            }
+            Button("Save brush preset"){nameInput=selected?.name ?? "";overlay = .saveBrush}
+                .font(GrapseePaperTypography.font(13,bold:true)).foregroundStyle(p.action).frame(minHeight:44)
+                .accessibilityIdentifier("advanced-editor-save-preset")
+        }
+    }
+    private var paperBrushTest:some View{
+        PaperBrushTestSurface(profile:state.selectedProfile,ink:engine.brush.color,schemaVersion:engine.document.schemaVersion,zoom:$paperZoom,dark:p.dark)
+            .padding(.horizontal,25).padding(.vertical,18)
     }
 
     // Reference 01: 264 / 374 / 601 / 374 px panels at 1672 px.
@@ -851,6 +1026,12 @@ struct AdvancedBrushWorkspace: View {
             }
             AdvancedMenu(title:"Sort",values:BrushSort.allCases,selected:sort,label:{$0.title},onPick:{sort=$0},metrics:metrics,id:"advanced-brush-overlay-sort")
         case .more:
+            if paper{
+                AdvancedChip(title:paperDetailed ? "Return to Paper workspace":"Detailed brush controls",symbol:"slider.horizontal.3",metrics:metrics,id:"paper-brush-detail-toggle"){paperDetailed.toggle();overlay=nil}
+                ForEach(AdvancedDrawingWorkspace.availablePages,id:\.self){route in
+                    AdvancedChip(title:route.title,metrics:metrics,id:"paper-brush-route-"+route.rawValue){overlay=nil;onPageChange(route)}
+                }
+            }
             AdvancedChip(title:"Use selected brush on canvas",symbol:"checkmark",metrics:metrics,id:"advanced-brush-use-selected"){if let selected{select(selected.id);overlay=nil;onClose()}}
             AdvancedChip(title:"Open Brush Editor",symbol:"slider.horizontal.3",metrics:metrics,id:"advanced-brush-more-editor"){overlay=nil;onPageChange(.brushEditor)}
             AdvancedChip(title:"Brush Library",symbol:"paintbrush",metrics:metrics,id:"advanced-brush-more-library"){overlay=nil;onPageChange(.brushLibrary)}
@@ -1043,6 +1224,75 @@ struct AdvancedBrushWorkspace: View {
     }
 }
 
+
+/// Isolated, real temporary test artwork. Generated samples use the actual
+/// current brush raster parameters and user strokes are real drawing objects;
+/// none of these test marks is ever saved into the user's document.
+private struct PaperBrushTestSurface:View{
+    let profile:AdvancedBrushProfile
+    let ink:String
+    let schemaVersion:Int
+    @Binding var zoom:Double
+    let dark:Bool
+    @State private var scratch=DrawingEngine()
+    @State private var started=false
+    @State private var examples=true
+    private var p:GrapseePaperPalette{.init(dark:dark)}
+    private var config:String{
+        let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+        return profile.id+"|"+ink+"|"+((try? encoder.encode(profile.settings))?.base64EncodedString() ?? "")
+    }
+    var body:some View{
+        VStack(spacing:0){
+            HStack{
+                PaperCopy(value:"Test your brush",size:13,bold:true,color:p.secondary)
+                Spacer()
+                Button{examples=false;configure(clear:true)}label:{
+                    GrapseePaperIcon(name:"Eraser",size:20,color:p.secondary).frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("Reset brush test strokes").accessibilityIdentifier("paper-brush-test-reset")
+            }.padding(.horizontal,14)
+            DrawingCanvas(engine:$scratch,zoom:$zoom,pan:false,showAdvancedGuides:false)
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+                .accessibilityLabel("Live brush test drawing").accessibilityIdentifier("paper-brush-test-surface")
+        }.background(p.surface,in:RoundedRectangle(cornerRadius:6)).clipShape(RoundedRectangle(cornerRadius:6))
+            .onAppear{if !started{started=true;configure(clear:true)}}
+            .onChange(of:config){_ in configure(clear:false)}
+    }
+    private func configure(clear:Bool){
+        var doc=scratch.document
+        if !started || clear || doc.title != "Brush test"{
+            let sample=DrawingLayer(name:"Live profile samples",locked:true)
+            let writing=DrawingLayer(name:"Test strokes")
+            let frame=DrawingFrame(layers:[sample,writing])
+            doc=DrawingDocument(schemaVersion:schemaVersion,title:"Brush test",width:640,height:300,
+                background:dark ? "#1C1B30":"#FFFFFF",frames:[frame],activeFrameId:frame.id,activeLayerId:writing.id,paperTexture:false)
+        }
+        guard doc.frames.count==1,doc.frames[0].layers.count==2 else{return}
+        let settings=profile.settings
+        doc.schemaVersion=max(doc.schemaVersion,schemaVersion)
+        doc.brush=DrawingBrushPreset(name:profile.name,toolId:profile.baseToolId,color:ink,size:settings.size,opacity:settings.opacity,
+            smoothing:settings.smoothing,pressure:settings.pressureEnabled ?? true,tilt:true,advancedBrush:settings)
+        doc.frames[0].layers[0].objects=examples ? makeExamples(settings):[]
+        if clear{doc.frames[0].layers[1].objects=[]}
+        scratch=DrawingEngine(document:doc.normalizedPaperSchema())
+    }
+    private func makeExamples(_ settings:AdvancedBrushSettings)->[DrawingObject]{
+        guard let stroke=AdvancedBrushRaster.previewSamples(mode:"stroke").first else{return []}
+        let colours=[ink,dark ? "#74D8BC":"#1A8976",dark ? "#F9F7FF":"#181434"]
+        return (0..<3).map{index in
+            let points=stroke.points.map{point in
+                DrawingPoint(x:point.x,y:max(0,min(1,0.18+Double(index)*0.31+(point.y-0.61)*0.35)),
+                    pressure:point.pressure,tilt:point.tilt,elapsedMs:point.elapsedMs)
+            }
+            // The samples are magnified to illustrate the real tip response;
+            // actual testing below uses the selected pixel diameter unchanged.
+            let diameter=min(120,max(0.5,settings.size*4.3*(1+Double(index)*0.25)))
+            return DrawingObject(kind:"stroke",toolId:profile.baseToolId,
+                points:points,color:colours[index],size:diameter,opacity:settings.opacity,smoothing:settings.smoothing,
+                shape:"advanced-brush-v1",advancedBrush:settings)
+        }
+    }
+}
 private struct AdvancedPaper: View {
     var body:some View{
         ZStack{
@@ -1056,27 +1306,49 @@ private struct AdvancedPaper: View {
 
 // Actual matching stroke renderer. Small thumbnails are bounded; view-task
 // cancellation prevents stale previews replacing a newer selection.
-private struct AdvancedBrushSample: View {
+/// Exact receipt from the real renderer/decoded cache, keyed by every
+/// parameter used by the stroke renderer. UI cards use it for honest readiness.
+struct PaperBrushRenderReceipt:Equatable{
+    enum Status:String{case rendering="Rendering",rendered="Rendered",unavailable="Preview unavailable"}
+    let key:String
+    let status:Status
+}
+struct AdvancedBrushSample: View {
     let profile: AdvancedBrushProfile
     let mode: String
     let colour: String
     let pixelWidth: Int
     let pixelHeight: Int
+    var paperReceipt:((PaperBrushRenderReceipt)->Void)?=nil
     @State private var preview: UIImage?
+    @State private var displayedKey:String?
+    @State private var failedKey:String?
     private static let cache = NSCache<NSString,UIImage>()
-    private var key: String {
+    static func signature(profile:AdvancedBrushProfile,mode:String,colour:String,pixelWidth:Int,pixelHeight:Int)->String{
         let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
         let bytes=try? encoder.encode(profile.settings)
-        return profile.id+"|"+(bytes?.base64EncodedString() ?? "")+"|"+mode+"|"+colour+"|\(pixelWidth)x\(pixelHeight)"
+        // Source preset can change its actual base tool while retaining a
+        // stored profile ID; that must not reuse a stale preview cache entry.
+        return profile.id+"|"+profile.baseToolId+"|"+(bytes?.base64EncodedString() ?? "")+"|"+mode+"|"+colour+"|\(pixelWidth)x\(pixelHeight)"
     }
+    private var key:String{Self.signature(profile:profile,mode:mode,colour:colour,pixelWidth:pixelWidth,pixelHeight:pixelHeight)}
     var body: some View {
         Group {
-            if let preview { Image(uiImage:preview).resizable().scaledToFit().accessibilityHidden(true) }
-            else { Color.clear.accessibilityHidden(true) }
-        }.task(id:key) {
-            let cacheKey=key as NSString,source=profile,previewMode=mode,previewColour=colour,w=pixelWidth,h=pixelHeight
-            if let found=Self.cache.object(forKey:cacheKey){preview=found;return}
-            preview=nil
+            if paperReceipt != nil{
+                if displayedKey==key,let preview{Image(uiImage:preview).resizable().scaledToFit()}
+                else if failedKey==key{Image(systemName:"exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)}
+                else{ProgressView().controlSize(.small)}
+            }else if let preview{
+                Image(uiImage:preview).resizable().scaledToFit()
+            }else{Color.clear}
+        }.accessibilityHidden(true).task(id:key) {
+            let requested=key,cacheKey=key as NSString,source=profile,previewMode=mode,previewColour=colour,w=pixelWidth,h=pixelHeight
+            paperReceipt?(.init(key:requested,status:.rendering))
+            if let found=Self.cache.object(forKey:cacheKey),!Task.isCancelled{
+                preview=found;displayedKey=requested;failedKey=nil
+                paperReceipt?(.init(key:requested,status:.rendered));return
+            }
+            preview=nil;displayedKey=nil;failedKey=nil
             let bytes=await Task.detached(priority:.utility){
                 DrawingStudioRenderer.advancedBrushPreview(profile:source,width:w,height:h,mode:previewMode,color:previewColour)?.pngData()
             }.value
@@ -1084,8 +1356,12 @@ private struct AdvancedBrushSample: View {
             if let bytes,let image=UIImage(data:bytes){
                 Self.cache.countLimit=160;Self.cache.totalCostLimit=32*1024*1024
                 Self.cache.setObject(image,forKey:cacheKey,cost:bytes.count)
-                preview=image
-            }else{preview=nil}
+                preview=image;displayedKey=requested;failedKey=nil
+                paperReceipt?(.init(key:requested,status:.rendered))
+            }else{
+                preview=nil;displayedKey=nil;failedKey=requested
+                paperReceipt?(.init(key:requested,status:.unavailable))
+            }
         }
     }
 }

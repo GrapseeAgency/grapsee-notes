@@ -13,6 +13,10 @@ private enum ImageStudioTab:String,CaseIterable,Identifiable{
 @MainActor
 struct AdvancedImageEffectsWorkspace:View{
     @Binding var engine:DrawingEngine
+    @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.colorScheme) private var scheme
+    @State private var paperMore=false
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @Environment(\.advancedLayoutVisibility) private var layout
     @Binding var zoom:Double
     let pan:Bool
@@ -49,6 +53,7 @@ struct AdvancedImageEffectsWorkspace:View{
     private var visibleProfiles:[AdvancedImageEffectProfile]{profiles.filter{(category=="all" || $0.category==category) && (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search))}}
     var body:some View{
         ZStack{
+            if paper{paperEffectsPage}else{
             VStack(spacing:metrics.gap){
                 HStack(spacing:metrics.gap){
                     if layout.left{CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(86));libraryPanel.frame(width:metrics.x(308))}
@@ -57,11 +62,48 @@ struct AdvancedImageEffectsWorkspace:View{
                 }.frame(maxHeight:.infinity)
                 footer
             }.padding(.horizontal,metrics.edge)
+            }
             if confirmRemoveLayer{deleteLayerOverlay}
             if let operation{operationOverlay(operation)}
             if busy{Color.black.opacity(0.28).ignoresSafeArea();ProgressView("Processing actual pixels…").padding(14).modifier(AdvancedPlate(radius:15))}
             if !message.isEmpty{VStack{Spacer();Text(message).padding(9).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-effects-feedback")}.allowsHitTesting(false)}
         }.onAppear{sync();cropW=Double(document.width);cropH=Double(document.height)}.onChange(of:layer.id){_ in sync()}.onChange(of:layer.advancedImageEffects){_ in sync()}
+    }
+    private var paperEffectsPage:some View{
+        PaperAdvancedColumns(engine:$engine,page:.effects,onPage:onPageChange,onClose:onClose,onMore:onMore,showLeft:layout.left,showRight:layout.right,center:{
+            PaperBeforeAfterPreview(document:document,draft:draft)
+        },inspector:{
+            ScrollView(.vertical,showsIndicators:false){
+                VStack(alignment:.leading,spacing:0){
+                    PaperAdvancedSegments(items:[ImageStudioTab.adjust,.effects],selection:tab == .adjust ? .adjust:.effects,
+                        title:{$0.title},id:{"advanced-effects-tab-"+$0.rawValue},choose:{tab=$0})
+                    if tab == .adjust{
+                        paperAdjustment("Exposure",\.exposure,range:-3...3,step:0.05,scale:10,id:"exposure")
+                        paperAdjustment("Contrast",\.contrast,id:"contrast")
+                        paperAdjustment("Saturation",\.saturation,id:"saturation")
+                        paperAdjustment("Warmth",\.temperature,id:"temperature")
+                        PaperAdvancedPrimary(title:"Apply changes",id:"advanced-effects-adjust-apply",disabled:layer.locked || busy){commitDraft()}
+                    }else{effectControls}
+                    DisclosureGroup(isExpanded:$paperMore){
+                        libraryPanel.frame(minHeight:160)
+                        inspector.frame(minHeight:280)
+                        layerPanel
+                        if layout.bottom{footer}
+                    }label:{PaperCopy(value:"More image tools",size:13,bold:true,color:p.secondary).frame(minHeight:44)}
+                    .accessibilityIdentifier("paper-effects-more")
+                }.padding(.horizontal,18).padding(.vertical,15)
+            }.accessibilityIdentifier("advanced-effects-inspector")
+        })
+    }
+    private func paperAdjustment(_ title:String,_ path:WritableKeyPath<AdvancedImageAdjustments,Double>,range:ClosedRange<Double> = -1...1,step:Double=0.01,scale:Double=100,id:String)->some View{
+        let number=draft.adjustments[keyPath:path]
+        let value=scale==10 ? String(format:"%+.1f",number):String(format:"%+.0f",number*scale)
+        return VStack(alignment:.leading,spacing:0){
+            HStack{PaperCopy(value:title,size:13,color:p.text);Spacer();PaperCopy(value:value,size:12.2,bold:true,color:p.action)}
+            Slider(value:Binding(get:{draft.adjustments[keyPath:path]},set:{draft.adjustments[keyPath:path]=$0}),in:range,step:step)
+                .tint(p.primaryFill).frame(minHeight:44).accessibilityLabel(title).accessibilityValue(value)
+                .accessibilityIdentifier("advanced-effects-adjust-"+id)
+        }
     }
     private var rail:[CanvasRailAction]{[
         .init(id:"select",title:"Select",icon:"square.dashed",action:{onPageChange(.selection)}),.init(id:"brush",title:"Brush",icon:"paintbrush",action:{onPageChange(.brushLibrary)}),.init(id:"eraser",title:"Eraser",icon:"eraser",action:{_ = engine.selectTool("erase.hard")}),.init(id:"smudge",title:"Smudge",icon:"scribble.variable",action:{useTool("blend.smudge")}),.init(id:"blur",title:"Blur",icon:"drop",action:{useTool("blend.blur")}),.init(id:"dodge",title:"Dodge",icon:"sun.max",action:{beginOperation("dodge")}),.init(id:"burn",title:"Burn",icon:"flame",action:{beginOperation("burn")}),.init(id:"effects",title:"Effects",icon:"sparkles",selected:tab == .effects,action:{tab = .effects}),.init(id:"tune",title:"Tune",icon:"slider.horizontal.3",selected:tab == .adjust,action:{tab = .adjust}),.init(id:"crop",title:"Crop",icon:"crop",action:{beginOperation("crop")}),.init(id:"text",title:"Text",icon:"textformat",action:{onPageChange(.typography)})
@@ -246,4 +288,80 @@ private struct ImageOperationPad:View{
         let scale=min(Double(g.size.width)/Double(max(1,width)),Double(g.size.height)/Double(max(1,height))),ox=(Double(g.size.width)-Double(width)*scale)/2,oy=(Double(g.size.height)-Double(height)*scale)/2
         ZStack{Color.black.opacity(0.38);Image(uiImage:image).resizable().frame(width:CGFloat(Double(width)*scale),height:CGFloat(Double(height)*scale));if interactive{Canvas{context,size in let r=radius*scale;context.stroke(Path(ellipseIn:CGRect(x:ox+centerX*scale-r,y:oy+centerY*scale-r,width:2*r,height:2*r)),with:.color(AdvancedTheme.glyph),lineWidth:1.4)}}}.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged{event in guard interactive,scale>0 else{return};centerX=min(Double(width),max(0,(Double(event.location.x)-ox)/scale));centerY=min(Double(height),max(0,(Double(event.location.y)-oy)/scale))})
     }.accessibilityIdentifier("advanced-effects-operation-preview")}
+}
+
+/// Render both previews from the exact same frame and source artwork. The
+/// candidate changes only the selected layer effect stack; never user bytes.
+@MainActor
+private struct PaperBeforeAfterPreview:View{
+    let document:DrawingDocument
+    let draft:AdvancedEffectStack
+    @Environment(\.colorScheme) private var scheme
+    @State private var original:UIImage?
+    @State private var edited:UIImage?
+    @State private var divider=0.5
+    @State private var failed=false
+    @State private var displayed:Key?
+    private struct Key:Equatable{let doc:DrawingDocument;let draft:AdvancedEffectStack}
+    private var key:Key{.init(doc:document,draft:draft)}
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        GeometryReader{geo in
+            let aspect=CGFloat(document.width)/CGFloat(max(1,document.height))
+            let width=min(max(1,geo.size.width-28),max(1,geo.size.height-12)*aspect)
+            let height=width/max(0.01,aspect)
+            ZStack{
+                p.surface
+                if displayed==key,let original,let edited{
+                    Image(uiImage:edited).resizable().scaledToFit()
+                    Image(uiImage:original).resizable().scaledToFit()
+                        .mask(alignment:.leading){Rectangle().frame(width:width*divider)}
+                    HStack{tag("Original");Spacer();tag("Edited")}.padding(12).frame(maxHeight:.infinity,alignment:.top).allowsHitTesting(false)
+                    Rectangle().fill(Color.white).frame(width:1.4).position(x:width*divider,y:height/2).allowsHitTesting(false)
+                    GrapseePaperIcon(name:"ChevronsLeftRight",size:15,color:p.text)
+                        .frame(width:30,height:30).background(p.surface,in:Circle())
+                        .frame(width:44,height:44).contentShape(Rectangle())
+                        .position(x:width*divider,y:height/2)
+                        .gesture(DragGesture(minimumDistance:0,coordinateSpace:.named("paper-effect-preview")).onChanged{value in
+                            divider=max(0,min(1,value.location.x/max(1,width)))
+                        })
+                        .accessibilityLabel("Before and after split").accessibilityValue("\(Int(divider*100)) percent original")
+                        .accessibilityAdjustableAction{direction in divider=max(0,min(1,divider+(direction == .increment ? 0.1:-0.1)))}
+                        .accessibilityIdentifier("paper-effects-compare-divider")
+                }else if failed && displayed==key{
+                    PaperCopy(value:"The current artwork could not be rendered.",size:13,color:p.secondary)
+                }else{
+                    ProgressView("Rendering current artwork…").font(.caption)
+                }
+            }.frame(width:width,height:height).clipShape(RoundedRectangle(cornerRadius:5))
+                .coordinateSpace(name:"paper-effect-preview")
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+        }.task(id:key){
+            let requested=key
+            do{
+                try await Task.sleep(nanoseconds:110_000_000)
+                try Task.checkCancellation()
+                let result=try await Task.detached(priority:.utility){
+                    // Direct preview copies may preserve the real locked layer;
+                    // rendering does not commit user history or change its lock.
+                    var originalDoc=requested.doc,editedDoc=requested.doc
+                    guard let f=originalDoc.frames.firstIndex(where:{$0.id==originalDoc.activeFrameId}),
+                        let l=originalDoc.frames[f].layers.firstIndex(where:{$0.id==originalDoc.activeLayer.id}) else{throw CocoaError(.fileReadCorruptFile)}
+                    originalDoc.frames[f].layers[l].advancedImageEffects=nil
+                    editedDoc.frames[f].layers[l].advancedImageEffects=requested.draft.isIdentity ? nil:requested.draft
+                    return (try DrawingStudioRenderer.framePreviewData(document:originalDoc,frameId:originalDoc.activeFrameId,maximumSide:768),
+                        try DrawingStudioRenderer.framePreviewData(document:editedDoc,frameId:editedDoc.activeFrameId,maximumSide:768))
+                }.value
+                guard !Task.isCancelled else{return}
+                original=UIImage(data:result.0);edited=UIImage(data:result.1);failed=original==nil || edited==nil;displayed=requested
+            }catch{
+                guard !Task.isCancelled else{return}
+                original=nil;edited=nil;failed=true;displayed=requested
+            }
+        }.accessibilityIdentifier("paper-effects-before-after")
+    }
+    private func tag(_ value:String)->some View{
+        Text(value).font(GrapseePaperTypography.font(11.5,bold:true)).foregroundStyle(.white)
+            .padding(.horizontal,10).padding(.vertical,5).background(Color.black.opacity(0.65),in:RoundedRectangle(cornerRadius:9))
+    }
 }

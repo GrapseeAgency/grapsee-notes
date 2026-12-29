@@ -15,19 +15,96 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+
+/** Pure draft calculation. A locked ratio is never silently clamped or
+ * applied to user content. An explicit preset can establish a new ratio. */
+internal fun paperCanvasLinkedDimensions(width:Int,height:Int,change:Double,changeWidth:Boolean,ratio:Double?):AdvancedPaperDimensions?{
+    if(!change.isFinite()||change !in 64.0..4096.0||ratio?.let{!it.isFinite()||it<=0}==true)return null
+    val changed=change.roundToInt()
+    val w=if(changeWidth)changed else if(ratio!=null)(changed*ratio).takeIf{it.isFinite()&&it in 63.5..4096.49}?.roundToInt()?:return null else width
+    val h=if(!changeWidth)changed else if(ratio!=null)(changed/ratio).takeIf{it.isFinite()&&it in 63.5..4096.49}?.roundToInt()?:return null else height
+    return AdvancedPaperDimensions(w,h).takeIf{AdvancedPaperPresets.valid(w,h)}
+}
+/** The exact real resize transaction on a private engine owner. Source,
+ * Undo and Redo remain untouched until the user expressly taps Resize. */
+internal fun paperCanvasDimensionCandidate(source:DrawingDocument,width:Int,height:Int,dpi:Int):DrawingDocument?{
+    if(!AdvancedPaperPresets.valid(width,height)||dpi !in 36..1200)return null
+    if(source.width==width&&source.height==height&&source.resolutionDpi==dpi)return source
+    return runCatching{val candidate=DrawingEngine(source)
+        if(candidate.setAdvancedPaperDimensions(width,height,dpi))candidate.document else null
+    }.getOrNull()
+}
+internal fun paperCanvasSurfaceLabel(doc:DrawingDocument):String{
+    if(doc.transparentPaper==true)return "Transparent"
+    val hex=doc.background.uppercase()
+    val rgb=hex.removePrefix("#").takeIf{it.length==6}?.toIntOrNull(16)
+    if(rgb!=null){val r=(rgb shr 16) and 255;val g=(rgb shr 8) and 255;val b=rgb and 255
+        if(r>=245&&g>=230&&b in 190..235&&r>=g&&g>b)return "Warm ivory"
+        if(r==255&&g==255&&b==255)return "White"
+        if(r==0&&g==0&&b==0)return "Black"
+    }
+    val material=AdvancedPaperSurface.fromId(doc.advancedPaperSurface)
+    return if(material!=null)"${material.title} · $hex"else hex
+}
+/** Real pending paper rendering, no screenshot or simulated document.
+ * The clean measured badges are native text; the artwork is rendered by
+ * the same DrawingRaster from the isolated candidate. */
+@Composable private fun PaperCanvasDimensionPreview(p:GrapseePaperPalette,doc:DrawingDocument,regular:Boolean,zoom:Float){
+    val bitmap by produceState<Bitmap?>(null,doc){
+        value=null
+        value=try{withContext(Dispatchers.Default){DrawingRaster.render(doc,maxDimension=1024)}}
+        catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}catch(_:OutOfMemoryError){null}
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().testTag("paper-canvas-dimensions-preview")){
+        val ratio=(doc.width.toFloat()/doc.height.coerceAtLeast(1)).coerceAtLeast(.001f)
+        val maxH=(maxHeight-if(regular)90.dp else 76.dp).coerceAtLeast(1.dp)
+        val maxW=(maxWidth-if(regular)92.dp else 64.dp).coerceAtLeast(1.dp)
+        val w=minOf(maxW,maxH*ratio);val h=w/ratio
+        val left=(maxWidth-w)/2;val top=((maxHeight-h)/2-if(regular)4.dp else 0.dp).coerceAtLeast(27.dp)
+        Canvas(Modifier.fillMaxSize()){
+            val x=left.toPx();val y=top.toPx();val ww=w.toPx();val hh=h.toPx()
+            val edgeInset=minOf(2.dp.toPx(),ww/4);val vInset=minOf(3.dp.toPx(),hh/4)
+            drawLine(p.secondary,Offset(x+edgeInset,y-13.dp.toPx()),Offset(x+ww-edgeInset,y-13.dp.toPx()),1.dp.toPx())
+            drawLine(p.secondary,Offset(x-18.dp.toPx(),y+vInset),Offset(x-18.dp.toPx(),y+hh-vInset),1.dp.toPx())
+        }
+        val shape=RoundedCornerShape(5.dp)
+        Box(Modifier.offset(x=left,y=top).size(w,h).shadow(3.dp,shape).clip(shape).background(p.surface)
+            .testTag("paper-canvas-preview-art"),contentAlignment=Alignment.Center){
+            bitmap?.let{Image(it.asImageBitmap(),"Actual pending canvas artwork",Modifier.fillMaxSize()
+                .graphicsLayer(scaleX=zoom,scaleY=zoom),contentScale=ContentScale.Fit)}
+                ?:PaperText("Preparing actual preview…",p,11f,color=p.secondary,maxLines=2)
+        }
+        Box(Modifier.offset(x=(maxWidth-82.dp)/2,y=top-25.dp).size(82.dp,23.dp).clip(RoundedCornerShape(7.dp))
+            .background(p.fill).testTag("paper-canvas-preview-width").semantics{contentDescription="Preview width ${doc.width} px"},contentAlignment=Alignment.Center){
+            PaperText("${doc.width} px",p,11f,true,color=p.secondary,maxLines=1)
+        }
+        Box(Modifier.offset(x=left-58.dp,y=top+h/2-12.dp).size(80.dp,24.dp).graphicsLayer(rotationZ=-90f)
+            .clip(RoundedCornerShape(6.dp)).background(p.fill).testTag("paper-canvas-preview-height")
+            .semantics{contentDescription="Preview height ${doc.height} px"},contentAlignment=Alignment.Center){
+            PaperText("${doc.height} px",p,11f,true,color=p.secondary,maxLines=1)
+        }
+        Box(Modifier.offset(x=0.dp,y=top+h+11.dp).fillMaxWidth(),contentAlignment=Alignment.Center){
+            PaperText(paperCanvasSurfaceLabel(doc),p,12.5f,true,color=p.secondary,maxLines=1)
+        }
+    }
+}
 
 @Composable internal fun PaperDimensionRulers(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,s:AdvancedCanvasSession,
     modifier:Modifier=Modifier){
@@ -70,7 +147,8 @@ import kotlin.math.roundToInt
     }
 }
 @Composable internal fun AdvancedPaperWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
-    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier){
+    onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier,
+    paperNative:Boolean=false,onFullControls:()->Unit={}){
     var tab by rememberSaveable{mutableStateOf("canvas")}
     var presetPicker by rememberSaveable{mutableStateOf(false)}
     var dpiPicker by rememberSaveable{mutableStateOf(false)}
@@ -83,8 +161,9 @@ import kotlin.math.roundToInt
     var colour by remember(doc.background){mutableStateOf(doc.background)}
     val preset=AdvancedPaperPresets.ids.firstOrNull{it!="custom"&&AdvancedPaperPresets.fromId(it,dpi)?.let{d->d.width==doc.width&&d.height==doc.height}==true}?:"custom"
     val labels=linkedMapOf("custom" to "Custom","a4" to "A4 (297 × 210 mm)","a3" to "A3 (420 × 297 mm)","square" to "Square (1:1)","16:9" to "16:9 (1920×1080)","4:3" to "4:3 (1600×1200)")
+    var paperPreset by rememberSaveable(doc.width,doc.height){mutableStateOf(preset)}
     AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.CanvasPaper,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,
-        footer={p,m,s->AdvArtworkFooter(p,m,s,listOf(AdvTab("presets","Presets",StudioGlyph.Paper),AdvTab("brushes","Brushes",StudioGlyph.Brush),
+        paperNative=paperNative,onFullControls=onFullControls,footer={p,m,s->AdvArtworkFooter(p,m,s,listOf(AdvTab("presets","Presets",StudioGlyph.Paper),AdvTab("brushes","Brushes",StudioGlyph.Brush),
             AdvTab("materials","Materials",StudioGlyph.Layers),AdvTab("textures","Textures",StudioGlyph.Texture),
             AdvTab("colour-studio","Colours",StudioGlyph.Colour),AdvTab("patterns","Patterns",StudioGlyph.Grid),AdvTab("stamps","Stamps",StudioGlyph.Stamp),
             AdvTab("favorites","Favourites",StudioGlyph.Star),AdvTab("recent","Recent",StudioGlyph.Clock),AdvTab("library","My Library",StudioGlyph.Layers)),
@@ -100,6 +179,84 @@ import kotlin.math.roundToInt
         }
         fun commitDimensions(){
             if(s.perform{engine.setAdvancedPaperDimensions(width.roundToInt(),height.roundToInt(),resolution.roundToInt())})s.report("Canvas dimensions applied to the actual drawing.")
+        }
+        if(paperNative&&LocalGrapseePaper.current){
+            val pp=GrapseePaperPalette(dark);val regular=paperGeometryRegular(m)
+            val focusManager=LocalFocusManager.current
+            var widthValid by remember(doc.id){mutableStateOf(true)}
+            var heightValid by remember(doc.id){mutableStateOf(true)}
+            var linkRatio by rememberSaveable(doc.width,doc.height){mutableDoubleStateOf(doc.width.toDouble()/doc.height)}
+            fun changeDimension(value:Double,isWidth:Boolean):Boolean{
+                val result=paperCanvasLinkedDimensions(width.roundToInt(),height.roundToInt(),value,isWidth,linkRatio.takeIf{linked})?:return false
+                width=result.width.toDouble();height=result.height.toDouble();paperPreset="custom";return true
+            }
+            fun chooseSize(id:String){
+                focusManager.clearFocus();widthValid=true;heightValid=true
+                if(id=="custom"){paperPreset=id;return}
+                val actual=AdvancedPaperPresets.fromId(id,resolution.roundToInt())
+                if(actual==null){s.report("This size exceeds the supported canvas extent at the selected resolution. Choose a smaller size or DPI.");return}
+                paperPreset=id;width=actual.width.toDouble();height=actual.height.toDouble()
+                if(linked)linkRatio=width/height
+            }
+            val candidate=remember(doc,width,height,resolution,widthValid,heightValid){
+                if(widthValid&&heightValid)paperCanvasDimensionCandidate(doc,width.roundToInt(),height.roundToInt(),resolution.roundToInt())else null
+            }
+            PaperAdvancedSplit(pp,regular,"workspaces",{id->if(id=="workspaces")onFullControls()else s.navigate(id)},main={
+                PaperCanvasDimensionPreview(pp,candidate?:doc,regular,s.zoom)
+            },inspector={
+                PaperAdvancedSegment(pp,listOf("canvas" to "Canvas","paper" to "Paper"),if(tab=="paper")"paper"else"canvas","advanced-paper-tab"){tab=it}
+                Spacer(Modifier.height(8.dp))
+                if(tab=="paper"){
+                    AdvancedPaperSurface.entries.chunked(2).forEach{row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        row.forEach{surface->AdvancedPaperSurfaceSwatch(p,m,surface,doc.advancedPaperSurface==surface.id,
+                            {s.perform{engine.setAdvancedPaperSurface(surface.id,true)}},Modifier.weight(1f).heightIn(min=48.dp))}
+                        if(row.size==1)Spacer(Modifier.weight(1f))
+                    }}
+                    PaperAdvancedToggle(pp,"Transparent",doc.transparentPaper==true,"advanced-paper-background-transparent"){s.perform{engine.setTransparentPaper(it)}}
+                }else{
+                    PaperAdvancedChoice(pp,"Size",paperPreset,labels.toList(),"paper-canvas-size",onPick=::chooseSize)
+                    BoxWithConstraints(Modifier.fillMaxWidth()){
+                        val wide=maxWidth>=220.dp
+                        val widthField:@Composable (Modifier)->Unit={mod->
+                            PaperAdvancedNumberField(pp,width,"advanced-paper-width","Canvas width",64.0..4096.0,mod,
+                                format={"${it.roundToInt()} px"},onValidityChanged={widthValid=it}){changeDimension(it,true)}
+                        }
+                        val heightField:@Composable (Modifier)->Unit={mod->
+                            PaperAdvancedNumberField(pp,height,"advanced-paper-height","Canvas height",64.0..4096.0,mod,
+                                format={"${it.roundToInt()} px"},onValidityChanged={heightValid=it}){changeDimension(it,false)}
+                        }
+                        val link:@Composable ()->Unit={
+                            PaperIconButton("Link2",if(linked)"Unlock aspect ratio"else"Lock aspect ratio",pp,
+                                Modifier.testTag("paper-canvas-link").semantics{selected=linked},size=16.dp,
+                                tint=if(linked)pp.action else pp.secondary,enabled=widthValid&&heightValid){
+                                if(!linked)linkRatio=width/height
+                                linked=!linked
+                            }
+                        }
+                        if(wide)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(3.dp),verticalAlignment=Alignment.CenterVertically){
+                            widthField(Modifier.weight(1f));link();heightField(Modifier.weight(1f))
+                        }else Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally){
+                            widthField(Modifier.fillMaxWidth());link();heightField(Modifier.fillMaxWidth())
+                        }
+                    }
+                    PaperAdvancedChoice(pp,"Resolution",resolution.roundToInt().toString(),listOf(72,96,150,200,300,600,1200).map{it.toString() to "$it dpi"},
+                        "paper-canvas-resolution"){id->
+                        val next=id.toInt();val previous=resolution;resolution=next.toDouble()
+                        if(paperPreset!="custom"){
+                            val size=AdvancedPaperPresets.fromId(paperPreset,next)
+                            if(size!=null){width=size.width.toDouble();height=size.height.toDouble();if(linked)linkRatio=width/height}else{
+                                resolution=previous;s.report("That print resolution exceeds the supported canvas extent.")
+                            }
+                        }
+                    }
+                    PaperAdvancedToggle(pp,"Transparent",doc.transparentPaper==true,"advanced-paper-transparent"){s.perform{engine.setTransparentPaper(it)}}
+                    if(candidate==null)PaperText("Check the pending dimensions or existing guide/effect limits.",pp,11.5f,color=pp.destructive,maxLines=3)
+                    PaperAdvancedPrimary(pp,"Resize canvas","advanced-paper-apply",candidate!=null){
+                        focusManager.clearFocus();commitDimensions()
+                    }
+                }
+            })
+            return@AdvancedCanvasFrame
         }
         val rail=listOf(AdvTab("selection","Select",StudioGlyph.Select),AdvTab("brush","Brush",StudioGlyph.Brush),AdvTab("pen","Ink",StudioGlyph.Ink),
             AdvTab("pencil","Pencil",StudioGlyph.Pencil),AdvTab("eraser","Eraser",StudioGlyph.Eraser),AdvTab("blend","Blend",StudioGlyph.Blend),

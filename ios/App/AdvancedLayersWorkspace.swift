@@ -547,9 +547,15 @@ extension AdvancedLayersWorkspace{
             let bodyHeight=viewport.size.height
             let verticalCanvasInset=max(4,min(18,(bodyHeight-280)/2))
             let horizontalCanvasInset:CGFloat=viewport.size.width<790 ? 16:24
+            let leftHanded=engine.document.advancedInputSettings?.drawingHand=="left"
             HStack(spacing:0){
-                if layout.left {
+                if leftHanded && layout.right{
+                    paperLayerInspector(availableHeight:bodyHeight).frame(width:max(238,viewport.size.width*0.305))
+                        .advancedCompactPane("Inspector")
+                    Rectangle().fill(p.divider).frame(width:0.7)
+                }else if !leftHanded && layout.left{
                     paperLayerRail(availableHeight:bodyHeight).frame(width:57)
+                        .advancedCompactPane("Tools")
                     Rectangle().fill(p.divider).frame(width:0.7)
                 }
                 DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:layout.guides)
@@ -559,10 +565,15 @@ extension AdvancedLayersWorkspace{
                     .frame(maxWidth:.infinity,maxHeight:.infinity)
                     .background(p.fill)
                     .accessibilityIdentifier("advanced-native-drawing-canvas")
-                if layout.right{
+                    .advancedCompactPane("Canvas")
+                if leftHanded && layout.left{
                     Rectangle().fill(p.divider).frame(width:0.7)
-                    paperLayerInspector(availableHeight:bodyHeight)
-                        .frame(width:max(238,viewport.size.width*0.305))
+                    paperLayerRail(availableHeight:bodyHeight).frame(width:57)
+                        .advancedCompactPane("Tools")
+                }else if !leftHanded && layout.right{
+                    Rectangle().fill(p.divider).frame(width:0.7)
+                    paperLayerInspector(availableHeight:bodyHeight).frame(width:max(238,viewport.size.width*0.305))
+                        .advancedCompactPane("Inspector")
                 }
             }
         }.background(p.background)

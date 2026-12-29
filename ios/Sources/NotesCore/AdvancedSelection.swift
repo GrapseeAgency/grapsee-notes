@@ -1,7 +1,7 @@
 import Foundation
 public struct AdvancedSelectionSettings:Equatable,Sendable{
-    public var mode:String;public var combine:String;public var tolerance:Int;public var feather:Double
-    public init(mode:String="rectangle",combine:String="replace",tolerance:Int=24,feather:Double=0){self.mode=mode;self.combine=combine;self.tolerance=tolerance;self.feather=feather}
+    public var mode:String;public var combine:String;public var tolerance:Int;public var feather:Double;public var antiAlias:Bool
+    public init(mode:String="rectangle",combine:String="replace",tolerance:Int=24,feather:Double=0,antiAlias:Bool=false){self.mode=mode;self.combine=combine;self.tolerance=tolerance;self.feather=feather;self.antiAlias=antiAlias}
     public var isValid:Bool{["rectangle","ellipse","freehand","polygon","magic","colour-range","subject","quick"].contains(mode) && ["replace","add","subtract","intersect"].contains(combine) && (0...64).contains(tolerance) && feather.isFinite && (0...64).contains(feather)}
 }
 public enum AdvancedSelection{
@@ -11,8 +11,10 @@ public enum AdvancedSelection{
     private static func result(_ p:[UInt32],_ w:Int,_ h:Int)->DrawingRasterSelection?{let v=DrawingRasterSelection(width:w,height:h,pixels:p);return v.isValid ? v:nil}
     private static func difference(_ a:UInt32,_ b:UInt32,_ channel:Int)->Int{abs(Int((a>>UInt32(8*channel))&255)-Int((b>>UInt32(8*channel))&255))}
     private static func similar(_ a:UInt32,_ b:UInt32,_ t:Int)->Bool{(0...3).allSatisfy{difference(a,b,$0)<=t}}
-    public static func shape(width:Int,height:Int,mode:String,points:[DrawingPoint])->DrawingRasterSelection?{
-        guard bounds(width,height),points.count>=2,points.allSatisfy({$0.isValid})else{return nil};var out=[UInt32](repeating:0,count:width*height);let a=points.first!,b=points.last!,w=Double(width),h=Double(height)
+    public static func shape(width:Int,height:Int,mode:String,points:[DrawingPoint],antiAlias:Bool=false)->DrawingRasterSelection?{
+        guard bounds(width,height),points.count>=2,points.allSatisfy({$0.isValid})else{return nil}
+        if antiAlias{return smoothShape(width,height,mode,points)}
+        var out=[UInt32](repeating:0,count:width*height);let a=points.first!,b=points.last!,w=Double(width),h=Double(height)
         let left=min(a.x,b.x)*w,right=max(a.x,b.x)*w,top=min(a.y,b.y)*h,bottom=max(a.y,b.y)*h
         if mode=="rectangle"||mode=="ellipse"{guard right-left>=0.5,bottom-top>=0.5 else{return nil};let cx=(left+right)/2,cy=(top+bottom)/2,rx=(right-left)/2,ry=(bottom-top)/2
             for y in max(0,Int(floor(top)))..<min(height,Int(ceil(bottom))){for x in max(0,Int(floor(left)))..<min(width,Int(ceil(right))){let px=Double(x)+0.5,py=Double(y)+0.5,dx=(px-cx)/rx,dy=(py-cy)/ry;if px>=left && px<=right && py>=top && py<=bottom && (mode=="rectangle" || dx*dx+dy*dy<=1){out[y*width+x]=0xffffffff}}}
@@ -20,18 +22,102 @@ public enum AdvancedSelection{
             for y in 0..<height{let py=(Double(y)+0.5)/h;var spans:[Double]=[];for i in ps.indices{let p=ps[i],q=ps[(i+1)%ps.count];if (p.y>py) != (q.y>py){spans.append((p.x+(py-p.y)*(q.x-p.x)/(q.y-p.y))*w)}};spans.sort();var i=0;while i+1<spans.count{let start=min(width,max(0,Int(ceil(spans[i]-0.5)))),end=min(width,max(0,Int(ceil(spans[i+1]-0.5))));if end>start{for x in start..<end{out[y*width+x]=0xffffffff}};i+=2}}
         }else{return nil};return result(out,width,height)
     }
+    /// Actual subpixel mathematical coverage, independent of feather.
+    private static func smoothShape(_ w:Int,_ h:Int,_ mode:String,_ points:[DrawingPoint])->DrawingRasterSelection?{
+        var out=[UInt32](repeating:0,count:w*h)
+        func cover(_ v:Double)->UInt32{pixel(Int((min(1,max(0,v))*255).rounded()))}
+        func overlap(_ a:Double,_ b:Double,_ x:Int)->Double{max(0,min(b,Double(x)+1)-max(a,Double(x)))}
+        if mode=="rectangle" || mode=="ellipse"{
+            let a=points.first!,b=points.last!
+            let left=min(a.x,b.x)*Double(w),right=max(a.x,b.x)*Double(w),top=min(a.y,b.y)*Double(h),bottom=max(a.y,b.y)*Double(h)
+            guard right-left>=0.5,bottom-top>=0.5 else{return nil}
+            let cx=(left+right)/2,cy=(top+bottom)/2,rx=(right-left)/2,ry=(bottom-top)/2
+            func ellipse(_ x:Double,_ y:Double)->Double{let a=(x-cx)/rx,b=(y-cy)/ry;return a*a+b*b}
+            for y in max(0,Int(floor(top)))..<min(h,Int(ceil(bottom))){
+                for x in max(0,Int(floor(left)))..<min(w,Int(ceil(right))){
+                    let c:Double
+                    if mode=="rectangle"{c=overlap(left,right,x)*overlap(top,bottom,y)}
+                    else{
+                        let xx=Double(x),yy=Double(y)
+                        let nearX=min(xx+1,max(xx,cx)),nearY=min(yy+1,max(yy,cy))
+                        let farX=abs(xx-cx)>abs(xx+1-cx) ? xx:xx+1
+                        let farY=abs(yy-cy)>abs(yy+1-cy) ? yy:yy+1
+                        if ellipse(farX,farY)<=1{c=1}
+                        else if ellipse(nearX,nearY)>=1{c=0}
+                        else{
+                            var total=0
+                            for sy in 0..<4{for sx in 0..<4{
+                                if ellipse(xx+(Double(sx)+0.5)/4,yy+(Double(sy)+0.5)/4)<=1{total+=1}
+                            }}
+                            c=Double(total)/16
+                        }
+                    }
+                    out[y*w+x]=cover(c)
+                }
+            }
+        }else if mode=="freehand" || mode=="polygon"{
+            guard points.count>=3 else{return nil}
+            let count=min(512,points.count),ps=(0..<count).map{points[$0*(points.count-1)/(count-1)]}
+            let top=max(0,Int(floor((ps.map(\.y).min() ?? 0)*Double(h))))
+            let bottom=min(h,Int(ceil((ps.map(\.y).max() ?? 0)*Double(h))))
+            guard top<=bottom else{return nil}
+            for y in top..<bottom{
+                var sums=[Double](repeating:0,count:w)
+                for sy in 0..<4{
+                    let py=(Double(y)+(Double(sy)+0.5)/4)/Double(h)
+                    var spans=[Double]()
+                    for j in ps.indices{
+                        let p=ps[j],q=ps[(j+1)%ps.count]
+                        if (p.y>py) != (q.y>py){spans.append((p.x+(py-p.y)*(q.x-p.x)/(q.y-p.y))*Double(w))}
+                    }
+                    spans.sort();var k=0
+                    while k+1<spans.count{
+                        let left=spans[k],right=spans[k+1]
+                        let start=min(w,max(0,Int(floor(left)))),end=min(w,max(0,Int(ceil(right))))
+                        if start<end{for x in start..<end{sums[x]+=overlap(left,right,x)*0.25}}
+                        k+=2
+                    }
+                }
+                for x in 0..<w{out[y*w+x]=cover(sums[x])}
+            }
+        }else{return nil}
+        return result(out,w,h)
+    }
+    private static func antialiasRaster(_ mask:DrawingRasterSelection?)->DrawingRasterSelection?{
+        guard let mask,mask.isBinary else{return mask}
+        let w=mask.width,h=mask.height,p=mask.pixels
+        var out=p
+        func value(_ x:Int,_ y:Int)->Double{Double(alpha(p[min(h-1,max(0,y))*w+min(w-1,max(0,x))]))}
+        for y in 0..<h{for x in 0..<w{
+            let c=value(x,y)
+            var homogeneous=true
+            for dy in -1...1{for dx in -1...1 where value(x+dx,y+dy) != c{homogeneous=false}}
+            if homogeneous{continue}
+            var sum=0.0
+            for sy in 0..<4{for sx in 0..<4{
+                let px=Double(x)+(Double(sx)+0.5)/4-0.5,py=Double(y)+(Double(sy)+0.5)/4-0.5
+                let ix=Int(floor(px)),iy=Int(floor(py)),u=px-Double(ix),v=py-Double(iy)
+                let top=value(ix,iy)*(1-u)+value(ix+1,iy)*u
+                let bottom=value(ix,iy+1)*(1-u)+value(ix+1,iy+1)*u
+                sum+=top*(1-v)+bottom*v
+            }}
+            out[y*w+x]=pixel(Int((sum/16).rounded()))
+        }}
+        return result(out,w,h)
+    }
     public static func pixels(source:[UInt32],width:Int,height:Int,settings:AdvancedSelectionSettings,points:[DrawingPoint])->DrawingRasterSelection?{
         guard bounds(width,height),source.count==width*height,settings.isValid,!points.isEmpty,points.allSatisfy({$0.isValid})else{return nil}
         func x(_ p:DrawingPoint)->Int{min(width-1,max(0,Int((p.x*Double(width-1)).rounded())))}
         func y(_ p:DrawingPoint)->Int{min(height-1,max(0,Int((p.y*Double(height-1)).rounded())))}
-        if settings.mode=="subject"{return try? foreground(source:source,width:width,height:height,point:points.last!,tolerance:settings.tolerance)}
+        func edge(_ mask:DrawingRasterSelection?)->DrawingRasterSelection?{settings.antiAlias ? antialiasRaster(mask):mask}
+        if settings.mode=="subject"{return edge(try? foreground(source:source,width:width,height:height,point:points.last!,tolerance:settings.tolerance))}
         var out=[UInt32](repeating:0,count:source.count)
         switch settings.mode{
-        case "magic":return DrawingPixelTools.selectRegion(pixels:source,width:width,height:height,seedX:x(points.last!),seedY:y(points.last!),tolerance:settings.tolerance)
+        case "magic":return edge(DrawingPixelTools.selectRegion(pixels:source,width:width,height:height,seedX:x(points.last!),seedY:y(points.last!),tolerance:settings.tolerance))
         case "colour-range":let target=source[y(points.last!)*width+x(points.last!)];for i in source.indices where similar(source[i],target,settings.tolerance){out[i]=0xffffffff}
         case "quick":let n=min(12,points.count);var seeds=Set<Int>();for i in 0..<n{let p=points[n==1 ? 0:i*(points.count-1)/(n-1)],seed=y(p)*width+x(p);guard seeds.insert(seed).inserted,out[seed]==0 else{continue};if let candidate=DrawingPixelTools.selectRegion(pixels:source,width:width,height:height,seedX:seed%width,seedY:seed/width,tolerance:settings.tolerance){for j in out.indices where candidate.pixels[j] != 0{out[j]=0xffffffff}}}
         default:return nil
-        };return result(out,width,height)
+        };return edge(result(out,width,height))
     }
     public enum ForegroundError:LocalizedError{
         case invalid,invisible,boundary,ambiguous,speck

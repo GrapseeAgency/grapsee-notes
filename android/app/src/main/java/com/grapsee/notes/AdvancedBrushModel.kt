@@ -78,25 +78,31 @@ data class AdvancedBrushSettings(
     val textureKind:String="paper",
     val textureScale:Double=1.0,
     val textureBlend:String="multiply",
-    val grainStrength:Double=0.0,val stabilization:Double?=null, val tipSource:AdvancedBrushSource?=null,val textureSource:AdvancedBrushSource?=null
+    val grainStrength:Double=0.0,val stabilization:Double?=null, val tipSource:AdvancedBrushSource?=null,val textureSource:AdvancedBrushSource?=null,
+    val taper:Double?=null,val pressureEnabled:Boolean?=null
 ) {
+    val hasPaperGeometry get()=taper!=null||pressureEnabled!=null
     fun isValid():Boolean = finite(size,.5,512.0)&&finite(angle,-180.0,180.0)&&finite(tiltAngle,0.0,180.0)&&
         finite(speedCurve,.25,4.0)&&finite(textureScale,.2,4.0)&&spacing>=.04&&roundness>=.05&&
         listOf(opacity,flow,smoothing,spacing,hardness,roundness,scatter,jitter,pressureSize,pressureOpacity,tiltSize,tiltOpacity,speedSize,speedOpacity,grainStrength).all{finite(it,0.0,1.0)}&&
         shape in AdvancedBrushCatalog.shapes&&textureKind in AdvancedBrushCatalog.textures&&textureBlend in AdvancedBrushCatalog.textureBlends&&
-        (tipSource?.isValid()!=false && textureSource?.isValid()!=false) && (stabilization==null||finite(stabilization,0.0,1.0))&&pressureCurve.size==4&&pressureCurve.all{finite(it,0.0,1.0)}&&pressureCurve.zipWithNext().all{it.first<=it.second}
+        (tipSource?.isValid()!=false && textureSource?.isValid()!=false) && (stabilization==null||finite(stabilization,0.0,1.0))&&(taper==null||finite(taper,0.0,1.0))&&pressureCurve.size==4&&pressureCurve.all{finite(it,0.0,1.0)}&&pressureCurve.zipWithNext().all{it.first<=it.second}
 }
 data class AdvancedBrushProfile(
     val id:String,val name:String,val category:String,val subtitle:String,val baseToolId:String,
-    val origin:String="built-in",val settings:AdvancedBrushSettings=AdvancedBrushSettings()
+    val origin:String="built-in",val settings:AdvancedBrushSettings=AdvancedBrushSettings(),
+    val presetColor:String?=null,val sourceBrushId:String?=null
 ){
+    val hasPaperPresetMetadata get()=presetColor!=null||sourceBrushId!=null
     fun isValid()=validAdvancedId(id)&&name.length in 1..120&&category in AdvancedBrushCatalog.categories&&subtitle.length<=160&&
-        DrawingCatalog.find(baseToolId)?.kind=="stroke"&&origin in setOf("built-in","custom","imported")&&settings.isValid()
+        DrawingCatalog.find(baseToolId)?.kind=="stroke"&&origin in setOf("built-in","custom","imported")&&settings.isValid()&&
+        (presetColor==null||AdvancedColourMath.canonical(presetColor)==presetColor)&&(sourceBrushId==null||validAdvancedId(sourceBrushId))
 }
 data class AdvancedBrushCollection(val id:String=advancedId("set"),val name:String,val brushIds:List<String>){
     fun isValid()=validAdvancedId(id)&&name.length in 1..120&&brushIds.size in 1..128&&brushIds.distinct().size==brushIds.size&&brushIds.all(::validAdvancedId)
 }
 object AdvancedBrushCatalog{
+    val paperProfileIds=setOf("advanced.paper-studio-pen","advanced.paper-fine-liner","advanced.paper-sumi-ink","advanced.paper-dry-ink","advanced.paper-felt-pen")
     val categories=listOf("Pencils & Graphite","Pens & Ink","Calligraphy","Painting","Watercolour","Oils & Acrylic","Charcoal & Chalk","Pastel","Textured","Effects","Spray & Particles","Nature","Pattern & Stamp","Custom")
     val shapes=listOf("round-soft","round-hard","square","diamond","star","grain","bristle","cloud","speckle","ring","leaf","flower","cross")
     val textures=listOf("paper","canvas","grain","fabric","chalk")
@@ -152,7 +158,12 @@ object AdvancedBrushCatalog{
         p("star-stamp","Star Stamp","Pattern & Stamp","Decorative · Repeat","paint.acrylic",AdvancedBrushSettings(size=40.0,flow=0.97,spacing=0.95,hardness=0.96,shape="star",rotateWithStroke=true)),
         p("cross-stamp","Cross Stamp","Pattern & Stamp","Hatched · Repeat","ink.fine",AdvancedBrushSettings(size=33.0,flow=0.91,spacing=0.91,hardness=0.92,shape="cross",angle=13.0,pressureSize=0.1)),
         p("dotted-border","Dotted Border","Pattern & Stamp","Even · Spaced","ink.fine",AdvancedBrushSettings(size=20.0,flow=1.0,spacing=1.0,hardness=1.0,shape="round-hard",pressureSize=0.0,pressureOpacity=0.0)),
-        p("felt-marker","Felt Marker","Painting","Smooth · Firm","paint.acrylic",AdvancedBrushSettings(size=32.0,flow=0.74,spacing=0.11,hardness=0.83,shape="round-hard",roundness=0.48,angle=15.0,grainStrength=0.04))
+        p("felt-marker","Felt Marker","Painting","Smooth · Firm","paint.acrylic",AdvancedBrushSettings(size=32.0,flow=0.74,spacing=0.11,hardness=0.83,shape="round-hard",roundness=0.48,angle=15.0,grainStrength=0.04)),
+        p("paper-studio-pen","Studio pen","Pens & Ink","Clean · Tapered","ink.fine",AdvancedBrushSettings(size=6.0,flow=1.0,smoothing=0.65,spacing=0.12,hardness=0.97,shape="round-hard",pressureSize=0.75,pressureOpacity=0.02,taper=0.47)),
+        p("paper-fine-liner","Fine liner","Pens & Ink","Precise · Uniform","ink.fine",AdvancedBrushSettings(size=3.0,flow=1.0,smoothing=0.56,spacing=0.06,hardness=1.0,shape="round-hard",pressureSize=0.0,pressureOpacity=0.0,tiltSize=0.0)),
+        p("paper-sumi-ink","Sumi ink","Pens & Ink","Expressive · Wet","ink.brush",AdvancedBrushSettings(size=32.0,flow=0.82,smoothing=0.70,spacing=0.10,hardness=0.64,shape="bristle",roundness=0.58,rotateWithStroke=true,pressureSize=0.92,pressureOpacity=0.27,tiltSize=0.48,grainStrength=0.23,taper=0.81)),
+        p("paper-dry-ink","Dry ink","Pens & Ink","Broken · Textured","ink.dip",AdvancedBrushSettings(size=18.0,flow=0.68,smoothing=0.56,spacing=0.17,hardness=0.82,shape="grain",roundness=0.74,scatter=0.04,jitter=0.12,pressureSize=0.62,pressureOpacity=0.2,textureEnabled=true,textureKind="paper",grainStrength=0.86,taper=0.30)),
+        p("paper-felt-pen","Felt pen","Pens & Ink","Soft · Opaque","ink.fine",AdvancedBrushSettings(size=13.0,flow=0.94,smoothing=0.62,spacing=0.10,hardness=0.76,shape="round-hard",roundness=0.95,pressureSize=0.16,pressureOpacity=0.08,tiltSize=0.10,taper=0.14))
     )
 }
 data class AdvancedBrushState(
@@ -162,38 +173,53 @@ data class AdvancedBrushState(
     val imported:List<AdvancedBrushProfile> = emptyList(),
     val favorites:List<String> = emptyList(),
     val recent:List<String> = emptyList(),
-    val collections:List<AdvancedBrushCollection> = emptyList()
+    val collections:List<AdvancedBrushCollection> = emptyList(),
+    val draftSourceBrushId:String?=null
 ) {
+    val hasPaperPresetMetadata get()=draftSourceBrushId!=null||(custom+imported).any{it.hasPaperPresetMetadata}
+    val hasPaperGeometry get()=draftSettings?.hasPaperGeometry==true||(custom+imported).any{it.settings.hasPaperGeometry}||
+        (listOf(selectedId)+listOfNotNull(draftSourceBrushId)+favorites+recent+collections.flatMap{it.brushIds}).any{it in AdvancedBrushCatalog.paperProfileIds}
     val allProfiles get()=AdvancedBrushCatalog.builtIns+custom+imported
     val savedSelectedProfile get()=allProfiles.find{it.id==selectedId}?:AdvancedBrushCatalog.builtIns.first()
-    val selectedProfile get()=savedSelectedProfile.let{it.copy(settings=draftSettings?:it.settings)}
+    val selectedProfile get()=savedSelectedProfile.let{saved->
+        val source=draftSourceBrushId?.let{id->allProfiles.firstOrNull{it.id==id}}
+        saved.copy(baseToolId=source?.baseToolId?:saved.baseToolId,settings=draftSettings?:saved.settings,
+            sourceBrushId=source?.id?:saved.sourceBrushId)
+    }
     val editableCount get()=custom.size+imported.size
     fun isValid():Boolean{
         if(editableCount>128||custom.any{it.origin!="custom"||!it.isValid()}||imported.any{it.origin!="imported"||!it.isValid()}||
             draftSettings?.isValid()==false||favorites.size>256||recent.size>32||collections.size>32)return false
         val ids=allProfiles.map{it.id};val set=ids.toSet()
-        return ids.size==set.size&&selectedId in set&&favorites.distinct().size==favorites.size&&recent.distinct().size==recent.size&&
+        return ids.size==set.size&&selectedId in set&&(draftSourceBrushId==null||draftSourceBrushId in set&&draftSettings!=null)&&favorites.distinct().size==favorites.size&&recent.distinct().size==recent.size&&
             (favorites+recent).all{it in set}&&collections.map{it.id}.distinct().size==collections.size&&collections.all{it.isValid()&&it.brushIds.all{b->b in set}}
     }
     fun selecting(id:String):AdvancedBrushState? {
         if(allProfiles.none{it.id==id})return null
         val chosen=if(id==selectedId)draftSettings else null
-        return copy(selectedId=id,draftSettings=chosen,recent=(listOf(id)+recent.filter{it!=id}).take(32))
+        return copy(selectedId=id,draftSettings=chosen,draftSourceBrushId=draftSourceBrushId.takeIf{id==selectedId},recent=(listOf(id)+recent.filter{it!=id}).take(32))
     }
-    fun saved(name:String,asNew:Boolean):AdvancedBrushState?{
+    fun saved(name:String,asNew:Boolean,includeColor:Boolean?=null,selectedColor:String?=null):AdvancedBrushState?{
         val title=name.trim();if(title.isEmpty()||title.length>120)return null
         val current=selectedProfile
+        val color=when(includeColor){
+            true->selectedColor?.let(AdvancedColourMath::canonical)?:return null
+            false->null
+            null->current.presetColor
+        }
+        val source=draftSourceBrushId?:current.sourceBrushId?:current.id.takeIf{includeColor!=null&&current.origin!="custom"}
+        val snapshot=current.copy(presetColor=color,sourceBrushId=source)
         val editable=custom.find{it.id==selectedId}
-        val value=if(!asNew&&editable!=null)current.copy(name=title)else
-            current.copy(id=advancedId("custom"),name=title,category="Custom",origin="custom")
+        val value=if(!asNew&&editable!=null)snapshot.copy(name=title)else
+            snapshot.copy(id=advancedId("custom"),name=title,category="Custom",origin="custom")
         val next=if(editable?.id==value.id)custom.map{if(it.id==value.id)value else it}else custom+value
-        return copy(custom=next,selectedId=value.id,draftSettings=null,recent=(listOf(value.id)+recent.filter{it!=value.id}).take(32)).takeIf{it.isValid()}
+        return copy(custom=next,selectedId=value.id,draftSettings=null,draftSourceBrushId=null,recent=(listOf(value.id)+recent.filter{it!=value.id}).take(32)).takeIf{it.isValid()}
     }
     fun removing(id:String):AdvancedBrushState?{
-        if((custom+imported).none{it.id==id})return null
+        if((custom+imported).none{it.id==id}||draftSourceBrushId==id&&selectedId!=id)return null
         val next=copy(custom=custom.filterNot{it.id==id},imported=imported.filterNot{it.id==id},
             favorites=favorites-id,recent=recent-id,collections=collections.map{it.copy(brushIds=it.brushIds-id)}.filter{it.brushIds.isNotEmpty()})
-        return if(selectedId==id)next.copy(selectedId=AdvancedBrushCatalog.builtIns.first().id,draftSettings=null)else next
+        return if(selectedId==id)next.copy(selectedId=AdvancedBrushCatalog.builtIns.first().id,draftSettings=null,draftSourceBrushId=null)else next
     }
     fun addingCollection(name:String,brushIds:List<String>):AdvancedBrushState?{
         val set=AdvancedBrushCollection(name=name.trim(),brushIds=brushIds.distinct())
@@ -209,9 +235,11 @@ data class AdvancedBrushState(
     }
 }
 data class AdvancedBrushPack(val schemaVersion:Int=1,val kind:String="grapsee-brush-pack",val profiles:List<AdvancedBrushProfile>,val collections:List<AdvancedBrushCollection> = emptyList()){
+    val requiredSchemaVersion get()=if(profiles.any{it.settings.hasPaperGeometry||it.hasPaperPresetMetadata||it.id in AdvancedBrushCatalog.paperProfileIds})2 else 1
+    fun normalizedSchema()=copy(schemaVersion=requiredSchemaVersion)
     fun isValid():Boolean{
         val ids=profiles.map{it.id}.toSet()
-        return schemaVersion==1&&kind=="grapsee-brush-pack"&&profiles.size in 1..128&&ids.size==profiles.size&&profiles.all{it.isValid()}&&
+        return schemaVersion==requiredSchemaVersion&&kind=="grapsee-brush-pack"&&profiles.size in 1..128&&ids.size==profiles.size&&profiles.all{it.isValid()}&&
           collections.size<=32&&collections.map{it.id}.distinct().size==collections.size&&collections.all{it.isValid()&&it.brushIds.all{b->b in ids}}
     }
 }
@@ -252,6 +280,7 @@ object AdvancedBrushCodec{
         "grainStrength" to s.grainStrength
      ).apply{
         s.stabilization?.let{put("stabilization",it)}
+        s.taper?.let{put("taper",it)};s.pressureEnabled?.let{put("pressureEnabled",it)}
         fun source(v:AdvancedBrushSource)=obj("width" to v.width,"height" to v.height,"alpha" to v.alpha)
         s.tipSource?.let{put("tipSource",source(it))};s.textureSource?.let{put("textureSource",source(it))}
     }
@@ -288,21 +317,30 @@ object AdvancedBrushCodec{
         textureKind=o.getString("textureKind"),
         textureScale=o.getDouble("textureScale"),
         textureBlend=o.getString("textureBlend"),
-        grainStrength=o.getDouble("grainStrength"),stabilization=if(o.isNull("stabilization"))null else o.getDouble("stabilization"),tipSource=source(o,"tipSource"),textureSource=source(o,"textureSource")
+        grainStrength=o.getDouble("grainStrength"),stabilization=if(o.isNull("stabilization"))null else o.getDouble("stabilization"),tipSource=source(o,"tipSource"),textureSource=source(o,"textureSource"),
+        taper=if(o.isNull("taper"))null else (o.get("taper") as? Number?:error("Invalid taper")).toDouble(),
+        pressureEnabled=if(o.isNull("pressureEnabled"))null else o.get("pressureEnabled") as? Boolean?:error("Invalid pressure setting")
     ).also{require(it.isValid())}
     fun profile(p:AdvancedBrushProfile)=obj("id" to p.id,"name" to p.name,"category" to p.category,"subtitle" to p.subtitle,
-        "baseToolId" to p.baseToolId,"origin" to p.origin,"settings" to settings(p.settings))
+        "baseToolId" to p.baseToolId,"origin" to p.origin,"settings" to settings(p.settings)).apply{
+        p.presetColor?.let{put("presetColor",it)};p.sourceBrushId?.let{put("sourceBrushId",it)}
+    }
     fun profile(o:JSONObject)=AdvancedBrushProfile(o.getString("id"),o.getString("name"),o.getString("category"),o.getString("subtitle"),
-        o.getString("baseToolId"),o.getString("origin"),settings(o.getJSONObject("settings"))).also{require(it.isValid())}
+        o.getString("baseToolId"),o.getString("origin"),settings(o.getJSONObject("settings")),
+        if(o.isNull("presetColor"))null else (o.get("presetColor") as? String?:error("Invalid preset color")),
+        if(o.isNull("sourceBrushId"))null else (o.get("sourceBrushId") as? String?:error("Invalid source brush"))).also{require(it.isValid())}
     private fun collection(c:AdvancedBrushCollection)=obj("id" to c.id,"name" to c.name,"brushIds" to arr(c.brushIds))
     private fun collection(o:JSONObject)=AdvancedBrushCollection(o.getString("id"),o.getString("name"),strings(o.getJSONArray("brushIds"),128))
     fun state(s:AdvancedBrushState)=obj("selectedId" to s.selectedId,"draftSettings" to s.draftSettings?.let(::settings),
         "custom" to arr(s.custom.map(::profile)),"imported" to arr(s.imported.map(::profile)),"favorites" to arr(s.favorites),
-        "recent" to arr(s.recent),"collections" to arr(s.collections.map(::collection)))
+        "recent" to arr(s.recent),"collections" to arr(s.collections.map(::collection))).apply{s.draftSourceBrushId?.let{put("draftSourceBrushId",it)}}
     fun state(o:JSONObject)=AdvancedBrushState(o.getString("selectedId"),o.optJSONObject("draftSettings")?.let(::settings),
         list(o.getJSONArray("custom"),128,::profile),list(o.getJSONArray("imported"),128,::profile),
-        strings(o.getJSONArray("favorites"),256),strings(o.getJSONArray("recent"),32),list(o.getJSONArray("collections"),32,::collection)).also{require(it.isValid())}
-    fun encodePack(pack:AdvancedBrushPack):String{
+        strings(o.getJSONArray("favorites"),256),strings(o.getJSONArray("recent"),32),list(o.getJSONArray("collections"),32,::collection),
+        if(o.isNull("draftSourceBrushId"))null else (o.get("draftSourceBrushId") as? String?:error("Invalid source brush"))).also{require(it.isValid())}
+    fun encodePack(input:AdvancedBrushPack):String{
+        require(input.schemaVersion in 1..2)
+        val pack=input.normalizedSchema()
         require(pack.isValid());val json=obj("schemaVersion" to pack.schemaVersion,"kind" to pack.kind,"profiles" to arr(pack.profiles.map(::profile)),
             "collections" to arr(pack.collections.map(::collection))).toString()
         require(json.toByteArray(Charsets.UTF_8).size<=maximumPackBytes);return json

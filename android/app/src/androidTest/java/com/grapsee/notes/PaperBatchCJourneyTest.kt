@@ -256,11 +256,18 @@ class PaperBatchCJourneyTest {
                 if(actual==null)continue
                 try{
                     if((!liveCamera&&!animatedCaret&&!stable)||!ownsWindow(s,dialog)||!state(id,s)||actual.width>=actual.height)continue
-                    val path=File(dir,"paper-$id.png");assertFalse(path.exists())
-                    path.outputStream().use{assertTrue(actual.compress(Bitmap.CompressFormat.PNG,100,it))}
-                    File(dir,"paper-$id-hierarchy.txt").writeText(if(liveCamera)"Actual LIVE Camera2 native frame; state/ownership verified before/after, camera pixels may naturally change; no masking/resize.\n" else if(animatedCaret)"Actual committed native editor frame, genuinely focused animated caret; state/ownership verified before/after, no freezing, masking or resize.\n" else "Actual app-owned route and fixture before/after; two full native screenshots identical; no masking/resize.\n")
-                    val rootTag=when(id){"22"->"note-cover-chooser";"09a","10"->"checklist-editor";"12"->"paper-attachments";"13"->"paper-attachment-preview";"14"->"paper-scanner";"14a"->"paper-scan-review";"15"->"note-template-chooser";"25"->"paper-share-note";else->error("Unknown screen")}
-                    File(dir,"paper-$id-hierarchy.txt").appendText(node(rootTag).printToString(maxDepth=60));return
+                    // Mixed prose/checklist uses the actual note-editor route;
+                    // the pure checklist keeps its existing separate root.
+                    val rootTag=when(id){"22"->"note-cover-chooser";"09a"->"note-editor";"10"->"checklist-editor";"12"->"paper-attachments";"13"->"paper-attachment-preview";"14"->"paper-scanner";"14a"->"paper-scan-review";"15"->"note-template-chooser";"25"->"paper-share-note";else->error("Unknown screen")}
+                    val tree=node(rootTag).printToString(maxDepth=60)
+                    assertTrue(tree.isNotBlank()&&tree.contains(rootTag))
+                    if(!ownsWindow(s,dialog)||!state(id,s))continue
+                    val heading=if(liveCamera)"Actual LIVE Camera2 native frame; state/ownership verified before/after, camera pixels may naturally change; no masking/resize.\n" else if(animatedCaret)"Actual committed native editor frame, genuinely focused animated caret; state/ownership verified before/after, no freezing, masking or resize.\n" else "Actual app-owned route and fixture before/after; two full native screenshots identical; no masking/resize.\n"
+                    val path=File(dir,"paper-$id.png");val hierarchy=File(dir,"paper-$id-hierarchy.txt")
+                    assertFalse(path.exists());assertFalse(hierarchy.exists())
+                    try{hierarchy.writeText(heading+tree);path.outputStream().use{assertTrue(actual.compress(Bitmap.CompressFormat.PNG,100,it))}}
+                    catch(t:Throwable){path.delete();hierarchy.delete();throw t}
+                    return
                 }finally{actual.recycle()}
             };runCatching{pickerDiagnostic("app-route-$id-failure")};fail("Native C state/viewport/real frame not verified for $id: $stateFailure")
         }catch(t:Throwable){
@@ -367,14 +374,27 @@ class PaperBatchCJourneyTest {
     /** Native SAF CreateDocument writes the explicitly selected COPY. Use an
      * isolated unique synthetic filename in Downloads, never a preexisting
      * or user-owned file. Verify every actual output byte before cleanup. */
+    private fun liveStage(name:String,s:ActivityScenario<NotesActivity>?=null,window:Boolean=false){
+        val msg="${SystemClock.uptimeMillis()} actual stage=$name"
+        File(dir,"diagnostic-live-stages.txt").appendText(msg+"\n")
+        android.util.Log.i("PaperCNative",msg)
+        if(window)runCatching{pickerDiagnostic("stage-"+name)}
+        if(s!=null)runCatching{
+            s.onActivity{a->val m=ViewModelProvider(a)[NotesModel::class.java]
+                File(dir,"diagnostic-live-stages.txt").appendText("actual Activity=${a.javaClass.simpleName} focus=${a.hasWindowFocus()} route=${m.expandedDestination} draft=${m.draft?.draftId} busy=${m.busy}\n")
+            }
+        }
+    }
     private fun nativeAttachmentCopy(source:NoteAttachment,original:ByteArray){
         val name="GrapseePaperC-$galleryToken-copy.png";val path="/sdcard/Download/$name"
         assertEquals("absent",shell("if [ ! -e '$path' ]; then printf absent; fi").trim())
         val packages=setOf("com.google.android.documentsui","com.android.documentsui")
         try{
-            action("paper-preview-save")
+            liveStage("copy-before-save-action",window=true)
+            action("paper-preview-save");liveStage("copy-save-action-returned",window=true)
             systemClickExact({it.contentDescription?.toString() in setOf("Show roots","Open navigation drawer")},packages,30000)
             systemClickExact({it.text?.toString()=="Downloads"||it.contentDescription?.toString()=="Downloads"},packages,20000)
+            liveStage("copy-downloads-selected",window=true)
             val deadline=SystemClock.uptimeMillis()+20000
             var named=false
             while(SystemClock.uptimeMillis()<deadline&&!named){
@@ -392,9 +412,12 @@ class PaperBatchCJourneyTest {
                 if(!named)SystemClock.sleep(150)
             }
             assertTrue("Actual native file-name input must accept the unique copy name",named)
+            liveStage("copy-name-entered",window=true)
             systemClickExact({it.text?.toString()=="Save"||it.contentDescription?.toString()=="Save"},packages,20000)
+            liveStage("copy-native-save-tapped",window=true)
             screen.waitUntil(45000){runCatching{screen.onAllNodesWithText("Copy saved.",useUnmergedTree=true).fetchSemanticsNodes().size==1}.getOrDefault(false)}
             val saved=screen.onNodeWithText("Copy saved.",useUnmergedTree=true);if(!saved.isDisplayed())saved.performScrollTo();saved.assertIsDisplayed()
+            liveStage("copy-real-receipt-visible",window=true)
             val copied=ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("cat '$path'")).use{it.readBytes()}
             assertArrayEquals("Native document-provider copy must preserve the exact selected source bytes",original,copied)
             assertArrayEquals(original,bytes(source))
@@ -407,13 +430,19 @@ class PaperBatchCJourneyTest {
         ActivityScenario.launch(NotesActivity::class.java).use{s->
             ready(s);openMoreEntry("more-attachments");await("paper-attachments");capture("12",s)
             action("paper-attachment-image-"+uuid(3010));exactAttachmentPreview(s,uuid(10),original,"1 of 14");capture("13",s)
-            action("paper-preview-next-image");val other=stored(8).attachments.single{it.id==uuid(3008)}
+            liveStage("attachment-before-next",s,true)
+            action("paper-preview-next-image");liveStage("attachment-next-tapped",s,true)
+            val other=stored(8).attachments.single{it.id==uuid(3008)}
             exactAttachmentPreview(s,uuid(8),other,"2 of 14")
+            liveStage("attachment-before-previous",s,true)
             action("paper-preview-prev-image");exactAttachmentPreview(s,uuid(10),original,"1 of 14")
+            liveStage("attachment-before-copy",s,true)
             nativeAttachmentCopy(original,originalBytes);exactAttachmentPreview(s,uuid(10),original,"1 of 14")
+            liveStage("attachment-before-fullscreen",s,true)
             action("paper-preview-fullscreen");await("paper-preview-zoom");action("paper-preview-zoom-reset")
             val closeZoom=screen.onNode(hasTestTag("paper-page-back") and hasAnyAncestor(hasTestTag("paper-preview-zoom")),useUnmergedTree=true)
             closeZoom.assertIsDisplayed();closeZoom.performTouchInput{click()};screen.waitUntil(20000){!exists("paper-preview-zoom")}
+            liveStage("attachment-before-crop",s,true)
             action("paper-preview-crop");await("paper-image-edit");reveal("paper-image-crop-left")
             node("paper-image-crop-left").performSemanticsAction(SemanticsActions.SetProgress){assertTrue(it(.15f))}
             action("paper-image-edit-apply")
@@ -424,6 +453,7 @@ class PaperBatchCJourneyTest {
             // Actual reader's removal confirmation uses the exact displayed
             // source. Cancel keeps both, real confirm unlinks only the newly
             // generated derivative, not the original or any unrelated file.
+            liveStage("attachment-before-parent-reader",s,true)
             action("paper-preview-parent-note");await("expanded-detail")
             awaitModel(s){it.expandedDestination==ExpandedDestination.Detail(uuid(10))}
             val beforeRemove=snapshot();val removeId="detail-attachment-remove-"+derivative.id
@@ -439,6 +469,7 @@ class PaperBatchCJourneyTest {
             // Actual delete of distinct selected local files, originals outside
             // the note are not overwritten or falsely counted as deleted.
             val before=snapshot();val first=stored(2).attachments.single{it.id==uuid(2002)};val second=stored(7).attachments.single{it.id==uuid(2007)}
+            liveStage("attachment-before-bulk-selection",s,true)
             action("paper-attachments-select");action("paper-attachment-"+first.id,"paper-attachments");action("paper-attachment-"+second.id,"paper-attachments")
             action("paper-attachment-delete-selection");tapText("Remove")
             screen.waitUntil(25000){stored(2).attachments.none{it.id==first.id}&&stored(7).attachments.none{it.id==second.id}}
@@ -492,23 +523,72 @@ class PaperBatchCJourneyTest {
         runCatching{pickerDiagnostic("unreachable-system-target")}
         fail("Actual system picker/permission target not reachable; no substitute selected. Active package="+inst.uiAutomation.rootInActiveWindow?.packageName)
     }
+    /** Actual GridView item click, grounded in the exact current system
+     * accessibility row. A native grid item can be non-clickable in AX
+     * because selection is the parent's OnItemClick; the preview icon is
+     * a different action. Never tap a query field or a substitute file. */
+    private fun selectExactGalleryRow(name:String,packages:Set<String>,timeout:Long):Boolean{
+        val deadline=SystemClock.uptimeMillis()+timeout
+        while(SystemClock.uptimeMillis()<deadline){
+            val root=inst.uiAutomation.rootInActiveWindow
+            if(root!=null&&root.packageName?.toString() in packages){
+                val rows=linkedMapOf<String,AccessibilityNodeInfo>();val q=java.util.ArrayDeque<AccessibilityNodeInfo>();q.add(root)
+                while(q.isNotEmpty()){
+                    val n=q.removeFirst()
+                    val title=n.text?.toString();val desc=n.contentDescription?.toString().orEmpty()
+                    if(n.isVisibleToUser&&n.isEnabled&&!n.isEditable&&
+                        (title==name||desc==name||desc.startsWith(name+","))){
+                        var row:AccessibilityNodeInfo?=n
+                        while(row!=null){
+                            val parent=row.parent?:break
+                            if(parent.viewIdResourceName?.endsWith("/dir_list")==true){
+                                val r=android.graphics.Rect();row.getBoundsInScreen(r)
+                                if(row.isVisibleToUser&&row.isEnabled&&r.width()>0&&r.height()>0)rows[r.toShortString()]=row
+                                break
+                            }
+                            row=parent
+                        }
+                    }
+                    for(i in 0 until n.childCount)n.getChild(i)?.let(q::addLast)
+                }
+                if(rows.size>1)fail("Ambiguous actual native exact filename rows: $name")
+                val row=rows.values.singleOrNull()
+                if(row!=null){
+                    val bounds=android.graphics.Rect();row.getBoundsInScreen(bounds)
+                    val window=android.graphics.Rect();root.getBoundsInScreen(window)
+                    if(window.contains(bounds)&&inst.uiAutomation.rootInActiveWindow?.packageName?.toString() in packages){
+                        proof("gallery-selection-"+name.substringAfterLast("-page-").substringBefore(".png"),
+                            "Actual system package=${root.packageName}; exact file=$name; unique native row=${bounds.toShortString()}")
+                        if(row.isClickable&&row.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true
+                        val childActions=mutableListOf<android.graphics.Rect>()
+                        fun collect(n:AccessibilityNodeInfo){if(n.isVisibleToUser&&n.isClickable){val r=android.graphics.Rect();n.getBoundsInScreen(r);childActions+=r};for(i in 0 until n.childCount)n.getChild(i)?.let(::collect)}
+                        for(i in 0 until row.childCount)row.getChild(i)?.let(::collect)
+                        val point=listOf(.35 to .65,.5 to .65,.35 to .5,.5 to .5).map{(x,y)->(bounds.left+bounds.width()*x).toInt() to (bounds.top+bounds.height()*y).toInt()}
+                            .firstOrNull{(x,y)->bounds.contains(x,y)&&childActions.none{it.contains(x,y)}}
+                        if(point!=null){
+                            // Actual native item touch, inside the exact row
+                            // and outside every separate clickable child.
+                            shell("input tap ${point.first} ${point.second}");return true
+                        }
+                    }
+                }
+            }
+            SystemClock.sleep(150)
+        }
+        return false
+    }
     private fun pickExactGalleryFile(name:String){
         val packages=setOf("com.google.android.documentsui","com.android.documentsui")
-        val exact:(AccessibilityNodeInfo)->Boolean={n->
-            // DocumentsUI grid/list can expose either the exact title or
-            // the actual filename embedded in its accessibility metadata.
-            n.isVisibleToUser && listOf(n.text?.toString(),n.contentDescription?.toString()).any{it?.contains(name)==true||it==name.substringBeforeLast('.')}
-        }
         // Real Recent / initial document view, no assumed selected URI.
-        if(clickSystemIf(exact,packages,3000))return
+        if(selectExactGalleryRow(name,packages,3000))return
         runCatching{pickerDiagnostic("gallery-initial")}
         // Navigate only through an actual exposed system root. The fixture
         // files really live under Pictures/GrapseePaperC in MediaStore.
         val roots:(AccessibilityNodeInfo)->Boolean={it.contentDescription?.toString() in setOf("Show roots","Open navigation drawer")}
         if(clickSystemIf(roots,packages,5000)){
             if(clickSystemIf({it.isVisibleToUser&&(it.text?.toString()=="Images"||it.contentDescription?.toString()=="Images")},packages,5000)){
-                if(clickSystemIf(exact,packages,3000))return
-                if(clickSystemIf({it.isVisibleToUser&&it.text?.toString()=="GrapseePaperC"},packages,3000)&&clickSystemIf(exact,packages,5000))return
+                if(selectExactGalleryRow(name,packages,3000))return
+                if(clickSystemIf({it.isVisibleToUser&&it.text?.toString()=="GrapseePaperC"},packages,3000)&&selectExactGalleryRow(name,packages,5000))return
             }else{
                 // An opened drawer must not hide the real search view.
                 shell("input keyevent 4")
@@ -526,13 +606,13 @@ class PaperBatchCJourneyTest {
                 if(!entered)SystemClock.sleep(150)
             }
             if(entered){
-                if(clickSystemIf(exact,packages,6000))return
+                if(selectExactGalleryRow(name,packages,6000))return
                 // Commit the real native Search keyboard action if present.
-                if(systemNode({it.isVisibleToUser&&it.isEditable&&it.text?.toString()==name},packages)!=null){shell("input keyevent 66");if(clickSystemIf(exact,packages,10000))return}
+                if(systemNode({it.isVisibleToUser&&it.isEditable&&it.text?.toString()==name},packages)!=null){shell("input keyevent 66");if(selectExactGalleryRow(name,packages,10000))return}
             }
         }
         runCatching{pickerDiagnostic("gallery-exact-not-reachable")}
-        fail("Actual native DocumentsUI did not expose this exact fixture filename: $name. No substitute file selected.")
+        fail("Actual native DocumentsUI exact fixture row was not selectable: $name. No substitute file selected.")
     }
     private fun scannerStart(s:ActivityScenario<NotesActivity>){action("home-scan");await("paper-scanner");awaitModel(s){it.draft!=null}}
     /** Read only the exact scanner checkpoint of this disposable native draft.
@@ -618,6 +698,17 @@ class PaperBatchCJourneyTest {
         pickExactGalleryFile(name)
         await("paper-scan-review");await("paper-scan-actual-page")
     }
+    private fun assertGalleryPageBytes(id:String,input:ByteArray){
+        // The production import intentionally normalizes the selected PNG
+        // to JPEG95. Independently use the known disposable input bytes
+        // and native codec; no queue/media/model injection.
+        val bitmap=requireNotNull(BitmapFactory.decodeByteArray(input,0,input.size,BitmapFactory.Options().apply{inPreferredConfig=Bitmap.Config.ARGB_8888}))
+        val converted=try{ByteArrayOutputStream().use{out->assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG,95,out));out.toByteArray()}}finally{bitmap.recycle()}
+        val f=File(ctx.filesDir,"editor-media/paper-scans/$id.jpg")
+        assertTrue(f.isFile&&!java.nio.file.Files.isSymbolicLink(f.toPath()))
+        val actual=f.readBytes();assertArrayEquals("Native selected input must be the exact independent synthetic page after JPEG95 normalization",converted,actual)
+        proof("gallery-exact-page-$id","Actual queued image ID=$id input sha=${sha(input)} normalized JPEG sha=${sha(actual)} actual bytes=${actual.size}")
+    }
     private fun progress(id:String,value:Float){reveal(id);node(id).performSemanticsAction(SemanticsActions.SetProgress){assertTrue(it(value))}}
     @Test fun testNativePaperScanReviewJourney(){
         seed();val input=PaperBatchCFixture.scanPages();val uris=input.mapIndexed{i,b->addGalleryPage(b,i+1)}
@@ -625,9 +716,12 @@ class PaperBatchCJourneyTest {
             ActivityScenario.launch(NotesActivity::class.java).use{s->
                 ready(s);scannerStart(s);chooseGallery(1)
                 val first=exactScanPage(s,0,1,filter=0,rotation=0).pages.single()
+                assertGalleryPageBytes(first,input[0])
                 action("paper-scan-add-page");await("paper-scanner");chooseGallery(2)
                 val pair=exactScanPage(s,1,2,filter=0,rotation=0).pages
                 assertEquals(first,pair.first());assertNotEquals(first,pair.last())
+                assertFalse(input[0].contentEquals(input[1]))
+                assertGalleryPageBytes(pair.first(),input[0]);assertGalleryPageBytes(pair.last(),input[1])
                 action("paper-scan-prev");exactScanPage(s,0,2,first,0,0);action("paper-scan-filter-1")
                 exactScanPage(s,0,2,first,1,0)
                 action("paper-scan-crop");progress("paper-scan-crop-0",.04f);progress("paper-scan-crop-1",.037f);progress("paper-scan-crop-2",.96f);progress("paper-scan-crop-3",.963f);action("paper-scan-crop-done")
@@ -750,8 +844,20 @@ class PaperBatchCJourneyTest {
             imeText(s,"editor-body","Actual compact native writing.")
             var written:Draft?=null;s.onActivity{a->written=ViewModelProvider(a)[NotesModel::class.java].draft};val exact=requireNotNull(written)
             action("editor-more");action("editor-templates");await("note-template-chooser")
-            action("editor-template-paper-weekly-planner");tapText("Cancel")
-            await("note-template-chooser");action("paper-page-back");await("editor-title")
+            liveStage("compact-before-template-preview",s,true)
+            action("editor-template-paper-weekly-planner")
+            val replace=screen.onNodeWithText("Replace writing")
+            screen.waitUntil(20000){runCatching{replace.isDisplayed()}.getOrDefault(false)}
+            awaitModel(s){it.draft==exact}
+            liveStage("compact-real-replace-preview",s,true)
+            tapText("Cancel")
+            liveStage("compact-preview-cancel-tapped",s,true)
+            try{await("note-template-chooser")}
+            catch(t:Throwable){liveStage("compact-cancel-return-failed",s,true);throw t}
+            assertFalse(runCatching{replace.isDisplayed()}.getOrDefault(false))
+            awaitModel(s){it.draft==exact}
+            liveStage("compact-real-chooser-restored",s,true)
+            action("paper-page-back");await("editor-title")
             awaitModel(s){it.draft==exact}
             target("editor-save");action("editor-save")
             awaitModel(s){it.draft==null&&!it.busy}

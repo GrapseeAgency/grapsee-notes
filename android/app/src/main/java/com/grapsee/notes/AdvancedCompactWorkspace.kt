@@ -1,5 +1,6 @@
 package com.grapsee.notes
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -8,7 +9,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 
 /** OS may deny landscape in multi-window/accessibility mode. Keep the exact
@@ -19,10 +23,13 @@ import androidx.compose.ui.unit.dp
     onMutation:()->Unit,onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onSave:()->Unit,onPortraitTool:(String)->Unit){
     var useCompact by rememberSaveable(engine.document.id){mutableStateOf(false)}
     var scrollWorkspace by rememberSaveable{mutableStateOf(true)}
-    val p=advancedStudioPalette(dark,page.modern)
-    BoxWithConstraints(Modifier.fillMaxSize().testTag("advanced-drawing-orientation-wait")){
+    val paper=LocalGrapseePaper.current
+    val p=if(paper)paperAdvancedDialogPalette(dark)else advancedStudioPalette(dark,page.modern)
+    BoxWithConstraints(Modifier.fillMaxSize().then(if(paper)Modifier.background(p.background)else Modifier).testTag("advanced-drawing-orientation-wait")){
         val m=AdvancedStudioMeasure((maxWidth.value/934).coerceIn(.32f,.8f),maxWidth,maxHeight,false)
-        if(!useCompact)Column(Modifier.fillMaxSize().padding(20.dp),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
+        val paperStack=paper&&(maxWidth<300.dp||LocalDensity.current.fontScale>1.2f)
+        if(!useCompact)Column(Modifier.fillMaxSize().then(if(paper)Modifier.verticalScroll(rememberScrollState()).heightIn(min=maxHeight)else Modifier).padding(20.dp),
+            verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
             StudioGlyphView(StudioGlyph.Rotate,p.gold,Modifier.size(44.dp))
             AdvText(page.title,p,m,28,strong=true,center=true,maxLines=4)
             AdvText("Opening landscape. If rotation is unavailable, use the same workspace in a scrollable window.",p,m,20,muted=true,maxLines=6,center=true)
@@ -30,7 +37,22 @@ import androidx.compose.ui.unit.dp
             AdvButton(p,m,"Use compact workspace","advanced-drawing-use-compact",{useCompact=true},Modifier.fillMaxWidth(),StudioGlyph.Fit,chosen=true)
             AdvButton(p,m,"Back to Drawing Studio","advanced-drawing-cancel-rotation",onClose,Modifier.fillMaxWidth(),StudioGlyph.Back)
         }else Column(Modifier.fillMaxSize()){
-            Row(Modifier.fillMaxWidth().advPanel(p,m.radius).padding(m.gap),horizontalArrangement=Arrangement.spacedBy(m.gap),verticalAlignment=Alignment.CenterVertically){
+            if(paper){
+                Column(Modifier.fillMaxWidth().advPanel(p,m.radius).padding(m.gap),verticalArrangement=Arrangement.spacedBy(m.gap)){
+                    if(paperStack){
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(m.gap),verticalAlignment=Alignment.CenterVertically){
+                            AdvButton(p,m,"Back","advanced-compact-back",onClose,Modifier.weight(1f).widthIn(min=48.dp),glyph=StudioGlyph.Back)
+                            AdvButton(p,m,"Save","paper-compact-save",onSave,Modifier.weight(1f).widthIn(min=48.dp),chosen=true)
+                        }
+                        PaperCompactPanButton(p,m,scrollWorkspace,{scrollWorkspace=!scrollWorkspace},Modifier.fillMaxWidth())
+                    }else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(m.gap),verticalAlignment=Alignment.CenterVertically){
+                        AdvButton(p,m,"Back","advanced-compact-back",onClose,Modifier.widthIn(min=48.dp),glyph=StudioGlyph.Back)
+                        PaperCompactPanButton(p,m,scrollWorkspace,{scrollWorkspace=!scrollWorkspace},Modifier.weight(1f).widthIn(min=48.dp))
+                        // Real app save remains reachable even when viewport pan is locked.
+                        AdvButton(p,m,"Save","paper-compact-save",onSave,Modifier.widthIn(min=48.dp),chosen=true)
+                    }
+                }
+            }else Row(Modifier.fillMaxWidth().advPanel(p,m.radius).padding(m.gap),horizontalArrangement=Arrangement.spacedBy(m.gap),verticalAlignment=Alignment.CenterVertically){
                 AdvButton(p,m,"Back","advanced-compact-back",onClose,glyph=StudioGlyph.Back)
                 AdvButton(p,m,if(scrollWorkspace)"Pan workspace"else"Draw / edit","advanced-compact-pan-toggle",{scrollWorkspace=!scrollWorkspace},Modifier.weight(1f),glyph=if(scrollWorkspace)StudioGlyph.Transform else StudioGlyph.Brush,chosen=true)
             }
@@ -45,4 +67,10 @@ import androidx.compose.ui.unit.dp
             }
         }
     }
+}
+
+@Composable private fun PaperCompactPanButton(p:AdvancedStudioPalette,m:AdvancedStudioMeasure,scrollWorkspace:Boolean,onToggle:()->Unit,modifier:Modifier){
+    AdvButton(p,m,if(scrollWorkspace)"Pan workspace"else"Draw / edit","advanced-compact-pan-toggle",onToggle,
+        modifier.semantics{stateDescription=if(scrollWorkspace)"Viewport scrolling enabled"else"Canvas gestures enabled"},
+        glyph=if(scrollWorkspace)StudioGlyph.Transform else StudioGlyph.Brush,chosen=true)
 }

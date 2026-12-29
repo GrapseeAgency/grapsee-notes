@@ -645,7 +645,7 @@ enum DrawingStudioRenderer {
         let w=document.width,h=document.height
         guard DrawingEditRaster.fits(w,h)else{throw RenderError.pixelEditTooLarge}
         if ["rectangle","ellipse","freehand","polygon"].contains(settings.mode){
-            guard let result=AdvancedSelection.shape(width:w,height:h,mode:settings.mode,points:points)else{throw RenderError.encodingFailed};return result
+            guard let result=AdvancedSelection.shape(width:w,height:h,mode:settings.mode,points:points,antiAlias:settings.antiAlias)else{throw RenderError.encodingFailed};return result
         }
         let merged=try raster(document:document,frame:document.activeFrame,transparent:settings.mode=="subject")
         guard let pixels=argb(merged)else{throw RenderError.encodingFailed}
@@ -1540,7 +1540,7 @@ struct DrawingCanvas: UIViewRepresentable {
     }
 }
 
-final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
+final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate,UIPencilInteractionDelegate {
     private struct CacheEntry {
         let layer:DrawingLayer
         let size:CGSize
@@ -1606,6 +1606,10 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     private var rasterSelectionCache:DrawingRasterSelection?
     private var rasterSelectionPreview:UIImage?
     private var selectedPixelCount=0
+    private lazy var pencilInteraction:UIPencilInteraction={
+        let interaction=UIPencilInteraction();interaction.delegate=self;return interaction
+    }()
+    private var pencilReturn:(toolID:String,brush:DrawingBrushPreset,advancedID:String?)?
     private lazy var tapUndo:UITapGestureRecognizer={
         let g=UITapGestureRecognizer(target:self,action:#selector(twoFingerUndo(_:)))
         g.numberOfTouchesRequired=2;g.numberOfTapsRequired=1;g.delegate=self
@@ -1635,6 +1639,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         accessibilityHint="Draw inside the paper. Pinch or pan to reach its edges."
         accessibilityTraits=[.allowsDirectInteraction]
         contentMode = .redraw
+        addInteraction(pencilInteraction)
         addGestureRecognizer(pinch);addGestureRecognizer(drag);addGestureRecognizer(tapUndo);addGestureRecognizer(tapThree);addGestureRecognizer(rotateGesture);swipeGestures.forEach{addGestureRecognizer($0)}
     }
     required init?(coder:NSCoder){fatalError("init(coder:) is unsupported")}
@@ -1648,6 +1653,28 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     @objc private func keyUndo(){cancelMark();mutate{_=$0.undo()}}
     @objc private func keyRedo(){cancelMark();mutate{_=$0.redo()}}
     @objc private func keyPreset(_ command:UIKeyCommand){guard let key=command.input else{return};cancelMark();mutate{_=$0.applyAdvancedShortcut(key)}}
+    /// Native Apple Pencil event; no synthetic gesture, hardware connection
+    /// guess or permission request. A compatible connected Pencil invokes this.
+    func pencilInteractionDidTap(_ interaction:UIPencilInteraction){
+        guard window != nil,let binding=engine,let action=binding.wrappedValue.document.advancedInputSettings?.pencilDoubleTap,action != "none" else{return}
+        if action=="undo" || action=="redo"{gestureAction(action);return}
+        guard action=="eraser" else{return}
+        cancelMark()
+        mutate{model in
+            if DrawingCatalog.find(model.toolId)?.kind=="erase"{
+                if let saved=pencilReturn{
+                    if let advancedID=saved.advancedID,model.selectAdvancedBrush(advancedID,includeColor:false){}
+                    else{guard model.selectTool(saved.toolID)else{pencilReturn=nil;return}}
+                    model.setBrush(size:saved.brush.size,opacity:saved.brush.opacity,smoothing:saved.brush.smoothing,
+                        color:saved.brush.color,pressure:saved.brush.pressure,tilt:saved.brush.tilt)
+                    pencilReturn=nil
+                }else{_ = model.switchAdvancedTool()}
+            }else{
+                pencilReturn=(model.toolId,model.brush,model.brush.advancedBrush==nil ? nil:model.advancedBrushState.selectedId)
+                _ = model.selectTool("erase.hard")
+            }
+        }
+    }
     private func gestureAction(_ action:String){
         if action=="none"{return};cancelMark()
         if action=="fit"{viewportOffset = .zero;viewportAngle=0;zoom?.wrappedValue=1;setNeedsDisplay();return}
@@ -1682,6 +1709,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
     func configure(engine:Binding<DrawingEngine>,zoom:Binding<Double>,pan:Bool,showAdvancedGuides:Bool,diagramEditing:Bool,diagramControls:NativeDiagramControls?,vectorControls:NativeVectorControls?,onViewport:((DrawingRulerProjection)->Void)?,fitGeneration:Int) {
         let document=engine.wrappedValue.document
         if documentID != document.id {
+            pencilReturn=nil
             viewportOffset = .zero;viewportAngle=0; cached.removeAll();fillingToken=nil;documentID=document.id
             pendingBlend=nil;readyBlend=nil;rasterSelectionCache=nil;rasterSelectionPreview=nil
             pendingEffects.removeAll();effectCache.removeAll();failedEffects.removeAll()
@@ -1697,6 +1725,8 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         self.vectorControls=vectorControls
         accessibilityIdentifier=diagramEditing ? "advanced-diagram-node-overlay":"drawing-canvas"
         let settings=document.advancedInputSettings
+        if DrawingCatalog.find(engine.wrappedValue.toolId)?.kind != "erase"{pencilReturn=nil}
+        pencilInteraction.isEnabled=(settings?.pencilDoubleTap ?? "none") != "none"
         drag.minimumNumberOfTouches=pan ? 1:2;drag.maximumNumberOfTouches=pan ? 2:2
         drag.isEnabled=pan||settings?.twoFingerPan != false;pinch.isEnabled=settings?.pinchZoom != false
         rotateGesture.isEnabled=settings?.twoFingerRotate==true

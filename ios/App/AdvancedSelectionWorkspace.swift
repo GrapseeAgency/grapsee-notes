@@ -15,6 +15,10 @@ private enum SelectionWorkspaceTab:String,CaseIterable,Identifiable {
 struct AdvancedSelectionWorkspace:View{
     @Binding var engine:DrawingEngine
     @Environment(\.advancedLayoutVisibility) private var layout
+    @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    @State private var paperMoreSelection=false
     @Binding var zoom:Double
     let pan:Bool
     let metrics:AdvancedMetrics
@@ -39,6 +43,8 @@ struct AdvancedSelectionWorkspace:View{
     ]
     var body:some View{
         ZStack{
+            if paper{paperSelectionPage}
+            else{
             VStack(spacing:metrics.gap){
                 HStack(spacing:metrics.gap){
                     if layout.left{CanvasWorkspaceRail(metrics:metrics,items:rail,onMore:onMore).frame(width:metrics.x(85))}
@@ -51,10 +57,49 @@ struct AdvancedSelectionWorkspace:View{
                 }.frame(maxHeight:.infinity)
                 footer
             }.padding(.horizontal,metrics.edge)
+            }
             if busy{Color.black.opacity(0.25).ignoresSafeArea();ProgressView("Preparing real pixel selection…").padding(12).modifier(AdvancedPlate(radius:14)).accessibilityIdentifier("advanced-selection-busy")}
             if confirmClear{clearConfirmation}
             if !message.isEmpty{VStack{Spacer();Text(message).padding(9).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-selection-feedback")}.allowsHitTesting(false)}
-        }.onAppear{chooseMode(settings.mode)}
+        }.onAppear{if !engine.advancedSelectionActive{chooseMode(settings.mode)};if paper{feather=settings.feather}}
+    }
+    private var paperSelectionPage:some View{
+        PaperAdvancedColumns(engine:$engine,page:.selection,onPage:onPageChange,onClose:onClose,onMore:onMore,showLeft:layout.left,showRight:layout.right,center:{
+            PaperAdvancedLiveCanvas(engine:$engine,zoom:$zoom,pan:pan,showGuides:layout.guides)
+        },inspector:{
+            ScrollView(.vertical,showsIndicators:false){
+                VStack(alignment:.leading,spacing:2){
+                    PaperAdvancedSegments(items:SelectionWorkspaceTab.allCases,selection:tab,title:{$0 == .selection ? "Select":"Mask"},
+                        id:{"advanced-selection-tab-"+$0.rawValue},choose:{tab=$0})
+                    if tab == .selection{paperSelectionControls}
+                    else{
+                        maskTools
+                    }
+                }.padding(.horizontal,18).padding(.vertical,15)
+            }.accessibilityIdentifier("advanced-selection-inspector")
+        })
+    }
+    private var paperSelectionControls:some View{
+        VStack(alignment:.leading,spacing:8){
+            PaperAdvancedMenu(title:"Tool",items:modes.map(\.id),selection:settings.mode,
+                label:{id in modes.first(where:{$0.id==id})?.title ?? id},id:"paper-selection-tool",choose:chooseMode)
+            PaperAdvancedMenu(title:"Mode",items:["replace","add","subtract","intersect"],selection:settings.combine,
+                label:{$0.capitalized},id:"paper-selection-mode",choose:{value in apply(engine.setAdvancedSelection(combine:value),"Selection mode could not be changed")})
+            PaperAdvancedSlider(title:"Feather",value:Binding(get:{settings.feather},set:{value in
+                feather=value;apply(engine.setAdvancedSelection(feather:value),"Feather could not be changed")
+            }),range:0...64,step:1,scale:1,suffix:" px",id:"advanced-selection-feather")
+                .accessibilityHint("Sets the edge softness of new selections")
+            Toggle("Anti-alias",isOn:Binding(get:{settings.antiAlias},set:{value in apply(engine.setAdvancedSelection(antiAlias:value),"Anti-alias could not be changed")}))
+                .font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44)
+                .accessibilityIdentifier("paper-selection-anti-alias").accessibilityHint("Sets geometric edge coverage for new selections")
+            PaperAdvancedPrimary(title:"Create mask",id:"advanced-mask-create",disabled:!hasSelection || engine.document.activeLayer.locked){mask(mode:"replace")}
+            DisclosureGroup(isExpanded:$paperMoreSelection){
+                selectionTools
+                quickRow
+                if layout.bottom{footer}
+            }label:{PaperCopy(value:"More selection tools",size:12.5,bold:true,color:p.secondary).frame(minHeight:44)}
+                .accessibilityIdentifier("paper-selection-more")
+        }
     }
     private var rail:[CanvasRailAction]{[
         CanvasRailAction(id:"brush",title:"Brush",icon:"paintbrush",action:{onPageChange(.brushLibrary)}),

@@ -7,7 +7,7 @@ final class AdvancedBrushEngineTests:XCTestCase{
         AdvancedBrushRaster.dabs(points:pts ?? points,paperWidth:256,paperHeight:192,size:36,settings:s,strokeId:"actual-synthetic-stroke")
     }
     func testActualCatalogAndNamedProfiles(){
-        let all=AdvancedBrushCatalog.builtIns;XCTAssertEqual(all.count,49);XCTAssertEqual(Set(all.map{$0.id}).count,all.count)
+        let all=AdvancedBrushCatalog.builtIns;XCTAssertEqual(all.count,54);XCTAssertEqual(Set(all.map{$0.id}).count,all.count)
         XCTAssertTrue(all.allSatisfy{$0.isValid})
         for c in AdvancedBrushCatalog.categories where c != "Custom"{XCTAssertTrue(all.contains{$0.category==c})}
         let names=["Studio Pencil","Soft Sketch","Mechanical Pencil","Textured Pencil","Charcoal Stick","Compressed Charcoal","Conte Pencil","Graphite Wash","Soft Round","Inking Pen","Watercolour Wash","Oil Paint","Charcoal Grain","Soft Airbrush","Cloud Texture"]

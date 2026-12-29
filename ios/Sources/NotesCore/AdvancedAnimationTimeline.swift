@@ -121,8 +121,10 @@ public struct AdvancedOnionSample:Equatable,Sendable{public let sample:AdvancedA
 public struct AdvancedExportSample:Equatable,Sendable{public let sceneId,frameId:String;public let sceneTimeMs,globalTimeMs,durationMs:Int}
 public struct AdvancedAnimationState:Codable,Equatable,Sendable{
     public var scenes:[AdvancedAnimationScene];public var activeSceneId:String;public var fps,playheadMs,onionPrevious,onionNext:Int;public var onionOpacity:Double
-    public init(scenes:[AdvancedAnimationScene],activeSceneId:String,fps:Int=24,playheadMs:Int=0,onionPrevious:Int=1,onionNext:Int=1,onionOpacity:Double=0.4){
-        self.scenes=scenes;self.activeSceneId=activeSceneId;self.fps=fps;self.playheadMs=playheadMs;self.onionPrevious=onionPrevious;self.onionNext=onionNext;self.onionOpacity=onionOpacity}
+    public var onionPreviousOpacity:Double?;public var onionNextOpacity:Double?;public var loopPlayback:Bool?
+    public var hasPaperAnimation:Bool{onionPreviousOpacity != nil || onionNextOpacity != nil || loopPlayback != nil}
+    public init(scenes:[AdvancedAnimationScene],activeSceneId:String,fps:Int=24,playheadMs:Int=0,onionPrevious:Int=1,onionNext:Int=1,onionOpacity:Double=0.4,onionPreviousOpacity:Double?=nil,onionNextOpacity:Double?=nil,loopPlayback:Bool?=nil){
+        self.scenes=scenes;self.activeSceneId=activeSceneId;self.fps=fps;self.playheadMs=playheadMs;self.onionPrevious=onionPrevious;self.onionNext=onionNext;self.onionOpacity=onionOpacity;self.onionPreviousOpacity=onionPreviousOpacity;self.onionNextOpacity=onionNextOpacity;self.loopPlayback=loopPlayback}
     public static let allowedFps=[12,15,24,25,30,48,60]
     public static func fromFrame(frameId:String,name:String="Scene 1",durationMs:Int=5000)->Self?{
         let s=AdvancedAnimationScene(name:name.trimmingCharacters(in:.whitespacesAndNewlines),durationMs:durationMs,clips:[.init(frameId:frameId,startMs:0,durationMs:durationMs)])
@@ -131,7 +133,7 @@ public struct AdvancedAnimationState:Codable,Equatable,Sendable{
     public var isValid:Bool{
         guard (1...16).contains(scenes.count),Set(scenes.map{$0.id}).count==scenes.count,scenes.allSatisfy({$0.isValid}),
               scenes.reduce(0,{$0+$1.durationMs})<=600000,Self.allowedFps.contains(fps),(0...8).contains(onionPrevious),(0...8).contains(onionNext),
-              animFinite(onionOpacity,0,1),let s=activeScene,(0...s.durationMs).contains(playheadMs)else{return false}
+              animFinite(onionOpacity,0,1),(onionPreviousOpacity.map{animFinite($0,0,1)} ?? true),(onionNextOpacity.map{animFinite($0,0,1)} ?? true),let s=activeScene,(0...s.durationMs).contains(playheadMs)else{return false}
         return scenes.reduce(0){a,s in a+s.tracks.reduce(0){$0+$1.keyframes.count}}<=20000
     }
     public func referencesExist(frameIds:Set<String>,objectIds:Set<String>,layerIds:Set<String>)->Bool{
@@ -151,6 +153,8 @@ public struct AdvancedAnimationState:Codable,Equatable,Sendable{
     public func settingFps(_ value:Int)->Self?{var r=self;r.fps=value;return r.isValid ? r:nil}
     public func seeking(_ timeMs:Int)->Self?{var r=self;r.playheadMs=timeMs;return r.isValid ? r:nil}
     public func settingOnion(previous:Int,next:Int,opacity:Double)->Self?{var r=self;r.onionPrevious=previous;r.onionNext=next;r.onionOpacity=opacity;return r.isValid ? r:nil}
+    public func settingOnionOpacities(previous:Double?,next:Double?)->Self?{var r=self;r.onionPreviousOpacity=previous;r.onionNextOpacity=next;return r.isValid ? r:nil}
+    public func settingLoopPlayback(_ enabled:Bool?)->Self?{var r=self;r.loopPlayback=enabled;return r.isValid ? r:nil}
     public func upsertingKeyframe(sceneId:String,targetId:String,targetKind:String,channel:String,timeMs:Int,value:Double,easing:String,timingCurve:AdvancedTimingCurve?=nil)->Self?{
         guard var s=scenes.first(where:{$0.id==sceneId})else{return nil};let k=AdvancedAnimationKeyframe(timeMs:timeMs,value:value,easing:easing,timingCurve:timingCurve)
         if let i=s.tracks.firstIndex(where:{$0.targetId==targetId&&$0.targetKind==targetKind&&$0.channel==channel}){s.tracks[i].keyframes.removeAll{$0.timeMs==timeMs};s.tracks[i].keyframes.append(k);s.tracks[i].keyframes.sort{$0.timeMs<$1.timeMs}}
@@ -170,8 +174,8 @@ public struct AdvancedAnimationState:Codable,Equatable,Sendable{
         return .init(sceneId:sceneId,frameId:s.frameAt(time),timeMs:time,motions:order.compactMap{m[$0]})}
     public func onionSamples()->[AdvancedOnionSample]{
         guard isValid,let s=activeScene else{return []};var out=[AdvancedOnionSample]()
-        if onionPrevious>0{for i in stride(from:onionPrevious,through:1,by:-1){let t=playheadMs-1000*i/fps;if t>=0,let r=evaluate(sceneId:activeSceneId,timeMs:t){out.append(.init(sample:r,opacity:onionOpacity/Double(i+1),previous:true))}}}
-        if onionNext>0{for i in stride(from:onionNext,through:1,by:-1){let t=playheadMs+1000*i/fps;if t<s.durationMs,let r=evaluate(sceneId:activeSceneId,timeMs:t){out.append(.init(sample:r,opacity:onionOpacity/Double(i+1),previous:false))}}};return out}
+        if onionPrevious>0{for i in stride(from:onionPrevious,through:1,by:-1){let t=playheadMs-1000*i/fps;if t>=0,let r=evaluate(sceneId:activeSceneId,timeMs:t){out.append(.init(sample:r,opacity:(onionPreviousOpacity ?? onionOpacity)/Double(i+1),previous:true))}}}
+        if onionNext>0{for i in stride(from:onionNext,through:1,by:-1){let t=playheadMs+1000*i/fps;if t<s.durationMs,let r=evaluate(sceneId:activeSceneId,timeMs:t){out.append(.init(sample:r,opacity:(onionNextOpacity ?? onionOpacity)/Double(i+1),previous:false))}}};return out}
     public func exportSamples(maxFrames:Int=7200)->[AdvancedExportSample]?{
         guard isValid,(1...7200).contains(maxFrames)else{return nil};var out=[AdvancedExportSample](),global=0
         for s in scenes{let n=(s.durationMs*fps+999)/1000;let starts=Set((0..<n).map{$0*1000/fps}+s.clips.map{$0.startMs}).sorted()

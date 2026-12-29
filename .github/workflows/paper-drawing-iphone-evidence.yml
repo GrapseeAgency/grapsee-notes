@@ -1,0 +1,363 @@
+# Drawing E–I iPhone native evidence only. Independent of Android and A–D.
+name: Grapsee Paper Drawing E–I iPhone native evidence
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      save_native_builds:
+        description: "Retain exact unsigned iPhone Simulator build separately."
+        required: false
+        default: false
+        type: boolean
+permissions:
+  contents: read
+concurrency:
+  group: paper-drawing-iphone-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  iphone:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[paper-drawing-native-iphone]') || contains(github.event.head_commit.message, '[paper-drawing-native]')))
+    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [E, F, G, H, I]
+    # Each group builds exact source and runs only its named, independently
+    # bounded native journeys. A group success is never scope completion.
+    timeout-minutes: 355
+    env:
+      PAPER_SCOPE: ${{ matrix.scope }}
+    steps:
+      - name: Initialize iPhone runner-local evidence paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'EVIDENCE=%s\nDERIVED=%s\n' "$RUNNER_TEMP/paper-drawing-iphone-iphone" "$RUNNER_TEMP/paper-drawing-iphone-iphone-derived" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/paper-drawing-iphone-iphone" "$RUNNER_TEMP/paper-drawing-iphone-iphone-derived"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test exact iPhone source
+        id: paper_iphone_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          xcodebuild -version | tee "$EVIDENCE/xcode-version.txt"
+          ( cd ios; swift test ) 2>&1 | tee "$EVIDENCE/core-tests.log"
+          DEVICE="$(xcrun simctl list devicetypes --json | python3 -c 'import sys,json; d=json.load(sys.stdin)["devicetypes"]; print(next(x["identifier"] for x in d if x["name"] == "iPhone 16"))')"
+          RUNTIME="$(xcrun simctl list runtimes --json | python3 -c 'import sys,json; d=json.load(sys.stdin)["runtimes"]; print(next(x["identifier"] for x in reversed(d) if x["isAvailable"] and x["name"].startswith("iOS")))')"
+          UDID="$(xcrun simctl create "Paper Drawing E–I build" "$DEVICE" "$RUNTIME")"
+          trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+          # Validate native simulator CLI on this disposable build device
+          # before the expensive app compile. Only help output is optional;
+          # every actual setting command must succeed. This device is deleted
+          # after building; the reference/compact devices are still separate.
+          ( xcrun simctl help status_bar || true; xcrun simctl help ui || true ) > "$EVIDENCE/simctl-help.txt" 2>&1
+          (
+            xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+            xcrun simctl status_bar "$UDID" clear
+            xcrun simctl ui "$UDID" appearance light
+            xcrun simctl ui "$UDID" appearance dark
+            xcrun simctl ui "$UDID" content_size accessibility-medium
+            xcrun simctl ui "$UDID" content_size
+          ) 2>&1 | tee "$EVIDENCE/simctl-preflight.log"
+          (
+            cd ios
+            xcodebuild build-for-testing -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
+          ) 2>&1 | tee "$EVIDENCE/build.log"
+          xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID"
+          trap - EXIT
+          APP="$DERIVED/Build/Products/Debug-iphonesimulator/GrapseeNotes.app"
+          test -f "$APP/GrapseeNotes"
+          shasum -a 256 "$APP/GrapseeNotes" > "$EVIDENCE/build-proof.txt"
+          printf 'sha=%s\nsimulator_architectures=%s\n' "$GITHUB_SHA" "$(xcrun lipo -archs "$APP/GrapseeNotes")" >> "$EVIDENCE/build-proof.txt"
+      - name: Retain exact unsigned iPhone Simulator app only when requested
+        if: (github.event_name == 'workflow_dispatch' && inputs.save_native_builds) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-drawing-native-builds]'))
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$DERIVED/Build/Products/Debug-iphonesimulator/GrapseeNotes.app"
+          OUT="$RUNNER_TEMP/paper-drawing-iphone-iphone-build"
+          mkdir -p "$OUT"
+          # Normal built app, before installing any test-only artwork. No
+          # XCTest runner, DerivedData, saved data, or test recordings.
+          test ! -e "$APP/paper-phase1-scene.jpg"
+          if compgen -G "$APP/paper-drawing-qa-*" >/dev/null; then echo "Unexpected test media in normal build"; exit 1; fi
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/Grapsee-Notes-$GITHUB_SHA-iPhone-Simulator.app.zip"
+          ( cd "$OUT"; shasum -a 256 ./*.zip > SHA256SUMS.txt )
+          shasum -a 256 "$APP/GrapseeNotes" > "$OUT/executable-sha256.txt"
+          printf 'source_sha=%s\nvariant=Debug-iphonesimulator\narchitecture_policy=ONLY_ACTIVE_ARCH=YES\nsimulator_architectures=%s\nunsigned simulator app; NOT a device-signed IPA\n' "$GITHUB_SHA" "$(xcrun lipo -archs "$APP/GrapseeNotes")" > "$OUT/build-receipt.txt"
+      - name: Upload requested iPhone Simulator build artifact
+        if: (github.event_name == 'workflow_dispatch' && inputs.save_native_builds) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-drawing-native-builds]'))
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-paper-drawing-iphone-iphone-simulator-${{ matrix.scope }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paper-drawing-iphone-iphone-build/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Attach exact authorized test-only drawing media after build hash
+        id: paper_fixture
+        if: steps.paper_iphone_build.conclusion == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$DERIVED/Build/Products/Debug-iphonesimulator/GrapseeNotes.app"
+          BEFORE="$(shasum -a 256 "$APP/GrapseeNotes" | awk '{print $1}')"
+          python3 - "$APP" <<'PYFIXTURE'
+          import json,hashlib,pathlib,shutil,sys
+          app=pathlib.Path(sys.argv[1]);root=pathlib.Path("android/app/src/androidTest/assets")
+          expected={"paper-drawing-qa-bird.png","paper-drawing-qa-text-scene.png","paper-drawing-qa-animation-scene.jpg","paper-drawing-qa-transfer-scene.jpg","paper-drawing-qa-cat.png"}
+          manifest=json.loads((root/"fixture-art-provenance.json").read_text())
+          assert len(manifest)==len(expected) and {x["file"] for x in manifest}==expected
+          for row in manifest:
+              source=root/row["file"]
+              assert source.is_file() and hashlib.sha256(source.read_bytes()).hexdigest()==row["sha256"]
+              dest=app/source.name
+              assert not dest.exists()
+              shutil.copyfile(source,dest)
+              assert hashlib.sha256(dest.read_bytes()).hexdigest()==row["sha256"]
+          PYFIXTURE
+          test "$BEFORE" = "$(shasum -a 256 "$APP/GrapseeNotes" | awk '{print $1}')"
+          shasum -a 256 "$APP"/paper-drawing-qa-* > "$EVIDENCE/test-only-media-proof.txt"
+      - name: Capture actual Light 11.01 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'E' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.01 testPaper1101Canvas light
+      - name: Capture actual Light 11.02 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'E' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.02 testPaper1102Tools light
+      - name: Capture actual Light 11.03 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'F' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.03 testPaper1103BrushLibrary light
+      - name: Capture actual Light 11.04 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'F' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.04 testPaper1104BrushEditor light
+      - name: Capture actual Light 11.05 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'F' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.05 testPaper1105Selection light
+      - name: Capture actual Light 11.07 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'F' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.07 testPaper1107Colour light
+      - name: Capture actual Light 11.08 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'G' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.08 testPaper1108Shapes light
+      - name: Capture actual Light 11.09 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'G' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.09 testPaper1109Vector light
+      - name: Capture actual Light 11.10 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'G' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.10 testPaper1110Transform light
+      - name: Capture actual Light 11.11 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'G' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.11 testPaper1111Guides light
+      - name: Capture actual Light 11.12 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'G' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.12 testPaper1112CanvasPaper light
+      - name: Capture actual Light 11.13 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'H' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.13 testPaper1113Text light
+      - name: Capture actual Light 11.14 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'H' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.14 testPaper1114Stamps light
+      - name: Capture actual Light 11.15 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'H' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.15 testPaper1115Effects light
+      - name: Capture actual Light 11.16 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'H' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.16 testPaper1116Diagrams light
+      - name: Capture actual Light 11.17 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'I' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.17 testPaper1117Stylus light
+      - name: Capture actual Light 11.18 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'I' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.18 testPaper1118Animation light
+      - name: Capture actual Light 11.19 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'I' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.19 testPaper1119Transfer light
+      - name: Capture actual Light 11.20 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'I' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-11.20 testPaper1120Presets light
+      - name: Capture actual Dark 11.01 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'E' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.01 testPaper1101Canvas dark
+      - name: Capture actual Dark 11.02 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'E' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.02 testPaper1102Tools dark
+      - name: Capture actual Dark 11.03 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'F' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.03 testPaper1103BrushLibrary dark
+      - name: Capture actual Dark 11.04 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'F' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.04 testPaper1104BrushEditor dark
+      - name: Capture actual Dark 11.05 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'F' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.05 testPaper1105Selection dark
+      - name: Capture actual Dark 11.07 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'F' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.07 testPaper1107Colour dark
+      - name: Capture actual Dark 11.08 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'G' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.08 testPaper1108Shapes dark
+      - name: Capture actual Dark 11.09 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'G' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.09 testPaper1109Vector dark
+      - name: Capture actual Dark 11.10 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'G' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.10 testPaper1110Transform dark
+      - name: Capture actual Dark 11.11 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'G' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.11 testPaper1111Guides dark
+      - name: Capture actual Dark 11.12 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'G' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.12 testPaper1112CanvasPaper dark
+      - name: Capture actual Dark 11.13 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'H' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.13 testPaper1113Text dark
+      - name: Capture actual Dark 11.14 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'H' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.14 testPaper1114Stamps dark
+      - name: Capture actual Dark 11.15 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'H' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.15 testPaper1115Effects dark
+      - name: Capture actual Dark 11.16 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'H' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.16 testPaper1116Diagrams dark
+      - name: Capture actual Dark 11.17 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'I' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.17 testPaper1117Stylus dark
+      - name: Capture actual Dark 11.18 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'I' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.18 testPaper1118Animation dark
+      - name: Capture actual Dark 11.19 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'I' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.19 testPaper1119Transfer dark
+      - name: Capture actual Dark 11.20 iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'I' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-11.20 testPaper1120Presets dark
+      - name: Capture actual compact iPhone drawing journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh compact testPaperDrawingCompactAccessibility dark
+      - name: Recover actual partial Drawing E–I XCTest attachments
+        if: always()
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          for label in Light-11.01 Light-11.02 Light-11.03 Light-11.04 Light-11.05 Light-11.07 Light-11.08 Light-11.09 Light-11.10 Light-11.11 Light-11.12 Light-11.13 Light-11.14 Light-11.15 Light-11.16 Light-11.17 Light-11.18 Light-11.19 Light-11.20 Dark-11.01 Dark-11.02 Dark-11.03 Dark-11.04 Dark-11.05 Dark-11.07 Dark-11.08 Dark-11.09 Dark-11.10 Dark-11.11 Dark-11.12 Dark-11.13 Dark-11.14 Dark-11.15 Dark-11.16 Dark-11.17 Dark-11.18 Dark-11.19 Dark-11.20 compact; do
+            DIR="$EVIDENCE/raw/$label"
+            RESULT="$RUNNER_TEMP/paper-drawing-iphone-$label.xcresult"
+            if [ -d "$RESULT" ] && [ ! -f "$DIR/manifest.json" ]; then
+              mkdir -p "$DIR"
+              xcrun xcresulttool export attachments --path "$RESULT" --output-path "$DIR" || true
+            fi
+          done
+      - name: Seal exact independent drawing scope
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/paper-native-scope-receipt.py "$EVIDENCE" --registry tools/paper-drawing-native-scope.json --scope "$PAPER_SCOPE" --platform iphone --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" --device "$(cat "$EVIDENCE/device.txt" 2>/dev/null || echo unavailable)" --os "$(cat "$EVIDENCE/runtime.txt" 2>/dev/null || echo unavailable)" --viewport "Actual native iPhone display in real portrait or landscape; no resize" --build-proof "$EVIDENCE/build-proof.txt"
+      - name: Retain real Drawing E–I iPhone scope evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-paper-drawing-iphone-${{ matrix.scope }}-iphone-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/paper-drawing-iphone-iphone/captures/
+            ${{ runner.temp }}/paper-drawing-iphone-iphone/receipt.json
+            ${{ runner.temp }}/paper-drawing-iphone-iphone/*.txt
+            ${{ runner.temp }}/paper-drawing-iphone-iphone/*.log
+            ${{ runner.temp }}/paper-drawing-iphone-iphone/raw/*/test.log
+            ${{ runner.temp }}/paper-drawing-iphone-iphone/raw/*/status.txt
+            ${{ runner.temp }}/paper-drawing-iphone-iphone/raw/*/manifest.json
+            ${{ runner.temp }}/paper-drawing-iphone-iphone/raw/*/diagnostic-*.png
+            ${{ runner.temp }}/paper-drawing-iphone-iphone/raw/*/diagnostic-*.txt
+            ${{ runner.temp }}/paper-drawing-iphone-iphone/raw/*/diagnostic-*.pdf
+            ${{ runner.temp }}/paper-drawing-iphone-iphone/raw/*/diagnostic-*.mp4
+            ${{ runner.temp }}/paper-drawing-iphone-iphone/raw/*/diagnostic-*.md
+            ${{ runner.temp }}/paper-drawing-iphone-iphone/raw/*/diagnostic-*.json
+            ${{ runner.temp }}/paper-drawing-iphone-iphone/raw/*/diagnostic-*.log
+            ${{ runner.temp }}/paper-drawing-iphone-iphone/raw/compact/content-size.txt
+          if-no-files-found: error
+          retention-days: 1
