@@ -70,20 +70,83 @@ class PaperPhase1JourneyTest {
             matched
         }
     }
-    private fun capture(id:String){
+    private data class WindowOwnership(val owned:Boolean,val detail:String)
+    /** Activity focus + real target-owned active/focused application window.
+     * The accessibility root can be null or the status bar until the
+     * UiAutomation connection receives its first window state event.
+     * Never accept another application's foreground or an unfocused activity. */
+    private fun windowOwnership(scenario:ActivityScenario<NotesActivity>):WindowOwnership {
+        var actualPackage="<no activity>";var focus=false;var shown=false
+        scenario.onActivity{activity->
+            actualPackage=activity.packageName
+            focus=activity.hasWindowFocus()
+            shown=activity.window.decorView.isShown
+        }
+        val ui=inst.uiAutomation
+        val rootOwner=runCatching{ui.rootInActiveWindow?.packageName?.toString()}.getOrNull()
+        val windows=runCatching{ui.windows.orEmpty()}.getOrDefault(emptyList())
+        val states=windows.map{win->
+            val pkg=runCatching{win.root?.packageName?.toString()}.getOrNull()
+            val isApplication=win.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+            val correct=pkg==ctx.packageName && isApplication && (win.isActive||win.isFocused)
+            correct to "id=${win.id},type=${win.type},package=${pkg ?: "<null>"},active=${win.isActive},focused=${win.isFocused}"
+        }
+        val appOwnsWindow=actualPackage==ctx.packageName && focus && shown &&
+            (rootOwner==ctx.packageName || states.any{it.first})
+        return WindowOwnership(appOwnsWindow,"expected=${ctx.packageName},activity=$actualPackage,activityFocus=$focus,viewShown=$shown,activeRoot=${rootOwner ?: "<null>"},windows=[${states.joinToString("; "){it.second}}]")
+    }
+    private fun capture(id:String,scenario:ActivityScenario<NotesActivity>){
         screen.waitForIdle()
-        SystemClock.sleep(280)
-        val hierarchy=screen.onRoot(useUnmergedTree=true).printToString(maxDepth=50)
-        assertTrue("Application must own active window",inst.uiAutomation.rootInActiveWindow?.packageName?.toString()==ctx.packageName)
+        val ui=inst.uiAutomation
+        // Enable access to the actual interactive window list, not a fake
+        // screenshot overlay or a synthetic app root. Do not change app UI.
+        val info=ui.serviceInfo
+        info.flags=info.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        ui.setServiceInfo(info)
         assertTrue(dir.isDirectory||dir.mkdirs())
-        val bitmap=requireNotNull(inst.uiAutomation.takeScreenshot())
-        try {
-            assertTrue("Wrong native rotation",(bitmap.width>bitmap.height)==(id=="11.06"))
-            val output=File(dir,"paper-$id.png")
-            assertFalse(output.exists())
-            output.outputStream().use{assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}
-            File(dir,"paper-$id-hierarchy.txt").writeText("screen=$id\n"+hierarchy)
-        }finally{bitmap.recycle()}
+        val history=mutableListOf<String>()
+        var previousDiagnostic:String?=null
+        val deadline=SystemClock.uptimeMillis()+20000
+        fun record(phase:String,state:WindowOwnership){
+            val detail="$phase: owned=${state.owned} ${state.detail}"
+            if(detail!=previousDiagnostic){
+                history.add(detail);previousDiagnostic=detail
+                android.util.Log.i("PaperPhase1Capture","$id $detail")
+            }
+        }
+        while(SystemClock.uptimeMillis()<deadline){
+            val before=windowOwnership(scenario);record("before",before)
+            if(before.owned){
+                val candidate=ui.takeScreenshot()
+                val after=windowOwnership(scenario);record("after",after)
+                if(candidate!=null){
+                    try {
+                        val orientationOK=(candidate.width>candidate.height)==(id=="11.06")
+                        if(after.owned&&orientationOK){
+                            val hierarchy=screen.onRoot(useUnmergedTree=true).printToString(maxDepth=50)
+                            val output=File(dir,"paper-$id.png")
+                            assertFalse(output.exists())
+                            output.outputStream().use{assertTrue(candidate.compress(Bitmap.CompressFormat.PNG,100,it))}
+                            File(dir,"paper-$id-hierarchy.txt").writeText("screen=$id\n"+history.joinToString("\n")+"\n"+hierarchy)
+                            return
+                        }
+                        if(!orientationOK)history.add("Wrong native rotation: ${candidate.width}×${candidate.height}")
+                    }finally{candidate.recycle()}
+                }
+            }
+            SystemClock.sleep(180)
+        }
+        // Diagnostic only. It is deliberately named outside the canonical
+        // paper-<id>.png matrix, so it can never be counted as an accepted
+        // reference capture. It may show an unexpected Android system window.
+        val failure=windowOwnership(scenario);record("deadline",failure)
+        File(dir,"diagnostic-$id-window.txt").writeText("NO CANONICAL CAPTURE\n"+history.joinToString("\n")+"\n"+
+            runCatching{screen.onRoot(useUnmergedTree=true).printToString(maxDepth=50)}.getOrDefault("Compose hierarchy unavailable"))
+        ui.takeScreenshot()?.let{diagnostic->
+            try{File(dir,"diagnostic-$id-window.png").outputStream().use{diagnostic.compress(Bitmap.CompressFormat.PNG,100,it)}}
+            finally{diagnostic.recycle()}
+        }
+        fail("Application must own active window both before and after the real screenshot; bounded capture did not meet ownership/orientation: ${failure.detail}")
     }
 
     private fun scene():DrawingDocument {
@@ -165,13 +228,13 @@ class PaperPhase1JourneyTest {
             screen.onNodeWithText("Ideas & Experiments").assertExists()
             screen.onNodeWithText("Weekend Plans").assertExists()
             assertEquals(1,screen.onAllNodesWithTag("nav-create",useUnmergedTree=true).fetchSemanticsNodes().size)
-            capture("01")
+            capture("01",scenario)
             target("home-new-note");target("home-checklist");target("home-scan");target("home-draw")
             target("nav-create");target("tab-folders")
             tap("tab-folders");await("folders-heading")
             screen.onNodeWithTag("tab-folders",useUnmergedTree=true).assertIsSelected()
             screen.onNodeWithText("6 folders · 24 notes").assertExists()
-            capture("02")
+            capture("02",scenario)
             target("paper-create-folder")
             switchMode(scenario,if(theme=="Light")GrapseeAppearanceMode.Dark else GrapseeAppearanceMode.Light)
             await("folders-heading");node("tab-folders").assertIsSelected()
@@ -187,7 +250,7 @@ class PaperPhase1JourneyTest {
             tap("tab-notes");await("home-new-note")
             tap("home-new-note");await("editor-title");await("editor-save")
             tap("editor-title");closeIme(scenario);await("editor-title")
-            capture("09")
+            capture("09",scenario)
             target("editor-save")
             // Exercise actual Save with native editing and persistence.
             node("editor-title").performTextReplacement("Paper Phase 1 persistence")
@@ -227,7 +290,7 @@ class PaperPhase1JourneyTest {
             screen.onNodeWithText("Sky").assertExists()
             // Let genuine layer thumbnail rendering settle before capture.
             SystemClock.sleep(600)
-            capture("11.06")
+            capture("11.06",scenario)
             target("advanced-drawing-save")
             switchMode(scenario,if(theme=="Light")GrapseeAppearanceMode.Dark else GrapseeAppearanceMode.Light)
             orientation(Configuration.ORIENTATION_LANDSCAPE,scenario)

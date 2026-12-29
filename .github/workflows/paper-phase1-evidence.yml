@@ -182,6 +182,8 @@ jobs:
             ${{ runner.temp }}/paper-android/raw/*/test.log
             ${{ runner.temp }}/paper-android/raw/*/status.txt
             ${{ runner.temp }}/paper-android/raw/*/night.txt
+            ${{ runner.temp }}/paper-android/raw/*/diagnostic-*.txt
+            ${{ runner.temp }}/paper-android/raw/*/diagnostic-*.png
           if-no-files-found: error
           retention-days: 1
   iphone:
