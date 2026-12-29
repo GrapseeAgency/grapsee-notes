@@ -1838,7 +1838,7 @@ extension NotesHome {
                     VStack(alignment:.leading,spacing:0) {
                         PaperBrand(title:"Grapsee Notes",p:p,dark:paperDark,search:search)
                         paperGreeting(p).padding(.top,2).padding(.horizontal,22)
-                        paperQuickActions(p).padding(.top,6).padding(.horizontal,20)
+                        paperQuickActions(p).padding(.top,3).padding(.horizontal,20)
                         Rectangle().fill(p.divider).frame(height:0.7).padding(.horizontal,21).padding(.top,7)
                         paperPinned(p).padding(.horizontal,27).padding(.top,4)
                         paperRecent(p).padding(.horizontal,23).padding(.top,4)
@@ -1922,7 +1922,7 @@ extension NotesHome {
                 PaperCopy(value:"Pin a note to keep it here.",size:13,color:p.secondary).padding(.vertical,12)
             }else{
                 let count=dynamicType.isAccessibilitySize ? 1:2
-                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:20),count:count),alignment:.leading,spacing:8){
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:20,alignment:.topLeading),count:count),alignment:.leading,spacing:8){
                     ForEach(Array(pinnedNotes.prefix(2))){note in
                         VStack(alignment:.leading,spacing:2){
                             Button{open(note)}label:{
@@ -1936,8 +1936,8 @@ extension NotesHome {
                             HStack(spacing:1){
                                 Button{open(note)}label:{
                                     VStack(alignment:.leading,spacing:1){
-                                        PaperCopy(value:note.displayTitle,size:14.4,bold:true,color:p.text)
-                                            .lineLimit(dynamicType.isAccessibilitySize ? nil:2)
+                                        PaperCopy(value:note.displayTitle,size:dynamicType.isAccessibilitySize ? 14.4:13.2,bold:true,color:p.text)
+                                            .lineLimit(dynamicType.isAccessibilitySize ? nil:2).fixedSize(horizontal:false,vertical:true)
                                         PaperCopy(value:paperTimestamp(note.updatedAt),size:11.7,color:p.secondary)
                                     }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
                                         .contentShape(Rectangle())
@@ -1970,7 +1970,7 @@ extension NotesHome {
                 else{
                     ScrollView(.vertical,showsIndicators:paperRecents.count>2){
                         VStack(spacing:1){paperRecentRows(p)}
-                    }.frame(height:CGFloat(min(paperRecents.count,2))*53)
+                    }.frame(height:CGFloat(min(paperRecents.count,2))*52)
                         .accessibilityIdentifier("home-recent-strip")
                 }
             }
@@ -1986,7 +1986,7 @@ extension NotesHome {
                                     PaperCopy(value:note.displayTitle,size:14.8,bold:true,color:p.text)
                                     PaperCopy(value:paperTimestamp(note.updatedAt),size:12.3,color:p.secondary)
                                 }.frame(maxWidth:.infinity,alignment:.leading)
-                            }.frame(minHeight:50).contentShape(Rectangle())
+                            }.frame(minHeight:dynamicType.isAccessibilitySize ? 50:48).contentShape(Rectangle())
                         }.accessibilityIdentifier("note-"+note.id.uuidString)
                         paperNoteMenu(note,p)
                     }

@@ -511,8 +511,30 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         tap(app,"folders-tab")
         XCTAssertTrue(app.staticTexts["My folders"].waitForExistence(timeout:10))
         let travel=el(app,"paper-folder-travel")
-        XCTAssertTrue(travel.waitForExistence(timeout:10))
-        reveal(app,travel);XCTAssertTrue(travel.isHittable,"Last real folder must remain reachable at enlarged text")
+        // Actual bf96 compact result exposed a one-column lazy grid. The
+        // sixth item is not materialized yet; waiting for it before the
+        // first scroll guarantees a false test failure. Use the real
+        // Folders scroll identified by visible, verified first card.
+        guard let library=app.scrollViews.allElementsBoundByIndex.first(where:{
+            $0.isHittable && $0.frame.width>=app.frame.width*0.8 &&
+            $0.descendants(matching:.any).matching(identifier:"paper-folder-work").firstMatch.exists
+        })else{
+            XCTFail("Actual compact Folders scroll not found");return
+        }
+        let viewport=library.frame.intersection(app.frame)
+        for _ in 0..<12{
+            if frameFullyVisible(travel,in:viewport){break}
+            XCTAssertTrue(library.exists&&library.isHittable,"Actual Folders scroll must remain live")
+            XCTAssertTrue(el(app,"folders-tab").isSelected,"Scroll must remain on Folders")
+            if travel.exists && travel.frame.midY<viewport.midY{library.swipeDown()}else{library.swipeUp()}
+        }
+        XCTAssertTrue(travel.waitForExistence(timeout:10),"Exact final real Travel card must materialize")
+        XCTAssertTrue(frameFullyVisible(travel,in:viewport),"Exact final Travel card must be fully reachable")
+        target(app,"paper-folder-travel");travel.tap()
+        XCTAssertTrue(el(app,"paper-folder-list").waitForExistence(timeout:15),"Actual Travel detail must open")
+        XCTAssertEqual(el(app,"folder-page-title").label,"Travel")
+        tap(app,"paper-folder-back")
+        XCTAssertTrue(app.staticTexts["My folders"].waitForExistence(timeout:15))
         tap(app,"notes-tab");diagnosticScreen="09";tap(app,"new-note")
         target(app,"editor-save")
         let titleField=el(app,"note-title")
