@@ -50,8 +50,8 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
         if(chosen)Box(Modifier.align(Alignment.BottomEnd).size(20.dp).clip(CircleShape).background(p.primaryFill),contentAlignment=Alignment.Center){GrapseePaperIcon("Check",null,Modifier.size(13.dp),tint=p.onPrimary)}
     }
 }
-@Composable internal fun PaperFolderPinSwitch(p:GrapseePaperPalette,checked:Boolean,enabled:Boolean,onToggle:(Boolean)->Unit){
-    Box(Modifier.size(48.dp).testTag("paper-folder-pin").toggleable(checked,enabled=enabled,role=Role.Switch,onValueChange=onToggle),contentAlignment=Alignment.Center){
+@Composable internal fun PaperFolderPinSwitch(p:GrapseePaperPalette,checked:Boolean,enabled:Boolean,tag:String="paper-folder-pin",onToggle:(Boolean)->Unit){
+    Box(Modifier.size(48.dp).testTag(tag).toggleable(checked,enabled=enabled,role=Role.Switch,onValueChange=onToggle),contentAlignment=Alignment.Center){
         Box(Modifier.size(40.dp,24.dp).clip(RoundedCornerShape(12.dp)).background(if(checked)p.primaryFill else p.divider).padding(3.dp)){
             Box(Modifier.align(if(checked)Alignment.CenterEnd else Alignment.CenterStart).size(18.dp).clip(CircleShape).background(Color.White))
         }

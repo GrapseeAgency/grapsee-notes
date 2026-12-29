@@ -82,24 +82,16 @@ private final class NotesState: ObservableObject {
         if let book{store=book.store}
         else {
             #if DEBUG
-            // Batch B's normal and explicit creation variants are isolated
-            // from Batch A, Phase 1, and the actual user's notebook.
-            if PaperBatchBFixture.requested{
-                guard let fixtureStore=try? PaperBatchBFixture.store() else{return}
-                let revision=bookRevision
-                let loaded=await Task.detached(priority:.userInitiated){var current=NotesBook(store:fixtureStore);try? current.reload();return current}.value
-                if bookRevision==revision{book=loaded}
-                return
-            }
-            if PaperBatchAFixture.requested{
-                guard let fixtureStore=try? PaperBatchAFixture.store() else{return}
-                let revision=bookRevision
-                let loaded=await Task.detached(priority:.userInitiated){var current=NotesBook(store:fixtureStore);try? current.reload();return current}.value
-                if bookRevision==revision{book=loaded}
-                return
-            }
-            if PaperPhase1Fixture.requested {
-                guard let fixtureStore=try? PaperPhase1Fixture.store() else{return}
+            // Explicit disposable fixture flags always choose their private
+            // isolated store. Failure must never fall through to user notes.
+            if PaperBatchCFixture.requested || PaperBatchBFixture.requested || PaperBatchAFixture.requested || PaperPhase1Fixture.requested{
+                let fixtureStore:FileNotesStore
+                do{
+                    if PaperBatchCFixture.requested{fixtureStore=try PaperBatchCFixture.store()}
+                    else if PaperBatchBFixture.requested{fixtureStore=try PaperBatchBFixture.store()}
+                    else if PaperBatchAFixture.requested{fixtureStore=try PaperBatchAFixture.store()}
+                    else{fixtureStore=try PaperPhase1Fixture.store()}
+                }catch{return}
                 let revision=bookRevision
                 let loaded=await Task.detached(priority:.userInitiated){var current=NotesBook(store:fixtureStore);try? current.reload();return current}.value
                 if bookRevision==revision{book=loaded}
@@ -261,6 +253,7 @@ private struct EditRoute: Identifiable {
     var initialCollectionID: String? = nil
     var initialText: String = ""
     var initialScan=false
+    var initialTemplate:NoteTemplate?=nil
     var draft: EditorDraft? = nil
     var previousSavedDraft: EditorDraft? = nil
     var previousMediaCheckpoint: EditorMediaCheckpoint? = nil
@@ -444,6 +437,7 @@ private struct NotesList: View {
             if let draft = route.draft {
                 EditorHost(initial: draft, previousSavedDraft: route.previousSavedDraft,previousMediaCheckpoint:route.previousMediaCheckpoint,initialScan:route.initialScan,
                     folders: state.book?.folders ?? [], tags: state.book?.tags ?? [],reminderService:state.reminderService,
+                    templateStore:state.book.map{PaperTemplateStore(url:$0.store.url.deletingLastPathComponent().appendingPathComponent("paper-templates-v1.json"),builtIns:paperAdditionalTemplates+noteTemplates)},
                     onReload: reloadNotebook,
                     onCommit: { edited in
                         let note = try await state.saveEditor(edited)
@@ -625,8 +619,12 @@ private struct NotesList: View {
             }else{latest=nil}
             next.draft=try book.makeEditorDraft(note: latest, folderId: request.folderId,
                 initialCollectionID: request.initialCollectionID, kind: request.initialText.isEmpty ? .note : .checklist)
+            if let template=request.initialTemplate{
+                guard latest==nil,var draft=next.draft,draft.applyTemplate(template) else{throw NotesError.invalidMetadata}
+                next.draft=draft
+            }
             route=next
-        } catch { draftRecoveryError="The requested note or collection is no longer available." }
+        } catch { draftRecoveryError="The requested note, template or collection is no longer available." }
     }
 
     private func finishEditorExit() {
@@ -899,6 +897,19 @@ private struct NotesList: View {
                           expected.sameEditorVersion(latest) else{throw NotesError.changedOnDisk}
                     try current.moveNote(id:expected.id,folderId:target,expected:latest)
                 }
+            },
+            onUsePaperTemplate:{template in
+                guard expandedPageIsCurrent(page),page == .templates else{return}
+                openEditor(EditRoute(note:nil,initialTemplate:template))
+            },
+            onAddPaperDerivative:{noteID,source,name,data in
+                try await state.mutateAsync{current in
+                    guard let note=current.notes.first(where:{$0.id==noteID}),note.attachments.contains(source) else{throw NotesError.changedOnDisk}
+                    try current.addAttachment(id:noteID,name:name,data:data,addedAt:Date(),sourceKind:.image)
+                }
+            },
+            onRemovePaperAttachments:{snapshot,selected in
+                try await state.mutateAsync{try $0.removeAttachments(expected:snapshot,selected:selected)}
             },
             onToggleChecklist:{expected,line in
                 try await state.mutateAsync{current in

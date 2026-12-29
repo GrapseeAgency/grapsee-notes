@@ -5,6 +5,10 @@ import UniformTypeIdentifiers
 import Speech
 import AVFoundation
 import CoreGraphics
+import ImageIO
+import PDFKit
+import QuickLook
+import PencilKit
 
 private struct ExpandedPressStyle:ButtonStyle{
     func makeBody(configuration:Configuration)->some View{
@@ -187,6 +191,16 @@ struct ExpandedNotesPage: View {
     @State private var paperReminderOpen=false
     @State private var paperPDFPages:[String:Int]=[:]
     @State private var paperTagCandidate:Set<UUID>=[]
+    @State private var paperAttachmentPreview:PaperAttachmentEntry?
+    @State private var paperAttachmentPages:[PaperAttachmentEntry]=[]
+    @State private var paperAttachmentParent:Note?
+    @State private var paperShareTarget:Note?
+    @State private var paperAttachmentFilter="All"
+    @State private var paperAttachmentSort=0
+    @State private var paperAttachmentSelecting=false
+    @State private var paperSelectedAttachments:[String:PaperAttachmentEntry]=[:]
+    @State private var paperSelectedRemoval:PaperAttachmentRemoval?
+    @State private var paperConfirmAttachmentRemoval=false
     let onBack: () -> Void
     let onNavigate: (ExpandedDestination) -> Void
     let onRoot: (String) -> Void
@@ -210,6 +224,9 @@ struct ExpandedNotesPage: View {
     let onSavePaperTag:(NoteTag?,String,Int,Bool,Set<UUID>,Set<UUID>) async throws->Void
     let onSavePaperCollection:(NoteCollection?,String,Bool,[PaperCollectionRule]?) async throws->Void
     let onMovePaperNote:(Note,String?) async throws->Void
+    let onUsePaperTemplate:(NoteTemplate)->Void
+    let onAddPaperDerivative:(UUID,NoteAttachment,String,Data) async throws->Void
+    let onRemovePaperAttachments:(NotesSnapshot,[(noteId:UUID,attachmentId:String)]) async throws->Void
     let onToggleChecklist: (Note,Int) async throws -> Void
     let onRemoveAttachment: (UUID,NoteAttachment) async throws -> Void
     let onDeleteNote: (Note) async throws -> Void
@@ -330,6 +347,8 @@ struct ExpandedNotesPage: View {
         case .detail: return "expanded-detail"
         case .more: return "expanded-more"
         case .collections:return "paper-collections"
+        case .attachments:return "paper-attachments"
+        case .templates:return "paper-templates"
         case .tagForm:return "paper-tag-form"
         case .collectionForm:return "paper-collection-form"
         case .moveNote:return "paper-move-note"
@@ -345,6 +364,7 @@ struct ExpandedNotesPage: View {
         case .detail: return "expanded_detail_scene"
         case .more: return "expanded_favorites_scene"
         case .collections,.tagForm,.collectionForm:return "expanded_tags_scene"
+        case .attachments,.templates:return "expanded_favorites_scene"
         case .moveNote:return "expanded_detail_scene"
         }
     }
@@ -426,6 +446,28 @@ struct ExpandedNotesPage: View {
         .onChange(of: sheet) { _ in sheetError = "" }
         .sheet(isPresented:$paperTagPicker){paperTagPickerSheet}
         .sheet(isPresented:$paperRulePreview){paperCollectionPreviewSheet}
+        .confirmationDialog("Remove selected attachment copies?",isPresented:$paperConfirmAttachmentRemoval,titleVisibility:.visible){
+            Button("Remove attachments",role:.destructive){
+                if let request=paperSelectedRemoval{
+                    paperSelectedRemoval=nil
+                    run("Removing attachment copies…",{try await onRemovePaperAttachments(request.snapshot,request.pairs)},onSuccess:{
+                        paperAttachmentSelecting=false;paperSelectedAttachments=[:]
+                    })
+                }
+            }
+            Button("Cancel",role:.cancel){paperSelectedRemoval=nil}
+        }message:{Text("Only the selected local copies attached to their notes are removed. Original files outside Grapsee are kept.")}
+        .fullScreenCover(item:$paperAttachmentPreview,onDismiss:{
+            if let note=paperAttachmentParent{paperAttachmentParent=nil;onRead(note)}
+        }){entry in
+            PaperAttachmentDetail(initial:entry,pages:paperAttachmentPages,folderName:{paperFolderName($0)},close:{paperAttachmentPreview=nil},
+                openParent:{selected in paperAttachmentParent=selected.note;paperAttachmentPreview=nil},
+                remove:{selected in try await onRemoveAttachment(selected.note.id,selected.file)},
+                saveDerivative:{selected,name,data in try await onAddPaperDerivative(selected.note.id,selected.file,name,data)})
+        }
+        .fullScreenCover(item:$paperShareTarget){note in
+            PaperSharePage(note:note,folderName:paperFolderName(note.folderId),close:{paperShareTarget=nil})
+        }
         .sheet(isPresented:$paperReminderOpen,onDismiss:{paperReminderUI?.panelVisibility(false)}){
             if let id=detailNote?.id{
                 PaperReminderDraftSheet(service:paperReminderUI?.service,draftID:id,savedNoteID:id,onChanged:{_ in})
@@ -774,13 +816,12 @@ struct ExpandedNotesPage: View {
             case .recordings:return "Mic";case .drawings:return "PenTool";case .files:return "Paperclip"
             }
         }
-        // Existing private attachments carry a filename and actual bytes.
-        // The app's scanner uses Scanned document.pdf; imported ordinary
-        // PDFs remain files. Drawings are recognized by the existing codec.
+        // Scanner provenance is explicit metadata. A legacy/imported PDF
+        // with a similar name is never represented as a captured scan.
         static func attachmentType(_ attachment:NoteAttachment)->PaperSearchFileType{
             if isDrawingNoteAttachment(attachment){return .drawings}
             let name=attachment.name.lowercased(),ext=(name as NSString).pathExtension
-            if ext=="pdf" && name.hasPrefix("scanned document"){return .scans}
+            if attachment.sourceKind == .scan{return .scans}
             if let type=UTType(filenameExtension:ext){
                 if type.conforms(to:.image){return .images}
                 if type.conforms(to:.audio){return .recordings}
@@ -1065,10 +1106,10 @@ struct ExpandedNotesPage: View {
     // Paper organizer/reader pages. Each route owns an independent native
     // draft and its real notebook identities; no reference content is painted.
     private var paperOnlyDestination:Bool{
-        switch destination{case .collections,.tagForm,.collectionForm,.moveNote:return true;default:return false}
+        switch destination{case .collections,.tagForm,.collectionForm,.moveNote,.attachments,.templates:return true;default:return false}
     }
     private var paperOrganizingDestination:Bool{
-        switch destination{case .tags,.collections,.tagForm,.collectionForm,.collection,.favorites,.detail,.moveNote:return true;default:return false}
+        switch destination{case .tags,.collections,.tagForm,.collectionForm,.collection,.favorites,.detail,.moveNote,.attachments,.templates:return true;default:return false}
     }
     @ViewBuilder private var paperOrganizingPage:some View{
         switch destination{
@@ -1080,11 +1121,14 @@ struct ExpandedNotesPage: View {
         case .favorites:paperFavoritesPage
         case .detail(let id):paperNoteReader(id)
         case .moveNote(let id):paperMovePage(id)
+        case .attachments:paperAttachmentLibrary
+        case .templates:PaperTemplateShelf(store:PaperTemplateStore(url:book.store.url.deletingLastPathComponent().appendingPathComponent("paper-templates-v1.json"),builtIns:paperAdditionalTemplates+noteTemplates),close:onBack,onChoose:{template,_ in onUsePaperTemplate(template);return true})
         default:EmptyView()
         }
     }
     private var paperClock:Date{
         #if DEBUG
+        if PaperBatchCFixture.requested{return PaperBatchCFixture.now}
         if PaperBatchBFixture.requested{return PaperBatchBFixture.now}
         if PaperBatchAFixture.requested{return PaperBatchAFixture.now}
         if PaperPhase1Fixture.requested{return PaperPhase1Fixture.now}
@@ -1793,9 +1837,7 @@ struct ExpandedNotesPage: View {
                 paperIconButton("Pin",label:note.pinned ? "Unpin note":"Pin note",id:"detail-pin",color:note.pinned ? paperPalette.action:paperPalette.text){
                     run{try await onMetadata(note,!note.pinned,nil,nil,nil)}
                 }.accessibilityAddTraits(note.pinned ? .isSelected:[])
-                ShareLink(item:note.displayTitle+"\n\n"+noteShareBody(note)){
-                    GrapseePaperIcon(name:"Share",size:20,color:paperPalette.text).frame(width:44,height:44).contentShape(Rectangle())
-                }.accessibilityLabel("Share note").accessibilityIdentifier("detail-share")
+                paperIconButton("Share",label:"Share note",id:"detail-share"){paperShareTarget=note}
                 Menu{
                     Button("Manage tags"){tagNote=note;chosenTags=Set(note.tags);sheet="noteTags"}
                     Button("Add attachment"){onPickAttachment(note.id)}
@@ -1974,7 +2016,7 @@ struct ExpandedNotesPage: View {
         return ByteCountFormatter.string(fromByteCount:Int64(file.byteCount),countStyle:.file)
     }
     private func paperReaderAttachment(_ note:Note,_ file:NoteAttachment)->some View{
-        Button{onViewAttachment(file)}label:{
+        Button{paperOpenAttachment(note,file)}label:{
             HStack(spacing:10){
                 GrapseePaperIcon(name:isDrawingNoteAttachment(file) ? "Brush":"Paperclip",size:18,color:paperPalette.action)
                 PaperCopy(value:file.name,size:14,bold:true,color:paperPalette.text).lineLimit(2)
@@ -2050,6 +2092,163 @@ struct ExpandedNotesPage: View {
             paperOrganizingRule()
         }
     }
+
+    private func paperOpenAttachment(_ note:Note,_ file:NoteAttachment){
+        if isDrawingNoteAttachment(file){onViewAttachment(file)}
+        else{
+            let chosen=PaperAttachmentEntry(note:note,file:file)
+            if chosen.category=="Photos"{
+                let candidates=destination == .attachments ? paperLibraryAttachments.filter{$0.category=="Photos"}:note.attachments.map{PaperAttachmentEntry(note:note,file:$0)}.filter{$0.category=="Photos"}
+                paperAttachmentPages=candidates.contains(where:{$0.id==chosen.id}) ? candidates:[chosen]
+            }else{paperAttachmentPages=[chosen]}
+            paperAttachmentPreview=chosen
+        }
+    }
+    private var paperLibraryAttachments:[PaperAttachmentEntry]{
+        let entries=book.notes.flatMap{note in note.attachments.map{PaperAttachmentEntry(note:note,file:$0)}}
+        return entries.filter{entry in
+            paperContains(entry.file.name+" "+entry.note.displayTitle,query) &&
+                (paperAttachmentFilter=="All" || entry.category==paperAttachmentFilter)
+        }.sorted{a,b in
+            switch paperAttachmentSort{
+            case 1:
+                let order=a.file.name.localizedCaseInsensitiveCompare(b.file.name)
+                return order == .orderedSame ? a.id<b.id:order == .orderedAscending
+            case 2:return a.file.byteCount==b.file.byteCount ? a.id<b.id:a.file.byteCount>b.file.byteCount
+            default:
+                let first=a.file.addedAt ?? a.note.updatedAt,second=b.file.addedAt ?? b.note.updatedAt
+                return first==second ? a.id<b.id:first>second
+            }
+        }
+    }
+    private var paperAttachmentLibrary:some View{
+        let entries=paperLibraryAttachments
+        let images=entries.filter{$0.category=="Photos"}
+        let files=entries.filter{$0.category != "Photos"}
+        return paperOrganized(header:{
+            ZStack{
+                PaperCopy(value:"Attachments",size:17.2,bold:true,color:paperPalette.text)
+                HStack{
+                    paperIconButton("ChevronLeft",label:"Back",id:"paper-page-back",action:onBack)
+                    Spacer()
+                    Button{
+                        paperAttachmentSelecting.toggle();paperSelectedAttachments=[:]
+                    }label:{
+                        PaperCopy(value:paperAttachmentSelecting ? "Done":"Select",size:15,bold:true,color:paperPalette.action).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.accessibilityIdentifier("paper-attachments-select")
+                }.padding(.horizontal,12)
+            }
+        },content:{
+            HStack(spacing:0){
+                paperOrganizerField("Search attachments",glyph:"Search",value:$query,id:"paper-attachments-search",clear:true)
+                Menu{
+                    Button("Most recent"){paperAttachmentSort=0}
+                    Button("Name A–Z"){paperAttachmentSort=1}
+                    Button("Largest first"){paperAttachmentSort=2}
+                }label:{GrapseePaperIcon(name:"SlidersHorizontal",size:18,color:paperPalette.secondary).frame(width:44,height:44).contentShape(Rectangle())}
+                    .accessibilityIdentifier("paper-attachments-filter-options").accessibilityLabel("Sort attachments")
+            }.padding(.top,9)
+            ScrollView(.horizontal,showsIndicators:false){
+                HStack(spacing:6){
+                    ForEach(["All","Photos","Files","Scans","Audio"],id:\.self){filter in
+                        Button{paperAttachmentFilter=filter}label:{
+                            PaperCopy(value:filter,size:12.5,bold:true,color:filter==paperAttachmentFilter ? paperPalette.action:paperPalette.text)
+                                .padding(.horizontal,12).frame(height:33).background(filter==paperAttachmentFilter ? paperPalette.tint:paperPalette.fill,in:Capsule())
+                                .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                        }.accessibilityIdentifier("paper-attachments-filter-"+filter.lowercased()).accessibilityAddTraits(filter==paperAttachmentFilter ? .isSelected:[])
+                    }
+                }
+            }.padding(.top,8)
+            if !images.isEmpty{
+                HStack{
+                    PaperCopy(value:"Images",size:18,bold:true,color:paperPalette.text)
+                    Spacer()
+                    if paperAttachmentFilter=="All"{
+                        Button{paperAttachmentFilter="Photos"}label:{
+                            HStack(spacing:4){PaperCopy(value:"View all",size:13,bold:true,color:paperPalette.action);GrapseePaperIcon(name:"ChevronRight",size:15,color:paperPalette.action)}
+                                .frame(minHeight:44).contentShape(Rectangle())
+                        }.accessibilityIdentifier("paper-attachments-photos-all")
+                    }
+                }.padding(.top,18)
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:9),count:ampleText ? 2:3),spacing:9){
+                    ForEach(paperAttachmentFilter=="All" ? Array(images.prefix(3)):images){entry in
+                        Button{paperChooseAttachment(entry)}label:{
+                            ZStack(alignment:.topTrailing){
+                                PaperAttachmentThumb(entry:entry).aspectRatio(111.0/117.0,contentMode:.fit).clipShape(RoundedRectangle(cornerRadius:12))
+                                if paperAttachmentSelecting{paperAttachmentCheck(paperAttachmentIsSelected(entry)).padding(4)}
+                            }.contentShape(Rectangle())
+                        }.accessibilityLabel(entry.file.name).accessibilityIdentifier("paper-attachment-"+entry.id)
+                            .accessibilityAddTraits(paperAttachmentSelecting && paperAttachmentIsSelected(entry) ? .isSelected:[])
+                    }
+                }
+            }
+            if !files.isEmpty{
+                paperPageHeading("Recent files",actionIcon:"ArrowDownWideNarrow",actionLabel:"Change sort",id:"paper-attachments-sort"){paperAttachmentSort=(paperAttachmentSort+1)%3}
+                    .padding(.top,images.isEmpty ? 20:24)
+                LazyVStack(spacing:0){
+                    ForEach(files){entry in
+                        HStack(spacing:0){
+                            Button{paperChooseAttachment(entry)}label:{
+                                HStack(spacing:5){
+                                    PaperAttachmentLibraryRow(entry:entry)
+                                    if paperAttachmentSelecting{paperAttachmentCheck(paperAttachmentIsSelected(entry))}
+                                }.contentShape(Rectangle())
+                            }.accessibilityIdentifier("paper-attachment-"+entry.id)
+                                .accessibilityAddTraits(paperAttachmentSelecting && paperAttachmentIsSelected(entry) ? .isSelected:[])
+                            if !paperAttachmentSelecting{
+                                Menu{
+                                    Button("Open attachment"){paperOpenAttachment(entry.note,entry.file)}
+                                    Button("Remove attached copy",role:.destructive){paperAskAttachmentRemoval([entry])}
+                                }label:{
+                                    GrapseePaperIcon(name:"Ellipsis",size:18,color:paperPalette.secondary)
+                                        .frame(width:44,height:44).contentShape(Rectangle())
+                                }.accessibilityLabel("Options for "+entry.file.name).accessibilityIdentifier("paper-attachment-options-"+entry.id)
+                            }
+                        }
+                    }
+                }
+            }
+            if entries.isEmpty{PaperCopy(value:"No matching attachments",size:15,color:paperPalette.secondary).padding(.vertical,25)}
+        },footer:{
+            if paperAttachmentSelecting{
+                Button{
+                    let selected=paperSelectedAttachments.values.sorted{$0.id<$1.id}
+                    paperAskAttachmentRemoval(selected)
+                }label:{
+                    HStack{GrapseePaperIcon(name:"Trash2",size:19,color:paperPalette.onPrimary);PaperCopy(value:"Remove \(paperSelectedAttachments.count) attachments",size:15,bold:true,color:paperPalette.onPrimary)}
+                        .frame(maxWidth:.infinity,minHeight:49).background(paperPalette.primaryFill,in:RoundedRectangle(cornerRadius:15)).contentShape(Rectangle())
+                }.disabled(paperSelectedAttachments.isEmpty).padding(.horizontal,22).padding(.vertical,5).accessibilityIdentifier("paper-attachments-remove-selection")
+            }
+            paperOrganizingRail("More")
+        })
+    }
+    private func paperAskAttachmentRemoval(_ entries:[PaperAttachmentEntry]){
+        guard !entries.isEmpty,entries.allSatisfy({paperAttachmentIsCurrent($0)}) else{
+            paperSelectedAttachments=paperSelectedAttachments.filter{paperAttachmentIsCurrent($0.value)}
+            error="The selected attachment changed. Review and select the current file again.";showError=true;return
+        }
+        paperSelectedRemoval=PaperAttachmentRemoval(snapshot:book.snapshotValue,pairs:entries.map{(noteId:$0.note.id,attachmentId:$0.file.id)})
+        paperConfirmAttachmentRemoval=true
+    }
+    private func paperAttachmentIsCurrent(_ entry:PaperAttachmentEntry)->Bool{
+        book.notes.contains(where:{$0.id==entry.note.id && $0.attachments.contains(entry.file)})
+    }
+    private func paperAttachmentIsSelected(_ entry:PaperAttachmentEntry)->Bool{
+        paperSelectedAttachments[entry.id]?.file==entry.file
+    }
+    private func paperChooseAttachment(_ entry:PaperAttachmentEntry){
+        if paperAttachmentSelecting{
+            if paperAttachmentIsSelected(entry){paperSelectedAttachments.removeValue(forKey:entry.id)}
+            else{paperSelectedAttachments[entry.id]=entry}
+        }else{paperOpenAttachment(entry.note,entry.file)}
+    }
+    private func paperAttachmentCheck(_ isSelected:Bool)->some View{
+        ZStack{
+            Circle().fill(isSelected ? paperPalette.primaryFill:paperPalette.surface).frame(width:24,height:24)
+            Circle().strokeBorder(paperPalette.action,lineWidth:1.1).frame(width:24,height:24)
+            if isSelected{GrapseePaperIcon(name:"Check",size:15,color:paperPalette.onPrimary)}
+        }.accessibilityHidden(true)
+    }
     private var scenery: some View {
         Canvas { context,size in
             let art = context.resolve(Image(prefix + scene))
@@ -2082,7 +2281,7 @@ struct ExpandedNotesPage: View {
         case .favorites: favorites(u)
         case .detail(let id): detail(id,u)
         case .more: moreContent(u)
-        case .collections,.tagForm,.collectionForm,.moveNote: paperOrganizingPage
+        case .collections,.tagForm,.collectionForm,.moveNote,.attachments,.templates: paperOrganizingPage
         }
     }
     private func text(_ value: String, _ size: CGFloat, _ u: CGFloat, serif: Bool = false, bold: Bool = false) -> Text {
@@ -2180,8 +2379,12 @@ struct ExpandedNotesPage: View {
     private func moreContent(_ u:CGFloat)->some View {
         VStack(alignment:.leading,spacing:20*u) {
             header("More","Explore your notes and collections.",u,trailing:"magnifyingglass"){onNavigate(.search)}
-            simpleRow("Pinned & Favorite Notes","Your pinned and starred notes","star",u){onNavigate(.favorites)}
-                .accessibilityIdentifier("more-favorites")
+            simpleRow("Pinned & Favorite Notes","Your pinned and starred notes","star",u){onNavigate(.favorites)}.accessibilityIdentifier("more-favorites")
+            if paper{
+                simpleRow("Collections","Open your smart collection library","square.3.layers.3d",u){onNavigate(.collections)}
+                simpleRow("Templates","Browse and use editable templates","doc.on.doc",u){onNavigate(.templates)}.accessibilityIdentifier("more-templates")
+                simpleRow("Attachments","Browse your private attached files","paperclip",u){onNavigate(.attachments)}.accessibilityIdentifier("more-attachments")
+            }
             simpleRow("Search","Find notes, folders and tags","magnifyingglass",u){onNavigate(.search)}
                 .accessibilityIdentifier("more-search")
             simpleRow("Tags & Smart Collections","Organise your notes by tag or rule","tag",u){onNavigate(.tags)}
@@ -2224,8 +2427,8 @@ struct ExpandedNotesPage: View {
         if value.isEmpty{action();return}
         run("Saving search…",{try await onRememberSearch(value)},onSuccess:action)
     }
-    private func illustration(_ index: Int, _ u: CGFloat,wide:Bool=false,custom:NoteCoverImage?=nil,paperIndex:Int?=nil) -> some View {
-        NotesCoverArtwork(custom:custom,asset:prefix + "expand_thumb_" + String((0..<20).contains(index) ? index : 0),paperIndex:paperIndex)
+    private func illustration(_ index: Int, _ u: CGFloat,wide:Bool=false,custom:NoteCoverImage?=nil,paperIndex:Int?=nil,hidden:Bool=false) -> some View {
+        NotesCoverArtwork(custom:custom,asset:prefix + "expand_thumb_" + String((0..<20).contains(index) ? index : 0),paperIndex:paperIndex,hidden:hidden)
             .frame(width:(ampleText ? 128 : wide ? 204 : 176)*u,height:(wide ? 118 : 104)*u).clipShape(RoundedRectangle(cornerRadius:18*u))
             .overlay(RoundedRectangle(cornerRadius:18*u).stroke(gold.opacity(0.24),lineWidth:0.6)).accessibilityHidden(true)
     }
@@ -2272,7 +2475,7 @@ struct ExpandedNotesPage: View {
         return HStack(alignment:.top,spacing:14*u) {
             Button { if case .search=destination {rememberThenOpen(query){onNavigate(.detail(note.id))}}else{onNavigate(.detail(note.id))} } label: {
                 HStack(spacing:14*u) {
-                    illustration(noteArtIndex(note),u,wide:context != nil,custom:note.customCover,paperIndex:note.paperCoverIndex)
+                    illustration(noteArtIndex(note),u,wide:context != nil,custom:note.customCover,paperIndex:note.paperCoverIndex,hidden:note.hideCover==true)
                     VStack(alignment:.leading,spacing:5*u) {
                         text(note.displayTitle,29,u,serif:true,bold:true).foregroundColor(noteColors?.pen ?? (dark ? rgb(0xffeed3):rgb(0x11181c))).lineLimit(ampleText ? 3:1)
                         text(noteExcerpt(note),21,u).foregroundColor((note.penColor != nil ? noteColors?.pen:noteColors?.muted) ?? (dark ? rgb(0xe8e1d6):rgb(0x262a28))).lineLimit(ampleText ? 4:2)
@@ -2593,7 +2796,7 @@ struct ExpandedNotesPage: View {
             onNavigate(.detail(note.id))
         } label: {
             VStack(alignment:.leading,spacing:8*u) {
-                NotesCoverArtwork(custom:note.customCover,asset:prefix+"expand_thumb_"+String(noteArtIndex(note)),paperIndex:note.paperCoverIndex)
+                NotesCoverArtwork(custom:note.customCover,asset:prefix+"expand_thumb_"+String(noteArtIndex(note)),paperIndex:note.paperCoverIndex,hidden:note.hideCover==true)
                     .frame(height:110*u).frame(maxWidth:.infinity).clipped()
                     .clipShape(RoundedRectangle(cornerRadius:12*u)).accessibilityHidden(true)
                 text(note.displayTitle,27,u,serif:true,bold:true).lineLimit(2).foregroundColor(colors?.pen ?? ink)
@@ -2799,7 +3002,7 @@ struct ExpandedNotesPage: View {
             VStack(alignment:.leading,spacing:22*u) {
                 detailHeader(note,u)
                 if note.customCover != nil || note.artworkIndex != nil || note.paperCoverIndex != nil {
-                    NotesCoverArtwork(custom:note.customCover,asset:prefix+"expand_thumb_"+String(note.artworkIndex ?? 0),paperIndex:note.paperCoverIndex)
+                    NotesCoverArtwork(custom:note.customCover,asset:prefix+"expand_thumb_"+String(note.artworkIndex ?? 0),paperIndex:note.paperCoverIndex,hidden:note.hideCover==true)
                         .frame(height:180*u).frame(maxWidth:.infinity).clipped().clipShape(RoundedRectangle(cornerRadius:18*u))
                         .overlay(RoundedRectangle(cornerRadius:18*u).strokeBorder(gold.opacity(0.35),lineWidth:0.8))
                         .accessibilityLabel("Selected note cover").accessibilityIdentifier("detail-note-cover")
@@ -3166,4 +3369,801 @@ private struct ExpandedNativeRichText:UIViewRepresentable {
         let fit=uiView.sizeThatFits(CGSize(width:width,height:CGFloat.greatestFiniteMagnitude))
         return CGSize(width:width,height:max(1,ceil(fit.height)))
     }
+}
+
+
+// Actual composite owner + attachment identity: copied notebooks can contain
+// equal attachment IDs but a preview/delete may never target another owner.
+private struct PaperAttachmentRemoval{
+    let snapshot:NotesSnapshot
+    let pairs:[(noteId:UUID,attachmentId:String)]
+}
+private struct PaperAttachmentEntry:Identifiable{
+    let note:Note
+    let file:NoteAttachment
+    var id:String{note.id.uuidString+"-"+file.id}
+    var ext:String{(file.name as NSString).pathExtension.lowercased()}
+    var type:UTType{UTType(filenameExtension:ext) ?? .data}
+    var category:String{
+        if file.sourceKind == .scan{return "Scans"}
+        if file.sourceKind == .image || type.conforms(to:.image){return "Photos"}
+        if file.sourceKind == .audio || type.conforms(to:.audio){return "Audio"}
+        return "Files"
+    }
+    var glyph:String{
+        if category=="Photos"{return "Image"}
+        if category=="Audio"{return "AudioLines"}
+        if category=="Scans"{return "ScanText"}
+        if isDrawingNoteAttachment(file){return "Brush"}
+        return "FileText"
+    }
+}
+private enum PaperAttachmentPixels{
+    static func decode(_ data:Data,maximum:Int=1600)->CGImage?{
+        guard !data.isEmpty,data.count<=10*1024*1024,
+              let source=CGImageSourceCreateWithData(data as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
+              let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+              let w=props[kCGImagePropertyPixelWidth] as? NSNumber,let h=props[kCGImagePropertyPixelHeight] as? NSNumber,
+              w.intValue>0,h.intValue>0,w.intValue<=16000,h.intValue<=16000,
+              Int64(w.intValue)*Int64(h.intValue)<=64_000_000 else{return nil}
+        return CGImageSourceCreateThumbnailAtIndex(source,0,[
+            kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
+            kCGImageSourceThumbnailMaxPixelSize:maximum,kCGImageSourceShouldCacheImmediately:true
+        ] as CFDictionary)
+    }
+    static func metadata(_ file:NoteAttachment)->String{
+        let ext=(file.name as NSString).pathExtension.lowercased()
+        if ext=="pdf",let provider=CGDataProvider(data:file.data as CFData),let pdf=CGPDFDocument(provider),pdf.numberOfPages>0{return "\(pdf.numberOfPages) "+(pdf.numberOfPages==1 ? "page":"pages")}
+        if let type=UTType(filenameExtension:ext),type.conforms(to:.audio),let player=try? AVAudioPlayer(data:file.data),player.duration.isFinite{
+            let seconds=max(0,Int(player.duration.rounded()))
+            return String(format:"%02d:%02d",seconds/60,seconds%60)
+        }
+        if let type=UTType(filenameExtension:ext),type.conforms(to:.image),let source=CGImageSourceCreateWithData(file.data as CFData,nil),
+           let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+           let width=props[kCGImagePropertyPixelWidth] as? NSNumber,let height=props[kCGImagePropertyPixelHeight] as? NSNumber{
+            return "\(width.intValue) × \(height.intValue)"
+        }
+        return ByteCountFormatter.string(fromByteCount:Int64(file.byteCount),countStyle:.file)
+    }
+}
+private struct PaperAttachmentThumb:View{
+    let entry:PaperAttachmentEntry
+    @Environment(\.colorScheme) private var scheme
+    @State private var image:UIImage?
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        GeometryReader{geo in
+            ZStack{
+                p.fill
+                if let image{Image(uiImage:image).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped()}
+                else{GrapseePaperIcon(name:entry.glyph,size:28,color:p.secondary)}
+            }
+        }.task(id:entry.file){
+            image=nil
+            let data=entry.file.data
+            let raster=await Task.detached(priority:.utility){PaperAttachmentPixels.decode(data,maximum:400)}.value
+            guard !Task.isCancelled else{return};image=raster.map{UIImage(cgImage:$0)}
+        }.accessibilityHidden(true)
+    }
+}
+private struct PaperAttachmentLibraryRow:View{
+    let entry:PaperAttachmentEntry
+    @Environment(\.colorScheme) private var scheme
+    @State private var info=""
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var tone:Color{entry.category=="Audio" ? p.action:entry.category=="Scans" ? p.blue:p.destructive}
+    var body:some View{
+        VStack(spacing:0){
+            HStack(spacing:14){
+                GrapseePaperIcon(name:entry.glyph,size:22,color:tone).frame(width:44,height:44).background(tone.opacity(0.12),in:RoundedRectangle(cornerRadius:12))
+                VStack(alignment:.leading,spacing:3){
+                    PaperCopy(value:entry.file.name,size:14.5,bold:true,color:p.text)
+                    PaperCopy(value:entry.note.displayTitle+(info.isEmpty ? "":" · "+info),size:12,color:p.secondary)
+                }.frame(maxWidth:.infinity,alignment:.leading)
+            }.frame(minHeight:75).contentShape(Rectangle())
+            Rectangle().fill(p.divider).frame(height:0.7).padding(.leading,58)
+        }.task(id:entry.file){
+            info=""
+            let file=entry.file
+            let result=await Task.detached(priority:.utility){PaperAttachmentPixels.metadata(file)}.value
+            guard !Task.isCancelled else{return};info=result
+        }
+    }
+}
+private struct PaperExportFile:FileDocument{
+    static var readableContentTypes:[UTType]{[.data]}
+    let data:Data
+    init(_ data:Data){self.data=data}
+    init(configuration:ReadConfiguration)throws{guard let data=configuration.file.regularFileContents else{throw NotesError.invalidMetadata};self.data=data}
+    func fileWrapper(configuration:WriteConfiguration)throws->FileWrapper{FileWrapper(regularFileWithContents:data)}
+}
+private struct PaperShareBundle:Identifiable,Sendable{let id=UUID();let directory:URL;let urls:[URL]}
+private enum PaperExportLocal{
+    static func name(_ source:String,fallback:String)->String{
+        let safe=source.replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"\\",with:"_").components(separatedBy:.controlCharacters).joined().trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !safe.isEmpty,safe != ".",safe != ".." else{return fallback}
+        if safe.count<=120{return safe}
+        let ext=(safe as NSString).pathExtension
+        let base=String((safe as NSString).deletingPathExtension.prefix(105))
+        return ext.isEmpty ? base:base+"."+String(ext.prefix(12))
+    }
+    static func make(_ files:[(String,Data)])throws->PaperShareBundle{
+        let directory=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        do{
+            try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false)
+            var urls:[URL]=[]
+            for (name,data) in files{
+                guard !data.isEmpty,data.count<=32*1024*1024 else{throw NotesError.invalidMetadata}
+                let url=directory.appendingPathComponent(Self.name(name,fallback:"Note"))
+                guard !urls.contains(url) else{throw NotesError.invalidMetadata}
+                try data.write(to:url,options:[.atomic,.completeFileProtection]);urls.append(url)
+            }
+            return PaperShareBundle(directory:directory,urls:urls)
+        }catch{try? FileManager.default.removeItem(at:directory);throw error}
+    }
+}
+private struct PaperActivitySheet:UIViewControllerRepresentable{
+    let bundle:PaperShareBundle
+    let finish:()->Void
+    func makeUIViewController(context:Context)->UIActivityViewController{
+        let controller=UIActivityViewController(activityItems:bundle.urls,applicationActivities:nil)
+        controller.completionWithItemsHandler={_,_,_,_ in DispatchQueue.main.async{finish()}}
+        return controller
+    }
+    func updateUIViewController(_ controller:UIActivityViewController,context:Context){}
+}
+private struct PaperLocalPDFView:UIViewRepresentable{
+    let data:Data
+    func makeUIView(context:Context)->PDFView{
+        let view=PDFView();view.autoScales=true;view.displayMode = .singlePageContinuous;view.document=PDFDocument(data:data);return view
+    }
+    func updateUIView(_ view:PDFView,context:Context){}
+}
+private struct PaperLocalQuickLook:UIViewControllerRepresentable{
+    let url:URL
+    func makeCoordinator()->Coordinator{Coordinator(url:url)}
+    func makeUIViewController(context:Context)->QLPreviewController{
+        let controller=QLPreviewController();controller.dataSource=context.coordinator;return controller
+    }
+    func updateUIViewController(_ controller:QLPreviewController,context:Context){}
+    final class Coordinator:NSObject,QLPreviewControllerDataSource{
+        let url:URL;init(url:URL){self.url=url}
+        func numberOfPreviewItems(in controller:QLPreviewController)->Int{1}
+        func previewController(_ controller:QLPreviewController,previewItemAt index:Int)->QLPreviewItem{url as NSURL}
+    }
+}
+private enum PaperDerivativeMode:String,Identifiable{case crop,markup;var id:String{rawValue}}
+private struct PaperAttachmentDetail:View{
+    let initial:PaperAttachmentEntry
+    let pages:[PaperAttachmentEntry]
+    let folderName:(String?)->String
+    let close:()->Void
+    let openParent:(PaperAttachmentEntry)->Void
+    let remove:(PaperAttachmentEntry)async throws->Void
+    let saveDerivative:(PaperAttachmentEntry,String,Data)async throws->Void
+    @State private var selectedID:String?
+    @State private var fullscreen=false
+    @Environment(\.colorScheme) private var scheme
+    @State private var image:UIImage?
+    @State private var info=""
+    @State private var zoom:CGFloat=1
+    @State private var zoomBase:CGFloat=1
+    @State private var export=false
+    @State private var shared:PaperShareBundle?
+    @State private var shareCleanup:URL?
+    @State private var preview:PaperShareBundle?
+    @State private var previewCleanup:URL?
+    @State private var nativePreview=false
+    @State private var editMode:PaperDerivativeMode?
+    @State private var details=false
+    @State private var confirmDelete=false
+    @State private var busy=false
+    @State private var error:String?
+    @State private var active=true
+    @State private var life=UUID()
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var entry:PaperAttachmentEntry{pages.first(where:{$0.id==(selectedID ?? initial.id)}) ?? initial}
+    private var pageIndex:Int{pages.firstIndex(where:{$0.id==entry.id}) ?? 0}
+    private var positionLabel:String{entry.category=="Photos" ? "\(pageIndex+1) of \(max(1,pages.count))":"Attachment"}
+    private var byteLabel:String{ByteCountFormatter.string(fromByteCount:Int64(entry.file.byteCount),countStyle:.file)}
+    var body:some View{
+        VStack(spacing:0){
+            HStack(spacing:0){
+                actionIcon("ChevronLeft","Back","paper-attachment-back",close)
+                Spacer()
+                PaperCopy(value:positionLabel,size:17.2,bold:true,color:p.text).accessibilityIdentifier("paper-attachment-position")
+                Spacer()
+                actionIcon("Share","Share original","paper-attachment-share"){share()}
+                actionIcon("Ellipsis","Details","paper-attachment-more"){details=true}
+            }.padding(.horizontal,8)
+            ScrollView{
+                VStack(alignment:.leading,spacing:13){
+                    VStack(alignment:.leading,spacing:10){
+                        PaperCopy(value:entry.file.name,size:21,bold:true,color:p.text).accessibilityIdentifier("paper-attachment-title")
+                        PaperCopy(value:(entry.category=="Photos" ? "Image":(info.isEmpty ? entry.category:info))+" · "+byteLabel,size:12.8,color:p.secondary)
+                            .accessibilityIdentifier("paper-attachment-byte-count")
+                    }.padding(.horizontal,22).padding(.bottom,12)
+                    actualPreview
+                    if entry.category=="Photos"{imageNavigation}
+                    Rectangle().fill(p.divider).frame(height:0.7).padding(.horizontal,22).padding(.vertical,9)
+                    PaperCopy(value:"In this note",size:13,bold:true,color:p.secondary).padding(.horizontal,22)
+                    Button{openParent(entry)}label:{
+                        HStack(spacing:14){
+                            if entry.category=="Photos"{PaperAttachmentThumb(entry:entry).frame(width:55,height:44).clipShape(RoundedRectangle(cornerRadius:10))}
+                            else{PaperNoteArtwork(note:entry.note,dark:p.dark).frame(width:55,height:44).clipShape(RoundedRectangle(cornerRadius:10))}
+                            VStack(alignment:.leading,spacing:4){PaperCopy(value:entry.note.displayTitle,size:15,bold:true,color:p.text);PaperCopy(value:folderName(entry.note.folderId),size:12.5,color:p.secondary).accessibilityIdentifier("paper-attachment-parent-folder")}
+                            Spacer();GrapseePaperIcon(name:"ChevronRight",size:16,color:p.secondary)
+                        }.padding(.horizontal,22).frame(minHeight:54).contentShape(Rectangle())
+                    }.accessibilityIdentifier("paper-attachment-parent")
+                    if let error{PaperCopy(value:error,size:13,color:p.destructive).padding(.horizontal,22)}
+                    if busy{ProgressView("Preparing file…")}
+                }.padding(.vertical,20)
+            }.scrollIndicators(.hidden)
+            Rectangle().fill(p.divider).frame(height:0.7)
+            HStack(spacing:0){
+                bottom("Download","Save","paper-attachment-save"){export=true}
+                bottom("Crop","Crop","paper-attachment-crop",enabled:image != nil){editMode = .crop}
+                bottom("PencilLine","Mark up","paper-attachment-markup",enabled:image != nil){editMode = .markup}
+                bottom("Info","Details","paper-attachment-details"){details=true}
+                bottom("Trash2","Delete","paper-attachment-delete"){confirmDelete=true}
+            }.padding(.vertical,4).padding(.horizontal,5)
+        }.background(p.background.ignoresSafeArea()).buttonStyle(.plain)
+            .task(id:entry.id){
+                let currentID=entry.id,file=entry.file
+                let isPhoto=entry.category=="Photos"
+                info="";image=nil;zoom=1;zoomBase=1
+                let result=await Task.detached(priority:.utility){(PaperAttachmentPixels.metadata(file),isPhoto ? PaperAttachmentPixels.decode(file.data,maximum:2048):nil)}.value
+                guard !Task.isCancelled,entry.id==currentID else{return};info=result.0;image=result.1.map{UIImage(cgImage:$0)}
+            }
+            .fullScreenCover(isPresented:$fullscreen){
+                if let image{PaperAttachmentFullscreen(image:image,name:entry.file.name,close:{fullscreen=false})}
+            }
+            .fileExporter(isPresented:$export,document:PaperExportFile(entry.file.data),contentType:entry.type,defaultFilename:PaperExportLocal.name(entry.file.name,fallback:"Attachment")){result in
+                if case .failure(let failure)=result{error=failure.localizedDescription}
+            }
+            .sheet(item:$shared,onDismiss:{removeTemporaryShare()}){
+                PaperActivitySheet(bundle:$0,finish:{shared=nil})
+            }
+            .sheet(isPresented:$nativePreview,onDismiss:{removeTemporaryPreview()}){
+                if let url=preview?.urls.first{PaperLocalQuickLook(url:url)}
+            }
+            .sheet(item:$editMode){mode in
+                if let image{PaperAttachmentEditSheet(mode:mode,image:image,close:{editMode=nil},save:{data in
+                    let stem=(entry.file.name as NSString).deletingPathExtension
+                    let suffix=mode == .crop ? "-crop.png":"-markup.png"
+                    try await saveDerivative(entry,PaperExportLocal.name(String(stem.prefix(80))+suffix,fallback:"Edited image.png"),data)
+                    editMode=nil
+                })}
+            }
+            .sheet(isPresented:$details){detailSheet}
+            .confirmationDialog("Delete attached copy?",isPresented:$confirmDelete,titleVisibility:.visible){
+                Button("Delete attachment",role:.destructive){
+                    let selected=entry
+                    busy=true;Task{@MainActor in defer{busy=false};do{try await remove(selected);close()}catch{self.error="The attachment changed or could not be removed."}}
+                }
+                Button("Cancel",role:.cancel){}
+            }message:{Text("Only this note's attachment is removed. The original outside Grapsee is unchanged.")}
+            .onAppear{active=true}
+            .onDisappear{
+                active=false;life=UUID()
+                if shared==nil{removeTemporaryShare()}
+                if !nativePreview{removeTemporaryPreview()}
+            }
+    }
+    private func go(_ delta:Int){
+        let next=pageIndex+delta
+        guard !busy,!fullscreen,pages.indices.contains(next) else{return}
+        image=nil;info="";zoom=1;zoomBase=1;error=nil;selectedID=pages[next].id
+    }
+    private var imageNavigation:some View{
+        HStack(spacing:0){
+            actionIcon("ChevronLeft","Previous image","paper-attachment-previous"){go(-1)}.disabled(pageIndex==0).opacity(pageIndex==0 ? 0.35:1)
+            Spacer()
+            HStack(spacing:6){
+                let first=max(0,min(pageIndex-1,pages.count-3))
+                ForEach(first..<min(pages.count,first+3),id:\.self){position in
+                    Circle().fill(position==pageIndex ? p.action:p.divider).frame(width:6,height:6)
+                }
+            }.accessibilityHidden(true)
+            Spacer()
+            actionIcon("ChevronRight","Next image","paper-attachment-next"){go(1)}.disabled(pageIndex+1>=pages.count).opacity(pageIndex+1>=pages.count ? 0.35:1)
+            actionIcon("Maximize2","Expand image","paper-attachment-fullscreen"){fullscreen=true}.disabled(image==nil)
+        }.padding(.horizontal,15)
+    }
+    private var actualPreview:some View{
+        Group{
+            if let image{
+                GeometryReader{geo in
+                    ScrollView([.horizontal,.vertical],showsIndicators:zoom>1){
+                        Image(uiImage:image).resizable().scaledToFit().frame(width:geo.size.width*zoom,height:geo.size.height*zoom)
+                    }.gesture(MagnificationGesture().onChanged{value in zoom=max(1,min(6,zoomBase*value))}.onEnded{_ in zoomBase=zoom})
+                        .simultaneousGesture(DragGesture(minimumDistance:28).onEnded{value in
+                            guard zoom<=1.01,abs(value.translation.width)>55,abs(value.translation.width)>1.6*abs(value.translation.height) else{return}
+                            go(value.translation.width<0 ? 1:-1)
+                        })
+                }.aspectRatio(CGFloat(image.size.width/max(1,image.size.height)),contentMode:.fit).frame(maxHeight:440)
+                    .accessibilityLabel("Actual attached image").accessibilityIdentifier("paper-attachment-image")
+            }else if entry.ext=="pdf"{
+                PaperLocalPDFView(data:entry.file.data).frame(height:400).accessibilityIdentifier("paper-attachment-pdf")
+            }else{
+                VStack(spacing:12){
+                    GrapseePaperIcon(name:entry.glyph,size:80,color:p.action)
+                    Button("Open original file"){openNative()}.frame(minHeight:44).accessibilityIdentifier("paper-attachment-open-native")
+                    PaperCopy(value:"This file opens in the device's native viewer. Image editing is available for images.",size:13,color:p.secondary).multilineTextAlignment(.center)
+                }.padding(25).frame(maxWidth:.infinity,minHeight:220).background(p.fill)
+            }
+        }
+    }
+    private func actionIcon(_ name:String,_ label:String,_ id:String,_ action:@escaping()->Void)->some View{
+        Button(action:action){GrapseePaperIcon(name:name,size:20,color:p.text).frame(width:44,height:44).contentShape(Rectangle())}
+            .disabled(busy).accessibilityLabel(label).accessibilityIdentifier(id)
+    }
+    private func bottom(_ glyph:String,_ label:String,_ id:String,enabled:Bool=true,_ action:@escaping()->Void)->some View{
+        Button(action:action){
+            VStack(spacing:4){
+                GrapseePaperIcon(name:glyph,size:20,color:enabled ? p.text:p.muted)
+                PaperCopy(value:label,size:11.2,color:enabled ? p.secondary:p.muted)
+            }.frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
+        }.disabled(!enabled || busy).accessibilityLabel(label).accessibilityIdentifier(id)
+    }
+    private var detailSheet:some View{
+        VStack(alignment:.leading,spacing:14){
+            HStack{PaperCopy(value:"File details",size:20,bold:true,color:p.text);Spacer();Button("Done"){details=false}.frame(minHeight:44)}
+            PaperCopy(value:entry.file.name,size:16,bold:true,color:p.text)
+            PaperCopy(value:"Type: "+(entry.ext.isEmpty ? "Unknown":entry.ext.uppercased()),size:14,color:p.text)
+            PaperCopy(value:"Size: "+ByteCountFormatter.string(fromByteCount:Int64(entry.file.byteCount),countStyle:.file),size:14,color:p.text)
+            if !info.isEmpty{PaperCopy(value:info,size:14,color:p.text)}
+            PaperCopy(value:entry.file.addedAt.map{"Added "+$0.formatted(date:.abbreviated,time:.shortened)} ?? "Original attachment date not recorded",size:13,color:p.secondary)
+            PaperCopy(value:"Note: "+entry.note.displayTitle,size:14,color:p.text)
+            Spacer()
+        }.padding(22).background(p.background.ignoresSafeArea())
+    }
+    private func share(){
+        guard !busy else{return};busy=true
+        let file=entry.file,token=life
+        Task{@MainActor in
+            defer{busy=false}
+            do{let value=try await Task.detached(priority:.userInitiated){try PaperExportLocal.make([(file.name,file.data)])}.value
+                guard active,life==token else{try? FileManager.default.removeItem(at:value.directory);return}
+                shareCleanup=value.directory;shared=value
+            }catch{self.error="The original file could not be prepared for sharing."}
+        }
+    }
+    private func openNative(){
+        guard !busy else{return};busy=true
+        let file=entry.file,token=life
+        Task{@MainActor in
+            defer{busy=false}
+            do{let value=try await Task.detached(priority:.userInitiated){try PaperExportLocal.make([(file.name,file.data)])}.value
+                guard active,life==token else{try? FileManager.default.removeItem(at:value.directory);return}
+                previewCleanup=value.directory;preview=value;nativePreview=true
+            }catch{self.error="The original file could not be opened."}
+        }
+    }
+    private func removeTemporaryShare(){if let url=shareCleanup{try? FileManager.default.removeItem(at:url)};shareCleanup=nil}
+    private func removeTemporaryPreview(){if let url=previewCleanup{try? FileManager.default.removeItem(at:url)};previewCleanup=nil;preview=nil}
+}
+private struct PaperAttachmentFullscreen:View{
+    let image:UIImage
+    let name:String
+    let close:()->Void
+    @Environment(\.colorScheme) private var scheme
+    @State private var zoom:CGFloat=1
+    @State private var base:CGFloat=1
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        VStack(spacing:0){
+            HStack{
+                PaperCopy(value:name,size:15,bold:true,color:p.text).frame(maxWidth:.infinity,alignment:.leading)
+                Button(action:close){GrapseePaperIcon(name:"X",size:22,color:p.text).frame(width:44,height:44).contentShape(Rectangle())}
+                    .accessibilityLabel("Close expanded image").accessibilityIdentifier("paper-attachment-fullscreen-close")
+            }.padding(.horizontal,15)
+            GeometryReader{geo in
+                ScrollView([.horizontal,.vertical],showsIndicators:zoom>1){
+                    Image(uiImage:image).resizable().scaledToFit().frame(width:geo.size.width*zoom,height:geo.size.height*zoom)
+                }.gesture(MagnificationGesture().onChanged{value in zoom=max(1,min(6,base*value))}.onEnded{_ in base=zoom})
+                    .onTapGesture(count:2){zoom=zoom>1 ? 1:2;base=zoom}
+                    .accessibilityLabel("Expanded attached image").accessibilityIdentifier("paper-attachment-expanded-image")
+            }
+        }.background(p.background.ignoresSafeArea()).buttonStyle(.plain)
+    }
+}
+private struct PaperMarkupCanvas:UIViewRepresentable{
+    @Binding var drawing:PKDrawing
+    var ink:UIColor
+    var erasing:Bool
+    func makeCoordinator()->Coordinator{Coordinator(owner:self)}
+    func makeUIView(context:Context)->PKCanvasView{
+        let view=PKCanvasView();view.backgroundColor = .clear;view.isOpaque=false;view.drawingPolicy = .anyInput
+        view.isScrollEnabled=false;view.delegate=context.coordinator;return view
+    }
+    func updateUIView(_ view:PKCanvasView,context:Context){
+        context.coordinator.owner=self
+        if view.drawing.dataRepresentation() != drawing.dataRepresentation(){view.drawing=drawing}
+        if erasing{view.tool=PKEraserTool(.vector)}else{view.tool=PKInkingTool(.pen,color:ink,width:5)}
+    }
+    final class Coordinator:NSObject,PKCanvasViewDelegate{
+        var owner:PaperMarkupCanvas;init(owner:PaperMarkupCanvas){self.owner=owner}
+        func canvasViewDrawingDidChange(_ canvasView:PKCanvasView){owner.drawing=canvasView.drawing}
+    }
+}
+private struct PaperAttachmentEditSheet:View{
+    let mode:PaperDerivativeMode
+    let image:UIImage
+    let close:()->Void
+    let save:(Data)async throws->Void
+    @Environment(\.colorScheme) private var scheme
+    @State private var left=0.0
+    @State private var top=0.0
+    @State private var right=1.0
+    @State private var bottomEdge=1.0
+    @State private var drawing=PKDrawing()
+    @State private var canvasSize=CGSize.zero
+    @State private var ink:Color = .red
+    @State private var erasing=false
+    @State private var busy=false
+    @State private var error:String?
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        VStack(spacing:10){
+            HStack{
+                Button("Cancel",action:close).frame(minHeight:44).disabled(busy)
+                Spacer()
+                PaperCopy(value:mode == .crop ? "Crop copy":"Mark up copy",size:18,bold:true,color:p.text)
+                Spacer()
+                Button("Save copy"){apply()}.frame(minHeight:44).disabled(busy).accessibilityIdentifier("paper-attachment-edit-apply")
+            }.padding(.horizontal,20)
+            GeometryReader{geo in
+                let aspect=image.size.width/max(1,image.size.height)
+                let width=min(geo.size.width,geo.size.height*aspect),height=width/aspect
+                ZStack{
+                    Image(uiImage:image).resizable().scaledToFit().frame(width:width,height:height)
+                    if mode == .crop{
+                        Rectangle().strokeBorder(p.action,lineWidth:2)
+                            .frame(width:width*CGFloat(right-left),height:height*CGFloat(bottomEdge-top))
+                            .position(x:width*CGFloat((left+right)/2),y:height*CGFloat((top+bottomEdge)/2))
+                    }else{PaperMarkupCanvas(drawing:$drawing,ink:UIColor(ink),erasing:erasing).frame(width:width,height:height)}
+                }.frame(width:width,height:height)
+                    .onAppear{canvasSize=CGSize(width:width,height:height)}
+                    .onChange(of:width){_ in
+                        let next=CGSize(width:width,height:height)
+                        if canvasSize.width>0,canvasSize.height>0,!drawing.strokes.isEmpty{
+                            drawing=drawing.transformed(using:CGAffineTransform(scaleX:next.width/canvasSize.width,y:next.height/canvasSize.height))
+                        }
+                        canvasSize=next
+                    }
+                    .frame(maxWidth:.infinity,maxHeight:.infinity)
+            }.frame(maxHeight:.infinity)
+            if mode == .crop{
+                VStack{
+                    Slider(value:$left,in:0...max(0.01,right-0.05)){Text("Left edge")}.accessibilityIdentifier("paper-crop-left")
+                    Slider(value:$right,in:min(0.99,left+0.05)...1){Text("Right edge")}.accessibilityIdentifier("paper-crop-right")
+                    Slider(value:$top,in:0...max(0.01,bottomEdge-0.05)){Text("Top edge")}.accessibilityIdentifier("paper-crop-top")
+                    Slider(value:$bottomEdge,in:min(0.99,top+0.05)...1){Text("Bottom edge")}.accessibilityIdentifier("paper-crop-bottom")
+                }.tint(p.action).padding(.horizontal,22)
+            }else{
+                HStack{
+                    ColorPicker("Ink",selection:$ink,supportsOpacity:false)
+                    Button(erasing ? "Pen":"Eraser"){erasing.toggle()}
+                    Button("Clear markup"){drawing=PKDrawing()}.disabled(drawing.strokes.isEmpty)
+                }.padding(.horizontal,22).frame(minHeight:44)
+            }
+            PaperCopy(value:"Edits attach a new image copy, up to 2048 pixels per side. The original file is kept.",size:12,color:p.secondary).padding(.horizontal,22)
+            if let error{PaperCopy(value:error,size:13,color:p.destructive).padding(.horizontal,22)}
+            if busy{ProgressView()}
+        }.padding(.vertical,8).background(p.background.ignoresSafeArea()).interactiveDismissDisabled(busy)
+    }
+    private func apply(){
+        guard !busy,let raster=image.cgImage else{return}
+        let result:UIImage?
+        if mode == .crop{
+            let w=CGFloat(raster.width),h=CGFloat(raster.height)
+            let rect=CGRect(x:w*CGFloat(left),y:h*CGFloat(top),width:w*CGFloat(right-left),height:h*CGFloat(bottomEdge-top)).integral
+                .intersection(CGRect(x:0,y:0,width:w,height:h))
+            result=raster.cropping(to:rect).map{UIImage(cgImage:$0)}
+        }else{
+            guard canvasSize.width>0,canvasSize.height>0 else{return}
+            let size=CGSize(width:CGFloat(raster.width),height:CGFloat(raster.height))
+            let format=UIGraphicsImageRendererFormat();format.scale=1
+            result=UIGraphicsImageRenderer(size:size,format:format).image{_ in
+                image.draw(in:CGRect(origin:.zero,size:size))
+                let overlay=drawing.image(from:CGRect(origin:.zero,size:canvasSize),scale:size.width/canvasSize.width)
+                overlay.draw(in:CGRect(origin:.zero,size:size))
+            }
+        }
+        guard let data=result?.pngData(),!data.isEmpty,data.count<=10*1024*1024 else{error="This edited image exceeds the attachment limit.";return}
+        busy=true
+        Task{@MainActor in defer{busy=false};do{try await save(data)}catch{self.error="The edited copy could not be saved. The original is unchanged."}}
+    }
+}
+
+
+private enum PaperNoteShareFormat:String,CaseIterable,Identifiable,Sendable{
+    case pdf="PDF document",text="Plain text",png="Image",markdown="Markdown"
+    var id:String{rawValue}
+    var extensionName:String{switch self{case .pdf:return "pdf";case .text:return "txt";case .png:return "png";case .markdown:return "md"}}
+    var action:String{switch self{case .pdf:return "Share PDF";case .text:return "Share text";case .png:return "Share PNG";case .markdown:return "Share Markdown"}}
+    var glyph:String{switch self{case .pdf:return "FileText";case .text:return "FileType";case .png:return "Image";case .markdown:return "FileCode"}}
+    var subtitle:String{
+        switch self{case .pdf:return "Keep the page layout and images";case .text:return "Just the words and lists";case .png:return "Save the page as a PNG";case .markdown:return "Keep headings, links and checklists"}
+    }
+}
+private enum PaperNoteExport{
+    static func cover(_ note:Note,dark:Bool)->UIImage?{
+        guard note.hideCover != true else{return nil}
+        if let custom=note.customCover{return UIImage(data:custom.data)}
+        if let index=note.paperCoverIndex,let asset=PaperNoteArtwork.asset(index:index,dark:dark){return UIImage(named:asset)}
+        if let index=note.artworkIndex{return UIImage(named:(dark ? "dark_":"light_")+"expand_thumb_"+String(index))}
+        let names=["paper_p2","paper_p3",dark ? "paper_book0d":"paper_book0l",dark ? "paper_book1d":"paper_book1l"]
+        return UIImage(named:names[note.resolvedArtworkIndex%4])
+    }
+    static func render(_ note:Note,format:PaperNoteShareFormat,includeCover:Bool,dark:Bool)throws->PaperShareBundle{
+        let withCover=includeCover && note.hideCover != true
+        let stem=String(PaperExportLocal.name(note.displayTitle,fallback:"Note").prefix(90))
+        let coverImage=withCover ? cover(note,dark:dark):nil
+        if withCover && coverImage==nil{throw NotesError.invalidMetadata}
+        var files:[(String,Data)]=[]
+        switch format{
+        case .text:
+            files.append((stem+".txt",Data((note.displayTitle+"\n\n"+plainShareNoteBody(note)).utf8)))
+            if let coverImage,let bytes=coverImage.pngData(){files.append((stem+"-cover.png",bytes))}
+        case .markdown:
+            let coverFile="cover.png"
+            let header=withCover ? "![Cover]("+coverFile.replacingOccurrences(of:" ",with:"%20")+")\n\n":""
+            let output="# "+escape(note.displayTitle)+"\n\n"+header+markdown(note)
+            files.append((stem+".md",Data(output.utf8)))
+            if let coverImage,let data=coverImage.pngData(){files.append((coverFile,data))}
+        case .pdf:
+            files.append((stem+".pdf",try pdf(note,cover:coverImage,dark:dark)))
+        case .png:
+            files.append((stem+".png",try png(note,cover:coverImage,dark:dark)))
+        }
+        if withCover && (format == .text || format == .markdown) && files.count != 2{throw NotesError.invalidMetadata}
+        return try PaperExportLocal.make(files)
+    }
+    private static func escape(_ text:String)->String{
+        var result=""
+        for character in text{
+            if "\\`*_[]{ }<>#|~".contains(character) && character != " "{result+="\\"}
+            result.append(character)
+        }
+        return result
+    }
+    static func markdown(_ note:Note)->String{
+        guard note.richVersion==1 else{return note.body}
+        return expandedRichLines(note).map{line in
+            let task=note.kind == .checklist ? expandedTask(line.text):nil
+            let text=task?.text ?? (note.kind == .checklist ? RichTextCore.checklistProseText(line.text):line.text)
+            let start=line.start+(task?.prefixUTF16 ?? (note.kind == .checklist ? RichTextCore.checklistProseOffset(line.text):0))
+            let runs=NotesRichDisplay.project(line.runs,onto:NSRange(location:start,length:text.utf16.count))
+            if line.codeBlock{return "```\n"+text+"\n```"}
+            let prefix:String
+            if let task{prefix=task.checked ? "- [x] ":"- [ ] "}
+            else if let heading=line.runs.first(where:{$0.key=="heading"}).flatMap({Int($0.value)}){prefix=String(repeating:"#",count:min(6,max(1,heading)))+" "}
+            else if line.list=="bullet"{prefix="- "}
+            else if line.number>0{prefix=String(line.number)+". "}
+            else if line.quoted{prefix="> "}
+            else{prefix=""}
+            let source=text as NSString
+            var cuts=Set([0,source.length])
+            for run in runs where run.start>=0 && run.end<=source.length && run.end>run.start{cuts.insert(run.start);cuts.insert(run.end)}
+            let sorted=cuts.sorted()
+            let body=zip(sorted,sorted.dropFirst()).map{from,to->String in
+                let raw=source.substring(with:NSRange(location:from,length:to-from))
+                let covering=runs.filter{$0.start<=from && $0.end>=to}
+                var result=escape(raw)
+                // A run's explicit validated link uses its actual target, not
+                // inferred URLs or a remote fetch. Inline wrappers stay local.
+                if covering.contains(where:{$0.key=="code" && $0.value=="true"}){
+                    let fence=raw.contains("`") ? "``":"`";result=fence+raw+fence
+                }else{
+                    if covering.contains(where:{$0.key=="bold" && $0.value=="true"}){result="**"+result+"**"}
+                    if covering.contains(where:{$0.key=="italic" && $0.value=="true"}){result="*"+result+"*"}
+                    if covering.contains(where:{$0.key=="strike" && $0.value=="true"}){result="~~"+result+"~~"}
+                    if covering.contains(where:{$0.key=="underline" && $0.value=="true"}){result="<u>"+result+"</u>"}
+                }
+                if let link=covering.first(where:{$0.key=="link"}),RichTextCore.canonicalValue(key:"link",value:link.value)==link.value{
+                    let target=link.value.replacingOccurrences(of:"<",with:"%3C").replacingOccurrences(of:">",with:"%3E").replacingOccurrences(of:" ",with:"%20")
+                    result="["+result+"](<"+target+">)"
+                }
+                return result
+            }.joined()
+            return String(repeating:"  ",count:line.indent)+prefix+body
+        }.joined(separator:"\n")
+    }
+    private static func document(_ note:Note,cover:UIImage?,dark:Bool)throws->NSAttributedString{
+        let p=GrapseePaperPalette(dark:dark)
+        let user=NotesPersonalizationUI.colors(note.themeIndex,dark:dark,paper:note.paperColor,pen:note.penColor)
+        let ink=UIColor(user?.pen ?? p.text)
+        let base=GrapseePaperTypography.uiFont(15.3)
+        let result=NSMutableAttributedString(string:"")
+        func add(_ text:String,font:UIFont=GrapseePaperTypography.uiFont(15.3),color:UIColor?=nil){
+            result.append(NSAttributedString(string:text,attributes:[.font:font,.foregroundColor:color ?? ink]))
+        }
+        func addImage(_ image:UIImage,width:CGFloat,height:CGFloat){
+            let attachment=NSTextAttachment()
+            attachment.image=image
+            let scale=min(width/max(1,image.size.width),height/max(1,image.size.height))
+            attachment.bounds=CGRect(x:0,y:0,width:image.size.width*scale,height:image.size.height*scale)
+            result.append(NSAttributedString(attachment:attachment));add("\n\n")
+        }
+        if let cover{addImage(cover,width:160,height:177)}
+        add(note.displayTitle+"\n",font:GrapseePaperTypography.uiFont(28,bold:true))
+        add(note.updatedAt.formatted(date:.abbreviated,time:.shortened)+"\n\n",font:GrapseePaperTypography.uiFont(12.8),color:UIColor(p.secondary))
+        if note.richVersion==1{
+            for line in expandedRichLines(note){
+                let task=note.kind == .checklist ? expandedTask(line.text):nil
+                let text=task?.text ?? (note.kind == .checklist ? RichTextCore.checklistProseText(line.text):line.text)
+                let start=line.start+(task?.prefixUTF16 ?? (note.kind == .checklist ? RichTextCore.checklistProseOffset(line.text):0))
+                let runs=NotesRichDisplay.project(line.runs,onto:NSRange(location:start,length:text.utf16.count))
+                    .filter{$0.key != "list" && $0.key != "quote" && $0.key != "indent"}
+                if let task{add(task.checked ? "☑  ":"☐  ")}
+                else if line.list=="bullet"{add("•  ")}
+                else if line.number>0{add(String(line.number)+".  ")}
+                else if line.quoted{add("│  ")}
+                result.append(NotesRichDisplay.attributed(text,runs:runs,font:base,ink:ink,struck:task?.checked==true))
+                add("\n")
+            }
+        }else{
+            let imported=RichTextCore.importLegacy(note.body,kind:note.kind)
+            result.append(NotesRichDisplay.attributed(imported.body,runs:imported.runs,font:base,ink:ink));add("\n")
+        }
+        if !note.attachments.isEmpty{
+            add("\nAttachments\n",font:GrapseePaperTypography.uiFont(18,bold:true))
+            var pixels=0
+            for file in note.attachments{
+                add(file.name+"\n",font:GrapseePaperTypography.uiFont(13,bold:true))
+                let ext=(file.name as NSString).pathExtension
+                if let type=UTType(filenameExtension:ext),type.conforms(to:.image){
+                    guard let raster=PaperAttachmentPixels.decode(file.data,maximum:900) else{throw NotesError.invalidMetadata}
+                    pixels += raster.width*raster.height
+                    guard pixels<=12_000_000 else{throw NotesError.invalidMetadata}
+                    addImage(UIImage(cgImage:raster),width:500,height:380)
+                }
+            }
+        }
+        return result
+    }
+    private static func background(_ note:Note,dark:Bool)->UIColor{
+        let palette=GrapseePaperPalette(dark:dark)
+        return UIColor(NotesPersonalizationUI.colors(note.themeIndex,dark:dark,paper:note.paperColor,pen:note.penColor)?.background ?? palette.background)
+    }
+    static func pdf(_ note:Note,cover:UIImage?,dark:Bool)throws->Data{
+        let storage=NSTextStorage(attributedString:try document(note,cover:cover,dark:dark))
+        let manager=NSLayoutManager();storage.addLayoutManager(manager)
+        let bounds=CGRect(x:0,y:0,width:612,height:792),margin:CGFloat=36
+        var pages:[NSRange]=[]
+        var consumed=0
+        // TextKit owns actual pagination and glyph/attachment placement. No
+        // screenshot, string truncation or placeholder image is exported.
+        while consumed<manager.numberOfGlyphs{
+            guard pages.count<180 else{throw NotesError.invalidMetadata}
+            let container=NSTextContainer(size:CGSize(width:bounds.width-2*margin,height:bounds.height-2*margin))
+            container.lineFragmentPadding=0;manager.addTextContainer(container)
+            manager.ensureLayout(for:container)
+            let range=manager.glyphRange(for:container)
+            guard range.length>0,NSMaxRange(range)>consumed else{throw NotesError.invalidMetadata}
+            pages.append(range);consumed=NSMaxRange(range)
+        }
+        guard !pages.isEmpty else{throw NotesError.invalidMetadata}
+        let bg=background(note,dark:dark)
+        let data=UIGraphicsPDFRenderer(bounds:bounds).pdfData{context in
+            for range in pages{
+                context.beginPage();bg.setFill();context.cgContext.fill(bounds)
+                manager.drawBackground(forGlyphRange:range,at:CGPoint(x:margin,y:margin))
+                manager.drawGlyphs(forGlyphRange:range,at:CGPoint(x:margin,y:margin))
+            }
+        }
+        guard !data.isEmpty,data.count<=32*1024*1024 else{throw NotesError.invalidMetadata}
+        return data
+    }
+    static func png(_ note:Note,cover:UIImage?,dark:Bool)throws->Data{
+        let storage=NSTextStorage(attributedString:try document(note,cover:cover,dark:dark))
+        let manager=NSLayoutManager();storage.addLayoutManager(manager)
+        let width:CGFloat=612,margin:CGFloat=36,limit:CGFloat=8192
+        let container=NSTextContainer(size:CGSize(width:width-2*margin,height:limit-2*margin));container.lineFragmentPadding=0
+        manager.addTextContainer(container);manager.ensureLayout(for:container)
+        let range=manager.glyphRange(for:container),used=manager.usedRect(for:container)
+        guard NSMaxRange(range)==manager.numberOfGlyphs else{throw NotesError.invalidMetadata}
+        let height=max(200,ceil(used.height)+2*margin)
+        guard height<=limit else{throw NotesError.invalidMetadata}
+        let format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=true
+        let bg=background(note,dark:dark)
+        let image=UIGraphicsImageRenderer(size:CGSize(width:width,height:height),format:format).image{context in
+            bg.setFill();context.cgContext.fill(CGRect(x:0,y:0,width:width,height:height))
+            manager.drawBackground(forGlyphRange:range,at:CGPoint(x:margin,y:margin))
+            manager.drawGlyphs(forGlyphRange:range,at:CGPoint(x:margin,y:margin))
+        }
+        guard let data=image.pngData(),data.count<=32*1024*1024 else{throw NotesError.invalidMetadata}
+        return data
+    }
+}
+private struct PaperSharePage:View{
+    let note:Note
+    let folderName:String
+    let close:()->Void
+    @Environment(\.colorScheme) private var scheme
+    @State private var format:PaperNoteShareFormat = .pdf
+    @State private var includeCover=true
+    @State private var busy=false
+    @State private var error:String?
+    @State private var bundle:PaperShareBundle?
+    @State private var cleanup:URL?
+    @State private var life=UUID()
+    @State private var active=true
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        VStack(spacing:0){
+            ZStack{
+                PaperCopy(value:"Share note",size:17.2,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
+                HStack{
+                    Button(action:close){GrapseePaperIcon(name:"ChevronLeft",size:23,color:p.text).frame(width:44,height:44).contentShape(Rectangle())}
+                        .disabled(busy).accessibilityLabel("Back").accessibilityIdentifier("paper-share-back")
+                    Spacer()
+                }.padding(.horizontal,8)
+            }
+            ScrollView{
+                VStack(alignment:.leading,spacing:0){
+                    VStack(spacing:12){
+                        if note.hideCover != true{PaperNoteArtwork(note:note,dark:p.dark).frame(width:116,height:129).clipped().clipShape(RoundedRectangle(cornerRadius:11)).padding(.bottom,17)}
+                        PaperCopy(value:note.displayTitle,size:19,bold:true,color:p.text).multilineTextAlignment(.center)
+                        PaperCopy(value:folderName+" · "+paperNotebookDate(note.updatedAt),size:12.5,color:p.secondary).multilineTextAlignment(.center)
+                    }.frame(maxWidth:.infinity).padding(.top,24).padding(.bottom,23)
+                    Rectangle().fill(p.divider).frame(height:0.7)
+                    PaperCopy(value:"Send a copy",size:18,bold:true,color:p.text).padding(.vertical,20)
+                    ForEach(PaperNoteShareFormat.allCases){value in
+                        Button{format=value;error=nil}label:{
+                            HStack(spacing:14){
+                                GrapseePaperIcon(name:value.glyph,size:22,color:value==format ? p.action:p.secondary)
+                                    .frame(width:44,height:44).background((value==format ? p.action:p.secondary).opacity(0.13),in:RoundedRectangle(cornerRadius:12))
+                                VStack(alignment:.leading,spacing:4){
+                                    PaperCopy(value:value.rawValue,size:14.5,bold:true,color:p.text)
+                                    PaperCopy(value:value.subtitle,size:12,color:p.secondary)
+                                }.frame(maxWidth:.infinity,alignment:.leading)
+                                ZStack{
+                                    Circle().strokeBorder(value==format ? p.action:p.divider,lineWidth:1.2).frame(width:21,height:21)
+                                    if value==format{Circle().fill(p.primaryFill).frame(width:12,height:12)}
+                                }.frame(width:44,height:44)
+                            }.frame(minHeight:70).contentShape(Rectangle())
+                        }.disabled(busy || bundle != nil).accessibilityIdentifier("paper-share-format-"+value.extensionName).accessibilityAddTraits(value==format ? .isSelected:[])
+                    }
+                    Rectangle().fill(p.divider).frame(height:0.7).padding(.top,8)
+                    Toggle(isOn:Binding(get:{note.hideCover != true && includeCover},set:{if note.hideCover != true{includeCover=$0}})){
+                        HStack(spacing:10){GrapseePaperIcon(name:"BookImage",size:20,color:p.text);PaperCopy(value:"Include cover",size:14.8,color:p.text)}
+                    }.tint(p.primaryFill).disabled(busy || bundle != nil || note.hideCover==true).frame(minHeight:54).accessibilityIdentifier("paper-share-include-cover")
+                    if note.hideCover==true{PaperCopy(value:"This note has no cover.",size:12,color:p.secondary)}
+                    else if includeCover && (format == .markdown || format == .text){
+                        PaperCopy(value:"The cover is shared as a separate image alongside the text file.",size:12,color:p.secondary)
+                    }
+                    if let error{PaperCopy(value:error,size:13,color:p.destructive).padding(.top,8)}
+                }.padding(.horizontal,22).padding(.bottom,12)
+            }.scrollIndicators(.hidden)
+            Button{prepare()}label:{
+                HStack(spacing:10){
+                    if busy{ProgressView().tint(p.onPrimary)}else{GrapseePaperIcon(name:"Share",size:19,color:p.onPrimary)}
+                    PaperCopy(value:busy ? "Preparing…":format.action,size:15,bold:true,color:p.onPrimary)
+                }.frame(maxWidth:.infinity,minHeight:49).background(p.primaryFill,in:RoundedRectangle(cornerRadius:15)).contentShape(Rectangle())
+            }.disabled(busy).padding(.horizontal,22).padding(.vertical,7).accessibilityIdentifier("paper-share-send")
+        }.background(p.background.ignoresSafeArea()).buttonStyle(.plain)
+            .sheet(item:$bundle,onDismiss:{cleanupFiles()}){value in PaperActivitySheet(bundle:value,finish:{bundle=nil})}
+            .onAppear{active=true}
+            .onDisappear{active=false;life=UUID();if bundle==nil{cleanupFiles()}}
+            .interactiveDismissDisabled(busy)
+    }
+    private func prepare(){
+        guard !busy else{return}
+        let selected=format,withCover=includeCover && note.hideCover != true,dark=p.dark,token=life,source=note
+        busy=true;error=nil
+        Task{@MainActor in
+            defer{busy=false}
+            do{
+                let result=try await Task.detached(priority:.userInitiated){try PaperNoteExport.render(source,format:selected,includeCover:withCover,dark:dark)}.value
+                guard active,life==token else{try? FileManager.default.removeItem(at:result.directory);return}
+                cleanup=result.directory;bundle=result
+            }catch{
+                self.error=selected == .png ? "This note is too large for a single image. Try PDF or text; your writing is unchanged.":"The requested copy could not be prepared. No note was changed."
+            }
+        }
+    }
+    private func cleanupFiles(){if let cleanup{try? FileManager.default.removeItem(at:cleanup)};cleanup=nil}
 }

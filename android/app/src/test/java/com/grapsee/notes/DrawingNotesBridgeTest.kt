@@ -83,4 +83,16 @@ class DrawingNotesBridgeTest {
         assertThrows(Exception::class.java){decodeDrawingNoteAttachment(source,ByteArray(bytes.size){0})}
         assertTrue(drawingAttachmentName("a/b\\c").endsWith(".gdraw"))
     }
+    @Test fun actualDrawingReplacementRetainsOriginalAttachmentTimestampAndSource(){
+        val doc=DrawingDocument()
+        val first=attachment(doc,1).first.copy(addedAt=1_800_000_000_000L,sourceKind=NoteAttachmentKind.DRAWING)
+        val b=Notebook(path);val initial=b.commitDraft(b.snapshot(),makeDrawingNoteDraft(doc,first,null))
+        val renamed=doc.copy(title="Actual edit")
+        val nextSource=attachment(renamed,2).first.copy(addedAt=1_900_000_000_000L,sourceKind=NoteAttachmentKind.DRAWING)
+        val next=b.commitDraft(initial,makeDrawingNoteDraft(renamed,nextSource,initial.notes.single(),doc.title))
+        val saved=next.notes.single().attachments.single()
+        assertEquals(nextSource.copy(addedAt=first.addedAt,sourceKind=first.sourceKind),saved)
+        assertEquals(next,Notebook(path).snapshot())
+    }
+
 }

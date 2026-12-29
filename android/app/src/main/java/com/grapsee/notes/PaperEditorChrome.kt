@@ -16,7 +16,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
 @Composable internal fun PaperEditorHeader(p:GrapseePaperPalette,saving:Boolean,enabled:Boolean,canUndo:Boolean,canRedo:Boolean,
-    onBack:()->Unit,onUndo:()->Unit,onRedo:()->Unit,onMore:()->Unit,onSave:()->Unit){
+    onBack:()->Unit,onUndo:()->Unit,onRedo:()->Unit,onMore:()->Unit,onSave:()->Unit,title:String="New note"){
     // Targets are partitioned. The visual Save pill is 54×34 while its live
     // surrounding target is taller; no invisible overlay intercepts More.
     BoxWithConstraints(Modifier.fillMaxWidth()){
@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.dp
     val opticalY=if(reference)(-2).dp else 0.dp
     Row(Modifier.fillMaxWidth().padding(end=if(reference)9.dp else 0.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
         PaperIconButton("ChevronLeft","Back",p,Modifier.testTag("editor-back"),enabled=enabled,glyphOffsetY=opticalY,action=onBack)
-        PaperText("New note",p,16.6f,true,Modifier.weight(1f).offset(y=opticalY),maxLines=2)
+        PaperText(title,p,16.6f,true,Modifier.weight(1f).offset(y=opticalY),maxLines=2)
         PaperIconButton("Undo2","Undo",p,Modifier.testTag("editor-undo"),size=20.dp,enabled=canUndo,glyphOffsetX=if(reference)14.dp else 0.dp,glyphOffsetY=opticalY,action=onUndo)
         PaperIconButton("Redo2","Redo",p,Modifier.testTag("editor-redo"),size=20.dp,enabled=canRedo,glyphOffsetX=if(reference)9.dp else 0.dp,glyphOffsetY=opticalY,action=onRedo)
         PaperIconButton("Ellipsis","More",p,Modifier.testTag("editor-more"),size=20.dp,enabled=enabled,glyphOffsetX=if(reference)1.dp else 0.dp,glyphOffsetY=opticalY,action=onMore)
@@ -38,7 +38,7 @@ import androidx.compose.ui.unit.dp
     }
     }
 }
-@Composable internal fun PaperEditorFolderRow(p:GrapseePaperPalette,folder:String,hasCover:Boolean,enabled:Boolean,onFolder:()->Unit,onCover:()->Unit){
+@Composable internal fun PaperEditorFolderRow(p:GrapseePaperPalette,folder:String,hasCover:Boolean,enabled:Boolean,onFolder:()->Unit,onCover:()->Unit,trailingOverride:Pair<String,()->Unit>?=null,dueAt:Long?=null){
     BoxWithConstraints(Modifier.fillMaxWidth()){
     val reference=maxWidth>=370.dp&&LocalDensity.current.fontScale<=1.2f
     Row(Modifier.fillMaxWidth().padding(horizontal=16.dp).heightIn(min=58.dp),verticalAlignment=Alignment.CenterVertically){
@@ -51,7 +51,7 @@ import androidx.compose.ui.unit.dp
             if(!reference)Spacer(Modifier.width(7.dp))
             GrapseePaperIcon("ChevronDown",null,Modifier.offset(y=opticalY).size(13.dp),tint=p.secondary)
         }
-        Row(Modifier.heightIn(min=48.dp).testTag("editor-art").clickable(enabled=enabled,role=Role.Button,onClick=onCover),
+        if(trailingOverride!=null){val (label,action)=trailingOverride;Row(Modifier.heightIn(min=48.dp).testTag(if(label=="Due date")"checklist-due-date"else"editor-reminder").clickable(enabled=enabled,role=Role.Button,onClick=action),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){GrapseePaperIcon(if(label=="Due date")"CalendarDays"else"BellPlus",null,Modifier.size(18.dp),tint=p.action);if(label=="Due date")PaperText(dueAt?.let{java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(it))}?:label,p,13f,true,color=p.action)}}else Row(Modifier.heightIn(min=48.dp).testTag("editor-art").clickable(enabled=enabled,role=Role.Button,onClick=onCover),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(reference)28.dp else 8.dp)){
             val opticalY=if(reference)(-1.3).dp else 0.dp
             GrapseePaperIcon("ImagePlus",null,Modifier.offset(y=opticalY).size(16.dp),tint=p.action)

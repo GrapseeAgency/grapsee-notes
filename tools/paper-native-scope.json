@@ -1387,6 +1387,66 @@
         "iphoneMethod": "testNativePaperReaderJourney",
         "proof": "reader-functional"
       }
+    ],
+    "C": [
+      {
+        "case": "writing",
+        "screens": [
+          "09a",
+          "10",
+          "22"
+        ],
+        "androidMethod": "testNativePaperWritingJourney",
+        "iphoneMethod": "testNativePaperWritingJourney",
+        "proof": "writing-functional"
+      },
+      {
+        "case": "attachments",
+        "screens": [
+          "12",
+          "13"
+        ],
+        "androidMethod": "testNativePaperAttachmentsJourney",
+        "iphoneMethod": "testNativePaperAttachmentsJourney",
+        "proof": "attachments-functional"
+      },
+      {
+        "case": "scanner",
+        "screens": [
+          "14"
+        ],
+        "androidMethod": "testNativePaperCameraJourney",
+        "iphoneMethod": "testNativePaperScannerJourney",
+        "proof": "scanner-functional"
+      },
+      {
+        "case": "scan-review",
+        "screens": [
+          "14a"
+        ],
+        "androidMethod": "testNativePaperScanReviewJourney",
+        "iphoneMethod": "testNativePaperScanReviewJourney",
+        "proof": "scan-review-functional"
+      },
+      {
+        "case": "templates",
+        "screens": [
+          "15"
+        ],
+        "androidMethod": "testNativePaperTemplatesJourney",
+        "iphoneMethod": "testNativePaperTemplatesJourney",
+        "proof": "templates-functional"
+      },
+      {
+        "case": "share",
+        "screens": [
+          "25"
+        ],
+        "androidMethod": "testNativePaperShareJourney",
+        "iphoneMethod": "testNativePaperExportJourney",
+        "proof": "share-functional",
+        "requiresExportBytes": true
+      }
     ]
   }
 }

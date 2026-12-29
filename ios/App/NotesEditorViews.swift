@@ -940,14 +940,17 @@ private struct CustomCoverThumbnail:View {
     }
 }
 struct NotesCoverArtwork:View {
+    @Environment(\.colorScheme) private var paperCoverScheme
     let custom:NoteCoverImage?
     let asset:String
     var paperIndex:Int?=nil
+    var hidden=false
     var body:some View {
         Group {
-            if let custom{CustomCoverThumbnail(cover:custom)}
-            else if let paperIndex,PaperNoteArtwork.addedCovers.indices.contains(paperIndex){
-                Image(PaperNoteArtwork.addedCovers[paperIndex]).resizable().scaledToFill()
+            if hidden{Color.clear}
+            else if let custom{CustomCoverThumbnail(cover:custom)}
+            else if let paperIndex,let asset=PaperNoteArtwork.asset(index:paperIndex,dark:paperCoverScheme == .dark){
+                Image(asset).resizable().scaledToFill()
             }
             else {Image(asset).resizable().scaledToFill()}
         }
@@ -1225,6 +1228,7 @@ struct ReferenceNoteEditor: View {
     let folders:[NoteFolder]
     let tags:[NoteTag]
     let reminderService:PaperReminderService?
+    let templateStore:PaperTemplateStore?
     let reminderStaged:Bool
     let reminderStatusUnavailable:Bool
     let onReminderStageChanged:(Bool)->Void
@@ -1266,6 +1270,7 @@ struct ReferenceNoteEditor: View {
     @State private var pendingCommit:PendingCommit?
     @State private var stagedArtwork:Int?
     @State private var stagedPaperCoverIndex:Int?
+    @State private var stagedHideCover=false
     @State private var coverCatalogPage=0
     @State private var themeCatalogPage=0
     @State private var templateCatalogPage=0
@@ -1318,6 +1323,12 @@ struct ReferenceNoteEditor: View {
     @State private var unsupportedSelection=false
     @State private var titleFocused=false
     @State private var taskFocused=false
+    @State private var paperTaskViewOverride:Bool?
+    @State private var paperCompletedExpanded=true
+    @State private var paperClearCompleted=false
+    @State private var paperDueCandidate=Date()
+    @State private var paperCoverCategory="All"
+    @State private var paperDueOpen=false
     private enum Sheet:String,Identifiable {case tags,artwork,themes,templates,options,folders,reminder
         var id:String{rawValue}
     }
@@ -1325,7 +1336,9 @@ struct ReferenceNoteEditor: View {
     private var projectedBlocks:EditorViewBlockProjection.Snapshot {blockProjection.snapshot(draft)}
     private func currentBlock(_ id:Int)->EditorBlock?{projectedBlocks.byID[id]}
     private var dark:Bool{scheme == .dark}
-    private var paperEditor:Bool{paper && !checklist && draft.original==nil}
+    private var paperEditor:Bool{paper}
+    private var paperChecklistView:Bool{checklist && (paperTaskViewOverride ?? (draft.original==nil || !projectedBlocks.blocks.contains{$0.checked==nil && !$0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}))}
+    private var paperPopulated:Bool{draft.original != nil || checklist}
     private var paperPalette:GrapseePaperPalette{.init(dark:dark)}
     private var prefix:String{dark ? "dark_":"light_"}
     private func rgb(_ v:Int)->Color{Color(red:Double((v>>16)&255)/255,green:Double((v>>8)&255)/255,blue:Double(v&255)/255)}
@@ -1351,7 +1364,8 @@ struct ReferenceNoteEditor: View {
         .custom(bold ? "Georgia-Bold":"Georgia",fixedSize:max(12,value*u)*scaleText)
     }
     private func nativeFont(_ value:CGFloat,_ u:CGFloat)->UIFont {
-        UIFont(name:"Georgia",size:max(14,value*u)*scaleText) ?? .systemFont(ofSize:max(14,value*u)*scaleText)
+        if paperEditor{return GrapseePaperTypography.uiFont(max(15,value*u)*scaleText)}
+        return UIFont(name:"Georgia",size:max(14,value*u)*scaleText) ?? .systemFont(ofSize:max(14,value*u)*scaleText)
     }
     private func txt(_ text:String,_ size:CGFloat,_ u:CGFloat,bold:Bool=false)->Text {
         Text(text).font(f(size,u,bold:bold))
@@ -1383,7 +1397,9 @@ struct ReferenceNoteEditor: View {
             ZStack {
                 backdrop.ignoresSafeArea()
                 if paperEditor {
-                    paperWritingPage(g.size,u)
+                    if paperChecklistView{paperChecklistPage(g.size,u)}
+                    else if paperPopulated{paperPopulatedWritingPage(g.size,u)}
+                    else{paperWritingPage(g.size,u)}
                 }else{
                 if !checklist && draft.themeIndex==nil && draft.paperColor==nil {editorScene(quietDesk:needsQuietDesk(height:g.size.height,unit:u))}
                 VStack(spacing:0) {
@@ -1401,7 +1417,7 @@ struct ReferenceNoteEditor: View {
                         VStack(alignment:.leading,spacing:21*u) {
                             titleField(u)
                             if draft.customCover != nil || draft.artworkIndex != nil || draft.paperCoverIndex != nil {
-                                NotesCoverArtwork(custom:draft.customCover,asset:prefix+"expand_thumb_"+String(draft.artworkIndex ?? 0),paperIndex:draft.paperCoverIndex)
+                                NotesCoverArtwork(custom:draft.customCover,asset:prefix+"expand_thumb_"+String(draft.artworkIndex ?? 0),paperIndex:draft.paperCoverIndex,hidden:draft.hideCover==true)
                                     .frame(height:170*u).frame(maxWidth:.infinity).clipped()
                                     .clipShape(RoundedRectangle(cornerRadius:12)).accessibilityLabel("Selected note cover")
                                     .accessibilityIdentifier("editor-selected-cover")
@@ -1461,15 +1477,20 @@ struct ReferenceNoteEditor: View {
                 }
             }
         }
+        .onAppear{
+            if paper && paperTaskViewOverride==nil{
+                paperTaskViewOverride=paperChecklistView
+            }
+        }
         .onChange(of:draft.body){_ in
             if let target=commandTarget,!sameBody(target){closeCommands(restore:false)}
             if let target=linkTarget,!sameBody(target){linkError="The document changed. Cancel and select the text again."}
         }
-        .sheet(item:$sheet,onDismiss:afterEditorSheetDismiss){
+        .sheet(item:paperEditorModalBinding,onDismiss:afterEditorSheetDismiss){
             item in
             switch item {
             case .tags:tagSheet
-            case .artwork:artworkSheet
+            case .artwork:if paper{paperCoverPage}else{artworkSheet}
             case .themes:themeSheet
             case .templates:templateSheet
             case .options:optionsSheet
@@ -1477,9 +1498,13 @@ struct ReferenceNoteEditor: View {
             case .reminder:PaperReminderDraftSheet(service:reminderService,draftID:draft.id,savedNoteID:draft.original?.id,onChanged:onReminderStageChanged)
             }
         }
+        .fullScreenCover(item:paperEditorFullBinding,onDismiss:afterEditorSheetDismiss){item in
+            if item == .artwork{paperCoverPage}else{paperTemplatePage}
+        }
+        .sheet(isPresented:$paperDueOpen){paperDueSheet}
         .onChange(of:customCoverCandidate){candidate in
             guard let candidate else{return}
-            stagedCustomCover=candidate;stagedArtwork=nil;stagedPaperCoverIndex=nil;coverError=""
+            stagedCustomCover=candidate;stagedArtwork=nil;stagedPaperCoverIndex=nil;stagedHideCover=false;coverError=""
             DispatchQueue.main.async{sheet = .artwork}
         }
         .overlay {
@@ -1512,6 +1537,15 @@ struct ReferenceNoteEditor: View {
                 NotesDecisionCard(title:"Remove attachment?",message:"Only the copy attached to this draft is removed.",confirm:"Remove",cancel:"Cancel",destructive:true,action:{
                     if let id=pendingAttachment{onRemoveAttachment(id)};pendingAttachment=nil;confirmDeleteAttachment=false
                 },dismiss:{pendingAttachment=nil;confirmDeleteAttachment=false})
+            } else if paperClearCompleted {
+                NotesDecisionCard(title:"Clear completed tasks?",message:"Only completed tasks are removed from this draft. Other writing and attachments stay. You can undo this change.",confirm:"Clear",cancel:"Cancel",destructive:true,action:{
+                    paperClearCompleted=false
+                    withCommittedPaperInput{
+                        var updated=draft
+                        for task in updated.tasks.filter(\.checked).sorted(by:{$0.id>$1.id}){updated.deleteTask(task.id)}
+                        draft=updated
+                    }
+                },dismiss:{paperClearCompleted=false})
             } else if confirmDeleteTask {
                 NotesDecisionCard(title:"Delete task?",message:"This removes the task from this draft.",confirm:"Delete",cancel:"Cancel",destructive:true,action:{
                     if let id=pendingTask{onDeleteTask(id)};pendingTask=nil;confirmDeleteTask=false
@@ -1524,6 +1558,13 @@ struct ReferenceNoteEditor: View {
                 Button("Done"){endEditing()}.accessibilityIdentifier("editor-keyboard-done")
             }
         }
+    }
+    private func paperFullScreen(_ item:Sheet?)->Bool{paper && (item == .artwork || item == .templates)}
+    private var paperEditorModalBinding:Binding<Sheet?>{
+        Binding(get:{paperFullScreen(sheet) ? nil:sheet},set:{value in if value != nil || !paperFullScreen(sheet){sheet=value}})
+    }
+    private var paperEditorFullBinding:Binding<Sheet?>{
+        Binding(get:{paperFullScreen(sheet) ? sheet:nil},set:{value in if value != nil || paperFullScreen(sheet){sheet=value}})
     }
     private func needsQuietDesk(height:CGFloat,unit:CGFloat)->Bool{
         let start:CGFloat=dark ? 1028:1090
@@ -1598,28 +1639,29 @@ struct ReferenceNoteEditor: View {
     private func afterEditorSheetDismiss(){
         if coverPickerRequested {
             coverPickerRequested=false
-            stagedCustomCover=nil;stagedArtwork=nil;stagedPaperCoverIndex=nil
+            stagedCustomCover=nil;stagedArtwork=nil;stagedPaperCoverIndex=nil;stagedHideCover=false
             onClearCustomCoverCandidate()
             DispatchQueue.main.async{onChooseCustomCover()}
         } else if let action=dismissedOption {
             dismissedOption=nil
             DispatchQueue.main.async{
-                switch action {case .saveDraft:requestCommit(.draft);case .delete:onDelete();case .checklist:onFormat(.checklist)}
+                switch action {case .saveDraft:requestCommit(.draft);case .delete:onDelete();case .checklist:if paper{paperTaskViewOverride=true};onFormat(.checklist)}
             }
         } else if let next=queuedSheet {
             queuedSheet=nil
             DispatchQueue.main.async{sheet=next}
         } else {
             // Candidate bytes are never retained as a canceled draft choice.
-            stagedCustomCover=nil;stagedArtwork=nil;stagedPaperCoverIndex=nil
+            stagedCustomCover=nil;stagedArtwork=nil;stagedPaperCoverIndex=nil;stagedHideCover=false
             stagedTemplate=nil;templateExpanded=false
             onClearCustomCoverCandidate()
         }
     }
     private func openArtwork(){
         guard !mediaBusy && !commitInProgress else{return}
-        stagedArtwork=draft.artworkIndex;stagedPaperCoverIndex=draft.paperCoverIndex;stagedCustomCover=draft.customCover;coverError=""
+        stagedArtwork=draft.artworkIndex;stagedPaperCoverIndex=draft.paperCoverIndex;stagedCustomCover=draft.customCover;stagedHideCover=draft.hideCover==true;coverError=""
         coverCatalogPage=(draft.artworkIndex ?? 0)/Self.catalogPageSize
+        paperCoverCategory="All"
         onClearCustomCoverCandidate()
         showEditorSheet(.artwork)
     }
@@ -1633,6 +1675,7 @@ struct ReferenceNoteEditor: View {
         showEditorSheet(.templates)
     }
     private var coverSelectionLabel:String{
+        if draft.hideCover==true{return "No cover"}
         if draft.customCover != nil{return "Custom image"}
         if let index=draft.paperCoverIndex{return "Paper artwork "+String(index+1)}
         return draft.artworkIndex.flatMap{index in noteCovers.first{$0.index==index}?.title} ?? "Automatic"
@@ -1661,7 +1704,7 @@ struct ReferenceNoteEditor: View {
     }
     private func personalizationBar(_ u:CGFloat)->some View{
         HStack(spacing:7){
-            appearancePill("photo.on.rectangle","Cover",status:coverSelectionLabel,id:"editor-direct-cover",selected:draft.customCover != nil || draft.artworkIndex != nil || draft.paperCoverIndex != nil,action:openArtwork)
+            appearancePill("photo.on.rectangle","Cover",status:coverSelectionLabel,id:"editor-direct-cover",selected:draft.hideCover==true || draft.customCover != nil || draft.artworkIndex != nil || draft.paperCoverIndex != nil,action:openArtwork)
             appearancePill("paintpalette","Theme",status:themeSelectionLabel,id:"editor-direct-theme",selected:draft.themeIndex != nil || draft.paperColor != nil || draft.penColor != nil,action:openTheme)
             appearancePill("doc.on.doc","Templates",status:"Choose a layout",id:"editor-direct-templates",selected:false,action:openTemplates)
         }.disabled(mediaBusy || commitInProgress)
@@ -1734,6 +1777,11 @@ struct ReferenceNoteEditor: View {
                     optionRow(draft.favorite ? "star.slash":"star",draft.favorite ? "Remove favorite":"Favorite","Manage favorite notes.",id:"editor-option-favorite"){draft.favorite.toggle();sheet=nil}
                     optionRow("tag","Tags","Organize this note.",id:"editor-option-tags"){showEditorSheet(.tags)}
                     optionRow("folder","Folder","Move this note to a folder.",id:"editor-option-folder"){showEditorSheet(.folders)}
+                    if paper && checklist{
+                        optionRow("list.bullet.rectangle",paperChecklistView ? "Writing view":"Checklist view","Change the editor layout without changing the note or tasks.",id:"paper-editor-view-toggle"){
+                            paperTaskViewOverride = !paperChecklistView;sheet=nil
+                        }
+                    }
                     if !checklist{optionRow("checklist","Edit as checklist","Convert selected writing to real tasks.",id:"editor-option-checklist"){dismissedOption = .checklist;sheet=nil}}
                     if draft.original != nil{optionRow("trash","Delete note","Remove this saved note after confirmation.",id:"editor-option-delete",destructive:true){dismissedOption = .delete;sheet=nil}.disabled(mediaBusy || saving)}
                 }
@@ -1754,9 +1802,9 @@ struct ReferenceNoteEditor: View {
         }.padding(20).foregroundStyle(ink).background(backdrop).presentationDetents([.large])
     }
     private func titleField(_ u:CGFloat)->some View{
-        let size=paperEditor ? 29*scaleText:max(12,(checklist ? 55:60)*u)*scaleText
+        let size=paperEditor ? (paperChecklistView ? 27:paperPopulated ? 28:29)*scaleText:max(12,(checklist ? 55:60)*u)*scaleText
         let font=paperEditor ? GrapseePaperTypography.uiFont(size,bold:true):(UIFont(name:"Georgia-Bold",size:size) ?? .boldSystemFont(ofSize:size))
-        return NotesSingleLineField(text:$draft.title,focused:$titleFocused,placeholder:paperEditor ? "Title" : (checklist ? "Untitled Checklist":"Untitled Note"),
+        return NotesSingleLineField(text:$draft.title,focused:$titleFocused,placeholder:paperEditor ? (paperChecklistView ? "Checklist title":"Title") : (checklist ? "Untitled Checklist":"Untitled Note"),
             font:font,ink:UIColor(documentPen),placeholderInk:UIColor(tertiary),caretInk:caretInk,identifier:"note-title",label:"Note title",returnKey:.next,shrink:true,
             onBegin:{if commandOpen{closeCommands(restore:false)}},
             onSubmit:{titleFocused=false;if checklist{taskFocused=true}else{lastWritingField="note-body";writingFocusRequest+=1}})
@@ -2405,7 +2453,7 @@ struct ReferenceNoteEditor: View {
         // after an empty checkbox is exited. No aggregated intro projection
         // can silently move these paragraphs back above task rows.
         HStack(alignment:.top,spacing:15*u){
-            if identifier=="checklist-intro"{RoundedRectangle(cornerRadius:1).fill(gold.opacity(0.65)).frame(width:2,height:46*u)}
+            if identifier=="checklist-intro" && !paperEditor{RoundedRectangle(cornerRadius:1).fill(gold.opacity(0.65)).frame(width:2,height:46*u)}
             ZStack(alignment:.topLeading){
                 EditorTextSurface(text:Binding(get:{currentBlock(block.id).flatMap{$0.checked==nil ? $0.text:nil} ?? block.text},set:{draft.editProseBlock(block.id,text:$0)}),
                     selection:blockSelection(block.id),font:nativeFont(31,u),ink:UIColor(documentPen),identifier:identifier,caretInk:caretInk,scrollable:false,
@@ -2414,28 +2462,45 @@ struct ReferenceNoteEditor: View {
                     onReturn:{selection in returnInProse(block.id,selection)},onSlash:{range,query in slashInBlock(block.id,range,query)},onDirectSelectionChange:invalidateDirectSelection,protectSelection:{commandOpen || showLink},
                     focusRequest:lastWritingField==identifier ? writingFocusRequest:0,onBegin:{beginWriting(identifier)})
                     .frame(minHeight:44)
-                if block.text.isEmpty{
-                    txt(identifier=="checklist-intro" ? "Add a checklist description…":"Continue writing…",30,u).italic().foregroundColor(tertiary)
+                if block.text.isEmpty && (!paperEditor || draft.original==nil || lastWritingField==identifier){
+                    Group{
+                        if paperEditor{Text(identifier=="checklist-intro" ? "Start writing…":"Continue writing…").font(GrapseePaperTypography.font(15.3))}
+                        else{txt(identifier=="checklist-intro" ? "Add a checklist description…":"Continue writing…",30,u).italic()}
+                    }.foregroundColor(tertiary)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-        }.padding(.vertical,identifier=="checklist-intro" ? 12*u:4*u)
+        }.padding(.vertical,paperEditor ? 2:(identifier=="checklist-intro" ? 12*u:4*u))
     }
     private func taskRow(_ task:EditorTask,source:NSRange,list:[EditorTask],_ u:CGFloat)->some View {
-        VStack(spacing:5*u) {
-            HStack(alignment:.top,spacing:25*u) {
-                Button{finishTaskEntry(refocus:false);onToggleTask(task.id)}label:{
-                    ZStack {
-                        Circle().strokeBorder(task.checked ? gold:tertiary,lineWidth:1.6).frame(width:49*u,height:49*u)
-                        if task.checked {Circle().fill(rgb(dark ? 0x8a8040:0x788034)).frame(width:49*u,height:49*u);icon("checkmark",u,28).foregroundColor(.white)}
+        VStack(spacing:paperEditor ? 0:5*u) {
+            HStack(alignment:.top,spacing:paperEditor ? 3:25*u) {
+                Button{
+                    if paperEditor{withCommittedPaperInput{onToggleTask(task.id)}}
+                    else{finishTaskEntry(refocus:false);onToggleTask(task.id)}
+                }label:{
+                    Group{
+                        if paperEditor{
+                            ZStack{
+                                RoundedRectangle(cornerRadius:4).fill(task.checked ? paperPalette.primaryFill:Color.clear).frame(width:19,height:19)
+                                RoundedRectangle(cornerRadius:4).strokeBorder(task.checked ? paperPalette.primaryFill:paperPalette.muted,lineWidth:1.2).frame(width:19,height:19)
+                                if task.checked{GrapseePaperIcon(name:"Check",size:14,color:.white)}
+                            }
+                        }else{
+                            ZStack{
+                                Circle().strokeBorder(task.checked ? gold:tertiary,lineWidth:1.6).frame(width:49*u,height:49*u)
+                                if task.checked {Circle().fill(rgb(dark ? 0x8a8040:0x788034)).frame(width:49*u,height:49*u);icon("checkmark",u,28).foregroundColor(.white)}
+                            }
+                        }
                     }.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(task.checked ? "Mark incomplete":"Mark complete").accessibilityIdentifier("checklist-toggle-"+String(task.id)).accessibilityAddTraits(task.checked ? .isSelected:[])
                 EditorTextSurface(text:Binding(get:{currentBlock(task.id).flatMap{$0.checked != nil ? $0.text:nil} ?? task.text},set:{onEditTask(task.id,$0)}),selection:blockSelection(task.id),font:nativeFont(34,u),ink:UIColor(task.checked && draft.penColor==nil ? tertiary:documentPen),identifier:"checklist-task-"+String(task.id),caretInk:caretInk,scrollable:false,struck:task.checked,richRuns:blockProjection.projected(draft.richRuns,onto:source),onReplacement:{value,range in draft.editTask(task.id,text:value,replacing:range)},onReturn:{selection in returnInTask(task.id,selection)},onSlash:{range,query in slashInBlock(task.id,range,query)},onDirectSelectionChange:invalidateDirectSelection,protectSelection:{commandOpen || showLink},focusRequest:lastWritingField=="checklist-task-"+String(task.id) ? writingFocusRequest:0,onBegin:{beginWriting("checklist-task-"+String(task.id))})
                     .frame(minHeight:44)
-                taskGrip(task,list:list,u)
+                if !paperEditor || paperChecklistView{taskGrip(task,list:list,u)}
             }
-            if !dark {Rectangle().fill(gold.opacity(0.16)).frame(height:0.7).padding(.leading,77*u)}
-        }.padding(.vertical,10*u)
+            if paperEditor{Rectangle().fill(paperPalette.divider).frame(height:0.7).padding(.leading,44)}
+            else if !dark {Rectangle().fill(gold.opacity(0.16)).frame(height:0.7).padding(.leading,77*u)}
+        }.padding(.vertical,paperEditor ? 1.5:10*u)
         .onDrop(of:[taskDragType],isTargeted:nil){providers in
             guard let item=providers.first else{return false}
             _=item.loadDataRepresentation(forTypeIdentifier:taskDragType.identifier){data,_ in
@@ -2455,8 +2520,10 @@ struct ReferenceNoteEditor: View {
             Button{if index+1<list.count{finishTaskEntry(refocus:false);onMoveTask(task.id,list[index+1].id)}}label:{Label("Move down",systemImage:"arrow.down")}.disabled(index+1>=list.count).accessibilityIdentifier("checklist-move-down-"+String(task.id))
             Button(role:.destructive){finishTaskEntry(refocus:false);pendingTask=task.id;confirmDeleteTask=true}label:{Label("Delete task",systemImage:"trash")}
         } label:{
-            VStack(spacing:5*u){ForEach(0..<3){_ in HStack(spacing:5*u){Circle().frame(width:5*u,height:5*u);Circle().frame(width:5*u,height:5*u)}}}
-                .foregroundColor(tertiary).frame(width:42*u,height:53*u).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            Group{
+                if paperEditor{GrapseePaperIcon(name:"GripVertical",size:17,color:paperPalette.secondary)}
+                else{VStack(spacing:5*u){ForEach(0..<3){_ in HStack(spacing:5*u){Circle().frame(width:5*u,height:5*u);Circle().frame(width:5*u,height:5*u)}}}.foregroundColor(tertiary).frame(width:42*u,height:53*u)}
+            }.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel("Reorder task").accessibilityIdentifier("checklist-reorder-"+String(task.id))
         .onDrag{
             finishTaskEntry(refocus:false)
@@ -2585,7 +2652,9 @@ struct ReferenceNoteEditor: View {
     }
     @ViewBuilder private var selectedCoverPreview:some View {
         let legacy:NoteCover?=stagedArtwork.flatMap{index in noteCovers.first{$0.index==index}}
-        if stagedCustomCover != nil || legacy != nil || stagedPaperCoverIndex != nil{
+        if stagedHideCover{
+            Text("No cover").font(.headline).frame(maxWidth:.infinity,minHeight:44).accessibilityIdentifier("editor-preset-cover-preview").accessibilityValue("No cover")
+        }else if stagedCustomCover != nil || legacy != nil || stagedPaperCoverIndex != nil{
             selectedCoverPreviewContent(custom:stagedCustomCover,legacy:legacy,paperIndex:stagedPaperCoverIndex)
         }
     }
@@ -2629,7 +2698,8 @@ struct ReferenceNoteEditor: View {
             pickerBar("Cover artwork","Choose a handcrafted cover or import your own image. Preview before applying.",doneID:"editor-artwork-done"){
                 var copy=draft
                 let accepted:Bool
-                if let selected=stagedCustomCover{accepted=copy.setCustomCover(selected)}
+                if stagedHideCover{copy.removeCover();accepted=copy.hideCover==true}
+                else if let selected=stagedCustomCover{accepted=copy.setCustomCover(selected)}
                 else if let selected=stagedPaperCoverIndex{accepted=copy.selectPaperCover(selected)}
                 else{accepted=copy.selectArtwork(stagedArtwork)}
                 if accepted{draft=copy;onClearCustomCoverCandidate();sheet=nil}
@@ -2644,16 +2714,20 @@ struct ReferenceNoteEditor: View {
                     optionRow("photo.badge.plus","Import your own image","Choose an image from Files, then preview and apply.",id:"editor-custom-cover-import"){
                         coverPickerRequested=true;sheet=nil
                     }.disabled(mediaBusy || saving)
-                    Button{stagedArtwork=nil;stagedPaperCoverIndex=nil;stagedCustomCover=nil}label:{
-                        HStack{Label("Automatic",systemImage:"sparkles");Spacer();selectedMark(stagedArtwork==nil && stagedPaperCoverIndex==nil && stagedCustomCover==nil)}
-                            .padding(12).frame(minHeight:44).background(pickerBorder(stagedArtwork==nil && stagedPaperCoverIndex==nil && stagedCustomCover==nil))
-                    }.buttonStyle(EditorPressStyle()).accessibilityIdentifier("editor-artwork-automatic").accessibilityAddTraits(stagedArtwork==nil && stagedPaperCoverIndex==nil && stagedCustomCover==nil ? .isSelected:[])
+                    Button{stagedArtwork=nil;stagedPaperCoverIndex=nil;stagedCustomCover=nil;stagedHideCover=false}label:{
+                        HStack{Label("Automatic",systemImage:"sparkles");Spacer();selectedMark(!stagedHideCover && stagedArtwork==nil && stagedPaperCoverIndex==nil && stagedCustomCover==nil)}
+                            .padding(12).frame(minHeight:44).background(pickerBorder(!stagedHideCover && stagedArtwork==nil && stagedPaperCoverIndex==nil && stagedCustomCover==nil))
+                    }.buttonStyle(EditorPressStyle()).accessibilityIdentifier("editor-artwork-automatic").accessibilityAddTraits(!stagedHideCover && stagedArtwork==nil && stagedPaperCoverIndex==nil && stagedCustomCover==nil ? .isSelected:[])
+                    Button{stagedArtwork=nil;stagedPaperCoverIndex=nil;stagedCustomCover=nil;stagedHideCover=true}label:{
+                        HStack{Label("Remove cover",systemImage:"nosign");Spacer();selectedMark(stagedHideCover)}
+                            .padding(12).frame(minHeight:44).background(pickerBorder(stagedHideCover))
+                    }.buttonStyle(EditorPressStyle()).accessibilityIdentifier("paper-cover-remove").accessibilityAddTraits(stagedHideCover ? .isSelected:[])
                     if paper || stagedPaperCoverIndex != nil{
                         HStack(spacing:6){
                             ForEach(PaperNoteArtwork.addedCovers.indices,id:\.self){index in
-                                Button{stagedPaperCoverIndex=index;stagedArtwork=nil;stagedCustomCover=nil}label:{
+                                Button{stagedPaperCoverIndex=index;stagedArtwork=nil;stagedCustomCover=nil;stagedHideCover=false}label:{
                                     VStack(alignment:.leading,spacing:4){
-                                        Image(PaperNoteArtwork.addedCovers[index]).resizable().scaledToFill()
+                                        Image(PaperNoteArtwork.asset(index:index,dark:dark) ?? "").resizable().scaledToFill()
                                             .frame(height:72).frame(maxWidth:.infinity).clipped().clipShape(RoundedRectangle(cornerRadius:8))
                                         HStack{Text("Paper "+String(index+1)).font(.caption);Spacer(minLength:0);selectedMark(stagedPaperCoverIndex==index)}
                                     }.padding(5).background(pickerBorder(stagedPaperCoverIndex==index)).contentShape(Rectangle())
@@ -2664,7 +2738,7 @@ struct ReferenceNoteEditor: View {
                     }
                     if noteCovers.isEmpty{Text("Cover collection unavailable.").font(.footnote).foregroundStyle(tertiary)}
                     catalogGrid(catalogSlice(noteCovers,page:coverCatalogPage)){cover in
-                            Button {stagedArtwork=cover.index;stagedPaperCoverIndex=nil;stagedCustomCover=nil} label:{
+                            Button {stagedArtwork=cover.index;stagedPaperCoverIndex=nil;stagedCustomCover=nil;stagedHideCover=false} label:{
                                 VStack(alignment:.leading,spacing:5) {
                                     Image(prefix+"expand_thumb_"+String(cover.index)).resizable().scaledToFill()
                                         .frame(height:90).frame(maxWidth:.infinity).clipped().clipShape(RoundedRectangle(cornerRadius:9))
@@ -2934,14 +3008,14 @@ extension ReferenceNoteEditor{
     // mutate the model while UIKit still owns an incomplete IME composition.
     private func withCommittedPaperInput(restoreFocus:Bool=false,_ action:@escaping()->Void){
         guard !commitInProgress else{return}
-        let wasTitle=titleFocused,wasBody=focusedBody
+        let wasTitle=titleFocused,wasBody=focusedBody,field=lastWritingField
         endEditing()
         DispatchQueue.main.async{
             guard !commitInProgress else{return}
             action()
             if restoreFocus && paperEditor && !commandOpen && !showLink {
                 if wasTitle{titleFocused=true}
-                else if wasBody{lastWritingField="note-body";writingFocusRequest+=1}
+                else if wasBody || checklist{lastWritingField=field;writingFocusRequest+=1}
             }
         }
     }
@@ -2949,7 +3023,7 @@ extension ReferenceNoteEditor{
         VStack(spacing:0){
             HStack(spacing:0){
                 paperEditorButton("ChevronLeft","Back","editor-cancel"){endEditing();onCancel()}
-                paperEditorText("New note",16.6,bold:true,color:paperPalette.text).lineLimit(2)
+                paperEditorText(paperChecklistView ? "Checklist":draft.original==nil ? "New note":"Edit note",16.6,bold:true,color:paperPalette.text).lineLimit(2)
                 Spacer(minLength:2)
                 if !dynamicType.isAccessibilitySize{
                     paperEditorButton("Undo2","Undo","editor-undo",disabled:!canUndo){withCommittedPaperInput(restoreFocus:true,onUndo)}
@@ -3030,6 +3104,414 @@ extension ReferenceNoteEditor{
                 .accessibilityIdentifier("paper-editor-reminder")
         }.padding(.leading,22).padding(.trailing,12).buttonStyle(.plain)
     }
+
+
+    private var paperCoverCatalogOrder:[Int]{[5,6,3,0,8,7,9,2,4,1]}
+    private func paperCoverCategoryMatches(_ index:Int)->Bool{
+        switch paperCoverCategory{
+        case "Nature":return [5,3,0,7].contains(index)
+        case "Floral":return [5,6,2].contains(index)
+        case "Food":return [8,9].contains(index)
+        case "Animals":return [3,4].contains(index)
+        default:return true
+        }
+    }
+    private func legacyCoverCategoryMatches(_ index:Int)->Bool{
+        switch paperCoverCategory{
+        case "Nature":return [0,1,3,4,5,7,8,9,10,11,12,13,14,15,16,17,18,19].contains(index)
+        case "Floral":return [1,4,13,15,19].contains(index)
+        case "Food":return index==6
+        case "Animals":return false
+        default:return true
+        }
+    }
+    private func paperCoverTitle(_ index:Int)->String{
+        let titles=["Sailboat at dusk","Notebook and pencil","Purple irises","Kingfisher by the river","Sleeping kitten","Mountain meadow","Daisy and bee","Moonlit cottage","Cherries","Tea and croissant"]
+        return titles.indices.contains(index) ? titles[index]:"Paper artwork"
+    }
+    private var paperAutomaticAsset:String{
+        let value=draft.id.uuidString.lowercased().utf8.reduce(0){($0*31+Int($1))%8}
+        return ["paper_p2","paper_p3",dark ? "paper_book0d":"paper_book0l",dark ? "paper_book1d":"paper_book1l"][value%4]
+    }
+    private var paperCoverPreviewActual:some View{
+        let asset=stagedArtwork.map{prefix+"expand_thumb_"+String($0)} ?? paperAutomaticAsset
+        return Group{
+            if stagedHideCover{
+                RoundedRectangle(cornerRadius:11).fill(paperPalette.fill)
+                    .overlay{paperEditorText("No cover",13,bold:true,color:paperPalette.secondary)}
+            }else{
+                NotesCoverArtwork(custom:stagedCustomCover,asset:asset,paperIndex:stagedPaperCoverIndex)
+            }
+        }.frame(width:122,height:136).clipped().clipShape(RoundedRectangle(cornerRadius:11))
+            .accessibilityElement(children:.ignore).accessibilityLabel("Selected cover preview")
+            .accessibilityIdentifier(stagedCustomCover != nil ? "editor-custom-cover-preview":"editor-preset-cover-preview")
+            .accessibilityValue(stagedHideCover ? "No cover":stagedCustomCover != nil ? "Custom image":stagedPaperCoverIndex.map(paperCoverTitle) ?? stagedArtwork.map{"Artwork "+String($0+1)} ?? "Automatic cover")
+    }
+    private func paperApplyCover(){
+        var copy=draft
+        let valid:Bool
+        if stagedHideCover{copy.removeCover();valid=copy.hideCover==true}
+        else if let selected=stagedCustomCover{valid=copy.setCustomCover(selected)}
+        else if let selected=stagedPaperCoverIndex{valid=copy.selectPaperCover(selected)}
+        else{valid=copy.selectArtwork(stagedArtwork)}
+        if valid{draft=copy;onClearCustomCoverCandidate();sheet=nil}
+        else{coverError="This cover could not be applied. Your current note is unchanged."}
+    }
+    private var paperCoverPage:some View{
+        VStack(spacing:0){
+            ZStack{
+                paperEditorText("Choose cover",17.2,bold:true,color:paperPalette.text).accessibilityAddTraits(.isHeader)
+                HStack{
+                    paperEditorButton("ChevronLeft","Back","paper-cover-back"){sheet=nil}
+                    Spacer()
+                    Button(action:paperApplyCover){
+                        paperEditorText("Apply",15,bold:true,color:paperPalette.action).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.disabled(mediaBusy || commitInProgress).accessibilityIdentifier("editor-artwork-done")
+                }.padding(.horizontal,12)
+            }
+            ScrollView{
+                VStack(spacing:0){
+                    paperCoverPreviewActual.padding(.top,18)
+                    paperEditorText(draft.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "Untitled note":draft.title,16.6,bold:true,color:paperPalette.text).padding(.top,20)
+                    if !coverError.isEmpty{paperEditorText(coverError,13,color:paperPalette.destructive).padding(.top,8)}
+                    HStack(spacing:10){
+                        Button{
+                            guard !mediaBusy && !commitInProgress else{return}
+                            coverPickerRequested=true;sheet=nil
+                        }label:{
+                            HStack(spacing:7){GrapseePaperIcon(name:"Images",size:19,color:paperPalette.action);paperEditorText("My photos",13.5,bold:true,color:paperPalette.text)}
+                                .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                        }.accessibilityIdentifier("editor-custom-cover-import").disabled(mediaBusy || commitInProgress)
+                        Button{stagedArtwork=nil;stagedPaperCoverIndex=nil;stagedCustomCover=nil;stagedHideCover=true}label:{
+                            HStack(spacing:7){GrapseePaperIcon(name:"CircleSlash",size:17,color:paperPalette.secondary);paperEditorText("Remove",13.5,bold:true,color:paperPalette.text)}
+                                .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                        }.accessibilityIdentifier("paper-cover-remove").accessibilityHint("Use no cover artwork").accessibilityAddTraits(stagedHideCover ? .isSelected:[])
+                    }.padding(.top,27)
+                    Rectangle().fill(paperPalette.divider).frame(height:0.7).padding(.top,12)
+                    ScrollView(.horizontal,showsIndicators:false){
+                        HStack(spacing:5){
+                            ForEach(["All","Nature","Floral","Food","Animals"],id:\.self){category in
+                                Button{paperCoverCategory=category}label:{
+                                    paperEditorText(category,12.5,bold:true,color:category==paperCoverCategory ? paperPalette.action:paperPalette.text)
+                                        .padding(.horizontal,12).frame(height:31)
+                                        .background(category==paperCoverCategory ? paperPalette.tint:paperPalette.fill,in:Capsule())
+                                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                                }.accessibilityIdentifier("paper-cover-category-"+category.lowercased()).accessibilityAddTraits(category==paperCoverCategory ? .isSelected:[])
+                            }
+                        }
+                    }.padding(.top,20)
+                    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:dynamicType.isAccessibilitySize ? 2:3),spacing:12){
+                        ForEach(paperCoverCatalogOrder.filter{PaperNoteArtwork.addedCovers.indices.contains($0) && paperCoverCategoryMatches($0)},id:\.self){index in
+                            paperCoverTile(title:paperCoverTitle(index),asset:PaperNoteArtwork.asset(index:index,dark:dark) ?? "",selected:!stagedHideCover && (stagedPaperCoverIndex==index || (stagedPaperCoverIndex==nil && stagedArtwork==nil && stagedCustomCover==nil && PaperNoteArtwork.asset(index:index,dark:dark)==paperAutomaticAsset)),id:"editor-paper-artwork-"+String(index)){
+                                stagedPaperCoverIndex=index;stagedArtwork=nil;stagedCustomCover=nil;stagedHideCover=false
+                            }
+                        }
+                    }.padding(.top,9)
+                    Button{stagedArtwork=nil;stagedPaperCoverIndex=nil;stagedCustomCover=nil;stagedHideCover=false}label:{
+                        HStack{paperEditorText("Automatic cover",13.5,bold:true,color:paperPalette.text);Spacer();if !stagedHideCover && stagedArtwork==nil && stagedPaperCoverIndex==nil && stagedCustomCover==nil{GrapseePaperIcon(name:"Check",size:18,color:paperPalette.action)}}
+                            .frame(minHeight:44).contentShape(Rectangle())
+                    }.padding(.top,12).accessibilityIdentifier("editor-artwork-automatic")
+                        .accessibilityAddTraits(!stagedHideCover && stagedArtwork==nil && stagedPaperCoverIndex==nil && stagedCustomCover==nil ? .isSelected:[])
+                    if !noteCovers.filter({legacyCoverCategoryMatches($0.index)}).isEmpty{
+                        HStack{paperEditorText("Classic covers",16,bold:true,color:paperPalette.text);Spacer()}.padding(.top,24)
+                        LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:dynamicType.isAccessibilitySize ? 2:3),spacing:12){
+                            ForEach(noteCovers.filter{legacyCoverCategoryMatches($0.index)}){cover in
+                                paperCoverTile(title:cover.title,asset:prefix+"expand_thumb_"+String(cover.index),selected:stagedArtwork==cover.index,id:"editor-artwork-"+String(cover.index)){
+                                    stagedArtwork=cover.index;stagedPaperCoverIndex=nil;stagedCustomCover=nil;stagedHideCover=false
+                                }
+                            }
+                        }.padding(.top,10)
+                    }
+                }.padding(.horizontal,22).padding(.bottom,24).frame(maxWidth:560)
+            }.scrollIndicators(.hidden).accessibilityIdentifier("editor-cover-catalog-scroll")
+        }.background(paperPalette.background.ignoresSafeArea()).buttonStyle(.plain)
+    }
+    private func paperCoverTile(title:String,asset:String,selected:Bool,id:String,action:@escaping()->Void)->some View{
+        Button(action:action){
+            ZStack(alignment:.topTrailing){
+                GeometryReader{geo in
+                    Image(asset).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped()
+                        .clipShape(RoundedRectangle(cornerRadius:11))
+                }.aspectRatio(106.0/116.0,contentMode:.fit)
+                if selected{
+                    GrapseePaperIcon(name:"Check",size:14,color:paperPalette.onPrimary)
+                        .frame(width:24,height:24).background(paperPalette.primaryFill,in:Circle()).padding(5)
+                }
+            }.padding(4)
+                .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(selected ? paperPalette.action:Color.clear,lineWidth:1.6))
+                .contentShape(Rectangle())
+        }.accessibilityLabel(title).accessibilityIdentifier(id).accessibilityAddTraits(selected ? .isSelected:[])
+    }
+    private var paperTemplatePage:some View{
+        PaperTemplateShelf(store:templateStore,sourceDraft:draft,requiresConfirmation:draft.hasWrittenContent,close:{sheet=nil},onChoose:{template,confirmed in
+            var next=draft
+            guard next.applyTemplate(template,replaceConfirmed:confirmed) else{return false}
+            draft=next;sheet=nil;return true
+        })
+    }
+    private var paperPopulatedFolderLine:some View{
+        HStack(spacing:6){
+            Menu{folderChoices}label:{
+                HStack(spacing:5){
+                    GrapseePaperIcon(name:"Folder",size:16,color:paperPalette.action)
+                    paperEditorText(draft.folderId==nil ? "All notes":folderName,13,bold:true,color:paperPalette.action)
+                    GrapseePaperIcon(name:"ChevronDown",size:13,color:paperPalette.action)
+                }.frame(minHeight:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("editor-folder")
+            Spacer(minLength:2)
+            if paperChecklistView{
+                Button{paperDueCandidate=draft.checklistDueAt ?? Date();paperDueOpen=true}label:{
+                    HStack(spacing:6){
+                        GrapseePaperIcon(name:"CalendarDays",size:16,color:paperPalette.action)
+                        paperEditorText(draft.checklistDueAt.map(paperDueLabel) ?? "Due date",13,bold:true,color:paperPalette.action)
+                    }.frame(minHeight:44).contentShape(Rectangle())
+                }.accessibilityIdentifier("paper-checklist-due")
+            }else{
+                paperEditorButton("BellPlus","Reminder","paper-editor-reminder",disabled:mediaBusy || commitInProgress){showEditorSheet(.reminder)}
+            }
+        }.padding(.horizontal,22).buttonStyle(.plain)
+    }
+    private func paperDueLabel(_ date:Date)->String{
+        let formatter=DateFormatter();formatter.setLocalizedDateFormatFromTemplate("d MMMM");return formatter.string(from:date)
+    }
+    private var paperDueSheet:some View{
+        VStack(alignment:.leading,spacing:15){
+            HStack{
+                paperEditorText("Due date",20,bold:true,color:paperPalette.text)
+                Spacer()
+                paperEditorButton("X","Close","paper-due-close"){paperDueOpen=false}
+            }
+            DatePicker("Checklist due date",selection:$paperDueCandidate,displayedComponents:.date)
+                .datePickerStyle(.graphical).tint(paperPalette.action).accessibilityIdentifier("paper-due-datepicker")
+            paperEditorText("A due date belongs to this checklist. It does not create a notification.",13,color:paperPalette.secondary)
+            Button{
+                var next=draft;next.checklistDueAt=paperDueCandidate;draft=next;paperDueOpen=false
+            }label:{
+                paperEditorText("Apply date",15,bold:true,color:paperPalette.onPrimary)
+                    .frame(maxWidth:.infinity,minHeight:49).background(paperPalette.primaryFill,in:RoundedRectangle(cornerRadius:15))
+            }.buttonStyle(.plain).accessibilityIdentifier("paper-due-apply")
+            if draft.checklistDueAt != nil{
+                Button("Remove due date"){var next=draft;next.checklistDueAt=nil;draft=next;paperDueOpen=false}
+                    .foregroundStyle(paperPalette.destructive).frame(minHeight:44).accessibilityIdentifier("paper-due-remove")
+            }
+            Spacer()
+        }.padding(22).background(paperPalette.background.ignoresSafeArea())
+    }
+    private var paperPopulatedTags:some View{
+        ScrollView(.horizontal,showsIndicators:false){
+            HStack(spacing:7){
+                ForEach(tags.filter{draft.tags.contains($0.id)}){tag in
+                    Button{showEditorSheet(.tags)}label:{
+                        paperEditorText("#"+tag.name,12.5,bold:true,color:paperPalette.action)
+                            .padding(.horizontal,10).frame(height:28).background(paperPalette.tint,in:RoundedRectangle(cornerRadius:9))
+                            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.accessibilityIdentifier("editor-tag-"+tag.id)
+                }
+                paperEditorButton("Plus","Manage tags","editor-tags"){showEditorSheet(.tags)}
+            }
+        }.buttonStyle(.plain)
+    }
+    private func paperDocumentDate(_ date:Date)->String{
+        let formatter=DateFormatter();formatter.setLocalizedDateFormatFromTemplate("d MMMM yyyy")
+        let day=formatter.string(from:date);formatter.dateFormat="";formatter.dateStyle = .none;formatter.timeStyle = .short
+        return day+"   ·   "+formatter.string(from:date)
+    }
+    private func paperMixedWriting(_ u:CGFloat)->some View{
+        let projection=projectedBlocks
+        return LazyVStack(alignment:.leading,spacing:3){
+            ForEach(projection.blocks){block in
+                if let checked=block.checked{
+                    taskRow(EditorTask(id:block.id,text:block.text,checked:checked),source:block.textRange,list:projection.tasks,u)
+                        .id("checklist-task-"+String(block.id))
+                }else{
+                    let identifier=proseIdentifier(block.id,in:projection.blocks)
+                    proseRow(block,identifier:identifier,u).id(identifier)
+                }
+            }
+            paperEditorButton("Plus","Add checklist item","checklist-add"){appendTaskAndFocus()}
+        }
+    }
+    private func paperFormatAction(_ name:String,label:String,style:EditorFormat)->some View{
+        paperEditorButton(name,label,"paper-format-"+style.rawValue,disabled:commitInProgress){
+            withCommittedPaperInput(restoreFocus:true){onFormat(style)}
+        }
+    }
+    private var paperFormatStrip:some View{
+        ScrollView(.horizontal,showsIndicators:false){
+            HStack(spacing:0){
+                Button{
+                    withCommittedPaperInput{slashRange=nil;slashSource=nil;commandQuery="";commandCategory="Typography";commandSession=UUID();commandTarget=freezeWritingTarget();animate{commandOpen=true}}
+                }label:{paperEditorText("Aa",17,bold:true,color:paperPalette.text).frame(width:44,height:44).contentShape(Rectangle())}
+                    .accessibilityIdentifier("paper-format-typography").accessibilityLabel("Typography")
+                paperFormatAction("Bold",label:"Bold",style:.bold)
+                paperFormatAction("Italic",label:"Italic",style:.italic)
+                paperFormatAction("Underline",label:"Underline",style:.underline)
+                paperFormatAction("Strikethrough",label:"Strikethrough",style:.strikethrough)
+                paperEditorButton("Highlighter","Highlight","paper-format-highlight"){
+                    withCommittedPaperInput(restoreFocus:true){_ = onApplyStyle("highlight","#F8E7A1",nil)}
+                }
+                paperFormatAction("List",label:"Bulleted list",style:.bullet)
+                paperFormatAction("ListOrdered",label:"Numbered list",style:.ordered)
+            }.padding(.horizontal,13)
+        }.buttonStyle(.plain).background(paperPalette.background)
+    }
+    private func paperPopulatedWritingPage(_ size:CGSize,_ u:CGFloat)->some View{
+        VStack(spacing:0){
+            paperEditorHeader
+            if size.height>220{paperPopulatedFolderLine.padding(.top,6)}
+            if saving || mediaBusy{saveStatusLine.padding(.horizontal,22)}
+            ScrollViewReader{proxy in
+                ScrollView{
+                    VStack(alignment:.leading,spacing:0){
+                        titleField(u)
+                        paperEditorText(paperDocumentDate(draft.updatedAt),12.8,color:paperPalette.secondary).padding(.top,3)
+                        paperPopulatedTags.padding(.top,13)
+                        Rectangle().fill(paperPalette.divider).frame(height:0.7).padding(.bottom,19)
+                        if checklist{paperMixedWriting(u)}
+                        else{noteWriting(u,max(220,size.height-(commandOpen ? 460:340))).id("note-body")}
+                        attachmentList(u).padding(.top,14)
+                    }.padding(.horizontal,22).padding(.bottom,12).frame(maxWidth:560)
+                }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
+                    .onChange(of:writingFocusRequest){_ in proxy.scrollTo(lastWritingField,anchor:.center)}
+                    .onChange(of:size.height){_ in if focusedBody || checklist{proxy.scrollTo(lastWritingField,anchor:.center)}}
+            }
+            if commandOpen{
+                commandPalette(u,height:min(paletteViewportHeight(size.height,u),max(90,size.height*0.42)),width:min(size.width,560),condensed:size.height<300)
+                    .padding(.horizontal,12).padding(.bottom,4)
+            }else{paperFormatStrip}
+            paperEditorToolbar.layoutPriority(2)
+        }.foregroundStyle(ink).accessibilityHidden(sheet != nil)
+    }
+    private var paperChecklistProgress:some View{
+        let count=projectedBlocks.tasks.count,done=projectedBlocks.tasks.filter(\.checked).count
+        let ratio=count==0 ? 0:Double(done)/Double(count)
+        return VStack(spacing:8){
+            HStack{
+                paperEditorText("\(done) of \(count) completed",13,color:paperPalette.secondary)
+                Spacer()
+                paperEditorText("\(Int((ratio*100).rounded()))%",13,bold:true,color:paperPalette.action)
+            }
+            ProgressView(value:ratio).tint(paperPalette.primaryFill).accessibilityLabel("Checklist progress").accessibilityValue("\(done) of \(count) complete")
+        }.padding(.top,8).padding(.bottom,17)
+    }
+    private func paperChecklistEntry(_ u:CGFloat)->some View{
+        HStack(spacing:4){
+            Button{addTask()}label:{
+                GrapseePaperIcon(name:"Plus",size:20,color:paperPalette.action).frame(width:44,height:44).contentShape(Rectangle())
+            }.accessibilityLabel("Add item").accessibilityIdentifier("checklist-add").buttonStyle(.plain)
+            let font=GrapseePaperTypography.uiFont(14.5*scaleText,bold:true)
+            NotesSingleLineField(text:taskEntryBinding,focused:$taskFocused,placeholder:"Add item",font:font,ink:UIColor(documentPen),placeholderInk:UIColor(paperPalette.action),caretInk:caretInk,identifier:"checklist-task-input",label:"Add checklist item",returnKey:.done,
+                onBegin:{if commandOpen{closeCommands(restore:false)};taskEntryReveal+=1},onEnd:{finishTaskEntry(refocus:false)},onSubmit:returnFromTaskEntry)
+                .frame(minHeight:44)
+        }.id("checklist-task-input")
+    }
+    private func paperTaskSort(ascending:Bool){
+        withCommittedPaperInput{
+            var copy=draft
+            let tasks=copy.tasks
+            let slots=tasks.map(\.id)
+            let desired=tasks.sorted{a,b in
+                let comparison=a.text.localizedCaseInsensitiveCompare(b.text)
+                if a.checked != b.checked{return !a.checked}
+                if comparison == .orderedSame{return a.id<b.id}
+                return ascending ? comparison == .orderedAscending:comparison == .orderedDescending
+            }.map(\.id)
+            var order=slots
+            for (destination,wanted) in desired.enumerated(){
+                guard let origin=order.firstIndex(of:wanted),origin != destination else{continue}
+                copy.moveTask(slots[origin],slots[destination])
+                order.remove(at:origin);order.insert(wanted,at:destination)
+            }
+            draft=copy
+        }
+    }
+    private var paperChecklistBottom:some View{
+        VStack(spacing:0){
+            Rectangle().fill(paperPalette.divider).frame(height:0.7)
+            HStack(spacing:0){
+                Menu{
+                    ForEach(0..<5,id:\.self){level in
+                        Button(level==0 ? "No indentation":"Indent level "+String(level)){
+                            withCommittedPaperInput(restoreFocus:true){_ = onApplyStyle("indent",level==0 ? "":String(level),nil)}
+                        }
+                    }
+                }label:{paperChecklistMenuLabel("IndentIncrease","Indent")}
+                    .accessibilityIdentifier("paper-checklist-indent")
+                Menu{
+                    Button("Sort A–Z"){paperTaskSort(ascending:true)}
+                    Button("Sort Z–A"){paperTaskSort(ascending:false)}
+                }label:{paperChecklistMenuLabel("ArrowDownWideNarrow","Sort")}.accessibilityIdentifier("paper-checklist-sort")
+                paperEditorTool("CalendarDays","Due date","paper-checklist-date"){paperDueCandidate=draft.checklistDueAt ?? Date();paperDueOpen=true}
+                paperEditorTool("Paperclip","Attach","editor-attach",allowed:!mediaBusy && !saving){endEditing();onAttach()}
+                paperEditorTool("Tag","Tags","editor-tags"){showEditorSheet(.tags)}
+            }.padding(.horizontal,5)
+        }.background(backdrop.ignoresSafeArea(edges:.bottom))
+    }
+    private func paperChecklistMenuLabel(_ icon:String,_ label:String)->some View{
+        VStack(spacing:4){
+            GrapseePaperIcon(name:icon,size:20,color:paperPalette.text)
+            paperEditorText(label,11.2,color:paperPalette.secondary)
+        }.frame(maxWidth:.infinity,minHeight:55).contentShape(Rectangle())
+    }
+    private func paperChecklistPage(_ size:CGSize,_ u:CGFloat)->some View{
+        let projection=projectedBlocks
+        let open=projection.tasks.filter{!$0.checked}
+        let completed=projection.tasks.filter(\.checked)
+        return VStack(spacing:0){
+            paperEditorHeader
+            if size.height>220{paperPopulatedFolderLine.padding(.top,6)}
+            if saving || mediaBusy{saveStatusLine.padding(.horizontal,22)}
+            ScrollViewReader{proxy in
+                ScrollView{
+                    VStack(alignment:.leading,spacing:0){
+                        titleField(u)
+                        paperChecklistProgress
+                        if !projection.blocks.filter({$0.checked==nil && !$0.text.isEmpty}).isEmpty{
+                            ForEach(projection.blocks.filter{$0.checked==nil && !$0.text.isEmpty}){block in
+                                let identifier=proseIdentifier(block.id,in:projection.blocks)
+                                proseRow(block,identifier:identifier,u).id(identifier)
+                            }
+                        }
+                        LazyVStack(spacing:0){
+                            ForEach(open.filter{$0.id != liveTaskID}){task in
+                                if let block=projection.byID[task.id]{taskRow(task,source:block.textRange,list:open,u).id("checklist-task-"+String(task.id))}
+                            }
+                        }
+                        paperChecklistEntry(u).padding(.top,2)
+                        HStack{
+                            Button{paperCompletedExpanded.toggle()}label:{
+                                HStack(spacing:7){
+                                    paperEditorText("Completed",16,bold:true,color:paperPalette.text)
+                                    GrapseePaperIcon(name:paperCompletedExpanded ? "ChevronDown":"ChevronRight",size:16,color:paperPalette.secondary)
+                                }.frame(minHeight:44).contentShape(Rectangle())
+                            }.accessibilityIdentifier("paper-checklist-completed").accessibilityValue(paperCompletedExpanded ? "Expanded":"Collapsed")
+                            Spacer()
+                            Button{paperClearCompleted=true}label:{
+                                paperEditorText("Clear",13,bold:true,color:paperPalette.action).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                            }.disabled(completed.isEmpty).accessibilityIdentifier("paper-checklist-clear")
+                        }.buttonStyle(.plain).padding(.top,12)
+                        if paperCompletedExpanded{
+                            LazyVStack(spacing:0){
+                                ForEach(completed){task in
+                                    if let block=projection.byID[task.id]{taskRow(task,source:block.textRange,list:completed,u).id("checklist-task-"+String(task.id))}
+                                }
+                            }
+                        }
+                        attachmentList(u).padding(.top,8)
+                    }.padding(.horizontal,22).padding(.bottom,12).frame(maxWidth:560)
+                }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
+                    .onChange(of:writingFocusRequest){_ in proxy.scrollTo(lastWritingField,anchor:.center)}
+                    .onChange(of:taskEntryReveal){_ in proxy.scrollTo("checklist-task-input",anchor:.center)}
+                    .onChange(of:taskFocused){focused in if focused{proxy.scrollTo("checklist-task-input",anchor:.center)}}
+                    .onChange(of:size.height){_ in if taskFocused{proxy.scrollTo("checklist-task-input",anchor:.center)}}
+            }
+            if commandOpen{
+                commandPalette(u,height:min(paletteViewportHeight(size.height,u),max(90,size.height*0.42)),width:min(size.width,560),condensed:size.height<300)
+                    .padding(.horizontal,12).padding(.bottom,4)
+            }
+            paperChecklistBottom.layoutPriority(2)
+        }.foregroundStyle(ink).accessibilityHidden(sheet != nil)
+    }
     private func paperWritingPage(_ size:CGSize,_ u:CGFloat)->some View{
         VStack(spacing:0){
             paperEditorHeader
@@ -3040,7 +3522,7 @@ extension ReferenceNoteEditor{
                     VStack(alignment:.leading,spacing:18){
                         titleField(u)
                         if draft.customCover != nil || draft.artworkIndex != nil || draft.paperCoverIndex != nil{
-                            NotesCoverArtwork(custom:draft.customCover,asset:prefix+"expand_thumb_"+String(draft.artworkIndex ?? 0),paperIndex:draft.paperCoverIndex)
+                            NotesCoverArtwork(custom:draft.customCover,asset:prefix+"expand_thumb_"+String(draft.artworkIndex ?? 0),paperIndex:draft.paperCoverIndex,hidden:draft.hideCover==true)
                                 .frame(height:130).clipShape(RoundedRectangle(cornerRadius:12))
                                 .accessibilityLabel("Selected note cover").accessibilityIdentifier("editor-selected-cover")
                         }
@@ -3060,5 +3542,291 @@ extension ReferenceNoteEditor{
             }
             paperEditorToolbar.layoutPriority(2)
         }.foregroundStyle(ink).accessibilityHidden(sheet != nil)
+    }
+}
+
+
+struct PaperTemplateShelf:View{
+    let store:PaperTemplateStore?
+    var sourceDraft:EditorDraft?=nil
+    var requiresConfirmation=false
+    let close:()->Void
+    let onChoose:(NoteTemplate,Bool)->Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @State private var snapshot:PaperTemplateSnapshot?
+    @State private var section=0
+    @State private var category="All"
+    @State private var searchVisible=false
+    @State private var searchText=""
+    @State private var selected:NoteTemplate?
+    @State private var busy=false
+    @State private var error:String?
+    @State private var showCreate=false
+    @State private var customName=""
+    @State private var customDescription=""
+    @State private var customTitle=""
+    @State private var customBody=""
+    @State private var customChecklist=false
+    @State private var useSourceDraft=false
+    @State private var confirmReplace=false
+    @State private var deleteCandidate:NoteTemplate?
+    @State private var showDeleteConfirmation=false
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var builtins:[NoteTemplate]{paperAdditionalTemplates+noteTemplates}
+    private var templates:[NoteTemplate]{
+        let items=snapshot?.templates(builtIns:builtins) ?? builtins
+        return items.filter{template in
+            let saved=snapshot?.favoriteIDs.contains(template.id)==true
+            let custom=snapshot?.customTemplates.contains(where:{$0.id==template.id})==true
+            let query=searchText.trimmingCharacters(in:.whitespacesAndNewlines)
+            let match=query.isEmpty || (template.title+" "+template.description+" "+template.noteTitle).localizedCaseInsensitiveContains(query)
+            return (section==0 || section==1 && saved || section==2 && custom) && matchesCategory(template) && match
+        }
+    }
+    var body:some View{
+        VStack(spacing:0){
+            shelfHeader
+            if let error{
+                PaperCopy(value:error,size:13,color:p.destructive).padding(.horizontal,22).padding(.vertical,5)
+                    .accessibilityIdentifier("paper-template-feedback")
+            }
+            if busy{ProgressView().accessibilityLabel("Updating templates")}
+            if let selected{preview(selected)}
+            else{gallery}
+        }.background(p.background.ignoresSafeArea()).foregroundStyle(p.text).buttonStyle(.plain)
+            .task{await load()}
+            .sheet(isPresented:$showCreate){customForm}
+            .confirmationDialog("Replace writing?",isPresented:$confirmReplace,titleVisibility:.visible){
+                Button("Replace title and writing",role:.destructive){if let selected,!onChoose(selected,true){error="The template could not be applied. The current note was kept."}}
+                Button("Keep current note",role:.cancel){}
+            }message:{Text("Your cover, background, tags and attachments remain. You can undo this change.")}
+            .confirmationDialog("Delete your template?",isPresented:$showDeleteConfirmation,titleVisibility:.visible){
+                Button("Delete template",role:.destructive){if let template=deleteCandidate{remove(template)}}
+                Button("Cancel",role:.cancel){deleteCandidate=nil}
+            }message:{Text("Previously created notes are not removed or changed.")}
+    }
+    private var shelfHeader:some View{
+        ZStack{
+            PaperCopy(value:selected==nil ? "Templates":"Template",size:17.2,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
+            HStack{
+                Button{
+                    if selected != nil{selected=nil}else{close()}
+                }label:{GrapseePaperIcon(name:"ChevronLeft",size:23,color:p.text).frame(width:44,height:44).contentShape(Rectangle())}
+                    .accessibilityLabel("Back").accessibilityIdentifier("paper-template-back")
+                Spacer()
+                if selected==nil{
+                    Button{searchVisible.toggle();if !searchVisible{searchText=""}}label:{GrapseePaperIcon(name:"Search",size:21,color:p.text).frame(width:44,height:44).contentShape(Rectangle())}
+                        .accessibilityIdentifier("paper-template-search-toggle").accessibilityLabel("Search templates")
+                }
+            }.padding(.horizontal,8)
+        }
+    }
+    private var gallery:some View{
+        ScrollView{
+            VStack(alignment:.leading,spacing:0){
+                if searchVisible{
+                    TextField("Find templates",text:$searchText).font(GrapseePaperTypography.font(14))
+                        .padding(.horizontal,12).frame(minHeight:44).background(p.fill,in:RoundedRectangle(cornerRadius:14))
+                        .accessibilityIdentifier("paper-template-search")
+                }
+                HStack(spacing:3){
+                    ForEach(0..<3){index in
+                        Button{section=index;category="All"}label:{
+                            PaperCopy(value:["Explore","Saved","My templates"][index],size:13.5,bold:section==index,color:section==index ? p.action:p.text)
+                                .frame(maxWidth:.infinity,minHeight:44)
+                                .background(section==index ? p.selectedSegment:Color.clear,in:RoundedRectangle(cornerRadius:10)).contentShape(Rectangle())
+                        }.accessibilityIdentifier("paper-template-section-"+String(index)).accessibilityAddTraits(section==index ? .isSelected:[])
+                    }
+                }.padding(3).background(p.fill,in:RoundedRectangle(cornerRadius:13)).padding(.top,10)
+                ScrollView(.horizontal,showsIndicators:false){
+                    HStack(spacing:6){
+                        ForEach(["All","Planning","Work","Journal","Study"],id:\.self){value in
+                            Button{category=value}label:{
+                                PaperCopy(value:value,size:12.5,bold:true,color:value==category ? p.action:p.text)
+                                    .padding(.horizontal,12).frame(height:32).background(value==category ? p.tint:p.fill,in:Capsule())
+                                    .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                            }.accessibilityIdentifier("paper-template-category-"+value.lowercased()).accessibilityAddTraits(value==category ? .isSelected:[])
+                        }
+                    }
+                }.padding(.top,13)
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:18),count:dynamicType.isAccessibilitySize ? 1:2),spacing:14){
+                    ForEach(templates){template in templateCard(template)}
+                }.padding(.top,15)
+                if templates.isEmpty{
+                    PaperCopy(value:section==1 ? "No saved templates":section==2 ? "No custom templates":"No matching templates",size:15,color:p.secondary).padding(.vertical,25)
+                }
+                if section==2{
+                    Button{openCreate(fromDraft:false)}label:{
+                        HStack{GrapseePaperIcon(name:"Plus",size:19,color:p.action);PaperCopy(value:"Create template",size:14,bold:true,color:p.action);Spacer()}
+                            .frame(minHeight:44).contentShape(Rectangle())
+                    }.disabled(snapshot==nil || busy || store==nil).accessibilityIdentifier("paper-template-create")
+                }
+                if section==2 && sourceDraft?.hasWrittenContent==true{
+                    Button{openCreate(fromDraft:true)}label:{
+                        HStack{GrapseePaperIcon(name:"CopyPlus",size:19,color:p.action);PaperCopy(value:"Save current writing as a template",size:14,bold:true,color:p.action);Spacer()}
+                            .frame(minHeight:44).contentShape(Rectangle())
+                    }.disabled(snapshot==nil || busy || store==nil).accessibilityIdentifier("paper-template-create-from-draft")
+                }
+            }.padding(.horizontal,22).padding(.bottom,20).frame(maxWidth:560)
+        }.scrollIndicators(.hidden).accessibilityIdentifier("editor-template-catalog-scroll")
+    }
+    private func matchesCategory(_ template:NoteTemplate)->Bool{
+        if category=="All"{return true}
+        let descriptor=(template.id+" "+template.title).lowercased()
+        if category=="Journal"{return descriptor.contains("journal") || descriptor.contains("diary") || descriptor.contains("reading")}
+        if category=="Study"{return descriptor.contains("study") || descriptor.contains("learn") || descriptor.contains("reading") || descriptor.contains("research")}
+        if category=="Planning"{return ["planner","plan","weekly","habit","packing","event","travel","budget"].contains{descriptor.contains($0)}}
+        return ["meeting","team","project","research","interview","brainstorm","decision","work"].contains{descriptor.contains($0)}
+    }
+    private func miniArt(_ template:NoteTemplate)->String?{
+        switch template.id{
+        case "paper-weekly-planner":return scheme == .dark ? "paper_crop0d":"paper_crop0l"
+        case "paper-meeting-notes":return scheme == .dark ? "paper_crop1d":"paper_crop1l"
+        case "paper-habit-tracker":return "paper_p3"
+        default:return nil
+        }
+    }
+    private func templateMini(_ template:NoteTemplate)->some View{
+        VStack(alignment:.leading,spacing:5){
+            if let art=miniArt(template){
+                GeometryReader{geo in Image(art).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped()}
+                    .frame(height:42).clipShape(RoundedRectangle(cornerRadius:7)).accessibilityHidden(true)
+            }
+            PaperCopy(value:template.noteTitle,size:12.5,bold:true,color:p.text).lineLimit(1)
+            ForEach(Array(template.body.components(separatedBy:"\n").filter{!$0.isEmpty}.prefix(miniArt(template)==nil ? 5:3).enumerated()),id:\.offset){row in
+                HStack(spacing:4){
+                    if template.checklist,let task=RichTextCore.parseTaskLine(row.element){
+                        GrapseePaperIcon(name:task.checked ? "Check":"Square",size:8,color:p.action)
+                        PaperCopy(value:task.text,size:9,color:p.text).lineLimit(1)
+                    }else{
+                        PaperCopy(value:row.element,size:9,color:p.text).lineLimit(1)
+                    }
+                    Spacer(minLength:0)
+                }
+                Rectangle().fill(p.divider).frame(height:0.6)
+            }
+            Spacer(minLength:0)
+        }.padding(9).frame(maxWidth:.infinity,minHeight:146,maxHeight:146,alignment:.topLeading)
+            .background(p.surface,in:RoundedRectangle(cornerRadius:11)).overlay(RoundedRectangle(cornerRadius:11).strokeBorder(p.divider,lineWidth:0.7))
+            .overlay(alignment:.topTrailing){
+                if template.id=="paper-daily-journal"{Image("paper_k8").resizable().scaledToFit().frame(width:48,height:47).padding(5).allowsHitTesting(false)}
+            }
+            .accessibilityHidden(true)
+    }
+    private func templateCard(_ template:NoteTemplate)->some View{
+        VStack(alignment:.leading,spacing:0){
+            Button{selected=template}label:{templateMini(template).contentShape(Rectangle())}
+                .accessibilityLabel("Preview "+template.title).accessibilityIdentifier("editor-template-"+template.id)
+            HStack(spacing:2){
+                Button{selected=template}label:{
+                    PaperCopy(value:template.title,size:14,bold:true,color:p.text).frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                }.accessibilityLabel(template.title)
+                Button{favorite(template)}label:{
+                    ZStack{
+                        if snapshot?.favoriteIDs.contains(template.id)==true{GrapseePaperIcon(name:"Bookmark",size:18,color:p.action);Circle().fill(p.action).frame(width:5,height:5).offset(x:7,y:-7)}
+                        else{GrapseePaperIcon(name:"Bookmark",size:16,color:p.secondary)}
+                    }.frame(width:44,height:44).contentShape(Rectangle())
+                }.disabled(snapshot==nil || busy || store==nil).accessibilityLabel(snapshot?.favoriteIDs.contains(template.id)==true ? "Unsave template":"Save template")
+                    .accessibilityIdentifier("paper-template-favorite-"+template.id)
+                    .accessibilityAddTraits(snapshot?.favoriteIDs.contains(template.id)==true ? .isSelected:[])
+            }
+        }
+    }
+    private func preview(_ template:NoteTemplate)->some View{
+        VStack(spacing:0){
+            ScrollView{
+                VStack(alignment:.leading,spacing:12){
+                    PaperCopy(value:template.title,size:24,bold:true,color:p.text)
+                    PaperCopy(value:template.description,size:14,color:p.secondary)
+                    Rectangle().fill(p.divider).frame(height:0.7)
+                    PaperCopy(value:template.noteTitle,size:21,bold:true,color:p.text)
+                    ForEach(Array(template.body.components(separatedBy:"\n").enumerated()),id:\.offset){row in
+                        if template.checklist,let task=RichTextCore.parseTaskLine(row.element){
+                            HStack{GrapseePaperIcon(name:task.checked ? "Check":"Square",size:17,color:p.action);PaperCopy(value:task.text,size:15,color:p.text)}
+                        }else{PaperCopy(value:row.element.isEmpty ? " ":row.element,size:15,color:p.text)}
+                    }
+                    if snapshot?.customTemplates.contains(where:{$0.id==template.id})==true{
+                        Button("Delete custom template",role:.destructive){deleteCandidate=template;showDeleteConfirmation=true}
+                            .frame(minHeight:44).accessibilityIdentifier("paper-template-delete")
+                    }
+                }.padding(22).frame(maxWidth:560,alignment:.leading)
+                    .accessibilityIdentifier("editor-template-full-content")
+            }
+            Button{
+                if requiresConfirmation{confirmReplace=true}else if !onChoose(template,false){error="The template could not be applied."}
+            }label:{
+                PaperCopy(value:"Use template",size:15,bold:true,color:p.onPrimary)
+                    .frame(maxWidth:.infinity,minHeight:49).background(p.primaryFill,in:RoundedRectangle(cornerRadius:15)).contentShape(Rectangle())
+            }.padding(.horizontal,22).padding(.vertical,8).accessibilityIdentifier("editor-template-apply")
+        }
+    }
+    private func openCreate(fromDraft:Bool){
+        useSourceDraft=fromDraft && sourceDraft != nil
+        customName=""
+        customDescription=""
+        customTitle=useSourceDraft ? sourceDraft?.title ?? "":""
+        customBody=useSourceDraft ? sourceDraft?.body ?? "":""
+        customChecklist=useSourceDraft && sourceDraft?.kind == .checklist
+        showCreate=true
+    }
+    private var customForm:some View{
+        NavigationStack{
+            Form{
+                Section("Template"){
+                    TextField("Name",text:$customName).accessibilityIdentifier("paper-template-name")
+                    TextField("Description",text:$customDescription)
+                }
+                Section("Writing"){
+                    TextField("Note title",text:$customTitle).disabled(useSourceDraft)
+                    if useSourceDraft{
+                        PaperCopy(value:sourceDraft.map{$0.kind == .checklist ? RichTextCore.checklistVisibleBody($0.body):$0.body} ?? "",size:14,color:p.text)
+                        Text("The current writing and formatting are copied. Attachments and cover are not copied.")
+                    }else{
+                        Toggle("Checklist",isOn:$customChecklist)
+                        TextEditor(text:$customBody).frame(minHeight:160).accessibilityIdentifier("paper-template-body")
+                    }
+                }
+            }.scrollContentBackground(.hidden).background(p.background).navigationTitle("New template")
+                .toolbar{
+                    ToolbarItem(placement:.cancellationAction){Button("Cancel"){showCreate=false}.disabled(busy)}
+                    ToolbarItem(placement:.confirmationAction){Button("Save"){saveCustom()}.disabled(busy || customName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || customTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty).accessibilityIdentifier("paper-template-save")}
+                }
+        }.interactiveDismissDisabled(busy)
+    }
+    private func load()async{
+        guard let store else{return}
+        do{let value=try await Task.detached(priority:.utility){try store.snapshot()}.value
+            guard !Task.isCancelled else{return};snapshot=value
+        }catch{self.error="Saved templates could not be read. Existing templates are unchanged."}
+    }
+    private func mutate(_ work:@escaping @Sendable(PaperTemplateStore,PaperTemplateSnapshot)throws->PaperTemplateSnapshot,onSaved:@escaping()->Void={}){
+        guard !busy,let store,let snapshot else{return}
+        busy=true;error=nil
+        Task{@MainActor in
+            defer{busy=false}
+            do{let result=try await Task.detached(priority:.userInitiated){try work(store,snapshot)}.value
+                self.snapshot=result;onSaved()
+            }catch{self.error="The template change was not saved. Existing templates were kept.";await load()}
+        }
+    }
+    private func favorite(_ template:NoteTemplate){
+        guard let snapshot else{return}
+        let desired = !snapshot.favoriteIDs.contains(template.id)
+        mutate({store,current in try store.setFavorite(expected:current,id:template.id,favorite:desired)})
+    }
+    private func saveCustom(){
+        let name=customName,description=customDescription,title=customTitle,checklist=customChecklist
+        let body:String,runs:[RichRun]
+        if useSourceDraft,let sourceDraft{body=sourceDraft.body;runs=sourceDraft.richRuns}
+        else{
+            let imported=RichTextCore.importLegacy(customBody,kind:checklist ? .checklist:.note)
+            body=imported.body;runs=imported.runs
+        }
+        mutate({store,current in try store.saveCustom(expected:current,id:nil,title:name,description:description,noteTitle:title,body:body,checklist:checklist,runs:runs)},onSaved:{showCreate=false;section=2;category="All"})
+    }
+    private func remove(_ template:NoteTemplate){
+        deleteCandidate=nil
+        mutate({store,current in try store.deleteCustom(expected:current,id:template.id)},onSaved:{selected=nil})
     }
 }

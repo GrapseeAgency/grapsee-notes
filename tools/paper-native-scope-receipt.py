@@ -59,16 +59,49 @@ def preserve_diagnostics(folder,root):
         output.append(dict(label=name,path=str(dest.relative_to(root)),sha256=sha(dest),kind="diagnostic-only"))
     return output
 
+def verify_export_proof(folder,platform):
+    """Actual private export copies produced by native explicit Share actions."""
+    manifest=folder/"diagnostic-share-export-manifest.json"
+    entries=json.loads(manifest.read_text())
+    expected={"diagnostic-export-Product-Roadmap."+ext for ext in ("pdf","txt","png","md")}
+    expected.add("diagnostic-export-A-river-in-bloom.pdf")
+    if not isinstance(entries,list) or len(entries)!=len(expected) or {x["name"] for x in entries}!=expected:
+        raise ValueError("Missing exact genuine native format/image export bytes")
+    for e in entries:
+        f=folder/e["name"]
+        if f.name!=e["name"] or not f.is_file() or f.is_symlink() or f.stat().st_size!=e["bytes"] or sha(f)!=e["sha256"]:
+            raise ValueError("Actual export byte hash/size mismatch: "+e["name"])
+        raw=f.read_bytes()
+        if f.suffix==".pdf" and not raw.startswith(b"%PDF-"):raise ValueError("Invalid native PDF")
+        if f.suffix==".png":dimensions(f)
+        if f.suffix in (".txt",".md") and ("Product Roadmap" not in raw.decode("utf-8") or "Before we ship" not in raw.decode("utf-8")):
+            raise ValueError("Actual exported note text not present")
+    if platform=="iphone":
+        validation=folder/"diagnostic-share-export-validation.txt"
+        if not validation.is_file() or "Actual PDFKit/ImageIO validation PASS" not in validation.read_text():
+            raise ValueError("Independent actual PDFKit/ImageIO export validation missing")
+    return dict(exportManifestSHA256=sha(manifest),actualExports=entries)
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("root",type=pathlib.Path);p.add_argument("--registry",type=pathlib.Path,required=True)
     p.add_argument("--scope",required=True);p.add_argument("--platform",choices=("android","iphone"),required=True)
     p.add_argument("--commit",required=True);p.add_argument("--run",required=True);p.add_argument("--device",required=True)
     p.add_argument("--os",required=True);p.add_argument("--viewport",required=True);p.add_argument("--build-proof",type=pathlib.Path,required=True)
+    p.add_argument("--cases",help="Optional comma-separated exact case names for independent native partitions")
+    p.add_argument("--no-compact",action="store_true",help="Compact is independently covered by another partition")
+    p.add_argument("--group",help="Exact independent partition label, not scope completion")
     a=p.parse_args();root=a.root;root.mkdir(parents=True,exist_ok=True)
-    registry=json.loads(a.registry.read_text());batch=registry["batches"][a.scope]["ids"]
-    journeys=registry["nativeJourneys"][a.scope]
-    assert sorted(batch)==sorted([id for j in journeys for id in j["screens"]])
+    registry=json.loads(a.registry.read_text());full_batch=registry["batches"][a.scope]["ids"]
+    all_journeys=registry["nativeJourneys"][a.scope]
+    assert sorted(full_batch)==sorted([id for j in all_journeys for id in j["screens"]])
+    selected=set(a.cases.split(",")) if a.cases else {j["case"] for j in all_journeys}
+    assert selected and selected <= {j["case"] for j in all_journeys}
+    journeys=[j for j in all_journeys if j["case"] in selected]
+    batch=[id for j in journeys for id in j["screens"]]
+    partition=selected!={j["case"] for j in all_journeys} or a.no_compact
+    if partition and not a.group:raise ValueError("Partition requires explicit group label")
+    if a.group and not partition:raise ValueError("Group label cannot turn a full scope into false partial evidence")
     records={r["id"]:r for r in registry["records"] if r["id"] in batch}
     assert set(records)==set(batch)
     receipt=dict(schema=1,task="paper-native-batch",scope=a.scope,baseline=BASELINE,registrySHA256=sha(a.registry),commit=a.commit,run=a.run,platform=a.platform,device=a.device,os=a.os,viewport=a.viewport,
@@ -87,7 +120,9 @@ def main():
             try:
                 pr=proof(folder,a.platform,j["proof"])
                 if not pr.is_file() or pr.stat().st_size==0:raise ValueError("Missing actual functional proof")
-                result.update(passed=passed,proofSHA256=sha(pr))
+                result.update(proofSHA256=sha(pr))
+                if j.get("requiresExportBytes"):result.update(verify_export_proof(folder,a.platform))
+                result["passed"]=passed
             except (OSError,ValueError,KeyError,TypeError) as e:result["reason"]=str(e)
             receipt["journeys"].append(result)
             for screen in j["screens"]:
@@ -109,24 +144,32 @@ def main():
             if a.platform=="iphone":
                 try:receipt["diagnostics"].extend(preserve_diagnostics(folder,root))
                 except (OSError,ValueError,KeyError,TypeError) as e:receipt.setdefault("diagnosticErrors",[]).append(str(e))
-    compact=root/"raw"/"compact"
-    compact_result=dict(case="compact",passed=False,testLogSHA256=sha(compact/"test.log") if (compact/"test.log").is_file() else None)
-    try:
-        pr=proof(compact,a.platform,"compact-functional")
-        if not pr.is_file() or pr.stat().st_size==0:raise ValueError("No actual compact proof")
-        compact_result.update(passed=native_pass(compact,a.platform),proofSHA256=sha(pr))
-    except (OSError,ValueError,KeyError,TypeError) as e:compact_result["reason"]=str(e)
-    receipt["journeys"].append(compact_result)
-    if a.platform=="iphone":
-        try:receipt["diagnostics"].extend(preserve_diagnostics(compact,root))
-        except (OSError,ValueError,KeyError,TypeError) as e:receipt.setdefault("diagnosticErrors",[]).append(str(e))
+    if not a.no_compact:
+        compact=root/"raw"/"compact"
+        compact_result=dict(case="compact",passed=False,testLogSHA256=sha(compact/"test.log") if (compact/"test.log").is_file() else None)
+        try:
+            pr=proof(compact,a.platform,"compact-functional")
+            if not pr.is_file() or pr.stat().st_size==0:raise ValueError("No actual compact proof")
+            compact_result.update(passed=native_pass(compact,a.platform),proofSHA256=sha(pr))
+        except (OSError,ValueError,KeyError,TypeError) as e:compact_result["reason"]=str(e)
+        receipt["journeys"].append(compact_result)
+        if a.platform=="iphone":
+            try:receipt["diagnostics"].extend(preserve_diagnostics(compact,root))
+            except (OSError,ValueError,KeyError,TypeError) as e:receipt.setdefault("diagnosticErrors",[]).append(str(e))
     expected=2*len(batch);captured=[r for r in receipt["rows"] if r["status"]=="CAPTURED"]
     unique=len({r["sha256"] for r in captured})==expected
     receipt["expectedFrames"]=expected;receipt["actualCaptureCount"]=len(captured)
     receipt["evidenceComplete"]=build_ok and len(captured)==expected and unique and all(r["journeyPassed"] for r in captured)
     receipt["nativeFunctionalGate"]=receipt["evidenceComplete"] and all(x["passed"] for x in receipt["journeys"])
+    if partition:
+        receipt.update(group=a.group,groupCases=[j["case"] for j in journeys],groupIncludesCompact=not a.no_compact,
+                       fullScopeExpectedFrames=2*len(full_batch),groupEvidenceComplete=receipt["evidenceComplete"],
+                       groupFunctionalGate=receipt["nativeFunctionalGate"])
+        # A successful partition is not a successful scope. This asymmetry
+        # is intentional: only independent aggregation may establish all 18.
+        receipt["evidenceComplete"]=False;receipt["nativeFunctionalGate"]=False
     receipt["visualFidelity"]="NOT EVALUATED; raw PNG comparisons independent"
     with (root/"receipt.json").open("x") as f:json.dump(receipt,f,indent=2)
     print(json.dumps(receipt,indent=2))
-    return 0 if receipt["nativeFunctionalGate"] else 1
+    return 0 if (receipt.get("groupFunctionalGate",False) if partition else receipt["nativeFunctionalGate"]) else 1
 if __name__=="__main__":sys.exit(main())

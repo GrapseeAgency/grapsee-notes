@@ -225,7 +225,9 @@ private val paperIconResources = mapOf(
     "Undo2" to PaperIconResource(R.drawable.paper_icon_undo2),
     "WandSparkles" to PaperIconResource(R.drawable.paper_icon_wandsparkles),
     "X" to PaperIconResource(R.drawable.paper_icon_x),
+    "Zap" to PaperIconResource(R.drawable.paper_icon_zap),
     "ZapOff" to PaperIconResource(R.drawable.paper_icon_zapoff),
+    "UserRound" to PaperIconResource(R.drawable.paper_icon_userround),
     "ZoomIn" to PaperIconResource(R.drawable.paper_icon_zoomin),
 )
 

@@ -6,6 +6,10 @@ import VisionKit
 import AVFoundation
 import QuickLook
 import ImageIO
+import Vision
+import CoreImage
+import CoreTransferable
+import PhotosUI
 
 @MainActor
 private final class EditorVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
@@ -68,7 +72,7 @@ private final class EditorVoiceRecorder: NSObject, ObservableObject, AVAudioReco
                 // stopping state until the private data is staged off-main.
                 let bytes = try await Task.detached(priority:.userInitiated){try EditorMedia.readLocal(fileURL)}.value
                 guard self.token==token else{return}
-                self.finish(.success(NoteAttachment(name: "Voice recording.m4a", data: bytes)))
+                self.finish(.success(NoteAttachment(name: "Voice recording.m4a", data: bytes,addedAt:Date(),sourceKind:.audio)))
             } catch { if self.token==token{self.finish(.failure(error))} }
         }
     }
@@ -136,10 +140,10 @@ enum EditorMedia {
         guard let result else{throw EditorMediaError.invalidFile}
         return try result.get()
     }
-    static func readSelected(_ url: URL) throws -> NoteAttachment {
+    static func readSelected(_ url: URL,sourceKind:NoteAttachmentKind = .file) throws -> NoteAttachment {
         let name=url.lastPathComponent
         guard !name.isEmpty,name.utf16.count<=120 else{throw EditorMediaError.invalidFile}
-        return NoteAttachment(name:name,data:try readSelectedBytes(url))
+        return NoteAttachment(name:name,data:try readSelectedBytes(url),addedAt:Date(),sourceKind:sourceKind)
     }
     // Decode the actual selected image off-main, downsample its still first
     // frame and encode a new metadata-free bounded PNG. No source URL, name,
@@ -230,7 +234,7 @@ private struct EditorDocumentScanner: UIViewControllerRepresentable {
                 }
             }
             guard !data.isEmpty, data.count <= 10*1024*1024 else { complete(.failure(EditorMediaError.invalidFile)); return }
-            complete(.success(NoteAttachment(name: "Scanned document.pdf", data: data)))
+            complete(.success(NoteAttachment(name: "Scanned document.pdf", data: data,addedAt:Date(),sourceKind:.scan)))
         }
     }
 }
@@ -243,6 +247,7 @@ struct EditorHost: View {
     let folders: [NoteFolder]
     let tags: [NoteTag]
     let reminderService:PaperReminderService?
+    let templateStore:PaperTemplateStore?
     let onReload: () async -> Void
     let onCommit: (EditorDraft) async throws -> Void
     let onSaveDraft: (EditorDraft,EditorDraft?) async throws -> Void
@@ -254,6 +259,7 @@ struct EditorHost: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.grapseePaperEnabled) private var paper
     @State private var history: EditorHistory
     @State private var hasStagedReminder=false
     @State private var reminderStageUnavailable=false
@@ -283,14 +289,14 @@ struct EditorHost: View {
     @State private var mediaCheckpoint:EditorMediaCheckpoint?
     private enum Confirmation:Equatable { case discard, delete, error, mediaError, mediaPending, validation }
 
-    init(initial: EditorDraft, previousSavedDraft: EditorDraft?, previousMediaCheckpoint:EditorMediaCheckpoint?, initialScan:Bool=false, folders: [NoteFolder], tags: [NoteTag],reminderService:PaperReminderService?=nil,
+    init(initial: EditorDraft, previousSavedDraft: EditorDraft?, previousMediaCheckpoint:EditorMediaCheckpoint?, initialScan:Bool=false, folders: [NoteFolder], tags: [NoteTag],reminderService:PaperReminderService?=nil,templateStore:PaperTemplateStore?=nil,
          onReload: @escaping () async -> Void, onCommit: @escaping (EditorDraft)async throws->Void,
          onSaveDraft: @escaping (EditorDraft,EditorDraft?)async throws->Void, onDiscardDraft: @escaping (EditorDraft?)async throws->Void,
          onCheckpoint:@escaping (EditorMediaCheckpoint,EditorMediaCheckpoint?)async throws->Void,
          onClearCheckpointAsync:@escaping (EditorMediaCheckpoint)async throws->Void,onCleanupWarning:@escaping (String)->Void,
          onDelete: @escaping (EditorDraft)async throws->Void) {
         var working=initial;working.promoteLegacy()
-        self.initial=working;self.previousSavedDraft=previousSavedDraft;self.previousMediaCheckpoint=previousMediaCheckpoint;self.folders=folders;self.tags=tags;self.reminderService=reminderService
+        self.initial=working;self.previousSavedDraft=previousSavedDraft;self.previousMediaCheckpoint=previousMediaCheckpoint;self.folders=folders;self.tags=tags;self.reminderService=reminderService;self.templateStore=templateStore
         self.onReload=onReload;self.onCommit=onCommit;self.onSaveDraft=onSaveDraft;self.onDiscardDraft=onDiscardDraft;self.onDelete=onDelete
         self.onCheckpoint=onCheckpoint;self.onClearCheckpointAsync=onClearCheckpointAsync;self.onCleanupWarning=onCleanupWarning
         _history=State(initialValue:EditorHistory(working))
@@ -306,7 +312,7 @@ struct EditorHost: View {
 
     var body: some View {
         ReferenceNoteEditor(draft: draft, folders: folders, tags: tags,
-            reminderService:reminderService,reminderStaged:hasStagedReminder,reminderStatusUnavailable:reminderStageUnavailable,
+            reminderService:reminderService,templateStore:templateStore,reminderStaged:hasStagedReminder,reminderStatusUnavailable:reminderStageUnavailable,
             onReminderStageChanged:{hasStagedReminder=$0;reminderStageUnavailable=false},
             onSave: save, onSaveDraft: saveDraft, onCancel: cancel, onDelete: { confirmation = .delete },
             onAttach: { openFiles(imageOnly:false) }, onImage: { openFiles(imageOnly:true) },
@@ -376,7 +382,7 @@ struct EditorHost: View {
                 }
             }) {
                 let presentedID=activeScannerID
-                EditorDocumentScanner { result in
+                let receive:(Result<NoteAttachment?,Error>)->Void={result in
                     guard let presentedID,activeScannerID==presentedID,!scannerResultHandled else{return}
                     scannerResultHandled=true;showScanner=false
                     switch result {
@@ -384,7 +390,9 @@ struct EditorHost: View {
                     case .failure(let error): failMedia(error)
                     }
                     finishMediaHandoff(expectedID:presentedID)
-                }.ignoresSafeArea()
+                }
+                if paper{PaperScanFlow(done:receive)}
+                else{EditorDocumentScanner(done:receive).ignoresSafeArea()}
             }
             .quickLookPreview($previewURL)
             .onChange(of:previewURL) { url in if url == nil { clearPreview() } }
@@ -471,7 +479,7 @@ struct EditorHost: View {
         Task { @MainActor in
             await onReload()
             var copy=EditorDraft(note:nil,folderId:current.folderId,kind:current.kind)
-            copy.title=current.title;copy.body=current.body;copy.artworkIndex=current.artworkIndex;copy.paperCoverIndex=current.paperCoverIndex;copy.customCover=current.customCover;copy.themeIndex=current.themeIndex;copy.paperColor=current.paperColor;copy.penColor=current.penColor
+            copy.title=current.title;copy.body=current.body;copy.artworkIndex=current.artworkIndex;copy.paperCoverIndex=current.paperCoverIndex;copy.hideCover=current.hideCover;copy.checklistDueAt=current.checklistDueAt;copy.customCover=current.customCover;copy.themeIndex=current.themeIndex;copy.paperColor=current.paperColor;copy.penColor=current.penColor
             copy.richVersion=current.richVersion;copy.richRuns=current.richRuns;copy.typingStyles=current.typingStyles;copy.legacyTextSource=current.effectiveLegacySource
             copy.tags=current.tags;copy.pinned=current.pinned;copy.favorite=current.favorite;copy.archived=current.archived;copy.attachments=current.attachments
             history=EditorHistory(copy);finishing=false;save()
@@ -479,11 +487,17 @@ struct EditorHost: View {
     }
     private func cancel() {
         guard !finishing else { return }
+        if checkpointBusy{confirmation = .mediaPending;return}
         if mediaBusy { confirmation = .discard }
         else if dirty || hasStagedReminder || reminderStageUnavailable || previousSavedDraft != nil || mediaCheckpoint != nil { confirmation = .discard }
         else { dismiss() }
     }
     private func discard() {
+        // The confirmation overlay can outlive a transition of the underlying
+        // editor. Never invalidate a media owner or clear its durable recovery
+        // checkpoint while the initial write or another cleanup is in flight.
+        guard active,!finishing else{return}
+        guard !checkpointBusy else{confirmation = .mediaPending;return}
         voice.cancel(); preparingPreviewID=nil;activeFileID=nil;activeFileCheckpointID=nil;filePresentationPending=false
         readingFile=false;fileRequest=nil;activeScannerID=nil;scannerResultHandled=false;showScanner=false
         importingCover=false;customCoverCandidate=nil;pendingCoverCandidate=nil;coverPreviewCheckpointID=nil
@@ -510,7 +524,7 @@ struct EditorHost: View {
         }
     }
     private func beginMediaHandoff(_ kind:EditorMediaHandoff,onReady:@escaping(UUID)->Void) {
-        guard !mediaBusy,!finishing else{return}
+        guard active,!mediaBusy,!finishing else{return}
         let checkpoint=EditorMediaCheckpoint(kind:kind,draft:history.current,previousSavedDraft:previousSavedDraft)
         let expected=mediaCheckpoint
         checkpointBusy=true
@@ -529,7 +543,7 @@ struct EditorHost: View {
         }
     }
     private func finishMediaHandoff(expectedID:UUID) {
-        guard let checkpoint=mediaCheckpoint,checkpoint.id==expectedID,!checkpointBusy else{return}
+        guard active,let checkpoint=mediaCheckpoint,checkpoint.id==expectedID,!checkpointBusy else{return}
         checkpointBusy=true
         Task { @MainActor in
             do {
@@ -549,8 +563,14 @@ struct EditorHost: View {
         if let previewID{finishMediaHandoff(expectedID:previewID)}
     }
     private func clearCheckpointStrictAsync()async throws {
+        // Both the deliberate draft discard and the post-Save cleanup use the
+        // same serialized, exact durable checkpoint ownership boundary.
+        guard !checkpointBusy else{throw NotesError.changedOnDisk}
         guard let checkpoint=mediaCheckpoint else{return}
+        checkpointBusy=true
+        defer{checkpointBusy=false}
         try await onClearCheckpointAsync(checkpoint)
+        guard mediaCheckpoint?.id==checkpoint.id else{throw NotesError.changedOnDisk}
         mediaCheckpoint=nil
     }
     private func clearCheckpointAfterSuccess()async {
@@ -603,7 +623,7 @@ struct EditorHost: View {
                     guard activeFileID==request.id,active else{return}
                     pendingCoverCandidate=image
                 } else {
-                    let attachment=try await Task.detached(priority:.userInitiated){try EditorMedia.readSelected(url)}.value
+                    let attachment=try await Task.detached(priority:.userInitiated){try EditorMedia.readSelected(url,sourceKind:request.purpose == .image ? .image:.file)}.value
                     guard activeFileID==request.id,active else{return}
                     stage(attachment)
                 }
@@ -617,7 +637,7 @@ struct EditorHost: View {
     }
     private func scan() {
         guard !mediaBusy,!finishing else{return}
-        guard VNDocumentCameraViewController.isSupported else{failMedia(EditorMediaError.cameraUnsupported);return}
+        guard paper || VNDocumentCameraViewController.isSupported else{failMedia(EditorMediaError.cameraUnsupported);return}
         beginMediaHandoff(.scan){checkpointID in
             activeScannerID=checkpointID;scannerResultHandled=false;showScanner=true
         }
@@ -657,5 +677,698 @@ struct EditorHost: View {
     private func clearPreview() {
         if let previewDirectory {try? FileManager.default.removeItem(at:previewDirectory)}
         previewDirectory=nil;previewURL=nil
+    }
+}
+
+
+// Private live Paper scanner. The only camera entry is the user's Scan
+// action after the existing draft media checkpoint succeeds. All detection,
+// filters, OCR and PDF preparation execute on-device.
+private enum PaperScanMode:String,CaseIterable,Sendable {case document="Document",receipt="Receipt",book="Book"}
+private enum PaperScanFilter:String,CaseIterable,Sendable {case original="Original",colour="Colour",grey="Grey",bw="B&W"}
+private struct PaperScanQuad:Equatable,Sendable{
+    var points:[CGPoint]
+    static var full:Self{.init(points:[CGPoint(x:0,y:1),CGPoint(x:1,y:1),CGPoint(x:1,y:0),CGPoint(x:0,y:0)])}
+    static func from(_ rectangle:VNRectangleObservation)->Self{
+        .init(points:[rectangle.topLeft,rectangle.topRight,rectangle.bottomRight,rectangle.bottomLeft])
+    }
+    var valid:Bool{
+        guard points.count==4,points.allSatisfy({$0.x.isFinite && $0.y.isFinite && (0...1).contains($0.x) && (0...1).contains($0.y)}) else{return false}
+        let signs=(0..<4).map{i->CGFloat in
+            let a=points[i],b=points[(i+1)%4],c=points[(i+2)%4]
+            return (b.x-a.x)*(c.y-b.y)-(b.y-a.y)*(c.x-b.x)
+        }
+        return signs.allSatisfy{$0 < -0.0005} || signs.allSatisfy{$0 > 0.0005}
+    }
+    func distance(_ other:Self)->CGFloat{
+        guard other.points.count==points.count else{return 1}
+        return zip(points,other.points).map{hypot($0.0.x-$0.1.x,$0.0.y-$0.1.y)}.max() ?? 1
+    }
+}
+private struct PaperScanPage:Identifiable,Equatable,Sendable{
+    let id=UUID()
+    let source:Data
+    var rotation=0
+    var quad:PaperScanQuad?
+    var filter:PaperScanFilter = .colour
+}
+private enum PaperScanImage{
+    static func normalize(_ data:Data,maxSide:Int=1800)throws->Data{
+        guard !data.isEmpty,data.count<=45*1024*1024,
+            let source=CGImageSourceCreateWithData(data as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
+            let info=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+            let width=info[kCGImagePropertyPixelWidth] as? NSNumber,let height=info[kCGImagePropertyPixelHeight] as? NSNumber,
+            width.intValue>0,height.intValue>0,width.intValue<=12000,height.intValue<=12000,
+            Int64(width.intValue)*Int64(height.intValue)<=60_000_000,
+            let image=CGImageSourceCreateThumbnailAtIndex(source,0,[
+                kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
+                kCGImageSourceThumbnailMaxPixelSize:maxSide,kCGImageSourceShouldCacheImmediately:true
+            ] as CFDictionary),
+            let result=UIImage(cgImage:image).jpegData(compressionQuality:0.85),!result.isEmpty,result.count<=10*1024*1024 else{throw EditorMediaError.invalidFile}
+        return result
+    }
+    static func rectangle(_ data:Data)->PaperScanQuad?{
+        guard let image=UIImage(data:data)?.cgImage else{return nil}
+        let request=VNDetectRectanglesRequest();request.maximumObservations=1;request.minimumConfidence=0.65;request.minimumSize=0.15
+        try? VNImageRequestHandler(cgImage:image,orientation:.up).perform([request])
+        guard let observation=request.results?.first else{return nil}
+        let quad=PaperScanQuad.from(observation);return quad.valid ? quad:nil
+    }
+    static func render(_ page:PaperScanPage,crop:Bool=true,filtered:Bool=true,maxSide:Int=1800)throws->CGImage{
+        guard var image=CIImage(data:page.source) else{throw EditorMediaError.invalidFile}
+        for _ in 0..<((page.rotation%4+4)%4){image=image.oriented(.right)}
+        image=image.transformed(by:CGAffineTransform(translationX:-image.extent.minX,y:-image.extent.minY))
+        if crop,let quad=page.quad,quad.valid{
+            let extent=image.extent
+            func vector(_ index:Int)->CIVector{let point=quad.points[index];return CIVector(x:point.x*extent.width,y:point.y*extent.height)}
+            image=image.applyingFilter("CIPerspectiveCorrection",parameters:[
+                "inputTopLeft":vector(0),"inputTopRight":vector(1),"inputBottomRight":vector(2),"inputBottomLeft":vector(3)
+            ])
+        }
+        if filtered{
+            switch page.filter{
+            case .original:break
+            case .colour:image=image.applyingFilter("CIColorControls",parameters:["inputSaturation":1.05,"inputContrast":1.12,"inputBrightness":0.015])
+            case .grey:image=image.applyingFilter("CIColorControls",parameters:["inputSaturation":0,"inputContrast":1.2])
+            case .bw:image=image.applyingFilter("CIColorControls",parameters:["inputSaturation":0,"inputContrast":2.2]).applyingFilter("CIColorPosterize",parameters:["inputLevels":2])
+            }
+        }
+        let extent=image.extent
+        guard extent.width>1,extent.height>1,extent.width.isFinite,extent.height.isFinite else{throw EditorMediaError.invalidFile}
+        let scale=min(1,CGFloat(maxSide)/max(extent.width,extent.height))
+        image=image.transformed(by:CGAffineTransform(translationX:-extent.minX,y:-extent.minY)).transformed(by:CGAffineTransform(scaleX:scale,y:scale))
+        guard let result=CIContext(options:[.cacheIntermediates:false]).createCGImage(image,from:image.extent) else{throw EditorMediaError.invalidFile}
+        return result
+    }
+    static func pdf(_ pages:[PaperScanPage])throws->NoteAttachment{
+        guard !pages.isEmpty,pages.count<=24 else{throw EditorMediaError.invalidFile}
+        let bounds=CGRect(x:0,y:0,width:612,height:792)
+        for side in [1800,1200,850,600]{
+            // Bound raster memory by rendering each page and immediately
+            // consuming it in the PDF context rather than retaining all images.
+            var failed=false
+            let renderer=UIGraphicsPDFRenderer(bounds:bounds)
+            let data=renderer.pdfData{context in
+                for page in pages{
+                    autoreleasepool{
+                        guard let raster=try? render(page,maxSide:side) else{failed=true;return}
+                        let image=UIImage(cgImage:raster),scale=min(bounds.width/image.size.width,bounds.height/image.size.height)
+                        let w=image.size.width*scale,h=image.size.height*scale
+                        context.beginPage()
+                        image.draw(in:CGRect(x:(bounds.width-w)/2,y:(bounds.height-h)/2,width:w,height:h))
+                    }
+                }
+            }
+            if failed{throw EditorMediaError.invalidFile}
+            if !data.isEmpty && data.count<=10*1024*1024{return NoteAttachment(name:"Scanned document.pdf",data:data,addedAt:Date(),sourceKind:.scan)}
+        }
+        throw EditorMediaError.invalidFile
+    }
+}
+private struct PaperScanPhotoFile:Transferable{
+    let bytes:Data
+    static var transferRepresentation:some TransferRepresentation{
+        FileRepresentation(importedContentType:.image){received in
+            let url=received.file,values=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
+            guard values.isRegularFile==true,let size=values.fileSize,size>0,size<=45*1024*1024 else{throw EditorMediaError.invalidFile}
+            return Self(bytes:try PaperScanImage.normalize(Data(contentsOf:url)))
+        }
+    }
+}
+private final class PaperScanCamera:NSObject,ObservableObject,AVCapturePhotoCaptureDelegate,AVCaptureVideoDataOutputSampleBufferDelegate,@unchecked Sendable{
+    let session=AVCaptureSession()
+    @Published private(set) var available=false
+    @Published private(set) var status="Starting camera…"
+    @Published private(set) var quad:PaperScanQuad?
+    @Published private(set) var aspect:CGFloat=3.0/4.0
+    @Published private(set) var captured:Data?
+    @Published private(set) var taking=false
+    @Published private(set) var flashAvailable=false
+    private let queue=DispatchQueue(label:"grapsee.paper.scan.capture",qos:.userInitiated)
+    private let photo=AVCapturePhotoOutput()
+    private let video=AVCaptureVideoDataOutput()
+    private var configured=false
+    private var running=false
+    private var device:AVCaptureDevice?
+    private var auto=false
+    private var flash=false
+    private var mode:PaperScanMode = .document
+    private var pending=false
+    private var stable=0
+    private var previous:PaperScanQuad?
+    private var lastSample:TimeInterval=0
+    private var runGeneration=UUID()
+    private var pendingID:Int64?
+    private var pendingGeneration:UUID?
+    // UI lifecycle changes happen on the main queue; the serial session
+    // queue owns configuration and each exact pending capture identity.
+    private var wantsRunning=false
+    private var uiGeneration=UUID()
+    private var deliveryGeneration=UUID()
+    func start(){
+        guard !wantsRunning else{return}
+        wantsRunning=true;uiGeneration=UUID()
+        available=false;quad=nil;taking=false;captured=nil
+        let generation=uiGeneration
+        guard AVCaptureDevice.default(.builtInWideAngleCamera,for:.video,position:.back) != nil else{
+            status="Camera unavailable on this device. Choose a photo to scan.";available=false;return
+        }
+        switch AVCaptureDevice.authorizationStatus(for:.video){
+        case .authorized:resume(generation:generation)
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for:.video){[weak self] granted in
+                DispatchQueue.main.async{guard let self,self.wantsRunning,self.uiGeneration==generation else{return};if granted{self.resume(generation:generation)}else{self.status="Camera permission denied. Choose a photo instead."}}
+            }
+        default:status="Camera permission is unavailable. Choose a photo instead."
+        }
+    }
+    private func resume(generation:UUID){
+        guard wantsRunning,uiGeneration==generation else{return}
+        queue.async{[weak self] in
+            guard let self else{return}
+            if !self.configured{
+                guard let device=AVCaptureDevice.default(.builtInWideAngleCamera,for:.video,position:.back),
+                      let input=try? AVCaptureDeviceInput(device:device) else{self.report("Camera unavailable.",generation:generation);return}
+                self.session.beginConfiguration();self.session.sessionPreset = .photo
+                guard self.session.canAddInput(input),self.session.canAddOutput(self.photo),self.session.canAddOutput(self.video) else{
+                    self.session.commitConfiguration();self.report("Camera capture is unavailable.",generation:generation);return
+                }
+                self.session.addInput(input);self.session.addOutput(self.photo);self.session.addOutput(self.video)
+                self.video.alwaysDiscardsLateVideoFrames=true
+                self.video.setSampleBufferDelegate(self,queue:self.queue)
+                if let connection=self.video.connection(with:.video),connection.isVideoOrientationSupported{connection.videoOrientation = .portrait}
+                if let connection=self.photo.connection(with:.video),connection.isVideoOrientationSupported{connection.videoOrientation = .portrait}
+                self.device=device;self.configured=true
+                self.session.commitConfiguration()
+            }
+            guard !self.running else{return}
+            self.running=true;self.runGeneration=UUID();self.deliveryGeneration=generation;self.stable=0;self.previous=nil
+            self.session.startRunning()
+            let active=self.session.isRunning
+            let supportsFlash=self.device?.hasFlash==true
+            DispatchQueue.main.async{
+                guard self.wantsRunning,self.uiGeneration==generation else{return}
+                self.available=active;self.flashAvailable=supportsFlash;self.status=active ? "Position the page in the frame":"Camera could not start."
+            }
+        }
+    }
+    func stop(){
+        wantsRunning=false;uiGeneration=UUID()
+        available=false;quad=nil;taking=false;captured=nil
+        let stoppedGeneration=uiGeneration
+        queue.async{[weak self] in
+            guard let self else{return}
+            self.running=false;self.runGeneration=UUID();self.stable=0;self.previous=nil;self.pending=false;self.pendingID=nil;self.pendingGeneration=nil
+            if self.session.isRunning{self.session.stopRunning()}
+            DispatchQueue.main.async{guard self.uiGeneration==stoppedGeneration else{return};self.available=false;self.quad=nil;self.taking=false}
+        }
+    }
+    func set(mode:PaperScanMode,auto:Bool,flash:Bool){
+        queue.async{[weak self] in self?.mode=mode;self?.auto=auto;self?.flash=flash;self?.stable=0}
+    }
+    func capture(){
+        queue.async{[weak self] in self?.takePicture()}
+    }
+    func clearCaptured(){captured=nil}
+    private func report(_ message:String,generation:UUID){DispatchQueue.main.async{guard self.wantsRunning,self.uiGeneration==generation else{return};self.status=message}}
+    private func takePicture(){
+        guard running,session.isRunning,!pending else{return}
+        pending=true;stable=0
+        let settings=AVCapturePhotoSettings()
+        pendingID=settings.uniqueID;pendingGeneration=runGeneration
+        if device?.hasFlash==true{settings.flashMode=flash ? .on:.off}
+        let generation=deliveryGeneration
+        DispatchQueue.main.async{guard self.wantsRunning,self.uiGeneration==generation else{return};self.taking=true;self.status="Capturing page…"}
+        photo.capturePhoto(with:settings,delegate:self)
+    }
+    func photoOutput(_ output:AVCapturePhotoOutput,didFinishProcessingPhoto result:AVCapturePhoto,error:Error?){
+        queue.async{[weak self] in
+            guard let self else{return}
+            guard self.running,self.pending,self.pendingID==result.resolvedSettings.uniqueID,self.pendingGeneration==self.runGeneration else{return}
+            self.pending=false;self.pendingID=nil;self.pendingGeneration=nil
+            let generation=self.deliveryGeneration
+            guard error==nil,let raw=result.fileDataRepresentation(),let normalized=try? PaperScanImage.normalize(raw) else{
+                DispatchQueue.main.async{guard self.wantsRunning,self.uiGeneration==generation else{return};self.taking=false;self.status="Page could not be captured. Try again."};return
+            }
+            self.auto=false
+            DispatchQueue.main.async{guard self.wantsRunning,self.uiGeneration==generation else{return};self.taking=false;self.captured=normalized}
+        }
+    }
+    func captureOutput(_ output:AVCaptureOutput,didOutput sampleBuffer:CMSampleBuffer,from connection:AVCaptureConnection){
+        guard running,!pending,let buffer=CMSampleBufferGetImageBuffer(sampleBuffer) else{return}
+        let now=ProcessInfo.processInfo.systemUptime
+        guard now-lastSample>=0.24 else{return};lastSample=now
+        let width=CVPixelBufferGetWidth(buffer),height=CVPixelBufferGetHeight(buffer)
+        let request=VNDetectRectanglesRequest();request.maximumObservations=1;request.minimumConfidence=0.70
+        request.minimumSize=0.18;request.quadratureTolerance=mode == .book ? 35:24
+        // The video output is portrait-oriented, with Vision coordinates
+        // normalized relative to the actual delivered raster.
+        request.minimumAspectRatio=mode == .receipt ? 0.20:0.38
+        try? VNImageRequestHandler(cvPixelBuffer:buffer,orientation:.up).perform([request])
+        let observed=request.results?.first.map(PaperScanQuad.from)
+        let detected=observed?.valid==true ? observed:nil
+        if let detected{
+            stable=(previous.map{detected.distance($0)<0.018} ?? false) ? stable+1:1
+            previous=detected
+        }else{stable=0;previous=nil}
+        let instruction=detected==nil ? "Position the page in the frame":stable>=2 ? "Hold steady":"Align page"
+        let generation=deliveryGeneration
+        DispatchQueue.main.async{
+            if self.available && self.wantsRunning && self.uiGeneration==generation{
+                self.aspect=height>0 ? CGFloat(width)/CGFloat(height):3.0/4.0
+                self.quad=detected;self.status=instruction
+            }
+        }
+        if auto && stable>=5{takePicture()}
+    }
+}
+private final class PaperCameraPreviewView:UIView{
+    override class var layerClass:AnyClass{AVCaptureVideoPreviewLayer.self}
+    var previewLayer:AVCaptureVideoPreviewLayer{layer as! AVCaptureVideoPreviewLayer}
+}
+private struct PaperCameraPreview:UIViewRepresentable{
+    let session:AVCaptureSession
+    func makeUIView(context:Context)->PaperCameraPreviewView{
+        let view=PaperCameraPreviewView();view.previewLayer.session=session;view.previewLayer.videoGravity = .resizeAspect
+        if let connection=view.previewLayer.connection,connection.isVideoOrientationSupported{connection.videoOrientation = .portrait}
+        return view
+    }
+    func updateUIView(_ view:PaperCameraPreviewView,context:Context){
+        if let connection=view.previewLayer.connection,connection.isVideoOrientationSupported{connection.videoOrientation = .portrait}
+    }
+}
+private func paperFittedRect(_ size:CGSize,aspect:CGFloat)->CGRect{
+    let width=min(size.width,size.height*max(0.05,aspect)),height=min(size.height,width/max(0.05,aspect))
+    return CGRect(x:(size.width-width)/2,y:(size.height-height)/2,width:width,height:height)
+}
+private func paperScanPath(_ quad:PaperScanQuad,rect:CGRect)->Path{
+    Path{path in
+        guard quad.points.count==4 else{return}
+        for (index,point) in quad.points.enumerated(){
+            let mapped=CGPoint(x:rect.minX+point.x*rect.width,y:rect.minY+(1-point.y)*rect.height)
+            if index==0{path.move(to:mapped)}else{path.addLine(to:mapped)}
+        }
+        path.closeSubpath()
+    }
+}
+private struct PaperScanFlow:View{
+    let done:(Result<NoteAttachment?,Error>)->Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scene
+    @StateObject private var camera=PaperScanCamera()
+    @State private var mode:PaperScanMode = .document
+    @State private var automatic=false
+    @State private var flash=false
+    @State private var pages:[PaperScanPage]=[]
+    @State private var index=0
+    @State private var reviewing=false
+    @State private var retakeIndex:Int?
+    @State private var photo:PhotosPickerItem?
+    @State private var busy=false
+    @State private var closed=false
+    @State private var error:String?
+    @State private var cropping=false
+    @State private var cropCandidate=PaperScanQuad.full
+    @State private var cropImage:UIImage?
+    @State private var rendered:UIImage?
+    @State private var filters:[PaperScanFilter:UIImage]=[:]
+    private struct ReviewKey:Equatable,Sendable{
+        let page:PaperScanPage?
+        let life:UUID
+        let reviewing:Bool
+        let foreground:Bool
+    }
+    @State private var displayedReviewKey:ReviewKey?
+    @State private var reviewRenderFailed=false
+    @State private var reviewOperationToken:UUID?
+    @State private var recognized:String?
+    @State private var recognizeOpen=false
+    @State private var showDiscard=false
+    @State private var fixtureLoaded=false
+    @State private var scanAcceptToken:UUID?
+    @State private var scanLife=UUID()
+    @State private var scanVisible=true
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var current:PaperScanPage?{pages.indices.contains(index) ? pages[index]:nil}
+    private var reviewKey:ReviewKey{
+        .init(page:current,life:scanLife,reviewing:reviewing && !closed && scanVisible,foreground:scene == .active)
+    }
+    private var reviewReady:Bool{
+        let key=reviewKey
+        return key.reviewing && key.foreground && key.page != nil && displayedReviewKey==key && rendered != nil && cropImage != nil
+    }
+    private var reviewFailure:Bool{displayedReviewKey==reviewKey && reviewRenderFailed}
+    private var currentReviewImage:UIImage?{reviewReady ? (cropping ? cropImage:rendered):nil}
+    private var currentReviewDescription:String{
+        guard let current else{return ""}
+        return "Page "+String(index+1)+" of "+String(pages.count)+", "+current.filter.rawValue+", "+String(current.rotation*90)+" degrees"
+    }
+    var body:some View{
+        VStack(spacing:0){
+            if reviewing{reviewHeader;reviewBody}
+            else{captureHeader;captureBody}
+            if let error{PaperCopy(value:error,size:12,color:p.destructive).padding(.horizontal,15).padding(.vertical,6)}
+        }.background(p.background.ignoresSafeArea()).foregroundStyle(p.text).buttonStyle(.plain)
+            .interactiveDismissDisabled(true)
+            .task{await begin()}
+            .onAppear{scanVisible=true}
+            .onDisappear{
+                scanVisible=false;scanLife=UUID();scanAcceptToken=nil;reviewOperationToken=nil
+                displayedReviewKey=nil;rendered=nil;cropImage=nil;filters=[:];busy=false;camera.stop()
+            }
+            .onChange(of:scene){phase in
+                if phase != .active{camera.stop()}
+                else if !reviewing && !closed{camera.start()}
+            }
+            .onChange(of:mode){_ in updateCamera()}
+            .onChange(of:automatic){_ in updateCamera()}
+            .onChange(of:flash){_ in updateCamera()}
+            .onChange(of:camera.captured){bytes in if let bytes{camera.clearCaptured();accept(bytes)}}
+            .onChange(of:photo){item in
+                guard let item,!busy,scanVisible else{return};photo=nil;busy=true
+                let life=scanLife
+                Task{@MainActor in
+                    defer{if scanAcceptToken==nil{busy=false}}
+                    do{guard let loaded=try await item.loadTransferable(type:PaperScanPhotoFile.self) else{throw EditorMediaError.invalidFile};guard !closed,scanVisible,scanLife==life else{return};accept(loaded.bytes)}
+                    catch{
+                        if !closed,scanVisible,scanLife==life{self.error="The chosen image could not be scanned."}
+                    }
+                }
+            }
+            .task(id:reviewKey){await refreshReview(reviewKey)}
+            .confirmationDialog("Discard scanned pages?",isPresented:$showDiscard,titleVisibility:.visible){
+                Button("Discard scan",role:.destructive){close(.success(nil))}
+                Button("Keep scanning",role:.cancel){}
+            }message:{Text("The original editor draft is preserved. Unsaved scan pages will be discarded.")}
+            .sheet(isPresented:$recognizeOpen){
+                VStack(spacing:16){
+                    PaperCopy(value:"Recognized text",size:20,bold:true,color:p.text)
+                    ScrollView{Text(recognized ?? "No text was recognized.").textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}
+                    Button("Copy text"){if let recognized{UIPasteboard.general.string=recognized};recognizeOpen=false}.disabled(recognized?.isEmpty != false).frame(minHeight:44)
+                    Button("Close"){recognizeOpen=false}.frame(minHeight:44)
+                }.padding(22).background(p.background.ignoresSafeArea())
+            }
+    }
+    private func begin()async{
+        guard !fixtureLoaded else{return};fixtureLoaded=true
+        #if DEBUG
+        if PaperBatchCFixture.requested && ProcessInfo.processInfo.arguments.contains("--paper-scan-review-fixture"){
+            do{
+                let inputs=try PaperBatchCFixture.scanPages()
+                pages=try inputs.map{raw in let data=try PaperScanImage.normalize(raw);return PaperScanPage(source:data,quad:PaperScanImage.rectangle(data))}
+                guard !pages.isEmpty,pages.count<=24 else{throw EditorMediaError.invalidFile}
+                index=0;reviewing=true
+            }catch{self.error="The separate scan review test document could not be read."}
+            return
+        }
+        #endif
+        camera.start();updateCamera()
+    }
+    private func close(_ result:Result<NoteAttachment?,Error>){
+        guard !closed else{return}
+        closed=true;scanAcceptToken=nil;reviewOperationToken=nil;displayedReviewKey=nil
+        rendered=nil;cropImage=nil;filters=[:];camera.stop();done(result)
+    }
+    private func updateCamera(){camera.set(mode:mode,auto:automatic,flash:flash)}
+    private func iconButton(_ name:String,_ label:String,_ id:String,disabled:Bool=false,action:@escaping()->Void)->some View{
+        Button(action:action){
+            GrapseePaperIcon(name:name,size:21,color:disabled ? p.muted:p.text).frame(width:44,height:44).contentShape(Rectangle())
+        }.disabled(disabled).accessibilityLabel(label).accessibilityIdentifier(id)
+    }
+    private var captureHeader:some View{
+        ZStack{
+            PaperCopy(value:"Scan document",size:17.2,bold:true,color:p.text)
+            HStack(spacing:0){
+                iconButton("X","Close scanner","paper-scan-close"){if pages.isEmpty{close(.success(nil))}else{showDiscard=true}}
+                Spacer()
+                iconButton(flash ? "Zap":"ZapOff",flash ? "Turn flash off":"Turn flash on","paper-scan-flash",disabled:!camera.flashAvailable){flash.toggle()}
+                Menu{
+                    Toggle("Auto capture",isOn:$automatic)
+                    Toggle("Flash",isOn:$flash).disabled(!camera.flashAvailable)
+                }label:{GrapseePaperIcon(name:"Settings2",size:20,color:p.text).frame(width:44,height:44).contentShape(Rectangle())}
+                    .accessibilityLabel("Scan settings").accessibilityIdentifier("paper-scan-settings")
+            }.padding(.horizontal,7)
+        }
+    }
+    private var captureBody:some View{
+        VStack(spacing:12){
+            GeometryReader{geo in
+                ZStack(alignment:.top){
+                    if camera.available{
+                        PaperCameraPreview(session:camera.session).background(Color.black)
+                            .accessibilityElement(children:.ignore).accessibilityLabel("Live camera image").accessibilityIdentifier("paper-scan-native-preview")
+                        if let quad=camera.quad{
+                            let rect=paperFittedRect(geo.size,aspect:camera.aspect)
+                            paperScanPath(quad,rect:rect).fill(p.action.opacity(0.13))
+                            paperScanPath(quad,rect:rect).stroke(p.action,lineWidth:2)
+                        }
+                    }else{
+                        p.fill
+                        VStack(spacing:12){
+                            GrapseePaperIcon(name:"Scan",size:38,color:p.secondary)
+                            PaperCopy(value:camera.status,size:15,color:p.secondary).multilineTextAlignment(.center)
+                            Text("No camera image is being displayed.").font(.caption).foregroundStyle(p.secondary)
+                        }.padding(22).frame(maxWidth:.infinity,maxHeight:.infinity)
+                    }
+                    if camera.available{
+                        HStack(spacing:7){
+                            GrapseePaperIcon(name:"Scan",size:15,color:.white)
+                            PaperCopy(value:camera.status,size:13,bold:true,color:.white)
+                        }.padding(.horizontal,14).frame(minHeight:32).background(.black.opacity(0.65),in:Capsule()).padding(.top,12)
+                    }
+                }.clipped()
+            }.frame(maxHeight:.infinity)
+            HStack(spacing:3){
+                ForEach(PaperScanMode.allCases,id:\.self){value in
+                    Button{mode=value}label:{
+                        PaperCopy(value:value.rawValue,size:13.5,bold:mode==value,color:mode==value ? p.action:p.text)
+                            .frame(maxWidth:.infinity,minHeight:44).background(mode==value ? p.selectedSegment:Color.clear,in:RoundedRectangle(cornerRadius:10)).contentShape(Rectangle())
+                    }.accessibilityIdentifier("paper-scan-mode-"+value.rawValue.lowercased()).accessibilityAddTraits(mode==value ? .isSelected:[])
+                }
+            }.padding(3).background(p.fill,in:RoundedRectangle(cornerRadius:13)).padding(.horizontal,22)
+            HStack{
+                PhotosPicker(selection:$photo,matching:.images){
+                    GrapseePaperIcon(name:"Images",size:25,color:p.text).frame(width:60,height:54).contentShape(Rectangle())
+                }.disabled(busy || pages.count>=24 && retakeIndex==nil).accessibilityLabel("Choose document photo").accessibilityIdentifier("paper-scan-import")
+                Spacer()
+                Button{camera.capture()}label:{
+                    ZStack{Circle().strokeBorder(p.action,lineWidth:2).frame(width:72,height:72);Circle().fill(p.primaryFill).frame(width:58,height:58)
+                        if camera.taking || busy{ProgressView().tint(p.onPrimary)}
+                    }.contentShape(Rectangle())
+                }.disabled(!camera.available || camera.taking || busy || pages.count>=24 && retakeIndex==nil).accessibilityIdentifier("paper-scan-shutter").accessibilityLabel("Capture page")
+                Spacer()
+                Button{
+                    if !pages.isEmpty{camera.stop();reviewing=true;retakeIndex=nil}
+                }label:{
+                    ZStack(alignment:.topTrailing){
+                        GrapseePaperIcon(name:"FileText",size:23,color:p.action).frame(width:44,height:52).background(p.fill,in:RoundedRectangle(cornerRadius:8))
+                        Text(String(pages.count)).font(.caption2.weight(.bold)).foregroundStyle(p.onPrimary).padding(4).background(p.primaryFill,in:Circle()).offset(x:4,y:-4)
+                    }.frame(width:60,height:54).contentShape(Rectangle())
+                }.disabled(pages.isEmpty).accessibilityLabel("Review scanned pages").accessibilityValue(String(pages.count)).accessibilityIdentifier("paper-scan-review")
+            }.padding(.horizontal,25)
+            Toggle("Auto capture",isOn:$automatic).font(GrapseePaperTypography.font(12,bold:true)).tint(p.primaryFill).frame(minHeight:44).padding(.horizontal,22).accessibilityIdentifier("paper-scan-auto")
+        }.padding(.bottom,4)
+    }
+    private func accept(_ data:Data){
+        guard !closed,scanVisible,!reviewing,scanAcceptToken==nil,retakeIndex != nil || pages.count<24 else{return}
+        camera.stop();error=nil
+        let replace=retakeIndex,token=UUID()
+        scanAcceptToken=token;busy=true
+        Task{@MainActor in
+            defer{if scanAcceptToken==token{scanAcceptToken=nil;busy=false}}
+            let quad=await Task.detached(priority:.utility){PaperScanImage.rectangle(data)}.value
+            guard !closed,scanVisible,scanAcceptToken==token else{return}
+            let page=PaperScanPage(source:data,quad:quad)
+            if let replace,pages.indices.contains(replace){pages[replace]=page;index=replace}
+            else{pages.append(page);index=pages.count-1}
+            retakeIndex=nil;reviewing=true;cropping=false
+        }
+    }
+    private var reviewHeader:some View{
+        ZStack{
+            PaperCopy(value:"Review scan",size:17.2,bold:true,color:p.text)
+            HStack{
+                iconButton("ChevronLeft","Back to camera","paper-scan-back",disabled:busy){returnToCamera(retake:nil)}
+                Spacer()
+                Button{
+                    if cropping{applyCrop()}else{savePDF()}
+                }label:{
+                    PaperCopy(value:cropping ? "Apply":"Save",size:15,bold:true,color:p.action).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                }.disabled(busy || pages.isEmpty || !reviewReady).accessibilityIdentifier(cropping ? "paper-scan-apply-crop":"paper-scan-save")
+            }.padding(.horizontal,12)
+        }
+    }
+    private var reviewBody:some View{
+        VStack(spacing:10){
+            GeometryReader{geo in
+                let image=currentReviewImage
+                let aspect=image.map{$0.size.width/max(1,$0.size.height)} ?? 0.75
+                let rect=paperFittedRect(geo.size,aspect:aspect)
+                ZStack{
+                    p.fill
+                    if let image{
+                        Image(uiImage:image).resizable().scaledToFit().frame(width:rect.width,height:rect.height)
+                            .accessibilityLabel(cropping ? "Actual original page":"Actual rendered page")
+                            .accessibilityValue(currentReviewDescription).accessibilityIdentifier("paper-scan-actual-page")
+                        if cropping{
+                            paperScanPath(cropCandidate,rect:rect).stroke(p.action,lineWidth:2)
+                            ForEach(0..<4){corner in
+                                let point=cropCandidate.points[corner]
+                                Circle().fill(p.primaryFill).overlay(Circle().strokeBorder(.white,lineWidth:1.4))
+                                    .frame(width:16,height:16).frame(width:44,height:44).contentShape(Rectangle())
+                                    .position(x:rect.minX+point.x*rect.width,y:rect.minY+(1-point.y)*rect.height)
+                                    .gesture(DragGesture(minimumDistance:0,coordinateSpace:.named("paper-scan-crop")).onChanged{value in
+                                        var changed=cropCandidate
+                                        changed.points[corner]=CGPoint(x:max(0,min(1,(value.location.x-rect.minX)/rect.width)),y:max(0,min(1,1-(value.location.y-rect.minY)/rect.height)))
+                                        if changed.valid{cropCandidate=changed}
+                                    })
+                                    .accessibilityLabel("Crop corner "+String(corner+1)).accessibilityIdentifier("paper-scan-edit-corner-"+String(corner))
+                                    .accessibilityAdjustableAction{direction in
+                                        var changed=cropCandidate
+                                        let delta:CGFloat=direction == .increment ? 0.02:-0.02
+                                        changed.points[corner].x=max(0,min(1,changed.points[corner].x+delta))
+                                        if changed.valid{cropCandidate=changed}
+                                    }
+                                    .accessibilityAction(named:Text("Move up")){
+                                        var changed=cropCandidate;changed.points[corner].y=min(1,changed.points[corner].y+0.02)
+                                        if changed.valid{cropCandidate=changed}
+                                    }
+                                    .accessibilityAction(named:Text("Move down")){
+                                        var changed=cropCandidate;changed.points[corner].y=max(0,changed.points[corner].y-0.02)
+                                        if changed.valid{cropCandidate=changed}
+                                    }
+                            }
+                        }else{
+                            // The normal review shows the actual rectified
+                            // output bounds. A corner opens the source crop
+                            // transaction, where handles edit the real quad.
+                            paperScanPath(.full,rect:rect).stroke(p.action,lineWidth:1.5).allowsHitTesting(false).accessibilityHidden(true)
+                            ForEach(0..<4){corner in
+                                let point=PaperScanQuad.full.points[corner]
+                                Button{
+                                    cropCandidate=current?.quad ?? .full;cropping=true
+                                }label:{
+                                    Circle().fill(p.primaryFill).overlay(Circle().strokeBorder(.white,lineWidth:1.4))
+                                        .frame(width:12,height:12).frame(width:44,height:44).contentShape(Rectangle())
+                                }.disabled(busy).accessibilityLabel("Edit crop corner "+String(corner+1))
+                                    .accessibilityIdentifier("paper-scan-review-corner-"+String(corner))
+                                    .position(x:max(22,min(geo.size.width-22,rect.minX+point.x*rect.width)),
+                                              y:max(22,min(geo.size.height-22,rect.minY+(1-point.y)*rect.height)))
+                            }
+                        }
+                    }else if reviewFailure{
+                        VStack(spacing:8){
+                            GrapseePaperIcon(name:"ScanLine",size:28,color:p.muted)
+                            PaperCopy(value:"This page could not be processed. Retake it or choose another photo.",size:13,color:p.secondary)
+                                .multilineTextAlignment(.center)
+                        }.padding(20).accessibilityIdentifier("paper-scan-review-unavailable")
+                    }else{
+                        ProgressView("Preparing current captured page…").accessibilityIdentifier("paper-scan-review-loading")
+                    }
+                }.coordinateSpace(name:"paper-scan-crop").clipped()
+            }.frame(maxHeight:.infinity)
+            HStack(spacing:0){
+                ForEach(PaperScanFilter.allCases,id:\.self){value in
+                    Button{updatePage{$0.filter=value};cropping=false}label:{
+                        VStack(spacing:6){
+                            ZStack{
+                                RoundedRectangle(cornerRadius:10).fill(current?.filter==value ? p.tint:p.fill).frame(width:58,height:55)
+                                if reviewReady,let image=filters[value]{Image(uiImage:image).resizable().scaledToFit().frame(width:50,height:47)}
+                            }
+                            PaperCopy(value:value.rawValue,size:11.5,bold:current?.filter==value,color:current?.filter==value ? p.action:p.secondary)
+                        }.frame(maxWidth:.infinity,minHeight:74).contentShape(Rectangle())
+                    }.disabled(busy || !reviewReady).accessibilityIdentifier("paper-scan-filter-"+value.rawValue).accessibilityAddTraits(current?.filter==value ? .isSelected:[])
+                }
+            }.padding(.horizontal,16)
+            HStack(spacing:12){
+                iconButton("ChevronLeft","Previous page","paper-scan-prev",disabled:index==0 || busy){index-=1;cropping=false}
+                PaperCopy(value:"\(index+1) of \(pages.count)",size:13,bold:true,color:p.text)
+                iconButton("ChevronRight","Next page","paper-scan-next",disabled:index+1>=pages.count || busy){index+=1;cropping=false}
+            }
+            if cropping{
+                Button("Cancel crop"){cropping=false}.frame(minHeight:44).accessibilityIdentifier("paper-scan-cancel-crop")
+            }
+            Rectangle().fill(p.divider).frame(height:0.7)
+            HStack(spacing:0){
+                reviewAction("ScanLine","Retake","paper-scan-retake"){returnToCamera(retake:index)}
+                reviewAction("Crop","Crop","paper-scan-crop",disabled:!reviewReady){cropCandidate=current?.quad ?? .full;cropping=true}
+                reviewAction("RotateCw","Rotate","paper-scan-rotate",disabled:!reviewReady){updatePage{$0.rotation=($0.rotation+1)%4;$0.quad=nil};cropping=false}
+                reviewAction("TextSelect","Text","paper-scan-text",disabled:!reviewReady){recognize()}
+                reviewAction("FilePlus","Add page","paper-scan-add-page",disabled:pages.count>=24){returnToCamera(retake:nil)}
+            }.padding(.horizontal,6)
+        }
+    }
+    private func reviewAction(_ icon:String,_ label:String,_ id:String,disabled:Bool=false,action:@escaping()->Void)->some View{
+        Button(action:action){
+            VStack(spacing:4){GrapseePaperIcon(name:icon,size:20,color:p.text);PaperCopy(value:label,size:11.2,color:p.secondary)}
+                .frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
+        }.disabled(disabled || busy).accessibilityIdentifier(id).accessibilityLabel(label)
+    }
+    private func updatePage(_ change:(inout PaperScanPage)->Void){
+        guard pages.indices.contains(index) else{return}
+        change(&pages[index])
+    }
+    private func applyCrop(){
+        guard reviewReady,cropping else{return}
+        guard cropCandidate.valid else{error="Choose valid page corners.";return}
+        let value=cropCandidate
+        updatePage{$0.quad=value};cropping=false
+    }
+    private func returnToCamera(retake:Int?){
+        retakeIndex=retake;reviewing=false;cropping=false;error=nil
+        camera.start();updateCamera()
+    }
+    private func refreshReview(_ key:ReviewKey)async{
+        guard key.reviewing,key.foreground,let page=key.page,key==reviewKey else{return}
+        let result=await Task.detached(priority:.userInitiated){()->(CGImage?,CGImage?,[PaperScanFilter:CGImage]) in
+            var previews:[PaperScanFilter:CGImage]=[:]
+            for filter in PaperScanFilter.allCases{var copy=page;copy.filter=filter;previews[filter]=try? PaperScanImage.render(copy,maxSide:200)}
+            return (try? PaperScanImage.render(page),try? PaperScanImage.render(page,crop:false,filtered:false),previews)
+        }.value
+        // Results for a replaced page, new rotation/filter, dismissed scanner,
+        // or inactive/recreated presentation cannot become the review image.
+        guard !Task.isCancelled,key==reviewKey,key.reviewing,key.foreground else{return}
+        let pageImage=result.0.map{UIImage(cgImage:$0)}
+        let originalImage=result.1.map{UIImage(cgImage:$0)}
+        rendered=pageImage;cropImage=originalImage
+        filters=result.2.mapValues{UIImage(cgImage:$0)}
+        reviewRenderFailed=pageImage==nil || originalImage==nil
+        displayedReviewKey=key
+    }
+    private func recognize(){
+        guard !busy,reviewReady,scanVisible,let page=current else{return}
+        let token=UUID(),key=reviewKey
+        reviewOperationToken=token;busy=true
+        Task{@MainActor in
+            defer{if reviewOperationToken==token{reviewOperationToken=nil;busy=false}}
+            do{
+                let text=try await Task.detached(priority:.userInitiated){()->String in
+                    let raster=try PaperScanImage.render(page)
+                    let request=VNRecognizeTextRequest();request.recognitionLevel = .accurate
+                    try VNImageRequestHandler(cgImage:raster,orientation:.up).perform([request])
+                    return (request.results ?? []).compactMap{$0.topCandidates(1).first?.string}.joined(separator:"\n")
+                }.value
+                guard !closed,scanVisible,reviewOperationToken==token,reviewKey==key,current==page else{return}
+                recognized=text;recognizeOpen=true
+            }catch{
+                if !closed,scanVisible,reviewOperationToken==token,reviewKey==key{self.error="Text recognition could not be completed."}
+            }
+        }
+    }
+    private func savePDF(){
+        guard !busy,reviewReady,!pages.isEmpty else{return}
+        let token=UUID(),expected=pages,key=reviewKey
+        reviewOperationToken=token;busy=true
+        Task{@MainActor in
+            defer{if reviewOperationToken==token{reviewOperationToken=nil;busy=false}}
+            do{let result=try await Task.detached(priority:.userInitiated){try PaperScanImage.pdf(expected)}.value
+                guard !closed,scanVisible,reviewOperationToken==token,reviewKey==key,pages==expected else{return}
+                close(.success(result))
+            }catch{
+                if !closed,scanVisible,reviewOperationToken==token,reviewKey==key{
+                    self.error="The PDF could not be prepared within the attachment limit. Your captured pages are kept here."
+                }
+            }
+        }
     }
 }

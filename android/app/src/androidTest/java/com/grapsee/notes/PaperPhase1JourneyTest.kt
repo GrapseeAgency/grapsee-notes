@@ -393,6 +393,33 @@ class PaperPhase1JourneyTest {
         android.util.Log.i("PaperPhase1DrawingRoute",trace)
         return requireNotNull(live)
     }
+    private fun returnSavedReaderToHome(scenario:ActivityScenario<NotesActivity>,saved:Note){
+        try{
+            screen.waitUntil(25000){
+                var settled=false
+                scenario.onActivity{activity->
+                    val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                    settled=m.readable&&!m.busy&&m.draft==null&&m.drawingSession==null
+                }
+                settled&&(visible("home-new-note")||visible("expanded-detail"))
+            }
+            if(visible("expanded-detail")){
+                scenario.onActivity{activity->
+                    val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                    assertEquals(ExpandedDestination.Detail(saved.id),m.expandedDestination)
+                }
+                screen.onNode(hasText(saved.title) and hasAnyAncestor(hasTestTag("expanded-detail")),useUnmergedTree=true).assertIsDisplayed()
+                target("paper-page-back");node("paper-page-back").assertContentDescriptionEquals("Back")
+                tap("paper-page-back")
+            }
+            await("home-new-note")
+            node("tab-notes").assertIsSelected()
+            node("expanded-detail").assertDoesNotExist()
+        }catch(failure:Throwable){
+            diagnostic("saved-reader-back",scenario,failure.toString())
+            throw failure
+        }
+    }
     private fun returnedToFixtureDetail(scenario:ActivityScenario<NotesActivity>){
         await("expanded-detail")
         awaitExists("detail-drawing-"+uuid(200))
@@ -735,15 +762,13 @@ class PaperPhase1JourneyTest {
             val saved=Notebook(file).snapshot().notes.single{it.title=="Paper Phase 1 persistence"}
             // Restart Activity, validate prior data retained and saved record opens.
             scenario.recreate()
-            if(visible("expanded-back"))tap("expanded-back")
-            await("home-new-note")
+            returnSavedReaderToHome(scenario,saved)
             tapText("Paper Phase 1 persistence")
             tap("detail-edit")
             node("editor-title").assertTextContains("Paper Phase 1 persistence")
             node("editor-body").assertTextContains("Synthetic note — বাংলা")
             tap("editor-back")
-            if(visible("expanded-back"))tap("expanded-back")
-            await("home-new-note")
+            returnSavedReaderToHome(scenario,saved)
             tapText("Product Roadmap")
             openFixtureDrawing(scenario)
             val originalBars=nativeBars(scenario)

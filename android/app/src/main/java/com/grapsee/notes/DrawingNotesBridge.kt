@@ -56,7 +56,10 @@ internal fun makeDrawingNoteDraft(document: DrawingDocument, source: NoteAttachm
     val title=if(original==null||original.title==priorTitle)drawingTitle else original.title
     val attachments=original?.attachments.orEmpty().toMutableList()
     val index=attachments.indexOfFirst { it.id == document.id }
-    if(index>=0)attachments[index]=source else attachments.add(source)
+    if(index>=0){
+        val existing=attachments[index]
+        attachments[index]=source.copy(addedAt=existing.addedAt,sourceKind=existing.sourceKind)
+    }else attachments.add(source)
     return Draft(original,title,original?.body.orEmpty(),original?.folderId,attachments=attachments,
         draftId=if(original==null)document.id else UUID.randomUUID().toString())
 }

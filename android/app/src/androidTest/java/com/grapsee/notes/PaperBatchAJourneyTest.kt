@@ -110,23 +110,23 @@ class PaperBatchAJourneyTest {
     }
     private fun attachments(i:Int):JSONArray{
         val rows=JSONArray();val media=File(ctx.filesDir,"editor-media").apply{mkdirs()}
-        fun add(seq:Int,name:String,mime:String,bytes:ByteArray){
+        fun add(seq:Int,name:String,mime:String,bytes:ByteArray,kind:NoteAttachmentKind){
             val id=uuid(10000+i*10+seq)
             val local=File(media,id+"."+name.substringAfterLast('.'))
             local.writeBytes(bytes)
             val uri=FileProvider.getUriForFile(ctx,ctx.packageName+".editorfiles",local)
             assertArrayEquals(bytes,ctx.contentResolver.openInputStream(uri)!!.use{it.readBytes()})
-            rows.put(JSONObject().put("id",id).put("name",name).put("mime",mime).put("size",bytes.size.toLong()).put("uri",uri.toString()))
+            rows.put(JSONObject().put("id",id).put("name",name).put("mime",mime).put("size",bytes.size.toLong()).put("uri",uri.toString()).put("sourceKind",kind.name))
         }
-        if(i<14)add(0,"Sample image.png","image/png",png())
-        // Actual native scan pipeline classifies Document photo.jpg as scan.
-        if(i in 6..9)add(1,"Document photo.jpg","image/jpeg",png(true))
-        if(i in 11..13)add(2,"Synthetic silence.wav","audio/wav",wave())
+        if(i<14)add(0,"Sample image.png","image/png",png(),NoteAttachmentKind.IMAGE)
+        // Real scanner-origin test metadata, not inferred from an arbitrary filename.
+        if(i in 6..9)add(1,"Document photo.jpg","image/jpeg",png(true),NoteAttachmentKind.SCAN)
+        if(i in 11..13)add(2,"Synthetic silence.wav","audio/wav",wave(),NoteAttachmentKind.AUDIO)
         if(i in 14..18){
             val d=DrawingDocument(id=uuid(10000+i*10+3),title="Synthetic sketch",width=64,height=64)
-            assertTrue(d.isValid());add(3,"Synthetic sketch.gdraw",drawingAttachmentMime,drawingDocumentBytes(d))
+            assertTrue(d.isValid());add(3,"Synthetic sketch.gdraw",drawingAttachmentMime,drawingDocumentBytes(d),NoteAttachmentKind.DRAWING)
         }
-        if(i in 15..23)add(4,"Synthetic document.txt","text/plain","Fixture text".toByteArray())
+        if(i in 15..23)add(4,"Synthetic document.txt","text/plain","Fixture text".toByteArray(),NoteAttachmentKind.FILE)
         return rows
     }
     private fun seed(){
@@ -167,14 +167,14 @@ class PaperBatchAJourneyTest {
                 name.lowercase(),time(13,12,i),tag=when(name){"Personal"->listOf("personal");"Ideas"->listOf("design");else->emptyList()})
             i++
         }}
-        val document=JSONObject().put("version",7).put("notes",notes).put("folders",folders).put("tags",tags)
+        val document=JSONObject().put("version",9).put("notes",notes).put("folders",folders).put("tags",tags)
             .put("collections",JSONArray()).put("recentSearches",JSONArray(listOf("product roadmap","weekend","garden sketches")))
         java.nio.file.Files.write(file,document.toString().toByteArray(),java.nio.file.StandardOpenOption.CREATE_NEW)
         val actual=Notebook(file).snapshot()
         assertEquals(24,actual.notes.size);assertEquals(6,actual.folders.size);assertEquals(3,actual.tags.size)
         assertEquals(6,actual.notes.count{it.checklist})
         assertEquals(14,actual.notes.count{n->n.attachments.any{it.mime=="image/png"}})
-        assertEquals(4,actual.notes.count{n->n.attachments.any{it.name=="Document photo.jpg"}})
+        assertEquals(4,actual.notes.count{n->n.attachments.any{it.name=="Document photo.jpg"&&it.sourceKind==NoteAttachmentKind.SCAN}})
         assertEquals(3,actual.notes.count{n->n.attachments.any{it.mime=="audio/wav"}})
         assertEquals(5,actual.notes.count{n->n.attachments.any(::isDrawingNoteAttachment)})
         assertEquals(9,actual.notes.count{n->n.attachments.any{it.mime=="text/plain"}})
@@ -318,7 +318,7 @@ class PaperBatchAJourneyTest {
                     node("folder-note-"+uuid(2)).fetchSemanticsNode().boundsInRoot.top
             }.getOrDefault(false)}
             action("folder-sort-notes");tapText("Last edited")
-            action("folder-note-"+uuid(2));await("expanded-detail");tap("expanded-back");await("paper-folder-detail")
+            action("folder-note-"+uuid(2));await("expanded-detail");assertProductReader(s);action("paper-page-back");await("paper-folder-detail")
             // After captures, verify actual folder location and pin persistence.
             tap("paper-page-back");await("folders-heading");action("paper-create-folder")
             imeText(s,"create-folder-name","Nested research")
@@ -336,6 +336,14 @@ class PaperBatchAJourneyTest {
         }
         File(dir,"diagnostic-folder-functional-proof.txt").writeText("Actual form/browse/cancel/apply, persisted paper illustration, actual list/grid and sort, saved nested location+pin, fresh model reload. Six original Work note identities preserved.")
     }
+    private fun assertProductReader(s:ActivityScenario<NotesActivity>){
+        screen.waitUntil(25000){var exact=false;s.onActivity{a->
+            val m=ViewModelProvider(a)[NotesModel::class.java]
+            exact=m.readable&&!m.busy&&m.draft==null&&m.expandedDestination==ExpandedDestination.Detail(uuid(2))
+        };exact}
+        screen.onNode(hasText("Product Roadmap") and hasAnyAncestor(hasTestTag("expanded-detail")),useUnmergedTree=true).assertIsDisplayed()
+        node("paper-page-back").assertContentDescriptionEquals("Back")
+    }
     @Test fun testNativePaperSearchJourney(){
         seed()
         ActivityScenario.launch(NotesActivity::class.java).use{s->
@@ -346,7 +354,7 @@ class PaperBatchAJourneyTest {
             textWithin("search-results-ready","4 notes");screen.waitUntil(20000){!exists("paper-search-tag-launch")}
             action("search-filter-tags");await("paper-search-tag-launch");screen.waitUntil(20000){!exists("search-note-"+uuid(2))}
             action("search-filter-all");await("search-results-ready");action("search-note-"+uuid(2),"paper-search-list")
-            await("expanded-detail");tap("expanded-back");await("expanded-search")
+            await("expanded-detail");assertProductReader(s);action("paper-page-back");await("expanded-search")
             // Returning from an actual note disposes/recreates the Search
             // producer. Its genuine 60ms debounce/background projection may
             // still be loading after the Search heading appears.

@@ -768,7 +768,7 @@ struct NotesHome: View {
                 HStack(spacing: 20 * scale) {
                     // A selected cover is tied to this note, while existing
                     // automatic Home covers retain the accepted slot art.
-                    NotesCoverArtwork(custom:note.customCover,asset:palette.prefix + (note.artworkIndex.map{"expand_thumb_"+String($0)} ?? "thumb"+String(slot)),paperIndex:note.paperCoverIndex)
+                    NotesCoverArtwork(custom:note.customCover,asset:palette.prefix + (note.artworkIndex.map{"expand_thumb_"+String($0)} ?? "thumb"+String(slot)),paperIndex:note.paperCoverIndex,hidden:note.hideCover==true)
                         .frame(width: 157 * scale, height: 98 * scale)
                         .clipShape(RoundedRectangle(cornerRadius: 23 * scale))
                         .accessibilityHidden(true)
@@ -1362,7 +1362,7 @@ struct NotesFoldersView: View {
                 Button {folderSearchFocused=false;open(note)} label: {
                     HStack(alignment:.center,spacing:10){
                         if note.customCover != nil || note.artworkIndex != nil || note.paperCoverIndex != nil{
-                            NotesCoverArtwork(custom:note.customCover,asset:p.prefix+"expand_thumb_"+String(note.artworkIndex ?? 0),paperIndex:note.paperCoverIndex)
+                            NotesCoverArtwork(custom:note.customCover,asset:p.prefix+"expand_thumb_"+String(note.artworkIndex ?? 0),paperIndex:note.paperCoverIndex,hidden:note.hideCover==true)
                                 .frame(width:158*s,height:97*s).clipShape(RoundedRectangle(cornerRadius:15*s)).accessibilityHidden(true)
                         }
                         VStack(alignment:.leading){
@@ -1405,13 +1405,19 @@ struct NotesFoldersView: View {
 struct PaperNoteArtwork:View {
     let note:Note
     let dark:Bool
-    static let addedCovers=["paper_p5_thumb","paper_p6","paper_p7","paper_p4_thumb","paper_p8"]
+    static let addedCovers=["paper_p5_thumb","paper_p6","paper_p7","paper_p4_thumb","paper_p8","paper_book0l","paper_book1l","paper_p2","paper_p3","paper_p11"]
+    static func asset(index:Int,dark:Bool)->String?{
+        guard addedCovers.indices.contains(index) else{return nil}
+        if index==5{return dark ? "paper_book0d":"paper_book0l"}
+        if index==6{return dark ? "paper_book1d":"paper_book1l"}
+        return addedCovers[index]
+    }
     var body:some View{
         let suffix=dark ? "d":"l"
         let automatic=["paper_p2","paper_p3","paper_book0"+suffix,"paper_book1"+suffix][note.resolvedArtworkIndex%4]
-        let explicit=note.paperCoverIndex.flatMap{Self.addedCovers.indices.contains($0) ? Self.addedCovers[$0]:nil}
+        let explicit=note.paperCoverIndex.flatMap{Self.asset(index:$0,dark:dark)}
         let legacy=note.artworkIndex.map{(dark ? "dark_":"light_")+"expand_thumb_"+String($0)}
-        NotesCoverArtwork(custom:note.customCover,asset:explicit ?? legacy ?? automatic).accessibilityHidden(true)
+        NotesCoverArtwork(custom:note.customCover,asset:explicit ?? legacy ?? automatic,hidden:note.hideCover==true).accessibilityHidden(true)
     }
 }
 
@@ -1465,9 +1471,11 @@ func paperNotebookDate(_ date:Date)->String{
     var now=Date(),calendar=Calendar.current
     let formatter=DateFormatter()
     #if DEBUG
-    if PaperBatchBFixture.requested || PaperBatchAFixture.requested || PaperPhase1Fixture.requested{
-        if PaperBatchBFixture.requested{now=PaperBatchBFixture.now}
-        else{now=PaperBatchAFixture.requested ? PaperBatchAFixture.now:PaperPhase1Fixture.now}
+    if PaperBatchCFixture.requested || PaperBatchBFixture.requested || PaperBatchAFixture.requested || PaperPhase1Fixture.requested{
+        if PaperBatchCFixture.requested{now=PaperBatchCFixture.now}
+        else if PaperBatchBFixture.requested{now=PaperBatchBFixture.now}
+        else if PaperBatchAFixture.requested{now=PaperBatchAFixture.now}
+        else{now=PaperPhase1Fixture.now}
         calendar.timeZone=TimeZone(secondsFromGMT:0)!
         formatter.locale=Locale(identifier:"en_US");formatter.timeZone=calendar.timeZone
     }

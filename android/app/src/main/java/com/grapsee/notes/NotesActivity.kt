@@ -82,8 +82,8 @@ class NotesActivity : ComponentActivity() {
                 if(j>=0&&!c.isNull(j))size=c.getLong(j).coerceAtLeast(0)
             }
         }
-        return NoteAttachment(UUID.randomUUID().toString(),name.ifBlank{"Attachment"},
-            contentResolver.getType(uri)?.ifBlank{"application/octet-stream"}?:"application/octet-stream",size,uri.toString())
+        val mime=contentResolver.getType(uri)?.ifBlank{"application/octet-stream"}?:"application/octet-stream"
+        return NoteAttachment(UUID.randomUUID().toString(),name.ifBlank{"Attachment"},mime,size,uri.toString(),addedAt=System.currentTimeMillis(),sourceKind=if(mime.startsWith("image/"))NoteAttachmentKind.IMAGE else NoteAttachmentKind.FILE)
     }
     @Suppress("DEPRECATION")
     private fun startVoice(model:NotesModel,draftId:String){
@@ -113,7 +113,7 @@ class NotesActivity : ComponentActivity() {
         model?.isRecordingVoice=false
         if(saved&&file!=null&&file.length()>0&&id!=null&&model!=null){
             try{
-                model.addDraftAttachment(id,NoteAttachment(UUID.randomUUID().toString(),"Voice recording.m4a","audio/mp4",file.length(),mediaUri(file).toString()))
+                model.addDraftAttachment(id,NoteAttachment(UUID.randomUUID().toString(),"Voice recording.m4a","audio/mp4",file.length(),mediaUri(file).toString(),addedAt=System.currentTimeMillis(),sourceKind=NoteAttachmentKind.AUDIO))
             }catch(_:Exception){file.delete();Toast.makeText(this,"Couldn't keep the recording.",Toast.LENGTH_SHORT).show()}
         }else{file?.delete();Toast.makeText(this,"No recording was saved.",Toast.LENGTH_SHORT).show()}
     }
@@ -165,7 +165,7 @@ class NotesActivity : ComponentActivity() {
             model.pendingScanPath=null;model.pendingScanDraftId=null;model.pendingScanToken=null
             val file=path?.let{File(it)}
             if(success&&file!=null&&id!=null&&file.isFile&&file.length()>0){
-                val attachment=try{NoteAttachment(UUID.randomUUID().toString(),"Document photo.jpg","image/jpeg",file.length(),mediaUri(file).toString())}
+                val attachment=try{NoteAttachment(UUID.randomUUID().toString(),"Document photo.jpg","image/jpeg",file.length(),mediaUri(file).toString(),addedAt=System.currentTimeMillis(),sourceKind=NoteAttachmentKind.SCAN)}
                 catch(_:Exception){file.delete();Toast.makeText(this,"Couldn't keep the document photo.",Toast.LENGTH_SHORT).show();null}
                 model.finishMediaHandoff("scan",id,token,attachment)
             }else {file?.delete();if(id!=null)model.finishMediaHandoff("scan",id,token,null)}
@@ -216,9 +216,9 @@ class NotesActivity : ComponentActivity() {
             // Paint only the exposed app-owned window backdrop for this Paper
             // route, preserving the user's explicit writing surface if chosen.
             val activeDraft=model.draft
-            val paperEditor=paper&&activeDraft!=null&&activeDraft.original==null&&!activeDraft.checklist
+            val paperEditor=paper&&activeDraft!=null
             val editorBackdrop=if(paperEditor&&activeDraft!=null){
-                val colors=noteWritingColors(model.noteTheme(activeDraft.themeIndex),dark,false,activeDraft.paperColor,activeDraft.penColor)
+                val colors=noteWritingColors(model.noteTheme(activeDraft.themeIndex),dark,activeDraft.checklist,activeDraft.paperColor,activeDraft.penColor)
                 if(colors.customBackground)colors.background else GrapseePaperPalette(dark).background
             }else null
             DisposableEffect(editorBackdrop){
@@ -305,6 +305,10 @@ sealed interface ExpandedDestination {
     data class CreateTag(val id:String?=null):ExpandedDestination
     data class CreateCollection(val id:String?=null):ExpandedDestination
     data object CollectionsLibrary:ExpandedDestination
+    data object Attachments:ExpandedDestination
+    data class AttachmentPreview(val noteId:String,val attachmentId:String,val sort:Int=0):ExpandedDestination
+    data object Templates:ExpandedDestination
+    data class ShareNote(val id:String):ExpandedDestination
     data class MoveNote(val id:String):ExpandedDestination
     data object Search:ExpandedDestination
     data object Tags:ExpandedDestination
@@ -319,6 +323,7 @@ sealed interface ExpandedDestination {
         is CreateTag->if(id==null)"createTag"else"createTag:$id"
         is CreateCollection->if(id==null)"createCollection"else"createCollection:$id"
         CollectionsLibrary->"collectionsLibrary"
+        Attachments->"attachments";Templates->"templates";is ShareNote->"shareNote:$id";is AttachmentPreview->"attachmentPreview:$noteId:$attachmentId:$sort"
         is MoveNote->"moveNote:$id"
         is Collection->"collection:"+id
         is Detail->"detail:"+id
@@ -332,6 +337,10 @@ sealed interface ExpandedDestination {
             value=="createCollection"->CreateCollection()
             value.startsWith("createCollection:")&&value.length>17->CreateCollection(value.substringAfter(':'))
             value=="collectionsLibrary"->CollectionsLibrary
+            value=="attachments"->Attachments
+            value=="templates"->Templates
+            value.startsWith("shareNote:")&&value.length>10->ShareNote(value.substringAfter(':'))
+            value.startsWith("attachmentPreview:")->value.split(':').takeIf{it.size in 3..4&&it[1].isNotBlank()&&it[2].isNotBlank()}?.let{AttachmentPreview(it[1],it[2],it.getOrNull(3)?.toIntOrNull()?.coerceIn(0,2)?:0)}
             value.startsWith("moveNote:")&&value.length>9->MoveNote(value.substringAfter(':'))
             value=="search"->Search
             value=="tags"->Tags
@@ -439,13 +448,10 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     private var pendingMediaTicket=MediaHandoffTicket.decode(savedState.get<ArrayList<String>>("editor.mediaHandoff"))
     private data class PendingMediaResult(val ticket:MediaHandoffTicket,val attachment:NoteAttachment?,val failure:String?=null)
     private var pendingMediaResult:PendingMediaResult?=savedState.get<ArrayList<String>>("editor.mediaHandoffResult")?.let{fields->
-        val ticketSize=if(fields.size==6||fields.size==12)6 else 5
-        val ticket=MediaHandoffTicket.decode(fields.take(ticketSize))
-        if(ticket!=null&&(fields.size==ticketSize||fields.size==ticketSize+6)){
-            val attached=decodePendingAttachments(fields.drop(ticketSize)).singleOrNull()
+        decodePaperMediaHandoffResult(fields)?.let{(ticket,attachment)->
             val failure=savedState.get<ArrayList<String>>("editor.mediaHandoffResultFailure")?.takeIf{it.size==2&&it[0]==ticket.token}?.get(1)
-            if(fields.size==ticketSize||attached?.first==ticket.draftId)PendingMediaResult(ticket,attached?.second,failure)else null
-        }else null
+            PendingMediaResult(ticket,attachment,failure)
+        }
     }
     private val deferredUnusedMediaUris=linkedSetOf<String>()
     private val liveAttachmentOwner=Any()
@@ -773,7 +779,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 file=next
                 FileOutputStream(next).use{out->out.write(bytes);out.fd.sync()}
                 val uri=FileProvider.getUriForFile(app,app.packageName+".editorfiles",next)
-                NoteAttachment(document.id,drawingAttachmentName(title),drawingAttachmentMime,bytes.size.toLong(),uri.toString())
+                NoteAttachment(document.id,drawingAttachmentName(title),drawingAttachmentMime,bytes.size.toLong(),uri.toString(),addedAt=existing?.addedAt?:if(existing==null)System.currentTimeMillis()else null,sourceKind=existing?.sourceKind?:if(existing==null)NoteAttachmentKind.DRAWING else null)
             }
             val edit=withContext(Dispatchers.IO){makeDrawingNoteDraft(document,attachment,original,session.baseline.title)}
             attemptedCommit=true
@@ -821,7 +827,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 val parsed=Uri.parse(uri)
                 if(parsed.authority==app.packageName+".editorfiles"&&parsed.pathSegments.firstOrNull()=="editor_media"){
                     val name=parsed.lastPathSegment.orEmpty()
-                    if(name.matches(Regex("[0-9a-f-]{36}\\.(jpg|m4a|gdraw)"))){
+                    if(name.matches(Regex("[0-9a-f-]{36}\\.(jpg|m4a|gdraw|pdf)"))){
                         val privateDir=File(app.filesDir,"editor-media")
                         val file=File(privateDir,name)
                         runCatching{if(file.canonicalFile.parentFile==privateDir.canonicalFile)file.delete()}
@@ -960,6 +966,13 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             // Retain the exact pre-picker draft checkpoint until explicit
             // Apply/Cancel; process death cannot lose that protected writing.
         }
+    }
+    internal fun changeHiddenCover():Boolean{
+        val current=draft?:return false
+        if(busy||customCoverImportBusy||saveRequested)return false
+        val next=current.withoutCover()?:return false
+        if(!editDraft{next})return false
+        clearPendingCustomCover();return true
     }
     internal fun changePaperCover(index:Int?):Boolean{
         val current=draft?:return false
@@ -1126,6 +1139,10 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             queueViewed(d.id)
             flushPending()
         }
+    }
+    internal fun replacePaperAttachmentPreview(oldNote:String,oldAttachment:String,noteId:String,attachmentId:String,sort:Int=0){
+        if(draft!=null||expandedDestination!=ExpandedDestination.AttachmentPreview(oldNote,oldAttachment,sort)||notes.none{it.id==noteId&&it.attachments.any{a->a.id==attachmentId}})return
+        setExpanded(expandedStack.dropLast(1)+ExpandedDestination.AttachmentPreview(noteId,attachmentId,sort))
     }
     fun expandedBack(){if(expandedStack.isNotEmpty())setExpanded(expandedStack.dropLast(1))}
     // One idempotent selection replaces the root and stack together. Nested
@@ -1415,6 +1432,14 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 val record=withContext(Dispatchers.IO){handoffStore.loadHandoff()}
                 handoffRecord=record;handoffBroken=false
                 if(record!=null){
+                    val app=getApplication<Application>()
+                    val scannerQueue=if(record.ticket.kind=="scan")withContext(Dispatchers.IO){runCatching{PaperScanQueueStore.load(app,record.ticket.token)}.getOrNull()}else null
+                    if(scannerQueue!=null&&scannerQueue.draftId==record.draft.draftId&&pendingScanToken==null&&pendingScanPath==null){
+                        if(scannerQueue.committedIn(record.draft)){
+                            withContext(Dispatchers.IO){PaperScanQueueStore.remove(app,scannerQueue)}
+                            if(pendingMediaTicket==record.ticket)setPendingMedia(null)
+                        }else setPendingMedia(record.ticket)
+                    }
                     val committed=fresh.notes.any{committedDraftMatches(it,record.draft)}
                     val explicit=savedDraft
                     val sameExplicit=pendingMediaTicket!=record.ticket&&explicit==record.draft
@@ -1519,6 +1544,13 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     fun changeNoteTheme(index:Int?){changeNoteAppearance(index,null,null)}
     fun changePaperColor(color:String?){val current=draft?:return;changeNoteAppearance(current.themeIndex,color,current.penColor)}
     fun changePenColor(color:String?){val current=draft?:return;changeNoteAppearance(current.themeIndex,current.paperColor,color)}
+    internal fun beginPaperTemplate(template:NoteTemplate):Boolean{
+        if(busy||!readable||draft!=null||!validNoteTemplate(template))return false
+        if(offerRecovery())return false
+        val base=Draft(null,"","",null)
+        val actual=applyNoteTemplate(base,template,false)?:return false
+        beginDraft(actual);resetRichTyping();return true
+    }
     fun applyTemplate(template:NoteTemplate,replaceConfirmed:Boolean=false):Boolean{
         val current=draft?:return false
         if(busy||isRecordingVoice)return false
@@ -1648,8 +1680,52 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     fun moveDraftChecklistTo(sourceLine:Int,targetLine:Int){editDraft{d->
         val moved=moveRichChecklistTo(d.body,d.runs,sourceLine,targetLine);d.copy(body=moved.text,runs=moved.runs)
     }}
+    internal fun setPaperChecklistDue(due:Long?):Boolean=editDraft{it.copy(checklistDueAt=due)}
+    internal fun clearPaperCompletedChecklist():Boolean=editDraft{d->
+        var result=d
+        draftChecklistLines(d.body).filter{it.second.checked}.map{it.first}.sortedDescending().forEach{line->result=remapDraftBody(result,changeChecklistLine(result.body,line){null})};result
+    }
+    internal fun sortPaperChecklist(sort:Int):Boolean=editDraft{d->
+        val all=draftChecklistLines(d.body);val rows=all.filter{it.second.text.isNotBlank()}
+        val order=(when(sort){0->rows.sortedBy{it.second.checked};1->rows.sortedBy{it.second.text.lowercase(java.util.Locale.ROOT)};else->rows.sortedByDescending{it.second.text.lowercase(java.util.Locale.ROOT)}})+all.filter{it.second.text.isBlank()}
+        val slots=all.map{it.first}.sorted();val live=all.map{it.first}.toMutableList()
+        var result=d
+        order.forEachIndexed{i,row->val current=live.indexOf(row.first);if(current!=i&&current>=0){val moved=moveRichChecklistTo(result.body,result.runs,slots[current],slots[i]);result=result.copy(body=moved.text,runs=moved.runs);live.add(i,live.removeAt(current))}}
+        result
+    }
     fun removeDraftChecklist(lineIndex:Int){editDraft{d->remapDraftBody(d,changeChecklistLine(d.body,lineIndex){null})}}
     fun removeDraftAttachment(id:String){editDraft{it.copy(attachments=it.attachments.filterNot{a->a.id==id})}}
+    internal fun paperScanHandoffToken(draftId:String):String?=pendingMediaTicket?.takeIf{
+        it.draftId==draftId&&it.kind=="scan"&&pendingScanToken==null&&pendingScanPath==null&&handoffRecord?.ticket==it
+    }?.token
+    internal fun cancelPaperScanHandoff(draftId:String,token:String){
+        if(paperScanHandoffToken(draftId)!=token)return
+        // Retain the real recovery checkpoint, including earlier unsaved media.
+        // Only the scanner's in-flight ticket is cleared on explicit close.
+        setPendingMedia(null);flushPending()
+    }
+    internal suspend fun addPaperScanAttachments(draftId:String,token:String,attachments:List<NoteAttachment>):Boolean=withContext(kotlinx.coroutines.NonCancellable){
+        val current=draft?:return@withContext false
+        val record=handoffRecord?:return@withContext false
+        if(current.draftId!=draftId||busy||saveRequested||!readable||paperScanHandoffToken(draftId)!=token||handoffCheckpointConflict||
+            attachments.isEmpty()||attachments.any{a->a.sourceKind!=NoteAttachmentKind.SCAN||a.size<=0||a.mime!="application/pdf"||Uri.parse(a.uri).authority!=getApplication<Application>().packageName+".editorfiles"}||
+            attachments.map{it.id}.distinct().size!=attachments.size||current.attachments.any{a->attachments.any{it.id==a.id}})return@withContext false
+        busy=true
+        try{
+            val updated=current.copy(attachments=current.attachments+attachments,modified=System.currentTimeMillis())
+            val next=MediaHandoffRecord(updated,record.ticket)
+            // Attach the whole captured page set before changing visible draft
+            // or releasing scanner originals. Process death recovers every
+            // committed new page together; no partial attachment history.
+            withContext(Dispatchers.IO){handoffStore.writeHandoffExpected(record,next)}
+            handoffRecord=next
+            undoStack=(undoStack+current).takeLast(60);redoStack=emptyList()
+            stagedGrantUris.addAll(updated.attachments.map{it.uri});draft=updated;refreshLiveAttachmentReferences()
+            setPendingMedia(null);error=null;true
+        }catch(_:DraftCheckpointChanged){refreshCheckpointConflict();false}
+        catch(_:Exception){error="Couldn't save the scanned pages. Your original draft and captures remain.";false}
+        finally{busy=false;flushPending()}
+    }
     fun addDraftAttachment(draftId:String,attachment:NoteAttachment){
         if(draft?.draftId!=draftId){releaseIfUnused(attachment.uri);return}
         if(draft?.attachments?.any{it.id==attachment.id}==true)return
@@ -1747,6 +1823,11 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     fun toggleChecklist(id:String,lineIndex:Int) {
         if(notes.none{it.id==id})return
         mutate("toggle-checklist",id+":"+lineIndex){book.toggleChecklist(it,id,lineIndex)}
+    }
+    internal fun removePaperAttachments(expected:NotebookSnapshot,selected:List<Pair<String,String>>):Boolean{
+        if(!readable||busy||snapshot()!=expected||selected.isEmpty())return false
+        perform("remove-attachments",null){publish(withContext(Dispatchers.IO){book.removeAttachments(expected,selected)})}
+        return true
     }
     fun removeAttachment(noteId:String,attachmentId:String) {
         if(notes.none{n->n.id==noteId&&n.attachments.any{it.id==attachmentId}})return
@@ -1940,8 +2021,24 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
     }
     val d = m.draft
     val dark=notesDarkTheme()
-    val paperRoute = LocalGrapseePaper.current && if(d!=null) d.original==null&&!d.checklist
-        else m.activeFolder==null && (m.expandedDestination==null||m.expandedDestination==ExpandedDestination.FolderLibrary)
+    val paper=LocalGrapseePaper.current
+    var paperScanDraft by rememberSaveable{mutableStateOf<String?>(null)}
+    var paperScanToken by rememberSaveable{mutableStateOf<String?>(null)}
+    var scannerOpenedLive by remember{mutableStateOf(false)}
+    val scanAction:()->Unit={val live=m.draft;if(paper&&live!=null&&!m.busy&&!m.saveRequested&&!m.isRecordingVoice){
+        val existing=m.paperScanHandoffToken(live.draftId)
+        if(existing!=null){scannerOpenedLive=true;paperScanDraft=live.draftId;paperScanToken=existing}
+        else m.prepareMediaHandoff("scan",live.draftId){token->scannerOpenedLive=true;paperScanDraft=live.draftId;paperScanToken=token}
+    }else if(!paper)onScan()}
+    LaunchedEffect(d?.draftId,m.readable,m.busy){
+        if(m.readable&&!m.busy){
+            val draftId=d?.draftId;val restored=draftId?.let(m::paperScanHandoffToken)
+            if(restored!=null&&paper){scannerOpenedLive=true;paperScanDraft=draftId;paperScanToken=restored}
+            else if(paperScanDraft!=null&&(paperScanDraft!=draftId||!scannerOpenedLive)){paperScanDraft=null;paperScanToken=null}
+        }
+    }
+
+    val paperRoute = LocalGrapseePaper.current && (d!=null||m.expandedDestination!=ExpandedDestination.More)
     val paperPalette = if(paperRoute) GrapseePaperPalette(dark) else null
     // App-owned confirmations and save feedback inherit the active design
     // within the approved slice. Other routes retain the previous appearance.
@@ -1979,7 +2076,7 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
     // Read current model state at the actual Back/Cancel event. A just-edited
     // draft must never be discarded by a callback captured before recomposition.
     val close = { if(m.isRecordingVoice)onVoice() else if (m.draft?.changed == true) confirmation = "discard" else m.close() }
-    BackHandler(enabled = d != null) { if (!m.busy&&!m.saveRequested) close() }
+    BackHandler(enabled = d != null&&paperScanDraft==null) { if (!m.busy&&!m.saveRequested) close() }
     BackHandler(enabled=d==null&&m.expandedDestination!=null){m.expandedBack()}
     Surface(Modifier.fillMaxSize()) {
         if (d == null) {
@@ -2001,11 +2098,12 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
                 // existing scanner. Recovery/failed open never scans another draft.
                 if(m.draft==null&&m.readable&&!m.busy){
                     m.open(null)
-                    if(m.draft?.original==null&&m.draft!=null&&!m.busy)onScan()
+                    if(m.draft?.original==null&&m.draft!=null&&!m.busy)scanAction()
                 }
             }, onDraw={m.openDrawing(dark)})
         } else {
-            ReferenceNotesEditor(m,d,close,{if(!m.isRecordingVoice)confirmation="delete"},onPickDraftAttachment,onScan,onVoice,onOpenAttachment,onPickCover=onPickCover)
+            if(paperScanDraft==d.draftId&&paperScanToken!=null)PaperScannerPage(m,d.draftId,paperScanToken!!){m.cancelPaperScanHandoff(d.draftId,paperScanToken.orEmpty());scannerOpenedLive=false;paperScanDraft=null;paperScanToken=null}
+            else ReferenceNotesEditor(m,d,close,{if(!m.isRecordingVoice)confirmation="delete"},onPickDraftAttachment,scanAction,onVoice,onOpenAttachment,onPickCover=onPickCover)
         }
         if(d==null&&m.saveFeedback!=null){
             Box(Modifier.fillMaxSize().statusBarsPadding().padding(top=5.dp,start=20.dp,end=20.dp),contentAlignment=Alignment.TopCenter){

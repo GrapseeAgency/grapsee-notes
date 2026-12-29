@@ -1,0 +1,35 @@
+{
+  "purpose": "Disposable native attachment data, supplied separated illustration bytes only; no UI/reference screens and no user recording. iOS test workflow copies these into the debug simulator app only after its ordinary artifact hash.",
+  "files": [
+    {
+      "path": "android/app/src/androidTest/assets/paper-batch-c-kingfisher.png",
+      "sha256": "4522a32629318ea8ea895a7dfe6a017f0036885513a3317636580d2938b027ca",
+      "bytes": 2732016,
+      "source": "assets/illustrations/p4.png",
+      "testOnly": true,
+      "pixels": [
+        1190,
+        1322
+      ]
+    },
+    {
+      "path": "android/app/src/androidTest/assets/paper-batch-c-boat.png",
+      "sha256": "066c616e52e85a0b7d30bdd468fccb02f6150686a3d336d68c7a5562d722794c",
+      "bytes": 2831368,
+      "source": "assets/illustrations/p5.png",
+      "testOnly": true,
+      "pixels": [
+        1254,
+        1254
+      ]
+    },
+    {
+      "path": "android/app/src/androidTest/assets/paper-batch-c-audio.m4a",
+      "sha256": "6f4ba31d549d7550c1de6de51a55771f7529c0fcff58ae77a626818fa604a1d8",
+      "bytes": 17719,
+      "source": "Synthetic AAC silent test input, no recording or music",
+      "testOnly": true,
+      "durationSeconds": 134.0
+    }
+  ]
+}

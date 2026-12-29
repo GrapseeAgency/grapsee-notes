@@ -572,9 +572,13 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
 
 @Composable internal fun ReferenceNotesEditor(m:NotesModel,d:Draft,onCancel:()->Unit,onDelete:()->Unit,onPickAttachment:(Boolean)->Unit,onScan:()->Unit,onVoice:()->Unit,onOpenAttachment:(NoteAttachment)->Unit,onPickCover:()->Unit){
     val dark=notesDarkTheme()
-    // A new ordinary draft stays in Paper while edited; existing-note
-    // and checklist pages keep their established layouts during Phase 1.
-    val paper=LocalGrapseePaper.current && d.original==null && !d.checklist
+    val paper=LocalGrapseePaper.current
+    // The storage checklist flag also covers rich notes containing embedded
+    // tasks. Real prose and real task rows distinguish a mixed note from a
+    // dedicated checklist; never clear the flag or flatten the document.
+    val paperRoute=remember(d.checklist,d.body,d.original){paperEditorRoute(d)}
+    val paperPopulated=paper&&paperRoute==PaperEditorRoute.PopulatedNote
+    val paperChecklist=paper&&paperRoute==PaperEditorRoute.Checklist
     val paperPalette=GrapseePaperPalette(dark)
     val focus=LocalFocusManager.current
     val keyboard=LocalSoftwareKeyboardController.current
@@ -591,6 +595,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
     var slash by remember(d.draftId){mutableStateOf<SlashQuery?>(null)}
     var slashField by remember(d.draftId){mutableStateOf<String?>(null)}
     var introOpen by rememberSaveable(d.draftId){mutableStateOf(false)}
+    var directFormat by rememberSaveable(d.draftId){mutableStateOf(d.original!=null)}
     var linkRequest by remember(d.draftId){mutableStateOf<LinkRequest?>(null)}
     var linkUrl by remember(d.draftId){mutableStateOf("")}
     var linkError by remember(d.draftId){mutableStateOf<String?>(null)}
@@ -893,7 +898,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                 else->false
             }
         }
-    }.testTag(if(d.checklist)"checklist-editor"else "note-editor")){
+    }.testTag(if(paperChecklist||!paper&&d.checklist)"checklist-editor"else "note-editor")){
         val theme=m.noteTheme(d.themeIndex)
         val appearance=remember(theme,dark,d.checklist,d.paperColor,d.penColor,paper){
             val existing=noteWritingColors(theme,dark,d.checklist,d.paperColor,d.penColor)
@@ -917,7 +922,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
         // Distinct quiet paper for the checklist. The plain writing field never
         // acquires a separate card; all editor accents use the shared brand ink.
         BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()
-            .padding(horizontal=if(paper)7.dp else s.d(34))){
+            .padding(horizontal=if(paperPopulated)5.dp else if(paper)7.dp else s.d(34))){
             val room=maxHeight
             Column(Modifier.fillMaxSize()){
                 if(paper){
@@ -927,10 +932,12 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                     Spacer(Modifier.height(13.dp))
                     PaperEditorHeader(paperPalette,saving,!saving&&!leaving,m.canUndo&&!m.saveRequested,m.canRedo&&!m.saveRequested,
                         onBack={departEditor();onCancel()},onUndo={undoOrRedo(false)},onRedo={undoOrRedo(true)},
-                        onMore={closePalette();dismissIme();dialog="more"},onSave={requestSave()})
+                        onMore={closePalette();dismissIme();dialog="more"},onSave={requestSave()},title=if(paperChecklist)"Checklist"else if(d.original!=null)"Edit note"else"New note")
                     PaperEditorFolderRow(paperPalette,m.folders.firstOrNull{it.id==d.folderId}?.name?:"All notes",
                         d.artIndex!=null||d.paperCoverIndex!=null||d.customCover!=null,enabled=!m.busy&&!m.saveRequested,
-                        onFolder={closePalette();dismissIme();dialog="folder"},onCover={closePalette();dismissIme();dialog="art"})
+                        onFolder={closePalette();dismissIme();dialog="folder"},onCover={closePalette();dismissIme();dialog="art"},
+                        trailingOverride=if(paperChecklist) "Due date" to {dialog="checklist-date"} else if(paperPopulated) "Reminder" to {dialog="paper-reminder"} else null,
+                        dueAt=d.checklistDueAt)
                 }else {
                 Row(Modifier.fillMaxWidth().heightIn(min=54.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
                     EditorCircle(s,ExpandedGlyph.Back,"Back","editor-back",!m.busy&&!m.saveRequested,action={departEditor();onCancel()})
@@ -997,7 +1004,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                     // on that note. Automatic untouched notes remain exactly
                     // the approved screen; native keyboard never loses writing
                     // space to decorative artwork.
-                    if(!ime&&(d.customCover!=null||d.artIndex!=null||d.paperCoverIndex!=null)){
+                    if(!ime&&(d.customCover!=null||d.artIndex!=null||d.paperCoverIndex!=null)&&!paperPopulated&&!paperChecklist){
                         val coverShape=RoundedCornerShape(14.dp)
                         Column(Modifier.fillMaxWidth().clip(coverShape).background(s.panel)
                             .border(1.dp,s.edge,coverShape).testTag("editor-applied-cover")
@@ -1006,7 +1013,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                             val imageModifier=Modifier.fillMaxWidth().height(s.d(204).coerceIn(76.dp,120.dp)).clip(RoundedCornerShape(10.dp))
                             val actualCustom=d.customCover
                             if(actualCustom!=null)CustomNoteCoverImage(actualCustom,dark,imageModifier,"Chosen custom note cover",actualTag="editor-applied-cover-custom")
-                            else if(d.paperCoverIndex!=null){val resource=listOf(R.drawable.paper_p5_thumb,R.drawable.paper_p6,R.drawable.paper_p7,R.drawable.paper_p4_thumb,R.drawable.paper_p8).getOrNull(d.paperCoverIndex);if(resource!=null)Image(painterResource(resource),"Chosen Paper cover",imageModifier.testTag("editor-applied-cover-paper-${d.paperCoverIndex}"),contentScale=ContentScale.Crop)}
+                            else if(d.paperCoverIndex!=null){val resource=paperCoverResource(d.paperCoverIndex,dark);if(resource!=null)Image(painterResource(resource),"Chosen Paper cover",imageModifier.testTag("editor-applied-cover-paper-${d.paperCoverIndex}"),contentScale=ContentScale.Crop)}
                             else d.artIndex?.let{index->NoteCoverImage(index,dark,imageModifier,m.noteCatalog?.covers?.firstOrNull{it.index==index}?.title,actualTag="editor-applied-cover-"+index)}
                             Row(Modifier.fillMaxWidth().heightIn(min=40.dp).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
                                 EditorIcon(s,ExpandedGlyph.ImageIcon,Modifier.size(19.dp),s.gold);Spacer(Modifier.width(7.dp))
@@ -1016,11 +1023,21 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                         }
                         Spacer(Modifier.height(8.dp))
                     }
-                    WriterField("editor-title",d.title,style=if(paper)GrapseePaperTypography.style(29f,true).copy(color=s.pen,lineHeight=37.sp)
+                    WriterField("editor-title",d.title,style=if(paper)GrapseePaperTypography.style(if(paperChecklist)27f else if(paperPopulated)28f else 29f,true).copy(color=s.pen,lineHeight=37.sp)
                         else TextStyle(fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,fontSize=s.t(58),color=s.pen,lineHeight=s.t(72)),
                         hint=if(paper)"Title" else if(d.checklist)"Untitled Checklist" else "Untitled Note",ink=if(paper)paperPalette.muted else s.ink.copy(alpha=.8f),accent=s.gold,enabled=!m.busy,modifier=Modifier.fillMaxWidth().heightIn(min=36.dp),
                         accessibility="Title",active={if(selected?.id!="editor-title"&&!palette){selected=null;closePalette()}},restore=restore,onEdit={old,next->if(m.changeTitle(next.text))null else old},
                         cursorHeightScale=if(paper).78f else 1f)
+                    if(paperPopulated){
+                        PaperText(dateLabel,paperPalette,12.3f,color=paperPalette.secondary)
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            m.tags.filter{it.id in d.tags}.forEach{tag->Box(Modifier.heightIn(min=48.dp).clickable(enabled=!m.busy&&!m.saveRequested){dialog="tags"},contentAlignment=Alignment.Center){
+                                Box(Modifier.clip(RoundedCornerShape(9.dp)).background(paperPalette.tint).padding(horizontal=9.dp,vertical=5.dp)){PaperText("#${tag.name}",paperPalette,12.3f,color=paperPalette.action)}
+                            }}
+                            PaperIconButton("Plus","Add tags",paperPalette,Modifier.testTag("editor-tags-chip"),size=16.dp,enabled=!m.busy&&!m.saveRequested){dialog="tags"}
+                        }
+                    }
+                    if(paperChecklist)PaperChecklistProgress(paperPalette,d.body)
                     if(!paper){
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
                         EditorIcon(s,ExpandedGlyph.CalendarCheck,Modifier.size(15.dp),s.muted)
@@ -1042,9 +1059,9 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                         }
                     }
                     }
-                    Spacer(Modifier.height(if(ime)8.dp else if(paper)22.dp else 14.dp))
+                    Spacer(Modifier.height(if(ime)8.dp else if(paperChecklist)15.dp else if(paperPopulated)22.dp else if(paper)22.dp else 14.dp))
                     if(!d.checklist){
-                        WriterField("editor-body",d.body,runs=d.runs,style=if(paper)GrapseePaperTypography.style(16f).copy(color=s.pen,lineHeight=24.sp)
+                        WriterField("editor-body",d.body,runs=d.runs,style=if(paper)GrapseePaperTypography.style(if(paperPopulated)15.3f else 16f).copy(color=s.pen,lineHeight=24.sp)
                             else TextStyle(fontFamily=FontFamily.Serif,fontSize=s.t(36),color=s.pen,lineHeight=s.t(53)),
                             hint=if(paper)"Start writing…"else"Start writing your note…",ink=if(paper)paperPalette.muted else s.muted,accent=s.gold,enabled=!m.busy,modifier=Modifier.fillMaxWidth().heightIn(min=maxOf(90.dp,room*.36f)),
                             accessibility="Body",onEdit={old,next->
@@ -1058,9 +1075,9 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                             },active=::rememberSelection,
                             onTypedSelection={old,v->fieldValue("editor-body",old,v,0)},restore=restore,revealCaret=hasPalette,
                             onLayoutMeasured={layout->val h=layout.getLineBottom((layout.lineCount-1).coerceAtLeast(0)).roundToInt();if(bodyLayoutHeight!=h)bodyLayoutHeight=h},hintItalic=!paper)
-                    }else ChecklistWriting(s,m,d,restore,showIntro=introOpen||!dark||draftChecklistIntro(d.body).isNotBlank(),onActive=::rememberSelection,
+                    }else ChecklistWriting(s,m,d,restore,showIntro=introOpen||(!paper&&!dark)||draftChecklistIntro(d.body).isNotBlank(),onActive=::rememberSelection,
                         onTyped=::fieldValue,revealCaret=hasPalette,onMove={selected=null;closePalette();dismissIme()},focusTarget={id,range->restoreTarget(id,range,showIme=true)},
-                        onRevealIntro={introOpen=true},onStructural={before,field,range,after,nextField,nextRange->
+                        onRevealIntro={introOpen=true},paper=paper,groupCompleted=paperChecklist,onStructural={before,field,range,after,nextField,nextRange->
                             if(before.body!=after.body||before.checklist!=after.checklist)rememberStructure(before,field,range,after,nextField,nextRange)
                             selected=null;closePalette();restoreTarget(nextField,nextRange,showIme=true)
                         })
@@ -1076,7 +1093,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                     if(m.conflict)EditorText(s,"The original changed. Save creates a separate note and keeps both versions.",27,color=s.muted)
                     Spacer(Modifier.height(if(d.checklist||ime)22.dp else if(paper)8.dp else s.d(170)))
                 }
-                if(paper&&!hasPalette&&!ime){
+                if(paper&&!paperPopulated&&!paperChecklist&&!hasPalette&&!ime){
                     PaperEditorMeta(paperPalette,if(d.tags.isEmpty())"Add tags"else m.tags.filter{it.id in d.tags}.joinToString(", "){it.name},
                         enabled=!m.busy&&!m.saveRequested,onTags={closePalette();dismissIme();dialog="tags"},
                         onReminder={closePalette();dismissIme();dialog="paper-reminder"},
@@ -1089,9 +1106,16 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                         Modifier.heightIn(max=available).padding(bottom=4.dp))
                 }
                 if(paper){
-                    PaperEditorToolbar(paperPalette,!m.busy&&!m.saveRequested,m.isRecordingVoice,
-                        onFormat={openPalette()},onChecklist={commands.firstOrNull{it.id=="insert-checklist"}?.let(::choose)},
-                        onAttach={onPickAttachment(false)},onImage={onPickAttachment(true)},onScan=onScan,onVoice=onVoice)
+                    if(paperChecklist)PaperChecklistToolbar(paperPalette,!m.busy&&!m.saveRequested,
+                        onIndent={commands.firstOrNull{it.id=="indent-1"}?.let(::choose)},onSort={dialog="checklist-sort"},onDue={dialog="checklist-date"},onAttach={onPickAttachment(false)},onTags={dialog="tags"})
+                    else{
+                        if(paperPopulated&&directFormat&&!hasPalette)PaperLiveFormattingStrip(paperPalette,!m.busy&&!m.saveRequested,{id->commands.firstOrNull{it.id==id}?.let(::choose)}){
+                            openPalette()
+                        }
+                        PaperEditorToolbar(paperPalette,!m.busy&&!m.saveRequested,m.isRecordingVoice,
+                            onFormat={if(paperPopulated){directFormat=!directFormat;if(!directFormat)openPalette()}else openPalette()},onChecklist={if(d.checklist){val row=taskAnchors(d.body).lastOrNull();if(row!=null)restoreTarget(taskId(row),TextRange(row.task.text.length),showIme=true)}else commands.firstOrNull{it.id=="insert-checklist"}?.let(::choose)},
+                            onAttach={onPickAttachment(false)},onImage={onPickAttachment(true)},onScan=onScan,onVoice=onVoice)
+                    }
                 }else {
                 Row(Modifier.fillMaxWidth().padding(bottom=3.dp),verticalAlignment=Alignment.CenterVertically){
                     Box(Modifier.size(48.dp).testTag("editor-insert").clickable(enabled=!m.busy&&!m.saveRequested){openPalette()}
@@ -1158,6 +1182,8 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
             }
         }
         when(dialog){
+            "checklist-date"->if(paperChecklist)PaperChecklistDateDialog(paperPalette,d.checklistDueAt,{dialog=""}){due->if(m.setPaperChecklistDue(due))dialog=""}
+            "checklist-sort"->if(paperChecklist)PaperChecklistSortDialog(paperPalette,{dialog=""}){sort->m.sortPaperChecklist(sort);dialog=""}
             "paper-reminder"->if(paper)PaperDraftReminderDialog(paperPalette,m,d.draftId){dialog=""}
             "link"->EditorDialog(s,"Link address",::cancelLink,dismissLabel="Cancel"){
                 val request=linkRequest
@@ -1224,6 +1250,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                 val catalog=m.noteCatalog
                 val cancelCover={m.clearPendingCustomCover();dialog=""}
                 if(catalog==null)NoteChoiceLoading("Cover illustration",appearance,m.noteCatalogError,cancelCover)
+                else if(paper||d.paperCoverIndex!=null)PaperNoteCoverPage(m,d,catalog,paperPalette,cancelCover,onPickCover){index,legacy,custom,hidden->val accepted=if(hidden)m.changeHiddenCover()else if(index!=null)m.changePaperCover(index)else m.changeCover(legacy,custom);if(accepted)dialog="";accepted}
                 else NoteCoverChooser(catalog,d,dark,appearance,onCancel=cancelCover,
                     currentCustom=d.customCover,importedCandidate=m.chooserCustomCover,candidateRevision=m.customCoverCandidateRevision,
                     importBusy=m.customCoverImportBusy||m.busy,importError=m.customCoverImportError,
@@ -1231,7 +1258,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                         val accepted=m.changeCover(index,custom)
                         if(accepted)dialog=""
                         accepted
-                    },customPreview={cover,modifier->
+                    },onHide={val accepted=m.changeHiddenCover();if(accepted)dialog="";accepted},customPreview={cover,modifier->
                         CustomNoteCoverImage(cover,dark,modifier,"Custom cover preview",actualTag="editor-custom-cover-image-loaded")
                     })
             }
@@ -1247,7 +1274,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
             "templates"->{
                 val catalog=m.noteCatalog
                 if(catalog==null)NoteChoiceLoading("Choose a template",appearance,m.noteCatalogError){dialog=""}
-                else NoteTemplateChooser(catalog,d,appearance,{dialog=""}){template,confirmed->
+                else {val useTemplate:(NoteTemplate,Boolean)->Boolean={template,confirmed->
                     val before=m.draft
                     if(before==null||m.busy)false else {
                         val oldTarget=selected?.let{fieldTarget(before,it.id)}?:fallbackTarget(before)
@@ -1272,6 +1299,9 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                         }
                         accepted
                     }
+                }
+                if(paper)PaperTemplateLibrary(m,catalog,paperPalette,{dialog=""},draft=d,onUse=useTemplate)
+                else NoteTemplateChooser(catalog,d,appearance,{dialog=""},onUse=useTemplate)
                 }
             }
             else->Unit
@@ -1331,6 +1361,7 @@ private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
     onActive:(WriterSelection)->Unit,onTyped:(String,TextFieldValue,TextFieldValue,Int)->Unit,revealCaret:Boolean,
     onMove:()->Unit,focusTarget:(String,TextRange)->Unit,onRevealIntro:()->Unit,
     onStructural:(Draft,String,TextRange,Draft,String,TextRange)->Unit,
+    paper:Boolean=false,groupCompleted:Boolean=paper,
 ){
     val rows=remember(d.body){taskAnchors(d.body)};val real=remember(rows){checklistRealRows(rows)}
     val intros=remember(d.body){introAnchors(d.body)}
@@ -1381,13 +1412,19 @@ private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
         onStructural(live,taskId(actual),prior.selection,after,target.id,TextRange(target.text.length))
         return TaskReturnResult.Applied
     }
-    val sequence=remember(rows,intros,showIntro){checklistWriterEntries(rows,intros,showIntro)}
+    val originalSequence=remember(rows,intros,showIntro){checklistWriterEntries(rows,intros,showIntro)}
+    var completedOpen by rememberSaveable(d.draftId){mutableStateOf(true)}
+    var clearCompleted by rememberSaveable(d.draftId){mutableStateOf(false)}
+    val done=real.filter{it.task.checked}.map{it.line}.toSet()
+    val sequence=if(groupCompleted)originalSequence.filter{it.intro||it.line !in done}+if(completedOpen)originalSequence.filter{!it.intro&&it.line in done}else emptyList()else originalSequence
+    val paperPalette=GrapseePaperPalette(s.dark)
+    val firstCompleted=sequence.firstOrNull{!it.intro&&it.line in done}
     @Composable fun intro(anchor:IntroAnchor?){
         val id=anchor?.id?:"checklist-intro";val start=anchor?.start?:0
         val value=anchor?.text?:""
         Row(Modifier.fillMaxWidth().padding(vertical=5.dp),verticalAlignment=Alignment.Top){
-            Box(Modifier.width(2.dp).height(23.dp).background(s.gold.copy(alpha=.75f)));Spacer(Modifier.width(8.dp))
-            WriterField(id,value,0,remember(anchor,d.runs){anchor?.markRuns(d.runs)?:emptyList()},TextStyle(fontFamily=FontFamily.Serif,fontStyle=FontStyle.Italic,fontSize=s.t(32),color=s.pen,lineHeight=s.t(44)),
+            if(!paper){Box(Modifier.width(2.dp).height(23.dp).background(s.gold.copy(alpha=.75f)));Spacer(Modifier.width(8.dp))}
+            WriterField(id,value,0,remember(anchor,d.runs){anchor?.markRuns(d.runs)?:emptyList()},if(paper)GrapseePaperTypography.style(15.3f).copy(color=s.pen,lineHeight=24.sp)else TextStyle(fontFamily=FontFamily.Serif,fontStyle=FontStyle.Italic,fontSize=s.t(32),color=s.pen,lineHeight=s.t(44)),
                 "Add an introduction…",s.muted,s.gold,!m.busy,Modifier.weight(1f).heightIn(min=30.dp),active=onActive,
                 onEdit={prior,next->
                     val live=m.draft?:return@WriterField prior
@@ -1416,6 +1453,7 @@ private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
         }
     }
     sequence.forEach{entry->
+        if(groupCompleted&&entry==firstCompleted)PaperCompletedHeader(paperPalette,done.size,completedOpen,{completedOpen=!completedOpen},{clearCompleted=true})
         if(entry.intro){val anchor=intros.firstOrNull{it.id==entry.id};key(entry.id){intro(anchor)}}
         else{
             val row=rows.first{it.line==entry.line}
@@ -1436,7 +1474,7 @@ private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
                     }else{
                         Box(Modifier.size(48.dp).testTag("checklist-toggle-"+row.line).clickable(enabled=!m.busy&&!m.saveRequested){m.toggleDraftChecklist(row.line)}
                             .semantics{contentDescription=if(row.task.checked)"Mark incomplete"else "Mark complete";selected=row.task.checked},contentAlignment=Alignment.Center){
-                            Box(Modifier.size(20.dp).clip(CircleShape).background(if(row.task.checked)s.green else Color.Transparent).border(1.dp,if(row.task.checked)s.green else s.gold,CircleShape),contentAlignment=Alignment.Center){
+                            Box(Modifier.size(if(paper)18.dp else 20.dp).clip(if(paper)RoundedCornerShape(4.dp)else CircleShape).background(if(row.task.checked)if(paper)paperPalette.action else s.green else Color.Transparent).border(1.dp,if(row.task.checked)if(paper)paperPalette.action else s.green else s.gold,if(paper)RoundedCornerShape(4.dp)else CircleShape),contentAlignment=Alignment.Center){
                                 if(row.task.checked)EditorIcon(s,ExpandedGlyph.Tick,Modifier.size(14.dp),Color.White)
                             }
                         }
@@ -1449,8 +1487,8 @@ private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
                         }
                     }
                     Column(Modifier.weight(1f)){
-                        WriterField(id,value,origin,localRuns,TextStyle(fontFamily=FontFamily.Serif,fontSize=s.t(30),color=if(row.task.checked)if(s.appearance.customized)lerp(s.pen,s.muted,.40f)else s.muted else s.pen,
-                            fontStyle=if(blank)FontStyle.Italic else FontStyle.Normal,lineHeight=s.t(40),textDecoration=if(row.task.checked)TextDecoration.LineThrough else TextDecoration.None),
+                        WriterField(id,value,origin,localRuns,TextStyle(fontFamily=if(paper)GrapseePaperTypography.family else FontFamily.Serif,fontSize=if(paper)14.8.sp else s.t(30),color=if(row.task.checked)if(s.appearance.customized)lerp(s.pen,s.muted,.40f)else s.muted else s.pen,
+                            fontStyle=if(blank&&!paper)FontStyle.Italic else FontStyle.Normal,lineHeight=if(paper)21.sp else s.t(40),textDecoration=if(row.task.checked)TextDecoration.LineThrough else TextDecoration.None),
                             "Add a task…",s.muted,s.gold,!m.busy,modifier=Modifier.fillMaxWidth().padding(vertical=4.dp),
                             active=onActive,onEdit={prior,next->
                                 val live=m.draft?:return@WriterField prior
@@ -1532,6 +1570,8 @@ private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
             }
         }
     }
+    if(groupCompleted&&firstCompleted==null&&done.isNotEmpty())PaperCompletedHeader(paperPalette,done.size,completedOpen,{completedOpen=!completedOpen},{clearCompleted=true})
+    if(groupCompleted&&clearCompleted)PaperPopupTheme(paperPalette){AlertDialog(onDismissRequest={clearCompleted=false},title={Text("Clear completed tasks?")},text={Text("Remove only completed tasks from this draft. You can undo this edit.")},confirmButton={TextButton(onClick={m.clearPaperCompletedChecklist();clearCompleted=false}){Text("Clear")}},dismissButton={TextButton(onClick={clearCompleted=false}){Text("Cancel")}})}
     menu?.let{target->
         val i=real.indexOfFirst{it.line==target.line}
         val same=remember(d.body,target){target.stillMatches(d.body)}

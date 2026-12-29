@@ -1,0 +1,635 @@
+package com.grapsee.notes
+
+import android.content.Context
+import android.content.ContentValues
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
+import android.graphics.BitmapFactory
+import android.graphics.pdf.PdfRenderer
+import android.view.accessibility.AccessibilityNodeInfo
+import java.security.MessageDigest
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.os.Build
+import android.os.SystemClock
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.core.content.FileProvider
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.time.LocalDate
+import java.time.ZoneId
+
+/** Explicit disposable Batch C actual notebook/attachment fixtures and
+ * native journeys; isolated from Phase 1 and all user stores. */
+@RunWith(AndroidJUnit4::class)
+class PaperBatchCJourneyTest {
+    @get:Rule val screen=createEmptyComposeRule()
+    private val inst=InstrumentationRegistry.getInstrumentation()
+    private val ctx get()=inst.targetContext
+    private val file get()=ctx.filesDir.toPath().resolve("notes-v1.json")
+    private val dir get()=File(requireNotNull(ctx.getExternalFilesDir(null)),"paper-batch-c")
+    private fun uuid(n:Int)=String.format(java.util.Locale.ROOT,"00000000-0000-4000-8000-%012x",n)
+    private fun node(id:String)=screen.onNodeWithTag(id,useUnmergedTree=true)
+    private fun shown(id:String)=runCatching{node(id).isDisplayed()}.getOrDefault(false)
+    private fun exists(id:String)=runCatching{screen.onAllNodesWithTag(id,useUnmergedTree=true).fetchSemanticsNodes().size==1}.getOrDefault(false)
+    private fun await(id:String)=screen.waitUntil(25000){shown(id)}
+    private fun waitExists(id:String)=screen.waitUntil(25000){exists(id)}
+    private fun tap(id:String){await(id);node(id).performTouchInput{click()}}
+    private fun reveal(id:String,scroll:String?=null){
+        if(!exists(id)&&scroll!=null){
+            await(scroll)
+            val primary=screen.onNode((hasTestTag(scroll) or hasAnyAncestor(hasTestTag(scroll))) and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),useUnmergedTree=true)
+            primary.performScrollToNode(hasTestTag(id))
+        }
+        waitExists(id)
+        if(!shown(id)||!fullyVisible(id)){node(id).performScrollTo()}
+        await(id)
+    }
+    private fun action(id:String,scroll:String?=null){reveal(id,scroll);target(id);tap(id)}
+    private fun text(value:String)=screen.onNodeWithText(value,useUnmergedTree=true)
+    private fun tapText(value:String){
+        val item=screen.onNodeWithText(value)
+        screen.waitUntil(20000){runCatching{item.isDisplayed()}.getOrDefault(false)}
+        item.performTouchInput{click()}
+    }
+    private fun fullyVisible(id:String):Boolean=runCatching{
+        val n=node(id).fetchSemanticsNode();val b=n.boundsInRoot
+        node(id).isDisplayed()&&n.size.width>0&&n.size.height>0&&b.width>=n.size.width-1f&&b.height>=n.size.height-1f
+    }.getOrDefault(false)
+    private fun target(id:String,minimum:Float=48f){
+        assertTrue("$id must be fully visible",fullyVisible(id))
+        val b=node(id).fetchSemanticsNode().boundsInRoot
+        val density=ctx.resources.displayMetrics.density
+        assertTrue("$id actual width ${b.width/density}dp",b.width/density>=minimum-.02f)
+        assertTrue("$id actual height ${b.height/density}dp",b.height/density>=minimum-.02f)
+    }
+    private fun ready(s:ActivityScenario<NotesActivity>){
+        screen.waitUntil(30000){var ready=false;s.onActivity{a->
+            val m=ViewModelProvider(a)[NotesModel::class.java];ready=m.readable&&!m.busy&&m.notes.size==17
+        };ready}
+    }
+    private fun nativeIme(s:ActivityScenario<NotesActivity>):Boolean{
+        var visible=false;s.onActivity{a->
+            val root=a.window.decorView.rootWindowInsets;val type=android.view.WindowInsets.Type.ime()
+            visible=root?.isVisible(type)==true||(root?.getInsets(type)?.bottom?:0)>0
+        }
+        return visible||inst.uiAutomation.windows.any{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD}
+    }
+    private fun imeText(s:ActivityScenario<NotesActivity>,id:String,value:String){
+        reveal(id);tap(id);node(id).performTextReplacement(value)
+        screen.waitUntil(12000){nativeIme(s)}
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("input keyevent 4")).use{it.readBytes()}
+        var since=0L
+        screen.waitUntil(20000){if(nativeIme(s)){since=0;false}else{
+            val now=SystemClock.uptimeMillis();if(since==0L)since=now;now-since>=500
+        }}
+        node(id).assertTextContains(value)
+    }
+    private fun focusAndHide(s:ActivityScenario<NotesActivity>,id:String){
+        reveal(id);tap(id)
+        screen.waitUntil(12000){nativeIme(s)}
+        shell("input keyevent 4")
+        var since=0L
+        screen.waitUntil(20000){if(nativeIme(s)){since=0;false}else{
+            val now=SystemClock.uptimeMillis();if(since==0L)since=now;now-since>=500
+        }}
+        node(id).assertIsFocused()
+        if(!fullyVisible("editor-title"))node("editor-title").performScrollTo()
+    }
+    private fun seed(){
+        assertEquals("true",InstrumentationRegistry.getArguments().getString("paperDisposableAvd"))
+        assertTrue(Build.VERSION.SDK_INT==35&&(Build.FINGERPRINT.contains("sdk_gphone")||Build.FINGERPRINT.contains("generic")))
+        assertTrue(dir.isDirectory||dir.mkdirs())
+        PaperBatchCFixture.seed(ctx,inst.context)
+        assertTrue(ctx.getSharedPreferences("grapsee.appearance",Context.MODE_PRIVATE).edit().putString("style","paper").putString("mode","system").commit())
+        val ui=inst.uiAutomation;val info=ui.serviceInfo;info.flags=info.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;ui.setServiceInfo(info)
+    }
+    private fun snapshot()=Notebook(file).snapshot()
+    private fun stored(id:Int)=snapshot().notes.single{it.id==uuid(id)}
+    private fun tasks(body:String)=draftChecklistLines(body).filter{it.second.text.isNotBlank()}
+    private fun model(s:ActivityScenario<NotesActivity>,check:(NotesModel)->Boolean):Boolean{
+        var answer=false;s.onActivity{a->answer=check(ViewModelProvider(a)[NotesModel::class.java])};return answer
+    }
+    private fun awaitModel(s:ActivityScenario<NotesActivity>,check:(NotesModel)->Boolean)=screen.waitUntil(30000){model(s,check)}
+    private fun fullyText(value:String){
+        val all=screen.onAllNodesWithText(value,useUnmergedTree=true).fetchSemanticsNodes()
+        assertTrue("Actual expected text clipped/missing: "+value,all.any{n->n.boundsInRoot.width>=n.size.width-1f&&n.boundsInRoot.height>=n.size.height-1f&&n.size.width>0&&n.size.height>0})
+    }
+    private fun textWithin(tag:String,value:String,substring:Boolean=false){
+        screen.onNode(hasText(value,substring=substring) and hasAnyAncestor(hasTestTag(tag)),useUnmergedTree=true).assertIsDisplayed()
+    }
+    private fun proof(name:String,detail:String){File(dir,"diagnostic-$name-proof.txt").writeText("NONCANONICAL real native functional evidence\n"+detail)}
+    private fun sha(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it)}
+    private fun shell(cmd:String)=ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(cmd)).use{it.readBytes().decodeToString()}
+    private fun bytes(a:NoteAttachment)=requireNotNull(ctx.contentResolver.openInputStream(Uri.parse(a.uri))).use{it.readBytes()}
+    private fun bitmapBounds(bytes:ByteArray):Pair<Int,Int>{
+        val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)
+        assertTrue(opts.outWidth>0&&opts.outHeight>0);return opts.outWidth to opts.outHeight
+    }
+    private fun activeAppWindow():Boolean=inst.uiAutomation.rootInActiveWindow?.packageName?.toString()==ctx.packageName||
+        inst.uiAutomation.windows.any{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION&&(it.isActive||it.isFocused)&&it.root?.packageName?.toString()==ctx.packageName}
+    private fun ownsWindow(s:ActivityScenario<NotesActivity>,dialog:Boolean=false):Boolean{
+        var visible=false;s.onActivity{a->visible=a.window.decorView.isShown&&a.packageName==ctx.packageName&&(dialog||a.hasWindowFocus())}
+        return visible&&activeAppWindow()
+    }
+    private fun settleFrame(s:ActivityScenario<NotesActivity>,dialog:Boolean):Boolean{
+        // Full-screen native Dialog owns its own real window; do not pretend
+        // the covered Activity received a dialog surface's frame callback.
+        if(!dialog)repeat(2){
+            val commit=java.util.concurrent.CountDownLatch(1);var registered=false
+            s.onActivity{a->val view=a.window.decorView;if(view.isHardwareAccelerated&&view.isShown&&view.hasWindowFocus()){
+                view.viewTreeObserver.registerFrameCommitCallback{commit.countDown()};registered=true;view.postInvalidateOnAnimation()
+            }}
+            if(!registered||!commit.await(3,java.util.concurrent.TimeUnit.SECONDS))return false
+        }
+        // Public Android SDK UiAutomation idle window only; actual frame
+        // commits above and native route/ownership/raw guards remain strict.
+        try{inst.uiAutomation.waitForIdle(100,3000)}catch(_:java.util.concurrent.TimeoutException){return false}
+        SystemClock.sleep(250);return true
+    }
+    private var stateFailure=""
+    private fun state(id:String,s:ActivityScenario<NotesActivity>):Boolean=runCatching{
+        assertFalse(nativeIme(s))
+        var dark=false;s.onActivity{a->dark=(a.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES}
+        assertEquals(InstrumentationRegistry.getArguments().getString("paperTheme")=="Dark",dark)
+        assertTrue(model(s){m->m.readable&&!m.busy&&m.drawingSession==null&&m.notes.size==17&&when(id){
+            "09a","22"->m.draft?.let{it.original?.id==uuid(2)&&it.checklist&&paperEditorRoute(it)==PaperEditorRoute.PopulatedNote&&it.paperCoverIndex==5&&tasks(it.body).size==5&&tasks(it.body).count{row->row.second.checked}==3}==true
+            "10"->m.draft?.let{it.original?.id==uuid(6)&&paperEditorRoute(it)==PaperEditorRoute.Checklist&&it.checklistDueAt==stored(6).checklistDueAt&&tasks(it.body).size==8&&tasks(it.body).count{row->row.second.checked}==4}==true
+            "12"->m.expandedDestination==ExpandedDestination.Attachments
+            "13"->m.expandedDestination==ExpandedDestination.AttachmentPreview(uuid(10),uuid(3010))
+            "14","14a"->m.draft!=null&&m.draft?.attachments?.isEmpty()==true
+            "15"->m.expandedDestination==ExpandedDestination.Templates&&m.draft==null
+            "25"->m.expandedDestination==ExpandedDestination.ShareNote(uuid(2))&&m.draft==null
+            else->false
+        }})
+        when(id){
+            "09a"->{
+                fullyText("Edit note");node("editor-title").assertTextContains("Product Roadmap");fullyText("#launch");fullyText("#design")
+                assertEquals(5,tasks(stored(2).body).size)
+                node("checklist-task-"+tasks(stored(2).body).last().first).assertIsFocused()
+                node("editor-undo").assertIsEnabled();node("editor-redo").assertIsNotEnabled()
+                tasks(stored(2).body).forEach{(line,t)->target("checklist-toggle-$line");node("checklist-task-$line").assertTextContains(t.text);if(t.checked)node("checklist-toggle-$line").assertIsSelected()else node("checklist-toggle-$line").assertIsNotSelected()}
+                listOf("editor-save","editor-undo","editor-redo","editor-more","editor-reminder","editor-insert","editor-checklist","editor-attach","editor-image","editor-scan","editor-voice").forEach{target(it)}
+                listOf("paper-format-all","paper-format-bold","paper-format-italic","paper-format-underline","paper-format-strike","paper-format-highlight","paper-format-bullet","paper-format-numbered").forEach{target(it)}
+            }
+            "10"->{
+                fullyText("Checklist");node("editor-title").assertTextContains("Launch checklist");fullyText("4 of 8 completed");fullyText("50%")
+                node("editor-undo").assertIsEnabled();node("editor-redo").assertIsNotEnabled()
+                tasks(stored(6).body).forEach{(line,t)->target("checklist-toggle-$line");target("checklist-reorder-$line");node("checklist-task-$line").assertTextContains(t.text)}
+                listOf("editor-save","checklist-due-date","paper-checklist-completed","paper-checklist-clear","checklist-add").forEach{target(it)}
+                listOf("indent","sort","due-date","attach","tags").forEach{target("paper-checklist-tool-$it")}
+            }
+            "22"->{
+                node("note-cover-chooser").assertExists();assertTrue(fullyVisible("paper-cover-preview"));fullyText("Product Roadmap")
+                node("paper-cover-5").assertIsSelected();listOf("editor-art-apply","editor-custom-cover-pick","editor-art-none").forEach{target(it)}
+                listOf(5,6,3,0,8,7,9,2,4).forEach{target("paper-cover-$it")}
+            }
+            "12"->{
+                node("paper-attachments").assertExists();node("tab-more").assertIsSelected()
+                target("paper-attachments-select");node("paper-attachments-filter-0").assertIsSelected()
+                (0..4).forEach{target("paper-attachments-filter-$it")}
+                target("paper-attachments-view-images");target("paper-attachments-sort")
+                listOf(3010,3008,3003).forEach{target("paper-attachment-image-"+uuid(it));assertTrue(fullyVisible("paper-attachment-decoded-"+uuid(it)))}
+                listOf(2002 to "2 pages",2003 to "02:14",2007 to "4 pages",2010 to "3 pages").forEach{(i,v)->
+                    target("paper-attachment-"+uuid(i));target("paper-attachment-options-"+uuid(i));textWithin("paper-attachment-"+uuid(i),v,true)
+                }
+            }
+            "13"->{
+                node("paper-attachment-preview").assertExists();node("paper-preview-file-name").assertTextContains("Kingfisher.png")
+                node("paper-preview-file-metadata").assertTextContains("Image · "+paperAttachmentBytes(stored(10).attachments.single{it.id==uuid(3010)}));assertTrue(fullyVisible("paper-preview-actual-image"))
+                node("paper-preview-image-count").assertTextContains("1 of 14");target("paper-preview-parent-note")
+                textWithin("paper-preview-parent-note","Birds of the wetlands");textWithin("paper-preview-parent-note","Study")
+                listOf("paper-preview-prev-image","paper-preview-next-image","paper-preview-fullscreen","paper-preview-save","paper-preview-crop","paper-preview-markup","paper-preview-details","paper-preview-delete").forEach{target(it)}
+                assertEquals(2732016,bytes(stored(10).attachments.single{it.id==uuid(3010)}).size)
+            }
+            "14"->{
+                node("paper-scanner").assertExists();node("paper-camera-native-preview").assertIsDisplayed();assertFalse(shown("paper-scan-activate"))
+                node("paper-scan-mode-0").assertIsSelected();node("paper-scan-shutter").assertIsEnabled()
+                textWithin("paper-scan-page-count","1")
+                listOf("paper-scan-shutter","paper-scan-gallery","paper-scan-mode-0","paper-scan-mode-1","paper-scan-mode-2","paper-scan-page-count","paper-scan-auto").forEach{target(it)}
+            }
+            "14a"->{
+                node("paper-scan-review").assertExists();assertTrue(fullyVisible("paper-scan-actual-page"));fullyText("Page 1 of 2")
+                node("paper-scan-filter-1").assertIsSelected()
+                (0..3).forEach{target("paper-scan-filter-$it")}
+                listOf("paper-scan-save","paper-scan-prev","paper-scan-next","paper-scan-retake","paper-scan-crop","paper-scan-rotate","paper-scan-ocr","paper-scan-add-page").forEach{target(it)}
+            }
+            "15"->{
+                node("note-template-chooser").assertExists();node("paper-templates-tab-0").assertIsSelected()
+                listOf("weekly-planner","meeting-notes","daily-journal","habit-tracker","reading-log","project-brief").forEach{val tid="paper-$it";target("editor-template-$tid");target("paper-template-favorite-$tid")}
+                (0..2).forEach{target("paper-templates-tab-$it")};target("paper-template-search")
+            }
+            "25"->{
+                node("paper-share-note").assertExists();fullyText("Product Roadmap");node("paper-share-format-0").assertIsSelected();node("paper-share-include-cover").assertIsOn()
+                (0..3).forEach{target("paper-share-format-$it")};target("paper-share-include-cover");target("paper-share-apply")
+            }
+        };true
+    }.getOrElse{stateFailure=it.toString();false}
+    private fun capture(id:String,s:ActivityScenario<NotesActivity>,liveCamera:Boolean=false){
+        val ui=inst.uiAutomation;val dialog=id=="22";val animatedCaret=id=="09a"
+        try{
+            val deadline=SystemClock.uptimeMillis()+35000
+            while(SystemClock.uptimeMillis()<deadline){
+                screen.waitForIdle()
+                if(!ownsWindow(s,dialog)||!state(id,s)||!settleFrame(s,dialog)||!state(id,s)||!ownsWindow(s,dialog)){SystemClock.sleep(200);continue}
+                val first=ui.takeScreenshot()?:continue;SystemClock.sleep(250)
+                val actual=ui.takeScreenshot();val stable=actual!=null&&first.sameAs(actual);first.recycle()
+                if(actual==null)continue
+                try{
+                    if((!liveCamera&&!animatedCaret&&!stable)||!ownsWindow(s,dialog)||!state(id,s)||actual.width>=actual.height)continue
+                    val path=File(dir,"paper-$id.png");assertFalse(path.exists())
+                    path.outputStream().use{assertTrue(actual.compress(Bitmap.CompressFormat.PNG,100,it))}
+                    File(dir,"paper-$id-hierarchy.txt").writeText(if(liveCamera)"Actual LIVE Camera2 native frame; state/ownership verified before/after, camera pixels may naturally change; no masking/resize.\n" else if(animatedCaret)"Actual committed native editor frame, genuinely focused animated caret; state/ownership verified before/after, no freezing, masking or resize.\n" else "Actual app-owned route and fixture before/after; two full native screenshots identical; no masking/resize.\n")
+                    val rootTag=when(id){"22"->"note-cover-chooser";"09a","10"->"checklist-editor";"12"->"paper-attachments";"13"->"paper-attachment-preview";"14"->"paper-scanner";"14a"->"paper-scan-review";"15"->"note-template-chooser";"25"->"paper-share-note";else->error("Unknown screen")}
+                    File(dir,"paper-$id-hierarchy.txt").appendText(node(rootTag).printToString(maxDepth=60));return
+                }finally{actual.recycle()}
+            };fail("Native C state/viewport/real frame not verified for $id: $stateFailure")
+        }catch(t:Throwable){
+            File(dir,"diagnostic-paper-$id.txt").writeText("NO CANONICAL CAPTURE\n"+t+"\n"+runCatching{screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60)}.getOrDefault("Unavailable"))
+            ui.takeScreenshot()?.let{b->try{File(dir,"diagnostic-paper-$id.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)}}finally{b.recycle()}};throw t
+        }
+    }
+    private fun product(s:ActivityScenario<NotesActivity>){
+        tapText("View all");await("expanded-favorites");reveal("favorite-pinned-"+uuid(2));tap("favorite-pinned-"+uuid(2));await("expanded-detail")
+        awaitModel(s){it.expandedDestination==ExpandedDestination.Detail(uuid(2))}
+    }
+    private fun edit(s:ActivityScenario<NotesActivity>,id:Int){action("detail-edit");await("editor-title");awaitModel(s){it.draft?.original?.id==uuid(id)}}
+    private fun save(s:ActivityScenario<NotesActivity>,id:Int?=null,title:String?=null){
+        action("editor-save");awaitModel(s){m->m.draft==null&&!m.busy}
+        screen.waitUntil(25000){if(id!=null)snapshot().notes.any{it.id==uuid(id)}else snapshot().notes.any{it.title==title}}
+    }
+    private val galleryToken=java.util.UUID.randomUUID().toString()
+    private fun openMoreEntry(tag:String,scroll:String="expanded-more"){action("tab-more");await("expanded-more");action(tag,scroll)}
+    @Test fun testNativePaperWritingJourney(){
+        seed()
+        val before=stored(2);val initialTasks=tasks(before.body)
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            ready(s);product(s);edit(s,2)
+            val done=initialTasks.first{it.second.checked}.first
+            action("checklist-toggle-$done");awaitModel(s){!tasks(it.draft!!.body).single{r->r.first==done}.second.checked}
+            action("checklist-toggle-$done");awaitModel(s){it.draft?.body==before.body&&it.draft?.runs==before.runs}
+            focusAndHide(s,"checklist-task-"+initialTasks.last().first)
+            capture("09a",s)
+            val line=initialTasks.first{!it.second.checked}.first
+            action("checklist-toggle-$line");awaitModel(s){tasks(it.draft!!.body).single{r->r.first==line}.second.checked}
+            action("editor-undo");awaitModel(s){it.draft?.body==before.body&&it.draft?.runs==before.runs}
+            action("editor-redo");awaitModel(s){tasks(it.draft!!.body).single{r->r.first==line}.second.checked}
+            action("editor-undo");awaitModel(s){it.draft?.body==before.body}
+            action("editor-more");await("editor-art");action("editor-art");await("note-cover-chooser");capture("22",s)
+            action("paper-cover-3");node("paper-cover-3").assertIsSelected();action("editor-art-apply")
+            awaitModel(s){it.draft?.paperCoverIndex==3};save(s,2)
+            assertEquals(3,stored(2).paperCoverIndex);assertEquals(before.body,stored(2).body);assertEquals(before.runs,stored(2).runs);assertEquals(before.attachments,stored(2).attachments);assertEquals(before.tags,stored(2).tags)
+        }
+        // Separate explicit hiding from automatic cover selection. Actual
+        // cancel must retain existing choice; Apply is a single draft edit.
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            ready(s);product(s);edit(s,2)
+            fun coverPicker(){action("editor-more");await("editor-art");action("editor-art");await("note-cover-chooser")}
+            coverPicker();node("paper-cover-3").assertIsSelected()
+            action("editor-art-none");await("paper-cover-none-preview")
+            action("paper-page-back");await("editor-title")
+            awaitModel(s){it.draft?.paperCoverIndex==3&&it.draft?.hideCover!=true}
+            coverPicker();node("paper-cover-3").assertIsSelected()
+            action("editor-art-none");await("paper-cover-none-preview");action("editor-art-apply")
+            awaitModel(s){it.draft?.hideCover==true&&it.draft?.paperCoverIndex==null&&it.draft?.artIndex==null&&it.draft?.customCover==null}
+            action("editor-undo");awaitModel(s){it.draft?.paperCoverIndex==3&&it.draft?.hideCover!=true}
+            action("editor-redo");awaitModel(s){it.draft?.hideCover==true&&it.draft?.paperCoverIndex==null}
+            save(s,2)
+            screen.waitUntil(20000){stored(2).hideCover==true}
+            val hidden=stored(2);assertNull(hidden.paperCoverIndex);assertNull(hidden.artIndex);assertNull(hidden.customCover)
+            assertEquals(before.body,hidden.body);assertEquals(before.runs,hidden.runs);assertEquals(before.attachments,hidden.attachments);assertEquals(before.tags,hidden.tags)
+        }
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            ready(s);await("paper-note-cover-hidden-"+uuid(2));product(s)
+            assertTrue(stored(2).hideCover==true)
+            action("detail-share");await("paper-share-note");node("paper-share-include-cover").assertIsOff().assertIsNotEnabled()
+            action("paper-page-back");await("expanded-detail");edit(s,2)
+            action("editor-more");action("editor-art");await("paper-cover-none-preview")
+            action("editor-art-auto");screen.waitUntil(15000){!exists("paper-cover-none-preview")};action("editor-art-apply")
+            awaitModel(s){it.draft?.hideCover!=true&&it.draft?.paperCoverIndex==null&&it.draft?.artIndex==null&&it.draft?.customCover==null}
+            save(s,2);screen.waitUntil(20000){stored(2).hideCover!=true&&stored(2).paperCoverIndex==null}
+        }
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            ready(s);assertTrue(stored(2).hideCover!=true);assertNull(stored(2).paperCoverIndex);assertFalse(exists("paper-note-cover-hidden-"+uuid(2)))
+            product(s);edit(s,2);action("editor-more");action("editor-art");await("note-cover-chooser")
+            action("paper-cover-3");action("editor-art-apply");awaitModel(s){it.draft?.paperCoverIndex==3&&it.draft?.hideCover!=true};save(s,2)
+            screen.waitUntil(20000){stored(2).paperCoverIndex==3&&stored(2).hideCover!=true}
+            assertEquals(before.body,stored(2).body);assertEquals(before.runs,stored(2).runs);assertEquals(before.attachments,stored(2).attachments);assertEquals(before.tags,stored(2).tags)
+        }
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            ready(s);action("tab-folders");await("folders-heading");action("paper-folder-work");await("paper-folder-detail")
+            action("folder-note-"+uuid(6),"paper-folder-detail");await("expanded-detail");edit(s,6)
+            val original=stored(6);val completed=tasks(original.body).first{it.second.checked}.first
+            action("checklist-toggle-$completed");awaitModel(s){!tasks(it.draft!!.body).single{r->r.first==completed}.second.checked}
+            action("checklist-toggle-$completed");awaitModel(s){it.draft?.body==original.body}
+            capture("10",s)
+            action("checklist-toggle-0");awaitModel(s){tasks(it.draft!!.body).count{r->r.second.checked}==5}
+            action("editor-undo");awaitModel(s){it.draft?.body==original.body}
+            action("paper-checklist-completed");screen.waitUntil(15000){!exists("checklist-toggle-4")}
+            action("paper-checklist-completed");await("checklist-toggle-4")
+            action("paper-checklist-clear");tapText("Clear");awaitModel(s){tasks(it.draft!!.body).size==4&&tasks(it.draft!!.body).none{r->r.second.checked}}
+            action("editor-undo");awaitModel(s){it.draft?.body==original.body}
+            action("checklist-due-date");action("paper-checklist-remove-date");awaitModel(s){it.draft?.checklistDueAt==null}
+            save(s,6);assertNull(stored(6).checklistDueAt);assertEquals(original.body,stored(6).body)
+        }
+        ActivityScenario.launch(NotesActivity::class.java).use{s->ready(s);assertEquals(3,stored(2).paperCoverIndex);assertNull(stored(6).checklistDueAt);assertEquals(17,snapshot().notes.size)}
+        proof("writing-functional","Actual mixed rich note with embedded checklist remains mixed, genuine task undo/redo and exact cover change/save, staged no-cover cancel and one Undo/Redo, durable hidden renderer/share disabled, real automatic reset and explicit cover reselection with content preserved, independent pure checklist completion/clear/undo, real due removal and fresh model reload. Other rich content and original media preserved.")
+    }
+    private fun exactAttachmentPreview(s:ActivityScenario<NotesActivity>,owner:String,source:NoteAttachment,position:String){
+        awaitModel(s){m->m.expandedDestination==ExpandedDestination.AttachmentPreview(owner,source.id)&&m.notes.any{it.id==owner&&source in it.attachments}}
+        screen.waitUntil(25000){runCatching{
+            node("paper-preview-actual-image").assertContentDescriptionEquals(source.name)
+            node("paper-preview-file-name").assertTextContains(source.name)
+            node("paper-preview-image-count").assertTextContains(position)
+            shown("paper-preview-actual-image")
+        }.getOrDefault(false)}
+        assertTrue(shown("paper-preview-actual-image"))
+    }
+    /** Native SAF CreateDocument writes the explicitly selected COPY. Use an
+     * isolated unique synthetic filename in Downloads, never a preexisting
+     * or user-owned file. Verify every actual output byte before cleanup. */
+    private fun nativeAttachmentCopy(source:NoteAttachment,original:ByteArray){
+        val name="GrapseePaperC-$galleryToken-copy.png";val path="/sdcard/Download/$name"
+        assertEquals("absent",shell("if [ ! -e '$path' ]; then printf absent; fi").trim())
+        val packages=setOf("com.google.android.documentsui","com.android.documentsui")
+        try{
+            action("paper-preview-save")
+            systemClickExact({it.contentDescription?.toString() in setOf("Show roots","Open navigation drawer")},packages,30000)
+            systemClickExact({it.text?.toString()=="Downloads"||it.contentDescription?.toString()=="Downloads"},packages,20000)
+            val deadline=SystemClock.uptimeMillis()+20000
+            var named=false
+            while(SystemClock.uptimeMillis()<deadline&&!named){
+                val root=inst.uiAutomation.rootInActiveWindow
+                if(root!=null&&root.packageName?.toString() in packages){
+                    val queue=java.util.ArrayDeque<AccessibilityNodeInfo>();queue.add(root)
+                    while(queue.isNotEmpty()&&!named){val n=queue.removeFirst()
+                        if(n.isEditable&&n.isEnabled&&n.text?.toString() in setOf(source.name,source.name.substringBeforeLast('.'))){
+                            val arguments=android.os.Bundle().apply{putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,name)}
+                            named=n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,arguments)
+                        }
+                        for(i in 0 until n.childCount)n.getChild(i)?.let(queue::addLast)
+                    }
+                }
+                if(!named)SystemClock.sleep(150)
+            }
+            assertTrue("Actual native file-name input must accept the unique copy name",named)
+            systemClickExact({it.text?.toString()=="Save"||it.contentDescription?.toString()=="Save"},packages,20000)
+            screen.waitUntil(45000){runCatching{screen.onAllNodesWithText("Copy saved.",useUnmergedTree=true).fetchSemanticsNodes().size==1}.getOrDefault(false)}
+            val saved=screen.onNodeWithText("Copy saved.",useUnmergedTree=true);if(!saved.isDisplayed())saved.performScrollTo();saved.assertIsDisplayed()
+            val copied=ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("cat '$path'")).use{it.readBytes()}
+            assertArrayEquals("Native document-provider copy must preserve the exact selected source bytes",original,copied)
+            assertArrayEquals(original,bytes(source))
+            File(dir,"diagnostic-real-attachment-copy.png").writeBytes(copied)
+            proof("attachment-copy-bytes","Actual native SAF Downloads copy, bytes=${copied.size}, sha256=${sha(copied)}, original still exact; synthetic filename=$name")
+        }finally{shell("rm -f -- '$path'")}
+    }
+    @Test fun testNativePaperAttachmentsJourney(){
+        seed();val original=stored(10).attachments.single{it.id==uuid(3010)};val originalBytes=bytes(original)
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            ready(s);openMoreEntry("more-attachments");await("paper-attachments");capture("12",s)
+            action("paper-attachment-image-"+uuid(3010));exactAttachmentPreview(s,uuid(10),original,"1 of 14");capture("13",s)
+            action("paper-preview-next-image");val other=stored(8).attachments.single{it.id==uuid(3008)}
+            exactAttachmentPreview(s,uuid(8),other,"2 of 14")
+            action("paper-preview-prev-image");exactAttachmentPreview(s,uuid(10),original,"1 of 14")
+            nativeAttachmentCopy(original,originalBytes);exactAttachmentPreview(s,uuid(10),original,"1 of 14")
+            action("paper-preview-fullscreen");await("paper-preview-zoom");action("paper-preview-zoom-reset")
+            val closeZoom=screen.onNode(hasTestTag("paper-page-back") and hasAnyAncestor(hasTestTag("paper-preview-zoom")),useUnmergedTree=true)
+            closeZoom.assertIsDisplayed();closeZoom.performTouchInput{click()};screen.waitUntil(20000){!exists("paper-preview-zoom")}
+            action("paper-preview-crop");await("paper-image-edit");reveal("paper-image-crop-left")
+            node("paper-image-crop-left").performSemanticsAction(SemanticsActions.SetProgress){assertTrue(it(.15f))}
+            action("paper-image-edit-apply")
+            screen.waitUntil(25000){stored(10).attachments.size==3}
+            val derivative=stored(10).attachments.single{it.id!=uuid(3010)&&it.id!=uuid(2010)}
+            assertEquals(NoteAttachmentKind.IMAGE,derivative.sourceKind);assertNotEquals(original.id,derivative.id)
+            assertArrayEquals(originalBytes,bytes(original));assertTrue(bitmapBounds(bytes(derivative)).first<bitmapBounds(originalBytes).first)
+            action("paper-page-back");await("paper-attachments")
+            // Actual delete of distinct selected local files, originals outside
+            // the note are not overwritten or falsely counted as deleted.
+            val before=snapshot();val first=stored(2).attachments.single{it.id==uuid(2002)};val second=stored(7).attachments.single{it.id==uuid(2007)}
+            action("paper-attachments-select");action("paper-attachment-"+first.id,"paper-attachments");action("paper-attachment-"+second.id,"paper-attachments")
+            action("paper-attachment-delete-selection");tapText("Remove")
+            screen.waitUntil(25000){stored(2).attachments.none{it.id==first.id}&&stored(7).attachments.none{it.id==second.id}}
+            assertEquals(before.notes.filter{it.id !in setOf(uuid(2),uuid(7))},snapshot().notes.filter{it.id !in setOf(uuid(2),uuid(7))})
+            assertArrayEquals(originalBytes,bytes(original))
+        }
+        proof("attachments-functional","Actual 14 image collection and exact source bytes/position/parent, browse exact selected decoded source, native SAF copy byte equality and native fullscreen, crop separate derivative of real source without overwriting, actual confirmed two-note atomic unlink while unrelated notes preserved.")
+    }
+    private fun systemClickExact(predicate:(AccessibilityNodeInfo)->Boolean,packages:Set<String>,timeout:Long=18000){
+        val deadline=SystemClock.uptimeMillis()+timeout
+        while(SystemClock.uptimeMillis()<deadline){
+            val root=inst.uiAutomation.rootInActiveWindow
+            if(root!=null&&root.packageName?.toString().orEmpty() in packages){
+                val queue=java.util.ArrayDeque<AccessibilityNodeInfo>();queue.add(root)
+                while(queue.isNotEmpty()){val n=queue.removeFirst()
+                    if(predicate(n)){var target:AccessibilityNodeInfo?=n
+                        while(target!=null){if(target.isClickable&&target.isEnabled&&target.performAction(AccessibilityNodeInfo.ACTION_CLICK))return;target=target.parent}
+                    }
+                    for(i in 0 until n.childCount)n.getChild(i)?.let(queue::addLast)
+                }
+            };SystemClock.sleep(150)
+        };fail("Actual system picker/permission target not reachable; no substitute selected. Active package="+inst.uiAutomation.rootInActiveWindow?.packageName)
+    }
+    private fun scannerStart(s:ActivityScenario<NotesActivity>){action("home-scan");await("paper-scanner");awaitModel(s){it.draft!=null}}
+    /** Read only the exact scanner checkpoint of this disposable native draft.
+     * The durable page UUID must agree with the decoded native Image, not
+     * merely the static review title or an older page left on screen. */
+    private fun exactScanPage(s:ActivityScenario<NotesActivity>,pageIndex:Int,count:Int,expectedId:String?=null,filter:Int?=null,rotation:Int?=null,cropped:Boolean=false):PaperScanQueue {
+        var result:PaperScanQueue?=null
+        screen.waitUntil(30000){
+            var owner:String?=null;var token:String?=null
+            s.onActivity{a->val m=ViewModelProvider(a)[NotesModel::class.java];owner=m.draft?.draftId;token=owner?.let(m::paperScanHandoffToken)}
+            val q=token?.let{runCatching{PaperScanQueueStore.load(ctx,it)}.getOrNull()}
+            if(q==null||q.draftId!=owner||q.token!=token||q.pages.size!=count||q.current!=pageIndex||!q.review)return@waitUntil false
+            val id=q.pages[pageIndex];if(expectedId!=null&&id!=expectedId)return@waitUntil false
+            val fields=q.edits[pageIndex].split(',');if(fields.size!=6)return@waitUntil false
+            if(filter!=null&&fields[1].toIntOrNull()!=filter)return@waitUntil false
+            if(rotation!=null&&fields[0].toIntOrNull()!=rotation)return@waitUntil false
+            if(cropped){val coords=fields.drop(2).map{it.toFloatOrNull() ?: return@waitUntil false};if(coords.zip(listOf(.04f,.037f,.96f,.963f)).any{(actual,wanted)->kotlin.math.abs(actual-wanted)>.006f})return@waitUntil false}
+            if(!exists("paper-scan-page-$id")||!exists("paper-scan-actual-page")||q.pages.filter{it!=id}.any{exists("paper-scan-page-$it")})return@waitUntil false
+            if(!runCatching{node("paper-scan-save").assertIsEnabled();true}.getOrDefault(false))return@waitUntil false
+            result=q;true
+        }
+        val q=requireNotNull(result);val id=q.pages[pageIndex]
+        reveal("paper-scan-page-$id");assertTrue(shown("paper-scan-actual-page"))
+        textWithin("paper-scan-review","Page ${pageIndex+1} of $count")
+        proof("scan-current-$id-${q.edits[pageIndex].replace(',','-')}","Actual persisted scan page $id ${pageIndex+1}/$count, edits=${q.edits[pageIndex]}, current decoded native page and enabled Save")
+        return q
+    }
+    private fun scanStored(s:ActivityScenario<NotesActivity>,name:String,pages:Int){
+        action("paper-scan-save");awaitModel(s){m->m.draft?.attachments?.singleOrNull()?.let{it.sourceKind==NoteAttachmentKind.SCAN&&it.mime=="application/pdf"}==true}
+        await("editor-title");val a=run{var value:NoteAttachment?=null;s.onActivity{act->value=ViewModelProvider(act)[NotesModel::class.java].draft?.attachments?.single()};requireNotNull(value)}
+        val original=bytes(a);assertTrue(original.copyOfRange(0,5).decodeToString()=="%PDF-")
+        val f=File(dir,"diagnostic-scan-$name.pdf");f.writeBytes(original);assertEquals(pages,pdfPages(f))
+        imeText(s,"editor-title",name);save(s,title=name)
+        val persisted=snapshot().notes.single{it.title==name}.attachments.single();assertEquals(a,persisted);assertArrayEquals(original,bytes(persisted))
+        proof("scan-$name-bytes", "Exact native scan PDF bytes=${original.size}, pages=$pages, sha256=${sha(original)}; persisted real SCAN attachment ID=${a.id}")
+    }
+    private fun pdfPages(f:File,requireImage:Boolean=false):Int {
+        val descriptor=ParcelFileDescriptor.open(f,ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderer=PdfRenderer(descriptor)
+        return try{
+            val chromatic=mutableSetOf<Int>()
+            assertTrue(renderer.pageCount>0)
+            for(i in 0 until renderer.pageCount){val p=renderer.openPage(i);try{
+                val bitmap=Bitmap.createBitmap(180,240,Bitmap.Config.ARGB_8888)
+                try{bitmap.eraseColor(Color.WHITE);p.render(bitmap,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    val pixels=IntArray(180*240);bitmap.getPixels(pixels,0,180,0,0,180,240)
+                    assertTrue("PDF page $i is truly rendered/nonblank",pixels.any{Color.red(it)<235||Color.green(it)<235||Color.blue(it)<235})
+                    pixels.forEach{rgb->val r=Color.red(rgb);val g=Color.green(rgb);val b=Color.blue(rgb)
+                        if(maxOf(r,g,b)-minOf(r,g,b)>22)chromatic.add(((r/4) shl 12) or ((g/4) shl 6) or (b/4))
+                    }
+                }finally{bitmap.recycle()}
+            }finally{p.close()}}
+            if(requireImage)assertTrue("Actual returned PDF with cover off must render the real chromatic source image",chromatic.size>=100)
+            renderer.pageCount
+        }finally{renderer.close()}
+    }
+    @Test fun testNativePaperCameraJourney(){
+        seed()
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            ready(s);scannerStart(s);action("paper-scan-activate")
+            systemClickExact({it.viewIdResourceName?.endsWith("permission_allow_foreground_only_button")==true||it.text?.toString()=="While using the app"},setOf("com.google.android.permissioncontroller","com.android.permissioncontroller"))
+            await("paper-camera-native-preview")
+            // Reference has one already acquired real page. Capture it first,
+            // add another page through the native control, and only then
+            // record the still-live scanner with the actual count 1.
+            action("paper-scan-shutter");await("paper-scan-review");val captured=exactScanPage(s,0,1,filter=0,rotation=0)
+            action("paper-scan-add-page");await("paper-camera-native-preview");capture("14",s,liveCamera=true)
+            action("paper-scan-page-count");await("paper-scan-review");exactScanPage(s,0,1,captured.pages.single(),0,0);scanStored(s,"Native-camera-proof",1)
+        }
+        proof("scanner-functional","Real disposable platform Camera2 preview + permission action, actual shutter/image review and single-page native PDF persisted. Emulator camera not physical phone/document parity.")
+    }
+    private fun addGalleryPage(bytes:ByteArray,index:Int):Uri{
+        val name="GrapseePaperC-$galleryToken-page-$index.png"
+        val values=ContentValues().apply{put(MediaStore.Images.Media.DISPLAY_NAME,name);put(MediaStore.Images.Media.MIME_TYPE,"image/png");put(MediaStore.Images.Media.RELATIVE_PATH,"Pictures/GrapseePaperC");put(MediaStore.Images.Media.IS_PENDING,1)}
+        val uri=requireNotNull(ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values))
+        requireNotNull(ctx.contentResolver.openOutputStream(uri)).use{it.write(bytes)}
+        ctx.contentResolver.update(uri,ContentValues().apply{put(MediaStore.Images.Media.IS_PENDING,0)},null,null)
+        return uri
+    }
+    private fun chooseGallery(index:Int){
+        action("paper-scan-gallery")
+        val name="GrapseePaperC-$galleryToken-page-$index.png"
+        systemClickExact({it.text?.toString()==name||it.contentDescription?.toString()==name},setOf("com.google.android.documentsui","com.android.documentsui"),25000)
+        await("paper-scan-review");await("paper-scan-actual-page")
+    }
+    private fun progress(id:String,value:Float){reveal(id);node(id).performSemanticsAction(SemanticsActions.SetProgress){assertTrue(it(value))}}
+    @Test fun testNativePaperScanReviewJourney(){
+        seed();val input=PaperBatchCFixture.scanPages();val uris=input.mapIndexed{i,b->addGalleryPage(b,i+1)}
+        try{
+            ActivityScenario.launch(NotesActivity::class.java).use{s->
+                ready(s);scannerStart(s);chooseGallery(1)
+                val first=exactScanPage(s,0,1,filter=0,rotation=0).pages.single()
+                action("paper-scan-add-page");await("paper-scanner");chooseGallery(2)
+                val pair=exactScanPage(s,1,2,filter=0,rotation=0).pages
+                assertEquals(first,pair.first());assertNotEquals(first,pair.last())
+                action("paper-scan-prev");exactScanPage(s,0,2,first,0,0);action("paper-scan-filter-1")
+                exactScanPage(s,0,2,first,1,0)
+                action("paper-scan-crop");progress("paper-scan-crop-0",.04f);progress("paper-scan-crop-1",.037f);progress("paper-scan-crop-2",.96f);progress("paper-scan-crop-3",.963f);action("paper-scan-crop-done")
+                exactScanPage(s,0,2,first,1,0,cropped=true)
+                action("paper-scan-next");exactScanPage(s,1,2,pair.last(),0,0)
+                action("paper-scan-prev");exactScanPage(s,0,2,first,1,0,cropped=true)
+                // Actual document input through the OS-selected file, not a
+                // fake camera image. Filter and two-page state are canonical.
+                capture("14a",s)
+                listOf(90,180,270,0).forEach{degrees->action("paper-scan-rotate");exactScanPage(s,0,2,first,1,degrees,cropped=true)}
+                action("paper-scan-ocr")
+                screen.waitUntil(90000){runCatching{screen.onNodeWithText("Launch brief",substring=true,useUnmergedTree=true).isDisplayed()}.getOrDefault(false)}
+                tapText("Done");scanStored(s,"Imported-scan-proof",2)
+            }
+            assertEquals(18,snapshot().notes.size)
+            proof("scan-review-functional","Two actual imported private document PNGs through native picker, real filter/crop/rotation/offline OCR verified and genuine multipage native PDF attachment persisted. Input sha256="+input.joinToString(","){sha(it)})
+        }finally{uris.forEach{ctx.contentResolver.delete(it,null,null)}}
+    }
+    @Test fun testNativePaperTemplatesJourney(){
+        seed();val id="paper-weekly-planner";val template=paperAdditionalTemplates.single{it.id==id}
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            ready(s);openMoreEntry("more-templates");await("note-template-chooser");capture("15",s)
+            action("paper-template-favorite-$id");screen.waitUntil(20000){runCatching{node("paper-template-favorite-$id").assertIsSelected();true}.getOrDefault(false)}
+            action("paper-templates-tab-1");await("editor-template-$id");action("editor-template-$id");tapText("Use template")
+            awaitModel(s){it.draft?.title==template.noteTitle&&it.draft?.body==template.body&&it.draft?.runs==template.runs}
+            save(s,title=template.noteTitle)
+        }
+        assertEquals(18,snapshot().notes.size);assertEquals(template.body,snapshot().notes.single{it.title==template.noteTitle}.body)
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            awaitModel(s){it.readable&&!it.busy&&it.notes.size==18}
+            action("tab-more");await("expanded-more");action("more-templates","expanded-more");await("note-template-chooser")
+            action("paper-templates-tab-1");node("paper-template-favorite-$id").assertIsSelected()
+        }
+        proof("templates-functional","Actual saved template bookmark survives fresh launch; real template body and rich headings created and persisted through native UI.")
+    }
+    private fun exportedFiles()=File(ctx.filesDir,"editor-media/paper-exports").listFiles()?.filter{it.isFile}?.toSet().orEmpty()
+    private fun shareExport(s:ActivityScenario<NotesActivity>,format:Int,title:String):File{
+        val before=exportedFiles();action("paper-share-format-$format");node("paper-share-format-$format").assertIsSelected()
+        action("paper-share-apply")
+        val ext=listOf("pdf","txt","png","md")[format]
+        val deadline=SystemClock.uptimeMillis()+30000
+        var result:File?=null
+        while(SystemClock.uptimeMillis()<deadline){val now=exportedFiles()-before;result=now.singleOrNull{it.extension==ext&&(format!=2||it.name.startsWith("paper-export-"))&&it.length()>0}
+            val pkg=inst.uiAutomation.rootInActiveWindow?.packageName?.toString().orEmpty()
+            if(result!=null&&pkg!=ctx.packageName&&pkg in setOf("android","com.android.intentresolver","com.google.android.intentresolver"))break
+            result=null;SystemClock.sleep(150)
+        }
+        val actual=requireNotNull(result){"Real native system share was not opened with $ext output"}
+        val copied=File(dir,"diagnostic-export-${title.replace(' ','-')}.$ext");assertFalse(copied.exists());actual.copyTo(copied)
+        assertArrayEquals(actual.readBytes(),copied.readBytes());shell("input keyevent 4")
+        screen.waitUntil(20000){activeAppWindow()&&shown("paper-share-note")};return copied
+    }
+    @Test fun testNativePaperShareJourney(){
+        seed()
+        val outputs=mutableListOf<File>()
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            ready(s);product(s);awaitModel(s){it.readable&&!it.busy}
+            val baseline=snapshot()
+            action("detail-share");await("paper-share-note");capture("25",s)
+            val pdf=shareExport(s,0,"Product Roadmap");assertTrue(pdfPages(pdf)>=1);outputs+=pdf
+            // Text+Markdown output without cover; no silent format reduction,
+            // no external recipient selected.
+            action("paper-share-include-cover");node("paper-share-include-cover").assertIsOff()
+            val txt=shareExport(s,1,"Product Roadmap");assertTrue(txt.readText().contains("Product Roadmap")&&txt.readText().contains("Before we ship"));outputs+=txt
+            val png=shareExport(s,2,"Product Roadmap");val size=bitmapBounds(png.readBytes());assertEquals(1000,size.first);outputs+=png
+            val md=shareExport(s,3,"Product Roadmap");val text=md.readText();assertTrue(text.contains("# Product Roadmap")&&text.contains("- [x]")&&text.contains("- [ ]"));outputs+=md
+            assertEquals(baseline,snapshot())
+            action("paper-page-back");await("expanded-detail");action("paper-page-back");await("expanded-favorites")
+            action("tab-folders");await("folders-heading");action("paper-folder-ideas");await("paper-folder-detail")
+            action("folder-note-"+uuid(8),"paper-folder-detail");await("expanded-detail");awaitModel(s){it.readable&&!it.busy}
+            val imageBaseline=snapshot();action("detail-share");await("paper-share-note")
+            if(runCatching{node("paper-share-include-cover").assertIsOn();true}.getOrDefault(false))action("paper-share-include-cover")
+            node("paper-share-include-cover").assertIsOff()
+            val imagePdf=shareExport(s,0,"A river in bloom");assertTrue(pdfPages(imagePdf,requireImage=true)>=2);outputs+=imagePdf
+            assertEquals(imageBaseline,snapshot())
+        }
+        File(dir,"diagnostic-share-export-manifest.json").writeText(JSONArray(outputs.map{f->JSONObject().put("name",f.name).put("sha256",sha(f.readBytes())).put("bytes",f.length())}).toString(2))
+        proof("share-functional","Real native system share opened then cancelled; actual private PDF/PNG/TXT/Markdown bytes and actual separate rendered image page; no external recipient selected. Saved notebook unchanged.")
+    }
+    @Test fun testNativePaperCompactAccessibility(){
+        seed()
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            ready(s);action("home-new-note");await("editor-title");imeText(s,"editor-title","Compact C")
+            imeText(s,"editor-body","Actual compact native writing.");target("editor-save");action("editor-save")
+            awaitModel(s){it.draft==null&&!it.busy}
+            screen.waitUntil(20000){snapshot().notes.any{it.title=="Compact C"&&it.body=="Actual compact native writing."}}
+        }
+        assertEquals(18,snapshot().notes.size)
+        proof("compact-functional","Actual compact large-text native writing and 48dp Save, exact persisted note.")
+    }
+}

@@ -463,7 +463,7 @@ internal fun templateArtworkGlyph(id:String):TemplateArtworkGlyph=when(id){
         .background(if(active)lerp(colors.background,colors.accent,.09f)else colors.background)
         .border(if(active)2.dp else 1.dp,if(active)colors.accent else colors.edge,shape)
         .clickable(enabled=enabled,role=Role.Button,onClick=onClick)
-        .testTag(tag).then(if(tag=="editor-art-auto"||tag=="editor-custom-cover-import")Modifier.semantics{selected=active}else Modifier).padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+        .testTag(tag).then(if(tag=="editor-art-auto"||tag=="editor-custom-cover-import"||tag=="editor-art-none")Modifier.semantics{selected=active}else Modifier).padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(swatch?:colors.panel)
                 .border(.8.dp,colors.edge,RoundedCornerShape(10.dp)),contentAlignment=Alignment.Center){
@@ -497,14 +497,14 @@ internal fun templateArtworkGlyph(id:String):TemplateArtworkGlyph=when(id){
 /** A picked image stays staged until the owner accepts Apply. The generic
  * candidate is the app's actual validated image model: no URI or text-only
  * placeholder. Its native preview is supplied by the real image loader. */
-internal enum class NoteCoverChoiceMode { Automatic, Preset, CurrentCustom, ImportedCustom }
+internal enum class NoteCoverChoiceMode { Automatic, Preset, CurrentCustom, ImportedCustom, Hidden }
 internal fun shouldStageImportedCover(handledRevision:Long,revision:Long,hasCandidate:Boolean):Boolean=
     hasCandidate&&revision!=handledRevision
 
 @Composable internal fun <C:Any> NoteCoverChooser(
     catalog:NotePersonalizationCatalog,draft:Draft,dark:Boolean,colors:NoteWritingColors,
     onCancel:()->Unit,currentCustom:C?,importedCandidate:C?,candidateRevision:Long,importBusy:Boolean,importError:String?,
-    onPickCustom:()->Unit,onApply:(Int?,C?)->Boolean,customPreview:@Composable (C,Modifier)->Unit,
+    onPickCustom:()->Unit,onApply:(Int?,C?)->Boolean,onHide:()->Boolean,customPreview:@Composable (C,Modifier)->Unit,
 ){
     var chosen by rememberSaveable(draft.draftId){mutableStateOf(if(currentCustom==null&&importedCandidate==null)draft.artIndex else null)}
     // Save only a small selection mode and handled VM revision. The actual
@@ -512,6 +512,7 @@ internal fun shouldStageImportedCover(handledRevision:Long,revision:Long,hasCand
     var modeValue by rememberSaveable(draft.draftId){mutableStateOf(when{
         importedCandidate!=null->NoteCoverChoiceMode.ImportedCustom.ordinal
         currentCustom!=null->NoteCoverChoiceMode.CurrentCustom.ordinal
+        draft.hideCover==true->NoteCoverChoiceMode.Hidden.ordinal
         draft.artIndex!=null->NoteCoverChoiceMode.Preset.ordinal
         else->NoteCoverChoiceMode.Automatic.ordinal
     })}
@@ -538,14 +539,15 @@ internal fun shouldStageImportedCover(handledRevision:Long,revision:Long,hasCand
         SecondaryChoice("Cancel","editor-art-cancel",ExpandedGlyph.Close,colors,action=onCancel)
         PrimaryChoice("Use cover","editor-art-apply",colors,!importBusy&&!missingCustom&&!missingPreset){
             val index=if(mode==NoteCoverChoiceMode.Preset)chosen else null
-            if(!onApply(index,stagedCustom))applyFailed=true
+            val accepted=if(mode==NoteCoverChoiceMode.Hidden)onHide()else onApply(index,stagedCustom)
+            if(!accepted)applyFailed=true
         }
     }){columns->
         item(key="cover-preview"){
             val selected=catalog.covers.firstOrNull{mode==NoteCoverChoiceMode.Preset&&it.index==chosen}
             val custom=stagedCustom
-            val title=if(custom!=null)"Your photo" else if(missingCustom)"Choose your image again" else if(missingPreset)"Choose cover again" else selected?.title?:"Automatic cover"
-            val description=if(custom!=null)"Ready to apply to this note." else if(missingCustom)"Import the missing photo again, or select another cover." else if(missingPreset)"Select another artwork." else selected?.meaning?:"Use the app's original cover choices."
+            val title=if(mode==NoteCoverChoiceMode.Hidden)"No cover" else if(custom!=null)"Your photo" else if(missingCustom)"Choose your image again" else if(missingPreset)"Choose cover again" else selected?.title?:"Automatic cover"
+            val description=if(mode==NoteCoverChoiceMode.Hidden)"This note will have no automatic or custom cover artwork." else if(custom!=null)"Ready to apply to this note." else if(missingCustom)"Import the missing photo again, or select another cover." else if(missingPreset)"Select another artwork." else selected?.meaning?:"Use the app's original cover choices."
             Column(Modifier.fillMaxWidth().clip(noteChooserShape)
                 .background(Brush.horizontalGradient(listOf(colors.background,lerp(colors.background,colors.panel,.55f))))
                 .border(1.dp,colors.edge,noteChooserShape).padding(10.dp).testTag("editor-cover-preview")){
@@ -553,8 +555,8 @@ internal fun shouldStageImportedCover(handledRevision:Long,revision:Long,hasCand
                     if(custom!=null)Box(mod.clip(RoundedCornerShape(10.dp)).testTag("editor-custom-cover-preview")){
                         customPreview(custom,Modifier.fillMaxSize())
                     }else if(selected!=null)NoteCoverImage(selected.index,dark,mod.clip(RoundedCornerShape(10.dp)),selected.title,actualTag="editor-selected-cover")
-                    else Box(mod.clip(RoundedCornerShape(10.dp)).background(colors.panel).border(.7.dp,colors.edge,RoundedCornerShape(10.dp)),contentAlignment=Alignment.Center){
-                        ChooserIcon(if(missingCustom||missingPreset)ExpandedGlyph.ImageOff else ExpandedGlyph.Bloom,colors,Modifier.size(32.dp))
+                    else Box(mod.then(if(mode==NoteCoverChoiceMode.Hidden)Modifier.testTag("paper-cover-none-preview")else Modifier).clip(RoundedCornerShape(10.dp)).background(colors.panel).border(.7.dp,colors.edge,RoundedCornerShape(10.dp)),contentAlignment=Alignment.Center){
+                        ChooserIcon(if(mode==NoteCoverChoiceMode.Hidden||missingCustom||missingPreset)ExpandedGlyph.ImageOff else ExpandedGlyph.Bloom,colors,Modifier.size(32.dp))
                     }
                 }
                 val words:@Composable ()->Unit={
@@ -596,6 +598,8 @@ internal fun shouldStageImportedCover(handledRevision:Long,revision:Long,hasCand
                 if(columns==2)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     customChoice(Modifier.weight(1f));autoChoice(Modifier.weight(1f))
                 }else{customChoice(Modifier.fillMaxWidth());autoChoice(Modifier.fillMaxWidth())}
+                ChooserModeTile("No cover","Hide all cover artwork",ExpandedGlyph.ImageOff,"editor-art-none",colors,Modifier.fillMaxWidth(),
+                    active=mode==NoteCoverChoiceMode.Hidden,enabled=!importBusy){chosen=null;modeValue=NoteCoverChoiceMode.Hidden.ordinal;applyFailed=false}
                 if(!importError.isNullOrBlank())Text(importError,color=colors.ink,fontSize=13.sp,modifier=Modifier.padding(horizontal=6.dp).testTag("editor-custom-cover-error"))
             }
         }

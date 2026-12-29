@@ -317,6 +317,7 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
 }
 
 @Composable internal fun PaperNoteArt(n:Note,dark:Boolean,p:GrapseePaperPalette,modifier:Modifier,book:Boolean){
+    if(n.hideCover==true){Box(modifier.testTag("paper-note-cover-hidden-"+n.id).clip(RoundedCornerShape(10.dp)).background(p.fill),contentAlignment=Alignment.Center){GrapseePaperIcon("FileText","No cover",Modifier.size(22.dp),tint=p.muted)};return}
     // The illustration selection is stable for actual notes. Explicit saved covers
     // have priority; automatic Paper covers reuse the same deterministic index.
     val art=noteArtworkIndex(n)
@@ -324,13 +325,13 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
     val custom=n.customCover
     if(custom!=null)CustomNoteCoverImage(custom,dark,modifier.clip(shape),"Chosen cover")
     else if(n.paperCoverIndex!=null){
-        val resource=listOf(R.drawable.paper_p5_thumb,R.drawable.paper_p6,R.drawable.paper_p7,R.drawable.paper_p4_thumb,R.drawable.paper_p8).getOrNull(n.paperCoverIndex)
+        val resource=when{!book&&n.paperCoverIndex==5->if(dark)R.drawable.paper_crop0d else R.drawable.paper_crop0l;!book&&n.paperCoverIndex==6->if(dark)R.drawable.paper_crop1d else R.drawable.paper_crop1l;else->paperCoverResource(n.paperCoverIndex,dark)}
         if(resource!=null){
             val nativeSpine=book&&n.paperCoverIndex in setOf(1,2)
             val bookModifier=modifier.clip(shape).then(if(nativeSpine)Modifier.drawWithContent{
                 drawContent();drawRect(Color(0x35211036),Offset(size.width*.07f,0f),Size(size.width*.016f,size.height));drawRect(Color(0x42FFFFFF),Offset(size.width*.087f,0f),Size(size.width*.01f,size.height))
             }else Modifier)
-            Image(painterResource(resource),null,bookModifier,contentScale=ContentScale.Crop,alpha=if(dark).87f else 1f)
+            Image(painterResource(resource),null,bookModifier,contentScale=ContentScale.Crop,alpha=if(dark&&n.paperCoverIndex !in 5..6).87f else 1f)
         }
         else NoteCoverImage(art,dark,modifier.clip(shape))
     }
@@ -358,7 +359,7 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
     // These are isolated supplied stationery details, transparent over the
     // actual book body. Explicit user covers and other covers keep their own
     // appearance and the existing generic bookmark.
-    val decorationResource=if(n.customCover==null&&n.artIndex==null&&n.paperCoverIndex==null)when(Math.floorMod(n.id.hashCode(),4)){
+    val decorationResource=if(n.hideCover!=true&&n.customCover==null&&n.artIndex==null&&n.paperCoverIndex==null)when(Math.floorMod(n.id.hashCode(),4)){
         2->if(dark)R.drawable.paper_book0_decor_d else R.drawable.paper_book0_decor_l
         3->if(dark)R.drawable.paper_book1_decor_d else R.drawable.paper_book1_decor_l
         else->null
@@ -375,7 +376,7 @@ internal fun paperDate(timestamp:Long,now:LocalDate):String{
                 // The supplied pinned artwork itself is exactly 360×399.
                 PaperNoteArt(n,dark,p,Modifier.offset(y=artY).fillMaxWidth().aspectRatio(360f/399f).shadow(3.dp,RoundedCornerShape(11.dp)),true)
                 if(decoration!=null)Spacer(Modifier.height(tail))
-                else Box(Modifier.padding(start=if(folderGrid)bookWidth*(10f/160f)else 11.dp).offset(y=artY).size(if(folderGrid)bookWidth*(10f/160f)else 9.dp,if(folderGrid)bookWidth*(11f/160f)else 12.dp).clip(GenericShape{size,_->
+                else if(n.hideCover!=true)Box(Modifier.padding(start=if(folderGrid)bookWidth*(10f/160f)else 11.dp).offset(y=artY).size(if(folderGrid)bookWidth*(10f/160f)else 9.dp,if(folderGrid)bookWidth*(11f/160f)else 12.dp).clip(GenericShape{size,_->
                     moveTo(0f,0f);lineTo(size.width,0f);lineTo(size.width,size.height)
                     lineTo(size.width/2f,size.height*.73f);lineTo(0f,size.height);close()
                 // Decorative ribbon pigments are opaque; unlike action

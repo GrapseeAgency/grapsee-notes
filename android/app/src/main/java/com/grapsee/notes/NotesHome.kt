@@ -494,7 +494,8 @@ private fun HomeNoteArtwork(note:Note,p:HomePalette,z:HomeMeasure,slot:Int){
     }
     val modifier=Modifier.width(z.d(158)).height(z.d(97)).clip(RoundedCornerShape(z.d(23)))
     val custom=note.customCover
-    if(custom!=null)CustomNoteCoverImage(custom,p.dark,modifier,actualTag="home-cover-${note.id}-custom")
+    if(note.hideCover==true)Spacer(modifier.testTag("paper-note-cover-hidden-${note.id}"))
+    else if(custom!=null)CustomNoteCoverImage(custom,p.dark,modifier,actualTag="home-cover-${note.id}-custom")
     else if(note.paperCoverIndex!=null)PaperNoteArt(note,p.dark,GrapseePaperPalette(p.dark),modifier.testTag("home-cover-${note.id}-paper-${note.paperCoverIndex}"),false)
     else if(index!=null&&index in 10..19&&explicit!=0)NoteCoverImage(index,p.dark,modifier,actualTag="home-cover-${note.id}-$index")
     else if(explicit!=0)Image(painterResource(explicit),null,modifier.testTag("home-cover-${note.id}-$index"),contentScale=ContentScale.Crop)

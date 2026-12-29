@@ -22,25 +22,26 @@ data class Note(val id: String, val title: String, val body: String, val updated
     // Exact ambiguous legacy bytes retained on first explicit rich migration only.
     val legacyTextSource:String?=null,
     val themeIndex:Int?=null,val paperColor:String?=null,val penColor:String?=null,val customCover:CustomNoteCover?=null,
-    val paperCoverIndex:Int?=null) {
+    val paperCoverIndex:Int?=null,val checklistDueAt:Long?=null,val hideCover:Boolean?=null) {
     val rich get()=richVersion==1
     val displayTitle get() = title.trim().ifEmpty { "Untitled note" }
 }
 const val noteAppearanceCount=20
 /** Highest notebook schema understood by this reader; writer remains conditional. */
-internal const val notebookReadSchemaVersion=8
+internal const val notebookReadSchemaVersion=9
 /** Stable explicit Paper cover choices: p5 thumbnail, p6, p7. Not automatic identities. */
-const val paperNoteCoverCount=5
+const val paperNoteCoverCount=10
 const val paperFolderIllustrationCount=9
 private val noteColorPattern=Regex("^#[0-9A-F]{6}$")
 fun validNoteColor(value:String):Boolean=noteColorPattern.matches(value)
 fun canonicalNoteColor(value:String):String?=value.uppercase(Locale.ROOT).takeIf(::validNoteColor)
-fun validNoteAppearance(artIndex:Int?,themeIndex:Int?,paperColor:String?,penColor:String?,customCover:CustomNoteCover?=null,paperCoverIndex:Int?=null):Boolean =
+fun validNoteAppearance(artIndex:Int?,themeIndex:Int?,paperColor:String?,penColor:String?,customCover:CustomNoteCover?=null,paperCoverIndex:Int?=null,hideCover:Boolean?=null):Boolean =
     (artIndex==null||artIndex in 0 until noteAppearanceCount)&&
     (themeIndex==null||themeIndex in 0 until noteAppearanceCount)&&
     (paperColor==null||validNoteColor(paperColor))&&(penColor==null||validNoteColor(penColor))&&
     (customCover==null||artIndex==null&&customCover.isValid)&&
-    (paperCoverIndex==null||paperCoverIndex in 0 until paperNoteCoverCount&&artIndex==null&&customCover==null)
+    (paperCoverIndex==null||paperCoverIndex in 0 until paperNoteCoverCount&&artIndex==null&&customCover==null)&&
+    (hideCover==null||hideCover==true&&artIndex==null&&customCover==null&&paperCoverIndex==null)
 
 /** Search and share use displayed content, not the checklist storage escape.
  * Legacy notes remain byte-for-byte as saved until an explicit rich migration. */
@@ -94,7 +95,22 @@ fun folderDescendantIds(folders:List<NoteFolder>,rootId:String):Set<String> {
     seen.remove(rootId)
     return seen
 }
-data class NoteAttachment(val id:String,val name:String,val mime:String,val size:Long,val uri:String)
+enum class NoteAttachmentKind { FILE, IMAGE, SCAN, AUDIO, DRAWING }
+data class NoteAttachment(val id:String,val name:String,val mime:String,val size:Long,val uri:String,
+    val addedAt:Long?=null,val sourceKind:NoteAttachmentKind?=null) {
+    /** Unknown old metadata stays nil; filename is never scan provenance. */
+    val hasPaperMetadata get()=addedAt!=null||sourceKind!=null
+}
+internal fun noteAttachmentJson(a:NoteAttachment):JSONObject=JSONObject().put("id",a.id).put("name",a.name)
+    .put("mime",a.mime).put("size",a.size).put("uri",a.uri).apply{
+        a.addedAt?.let{put("addedAt",it)};a.sourceKind?.let{put("sourceKind",it.name)}
+    }
+internal fun readNoteAttachment(a:JSONObject,allowPaperMetadata:Boolean):NoteAttachment{
+    if(!allowPaperMetadata&&(a.has("addedAt")||a.has("sourceKind")))throw InvalidNotebook()
+    val kind=if(a.isNull("sourceKind"))null else NoteAttachmentKind.entries.firstOrNull{it.name==a.string("sourceKind")}?:throw InvalidNotebook()
+    return NoteAttachment(a.string("id"),a.string("name"),a.string("mime"),a.long("size"),a.string("uri"),
+        if(a.isNull("addedAt"))null else a.long("addedAt"),kind)
+}
 data class NoteTag(val id:String,val name:String,val color:Int=0,val pinned:Boolean=false)
 enum class PaperCollectionRuleKind { TAG, ATTACHMENT, CHECKLIST, LOCATION, EDITED_WITHIN_DAYS }
 data class PaperCollectionRule(val kind:PaperCollectionRuleKind,val value:String)
@@ -197,7 +213,7 @@ fun committedDraftMatches(note:Note,draft:Draft):Boolean =
         (note.id==draft.draftId||note.id==draft.original?.id)&&
         note.title==draft.title&&note.body==draft.body&&note.folderId==draft.folderId&&
         note.pinned==draft.pinned&&note.favorite==draft.favorite&&note.archived==(draft.original?.archived?:draft.newArchived)&&
-        note.tags==draft.tags&&note.attachments==draft.attachments&&note.artIndex==draft.artIndex&&note.customCover==draft.customCover&&note.paperCoverIndex==draft.paperCoverIndex&&
+        note.tags==draft.tags&&note.attachments==draft.attachments&&note.artIndex==draft.artIndex&&note.customCover==draft.customCover&&note.paperCoverIndex==draft.paperCoverIndex&&note.checklistDueAt==draft.checklistDueAt&&note.hideCover==draft.hideCover&&
         note.themeIndex==draft.themeIndex&&note.paperColor==draft.paperColor&&note.penColor==draft.penColor&&
         note.checklist==draft.checklist&&note.richVersion==draft.richVersion&&note.runs==draft.runs&&
         note.legacyTextSource==draftLegacySource(draft)
@@ -233,13 +249,26 @@ fun unreferencedAttachmentUris(before:List<Note>,after:List<Note>):Set<String> =
         after.flatMap {it.attachments}.map {it.uri}.toSet()
 /** Small metadata-only queue used by SavedStateHandle, not file bytes. A
  * picker-result replay after a committed write is identified by attachment ID. */
-internal fun encodePendingAttachments(items:List<Pair<String,NoteAttachment>>):ArrayList<String> =
-    ArrayList(items.flatMap{(note,a)->listOf(note,a.id,a.name,a.mime,a.size.toString(),a.uri)})
-internal fun decodePendingAttachments(fields:List<String>?):MutableList<Pair<String,NoteAttachment>> =
-    fields.orEmpty().chunked(6).mapNotNull{row->
-        if(row.size!=6||row[0].isBlank()||row[1].isBlank()||row[2].isBlank()||row[3].isBlank()||!row[5].startsWith("content://")) null
-        else row[4].toLongOrNull()?.takeIf{it>=0}?.let{row[0] to NoteAttachment(row[1],row[2],row[3],it,row[5])}
+internal fun encodePendingAttachments(items:List<Pair<String,NoteAttachment>>):ArrayList<String> {
+    val v2=items.any{it.second.hasPaperMetadata}
+    val content=items.flatMap{(note,a)->
+        val base=listOf(note,a.id,a.name,a.mime,a.size.toString(),a.uri)
+        if(v2)base+listOf(a.addedAt?.toString().orEmpty(),a.sourceKind?.name.orEmpty())else base
+    }
+    return ArrayList(if(v2)listOf("paper-attachment-v2")+content else content)
+}
+internal fun decodePendingAttachments(fields:List<String>?):MutableList<Pair<String,NoteAttachment>> {
+    val values=fields.orEmpty()
+    val v2=values.firstOrNull()=="paper-attachment-v2"
+    val width=if(v2)8 else 6
+    return (if(v2)values.drop(1)else values).chunked(width).mapNotNull{row->
+        if(row.size!=width||row[0].isBlank()||row[1].isBlank()||row[2].isBlank()||row[3].isBlank()||!row[5].startsWith("content://"))return@mapNotNull null
+        val size=row[4].toLongOrNull()?.takeIf{it>=0}?:return@mapNotNull null
+        val added=if(v2&&row[6].isNotEmpty())row[6].toLongOrNull()?:return@mapNotNull null else null
+        val kind=if(v2&&row[7].isNotEmpty())NoteAttachmentKind.entries.firstOrNull{it.name==row[7]}?:return@mapNotNull null else null
+        row[0] to NoteAttachment(row[1],row[2],row[3],size,row[5],added,kind)
     }.distinctBy{it.second.id}.toMutableList()
+}
 
 private fun JSONObject.string(k:String)=get(k) as? String ?: throw InvalidNotebook()
 private fun JSONObject.integer(k:String)=get(k) as? Int ?: throw InvalidNotebook()
@@ -276,7 +305,7 @@ private fun validCatalog(snapshot:NotebookSnapshot):Boolean {
     return snapshot.folders.all(::validFolder)&&validFolderGraph(snapshot.folders)&&snapshot.folders.map{key(it.name)}.distinct().size==snapshot.folders.size&&
         t.map{it.id}.distinct().size==t.size&&t.map{key(it.name)}.distinct().size==t.size&&t.all {it.id.isNotBlank()&&validName(it.name)&&it.color in 0..31}&&
         c.map{it.id}.distinct().size==c.size&&c.map{key(it.name)}.distinct().size==c.size&&c.all {it.id.isNotBlank()&&smartCollections.none {s->s.id==it.id}&&validName(it.name)&&it.description.length<=1000&&validTags(it.tagIds,t)&&(it.rules?.let{rules->validPaperRules(rules,snapshot)}?:true)}&&
-        snapshot.notes.all {validTags(it.tags,t)&&validAttachments(it.attachments)&&validNoteAppearance(it.artIndex,it.themeIndex,it.paperColor,it.penColor,it.customCover,it.paperCoverIndex)&&(it.richVersion==null&&it.runs.isEmpty()&&it.legacyTextSource==null||it.richVersion==1&&validRichRuns(it.body,it.runs))}&&
+        snapshot.notes.all {validTags(it.tags,t)&&validAttachments(it.attachments)&&validNoteAppearance(it.artIndex,it.themeIndex,it.paperColor,it.penColor,it.customCover,it.paperCoverIndex,it.hideCover)&&(it.richVersion==null&&it.runs.isEmpty()&&it.legacyTextSource==null||it.richVersion==1&&validRichRuns(it.body,it.runs))}&&
         snapshot.recentSearches.size<=20&&snapshot.recentSearches.all {it.isNotBlank()&&it.length<=200}&&snapshot.recentSearches.map(::key).distinct().size==snapshot.recentSearches.size
 }
 val starterFolders = listOf("Personal", "Work", "Study", "Projects", "Ideas", "Reading")
@@ -352,6 +381,7 @@ class Notebook(
             else if(row.has("customCover"))throw InvalidNotebook()
             if(version<7&&row.has("paperCoverIndex"))throw InvalidNotebook()
             if(version<8&&!row.isNull("paperCoverIndex")&&row.integer("paperCoverIndex")>=3)throw InvalidNotebook()
+            if(version<9&&((!row.isNull("paperCoverIndex")&&row.integer("paperCoverIndex")>=5)||row.has("checklistDueAt")||row.has("hideCover")))throw InvalidNotebook()
             val id = row.get("id") as? String ?: throw InvalidNotebook()
             val title = row.get("title") as? String ?: throw InvalidNotebook()
             val body = row.get("body") as? String ?: throw InvalidNotebook()
@@ -364,7 +394,7 @@ class Notebook(
                 row.get("folderId") as? String ?: throw InvalidNotebook()
             if (folder != null && folders.none { it.id == folder }) throw InvalidNotebook()
             if(hasCatalog) Note(id,title,body,time,folder,row.boolean("pinned"),row.boolean("favorite"),row.boolean("archived"),row.strings("tags"),
-                row.objects("attachments").map {a-> NoteAttachment(a.string("id"),a.string("name"),a.string("mime"),a.long("size"),a.string("uri")) },
+                row.objects("attachments").map {a->readNoteAttachment(a,version>=9)},
                 if(row.isNull("viewedAt"))null else row.long("viewedAt"),
                 if(row.isNull("artIndex"))null else row.integer("artIndex"),
                 if(row.isNull("createdAt"))time else row.long("createdAt"),
@@ -375,7 +405,8 @@ class Notebook(
                 if(row.isNull("themeIndex"))null else row.integer("themeIndex"),
                 if(row.isNull("paperColor"))null else row.string("paperColor"),
                 if(row.isNull("penColor"))null else row.string("penColor"),cover,
-                if(row.isNull("paperCoverIndex"))null else row.integer("paperCoverIndex"))
+                if(row.isNull("paperCoverIndex"))null else row.integer("paperCoverIndex"),
+                if(row.isNull("checklistDueAt"))null else row.long("checklistDueAt"),if(row.isNull("hideCover"))null else row.boolean("hideCover"))
             else Note(id, title, body, time, folder)
         }
         val snapshot=if(hasCatalog) NotebookSnapshot(notes,folders,
@@ -452,7 +483,7 @@ class Notebook(
             pinned=draft.pinned,favorite=draft.favorite,archived=draft.original?.archived?:draft.newArchived,
             tags=draft.tags.toList(),attachments=draft.attachments.toList(),viewed=if(original!=null)current.notes.firstOrNull{it.id==target}?.viewed else null,
             artIndex=draft.artIndex,created=if(copyAsNew)now() else original?.created?:draft.created,checklist=draft.checklist,committedDraftId=draft.draftId,richVersion=draft.richVersion,runs=draft.runs.toList(),legacyTextSource=source,
-            themeIndex=draft.themeIndex,paperColor=draft.paperColor,penColor=draft.penColor,customCover=draft.customCover,paperCoverIndex=draft.paperCoverIndex)
+            themeIndex=draft.themeIndex,paperColor=draft.paperColor,penColor=draft.penColor,customCover=draft.customCover,paperCoverIndex=draft.paperCoverIndex,checklistDueAt=draft.checklistDueAt,hideCover=draft.hideCover)
         val next=current.copy(notes=if(original==null)current.notes+saved else current.notes.map{if(it.id==target)saved else it})
         require(validCatalog(next))
         writeLocked(next)
@@ -576,6 +607,13 @@ class Notebook(
         lines[lineIndex]=line.replaceRange(checkbox.range,if(checkbox.value==" ") "x" else " ")
         current.copy(notes=current.notes.map{n->if(n.id==id)n.copy(body=lines.joinToString("\n"),updated=now(),runs=if(n.rich)replaceRichText(n.body,lines.joinToString("\n"),n.runs).runs else emptyList())else n})
     }
+    /** Explicit batch unlink of real note attachment references; no external provider byte deletion. */
+    fun removeAttachments(expected:NotebookSnapshot,selected:List<Pair<String,String>>):NotebookSnapshot=mutate(expected){current->
+        require(selected.isNotEmpty()&&selected.distinct().size==selected.size)
+        val byNote=selected.groupBy({it.first},{it.second})
+        if(byNote.any{(noteId,ids)->current.notes.firstOrNull{it.id==noteId}?.let{n->ids.any{id->n.attachments.none{it.id==id}}}!=false})throw NotebookChanged()
+        current.copy(notes=current.notes.map{n->byNote[n.id]?.let{ids->n.copy(attachments=n.attachments.filterNot{it.id in ids})}?:n})
+    }
     fun removeAttachment(expected:NotebookSnapshot,noteId:String,attachmentId:String):NotebookSnapshot=mutate(expected){current->
         val note=current.notes.firstOrNull{it.id==noteId}?:throw NotebookChanged()
         if(note.attachments.none{it.id==attachmentId})throw NotebookChanged()
@@ -592,7 +630,7 @@ class Notebook(
         val array = JSONArray()
         snapshot.notes.forEach { n ->
             val attachments=JSONArray()
-            n.attachments.forEach{a->attachments.put(JSONObject().put("id",a.id).put("name",a.name).put("mime",a.mime).put("size",a.size).put("uri",a.uri))}
+            n.attachments.forEach{a->attachments.put(noteAttachmentJson(a))}
             array.put(JSONObject().put("id", n.id).put("title", n.title)
                 .put("body", n.body).put("updatedAt", n.updated).put("folderId", n.folderId ?: JSONObject.NULL)
                 .put("pinned",n.pinned).put("favorite",n.favorite).put("archived",n.archived)
@@ -601,7 +639,7 @@ class Notebook(
                 .put("richVersion",n.richVersion?:JSONObject.NULL).put("runs",richRunsJson(n.runs))
                 .put("themeIndex",n.themeIndex?:JSONObject.NULL).put("paperColor",n.paperColor?:JSONObject.NULL).put("penColor",n.penColor?:JSONObject.NULL)
                 .put("customCover",customCoverJson(n.customCover))
-                .apply{n.legacyTextSource?.let{put("legacyTextSource",it)};n.paperCoverIndex?.let{put("paperCoverIndex",it)}})
+                .apply{n.legacyTextSource?.let{put("legacyTextSource",it)};n.paperCoverIndex?.let{put("paperCoverIndex",it)};n.checklistDueAt?.let{put("checklistDueAt",it)};n.hideCover?.let{put("hideCover",it)}})
         }
         val folderRows = JSONArray()
         snapshot.folders.forEach { f -> folderRows.put(JSONObject().put("id", f.id).put("name", f.name).put("art", f.art)
@@ -623,6 +661,7 @@ class Notebook(
             })}})}
         // Keep old data at v6. An older binary must refuse new metadata rather than silently dropping it.
         val version=when{
+            snapshot.notes.any{(it.paperCoverIndex?:-1)>=5||it.checklistDueAt!=null||it.hideCover!=null||it.attachments.any{a->a.hasPaperMetadata}}->9
             snapshot.tags.any{it.pinned}||snapshot.collections.any{it.rules!=null}||snapshot.notes.any{(it.paperCoverIndex?:-1)>=3}->8
             snapshot.folders.any{it.hasPaperMetadata}||snapshot.notes.any{it.paperCoverIndex!=null}->7
             else->6

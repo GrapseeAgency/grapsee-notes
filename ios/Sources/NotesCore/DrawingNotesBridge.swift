@@ -81,11 +81,13 @@ func makeDrawingNoteDraft(document: DrawingDocument, original: Note?) throws -> 
         draft.legacyTextSource = original.legacyTextSource
         draft.typingStyles = [:]
     }
-    let attachment = NoteAttachment(id: document.id, name: safeDrawingAttachmentName(drawingTitle), data: data)
     if let index = draft.attachments.firstIndex(where: {$0.id == document.id}) {
-        draft.attachments[index] = attachment
+        let old=draft.attachments[index]
+        draft.attachments[index]=NoteAttachment(id:document.id,name:safeDrawingAttachmentName(drawingTitle),data:data,
+                                                addedAt:old.addedAt,sourceKind:old.sourceKind)
     } else {
-        draft.attachments.append(attachment)
+        draft.attachments.append(NoteAttachment(id:document.id,name:safeDrawingAttachmentName(drawingTitle),data:data,
+                                               addedAt:Date(),sourceKind:.drawing))
     }
     return draft
 }

@@ -108,7 +108,7 @@ private fun noteAttachmentSizes(a:NoteAttachment):String=when{a.size<1024L->"${a
     PaperPortraitPage(p,"expanded-detail"){
         PaperPageHeader(p,"Note",onBack){
             PaperIconButton("Pin",if(n.pinned)"Unpin"else"Pin",p,Modifier.testTag("detail-pin").semantics{selected=n.pinned},size=19.dp,tint=if(n.pinned)p.action else p.text,enabled=!m.busy){m.setNoteMetadata(n.id,pinned=!n.pinned)}
-            PaperIconButton("Share","Share note",p,Modifier.testTag("detail-share"),size=20.dp){m.shareNote(n.id)}
+            PaperIconButton("Share","Share note",p,Modifier.testTag("detail-share"),size=20.dp){onNavigate(ExpandedDestination.ShareNote(n.id))}
             Box{PaperIconButton("Ellipsis","Note options",p,Modifier.testTag("detail-options"),size=20.dp){menu=true};PaperDropdownMenu(p,menu,{menu=false}){
                 DropdownMenuItem(text={Text("Edit tags")},onClick={menu=false;tags=true});DropdownMenuItem(text={Text("Add attachment")},modifier=Modifier.testTag("detail-add-attachment"),onClick={menu=false;onPickAttachment(n.id)});DropdownMenuItem(text={Text(if(n.archived)"Restore from archive"else"Archive")},onClick={menu=false;m.setNoteMetadata(n.id,archived=!n.archived)});DropdownMenuItem(text={Text("Delete",color=p.destructive)},onClick={menu=false;delete=true})}}
         }
@@ -126,7 +126,7 @@ private fun noteAttachmentSizes(a:NoteAttachment):String=when{a.size<1024L->"${a
             Spacer(Modifier.height(18.dp));PaperReadOnlyBody(p,m,n,ink,muted,if(colors.customBackground)colors.accent else p.action)
             Spacer(Modifier.height(18.dp));PaperRule(p)
             n.attachments.forEach{a->Row(Modifier.fillMaxWidth().heightIn(min=59.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                Row(Modifier.weight(1f).heightIn(min=59.dp).testTag(if(isDrawingNoteAttachment(a))"detail-drawing-${a.id}"else"detail-attachment-${a.id}").clickable{onOpenAttachment(a)},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                Row(Modifier.weight(1f).heightIn(min=59.dp).testTag(if(isDrawingNoteAttachment(a))"detail-drawing-${a.id}"else"detail-attachment-${a.id}").clickable{if(isDrawingNoteAttachment(a))onOpenAttachment(a)else onNavigate(ExpandedDestination.AttachmentPreview(n.id,a.id))},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
                     GrapseePaperIcon(if(isDrawingNoteAttachment(a))"PenTool"else"Paperclip",null,Modifier.size(20.dp),tint=p.action)
                     Column(Modifier.weight(1f)){PaperText(a.name,p,14f,true,color=ink,maxLines=3);PaperText(if(isDrawingNoteAttachment(a))"Editable drawing"else paperAttachmentMetadata(a),p,12.3f,color=muted)};GrapseePaperIcon("ChevronRight",null,Modifier.size(15.dp),tint=muted)
                 };PaperIconButton("CircleX","Remove attachment",p,Modifier.testTag("detail-attachment-remove-${a.id}"),size=17.dp,tint=p.muted,enabled=!m.busy){remove=a.id}

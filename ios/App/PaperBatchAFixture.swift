@@ -18,7 +18,7 @@ enum PaperBatchAFixture {
         return calendar.date(from:DateComponents(year:2026,month:12,day:day,hour:hour,minute:minute))!
     }
     private struct Seed:Encodable{
-        let version=7
+        let version=9
         let notes:[Note],folders:[NoteFolder],tags:[NoteTag],collections:[NoteCollection],recentSearches:[String]
     }
     private static func png()->Data {
@@ -50,21 +50,21 @@ enum PaperBatchAFixture {
     }
     private static func attachments(_ index:Int)throws->[NoteAttachment]{
         var values:[NoteAttachment]=[]
-        func add(_ seq:Int,_ name:String,_ data:Data){
-            values.append(NoteAttachment(id:uuid(10000+index*10+seq).uuidString.lowercased(),name:name,data:data))
+        func add(_ seq:Int,_ name:String,_ data:Data,_ kind:NoteAttachmentKind){
+            values.append(NoteAttachment(id:uuid(10000+index*10+seq).uuidString.lowercased(),name:name,data:data,sourceKind:kind))
         }
-        if index<14{add(0,"Sample image.png",png())}
-        if index>=6 && index<10{add(1,"Scanned document.pdf",pdf())}
-        if index>=11 && index<14{add(2,"Synthetic silence.wav",wave())}
+        if index<14{add(0,"Sample image.png",png(),.image)}
+        if index>=6 && index<10{add(1,"Scanned document.pdf",pdf(),.scan)}
+        if index>=11 && index<14{add(2,"Synthetic silence.wav",wave(),.audio)}
         if index>=14 && index<19{
             let id=uuid(10000+index*10+3).uuidString.lowercased()
             let doc=DrawingDocument(id:id,title:"Synthetic sketch",width:64,height:64)
             guard doc.isValid else{throw NotesError.invalidDocument}
             let data=try DrawingDocumentCodec.encode(doc)
-            values.append(NoteAttachment(id:id,name:"Synthetic sketch.gdraw",data:data))
+            values.append(NoteAttachment(id:id,name:"Synthetic sketch.gdraw",data:data,sourceKind:.drawing))
             guard try decodeDrawingNoteAttachment(values.last!)?.id==id else{throw NotesError.invalidDocument}
         }
-        if index>=15 && index<24{add(4,"Synthetic document.txt",Data("Fixture text".utf8))}
+        if index>=15 && index<24{add(4,"Synthetic document.txt",Data("Fixture text".utf8),.file)}
         return values
     }
     private static func checkList(_ index:Int)->Bool {

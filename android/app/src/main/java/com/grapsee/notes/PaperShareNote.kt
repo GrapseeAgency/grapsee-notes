@@ -1,0 +1,210 @@
+package com.grapsee.notes
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Color as AndroidColor
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
+import android.text.Layout
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.style.*
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.RadioButton
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.UUID
+
+internal enum class PaperShareFormat(val label:String,val detail:String,val icon:String,val extension:String,val mime:String){
+    PDF("PDF document","Keep the page layout and images","FileText","pdf","application/pdf"),
+    Text("Plain text","Simple readable text","FileType","txt","text/plain"),
+    Image("PNG image","Image of the note and photos","Image","png","image/png"),
+    Markdown("Markdown","Editable markup text","FileCode","md","text/markdown")
+}
+private fun paperMarkdown(note:Note):String=buildString{
+    fun literal(s:String)=s.replace("\\","\\\\").replace("*","\\*").replace("_","\\_").replace("[","\\[").replace("]","\\]").replace("`","\\`")
+    if(note.title.isNotBlank())append("# ").append(literal(note.title)).append("\n\n")
+    projectReadOnlyRichLines(note.body,note.runs).forEach{line->
+        val task=if(note.checklist)checklistTask(line.text)else null
+        val visible=task?.text?:if(note.checklist)checklistProseText(line.text)else line.text
+        val prefix=if(task!=null)line.text.length-visible.length else if(note.checklist)checklistProseOffset(line.text)else 0
+        val from=line.start+prefix;val to=from+visible.length
+        val marks=line.runs
+        val heading=marks.firstOrNull{it.key=="heading"}?.value?.toIntOrNull()?.coerceIn(1,6)
+        val block=marks.firstOrNull{it.key=="list"}?.value
+        when{task!=null->append(if(task.checked)"- [x] "else"- [ ] ");heading!=null->append("#".repeat(heading)).append(' ');block=="bullet"->append("- ");block=="numbered"->append("1. ");marks.any{it.key=="quote"}->append("> ")}
+        val offsets=(listOf(from,to)+marks.flatMap{listOf(it.start.coerceIn(from,to),it.end.coerceIn(from,to))}).distinct().sorted()
+        offsets.zipWithNext().forEach{(a,b)->
+            if(a>=b)return@forEach
+            val active=marks.filter{it.start<=a&&it.end>=b};val text=literal(visible.substring(a-from,b-from));var value=text
+            if(active.any{it.key=="code"})value="`"+text.replace("`","\\`")+"`"
+            if(active.any{it.key=="bold"})value="**"+value+"**"
+            if(active.any{it.key=="italic"})value="_"+value+"_"
+            if(active.any{it.key=="strike"})value="~~"+value+"~~"
+            if(active.any{it.key=="underline"})value="<u>"+value+"</u>"
+            active.firstOrNull{it.key=="link"&&validRichLink(it.value)}?.let{value="["+value+"]("+it.value.replace(")","%29")+")"}
+            append(value)
+        };append('\n')
+    }
+    if(note.attachments.isNotEmpty()){append("\nAttachments (file names only):\n");note.attachments.forEach{append("- ").append(literal(it.name)).append('\n')}}
+}
+private fun shareCover(context:Context,note:Note,dark:Boolean):Bitmap?{
+    if(note.hideCover==true)return null
+    note.customCover?.let{val bytes=it.bytes();return BitmapFactory.decodeByteArray(bytes,0,bytes.size)}
+    val resource=note.paperCoverIndex?.let{paperCoverResource(it,dark)}?:note.artIndex?.let{context.resources.getIdentifier((if(dark)"dark_"else"light_")+"expand_thumb_"+it,"drawable",context.packageName)}?:when(Math.floorMod(note.id.hashCode(),4)){0->R.drawable.paper_p2;1->R.drawable.paper_p3;2->if(dark)R.drawable.paper_book0d else R.drawable.paper_book0l;else->if(dark)R.drawable.paper_book1d else R.drawable.paper_book1l}
+    return resource.takeIf{it!=0}?.let{BitmapFactory.decodeResource(context.resources,it,BitmapFactory.Options().apply{inSampleSize=if(note.artIndex!=null&&note.artIndex>=10)2 else 1;inScaled=false})}
+}
+private fun screenExportBody(note:Note):SpannableStringBuilder=SpannableStringBuilder().apply{
+    if(note.title.isNotBlank()){val a=length;append(note.title+"\n\n");setSpan(StyleSpan(Typeface.BOLD),a,length,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);setSpan(RelativeSizeSpan(1.6f),a,length,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)}
+    projectReadOnlyRichLines(note.body,note.runs).forEach{line->
+        val task=if(note.checklist)checklistTask(line.text)else null;val visible=task?.text?:if(note.checklist)checklistProseText(line.text)else line.text
+        val offset=if(task!=null)line.text.length-visible.length else if(note.checklist)checklistProseOffset(line.text)else 0;val origin=line.start+offset
+        if(task!=null)append(if(task.checked)"☑ "else"☐ ")
+        else when(line.runs.firstOrNull{it.key=="list"}?.value){"bullet"->append("• "); "numbered"->append("1. ")}
+        val start=length;append(visible);val end=length
+        if(task?.checked==true&&end>start)setSpan(StrikethroughSpan(),start,end,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        line.runs.forEach{run->
+            val a=start+(run.start-origin).coerceIn(0,visible.length);val b=start+(run.end-origin).coerceIn(0,visible.length);if(a>=b)return@forEach
+            val span:Any?=when(run.key){"bold"->StyleSpan(Typeface.BOLD);"italic"->StyleSpan(Typeface.ITALIC);"strike"->StrikethroughSpan();"underline","link"->UnderlineSpan();"heading"->RelativeSizeSpan(1.45f-(run.value.toIntOrNull()?.coerceIn(1,6)?:1)*.06f);"size"->RelativeSizeSpan((run.value.toFloatOrNull()?:16f)/16f);"font"->TypefaceSpan(when(run.value){"mono"->"monospace";"serif"->"serif";"cursive"->"cursive";else->"sans-serif"});"color"->runCatching{ForegroundColorSpan(AndroidColor.parseColor(run.value))}.getOrNull();"highlight"->runCatching{BackgroundColorSpan(AndroidColor.parseColor(run.value))}.getOrNull();else->null}
+            if(span!=null)setSpan(span,a,b,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        };append('\n')
+    }
+    if(note.attachments.isNotEmpty()){append("\nAttachment list (supported images are included below):\n");note.attachments.forEach{append("• ").append(it.name).append('\n')}}
+}
+internal fun exportPaperNote(context:Context,note:Note,format:PaperShareFormat,includeCover:Boolean,dark:Boolean):File{
+    val dir=File(context.filesDir,"editor-media/paper-exports").apply{mkdirs()}
+    // Only our explicitly tagged expired export copies, never the real note/media originals.
+    val now=System.currentTimeMillis();dir.listFiles()?.filter{it.name.startsWith("paper-export-")&&it.isFile&&now-it.lastModified()>24L*60*60*1000}?.forEach{runCatching{it.delete()}}
+    val file=File(dir,"paper-export-"+UUID.randomUUID()+"."+format.extension)
+    try{
+        if(format==PaperShareFormat.Text||format==PaperShareFormat.Markdown){
+            val body=if(format==PaperShareFormat.Markdown)paperMarkdown(note)else listOf(note.title,plainShareNoteBody(note),note.attachments.takeIf{it.isNotEmpty()}?.joinToString("\n",prefix="Attachments (file names only):\n"){it.name}.orEmpty()).filter{it.isNotBlank()}.joinToString("\n\n")
+            FileOutputStream(file).use{out->out.write(body.toByteArray(Charsets.UTF_8));out.fd.sync()};return file
+        }
+        val width=if(format==PaperShareFormat.PDF)595 else 1000;val margin=if(format==PaperShareFormat.PDF)38 else 58
+        val cover=if(includeCover&&note.hideCover!=true)shareCover(context,note,dark)?:throw IOException("The chosen cover is unavailable.")else null
+        val text=screenExportBody(note);val paint=TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply{color=AndroidColor.rgb(28,25,35);textSize=if(format==PaperShareFormat.PDF)13f else 24f;typeface=Typeface.create("sans-serif",Typeface.NORMAL)}
+        val layout=StaticLayout.Builder.obtain(text,0,text.length,paint,width-margin*2).setAlignment(Layout.Alignment.ALIGN_NORMAL).setLineSpacing(4f,1f).setIncludePad(true).build()
+        val coverHeight=if(cover!=null)if(format==PaperShareFormat.PDF)108 else 180 else 0
+        val images=note.attachments.filter{it.mime.startsWith("image/")}
+        fun imageFor(a:NoteAttachment):Bitmap=try{decodePaperLocalImage(context,Uri.parse(a.uri),if(format==PaperShareFormat.PDF)1800 else 1000,3_240_000)}catch(e:Exception){throw IOException("Could not read attached image "+a.name.take(80)+". Restore access or choose a text format.",e)}
+        fun imageBounds(bitmap:Bitmap,availableWidth:Int,availableHeight:Int):Pair<Float,Float>{val scale=minOf(availableWidth.toFloat()/bitmap.width,availableHeight.toFloat()/bitmap.height,1f);return bitmap.width*scale to bitmap.height*scale}
+
+        fun drawCover(c:AndroidCanvas){cover?.let{b->val factor=minOf((width-margin*2).toFloat()/b.width,(coverHeight-8f)/b.height);val w=b.width*factor;val h=b.height*factor;val y=margin+(coverHeight-8f-h)/2;c.drawBitmap(b,null,RectF((width-w)/2,y,(width+w)/2,y+h),android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))}}
+        if(format==PaperShareFormat.PDF){
+            val height=842;val document=PdfDocument()
+            try{
+                var line=0;var pageNumber=1
+                while(line<layout.lineCount){
+                    val start=layout.getLineTop(line);val firstExtra=if(pageNumber==1)coverHeight else 0;val available=height-margin*2-firstExtra
+                    var until=line+1;while(until<layout.lineCount&&layout.getLineBottom(until)-start<=available)until++
+                    val end=layout.getLineBottom(until-1);val page=document.startPage(PdfDocument.PageInfo.Builder(width,height,pageNumber).create())
+                    val c=page.canvas;c.drawColor(AndroidColor.WHITE);if(pageNumber==1)drawCover(c)
+                    c.save();c.clipRect(margin,margin+firstExtra,width-margin,margin+firstExtra+(end-start));c.translate(margin.toFloat(),(margin+firstExtra-start).toFloat());layout.draw(c);c.restore()
+                    document.finishPage(page);line=until;pageNumber++
+                    if(pageNumber>500)throw IOException("This note is too long for a single PDF export.")
+                }
+                images.forEach{attachment->
+                    if(pageNumber>500)throw IOException("This note has too many pages for one PDF.")
+                    val image=imageFor(attachment)
+                    try{
+                        val page=document.startPage(PdfDocument.PageInfo.Builder(width,height,pageNumber++).create())
+                        val c=page.canvas;c.drawColor(AndroidColor.WHITE)
+                        val (w,h)=imageBounds(image,width-margin*2,height-margin*2-50)
+                        val caption=StaticLayout.Builder.obtain(attachment.name,0,attachment.name.length,paint,width-margin*2).setMaxLines(2).build()
+                        c.save();c.translate(margin.toFloat(),margin.toFloat());caption.draw(c);c.restore()
+                        c.drawBitmap(image,null,RectF((width-w)/2,margin+46f,(width+w)/2,margin+46f+h),android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+                        document.finishPage(page)
+                    }finally{image.recycle()}
+                }
+                FileOutputStream(file).use{out->document.writeTo(out);out.fd.sync()}
+            }finally{document.close()}
+        }else{
+            // Use actual decoded bounds and exact aspect, cap a single PNG
+            // before allocating. Larger notes belong in the paginated PDF.
+            val loaded=mutableListOf<Pair<NoteAttachment,Bitmap>>()
+            try{
+                var height=layout.height+margin*2+coverHeight
+                images.forEach{attachment->if(height>4096)throw IOException("This note is too tall for one PNG. Choose PDF instead.")
+                    val image=imageFor(attachment);loaded+=attachment to image
+                    val (_,h)=imageBounds(image,width-margin*2,1400);height+=h.toInt()+72
+                }
+                require(height in 1..4096&&width.toLong()*height<=4_194_304){"This note is too tall for one PNG. Choose PDF instead."}
+                val bm=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
+                try{
+                    val c=AndroidCanvas(bm);c.drawColor(AndroidColor.WHITE);drawCover(c);c.save();c.translate(margin.toFloat(),(margin+coverHeight).toFloat());layout.draw(c);c.restore()
+                    var y=(margin+coverHeight+layout.height+18).toFloat()
+                    loaded.forEach{(attachment,image)->val caption=StaticLayout.Builder.obtain(attachment.name,0,attachment.name.length,paint,width-margin*2).setMaxLines(2).build();c.save();c.translate(margin.toFloat(),y);caption.draw(c);c.restore();y+=56
+                        val (w,h)=imageBounds(image,width-margin*2,1400);c.drawBitmap(image,null,RectF((width-w)/2,y,(width+w)/2,y+h),android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG));y+=h+16
+                    }
+                    FileOutputStream(file).use{out->if(!bm.compress(Bitmap.CompressFormat.PNG,100,out))throw IOException("PNG export failed.");out.fd.sync()}
+                }finally{bm.recycle()}
+            }finally{loaded.forEach{it.second.recycle()}}
+        }
+        cover?.recycle();return file
+    }catch(e:Exception){file.delete();throw e}
+}
+private fun exportPaperCoverCopy(context:Context,note:Note,dark:Boolean):File{
+    val bitmap=shareCover(context,note,dark)?:throw IOException("The chosen cover is unavailable.")
+    val dir=File(context.filesDir,"editor-media/paper-exports").apply{mkdirs()};val file=File(dir,"paper-export-cover-"+UUID.randomUUID()+".png")
+    try{FileOutputStream(file).use{out->if(!bitmap.compress(Bitmap.CompressFormat.PNG,100,out))throw IOException("The cover could not be shared.");out.fd.sync()};return file}
+    catch(e:Exception){file.delete();throw e}finally{bitmap.recycle()}
+}
+@Composable internal fun PaperShareNotePage(m:NotesModel,id:String,onBack:()->Unit){
+    val note=m.notes.firstOrNull{it.id==id};val p=GrapseePaperPalette(notesDarkTheme());val context=LocalContext.current;val scope=rememberCoroutineScope()
+    var format by rememberSaveable{mutableIntStateOf(0)};var cover by rememberSaveable{mutableStateOf(true)};var busy by remember{mutableStateOf(false)};var message by remember{mutableStateOf<String?>(null)}
+    BackHandler(enabled=busy){}
+    val selected=PaperShareFormat.entries[format];val graphical=selected==PaperShareFormat.PDF||selected==PaperShareFormat.Image
+    PaperPortraitPage(p,"paper-share-note"){PaperPageHeader(p,"Share note",onBack,backEnabled=!busy)
+        if(note==null){PaperText("This note no longer exists.",p,15f,modifier=Modifier.padding(22.dp));return@PaperPortraitPage}
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp),horizontalAlignment=Alignment.CenterHorizontally){
+            Spacer(Modifier.height(22.dp));PaperNoteArt(note,p.dark,p,Modifier.size(116.dp,129.dp),true);Spacer(Modifier.height(24.dp));PaperText(note.displayTitle,p,20f,true,maxLines=3);PaperText("Updated "+java.text.DateFormat.getDateInstance().format(java.util.Date(note.updated)),p,13f,color=p.secondary);Spacer(Modifier.height(44.dp))
+            PaperText("Share as",p,18f,true,Modifier.fillMaxWidth())
+            PaperShareFormat.entries.forEachIndexed{i,f->Row(Modifier.fillMaxWidth().heightIn(min=70.dp).testTag("paper-share-format-$i").semantics{this.selected=format==i}.clickable(enabled=!busy,role=Role.RadioButton){format=i},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+                Box(Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)).background(p.tint),contentAlignment=Alignment.Center){GrapseePaperIcon(f.icon,null,Modifier.size(21.dp),tint=p.action)}
+                Column(Modifier.weight(1f)){PaperText(f.label,p,14.8f,true);PaperText(f.detail,p,12.1f,color=p.secondary)};RadioButton(format==i,onClick=null)
+            };PaperRule(p,Modifier.padding(start=58.dp))}
+            Row(Modifier.fillMaxWidth().heightIn(min=62.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){GrapseePaperIcon("BookImage",null,Modifier.size(21.dp),tint=p.text);PaperText("Include cover",p,14.8f,modifier=Modifier.weight(1f));PaperFolderPinSwitch(p,cover&&note.hideCover!=true,!busy&&note.hideCover!=true,tag="paper-share-include-cover"){cover=it}}
+            PaperText(if(note.hideCover==true)"This note has no cover. No automatic illustration will be exported."else if(graphical)"Cover artwork, supported text styles and attached images are rendered. Other file types are listed by name; unsupported media is not embedded."else"Text formats share the cover as a separate PNG when selected. Original attachments are listed by name.",p,12f,color=p.secondary)
+            message?.let{PaperText(it,p,13f,color=p.destructive,maxLines=5)}
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal=22.dp).padding(bottom=12.dp)){PaperPrimary(p,if(busy)"Preparing…"else"Share ${selected.label}","paper-share-apply",!busy,"Share"){
+            val live=m.notes.firstOrNull{it.id==id};if(live!=note){message="The note changed. Reopen sharing.";return@PaperPrimary};val actualFormat=selected;val include=cover&&note.hideCover!=true
+            scope.launch{busy=true;message=null;val files=mutableListOf<File>();try{
+                withContext(Dispatchers.IO){files+=exportPaperNote(context,note,actualFormat,include&&graphical,p.dark);if(include&&!graphical)files+=exportPaperCoverCopy(context,note,p.dark)}
+                val uris=ArrayList(files.map{FileProvider.getUriForFile(context,context.packageName+".editorfiles",it)})
+                val intent=if(uris.size==1)Intent(Intent.ACTION_SEND).setType(actualFormat.mime).putExtra(Intent.EXTRA_STREAM,uris.single())else Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM,uris)
+                context.startActivity(Intent.createChooser(intent.putExtra(Intent.EXTRA_SUBJECT,note.displayTitle).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),"Share note"))
+            }catch(e:Exception){files.forEach{it.delete()};message=e.message?.take(200)?:"Could not prepare this export."}finally{busy=false}}
+        }}
+    }
+}

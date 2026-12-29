@@ -54,16 +54,16 @@ import java.time.LocalDate
 import java.util.Locale
 
 internal enum class PaperSearchType(val label:String,val icon:String){Images("Images","Image"),Checklists("Checklists","ListChecks"),Scans("Scans","ScanLine"),Recordings("Recordings","Mic"),Drawings("Drawings","PenTool"),Files("Files","Paperclip")}
-private fun paperScanAttachment(a:NoteAttachment)=a.mime.startsWith("image/")&&a.name.startsWith("Document photo",ignoreCase=true)
+private fun paperScanAttachment(a:NoteAttachment)=a.sourceKind==NoteAttachmentKind.SCAN
 /** Every displayed type count and corresponding result uses the same actual
  * note predicate. No invented attachment count, scan or recording. */
 internal fun paperSearchTypeMatches(n:Note,type:PaperSearchType):Boolean=when(type){
     PaperSearchType.Images->n.attachments.any{it.mime.startsWith("image/")&&!paperScanAttachment(it)}
     PaperSearchType.Checklists->n.checklist||(!n.rich&&n.body.lineSequence().any{checklistTask(it)!=null})
     PaperSearchType.Scans->n.attachments.any(::paperScanAttachment)
-    PaperSearchType.Recordings->n.attachments.any{it.mime.startsWith("audio/")}
+    PaperSearchType.Recordings->n.attachments.any{it.sourceKind==NoteAttachmentKind.AUDIO}
     PaperSearchType.Drawings->n.attachments.any(::isDrawingNoteAttachment)
-    PaperSearchType.Files->n.attachments.any{!it.mime.startsWith("image/")&&!it.mime.startsWith("audio/")&&!isDrawingNoteAttachment(it)}
+    PaperSearchType.Files->n.attachments.any{!it.mime.startsWith("image/")&&it.sourceKind!=NoteAttachmentKind.AUDIO&&!paperScanAttachment(it)&&!isDrawingNoteAttachment(it)}
 }
 private fun normalizedPaperSearch(s:String)=Normalizer.normalize(s,Normalizer.Form.NFC).lowercase(Locale.ROOT)
 /** Match highlighting is computed from live text. Use an NFC normalized

@@ -270,7 +270,8 @@ private fun ExpArt(s:ExpandedStyle,kind:String,modifier:Modifier,scale:ContentSc
 @Composable
 private fun ExpNoteArtwork(s:ExpandedStyle,note:Note,modifier:Modifier,actualTag:String?=null){
     val custom=note.customCover
-    if(custom!=null)CustomNoteCoverImage(custom,s.dark,modifier,actualTag=actualTag)
+    if(note.hideCover==true)Spacer(modifier.testTag("paper-note-cover-hidden-${note.id}"))
+    else if(custom!=null)CustomNoteCoverImage(custom,s.dark,modifier,actualTag=actualTag)
     else if(note.paperCoverIndex!=null)PaperNoteArt(note,s.dark,GrapseePaperPalette(s.dark),modifier.then(if(actualTag==null)Modifier else Modifier.testTag(actualTag)),false)
     else ExpArt(s,"expand_thumb_"+noteArtworkIndex(note),modifier,ContentScale.Crop,actualTag=actualTag)
 }
@@ -1159,6 +1160,7 @@ private fun ExpMore(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()
     ExpSimpleRow(s,"Search","Find your notes, folders and tags.",ExpandedGlyph.Search,tag="more-search"){onNavigate(ExpandedDestination.Search)}
     Spacer(Modifier.height(s.d(20)))
     ExpSection(s,"Collections",ExpandedGlyph.Collection)
+    if(LocalGrapseePaper.current){ExpSimpleRow(s,"Templates","Choose or create your templates",ExpandedGlyph.Note,tag="more-templates"){onNavigate(ExpandedDestination.Templates)};ExpSimpleRow(s,"Attachments","${snap.notes.sumOf{it.attachments.size}} files",ExpandedGlyph.Paperclip,tag="more-attachments"){onNavigate(ExpandedDestination.Attachments)}}
     ExpSimpleRow(s,"Pinned & Favorite Notes","${active.count{it.pinned||it.favorite}} notes",ExpandedGlyph.Star,tag="more-favorites"){onNavigate(ExpandedDestination.Favorites)}
     ExpSimpleRow(s,"Tags & Smart Collections","${snap.tags.size} tags · ${snap.collections.size} custom collections",ExpandedGlyph.Tag,tag="more-tags"){onNavigate(ExpandedDestination.Tags)}
     ExpSimpleRow(s,"Archived Notes","${snap.notes.count{it.archived}} notes",ExpandedGlyph.Archive,tag="more-archive"){onNavigate(ExpandedDestination.Collection("archived"))}
@@ -1173,6 +1175,10 @@ fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Un
             is ExpandedDestination.CreateTag->{PaperEditTag(m,destination.id,onBack);return}
             is ExpandedDestination.CreateCollection->{PaperEditCollection(m,destination.id,onBack);return}
             ExpandedDestination.CollectionsLibrary->{PaperCollectionsLibrary(m,onBack,onNavigate);return}
+            ExpandedDestination.Attachments->{PaperAttachmentsPage(m,onBack,onOpenAttachment);return}
+            is ExpandedDestination.AttachmentPreview->{PaperAttachmentPreview(m,destination.noteId,destination.attachmentId,onBack,onOpenAttachment,sort=destination.sort);return}
+            ExpandedDestination.Templates->{val catalog=m.noteCatalog;val p=GrapseePaperPalette(notesDarkTheme());if(catalog!=null)PaperTemplateLibrary(m,catalog,p,onBack,draft=null,onUse={template,_->m.beginPaperTemplate(template)},fullDialog=false)else PaperPortraitPage(p,"paper-templates-loading"){PaperPageHeader(p,"Templates",onBack);PaperText(m.noteCatalogError?:"Opening templates…",p,14f)};return}
+            is ExpandedDestination.ShareNote->{PaperShareNotePage(m,destination.id,onBack);return}
             is ExpandedDestination.Collection->{if(destination.id.startsWith("tag:"))PaperTagDetail(m,destination.id.substringAfter(':'),onBack,onNavigate)else PaperCollectionDetail(m,destination.id,onBack,onNavigate);return}
             ExpandedDestination.Favorites->{PaperFavoritesPage(m,onBack,onNavigate);return}
             is ExpandedDestination.Detail->{PaperNoteDetail(m,destination.id,onBack,onNavigate,onPickAttachment,onOpenAttachment);return}
