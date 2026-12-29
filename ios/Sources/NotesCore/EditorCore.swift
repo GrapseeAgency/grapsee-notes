@@ -774,6 +774,9 @@ struct EditorHistory {
     }
 }
 
+/// Highest understood editor and media checkpoint schemas, not forced writer versions.
+let draftReadSchemaVersion=5
+let mediaCheckpointReadSchemaVersion=4
 struct EditorDraftStore: Sendable {
     let url: URL
     private struct Document: Codable { let version: Int; let draft: EditorDraft }
@@ -783,7 +786,7 @@ struct EditorDraftStore: Sendable {
         do { bytes = try Data(contentsOf: url) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
         let document = try JSONDecoder().decode(Document.self, from: bytes)
-        guard [1,2,3,4,5].contains(document.version), (document.version>=5 || !document.draft.hasPaperCoverMetadata), document.draft.validStructure else { throw NotesError.invalidDocument }
+        guard (1...draftReadSchemaVersion).contains(document.version), (document.version>=5 || !document.draft.hasPaperCoverMetadata), document.draft.validStructure else { throw NotesError.invalidDocument }
         return document.draft
     }
     func save(_ draft: EditorDraft, expected: EditorDraft?) throws {
@@ -831,7 +834,7 @@ struct EditorMediaCheckpointStore: Sendable {
     private struct Document:Codable {let version:Int;let checkpoint:EditorMediaCheckpoint}
     private func decode(_ bytes:Data)throws->EditorMediaCheckpoint {
         let document=try JSONDecoder().decode(Document.self,from:bytes)
-        guard [1,2,3,4].contains(document.version), (document.version>=4 || !document.checkpoint.hasPaperCoverMetadata),document.checkpoint.isValid else{throw NotesError.invalidDocument}
+        guard (1...mediaCheckpointReadSchemaVersion).contains(document.version), (document.version>=4 || !document.checkpoint.hasPaperCoverMetadata),document.checkpoint.isValid else{throw NotesError.invalidDocument}
         return document.checkpoint
     }
     func read()throws->EditorMediaCheckpoint? {

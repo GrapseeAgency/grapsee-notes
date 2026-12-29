@@ -122,14 +122,43 @@ jobs:
           }
           run_native() {
             local label="$1" method="$2" seconds="$3"
-            local dir="$EVIDENCE/raw/$label" status=0
+            local dir="$EVIDENCE/raw/$label" status=0 raw_status=0
             mkdir -p "$dir"
-            timeout "$seconds" adb shell am instrument -w -e class "$CLASS#$method" -e paperDisposableAvd true "$RUNNER" 2>&1 | tee "$dir/test.log" || status=$?
+            # Separate actual disposable case logs, including launch and route
+            # checkpoints from the genuine test. No simulated alarm or state.
+            timeout 15 adb logcat -c || true
+            timeout "$seconds" adb shell am instrument -w -e class "$CLASS#$method" -e paperDisposableAvd true "$RUNNER" 2>&1 | tee "$dir/test.log" || raw_status=$?
+            printf '%s\n' "$raw_status" >"$dir/diagnostic-native-exit.txt"
+            status=$raw_status
             grep -q '^OK (1 test)' "$dir/test.log" || status=1
             if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Tests run:.*Failures: [1-9]' "$dir/test.log"; then status=1; fi
             printf '%s\n' "$status" >"$dir/status.txt"
             timeout 20 adb shell dumpsys activity lastanr >"$dir/diagnostic-last-anr.txt" 2>&1 || true
-            adb pull "$EVIDENCE_PATH/." "$dir/" || true
+            timeout 20 adb logcat -d -s PaperReminderQA:I AndroidRuntime:E TestRunner:I ActivityTaskManager:I >"$dir/diagnostic-native-checkpoints-logcat.txt" 2>&1 || true
+            if [ "$status" != 0 ]; then
+              timeout 20 adb shell dumpsys activity activities >"$dir/diagnostic-activities.txt" 2>&1 || true
+              timeout 20 adb shell dumpsys window >"$dir/diagnostic-windows.txt" 2>&1 || true
+              timeout 20 adb shell dumpsys input_method >"$dir/diagnostic-input-method.txt" 2>&1 || true
+              timeout 20 adb shell dumpsys alarm >"$dir/diagnostic-native-alarms.txt" 2>&1 || true
+              timeout 20 adb logcat -d -t 1500 >"$dir/diagnostic-native-logcat.txt" 2>&1 || true
+              timeout 20 adb exec-out screencap -p >"$dir/diagnostic-timeout-display.png" || rm -f "$dir/diagnostic-timeout-display.png"
+              if [ "$raw_status" = 124 ]; then
+                # Only the exact disposable debuggable test app, preserving a
+                # real Java thread dump if available instead of inventing one.
+                pid="$(timeout 10 adb shell pidof "$PKG" | tr -d '\r' || true)"
+                if [[ "$pid" =~ ^[0-9]+$ ]]; then
+                  timeout 15 adb shell run-as "$PKG" kill -3 "$pid" >"$dir/diagnostic-thread-request.txt" 2>&1 || true
+                  timeout 15 adb logcat -d -t 2000 >"$dir/diagnostic-thread-logcat.txt" 2>&1 || true
+                fi
+              fi
+            fi
+            timeout 25 adb pull "$EVIDENCE_PATH/." "$dir/" || true
+            if [ "$status" != 0 ]; then
+              # After genuine failure evidence is saved, isolate only the
+              # failed synthetic test package/target before the next fresh case.
+              timeout 20 adb shell am force-stop "$PKG.test" || true
+              timeout 20 adb shell am force-stop "$PKG" || true
+            fi
           }
           fresh
           run_native deny-retry-cancel testNativeReminderDeniedThenRetryAndCancel 420

@@ -1688,7 +1688,7 @@ private struct PaperReminderCenter:View{
             let current=try await context.service.list()
             rows=current.filter{$0.noteID != nil && $0.status != .canceled}
             error=nil
-        }catch{error="Reminders could not be refreshed. The last known status is shown."}
+        }catch{self.error="Reminders could not be refreshed. The last known status is shown."}
     }
     private func retry(_ reminder:PaperReminder){
         guard workingID==nil else{return}
@@ -1703,7 +1703,7 @@ private struct PaperReminderCenter:View{
                 let result=try await context.service.retry(id:reminder.id,expectedGeneration:reminder.generation)
                 await refresh()
                 if result.status != .scheduled{error=result.failure ?? result.status.displayLabel}
-            }catch{error=(error as? LocalizedError)?.errorDescription ?? "The reminder could not be scheduled."}
+            }catch{self.error=(error as? LocalizedError)?.errorDescription ?? "The reminder could not be scheduled."}
         }
     }
     private func cancel(_ reminder:PaperReminder){
@@ -1712,7 +1712,7 @@ private struct PaperReminderCenter:View{
         Task{@MainActor in
             defer{workingID=nil}
             do{try await context.service.cancel(id:reminder.id);await refresh()}
-            catch{error="Cancellation could not be verified. Refresh to check the current status."}
+            catch{self.error="Cancellation could not be verified. Refresh to check the current status."}
         }
     }
     private func acknowledge(_ reminder:PaperReminder){
@@ -1721,7 +1721,7 @@ private struct PaperReminderCenter:View{
         Task{@MainActor in
             defer{workingID=nil}
             do{try context.service.acknowledge(id:reminder.id);await refresh()}
-            catch{error="The reminder could not be marked read."}
+            catch{self.error="The reminder could not be marked read."}
         }
     }
 }

@@ -402,6 +402,8 @@ enum NotesPersistence {
         return try operation()
     }
 }
+/// Highest understood schema; documents without Paper metadata still write v6.
+let notebookReadSchemaVersion=7
 struct FileNotesStore: Sendable {
     let url: URL
 
@@ -441,7 +443,7 @@ struct FileNotesStore: Sendable {
     private func decodeSnapshot(_ data: Data) throws -> NotesSnapshot {
         let decoder = JSONDecoder()
         let version = try decoder.decode(Header.self, from: data).version
-        guard [1,2,3,4,5,6,7].contains(version) else {
+        guard (1...notebookReadSchemaVersion).contains(version) else {
             throw NotesError.invalidDocument
         }
         let document = try decoder.decode(Document.self, from: data)

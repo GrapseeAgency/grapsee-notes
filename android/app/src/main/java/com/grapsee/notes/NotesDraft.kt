@@ -14,6 +14,9 @@ import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Highest checkpoint schema understood by this reader; no new fields are forced. */
+internal const val draftReadSchemaVersion=5
+
 data class Draft(val original:Note?, val title:String, val body:String, val folderId:String?=original?.folderId,
     val newTags:List<String> = emptyList(), val newFavorite:Boolean=false, val newArchived:Boolean=false,
     val needsAttachment:Boolean=false, val newPinned:Boolean=false, val checklist:Boolean=original?.checklist?:false,
@@ -209,7 +212,7 @@ internal class DraftFileStore(private val path:Path){
         val o=reader.nextValue() as? JSONObject?:throw InvalidNotebook()
         if(reader.nextClean()!='\u0000')throw InvalidNotebook()
         val version=o.get("version") as? Int?:throw InvalidNotebook()
-        require(version in 1..5)
+        require(version in 1..draftReadSchemaVersion)
         fun requiresRichFields(value:JSONObject,editor:Boolean){
             val keys=if(editor)listOf("richVersion","runs","initialRichBody","initialRuns")else listOf("richVersion","runs")
             if(version>=2)require(keys.all{value.has(it)})

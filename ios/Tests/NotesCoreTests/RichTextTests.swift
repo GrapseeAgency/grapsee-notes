@@ -146,6 +146,31 @@ final class RichTextTests: XCTestCase {
         let written=try XCTUnwrap(JSONSerialization.jsonObject(with:Data(contentsOf:store.url)) as? [String:Any])
         XCTAssertEqual(written["version"] as? Int,6)
         XCTAssertEqual(try store.snapshot().notes.first?.richRuns,draft.richRuns)
+        let expectedBook=try store.snapshot()
+        var upVersion=written;upVersion["version"]=notebookReadSchemaVersion
+        let newer=try JSONSerialization.data(withJSONObject:upVersion)
+        try newer.write(to:store.url,options:.atomic)
+        XCTAssertEqual(try store.snapshot(),expectedBook)
+        XCTAssertEqual(try Data(contentsOf:store.url),newer)
+        for future in [notebookReadSchemaVersion+1,Int.max]{
+            upVersion["version"]=future
+            let bytes=try JSONSerialization.data(withJSONObject:upVersion)
+            try bytes.write(to:store.url,options:.atomic)
+            XCTAssertThrowsError(try store.snapshot())
+            XCTAssertEqual(try Data(contentsOf:store.url),bytes)
+        }
+        var upDraft=checkpoint;upDraft["version"]=draftReadSchemaVersion
+        let current=try JSONSerialization.data(withJSONObject:upDraft)
+        try current.write(to:draftStore.url,options:.atomic)
+        XCTAssertEqual(try draftStore.read(),draft)
+        XCTAssertEqual(try Data(contentsOf:draftStore.url),current)
+        for future in [draftReadSchemaVersion+1,Int.max]{
+            upDraft["version"]=future
+            let bytes=try JSONSerialization.data(withJSONObject:upDraft)
+            try bytes.write(to:draftStore.url,options:.atomic)
+            XCTAssertThrowsError(try draftStore.read())
+            XCTAssertEqual(try Data(contentsOf:draftStore.url),bytes)
+        }
     }
 
     func testChecklistLiteralIntroAndReorderPreserveActualTextAndStyles() throws {

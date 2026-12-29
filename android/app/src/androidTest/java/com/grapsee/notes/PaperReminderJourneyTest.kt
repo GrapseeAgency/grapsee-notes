@@ -41,16 +41,39 @@ class PaperReminderJourneyTest {
     private val proof get()=File(requireNotNull(ctx.getExternalFilesDir(null)),"paper-reminder-evidence")
     private val service get()=PaperReminderService(ctx)
     private val manager get()=requireNotNull(ctx.getSystemService(NotificationManager::class.java))
+    private fun checkpoint(message:String){
+        // Diagnostic only, never accessed in a real-device/nonfixture run.
+        if(InstrumentationRegistry.getArguments().getString("paperDisposableAvd")!="true"||
+            Build.VERSION.SDK_INT!=35||!(Build.FINGERPRINT.contains("sdk_gphone")||Build.FINGERPRINT.contains("generic")))return
+        val row=SystemClock.elapsedRealtime().toString()+" "+message
+        android.util.Log.i("PaperReminderQA",row)
+        runCatching{proof.mkdirs();File(proof,"diagnostic-reminder-checkpoints.txt").appendText(row+"\n")}
+    }
+    init{checkpoint("instrumentation class constructed")}
     private fun disposable(fresh:Boolean=true){
+        checkpoint("disposable validation start, fresh="+fresh)
         assertEquals("true",InstrumentationRegistry.getArguments().getString("paperDisposableAvd"))
         assertEquals(35,Build.VERSION.SDK_INT)
         assertTrue("Disposable official AVD required",Build.FINGERPRINT.contains("sdk_gphone")||Build.FINGERPRINT.contains("generic"))
         if(fresh){assertFalse(java.nio.file.Files.exists(notebook));assertFalse(java.nio.file.Files.exists(sidecar))}
         assertTrue(proof.isDirectory||proof.mkdirs())
+        checkpoint("disposable validation complete")
+        val ui=inst.uiAutomation
+        val flags=ui.serviceInfo
+        flags.flags=flags.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        ui.serviceInfo=flags
+        checkpoint("real interactive-window access configured")
     }
     private fun node(id:String)=screen.onNodeWithTag(id,useUnmergedTree=true)
     private fun await(id:String)=screen.waitUntil(25000){runCatching{node(id).isDisplayed()}.getOrDefault(false)}
-    private fun tap(id:String){await(id);node(id).performTouchInput{click()}}
+    private fun tap(id:String){
+        checkpoint("tap await "+id)
+        await(id)
+        screen.waitUntil(25000){runCatching{node(id).assertIsEnabled();true}.getOrDefault(false)}
+        checkpoint("tap actual enabled "+id)
+        node(id).performTouchInput{click()}
+        checkpoint("tap completed "+id)
+    }
     private fun text(id:String,value:String){
         screen.waitUntil(20000){screen.onAllNodesWithTag(id,useUnmergedTree=true).fetchSemanticsNodes().size==1}
         node(id).performScrollTo();await(id);node(id).performTouchInput{click()};node(id).performTextReplacement(value)
@@ -60,8 +83,13 @@ class PaperReminderJourneyTest {
         screen.waitUntil(20000){runCatching{item.isDisplayed()}.getOrDefault(false)}
         item.performTouchInput{click()}
     }
-    private fun shell(command:String):String=ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(command))
-        .bufferedReader().use{it.readText()}
+    private fun shell(command:String):String{
+        checkpoint("native shell request "+command)
+        val value=ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(command))
+            .bufferedReader().use{it.readText()}
+        checkpoint("native shell complete "+command)
+        return value
+    }
     private fun remember(label:String,text:String){
         File(proof,"diagnostic-reminder-"+label+".txt").writeText("NONCANONICAL actual native reminder evidence\n"+text)
     }
@@ -72,9 +100,11 @@ class PaperReminderJourneyTest {
         }
     }
     private fun ready(s:ActivityScenario<NotesActivity>){
+        checkpoint("actual ActivityScenario launched; waiting readable model")
         screen.waitUntil(30000){var ok=false;s.onActivity{a->
             val m=ViewModelProvider(a)[NotesModel::class.java];ok=m.readable&&!m.busy
         };ok}
+        checkpoint("actual Activity model readable")
     }
     private fun actualDraft(s:ActivityScenario<NotesActivity>):String{
         var id:String?=null;s.onActivity{a->id=ViewModelProvider(a)[NotesModel::class.java].draft?.draftId}
@@ -88,7 +118,9 @@ class PaperReminderJourneyTest {
     private fun hideWritingKeyboard(s:ActivityScenario<NotesActivity>, route:String="editor-reminder"){
         // Await genuine input window before physical Back; an immediate false
         // inset during an opening transition must not skip the actual IME.
+        checkpoint("await actual keyboard window")
         screen.waitUntil(12000){imeShown(s)}
+        checkpoint("real keyboard visible; physical Back")
         shell("input keyevent 4")
         var hiddenSince=0L
         screen.waitUntil(15000){
@@ -99,6 +131,7 @@ class PaperReminderJourneyTest {
             }
         }
         await(route)
+        checkpoint("real keyboard absent continuously; editor route verified")
     }
     private fun permissionGranted()=ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED
     private fun permissionRoot():AccessibilityNodeInfo?{
@@ -117,6 +150,7 @@ class PaperReminderJourneyTest {
         add(root,0);return found
     }
     private fun answerActualPermission(allow:Boolean,label:String){
+        checkpoint("await actual PermissionController "+label)
         val deadline=SystemClock.uptimeMillis()+18000
         var acted=false;var seen=listOf<String>()
         while(SystemClock.uptimeMillis()<deadline&&!acted){
@@ -137,6 +171,7 @@ class PaperReminderJourneyTest {
         remember("permission-"+label,"Actual PermissionController text: "+seen.joinToString(" | ")+"\nactual action="+acted)
         assertTrue("Expected actual Grapsee notification permission dialog and real button",acted)
         screen.waitUntil(15000){permissionRoot()==null&&permissionGranted()==allow}
+        checkpoint("actual PermissionController resolved "+label)
     }
     private fun alarmURI(r:PaperReminder)="grapsee-notes://local-reminder/"+r.id+"/"+r.generation
     private fun activeAlarmBlocks(dump:String):List<String>{
@@ -170,7 +205,7 @@ class PaperReminderJourneyTest {
                     lines.subList(maxOf(0,i-8),minOf(lines.size,i+2)).joinToString("\n"))?.groupValues?.get(1)
             }
             matched=blocks.size==1&&(blocks.single().contains(exact)||
-                (intents.contains(exact)&&(token==null||blocks.single().contains(token))))
+                (intents.contains(exact)&&token!=null&&blocks.single().contains(token)))
             matched
         }.getOrDefault(false)}} catch(t:Throwable){
             remember("alarm-"+label+"-failed","Actual reminder URI="+exact+"\nRAW ALARM:\n"+alarm+"\nRAW INTENTS:\n"+intents)
@@ -192,19 +227,24 @@ class PaperReminderJourneyTest {
         assertTrue(manager.activeNotifications.none{it.packageName==ctx.packageName&&it.notification.category==Notification.CATEGORY_REMINDER})
     }
     private fun actualRecord(predicate:(PaperReminder)->Boolean):PaperReminder{
+        checkpoint("await exact real persisted reminder")
         waitOnDevice(25000,"Expected persisted real reminder not found"){runCatching{service.list().any(predicate)}.getOrDefault(false)}
-        return service.list().single(predicate)
+        return service.list().single(predicate).also{checkpoint("exact persisted reminder status="+it.status.name)}
     }
     private fun beginDraft(s:ActivityScenario<NotesActivity>,title:String,body:String):String{
+        checkpoint("begin genuine new synthetic draft")
         tap("home-new-note");await("editor-title")
+        checkpoint("actual title field replacement")
         node("editor-title").performTextReplacement(title)
-        tap("editor-body");node("editor-body").performTextReplacement(body)
+        tap("editor-body");checkpoint("actual body field replacement");node("editor-body").performTextReplacement(body)
         val draftId=actualDraft(s)
+        checkpoint("actual draft identity captured")
         hideWritingKeyboard(s)
         node("editor-title").assertTextContains(title);node("editor-body").assertTextContains(body)
         return draftId
     }
     private fun chooseReminder(s:ActivityScenario<NotesActivity>,minutes:Long=60){
+        checkpoint("opening actual editor reminder setup")
         await("editor-reminder");tap("editor-reminder");await("paper-reminder-setup")
         if(minutes==60L)tap("paper-reminder-in-hour")
         else{
@@ -216,6 +256,7 @@ class PaperReminderJourneyTest {
         tap("paper-reminder-confirm")
     }
     private fun saveNote(s:ActivityScenario<NotesActivity>,draft:String,title:String,body:String):Note{
+        checkpoint("actual editor Save, await exact committed draft")
         await("editor-save");tap("editor-save")
         screen.waitUntil(25000){runCatching{Notebook(notebook).snapshot().notes.any{it.committedDraftId==draft&&it.title==title&&it.body==body}}.getOrDefault(false)}
         ready(s)
@@ -234,8 +275,10 @@ class PaperReminderJourneyTest {
     }
 
     @Test fun testNativeReminderDeniedThenRetryAndCancel(){
+        checkpoint("deny/retry/cancel test entered")
         disposable()
         assertFalse("Permission is initially denied/unrequested in disposable test",permissionGranted())
+        checkpoint("launch actual NotesActivity")
         ActivityScenario.launch(NotesActivity::class.java).use{s->
             ready(s)
             // Merely opening a real empty inbox and a draft setup must never
@@ -295,8 +338,10 @@ class PaperReminderJourneyTest {
     }
 
     @Test fun testNativeReminderBeforeReboot(){
+        checkpoint("before-reboot test entered")
         disposable()
         assertFalse(permissionGranted())
+        checkpoint("launch actual NotesActivity")
         ActivityScenario.launch(NotesActivity::class.java).use{s->
             ready(s)
             val draft=beginDraft(s,"Reboot reminder","Synthetic future reminder")
@@ -312,6 +357,7 @@ class PaperReminderJourneyTest {
         }
     }
     @Test fun testNativeReminderAfterReboot(){
+        checkpoint("after-reboot test entered")
         disposable(false)
         val before=JSONObject(File(proof,"diagnostic-reminder-reboot-identity.txt").readText())
         val count=Settings.Global.getInt(ctx.contentResolver,Settings.Global.BOOT_COUNT,-1)
@@ -323,6 +369,7 @@ class PaperReminderJourneyTest {
         // Check the real OS alarm after boot BEFORE launching the app or
         // calling its foreground reconciliation; only the boot receiver can rearm it here.
         assertPendingAlarm(r,"after-device-reboot")
+        checkpoint("launch actual NotesActivity")
         ActivityScenario.launch(NotesActivity::class.java).use{s->
             ready(s);assertEquals("Synthetic future reminder",Notebook(notebook).snapshot().notes.single{it.id==r.noteId}.body)
             inbox();tap("paper-reminder-cancel-"+r.id)
@@ -333,8 +380,10 @@ class PaperReminderJourneyTest {
     }
 
     @Test fun testNativeReminderObservedDelivery(){
+        checkpoint("observed-delivery test entered")
         disposable()
         assertFalse(permissionGranted())
+        checkpoint("launch actual NotesActivity")
         ActivityScenario.launch(NotesActivity::class.java).use{s->
             ready(s)
             val draft=beginDraft(s,"Reminder delivery proof","Never put this note text in a notification")
@@ -346,6 +395,7 @@ class PaperReminderJourneyTest {
             // Keep genuine unsaved user work active while the OS alarm may
             // deliver later; verify actual notification tap defers routing.
             val otherDraft=beginDraft(s,"Unsaved work","Do not replace this native draft")
+            checkpoint("await real OS delivery with genuine inexact timing")
             val deadline=SystemClock.uptimeMillis()+420000
             var posted:android.service.notification.StatusBarNotification?=null
             while(SystemClock.uptimeMillis()<deadline){

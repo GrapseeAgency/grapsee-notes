@@ -27,6 +27,8 @@ data class Note(val id: String, val title: String, val body: String, val updated
     val displayTitle get() = title.trim().ifEmpty { "Untitled note" }
 }
 const val noteAppearanceCount=20
+/** Highest notebook schema understood by this reader; writer remains conditional. */
+internal const val notebookReadSchemaVersion=7
 /** Stable explicit Paper cover choices: p5 thumbnail, p6, p7. Not automatic identities. */
 const val paperNoteCoverCount=3
 const val paperFolderIllustrationCount=9
@@ -260,7 +262,7 @@ class Notebook(
         val reader = org.json.JSONTokener(json)
         val root = reader.nextValue() as? JSONObject ?: throw InvalidNotebook()
         val version = root.get("version") as? Int ?: throw InvalidNotebook()
-        if (reader.nextClean() != '\u0000' || version !in 1..7) throw InvalidNotebook()
+        if (reader.nextClean() != '\u0000' || version !in 1..notebookReadSchemaVersion) throw InvalidNotebook()
         val hasCatalog=version>=3
         val folders = if (version == 1) starterFolders else {
             val entries = root.get("folders") as? JSONArray ?: throw InvalidNotebook()
