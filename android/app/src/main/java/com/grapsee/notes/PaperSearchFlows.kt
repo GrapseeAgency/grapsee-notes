@@ -188,9 +188,9 @@ private class PaperVoiceHandle{
                     if(query.isNotEmpty())PaperIconButton("CircleX","Clear query",p,Modifier.testTag("search-clear-query"),size=18.dp,tint=p.secondary){m.query="";typeKey=null}
                     else PaperSearchVoice(p){phrase->m.query=phrase;typeKey=null;m.recordSearch(phrase);blur()}
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
                 PaperSearchScopes(p,scope,{scope=it;typeKey=null},{blur();filterOpen=true})
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(12.dp))
             }}
             if(!showResults)item("rest"){Column{
                 Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){PaperText("Recent searches",p,18f,true,Modifier.weight(1f));PaperTextAction(p,"Clear","search-clear-history",enabled=snap.recentSearches.isNotEmpty()&&!m.busy){m.clearSearches()}}
@@ -198,7 +198,7 @@ private class PaperVoiceHandle{
                 else snap.recentSearches.take(8).forEach{term->Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("paper-search-history-$term").clickable{m.query=term;m.recordSearch(term);typeKey=null;scope=0;blur()},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
                     GrapseePaperIcon("History",null,Modifier.size(17.dp),tint=p.secondary);PaperText(term,p,14f,modifier=Modifier.weight(1f),maxLines=2);GrapseePaperIcon("ArrowUpLeft",null,Modifier.size(16.dp),tint=p.muted)
                 }}
-                Spacer(Modifier.height(10.dp));PaperRule(p);Spacer(Modifier.height(17.dp))
+                Spacer(Modifier.height(7.dp));PaperRule(p);Spacer(Modifier.height(15.dp))
                 Row(Modifier.fillMaxWidth().heightIn(min=78.dp),verticalAlignment=Alignment.CenterVertically){
                     Column(Modifier.weight(1f)){PaperText("Find by type",p,21f,true,maxLines=2);PaperHomeArt("greeting_stroke",p.dark,Modifier.align(Alignment.CenterHorizontally).size(55.dp,8.dp))}
                     Image(painterResource(R.drawable.paper_k1),null,Modifier.size(112.dp,78.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
