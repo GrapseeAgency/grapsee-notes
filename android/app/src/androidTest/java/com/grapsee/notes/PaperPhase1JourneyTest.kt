@@ -233,7 +233,7 @@ class PaperPhase1JourneyTest {
         var detail=""
         runCatching{scenario.onActivity{activity->
             val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
-            detail="page=${m.visiblePageStateKey},readable=${m.readable},busy=${m.busy},notes=${m.notes.size},draft=${m.draft?.draftId},drawing=${m.drawingSession?.engine?.document?.id},error=${m.error}"
+            detail="page=${m.visiblePageStateKey},readable=${m.readable},busy=${m.busy},notes=${m.notes.size},draft=${m.draft?.draftId},drawing=${m.drawingSession?.engine?.document?.id},error=${m.error},activity=${System.identityHashCode(activity)},model=${System.identityHashCode(m)},lifecycle=${activity.lifecycle.currentState},focus=${activity.hasWindowFocus()},orientation=${activity.resources.configuration.orientation},clockAutoAdvance=${screen.mainClock.autoAdvance}"
         }}
         File(dir,"diagnostic-$id.txt").writeText("DIAGNOSTIC ONLY; NO CANONICAL CAPTURE\n"+reason+"\n"+detail+"\n"+
             runCatching{screen.onRoot(useUnmergedTree=true).printToString(maxDepth=50)}.getOrDefault("Compose hierarchy unavailable"))
@@ -251,8 +251,34 @@ class PaperPhase1JourneyTest {
         assertEquals(listOf(201,202,203,204).map(::uuid).toSet(),drawing.activeFrame.layers.map{it.id}.toSet())
         return drawing
     }
+    private fun recordDrawingRoute(scenario:ActivityScenario<NotesActivity>,event:String):NotesModel{
+        var live:NotesModel?=null;var trace=""
+        scenario.onActivity{activity->
+            val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+            live=m
+            trace="$event activity=${System.identityHashCode(activity)} model=${System.identityHashCode(m)} lifecycle=${activity.lifecycle.currentState} focus=${activity.hasWindowFocus()} orientation=${activity.resources.configuration.orientation} page=${m.visiblePageStateKey} drawing=${m.drawingSession?.engine?.document?.id} error=${m.error}"
+        }
+        assertTrue(dir.isDirectory||dir.mkdirs())
+        File(dir,"diagnostic-drawing-route-trace.txt").appendText(trace+"\n")
+        android.util.Log.i("PaperPhase1DrawingRoute",trace)
+        return requireNotNull(live)
+    }
+    private fun returnedToFixtureDetail(scenario:ActivityScenario<NotesActivity>){
+        await("expanded-detail")
+        awaitExists("detail-drawing-"+uuid(200))
+        scenario.onActivity{activity->
+            val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+            assertTrue(m.readable&&m.draft==null&&m.drawingSession==null)
+            assertEquals(ExpandedDestination.Detail(uuid(2)),m.expandedDestination)
+        }
+        node("drawing-canvas").assertDoesNotExist()
+        recordDrawingRoute(scenario,"Returned to original Note Details")
+    }
     private fun openFixtureDrawing(scenario:ActivityScenario<NotesActivity>){
         try{
+            assertTrue("Compose clock must be active and auto-advancing",screen.mainClock.autoAdvance)
+            returnedToFixtureDetail(scenario)
+            val originalModel=recordDrawingRoute(scenario,"Before actual GDRAW tile tap")
             val drawing=fixtureDrawingFromDisk()
             // Baseline native DrawingStudioJourneyTest.reopen scrolls the
             // actual attachment tile into view before its real touch input.
@@ -261,13 +287,32 @@ class PaperPhase1JourneyTest {
             val tile=node(tileId)
             tile.performScrollTo();await(tileId)
             tile.performTouchInput{click()}
+            // Distinguish actual async document load from UI presentation.
+            // Never set the model or route directly in the native test.
+            screen.waitUntil(25000){
+                var loaded=false
+                scenario.onActivity{activity->
+                    val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                    assertSame("The same live Activity-scoped model must own the open",originalModel,m)
+                    loaded=m.drawingSession?.engine?.document?.id==drawing.id&&!m.busy
+                }
+                loaded
+            }
+            assertSame(originalModel,recordDrawingRoute(scenario,"Actual document loaded"))
+            assertTrue("Compose clock must remain active",screen.mainClock.autoAdvance)
+            screen.waitForIdle()
+            assertTrue("The actual focused drawing route must submit frames",settleDisplayedFrame(scenario))
             await("drawing-canvas")
+            node("expanded-detail").assertDoesNotExist()
             scenario.onActivity{activity->
                 val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                assertSame(originalModel,m)
+                assertTrue(activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
                 val live=requireNotNull(m.drawingSession).engine.document
                 assertEquals(drawing.id,live.id)
                 assertEquals(drawing.activeFrame.layers,live.activeFrame.layers)
             }
+            recordDrawingRoute(scenario,"Actual drawing canvas presented")
         }catch(failure:Throwable){
             diagnostic("drawing-open",scenario,failure.toString())
             throw failure
@@ -552,13 +597,17 @@ class PaperPhase1JourneyTest {
             tap("advanced-drawing-back")
             orientation(Configuration.ORIENTATION_PORTRAIT,scenario)
             await("drawing-canvas");tap("drawing-back")
+            returnedToFixtureDetail(scenario)
             scenario.recreate()
+            returnedToFixtureDetail(scenario)
             openFixtureDrawing(scenario)
             scenario.onActivity{activity->
                 val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
                 val layer=requireNotNull(m.drawingSession).engine.document.activeFrame.layers.single{it.id==uuid(204)}
                 assertTrue(!layer.visible&&layer.blendMode=="multiply")
             }
+            tap("drawing-back")
+            returnedToFixtureDetail(scenario)
         }
     }
 

@@ -20,15 +20,16 @@ import androidx.compose.ui.unit.dp
     // surrounding target is taller; no invisible overlay intercepts More.
     BoxWithConstraints(Modifier.fillMaxWidth()){
     val reference=maxWidth>=370.dp&&LocalDensity.current.fontScale<=1.2f
+    val opticalY=if(reference)(-2).dp else 0.dp
     Row(Modifier.fillMaxWidth().padding(end=if(reference)9.dp else 0.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
-        PaperIconButton("ChevronLeft","Back",p,Modifier.testTag("editor-back"),enabled=enabled,action=onBack)
-        PaperText("New note",p,16.6f,true,Modifier.weight(1f),maxLines=2)
-        PaperIconButton("Undo2","Undo",p,Modifier.testTag("editor-undo"),size=20.dp,enabled=canUndo,glyphOffsetX=if(reference)14.dp else 0.dp,action=onUndo)
-        PaperIconButton("Redo2","Redo",p,Modifier.testTag("editor-redo"),size=20.dp,enabled=canRedo,glyphOffsetX=if(reference)9.dp else 0.dp,action=onRedo)
-        PaperIconButton("Ellipsis","More",p,Modifier.testTag("editor-more"),size=20.dp,enabled=enabled,glyphOffsetX=if(reference)1.dp else 0.dp,action=onMore)
+        PaperIconButton("ChevronLeft","Back",p,Modifier.testTag("editor-back"),enabled=enabled,glyphOffsetY=opticalY,action=onBack)
+        PaperText("New note",p,16.6f,true,Modifier.weight(1f).offset(y=opticalY),maxLines=2)
+        PaperIconButton("Undo2","Undo",p,Modifier.testTag("editor-undo"),size=20.dp,enabled=canUndo,glyphOffsetX=if(reference)14.dp else 0.dp,glyphOffsetY=opticalY,action=onUndo)
+        PaperIconButton("Redo2","Redo",p,Modifier.testTag("editor-redo"),size=20.dp,enabled=canRedo,glyphOffsetX=if(reference)9.dp else 0.dp,glyphOffsetY=opticalY,action=onRedo)
+        PaperIconButton("Ellipsis","More",p,Modifier.testTag("editor-more"),size=20.dp,enabled=enabled,glyphOffsetX=if(reference)1.dp else 0.dp,glyphOffsetY=opticalY,action=onMore)
         Box(Modifier.widthIn(min=54.dp).heightIn(min=48.dp).testTag("editor-save")
             .clickable(enabled=enabled,role=Role.Button,onClick=onSave),contentAlignment=Alignment.Center){
-            Box(Modifier.widthIn(min=54.dp).heightIn(min=34.dp).clip(RoundedCornerShape(12.dp)).background(p.primaryFill)
+            Box(Modifier.offset(y=opticalY).widthIn(min=54.dp).heightIn(min=34.dp).clip(RoundedCornerShape(12.dp)).background(p.primaryFill)
                 .padding(horizontal=8.dp,vertical=4.dp),contentAlignment=Alignment.Center){
                 PaperText(if(saving)"Saving…"else"Save",p,14f,true,color=p.onPrimary)
             }
@@ -84,7 +85,7 @@ import androidx.compose.ui.unit.dp
                         Column(Modifier.weight(1f).heightIn(min=48.dp).testTag(tag).clickable(enabled=enabled||(i==5&&recording),role=Role.Button,onClick=action),
                             horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                             GrapseePaperIcon(icon,null,Modifier.size(20.dp),tint=p.text)
-                            Spacer(Modifier.height(4.dp));PaperText(label,p,11.2f,maxLines=2)
+                            Spacer(Modifier.height(4.dp));PaperText(label,p,11.2f,modifier=Modifier.offset(y=if(perRow==6)2.dp else 0.dp),maxLines=2)
                         }
                     }
                 }

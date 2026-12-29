@@ -53,6 +53,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -171,6 +173,10 @@ class NotesActivity : ComponentActivity() {
             model.finishCustomCoverPicker(uri)
         }
         setContent {
+            // Collect the VM's actual presentation state at the Activity root,
+            // rather than relying on an implicit child snapshot read to switch
+            // from the preserved Detail route into the drawing workspace.
+            val activeDrawing by model.drawingPresentation.collectAsState()
             val dark = model.appearanceMode.resolveDark(isSystemInDarkTheme())
             val paper = model.appearanceStyle == GrapseeAppearanceStyle.Paper
             val palette = if (dark) darkColorScheme(primary = Color(0xffa1cfbb))
@@ -202,7 +208,7 @@ class NotesActivity : ComponentActivity() {
             // Do not key/recreate the route, draft, or drawing session on mode
             // changes. Preserve the legacy colour scheme for the other screens.
             CompositionLocalProvider(LocalGrapseePaper provides paper, LocalNotesDark provides dark) {
-            MaterialTheme(colorScheme = palette) { NotesScreen(model,
+            MaterialTheme(colorScheme = palette) { NotesScreen(model,drawing=activeDrawing,
                 onPickAttachment=pick@{ id->
                     if(model.pendingAttachment!=null||model.busy||!model.readable||model.notes.none{it.id==id})return@pick
                     model.pendingAttachment=id
@@ -541,7 +547,14 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     var collections by mutableStateOf<List<NoteCollection>>(emptyList()); private set
     var recentSearches by mutableStateOf<List<String>>(emptyList()); private set
     fun snapshot()=NotebookSnapshot(notes,folders,tags,collections,recentSearches)
-    internal var drawingSession by mutableStateOf<NotesDrawingSession?>(null);private set
+    // One authoritative session for open/save/close and root presentation.
+    // In particular, opening a saved attachment must never leave a live
+    // engine hidden behind its owning note's separate navigation destination.
+    private val mutableDrawingPresentation=MutableStateFlow<NotesDrawingSession?>(null)
+    internal val drawingPresentation=mutableDrawingPresentation.asStateFlow()
+    internal var drawingSession:NotesDrawingSession?
+        get()=mutableDrawingPresentation.value
+        private set(value){mutableDrawingPresentation.value=value}
     private var drawingOpenPending=false
 
     /** The actual Home Draw action creates an untouched native canvas. */
@@ -1744,7 +1757,7 @@ internal fun NotesOverlayAction(label:String,glyph:ExpandedGlyph,ink:Color,accen
 }
 
 @Composable
-private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraftAttachment:(Boolean)->Unit,onPickCover:()->Unit,onScan:()->Unit,onVoice:()->Unit,onOpenAttachment:(NoteAttachment)->Unit) {
+private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachment:(String)->Unit,onPickDraftAttachment:(Boolean)->Unit,onPickCover:()->Unit,onScan:()->Unit,onVoice:()->Unit,onOpenAttachment:(NoteAttachment)->Unit) {
     var confirmation by rememberSaveable { mutableStateOf("") }
     var directDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
     var directDeletePending by rememberSaveable{mutableStateOf(false)}
@@ -1780,13 +1793,19 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
         (retainedPageKeys-livePageKeys.toSet()).forEach(pageState::removeState)
         retainedPageKeys=ArrayList(livePageKeys)
     }
-    // Native canvas owns the Back/discard decision, not the underlying
-    // Notes route. Its VM-owned engine survives Activity recreation.
-    m.drawingSession?.let { session ->
-        DrawingStudioScreen(engine=session.engine,dark=dark,onBack=m::closeDrawing,
-            onSave=m::saveDrawing,saveStatus=if(session.original==null)"Draft"else "Saved",baseline=session.baseline)
-        return
-    }
+    // Explicit, mutually exclusive presentation branches. Keep the note's
+    // actual destination and its saved scroll state above this conditional;
+    // Closing the live canvas restores precisely that caller. A baseline
+    // update during Save does not recreate the same document's UI state.
+    if(drawing!=null){
+        // Key by engine identity as well as document ID: a true close/reopen
+        // of the same document starts a new UI session, while a Save update
+        // on the same live engine retains its active workspace and viewport.
+        key(drawing.engine,drawing.engine.document.id){
+            DrawingStudioScreen(engine=drawing.engine,dark=dark,onBack=m::closeDrawing,
+                onSave=m::saveDrawing,saveStatus=if(drawing.original==null)"Draft"else "Saved",baseline=drawing.baseline)
+        }
+    }else{
     // Read current model state at the actual Back/Cancel event. A just-edited
     // draft must never be discarded by a callback captured before recomposition.
     val close = { if(m.isRecordingVoice)onVoice() else if (m.draft?.changed == true) confirmation = "discard" else m.close() }
@@ -1882,4 +1901,6 @@ private fun NotesScreen(m: NotesModel,onPickAttachment:(String)->Unit,onPickDraf
             dismissButton = { NotesOverlayAction("Keep editing",ExpandedGlyph.Pencil,editorInk,editorAccent,editorSurface,primary=false){confirmation=""} })
         }
     }
+    } // Notes-only presentation; drawing owns its Back and Save controls.
+
 }

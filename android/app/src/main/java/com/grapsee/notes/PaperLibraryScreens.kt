@@ -157,11 +157,12 @@ private val paperHomeAssets=mapOf(
             }
         }else Row(Modifier.fillMaxWidth().heightIn(min=102.dp),verticalAlignment=Alignment.CenterVertically){
             Box(Modifier.weight(1f)){
-                PaperHomeGreeting(p,dark,subtitle,"My folders",raiseStroke=true,headingSize=29f,strokeWidth=75.dp)
+                PaperHomeGreeting(p,dark,subtitle,"My folders",raiseStroke=true,headingSize=29f,strokeWidth=79.dp,
+                    titleNudgeY=(-3).dp,strokeNudgeY=(-2.5).dp)
             }
             Spacer(Modifier.width(6.dp))
             Image(painterResource(R.drawable.paper_k0),null,
-                Modifier.width(107.dp).height(88.dp),alpha=if(dark).93f else 1f,contentScale=ContentScale.Fit)
+                Modifier.offset(x=(-3).dp,y=(-4.5).dp).width(107.dp).height(88.dp),alpha=if(dark).93f else 1f,contentScale=ContentScale.Fit)
         }
     }
 }
@@ -170,7 +171,8 @@ private val paperHomeAssets=mapOf(
  * Anchor its underline to native text layout, including the last wrapped line.
  * When the name cannot fit beside the original kitten, move that illustration
  * below the complete greeting rather than truncating the person's name. */
-@Composable private fun PaperHomeGreeting(p:GrapseePaperPalette,dark:Boolean,subtitle:String,title:String,raiseStroke:Boolean=false,headingSize:Float=30.5f,strokeWidth:Dp=93.dp){
+@Composable private fun PaperHomeGreeting(p:GrapseePaperPalette,dark:Boolean,subtitle:String,title:String,raiseStroke:Boolean=false,headingSize:Float=30.5f,strokeWidth:Dp=93.dp,
+    titleNudgeY:Dp=0.dp,strokeNudgeX:Dp=0.dp,strokeNudgeY:Dp=0.dp){
     val density=LocalDensity.current
     val titleStyle=GrapseePaperTypography.style(headingSize,true).copy(lineHeight=(headingSize+4.5f).sp)
     val context=LocalContext.current
@@ -183,11 +185,11 @@ private val paperHomeAssets=mapOf(
             textSize=with(density){headingSize.sp.toPx()}
         }
     }
-    data class LastLine(val left:Float,val right:Float,val strokeOffset:Float)
-    var lastLine by remember(title,density){mutableStateOf<LastLine?>(null)}
+    data class LastLine(val left:Float,val right:Float,val strokeOffset:Float,val availableWidth:Float)
+    var lastLine by remember(title,density,headingSize){mutableStateOf<LastLine?>(null)}
     Column(verticalArrangement=Arrangement.spacedBy(2.dp)){
         Text(subtitle,style=GrapseePaperTypography.style(12.8f).copy(lineHeight=15.sp),color=p.secondary)
-        Text(title,style=titleStyle,color=p.text,modifier=Modifier.fillMaxWidth(),onTextLayout={result->
+        Text(title,style=titleStyle,color=p.text,modifier=Modifier.fillMaxWidth().offset(y=titleNudgeY),onTextLayout={result->
             if(result.lineCount>0){
                 val index=result.lineCount-1
                 val left=minOf(result.getLineLeft(index),result.getLineRight(index)).coerceAtLeast(0f)
@@ -198,18 +200,22 @@ private val paperHomeAssets=mapOf(
                 if(end>begin)inkPaint.getTextBounds(title,begin,end,ink)
                 val bottom=result.getLineBaseline(index)+ink.bottom
                 // The following accent box is after the text and its 2dp gap.
-                // Keep at least that gap from real glyph descenders.
+                // In normal-width reference layout, optical nudges adjust the
+                // accent's transparent margins, not the real paragraph bounds.
                 val raise=(bottom-result.size.height).coerceIn(with(density){(-12).dp.toPx()},0f)
-                val bounds=LastLine(left,right,raise)
+                val bounds=LastLine(left,right,raise,result.size.width.toFloat())
                 if(lastLine!=bounds)lastLine=bounds
             }
         })
         Box(Modifier.fillMaxWidth().height(9.dp)){
-            lastLine?.let{(left,right,strokeOffset)->
+            lastLine?.let{(left,right,strokeOffset,availableWidth)->
                 val width=with(density){(right-left).coerceAtLeast(0f).toDp()}.coerceAtMost(strokeWidth)
                 if(width>0.dp){
-                    val x=(with(density){right.toDp()}-width).coerceAtLeast(0.dp)
-                    PaperHomeArt("greeting_stroke",dark,Modifier.absoluteOffset(x=x,y=if(raiseStroke)with(density){strokeOffset.toDp()} else 0.dp).width(width).height(9.dp))
+                    val boxWidth=with(density){availableWidth.toDp()}
+                    val x=(with(density){right.toDp()}-width+strokeNudgeX).coerceIn(0.dp,(boxWidth-width).coerceAtLeast(0.dp))
+                    val y=titleNudgeY+strokeNudgeY+if(raiseStroke)with(density){strokeOffset.toDp()} else 0.dp
+                    PaperHomeArt("greeting_stroke",dark,Modifier.absoluteOffset(x=x,y=y).width(width)
+                        .requiredHeight(if(raiseStroke)10.dp else 9.dp))
                 }
             }
         }
@@ -220,7 +226,7 @@ private val paperHomeAssets=mapOf(
     val measurer=rememberTextMeasurer()
     BoxWithConstraints(Modifier.fillMaxWidth()){
         val width=maxWidth
-        val singleLine=measurer.measure(AnnotatedString(title),style=GrapseePaperTypography.style(30.5f,true),
+        val singleLine=measurer.measure(AnnotatedString(title),style=GrapseePaperTypography.style(31f,true),
             maxLines=1,softWrap=false,constraints=Constraints(maxWidth=with(density){width.roundToPx()})).size.width
         val textWidth=with(density){(width-153.dp).coerceAtLeast(0.dp).roundToPx()}
         val stacked=width<300.dp||density.fontScale>1.2f||singleLine>textWidth
@@ -231,9 +237,10 @@ private val paperHomeAssets=mapOf(
             }
         }else{
             Row(Modifier.fillMaxWidth().heightIn(min=88.dp).padding(end=14.dp),verticalAlignment=Alignment.CenterVertically){
-                Box(Modifier.weight(1f)){PaperHomeGreeting(p,dark,subtitle,title,raiseStroke=true)}
+                Box(Modifier.weight(1f)){PaperHomeGreeting(p,dark,subtitle,title,raiseStroke=true,headingSize=31f,
+                    strokeWidth=98.dp,titleNudgeY=(-5).dp,strokeNudgeX=6.dp,strokeNudgeY=(-1.5).dp)}
                 Spacer(Modifier.width(6.dp))
-                PaperHomeArt("sleeping_kitten",dark,Modifier.width(133.dp).height(87.dp))
+                PaperHomeArt("sleeping_kitten",dark,Modifier.offset(y=(-3.5).dp).width(133.dp).height(87.dp))
             }
         }
     }
@@ -244,8 +251,13 @@ private val paperHomeAssets=mapOf(
         horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
         // Use each original crop window's distinct proportions.
         val artWidth=when(asset){"new_note"->68.dp;"checklist"->57.dp;"scan"->49.dp;else->73.dp}
-        PaperHomeArt(asset,dark,Modifier.widthIn(max=artWidth).fillMaxWidth().height(50.dp))
-        Spacer(Modifier.height(3.dp));Text(label,style=GrapseePaperTypography.style(11.6f,true).copy(lineHeight=13.sp),color=p.text,maxLines=2)
+        val regular=LocalDensity.current.fontScale<=1.2f
+        Column(Modifier.offset(y=if(regular)(-2).dp else 0.dp),horizontalAlignment=Alignment.CenterHorizontally){
+            PaperHomeArt(asset,dark,Modifier.widthIn(max=artWidth).fillMaxWidth().height(50.dp))
+            Spacer(Modifier.height(if(regular)0.dp else 3.dp))
+            Text(label,modifier=Modifier.offset(y=if(regular)(-2).dp else 0.dp),
+                style=GrapseePaperTypography.style(11.6f,true).copy(lineHeight=13.sp),color=p.text,maxLines=2)
+        }
     }
 }
 private fun paperDate(timestamp:Long,now:LocalDate):String{
@@ -264,7 +276,7 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
                 GrapseePaperIcon("Ellipsis","Options for "+n.displayTitle,Modifier.padding(top=4.dp).size(20.dp),
                     tint=if(m.readable&&!m.busy)p.text else p.muted)
             }
-        }else PaperIconButton("Ellipsis","Options for "+n.displayTitle,p,Modifier.testTag("paper-note-options-"+n.id),size=20.dp,enabled=m.readable&&!m.busy){more=true}
+        }else PaperIconButton("Ellipsis","Options for "+n.displayTitle,p,Modifier.testTag("paper-note-options-"+n.id),size=20.dp,enabled=m.readable&&!m.busy,glyphOffsetX=13.dp){more=true}
         DropdownMenu(more,{more=false}){
             DropdownMenuItem(text={Text("Edit")},onClick={more=false;m.open(n)})
             DropdownMenuItem(text={Text(if(n.pinned)"Unpin"else"Pin")},onClick={more=false;m.setNoteMetadata(n.id,pinned=!n.pinned)})
@@ -308,7 +320,10 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
                 Box(Modifier.padding(start=11.dp).size(9.dp,12.dp).clip(GenericShape{size,_->
                     moveTo(0f,0f);lineTo(size.width,0f);lineTo(size.width,size.height)
                     lineTo(size.width/2f,size.height*.73f);lineTo(0f,size.height);close()
-                }).background(if(noteArtworkIndex(n)%2==0)p.action.copy(alpha=.45f)else p.amber))
+                // Decorative ribbon pigments are opaque; unlike action
+                    // colours they do not become muddy on dark notebook paper.
+                }).background(if(noteArtworkIndex(n)%2==0)Color(if(dark)0xffc38fdf else 0xffc793df)
+                    else Color(if(dark)0xffedad28 else 0xfff6bd2e)))
             }
         }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
@@ -328,7 +343,7 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
             PaperNoteArt(n,dark,p,Modifier.size(55.dp,44.dp),false)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f).padding(top=4.dp)){
-                PaperText(n.displayTitle,p,14.8f,true,maxLines=2)
+                PaperText(n.displayTitle,p,14f,true,maxLines=2)
                 PaperText(paperDate(n.updated,now),p,12.3f,color=p.secondary,maxLines=2)
             }
         }
@@ -369,10 +384,12 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
                 Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
                     HorizontalDivider(thickness=.7.dp,color=p.divider)
                     Row(Modifier.fillMaxWidth().heightIn(min=54.dp),verticalAlignment=Alignment.CenterVertically){
-                        PaperHomeArt("pin",dark,Modifier.size(26.dp,29.dp));Spacer(Modifier.width(1.dp))
-                        PaperText("Pinned",p,18f,true,Modifier.weight(1f))
+                        val opticalY=if(LocalDensity.current.fontScale<=1.2f)4.dp else 0.dp
+                        PaperHomeArt("pin",dark,Modifier.offset(y=opticalY).size(26.dp,29.dp));Spacer(Modifier.width(1.dp))
+                        PaperText("Pinned",p,18f,true,Modifier.weight(1f).offset(y=opticalY))
                         Row(Modifier.heightIn(min=48.dp).clickable{m.showExpanded(ExpandedDestination.Favorites)},verticalAlignment=Alignment.CenterVertically){
-                            PaperText("View all",p,12.3f,true,color=p.action);GrapseePaperIcon("ChevronRight",null,Modifier.size(17.dp),tint=p.action)
+                            PaperText("View all",p,12.3f,true,Modifier.offset(y=opticalY),color=p.action)
+                            GrapseePaperIcon("ChevronRight",null,Modifier.offset(y=opticalY).size(17.dp),tint=p.action)
                         }
                     }
                 }
@@ -387,7 +404,7 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
                         PaperText("Recent Notes",p,18f,true,Modifier.weight(1f))
                         Box{
                             Box(Modifier.size(48.dp).semantics{contentDescription="Sort recent notes"}.clickable(role=Role.Button){filter=true},
-                                contentAlignment=Alignment.Center){PaperHomeArt("view_filter",dark,Modifier.size(24.dp,20.dp))}
+                                contentAlignment=Alignment.Center){PaperHomeArt("view_filter",dark,Modifier.offset(x=12.dp).size(24.dp,20.dp))}
                             DropdownMenu(filter,{filter=false}){
                                 DropdownMenuItem(text={Text("Recently updated")},onClick={sortTitle=false;filter=false})
                                 DropdownMenuItem(text={Text("Title")},onClick={sortTitle=true;filter=false})
@@ -411,14 +428,19 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
             // The Home reference keeps this separate shortcut band directly
             // above the global tabs. Preserve reachability independently of
             // notebook content length and leave that content freely scrollable.
-            Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
-                HorizontalDivider(thickness=.7.dp,color=p.divider)
-                Row(Modifier.fillMaxWidth().heightIn(min=72.dp),verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.fillMaxWidth()){
+                HorizontalDivider(Modifier.padding(horizontal=22.dp),thickness=.7.dp,color=p.divider)
+                Row(Modifier.fillMaxWidth().padding(horizontal=10.dp).heightIn(min=72.dp),verticalAlignment=Alignment.CenterVertically){
                     listOf("Folders" to "folders","Tags" to "tags","Collections" to "collections","Archive" to "archive").forEach{(title,id)->
-                        Column(Modifier.weight(1f).heightIn(min=55.dp).testTag(if(id=="folders")"quick-folder-access"else"paper-quick-"+id)
+                        Column(Modifier.weight(1f).heightIn(min=72.dp).testTag(if(id=="folders")"quick-folder-access"else"paper-quick-"+id)
                             .clickable(role=Role.Button){when(id){"folders"->m.showFolders();"archive"->m.showExpanded(ExpandedDestination.Collection("archived"));else->m.showExpanded(ExpandedDestination.Tags)}},
                             horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-                            PaperHomeArt(id,dark,Modifier.size(29.dp));Spacer(Modifier.height(3.dp));PaperText(title,p,11.4f,maxLines=if(LocalDensity.current.fontScale>1.2f)Int.MAX_VALUE else 2)
+                            val regular=LocalDensity.current.fontScale<=1.2f
+                            val artWidth=when(id){"folders"->32.dp;"tags"->34.22.dp;"collections"->36.dp;else->35.56.dp}
+                            Column(Modifier.offset(y=if(regular)(-6.5).dp else 0.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                                PaperHomeArt(id,dark,Modifier.size(artWidth,27.56.dp))
+                                Spacer(Modifier.height(3.dp));PaperText(title,p,11.4f,maxLines=if(regular)2 else Int.MAX_VALUE)
+                            }
                         }
                     }
                 }
