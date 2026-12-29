@@ -97,7 +97,7 @@ private struct PaperFolderPickedPhoto:Transferable,Sendable {
         let id=UUID();token=id;preparing=true;feedback=nil;recognizer=local
         Task{@MainActor in
             let authorization:SFSpeechRecognizerAuthorizationStatus
-            if SFSpeechRecognizer.authorizationStatus()==.notDetermined{
+            if SFSpeechRecognizer.authorizationStatus() == .notDetermined{
                 authorization=await withCheckedContinuation{c in SFSpeechRecognizer.requestAuthorization{c.resume(returning:$0)}}
             }else{authorization=SFSpeechRecognizer.authorizationStatus()}
             guard token==id else{return}
@@ -692,7 +692,7 @@ struct ExpandedNotesPage: View {
         guard !folderSaving,!paperPhotoLoading else{return}
         let clean=name.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !clean.isEmpty,clean.utf16.count<=120 else{folderFeedback="Enter a folder name of 1–120 characters.";createField = .name;return}
-        guard !book.folders.contains(where:{$0.name.caseInsensitiveCompare(clean)==.orderedSame}) else{folderFeedback="Choose a unique folder name.";return}
+        guard !book.folders.contains(where:{$0.name.caseInsensitiveCompare(clean) == .orderedSame}) else{folderFeedback="Choose a unique folder name.";return}
         guard description.utf16.count<=160 else{folderFeedback="Use 160 characters or fewer in the description.";return}
         let selection=paperFolderChoice,desc=description,parent=paperParentID,pin=paperPinFolder
         folderSaving=true;folderFeedback="";createField=nil

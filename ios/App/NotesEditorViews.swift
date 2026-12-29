@@ -2584,27 +2584,44 @@ struct ReferenceNoteEditor: View {
         RoundedRectangle(cornerRadius:13).strokeBorder(gold.opacity(selected ? 0.95:0.25),lineWidth:selected ? 2:0.7)
     }
     @ViewBuilder private var selectedCoverPreview:some View {
-        let preset=stagedArtwork.flatMap{index in noteCovers.first{$0.index==index}}
-        if stagedCustomCover != nil || preset != nil || stagedPaperCoverIndex != nil{
-            let custom=stagedCustomCover != nil
-            VStack(alignment:.leading,spacing:7){
-                NotesCoverArtwork(custom:stagedCustomCover,asset:preset.map{prefix+"expand_thumb_"+String($0.index)} ?? "",paperIndex:stagedPaperCoverIndex)
-                    .frame(height:dynamicType.isAccessibilitySize ? 82:124).frame(maxWidth:.infinity)
-                    .clipped().clipShape(RoundedRectangle(cornerRadius:12))
-                HStack(alignment:.top,spacing:8){
-                    Image(systemName:"photo.on.rectangle").foregroundStyle(gold)
-                    VStack(alignment:.leading,spacing:3){
-                        Text(custom ? "Custom cover preview":stagedPaperCoverIndex.map{"Paper artwork "+String($0+1)} ?? preset?.title ?? "Cover preview")
-                            .font(.system(.headline,design:.serif))
-                        Text(custom ? "Your selected image. Tap Done to apply.":preset?.meaning ?? "")
-                            .font(.caption).foregroundStyle(tertiary).lineLimit(2)
-                    }
-                    Spacer(minLength:0);selectedMark(true)
-                }
-            }.padding(9).background(pickerBorder(true))
-                .accessibilityElement(children:.combine)
-                .accessibilityIdentifier(custom ? "editor-custom-cover-preview":"editor-preset-cover-preview")
-                .accessibilityValue(custom ? "Custom image":"Artwork "+String((preset?.index ?? 0)+1))
+        let legacy:NoteCover?=stagedArtwork.flatMap{index in noteCovers.first{$0.index==index}}
+        if stagedCustomCover != nil || legacy != nil || stagedPaperCoverIndex != nil{
+            selectedCoverPreviewContent(custom:stagedCustomCover,legacy:legacy,paperIndex:stagedPaperCoverIndex)
+        }
+    }
+    private func selectedCoverPreviewContent(custom:NoteCoverImage?,legacy:NoteCover?,paperIndex:Int?)->some View{
+        // Compute typed metadata separately from the native view builder;
+        // the selected artwork/photo is still the exact staged candidate.
+        let asset:String=legacy.map{prefix+"expand_thumb_"+String($0.index)} ?? ""
+        let title:String
+        let subtitle:String
+        let value:String
+        if custom != nil{
+            title="Custom cover preview";subtitle="Your selected image. Tap Done to apply.";value="Custom image"
+        }else if let paperIndex{
+            title="Paper artwork "+String(paperIndex+1);subtitle=legacy?.meaning ?? "";value=title
+        }else{
+            title=legacy?.title ?? "Cover preview";subtitle=legacy?.meaning ?? ""
+            value="Artwork "+String((legacy?.index ?? 0)+1)
+        }
+        let identifier:String=custom != nil ? "editor-custom-cover-preview":"editor-preset-cover-preview"
+        return VStack(alignment:.leading,spacing:7){
+            NotesCoverArtwork(custom:custom,asset:asset,paperIndex:paperIndex)
+                .frame(height:dynamicType.isAccessibilitySize ? 82:124).frame(maxWidth:.infinity)
+                .clipped().clipShape(RoundedRectangle(cornerRadius:12))
+            selectedCoverPreviewDescription(title:title,subtitle:subtitle)
+        }.padding(9).background(pickerBorder(true))
+            .accessibilityElement(children:.combine)
+            .accessibilityIdentifier(identifier).accessibilityValue(value)
+    }
+    private func selectedCoverPreviewDescription(title:String,subtitle:String)->some View{
+        HStack(alignment:.top,spacing:8){
+            Image(systemName:"photo.on.rectangle").foregroundStyle(gold)
+            VStack(alignment:.leading,spacing:3){
+                Text(title).font(.system(.headline,design:.serif))
+                Text(subtitle).font(.caption).foregroundStyle(tertiary).lineLimit(2)
+            }
+            Spacer(minLength:0);selectedMark(true)
         }
     }
     private var artworkSheet:some View {
