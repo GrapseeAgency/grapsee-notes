@@ -311,12 +311,16 @@ class PaperBatchCJourneyTest {
         ActivityScenario.launch(NotesActivity::class.java).use{s->
             ready(s);product(s);edit(s,2)
             fun coverPicker(){action("editor-more");await("editor-art");action("editor-art");await("note-cover-chooser")}
+            fun actualNoCover(){
+                try{await("paper-cover-none-preview");textWithin("paper-cover-none-preview","No cover")}
+                catch(t:Throwable){runCatching{liveStage("actual-no-cover-preview-failed",s,true)};throw t}
+            }
             coverPicker();node("paper-cover-3").assertIsSelected()
-            action("editor-art-none");await("paper-cover-none-preview")
+            action("editor-art-none");actualNoCover()
             action("paper-page-back");await("editor-title")
             awaitModel(s){it.draft?.paperCoverIndex==3&&it.draft?.hideCover!=true}
             coverPicker();node("paper-cover-3").assertIsSelected()
-            action("editor-art-none");await("paper-cover-none-preview");action("editor-art-apply")
+            action("editor-art-none");actualNoCover();action("editor-art-apply")
             awaitModel(s){it.draft?.hideCover==true&&it.draft?.paperCoverIndex==null&&it.draft?.artIndex==null&&it.draft?.customCover==null}
             action("editor-undo");awaitModel(s){it.draft?.paperCoverIndex==3&&it.draft?.hideCover!=true}
             action("editor-redo");awaitModel(s){it.draft?.hideCover==true&&it.draft?.paperCoverIndex==null}
@@ -330,7 +334,7 @@ class PaperBatchCJourneyTest {
             assertTrue(stored(2).hideCover==true)
             action("detail-share");await("paper-share-note");node("paper-share-include-cover").assertIsOff().assertIsNotEnabled()
             action("paper-page-back");await("expanded-detail");edit(s,2)
-            action("editor-more");action("editor-art");await("paper-cover-none-preview")
+            action("editor-more");action("editor-art");await("paper-cover-none-preview");textWithin("paper-cover-none-preview","No cover")
             action("editor-art-auto");screen.waitUntil(15000){!exists("paper-cover-none-preview")};action("editor-art-apply")
             awaitModel(s){it.draft?.hideCover!=true&&it.draft?.paperCoverIndex==null&&it.draft?.artIndex==null&&it.draft?.customCover==null}
             save(s,2);screen.waitUntil(20000){stored(2).hideCover!=true&&stored(2).paperCoverIndex==null}
@@ -369,6 +373,19 @@ class PaperBatchCJourneyTest {
             node("paper-preview-image-count").assertTextContains(position)
             shown("paper-preview-actual-image")
         }.getOrDefault(false)}
+        try{
+            screen.waitUntil(25000){runCatching{
+                val root=inst.uiAutomation.rootInActiveWindow?:return@runCatching false
+                if(root.packageName?.toString()!=ctx.packageName)return@runCatching false
+                val all=mutableListOf<String>();val queue=java.util.ArrayDeque<AccessibilityNodeInfo>();queue.add(root)
+                while(queue.isNotEmpty()){
+                    val n=queue.removeFirst()
+                    if(n.isVisibleToUser)all+=listOfNotNull(n.text?.toString(),n.contentDescription?.toString())
+                    for(i in 0 until n.childCount)n.getChild(i)?.let(queue::addLast)
+                }
+                source.name in all && position in all && shown("paper-preview-actual-image")
+            }.getOrDefault(false)}
+        }catch(t:Throwable){runCatching{liveStage("attachment-device-current-frame-failed",s,true)};throw t}
         assertTrue(shown("paper-preview-actual-image"))
     }
     /** Native SAF CreateDocument writes the explicitly selected COPY. Use an
@@ -386,8 +403,10 @@ class PaperBatchCJourneyTest {
         }
     }
     private fun nativeAttachmentCopy(source:NoteAttachment,original:ByteArray){
-        val name="GrapseePaperC-$galleryToken-copy.png";val path="/sdcard/Download/$name"
-        assertEquals("absent",shell("if [ ! -e '$path' ]; then printf absent; fi").trim())
+        val name="GrapseePaperC-$galleryToken-copy.png"
+        liveStage("copy-before-actual-unique-destination-check")
+        val selectedFile=PaperDisposableDeviceFile.begin(name){liveStage(it)}
+        liveStage("copy-actual-unique-destination-absent")
         val packages=setOf("com.google.android.documentsui","com.android.documentsui")
         try{
             liveStage("copy-before-save-action",window=true)
@@ -395,35 +414,19 @@ class PaperBatchCJourneyTest {
             systemClickExact({it.contentDescription?.toString() in setOf("Show roots","Open navigation drawer")},packages,30000)
             systemClickExact({it.text?.toString()=="Downloads"||it.contentDescription?.toString()=="Downloads"},packages,20000)
             liveStage("copy-downloads-selected",window=true)
-            val deadline=SystemClock.uptimeMillis()+20000
-            var named=false
-            while(SystemClock.uptimeMillis()<deadline&&!named){
-                val root=inst.uiAutomation.rootInActiveWindow
-                if(root!=null&&root.packageName?.toString() in packages){
-                    val queue=java.util.ArrayDeque<AccessibilityNodeInfo>();queue.add(root)
-                    while(queue.isNotEmpty()&&!named){val n=queue.removeFirst()
-                        if(n.isEditable&&n.isEnabled&&n.text?.toString() in setOf(source.name,source.name.substringBeforeLast('.'))){
-                            val arguments=android.os.Bundle().apply{putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,name)}
-                            named=n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,arguments)
-                        }
-                        for(i in 0 until n.childCount)n.getChild(i)?.let(queue::addLast)
-                    }
-                }
-                if(!named)SystemClock.sleep(150)
-            }
-            assertTrue("Actual native file-name input must accept the unique copy name",named)
+            selectedFile.renamePicker(source.name)
             liveStage("copy-name-entered",window=true)
             systemClickExact({it.text?.toString()=="Save"||it.contentDescription?.toString()=="Save"},packages,20000)
             liveStage("copy-native-save-tapped",window=true)
             screen.waitUntil(45000){runCatching{screen.onAllNodesWithText("Copy saved.",useUnmergedTree=true).fetchSemanticsNodes().size==1}.getOrDefault(false)}
             val saved=screen.onNodeWithText("Copy saved.",useUnmergedTree=true);if(!saved.isDisplayed())saved.performScrollTo();saved.assertIsDisplayed()
             liveStage("copy-real-receipt-visible",window=true)
-            val copied=ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("cat '$path'")).use{it.readBytes()}
+            val copied=selectedFile.read()
             assertArrayEquals("Native document-provider copy must preserve the exact selected source bytes",original,copied)
             assertArrayEquals(original,bytes(source))
             File(dir,"diagnostic-real-attachment-copy.png").writeBytes(copied)
             proof("attachment-copy-bytes","Actual native SAF Downloads copy, bytes=${copied.size}, sha256=${sha(copied)}, original still exact; synthetic filename=$name")
-        }finally{shell("rm -f -- '$path'")}
+        }finally{selectedFile.cleanup()}
     }
     @Test fun testNativePaperAttachmentsJourney(){
         seed();val original=stored(10).attachments.single{it.id==uuid(3010)};val originalBytes=bytes(original)
@@ -620,10 +623,14 @@ class PaperBatchCJourneyTest {
      * merely the static review title or an older page left on screen. */
     private fun exactScanPage(s:ActivityScenario<NotesActivity>,pageIndex:Int,count:Int,expectedId:String?=null,filter:Int?=null,rotation:Int?=null,cropped:Boolean=false):PaperScanQueue {
         var result:PaperScanQueue?=null
-        screen.waitUntil(30000){
+        var lastActual="Awaiting actual scanner state"
+        try{screen.waitUntil(30000){
             var owner:String?=null;var token:String?=null
             s.onActivity{a->val m=ViewModelProvider(a)[NotesModel::class.java];owner=m.draft?.draftId;token=owner?.let(m::paperScanHandoffToken)}
             val q=token?.let{runCatching{PaperScanQueueStore.load(ctx,it)}.getOrNull()}
+            val selectedFilters=(0..3).filter{i->runCatching{node("paper-scan-filter-$i").fetchSemanticsNode().config[SemanticsProperties.Selected]==true}.getOrDefault(false)}
+            val saveReady=runCatching{node("paper-scan-save").assertIsEnabled();true}.getOrDefault(false)
+            lastActual="Actual owner=$owner token=$token queue=$q; selected actual filters=$selectedFilters; actual Save enabled=$saveReady; expected pageIndex=$pageIndex count=$count ID=$expectedId filter=$filter rotation=$rotation cropped=$cropped"
             if(q==null||q.draftId!=owner||q.token!=token||q.pages.size!=count||q.current!=pageIndex||!q.review)return@waitUntil false
             val id=q.pages[pageIndex];if(expectedId!=null&&id!=expectedId)return@waitUntil false
             val fields=q.edits[pageIndex].split(',');if(fields.size!=6)return@waitUntil false
@@ -631,8 +638,11 @@ class PaperBatchCJourneyTest {
             if(rotation!=null&&fields[0].toIntOrNull()!=rotation)return@waitUntil false
             if(cropped){val coords=fields.drop(2).map{it.toFloatOrNull() ?: return@waitUntil false};if(coords.zip(listOf(.04f,.037f,.96f,.963f)).any{(actual,wanted)->kotlin.math.abs(actual-wanted)>.006f})return@waitUntil false}
             if(!exists("paper-scan-page-$id")||!exists("paper-scan-actual-page")||q.pages.filter{it!=id}.any{exists("paper-scan-page-$it")})return@waitUntil false
-            if(!runCatching{node("paper-scan-save").assertIsEnabled();true}.getOrDefault(false))return@waitUntil false
+            if(!saveReady||filter!=null&&selectedFilters!=listOf(filter))return@waitUntil false
             result=q;true
+        }}catch(t:Throwable){
+            File(dir,"diagnostic-scan-exact-page-failed.txt").writeText(lastActual+"\n"+t)
+            runCatching{liveStage("scan-exact-page-failed",s,true)};throw t
         }
         val q=requireNotNull(result);val id=q.pages[pageIndex]
         reveal("paper-scan-page-$id");assertTrue(shown("paper-scan-actual-page"))
@@ -722,7 +732,11 @@ class PaperBatchCJourneyTest {
                 assertEquals(first,pair.first());assertNotEquals(first,pair.last())
                 assertFalse(input[0].contentEquals(input[1]))
                 assertGalleryPageBytes(pair.first(),input[0]);assertGalleryPageBytes(pair.last(),input[1])
-                action("paper-scan-prev");exactScanPage(s,0,2,first,0,0);action("paper-scan-filter-1")
+                action("paper-scan-prev");exactScanPage(s,0,2,first,0,0)
+                reveal("paper-scan-filter-1");target("paper-scan-filter-1");node("paper-scan-filter-1").assertIsEnabled()
+                liveStage("scan-real-filter-before",s,true)
+                node("paper-scan-filter-1").performTouchInput{click()}
+                liveStage("scan-real-filter-tapped",s,true)
                 exactScanPage(s,0,2,first,1,0)
                 action("paper-scan-crop");progress("paper-scan-crop-0",.04f);progress("paper-scan-crop-1",.037f);progress("paper-scan-crop-2",.96f);progress("paper-scan-crop-3",.963f);action("paper-scan-crop-done")
                 exactScanPage(s,0,2,first,1,0,cropped=true)
@@ -837,7 +851,12 @@ class PaperBatchCJourneyTest {
             val bellRect=bell.fetchSemanticsNode().boundsInRoot;val density=ctx.resources.displayMetrics.density
             assertTrue(bellRect.width/density>=47.98f&&bellRect.height/density>=47.98f);bell.performTouchInput{click()}
             await("paper-reminder-inbox");assertEquals(beforePermission,ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS))
-            action("paper-reminder-inbox-close");screen.waitUntil(20000){runCatching{bell.isDisplayed()}.getOrDefault(false)}
+            awaitModel(s){it.expandedDestination==ExpandedDestination.Notifications}
+            node("paper-page-back").assertIsEnabled()
+            screen.onNodeWithTag("paper-page-back",useUnmergedTree=false).assertContentDescriptionEquals("Back")
+            action("paper-page-back");screen.waitUntil(20000){runCatching{bell.isDisplayed()}.getOrDefault(false)}
+            awaitModel(s){it.expandedDestination==null}
+            assertEquals(beforePermission,ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS))
             assertEquals(baseline,snapshot());assertArrayEquals(originalBytes,java.nio.file.Files.readAllBytes(file))
             switchStyle(s,GrapseeAppearanceStyle.Paper);await("home-new-note")
             action("home-new-note");await("editor-title");imeText(s,"editor-title","Compact C")

@@ -126,29 +126,6 @@ class PaperDNotebookExportNativeTest {
         }
         return entries.toSortedMap()
     }
-    private fun realFilename(name:String){
-        val until=SystemClock.uptimeMillis()+20000
-        var entered=false;var requested=name
-        while(SystemClock.uptimeMillis()<until&&!entered){
-            val r=root()
-            if(r!=null){
-                val node=nativeNodes(r).singleOrNull{it.isEditable&&it.isEnabled&&it.isVisibleToUser&&it.text?.toString() in setOf("Grapsee-notebook","Grapsee-notebook.json")}
-                if(node!=null){
-                    requested=if(node.text?.toString()=="Grapsee-notebook")name.substringBeforeLast('.')else name
-                    val args=android.os.Bundle().apply{putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,requested)}
-                    entered=node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args)
-                }
-            }
-            if(!entered)SystemClock.sleep(150)
-        }
-        assertTrue("Actual native filename field accepted unique synthetic name",entered)
-        val checkUntil=SystemClock.uptimeMillis()+8000
-        while(SystemClock.uptimeMillis()<checkUntil){
-            if(root()?.let{nativeNodes(it).any{n->n.isEditable&&n.isVisibleToUser&&n.text?.toString()==requested}}==true)return
-            SystemClock.sleep(100)
-        }
-        fail("Actual picker filename did not retain exact chosen name")
-    }
     @Test fun testNativeLocalNotebookExportCancelAndSave(){
         assertEquals("true",InstrumentationRegistry.getArguments().getString("paperDisposableAvd"))
         assertTrue(Build.VERSION.SDK_INT==35&&(Build.FINGERPRINT.contains("sdk_gphone")||Build.FINGERPRINT.contains("generic")))
@@ -161,9 +138,9 @@ class PaperDNotebookExportNativeTest {
         service.flags=service.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
         inst.uiAutomation.serviceInfo=service;checkpoint("actual UIAutomation service configured")
         val name="Grapsee-notebook-qa-${java.util.UUID.randomUUID()}.json"
-        val path="/sdcard/Download/$name"
         checkpoint("before checking unique local synthetic destination absent")
-        assertEquals("absent",shellBytes("if [ ! -e '$path' ]; then printf absent; fi").decodeToString())
+        val selectedFile=PaperDisposableDeviceFile.begin(name,::checkpoint)
+        checkpoint("actual exact unique local destination absent")
         try{
             checkpoint("before actual ActivityScenario launch")
             ActivityScenario.launch(NotesActivity::class.java).use{s->
@@ -195,15 +172,16 @@ class PaperDNotebookExportNativeTest {
                 assertNotNull(root());checkpoint("before actual external Back, cancel no destination");shellBytes("input keyevent 4");checkpoint("after actual external Back")
                 revealText("paper-backup-result");node("paper-backup-result").assertTextContains("Export canceled. No copy was written.")
                 node("paper-backup-verified").assertDoesNotExist();val canceled=inventory();assertEquals(original,canceled);assertArrayEquals(before,book.readBytes())
+                selectedFile.assertAbsent() // Actual canceled native picker wrote no selected copy.
                 live("native-cancel-return")
                 action("paper-backup-export");waitDocs();live("native-save-picker")
                 systemClick(setOf("Show roots","Open navigation drawer"));systemClick(setOf("Downloads"))
-                checkpoint("before actual unique native filename edit");realFilename(name);live("native-exact-filename")
+                checkpoint("before actual unique native filename edit");selectedFile.renamePicker("Grapsee-notebook.json");live("native-exact-filename")
                 systemClick(setOf("Save"))
                 revealText("paper-backup-verified");node("paper-backup-verified").assertTextContains("${before.size} bytes verified")
                 node("paper-backup-result").assertTextContains("Notebook copy saved and verified.")
                 checkpoint("actual app reports verified copy; before independently reading selected destination")
-                val copied=shellBytes("cat '$path'")
+                val copied=selectedFile.read()
                 assertArrayEquals("Real native selected destination must contain exact notebook bytes",before,copied)
                 val after=inventory();assertEquals(original,after);assertArrayEquals(before,book.readBytes())
                 File(dir,"diagnostic-export-actual.json").writeBytes(copied)
@@ -219,6 +197,6 @@ class PaperDNotebookExportNativeTest {
                 }
             }
         }catch(t:Throwable){checkpoint("actual outer failure: "+t.javaClass.simpleName+": "+t.message);throw t}
-        finally{shellBytes("rm -f -- '$path'")}
+        finally{selectedFile.cleanup()}
     }
 }

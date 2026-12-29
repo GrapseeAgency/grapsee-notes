@@ -120,8 +120,11 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
     }
 }
 @Composable private fun PaperCoverSample(p:GrapseePaperPalette,paper:Int?,legacy:Int?,custom:CustomNoteCover?,modifier:Modifier,tag:String?=null,bookPreview:Boolean=true,hidden:Boolean=false){
-    val actualModifier=modifier.clip(RoundedCornerShape(11.dp)).let{if(tag!=null)it.testTag(tag)else it}
-    if(hidden)Box(actualModifier.testTag("paper-cover-none-preview").background(p.fill),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){GrapseePaperIcon("CircleSlash",null,Modifier.size(26.dp),tint=p.muted);PaperText("No cover",p,12.5f,color=p.secondary)}}
+    // The placeholder has exactly one native marker; a second TestTag on
+    // the same semantic node can mask the actual hidden-cover state.
+    val marker=if(hidden)"paper-cover-none-preview"else tag
+    val actualModifier=modifier.clip(RoundedCornerShape(11.dp)).let{if(marker!=null)it.testTag(marker)else it}
+    if(hidden)Box(actualModifier.background(p.fill),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){GrapseePaperIcon("CircleSlash",null,Modifier.size(26.dp),tint=p.muted);PaperText("No cover",p,12.5f,color=p.secondary)}}
     else if(custom!=null)CustomNoteCoverImage(custom,p.dark,actualModifier,"Chosen photo",actualTag=tag)
     else if(paper!=null){val resource=when{!bookPreview&&paper==5->if(p.dark)R.drawable.paper_crop0d else R.drawable.paper_crop0l;!bookPreview&&paper==6->if(p.dark)R.drawable.paper_crop1d else R.drawable.paper_crop1l;else->paperCoverResource(paper,p.dark)};if(resource!=null)Image(painterResource(resource),paperCoverNames.getOrNull(paper),actualModifier,contentScale=ContentScale.Crop,alpha=if(p.dark&&paper !in 5..6).87f else 1f)}
     else if(legacy!=null)NoteCoverImage(legacy,p.dark,actualModifier,actualTag=tag)

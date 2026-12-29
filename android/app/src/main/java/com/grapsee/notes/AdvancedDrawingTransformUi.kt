@@ -30,6 +30,11 @@ import kotlin.math.roundToInt
         }}
     }
 }
+/** The Paper Transform landing advertises the actual move/select tool.
+ * Selecting it does not create an artwork/history edit or select any object. */
+internal fun preparePaperTransformEntry(engine:DrawingEngine):Boolean=
+    engine.toolId=="transform.move"||engine.selectTool("transform.move")
+
 @Composable internal fun AdvancedTransformWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
     onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier,
     paperNative:Boolean=false,onFullControls:()->Unit={}){
@@ -44,6 +49,18 @@ import kotlin.math.roundToInt
     var linked by rememberSaveable{mutableStateOf(true)};var equalGaps by rememberSaveable{mutableStateOf(true)}
     var notice by remember{mutableStateOf<String?>(null)};var warpDialog by rememberSaveable{mutableStateOf<String?>(null)}
     val doc=engine.document;val bounds=engine.advancedSelectionBounds
+    val paperLanding=paperNative&&LocalGrapseePaper.current
+    // This runs once for the actual Paper landing, not on every repaint or
+    // later explicit rail tool change. The first canvas touch cannot ink with
+    // the tool inherited from the previous workspace.
+    var transformReady by remember(engine,paperLanding){mutableStateOf(!paperLanding||engine.toolId=="transform.move")}
+    LaunchedEffect(engine,paperLanding){
+        if(paperLanding&&!transformReady){
+            val ready=preparePaperTransformEntry(engine)
+            transformReady=ready
+            if(ready)onMutation()else notice="The transform tool is unavailable."
+        }
+    }
     fun reset(){tx=0.0;ty=0.0;sx=1.0;sy=1.0;angle=0.0;skewX=0.0;skewY=0.0}
     LaunchedEffect(engine.selection){reset()}
     fun applyTransform(){
@@ -90,7 +107,10 @@ import kotlin.math.roundToInt
                         copy.takeIf{it.transformAdvancedSelection(translation,sx,sy,angle,skewX,skewY,pivot)}
                     }.getOrNull()
                 }
-                if(draft==null)PaperAdvancedLiveDrawing(pp,regular,s)
+                if(!transformReady)Box(Modifier.fillMaxSize().padding(18.dp),contentAlignment=Alignment.Center){
+                    PaperText(notice?:"Preparing transform controls…",pp,13f,color=pp.secondary,maxLines=3)
+                }
+                else if(draft==null)PaperAdvancedLiveDrawing(pp,regular,s)
                 else Box(Modifier.fillMaxSize().padding(horizontal=if(regular)25.dp else 9.dp,vertical=if(regular)18.dp else 9.dp)
                     .testTag("paper-transform-preview")){
                     DrawingCanvas(draft,Modifier.fillMaxSize(),s.zoom,onChanged={},onZoomChanged=s.setZoom,navigationOnly=true,modelRevision=revision)

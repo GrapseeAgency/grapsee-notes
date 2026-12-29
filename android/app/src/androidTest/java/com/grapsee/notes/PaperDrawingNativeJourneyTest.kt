@@ -138,7 +138,21 @@ class PaperDrawingNativeJourneyTest {
                 // Select a genuine curved flower petal, not fixture screenshot.
                 at("advanced-live-canvas",doc,.483,.32);await("paper-vector-node-type");choice("paper-vector-node-type","smooth");choice("paper-vector-handle-mode","symmetric")
                 if(!engineCheck(s){it.advancedGuideState.snapObjects==true})tap("paper-vector-snap-points")}
-            "11.10"->{at("advanced-live-canvas",doc,.5,.5);await("paper-transform-scale");progress("paper-transform-scale",ln(1.25/.01)/ln(16.0/.01));progress("advanced-transform-rotation",173.0/360);tap("paper-transform-snap-centre")}
+            "11.10"->{
+                // Real Transform entry must prepare the actual pointer, not
+                // inherit the previous ink tool. One actual image only.
+                val source=doc.activeLayer.objects.single();assertEquals("image",source.kind)
+                await("advanced-live-canvas")
+                screen.waitUntil(20000){engineCheck(s){it.toolId=="transform.move"}}
+                val prepared=document(s);assertEquals(doc.frames,prepared.frames)
+                assertTrue(engineCheck(s){!it.canUndo&&!it.canRedo})
+                at("advanced-live-canvas",prepared,.5,.5)
+                screen.waitUntil(20000){engineCheck(s){it.selection==setOf(source.id)}&&shown("paper-transform-scale")}
+                assertEquals(prepared,document(s));assertTrue(engineCheck(s){!it.canUndo&&!it.canRedo})
+                progress("paper-transform-scale",ln(1.25/.01)/ln(16.0/.01))
+                progress("advanced-transform-rotation",173.0/360);tap("paper-transform-snap-centre")
+                assertEquals(prepared,document(s));assertTrue(engineCheck(s){it.selection==setOf(source.id)&&!it.canUndo&&!it.canRedo})
+            }
             "11.13"->{at("advanced-live-canvas",doc,.43,.35);choice("advanced-text-family","caveat");choice("paper-text-style","bold");progress("advanced-text-font-size",brushFraction(51.0))}
             "11.14"->{tap("advanced-material-kind-stamps");tap("paper-sticker-k6");progress("advanced-material-stamp-size",brushFraction(148.0));progress("advanced-material-stamp-opacity",.97)}
             "11.15"->{progress("advanced-effect-exposure",.55);progress("advanced-effect-contrast",.57);progress("advanced-effect-saturation",.62);progress("advanced-effect-temperature",.53)}
@@ -260,11 +274,16 @@ class PaperDrawingNativeJourneyTest {
     private fun external(reason:String,action:()->Boolean){val until=SystemClock.uptimeMillis()+20000;while(SystemClock.uptimeMillis()<until){if(action())return;SystemClock.sleep(250)};fail(reason)}
     private fun exportMp4(s:ActivityScenario<NotesActivity>,doc:DrawingDocument):String{
         assertTrue("Reference requires actual compatible MP4 export on this test device",AdvancedAnimationExportMedia.availableVideoFormats(1920,1080,12).contains("mp4"))
+        val nativeName="GrapseePaperMP4-${java.util.UUID.randomUUID()}.mp4"
+        val selectedFile=PaperDisposableDeviceFile.begin(nativeName){step->File(out,"diagnostic-native-mp4-file-stages.txt").appendText(step+"\n")}
+        try{
         tap("paper-export-start");external("Actual native document destination did not open"){inst.uiAutomation.rootInActiveWindow?.packageName?.toString()?.contains("documentsui",true)==true}
         external("Actual destination roots unavailable"){clickExternal{it.equals("Show roots",true)||it.equals("Open navigation drawer",true)}}
-        external("Actual Downloads unavailable"){clickExternal{it.equals("Downloads",true)}};external("Actual Save unavailable"){clickExternal{it.equals("Save",true)}}
+        external("Actual Downloads unavailable"){clickExternal{it.equals("Downloads",true)}}
+        selectedFile.renamePicker("A river in bloom.mp4")
+        external("Actual Save unavailable"){clickExternal{it.equals("Save",true)}}
         screen.waitUntil(45000){runCatching{screen.onNodeWithText("Exported",substring=true,useUnmergedTree=true).isDisplayed()}.getOrDefault(false)}
-        val bytes=shell("cat '/sdcard/Download/A river in bloom.mp4'");assertTrue(bytes.size>1024&&bytes.copyOfRange(4,8).toString(Charsets.US_ASCII)=="ftyp")
+        val bytes=selectedFile.read();assertTrue(bytes.size>1024&&bytes.copyOfRange(4,8).toString(Charsets.US_ASCII)=="ftyp")
         val f=File(out,"diagnostic-real-export.mp4");f.writeBytes(bytes)
         val state=requireNotNull(doc.advancedAnimationState)
         assertEquals(8,doc.frames.size);assertEquals(12,state.fps)
@@ -329,12 +348,13 @@ class PaperDrawingNativeJourneyTest {
             }finally{decoded.recycle()}
             assertEquals(doc,document(s))
         }finally{media.release()}
-        File(out,"diagnostic-drawing-export-validation.json").writeText(JSONObject().put("name",f.name).put("sha256",sha(bytes)).put("bytes",bytes.size)
+        File(out,"diagnostic-drawing-export-validation.json").writeText(JSONObject().put("name",f.name).put("nativeSelectedName",nativeName).put("sha256",sha(bytes)).put("bytes",bytes.size)
             .put("width",1920).put("height",1080).put("trackCount",1).put("videoMime",MediaFormat.MIMETYPE_VIDEO_AVC)
             .put("sourceFrameCount",doc.frames.size).put("configuredRate",12).put("sourceDurationMs",total).put("actualDurationMs",duration).put("actualTrackDurationUs",trackDuration)
             .put("scenes",sceneProof).put("expectedPresentationUs",JSONArray(expected)).put("actualPresentationUs",JSONArray(sorted)).put("emptyTerminalMarkersUs",JSONArray(emptyMarkers))
             .put("nativeDecodedNonblank",true).toString(2))
-        return "Actual native MP4 ${bytes.size}B sha=${sha(bytes)}; ${sorted.size} actual encoded video samples at exact variable source timeline boundaries, duration=${duration}ms"
+        return "Actual native selected MP4 $nativeName ${bytes.size}B sha=${sha(bytes)}; ${sorted.size} actual encoded video samples at exact variable source timeline boundaries, duration=${duration}ms"
+        }finally{selectedFile.cleanup()}
     }
     /** Static dimension/effect previews are not pan-able drawing pads. Their
      * Canvas and Brushes rail buttons must reach the actual corresponding
@@ -552,7 +572,21 @@ class PaperDrawingNativeJourneyTest {
             }
             "11.08"->{tap("advanced-shape-insert");assertTrue(document(s).activeLayer.objects.size>before.activeLayer.objects.size)}
             "11.09"->{tap("paper-vector-toggle-path");assertNotEquals(before.activeLayer.objects,document(s).activeLayer.objects)}
-            "11.10"->{tap("advanced-transform-apply");assertNotEquals(before.activeLayer.objects,document(s).activeLayer.objects)}
+            "11.10"->{
+                val source=before.activeLayer.objects.single()
+                assertEquals("image",source.kind);assertTrue(engineCheck(s){it.selection==setOf(source.id)&&!it.canUndo})
+                tap("advanced-transform-apply")
+                screen.waitUntil(30000){runCatching{val transformed=document(s).activeLayer.objects.single()
+                    transformed.id==source.id&&transformed!=source}.getOrDefault(false)}
+                val transformed=document(s);val changed=transformed.activeLayer.objects.single()
+                assertEquals(source.id,changed.id);assertEquals(source.imageBase64,changed.imageBase64)
+                assertNotEquals(source,changed);assertTrue(engineCheck(s){it.canUndo})
+                // The actual one transform has exactly one real history entry:
+                // no accidental ink object before Apply and no replacement crop.
+                tap("advanced-drawing-undo");screen.waitUntil(20000){document(s)==before}
+                assertTrue(engineCheck(s){!it.canUndo&&it.canRedo})
+                tap("advanced-drawing-redo");screen.waitUntil(20000){document(s)==transformed}
+            }
             "11.11"->{progress("advanced-guide-opacity",.65);tap("paper-guide-apply");assertEquals(.65,document(s).advancedGuideState!!.opacity,.02)}
             "11.12"->{
                 tap("paper-canvas-link");node("paper-canvas-link").assertIsSelected()
