@@ -597,6 +597,58 @@ class PaperPhase1JourneyTest {
         assertEquals(6,current.folders.size)
         return current
     }
+    /** Actual un-cropped Popup component raster from the native app window.
+     * It is a separate color/action assertion, never a reference-frame image.
+     * Both active appearance modes must display their real Paper palette. */
+    private fun verifyActualPaperMenu(scenario:ActivityScenario<NotesActivity>,theme:String,id:String,labels:List<String>){
+        try{
+            val menu=node("paper-popup-menu")
+            await("paper-popup-menu")
+            fullyVisible(menu,id+" native Popup surface")
+            for(label in labels){
+                val actual=screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag("paper-popup-menu")),useUnmergedTree=true)
+                fullyVisible(actual,id+" actual menu label "+label)
+            }
+            screen.waitForIdle()
+            val raw=menu.captureToImage().asAndroidBitmap()
+            val image=if(raw.config==Bitmap.Config.HARDWARE)requireNotNull(raw.copy(Bitmap.Config.ARGB_8888,false)) else raw
+            try{
+                val surface=if(theme=="Dark")0xff1c1b30.toInt() else 0xffffffff.toInt()
+                val foreground=if(theme=="Dark")0xfff9f7ff.toInt() else 0xff181434.toInt()
+                fun near(a:Int,b:Int)=
+                    kotlin.math.abs((a shr 16 and 255)-(b shr 16 and 255))<=4&&
+                    kotlin.math.abs((a shr 8 and 255)-(b shr 8 and 255))<=4&&
+                    kotlin.math.abs((a and 255)-(b and 255))<=4
+                fun luminance(rgb:Int):Double{
+                    fun linear(v:Int):Double{
+                        val n=v/255.0
+                        return if(n<=.04045)n/12.92 else Math.pow((n+.055)/1.055,2.4)
+                    }
+                    return .2126*linear(rgb shr 16 and 255)+.7152*linear(rgb shr 8 and 255)+.0722*linear(rgb and 255)
+                }
+                val pixels=IntArray(image.width*image.height)
+                image.getPixels(pixels,0,image.width,0,0,image.width,image.height)
+                val surfaceCount=pixels.count{near(it,surface)}
+                val foregroundCount=pixels.count{near(it,foreground)}
+                val contrast=(maxOf(luminance(surface),luminance(foreground))+.05)/(minOf(luminance(surface),luminance(foreground))+.05)
+                assertTrue("Actual $theme $id popup surface did not render active Paper color: $surfaceCount/${pixels.size}",surfaceCount>pixels.size*.25)
+                assertTrue("Actual $theme $id popup text did not render active Paper foreground: $foregroundCount pixels",foregroundCount>15)
+                assertTrue("Actual expected visible native popup pigments must meet text contrast",contrast>=4.5)
+                assertTrue(dir.isDirectory||dir.mkdirs())
+                File(dir,"diagnostic-popup-"+id+"-palette.txt").writeText(
+                    "NONCANONICAL actual native Popup raster: theme="+theme+", labels="+labels+
+                        ", surface="+surfaceCount+"/"+pixels.size+", foreground="+foregroundCount+
+                        ", WCAG contrast of the visible matched pigments="+contrast+"\n")
+            }finally{if(image!==raw)image.recycle()}
+            diagnostic("popup-"+id,scenario,"Passing actual Paper native popup color/visibility; not a canonical reference capture.")
+        }catch(failure:Throwable){
+            diagnostic("popup-"+id,scenario,failure.toString());throw failure
+        }
+    }
+    private fun dismissActualPopup(){
+        ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("input keyevent 4")).use{it.readBytes()}
+        screen.waitUntil(10000){screen.onAllNodesWithTag("paper-popup-menu",useUnmergedTree=true).fetchSemanticsNodes().isEmpty()}
+    }
     @Test fun testNativePaperReferenceJourney(){
         val theme=requireNotNull(InstrumentationRegistry.getArguments().getString("paperTheme"))
         val before=seed(theme)
@@ -637,12 +689,22 @@ class PaperPhase1JourneyTest {
             screen.onNodeWithText("Weekend Plans").assertExists()
             assertEquals(1,screen.onAllNodesWithTag("nav-create",useUnmergedTree=true).fetchSemanticsNodes().size)
             capture("01",scenario)
+            tap("nav-create")
+            verifyActualPaperMenu(scenario,theme,"home-create",listOf("New note","Checklist","Scan","Draw","New folder"))
+            dismissActualPopup()
+            await("home-new-note");node("tab-notes").assertIsSelected()
             target("home-new-note");target("home-checklist");target("home-scan");target("home-draw")
             target("nav-create");target("tab-folders")
             tap("tab-folders");await("folders-heading")
             screen.onNodeWithTag("tab-folders",useUnmergedTree=true).assertIsSelected()
             screen.onNodeWithText("6 folders · 24 notes").assertExists()
             capture("02",scenario)
+            val sort=screen.onNodeWithContentDescription("Sort folders",useUnmergedTree=true)
+            fullyVisible(sort,"Actual Folder sort control");sort.performTouchInput{click()}
+            verifyActualPaperMenu(scenario,theme,"folder-sort",listOf("Original order","Name"))
+            screen.onNode(hasText("Original order") and hasAnyAncestor(hasTestTag("paper-popup-menu")),useUnmergedTree=true).performTouchInput{click()}
+            screen.waitUntil(10000){screen.onAllNodesWithTag("paper-popup-menu",useUnmergedTree=true).fetchSemanticsNodes().isEmpty()}
+            await("folders-heading");node("tab-folders").assertIsSelected()
             target("paper-create-folder")
             switchMode(scenario,if(theme=="Light")GrapseeAppearanceMode.Dark else GrapseeAppearanceMode.Light)
             await("folders-heading");node("tab-folders").assertIsSelected()
@@ -720,6 +782,54 @@ class PaperPhase1JourneyTest {
             node("advanced-layer-"+uuid(204)).assertIsSelected()
             switchMode(scenario,GrapseeAppearanceMode.System)
             node("advanced-layer-"+uuid(204)).assertIsSelected()
+            // A real sustained pointer drag must remain one Undo entry even
+            // after many Material Slider samples. Preserve earlier genuine
+            // accessible edits; do not fake the gesture via SetProgress.
+            try{
+                fun liveDrawing():DrawingDocument{
+                    var doc:DrawingDocument?=null
+                    scenario.onActivity{activity->
+                        val m=androidx.lifecycle.ViewModelProvider(activity)[NotesModel::class.java]
+                        doc=requireNotNull(m.drawingSession).engine.document
+                    }
+                    return requireNotNull(doc)
+                }
+                val prior=liveDrawing()
+                assertEquals(uuid(204),prior.activeLayerId)
+                assertEquals(.91,prior.activeLayer.opacity,.0001)
+                val slider=node("advanced-layer-opacity")
+                target("advanced-layer-opacity")
+                slider.performTouchInput{
+                    swipe(
+                        start=androidx.compose.ui.geometry.Offset(width*.89f,height*.50f),
+                        end=androidx.compose.ui.geometry.Offset(width*.36f,height*.50f),
+                        durationMillis=1250L
+                    )
+                }
+                var dragged=Double.NaN
+                screen.waitUntil(15000){runCatching{
+                    dragged=liveDrawing().activeLayer.opacity
+                    val actual=slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current
+                    dragged in 0.20..0.58&&kotlin.math.abs(actual-dragged)<.0001
+                }.getOrDefault(false)}
+                val changed=liveDrawing()
+                assertEquals(prior.activeLayer.copy(opacity=dragged),changed.activeLayer)
+                assertEquals(prior.activeFrame.layers.filter{it.id!=uuid(204)},changed.activeFrame.layers.filter{it.id!=uuid(204)})
+                tap("advanced-drawing-undo");awaitActualSelectedOpacity(scenario,.91f)
+                // If a drag added one entry per tick, this second Undo would
+                // return an intermediate sample, not the previous .60 edit.
+                tap("advanced-drawing-undo");awaitActualSelectedOpacity(scenario,.60f)
+                tap("advanced-drawing-redo");awaitActualSelectedOpacity(scenario,.91f)
+                tap("advanced-drawing-redo");awaitActualSelectedOpacity(scenario,dragged.toFloat())
+                node("advanced-drawing-redo").assertIsNotEnabled()
+                tap("advanced-drawing-undo");awaitActualSelectedOpacity(scenario,.91f)
+                assertTrue(dir.isDirectory||dir.mkdirs())
+                File(dir,"diagnostic-layer-opacity-native-gesture.txt").writeText(
+                    "Actual Slider touch drag duration 1250ms, final "+dragged+
+                        "; one Undo restored .91; second Undo restored previous .60 edit; both Redos verified; original layer IDs/other layers unchanged.\n")
+            }catch(failure:Throwable){
+                diagnostic("layers-real-opacity-drag",scenario,failure.toString());throw failure
+            }
             // Exercise actual opacity, Undo and Redo controls. Each step
             // must update both the real selected layer and native slider.
             setActualSelectedOpacity(scenario,.60f)
@@ -728,7 +838,9 @@ class PaperPhase1JourneyTest {
             tap("advanced-drawing-redo");awaitActualSelectedOpacity(scenario,.60f)
             node("advanced-drawing-redo").assertIsNotEnabled()
             tap("advanced-layer-visibility-"+uuid(204))
-            tap("advanced-layer-blend");tap("advanced-layer-blend-multiply")
+            tap("advanced-layer-blend")
+            verifyActualPaperMenu(scenario,theme,"layer-blend",listOf("Normal","Multiply","Screen","Overlay","Darken","Lighten"))
+            tap("advanced-layer-blend-multiply")
             tap("advanced-drawing-save")
             // Check the actual new GDRAW bytes, not an already-existing seeded
             // attachment or animation. Both edits must survive the atomic save.
@@ -887,7 +999,53 @@ class PaperPhase1JourneyTest {
             clickChoice("folder-color-"+color)
             clickChoice("folder-icon-"+icon)
             reveal("create-folder-description");node("create-folder-description").performTextReplacement(description)
-            clickChoice("folder-cover-"+cover)
+            // Actual cf1d native failure showed the keyboard and the fixed
+            // Save footer covering the cover choice despite its semantics
+            // node being reported displayed. Dismiss the real keyboard as
+            // a user would, then require a stable restored input viewport.
+            if(nativeImeState(s).shown){
+                ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("input keyevent 4")).use{it.readBytes()}
+            }
+            var hiddenSince=0L
+            screen.waitUntil(15000){
+                val hidden=runCatching{!nativeImeState(s).shown&&model(s){it.expandedDestination==ExpandedDestination.CreateFolder}}.getOrDefault(false)
+                val now=SystemClock.uptimeMillis()
+                if(!hidden){hiddenSince=0L;false}else{
+                    if(hiddenSince==0L)hiddenSince=now
+                    now-hiddenSince>=500L
+                }
+            }
+            await("expanded-create-folder")
+            node("create-folder-name").assertTextContains(name)
+            node("create-folder-description").assertTextContains(description)
+            node("folder-color-"+color).assertIsSelected()
+            node("folder-icon-"+icon).assertIsSelected()
+            val choiceID="folder-cover-"+cover
+            reveal(choiceID)
+            fun unobstructedCover():Boolean=runCatching{
+                val item=node(choiceID).fetchSemanticsNode()
+                val b=item.boundsInRoot
+                val form=node("expanded-create-folder").fetchSemanticsNode().boundsInRoot
+                val footer=node("save-folder").fetchSemanticsNode().boundsInRoot
+                node(choiceID).isDisplayed()&&item.size.height>0&&
+                    b.height>=item.size.height-1f&&b.width>=item.size.width-1f&&
+                    b.top>=form.top&&b.bottom<=form.bottom&&b.bottom<=footer.top-1f&&
+                    !nativeImeState(s).shown
+            }.getOrDefault(false)
+            // Genuine scroll in the existing form, only if its real footer
+            // still covers the requested component; do not retry an arbitrary
+            // covered click, adjust model choice, or bypass native touch.
+            for(attempt in 0..3){
+                if(unobstructedCover())break
+                val scrolling=screen.onNode(
+                    SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollBy) and hasAnyDescendant(hasTestTag(choiceID)),
+                    useUnmergedTree=true)
+                scrolling.performTouchInput{swipeUp()}
+                screen.waitForIdle()
+            }
+            assertTrue("Actual cover choice must be fully above fixed Save footer with native IME absent: "+choiceID,unobstructedCover())
+            fullyVisible(node(choiceID),choiceID+" fully visible after genuine IME dismissal")
+            tap(choiceID);node(choiceID).assertIsSelected()
             target("save-folder");tap("save-folder")
             screen.waitUntil(25000){runCatching{
                 Notebook(file).snapshot().folders.any{it.name==name&&it.color==color&&it.icon==icon&&it.cover==cover&&it.description==description}

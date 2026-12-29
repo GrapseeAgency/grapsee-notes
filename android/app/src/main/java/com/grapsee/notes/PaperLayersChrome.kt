@@ -167,15 +167,26 @@ private tailrec fun Context.paperLayersActivity():Activity?=when(this){
     }
 }
 
+private class PaperOpacityInteraction{
+    var active=false
+    var disposed=false
+    var edit:LayerOpacityEdit?=null
+}
+private class PaperBlendInteraction{
+    var disposed=false
+    var edit by mutableStateOf<LayerBlendEdit?>(null)
+}
+
 /** Material's real continuous Slider supplies platform keyboard, pointer,
- * progress and accessibility actions. Only its visual track/thumb differ. */
+ * progress and accessibility actions. Only its visual track/thumb differ.
+ * The same native release callback commits one captured drawing gesture. */
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun PaperLayerOpacity(p:GrapseePaperPalette,opacity:Float,enabled:Boolean,reference:Boolean,onValue:(Float)->Unit){
+@Composable private fun PaperLayerOpacity(p:GrapseePaperPalette,opacity:Float,enabled:Boolean,reference:Boolean,onFinished:()->Unit,onValue:(Float)->Unit){
     val current=opacity.coerceIn(0f,1f)
     val rtl=LocalLayoutDirection.current==LayoutDirection.Rtl
     val percent="${(current*100).roundToInt()}%"
     Box(Modifier.fillMaxWidth().heightIn(min=if(reference)52.dp else 72.dp)){
-        Slider(value=current,onValueChange=onValue,enabled=enabled,valueRange=0f..1f,steps=0,
+        Slider(value=current,onValueChange=onValue,onValueChangeFinished=onFinished,enabled=enabled,valueRange=0f..1f,steps=0,
             modifier=Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start=4.dp,end=6.dp).height(48.dp)
                 .testTag("advanced-layer-opacity").semantics{contentDescription="Opacity";stateDescription=percent},
             // Material3 measures its real Slider interaction/semantics
@@ -216,8 +227,30 @@ private tailrec fun Context.paperLayersActivity():Activity?=when(this){
     val doc=s.document;val frame=doc.activeFrame;val folders=frame.layerFolders.orEmpty()
     val folder=folders.firstOrNull{it.id==selectedFolderId};val active=doc.activeLayer
     val layerLocked=AdvancedLayerTree.locked(active,frame)
-    var blendOpen by rememberSaveable{mutableStateOf(false)}
+    val opacityTarget=LayerOpacityTarget(frame.id,folder?.id?:active.id,folder!=null)
+    val opacityLocked=if(folder!=null)AdvancedLayerTree.ancestors(folder.id,folders).any{it.locked}else layerLocked
     val showInspector=LocalAdvancedWorkspaceLayout.current?.showRightPanel!=false
+    // Hiding the real inspector disposes its gesture owner, just like
+    // leaving the workspace. Delayed callbacks retain the disposed owner.
+    val opacityOwner=remember(s.engine,showInspector){PaperOpacityInteraction()}
+    val latestTarget by rememberUpdatedState(opacityTarget)
+    val latestSession by rememberUpdatedState(s)
+    DisposableEffect(opacityOwner){
+        onDispose{opacityOwner.disposed=true;opacityOwner.edit?.let{s.engine.cancelLayerOpacityEdit(it)};opacityOwner.edit=null;opacityOwner.active=false}
+    }
+    LaunchedEffect(opacityTarget){
+        // A row change while a drag is still in flight cancels that captured
+        // target; do not let the next delayed tick begin on the new row.
+        opacityOwner.edit?.takeIf{it.target!=opacityTarget}?.let{edit->
+            s.engine.cancelLayerOpacityEdit(edit);opacityOwner.edit=null;s.onMutation()
+        }
+    }
+    // The native popup may outlive a recomposition. Capture its target while
+    // opening and close its owner on selection/inspector/engine changes.
+    val blendOwner=remember(s.engine,showInspector,opacityTarget){PaperBlendInteraction()}
+    val latestInspector by rememberUpdatedState(showInspector)
+    DisposableEffect(blendOwner){onDispose{blendOwner.disposed=true;blendOwner.edit=null}}
+    val blendEdit=blendOwner.edit
     val realLandscape=LocalConfiguration.current.orientation==Configuration.ORIENTATION_LANDSCAPE
     BoxWithConstraints(Modifier.fillMaxSize()){
     // Reference layer rows are 40 logical units. On compact viewports and
@@ -256,24 +289,51 @@ private tailrec fun Context.paperLayersActivity():Activity?=when(this){
                 Row(Modifier.fillMaxWidth().heightIn(min=if(reference)42.dp else 48.dp).padding(start=8.dp,end=8.dp),verticalAlignment=Alignment.CenterVertically){
                     PaperText("Blend mode",p,13f,modifier=Modifier.weight(1f).offset(y=blendY))
                     Box{
-                        Row(Modifier.heightIn(min=if(reference)42.dp else 48.dp).testTag("advanced-layer-blend").clickable(enabled=!(folder?.locked?:layerLocked)){blendOpen=true},
+                        Row(Modifier.heightIn(min=if(reference)42.dp else 48.dp).testTag("advanced-layer-blend").clickable(enabled=!(folder?.locked?:layerLocked)){
+                            if(!blendOwner.disposed&&latestInspector&&latestTarget==opacityTarget&&latestSession.engine===s.engine){
+                                blendOwner.edit=s.engine.captureLayerBlendEdit(opacityTarget)
+                                if(blendOwner.edit==null)s.engine.lastError?.let(s.report)
+                            }
+                        },
                             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
                             PaperText((folder?.blendMode?:active.blendMode).replaceFirstChar{it.uppercase()},p,12.5f,true,
                                 Modifier.offset(y=blendY),color=p.secondary)
                             GrapseePaperIcon("ChevronDown",null,Modifier.offset(y=blendY).size(13.dp),tint=p.secondary)
                         }
-                        DropdownMenu(blendOpen,{blendOpen=false}){
+                        PaperDropdownMenu(p,blendEdit!=null,{if(blendOwner.edit===blendEdit)blendOwner.edit=null}){
                             listOf("normal","multiply","screen","overlay","darken","lighten").forEach{id->
                                 DropdownMenuItem(text={Text(id.replaceFirstChar{it.uppercase()})},onClick={
-                                    s.perform{if(folder!=null)s.engine.setLayerFolder(folder.id,blendMode=id)else s.engine.setLayer(active.id,blendMode=id)};blendOpen=false
+                                    val session=latestSession
+                                    if(blendEdit!=null&&!blendOwner.disposed&&latestInspector&&blendOwner.edit===blendEdit){
+                                        blendOwner.edit=null
+                                        session.perform{session.engine.applyLayerBlendEdit(blendEdit,latestTarget,id)}
+                                    }
                                 },modifier=Modifier.testTag("advanced-layer-blend-"+id))
                             }
                         }
                     }
                 }
-                val opacity=folder?.opacity?:active.opacity
-                PaperLayerOpacity(p,opacity.toFloat(),enabled=!(folder?.locked?:layerLocked),reference=reference){value->
-                    s.perform{if(folder!=null)s.engine.setLayerFolder(folder.id,opacity=value.toDouble())else s.engine.setLayer(active.id,opacity=value.toDouble())}
+                val opacity=s.engine.layerOpacityPreviewValue(opacityTarget)?:folder?.opacity?:active.opacity
+                PaperLayerOpacity(p,opacity.toFloat(),enabled=!opacityLocked,reference=reference,onFinished={
+                    val session=latestSession
+                    val edit=opacityOwner.edit
+                    opacityOwner.edit=null;opacityOwner.active=false
+                    if(edit!=null&&!opacityOwner.disposed){
+                        if(edit.target==latestTarget)session.perform{session.engine.finishLayerOpacityEdit(edit)}
+                        else{session.engine.cancelLayerOpacityEdit(edit);session.onMutation()}
+                    }
+                }){value->
+                    val session=latestSession
+                    val target=latestTarget
+                    if(!opacityOwner.disposed&&!opacityOwner.active){
+                        opacityOwner.active=true
+                        opacityOwner.edit=session.engine.beginLayerOpacityEdit(target)
+                        if(opacityOwner.edit==null){session.engine.lastError?.let(session.report);session.onMutation()}
+                    }
+                    opacityOwner.edit?.takeIf{!opacityOwner.disposed}?.let{edit->
+                        if(edit.target==target)session.perform{session.engine.previewLayerOpacity(edit,value.toDouble())}
+                        else{session.engine.cancelLayerOpacityEdit(edit);opacityOwner.edit=null;session.onMutation()}
+                    }
                 }
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).testTag("advanced-layer-actual-list")){
                     val rows=buildList<Pair<AdvancedLayerNode,Int>>{
@@ -291,6 +351,7 @@ private tailrec fun Context.paperLayersActivity():Activity?=when(this){
                             val visible=group?.visible?:layer?.visible?:false
                             val locked=group?.locked?:layer?.let{AdvancedLayerTree.locked(it,frame)}?:false
                             fun selectLayerRow(){
+                                blendOwner.edit=null
                                 if(group!=null)onFolderSelect(id)else if(s.perform{s.engine.selectLayer(id)})onLayerSelect()
                             }
                             fun toggleVisibility():Boolean=s.perform{if(group!=null)s.engine.setLayerFolder(id,visible=!visible)else s.engine.setLayer(id,visible=!visible)}

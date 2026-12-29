@@ -89,9 +89,11 @@ private val paperHomeAssets=mapOf(
     }
 }
 @Composable private fun PaperNotice(p:GrapseePaperPalette,feature:String,dismiss:()->Unit){
-    AlertDialog(onDismissRequest=dismiss,containerColor=p.surface,title={PaperText(feature,p,18f,true)},
-        text={PaperText("Notes notifications and reminders are not available in this version. Nothing has been scheduled.",p,14f)},
-        confirmButton={TextButton(onClick=dismiss){PaperText("OK",p,15f,true,color=p.action)}})
+    PaperPopupTheme(p){
+        AlertDialog(onDismissRequest=dismiss,containerColor=p.surface,title={PaperText(feature,p,18f,true)},
+            text={PaperText("Notes notifications and reminders are not available in this version. Nothing has been scheduled.",p,14f)},
+            confirmButton={TextButton(onClick=dismiss){PaperText("OK",p,15f,true,color=p.action)}})
+    }
 }
 @Composable private fun PaperHeader(p:GrapseePaperPalette,dark:Boolean,title:String,search:()->Unit,notice:()->Unit){
     Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
@@ -145,7 +147,7 @@ private val paperHomeAssets=mapOf(
                     // The dedicated 24a page is not part of this visual phase.
                     // A live native menu exposes the existing creation routes
                     // instead of silently treating the central plus as New Note.
-                    DropdownMenu(createMenu,{createMenu=false}){
+                    PaperDropdownMenu(p,createMenu,{createMenu=false}){
                         DropdownMenuItem(text={Text("New note")},leadingIcon={GrapseePaperIcon("FilePlus",null,tint=p.action)},onClick={createMenu=false;onCreate()})
                         DropdownMenuItem(text={Text("Checklist")},leadingIcon={GrapseePaperIcon("ListChecks",null,tint=p.action)},onClick={createMenu=false;m.openChecklist()})
                         if(onScan!=null)DropdownMenuItem(text={Text("Scan")},leadingIcon={GrapseePaperIcon("ScanLine",null,tint=p.action)},onClick={createMenu=false;onScan()})
@@ -309,7 +311,7 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
                 size=if(optics)19.dp else 20.dp,enabled=m.readable&&!m.busy,
                 glyphOffsetX=if(optics)14.dp else 13.dp,glyphOffsetY=if(optics)(-3.4).dp else 0.dp){more=true}
         }
-        DropdownMenu(more,{more=false}){
+        PaperDropdownMenu(p,more,{more=false}){
             DropdownMenuItem(text={Text("Edit")},onClick={more=false;m.open(n)})
             DropdownMenuItem(text={Text(if(n.pinned)"Unpin"else"Pin")},onClick={more=false;m.setNoteMetadata(n.id,pinned=!n.pinned)})
             DropdownMenuItem(text={Text(if(n.favorite)"Remove from favourites"else"Add to favourites")},onClick={more=false;m.setNoteMetadata(n.id,favorite=!n.favorite)})
@@ -484,7 +486,7 @@ private fun paperDate(timestamp:Long,now:LocalDate):String{
                         Box(Modifier.offset(x=if(optics)3.dp else 0.dp)){
                             Box(Modifier.size(48.dp).semantics{contentDescription="Sort recent notes"}.clickable(role=Role.Button){filter=true},
                                 contentAlignment=Alignment.Center){PaperHomeArt("view_filter",dark,Modifier.offset(x=12.dp,y=if(optics)(-1.5).dp else 0.dp).size(24.dp,20.dp))}
-                            DropdownMenu(filter,{filter=false}){
+                            PaperDropdownMenu(p,filter,{filter=false}){
                                 DropdownMenuItem(text={Text("Recently updated")},onClick={sortTitle=false;filter=false})
                                 DropdownMenuItem(text={Text("Title")},onClick={sortTitle=true;filter=false})
                             }
@@ -616,7 +618,10 @@ private val paperFolderChoiceColors=listOf(
             Column(Modifier.weight(1f).verticalScroll(scroll).testTag("paper-folders-scroll")){
                 Spacer(Modifier.height(topGap))
                 PaperHomeHeader(p,dark,{search=!search;if(!search)query=""},{notice=true},title="Grapsee Folders")
-                if(search)OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().padding(horizontal=22.dp).testTag("paper-folders-query"),label={Text("Search folders")},singleLine=true)
+                if(search)PaperPopupTheme(p){
+                    OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().padding(horizontal=22.dp).testTag("paper-folders-query"),
+                        label={Text("Search folders")},singleLine=true)
+                }
                 Box(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
                     PaperFolderHero(p,dark,"${m.folders.size} folders · $count notes")
                 }
@@ -625,7 +630,7 @@ private val paperFolderChoiceColors=listOf(
                     PaperText("All folders",p,18f,true,Modifier.weight(1f).testTag("folders-heading"))
                     Box{
                         PaperIconButton("ArrowDownWideNarrow","Sort folders",p,tint=p.secondary,glyphOffsetX=(-2).dp){sortOpen=true}
-                        DropdownMenu(sortOpen,{sortOpen=false}){
+                        PaperDropdownMenu(p,sortOpen,{sortOpen=false}){
                             DropdownMenuItem(text={Text("Original order")},onClick={alpha=false;sortOpen=false})
                             DropdownMenuItem(text={Text("Name")},onClick={alpha=true;sortOpen=false})
                         }
@@ -654,7 +659,7 @@ private val paperFolderChoiceColors=listOf(
                                         }
                                         Box{
                                             PaperIconButton("Ellipsis","Folder options for "+folder.name,p,enabled=canEdit,glyphOffsetX=7.dp,glyphOffsetY=(-4).dp){menu=true}
-                                            DropdownMenu(menu,{menu=false}){
+                                            PaperDropdownMenu(p,menu,{menu=false}){
                                                 DropdownMenuItem(text={Text("Open folder")},onClick={menu=false;m.showFolder(folderId)})
                                                 DropdownMenuItem(text={Text("New note")},onClick={menu=false;m.open(null,folderId)})
                                             }

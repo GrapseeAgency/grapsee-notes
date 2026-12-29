@@ -319,6 +319,23 @@ object DrawingCatalog {
     fun brushTools(family:String):List<DrawingTool> = if(family=="Essential")essentialBrushIds.mapNotNull(::find)
         else tools.filter{it.family==family&&it.kind in setOf("stroke","stamp","erase","blend")}
 }
+/** A gesture owns one immutable frame/layer or group identity and the
+ * actual committed document it began on, never whichever row is selected
+ * after a delayed callback. The candidate is preview-only until finish. */
+internal data class LayerOpacityTarget(val frameId:String,val id:String,val folder:Boolean)
+internal class LayerOpacityEdit internal constructor(
+    val target:LayerOpacityTarget,internal val baseline:DrawingDocument,internal val originalOpacity:Double
+){
+    internal var value:Double=originalOpacity
+    internal var candidate:DrawingDocument=baseline
+}
+
+/** The real Blend menu owns one captured document/frame/item until a single
+ * choice is made. A late choice cannot operate on a newer selection. */
+internal class LayerBlendEdit internal constructor(
+    val target:LayerOpacityTarget,internal val baseline:DrawingDocument,internal val owner:DrawingEngine
+){internal var consumed=false}
+
 class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     init { require(initial.isValid()) }
     var document: DrawingDocument = initial
@@ -338,6 +355,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     var selectionOutline:List<DrawingPoint> = emptyList()
         private set
     val selectionGesture:List<DrawingPoint> get() = if(DrawingCatalog.find(toolId)?.kind=="select")advancedPolygonVertices+gesture else emptyList()
+    private var layerOpacityEdit:LayerOpacityEdit?=null
     private val past=ArrayDeque<DrawingDocument>()
     private val future=ArrayDeque<DrawingDocument>()
     val canUndo get()=past.isNotEmpty()
@@ -726,6 +744,83 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val next=folders.map{if(it.id==id)changed else it}
         cancel();return commit(onFrame(frame.copy(layerFolders=next,layers=AdvancedLayerTree.rewritePaths(frame.layers,next))))
     }
+    // Match the existing Paper blend menu's availability: an explicitly
+    // locked group or a locked active layer cannot be changed from that menu.
+    private fun layerBlendTargetAvailable(target:LayerOpacityTarget):Boolean{
+        val frame=document.activeFrame
+        if(frame.id!=target.frameId)return false
+        return if(target.folder)frame.layerFolders.orEmpty().any{it.id==target.id&&!it.locked}
+            else frame.layers.any{it.id==target.id&&it.id==document.activeLayerId&&!AdvancedLayerTree.locked(it,frame)}
+    }
+    internal fun captureLayerBlendEdit(target:LayerOpacityTarget):LayerBlendEdit?{
+        if(!layerBlendTargetAvailable(target)){reportError("Select and unlock the layer or group before changing blend mode.");return null}
+        return LayerBlendEdit(target,document,this)
+    }
+    internal fun applyLayerBlendEdit(edit:LayerBlendEdit,currentTarget:LayerOpacityTarget,mode:String):Boolean{
+        if(edit.owner!==this||edit.consumed){reportError("Open Blend mode again.");return false}
+        // The original popup is single-use even if a stale choice was rejected.
+        edit.consumed=true
+        if(document!==edit.baseline||currentTarget!=edit.target||!layerBlendTargetAvailable(edit.target)){
+            reportError("The drawing or layer selection changed. Open Blend mode again.");return false
+        }
+        return if(edit.target.folder)setLayerFolder(edit.target.id,blendMode=mode)else setLayer(edit.target.id,blendMode=mode)
+    }
+    /** Preview a Paper layer/group opacity gesture without adding history or
+     * changing the persistable document. The same native canvas renders the
+     * candidate through displayDocument. Release performs one real commit. */
+    internal fun beginLayerOpacityEdit(target:LayerOpacityTarget):LayerOpacityEdit?{
+        val frame=document.activeFrame
+        if(target.frameId!=frame.id){reportError("The active frame changed. Select the layer again.");return null}
+        val opacity=if(target.folder){
+            val folders=frame.layerFolders.orEmpty()
+            val group=folders.firstOrNull{it.id==target.id}?:return null
+            if(AdvancedLayerTree.ancestors(group.id,folders).any{it.locked}){reportError("Unlock the group before changing opacity.");return null}
+            group.opacity
+        }else{
+            val layer=frame.layers.firstOrNull{it.id==target.id}?:return null
+            if(layer.id!=document.activeLayerId||AdvancedLayerTree.locked(layer,frame)){reportError("Select and unlock the layer before changing opacity.");return null}
+            layer.opacity
+        }
+        cancel()
+        return LayerOpacityEdit(target,document,opacity).also{layerOpacityEdit=it}
+    }
+    internal fun previewLayerOpacity(edit:LayerOpacityEdit,opacity:Double):Boolean{
+        if(layerOpacityEdit!==edit||document!==edit.baseline){
+            cancelLayerOpacityEdit(edit);reportError("The drawing changed. Adjust opacity again.");return false
+        }
+        if(!opacity.isFinite()||opacity !in 0.0..1.0){reportError("Opacity must be between 0 and 100 percent.");return false}
+        // Material exposes Float progress. Returning to the exact original
+        // Float position must restore the original stored Double, not leave
+        // a sub-pixel numerical edit which consumes Undo and clears Redo.
+        val normalized=if(opacity.toFloat()==edit.originalOpacity.toFloat())edit.originalOpacity else opacity
+        if(normalized==edit.originalOpacity){edit.candidate=edit.baseline;edit.value=normalized;return true}
+        val frame=edit.baseline.activeFrame
+        val target=edit.target
+        // Only the selected opacity field is changed. The committed immutable
+        // baseline is already valid; commit validates the resulting document.
+        edit.candidate=if(target.folder){
+            val folders=frame.layerFolders.orEmpty().map{if(it.id==target.id)it.copy(opacity=normalized)else it}
+            onFrame(frame.copy(layerFolders=folders,layers=AdvancedLayerTree.rewritePaths(frame.layers,folders)))
+        }else{
+            val layer=frame.layers.first{it.id==target.id}
+            onLayer(layer.copy(opacity=normalized))
+        }
+        edit.value=normalized
+        return true
+    }
+    internal fun layerOpacityPreviewValue(target:LayerOpacityTarget):Double?=
+        layerOpacityEdit?.takeIf{it.target==target&&document===it.baseline}?.value
+    internal fun finishLayerOpacityEdit(edit:LayerOpacityEdit):Boolean{
+        if(layerOpacityEdit!==edit||document!==edit.baseline){
+            cancelLayerOpacityEdit(edit);reportError("The drawing changed. Adjust opacity again.");return false
+        }
+        layerOpacityEdit=null
+        if(edit.candidate==edit.baseline)return true
+        return commit(edit.candidate)
+    }
+    internal fun cancelLayerOpacityEdit(edit:LayerOpacityEdit){
+        if(layerOpacityEdit===edit)layerOpacityEdit=null
+    }
     /** Folder disclosure is project metadata, not visibility. Preserve it through GDRAW/PSD. */
     fun setLayerFolderExpanded(id:String,expanded:Boolean):Boolean{
         val f=document.activeFrame;val folders=f.layerFolders.orEmpty();val at=folders.indexOfFirst{it.id==id};if(at<0)return false
@@ -923,6 +1018,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     /** The transient move is drawn without altering persistence or history.
      * On release the same clamped translation becomes one Undo operation. */
     val displayDocument:DrawingDocument get() {
+        layerOpacityEdit?.takeIf{document===it.baseline}?.let{return it.candidate}
         diagramDraft?.let{g->runCatching{AdvancedDiagramState.normalized(g,document.width,document.height)}.getOrNull()?.let{return onLayer(document.activeLayer.copy(advancedDiagramGraph=it))}}
         preview?.let{mark->val copies=mirroredMarks(mark).drop(1);if(copies.isNotEmpty())return onLayer(document.activeLayer.copy(objects=document.activeLayer.objects+copies))}
         if(DrawingCatalog.find(toolId)?.kind!="transform" || gesture.size<2 || selection.isEmpty())return document
@@ -1220,7 +1316,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         if(obj==null)return false
         return objects(document.activeLayer.objects+marks)
     }
-    fun cancel(){cancelAdvancedDiagramGesture();gesture=ArrayList();preview=null;blendSample=null;gestureBrush=null;mirrorIds=emptyList();objectSnapAnchors=emptyList();perspectiveAnchor=null}
+    fun cancel(){layerOpacityEdit=null;cancelAdvancedDiagramGesture();gesture=ArrayList();preview=null;blendSample=null;gestureBrush=null;mirrorIds=emptyList();objectSnapAnchors=emptyList();perspectiveAnchor=null}
     private fun transformedPoint(p:DrawingPoint,cx:Double,cy:Double,o:DrawingObject):DrawingPoint {
         val w=document.width.toDouble();val h=document.height.toDouble()
         val dx=(p.x-cx)*w;val dy=(p.y-cy)*h
