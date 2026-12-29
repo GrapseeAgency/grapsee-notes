@@ -266,7 +266,11 @@ public enum DrawingGeometry{
         guard (minimum...1024).contains(p.count)else{throw DrawingGeometryError.invalid("Offset is bounded to 1024 flattened points")}
         let area=path.closed ? signedArea(points:p):0;guard !path.closed || abs(area)>eps else{throw DrawingGeometryError.invalid("Cannot offset degenerate closed path")}
         let sign=path.closed && area>0 ? -1.0:1.0
-        func normal(_ a:GeometryPoint,_ b:GeometryPoint)->GeometryPoint{let u=unit(b-a);return GeometryPoint(x:-u.y,y:u.x)*(distance*sign)}
+        func normal(_ a:GeometryPoint,_ b:GeometryPoint)->GeometryPoint{
+            let u=unit(b-a)
+            let scale:Double=distance*sign
+            return GeometryPoint(x:(-u.y)*scale,y:u.x*scale)
+        }
         var out:[GeometryPoint]=[]
         for i in p.indices{let cur=p[i];if !path.closed && i==0{out.append(cur+normal(cur,p[1]));continue};if !path.closed && i==p.count-1{out.append(cur+normal(p[i-1],cur));continue}
             let a=p[(i+p.count-1)%p.count],b=p[(i+1)%p.count],u=unit(cur-a),v=unit(b-cur),n1=normal(a,cur),n2=normal(cur,b),den=u.cross(v)

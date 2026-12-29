@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "NotesCore",
-    platforms: [.iOS(.v16)],
+    platforms: [.iOS(.v16), .macOS(.v11)],
     products: [.library(name: "NotesCore", targets: ["NotesCore"])],
     targets: [
         .systemLibrary(name: "CZlib", pkgConfig: "zlib"),

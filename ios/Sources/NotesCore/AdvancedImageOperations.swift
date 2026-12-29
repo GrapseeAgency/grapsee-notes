@@ -60,7 +60,13 @@ public enum AdvancedImageOperations{
             else{throw ImageError.invalid("Crop rectangle must remain inside the original image.")}
             let x=Int(floor(r.x)),y=Int(floor(r.y)),right=Int(ceil(r.x+r.width)),bottom=Int(ceil(r.y+r.height)),cw=right-x,ch=bottom-y
             guard cw<width||ch<height else{throw ImageError.invalid("Choose a smaller crop rectangle.")}
-            let out=(0..<cw*ch).map{pixels[(y+$0/cw)*width+x+$0%cw]};guard out.contains(where:{$0>>24 != 0})else{throw ImageError.invalid("Crop would contain no visible pixels.")}
+            var out:[UInt32]=[]
+            out.reserveCapacity(cw*ch)
+            for row in 0..<ch{
+                let rowStart=(y+row)*width+x
+                for column in 0..<cw{out.append(pixels[rowStart+column])}
+            }
+            guard out.contains(where:{$0>>24 != 0})else{throw ImageError.invalid("Crop would contain no visible pixels.")}
             let a=o.points.first!,b=o.points.last!
             func point(_ px:Int,_ py:Int)->DrawingPoint{.init(x:a.x+(b.x-a.x)*Double(px)/Double(width),y:a.y+(b.y-a.y)*Double(py)/Double(height))}
             let affine=try sourceAffine(document:document,object:o)

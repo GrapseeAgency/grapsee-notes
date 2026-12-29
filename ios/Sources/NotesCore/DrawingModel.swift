@@ -192,16 +192,35 @@ public struct DrawingDocument: Codable, Equatable, Sendable, Identifiable {
         if let input=advancedInputSettings,!input.isValid{return false}
         if let state=advancedAnimationState,Set(allLayers.map{$0.id}).count != allLayers.count || Set(objects.map{$0.id}).count != objects.count || !state.referencesExist(frameIds:Set(frames.map{$0.id}),objectIds:Set(objects.map{$0.id}),layerIds:Set(allLayers.map{$0.id})){return false}
         if let state=advancedToolPresetState{var ids=Set(state.vectorPresets.map{$0.id});ids.formUnion(state.effectPresets.map{$0.id});ids.formUnion(state.toolSets.map{$0.id});ids.formUnion(state.layoutPresets.map{$0.id});ids.formUnion((advancedBrushState ?? AdvancedBrushState()).allProfiles.map{$0.id});if state.shortcuts?.values.contains(where:{!ids.contains($0)})==true || state.tags?.keys.contains(where:{!ids.contains($0)})==true{return false}}
-        let vectorCount=objects.reduce(0){sum,o in sum+(o.vectorRegion?.contours.reduce(0){$0+$1.nodes.count} ?? 0)+(o.advancedTextPath?.contours.reduce(0){$0+$1.nodes.count} ?? 0)}
+        var vectorCount:Int=0
+        for object in objects{
+            if let region=object.vectorRegion{
+                for contour in region.contours{vectorCount += contour.nodes.count}
+            }
+            if let textPath=object.advancedTextPath{
+                for contour in textPath.contours{vectorCount += contour.nodes.count}
+            }
+        }
         if vectorCount>180000{return false}
-        let bytes=allLayers.reduce(0){$0+($1.advancedMaterial?.customImage?.pngBase64.utf8.count ?? 0)+($1.rasterMaskBase64?.utf8.count ?? 0)}+objects.reduce(0){$0+($1.imageBase64?.utf8.count ?? 0)}
+        var bytes:Int=0
+        for layer in allLayers{
+            bytes += layer.advancedMaterial?.customImage?.pngBase64.utf8.count ?? 0
+            bytes += layer.rasterMaskBase64?.utf8.count ?? 0
+        }
+        for object in objects{bytes += object.imageBase64?.utf8.count ?? 0}
         if bytes>6*1024*1024{return false}
         let pointCount=objects.reduce(0){$0+$1.points.count}
         let imageBytes=objects.reduce(0){$0+($1.imageBase64?.utf8.count ?? 0)}
         let maskBytes=frames.flatMap{$0.layers}.reduce(0){$0+($1.rasterMaskBase64?.utf8.count ?? 0)}
         guard objects.count<=12000,pointCount<=180000,imageBytes+maskBytes<=6*1024*1024 else{return false}
-        var estimated=0
-        for o in objects{estimated += 512+(o.advancedBrush != nil ? 768:0)+o.points.count*120+o.text.utf8.count*6+(o.imageBase64?.utf8.count ?? 0)}
+        var estimated:Int=0
+        for object in objects{
+            estimated += 512
+            if object.advancedBrush != nil{estimated += 768}
+            estimated += object.points.count*120
+            estimated += object.text.utf8.count*6
+            estimated += object.imageBase64?.utf8.count ?? 0
+        }
         for f in frames{for l in f.layers{estimated += 512+l.mask.count*120+(l.rasterMaskBase64?.utf8.count ?? 0)}}
         return estimated+(advancedBrushState?.editableCount ?? 0)*1024+(advancedColourState?.savedPalettes.count ?? 0)*1024<=7*1024*1024
     }

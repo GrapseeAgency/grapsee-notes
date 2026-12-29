@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   android:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[paper-phase1-native-evidence]')
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-phase1-native-evidence]') && !contains(github.event.head_commit.message, '[paper-phase1-iphone-only]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     env:
