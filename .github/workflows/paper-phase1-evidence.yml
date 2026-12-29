@@ -193,7 +193,9 @@ jobs:
   iphone:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-phase1-native-evidence]') && !contains(github.event.head_commit.message, '[paper-phase1-android-only]'))
     runs-on: macos-15-intel
-    timeout-minutes: 65
+    # Actual Intel simulator boot/test sessions took substantially longer
+    # than the original whole-job limit. Bound each independent run below.
+    timeout-minutes: 140
     steps:
       - name: Initialize iPhone runner-local evidence paths
         shell: bash
@@ -205,6 +207,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build and test exact iPhone source
+        id: paper_iphone_build
         shell: bash
         run: |
           set -euo pipefail
@@ -264,13 +267,16 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Place explicit test-only artwork on disposable evidence app
+        id: paper_iphone_fixture
         shell: bash
         run: |
           set -euo pipefail
           APP="$DERIVED/Build/Products/Debug-iphonesimulator/GrapseeNotes.app"
           cp ios/UITests/Fixtures/paper-phase1-scene.jpg "$APP/paper-phase1-scene.jpg"
           shasum -a 256 "$APP/paper-phase1-scene.jpg" >> "$EVIDENCE/build-proof.txt"
-      - name: Capture eight actual iPhone simulator frames
+      - name: Capture actual iPhone Light reference frames
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_iphone_fixture.conclusion == 'success' }}
+        timeout-minutes: 35
         shell: bash
         run: |
           set -euo pipefail
@@ -278,25 +284,59 @@ jobs:
           RUNTIME="$(xcrun simctl list runtimes --json | python3 -c 'import sys,json; d=json.load(sys.stdin)["runtimes"]; print(next(x["identifier"] for x in reversed(d) if x["isAvailable"] and x["name"].startswith("iOS")))')"
           printf '%s\n' "$DEVICE" > "$EVIDENCE/device.txt"
           printf '%s\n' "$RUNTIME" > "$EVIDENCE/runtime.txt"
-          for theme in Light Dark; do
-            DIR="$EVIDENCE/raw/$theme"; mkdir -p "$DIR"
-            UDID="$(xcrun simctl create "Paper Phase 1 $theme" "$DEVICE" "$RUNTIME")"
-            trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
-            xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
-            case "$theme" in Light) appearance=light;; Dark) appearance=dark;; esac
-            xcrun simctl ui "$UDID" appearance "$appearance"
-            # Native Simulator OS controls; no pixel alteration or recreated bars.
-            xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
-            status=0
-            (
-              cd ios
-              xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperPhase1JourneyUITests/testNativePaperReferenceJourney" -resultBundlePath "$RUNNER_TEMP/paper-${theme}.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
-            ) 2>&1 | tee "$DIR/test.log" || status=$?
-            printf '%s\n' "$status" >"$DIR/status.txt"
-            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-${theme}.xcresult" --output-path "$DIR" || true
-            xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID"
-            trap - EXIT
-          done
+          theme=Light
+          DIR="$EVIDENCE/raw/$theme"; mkdir -p "$DIR"
+          UDID="$(xcrun simctl create "Paper Phase 1 $theme" "$DEVICE" "$RUNTIME")"
+          trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+          case "$theme" in Light) appearance=light;; Dark) appearance=dark;; esac
+          xcrun simctl ui "$UDID" appearance "$appearance"
+          # Native Simulator OS controls; no pixel alteration or recreated bars.
+          xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          status=0
+          (
+            cd ios
+            xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperPhase1JourneyUITests/testNativePaperReferenceJourney" -resultBundlePath "$RUNNER_TEMP/paper-${theme}.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
+          ) 2>&1 | tee "$DIR/test.log" || status=$?
+          printf '%s\n' "$status" >"$DIR/status.txt"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-${theme}.xcresult" --output-path "$DIR" || true
+          xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID"
+          trap - EXIT
+      - name: Capture actual iPhone Dark reference frames
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_iphone_fixture.conclusion == 'success' }}
+        timeout-minutes: 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEVICE="$(xcrun simctl list devicetypes --json | python3 -c 'import sys,json; d=json.load(sys.stdin)["devicetypes"]; print(next(x["identifier"] for x in d if x["name"] == "iPhone 16"))')"
+          RUNTIME="$(xcrun simctl list runtimes --json | python3 -c 'import sys,json; d=json.load(sys.stdin)["runtimes"]; print(next(x["identifier"] for x in reversed(d) if x["isAvailable"] and x["name"].startswith("iOS")))')"
+          printf '%s\n' "$DEVICE" > "$EVIDENCE/device.txt"
+          printf '%s\n' "$RUNTIME" > "$EVIDENCE/runtime.txt"
+          theme=Dark
+          DIR="$EVIDENCE/raw/$theme"; mkdir -p "$DIR"
+          UDID="$(xcrun simctl create "Paper Phase 1 $theme" "$DEVICE" "$RUNTIME")"
+          trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+          case "$theme" in Light) appearance=light;; Dark) appearance=dark;; esac
+          xcrun simctl ui "$UDID" appearance "$appearance"
+          # Native Simulator OS controls; no pixel alteration or recreated bars.
+          xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          status=0
+          (
+            cd ios
+            xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperPhase1JourneyUITests/testNativePaperReferenceJourney" -resultBundlePath "$RUNNER_TEMP/paper-${theme}.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
+          ) 2>&1 | tee "$DIR/test.log" || status=$?
+          printf '%s\n' "$status" >"$DIR/status.txt"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-${theme}.xcresult" --output-path "$DIR" || true
+          xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID"
+          trap - EXIT
+      - name: Capture actual iPhone compact large-text journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_iphone_fixture.conclusion == 'success' }}
+        timeout-minutes: 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUNTIME="$(cat "$EVIDENCE/runtime.txt" 2>/dev/null || xcrun simctl list runtimes --json | python3 -c 'import sys,json; d=json.load(sys.stdin)["runtimes"]; print(next(x["identifier"] for x in reversed(d) if x["isAvailable"] and x["name"].startswith("iOS")))')"
           DIR="$EVIDENCE/raw/compact"; mkdir -p "$DIR"
           COMPACT="$(xcrun simctl list devicetypes --json | python3 -c 'import sys,json; d=json.load(sys.stdin)["devicetypes"]; print(next(x["identifier"] for x in d if x["name"] == "iPhone SE (3rd generation)"))')"
           UDID="$(xcrun simctl create "Paper Phase 1 compact" "$COMPACT" "$RUNTIME")"
@@ -312,8 +352,27 @@ jobs:
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperPhase1JourneyUITests/testNativePaperCompactAccessibility" -resultBundlePath "$RUNNER_TEMP/paper-compact.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
           ) 2>&1 | tee "$DIR/test.log" || status=$?
           printf '%s\n' "$status" >"$DIR/status.txt"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-compact.xcresult" --output-path "$DIR" || true
           xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID"
           trap - EXIT
+      - name: Recover actual partial XCTest attachments before sealing
+        if: always()
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never count a diagnostic as a canonical capture. If a bounded
+          # run ended before its normal exporter, retain genuine attachments
+          # only from its existing native result bundle; missing status fails
+          # the same strict receipt. Do not overwrite a prior manifest.
+          for theme in Light Dark compact; do
+            DIR="$EVIDENCE/raw/$theme"
+            RESULT="$RUNNER_TEMP/paper-${theme}.xcresult"
+            if [ -d "$RESULT" ] && [ ! -f "$DIR/manifest.json" ]; then
+              mkdir -p "$DIR"
+              xcrun xcresulttool export attachments --path "$RESULT" --output-path "$DIR" || true
+            fi
+          done
       - name: Seal iPhone evidence and fail missing/failed captures
         if: always()
         shell: bash

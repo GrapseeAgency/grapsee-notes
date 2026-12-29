@@ -221,8 +221,21 @@ private struct NotesList: View {
     @State private var deleteTarget: Note?
     @State private var showDeleteError = false
 
+    // A NavigationStack may deliver a path update after a tab transition.
+    // Bind each update to the root that owned it; never let a retired stack's
+    // write change the active tab or its new path.
+    private var rootPath:Binding<[AppRoute]> {
+        let owner=navigation.root
+        return Binding(get:{
+            navigation.root==owner ? navigation.path:[]
+        },set:{ path in
+            guard navigation.root==owner,navigation.path != path else{return}
+            navigation.path=path
+        })
+    }
+
     var body: some View {
-        NavigationStack(path: $navigation.path) {
+        NavigationStack(path: rootPath) {
             Group {
                 if !started {
                     ProgressView("Loading notes")

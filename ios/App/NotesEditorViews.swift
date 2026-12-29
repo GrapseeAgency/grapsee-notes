@@ -2786,7 +2786,7 @@ extension ReferenceNoteEditor{
                 }.frame(minHeight:44).contentShape(Rectangle())
             }.accessibilityIdentifier("editor-tags")
             Spacer()
-            Button{paperReminderInfo=true}label:{GrapseePaperIcon(name:"BellPlus",size:18,color:paperPalette.secondary).frame(width:44,height:44)}
+            Button{paperReminderInfo=true}label:{GrapseePaperIcon(name:"BellPlus",size:18,color:paperPalette.secondary).frame(width:44,height:44).contentShape(Rectangle())}
                 .accessibilityLabel("Reminder").accessibilityHint("Shows current reminder availability")
         }.padding(.leading,22).padding(.trailing,12).buttonStyle(.plain)
             .alert("Reminders",isPresented:$paperReminderInfo){

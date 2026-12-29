@@ -101,7 +101,7 @@ def main():
     all_ok="buildProofSHA256" in receipt
     if a.platform=="iphone":
         receipt["diagnostics"]=[]
-        for theme in THEMES:
+        for theme in (*THEMES,"compact"):
             try:
                 receipt["diagnostics"].extend(preserve_iphone_diagnostics(root,theme))
             except (OSError,ValueError,KeyError,TypeError) as e:

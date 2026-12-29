@@ -473,7 +473,7 @@ extension AdvancedCanvasWorkspace{
             Button(action:onSave){
                 Text("Save").font(GrapseePaperTypography.font(14,bold:true)).foregroundStyle(p.onPrimary)
                     .frame(width:72,height:36).background(p.primaryFill,in:RoundedRectangle(cornerRadius:12))
-                    .frame(minHeight:44)
+                    .frame(minHeight:44).contentShape(Rectangle())
             }.accessibilityIdentifier("advanced-canvas-save")
         }.padding(.horizontal,12).frame(minHeight:54).background(p.background).buttonStyle(.plain)
     }

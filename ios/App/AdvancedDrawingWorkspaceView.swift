@@ -41,7 +41,10 @@ struct AdvancedDrawingWorkspace: View {
                 if useCompactWorkspace{compactWorkspace(geometry.size)}else{rotationWaiting}
             } else {
                 let base: CGFloat = referenceWidth(page)
-                let usableWidth = max(geometry.size.width, 790)
+                // Paper Layers has responsive native columns and a
+                // scrolling header; fit the real landscape safe viewport.
+                // Other workspaces retain their existing minimum-width path.
+                let usableWidth = paperLayers ? geometry.size.width : max(geometry.size.width, 790)
                 let metrics = AdvancedMetrics(width: usableWidth, height: geometry.size.height, reference: base)
                 if usableWidth > geometry.size.width + 1 {
                     ScrollView(.horizontal, showsIndicators: true) {
@@ -109,7 +112,7 @@ struct AdvancedDrawingWorkspace: View {
                         Button(action:onSave){
                             Text("Save").font(GrapseePaperTypography.font(12,bold:true)).foregroundStyle(paperPalette.onPrimary)
                                 .frame(width:46,height:30).background(paperPalette.primaryFill,in:RoundedRectangle(cornerRadius:10))
-                                .frame(minHeight:44)
+                                .frame(minHeight:44).contentShape(Rectangle())
                         }.accessibilityIdentifier("paper-compact-save")
                     }
                     Button{useCompactWorkspace=false;compactScrollLocked=false}label:{Image(systemName:"iphone.landscape").frame(width:42,height:42)}

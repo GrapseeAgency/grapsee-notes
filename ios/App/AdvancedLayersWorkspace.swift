@@ -521,21 +521,27 @@ extension AdvancedLayersWorkspace{
     }
     private var paperWorkspace:some View{
         let p=paperPalette
-        return HStack(spacing:0){
-            if layout.left {
-                paperLayerRail.frame(width:57)
-                Rectangle().fill(p.divider).frame(width:0.7)
-            }
-            DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:layout.guides)
-                .background(AdvancedTheme.colour(engine.document.background))
-                .clipShape(RoundedRectangle(cornerRadius:5))
-                .padding(.horizontal,24).padding(.vertical,18)
-                .frame(maxWidth:.infinity,maxHeight:.infinity)
-                .background(p.fill)
-                .accessibilityIdentifier("advanced-native-drawing-canvas")
-            if layout.right{
-                Rectangle().fill(p.divider).frame(width:0.7)
-                paperLayerInspector.frame(width:max(238,metrics.width*0.305))
+        return GeometryReader{viewport in
+            let bodyHeight=viewport.size.height
+            let verticalCanvasInset=max(4,min(18,(bodyHeight-280)/2))
+            let horizontalCanvasInset:CGFloat=viewport.size.width<790 ? 16:24
+            HStack(spacing:0){
+                if layout.left {
+                    paperLayerRail(availableHeight:bodyHeight).frame(width:57)
+                    Rectangle().fill(p.divider).frame(width:0.7)
+                }
+                DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:layout.guides)
+                    .background(AdvancedTheme.colour(engine.document.background))
+                    .clipShape(RoundedRectangle(cornerRadius:5))
+                    .padding(.horizontal,horizontalCanvasInset).padding(.vertical,verticalCanvasInset)
+                    .frame(maxWidth:.infinity,maxHeight:.infinity)
+                    .background(p.fill)
+                    .accessibilityIdentifier("advanced-native-drawing-canvas")
+                if layout.right{
+                    Rectangle().fill(p.divider).frame(width:0.7)
+                    paperLayerInspector(availableHeight:bodyHeight)
+                        .frame(width:max(238,viewport.size.width*0.305))
+                }
             }
         }.background(p.background)
     }
@@ -547,8 +553,9 @@ extension AdvancedLayersWorkspace{
         }.buttonStyle(.plain).accessibilityLabel(title).accessibilityIdentifier("advanced-tool-"+id)
             .accessibilityAddTraits(selected ? .isSelected:[])
     }
-    private var paperLayerRail:some View{
-        ScrollView(.vertical,showsIndicators:false){
+    private func paperLayerRail(availableHeight:CGFloat)->some View{
+        let inset=max(0,min(5,(availableHeight-7*44)/2))
+        return ScrollView(.vertical,showsIndicators:false){
             VStack(spacing:0){
                 paperRailButton("MousePointer2","Transform","transform"){onPageChange(.transform)}
                 paperRailButton("Brush","Brush","brush",selected:engine.toolId.hasPrefix("paint.")){if !engine.selectTool("paint.watercolour"){toast("Tool unavailable")}}
@@ -557,21 +564,25 @@ extension AdvancedLayersWorkspace{
                 paperRailButton("PenTool","Vector paths","vector"){onPageChange(.vectorPaths)}
                 paperRailButton("Type","Text","text"){onPageChange(.typography)}
                 paperRailButton("LayoutGrid","All workspace tools","more",selected:true,action:onMore)
-            }.frame(maxWidth:.infinity).padding(.vertical,5)
+            }.frame(maxWidth:.infinity).padding(.vertical,inset)
         }.accessibilityIdentifier("advanced-workspace-tool-rail")
     }
     private func paperAddLayer(){
         let destination=folder?.id ?? activeLayer.folderId
         if engine.addAdvancedLayer(folderId:destination){selectedFolder=nil}else{toast(engine.lastError ?? "Layer limit reached")}
     }
-    private var paperLayerInspector:some View{
+    private func paperLayerInspector(availableHeight:CGFloat)->some View{
         let p=paperPalette
+        // Seven 44pt interactions fit the genuine shorter landscape body
+        // when the noninteractive opacity label and value sit beside the
+        // real native adjustable slider, not on a second row.
+        let compactOpacity=availableHeight<342
         return VStack(alignment:.leading,spacing:0){
             HStack{
                 paperLayerText("Layers",16.5,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button(action:paperAddLayer){
-                    GrapseePaperIcon(name:"Plus",size:20,color:p.action).frame(width:44,height:44)
+                    GrapseePaperIcon(name:"Plus",size:20,color:p.action).frame(width:44,height:44).contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(layerCount>=24)
                     .accessibilityLabel("Add layer").accessibilityIdentifier("advanced-layer-action-add")
                     .contextMenu{
@@ -601,20 +612,33 @@ extension AdvancedLayersWorkspace{
                 if let folder{apply(engine.setLayerFolder(folder.id,opacity:value),"Group opacity could not be changed")}
                 else{apply(engine.setLayer(activeLayer.id,opacity:value),"Layer opacity could not be changed")}
             })
-            HStack{
-                paperLayerText("Opacity",13,color:p.text)
-                Spacer()
-                paperLayerText("\(Int((opacity.wrappedValue*100).rounded()))%",12.2,bold:true,color:p.action)
+            if compactOpacity{
+                HStack(spacing:6){
+                    paperLayerText("Opacity",13,color:p.text)
+                    paperOpacitySlider(opacity,p)
+                    paperLayerText("\(Int((opacity.wrappedValue*100).rounded()))%",12.2,bold:true,color:p.action)
+                }
+            }else{
+                HStack{
+                    paperLayerText("Opacity",13,color:p.text)
+                    Spacer()
+                    paperLayerText("\(Int((opacity.wrappedValue*100).rounded()))%",12.2,bold:true,color:p.action)
+                }
+                paperOpacitySlider(opacity,p)
             }
-            Slider(value:opacity,in:0...1,step:0.01).tint(p.primaryFill)
-                .accessibilityLabel("Opacity").accessibilityIdentifier("advanced-layer-opacity").frame(minHeight:36)
             ScrollView(.vertical,showsIndicators:false){
                 LazyVStack(spacing:0){
                     ForEach(Array(AdvancedLayerTree.nodes(frame).reversed()),id:\.id){node in paperTreeNode(node,depth:0)}
                 }
             }.accessibilityIdentifier("advanced-layer-tree")
-        }.padding(.horizontal,12).padding(.vertical,7).frame(maxHeight:.infinity,alignment:.topLeading)
+        }.padding(.horizontal,12).padding(.vertical,compactOpacity ? 3:7)
+            .frame(maxHeight:.infinity,alignment:.topLeading)
             .accessibilityElement(children:.contain).accessibilityIdentifier("advanced-layers-inspector")
+    }
+    private func paperOpacitySlider(_ opacity:Binding<Double>,_ p:GrapseePaperPalette)->some View{
+        Slider(value:opacity,in:0...1,step:0.01).tint(p.primaryFill)
+            .frame(minHeight:44).contentShape(Rectangle())
+            .accessibilityLabel("Opacity").accessibilityIdentifier("advanced-layer-opacity")
     }
     private func paperTreeNode(_ node:AdvancedLayerNode,depth:Int)->AnyView{
         if let folderId=node.folderId,let item=folders.first(where:{$0.id==folderId}){
@@ -698,7 +722,7 @@ extension AdvancedLayersWorkspace{
                 Button("Compositing"){if paperSelectLayer(layer){tab = .compositing;paperOperations=true}}
                 Button("Delete",role:.destructive){if paperSelectLayer(layer,editable:true){paperStartModal(.delete)}}.disabled(layerCount<=1 || AdvancedLayerTree.locked(layer,frame:frame))
             }label:{
-                GrapseePaperIcon(name:layer.locked ? "Lock":"GripVertical",size:16,color:color).frame(width:44,height:44)
+                GrapseePaperIcon(name:layer.locked ? "Lock":"GripVertical",size:16,color:color).frame(width:44,height:44).contentShape(Rectangle())
             }.accessibilityLabel("Options for "+layer.name).accessibilityIdentifier("advanced-layer-menu-"+layer.id)
         }.padding(.leading,CGFloat(min(depth,4))*5)
             .background(selected ? p.tint:.clear,in:RoundedRectangle(cornerRadius:10))
