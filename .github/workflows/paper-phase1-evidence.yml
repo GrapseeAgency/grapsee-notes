@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: paper-phase1-${{ github.ref }}
+  group: paper-phase1-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 jobs:
   android:
@@ -160,7 +160,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   iphone:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[paper-phase1-native-evidence]')
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-phase1-native-evidence]') && !contains(github.event.head_commit.message, '[paper-phase1-android-only]'))
     runs-on: macos-15
     timeout-minutes: 65
     steps:
