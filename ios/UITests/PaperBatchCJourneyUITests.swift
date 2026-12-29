@@ -167,7 +167,7 @@ final class PaperBatchCJourneyUITests:XCTestCase {
             let rows=[(2,2002,"2 pages"),(3,2003,"02:14"),(7,2007,"4 pages"),(10,2010,"3 pages")]
             for (owner,file,metadata) in rows{
                 let row=el(attachment(owner,file))
-                if !full(row,inside:viewport)||!row.label.contains(metadata){return "Actual media metadata/row missing "+metadata}
+                if !full(row,inside:viewport) || !row.label.contains(metadata){return "Actual media metadata/row missing "+metadata}
             }
             return controlState([attachment(10,3010),attachment(8,3008),attachment(3,3003)]+rows.map{attachment($0.0,$0.1)}+rows.map{"paper-attachment-options-"+uuid($0.0)+"-"+uuid($0.1).lowercased()},viewport:viewport)
                 ?? controlState(["paper-attachments-select","paper-attachments-search","paper-attachments-filter-all","paper-attachments-filter-photos","paper-attachments-filter-files","paper-attachments-filter-scans","paper-attachments-filter-audio"])
