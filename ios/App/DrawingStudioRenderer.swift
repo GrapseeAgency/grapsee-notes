@@ -2132,7 +2132,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate {
         default:break
         }
     }
-    func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer)->Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer)->Bool {
         if tracking?.type == .pencil && AdvancedInputSettings.rejectsPalms(engine?.wrappedValue.document.advancedInputSettings){return false}
         return gestureRecognizer.isEnabled
     }

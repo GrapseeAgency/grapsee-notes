@@ -31,9 +31,14 @@ struct AdvancedGuidesWorkspace:View{
     @State private var tab:GuideWorkspaceTab = .grid
     @State private var guideMenu=false
     @State private var rulers=true
-    @State private var measureAX=0.0,measureAY=0.0,measureBX=100.0,measureBY=100.0
+    @State private var measureAX=0.0
+    @State private var measureAY=0.0
+    @State private var measureBX=100.0
+    @State private var measureBY=100.0
     @State private var guideFile:GuideSetupFile?
-    @State private var importing=false,exporting=false,busy=false
+    @State private var importing=false
+    @State private var exporting=false
+    @State private var busy=false
     @State private var message=""
     @State private var selectedVanishingIndex=0
     @State private var presetFamily="Perspective Templates"

@@ -62,7 +62,8 @@ struct AdvancedAnimationWorkspace:View{
     @State private var physicsEditor=false
     @State private var physicsSettings=AdvancedPhysicsMotionSettings()
     @State private var physicsChannel="translation-y"
-    @State private var physicsStart=0,physicsEnd=5000
+    @State private var physicsStart=0
+    @State private var physicsEnd=5000
     @State private var physicsReplace=false
     @State private var physicsWorking=false
     @State private var physicsPreview:PhysicsBakePreview?
@@ -76,8 +77,12 @@ struct AdvancedAnimationWorkspace:View{
     @State private var keyClipboard:AdvancedTimelineClipboard?
     @State private var multiKeyMode=false
     @State private var keyEditor=false
-    @State private var rangeStart=0,rangeEnd=0,moveMs=0,retimeAnchor=0
-    @State private var retimeFactor=1.0,rangeAllTracks=false
+    @State private var rangeStart=0
+    @State private var rangeEnd=0
+    @State private var moveMs=0
+    @State private var retimeAnchor=0
+    @State private var retimeFactor=1.0
+    @State private var rangeAllTracks=false
     @State private var chosenRangeTracks=Set<String>()
     @State private var dragSession:TimelineDragSession?
     @State private var dragCandidate:AdvancedTimelineEdit?
@@ -86,10 +91,18 @@ struct AdvancedAnimationWorkspace:View{
     @State private var lastDragPreviewTime:TimeInterval = 0
     @State private var clipEditor=false
     @State private var clipFrameId=""
-    @State private var clipStart=0,clipDuration=1000
-    @State private var motionStartX=0.0,motionStartY=0.0,motionEndX=0.3,motionEndY=0.0
-    @State private var motionC1X=0.1,motionC1Y = -0.15,motionC2X=0.2,motionC2Y = -0.15
-    @State private var motionStart=0,motionEnd=1000
+    @State private var clipStart=0
+    @State private var clipDuration=1000
+    @State private var motionStartX=0.0
+    @State private var motionStartY=0.0
+    @State private var motionEndX=0.3
+    @State private var motionEndY=0.0
+    @State private var motionC1X=0.1
+    @State private var motionC1Y = -0.15
+    @State private var motionC2X=0.2
+    @State private var motionC2Y = -0.15
+    @State private var motionStart=0
+    @State private var motionEnd=1000
     @State private var message=""
     @State private var preview:UIImage?
     @State private var previewFailed=false
@@ -745,7 +758,7 @@ private final class TimelineContactView:UIView,UIGestureRecognizerDelegate{
             pan.maximumNumberOfTouches=1;pan.delegate=self;tap.require(toFail:pan);addGestureRecognizer(pan);addGestureRecognizer(tap)
         }
     }
-    func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer)->Bool{
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer)->Bool{
         if gestureRecognizer===pan{let v=pan.velocity(in:self);return abs(v.x)>=abs(v.y)}
         return true
     }

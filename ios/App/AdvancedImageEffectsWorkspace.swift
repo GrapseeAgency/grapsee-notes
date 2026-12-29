@@ -29,12 +29,19 @@ struct AdvancedImageEffectsWorkspace:View{
     @State private var selectedEffectIndex:Int?
     @State private var confirmRemoveLayer=false
     @State private var operation:String?
-    @State private var cropX=0.0,cropY=0.0,cropW=100.0,cropH=100.0
+    @State private var cropX=0.0
+    @State private var cropY=0.0
+    @State private var cropW=100.0
+    @State private var cropH=100.0
     @State private var busy=false
     @State private var operationImageId:String?
     @State private var operationPreview:UIImage?
-    @State private var operationWidth=0,operationHeight=0
-    @State private var effectCenterX=0.0,effectCenterY=0.0,effectRadius=24.0,effectStrength=0.65
+    @State private var operationWidth=0
+    @State private var operationHeight=0
+    @State private var effectCenterX=0.0
+    @State private var effectCenterY=0.0
+    @State private var effectRadius=24.0
+    @State private var effectStrength=0.65
     private var editableImages:[DrawingObject]{layer.objects.filter{$0.kind=="image" && $0.shape != "region-cut" && $0.imageBase64 != nil}}
     private var document:DrawingDocument{engine.document}
     private var layer:DrawingLayer{document.activeLayer}

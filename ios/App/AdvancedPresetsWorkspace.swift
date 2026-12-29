@@ -54,13 +54,20 @@ struct AdvancedPresetsWorkspace:View{
     @State private var onlyFavorites=false
     @State private var previewMode="stroke"
     @State private var nameInput=""
-    @State private var creating=false,duplicating=false,removing=false
+    @State private var creating=false
+    @State private var duplicating=false
+    @State private var removing=false
     @State private var selectedTools:Set<String>=[]
     @State private var selectedBrushes:Set<String>=[]
     @State private var creatingCollection=false
     @State private var layoutRoute="brush-library"
-    @State private var showLeft=true,showRight=true,showBottom=true,showGuides=true
-    @State private var importing=false,exporting=false,importBrushes=true
+    @State private var showLeft=true
+    @State private var showRight=true
+    @State private var showBottom=true
+    @State private var showGuides=true
+    @State private var importing=false
+    @State private var exporting=false
+    @State private var importBrushes=true
     @State private var portableFile:PresetPortableFile?
     @State private var message=""
     @FocusState private var nameFocused:Bool
@@ -308,9 +315,16 @@ private struct StudioPresetLibraryConfirmation{
 @MainActor private struct StudioDevicePresetPanel:View{
     @Binding var engine:DrawingEngine
     let metrics:AdvancedMetrics,onClose:()->Void,onApplied:()->Void
-    @State private var stored:AdvancedStudioPresetLibrary?,raw:Data?,loaded=false,busy=false
-    @State private var pending:StudioPresetLibraryConfirmation?,incoming:AdvancedStudioPresetLibrary?
-    @State private var importing=false,exporting=false,backup:StudioPresetBackupFile?,message=""
+    @State private var stored:AdvancedStudioPresetLibrary?
+    @State private var raw:Data?
+    @State private var loaded=false
+    @State private var busy=false
+    @State private var pending:StudioPresetLibraryConfirmation?
+    @State private var incoming:AdvancedStudioPresetLibrary?
+    @State private var importing=false
+    @State private var exporting=false
+    @State private var backup:StudioPresetBackupFile?
+    @State private var message=""
     private let store=AdvancedPresetLibraryFiles.shared
     private func summary(_ l:AdvancedStudioPresetLibrary)->String{
         let b=l.brushes,t=l.tools

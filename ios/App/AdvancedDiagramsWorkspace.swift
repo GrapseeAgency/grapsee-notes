@@ -90,9 +90,16 @@ struct AdvancedDiagramsWorkspace:View{
     @State private var nodeTitle=""
     @State private var shape="rounded-rectangle"
     @State private var newNodeShape="rounded-rectangle"
-    @State private var nodeX=0.0,nodeY=0.0,nodeW=180.0,nodeH=64.0
-    @State private var connectorStyle="curve",connectorArrow="end",connectTo=""
-    @State private var autoLayout=true,smartConnect=true,equalGaps=true
+    @State private var nodeX=0.0
+    @State private var nodeY=0.0
+    @State private var nodeW=180.0
+    @State private var nodeH=64.0
+    @State private var connectorStyle="curve"
+    @State private var connectorArrow="end"
+    @State private var connectTo=""
+    @State private var autoLayout=true
+    @State private var smartConnect=true
+    @State private var equalGaps=true
     @State private var gap=24.0
     @State private var editingGraph=true
     @State private var style=AdvancedDiagramStyle()
@@ -111,7 +118,8 @@ struct AdvancedDiagramsWorkspace:View{
     @State private var message=""
     @State private var creatingNode=false
     @State private var confirmingRemove=false
-    @State private var importing=false,exporting=false
+    @State private var importing=false
+    @State private var exporting=false
     @State private var file:DiagramFile?
     private var graph:GeometryDiagramGraph?{engine.advancedDiagramGraph}
     private var document:DrawingDocument{engine.document}

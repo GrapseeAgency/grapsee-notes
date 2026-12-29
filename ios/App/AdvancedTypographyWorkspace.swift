@@ -28,7 +28,8 @@ struct AdvancedTypographyWorkspace:View{
     @State private var overlay:TypographyOverlay?
     @State private var content=""
     @State private var style=AdvancedTextStyle()
-    @State private var x=240.0,y=360.0
+    @State private var x=240.0
+    @State private var y=360.0
     @State private var selectedID:String?
     @State private var message=""
     @FocusState private var inputFocused:Bool

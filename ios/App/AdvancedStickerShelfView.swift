@@ -24,10 +24,17 @@ struct AdvancedStickerShelfView: View {
     @State private var currentID: UUID?
     @State private var current: AdvancedSticker?
     @State private var preview: UIImage?
-    @State private var name="",feedback="",busy=false,importing=false,exporting=false,confirmDelete=false
+    @State private var name=""
+    @State private var feedback=""
+    @State private var busy=false
+    @State private var importing=false
+    @State private var exporting=false
+    @State private var confirmDelete=false
     @State private var exportFile: StickerFile?
     @State private var exportName="Sticker.gsticker"
-    @State private var x=0.5,y=0.5,scale=1.0
+    @State private var x=0.5
+    @State private var y=0.5
+    @State private var scale=1.0
     @State private var section=0
     private var layer: DrawingLayer {engine.document.activeLayer}
     private var fileStore: AdvancedStickerFiles { .shared }

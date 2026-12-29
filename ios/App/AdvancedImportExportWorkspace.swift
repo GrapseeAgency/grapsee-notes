@@ -63,7 +63,8 @@ struct AdvancedImportExportWorkspace:View{
     @State private var queue:[ExportJob]=[]
     @State private var format:AdvancedOutputFormat = .png
     @State private var resolution="Original"
-    @State private var width=1080,height=1536
+    @State private var width=1080
+    @State private var height=1536
     @State private var quality=1.0
     @State private var transparency=false
     @State private var preserveLayers=true

@@ -24,19 +24,36 @@ struct AdvancedVectorWorkspace:View{
     @State private var tab:VectorWorkspaceTab = .shape
     @State private var shape="rectangle"
     @State private var category="Shapes"
-    @State private var x=120.0,y=120.0,w=400.0,h=300.0,rotation=0.0
+    @State private var x=120.0
+    @State private var y=120.0
+    @State private var w=400.0
+    @State private var h=300.0
+    @State private var rotation=0.0
     @State private var sides=6
-    @State private var radius=20.0,innerRatio=0.48
+    @State private var radius=20.0
+    @State private var innerRatio=0.48
     @State private var lockAspect=false
     @State private var aspect=4.0/3
-    @State private var fillEnabled=false,strokeEnabled=true
-    @State private var fillColor="#748530",strokeColor="#F0E4C4"
-    @State private var strokeWidth=3.0,opacity=1.0,fillOpacity=1.0,strokeOpacity=1.0
-    @State private var lineCap="round",lineJoin="round",dashStyle="Solid"
-    @State private var nodeIndex=0,contourIndex=0
-    @State private var nodeX=0.0,nodeY=0.0,handleX=0.0,handleY=0.0
+    @State private var fillEnabled=false
+    @State private var strokeEnabled=true
+    @State private var fillColor="#748530"
+    @State private var strokeColor="#F0E4C4"
+    @State private var strokeWidth=3.0
+    @State private var opacity=1.0
+    @State private var fillOpacity=1.0
+    @State private var strokeOpacity=1.0
+    @State private var lineCap="round"
+    @State private var lineJoin="round"
+    @State private var dashStyle="Solid"
+    @State private var nodeIndex=0
+    @State private var contourIndex=0
+    @State private var nodeX=0.0
+    @State private var nodeY=0.0
+    @State private var handleX=0.0
+    @State private var handleY=0.0
     @State private var handleIncoming=true
-    @State private var pathOffset=10.0,tolerance=1.0
+    @State private var pathOffset=10.0
+    @State private var tolerance=1.0
     @State private var multiSelect=false
     @State private var message=""
     @State private var pen:VectorPenDraft?

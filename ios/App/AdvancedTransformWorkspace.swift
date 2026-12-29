@@ -16,21 +16,33 @@ struct AdvancedTransformWorkspace:View{
     let onMore:()->Void
     let applyRequest:Int
     @State private var mode="free"
-    @State private var dx=0.0,dy=0.0,scaleX=100.0,scaleY=100.0,angle=0.0,skewX=0.0,skewY=0.0
+    @State private var dx=0.0
+    @State private var dy=0.0
+    @State private var scaleX=100.0
+    @State private var scaleY=100.0
+    @State private var angle=0.0
+    @State private var skewX=0.0
+    @State private var skewY=0.0
     @State private var keepRatio=true
     @State private var pivot="center"
-    @State private var pivotX=0.0,pivotY=0.0
-    @State private var bend=0.0,bendAxis="horizontal"
+    @State private var pivotX=0.0
+    @State private var pivotY=0.0
+    @State private var bend=0.0
+    @State private var bendAxis="horizontal"
     @State private var equalGaps=true
     @State private var message=""
     @State private var confirmWholeLayer=false
     @State private var warpImage:UIImage?
     @State private var warpObjectId:String?
-    @State private var warpWidth=0,warpHeight=0
+    @State private var warpWidth=0
+    @State private var warpHeight=0
     @State private var warpPoints:[GeometryPoint]=[]
-    @State private var warpColumns=3,warpRows=3
-    @State private var liquifyCenter=GeometryPoint(x:0,y:0),liquifyDelta=GeometryPoint(x:0,y:0)
-    @State private var liquifyRadius=24.0,liquifyStrength=0.8
+    @State private var warpColumns=3
+    @State private var warpRows=3
+    @State private var liquifyCenter=GeometryPoint(x:0,y:0)
+    @State private var liquifyDelta=GeometryPoint(x:0,y:0)
+    @State private var liquifyRadius=24.0
+    @State private var liquifyStrength=0.8
     @State private var warpBusy=false
     private var bounds:GeometryRect?{engine.advancedSelectionBounds}
     private var hasSelection:Bool{bounds != nil && !engine.selection.isEmpty}
