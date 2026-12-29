@@ -47,6 +47,39 @@ def source(root, platform, theme, screen):
         return folder/file
     return get(stem,".png"), get(stem+"-hierarchy",".txt")
 
+def preserve_iphone_diagnostics(root, theme):
+    """Retain only explicitly named diagnostic attachments from the actual
+    XCTest exporter. Never copy videos or let diagnostics satisfy captures."""
+    folder=root/"raw"/theme
+    manifest=folder/"manifest.json"
+    if not manifest.is_file():
+        return []
+    results=[]
+    for group in json.loads(manifest.read_text()):
+        for attachment in group.get("attachments", []):
+            name=attachment.get("suggestedHumanReadableName","")
+            allowed=any(
+                name==prefix or name.startswith(prefix+"_") or name.startswith(prefix+".")
+                for screen in SCREENS for prefix in (
+                    "diagnostic-paper-"+screen+"-route",
+                    "diagnostic-paper-"+screen+"-route-hierarchy")
+            )
+            if not allowed:
+                continue
+            file=pathlib.Path(attachment["exportedFileName"])
+            if file.name!=str(file) or file.suffix not in (".png",".txt"):
+                raise ValueError("Unexpected diagnostic attachment path/type")
+            src=folder/file
+            dst=folder/("diagnostic-"+file.name)
+            if dst.exists():
+                raise ValueError("Refusing to overwrite a diagnostic attachment")
+            shutil.copyfile(src,dst)
+            if sha(src)!=sha(dst):
+                raise ValueError("Diagnostic changed in transit")
+            results.append(dict(theme=theme,label=name,path=str(dst.relative_to(root)),
+                                sha256=sha(dst),kind="diagnostic-only"))
+    return results
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("root",type=pathlib.Path)
@@ -66,6 +99,13 @@ def main():
     except OSError as e:
         receipt["buildProofError"]=str(e)
     all_ok="buildProofSHA256" in receipt
+    if a.platform=="iphone":
+        receipt["diagnostics"]=[]
+        for theme in THEMES:
+            try:
+                receipt["diagnostics"].extend(preserve_iphone_diagnostics(root,theme))
+            except (OSError,ValueError,KeyError,TypeError) as e:
+                receipt.setdefault("diagnosticExportErrors",[]).append(dict(theme=theme,error=str(e)))
     for theme in THEMES:
         status=root/"raw"/theme/"status.txt"
         log=root/"raw"/theme/"test.log"

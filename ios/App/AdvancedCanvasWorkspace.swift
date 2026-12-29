@@ -240,10 +240,10 @@ private struct NativeDocumentRulers:View {
                     if tick.major {
                         let text=String(format:"%.5g",locale:Locale(identifier:"en_US_POSIX"),tick.value)
                         let at=horizontal ? CGPoint(x:a.x,y:rulerHeight/3):CGPoint(x:rulerWidth*0.33,y:a.y)
-                        context.draw(Text(text).font(.system(size:8)).foregroundStyle(AdvancedTheme.ink),at:at)
+                        context.draw(Text(text).font(.system(size:8)).foregroundColor(AdvancedTheme.ink),at:at)
                     }
                 }
-                if horizontal {context.draw(Text("\(edge.axis)·\(unit)").font(.system(size:7,weight:.semibold)).foregroundStyle(AdvancedTheme.glyph),at:CGPoint(x:rulerWidth/2,y:rulerHeight/2))}
+                if horizontal {context.draw(Text("\(edge.axis)·\(unit)").font(.system(size:7,weight:.semibold)).foregroundColor(AdvancedTheme.glyph),at:CGPoint(x:rulerWidth/2,y:rulerHeight/2))}
             }
             context.stroke(ticks,with:.color(AdvancedTheme.glyph.opacity(0.76)),lineWidth:0.55)
         }

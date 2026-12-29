@@ -319,6 +319,8 @@ jobs:
             ${{ runner.temp }}/paper-iphone/raw/*/test.log
             ${{ runner.temp }}/paper-iphone/raw/*/status.txt
             ${{ runner.temp }}/paper-iphone/raw/*/manifest.json
+            ${{ runner.temp }}/paper-iphone/raw/*/diagnostic-*.png
+            ${{ runner.temp }}/paper-iphone/raw/*/diagnostic-*.txt
             ${{ runner.temp }}/paper-iphone/raw/compact/content-size.txt
           if-no-files-found: error
           retention-days: 1

@@ -33,13 +33,105 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         XCTAssertGreaterThanOrEqual(item.frame.width,min-0.01,"Small width for "+id)
         XCTAssertGreaterThanOrEqual(item.frame.height,min-0.01,"Small height for "+id)
     }
+    /// Check the exact live native route and fixture immediately around the
+    /// screenshot, not only an earlier successful navigation assertion.
+    /// This prevents crediting a stale previous route or loading screen.
+    private func captureState(_ app:XCUIApplication,_ screen:String)->String?{
+        guard app.state == .runningForeground else{return "App not foreground"}
+        guard !app.alerts.firstMatch.exists else{return "Unexpected app alert"}
+        guard (app.frame.width>app.frame.height)==(screen=="11.06") else{return "App orientation mismatch"}
+        let all=["new-note","folder-page-title","editor-save","advanced-canvas-save"]
+        let expected:String
+        switch screen {
+        case "01":expected=all[0]
+        case "02":expected=all[1]
+        case "09":expected=all[2]
+        case "11.06":expected=all[3]
+        default:return "Unknown screen"
+        }
+        guard el(app,expected).exists else{return "Missing unique route "+expected}
+        for other in all where other != expected {
+            if el(app,other).exists{return "Other route marker still visible: "+other}
+        }
+        switch screen {
+        case "01":
+            guard app.staticTexts["Hello, Arafat"].exists,el(app,"notes-tab").isSelected,
+                  el(app,"new-note").isHittable else{return "Home greeting/tab/action not ready"}
+            for name in ["Product Roadmap","Meeting Notes","Ideas & Experiments","Weekend Plans"] {
+                if !title(app,name).exists{return "Missing fixture note "+name}
+            }
+            guard !app.staticTexts["Opening notebook…"].exists else{return "Notebook still opening"}
+        case "02":
+            guard app.staticTexts["6 folders · 24 notes"].exists,el(app,"folders-tab").isSelected,
+                  el(app,"paper-folder-create").isHittable else{return "Folder count/tab/action not ready"}
+            for folder in ["work","personal","journal","ideas","study","travel"] {
+                if !el(app,"paper-folder-"+folder).exists{return "Missing fixture folder "+folder}
+            }
+        case "09":
+            let heading=el(app,"note-title"),body=el(app,"note-body")
+            guard heading.exists,body.exists,el(app,"editor-save").isHittable,
+                  !el(app,"editor-selected-cover").exists else{return "Blank editor not ready"}
+            let headingValue=heading.value as? String ?? ""
+            let bodyValue=body.value as? String ?? ""
+            // UIKit reports the empty single-line placeholder as its value
+            // on some versions. The text body itself must remain empty.
+            guard headingValue.isEmpty || headingValue=="Title" else{return "Editor title is not blank"}
+            guard bodyValue.isEmpty else{return "Editor body is not blank"}
+        case "11.06":
+            guard el(app,"advanced-layer-select-"+uuid(204)).isSelected,
+                  el(app,"advanced-canvas-save").isHittable,
+                  app.staticTexts["91%"].exists else{return "Selected fixture layer not ready"}
+            for id in [201,202,203,204] {
+                if !el(app,"advanced-layer-select-"+uuid(id)).exists{return "Missing fixture layer "+uuid(id)}
+            }
+        default:return "Unknown screen"
+        }
+        return nil
+    }
+    private func nativeImage(_ png:Data)->CGImage? {UIImage(data:png)?.cgImage}
+    private func sameNativeSamples(_ a:Data,_ b:Data)->Bool{
+        guard let left=nativeImage(a),let right=nativeImage(b),
+              left.width==right.width,left.height==right.height,
+              left.bytesPerRow==right.bytesPerRow,left.bitsPerPixel==right.bitsPerPixel,
+              let leftData=left.dataProvider?.data,let rightData=right.dataProvider?.data else{return false}
+        // Inspect full decoded samples only. Neither image is transformed,
+        // registered, masked, or re-encoded for the saved evidence.
+        return (leftData as Data)==(rightData as Data)
+    }
     private func capture(_ app:XCUIApplication,_ screen:String){
-        // The actual system screenshot bytes, not XCUI app-element crop.
-        let shot=XCUIScreen.main.screenshot()
-        let image=XCTAttachment(data:shot.pngRepresentation,uniformTypeIdentifier:"public.png")
-        image.name="paper-"+screen;image.lifetime = .keepAlways;add(image)
-        let hierarchy=XCTAttachment(string:"screen="+screen+"\n"+app.debugDescription)
-        hierarchy.name="paper-"+screen+"-hierarchy";hierarchy.lifetime = .keepAlways;add(hierarchy)
+        let deadline=Date().addingTimeInterval(30)
+        var diagnostics=[String]()
+        while Date()<deadline {
+            if let issue=captureState(app,screen){diagnostics.append(issue);RunLoop.current.run(until:Date().addingTimeInterval(0.25));continue}
+            // A live XCTest hierarchy may be ready before the actual screen
+            // compositor presents it. Let the real Simulator display settle.
+            RunLoop.current.run(until:Date().addingTimeInterval(0.4))
+            if let issue=captureState(app,screen){diagnostics.append(issue);continue}
+            var png=XCUIScreen.main.screenshot().pngRepresentation
+            if screen=="01" || screen=="02" {
+                RunLoop.current.run(until:Date().addingTimeInterval(0.25))
+                let next=XCUIScreen.main.screenshot().pngRepresentation
+                guard sameNativeSamples(png,next) else{diagnostics.append("Static full-display frames still changing");continue}
+                png=next
+                diagnostics.append("Two full native static-route frames matched")
+            }
+            guard let raw=nativeImage(png),(raw.width>raw.height)==(screen=="11.06") else{
+                diagnostics.append("Actual PNG rotation mismatch");continue
+            }
+            if let issue=captureState(app,screen){diagnostics.append(issue);continue}
+            // The exact XCUIScreen PNG bytes, not an app-element crop.
+            let image=XCTAttachment(data:png,uniformTypeIdentifier:"public.png")
+            image.name="paper-"+screen;image.lifetime = .keepAlways;add(image)
+            let hierarchy=XCTAttachment(string:"screen="+screen+"\nroute/fixture/foreground confirmed before and after\n"+diagnostics.joined(separator:"\n")+"\n"+app.debugDescription)
+            hierarchy.name="paper-"+screen+"-hierarchy";hierarchy.lifetime = .keepAlways;add(hierarchy)
+            return
+        }
+        // Diagnostic names deliberately cannot match canonical receipt IDs.
+        let failed=XCTAttachment(data:XCUIScreen.main.screenshot().pngRepresentation,uniformTypeIdentifier:"public.png")
+        failed.name="diagnostic-paper-"+screen+"-route";failed.lifetime = .keepAlways;add(failed)
+        let hierarchy=XCTAttachment(string:"NO CANONICAL CAPTURE\n"+diagnostics.joined(separator:"\n")+"\n"+app.debugDescription)
+        hierarchy.name="diagnostic-paper-"+screen+"-route-hierarchy";hierarchy.lifetime = .keepAlways;add(hierarchy)
+        XCTFail("Native screenshot route, fixture, foreground, and displayed state never settled: "+screen)
     }
     private func orientation(_ app:XCUIApplication,landscape:Bool){
         let deadline=Date().addingTimeInterval(30)
