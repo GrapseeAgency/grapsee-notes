@@ -1003,17 +1003,38 @@ class PaperPhase1JourneyTest {
             // Save footer covering the cover choice despite its semantics
             // node being reported displayed. Dismiss the real keyboard as
             // a user would, then require a stable restored input viewport.
-            if(nativeImeState(s).shown){
-                ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("input keyevent 4")).use{it.readBytes()}
+            // The e067 run demonstrated a second genuine race: the native
+            // keyboard can appear AFTER text replacement has returned. Wait
+            // for the actual OS window/inset before sending the first real
+            // Back (as the already verified note-title keyboard test does).
+            // Log the before/after native states so a further failure can
+            // distinguish an input dispatch defect from test timing.
+            assertTrue(dir.isDirectory||dir.mkdirs())
+            val imeTrace=File(dir,"diagnostic-custom-folder-ime-"+(if(paper)"paper" else "legacy")+".txt")
+            fun trace(label:String){
+                imeTrace.appendText(label+" "+nativeImeState(s)+" createRoute="+
+                    model(s){it.expandedDestination==ExpandedDestination.CreateFolder}+"\n")
             }
-            var hiddenSince=0L
-            screen.waitUntil(15000){
-                val hidden=runCatching{!nativeImeState(s).shown&&model(s){it.expandedDestination==ExpandedDestination.CreateFolder}}.getOrDefault(false)
-                val now=SystemClock.uptimeMillis()
-                if(!hidden){hiddenSince=0L;false}else{
-                    if(hiddenSince==0L)hiddenSince=now
-                    now-hiddenSince>=500L
+            try{
+                node("create-folder-description").assertIsFocused()
+                trace("After native description input")
+                screen.waitUntil(12000){nativeImeState(s).shown&&model(s){it.expandedDestination==ExpandedDestination.CreateFolder}}
+                trace("Immediately before real Back (IME visible)")
+                ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("input keyevent 4")).use{it.readBytes()}
+                trace("Immediately after real Back")
+                var hiddenSince=0L
+                screen.waitUntil(15000){
+                    val hidden=runCatching{!nativeImeState(s).shown&&model(s){it.expandedDestination==ExpandedDestination.CreateFolder}}.getOrDefault(false)
+                    val now=SystemClock.uptimeMillis()
+                    if(!hidden){hiddenSince=0L;false}else{
+                        if(hiddenSince==0L)hiddenSince=now
+                        now-hiddenSince>=500L
+                    }
                 }
+                trace("Continuously hidden for 500ms; real route retained")
+            }catch(failure:Throwable){
+                runCatching{trace("Failure: "+failure.toString())}
+                throw failure
             }
             await("expanded-create-folder")
             node("create-folder-name").assertTextContains(name)
