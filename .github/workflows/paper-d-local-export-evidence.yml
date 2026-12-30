@@ -156,6 +156,7 @@ jobs:
           offline_dir="$EVIDENCE/raw/offline-smoke"
           mkdir -p "$offline_dir"
           offline_guest_created=0
+          offline_cellular_boot=""
           offline_launcher_ready() {
             local label="$1" stable=0 actual="" deadline=$((SECONDS+100)) window_dump
             while [ "$SECONDS" -lt "$deadline" ]; do
@@ -217,11 +218,39 @@ jobs:
             [[ "$density" = 'Override density: 360' || "$density" = 'Physical density: 360' ]] || return 1
             [ "$font" = 1.0 ] || return 1
             printf 'avd=%s\nserial=%s\nsdk=%s\nboot=%s\nfingerprint=%s\nsize=%s\ndensity=%s\nfont=%s\n' "$name" "$serial" "$sdk" "$boot" "$fingerprint" "$size" "$density" "$font" >"$offline_dir/diagnostic-offline-device.txt"
-            # Only this fresh disposable, verified exact AVD. No real user
-            # device or network, and no network permission in the app.
+            # Only this fresh disposable, verified exact AVD. Disable real
+            # cellular data while telephony is available, BEFORE airplane mode.
+            # The preceding hosted guest's data command after airplane mode
+            # returned successfully but actual mobile_data remained 1.
+            # No direct settings writes or assumed radio/connectivity state.
+            local airplane_before data_before data_now airplane_now data_deadline stable_data=0 initial_boot
+            airplane_before="$(timeout 10 adb shell settings get global airplane_mode_on | tr -d '\r')" || return 1
+            data_before="$(timeout 10 adb shell settings get global mobile_data | tr -d '\r')" || return 1
+            initial_boot="$(timeout 8 adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')" || return 1
+            [[ "$initial_boot" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 1
+            printf 'avd=%s\nserial=%s\nbootId=%s\ninitialAirplane=%s\ninitialMobileData=%s\n' \
+              "$name" "$serial" "$initial_boot" "$airplane_before" "$data_before" >"$offline_dir/diagnostic-offline-cellular-before-airplane.txt"
+            [ "$airplane_before" = 0 ] && [[ "$data_before" = 0 || "$data_before" = 1 ]] || return 1
+            timeout 15 adb shell svc data disable >"$offline_dir/diagnostic-offline-data-disable-command.txt" 2>&1 || return 1
+            printf 'Actual svc data disable process exited 0.\n' >>"$offline_dir/diagnostic-offline-data-disable-command.txt"
+            data_deadline=$((SECONDS+30))
+            while [ "$SECONDS" -lt "$data_deadline" ]; do
+              airplane_now="$(timeout 8 adb shell settings get global airplane_mode_on | tr -d '\r')" || return 1
+              data_now="$(timeout 8 adb shell settings get global mobile_data | tr -d '\r')" || return 1
+              printf 'actual runnerElapsedSec=%s airplane=%s mobileData=%s\n' "$SECONDS" "$airplane_now" "$data_now" >>"$offline_dir/diagnostic-offline-cellular-before-airplane.txt"
+              [ "$airplane_now" = 0 ] || return 1
+              if [ "$data_now" = 0 ]; then
+                stable_data=$((stable_data+1))
+                [ "$stable_data" -ge 3 ] && break
+              else stable_data=0; fi
+              sleep 1
+            done
+            [ "$stable_data" -ge 3 ] && [ "$airplane_now" = 0 ] && [ "$data_now" = 0 ] || return 1
+            offline_cellular_boot="$(timeout 8 adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')" || return 1
+            [ "$offline_cellular_boot" = "$initial_boot" ] || return 1
+            printf 'confirmedBootId=%s\nconfirmedAirplane=%s\nconfirmedMobileData=%s\n' "$offline_cellular_boot" "$airplane_now" "$data_now" >>"$offline_dir/diagnostic-offline-cellular-before-airplane.txt"
             timeout 15 adb shell cmd connectivity airplane-mode enable || return 1
             timeout 15 adb shell svc wifi disable || return 1
-            timeout 15 adb shell svc data disable || return 1
           }
           offline_snapshot() {
             local phase="$1" prefix="$offline_dir/diagnostic-offline-$1" serial name boot_id uptime
@@ -233,6 +262,9 @@ jobs:
             serial="$(timeout 8 adb get-serialno | tr -d '\r')" || return 1
             name="$(timeout 15 adb emu avd name | tr -d '\r' | head -n 1)" || return 1
             boot_id="$(timeout 8 adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')" || return 1
+            # Both original strict offline snapshots must be this exact
+            # actual guest that proved cellular data off before airplane mode.
+            [ -n "$offline_cellular_boot" ] && [ "$boot_id" = "$offline_cellular_boot" ] || return 1
             uptime="$(timeout 8 adb shell cat /proc/uptime | tr -d '\r')" || return 1
             printf 'avd=%s\nserial=%s\nbootId=%s\nuptime=%s\n' "$name" "$serial" "$boot_id" "$uptime" >"$prefix-identity.txt"
             python3 tools/paper_d_offline_smoke_receipt.py "$offline_dir" --phase "$phase"
