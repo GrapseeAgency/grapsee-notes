@@ -715,6 +715,22 @@ class PaperDrawingNativeJourneyTest {
         tap("advanced-drawing-back");orient(s,"drawing-canvas",false);assertEquals(savedChange,document(s))
         open(s,route);preview()
     }
+    /** Real static tool gallery/test pads have an independent Focus button,
+     * and the Canvas pointer returns to the actual editable portrait. */
+    private fun staticToolCanvasRoundTrip(s:ActivityScenario<NotesActivity>,route:String,expected:DrawingDocument){
+        val tag="paper-advanced-rail-pan";val root="advanced-drawing-$route"
+        orient(s,root,true)
+        screen.onNode(hasContentDescription("Canvas") and hasAnyAncestor(hasTestTag(tag)),useUnmergedTree=true).assertIsDisplayed()
+        tap("advanced-drawing-fit");screen.waitUntil(15000){shown(root)&&!exists("paper-advanced-inspector")}
+        assertEquals(expected,document(s));assertTrue(bars(s,true))
+        tap("advanced-drawing-fit");screen.waitUntil(15000){shown("paper-advanced-inspector")}
+        assertEquals(expected,document(s))
+        tap(tag);orient(s,"drawing-canvas",false);target("drawing-save")
+        assertEquals(expected,document(s))
+        open(s,route);assertEquals(expected,document(s));await("paper-advanced-inspector")
+        File(out,"diagnostic-static-tool-canvas-$route-proof.txt").writeText(
+            "NONCANONICAL genuine native Focus separately hid/restored inspector; Canvas pointer returned actual portrait and reopened $route; full current editable document sha=${sha(drawingDocumentBytes(expected))} retained.")
+    }
     private fun staticPreviewDialog(){
         await("paper-static-preview-navigation")
         listOf("paper-static-preview-apply","paper-static-preview-discard","paper-static-preview-stay").forEach(::target)
@@ -925,6 +941,11 @@ class PaperDrawingNativeJourneyTest {
                 preview.assertContentDescriptionEquals("Rendered Fine liner brush sample")
                 node("advanced-brush-profile-advanced.paper-fine-liner").assertIsSelected()
                 assertEquals(before.frames,document(s).frames)
+                staticToolCanvasRoundTrip(s,"brush-library",document(s))
+                screen.waitUntil(35000){runCatching{
+                    node("advanced-brush-profile-advanced.paper-fine-liner").assertIsSelected()
+                    node("advanced-brush-main-preview-rendered").assertContentDescriptionEquals("Rendered Fine liner brush sample").isDisplayed()
+                }.getOrDefault(false)}
             }
             "11.04"->{
                 val original=actualBrushSampleFrame(s,before,"before")
@@ -941,6 +962,10 @@ class PaperDrawingNativeJourneyTest {
                 File(out,"diagnostic-brush-current-render-proof.txt").writeText(
                     "NONCANONICAL actual current native brush previews after real taper change; all three genuine regions changed: $counts pixels. Exact editable frame content unchanged.")
                 assertEquals(changed,document(s))
+                val canUndo=engineCheck(s){it.canUndoAdvancedBrushEdit};assertTrue(canUndo)
+                staticToolCanvasRoundTrip(s,"brush-editor",changed)
+                assertEquals("73%",node("advanced-brush-taper").fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+                assertTrue(engineCheck(s){it.canUndoAdvancedBrushEdit})
             }
             "11.05"->{
                 val tag="advanced-selection-add-mask"
@@ -1045,7 +1070,76 @@ class PaperDrawingNativeJourneyTest {
                 staticSaveHistoryProof(id,s,document(s))
             }
             "11.13"->{choice("paper-text-style","regular");tap("paper-text-apply");screen.waitUntil(20000){document(s).activeLayer.objects.any{it.advancedText?.family=="caveat"&&it.advancedText?.weight==400}}}
-            "11.14"->{tap("paper-place-stamp");screen.waitUntil(35000){document(s).activeLayer.objects.any{it.advancedAssetName=="Artist cat"}}}
+            "11.14"->{
+                // Canonical sticker sheet is captured before this supplemental
+                // interaction. Real placement choices must survive route changes
+                // without touching the editable artwork or creating history.
+                val route="materials";val canvas="paper-advanced-rail-pan"
+                val brush="paper-advanced-rail-brush";val eraser="paper-advanced-rail-eraser"
+                fun unchangedArtwork(){
+                    assertEquals(before.frames,document(s).frames)
+                    assertTrue(engineCheck(s){!it.canUndo&&!it.canRedo})
+                }
+                fun placementChoices(){
+                    orient(s,"advanced-drawing-$route",true);await("paper-cat-sticker-sheet")
+                    node("paper-sticker-k2").assertIsSelected()
+                    assertEquals("137 px",node("advanced-material-stamp-size").fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+                    assertEquals("61%",node("advanced-material-stamp-opacity").fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+                    node("paper-sticker-rotate").assertIsSelected()
+                    unchangedArtwork()
+                }
+                tap("paper-sticker-k2");progress("advanced-material-stamp-size",brushFraction(137.0))
+                progress("advanced-material-stamp-opacity",.61)
+                node("paper-sticker-rotate").assertIsNotSelected();tap("paper-sticker-rotate")
+                placementChoices()
+                screen.onNode(hasContentDescription("Canvas") and hasAnyAncestor(hasTestTag(canvas)),useUnmergedTree=true).assertIsDisplayed()
+                tap(canvas);orient(s,"drawing-canvas",false);unchangedArtwork();assertEquals(before,document(s))
+                open(s,route);placementChoices()
+                screen.onNode(hasContentDescription("Brushes") and hasAnyAncestor(hasTestTag(brush)),useUnmergedTree=true).assertIsDisplayed()
+                tap(brush);orient(s,"advanced-drawing-brush-library",true);unchangedArtwork();assertEquals(before,document(s))
+                tap("advanced-drawing-back");orient(s,"drawing-canvas",false)
+                open(s,route);placementChoices()
+                tap(eraser);orient(s,"drawing-canvas",false)
+                assertTrue(engineCheck(s){it.toolId=="erase.hard"});unchangedArtwork()
+                open(s,route);placementChoices()
+                // Live Materials is a real canvas, not a static sticker sheet.
+                tap("advanced-material-kind-materials");await("advanced-live-canvas")
+                tap(brush);screen.waitUntil(15000){engineCheck(s){it.toolId=="pencil.graphite"}&&shown("advanced-live-canvas")}
+                tap(eraser);screen.waitUntil(15000){engineCheck(s){it.toolId=="erase.hard"}&&shown("advanced-live-canvas")}
+                unchangedArtwork();tap("advanced-material-kind-stamps");placementChoices()
+                // Restore original reference size/opacity/rotation while Tag
+                // cat is still selected. Invoke the genuine Artist cat card
+                // and Place in the SAME native composition before a rendered
+                // recomposition, then duplicate Place and try to leave.
+                progress("advanced-material-stamp-size",brushFraction(148.0))
+                progress("advanced-material-stamp-opacity",.97);tap("paper-sticker-rotate")
+                node("paper-sticker-rotate").assertIsNotSelected()
+                node("paper-sticker-k2").assertIsSelected()
+                val artist="paper-sticker-k6";node(artist).assertIsNotSelected()
+                val place="paper-place-stamp"
+                val materials="advanced-material-kind-materials"
+                val zoom="advanced-drawing-zoom";val pages="advanced-drawing-more"
+                listOf(artist,place,canvas,materials,zoom,pages).forEach{target(it);node(it).assertIsEnabled()}
+                fun actualClick(id:String)=requireNotNull(node(id).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+                val pickArtist=actualClick(artist);val doPlace=actualClick(place);val leave=actualClick(canvas)
+                val changeTab=actualClick(materials);val showZoom=actualClick(zoom);val showPages=actualClick(pages)
+                val beforePlace=document(s)
+                screen.runOnIdle{
+                    assertTrue(pickArtist());assertTrue(doPlace());assertTrue(doPlace())
+                    // Previously captured callbacks must read live placement
+                    // ownership, including a tab change before the Canvas exit.
+                    assertTrue(changeTab());assertTrue(showZoom());assertTrue(showPages());assertTrue(leave())
+                }
+                screen.waitUntil(35000){document(s).activeLayer.objects.count{it.advancedAssetName=="Artist cat"}==
+                    beforePlace.activeLayer.objects.count{it.advancedAssetName=="Artist cat"}+1}
+                orient(s,"drawing-canvas",false)
+                assertFalse(exists("advanced-drawing-zoom-dialog"));assertFalse(exists("advanced-drawing-page-menu"))
+                val placed=document(s).activeLayer.objects.last()
+                assertEquals("Artist cat",placed.advancedAssetName);assertEquals(148.0,placed.size,.06);assertEquals(.97,placed.opacity,.01)
+                assertEquals(0.0,placed.rotation,.001);assertTrue(placed.imageBase64?.isNotBlank()==true)
+                assertEquals(beforePlace.activeLayer.objects,document(s).activeLayer.objects.dropLast(1))
+                assertTrue(engineCheck(s){it.canUndo&&!it.canRedo})
+            }
             "11.15"->{
                 assertTrue(actualReferenceEffectValues());assertEquals(before,document(s))
                 tap("paper-effect-apply")
@@ -1085,6 +1179,10 @@ class PaperDrawingNativeJourneyTest {
                 choice("paper-stylus-drawing-hand","left");assertEquals("left",document(s).advancedInputSettings?.drawingHand)
                 fun mirrored(rail:String,inspector:String):Boolean=runCatching{node(rail).fetchSemanticsNode().boundsInRoot.left>node(inspector).fetchSemanticsNode().boundsInRoot.right}.getOrDefault(false)
                 screen.waitUntil(10000){mirrored("paper-advanced-rail","paper-advanced-inspector")}
+                val changed=document(s)
+                staticToolCanvasRoundTrip(s,"stylus",changed)
+                screen.waitUntil(15000){mirrored("paper-advanced-rail","paper-advanced-inspector")}
+                assertEquals(changed,document(s))
                 tap("advanced-drawing-layers-button");orient(s,"advanced-drawing-layers",true)
                 screen.waitUntil(15000){mirrored("advanced-layers-rail","advanced-layers-inspector")}
             }
@@ -1115,7 +1213,8 @@ class PaperDrawingNativeJourneyTest {
             else->""
         }
         val effectProof=if(id=="11.15")"; all four actual rapid native slider edits retained together, exact single Apply and Undo/Redo with unchanged rest of model"else""
-        return "Actual editable model changed ${sha(drawingDocumentBytes(before))} → ${sha(drawingDocumentBytes(after))}; real saved GDRAW decoded byte-source matches live state$routeProof$brushProof$effectProof"
+        val stampProof=if(id=="11.14")"; actual static Canvas / Brushes / Eraser route round trips preserved placement choices and artwork; live Materials Brush / Eraser stayed in editable canvas; rapid actual Artist card / Place / duplicate Place / Materials / Zoom / Pages / Canvas actions inserted exactly one real selected Artist sticker (not the stale Tag cat) and retained original artwork"else""
+        return "Actual editable model changed ${sha(drawingDocumentBytes(before))} → ${sha(drawingDocumentBytes(after))}; real saved GDRAW decoded byte-source matches live state$routeProof$brushProof$effectProof$stampProof"
     }
     /** Independent real native transfer function; no canonical image or
      * reference-state credit. Uses the same real editable source as 11.19,

@@ -148,6 +148,28 @@ internal fun <T> paperCurrentEffectComparison(
     }
 }
 
+/** Session-only placement choices survive the real Canvas/Brushes route
+ * round trip without editing stored artwork or calling a drawing tool. */
+internal data class PaperStampChoices(val key:String,val size:Double,val opacity:Double,val rotateToStroke:Boolean)
+internal object PaperStampChoiceMemory{
+    private val choices=java.util.WeakHashMap<DrawingEngine,PaperStampChoices>()
+    @Synchronized fun current(engine:DrawingEngine):PaperStampChoices=
+        choices[engine]?:PaperStampChoices("k6",engine.brush.size,engine.brush.opacity,false)
+    @Synchronized fun remember(engine:DrawingEngine,value:PaperStampChoices){
+        require(paperCatStamps.any{it.key==value.key}&&value.size.isFinite()&&value.size in .5..512.0&&
+            value.opacity.isFinite()&&value.opacity in 0.0..1.0)
+        choices[engine]=value
+    }
+}
+internal fun paperStampNavigationBlocked(paper:Boolean,placementActive:Boolean):Boolean=
+    paper&&placementActive
+/** Same guard is used by actual route and history callbacks, and keeps the
+ * operation owner in place while the current asset is being inserted. */
+internal fun withPaperStampNavigation(paper:Boolean,placementActive:Boolean,onBlocked:()->Unit,action:()->Unit):Boolean{
+    // Placement ownership is authoritative regardless of the composed tab.
+    if(paperStampNavigationBlocked(paper,placementActive)){onBlocked();return false}
+    action();return true
+}
 internal data class PaperCatStamp(val key:String,val name:String,val width:Int,val height:Int)
 internal val paperCatStamps=listOf(PaperCatStamp("k0","Folder cat",274,244),PaperCatStamp("k1","Magnifier cat",300,186),
     PaperCatStamp("k2","Tag cat",317,240),PaperCatStamp("k3","Star cat",243,231),PaperCatStamp("k6","Artist cat",319,231),
@@ -169,7 +191,7 @@ internal fun paperCatStampMark(doc:DrawingDocument,stamp:PaperCatStamp,png:ByteA
     return DrawingObject(kind="image",toolId="import.image",points=listOf(DrawingPoint(.5-width/2,.5-height/2),DrawingPoint(.5+width/2,.5+height/2)),
         size=size,opacity=opacity,rotation=angle,imageBase64=Base64.getEncoder().encodeToString(png),advancedAssetName=stamp.name,advancedAssetKind="png")
 }
-@Composable internal fun PaperCatStampSheet(p:GrapseePaperPalette,regular:Boolean,selectedKey:String,zoom:Float,onPick:(PaperCatStamp)->Unit){
+@Composable internal fun PaperCatStampSheet(p:GrapseePaperPalette,regular:Boolean,selectedKey:String,zoom:Float,enabled:Boolean=true,onPick:(PaperCatStamp)->Unit){
     val context=LocalContext.current
     var search by rememberSaveable{mutableStateOf(false)}
     var query by rememberSaveable{mutableStateOf("")}
@@ -179,10 +201,10 @@ internal fun paperCatStampMark(doc:DrawingDocument,stamp:PaperCatStamp,png:ByteA
         Column(Modifier.fillMaxSize().padding(horizontal=if(regular)17.dp else 10.dp,vertical=7.dp)){
             Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
                 if(search)BasicTextField(query,{query=it.take(80)},Modifier.weight(1f).heightIn(min=48.dp).testTag("paper-sticker-search"),
-                    textStyle=GrapseePaperTypography.style(14f).copy(color=p.text),cursorBrush=SolidColor(p.action),singleLine=true)
+                    textStyle=GrapseePaperTypography.style(14f).copy(color=p.text),cursorBrush=SolidColor(p.action),singleLine=true,enabled=enabled)
                 else PaperText("Notebook stickers",p,17f,true,Modifier.weight(1f),maxLines=2)
                 PaperIconButton(if(search)"X"else"Search",if(search)"Close sticker search"else"Search stickers",p,size=18.dp,
-                    modifier=Modifier.testTag("paper-sticker-search-toggle")){search=!search;if(!search)query=""}
+                    modifier=Modifier.testTag("paper-sticker-search-toggle"),enabled=enabled){search=!search;if(!search)query=""}
             }
             Box(Modifier.fillMaxWidth().height(.7.dp).background(p.divider))
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
@@ -200,7 +222,7 @@ internal fun paperCatStampMark(doc:DrawingDocument,stamp:PaperCatStamp,png:ByteA
                                 Box(Modifier.weight(1f).height(slotHeight).clip(shape).background(if(chosen)p.tint else Color.Transparent)
                                     .then(if(chosen)Modifier.border(1.4.dp,p.action,shape)else Modifier)
                                     .testTag("paper-sticker-${stamp.key}").semantics{contentDescription=stamp.name;selected=chosen}
-                                    .clickable(enabled=res!=0,role=Role.Button){onPick(stamp)},contentAlignment=Alignment.Center){
+                                    .clickable(enabled=res!=0&&enabled,role=Role.Button){onPick(stamp)},contentAlignment=Alignment.Center){
                                     if(res!=0)Image(painterResource(res),null,Modifier.fillMaxSize().padding(8.dp).graphicsLayer(scaleX=zoom,scaleY=zoom),contentScale=ContentScale.Fit)
                                     else PaperText("Asset unavailable",p,11f,color=p.secondary,maxLines=2)
                                 }

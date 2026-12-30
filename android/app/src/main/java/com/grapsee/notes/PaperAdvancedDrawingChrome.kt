@@ -235,8 +235,24 @@ internal fun paperSplitMeasure(width:Dp,regular:Boolean,paletteGrid:Boolean=fals
 /** Static preview workspaces use real Canvas / Brushes destinations rather
  * than toggling a hidden pan mode or selecting a tool on non-drawing artwork. */
 @Composable internal fun PaperAdvancedStaticSplit(p:GrapseePaperPalette,regular:Boolean,chosen:String,onRail:(String)->Unit,
-    main:@Composable BoxScope.()->Unit,inspector:@Composable ColumnScope.()->Unit){
-    PaperAdvancedSplitContent(p,regular,chosen,onRail,focused=false,paletteGrid=false,staticLabels=true,main=main,inspector=inspector)
+    main:@Composable BoxScope.()->Unit,inspector:@Composable ColumnScope.()->Unit)=
+    PaperAdvancedStaticSplit(p,regular,chosen,onRail,false,main,inspector)
+@Composable internal fun PaperAdvancedStaticSplit(p:GrapseePaperPalette,regular:Boolean,chosen:String,onRail:(String)->Unit,
+    focused:Boolean,main:@Composable BoxScope.()->Unit,inspector:@Composable ColumnScope.()->Unit){
+    PaperAdvancedSplitContent(p,regular,chosen,onRail,focused=focused,paletteGrid=false,staticLabels=true,main=main,inspector=inspector)
+}
+/** Gallery and independent test-pad rails have real Canvas destinations.
+ * This deliberately does not apply to live art, timeline, transfer or
+ * pending-draft preset workspaces. Header Focus remains independent. */
+internal fun paperStaticToolRailAction(id:String,onCanvas:()->Unit,onPage:(AdvancedDrawingPage)->Unit,
+    onPortraitTool:(String)->Unit,onMore:()->Unit){
+    when(id){
+        "pan"->onCanvas()
+        "brush"->onPage(AdvancedDrawingPage.BrushLibrary)
+        "eraser"->onPortraitTool("erase.hard")
+        "workspaces"->onMore()
+        else->AdvancedDrawingPage.fromId(id)?.let(onPage)
+    }
 }
 @Composable internal fun PaperAdvancedPaletteSplit(p:GrapseePaperPalette,regular:Boolean,chosen:String,onRail:(String)->Unit,
     focused:Boolean=false,main:@Composable BoxScope.()->Unit,inspector:@Composable ColumnScope.()->Unit){
@@ -266,13 +282,15 @@ internal fun paperSplitMeasure(width:Dp,regular:Boolean,paletteGrid:Boolean=fals
     }
 }
 @Composable internal fun PaperAdvancedSegment(p:GrapseePaperPalette,options:List<Pair<String,String>>,selectedId:String,
-    tag:String,onPick:(String)->Unit){
+    tag:String,onPick:(String)->Unit)=PaperAdvancedSegment(p,options,selectedId,tag,true,onPick)
+@Composable internal fun PaperAdvancedSegment(p:GrapseePaperPalette,options:List<Pair<String,String>>,selectedId:String,
+    tag:String,enabled:Boolean,onPick:(String)->Unit){
     Box(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag(tag),contentAlignment=Alignment.Center){
         Box(Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(14.dp)).background(p.fill))
         Row(Modifier.fillMaxWidth().padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically){
             options.forEach{(id,label)->
                 Box(Modifier.weight(1f).heightIn(min=48.dp).testTag("$tag-$id").semantics{selected=id==selectedId}
-                    .clickable(role=Role.Tab){onPick(id)},contentAlignment=Alignment.Center){
+                    .clickable(enabled=enabled,role=Role.Tab){onPick(id)},contentAlignment=Alignment.Center){
                     Box(Modifier.fillMaxWidth().heightIn(min=34.dp).clip(RoundedCornerShape(10.dp))
                         .background(if(id==selectedId)p.selectedSegment else Color.Transparent),contentAlignment=Alignment.Center){
                         PaperText(label,p,13.5f,id==selectedId,color=if(id==selectedId)p.action else p.secondary,maxLines=2)

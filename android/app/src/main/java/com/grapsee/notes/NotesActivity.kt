@@ -588,6 +588,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         }
     }
     private fun beginDraft(value:Draft){
+        invalidateHomeDeleteRoute()
         if(customCoverCandidateDraftId!=null&&customCoverCandidateDraftId!=value.draftId ||
             previousCustomCoverDraftId!=null&&previousCustomCoverDraftId!=value.draftId ||
             coverRequestDraftId!=null&&coverRequestDraftId!=value.draftId)clearPendingCustomCover()
@@ -738,6 +739,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(drawingSession!=null||drawingOpenPending)return
         if(draft!=null){error="Finish or close your current note to open the Drawing Studio.";return}
         val origin=visiblePageStateKey
+        invalidateHomeDeleteRoute()
         drawingOpenPending=true
         viewModelScope.launch {
             try{
@@ -795,6 +797,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val owner=notes.singleOrNull{it.attachments.contains(attachment)}
         if(owner==null||!readable){error="This saved drawing is unavailable. Reload Notes before opening it.";return true}
         val origin=visiblePageStateKey
+        invalidateHomeDeleteRoute()
         drawingOpenPending=true
         viewModelScope.launch{
             try{
@@ -1223,6 +1226,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     val livePageStateKeys get()=expandedStateKeys+if(destination!=NotesDestination.Home)
         listOf("folder-base:library",folderBaseStateKey).distinct() else emptyList()
     private fun setExpanded(stack:List<ExpandedDestination>){
+        if(stack!=expandedStack)invalidateHomeDeleteRoute()
         if(stack.lastOrNull()!=ExpandedDestination.Settings)paperNotebookExport.cancelUnwritten()
         expandedStack=stack; savedState["notes.expanded"]=ArrayList(stack.map { it.saveValue() })
         pruneSearchQueries()
@@ -1247,6 +1251,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(draft!=null)return
         val selected=selectNotesRoot(root,destination,expandedStack,folders.map { it.id }.toSet())?:return
         if(selected.base!=destination){
+            invalidateHomeDeleteRoute()
             pendingEdit=null
             destination=selected.base
             savedState["notes.destination"]=destination.savedValue()
@@ -1260,6 +1265,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     private fun navigate(event:NotesNavigation) {
         val next=destination.navigate(event)
         if(next!=destination) {
+            invalidateHomeDeleteRoute()
             pendingEdit=null
             val oldKeys=expandedStateKeys
             savedState["notes.destination"]=next.savedValue()
@@ -1332,6 +1338,28 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         acceptedSave=null;acceptedSaveReady=false
         if(!request.belongsTo(draft))return false
         if(request.asDraft)saveDraft()else save()
+        return true
+    }
+    // The active confirmation is transient ViewModel state: a real Activity
+    // recreation keeps the same displayed request, process death never
+    // revives an unowned destructive action from an older saved UI bundle.
+    internal var draftExitConfirmation by mutableStateOf<DraftExitConfirmation?>(null); private set
+    // Initialized before the model's initial reload/navigation.
+    internal var homeDeleteRouteOwner by mutableStateOf(Any());private set
+    internal var homeDeleteRequest by mutableStateOf<HomeNoteDeleteRequest?>(null);private set
+    internal var homeDeletePending by mutableStateOf(false);private set
+    internal fun requestDraftExit(action:DraftExitAction,owner:String?){
+        DraftExitConfirmation.forOwner(action,owner,draft,busy,saveRequested,isRecordingVoice)?.let{
+            draftExitConfirmation=it
+        }
+    }
+    internal fun dismissDraftExit(request:DraftExitConfirmation){
+        if(draftExitConfirmation===request)draftExitConfirmation=null
+    }
+    internal fun confirmDraftExit(request:DraftExitConfirmation):Boolean{
+        if(!request.canApply(draftExitConfirmation,draft,busy,saveRequested,isRecordingVoice))return false
+        draftExitConfirmation=null
+        when(request.action){DraftExitAction.Discard->close();DraftExitAction.Delete->delete()}
         return true
     }
     fun dismissEditorError(){if(readable&&!busy)error=null}
@@ -1993,6 +2021,37 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(!readable||busy||snapshot()!=expected||revision !in expected.revisions)return false
         perform("delete-revision",revision.id){publish(withContext(Dispatchers.IO){book.deleteRevision(expected,revision.noteId,revision.id)})};return true
     }
+    // A Home menu may outlive the composition or Activity that showed it.
+    // Rotate the actual route incarnation on navigation/editor/drawing entry,
+    // and hold the single exact active destructive confirmation transiently.
+    internal val homeDeleteRouteCurrent get()=destination==NotesDestination.Home&&expandedStack.isEmpty()&&
+        draft==null&&drawingSession==null&&!drawingOpenPending&&!showRecoveryPrompt
+    private fun invalidateHomeDeleteRoute(){
+        homeDeleteRouteOwner=Any();homeDeleteRequest=null;homeDeletePending=false
+    }
+    internal fun requestHomeDelete(note:Note,owner:Any){
+        if(owner!==homeDeleteRouteOwner||!homeDeleteRouteCurrent||!readable||busy||homeDeletePending||
+            notes.none{it==note})return
+        homeDeleteRequest=HomeNoteDeleteRequest(note,owner)
+    }
+    internal fun canConfirmHomeDelete(request:HomeNoteDeleteRequest)=request.canConfirm(homeDeleteRequest,
+        homeDeleteRouteOwner,homeDeleteRouteCurrent,notes.firstOrNull{it.id==request.note.id},readable,busy,homeDeletePending)
+    internal fun dismissHomeDelete(request:HomeNoteDeleteRequest){
+        if(homeDeleteRequest===request&&!homeDeletePending)homeDeleteRequest=null
+    }
+    internal fun finishHomeDelete(request:HomeNoteDeleteRequest){
+        if(homeDeleteRequest!==request||!homeDeletePending||busy)return
+        if(notes.none{it.id==request.note.id})homeDeleteRequest=null
+        homeDeletePending=false
+    }
+    internal fun confirmHomeDelete(request:HomeNoteDeleteRequest):Boolean{
+        if(!canConfirmHomeDelete(request))return false
+        homeDeletePending=true
+        // removeNote captures the current complete notebook and commits its
+        // real CAS. An unrelated changed note does not retarget this request.
+        removeNote(request.note.id)
+        return true
+    }
     fun removeNote(id:String){
         if(!readable||busy||notes.none{it.id==id})return
         val expected=snapshot()
@@ -2147,17 +2206,21 @@ internal fun NotesOverlayAction(label:String,glyph:ExpandedGlyph,ink:Color,accen
 
 @Composable
 private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachment:(String)->Unit,onPickDraftAttachment:(Boolean)->Unit,onPickCover:()->Unit,onScan:()->Unit,onVoice:()->Unit,onOpenAttachment:(NoteAttachment)->Unit) {
-    var confirmation by rememberSaveable { mutableStateOf("") }
-    var directDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
-    var directDeletePending by rememberSaveable{mutableStateOf(false)}
-    LaunchedEffect(directDeleteId,directDeletePending,m.busy,m.notes){
-        val target=directDeleteId
-        if(directDeletePending&&!m.busy&&target!=null){
-            if(m.notes.none{it.id==target})directDeleteId=null
-            directDeletePending=false
+    val homeDeleteOwner=m.homeDeleteRouteOwner
+    val homeDelete=m.homeDeleteRequest
+    val homeDeleteCurrent=m.homeDeleteRouteCurrent
+    LaunchedEffect(homeDelete,m.homeDeletePending,m.busy,homeDeleteCurrent,m.notes){
+        if(homeDelete!=null){
+            if(!homeDeleteCurrent&&!m.homeDeletePending)m.dismissHomeDelete(homeDelete)
+            else m.finishHomeDelete(homeDelete)
         }
     }
     val d = m.draft
+    val pendingConfirmation=m.draftExitConfirmation
+    val activeConfirmation=pendingConfirmation?.takeIf{it.matches(d)}
+    LaunchedEffect(pendingConfirmation,d?.draftId,d?.original?.id){
+        if(pendingConfirmation!=null&&activeConfirmation==null)m.dismissDraftExit(pendingConfirmation)
+    }
     val dark=notesDarkTheme()
     val paper=LocalGrapseePaper.current
     var paperScanDraft by rememberSaveable{mutableStateOf<String?>(null)}
@@ -2218,8 +2281,17 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
     }else{
     // Read current model state at the actual Back/Cancel event. A just-edited
     // draft must never be discarded by a callback captured before recomposition.
-    val close = { if(m.isRecordingVoice)onVoice() else if (m.draft?.changed == true) confirmation = "discard" else m.close() }
-    BackHandler(enabled = d != null&&paperScanDraft==null) { if (!m.busy&&!m.saveRequested) close() }
+    val editorOwner=d?.draftId
+    fun requestConfirmation(action:DraftExitAction){m.requestDraftExit(action,editorOwner)}
+    val close = {
+        when(editorExitDecision(editorOwner,m.draft,m.busy,m.saveRequested,m.isRecordingVoice)){
+            EditorExitDecision.Ignore->Unit
+            EditorExitDecision.StopRecording->onVoice()
+            EditorExitDecision.CloseClean->m.close()
+            EditorExitDecision.ConfirmDiscard->requestConfirmation(DraftExitAction.Discard)
+        }
+    }
+    BackHandler(enabled = d != null&&paperScanDraft==null) { close() }
     BackHandler(enabled=d==null&&m.expandedDestination!=null){m.expandedBack()}
     val inlineReceipt=if(paperRoute&&d==null)m.saveFeedback?.let{PaperSaveReceipt(it,m::dismissSaveFeedback)}else null
     Surface(Modifier.fillMaxSize()) {
@@ -2237,7 +2309,7 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
             else if (m.foldersOpen) pageState.SaveableStateProvider(key){NotesFolders(m)} else NotesHome(m, homeScroll, resultScroll, recentExpanded=!homeRecentCompact,onRecentExpanded={homeRecentCompact=!it},onOpen = {
                 if(it==null)m.open(null) else m.showExpanded(ExpandedDestination.Detail(it.id))
             }, onDelete = { note ->
-                if(m.readable&&!m.busy&&m.notes.any{it.id==note.id})directDeleteId=note.id
+                m.requestHomeDelete(note,homeDeleteOwner)
             }, onScan={
                 // This explicit Home action alone authorizes starting the
                 // existing scanner. Recovery/failed open never scans another draft.
@@ -2248,7 +2320,7 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
             }, onDraw={m.openDrawing(dark)})
         } else {
             if(paperScanDraft==d.draftId&&paperScanToken!=null)PaperScannerPage(m,d.draftId,paperScanToken!!){m.cancelPaperScanHandoff(d.draftId,paperScanToken.orEmpty());scannerOpenedLive=false;paperScanDraft=null;paperScanToken=null}
-            else ReferenceNotesEditor(m,d,close,{if(!m.isRecordingVoice)confirmation="delete"},onPickDraftAttachment,scanAction,onVoice,onOpenAttachment,onPickCover=onPickCover)
+            else ReferenceNotesEditor(m,d,close,{requestConfirmation(DraftExitAction.Delete)},onPickDraftAttachment,scanAction,onVoice,onOpenAttachment,onPickCover=onPickCover)
         }
         }
         // Preserve the established Original theme feedback presentation.
@@ -2286,7 +2358,7 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
                 }})
         }
     }
-    if(d==null&&directDeleteId==null&&!m.busy&&m.error!=null&&(m.expandedDestination!=null||m.readable)) {
+    if(d==null&&homeDelete==null&&!m.busy&&m.error!=null&&(m.expandedDestination!=null||m.readable)) {
         val failure=m.error.orEmpty()
         MaterialTheme(colorScheme=editorScheme) {
             AlertDialog(onDismissRequest={if(m.readable)m.dismissMutationError()},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
@@ -2296,29 +2368,36 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
                 dismissButton={if(!m.readable)NotesOverlayAction("Return to Notes",ExpandedGlyph.Home,editorInk,editorAccent,editorSurface,primary=false){m.root("notes")}})
         }
     }
-    directDeleteId?.let { id->
-        val note=m.notes.firstOrNull{it.id==id}
-        if(note!=null) MaterialTheme(colorScheme=editorScheme) {
-            AlertDialog(onDismissRequest={if(!directDeletePending)directDeleteId=null},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
+    if(homeDelete!=null&&homeDeleteCurrent){
+        MaterialTheme(colorScheme=editorScheme) {
+            val request=homeDelete
+            val same=m.notes.firstOrNull{it.id==request.note.id}==request.note
+            AlertDialog(onDismissRequest={m.dismissHomeDelete(request)},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
                 title={NotesOverlayTitle("Delete this note?",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,paper=paperRoute)},text={Column{
-                    Text("Move “"+note.displayTitle+"” to Recently deleted? You can restore it there.")
+                    Text("Move “"+request.note.displayTitle+"” to Recently deleted? You can restore it there.")
+                    if(!same&&!m.homeDeletePending)Text("This note changed. Cancel and review it again.",color=MaterialTheme.colorScheme.error)
                     m.error?.let{Text(it,color=MaterialTheme.colorScheme.error)}
                 }},
-                confirmButton={NotesOverlayAction(if(directDeletePending)"Deleting…" else "Delete",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,enabled=m.readable&&!m.busy&&!directDeletePending,destructive=true){directDeletePending=true;m.removeNote(id)}},
-                dismissButton={NotesOverlayAction("Cancel",ExpandedGlyph.Close,editorInk,editorAccent,editorSurface,primary=false,enabled=!directDeletePending){directDeleteId=null}})
+                confirmButton={NotesOverlayAction(if(m.homeDeletePending)"Deleting…" else "Delete",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,modifier=Modifier.testTag("home-delete-confirm"),enabled=m.canConfirmHomeDelete(request),destructive=true){m.confirmHomeDelete(request)}},
+                dismissButton={NotesOverlayAction("Cancel",ExpandedGlyph.Close,editorInk,editorAccent,editorSurface,modifier=Modifier.testTag("home-delete-cancel"),primary=false,enabled=!m.homeDeletePending){m.dismissHomeDelete(request)}})
         }
     }
-    if (confirmation.isNotEmpty() && d != null) {
+    if (activeConfirmation != null) {
         MaterialTheme(colorScheme=editorScheme){
-        val deleting = confirmation == "delete"
-        AlertDialog(onDismissRequest = { confirmation = "" },containerColor=editorSurface,shape=RoundedCornerShape(22.dp),
+        val request=activeConfirmation
+        val deleting=request.action==DraftExitAction.Delete
+        fun dismissRequest(){m.dismissDraftExit(request)}
+        AlertDialog(onDismissRequest = { dismissRequest() },containerColor=editorSurface,shape=RoundedCornerShape(22.dp),
             title = { NotesOverlayTitle(if(deleting)"Delete this note?" else "Discard changes?",if(deleting)ExpandedGlyph.Trash else ExpandedGlyph.Arrow,editorInk,editorAccent,editorSurface,paper=paperRoute) },
             text = { Text(if (deleting) "This moves the saved note to Recently deleted, preserving its original contents." else "Your edits haven't been saved.") },
-            confirmButton = { NotesOverlayAction(if(deleting)"Delete" else "Discard",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,enabled=!m.busy,destructive=true){
-                confirmation = ""
-                if (deleting) m.delete() else m.close()
+            confirmButton = { NotesOverlayAction(if(deleting)"Delete" else "Discard",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,
+                modifier=Modifier.testTag("editor-exit-confirm"),enabled=request.canApply(m.draftExitConfirmation,m.draft,m.busy,m.saveRequested,m.isRecordingVoice),destructive=true){
+                // Also reject an old handler after this exact confirmation was
+                // dismissed, even if its original editor is still active.
+                m.confirmDraftExit(request)
             } },
-            dismissButton = { NotesOverlayAction("Keep editing",ExpandedGlyph.Pencil,editorInk,editorAccent,editorSurface,primary=false){confirmation=""} })
+            dismissButton = { NotesOverlayAction("Keep editing",ExpandedGlyph.Pencil,editorInk,editorAccent,editorSurface,
+                modifier=Modifier.testTag("editor-exit-keep"),primary=false){dismissRequest()} })
         }
     }
     } // Notes-only presentation; drawing owns its Back and Save controls.

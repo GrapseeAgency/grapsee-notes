@@ -71,14 +71,25 @@ private val stampCatalog=listOf("stamp.leaf" to "Leaf","stamp.flower" to "Flower
     var library by rememberSaveable{mutableStateOf(false)}
     var favoritesOnly by rememberSaveable{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
+    // Explicit current operation ownership cannot be bypassed by a stale
+    // segment/route callback changing the visible mode during real placement.
+    var stampPlacing by remember{mutableStateOf(false)}
     var pickerMode by rememberSaveable{mutableStateOf("texture")}
     var feedback by remember{mutableStateOf<String?>(null)}
     val scope=rememberCoroutineScope();val context=LocalContext.current
     val doc=engine.document;val layer=doc.activeLayer
-    var catKey by rememberSaveable(doc.id){mutableStateOf("k6")}
-    var catSize by rememberSaveable(doc.id){mutableDoubleStateOf(engine.brush.size)}
-    var catOpacity by rememberSaveable(doc.id){mutableDoubleStateOf(engine.brush.opacity)}
-    var rotateCat by rememberSaveable(doc.id){mutableStateOf(false)}
+    val paper=paperNative&&LocalGrapseePaper.current
+    var catDraft by remember(engine){mutableStateOf(PaperStampChoiceMemory.current(engine))}
+    fun updateCatDraft(next:PaperStampChoices){
+        if(!busy){PaperStampChoiceMemory.remember(engine,next);catDraft=next}
+    }
+    fun guardStampRoute(action:()->Unit){
+        withPaperStampNavigation(paper,stampPlacing,{feedback="Please wait while the sticker is being placed."},action)
+    }
+    fun guardedFullControls(){guardStampRoute(onFullControls)}
+    androidx.activity.compose.BackHandler(enabled=paperStampNavigationBlocked(paper,stampPlacing)){
+        feedback="Please wait while the sticker is being placed."
+    }
     val material=layer.advancedMaterial
     val value=material?:AdvancedMaterialOverlay()
     val favorites=doc.advancedMaterialFavorites.orEmpty()
@@ -130,8 +141,14 @@ private val stampCatalog=listOf("stamp.leaf" to "Leaf","stamp.flower" to "Flower
             }
         }
     }
-    AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Materials,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,
-        paperNative=paperNative,onFullControls=onFullControls,footer={p,m,s->
+    AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Materials,revision,onMutation,
+        {page->guardStampRoute{onPageChange(page)}},{guardStampRoute(onClose)},{id->guardStampRoute{onPortraitTool(id)}},
+        {guardStampRoute(onSave)},modifier,
+        paperNative=paperNative,onFullControls=::guardedFullControls,
+        onPendingPreviewAction=if(paper)::guardStampRoute else null,
+        // Always consult the current guard for Paper Materials dialogs,
+        // including actions captured in the composition before Place.
+        paperGuardChromeDialogs=paper,footer={p,m,s->
             Row(Modifier.fillMaxWidth().advPanel(p,m.d(36,18f)).padding(m.gap).horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(m.gap)){
                 AdvButton(p,m,"Preset Packs","advanced-material-pack-menu",{library=true},glyph=StudioGlyph.Layers,chosen=true)
                 AdvFavouriteIcon(p,m,"Show favourite materials","advanced-material-show-favorites",favoritesOnly,{favoritesOnly=!favoritesOnly},outlinedButton=true)
@@ -151,42 +168,52 @@ private val stampCatalog=listOf("stamp.leaf" to "Leaf","stamp.flower" to "Flower
     ){p,m,s->
         fun update(next:AdvancedMaterialOverlay){s.perform{engine.setAdvancedMaterial(next)}}
         fun choose(id:String){update(value.copy(materialId=id,customImage=null))}
-        if(paperNative&&LocalGrapseePaper.current){
+        if(paper){
             val pp=GrapseePaperPalette(dark);val regular=paperGeometryRegular(m)
-            val cat=paperCatStamps.firstOrNull{it.key==catKey}?:paperCatStamps.first()
+            val cat=paperCatStamps.firstOrNull{it.key==catDraft.key}?:paperCatStamps.first()
             val resource=remember(context,cat){paperCatResource(context,cat)}
             fun placeCat(){
-                if(resource==0||busy)return
+                if(busy||kind!="stamps"||engine.document.activeLayer.locked)return
+                // Resolve one exact current choice at the action boundary.
+                // A rapid native card tap and Place can occur before the
+                // next composition, so never use its older cat/resource.
+                val selected=catDraft
+                val requestedCat=paperCatStamps.firstOrNull{it.key==selected.key}?:run{s.report("Choose an available sticker.");return}
+                val requestedResource=paperCatResource(context,requestedCat)
+                if(requestedResource==0){s.report("This sticker is unavailable.");return}
                 val original=engine.document
-                val requestedSize=catSize;val requestedOpacity=catOpacity;val rotate=rotateCat
-                busy=true
+                stampPlacing=true;busy=true
                 scope.launch{
                     try{
-                        val bytes=withContext(Dispatchers.IO){context.resources.openRawResource(resource).use{it.readBytesBounded(2*1024*1024)}}
-                        require(engine.document==original){"The drawing changed. Choose the sticker again."}
-                        val obj=paperCatStampMark(original,cat,bytes,requestedSize,requestedOpacity,rotate)
+                        val bytes=withContext(Dispatchers.IO){context.resources.openRawResource(requestedResource).use{it.readBytesBounded(2*1024*1024)}}
+                        require(engine.document===original){"The drawing changed. Choose the sticker again."}
+                        val obj=paperCatStampMark(original,requestedCat,bytes,selected.size,selected.opacity,selected.rotateToStroke)
                         if(s.perform{engine.insertObjects(listOf(obj))}){
                             s.perform{engine.selectAdvancedObject(obj.id)}
+                            stampPlacing=false;busy=false // Only the completed insertion may leave the sheet.
                             s.onClose()
                         }
                     }catch(e:kotlinx.coroutines.CancellationException){throw e}
                     catch(e:Exception){s.report(e.message?.take(150)?:"Could not place the sticker.")}
-                    finally{busy=false}
+                    catch(_:OutOfMemoryError){s.report("Not enough memory to place this sticker.")}
+                    finally{stampPlacing=false;busy=false}
                 }
             }
-            PaperAdvancedSplit(pp,regular,"brush",{id->if(id=="workspaces")onFullControls()else if(id=="brush")kind="stamps"else s.navigate(id)},main={
-                if(kind=="stamps")PaperCatStampSheet(pp,regular,catKey,s.zoom,{catKey=it.key})
+            val main:@Composable BoxScope.()->Unit={
+                if(kind=="stamps")PaperCatStampSheet(pp,regular,catDraft.key,s.zoom,enabled=!busy){updateCatDraft(catDraft.copy(key=it.key))}
                 else PaperAdvancedLiveDrawing(pp,regular,s)
-            },inspector={
-                PaperAdvancedSegment(pp,listOf("materials" to "Materials","stamps" to "Stamps"),if(kind=="stamps")"stamps"else"materials","advanced-material-kind"){kind=it}
+            }
+            val inspector:@Composable ColumnScope.()->Unit={
+                PaperAdvancedSegment(pp,listOf("materials" to "Materials","stamps" to "Stamps"),if(kind=="stamps")"stamps"else"materials",
+                    "advanced-material-kind",enabled=!paperStampNavigationBlocked(paper,stampPlacing)){choice->guardStampRoute{kind=choice}}
                 Spacer(Modifier.height(8.dp))
                 if(kind=="stamps"){
-                    PaperAdvancedChoice(pp,"Set","grapsee-cats",listOf("grapsee-cats" to "Grapsee cats","custom" to "Custom sticker library"),"paper-sticker-set"){
-                        if(it=="custom")onFullControls()
+                    PaperAdvancedChoice(pp,"Set","grapsee-cats",listOf("grapsee-cats" to "Grapsee cats","custom" to "Custom sticker library"),"paper-sticker-set",enabled=!busy){
+                        if(it=="custom")guardedFullControls()
                     }
-                    PaperAdvancedRange(pp,"Size",catSize,.5..512.0,"advanced-material-stamp-size",display={"${it.roundToInt()} px"},logarithmic=true){catSize=it}
-                    PaperAdvancedRange(pp,"Opacity",catOpacity,0.0..1.0,"advanced-material-stamp-opacity"){catOpacity=it}
-                    PaperAdvancedToggle(pp,"Rotate to stroke",rotateCat,"paper-sticker-rotate"){rotateCat=it}
+                    PaperAdvancedRange(pp,"Size",catDraft.size,.5..512.0,"advanced-material-stamp-size",display={"${it.roundToInt()} px"},enabled=!busy,logarithmic=true){updateCatDraft(catDraft.copy(size=it))}
+                    PaperAdvancedRange(pp,"Opacity",catDraft.opacity,0.0..1.0,"advanced-material-stamp-opacity",enabled=!busy){updateCatDraft(catDraft.copy(opacity=it))}
+                    PaperAdvancedToggle(pp,"Rotate to stroke",catDraft.rotateToStroke,"paper-sticker-rotate",enabled=!busy){updateCatDraft(catDraft.copy(rotateToStroke=it))}
                     PaperAdvancedPrimary(pp,if(busy)"Placing…"else"Place stamp","paper-place-stamp",resource!=0&&!busy&&!layer.locked,::placeCat)
                 }else{
                     PaperAdvancedChoice(pp,"Surface",value.materialId,profiles.map{it.id to it.name},"paper-material-surface",onPick=::choose)
@@ -195,7 +222,17 @@ private val stampCatalog=listOf("stamp.leaf" to "Leaf","stamp.flower" to "Flower
                     PaperAdvancedPrimary(pp,"Import texture","paper-material-import",!busy){pickerMode="texture";picker.launch(arrayOf("image/*"))}
                 }
                 feedback?.let{PaperText(it,pp,11.5f,color=pp.secondary,maxLines=3)}
-            })
+            }
+            if(kind=="stamps")PaperAdvancedStaticSplit(pp,regular,"brush",{id->guardStampRoute{
+                when(id){
+                    "pan"->s.onClose()
+                    "brush"->s.onPageChange(AdvancedDrawingPage.BrushLibrary)
+                    "eraser"->s.onPortraitTool("erase.hard")
+                    "workspaces"->guardedFullControls()
+                    else->s.navigate(id)
+                }
+            }},main=main,inspector=inspector)
+            else PaperAdvancedSplit(pp,regular,"brush",{id->if(id=="workspaces")guardedFullControls()else s.navigate(id)},main=main,inspector=inspector)
             return@AdvancedCanvasFrame
         }
         val rail=listOf(AdvTab("selection","Select",StudioGlyph.Select),AdvTab("brush","Brush",StudioGlyph.Brush),AdvTab("eraser","Eraser",StudioGlyph.Eraser),

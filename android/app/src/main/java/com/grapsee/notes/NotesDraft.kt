@@ -5,7 +5,6 @@ import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.WRITE
@@ -177,7 +176,7 @@ internal class DraftFileStore(private val path:Path){
     fun loadHandoff():MediaHandoffRecord?=synchronized(writerLock){loadHandoffLocked()}
     fun explicitFingerprint(expected:Draft?):String?=synchronized(writerLock){
         if(loadExplicitLocked()!=expected)throw DraftCheckpointChanged()
-        if(expected==null)null else MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path))
+        if(expected==null)null else MessageDigest.getInstance("SHA-256").digest(readLocalRegularFile(path)?:throw DraftCheckpointChanged())
             .joinToString(""){(it.toInt() and 0xff).toString(16).padStart(2,'0')}
     }
     fun writeExpected(expected:Draft?,next:Draft)=synchronized(writerLock){
@@ -204,14 +203,11 @@ internal class DraftFileStore(private val path:Path){
         Files.deleteIfExists(path)
     }
     private fun loadRecord():Pair<Draft,MediaHandoffTicket?>?{
-        if(Files.isSymbolicLink(path))throw InvalidNotebook()
-        val bytes=try{Files.readAllBytes(path)}catch(_:NoSuchFileException){return null}
-        // Unlike String(bytes), a decoder in REPORT mode rejects malformed
-        // UTF-8 instead of silently replacing saved user characters.
-        val json=Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
-        val reader=org.json.JSONTokener(json)
-        val o=reader.nextValue() as? JSONObject?:throw InvalidNotebook()
-        if(reader.nextClean()!='\u0000')throw InvalidNotebook()
+        val bytes=readLocalRegularFile(path)?:return null
+        return decodeRecord(bytes)
+    }
+    private fun decodeRecord(bytes:ByteArray):Pair<Draft,MediaHandoffTicket?>{
+        val o=strictLocalJsonObject(bytes)
         val version=o.get("version") as? Int?:throw InvalidNotebook()
         require(version in 1..draftReadSchemaVersion)
         fun requiresRichFields(value:JSONObject,editor:Boolean){
@@ -314,7 +310,8 @@ internal class DraftFileStore(private val path:Path){
                 d.paperCoverIndex?.let{put("paperCoverIndex",it)}
                 d.checklistDueAt?.let{put("checklistDueAt",it)};d.hideCover?.let{put("hideCover",it)}
                 handoff?.let{put("mediaHandoff",JSONArray(it.encode()))}}
-        val bytes=o.toString().toByteArray(Charsets.UTF_8)
+        val bytes=strictLocalJsonBytes(o)
+        if(decodeRecord(bytes)!=(d to handoff))throw InvalidNotebook()
         Files.createDirectories(path.parent)
         val tmp=Files.createTempFile(path.parent,".draft-",".tmp")
         try{

@@ -621,6 +621,9 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
         }
     }
     fun departEditor(){
+        // An old native Back callback must not clear another editor's live
+        // cover/IME state before the outer exact-owner Close guard runs.
+        if(m.draft?.draftId!=d.draftId)return
         m.clearPendingCustomCover()
         restore=null;closePalette();linkRequest=null;linkError=null;dialog=""
         dismissIme()

@@ -2,9 +2,7 @@ package com.grapsee.notes
 
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
-import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
@@ -14,7 +12,6 @@ import java.util.Locale
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
-import org.json.JSONTokener
 
 /** Extra Paper stationery templates; the original 20 built-in IDs/content remain untouched. */
 val paperAdditionalTemplates:List<NoteTemplate> by lazy {
@@ -79,12 +76,12 @@ class PaperTemplateStore(private val path:Path,builtIns:List<NoteTemplate>) {
     private fun JSONObject.string(k:String)=get(k) as? String?:throw InvalidNotebook()
     private fun JSONObject.bool(k:String)=get(k) as? Boolean?:throw InvalidNotebook()
     private fun readLocked():PaperTemplateSnapshot {
-        if(Files.isSymbolicLink(path))throw InvalidNotebook()
-        val bytes=try{if(Files.size(path)>maxBytes)throw InvalidNotebook();Files.readAllBytes(path)}catch(_:NoSuchFileException){return PaperTemplateSnapshot()}
-        if(bytes.size>maxBytes)throw InvalidNotebook()
-        val text=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
-        val reader=JSONTokener(text);val root=reader.nextValue() as? JSONObject?:throw InvalidNotebook()
-        if(reader.nextClean()!='\u0000'||root.get("version")!=1||root.keys().asSequence().toSet()!=setOf("version","favoriteIds","customTemplates"))throw InvalidNotebook()
+        val bytes=readLocalRegularFile(path,maxBytes.toInt())?:return PaperTemplateSnapshot()
+        return decodeSnapshot(bytes)
+    }
+    private fun decodeSnapshot(bytes:ByteArray):PaperTemplateSnapshot{
+        val root=strictLocalJsonObject(bytes)
+        if(root.get("version")!=1||root.keys().asSequence().toSet()!=setOf("version","favoriteIds","customTemplates"))throw InvalidNotebook()
         val f=root.get("favoriteIds") as? JSONArray?:throw InvalidNotebook()
         val t=root.get("customTemplates") as? JSONArray?:throw InvalidNotebook()
         if(f.length()>builtIns.size+maxCustom||t.length()>maxCustom)throw InvalidNotebook()
@@ -103,9 +100,9 @@ class PaperTemplateStore(private val path:Path,builtIns:List<NoteTemplate>) {
         if(next==old)return@synchronized old
         val rows=JSONArray().apply{next.customTemplates.forEach{t->put(JSONObject().put("id",t.id).put("title",t.title)
             .put("description",t.description).put("noteTitle",t.noteTitle).put("body",t.body).put("checklist",t.checklist).put("runs",richRunsJson(t.runs)))}}
-        val bytes=JSONObject().put("version",1).put("favoriteIds",JSONArray(next.favoriteIds)).put("customTemplates",rows)
-            .toString().toByteArray(Charsets.UTF_8)
+        val bytes=strictLocalJsonBytes(JSONObject().put("version",1).put("favoriteIds",JSONArray(next.favoriteIds)).put("customTemplates",rows))
         require(bytes.size<=maxBytes)
+        if(decodeSnapshot(bytes)!=next)throw InvalidNotebook()
         val dir=path.toAbsolutePath().parent;Files.createDirectories(dir);val tmp=Files.createTempFile(dir,".templates-",".tmp")
         try{
             FileChannel.open(tmp,WRITE).use{ch->val b=ByteBuffer.wrap(bytes);while(b.hasRemaining())ch.write(b);ch.force(true)}

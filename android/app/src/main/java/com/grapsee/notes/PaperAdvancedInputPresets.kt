@@ -51,13 +51,12 @@ import kotlin.math.roundToInt
         if(engine.setAdvancedInputSettings(next)){onMutation();status=null}
         else status=engine.lastError?:"Input setting not supported."
     }
-    val rail:(String)->Unit={id->when(id){"pan"->{focus=!focus;zoom=1f};"brush"->onPage(AdvancedDrawingPage.BrushLibrary);
-        "eraser"->onPortraitTool("erase.hard");"workspaces"->{dialog="pages"};else->AdvancedDrawingPage.fromId(id)?.let(onPage)}}
+    val rail:(String)->Unit={id->paperStaticToolRailAction(id,onClose,onPage,onPortraitTool){dialog="pages"}}
     PaperAdvancedChrome("Stylus & gestures",AdvancedDrawingPage.Stylus,dark,
         PaperAdvancedActions(onClose,{engine.undo();onMutation()},{engine.redo();onMutation()},engine.canUndo,engine.canRedo,
             zoom,{dialog="zoom"},{focus=!focus;zoom=1f},{onPage(AdvancedDrawingPage.Layers)},{onPage(AdvancedDrawingPage.ImportExport)},
             {dialog="pages"},onSave),modifier){pp,regular->
-        PaperAdvancedSplit(pp,regular,"brush",rail,focused=focus,main={
+        PaperAdvancedStaticSplit(pp,regular,"brush",rail,focused=focus,main={
             PaperStylusPanel(pp,regular,engine.document,settings,zoom,revision,
                 onCurve={curve->update(settings.copy(pressureCurve=curve))})
         },inspector={

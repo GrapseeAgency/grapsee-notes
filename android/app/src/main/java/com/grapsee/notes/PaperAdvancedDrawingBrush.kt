@@ -102,13 +102,7 @@ private fun paperBrushInitialGroup(state:AdvancedBrushState,brush:DrawingBrushPr
     }catch(e:Exception){message=e.message?.take(160)?:"Brush operation failed.";false}
     fun change(f:(AdvancedBrushSettings)->AdvancedBrushSettings)=operation{engine.updateAdvancedBrushSettings(f(engine.advancedBrushState.selectedProfile.settings))}
     val p=GrapseePaperPalette(dark)
-    val railAction:(String)->Unit={id->when(id){
-        "pan"->{focus=!focus;zoom=1f}
-        "brush"->onPage(AdvancedDrawingPage.BrushLibrary)
-        "eraser"->onPortraitTool("erase.hard")
-        "workspaces"->{dialog="pages"}
-        else->AdvancedDrawingPage.fromId(id)?.let(onPage)
-    }}
+    val railAction:(String)->Unit={id->paperStaticToolRailAction(id,onClose,onPage,onPortraitTool){dialog="pages"}}
     PaperAdvancedChrome(if(editor)"Brush editor"else"Brush & pencil library",page,dark,
         PaperAdvancedActions(onClose,
             {operation{if(engine.canUndoAdvancedBrushEdit)engine.undoAdvancedBrushEdit()else engine.undo()}},
@@ -117,7 +111,7 @@ private fun paperBrushInitialGroup(state:AdvancedBrushState,brush:DrawingBrushPr
             engine.canRedoAdvancedBrushEdit||engine.canRedo,zoom,{dialog="zoom"},
             {focus=!focus;zoom=1f},{onPage(AdvancedDrawingPage.Layers)},{onPage(AdvancedDrawingPage.ImportExport)},
             {dialog="pages"},onSave),modifier){palette,regular->
-        PaperAdvancedSplit(palette,regular,"brush",railAction,focused=focus,main={
+        PaperAdvancedStaticSplit(palette,regular,"brush",railAction,focused=focus,main={
             if(editor)PaperBrushTestPad(palette,engine,selected,zoom,revision,previews)
             else PaperBrushLibraryPanel(palette,regular,set,{set=it},state,selected,zoom,previews,
                 choose={id->operation{engine.selectAdvancedBrush(id)}},favorite={id->operation{engine.toggleAdvancedBrushFavorite(id)}})

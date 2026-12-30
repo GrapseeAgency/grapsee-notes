@@ -71,7 +71,7 @@ internal val commonDrawingRail=listOf(
     onMutation:()->Unit,onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,
     modifier:Modifier=Modifier,saveLabel:String="Save",onFinish:(()->Unit)?=null,vectorDirect:AdvancedDirectPath?=null,
     paperNative:Boolean=false,onFullControls:(()->Unit)?=null,onPendingPreviewAction:((()->Unit)->Unit)?=null,
-    footer:(@Composable (AdvancedStudioPalette,AdvancedStudioMeasure,AdvancedCanvasSession)->Unit)?=null,
+    paperGuardChromeDialogs:Boolean=false,footer:(@Composable (AdvancedStudioPalette,AdvancedStudioMeasure,AdvancedCanvasSession)->Unit)?=null,
     body:@Composable (AdvancedStudioPalette,AdvancedStudioMeasure,AdvancedCanvasSession)->Unit){
     var zoom by rememberSaveable(engine.document.id){mutableFloatStateOf(1f)}
     var panMode by rememberSaveable(engine.document.id){mutableStateOf(false)}
@@ -170,8 +170,11 @@ internal val commonDrawingRail=listOf(
             PaperAdvancedActions(session.onClose,
                 {guardedPaperAction{session.perform{if(vectorDirect?.pending==true)vectorDirect.undoAnchor()else engine.undo()}}},
                 {guardedPaperAction{session.perform{engine.redo()}}},engine.canUndo||vectorDirect?.pending==true,engine.canRedo&&vectorDirect?.pending!=true,
-                zoom,{dialog="zoom"},{guardedPaperAction{focus=!focus;zoom=1f}},{session.onPageChange(AdvancedDrawingPage.Layers)},
-                {session.onPageChange(AdvancedDrawingPage.ImportExport)},{dialog="pages"},{route(onFinish?:onSave)},saveLabel),modifier){_,_->
+                zoom,{if(paperGuardChromeDialogs)guardedPaperAction{dialog="zoom"}else dialog="zoom"},
+                {guardedPaperAction{focus=!focus;zoom=1f}},{session.onPageChange(AdvancedDrawingPage.Layers)},
+                {session.onPageChange(AdvancedDrawingPage.ImportExport)},
+                {if(paperGuardChromeDialogs)guardedPaperAction{dialog="pages"}else dialog="pages"},
+                {route(onFinish?:onSave)},saveLabel),modifier){_,_->
             BoxWithConstraints(Modifier.fillMaxSize()){
                 val m=AdvancedStudioMeasure((maxWidth.value/1536).coerceIn(.32f,1.25f),maxWidth,maxHeight,
                     androidx.compose.ui.platform.LocalDensity.current.fontScale>1.15f)

@@ -41,13 +41,20 @@ internal class PaperScanQueueFileStore(private val directory:File,private val ow
     }
     private fun validate(queue:PaperScanQueue){require(queue.valid()&&queue.prepared.all{(_,uri)->ownsPreparedUri(uri)})}
     fun load(token:String):PaperScanQueue?=synchronized(lock){
-        val f=file(token);if(!f.exists())return@synchronized null
-        require(!Files.isSymbolicLink(f.toPath())&&f.length() in 1..64*1024)
-        val j=JSONObject(f.readText(Charsets.UTF_8));require(j.getInt("version")==1)
-        fun list(key:String)=j.getJSONArray(key).let{a->List(a.length()){a.getString(it)}}
-        val prepared=j.optJSONArray("prepared")?:JSONArray()
-        PaperScanQueue(j.getString("draft"),j.getString("token"),list("pages"),list("edits"),j.getInt("current"),j.getBoolean("review"),
-            if(j.isNull("replacing"))null else j.getInt("replacing"),List(prepared.length()){i->prepared.getJSONArray(i).let{it.getString(0) to it.getString(1)}}).also{require(it.token==token);validate(it)}
+        val bytes=readLocalRegularFile(file(token).toPath(),64*1024)?:return@synchronized null
+        decodeQueue(token,bytes)
+    }
+    private fun decodeQueue(token:String,bytes:ByteArray):PaperScanQueue{
+        val j=strictLocalJsonObject(bytes);require(j.get("version")==1)
+        fun string(key:String)=j.get(key) as? String?:throw InvalidNotebook()
+        fun list(key:String)=j.getJSONArray(key).let{a->List(a.length()){a.get(it) as? String?:throw InvalidNotebook()}}
+        val prepared=if(j.has("prepared"))j.get("prepared") as? JSONArray?:throw InvalidNotebook()else JSONArray()
+        return PaperScanQueue(string("draft"),string("token"),list("pages"),list("edits"),j.get("current") as? Int?:throw InvalidNotebook(),
+            j.get("review") as? Boolean?:throw InvalidNotebook(),
+            if(j.isNull("replacing"))null else j.get("replacing") as? Int?:throw InvalidNotebook(),
+            List(prepared.length()){i->prepared.getJSONArray(i).let{a->
+                require(a.length()==2);(a.get(0) as? String?:throw InvalidNotebook()) to (a.get(1) as? String?:throw InvalidNotebook())
+            }}).also{require(it.token==token);validate(it)}
     }
     fun saveExpected(expected:PaperScanQueue?,queue:PaperScanQueue,clearPrepared:Boolean=false)=synchronized(lock){
         validate(queue);val target=file(queue.token)
@@ -59,8 +66,10 @@ internal class PaperScanQueueFileStore(private val directory:File,private val ow
         val json=JSONObject().put("version",1).put("draft",queue.draftId).put("token",queue.token).put("pages",JSONArray(queue.pages))
             .put("edits",JSONArray(queue.edits)).put("current",queue.current).put("review",queue.review).put("replacing",queue.replacing?:JSONObject.NULL)
             .put("prepared",JSONArray().apply{queue.prepared.forEach{(id,uri)->put(JSONArray().put(id).put(uri))}})
+        val bytes=strictLocalJsonBytes(json)
+        require(bytes.size<=64*1024&&decodeQueue(queue.token,bytes)==queue)
         val temp=File(target.parentFile,queue.token+"."+UUID.randomUUID()+".tmp")
-        try{FileOutputStream(temp).use{it.write(json.toString().toByteArray(Charsets.UTF_8));it.fd.sync()};Files.move(temp.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)}
+        try{FileOutputStream(temp).use{it.write(bytes);it.fd.sync()};Files.move(temp.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)}
         finally{temp.delete()}
     }
     /** Only the exact current checkpoint may be removed. Remove the marker

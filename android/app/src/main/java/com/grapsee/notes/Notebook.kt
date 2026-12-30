@@ -3,9 +3,7 @@ package com.grapsee.notes
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
-import java.nio.file.NoSuchFileException
 import java.nio.file.LinkOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.Path
@@ -388,17 +386,14 @@ class Notebook(
     }
 
     private fun readLocked(): NotebookSnapshot {
-        if (Files.isSymbolicLink(file)) throw InvalidNotebook()
-        val bytes = try { Files.readAllBytes(file) } catch (_: NoSuchFileException) { return NotebookSnapshot(emptyList(), starterFolders) }
+        val bytes=readLocalRegularFile(file)?:return NotebookSnapshot(emptyList(),starterFolders)
         return decodeNotebook(bytes)
     }
     private fun decodeNotebook(bytes:ByteArray):NotebookSnapshot {
-        val json = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        val root=strictLocalJsonObject(bytes)
         // Android's JSONObject getters coerce strings; reject malformed known fields instead.
-        val reader = org.json.JSONTokener(json)
-        val root = reader.nextValue() as? JSONObject ?: throw InvalidNotebook()
         val version = root.get("version") as? Int ?: throw InvalidNotebook()
-        if (reader.nextClean() != '\u0000' || version !in 1..notebookReadSchemaVersion) throw InvalidNotebook()
+        if (version !in 1..notebookReadSchemaVersion) throw InvalidNotebook()
         val hasCatalog=version>=3
         val folders = if (version == 1) starterFolders else {
             val entries = root.get("folders") as? JSONArray ?: throw InvalidNotebook()
@@ -833,7 +828,7 @@ class Notebook(
             snapshot.folders.any{it.hasPaperMetadata}||snapshot.notes.any{it.paperCoverIndex!=null}->7
             else->6
         }
-        val data = JSONObject().put("version", version).put("notes", array).put("folders", folderRows)
+        val encoded = JSONObject().put("version", version).put("notes", array).put("folders", folderRows)
             .put("tags",tagRows).put("collections",collectionRows).put("recentSearches",JSONArray(snapshot.recentSearches))
             .apply{
                 if(snapshot.deletedNotes.isNotEmpty())put("deletedNotes",JSONArray().apply{
@@ -843,7 +838,10 @@ class Notebook(
                     snapshot.revisions.forEach{put(JSONObject().put("id",it.id).put("note",encodeNote(it.note)).put("capturedAt",it.capturedAt))}
                 })
             }
-            .toString().toByteArray(Charsets.UTF_8)
+        val data=strictLocalJsonBytes(encoded)
+        // A mutation is published only if the exact encoded document can be
+        // decoded back to every requested field, including historical notes.
+        if(decodeNotebook(data)!=snapshot)throw InvalidNotebook()
         val dir = file.toAbsolutePath().parent
         Files.createDirectories(dir)
         val tmp = Files.createTempFile(dir, ".notes-", ".tmp")

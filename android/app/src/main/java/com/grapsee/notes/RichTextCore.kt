@@ -97,26 +97,8 @@ private class GraphemeBoundaries(private val text:String){
         val matcher=extendedGrapheme.matcher(text)
         while(matcher.find()){
             val edge=matcher.end()
-            if(edge==text.length||!indicConjunct(edge))this[edge]=true
+            if(edge==text.length||!indicConjunctBoundary(text,edge))this[edge]=true
         }
-    }
-    private fun indicConjunct(edge:Int):Boolean{
-        if(edge<=0||edge>=text.length)return false
-        val next=Character.codePointAt(text,edge)
-        if(!Character.isLetter(next))return false
-        var at=edge
-        var prior=Character.codePointBefore(text,at)
-        if(prior==0x200D){ // joiner after virama; ZWNJ is intentionally not joined
-            at-=Character.charCount(prior)
-            if(at==0)return false
-            prior=Character.codePointBefore(text,at)
-        }
-        if(prior !in indicViramas)return false
-        val before=at-Character.charCount(prior)
-        if(before<=0)return false
-        val base=Character.codePointBefore(text,before)
-        return Character.isLetter(base)&&Character.UnicodeBlock.of(base)==Character.UnicodeBlock.of(next)&&
-            Character.UnicodeBlock.of(prior)==Character.UnicodeBlock.of(next)
     }
     fun contains(index:Int)=index in 0..text.length&&(points==null||points[index])
     fun start(index:Int):Int{
@@ -131,6 +113,25 @@ private class GraphemeBoundaries(private val text:String){
     }
 }
 private val indicViramas=setOf(0x094D,0x09CD,0x0A4D,0x0ACD,0x0B4D,0x0BCD,0x0C4D,0x0CCD,0x0D3B,0x0D3C,0x0D4D,0x0DCA)
+
+private fun indicConjunctBoundary(text:String,edge:Int):Boolean{
+    if(edge<=0||edge>=text.length)return false
+    val next=Character.codePointAt(text,edge)
+    if(!Character.isLetter(next))return false
+    var at=edge
+    var prior=Character.codePointBefore(text,at)
+    if(prior==0x200D){ // joiner after virama; ZWNJ is intentionally not joined
+        at-=Character.charCount(prior)
+        if(at==0)return false
+        prior=Character.codePointBefore(text,at)
+    }
+    if(prior !in indicViramas)return false
+    val before=at-Character.charCount(prior)
+    if(before<=0)return false
+    val base=Character.codePointBefore(text,before)
+    return Character.isLetter(base)&&Character.UnicodeBlock.of(base)==Character.UnicodeBlock.of(next)&&
+        Character.UnicodeBlock.of(prior)==Character.UnicodeBlock.of(next)
+}
 
 // One keystroke repeatedly queries the same old/new Strings for remapping,
 // validation and caret. Two identity-keyed entries avoid re-segmenting the
@@ -157,6 +158,29 @@ private fun boundaries(text:String):GraphemeBoundaries{
 }
 /** Return a legal native selection without expanding a collapsed caret. */
 fun richSelectionBounds(text:String,start:Int,end:Int):Pair<Int,Int> = boundaries(text).selection(start,end)
+
+/** Exact same grapheme rules as the editor, but stream only through the
+ * requested display boundary. An ordinary ASCII pair provides a safe local
+ * starting boundary (except CR/LF); otherwise start earlier, including all
+ * regional-indicator/ZWJ/Indic context. No whole-body boundary array. */
+internal fun richExcerptWindowBounds(text:String,start:Int,end:Int):Pair<Int,Int>{
+    require(start>=0&&start<end&&end<=text.length)
+    var anchor=start
+    while(anchor>0){
+        val left=text[anchor-1];val right=text[anchor]
+        if(left.code<128&&right.code<128&&!(left=='\r'&&right=='\n'))break
+        anchor--
+    }
+    var safeStart=anchor
+    val matcher=extendedGrapheme.matcher(text).region(anchor,text.length)
+    while(matcher.find()){
+        val edge=matcher.end()
+        if(edge!=text.length&&indicConjunctBoundary(text,edge))continue
+        if(edge<=start)safeStart=edge
+        if(edge>=end)return safeStart to edge
+    }
+    return safeStart to text.length
+}
 
 fun validRichRuns(text:String,runs:List<RichRun>):Boolean {
     if(runs.isEmpty())return true

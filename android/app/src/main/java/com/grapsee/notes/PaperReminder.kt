@@ -2,13 +2,10 @@ package com.grapsee.notes
 
 import org.json.JSONArray
 import org.json.JSONObject
-import org.json.JSONTokener
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
-import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
@@ -117,13 +114,14 @@ internal class PaperReminderStore(private val file:Path,private val now:()->Long
         return o.get(key) as? String?:throw IOException("Unreadable reminders; existing file preserved")
     }
     private fun read():List<PaperReminder>{
-        if(Files.isSymbolicLink(file))throw IOException("Unreadable reminders; existing file preserved")
-        val bytes=try{if(Files.size(file)>MAX_BYTES)throw IOException("Reminder file exceeds safe limit");Files.readAllBytes(file)}catch(_:NoSuchFileException){return emptyList()}
+        val bytes=try{readLocalRegularFile(file,MAX_BYTES)}catch(e:Exception){throw IOException("Reminders could not be read; the existing file was not replaced",e)}?:return emptyList()
+        return decodeRows(bytes)
+    }
+    private fun decodeRows(bytes:ByteArray):List<PaperReminder>{
         try{
-            val reader=JSONTokener(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString())
-            val root=reader.nextValue() as? JSONObject?:throw IOException("Invalid reminder catalog")
+            val root=strictLocalJsonObject(bytes)
             val version=root.get("version")
-            require(version in setOf(1,2)&&reader.nextClean()=='\u0000')
+            require(version in setOf(1,2))
             val data=root.get("reminders") as? JSONArray?:throw IOException("Invalid reminder catalog")
             require(data.length()<=MAX_RECORDS)
             val rows=List(data.length()){i->
@@ -165,8 +163,9 @@ internal class PaperReminderStore(private val file:Path,private val now:()->Long
                 .put("unconfirmedGeneration",r.unconfirmedGeneration?:JSONObject.NULL).put("unconfirmedTriggerAtMillis",r.unconfirmedTriggerAtMillis?:JSONObject.NULL)
             values.put(row)
         }
-        val data=JSONObject().put("version",if(rows.any{it.extended})2 else 1).put("reminders",values).toString().toByteArray(StandardCharsets.UTF_8)
+        val data=strictLocalJsonBytes(JSONObject().put("version",if(rows.any{it.extended})2 else 1).put("reminders",values))
         require(data.size<=MAX_BYTES)
+        if(decodeRows(data)!=rows)throw InvalidNotebook()
         Files.createDirectories(file.parent)
         val tmp=Files.createTempFile(file.parent,"reminders-",".tmp")
         try{

@@ -71,14 +71,24 @@ private fun normalizedPaperSearch(s:String)=Normalizer.normalize(s,Normalizer.Fo
 internal fun paperSearchExcerpt(n:Note,query:String):String{
     val body=Normalizer.normalize(expandedNoteExcerpt(n).replace(Regex("\\s+")," "),Normalizer.Form.NFC)
     val term=normalizedPaperSearch(query.trim());val lower=normalizedPaperSearch(body);val at=if(term.isBlank())-1 else lower.indexOf(term)
-    if(at<0)return body.take(160)
-    // Locale case transformations can change UTF-16 length. Do not compute
-    // unsafe source indices from an expansion; leave intact excerpt then.
-    if(lower.length!=body.length)return body.take(160)
+    // A title/tag/filter-only hit and a case-fold expansion still need a
+    // valid display prefix. Never cut a surrogate, flag or combining cluster.
+    if(at<0||lower.length!=body.length)return paperSearchPrefix(body)
+    // Match/context offsets use the same native grapheme boundaries as the
+    // editor, not merely surrogate pairs. The original note never changes.
     val start=(at-45).coerceAtLeast(0);val end=(at+term.length+85).coerceAtMost(body.length)
-    val safeStart=if(start>0&&Character.isLowSurrogate(body[start]))start-1 else start
-    val safeEnd=if(end<body.length&&end>0&&Character.isHighSurrogate(body[end-1]))end+1 else end
+    val (safeStart,safeEnd)=richExcerptWindowBounds(body,start,end)
     return (if(safeStart>0)"…"else"")+body.substring(safeStart,safeEnd)+(if(safeEnd<body.length)"…"else"")
+}
+/** Keep the ordinary 160 UTF-16 prefix budget, dropping a partial final
+ * grapheme rather than publishing broken text; a pathological single cluster
+ * exceeding the entire budget is represented by an honest ellipsis. */
+private fun paperSearchPrefix(body:String):String{
+    val limit=160
+    if(body.length<=limit)return body
+    val (clusterStart,clusterEnd)=richExcerptWindowBounds(body,limit-1,limit)
+    if(clusterEnd<=limit)return body.substring(0,limit)
+    return if(clusterStart==0)"…"else body.substring(0,clusterStart)
 }
 @Composable private fun PaperHighlighted(p:GrapseePaperPalette,text:String,query:String,modifier:Modifier=Modifier){
     val normalized=Normalizer.normalize(text,Normalizer.Form.NFC);val lower=normalizedPaperSearch(normalized);val term=normalizedPaperSearch(query.trim())
