@@ -2,10 +2,16 @@ import XCTest
 @testable import NotesCore
 
 final class PaperAdvancedTextSelectionTests:XCTestCase{
+    // DrawingObject identifiers use the same canonical lowercase UUID
+    // contract as actual saved drawing objects.
+    private let underlayID="00000000-0000-4000-8000-000000000041"
     private func prepared(alignment:String?,rotation:Double=0,affine:Bool=false)throws->DrawingEngine{
         var fixture=DrawingEngine(document:DrawingDocument(width:1000,height:600))
-        XCTAssertTrue(fixture.insertObjects([DrawingObject(id:"underlay",kind:"shape",toolId:"shape.rectangle",
-            points:[.init(x:0.05,y:0.05),.init(x:0.95,y:0.95)],color:"#7AA2CC",shape:"rectangle")]))
+        let underlay=DrawingObject(id:underlayID,kind:"shape",toolId:"shape.rectangle",
+            points:[.init(x:0.05,y:0.05),.init(x:0.95,y:0.95)],color:"#7AA2CC",shape:"rectangle")
+        XCTAssertTrue(underlay.isValid)
+        XCTAssertTrue(fixture.insertObjects([underlay]))
+        XCTAssertEqual(fixture.document.activeLayer.objects,[underlay])
         if let alignment{
             XCTAssertTrue(fixture.insertAdvancedText("Centered type",at:.init(x:500,y:300),
                 style:AdvancedTextStyle(family:"caveat",fontSize:40,weight:700,alignment:alignment)))
@@ -39,13 +45,13 @@ final class PaperAdvancedTextSelectionTests:XCTestCase{
         var center=try prepared(alignment:"center")
         let centred=try XCTUnwrap(center.document.activeLayer.objects.last)
         hit(&center,.init(x:0.425,y:0.46),centred.id)
-        hit(&center,.init(x:0.7,y:0.46),"underlay")
+        hit(&center,.init(x:0.7,y:0.46),underlayID)
         let c=try XCTUnwrap(center.advancedObjectBounds(centred.id))
         XCTAssertEqual(c.center.x,500,accuracy:1e-8)
         var right=try prepared(alignment:"right")
         let item=try XCTUnwrap(right.document.activeLayer.objects.last)
         hit(&right,.init(x:0.36,y:0.46),item.id)
-        hit(&right,.init(x:0.65,y:0.46),"underlay")
+        hit(&right,.init(x:0.65,y:0.46),underlayID)
         let r=try XCTUnwrap(right.advancedObjectBounds(item.id))
         XCTAssertEqual(r.x+r.width,500,accuracy:1e-8)
     }
@@ -69,7 +75,7 @@ final class PaperAdvancedTextSelectionTests:XCTestCase{
             var engine=try prepared(alignment:alignment)
             let text=try XCTUnwrap(engine.document.activeLayer.objects.last)
             XCTAssertEqual(text.advancedText?.alignment,alignment)
-            hit(&engine,.init(x:0.425,y:0.46),"underlay")
+            hit(&engine,.init(x:0.425,y:0.46),underlayID)
             hit(&engine,.init(x:0.56,y:0.46),text.id)
             let bounds=try XCTUnwrap(engine.advancedObjectBounds(text.id))
             XCTAssertEqual(bounds.x,500,accuracy:1e-8)
