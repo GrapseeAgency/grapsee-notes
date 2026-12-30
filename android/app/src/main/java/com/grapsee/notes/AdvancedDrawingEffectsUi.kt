@@ -23,6 +23,15 @@ import kotlin.math.roundToInt
 internal fun paperEffectInspectorFits(regular:Boolean,bodyHeight:Float,fontScale:Float,adjusting:Boolean):Boolean=
     regular&&adjusting&&fontScale<=1.05f&&bodyHeight in 315f..<333f
 
+/** Each actual Paper slider changes only its own field on the latest
+ * accepted uncommitted preview. A delayed callback for another document,
+ * frame, or selected layer cannot redirect an edit to the new owner. */
+internal fun paperUpdatePendingEffectAdjustment(live:DrawingDocument,expected:DrawingDocument,
+    pending:AdvancedEffectStack,change:(AdvancedImageAdjustments)->AdvancedImageAdjustments):AdvancedEffectStack?{
+    if(live!==expected||live.activeFrameId!=expected.activeFrameId||live.activeLayerId!=expected.activeLayerId)return null
+    return pending.copy(adjustments=change(pending.adjustments)).takeIf{it.isValid()}
+}
+
 private val advancedEffectGroups=listOf("enhance","colour-grade","artistic","lighting","atmosphere","vintage","creative","ai-assist","nature","frame")
 private fun effectGroupGlyph(id:String)=when(id){"enhance"->StudioGlyph.Leaf;"colour-grade"->StudioGlyph.Colour;"artistic"->StudioGlyph.Brush;"lighting"->StudioGlyph.Effects
     "atmosphere"->StudioGlyph.Texture;"vintage"->StudioGlyph.Paper;"creative","ai-assist"->StudioGlyph.Effects;"frame"->StudioGlyph.Shapes;else->StudioGlyph.Leaf}
@@ -41,9 +50,11 @@ private fun effectPreviewDocument(doc:DrawingDocument,id:String):DrawingDocument
     var browsing by rememberSaveable{mutableStateOf(false)}
     var operation by rememberSaveable{mutableStateOf<String?>(null)}
     val doc=engine.document;val layer=doc.activeLayer;val stack=layer.advancedImageEffects?:AdvancedEffectStack()
-    var paperDraft by remember(doc.id,layer.id,layer.advancedImageEffects){mutableStateOf(stack)}
-    val cards=listOf("original","vivid","cinematic","warm","moody","pastel")
     val paperStatic=paperNative&&LocalGrapseePaper.current
+    // Legacy preview state retains its previous keys; Paper's pending state
+    // also belongs to the actual frame (layer IDs can be frame-scoped).
+    var paperDraft by remember(doc.id,if(paperStatic)doc.activeFrameId else null,layer.id,layer.advancedImageEffects){mutableStateOf(stack)}
+    val cards=listOf("original","vivid","cinematic","warm","moody","pastel")
     fun applyPendingEffects():Boolean{
         if(engine.document!==doc||!paperDraft.isValid()||layer.locked&&paperDraft!=stack)return false
         return try{
@@ -90,6 +101,12 @@ private fun effectPreviewDocument(doc:DrawingDocument,id:String):DrawingDocument
         }
         if(paperNative&&LocalGrapseePaper.current){
             val pp=GrapseePaperPalette(dark);val regular=paperGeometryRegular(m);val a=paperDraft.adjustments
+            fun changePaperAdjustment(change:(AdvancedImageAdjustments)->AdvancedImageAdjustments){
+                // The displayed a is for this frame only. A native slider
+                // callback reads the live pending stack, never a stale
+                // whole-adjustments copy captured by a previous composition.
+                paperUpdatePendingEffectAdjustment(engine.document,doc,paperDraft,change)?.let{paperDraft=it}
+            }
             val fitReference=paperEffectInspectorFits(regular,m.height.value,LocalDensity.current.fontScale,tab=="adjust")
             fun apply(){if(applyPendingEffects())s.report("Changes applied to the actual selected layer.")else s.report(engine.lastError?:"The selected layer or pending changes are unavailable.")}
             CompositionLocalProvider(LocalPaperInspectorBottomInset provides if(fitReference)0.dp else null){
@@ -105,10 +122,10 @@ private fun effectPreviewDocument(doc:DrawingDocument,id:String):DrawingDocument
                 PaperAdvancedSegment(pp,listOf("adjust" to "Adjust","effects" to "Effects"),if(tab=="effects"||tab=="filters")"effects"else"adjust","advanced-effect-tab"){tab=it}
                 if(!fitReference)Spacer(Modifier.height(7.dp))
                 if(tab=="adjust"){
-                    PaperAdvancedRange(pp,"Exposure",a.exposure,-3.0..3.0,"advanced-effect-exposure",display={"%+.1f".format(java.util.Locale.ROOT,it)}){paperDraft=paperDraft.copy(adjustments=a.copy(exposure=it))}
-                    PaperAdvancedRange(pp,"Contrast",a.contrast,-1.0..1.0,"advanced-effect-contrast",display={"%+d".format((it*100).roundToInt())}){paperDraft=paperDraft.copy(adjustments=a.copy(contrast=it))}
-                    PaperAdvancedRange(pp,"Saturation",a.saturation,-1.0..1.0,"advanced-effect-saturation",display={"%+d".format((it*100).roundToInt())}){paperDraft=paperDraft.copy(adjustments=a.copy(saturation=it))}
-                    PaperAdvancedRange(pp,"Warmth",a.temperature,-1.0..1.0,"advanced-effect-temperature",display={"%+d".format((it*100).roundToInt())}){paperDraft=paperDraft.copy(adjustments=a.copy(temperature=it))}
+                    PaperAdvancedRange(pp,"Exposure",a.exposure,-3.0..3.0,"advanced-effect-exposure",display={"%+.1f".format(java.util.Locale.ROOT,it)}){value->changePaperAdjustment{it.copy(exposure=value)}}
+                    PaperAdvancedRange(pp,"Contrast",a.contrast,-1.0..1.0,"advanced-effect-contrast",display={"%+d".format((it*100).roundToInt())}){value->changePaperAdjustment{it.copy(contrast=value)}}
+                    PaperAdvancedRange(pp,"Saturation",a.saturation,-1.0..1.0,"advanced-effect-saturation",display={"%+d".format((it*100).roundToInt())}){value->changePaperAdjustment{it.copy(saturation=value)}}
+                    PaperAdvancedRange(pp,"Warmth",a.temperature,-1.0..1.0,"advanced-effect-temperature",display={"%+d".format((it*100).roundToInt())}){value->changePaperAdjustment{it.copy(temperature=value)}}
                 }else{
                     PaperAdvancedChoice(pp,"Effect",paperDraft.effects.lastOrNull()?.effectId?:"original",
                         listOf("original" to "Original")+AdvancedImageCatalog.effects.filter{it.id!="restore-learned"}.map{it.id to it.name},"paper-effect-choice"){

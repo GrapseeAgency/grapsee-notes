@@ -205,6 +205,12 @@ internal val LocalPaperDrawingHand=compositionLocalOf{"right"}
 // Only a measured, regular Effects inspector opts into its smaller
 // non-interactive bottom inset; all other inspectors keep their own padding.
 internal val LocalPaperInspectorBottomInset=compositionLocalOf<Dp?>{null}
+// Typography may use a single 5×48dp row only if the measured inspector
+// really has room for all five controls. Other panes keep their own inset.
+internal val LocalPaperTypographyInspector=compositionLocalOf{false}
+internal fun paperTypographyInspectorPadding(metrics:PaperSplitMeasure,regular:Boolean,typography:Boolean):Dp=
+    if(typography&&regular&&metrics.inspectorWidth-30.dp>=240.dp)15.dp else metrics.horizontalPadding
+
 internal fun paperHandedPlacement(natural:LayoutDirection,hand:String):LayoutDirection=if(hand=="left"){
     if(natural==LayoutDirection.Ltr)LayoutDirection.Rtl else LayoutDirection.Ltr
 }else natural
@@ -241,6 +247,7 @@ internal fun paperSplitMeasure(width:Dp,regular:Boolean,paletteGrid:Boolean=fals
     BoxWithConstraints(Modifier.fillMaxSize()){
         val metrics=paperSplitMeasure(maxWidth,regular,paletteGrid)
         val inspectorWidth=metrics.inspectorWidth
+        val horizontalPadding=paperTypographyInspectorPadding(metrics,regular,LocalPaperTypographyInspector.current)
         PaperHandedWorkspaceRow(Modifier.fillMaxSize()){natural->
             CompositionLocalProvider(LocalLayoutDirection provides natural){PaperAdvancedRail(p,chosen,onRail,staticLabels=staticLabels)}
             CompositionLocalProvider(LocalLayoutDirection provides natural){
@@ -250,7 +257,7 @@ internal fun paperSplitMeasure(width:Dp,regular:Boolean,paletteGrid:Boolean=fals
                 Box(Modifier.fillMaxHeight().width(.7.dp).background(p.divider))
                 CompositionLocalProvider(LocalLayoutDirection provides natural){
                     Column(Modifier.width(inspectorWidth).fillMaxHeight().background(p.background)
-                        .verticalScroll(rememberScrollState()).padding(start=metrics.horizontalPadding,end=metrics.horizontalPadding,
+                        .verticalScroll(rememberScrollState()).padding(start=horizontalPadding,end=horizontalPadding,
                             top=metrics.verticalPadding,bottom=LocalPaperInspectorBottomInset.current?:metrics.verticalPadding)
                         .testTag("paper-advanced-inspector"),content=inspector)
                 }

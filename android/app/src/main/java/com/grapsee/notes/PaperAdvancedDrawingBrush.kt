@@ -26,6 +26,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -34,6 +36,16 @@ private val paperBrushSets=listOf(PaperBrushSet("favourites","Favourites","Star"
     PaperBrushSet("inking","Inking","PenLine"),PaperBrushSet("pencils","Pencils","Pencil"),
     PaperBrushSet("watercolour","Watercolour","Droplets"),PaperBrushSet("markers","Markers","Highlighter"),
     PaperBrushSet("textures","Textures","Blend"))
+// These independently rendered native samples share two bounded worker lanes.
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val paperBrushPreviewWorker=Dispatchers.Default.limitedParallelism(2)
+private class PaperBrushPreviewSession {
+    var attempt by mutableIntStateOf(0)
+        private set
+    val failures=mutableStateMapOf<String,PaperBrushSampleRequest>()
+    fun retry(){failures.clear();attempt++}
+}
+
 private val paperInkingOrder=listOf("advanced.paper-studio-pen","advanced.paper-fine-liner","advanced.paper-sumi-ink",
     "advanced.broad-nib","advanced.paper-dry-ink","advanced.paper-felt-pen")
 private fun paperBrushGroup(profile:AdvancedBrushProfile)=when(profile.category){
@@ -71,6 +83,7 @@ private fun paperBrushInitialGroup(state:AdvancedBrushState,brush:DrawingBrushPr
     val state=remember(engine,revision){engine.advancedBrushState}
     val editor=page==AdvancedDrawingPage.BrushEditor
     val selected=state.selectedProfile
+    val previews=remember(engine,page){PaperBrushPreviewSession()}
     val context=LocalContext.current
     remember(context.applicationContext){DrawingRaster.initialize(context.applicationContext);true}
     var set by rememberSaveable(engine.document.id){mutableStateOf(paperBrushInitialGroup(state,engine.brush))}
@@ -105,8 +118,8 @@ private fun paperBrushInitialGroup(state:AdvancedBrushState,brush:DrawingBrushPr
             {focus=!focus;zoom=1f},{onPage(AdvancedDrawingPage.Layers)},{onPage(AdvancedDrawingPage.ImportExport)},
             {dialog="pages"},onSave),modifier){palette,regular->
         PaperAdvancedSplit(palette,regular,"brush",railAction,focused=focus,main={
-            if(editor)PaperBrushTestPad(palette,engine,selected,zoom,revision)
-            else PaperBrushLibraryPanel(palette,regular,set,{set=it},state,selected,zoom,
+            if(editor)PaperBrushTestPad(palette,engine,selected,zoom,revision,previews)
+            else PaperBrushLibraryPanel(palette,regular,set,{set=it},state,selected,zoom,previews,
                 choose={id->operation{engine.selectAdvancedBrush(id)}},favorite={id->operation{engine.toggleAdvancedBrushFavorite(id)}})
         },inspector={
             if(editor){
@@ -141,12 +154,17 @@ private fun paperBrushInitialGroup(state:AdvancedBrushState,brush:DrawingBrushPr
                 Spacer(Modifier.height(8.dp))
                 PaperBrushPreview(palette,selected,if(dark)"#BA9CFF"else"#6923DA",zoom,
                     Modifier.fillMaxWidth().height(80.dp).clip(RoundedCornerShape(13.dp)).background(palette.fill),
-                    "advanced-brush-main-preview",500,180)
+                    "advanced-brush-main-preview",500,180,previews)
                 Spacer(Modifier.height(14.dp))
                 PaperAdvancedRange(palette,"Size",selected.settings.size,.5..512.0,"advanced-brush-size",display={"${it.roundToInt()} px"},logarithmic=true){v->change{it.copy(size=v)}}
                 PaperAdvancedRange(palette,"Opacity",selected.settings.opacity,0.0..1.0,"advanced-brush-opacity"){v->change{it.copy(opacity=v)}}
                 Spacer(Modifier.height(if(regular)2.dp else 4.dp))
                 PaperAdvancedPrimary(palette,"Edit brush","advanced-brush-open-editor"){onPage(AdvancedDrawingPage.BrushEditor)}
+            }
+            if(previews.failures.isNotEmpty()){
+                Spacer(Modifier.height(6.dp))
+                PaperText("A brush sample could not be rendered.",palette,12f,color=palette.destructive,maxLines=3)
+                PaperAdvancedPrimary(palette,"Retry brush samples","paper-brush-preview-retry"){previews.retry()}
             }
             message?.let{PaperText(it,palette,12f,color=palette.destructive,maxLines=3)}
         })
@@ -168,7 +186,7 @@ private fun paperBrushInitialGroup(state:AdvancedBrushState,brush:DrawingBrushPr
     }
 }
 @Composable private fun PaperBrushLibraryPanel(p:GrapseePaperPalette,regular:Boolean,set:String,onGroup:(String)->Unit,state:AdvancedBrushState,
-    selected:AdvancedBrushProfile,zoom:Float,choose:(String)->Unit,favorite:(String)->Unit){
+    selected:AdvancedBrushProfile,zoom:Float,previews:PaperBrushPreviewSession,choose:(String)->Unit,favorite:(String)->Unit){
     Row(Modifier.fillMaxSize()){
         Column(Modifier.width(if(regular)150.dp else 114.dp).fillMaxHeight().background(p.background).verticalScroll(rememberScrollState())
             .padding(horizontal=if(regular)10.dp else 6.dp,vertical=if(regular)3.dp else 10.dp).testTag("advanced-brush-categories")){
@@ -193,13 +211,13 @@ private fun paperBrushInitialGroup(state:AdvancedBrushState,brush:DrawingBrushPr
             verticalArrangement=Arrangement.spacedBy(2.dp)){
             items(list,key={it.id}){profile->
                 val chosen=selected.id==profile.id
-                PaperBrushListItem(p,profile,chosen,profile.id in state.favorites,zoom,{choose(profile.id)},{favorite(profile.id)})
+                PaperBrushListItem(p,profile,chosen,profile.id in state.favorites,zoom,previews,{choose(profile.id)},{favorite(profile.id)})
             }
             if(list.isEmpty())item{PaperText("No brushes in this set yet.",p,13f,modifier=Modifier.padding(14.dp),color=p.secondary,maxLines=3)}
         }
     }
 }
-@Composable private fun PaperBrushListItem(p:GrapseePaperPalette,profile:AdvancedBrushProfile,chosen:Boolean,favourite:Boolean,zoom:Float,
+@Composable private fun PaperBrushListItem(p:GrapseePaperPalette,profile:AdvancedBrushProfile,chosen:Boolean,favourite:Boolean,zoom:Float,previews:PaperBrushPreviewSession,
     choose:()->Unit,favorite:()->Unit){
     val shape=RoundedCornerShape(10.dp)
     Box(Modifier.fillMaxWidth().heightIn(min=48.dp),contentAlignment=Alignment.Center){
@@ -210,7 +228,7 @@ private fun paperBrushInitialGroup(state:AdvancedBrushState,brush:DrawingBrushPr
                 .semantics{selected=chosen}.clickable(role=Role.Button,onClick=choose),verticalAlignment=Alignment.CenterVertically){
                 PaperText(profile.name,p,13.6f,true,Modifier.weight(.37f),color=if(chosen)p.action else p.text,maxLines=2)
                 PaperBrushPreview(p,profile,if(chosen)(if(p.dark)"#BA9CFF"else"#6923DA")else(if(p.dark)"#F9F7FF"else"#181434"),
-                    zoom,Modifier.weight(.63f).height(34.dp),"advanced-brush-card-preview-${profile.id}",320,64)
+                    zoom,Modifier.weight(.63f).height(34.dp),"advanced-brush-card-preview-${profile.id}",320,64,previews)
             }
             PaperBrushStar(p,favourite,"advanced-brush-favourite-${profile.id}","Favourite ${profile.name}",card=true,action=favorite)
         }
@@ -224,18 +242,52 @@ private fun paperBrushInitialGroup(state:AdvancedBrushState,brush:DrawingBrushPr
         GrapseePaperIcon("Star",label,Modifier.size(if(card)16.dp else 19.dp),tint=tint,fill=if(card&&chosen)p.amber else Color.Unspecified)
     }
 }
-@Composable private fun PaperBrushPreview(p:GrapseePaperPalette,profile:AdvancedBrushProfile,ink:String,zoom:Float,modifier:Modifier,tag:String,width:Int,height:Int){
-    val bitmap by produceState<Bitmap?>(null,profile,ink,width,height){
-        value=null
-        value=try{withContext(Dispatchers.Default){DrawingRaster.advancedBrushPreview(profile,width,height,"stroke",ink)}}
-        catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}catch(_:OutOfMemoryError){null}
+@Composable private fun PaperBrushPreview(p:GrapseePaperPalette,profile:AdvancedBrushProfile,ink:String,zoom:Float,modifier:Modifier,tag:String,
+    width:Int,height:Int,session:PaperBrushPreviewSession){
+    val request=remember(profile,ink,width,height,session.attempt){PaperBrushSampleRequest(profile,ink,width,height,session.attempt)}
+    // This cell is owned by the exact current request (including Retry).
+    // Old native pixels cannot display for a new brush/ink even for one frame.
+    var receipt by remember(request){mutableStateOf(PaperBrushSampleReceipt<Bitmap>(request,PaperBrushSampleOutcome.Rendering))}
+    LaunchedEffect(request){
+        fun complete(outcome:PaperBrushSampleOutcome<Bitmap>){
+            val completion=PaperBrushSampleReceipt(request,outcome)
+            val accepted=paperCompleteBrushSample(receipt,completion)
+            if(accepted===completion){
+                receipt=accepted
+                if(outcome is PaperBrushSampleOutcome.Failed)android.util.Log.w("PaperBrushPreview","Native brush sample: ${outcome.reason}")
+            }else if(outcome is PaperBrushSampleOutcome.Ready)outcome.image.recycle() // never displayed
+        }
+        // The native work uses two bounded lanes; an independent main-thread
+        // watchdog reports a truthful failure, and late output cannot clear it.
+        // Only the visible Retry action starts another request.
+        val watchdog=launch{
+            delay(20000)
+            complete(PaperBrushSampleOutcome.Failed("Render timed out"))
+        }
+        try{
+            val image=withContext(paperBrushPreviewWorker){DrawingRaster.advancedBrushPreview(profile,width,height,"stroke",ink)}
+            complete(if(image==null)PaperBrushSampleOutcome.Failed("Renderer rejected the sample")else PaperBrushSampleOutcome.Ready(image))
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:OutOfMemoryError){complete(PaperBrushSampleOutcome.Failed("Not enough rendering memory"))}
+        catch(_:Exception){complete(PaperBrushSampleOutcome.Failed("Render failed"))}
+        finally{watchdog.cancel()}
+    }
+    val failure=receipt.outcome is PaperBrushSampleOutcome.Failed
+    DisposableEffect(tag,request,failure){
+        if(failure)session.failures[tag]=request
+        onDispose{if(session.failures[tag]==request)session.failures.remove(tag)}
     }
     Box(modifier.clip(RoundedCornerShape(9.dp)).testTag(tag),contentAlignment=Alignment.Center){
-        bitmap?.let{Image(it.asImageBitmap(),"Rendered ${profile.name} brush sample",Modifier.fillMaxSize().testTag("$tag-rendered").graphicsLayer(scaleX=zoom,scaleY=zoom),contentScale=ContentScale.Fit)}
-            ?:Box(Modifier.fillMaxSize().semantics{contentDescription="Rendering ${profile.name} brush sample"})
+        when(val outcome=receipt.outcome){
+            is PaperBrushSampleOutcome.Ready->Image(outcome.image.asImageBitmap(),"Rendered ${profile.name} brush sample",
+                Modifier.fillMaxSize().testTag("$tag-rendered").graphicsLayer(scaleX=zoom,scaleY=zoom),contentScale=ContentScale.Fit)
+            is PaperBrushSampleOutcome.Failed->PaperText("Sample unavailable",p,11f,modifier=Modifier.testTag("$tag-failed")
+                .semantics{contentDescription="${profile.name} brush sample unavailable: ${outcome.reason}. Retry in the inspector."},color=p.destructive,maxLines=2)
+            PaperBrushSampleOutcome.Rendering->Box(Modifier.fillMaxSize().semantics{contentDescription="Rendering ${profile.name} brush sample"})
+        }
     }
 }
-@Composable private fun PaperBrushTestPad(p:GrapseePaperPalette,source:DrawingEngine,profile:AdvancedBrushProfile,zoom:Float,revision:Int){
+@Composable private fun PaperBrushTestPad(p:GrapseePaperPalette,source:DrawingEngine,profile:AdvancedBrushProfile,zoom:Float,revision:Int,previews:PaperBrushPreviewSession){
     var generation by rememberSaveable(source.document.id,profile.id){mutableIntStateOf(0)}
     var sampleRevision by remember{mutableIntStateOf(0)}
     val ink=source.brush.color
@@ -251,7 +303,7 @@ private fun paperBrushInitialGroup(state:AdvancedBrushState,brush:DrawingBrushPr
         if(test.document.activeFrame.layers.all{it.objects.isEmpty()}){
             Column(Modifier.fillMaxSize().padding(horizontal=36.dp,vertical=46.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
                 listOf(ink,if(p.dark)"#74D8BC"else"#1A8976",if(p.dark)"#F9F7FF"else"#181434").forEachIndexed{index,color->
-                    PaperBrushPreview(p,profile,color,zoom,Modifier.fillMaxWidth().weight(1f),"paper-brush-test-sample-$index",600,120)
+                    PaperBrushPreview(p,profile,color,zoom,Modifier.fillMaxWidth().weight(1f),"paper-brush-test-sample-$index",600,120,previews)
                 }
             }
         }

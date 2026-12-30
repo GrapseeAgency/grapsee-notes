@@ -196,6 +196,11 @@ private fun paperColour(hex:String,p:GrapseePaperPalette)=runCatching{Color(andr
         }
     }
 }
+// The ring is a hue-only navigational spectrum: its measured Paper
+// pigment saturation/brightness are independent of the selected actual ink.
+internal fun paperHueWheelPigment(hue:Double):String=
+    requireNotNull(AdvancedColourMath.fromHSB(hue,167.0/241.0,241.0/255.0))
+
 private fun paperHue(point:Offset,center:Offset)=((atan2((point.y-center.y).toDouble(),(point.x-center.x).toDouble())*180.0/PI)+360.0)%360.0
 @Composable private fun PaperHsbWheel(p:GrapseePaperPalette,hsb:AdvancedHsb,hex:String,zoom:Float,onChange:(Double,Double,Double)->Unit,modifier:Modifier){
     val latest by rememberUpdatedState(hsb)
@@ -229,7 +234,7 @@ private fun paperHue(point:Offset,center:Offset)=((atan2((point.y-center.y).toDo
     }){
         val r=size.minDimension*.46f*zoom.coerceIn(.25f,4f)
         val thickness=r*.18f
-        drawCircle(Brush.sweepGradient(listOf(Color.Red,Color.Yellow,Color.Green,Color.Cyan,Color.Blue,Color.Magenta,Color.Red),center),r-thickness/2,
+        drawCircle(Brush.sweepGradient((0..6).map{paperColour(paperHueWheelPigment(it*60.0),p)},center),r-thickness/2,
             center,style=Stroke(thickness))
         val s=r*.55f
         val top=Offset(center.x-s,center.y-s)
@@ -242,7 +247,7 @@ private fun paperHue(point:Offset,center:Offset)=((atan2((point.y-center.y).toDo
         val h=Offset(center.x+cos(a).toFloat()*(r-thickness/2),center.y+sin(a).toFloat()*(r-thickness/2))
         val sv=Offset(top.x+hsb.saturation.toFloat()*2*s,top.y+(1-hsb.brightness.toFloat())*2*s)
         val marker=7.dp.toPx()
-        for((point,color)in listOf(h to hue,sv to paperColour(hex,p))){
+        for((point,color)in listOf(h to paperColour(paperHueWheelPigment(hsb.hue),p),sv to paperColour(hex,p))){
             drawCircle(color,marker,point)
             drawCircle(Color.White,marker,point,style=Stroke(2.dp.toPx()))
             drawCircle(p.text,marker+1.dp.toPx(),point,style=Stroke(.5.dp.toPx()))

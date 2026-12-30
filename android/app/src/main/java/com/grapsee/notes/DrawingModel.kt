@@ -1464,7 +1464,12 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
                 val tw=o.size*max(1,line)*.56/document.width
                 val th=o.size*(.95+1.2*(o.text.lines().size-1))/document.height
                 val top=a.y-if(o.fontStyle=="curve")th+o.size/document.height else th
-                return listOf(DrawingPoint(a.x,top),DrawingPoint(a.x+tw,top),DrawingPoint(a.x+tw,a.y+th*.25),DrawingPoint(a.x,a.y+th*.25))
+                // Advanced text is anchored at its actual baseline alignment.
+                // Shift the existing deterministic selection estimate before
+                // the same physical rotation/scale/affine. Legacy left
+                // geometry and width/height estimation remain unchanged.
+                val left=when(o.advancedText?.alignment){"center"->a.x-tw/2;"right"->a.x-tw;else->a.x}
+                return listOf(DrawingPoint(left,top),DrawingPoint(left+tw,top),DrawingPoint(left+tw,a.y+th*.25),DrawingPoint(left,a.y+th*.25))
                     .map{transformedPoint(it,a.x,a.y,o)} to true
             }
             if(o.shape in setOf("line","arrow"))return o.points.map{transformedPoint(it,cx,cy,o)} to false

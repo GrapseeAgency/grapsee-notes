@@ -133,6 +133,9 @@ jobs:
             if [ "$method" = previewIdentitySafetyJourney ] && [ "$status" != 0 ]; then
               timeout 20 adb logcat -d -s PaperDrawingPreview:D '*:S' > "$dir/diagnostic-preview-render-logcat.txt" 2>&1 || true
             fi
+            if [ "$status" != 0 ] && { [ "$id" = 11.03 ] || [ "$id" = 11.04 ]; }; then
+              timeout 20 adb logcat -d -s PaperBrushPreview:W '*:S' > "$dir/diagnostic-brush-render-logcat.txt" 2>&1 || true
+            fi
             adb pull /sdcard/Android/data/com.grapsee.notes/files/paper-drawing-native/. "$dir/" || true
           }
           mapfile -t IDS < <(python3 -c 'import json,sys; print("\n".join(json.load(open("tools/paper-drawing-native-scope.json"))["batches"][sys.argv[1]]["ids"]))' "$PAPER_SCOPE")

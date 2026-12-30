@@ -90,7 +90,16 @@ internal object PaperDrawingNativeFixture {
                 path(e,"M221 255.46753246753246 L359.7459554000875 229.59554000874505 L469 245.6046511627907",null,"#6923DA",1.0)
                 check(e.setAdvancedGuideState(AdvancedGuideState(mode="perspective",spacingX=50.0,spacingY=50.0,color="#B6B6E4",opacity=.4,guideSnap=true,perspectiveKind="two",vanishingPoints=listOf(GeometryPoint(27.0/502,119.0/282),GeometryPoint(473.0/502,119.0/282)),horizon=true)))
             }
-            "11.13"->{artwork(e,asset,"paper-drawing-qa-text-scene.png");check(e.insertAdvancedText("A river in bloom",GeometryPoint(290.0,194.0),AdvancedTextStyle(family="caveat",weight=700,fontSize=51.0,fillColor="#FFFFFF")))}
+            "11.13"->{
+                artwork(e,asset,"paper-drawing-qa-text-scene.png")
+                // Actual editable centered Caveat text on the genuine supplied
+                // illustration. Match the measured baseline and affine type
+                // scale, never substitute a flattened reference raster.
+                val anchor=GeometryPoint(486.081856,237.5354544)
+                check(e.insertAdvancedText("A river in bloom",anchor,
+                    AdvancedTextStyle(family="caveat",weight=700,fontSize=51.0,alignment="center",tracking=-1.785,fillColor="#FFFDF4")))
+                check(e.transformAdvancedSelection(scaleX=2.0,scaleY=2.0,rotation=-3.55,pivot=anchor))
+            }
             "11.15"->artwork(e,asset,"paper-drawing-qa-bird.png")
             "11.16"->graph(e)
             "11.17"->check(e.setAdvancedInputSettings(AdvancedInputSettings(pressureCurve=listOf(0.0,.68,.87,1.0),tiltEnabled=true,palmRejection=true,pressureEnabled=true,pencilDoubleTap="eraser",drawingHand="right")))

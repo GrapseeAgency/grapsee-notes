@@ -167,10 +167,26 @@ class PaperDrawingNativeJourneyTest {
             }
             "11.13"->{
                 val source=doc.activeLayer.objects.single{it.kind=="text"}
-                await("advanced-live-canvas");screen.waitUntil(20000){engineCheck(s){it.toolId=="transform.move"}}
+                val underlay=doc.activeLayer.objects.single{it.kind=="image"}
+                val style=requireNotNull(source.advancedText);assertEquals("center",style.alignment)
+                val anchor=source.points.single();val affine=requireNotNull(source.advancedAffine)
+                // A real point left of the center baseline hits actual text
+                // only when its aligned physical selection geometry is correct.
+                val hit=affine.map(DrawingPoint(anchor.x-style.fontSize/doc.width,anchor.y-style.fontSize*.35/doc.height))
+                await("advanced-live-canvas");screen.waitUntil(20000){engineCheck(s){it.toolId=="select.rect"}}
                 val prepared=document(s);assertEquals(doc.frames,prepared.frames);assertTrue(engineCheck(s){!it.canUndo&&!it.canRedo})
-                at("advanced-live-canvas",prepared,.43,.35)
-                screen.waitUntil(20000){engineCheck(s){it.selection==setOf(source.id)}&&runCatching{node("advanced-text-font-size").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)=="51 px"}.getOrDefault(false)}
+                fun selectActualText(){
+                    at("advanced-live-canvas",prepared,hit.x,hit.y)
+                    screen.waitUntil(20000){engineCheck(s){it.selection==setOf(source.id)}&&runCatching{node("advanced-text-font-size").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)=="51 px"}.getOrDefault(false)}
+                }
+                selectActualText()
+                // A genuine tap on non-text art must leave the former text
+                // target, not move it or create a hidden ink object.
+                at("advanced-live-canvas",prepared,.12,.80)
+                screen.waitUntil(20000){engineCheck(s){it.selection==setOf(underlay.id)}}
+                assertEquals(prepared,document(s));assertTrue(engineCheck(s){!it.canUndo&&!it.canRedo})
+                selectActualText()
+                node("advanced-text-alignment-center").assertIsSelected()
                 choice("advanced-text-family","caveat");choice("paper-text-style","bold")
                 // The actual selected initial fixture is already 51 px. Prove
                 // a real different size and return to reference without a no-op
@@ -565,6 +581,31 @@ class PaperDrawingNativeJourneyTest {
             tap(undo);waitModel(base);actualEffectExposure(original)
         }
     }
+    private data class ActualBrushSample(val width:Int,val height:Int,val pixels:IntArray)
+    /** Supplemental current-state proof from the actual native preview
+     * regions only. The original canonical capture remains untouched. */
+    private fun actualBrushSampleFrame(s:ActivityScenario<NotesActivity>,expected:DrawingDocument,label:String):List<ActualBrushSample>{
+        val ids=(0..2).map{"paper-brush-test-sample-$it-rendered"}
+        screen.waitUntil(35000){document(s)==expected&&ids.all(::shown)&&bars(s,true)}
+        assertTrue(committed(s));assertEquals(expected,document(s));assertTrue(bars(s,true))
+        val shot=requireNotNull(inst.uiAutomation.takeScreenshot())
+        try{
+            assertEquals(1980,shot.width);assertEquals(891,shot.height)
+            File(out,"diagnostic-brush-samples-$label.png").outputStream().use{assertTrue(shot.compress(Bitmap.CompressFormat.PNG,100,it))}
+            val actual=ids.map{id->
+                node(id).assertIsDisplayed()
+                val b=node(id).fetchSemanticsNode().boundsInRoot
+                val left=kotlin.math.ceil(b.left.toDouble()).toInt();val top=kotlin.math.ceil(b.top.toDouble()).toInt()
+                val right=kotlin.math.floor(b.right.toDouble()).toInt();val bottom=kotlin.math.floor(b.bottom.toDouble()).toInt()
+                val w=right-left;val h=bottom-top
+                assertTrue(left>=0&&top>=0&&right<=shot.width&&bottom<=shot.height&&w>0&&h>0)
+                val pixels=IntArray(w*h);shot.getPixels(pixels,0,w,left,top,w,h)
+                ActualBrushSample(w,h,pixels)
+            }
+            assertEquals(expected,document(s));assertTrue(bars(s,true))
+            return actual
+        }finally{shot.recycle()}
+    }
     private fun functional(id:String,s:ActivityScenario<NotesActivity>,before:DrawingDocument):String{
         when(id){
             "11.01"->{gesture("drawing-canvas",before,listOf(.2 to .4,.35 to .43,.6 to .52,.8 to .57));screen.waitUntil(15000){document(s).activeLayer.objects.size==1}}
@@ -585,8 +626,32 @@ class PaperDrawingNativeJourneyTest {
                 tap("advanced-drawing-back");orient(s,"drawing-canvas",false);assertEquals(before,document(s))
                 return "Actual search filter/IME/clear, real editor favourite/restore, Tools→landscape→portrait; genuine blank unchanged"
             }
-            "11.03"->{tap("advanced-brush-profile-advanced.paper-fine-liner");screen.waitUntil(10000){engineCheck(s){it.advancedBrushState.selectedId=="advanced.paper-fine-liner"}}}
-            "11.04"->{progress("advanced-brush-taper",.73);assertEquals(.73,requireNotNull(document(s).brush.advancedBrush?.taper),.01)}
+            "11.03"->{
+                tap("advanced-brush-profile-advanced.paper-fine-liner")
+                screen.waitUntil(10000){engineCheck(s){it.advancedBrushState.selectedId=="advanced.paper-fine-liner"}}
+                val preview=node("advanced-brush-main-preview-rendered")
+                screen.waitUntil(35000){runCatching{preview.isDisplayed()&&preview.fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription)==listOf("Rendered Fine liner brush sample")}.getOrDefault(false)}
+                assertTrue(committed(s))
+                preview.assertContentDescriptionEquals("Rendered Fine liner brush sample")
+                node("advanced-brush-profile-advanced.paper-fine-liner").assertIsSelected()
+                assertEquals(before.frames,document(s).frames)
+            }
+            "11.04"->{
+                val original=actualBrushSampleFrame(s,before,"before")
+                progress("advanced-brush-taper",.73)
+                screen.waitUntil(15000){abs((document(s).brush.advancedBrush?.taper?:-1.0)-.73)<.01}
+                val changed=document(s);assertEquals(before.frames,changed.frames)
+                val updated=actualBrushSampleFrame(s,changed,"after")
+                val counts=original.zip(updated).mapIndexed{index,(a,b)->
+                    assertEquals(a.width,b.width);assertEquals(a.height,b.height)
+                    val changedPixels=a.pixels.indices.count{a.pixels[it]!=b.pixels[it]}
+                    assertTrue("Actual sample ${index+1} did not reflect new taper",changedPixels>0)
+                    changedPixels
+                }
+                File(out,"diagnostic-brush-current-render-proof.txt").writeText(
+                    "NONCANONICAL actual current native brush previews after real taper change; all three genuine regions changed: $counts pixels. Exact editable frame content unchanged.")
+                assertEquals(changed,document(s))
+            }
             "11.05"->{tap("advanced-selection-add-mask");screen.waitUntil(35000){document(s).activeLayer.rasterMaskBase64!=null||document(s).activeLayer.mask.isNotEmpty()}}
             "11.07"->{
                 fun inkField(tag:String,text:String,want:String){
@@ -685,7 +750,12 @@ class PaperDrawingNativeJourneyTest {
         screen.waitUntil(40000){persisted(after)&&model(s){!it.busy}}
         assertTrue(persisted(after))
         val routeProof=if(id in setOf("11.12","11.15"))"; true static Canvas/Brushes round trips; real dirty preview Stay/Discard preserved exact model, Back and More guarded, Apply and continue committed exact new state, one Undo/Redo verified; dirty Undo/Redo Stay/Discard/Apply used real branch history; Canvas clean and guarded Save verified exact durable source; previous applied drawing retained"else""
-        return "Actual editable model changed ${sha(drawingDocumentBytes(before))} → ${sha(drawingDocumentBytes(after))}; real saved GDRAW decoded byte-source matches live state$routeProof"
+        val brushProof=when(id){
+            "11.03"->"; actual selected Fine liner main native preview current and original editable artwork unchanged"
+            "11.04"->"; all three genuine native test samples changed pixels after actual taper edit; original editable artwork unchanged"
+            else->""
+        }
+        return "Actual editable model changed ${sha(drawingDocumentBytes(before))} → ${sha(drawingDocumentBytes(after))}; real saved GDRAW decoded byte-source matches live state$routeProof$brushProof"
     }
     /** Supplemental actual native proof only. Two distinct authorized
      * artwork sources make stale pixels observable; no canonical fixture or

@@ -4,13 +4,17 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Build
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -18,6 +22,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -46,6 +54,12 @@ private fun withTextFamily(style:AdvancedTextStyle,id:String)=style.copy(family=
         drawContext.canvas.nativeCanvas.drawText(shown,size.width/2,size.height/2-(paint.ascent()+paint.descent())/2,paint)
     }
 }
+/** Paper Text must pick the real object under a tap, never move the old
+ * selection or paint with the inherited brush. Calligraphy remains ink. */
+internal fun preparePaperTypographyEntry(engine:DrawingEngine,calligraphy:Boolean=false):Boolean{
+    val tool=if(calligraphy)"ink.calligraphy"else"select.rect"
+    return engine.toolId==tool||engine.selectTool(tool)
+}
 @Composable internal fun AdvancedTypographyWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
     onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier,
     paperNative:Boolean=false,onFullControls:()->Unit={}){
@@ -64,17 +78,30 @@ private fun withTextFamily(style:AdvancedTextStyle,id:String)=style.copy(family=
             text=selected.text;x=selected.points.first().x*doc.width;y=selected.points.first().y*doc.height}
         else if(selectedId!=null)selectedId=null
     }
-    LaunchedEffect(paperNative){
-        if(paperNative&&engine.selectTool("transform.move"))onMutation()
+    val paperLanding=paperNative&&LocalGrapseePaper.current
+    var textReady by remember(engine,paperLanding){mutableStateOf(!paperLanding||engine.toolId==(if(tab=="calligraphy")"ink.calligraphy"else"select.rect"))}
+    var textUnavailable by remember(engine,paperLanding){mutableStateOf(false)}
+    LaunchedEffect(engine,paperLanding){
+        if(paperLanding&&!textReady){
+            val ready=preparePaperTypographyEntry(engine,tab=="calligraphy")
+            textReady=ready;textUnavailable=!ready
+            if(ready)onMutation()
+        }
     }
-    LaunchedEffect(engine.selection,doc.activeLayerId,paperNative){
-        if(paperNative){
-            selectedId=doc.activeLayer.objects.firstOrNull{it.id in engine.selection&&it.kind=="text"}?.id
+    LaunchedEffect(engine.selection,doc.activeLayerId,paperLanding){
+        if(paperLanding){
+            val active=engine.selection.singleOrNull()
+            val next=doc.activeLayer.objects.firstOrNull{it.id==active&&it.kind=="text"}?.id
+            if(next==null&&selectedId!=null){text="";entry=false}
+            selectedId=next
         }
     }
     val recentStyles=doc.activeFrame.layers.flatMap{l->l.objects.mapNotNull{it.advancedText}}.distinct().takeLast(3).reversed()
     val focus=LocalFocusManager.current;val ime=LocalSoftwareKeyboardController.current
-    fun newText(value:String="",style:AdvancedTextStyle=draft){selectedId=null;draft=style;text=value;x=doc.width*.16;y=doc.height*.35;entry=true}
+    fun newText(value:String="",style:AdvancedTextStyle=draft){
+        if(paperLanding){engine.clearSelection();onMutation()}
+        selectedId=null;draft=style;text=value;x=doc.width*.16;y=doc.height*.35;entry=true
+    }
     AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Typography,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,
         paperNative=paperNative,onFullControls=onFullControls,footer={p,m,s->AdvArtworkFooter(p,m,s,listOf(AdvTab("font","Font Library",StudioGlyph.Text),AdvTab("calligraphy","Calligraphy Set",StudioGlyph.Ink),
             AdvTab("effects","Text Effects",StudioGlyph.Effects),AdvTab("decorative","Decorative",StudioGlyph.Text),AdvTab("ornaments","Ornaments",StudioGlyph.Leaf),
@@ -88,6 +115,11 @@ private fun withTextFamily(style:AdvancedTextStyle,id:String)=style.copy(family=
         }
         fun place(){
             if(text.isBlank())return
+            if(paperLanding&&selected!=null&&(engine.selection!=setOf(selected.id)||
+                    engine.document.activeLayer.objects.none{it==selected})){
+                s.report("The selected text changed. Select it again.")
+                return
+            }
             if(s.perform{if(selected==null)engine.insertAdvancedText(text,GeometryPoint(x,y),draft)
                 else engine.updateAdvancedText(selected.id,text,GeometryPoint(x,y),draft)}){
                 selectedId=engine.selection.singleOrNull()?:selected?.id;focus.clearFocus();ime?.hide();entry=false
@@ -104,11 +136,17 @@ private fun withTextFamily(style:AdvancedTextStyle,id:String)=style.copy(family=
                 if(AdvancedTextStyle(family="caveat").isValid())add("caveat" to "Caveat")
                 addAll(advancedTextFamilies.toList())
             }.distinctBy{it.first}
+            CompositionLocalProvider(LocalPaperTypographyInspector provides (tab!="calligraphy")){
             PaperAdvancedSplit(pp,regular,"typography",{id->when(id){
-                "typography"->tab="text"
+                "typography"->{if(s.chooseTool("select.rect"))tab="text"}
                 "workspaces"->onFullControls()
                 else->s.navigate(id)
             }},main={
+                if(!textReady){
+                    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+                        PaperText(if(textUnavailable)"Text tool unavailable"else"Selecting text tool…",pp,13f,color=pp.secondary)
+                    }
+                }else{
                 val preview=remember(doc,selected?.id,draft,text,x,y,tab){
                     if(tab=="text"&&selected!=null&&text.isNotBlank()&&(draft!=selected.advancedText||text!=selected.text)){
                         runCatching{
@@ -122,38 +160,72 @@ private fun withTextFamily(style:AdvancedTextStyle,id:String)=style.copy(family=
                 else androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().padding(horizontal=if(regular)25.dp else 9.dp,vertical=if(regular)18.dp else 9.dp).testTag("paper-typography-draft-preview")){
                     DrawingCanvas(preview,Modifier.fillMaxSize(),s.zoom,onChanged={},onZoomChanged=s.setZoom,navigationOnly=true,modelRevision=revision)
                 }
+                }
             },inspector={
                 PaperAdvancedSegment(pp,listOf("text" to "Text","calligraphy" to "Calligraphy"),if(tab=="calligraphy")"calligraphy"else"text","advanced-text-tab"){
-                    tab=it;if(it=="calligraphy")s.chooseTool("ink.calligraphy")else s.chooseTool("transform.move")
+                    if(s.chooseTool(if(it=="calligraphy")"ink.calligraphy"else"select.rect"))tab=it
                 }
-                Spacer(Modifier.height(8.dp))
                 if(tab=="calligraphy"){
+                    Spacer(Modifier.height(8.dp))
                     PaperAdvancedRange(pp,"Pen size",engine.brush.size,.5..512.0,"paper-calligraphy-size",display={"${it.roundToInt()} px"},logarithmic=true){s.perform{engine.setBrush(size=it)}}
                     PaperAdvancedRange(pp,"Ink opacity",engine.brush.opacity,0.0..1.0,"paper-calligraphy-opacity"){s.perform{engine.setBrush(opacity=it)}}
                     PaperAdvancedPrimary(pp,"Brush library","paper-calligraphy-brushes"){s.onPageChange(AdvancedDrawingPage.BrushLibrary)}
                 }else{
-                    PaperAdvancedChoice(pp,"Typeface",draft.family,choices,"advanced-text-family"){id->draft=withTextFamily(draft,id)}
-                    val styleId=if(draft.weight>=600&&draft.italic)"bold-italic"else if(draft.weight>=600)"bold"else if(draft.italic)"italic"else"regular"
-                    PaperAdvancedChoice(pp,"Style",styleId,(listOf("regular" to "Regular","bold" to "Bold")+if(supportsTextItalic(draft.family))listOf("italic" to "Italic","bold-italic" to "Bold italic")else emptyList()),"paper-text-style"){
-                        draft=draft.copy(weight=if(it.startsWith("bold"))700 else 400,italic=it.contains("italic"))
-                    }
-                    PaperAdvancedRange(pp,"Size",draft.fontSize,.5..512.0,"advanced-text-font-size",display={"${it.roundToInt()} px"},logarithmic=true){draft=draft.copy(fontSize=it)}
-                    PaperAdvancedIconChoices(pp,listOf(Triple("left","AlignLeft","Align left"),Triple("center","AlignCenter","Align center"),
-                        Triple("right","AlignRight","Align right")),draft.alignment,"advanced-text-alignment"){draft=draft.copy(alignment=it)}
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        PaperIconButton("Bold","Bold text",pp,Modifier.testTag("advanced-text-bold"),tint=if(draft.weight>=600)pp.action else pp.text){
-                            draft=draft.copy(weight=if(draft.weight>=600)400 else 700)
+                    BoxWithConstraints(Modifier.fillMaxWidth()){
+                        val inline=regular&&maxWidth>=240.dp
+                        Column(Modifier.fillMaxWidth()){
+                            Spacer(Modifier.height(if(inline)2.dp else 8.dp))
+                            PaperAdvancedChoice(pp,"Typeface",draft.family,choices,"advanced-text-family"){id->draft=withTextFamily(draft,id)}
+                            val styleId=if(draft.weight>=600&&draft.italic)"bold-italic"else if(draft.weight>=600)"bold"else if(draft.italic)"italic"else"regular"
+                            PaperAdvancedChoice(pp,"Style",styleId,(listOf("regular" to "Regular","bold" to "Bold")+if(supportsTextItalic(draft.family))listOf("italic" to "Italic","bold-italic" to "Bold italic")else emptyList()),"paper-text-style"){
+                                draft=draft.copy(weight=if(it.startsWith("bold"))700 else 400,italic=it.contains("italic"))
+                            }
+                            PaperAdvancedRange(pp,"Size",draft.fontSize,.5..512.0,"advanced-text-font-size",display={"${it.roundToInt()} px"},logarithmic=true){draft=draft.copy(fontSize=it)}
+                            val alignments=listOf(Triple("left","AlignLeft","Align left"),Triple("center","AlignCenter","Align center"),Triple("right","AlignRight","Align right"))
+                            val editText={if(selected==null)newText()else{text=selected.text;entry=true}}
+                            if(inline){
+                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
+                                    Row(Modifier.testTag("advanced-text-alignment")){
+                                        alignments.forEach{(id,icon,label)->
+                                            val active=draft.alignment==id
+                                            Box(Modifier.size(48.dp).testTag("advanced-text-alignment-$id")
+                                                .semantics{contentDescription=label;this.selected=active}.clickable(role=Role.Button){draft=draft.copy(alignment=id)},contentAlignment=Alignment.Center){
+                                                Box(Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)).background(if(active)pp.tint else pp.fill)
+                                                    .then(if(active)Modifier.border(1.dp,pp.action,RoundedCornerShape(9.dp))else Modifier),contentAlignment=Alignment.Center){
+                                                    GrapseePaperIcon(icon,null,Modifier.size(19.dp),tint=if(active)pp.action else pp.text)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    PaperIconButton("Bold","Bold text",pp,Modifier.testTag("advanced-text-bold").semantics{this.selected=draft.weight>=600},
+                                        tint=if(draft.weight>=600)pp.action else pp.text){draft=draft.copy(weight=if(draft.weight>=600)400 else 700)}
+                                    PaperIconButton("Italic","Italic text",pp,Modifier.testTag("advanced-text-italic").semantics{this.selected=draft.italic},
+                                        tint=if(draft.italic)pp.action else pp.text,enabled=supportsTextItalic(draft.family)){draft=draft.copy(italic=!draft.italic)}
+                                }
+                            }else{
+                                PaperAdvancedIconChoices(pp,alignments,draft.alignment,"advanced-text-alignment"){draft=draft.copy(alignment=it)}
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                    PaperIconButton("Bold","Bold text",pp,Modifier.testTag("advanced-text-bold"),tint=if(draft.weight>=600)pp.action else pp.text){
+                                        draft=draft.copy(weight=if(draft.weight>=600)400 else 700)
+                                    }
+                                    PaperIconButton("Italic","Italic text",pp,Modifier.testTag("advanced-text-italic"),tint=if(draft.italic)pp.action else pp.text,enabled=supportsTextItalic(draft.family)){draft=draft.copy(italic=!draft.italic)}
+                                    androidx.compose.material3.TextButton(onClick=editText,modifier=Modifier.weight(1f).heightIn(min=48.dp).testTag("advanced-text-edit")){
+                                        PaperText(if(selected==null)"Add text"else"Edit text",pp,12.5f,color=pp.action,maxLines=2)
+                                    }
+                                }
+                            }
+                            PaperAdvancedPrimary(pp,"Apply text","paper-text-apply",!doc.activeLayer.locked){
+                                if(text.isBlank()||selected==null){entry=true}else place()
+                            }
+                            if(inline)androidx.compose.material3.TextButton(onClick=editText,
+                                modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("advanced-text-edit")){
+                                PaperText(if(selected==null)"Add text"else"Edit text",pp,12.5f,color=pp.action,maxLines=2)
+                            }
                         }
-                        PaperIconButton("Italic","Italic text",pp,Modifier.testTag("advanced-text-italic"),tint=if(draft.italic)pp.action else pp.text,enabled=supportsTextItalic(draft.family)){draft=draft.copy(italic=!draft.italic)}
-                        androidx.compose.material3.TextButton(onClick={if(selected==null)newText()else{text=selected.text;entry=true}},modifier=Modifier.weight(1f).heightIn(min=48.dp).testTag("advanced-text-edit")){
-                            PaperText(if(selected==null)"Add text"else"Edit text",pp,12.5f,color=pp.action,maxLines=2)
-                        }
-                    }
-                    PaperAdvancedPrimary(pp,"Apply text","paper-text-apply",!doc.activeLayer.locked){
-                        if(text.isBlank()||selected==null){entry=true}else place()
                     }
                 }
             })
+            }
         }else Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.spacedBy(m.gap)){
             AdvRail(p,m,rail,"typography",{id->when(id){"calligraphy"->s.chooseTool("ink.calligraphy");"typography"->tab="text";else->s.navigate(id)}},
                 Modifier.weight(.057f),tag="advanced-typography-rail")
