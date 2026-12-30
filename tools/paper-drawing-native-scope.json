@@ -692,6 +692,15 @@
         "androidArgument": "11.20",
         "iphoneMethod": "testPaper1120Presets",
         "proof": "drawing-11.20"
+      },
+      {
+        "case": "preview-identity",
+        "screens": [],
+        "platforms": [
+          "android"
+        ],
+        "androidMethod": "previewIdentitySafetyJourney",
+        "proof": "drawing-preview-identity"
       }
     ]
   }

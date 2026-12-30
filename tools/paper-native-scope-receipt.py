@@ -132,6 +132,25 @@ def verify_drawing_mp4(folder,platform):
         result.update(drawingMP4NativeValidationSHA256=sha(validation),drawingMP4ActualEncodedSamples=len(actual),drawingMP4ActualDurationMs=v["actualDurationMs"])
     return result
 
+def applicable_journeys(journeys,platform,full_batch):
+    # Every canonical screen remains mandatory on both platforms. Only
+    # explicitly noncanonical supplementary cases may be platform-specific.
+    if platform not in {"android","iphone"}:raise ValueError("Unknown native platform")
+    known={"android","iphone"};cases=set();result=[]
+    for journey in journeys:
+        case=journey["case"]
+        if case in cases:raise ValueError("Duplicate native case")
+        cases.add(case)
+        platforms=journey.get("platforms")
+        if platforms is not None:
+            if journey["screens"] or not isinstance(platforms,list) or not platforms or len(set(platforms))!=len(platforms) or not set(platforms)<=known:
+                raise ValueError("Invalid platform-specific noncanonical case")
+            if platform not in platforms:continue
+        result.append(journey)
+    if sorted(full_batch)!=sorted([screen for j in result for screen in j["screens"]]):
+        raise ValueError("Canonical screen coverage changed")
+    return result
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("root",type=pathlib.Path);p.add_argument("--registry",type=pathlib.Path,required=True)
@@ -143,8 +162,7 @@ def main():
     p.add_argument("--group",help="Exact independent partition label, not scope completion")
     a=p.parse_args();root=a.root;root.mkdir(parents=True,exist_ok=True)
     registry=json.loads(a.registry.read_text());full_batch=registry["batches"][a.scope]["ids"]
-    all_journeys=registry["nativeJourneys"][a.scope]
-    assert sorted(full_batch)==sorted([id for j in all_journeys for id in j["screens"]])
+    all_journeys=applicable_journeys(registry["nativeJourneys"][a.scope],a.platform,full_batch)
     selected=set(a.cases.split(",")) if a.cases else {j["case"] for j in all_journeys}
     assert selected and selected <= {j["case"] for j in all_journeys}
     journeys=[j for j in all_journeys if j["case"] in selected]

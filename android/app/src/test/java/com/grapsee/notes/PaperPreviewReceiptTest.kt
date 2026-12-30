@@ -61,4 +61,44 @@ class PaperPreviewReceiptTest {
         assertNotEquals(PaperTransferSelection("mp4",1920,12,"all"),PaperTransferSelection("mp4",1920,24,"all"))
         assertNotEquals(PaperTransferSelection("mp4",1920,12,"all"),PaperTransferSelection("mp4",1920,12,"frame"))
     }
+    @Test fun transferStillUsesRealActiveFrameAndAnimationUsesTimelineSample(){
+        val engine=DrawingEngine(paperDrawingDocument(false))
+        val original=engine.document.activeFrameId
+        assertTrue(engine.addFrame("Second frame"))
+        val second=engine.document.activeFrameId
+        assertTrue(engine.selectFrame(original))
+        val doc=engine.document
+        val originalTimeline=paperTimelineFromFrames(doc)
+        val later=originalTimeline.activeScene.clips.single{it.frameId==second}.startMs
+        val timeline=checkNotNull(originalTimeline.seeking(later))
+        assertTrue(doc.isValid());assertTrue(timeline.isValid())
+        val movie=paperTransferPreviewRequest(doc,timeline,"mp4",doc,false)
+        val still=paperTransferPreviewRequest(doc,timeline,"png",doc,false)
+        assertEquals(later,movie.timeMs);assertNull(movie.staticExport)
+        assertEquals(original,still.staticExport?.frameId);assertSame(doc,still.staticExport?.document);assertEquals(0,still.timeMs)
+        assertNull(PaperPreviewReceipt(movie,0,"animated pixels").currentFor(still,0))
+        assertNull(PaperPreviewReceipt(still,0,"still pixels").currentFor(movie,0))
+        assertEquals(movie,paperTransferPreviewRequest(doc,timeline,"mp4",doc,false))
+        assertNotEquals(movie,paperTransferPreviewRequest(doc,timeline,"gif",doc,false))
+        assertEquals(original,doc.activeFrameId);assertEquals(later,timeline.playheadMs)
+    }
+    @Test fun stillExactSelectedExportSourceFormatAndTransparencyArePartOfReceipt(){
+        val (doc,timeline)=source()
+        // A real distinct immutable selected-only projection can retain the
+        // same persisted document/frame IDs; that is not the same source.
+        val selected=doc.copy(title="Selected asset",transparentPaper=true)
+        assertTrue(selected.isValid());assertEquals(doc.id,selected.id)
+        val whole=paperTransferPreviewRequest(doc,timeline,"png",doc,true)
+        val subset=paperTransferPreviewRequest(doc,timeline,"png",selected,true)
+        assertSame(selected,subset.staticExport?.document)
+        assertEquals(true,subset.staticExport?.transparent)
+        val receipt=PaperPreviewReceipt(subset,0,"selected pixels")
+        assertNull(receipt.currentFor(whole,0))
+        assertNull(receipt.currentFor(paperTransferPreviewRequest(doc,timeline,"png",selected.copy(),true),0))
+        assertNull(receipt.currentFor(paperTransferPreviewRequest(doc,timeline,"png",selected,false),0))
+        assertNull(receipt.currentFor(paperTransferPreviewRequest(doc,timeline,"jpg",selected,true),0))
+        assertEquals(false,paperTransferPreviewRequest(doc,timeline,"jpg",selected,true).staticExport?.transparent)
+        assertEquals(true,paperTransferPreviewRequest(doc,timeline,"gdraw",selected,false).staticExport?.transparent)
+        assertEquals("selected pixels",receipt.currentFor(paperTransferPreviewRequest(doc,timeline,"png",selected,true),0))
+    }
 }

@@ -208,7 +208,7 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
                 if(id=="jpg")transparent=false
                 if(id !in setOf("png","jpg"))embedded=false
                 export(false)
-            },modifier=modifier)
+            },staticDocument=selectedDocument,staticTransparent=transparent,modifier=modifier)
         return
     }
     AdvancedStudioFrame("11.19  Import & Export Studio","import-export",dark,onClose,modifier,modern=true,

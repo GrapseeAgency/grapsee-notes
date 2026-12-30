@@ -21,7 +21,15 @@ internal class PaperPreviewOwner(val document:DrawingDocument,val timeline:Advan
     override fun equals(other:Any?)=other is PaperPreviewOwner&&document===other.document&&timeline===other.timeline&&sceneId==other.sceneId
     override fun hashCode()=31*(31*System.identityHashCode(document)+System.identityHashCode(timeline))+sceneId.hashCode()
 }
-internal data class PaperPreviewRequest(val owner:PaperPreviewOwner,val timeMs:Int,val onion:Boolean)
+/** The still export callback can target a real isolated asset snapshot, not
+ * necessarily the engine's entire document. Keep that exact identity, actual
+ * active frame and the same transparency option as the existing exporter. */
+internal class PaperStaticExportPreviewSource(val document:DrawingDocument,val frameId:String,val transparent:Boolean){
+    override fun equals(other:Any?)=other is PaperStaticExportPreviewSource&&document===other.document&&frameId==other.frameId&&transparent==other.transparent
+    override fun hashCode()=31*(31*System.identityHashCode(document)+frameId.hashCode())+transparent.hashCode()
+}
+internal data class PaperPreviewRequest(val owner:PaperPreviewOwner,val timeMs:Int,val onion:Boolean,
+    val transferFormat:String?=null,val staticExport:PaperStaticExportPreviewSource?=null)
 internal data class PaperCurrentReceipt<K,T>(val request:K,val attempt:Int,val value:T){
     fun currentFor(current:K,currentAttempt:Int):T?=
         value.takeIf{request==current&&attempt==currentAttempt}
@@ -80,8 +88,15 @@ internal suspend fun renderPaperPreviewBitmap(gate:Mutex,render:()->Bitmap):Bitm
         try{
             val bitmap=renderPaperPreviewBitmap(gate){
                 diagnostics.record("static worker start",started)
-                DrawingRaster.renderAdvancedAnimation(request.owner.document,request.owner.timeline,request.owner.sceneId,request.timeMs,768,request.onion)
-                    .also{diagnostics.record("static worker complete",started)}
+                val still=request.staticExport
+                val bitmap=if(still!=null){
+                    require(still.document.activeFrameId==still.frameId)
+                    // Match AdvancedImportExportMedia's actual export source,
+                    // without mutating the engine, timeline or editing frame.
+                    val source=if((still.document.transparentPaper==true)==still.transparent)still.document else still.document.copy(transparentPaper=still.transparent)
+                    DrawingRaster.render(source,still.frameId,768)
+                }else DrawingRaster.renderAdvancedAnimation(request.owner.document,request.owner.timeline,request.owner.sceneId,request.timeMs,768,request.onion)
+                bitmap.also{diagnostics.record("static worker complete",started)}
             }
             if(current()){
                 rendered=PaperPreviewReceipt(request,expectedAttempt,bitmap);failure=null

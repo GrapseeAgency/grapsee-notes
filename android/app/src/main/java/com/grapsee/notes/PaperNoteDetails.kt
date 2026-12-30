@@ -173,9 +173,11 @@ internal data class PaperReaderAttachmentRemoval(val snapshot:NotebookSnapshot,v
             PaperReadOnlyBody(p,m,n,ink,muted,if(colors.customBackground)colors.accent else p.action)
             Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
             Spacer(Modifier.height(if(reader)8.dp else 18.dp));PaperRule(p)
-            n.attachments.forEach{a->Row(Modifier.fillMaxWidth().heightIn(min=59.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+            n.attachments.forEach{a->
+                val drawing=isDrawingNoteAttachment(a);val metadataUi=if(drawing)PaperAttachmentMetadataUi("Editable drawing")else paperAttachmentMetadata(a)
+                Row(Modifier.fillMaxWidth().heightIn(min=59.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
                 Row(Modifier.weight(1f).heightIn(min=59.dp).testTag(if(isDrawingNoteAttachment(a))"detail-drawing-${a.id}"else"detail-attachment-${a.id}").clickable{if(isDrawingNoteAttachment(a))onOpenAttachment(a)else onNavigate(ExpandedDestination.AttachmentPreview(n.id,a.id))},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                    val drawing=isDrawingNoteAttachment(a);val metadata=if(drawing)"Editable drawing"else paperAttachmentMetadata(a)
+                    val metadata=metadataUi.label
                     GrapseePaperIcon(if(drawing)"PenTool"else"Paperclip",null,Modifier.size(if(reader)18.dp else 20.dp),tint=if(reader&&!drawing)muted else p.action)
                     BoxWithConstraints(Modifier.weight(1f)){
                         val density=LocalDensity.current;val measurer=rememberTextMeasurer()
@@ -195,7 +197,7 @@ internal data class PaperReaderAttachmentRemoval(val snapshot:NotebookSnapshot,v
                     val actual=m.snapshot();val target=PaperReaderAttachmentRemoval(actual,n.id,a)
                     remove=a.id;removeError=null;removeTarget=target.takeIf{it.matches(actual)}
                 }
-            };if(!reader||a.id!=n.attachments.lastOrNull()?.id)PaperRule(p)}
+            };metadataUi.retry?.let{retry->PaperTextAction(p,"Retry file details","detail-attachment-metadata-retry-${a.id}",enabled=!m.busy){if(m.notes.any{it.id==n.id&&a in it.attachments})retry()}};if(!reader||a.id!=n.attachments.lastOrNull()?.id)PaperRule(p)}
             if(n.attachments.isEmpty())PaperTextAction(p,"Add attachment","detail-add-attachment",enabled=!m.busy){onPickAttachment(n.id)}
             Spacer(Modifier.height(15.dp))
             }

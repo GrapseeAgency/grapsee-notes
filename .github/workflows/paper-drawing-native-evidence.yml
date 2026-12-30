@@ -130,6 +130,9 @@ jobs:
             if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Tests run:.*Failures: [1-9]' "$dir/test.log"; then status=1; fi
             printf '%s\n' "$status" > "$dir/status.txt"
             timeout 20 adb shell dumpsys activity lastanr > "$dir/diagnostic-last-anr.txt" 2>&1 || true
+            if [ "$method" = previewIdentitySafetyJourney ] && [ "$status" != 0 ]; then
+              timeout 20 adb logcat -d -s PaperDrawingPreview:D '*:S' > "$dir/diagnostic-preview-render-logcat.txt" 2>&1 || true
+            fi
             adb pull /sdcard/Android/data/com.grapsee.notes/files/paper-drawing-native/. "$dir/" || true
           }
           mapfile -t IDS < <(python3 -c 'import json,sys; print("\n".join(json.load(open("tools/paper-drawing-native-scope.json"))["batches"][sys.argv[1]]["ids"]))' "$PAPER_SCOPE")
@@ -137,6 +140,11 @@ jobs:
           for theme in Light Dark; do
             for id in "${IDS[@]}"; do run_native "$theme-$id" "$theme" referenceAndFunctionalJourney "$id"; done
           done
+          # Actual distinct-source identity assertion is independent of every
+          # canonical I reference capture. Keep the standard native viewport.
+          if [ "$PAPER_SCOPE" = I ]; then
+            for theme in Light Dark; do run_native "$theme-preview-identity" "$theme" previewIdentitySafetyJourney preview-identity; done
+          fi
           adb shell wm size 720x1280
           adb shell wm density 360
           adb shell settings put system font_scale 1.5

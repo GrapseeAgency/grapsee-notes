@@ -3,6 +3,8 @@ package com.grapsee.notes
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.media.MediaMetadataRetriever
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -100,14 +102,14 @@ class PaperDrawingNativeJourneyTest {
             if(!registered||!latch.await(3,TimeUnit.SECONDS))return false}
         SystemClock.sleep(300);return true
     }
-    private fun seed(id:String,theme:String):DrawingDocument?{
+    private fun seed(id:String,theme:String,disposableOverride:DrawingDocument?=null):DrawingDocument?{
         assertEquals("true",args.getString("paperDisposableAvd"));assertTrue(Build.VERSION.SDK_INT==35&&(Build.FINGERPRINT.contains("sdk_gphone")||Build.FINGERPRINT.contains("generic")))
         assertTrue(theme in listOf("Light","Dark"));assertFalse(java.nio.file.Files.exists(bookFile));assertFalse(File(ctx.filesDir,"saved-editor-draft.json").exists());assertFalse(File(ctx.filesDir,"handoff-editor-draft.json").exists())
         assertTrue(out.isDirectory||out.mkdirs())
         java.nio.file.Files.write(bookFile,JSONObject().put("version",2).put("notes",JSONArray()).put("folders",JSONArray()).toString().toByteArray(),StandardOpenOption.CREATE_NEW)
         check(ctx.getSharedPreferences("grapsee.appearance",Context.MODE_PRIVATE).edit().putString("style","paper").putString("mode","system").commit())
         if(id in listOf("11.01","11.02"))return null
-        val doc=PaperDrawingNativeFixture.document(id,theme=="Dark"){name->inst.context.assets.open(name).use{it.readBytes()}}
+        val doc=disposableOverride?:PaperDrawingNativeFixture.document(id,theme=="Dark"){name->inst.context.assets.open(name).use{it.readBytes()}}
         val bytes=drawingDocumentBytes(doc);val media=File(File(ctx.filesDir,"editor-media").apply{mkdirs()},doc.id+".gdraw");media.writeBytes(bytes)
         val uri=FileProvider.getUriForFile(ctx,ctx.packageName+".editorfiles",media)
         val attach=NoteAttachment(doc.id,drawingAttachmentName(doc.title),drawingAttachmentMime,bytes.size.toLong(),uri.toString())
@@ -684,6 +686,108 @@ class PaperDrawingNativeJourneyTest {
         assertTrue(persisted(after))
         val routeProof=if(id in setOf("11.12","11.15"))"; true static Canvas/Brushes round trips; real dirty preview Stay/Discard preserved exact model, Back and More guarded, Apply and continue committed exact new state, one Undo/Redo verified; dirty Undo/Redo Stay/Discard/Apply used real branch history; Canvas clean and guarded Save verified exact durable source; previous applied drawing retained"else""
         return "Actual editable model changed ${sha(drawingDocumentBytes(before))} → ${sha(drawingDocumentBytes(after))}; real saved GDRAW decoded byte-source matches live state$routeProof"
+    }
+    /** Supplemental actual native proof only. Two distinct authorized
+     * artwork sources make stale pixels observable; no canonical fixture or
+     * reference image is altered or fed to the renderer. */
+    @Test fun previewIdentitySafetyJourney(){
+        val theme=requireNotNull(args.getString("paperTheme"))
+        fun asset(name:String)=inst.context.assets.open(name).use{it.readBytes()}
+        val birdBytes=asset("paper-drawing-qa-bird.png");val catBytes=asset("paper-drawing-qa-cat.png")
+        assertNotEquals(sha(birdBytes),sha(catBytes))
+        val bird=requireNotNull(BitmapFactory.decodeByteArray(birdBytes,0,birdBytes.size))
+        val cat=requireNotNull(BitmapFactory.decodeByteArray(catBytes,0,catBytes.size))
+        assertEquals(1190,bird.width);assertEquals(668,bird.height)
+        assertEquals(319,cat.width);assertEquals(231,cat.height)
+        fun artwork(bytes:ByteArray)=DrawingObject(kind="image",toolId="import.image",
+            points=listOf(DrawingPoint(0.0,0.0),DrawingPoint(1.0,1.0)),imageBase64=java.util.Base64.getEncoder().encodeToString(bytes))
+        val source=DrawingEngine(paperDrawingDocument(theme=="Dark").copy(title="Distinct native preview proof",
+            width=1004,height=564,background="#FFFFFF",paperTexture=false,transparentPaper=false))
+        assertTrue(source.insertObjects(listOf(artwork(birdBytes))))
+        assertTrue(source.addFrame("Cat source"));assertTrue(source.insertObjects(listOf(artwork(catBytes))))
+        assertTrue(source.selectFrame(source.document.frames.first().id))
+        assertTrue(source.setAdvancedAnimationState(paperTimelineFromFrames(source.document).copy(onionPrevious=0,onionNext=0)))
+        val seeded=source.document
+        assertTrue(seeded.isValid());assertEquals(seeded,DrawingDocumentCodec.decode(DrawingDocumentCodec.encode(seeded)))
+        val fixture=requireNotNull(seed("11.18",theme,seeded))
+        val receipts=mutableListOf<String>()
+        fun distance(a:Int,b:Int):Double=(abs(Color.red(a)-Color.red(b))+abs(Color.green(a)-Color.green(b))+abs(Color.blue(a)-Color.blue(b)))/3.0
+        fun sourcePixel(bitmap:Bitmap,x:Double,y:Double)=bitmap.getPixel((x*bitmap.width).toInt().coerceIn(0,bitmap.width-1),(y*bitmap.height).toInt().coerceIn(0,bitmap.height-1))
+        try{ActivityScenario.launch(NotesActivity::class.java).use{s->
+            fun unchangedSources(){
+                val actual=document(s)
+                assertEquals(fixture.frames,actual.frames);assertEquals(fixture.activeFrameId,actual.activeFrameId)
+                assertEquals(fixture.activeLayerId,actual.activeLayerId);assertTrue(actual.isValid())
+            }
+            fun actualFrame(index:Int)=engineCheck(s){e->val t=e.advancedAnimationState
+                t!=null&&t.activeScene.frameAt(t.playheadMs)==fixture.frames[index].id&&t.onionPrevious==0&&t.onionNext==0}
+            fun assertFrame(index:Int){
+                screen.waitUntil(30000){actualFrame(index)&&runCatching{node("paper-animation-frame-$index").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected)==true}.getOrDefault(false)}
+                unchangedSources()
+            }
+            fun verifyImage(label:String,description:String,expected:Bitmap,wrong:Bitmap){
+                val image=screen.onNodeWithContentDescription(description,useUnmergedTree=true)
+                screen.waitUntil(35000){runCatching{image.isDisplayed()&&bars(s,true)}.getOrDefault(false)}
+                assertTrue("Actual current native frame did not commit: $label",committed(s))
+                val bounds=image.fetchSemanticsNode().boundsInRoot
+                val scale=minOf(bounds.width/fixture.width,bounds.height/fixture.height).toDouble()
+                val w=fixture.width*scale;val h=fixture.height*scale
+                val left=bounds.left+(bounds.width-w)/2;val top=bounds.top+(bounds.height-h)/2
+                assertTrue(w>100&&h>60)
+                val shot=requireNotNull(inst.uiAutomation.takeScreenshot())
+                try{
+                    assertEquals(1980,shot.width);assertEquals(891,shot.height)
+                    // Evaluate only interior content pixels that truly separate
+                    // the two independently decoded opaque source artworks.
+                    var correct=0.0;var other=0.0;var count=0
+                    for(iy in 0..7)for(ix in 0..7){
+                        val x=.15+.10*ix;val y=.15+.10*iy
+                        val a=sourcePixel(expected,x,y);val b=sourcePixel(wrong,x,y)
+                        if(Color.alpha(a)!=255||Color.alpha(b)!=255||distance(a,b)<40.0)continue
+                        val px=(left+w*x).toInt();val py=(top+h*y).toInt()
+                        assertTrue(px in 1 until shot.width-1&&py in 1 until shot.height-1)
+                        var da=0.0;var db=0.0
+                        for(dy in -1..1)for(dx in -1..1){val actual=shot.getPixel(px+dx,py+dy);da+=distance(actual,a);db+=distance(actual,b)}
+                        correct+=da/9;other+=db/9;count++
+                    }
+                    assertTrue("Insufficient distinct real source pixels",count>=30)
+                    correct/=count;other/=count
+                    File(out,"diagnostic-preview-identity-$label.png").outputStream().use{assertTrue(shot.compress(Bitmap.CompressFormat.PNG,100,it))}
+                    assertTrue("Incorrect current artwork $label: direct source MAE=$correct versus other=$other",correct<24.0&&other-correct>20.0)
+                    assertTrue(bars(s,true));image.assertIsDisplayed();unchangedSources()
+                    receipts+="$label evaluated actual native screenshot against $count distinct opaque interior source samples: correct=$correct other=$other"
+                }finally{shot.recycle()}
+            }
+            try{
+                assertEquals(fixture,load(s,fixture));open(s,"animation")
+                assertFrame(0);verifyImage("bird-first","Actual evaluated animation frame",bird,cat)
+                target("paper-animation-frame-0");target("paper-animation-frame-1")
+                // Real consecutive user taps; no wait for the prior render.
+                for(index in listOf(1,0,1,0,1))tap("paper-animation-frame-$index")
+                assertFrame(1);verifyImage("cat-seek","Actual evaluated animation frame",cat,bird)
+                SystemClock.sleep(600);assertFrame(1);verifyImage("cat-settled","Actual evaluated animation frame",cat,bird)
+                tap("advanced-animation-export");orient(s,"advanced-drawing-import-export",true)
+                choice("paper-export-format","mp4")
+                assertTrue(actualFrame(1));verifyImage("mp4-cat","Actual drawing to export",cat,bird)
+                choice("paper-export-format","png")
+                assertTrue(actualFrame(1));verifyImage("png-active-bird","Actual drawing to export",bird,cat)
+                // Return to animation format and back to static, with no
+                // mutation of either original editable source.
+                choice("paper-export-format","mp4");choice("paper-export-format","png")
+                assertTrue(actualFrame(1));verifyImage("png-current-bird","Actual drawing to export",bird,cat)
+                val actual=document(s);assertTrue(actualFrame(1));unchangedSources()
+                tap("advanced-drawing-save");screen.waitUntil(40000){persisted(actual)&&model(s){!it.busy}}
+                assertTrue(persisted(actual));if(shown("advanced-drawing-back"))tap("advanced-drawing-back");orient(s,"drawing-canvas",false)
+                assertEquals(actual,document(s))
+                File(out,"diagnostic-drawing-preview-identity-proof.txt").writeText(
+                    "NONCANONICAL actual native preview identity safety; no reference frame credit. $theme\n"+
+                    receipts.joinToString("\n")+"\nOriginal actual editable bird/cat frame layers and active Bird unchanged; timeline Cat seek preserved, real GDRAW durable decode exact. Source SHA256 ${sha(birdBytes)} ${sha(catBytes)}")
+            }catch(e:Throwable){
+                File(out,"diagnostic-preview-identity-failure.txt").writeText(e.stackTraceToString()+"\n"+runCatching{screen.onRoot(useUnmergedTree=true).printToString(maxDepth=50)}.getOrDefault("No hierarchy"))
+                inst.uiAutomation.takeScreenshot()?.let{b->try{File(out,"diagnostic-preview-identity-failure.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)}}finally{b.recycle()}}
+                throw e
+            }
+        }}finally{bird.recycle();cat.recycle()}
     }
     @Test fun compactWorkspaceJourney(){
         // Separate small native viewport + large font, no canonical PNG.

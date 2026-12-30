@@ -2,7 +2,7 @@
 """Unit regressions for receipt linkage only; these synthetic PNGs and log
 sentinels are never native evidence, workflow artifact inputs, or captures.
 """
-import json,pathlib,struct,subprocess,sys,tempfile,unittest,zlib
+import importlib.util,json,pathlib,struct,subprocess,sys,tempfile,unittest,zlib
 
 TOOL=pathlib.Path(__file__).with_name("paper-native-scope-receipt.py")
 def chunk(tag,data):
@@ -46,6 +46,27 @@ class ReceiptJourneyProofTests(unittest.TestCase):
     def test_missing_proof_preserves_raw_but_never_accepts_row(self):self.run_fixture("missing")
     def test_invalid_independent_export_proof_never_accepts_row(self):self.run_fixture("invalid")
     def test_valid_proof_links_native_log_and_row(self):self.run_fixture("valid")
+
+class SupplementalPlatformTests(unittest.TestCase):
+    def setUp(self):
+        spec=importlib.util.spec_from_file_location("receipt",TOOL)
+        self.module=importlib.util.module_from_spec(spec);spec.loader.exec_module(self.module)
+        self.canonical={"case":"ordinary","screens":["11.18"]}
+        self.additional={"case":"preview-identity","screens":[],"platforms":["android"]}
+    def test_android_only_additional_required_without_iphone_false_failure(self):
+        select=self.module.applicable_journeys
+        self.assertEqual(select([self.canonical,self.additional],"android",["11.18"]),[self.canonical,self.additional])
+        self.assertEqual(select([self.canonical,self.additional],"iphone",["11.18"]),[self.canonical])
+    def test_canonical_cannot_be_platform_excluded(self):
+        with self.assertRaises(ValueError):
+            self.module.applicable_journeys([dict(self.canonical,platforms=["android"])],"iphone",["11.18"])
+    def test_invalid_or_duplicate_cases_fail_closed(self):
+        select=self.module.applicable_journeys
+        for bad in ([],["unknown"],["android","android"]):
+            with self.assertRaises(ValueError):
+                select([self.canonical,dict(self.additional,platforms=bad)],"android",["11.18"])
+        with self.assertRaises(ValueError):
+            select([self.canonical,self.additional,self.additional],"android",["11.18"])
 
 if __name__=="__main__":
     unittest.main()

@@ -35,6 +35,14 @@ private val paperAnimationReceiptSaver=listSaver<AdvancedAnimationExportReceipt?
     restore={if(it.size!=8)null else AdvancedAnimationExportReceipt(File(it[0] as String),it[1] as String,it[2] as Int,it[3] as Int,it[4] as Int,it[5] as Int,it[6] as Int,it[7] as String)})
 private val paperVideoFormats=setOf("mp4","webm")
 private val paperAnimatedFormats=paperVideoFormats+setOf("gif","png-sequence")
+internal fun paperTransferPreviewRequest(doc:DrawingDocument,timeline:AdvancedAnimationState,format:String,
+    staticDocument:DrawingDocument,staticTransparent:Boolean):PaperPreviewRequest{
+    val owner=PaperPreviewOwner(doc,timeline,timeline.activeSceneId)
+    if(format in paperAnimatedFormats)return PaperPreviewRequest(owner,timeline.playheadMs,false,transferFormat=format)
+    val transparent=if(format=="gdraw")staticDocument.transparentPaper==true else staticTransparent&&format!="jpg"
+    return PaperPreviewRequest(owner,0,false,transferFormat=format,
+        staticExport=PaperStaticExportPreviewSource(staticDocument,staticDocument.activeFrameId,transparent))
+}
 internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean):Pair<Int,Int>{
     require(maximum in 64..2048)
     val factor=minOf(1.0,maximum.toDouble()/maxOf(doc.width,doc.height))
@@ -46,7 +54,8 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
  * evaluated animation encoder and runtime device-capability decision. */
 @Composable internal fun PaperAdvancedTransferLanding(engine:DrawingEngine,dark:Boolean,revision:Int,busyImage:Boolean,imageInfo:String?,
     onMutation:()->Unit,onPage:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,onFullControls:()->Unit,
-    onImport:()->Unit,onCamera:()->Unit,onClipboard:()->Unit,onImageExport:(String,Int,Int)->Unit,modifier:Modifier=Modifier){
+    onImport:()->Unit,onCamera:()->Unit,onClipboard:()->Unit,onImageExport:(String,Int,Int)->Unit,
+    staticDocument:DrawingDocument,staticTransparent:Boolean,modifier:Modifier=Modifier){
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     remember(context.applicationContext){DrawingRaster.initialize(context.applicationContext);true}
     val doc=remember(engine,revision){engine.document}
@@ -85,7 +94,8 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
     val canExport=format !in paperVideoFormats||format in codecs.orEmpty()
     val previewGate=remember(engine){Mutex()}
     val previewDiagnostics=rememberPaperPreviewDiagnostics(engine,"transfer")
-    val previewRequest=PaperPreviewRequest(PaperPreviewOwner(doc,timeline,timeline.activeSceneId),timeline.playheadMs,false)
+    val previewRequest=paperTransferPreviewRequest(doc,timeline,format,staticDocument,staticTransparent)
+    val livePreviewRequest by rememberUpdatedState(previewRequest)
     val preview=rememberPaperEvaluatedPreview(engine,previewRequest,true,previewGate,previewDiagnostics)
     fun deliver(uri:Uri?){
         val result=pending?:return;pending=null
@@ -110,7 +120,10 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
         if(engine.document!==doc||selection!=PaperTransferSelection(format,maximum,fps,range)){
             info="Export options changed. Review and tap Export again.";return
         }
-        if(selection.format !in paperAnimatedFormats){onImageExport(selection.format,resolved.first,resolved.second);return}
+        if(selection.format !in paperAnimatedFormats){
+            if(livePreviewRequest!=previewRequest){info="The selected artwork or export settings changed. Review the current preview.";return}
+            onImageExport(selection.format,resolved.first,resolved.second);return
+        }
         val actual=exportState?:run{info="The selected frame range is invalid.";return}
         if(selection.format in paperVideoFormats){
             // Recheck the actual current receipt at the action boundary,
@@ -167,9 +180,11 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
                     }else PaperText("Rendering actual drawing…",pp,12f,color=pp.secondary)
                 }
                 Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
-                    PaperText(doc.title,pp,15f,true,Modifier.weight(1f),maxLines=2)
-                    val clips=exportState?.scenes?.sumOf{it.clips.size}?:0
-                    PaperText("$clips frames · $fps fps",pp,11.8f,color=pp.secondary,maxLines=2)
+                    val still=previewRequest.staticExport
+                    PaperText(still?.document?.title?:doc.title,pp,15f,true,Modifier.weight(1f),maxLines=2)
+                    if(still!=null)PaperText("Active frame · ${resolved.first} × ${resolved.second}",pp,11.8f,color=pp.secondary,maxLines=2)
+                    else{val clips=exportState?.scenes?.sumOf{it.clips.size}?:0
+                        PaperText("$clips frames · $fps fps",pp,11.8f,color=pp.secondary,maxLines=2)}
                 }
             }
         },inspector={
