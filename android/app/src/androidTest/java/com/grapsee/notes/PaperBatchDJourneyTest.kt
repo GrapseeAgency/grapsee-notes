@@ -93,7 +93,12 @@ class PaperBatchDJourneyTest {
             o.append("route=").append(m.expandedDestination).append(" foldersOpen=").append(m.foldersOpen)
                 .append(" activeFolder=").append(m.activeFolder).append(" draft=").append(m.draft?.draftId)
                 .append(" busy=").append(m.busy).append(" readable=").append(m.readable).append(" error=").append(m.error)
-                .append(" focus=").append(a.hasWindowFocus()).append(" lifecycle=").append(a.lifecycle.currentState).append('\n')
+                .append(" focus=").append(a.hasWindowFocus()).append(" lifecycle=").append(a.lifecycle.currentState)
+                .append(" pageKey=").append(m.visiblePageStateKey)
+                .append(" currentSearchQuery=").append(if(m.expandedDestination==ExpandedDestination.Search)m.query else "<not Search>")
+                .append(" cameraPermission=").append(a.checkSelfPermission(Manifest.permission.CAMERA))
+                .append(" nativeImeVisible=").append(a.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()))
+                .append(" nativeImeBottom=").append(a.window.decorView.rootWindowInsets?.getInsets(android.view.WindowInsets.Type.ime())?.bottom).append('\n')
         }}
         fun visit(n:AccessibilityNodeInfo,depth:Int){
             if(depth>40)return
@@ -162,6 +167,34 @@ class PaperBatchDJourneyTest {
             val now=SystemClock.uptimeMillis();if(since==0L)since=now;now-since>=500
         }}
         node(id).assertTextContains(value)
+    }
+    private fun actualGlobalSearchText(s:ActivityScenario<NotesActivity>,value:String){
+        val id="search-input"
+        awaitModel(s){it.expandedDestination==ExpandedDestination.Search}
+        reveal(id);target(id);tap(id)
+        screen.waitUntil(20000){runCatching{node(id).assertIsFocused();node(id).assertIsEnabled();nativeIme(s)}.getOrDefault(false)}
+        liveDStage(s,"global-search-actual-focused-before-input")
+        // One actual native text replacement, never write model query or
+        // retype after an unverified event.
+        node(id).performTextReplacement(value)
+        screen.waitUntil(25000){
+            runCatching{node(id).assertTextContains(value);model(s){it.expandedDestination==ExpandedDestination.Search&&it.query==value}}.getOrDefault(false)
+        }
+        liveDStage(s,"global-search-actual-input-before-ime-back")
+        var since=0L
+        screen.waitUntil(12000){
+            val actual=runCatching{node(id).assertIsFocused();node(id).assertTextContains(value);nativeIme(s)&&model(s){it.expandedDestination==ExpandedDestination.Search&&it.query==value}}.getOrDefault(false)
+            if(!actual){since=0L;false}else{val now=SystemClock.uptimeMillis();if(since==0L)since=now;now-since>=600}
+        }
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("input keyevent 4")).use{it.readBytes()}
+        liveDStage(s,"global-search-actual-after-single-ime-back")
+        since=0L
+        screen.waitUntil(20000){
+            val actual=runCatching{node(id).assertTextContains(value);!nativeIme(s)&&model(s){it.expandedDestination==ExpandedDestination.Search&&it.query==value}}.getOrDefault(false)
+            if(!actual){since=0L;false}else{val now=SystemClock.uptimeMillis();if(since==0L)since=now;now-since>=500}
+        }
+        node(id).assertTextContains(value);assertTrue(model(s){it.expandedDestination==ExpandedDestination.Search&&it.query==value})
+        liveDStage(s,"global-search-actual-query-retained-keyboard-hidden")
     }
     private fun seed(){
         assertEquals("true",InstrumentationRegistry.getArguments().getString("paperDisposableAvd"))
@@ -512,26 +545,67 @@ class PaperBatchDJourneyTest {
         action("nav-create");await("paper-create");awaitModel(s){it.expandedDestination==ExpandedDestination.Create&&it.paperCreateParent=="work"}
         action(id);await("editor-title");awaitModel(s){it.draft?.folderId=="work"&&it.draft?.checklist==checklist}
     }
-    private fun allowActualCamera(){
-        if(ctx.checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)return
-        val deadline=SystemClock.uptimeMillis()+20000
-        var clicked=false
-        while(SystemClock.uptimeMillis()<deadline&&!clicked){
-            val root=inst.uiAutomation.rootInActiveWindow
-            if(root?.packageName?.toString() in setOf("com.google.android.permissioncontroller","com.android.permissioncontroller")){
-                val queue=java.util.ArrayDeque<AccessibilityNodeInfo>();if(root!=null)queue.add(root)
-                while(queue.isNotEmpty()&&!clicked){val n=queue.removeFirst();if(n.isVisibleToUser&&n.isEnabled&&(n.viewIdResourceName?.endsWith("permission_allow_foreground_only_button")==true||n.text?.toString()=="While using the app")){
-                    var actual:AccessibilityNodeInfo?=n;while(actual!=null&&!clicked){if(actual.isClickable)clicked=actual.performAction(AccessibilityNodeInfo.ACTION_CLICK);actual=actual.parent}
-                };for(i in 0 until n.childCount)n.getChild(i)?.let(queue::addLast)}
-            };if(!clicked)SystemClock.sleep(150)
+    private fun allowActualCamera(s:ActivityScenario<NotesActivity>){
+        if(ctx.checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED){
+            proof("camera-permission-existing","Actual CAMERA permission already granted by Android; no new permission action claimed.")
+            return
         }
-        assertTrue("Actual native Camera permission control must be available",clicked)
-        screen.waitUntil(20000){ctx.checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED}
+        val packages=setOf("com.google.android.permissioncontroller","com.android.permissioncontroller")
+        var candidate:AccessibilityNodeInfo?=null
+        var ownerPackage:String?=null
+        var ownerWindow:Int?=null
+        screen.waitUntil(20000){
+            val root=inst.uiAutomation.rootInActiveWindow
+            if(root==null||root.packageName?.toString() !in packages)false else{
+                val labels=allText(root)
+                val message=labels.joinToString(" ").lowercase()
+                if(!message.contains("grapsee notes")||!(message.contains("camera")||message.contains("picture")||message.contains("photo")||message.contains("video")))false else{
+                    val q=java.util.ArrayDeque<AccessibilityNodeInfo>();q.add(root)
+                    val matches=linkedMapOf<String,AccessibilityNodeInfo>();val window=android.graphics.Rect();root.getBoundsInScreen(window)
+                    val min=48f*ctx.resources.displayMetrics.density-.1f
+                    while(q.isNotEmpty()){
+                        val n=q.removeFirst()
+                        for(i in 0 until n.childCount)n.getChild(i)?.let(q::addLast)
+                        if(!n.isVisibleToUser||!n.isEnabled)continue
+                        val exact=n.viewIdResourceName?.endsWith("/permission_allow_foreground_only_button")==true
+                        val label=listOfNotNull(n.text?.toString(),n.contentDescription?.toString()).any{it=="While using the app"}
+                        if(!exact&&!label)continue
+                        var action:AccessibilityNodeInfo?=n
+                        repeat(4){
+                            val a=action
+                            if(a!=null&&a.packageName==root.packageName){
+                                if(a.isClickable&&a.isVisibleToUser&&a.isEnabled){
+                                    val r=android.graphics.Rect();a.getBoundsInScreen(r)
+                                    if(window.contains(r)&&r.width()>=min&&r.height()>=min)matches[a.viewIdResourceName.orEmpty()+"|"+r.toShortString()]=a
+                                    action=null
+                                }else action=a.parent
+                            }else action=null
+                        }
+                    }
+                    assertTrue("Ambiguous actual Camera permission action",matches.size<=1)
+                    candidate=matches.values.singleOrNull();ownerPackage=root.packageName?.toString();ownerWindow=root.windowId
+                    candidate!=null
+                }
+            }
+        }
+        val actual=requireNotNull(candidate){"Actual native Camera permission control must be available"}
+        liveDStage(s,"work-scan-actual-camera-permission-before-selection")
+        val active=inst.uiAutomation.rootInActiveWindow
+        assertTrue("Actual Camera PermissionController remains the active native owner",active?.packageName?.toString()==ownerPackage&&active?.windowId==ownerWindow)
+        val bounds=android.graphics.Rect();actual.getBoundsInScreen(bounds)
+        assertTrue("Actual unique native Camera permission action",actual.refresh()&&actual.isVisibleToUser&&actual.isEnabled&&actual.isClickable&&actual.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        proof("camera-permission-actual","Actual unique native Camera PermissionController package=$ownerPackage resource=${actual.viewIdResourceName} bounds=${bounds.toShortString()} and real user choice.")
+        screen.waitUntil(20000){ctx.checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED&&inst.uiAutomation.rootInActiveWindow?.packageName?.toString()==ctx.packageName}
+        liveDStage(s,"work-scan-actual-camera-permission-after-selection")
     }
     private fun verifyCreatedScan(s:ActivityScenario<NotesActivity>){
         action("nav-create");await("paper-create");awaitModel(s){it.paperCreateParent=="work"}
         action("paper-create-scan");await("paper-scanner");awaitModel(s){it.draft?.folderId=="work"}
-        action("paper-scan-activate");allowActualCamera();await("paper-camera-native-preview")
+        diagnosticTransition(s,"create-work-scan-real-camera"){
+            actualEnabled("paper-scan-activate");action("paper-scan-activate")
+            liveDStage(s,"work-scan-actual-after-activate")
+            allowActualCamera(s);await("paper-camera-native-preview")
+        }
         action("paper-scan-shutter");await("paper-scan-review");await("paper-scan-actual-page")
         var queue:PaperScanQueue?=null
         screen.waitUntil(25000){var token:String?=null;s.onActivity{a->val m=ViewModelProvider(a)[NotesModel::class.java];token=m.draft?.draftId?.let(m::paperScanHandoffToken)}
@@ -606,7 +680,7 @@ class PaperBatchDJourneyTest {
                 screen.waitUntil(25000){!runCatching{saveDismiss.isDisplayed()}.getOrDefault(false)&&actualSystemButtonFullyVisible("Search")}
                 target("paper-search")
                 action("paper-search");awaitModel(s){it.expandedDestination==ExpandedDestination.Search};await("expanded-search")
-                imeText(s,"search-input","Product Roadmap");await("search-results-ready");await("search-note-"+uuid(2))
+                actualGlobalSearchText(s,"Product Roadmap");await("search-results-ready");await("search-note-"+uuid(2))
                 action("nav-create");await("paper-create");action("paper-create-close");await("expanded-search");await("search-results-ready")
                 node("search-input").assertTextContains("Product Roadmap");await("search-note-"+uuid(2))
                 back();awaitModel(s){it.foldersOpen&&it.activeFolder==null&&it.expandedDestination==null&&it.folderBaseStateKey=="folder-base:library"};await("folders-heading")
