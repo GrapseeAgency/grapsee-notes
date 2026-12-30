@@ -73,6 +73,9 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
     var validation by rememberSaveable{mutableStateOf<String?>(null)}
     val focus=LocalFocusManager.current;val keyboard=LocalSoftwareKeyboardController.current
     fun blur(){focus.clearFocus(force=true);keyboard?.hide()}
+    var folderNameFocused by remember{mutableStateOf(false)}
+    var folderDescriptionFocused by remember{mutableStateOf(false)}
+    val dismissFolderIme=folderFormImeBackAction({if(covers)folderDescriptionFocused else folderNameFocused},::blur)
     LaunchedEffect(formId){m.beginPaperFolderForm(formId)}
     val photo=m.paperFolderCurrentPhoto(formId);val candidate=m.paperFolderCandidatePhoto(formId)
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->m.pickPaperFolderPhoto(formId,uri)}
@@ -80,7 +83,7 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
     fun openCovers(){blur();pendingArt=illustration;pendingColor=color;pendingIcon=icon;pendingLegacy=legacyCover;pendingDescription=description;pendingPhoto=usePhoto;m.resetPaperFolderCandidate(formId);segment=if(usePhoto)2 else if(illustration==null)1 else 0;covers=true}
     fun closeCovers(){m.resetPaperFolderCandidate(formId);covers=false}
     fun applyCovers(){if(!m.paperFolderPhotoBusy){illustration=pendingArt;color=pendingColor;icon=pendingIcon;legacyCover=pendingLegacy;description=pendingDescription;usePhoto=pendingPhoto&&candidate!=null;m.applyPaperFolderCandidate(formId);covers=false}}
-    BackHandler(enabled=true){if(covers)closeCovers()else if(location)location=false else leave()}
+    BackHandler(enabled=true){if(!dismissFolderIme()){if(covers)closeCovers()else if(location)location=false else leave()}}
     LaunchedEffect(pendingSave,m.lastMutation,m.busy,m.readable,m.lastCreatedFolderReceipt,m.folders){
         val sequence=pendingSave?:return@LaunchedEffect
         if(!m.busy&&m.readable){
@@ -126,7 +129,7 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
                             }}
                         }
                         Spacer(Modifier.height(12.dp));PaperText("Description (optional)",p,14.5f,true,Modifier.fillMaxWidth())
-                        PaperInputField(p,pendingDescription,{pendingDescription=it.take(160)},"Add a description","create-folder-description","FileText")
+                        PaperInputField(p,pendingDescription,{pendingDescription=it.take(160)},"Add a description","create-folder-description","FileText",onEditorFocusChanged={folderDescriptionFocused=it},onSubmit=::blur)
                     }
                     else->{PaperText("Your photos",p,18f,true,Modifier.fillMaxWidth());Spacer(Modifier.height(10.dp))
                         candidate?.let{CustomNoteCoverImage(it,p.dark,Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(14.dp)),"Selected folder photo");Spacer(Modifier.height(10.dp));PaperPrimary(p,"Use this photo","paper-folder-use-photo",icon="Check"){pendingArt=null;pendingLegacy=-1;pendingPhoto=true}}
@@ -144,7 +147,7 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
             Spacer(Modifier.height(if(regular)19.dp else 16.dp));PaperFolderArtwork(preview,p,Modifier.size(180.dp,148.dp).testTag("create-folder-hero"))
             Spacer(Modifier.height(if(regular)12.dp else 7.dp));PaperText(preview.name,p,18f,true,maxLines=2);PaperText("0 notes",p,12.5f,color=p.secondary)
             Spacer(Modifier.height(if(regular)28.dp else 24.dp));PaperText("Folder name",p,14.5f,true,Modifier.fillMaxWidth());Spacer(Modifier.height(9.dp))
-            PaperInputField(p,name,{name=it.take(120);validation=null},"Folder name","create-folder-name","Folder",enabled=pendingSave==null,onSubmit=::blur){
+            PaperInputField(p,name,{name=it.take(120);validation=null},"Folder name","create-folder-name","Folder",enabled=pendingSave==null,onSubmit=::blur,onEditorFocusChanged={folderNameFocused=it}){
                 if(name.isNotEmpty())PaperIconButton("CircleX","Clear folder name",p,enabled=pendingSave==null,tint=p.secondary,size=18.dp){name="";validation=null}
             }
             Spacer(Modifier.height(20.dp));Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){PaperText("Folder cover",p,18f,true,Modifier.weight(1f));Row(Modifier.heightIn(min=48.dp).testTag("paper-folder-view-all").clickable(enabled=pendingSave==null,role=Role.Button,onClick=::openCovers),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){PaperText("View all",p,15f,true,color=if(pendingSave==null)p.action else p.muted);GrapseePaperIcon("ChevronRight",null,Modifier.size(15.dp),tint=if(pendingSave==null)p.action else p.muted)}}

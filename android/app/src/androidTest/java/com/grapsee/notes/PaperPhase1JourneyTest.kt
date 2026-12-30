@@ -1109,10 +1109,25 @@ class PaperPhase1JourneyTest {
             try{
                 node("create-folder-description").assertIsFocused()
                 trace("After native description input")
-                screen.waitUntil(12000){nativeImeState(s).shown&&model(s){it.expandedDestination==ExpandedDestination.CreateFolder}&&(!paper||visible("paper-folder-covers"))}
-                trace("Immediately before real Back (IME visible)")
+                var shownSince=0L
+                fun exactFocusedIme()=runCatching{
+                    nativeImeState(s).shown&&model(s){it.expandedDestination==ExpandedDestination.CreateFolder}&&
+                        (!paper||visible("paper-folder-covers"))&&node("create-folder-description").fetchSemanticsNode().config[SemanticsProperties.Focused]
+                }.getOrDefault(false)
+                screen.waitUntil(12000){
+                    if(!exactFocusedIme()){shownSince=0L;false}else{
+                        val now=SystemClock.uptimeMillis()
+                        if(shownSince==0L)shownSince=now
+                        now-shownSince>=600L
+                    }
+                }
+                val family=if(paper)"paper" else "legacy"
+                diagnostic("custom-folder-ime-$family-before-back",s,"Actual native focused folder description and stable visible IME before one physical Back; not a canonical capture.")
+                assertTrue("Actual folder editor and IME must still be present before Back",exactFocusedIme())
+                trace("Immediately before real Back (IME continuously visible and actual field focused)")
                 ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("input keyevent 4")).use{it.readBytes()}
                 trace("Immediately after real Back")
+                diagnostic("custom-folder-ime-$family-after-back",s,"Actual native state immediately after the same single physical Back; not a canonical capture.")
                 var hiddenSince=0L
                 screen.waitUntil(15000){
                     val hidden=runCatching{!nativeImeState(s).shown&&model(s){it.expandedDestination==ExpandedDestination.CreateFolder}&&(!paper||visible("paper-folder-covers"))}.getOrDefault(false)

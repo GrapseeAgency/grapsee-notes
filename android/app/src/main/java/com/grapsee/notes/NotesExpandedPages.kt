@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -465,6 +466,13 @@ private fun ExpCreate(s:ExpandedStyle,m:NotesModel,onBack:()->Unit,modifier:Modi
     val focus=androidx.compose.ui.platform.LocalFocusManager.current
     val keyboard=androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val clearIme={focus.clearFocus();keyboard?.hide();Unit}
+    var folderNameFocused by remember{mutableStateOf(false)}
+    var folderDescriptionFocused by remember{mutableStateOf(false)}
+    val dismissFolderIme=folderFormImeBackAction({folderNameFocused||folderDescriptionFocused},clearIme)
+    // A real Back delivered while this form's own keyboard is still visible
+    // dismisses the keyboard instead of losing the unsaved folder choices.
+    // The established Back callback remains unchanged after a clean IME hide.
+    BackHandler{if(!dismissFolderIme()&&pending==null&&!m.busy)onBack()}
     val imeOpen=WindowInsets.ime.getBottom(LocalDensity.current)>0
     val footerBottom=if(imeOpen)s.d(12)else maxOf(s.d(76),WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()+s.d(12))
     Column(modifier.testTag("expanded-create-folder")){
@@ -485,7 +493,7 @@ private fun ExpCreate(s:ExpandedStyle,m:NotesModel,onBack:()->Unit,modifier:Modi
     }
     Column(Modifier.padding(horizontal=s.d(20))) {
     ExpSection(s,"Folder Name *",ExpandedGlyph.Folder)
-    Box(Modifier.padding(start=s.d(55))){ExpField(s,name,{if(pending==null){name=it.take(120);validation=null}},"e.g. Reading, Projects, Ideas...",Modifier.focusRequester(nameFocus).testTag("create-folder-name"),enabled=pending==null)}
+    Box(Modifier.padding(start=s.d(55))){ExpField(s,name,{if(pending==null){name=it.take(120);validation=null}},"e.g. Reading, Projects, Ideas...",Modifier.onFocusChanged{folderNameFocused=it.isFocused}.focusRequester(nameFocus).testTag("create-folder-name"),enabled=pending==null)}
     Spacer(Modifier.height(s.d(18)))
     ExpSection(s,"Folder Colour",ExpandedGlyph.Palette)
     val colourColumns=if(s.compact)4 else 7
@@ -508,7 +516,7 @@ private fun ExpCreate(s:ExpandedStyle,m:NotesModel,onBack:()->Unit,modifier:Modi
     }
     Spacer(Modifier.height(s.d(22)))
     ExpSection(s,"Description (Optional)",ExpandedGlyph.Note)
-    Box(Modifier.padding(start=s.d(55))){ExpField(s,description,{if(pending==null)description=it.take(160)},"Add a short description for this folder...",Modifier.testTag("create-folder-description"),single=false,counter="${description.length} / 160",sprig=true,enabled=pending==null)}
+    Box(Modifier.padding(start=s.d(55))){ExpField(s,description,{if(pending==null)description=it.take(160)},"Add a short description for this folder...",Modifier.onFocusChanged{folderDescriptionFocused=it.isFocused}.testTag("create-folder-description"),single=false,counter="${description.length} / 160",sprig=true,enabled=pending==null)}
     Spacer(Modifier.height(s.d(24)))
     ExpSection(s,"Cover Artwork (Optional)",ExpandedGlyph.ImageIcon)
     val coverColumns=if(s.compact)3 else 5

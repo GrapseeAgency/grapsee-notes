@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.Layout
@@ -123,11 +124,12 @@ internal fun paperAdaptiveHeaderTitleStart(total:Int,start:Int,end:Int,title:Int
     }
 }
 @Composable internal fun PaperInputField(p:GrapseePaperPalette,value:String,onValue:(String)->Unit,hint:String,tag:String,icon:String,
-    modifier:Modifier=Modifier,enabled:Boolean=true,imeAction:ImeAction=ImeAction.Done,onSubmit:()->Unit={},focusRequester:FocusRequester?=null,trailing:@Composable RowScope.()->Unit={}){
+    modifier:Modifier=Modifier,enabled:Boolean=true,imeAction:ImeAction=ImeAction.Done,onSubmit:()->Unit={},focusRequester:FocusRequester?=null,onEditorFocusChanged:((Boolean)->Unit)?=null,trailing:@Composable RowScope.()->Unit={}){
     Row(modifier.fillMaxWidth().heightIn(min=48.dp).clip(RoundedCornerShape(14.dp)).background(p.fill).padding(start=12.dp),verticalAlignment=Alignment.CenterVertically){
         GrapseePaperIcon(icon,null,Modifier.size(18.dp),tint=p.secondary)
         Spacer(Modifier.width(10.dp))
-        BasicTextField(value,onValue,Modifier.weight(1f).heightIn(min=48.dp).testTag(tag).then(focusRequester?.let{Modifier.focusRequester(it)}?:Modifier),enabled=enabled,singleLine=true,
+        BasicTextField(value,onValue,Modifier.weight(1f).heightIn(min=48.dp).testTag(tag).then(focusRequester?.let{Modifier.focusRequester(it)}?:Modifier)
+            .then(onEditorFocusChanged?.let{changed->Modifier.onFocusChanged{changed(it.isFocused)}}?:Modifier),enabled=enabled,singleLine=true,
             textStyle=GrapseePaperTypography.style(14f).copy(color=p.text),cursorBrush=SolidColor(p.action),keyboardOptions=KeyboardOptions(imeAction=imeAction),
             keyboardActions=KeyboardActions(onDone={onSubmit()},onSearch={onSubmit()}),decorationBox={inner->Box(Modifier.fillMaxWidth().heightIn(min=48.dp),contentAlignment=Alignment.CenterStart){if(value.isEmpty())PaperText(hint,p,14f,color=p.secondary,maxLines=1);inner()}})
         trailing()
