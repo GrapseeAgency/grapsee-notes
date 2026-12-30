@@ -429,14 +429,18 @@ private fun ExpSection(s:ExpandedStyle,title:String,icon:ExpandedGlyph,action:St
     }
 }
 @Composable
-private fun ExpField(s:ExpandedStyle,value:String,onValue:(String)->Unit,hint:String,modifier:Modifier=Modifier,single:Boolean=true,counter:String?=null,sprig:Boolean=false,enabled:Boolean=true) {
+private fun ExpField(s:ExpandedStyle,value:String,onValue:(String)->Unit,hint:String,modifier:Modifier=Modifier,single:Boolean=true,counter:String?=null,sprig:Boolean=false,enabled:Boolean=true,minimumEditorHit:Dp=0.dp) {
     val shape=RoundedCornerShape(s.d(14))
+    // Folder forms need a real editable target, not a larger decorative
+    // plate. Keep the minimum inside the counter/side padding as well as
+    // the actual text decoration so the native editor itself measures 48dp.
+    val editorHit=if(minimumEditorHit>0.dp)Modifier.heightIn(min=minimumEditorHit)else Modifier
     val focus=androidx.compose.ui.platform.LocalFocusManager.current
     val keyboard=androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     Box(Modifier.fillMaxWidth().heightIn(min=if(s.compact)maxOf(s.d(if(single)68 else 100),if(single)48.dp else 72.dp)else s.d(if(single)68 else 100)).clip(shape).background(s.panel).border(s.d(1),s.edge,shape).padding(horizontal=s.d(21),vertical=s.d(8)),contentAlignment=if(single)Alignment.CenterStart else Alignment.TopStart){
         if(sprig)ExpArt(s,"expand_description_sprig",Modifier.align(Alignment.BottomEnd).offset(x=s.d(15),y=s.d(4)).size(s.d(76),s.d(83)),ContentScale.Fit)
-        BasicTextField(value,{if(enabled)onValue(it)},enabled=enabled,modifier=modifier.fillMaxWidth().heightIn(min=s.d(if(single)48 else 72)).padding(end=if(sprig)s.d(76)else 0.dp,bottom=if(counter!=null)s.d(22)else 0.dp),singleLine=single,textStyle=TextStyle(fontSize=s.t(25),color=s.ink,lineHeight=s.t(31)),cursorBrush=SolidColor(s.gold),keyboardOptions=KeyboardOptions(imeAction=if(single)ImeAction.Done else ImeAction.Default),keyboardActions=KeyboardActions(onDone={focus.clearFocus();keyboard?.hide()}),decorationBox={inner->
-            Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterStart){if(value.isEmpty())ExpText(s,hint,23,color=s.muted);inner()}
+        BasicTextField(value,{if(enabled)onValue(it)},enabled=enabled,modifier=modifier.fillMaxWidth().heightIn(min=s.d(if(single)48 else 72)).padding(end=if(sprig)s.d(76)else 0.dp,bottom=if(counter!=null)s.d(22)else 0.dp).then(editorHit),singleLine=single,textStyle=TextStyle(fontSize=s.t(25),color=s.ink,lineHeight=s.t(31)),cursorBrush=SolidColor(s.gold),keyboardOptions=KeyboardOptions(imeAction=if(single)ImeAction.Done else ImeAction.Default),keyboardActions=KeyboardActions(onDone={focus.clearFocus();keyboard?.hide()}),decorationBox={inner->
+            Box(Modifier.fillMaxWidth().then(editorHit),contentAlignment=Alignment.CenterStart){if(value.isEmpty())ExpText(s,hint,23,color=s.muted);inner()}
         })
         if(counter!=null)ExpText(s,counter,18,color=s.muted,modifier=Modifier.align(Alignment.BottomEnd).padding(end=if(sprig)s.d(76)else 0.dp))
     }
@@ -493,7 +497,7 @@ private fun ExpCreate(s:ExpandedStyle,m:NotesModel,onBack:()->Unit,modifier:Modi
     }
     Column(Modifier.padding(horizontal=s.d(20))) {
     ExpSection(s,"Folder Name *",ExpandedGlyph.Folder)
-    Box(Modifier.padding(start=s.d(55))){ExpField(s,name,{if(pending==null){name=it.take(120);validation=null}},"e.g. Reading, Projects, Ideas...",Modifier.onFocusChanged{folderNameFocused=it.isFocused}.focusRequester(nameFocus).testTag("create-folder-name"),enabled=pending==null)}
+    Box(Modifier.padding(start=s.d(55))){ExpField(s,name,{if(pending==null){name=it.take(120);validation=null}},"e.g. Reading, Projects, Ideas...",Modifier.onFocusChanged{folderNameFocused=it.isFocused}.focusRequester(nameFocus).testTag("create-folder-name"),enabled=pending==null,minimumEditorHit=48.dp)}
     Spacer(Modifier.height(s.d(18)))
     ExpSection(s,"Folder Colour",ExpandedGlyph.Palette)
     val colourColumns=if(s.compact)4 else 7
@@ -516,7 +520,7 @@ private fun ExpCreate(s:ExpandedStyle,m:NotesModel,onBack:()->Unit,modifier:Modi
     }
     Spacer(Modifier.height(s.d(22)))
     ExpSection(s,"Description (Optional)",ExpandedGlyph.Note)
-    Box(Modifier.padding(start=s.d(55))){ExpField(s,description,{if(pending==null)description=it.take(160)},"Add a short description for this folder...",Modifier.onFocusChanged{folderDescriptionFocused=it.isFocused}.testTag("create-folder-description"),single=false,counter="${description.length} / 160",sprig=true,enabled=pending==null)}
+    Box(Modifier.padding(start=s.d(55))){ExpField(s,description,{if(pending==null)description=it.take(160)},"Add a short description for this folder...",Modifier.onFocusChanged{folderDescriptionFocused=it.isFocused}.testTag("create-folder-description"),single=false,counter="${description.length} / 160",sprig=true,enabled=pending==null,minimumEditorHit=48.dp)}
     Spacer(Modifier.height(s.d(24)))
     ExpSection(s,"Cover Artwork (Optional)",ExpandedGlyph.ImageIcon)
     val coverColumns=if(s.compact)3 else 5

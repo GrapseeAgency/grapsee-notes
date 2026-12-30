@@ -804,7 +804,29 @@ class PaperPhase1JourneyTest {
             scenario.recreate()
             returnSavedReaderToHome(scenario,saved)
             tapText("Paper Phase 1 persistence")
-            tap("detail-edit")
+            // Actual reader marks viewed metadata asynchronously. A visible
+            // but disabled Edit control is not an actual editor transition.
+            try{
+                fun currentReaderReady():Boolean{
+                    var ready=false
+                    scenario.onActivity{a->val m=androidx.lifecycle.ViewModelProvider(a)[NotesModel::class.java]
+                        ready=m.readable&&!m.busy&&m.expandedDestination==ExpandedDestination.Detail(saved.id)&&m.draft==null}
+                    return ready
+                }
+                screen.waitUntil(25000){currentReaderReady()&&runCatching{node("detail-edit").assertIsEnabled();visible("detail-edit")}.getOrDefault(false)}
+                diagnostic("saved-reader-real-edit-before",scenario,"Actual exact current saved note and real enabled Edit before one physical action.")
+                screen.waitUntil(25000){currentReaderReady()&&runCatching{node("detail-edit").assertIsEnabled();visible("detail-edit")}.getOrDefault(false)}
+                target("detail-edit");node("detail-edit").assertIsEnabled();tap("detail-edit")
+                diagnostic("saved-reader-real-edit-tapped",scenario,"Actual physical Edit action, no synthetic editor route.")
+                await("editor-title");await("editor-body")
+                screen.waitUntil(25000){
+                    var same=false
+                    scenario.onActivity{a->val m=androidx.lifecycle.ViewModelProvider(a)[NotesModel::class.java]
+                        same=m.draft?.original?.id==saved.id}
+                    same
+                }
+                diagnostic("saved-reader-real-edit-open",scenario,"Actual exact saved note reopened in real editor.")
+            }catch(failure:Throwable){diagnostic("saved-reader-real-edit-failure",scenario,failure.toString());throw failure}
             node("editor-title").assertTextContains("Paper Phase 1 persistence")
             node("editor-body").assertTextContains("Synthetic note — বাংলা")
             tap("editor-back")
@@ -1067,7 +1089,16 @@ class PaperPhase1JourneyTest {
                 action.performTouchInput{click()}
             }
             await("expanded-create-folder")
-            reveal("create-folder-name");node("create-folder-name").performTextReplacement(name)
+            // Semantics text replacement alone can acquire virtual focus
+            // without showing the actual platform keyboard. Require genuine
+            // one-touch input on the full underlying native editable field.
+            reveal("create-folder-name");target("create-folder-name")
+            node("create-folder-name").assertIsEnabled()
+            diagnostic("custom-folder-name-${if(paper)"paper" else "legacy"}-before-tap",s,"Real full native folder name field before one physical tap.")
+            tap("create-folder-name")
+            screen.waitUntil(12000){runCatching{node("create-folder-name").fetchSemanticsNode().config[SemanticsProperties.Focused]&&nativeImeState(s).shown}.getOrDefault(false)}
+            node("create-folder-name").performTextReplacement(name)
+            node("create-folder-name").assertTextContains(name)
             if(paper){
                 // The genuine new covers browser owns the existing custom
                 // choices. Enter it through its real visible View all button,
@@ -1089,7 +1120,15 @@ class PaperPhase1JourneyTest {
             }
             clickChoice("folder-color-"+color,paper)
             clickChoice("folder-icon-"+icon,paper)
-            reveal("create-folder-description");node("create-folder-description").performTextReplacement(description)
+            reveal("create-folder-description");target("create-folder-description")
+            node("create-folder-description").assertIsEnabled()
+            diagnostic("custom-folder-description-${if(paper)"paper" else "legacy"}-before-tap",s,"Real full native folder description field before one physical tap.")
+            tap("create-folder-description")
+            // Actual native IME must be opened by this real field action,
+            // not inferred from the subsequent semantics text replacement.
+            screen.waitUntil(12000){runCatching{node("create-folder-description").fetchSemanticsNode().config[SemanticsProperties.Focused]&&nativeImeState(s).shown}.getOrDefault(false)}
+            node("create-folder-description").performTextReplacement(description)
+            node("create-folder-description").assertTextContains(description)
             // Actual cf1d native failure showed the keyboard and the fixed
             // Save footer covering the cover choice despite its semantics
             // node being reported displayed. Dismiss the real keyboard as
