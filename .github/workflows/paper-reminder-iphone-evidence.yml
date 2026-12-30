@@ -89,7 +89,8 @@ jobs:
               cd ios
               xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperReminderJourneyUITests/$method" -resultBundlePath "$result" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
             ) 2>&1 | tee "$dir/test.log" || status=$?
-            grep -q '\*\* TEST SUCCEEDED \*\*' "$dir/test.log" || status=1
+            printf '%s\n' "$status" > "$dir/xcodebuild-pipeline-status.txt"
+            python3 tools/paper_iphone_native_status.py "$dir" || status=1
             printf '%s\n' "$status" > "$dir/status.txt"
             xcrun xcresulttool export attachments --path "$result" --output-path "$dir" || true
             python3 - "$dir" <<'PYDIAG'
@@ -138,7 +139,8 @@ jobs:
               cd ios
               xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperReminderJourneyUITests/$method" -resultBundlePath "$result" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
             ) 2>&1 | tee "$dir/test.log" || status=$?
-            grep -q '\*\* TEST SUCCEEDED \*\*' "$dir/test.log" || status=1
+            printf '%s\n' "$status" > "$dir/xcodebuild-pipeline-status.txt"
+            python3 tools/paper_iphone_native_status.py "$dir" || status=1
             printf '%s\n' "$status" > "$dir/status.txt"
             xcrun xcresulttool export attachments --path "$result" --output-path "$dir" || true
             python3 - "$dir" <<'PYDIAG'
@@ -187,7 +189,8 @@ jobs:
               cd ios
               xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperReminderJourneyUITests/$method" -resultBundlePath "$result" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
             ) 2>&1 | tee "$dir/test.log" || status=$?
-            grep -q '\*\* TEST SUCCEEDED \*\*' "$dir/test.log" || status=1
+            printf '%s\n' "$status" > "$dir/xcodebuild-pipeline-status.txt"
+            python3 tools/paper_iphone_native_status.py "$dir" || status=1
             printf '%s\n' "$status" > "$dir/status.txt"
             xcrun xcresulttool export attachments --path "$result" --output-path "$dir" || true
             python3 - "$dir" <<'PYDIAG'
@@ -247,6 +250,7 @@ jobs:
             ${{ runner.temp }}/paper-reminders-iphone/reboot-*.json
             ${{ runner.temp }}/paper-reminders-iphone/raw/*/test.log
             ${{ runner.temp }}/paper-reminders-iphone/raw/*/status.txt
+            ${{ runner.temp }}/paper-reminders-iphone/raw/*/xcodebuild-pipeline-status.txt
             ${{ runner.temp }}/paper-reminders-iphone/raw/*/os-proof.json
             ${{ runner.temp }}/paper-reminders-iphone/raw/*/manifest.json
             ${{ runner.temp }}/paper-reminders-iphone/raw/*/diagnostic-*.txt

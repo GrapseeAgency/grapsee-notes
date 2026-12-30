@@ -552,24 +552,14 @@ struct FileNotesStore: Sendable {
     func read() throws -> [Note] { try snapshot().notes }
 
     func snapshot() throws -> NotesSnapshot {
-        // Both working and dangling symbolic links are untrusted notebook entries.
-        if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
-            throw NotesError.unreadable
-        }
-        let data: Data
-        do {
-            data = try Data(contentsOf: url)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            // A broken link is still an existing entry, not a fresh notes book.
-            if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
-                throw NotesError.unreadable
-            }
+        guard let data=try readPrivateRegularFile(url) else {
             return NotesSnapshot(notes: [], folders: NoteFolder.starters)
         }
         return try decodeSnapshot(data)
     }
 
     private func decodeSnapshot(_ data: Data) throws -> NotesSnapshot {
+        try validateStrictPrivateJSON(data)
         let decoder = JSONDecoder()
         let version = try decoder.decode(Header.self, from: data).version
         guard (1...notebookReadSchemaVersion).contains(version) else {

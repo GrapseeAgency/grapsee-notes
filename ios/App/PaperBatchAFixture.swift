@@ -9,6 +9,9 @@ enum PaperBatchAFixture {
     static var requested:Bool {
         ProcessInfo.processInfo.arguments.contains("--paper-batch-a-fixture")
     }
+    private static var searchDistinctFixture:Bool {
+        requested && ProcessInfo.processInfo.arguments.contains("--paper-batch-a-search-distinct-fixture")
+    }
     static let now=ISO8601DateFormatter().date(from:"2026-12-28T22:00:00Z")!
     private static func uuid(_ number:Int)->UUID {
         UUID(uuidString:String(format:"00000000-0000-4000-8000-%012x",number))!
@@ -21,11 +24,12 @@ enum PaperBatchAFixture {
         let version=9
         let notes:[Note],folders:[NoteFolder],tags:[NoteTag],collections:[NoteCollection],recentSearches:[String]
     }
-    private static func png()->Data {
+    private static func png(second:Bool=false)->Data {
         // An actual tiny synthetic image, not a UI/reference or an app cover.
         let format=UIGraphicsImageRendererFormat();format.scale=1
         return UIGraphicsImageRenderer(size:CGSize(width:24,height:24),format:format).pngData{ctx in
             UIColor(red:0.24,green:0.55,blue:0.46,alpha:1).setFill()
+            if second{UIColor(red:0.45,green:0.32,blue:0.59,alpha:1).setFill()}
             ctx.fill(CGRect(x:0,y:0,width:24,height:24))
             UIColor.white.setFill();ctx.fill(CGRect(x:6,y:6,width:12,height:12))
         }
@@ -54,6 +58,14 @@ enum PaperBatchAFixture {
             values.append(NoteAttachment(id:uuid(10000+index*10+seq).uuidString.lowercased(),name:name,data:data,sourceKind:kind))
         }
         if index<14{add(0,"Sample image.png",png(),.image)}
+        if searchDistinctFixture && index==0{
+            // Two genuine different images belong to ONE original note.
+            let extra=png(second:true)
+            precondition(extra != values[0].data && UIImage(data:extra) != nil)
+            add(5,"Second sample image.png",extra,.image)
+            // Genuine WAV bytes imported as a file, never an app recording.
+            add(6,"Imported audio.wav",wave(),.file)
+        }
         if index>=6 && index<10{add(1,"Scanned document.pdf",pdf(),.scan)}
         if index>=11 && index<14{add(2,"Synthetic silence.wav",wave(),.audio)}
         if index>=14 && index<19{
@@ -73,7 +85,7 @@ enum PaperBatchAFixture {
     static func store()throws->FileNotesStore{
         precondition(requested)
         let support=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
-        let dir=support.appendingPathComponent("GrapseePaperBatchA",isDirectory:true)
+        let dir=support.appendingPathComponent(searchDistinctFixture ? "GrapseePaperBatchASearchDistinct":"GrapseePaperBatchA",isDirectory:true)
         let path=dir.appendingPathComponent("notes-v1.json")
         let store=FileNotesStore(url:path)
         if FileManager.default.fileExists(atPath:path.path){_=try store.snapshot();return store}
@@ -110,6 +122,14 @@ enum PaperBatchAFixture {
         }
         precondition(notes.count==24 && notes.filter{$0.folderId=="work"}.count==6)
         precondition(notes.filter{$0.kind == .checklist}.count==6)
+        if searchDistinctFixture{
+            let original=notes.first{$0.id==uuid(2)}!
+            precondition(original.attachments.count==3 && Set(original.attachments.map(\.id)).count==3)
+            precondition(notes.flatMap(\.attachments).filter{$0.sourceKind == .image}.count==15)
+            precondition(notes.filter{$0.attachments.contains(where:{$0.sourceKind == .image})}.count==14)
+            precondition(notes.filter{$0.attachments.contains(where:{$0.sourceKind == .audio})}.count==3)
+            precondition(notes.filter{$0.attachments.contains(where:{$0.sourceKind == .file})}.count==10)
+        }
         let data=try JSONEncoder().encode(Seed(notes:notes,folders:folders,tags:tags,collections:[],
             recentSearches:["product roadmap","weekend","garden sketches"]))
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)

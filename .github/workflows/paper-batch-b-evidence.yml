@@ -280,7 +280,8 @@ jobs:
             cd ios
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperBatchBJourneyUITests/testNativePaperOrganizeJourney" -resultBundlePath "$RUNNER_TEMP/paper-b-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
           ) 2>&1 | tee "$DIR/test.log" || status=$?
-          grep -q '\*\* TEST SUCCEEDED \*\*' "$DIR/test.log" || status=1
+          printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+          python3 tools/paper_iphone_native_status.py "$DIR" || status=1
           printf '%s\n' "$status" > "$DIR/status.txt"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-b-$label.xcresult" --output-path "$DIR" || true
       - name: Capture actual Batch B Light-creation iPhone journey
@@ -305,7 +306,8 @@ jobs:
             cd ios
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperBatchBJourneyUITests/testNativePaperCreationJourney" -resultBundlePath "$RUNNER_TEMP/paper-b-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
           ) 2>&1 | tee "$DIR/test.log" || status=$?
-          grep -q '\*\* TEST SUCCEEDED \*\*' "$DIR/test.log" || status=1
+          printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+          python3 tools/paper_iphone_native_status.py "$DIR" || status=1
           printf '%s\n' "$status" > "$DIR/status.txt"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-b-$label.xcresult" --output-path "$DIR" || true
       - name: Capture actual Batch B Light-reader iPhone journey
@@ -330,7 +332,8 @@ jobs:
             cd ios
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperBatchBJourneyUITests/testNativePaperReaderJourney" -resultBundlePath "$RUNNER_TEMP/paper-b-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
           ) 2>&1 | tee "$DIR/test.log" || status=$?
-          grep -q '\*\* TEST SUCCEEDED \*\*' "$DIR/test.log" || status=1
+          printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+          python3 tools/paper_iphone_native_status.py "$DIR" || status=1
           printf '%s\n' "$status" > "$DIR/status.txt"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-b-$label.xcresult" --output-path "$DIR" || true
       - name: Capture actual Batch B Dark-organize iPhone journey
@@ -355,7 +358,8 @@ jobs:
             cd ios
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperBatchBJourneyUITests/testNativePaperOrganizeJourney" -resultBundlePath "$RUNNER_TEMP/paper-b-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
           ) 2>&1 | tee "$DIR/test.log" || status=$?
-          grep -q '\*\* TEST SUCCEEDED \*\*' "$DIR/test.log" || status=1
+          printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+          python3 tools/paper_iphone_native_status.py "$DIR" || status=1
           printf '%s\n' "$status" > "$DIR/status.txt"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-b-$label.xcresult" --output-path "$DIR" || true
       - name: Capture actual Batch B Dark-creation iPhone journey
@@ -380,7 +384,8 @@ jobs:
             cd ios
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperBatchBJourneyUITests/testNativePaperCreationJourney" -resultBundlePath "$RUNNER_TEMP/paper-b-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
           ) 2>&1 | tee "$DIR/test.log" || status=$?
-          grep -q '\*\* TEST SUCCEEDED \*\*' "$DIR/test.log" || status=1
+          printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+          python3 tools/paper_iphone_native_status.py "$DIR" || status=1
           printf '%s\n' "$status" > "$DIR/status.txt"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-b-$label.xcresult" --output-path "$DIR" || true
       - name: Capture actual Batch B Dark-reader iPhone journey
@@ -405,7 +410,8 @@ jobs:
             cd ios
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperBatchBJourneyUITests/testNativePaperReaderJourney" -resultBundlePath "$RUNNER_TEMP/paper-b-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
           ) 2>&1 | tee "$DIR/test.log" || status=$?
-          grep -q '\*\* TEST SUCCEEDED \*\*' "$DIR/test.log" || status=1
+          printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+          python3 tools/paper_iphone_native_status.py "$DIR" || status=1
           printf '%s\n' "$status" > "$DIR/status.txt"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-b-$label.xcresult" --output-path "$DIR" || true
       - name: Capture actual Batch B compact iPhone journey
@@ -430,7 +436,8 @@ jobs:
             cd ios
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperBatchBJourneyUITests/testNativePaperCompactAccessibility" -resultBundlePath "$RUNNER_TEMP/paper-b-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
           ) 2>&1 | tee "$DIR/test.log" || status=$?
-          grep -q '\*\* TEST SUCCEEDED \*\*' "$DIR/test.log" || status=1
+          printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+          python3 tools/paper_iphone_native_status.py "$DIR" || status=1
           printf '%s\n' "$status" > "$DIR/status.txt"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-b-$label.xcresult" --output-path "$DIR" || true
       - name: Recover actual partial Batch B XCTest attachments
@@ -464,6 +471,7 @@ jobs:
             ${{ runner.temp }}/paper-batch-b-iphone/*.log
             ${{ runner.temp }}/paper-batch-b-iphone/raw/*/test.log
             ${{ runner.temp }}/paper-batch-b-iphone/raw/*/status.txt
+            ${{ runner.temp }}/paper-batch-b-iphone/raw/*/xcodebuild-pipeline-status.txt
             ${{ runner.temp }}/paper-batch-b-iphone/raw/*/manifest.json
             ${{ runner.temp }}/paper-batch-b-iphone/raw/*/diagnostic-*.png
             ${{ runner.temp }}/paper-batch-b-iphone/raw/*/diagnostic-*.txt

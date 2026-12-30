@@ -309,6 +309,10 @@ struct ExpandedNotesPage: View {
     @State private var pageActive=true
     @FocusState private var searchFocused: Bool
     @FocusState private var paperOrganizerFocus:String?
+    @State private var paperOrganizerNativeFocus:String?
+    @State private var paperOrganizerFormOwner=UUID()
+    @State private var paperOrganizerCommitToken:UUID?
+    private var paperOrganizerCommitPending:Bool{paperOrganizerCommitToken != nil}
     private enum CreateField: Hashable {case name, description}
     @FocusState private var createField: CreateField?
     @State private var category = 0
@@ -318,6 +322,8 @@ struct ExpandedNotesPage: View {
     @State private var pendingFavoriteContext: String? = nil
     @State private var order = 0
     @State private var grid = false
+    @State private var paperFavoritesEditing=false
+    @State private var paperPinnedNameOrder=false
     @State private var collectionFilterVisible = false
     @State private var collectionFilterText = ""
     @FocusState private var collectionFilterFocused: Bool
@@ -431,7 +437,7 @@ struct ExpandedNotesPage: View {
             }else if paper && paperOrganizingDestination{
                 ToolbarItemGroup(placement:.keyboard){
                     Spacer()
-                    Button("Done"){paperOrganizerFocus=nil}.accessibilityIdentifier("paper-organizer-keyboard-done")
+                    Button("Done"){dismissPaperOrganizerInput()}.accessibilityIdentifier("paper-organizer-keyboard-done")
                 }
             }
         }
@@ -482,13 +488,14 @@ struct ExpandedNotesPage: View {
                 paperParentInitialized=true;paperParentID=paperInitialFolderParent
             }
         }
-        .onDisappear{pageActive=false;paperPhotoToken=nil;paperSpeech.stop()}
+        .onDisappear{pageActive=false;paperPhotoToken=nil;paperSpeech.stop();paperOrganizerNativeFocus=nil;paperOrganizerCommitToken=nil;paperOrganizerFormOwner=UUID()}
         .onChange(of:paperScenePhase){phase in if phase == .background{paperSpeech.stop()}}
         .onChange(of:searchFocused){focused in if focused{paperSpeech.stop()}}
         .onChange(of: destination) { _ in
             category=0;order=0;grid=false;collectionFilterVisible=false;collectionFilterText=""
+            paperFavoritesEditing=false;paperPinnedNameOrder=false
             paperArchiveFolderFilter = .all
-            searchFocused=false;collectionFilterFocused=false;createField=nil;paperOrganizerFocus=nil
+            searchFocused=false;collectionFilterFocused=false;createField=nil;paperOrganizerFocus=nil;paperOrganizerNativeFocus=nil;paperOrganizerCommitToken=nil;paperOrganizerFormOwner=UUID()
         }
         .onChange(of: sheet) { _ in sheetError = "" }
         .sheet(isPresented:$paperTagPicker){paperTagPickerSheet}
@@ -579,7 +586,7 @@ struct ExpandedNotesPage: View {
         }
     }
     private var paperPalette:GrapseePaperPalette{.init(dark:dark)}
-    private func paperHeader(_ title:String,back:@escaping()->Void,trailing:String?=nil,action:(()->Void)?=nil,routeID:String?=nil)->some View{
+    private func paperHeader(_ title:String,back:@escaping()->Void,trailing:String?=nil,action:(()->Void)?=nil,routeID:String?=nil,trailingID:String?=nil)->some View{
         let heading=PaperCopy(value:title,size:17.2,bold:true,color:paperPalette.text).accessibilityAddTraits(.isHeader)
         return ZStack{
             if let routeID{heading.accessibilityIdentifier(routeID)}
@@ -592,7 +599,7 @@ struct ExpandedNotesPage: View {
                 if let trailing,let action{
                     Button(action:action){
                         PaperCopy(value:trailing,size:15,bold:true,color:paperPalette.action).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                    }.accessibilityIdentifier(trailing=="Apply" ? "paper-folder-cover-apply":"paper-search-done")
+                    }.accessibilityIdentifier(trailingID ?? (trailing=="Apply" ? "paper-folder-cover-apply":"paper-search-done"))
                 }
             }
         }.padding(.horizontal,14).frame(minHeight:44)
@@ -898,22 +905,28 @@ struct ExpandedNotesPage: View {
             case .recordings:return "Mic";case .drawings:return "PenTool";case .files:return "Paperclip"
             }
         }
-        // Scanner provenance is explicit metadata. A legacy/imported PDF
-        // with a similar name is never represented as a captured scan.
+        // Capture provenance is explicit metadata. Imported or legacy audio
+        // is a file, not evidence that this app made a recording. Existing
+        // image files remain discoverable by their actual supported file type.
         static func attachmentType(_ attachment:NoteAttachment)->PaperSearchFileType{
             if isDrawingNoteAttachment(attachment){return .drawings}
-            let name=attachment.name.lowercased(),ext=(name as NSString).pathExtension
             if attachment.sourceKind == .scan{return .scans}
-            if let type=UTType(filenameExtension:ext){
-                if type.conforms(to:.image){return .images}
-                if type.conforms(to:.audio){return .recordings}
-            }
+            if attachment.sourceKind == .audio{return .recordings}
+            if attachment.sourceKind == .image{return .images}
+            let name=attachment.name.lowercased(),ext=(name as NSString).pathExtension
+            if let type=UTType(filenameExtension:ext),type.conforms(to:.image){return .images}
             return .files
         }
-        func matches(_ note:Note)->Bool{
-            if self == .checklists{return note.kind == .checklist}
-            return note.attachments.contains{Self.attachmentType($0)==self}
+        // One note can match several types, but never counts twice in one
+        // result set. Use the exact same predicate in discovery and results.
+        static func types(in note:Note)->Set<PaperSearchFileType>{
+            var found=Set(note.attachments.map{Self.attachmentType($0)})
+            if note.kind == .checklist || (note.richVersion != 1 && note.body.components(separatedBy:"\n").contains(where:{expandedTask($0) != nil})){
+                found.insert(.checklists)
+            }
+            return found
         }
+        func matches(_ note:Note)->Bool{Self.types(in:note).contains(self)}
     }
     private var paperSearchPage:some View{
         let p=paperPalette
@@ -1018,8 +1031,7 @@ struct ExpandedNotesPage: View {
     private func paperSearchDiscover(_ p:GrapseePaperPalette,compact:Bool)->some View{
         let active=book.notes.filter{!$0.archived}
         var counts:[PaperSearchFileType:Int]=[:]
-        counts[.checklists]=active.filter{$0.kind == .checklist}.count
-        for note in active{for attachment in note.attachments{counts[PaperSearchFileType.attachmentType(attachment),default:0]+=1}}
+        for note in active{for kind in PaperSearchFileType.types(in:note){counts[kind,default:0]+=1}}
         return VStack(alignment:.leading,spacing:0){
             HStack{
                 PaperCopy(value:"Recent searches",size:18,bold:true,color:p.text)
@@ -1391,14 +1403,45 @@ struct ExpandedNotesPage: View {
         let normalized=query.trimmingCharacters(in:.whitespacesAndNewlines).lowercased().precomposedStringWithCanonicalMapping
         return normalized.isEmpty || Data(content.lowercased().precomposedStringWithCanonicalMapping.utf8).range(of:Data(normalized.utf8)) != nil
     }
+    private func dismissPaperOrganizerInput(){
+        // Commit the actual native marked text before the model uses a name.
+        UIApplication.shared.sendAction(#selector(NotesWritingField.commitGrapseeWriting),to:nil,from:nil,for:nil)
+        paperOrganizerFocus=nil;paperOrganizerNativeFocus=nil
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+    }
+    private func withCommittedPaperOrganizerInput(owner:UUID,_ action:@escaping()->Void){
+        guard pageActive,paperOrganizerFormOwner==owner,!pageMutationBusy,!paperOrganizerCommitPending else{return}
+        let token=UUID()
+        paperOrganizerCommitToken=token;dismissPaperOrganizerInput()
+        DispatchQueue.main.async{
+            guard paperOrganizerFormOwner==owner,paperOrganizerCommitToken==token else{return}
+            paperOrganizerCommitToken=nil
+            guard pageActive,!pageMutationBusy else{return}
+            action()
+        }
+    }
     private func paperOrganizerField(_ placeholder:String,glyph:String,value:Binding<String>,id:String,clear:Bool)->some View{
         HStack(spacing:9){
             GrapseePaperIcon(name:glyph,size:18,color:paperPalette.secondary)
-            TextField(placeholder,text:value).font(GrapseePaperTypography.font(14)).foregroundStyle(paperPalette.text)
-                .focused($paperOrganizerFocus,equals:id)
-                .submitLabel(id.contains("query") || id.contains("search") ? .search:.done)
-                .onSubmit{paperOrganizerFocus=nil}
-                .frame(minHeight:44).accessibilityIdentifier(id)
+            if id=="paper-tag-name" || id=="paper-collection-name"{
+                // A SwiftUI outer 44pt frame still exposes the intrinsic 20pt
+                // native text hit. Reuse the actual full-height text control.
+                let focused=Binding(get:{paperOrganizerNativeFocus==id},set:{active in
+                    if active{paperOrganizerNativeFocus=id}
+                    else if paperOrganizerNativeFocus==id{paperOrganizerNativeFocus=nil}
+                })
+                NotesSingleLineField(text:value,focused:focused,placeholder:placeholder,font:GrapseePaperTypography.uiFont(14*typeMultiplier),
+                    ink:UIColor(paperPalette.text),placeholderInk:UIColor(paperPalette.secondary),caretInk:UIColor(paperPalette.action),
+                    identifier:id,label:placeholder,returnKey:.done,animatesCaret:false,acceptsInput:!pageMutationBusy && !paperOrganizerCommitPending,
+                    onSubmit:dismissPaperOrganizerInput)
+                    .frame(minHeight:44)
+            }else{
+                TextField(placeholder,text:value).font(GrapseePaperTypography.font(14)).foregroundStyle(paperPalette.text)
+                    .focused($paperOrganizerFocus,equals:id)
+                    .submitLabel(id.contains("query") || id.contains("search") ? .search:.done)
+                    .onSubmit{paperOrganizerFocus=nil}
+                    .frame(minHeight:44).accessibilityIdentifier(id)
+            }
             if clear && !value.wrappedValue.isEmpty{
                 paperIconButton("CircleX",label:"Clear "+placeholder,id:id+"-clear",color:paperPalette.secondary){value.wrappedValue=""}
             }
@@ -1433,6 +1476,7 @@ struct ExpandedNotesPage: View {
     }
     private func paperNameKey(_ name:String)->String{name.trimmingCharacters(in:.whitespacesAndNewlines).lowercased().precomposedStringWithCanonicalMapping}
     private var paperTagForm:some View{
+        let formOwner=paperOrganizerFormOwner
         let existing=paperTagExpected
         let key=paperNameKey(paperTagName)
         let duplicate=book.tags.contains{$0.id != existing?.id && paperNameKey($0.name)==key}
@@ -1468,7 +1512,7 @@ struct ExpandedNotesPage: View {
                     }
                 }.padding(.horizontal,-8).padding(.top,8)
             }
-            Button{paperOrganizerFocus=nil;paperTagPickerQuery="";paperTagCandidate=paperTagSelected;paperTagPicker=true}label:{
+            Button{dismissPaperOrganizerInput();paperTagPickerQuery="";paperTagCandidate=paperTagSelected;paperTagPicker=true}label:{
                 HStack(spacing:12){
                     GrapseePaperIcon(name:"FilePlus2",size:20,color:paperPalette.text)
                     PaperCopy(value:"Add to notes",size:14.8,color:paperPalette.text)
@@ -1478,13 +1522,16 @@ struct ExpandedNotesPage: View {
                 }.frame(minHeight:44).contentShape(Rectangle())
             }.accessibilityIdentifier("paper-tag-assign").padding(.top,35)
             paperOrganizingRule()
-            Toggle(isOn:$paperTagPinned){
-                HStack(spacing:12){GrapseePaperIcon(name:"Pin",size:20,color:paperPalette.text);PaperCopy(value:"Pin tag",size:14.8,color:paperPalette.text)}
-            }.tint(paperPalette.primaryFill).frame(minHeight:54).accessibilityIdentifier("paper-tag-pin").padding(.top,9)
+            paperAppearanceToggle("Pin tag",icon:"Pin",id:"paper-tag-pin",value:$paperTagPinned,rowSpacing:12).padding(.top,9)
         },footer:{
-            paperPageButton(existing==nil ? "Create tag":"Save tag",icon:existing==nil ? "Plus":"Check",id:"paper-tag-save",enabled:valid){
-                let name=paperTagName,color=paperTagColor,pinned=paperTagPinned,selected=paperTagSelected,original=paperTagOriginal
-                run("Saving tag…",{try await onSavePaperTag(existing,name,color,pinned,selected,original)},onSuccess:onBack)
+            paperPageButton(existing==nil ? "Create tag":"Save tag",icon:existing==nil ? "Plus":"Check",id:"paper-tag-save",enabled:valid && !paperOrganizerCommitPending){
+                withCommittedPaperOrganizerInput(owner:formOwner){
+                    let name=paperTagName,color=paperTagColor,pinned=paperTagPinned,selected=paperTagSelected,original=paperTagOriginal
+                    let normalized=paperNameKey(name)
+                    guard !normalized.isEmpty,name.trimmingCharacters(in:.whitespacesAndNewlines).utf16.count<=120,
+                          !book.tags.contains(where:{$0.id != existing?.id && paperNameKey($0.name)==normalized}) else{return}
+                    run("Saving tag…",{try await onSavePaperTag(existing,name,color,pinned,selected,original)},onSuccess:onBack)
+                }
             }
         })
     }
@@ -1579,6 +1626,7 @@ struct ExpandedNotesPage: View {
         return paperCollectionPreview(book.notes,rules:paperCollectionRules,matchAll:paperCollectionMatchAll,now:paperClock)
     }
     private var paperCollectionForm:some View{
+        let formOwner=paperOrganizerFormOwner
         let existing=paperCollectionExpected
         let title=paperCollectionName.trimmingCharacters(in:.whitespacesAndNewlines)
         let duplicate=book.allCollections.contains{$0.id != existing?.id && paperNameKey($0.name)==paperNameKey(title)}
@@ -1607,7 +1655,7 @@ struct ExpandedNotesPage: View {
             Menu{
                 ForEach(PaperRuleKind.allCases,id:\.self){kind in
                     Button(kind.rawValue){
-                        paperOrganizerFocus=nil;if let rule=paperRuleDefault(kind),paperCollectionRules.count<24{paperCollectionRules.append(rule)}
+                        dismissPaperOrganizerInput();if let rule=paperRuleDefault(kind),paperCollectionRules.count<24{paperCollectionRules.append(rule)}
                     }.disabled(paperRuleDefault(kind)==nil)
                         .accessibilityIdentifier("paper-rule-add-"+kind.rawValue.lowercased())
                 }
@@ -1630,10 +1678,15 @@ struct ExpandedNotesPage: View {
                 }.accessibilityIdentifier("paper-collection-delete")
             }
         },footer:{
-            paperPageButton(existing==nil ? "Create collection":"Save collection",icon:"",id:"paper-collection-save",enabled:valid){
-                let rules:[PaperCollectionRule]? = existing?.paperRules==nil && existing != nil && !paperCollectionRulesChanged ? nil:paperCollectionRules
-                let all=paperCollectionMatchAll
-                run("Saving collection…",{try await onSavePaperCollection(existing,title,all,rules)},onSuccess:onBack)
+            paperPageButton(existing==nil ? "Create collection":"Save collection",icon:"",id:"paper-collection-save",enabled:valid && !paperOrganizerCommitPending){
+                withCommittedPaperOrganizerInput(owner:formOwner){
+                    let title=paperCollectionName.trimmingCharacters(in:.whitespacesAndNewlines)
+                    guard !title.isEmpty,title.utf16.count<=120,
+                          !book.allCollections.contains(where:{$0.id != existing?.id && paperNameKey($0.name)==paperNameKey(title)}) else{return}
+                    let rules:[PaperCollectionRule]? = existing?.paperRules==nil && existing != nil && !paperCollectionRulesChanged ? nil:paperCollectionRules
+                    let all=paperCollectionMatchAll
+                    run("Saving collection…",{try await onSavePaperCollection(existing,title,all,rules)},onSuccess:onBack)
+                }
             }
         })
     }
@@ -1685,7 +1738,7 @@ struct ExpandedNotesPage: View {
     }
     private var paperMatchPreview:some View{
         let matches=paperCollectionMatches
-        return Button{paperOrganizerFocus=nil;paperRulePreview=true}label:{
+        return Button{dismissPaperOrganizerInput();paperRulePreview=true}label:{
             HStack(spacing:8){
                 ForEach(Array(matches.prefix(2))){note in paperThumbnail(note,width:37,height:35)}
                 PaperCopy(value:"\(matches.count) matching notes",size:14,bold:true,color:paperPalette.text)
@@ -1791,9 +1844,12 @@ struct ExpandedNotesPage: View {
                     }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
                 }.accessibilityIdentifier("expanded-note-"+note.id.uuidString)
                 if star{
-                    paperIconButton("Star",label:note.favorite ? "Remove favourite":"Favourite",id:"paper-note-star-"+note.id.uuidString,color:note.favorite ? paperPalette.amber:paperPalette.secondary){
-                        run{try await onMetadata(note,nil,!note.favorite,nil,nil)}
-                    }.accessibilityAddTraits(note.favorite ? .isSelected:[])
+                    Button{run{try await onMetadata(note,nil,!note.favorite,nil,nil)}}label:{
+                        GrapseePaperIcon(name:"Star",size:20,color:note.favorite ? paperPalette.amber:paperPalette.secondary,
+                            fill:note.favorite ? paperPalette.amber:nil).frame(width:44,height:44).contentShape(Rectangle())
+                    }.accessibilityLabel(note.favorite ? "Remove favourite":"Favourite")
+                        .accessibilityIdentifier("paper-note-star-"+note.id.uuidString)
+                        .accessibilityAddTraits(note.favorite ? .isSelected:[])
                 }else{
                     Menu{
                         Button("Edit note"){onOpen(note)}
@@ -1850,11 +1906,17 @@ struct ExpandedNotesPage: View {
         }.frame(minHeight:121)
     }
     private func paperCollectionDetail(_ id:String)->some View{
+        GeometryReader{viewport in
+            paperCollectionDetailContent(id,compact:viewport.size.height<790 && !ampleText && typeMultiplier<=1.2)
+        }
+    }
+    private func paperCollectionDetailContent(_ id:String,compact:Bool)->some View{
         let tag=id.hasPrefix("tag:") ? book.tags.first{$0.id==String(id.dropFirst(4))}:nil
         let collection=book.allCollections.first{$0.id==id}
         let all=paperMatchingCollection(id)
         let visible=paperOrdered(all.filter{paperContains($0.displayTitle+" "+searchableNoteText($0),collectionFilterText)})
         let tasks=all.reduce(0){$0+paperTaskLines($1).filter{!$0.checked}.count}
+        let tagRowHeight:CGFloat=tag != nil && compact ? 71:74
         return paperOrganized(header:{
             HStack(spacing:0){
                 paperIconButton("ChevronLeft",label:"Back",id:"paper-page-back",action:onBack)
@@ -1907,21 +1969,103 @@ struct ExpandedNotesPage: View {
                 LazyVStack(spacing:0){
                     ForEach(visible){note in
                         if tag==nil && !paperTaskLines(note).isEmpty{paperCollectionTaskRow(note)}
-                        else{paperOrganizedNoteRow(note)}
+                        else{paperOrganizedNoteRow(note,rowHeight:tagRowHeight)}
                     }
                 }
             }
             if visible.isEmpty{PaperCopy(value:"No matching notes",size:15,color:paperPalette.secondary).padding(.vertical,22)}
         },footer:{paperOrganizingRail("Tags")})
     }
+    private var paperPinnedHeading:some View{
+        HStack(spacing:8){
+            GrapseePaperIcon(name:"Pin",size:20,color:paperPalette.action)
+            PaperCopy(value:"Pinned",size:18,bold:true,color:paperPalette.text).accessibilityAddTraits(.isHeader)
+            Spacer()
+            Menu{
+                Button{paperPinnedNameOrder=false}label:{
+                    if paperPinnedNameOrder{Text("Last edited")}else{Label("Last edited",systemImage:"checkmark")}
+                }.accessibilityIdentifier("paper-pinned-sort-edited")
+                Button{paperPinnedNameOrder=true}label:{
+                    if paperPinnedNameOrder{Label("Name",systemImage:"checkmark")}else{Text("Name")}
+                }.accessibilityIdentifier("paper-pinned-sort-name")
+            }label:{
+                GrapseePaperIcon(name:"ArrowDownWideNarrow",size:19,color:paperPalette.secondary)
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("paper-pinned-sort").accessibilityLabel("Sort pinned notes")
+                .accessibilityValue(paperPinnedNameOrder ? "Name":"Last edited").padding(.trailing,-12)
+        }.frame(minHeight:44)
+    }
+    @ViewBuilder private func paperPinnedOptions(_ note:Note)->some View{
+        Button("Edit note"){onOpen(note)}
+        Button(note.pinned ? "Unpin":"Pin"){run("Updating note…"){try await onMetadata(note,!note.pinned,nil,nil,nil)}}
+        Button(note.favorite ? "Remove favourite":"Favourite"){run("Updating note…"){try await onMetadata(note,nil,!note.favorite,nil,nil)}}
+        Button("Archive"){run("Updating note…"){try await onMetadata(note,nil,nil,true,nil)}}
+        Button("Move to Bin",role:.destructive){pendingDeleteNote=note;shouldPopAfterDelete=false;sheet="deleteNote"}
+    }
+    private func paperPinnedBookCard(_ note:Note)->some View{
+        let ribbon=note.pinned && note.hideCover != true && paperShowCovers
+        let artworkIdentity=note.paperCoverIndex ?? note.resolvedArtworkIndex
+        return VStack(alignment:.leading,spacing:4){
+            Button{onRead(note)}label:{
+                GeometryReader{geo in
+                    PaperNoteArtwork(note:note,dark:dark).frame(width:geo.size.width,height:geo.size.height)
+                        .clipShape(RoundedRectangle(cornerRadius:11))
+                }.aspectRatio(160.0/177.0,contentMode:.fit)
+                    .overlay(alignment:.bottomLeading){
+                        if ribbon{
+                            PaperRibbon().fill(artworkIdentity%2==0 ? rgb(0xbe87e3):rgb(0xf5b629))
+                                .frame(width:10,height:14).offset(x:10,y:11).accessibilityHidden(true)
+                        }
+                    }.padding(.bottom,ribbon ? 11:0).contentShape(Rectangle())
+            }.accessibilityLabel(note.displayTitle).accessibilityIdentifier("expanded-note-"+note.id.uuidString)
+                .contextMenu{paperPinnedOptions(note)}
+            HStack(spacing:0){
+                Button{onRead(note)}label:{
+                    VStack(alignment:.leading,spacing:2){
+                        PaperCopy(value:note.displayTitle,size:14.4,bold:true,color:paperPalette.text)
+                            .lineLimit(ampleText ? nil:2).fixedSize(horizontal:false,vertical:true)
+                        PaperCopy(value:paperNotebookDate(note.updatedAt),size:11.7,color:paperPalette.secondary)
+                    }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                }.accessibilityIdentifier("paper-pinned-title-"+note.id.uuidString)
+                Menu{paperPinnedOptions(note)}label:{
+                    paperDots(paperPalette.text).frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityIdentifier("paper-pinned-menu-"+note.id.uuidString).accessibilityLabel("Options for "+note.displayTitle)
+            // The authentic metadata lane extends only into the existing
+            // 23pt inter-column gap; no narrowed real 44pt menu or overlap.
+            }.padding(.trailing,ampleText ? 0:-12)
+            if paperFavoritesEditing{
+                Button{run("Updating note…"){try await onMetadata(note,false,nil,nil,nil)}}label:{
+                    Label("Unpin",systemImage:"pin.slash").font(GrapseePaperTypography.font(13,bold:true))
+                        .foregroundStyle(paperPalette.action).frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                }.accessibilityIdentifier("paper-pinned-unpin-"+note.id.uuidString)
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+    private var paperFavoriteAddActions:some View{
+        HStack(spacing:8){
+            Button{onNewFavoriteContext("pinned")}label:{
+                PaperCopy(value:"New pinned note",size:13,bold:true,color:paperPalette.action)
+                    .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("paper-pinned-add")
+            Button{onNewFavoriteContext("favorites")}label:{
+                PaperCopy(value:"New favourite note",size:13,bold:true,color:paperPalette.action)
+                    .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("paper-favorite-add")
+        }
+    }
     private var paperFavoritesPage:some View{
         let live=paperOrdered(paperActiveNotes)
         let pinned=live.filter(\.pinned)
+        let orderedPinned=paperPinnedNameOrder ? pinned.sorted{a,b in
+            let result=a.displayTitle.localizedCaseInsensitiveCompare(b.displayTitle)
+            return result == .orderedSame ? a.id.uuidString<b.id.uuidString:result == .orderedAscending
+        }:pinned
         let favorites=live.filter{$0.favorite && !$0.pinned}
-        return paperOrganized(header:{paperHeader("Pinned & favourites",back:onBack)},content:{
-            paperPageHeading("Pinned",icon:"Pin",actionIcon:"Plus",actionLabel:"Add pinned note",id:"paper-pinned-add",action:{onNewFavoriteContext("pinned")}).padding(.top,7)
-            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:23),count:ampleText ? 1:2),spacing:22){
-                ForEach(pinned){paperBookCard($0)}
+        return paperOrganized(header:{paperHeader("Pinned & favourites",back:onBack,trailing:paperFavoritesEditing ? "Done":"Edit",action:{paperFavoritesEditing.toggle()},trailingID:"paper-favorites-edit")},content:{
+            paperPinnedHeading.padding(.top,7)
+            if paperFavoritesEditing{paperFavoriteAddActions}
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:23,alignment:.topLeading),count:ampleText ? 1:2),spacing:22){
+                ForEach(orderedPinned){paperPinnedBookCard($0)}
             }.padding(.horizontal,4).padding(.top,9)
             if pinned.isEmpty{PaperCopy(value:"No pinned notes",size:14,color:paperPalette.secondary).padding(.vertical,20)}
             paperPageHeading("Favourites",icon:"Star",actionIcon:grid ? "List":"LayoutGrid",actionLabel:grid ? "List view":"Grid view",id:"paper-favorites-view",action:{grid.toggle()}).padding(.top,25)
@@ -2007,6 +2151,14 @@ struct ExpandedNotesPage: View {
     }
     @ViewBuilder private func paperNoteReader(_ id:UUID)->some View{
         if let note=book.notes.first(where:{$0.id==id}){
+            GeometryReader{viewport in
+                paperNoteReaderContent(note,compact:viewport.size.height<790 && !ampleText && typeMultiplier<=1.2)
+            }
+        }else{
+            paperOrganized(header:{paperHeader("Note",back:onBack)},content:{PaperCopy(value:"This note is no longer available.",size:15,color:paperPalette.secondary).padding(.vertical,24)},footer:{EmptyView()})
+        }
+    }
+    private func paperNoteReaderContent(_ note:Note,compact:Bool)->some View{
             paperOrganized(header:{paperReaderHeader(note)},content:{
                 HStack{
                     Button{onNavigate(.moveNote(note.id))}label:{
@@ -2023,9 +2175,9 @@ struct ExpandedNotesPage: View {
                 }.padding(.top,4)
                 PaperCopy(value:note.displayTitle,size:28,bold:true,color:paperPalette.text).accessibilityAddTraits(.isHeader).accessibilityIdentifier("detail-title-resting").padding(.top,9)
                 PaperCopy(value:paperFullDate(note.updatedAt),size:12.8,color:paperPalette.secondary).padding(.top,7)
-                paperReaderTagRow(note).padding(.top,15)
-                paperOrganizingRule().padding(.top,4).padding(.bottom,19)
-                paperNativeDocument(note).padding(.bottom,25)
+                paperReaderTagRow(note).padding(.top,compact ? 7:15)
+                paperOrganizingRule().padding(.top,4).padding(.bottom,compact ? 9:19)
+                paperNativeDocument(note,compact:compact).padding(.bottom,compact ? 16:25)
                 ForEach(note.attachments){attachment in paperReaderAttachment(note,attachment)}
                 if note.attachments.isEmpty{
                     Button{onPickAttachment(note.id)}label:{
@@ -2038,13 +2190,10 @@ struct ExpandedNotesPage: View {
                 }
             },footer:{paperReaderToolbar(note)})
             .task(id:PaperPDFReadKey(noteID:note.id,files:note.attachments)){await paperReadPDFPages(note.attachments)}
-        }else{
-            paperOrganized(header:{paperHeader("Note",back:onBack)},content:{PaperCopy(value:"This note is no longer available.",size:15,color:paperPalette.secondary).padding(.vertical,24)},footer:{EmptyView()})
-        }
     }
-    private func paperNativeDocument(_ note:Note)->some View{
+    private func paperNativeDocument(_ note:Note,compact:Bool)->some View{
         let bodyColor=detailHasPaper ? (detailColors?.pen ?? paperPalette.text):paperPalette.text
-        return LazyVStack(alignment:.leading,spacing:7){
+        return LazyVStack(alignment:.leading,spacing:compact ? 2:7){
             if note.richVersion==1{
                 ForEach(expandedRichLines(note)){line in paperRichDocumentLine(note,line,color:bodyColor)}
             }else{
@@ -2560,11 +2709,11 @@ struct ExpandedNotesPage: View {
             paperBackupData=data
         },onSuccess:{paperSettingsSheet=nil;DispatchQueue.main.async{paperBackupExport=true}})
     }
-    private func paperAppearanceToggle(_ title:String,icon:String,id:String,value:Binding<Bool>)->some View{
+    private func paperAppearanceToggle(_ title:String,icon:String,id:String,value:Binding<Bool>,rowSpacing:CGFloat=8)->some View{
         // The whole visible row is the real control, not the native switch's
         // intrinsic 31pt accessibility hit frame.
         Button{value.wrappedValue.toggle()}label:{
-            HStack(spacing:8){
+            HStack(spacing:rowSpacing){
                 GrapseePaperIcon(name:icon,size:20,color:paperPalette.text)
                 PaperCopy(value:title,size:14.8,color:paperPalette.text)
                 Spacer()
@@ -2727,6 +2876,13 @@ struct ExpandedNotesPage: View {
             .accessibilityValue(paperArchiveFolderFilterTitle).accessibilityHint(paperMultiSelect ? "Changing the folder filter clears current selection.":"Choose which folder's archived notes to show.")
     }
     private var paperArchivePage:some View{
+        GeometryReader{viewport in
+            // Shorter ordinary safe viewports need only less row padding.
+            // Actual rows and their independent menu retain full hit areas.
+            paperArchivePageContent(rowHeight:viewport.size.height<790 && !ampleText ? 70:74)
+        }
+    }
+    private func paperArchivePageContent(rowHeight:CGFloat)->some View{
         let all=book.notes.filter(\.archived)
         let matching=all.filter{paperArchiveMatchesFolder($0) && paperContains($0.displayTitle+" "+searchableNoteText($0),query)}
         let visible=paperOrdered(matching,archiveDates:true)
@@ -2753,7 +2909,7 @@ struct ExpandedNotesPage: View {
                     }
                 }
             }else{
-                LazyVStack(spacing:0){ForEach(visible){note in paperArchiveRow(note)}}
+                LazyVStack(spacing:0){ForEach(visible){note in paperArchiveRow(note,rowHeight:rowHeight)}}
             }
             if visible.isEmpty{PaperCopy(value:all.isEmpty ? "No archived notes":"No matching archived notes",size:14,color:paperPalette.secondary).padding(.vertical,24)}
         },footer:{
@@ -2771,7 +2927,7 @@ struct ExpandedNotesPage: View {
             paperOrganizingRail("More")
         })
     }
-    private func paperArchiveRow(_ note:Note)->some View{
+    private func paperArchiveRow(_ note:Note,rowHeight:CGFloat)->some View{
         VStack(spacing:0){
             HStack(spacing:10){
                 Button{
@@ -2784,7 +2940,7 @@ struct ExpandedNotesPage: View {
                             PaperCopy(value:paperArchiveDate(note),size:12.3,color:paperPalette.secondary)
                         }.frame(maxWidth:.infinity,alignment:.leading)
                         if paperMultiSelect{paperSelectionIndicator(paperSelectedNotes.contains(note.id))}
-                    }.frame(minHeight:74).contentShape(Rectangle())
+                    }.frame(minHeight:rowHeight).contentShape(Rectangle())
                 }.accessibilityIdentifier("paper-archived-"+note.id.uuidString)
                     .accessibilityAddTraits(paperMultiSelect && paperSelectedNotes.contains(note.id) ? .isSelected:[])
                 if !paperMultiSelect{
@@ -2919,6 +3075,12 @@ struct ExpandedNotesPage: View {
         }.padding(22).background(paperPalette.background.ignoresSafeArea()).buttonStyle(.plain).disabled(pageMutationBusy)
     }
     private func paperVersionHistory(_ id:UUID)->some View{
+        GeometryReader{viewport in
+            paperVersionHistoryContent(id,short:viewport.size.height<790 && !ampleText)
+        }
+    }
+    private func paperVersionHistoryContent(_ id:UUID,short:Bool)->some View{
+        let rowHeight:CGFloat=short ? 49:55
         let current=book.notes.first{$0.id==id}
         let versions=book.revisions.filter{$0.noteId==id}.sorted{$0.capturedAt>$1.capturedAt}
         let selected=versions.first{$0.id==paperSelectedRevision}
@@ -2938,11 +3100,15 @@ struct ExpandedNotesPage: View {
                     }
                 }.padding(16).frame(maxWidth:.infinity,minHeight:218,alignment:.leading).background(paperPalette.surface,in:RoundedRectangle(cornerRadius:16))
                     .overlay(RoundedRectangle(cornerRadius:16).strokeBorder(paperPalette.divider,lineWidth:0.7)).padding(.top,24)
-                paperPageHeading("Versions").padding(.top,24)
-                paperVersionRow(title:paperNotebookDate(current.updatedAt),detail:"Current",selected:paperSelectedRevision==nil,id:"paper-version-current"){paperSelectedRevision=nil}
+                paperPageHeading("Versions").padding(.top,short ? 14:24)
+                paperVersionRow(title:paperNotebookDate(current.updatedAt),detail:"Current",selected:paperSelectedRevision==nil,id:"paper-version-current",rowHeight:rowHeight){paperSelectedRevision=nil}
                 ForEach(versions){revision in
-                    paperVersionRow(title:paperNotebookDate(revision.capturedAt),detail:"Saved version",selected:paperSelectedRevision==revision.id,id:"paper-version-"+revision.id.uuidString){paperSelectedRevision=revision.id}
+                    paperVersionRow(title:paperNotebookDate(revision.capturedAt),detail:"Saved version",selected:paperSelectedRevision==revision.id,id:"paper-version-"+revision.id.uuidString,rowHeight:rowHeight){paperSelectedRevision=revision.id}
                 }
+                // Restore stays in the reference's fixed primary footer.
+                // Keep actual selected-version deletion reachable below the
+                // real timeline rather than covering its oldest rows.
+                if let selected{paperVersionDeleteButton(selected)}
                 if versions.isEmpty{PaperCopy(value:"Previous versions appear after real edits are saved.",size:13,color:paperPalette.secondary).padding(.vertical,10)}
             }else{PaperCopy(value:"This note no longer exists.",size:14,color:paperPalette.secondary)}
         },footer:{
@@ -2950,20 +3116,25 @@ struct ExpandedNotesPage: View {
                 paperPageButton("Restore this version",icon:"RotateCcw",id:"paper-version-restore"){
                     paperRestoreVersionConfirm=true
                 }
-                Button("Delete this saved version",role:.destructive){paperRemoveVersionConfirm=true}
-                    .font(GrapseePaperTypography.font(12,bold:true)).foregroundStyle(paperPalette.destructive).frame(minHeight:44).accessibilityIdentifier("paper-version-delete")
-                    .confirmationDialog("Delete only this saved version?",isPresented:$paperRemoveVersionConfirm,titleVisibility:.visible){
-                        Button("Delete version",role:.destructive){run("Deleting saved version…",{try await onDeleteVersion(selected)},onSuccess:{paperSelectedRevision=nil})}
-                        Button("Cancel",role:.cancel){}
-                    }
-                    .confirmationDialog("Restore selected version?",isPresented:$paperRestoreVersionConfirm,titleVisibility:.visible){
+                .confirmationDialog("Restore selected version?",isPresented:$paperRestoreVersionConfirm,titleVisibility:.visible){
                         Button("Restore version"){run("Restoring version…",{try await onRestoreVersion(current,selected)},onSuccess:{paperSelectedRevision=nil})}
                         Button("Cancel",role:.cancel){}
                     }message:{Text("The current content is kept as another version. The note's current location and organization are preserved.")}
             }
         })
     }
-    private func paperVersionRow(title:String,detail:String,selected:Bool,id:String,action:@escaping()->Void)->some View{
+    private func paperVersionDeleteButton(_ selected:NoteRevision)->some View{
+        Button(role:.destructive){paperRemoveVersionConfirm=true}label:{
+            Text("Delete this saved version")
+                .font(GrapseePaperTypography.font(12,bold:true)).foregroundStyle(paperPalette.destructive)
+                .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+        }.accessibilityIdentifier("paper-version-delete")
+            .confirmationDialog("Delete only this saved version?",isPresented:$paperRemoveVersionConfirm,titleVisibility:.visible){
+                Button("Delete version",role:.destructive){run("Deleting saved version…",{try await onDeleteVersion(selected)},onSuccess:{paperSelectedRevision=nil})}
+                Button("Cancel",role:.cancel){}
+            }
+    }
+    private func paperVersionRow(title:String,detail:String,selected:Bool,id:String,rowHeight:CGFloat,action:@escaping()->Void)->some View{
         Button(action:action){
             HStack(spacing:13){
                 Circle().strokeBorder(selected ? paperPalette.action:paperPalette.divider,lineWidth:1.4)
@@ -2972,7 +3143,7 @@ struct ExpandedNotesPage: View {
                 Spacer(minLength:3)
                 if selected{GrapseePaperIcon(name:"Check",size:19,color:paperPalette.action)}
                 else{PaperCopy(value:detail,size:12,color:paperPalette.secondary)}
-            }.frame(minHeight:55).contentShape(Rectangle())
+            }.frame(minHeight:rowHeight).contentShape(Rectangle())
         }.accessibilityIdentifier(id).accessibilityAddTraits(selected ? .isSelected:[])
     }
     private var paperComparisonSheet:some View{
@@ -5093,6 +5264,7 @@ private struct PaperSavedReminderPage:View{
     let service:PaperReminderService?
     let close:()->Void
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var selection=Date().addingTimeInterval(3600)
     @State private var loadedDate:Date?
     @State private var repeatMode:PaperReminderRepeat = .once
@@ -5107,6 +5279,8 @@ private struct PaperSavedReminderPage:View{
     @State private var showTime=false
     @State private var timeCandidate=Date()
     @State private var confirmRemove=false
+    @State private var saveOwner=UUID()
+    @State private var saveTask:Task<Void,Never>?
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     private var calendar:Calendar{var value=Calendar.current;value.firstWeekday=2;value.timeZone=TimeZone(identifier:zoneID) ?? .current;return value}
     private var selectedPlan:PaperReminderPlan{PaperReminderPresentation.plan(selection:selection,existing:existing,loadedDate:loadedDate,repeatMode:repeatMode,alertMinutes:alertMinutes,zoneID:zoneID)}
@@ -5122,13 +5296,22 @@ private struct PaperSavedReminderPage:View{
         return (0..<count).compactMap{calendar.date(byAdding:.day,value:$0,to:first)}
     }
     var body:some View{
-        VStack(spacing:0){
+        GeometryReader{viewport in
+            // Real shorter native viewport, not a fixed reference height.
+            // Keep all actual touch areas and allow six-week/large text scroll.
+            let compact=viewport.size.height<810 && dynamicType <= .large && calendarDays.count<=35
+            reminderContent(compact:compact)
+        }
+    }
+    private func reminderContent(compact:Bool)->some View{
+        let owner=saveOwner
+        return VStack(spacing:0){
             ZStack{
                 PaperCopy(value:"Reminder",size:17.2,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
                 HStack{
                     icon("ChevronLeft","Back","paper-reminder-back",action:close)
                     Spacer()
-                    Button(action:save){
+                    Button{save(owner:owner)}label:{
                         PaperCopy(value:"Save",size:15,bold:true,color:p.action).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                     }.disabled(loading || busy || !readable || !validSelection).accessibilityIdentifier("paper-reminder-confirm")
                 }.padding(.horizontal,12)
@@ -5142,27 +5325,27 @@ private struct PaperSavedReminderPage:View{
                             PaperCopy(value:folder,size:13,color:p.secondary)
                         }
                         Spacer()
-                    }.padding(.top,15).padding(.bottom,26)
+                    }.padding(.top,15).padding(.bottom,compact ? 20:26)
                     Rectangle().fill(p.divider).frame(height:0.7)
                     HStack{
                         PaperCopy(value:monthTitle,size:19,bold:true,color:p.text)
                         Spacer()
                         icon("ChevronLeft","Previous month","paper-reminder-prev-month"){changeMonth(-1)}
                         icon("ChevronRight","Next month","paper-reminder-next-month"){changeMonth(1)}
-                    }.padding(.top,20)
-                    monthCalendar.padding(.top,10).padding(.bottom,20)
+                    }.padding(.top,compact ? 16:20)
+                    monthCalendar.padding(.top,10).padding(.bottom,compact ? 14:20)
                     Rectangle().fill(p.divider).frame(height:0.7)
                     Button{
                         timeCandidate=selection;showTime=true
                     }label:{
-                        reminderRow("Time",glyph:"Clock3",value:PaperReminderPresentation.time(selection,zoneID:zoneID),interactive:true)
+                        reminderRow("Time",glyph:"Clock3",value:PaperReminderPresentation.time(selection,zoneID:zoneID),interactive:true,compact:compact)
                     }.disabled(busy || loading).accessibilityIdentifier("paper-reminder-time")
                     Rectangle().fill(p.divider).frame(height:0.7).padding(.leading,34)
                     Menu{
                         ForEach(PaperReminderRepeat.allCases,id:\.rawValue){value in
                             Button{repeatMode=value;error=nil}label:{if repeatMode==value{Label(PaperReminderPresentation.repeatLabel(value),systemImage:"checkmark")}else{Text(PaperReminderPresentation.repeatLabel(value))}}
                         }
-                    }label:{reminderRow("Repeat",glyph:"Repeat",value:PaperReminderPresentation.repeatLabel(repeatMode),interactive:true)}
+                    }label:{reminderRow("Repeat",glyph:"Repeat",value:PaperReminderPresentation.repeatLabel(repeatMode),interactive:true,compact:compact)}
                         .disabled(busy || loading).accessibilityLabel("Repeat").accessibilityValue(PaperReminderPresentation.repeatLabel(repeatMode))
                         .accessibilityIdentifier("paper-reminder-repeat")
                     Rectangle().fill(p.divider).frame(height:0.7).padding(.leading,34)
@@ -5170,7 +5353,7 @@ private struct PaperSavedReminderPage:View{
                         ForEach([0,5,15,60],id:\.self){value in
                             Button{alertMinutes=value;error=nil}label:{if alertMinutes==value{Label(PaperReminderPresentation.alertLabel(value),systemImage:"checkmark")}else{Text(PaperReminderPresentation.alertLabel(value))}}
                         }
-                    }label:{reminderRow("Alert",glyph:"Bell",value:PaperReminderPresentation.alertLabel(alertMinutes),interactive:true)}
+                    }label:{reminderRow("Alert",glyph:"Bell",value:PaperReminderPresentation.alertLabel(alertMinutes),interactive:true,compact:compact)}
                         .disabled(busy || loading).accessibilityLabel("Alert").accessibilityValue(PaperReminderPresentation.alertLabel(alertMinutes))
                         .accessibilityIdentifier("paper-reminder-alert")
                     if repeatMode != .once || alertMinutes>0{
@@ -5183,17 +5366,18 @@ private struct PaperSavedReminderPage:View{
                             PaperCopy(value:PaperReminderPresentation.status(existing),size:13,bold:true,color:existing.status == .failed ? p.destructive:p.secondary)
                                 .accessibilityIdentifier("paper-reminder-staged")
                             if let failure=existing.failure{PaperCopy(value:failure,size:12,color:p.secondary)}
-                        }.padding(.vertical,8)
+                        }.padding(.vertical,compact ? 6:8)
                     }
                     if let error{PaperCopy(value:error,size:13,color:p.destructive).accessibilityIdentifier("paper-reminder-feedback").padding(.vertical,8)}
                     if busy || loading{ProgressView("Checking local reminder…").padding(.vertical,8)}
                     Button{confirmRemove=true}label:{
                         PaperCopy(value:"Remove reminder",size:14,bold:true,color:p.destructive).frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
-                    }.disabled(existing==nil || busy || !readable).accessibilityIdentifier("paper-reminder-remove-stage").padding(.top,13)
+                    }.disabled(existing==nil || busy || !readable).accessibilityIdentifier("paper-reminder-remove-stage").padding(.top,compact ? 6:13)
                 }.padding(.horizontal,22).padding(.bottom,12).frame(maxWidth:560)
             }.scrollIndicators(.hidden)
         }.background(p.background.ignoresSafeArea()).buttonStyle(.plain)
             .task{await load()}
+            .onDisappear{saveTask?.cancel();saveTask=nil;saveOwner=UUID();busy=false}
             .interactiveDismissDisabled(busy)
             .sheet(isPresented:$showTime){
                 VStack(spacing:16){
@@ -5257,14 +5441,14 @@ private struct PaperSavedReminderPage:View{
         }.frame(height:CGFloat(calendarDays.count/7)*47+37)
         .accessibilityIdentifier("paper-reminder-calendar")
     }
-    private func reminderRow(_ title:String,glyph:String,value:String,interactive:Bool)->some View{
+    private func reminderRow(_ title:String,glyph:String,value:String,interactive:Bool,compact:Bool)->some View{
         HStack(spacing:12){
             GrapseePaperIcon(name:glyph,size:20,color:p.text)
             PaperCopy(value:title,size:14.8,color:p.text)
             Spacer()
             PaperCopy(value:value,size:13,color:p.secondary)
             if interactive{GrapseePaperIcon(name:"ChevronRight",size:16,color:p.secondary)}
-        }.frame(minHeight:76).contentShape(Rectangle())
+        }.frame(minHeight:compact ? 66:76).contentShape(Rectangle())
     }
     private func changeMonth(_ value:Int){
         guard let next=calendar.date(byAdding:.month,value:value,to:monthStart) else{return}
@@ -5305,18 +5489,20 @@ private struct PaperSavedReminderPage:View{
         }
         month=selection
     }
-    private func save(){
-        guard !busy,readable,let service,validSelection else{return}
+    private func save(owner:UUID){
+        guard saveOwner==owner,!busy,readable,let service,validSelection else{return}
         let expected=existing,chosen=selectedPlan
         busy=true;error=nil
-        Task{@MainActor in
-            defer{busy=false}
+        saveTask=Task{@MainActor in
+            defer{if saveOwner==owner{busy=false;saveTask=nil}}
             do{
                 // Only explicit Save requests actual OS permission. Preserve
                 // the selected local intent if the device denies scheduling.
                 let permission=try? await service.requestPermission()
+                guard saveOwner==owner,!Task.isCancelled else{return}
                 guard PaperReminderPresentation.canConfirm(chosen,existing:expected) else{error="That alert time passed while permission was pending.";return}
                 let latest=try await service.list().first{$0.noteID==note.id && $0.status != .canceled}
+                guard saveOwner==owner,!Task.isCancelled else{return}
                 guard latest==expected else{existing=latest;loadedDate=nil;if let latest{adopt(latest)};error="The reminder changed. Review its current status and choose again.";return}
                 let outcome:PaperReminder
                 if let latest,latest.plan==chosen{
@@ -5325,10 +5511,14 @@ private struct PaperSavedReminderPage:View{
                 }else{
                     outcome=try await service.scheduleSaved(noteID:note.id,dueAt:chosen.dueAt,expected:expected,checkExpected:true,repeatMode:chosen.repeatMode,alertMinutes:chosen.alertMinutes,zoneID:chosen.zoneID ?? zoneID)
                 }
+                guard saveOwner==owner,!Task.isCancelled else{return}
                 existing=outcome;loadedDate=selection
                 if outcome.status == .scheduled{close()}
                 else{error=outcome.failure ?? (permission==false ? "Notifications are disabled. The chosen local reminder was retained; it is not scheduled.":outcome.status.displayLabel)}
-            }catch{self.error=(error as? LocalizedError)?.errorDescription ?? "The reminder change could not be verified."}
+            }catch{
+                guard saveOwner==owner,!Task.isCancelled else{return}
+                self.error=(error as? LocalizedError)?.errorDescription ?? "The reminder change could not be verified."
+            }
         }
     }
     private func remove(){

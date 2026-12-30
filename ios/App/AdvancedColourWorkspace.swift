@@ -166,10 +166,22 @@ struct AdvancedColourWorkspace:View {
             .toolbar{ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){applyHexInput();UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)}}}
     }
     private var paperPaletteChoices:[AdvancedPalette]{
-        AdvancedColourMath.libraryPalettes+state.savedPalettes
+        // The existing engine resolves real saved palettes first. Avoid
+        // presenting two different labels for the same valid imported ID.
+        let savedIDs=Set(state.savedPalettes.map(\.id))
+        return AdvancedColourMath.libraryPalettes.filter{!savedIDs.contains($0.id)}+state.savedPalettes
     }
     private var paperActivePalette:AdvancedPalette?{
-        paperPaletteChoices.first(where:{$0.id==paperPaletteID}) ?? paperPaletteChoices.first(where:{$0.id=="builtin-paper-notebook"}) ?? paperPaletteChoices.first
+        let choices=paperPaletteChoices
+        if let active=state.activePaletteId,let saved=choices.first(where:{$0.id==active}){return saved}
+        // Built-in selection remains a local display choice until the paired
+        // portable model supports durable builtin identity. Never advertise a
+        // saved set that the actual engine no longer has selected.
+        if !state.savedPalettes.contains(where:{$0.id==paperPaletteID}),
+           let selected=choices.first(where:{$0.id==paperPaletteID}){return selected}
+        let savedIDs=Set(state.savedPalettes.map(\.id))
+        let library=choices.filter{!savedIDs.contains($0.id)}
+        return library.first(where:{$0.id=="builtin-paper-notebook"}) ?? library.first
     }
     private var paperColourInspector:some View{
         ScrollView(.vertical,showsIndicators:false){
@@ -182,11 +194,14 @@ struct AdvancedColourWorkspace:View {
                     }label:{GrapseePaperIcon(name:"Pipette",size:21,color:p.action).frame(width:44,height:44).contentShape(Rectangle())}
                         .accessibilityLabel("Sample artwork colour").accessibilityIdentifier("advanced-colour-eyedropper")
                 }.padding(.horizontal,17)
-                if let palette=paperActivePalette{
-                    PaperAdvancedMenu(title:"Saved sets",items:paperPaletteChoices.map(\.id),selection:palette.id,
-                        label:{id in paperPaletteChoices.first(where:{$0.id==id})?.name ?? "Palette"},id:"paper-colour-saved-set",choose:{id in
-                            paperPaletteID=id
+                if !paperPaletteChoices.isEmpty{
+                    PaperAdvancedMenu(title:"Saved sets",items:paperPaletteChoices.map(\.id),selection:paperActivePalette?.id ?? "",
+                        label:{id in paperPaletteChoices.first(where:{$0.id==id})?.name ?? "Choose palette"},id:"paper-colour-saved-set",choose:{id in
+                            if engine.applyAdvancedPalette(id){paperPaletteID=id;synchronize(force:true)}
+                            else{toast("Palette is unavailable")}
                         }).padding(.horizontal,17)
+                }
+                if let palette=paperActivePalette{
                     ScrollView(.horizontal,showsIndicators:false){
                         LazyVGrid(columns:Array(repeating:GridItem(.fixed(44),spacing:0),count:6),spacing:0){
                             ForEach(palette.colors,id:\.self){value in paperColourTile(value,round:false,id:"paper-colour-swatch-"+String(value.dropFirst()))}
@@ -526,7 +541,7 @@ struct AdvancedColourWorkspace:View {
                 Spacer(minLength:1)
                 Menu{
                     if saved{
-                        Button("Use palette"){if engine.applyAdvancedPalette(palette.id){synchronize(force:true);toast("Palette applied")}else{toast("Palette is unavailable")}}
+                        Button("Use palette"){if engine.applyAdvancedPalette(palette.id){if paper{paperPaletteID=palette.id};synchronize(force:true);toast("Palette applied")}else{toast("Palette is unavailable")}}
                         Button("Remove palette",role:.destructive){pendingRemoval=palette;overlay = .removePalette}
                     }else{
                         Button("Save palette"){beginSave(name:palette.name,colors:palette.colors)}

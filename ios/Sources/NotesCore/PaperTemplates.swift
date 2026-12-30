@@ -68,16 +68,13 @@ struct PaperTemplateStore:Sendable {
             Set(s.favoriteIDs).count==s.favoriteIDs.count && Set(s.favoriteIDs).isSubset(of:ids)
     }
     private func readLocked()throws->PaperTemplateSnapshot{
-        if (try? FileManager.default.destinationOfSymbolicLink(atPath:url.path)) != nil {throw NotesError.unreadable}
-        let bytes:Data
-        do{
-            let values=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
-            guard values.isRegularFile==true,(values.fileSize ?? Self.maxBytes+1)<=Self.maxBytes else{throw NotesError.invalidDocument}
-            bytes=try Data(contentsOf:url)
-        }catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile{
+        guard let bytes=try readPrivateRegularFile(url,maximumBytes:Self.maxBytes) else{
             let empty=PaperTemplateSnapshot();guard valid(empty) else{throw NotesError.invalidDocument};return empty
         }
-        guard bytes.count<=Self.maxBytes else{throw NotesError.invalidDocument}
+        return try decodeSnapshot(bytes)
+    }
+    private func decodeSnapshot(_ bytes:Data)throws->PaperTemplateSnapshot{
+        try validateStrictPrivateJSON(bytes)
         let d=try JSONDecoder().decode(Document.self,from:bytes)
         guard d.version==1,valid(d.snapshot) else{throw NotesError.invalidDocument}
         return d.snapshot
@@ -90,7 +87,7 @@ struct PaperTemplateStore:Sendable {
             guard valid(next) else{throw NotesError.invalidMetadata}
             guard next != old else{return old}
             let bytes=try JSONEncoder().encode(Document(version:1,snapshot:next))
-            guard bytes.count<=Self.maxBytes,try JSONDecoder().decode(Document.self,from:bytes).snapshot==next else{throw NotesError.invalidDocument}
+            guard bytes.count<=Self.maxBytes,try decodeSnapshot(bytes)==next else{throw NotesError.invalidDocument}
             try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
             #if os(iOS)
             try bytes.write(to:url,options:[.atomic,.completeFileProtection])

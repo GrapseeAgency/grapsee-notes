@@ -25,6 +25,13 @@ enum AdvancedRasterWarpMedia{
     static func dimensions(document:DrawingDocument,objectId:String)throws->(width:Int,height:Int){
         let(_,w,h)=try source(objectFor(document,objectId));return(w,h)
     }
+    /// Preview the same bounded raw pixels and coordinate space as prepare.
+    /// Decoded here on the background worker, never lazily decoded by SwiftUI.
+    static func preview(document:DrawingDocument,objectId:String)throws->(width:Int,height:Int,image:CGImage){
+        let(src,w,h)=try source(objectFor(document,objectId))
+        guard let cg=CGImageSourceCreateImageAtIndex(src,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary),cg.width==w,cg.height==h else{throw DrawingGeometryError.invalid("Image could not be decoded")}
+        return(w,h,cg)
+    }
     private static func argb(_ cg:CGImage,_ w:Int,_ h:Int)throws->[UInt32]{
         var bytes=[UInt8](repeating:0,count:w*h*4)
         let ok=bytes.withUnsafeMutableBytes{raw->Bool in

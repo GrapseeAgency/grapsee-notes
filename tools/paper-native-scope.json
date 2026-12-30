@@ -1351,6 +1351,15 @@
         "androidMethod": "testNativePaperSearchJourney",
         "iphoneMethod": "testNativePaperSearchJourney",
         "proof": "search-functional"
+      },
+      {
+        "case": "search-distinct",
+        "screens": [],
+        "platforms": [
+          "iphone"
+        ],
+        "iphoneMethod": "testNativePaperSearchDistinctCountsJourney",
+        "proof": "search-distinct-counts"
       }
     ],
     "B": [

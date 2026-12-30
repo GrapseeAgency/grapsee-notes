@@ -118,6 +118,75 @@ enum PaperReminderError:LocalizedError {
         }
     }
 }
+/// Bridges an already-running foreground reconciliation and a subsequent
+/// explicit user action without queuing competing user mutations. The actual
+/// durable record/time comparisons remain in PaperReminderStore.
+@MainActor
+final class PaperReminderMutationGate {
+    enum Kind:Equatable {case reconciliation,explicit}
+    enum Failure:LocalizedError {
+        case busy,timedOut
+        var errorDescription:String?{
+            switch self{
+            case .busy:return "Another reminder change is being saved. Try again."
+            case .timedOut:return "Local reminder checking did not finish in time. Review the reminder and try again."
+            }
+        }
+    }
+    private enum Wake {case finished,timedOut,cancelled}
+    private struct Waiter {
+        let continuation:CheckedContinuation<Wake,Never>
+        let timeout:Task<Void,Never>
+    }
+    private(set) var active:Kind?
+    private var waiters:[UUID:Waiter]=[:]
+    var busy:Bool{active != nil}
+    var waitingCount:Int{waiters.count}
+
+    func acquire(_ kind:Kind,waitForReconciliation:Bool=false,
+                 timeoutNanoseconds:UInt64=15_000_000_000)async throws{
+        try Task.checkCancellation()
+        if active == .reconciliation && kind == .explicit && waitForReconciliation{
+            guard waiters.isEmpty else{throw Failure.busy}
+            let token=UUID()
+            let result:Wake=await withTaskCancellationHandler(operation:{
+                await withCheckedContinuation{continuation in
+                    if Task.isCancelled{continuation.resume(returning:.cancelled);return}
+                    guard active == .reconciliation else{continuation.resume(returning:.finished);return}
+                    let timeout=Task{@MainActor [weak self] in
+                        do{try await Task.sleep(nanoseconds:timeoutNanoseconds)}catch{return}
+                        self?.finish(token,.timedOut)
+                    }
+                    waiters[token]=Waiter(continuation:continuation,timeout:timeout)
+                }
+            },onCancel:{
+                Task{@MainActor [weak self] in self?.finish(token,.cancelled)}
+            })
+            switch result{
+            case .finished:break
+            case .timedOut:throw Failure.timedOut
+            case .cancelled:throw CancellationError()
+            }
+        }
+        try Task.checkCancellation()
+        // Only the originally encountered reconciliation may be awaited.
+        // Any competing explicit mutation (or a new reconciliation) gets
+        // the existing busy response, never a queued mutation.
+        guard active==nil else{throw Failure.busy}
+        active=kind
+    }
+
+    func release(){
+        active=nil
+        for token in Array(waiters.keys){finish(token,.finished)}
+    }
+    private func finish(_ token:UUID,_ reason:Wake){
+        guard let waiter=waiters.removeValue(forKey:token) else{return}
+        waiter.timeout.cancel()
+        waiter.continuation.resume(returning:reason)
+    }
+}
+
 /// Separate atomic app-private file, never mutating the notebook or draft
 /// codecs. All local callers serialize full read/compare/write transitions.
 struct PaperReminderStore {
@@ -167,18 +236,16 @@ struct PaperReminderStore {
         }
     }
     private func readLocked()throws->[PaperReminder] {
-        let fm=FileManager.default
-        if (try? fm.destinationOfSymbolicLink(atPath:url.path)) != nil{throw PaperReminderError.unreadable}
         let data:Data
         do{
-            let attributes=try fm.attributesOfItem(atPath:url.path)
-            guard let size=attributes[.size] as? NSNumber,size.intValue<=Self.maxBytes else{throw PaperReminderError.unreadable}
-            data=try Data(contentsOf:url)
-        }catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-            if (try? fm.destinationOfSymbolicLink(atPath:url.path)) != nil{throw PaperReminderError.unreadable}
-            return []
+            guard let actual=try readPrivateRegularFile(url,maximumBytes:Self.maxBytes) else{return []}
+            data=actual
         }catch{throw PaperReminderError.unreadable}
+        return try decodeRows(data)
+    }
+    private func decodeRows(_ data:Data)throws->[PaperReminder]{
         do{
+            try validateStrictPrivateJSON(data)
             let value=try JSONDecoder().decode(Document.self,from:data)
             guard [1,2].contains(value.version),valid(value.reminders),
                   value.version==2 || !value.reminders.contains(where:{$0.extended}) else{throw PaperReminderError.unreadable}
@@ -190,6 +257,7 @@ struct PaperReminderStore {
         guard valid(rows) else{throw PaperReminderError.invalidTransition}
         let data=try JSONEncoder().encode(Document(version:rows.contains(where:{$0.extended}) ? 2:1,reminders:rows))
         guard data.count<=Self.maxBytes else{throw PaperReminderError.limit}
+        guard try decodeRows(data)==rows else{throw PaperReminderError.unreadable}
         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
         #if os(iOS)
         try data.write(to:url,options:[.atomic,.completeFileProtection])

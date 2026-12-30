@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Seal actual iPhone permission/UNUserNotificationCenter scheduling evidence."""
 import argparse,hashlib,json,pathlib,sys,uuid
+from paper_iphone_native_status import native_iphone_pass
 
 PREFIX="grapsee.paper.reminder.GrapseePaperPhase1."
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -29,7 +30,7 @@ def cancelled_clean(history,id):
 def actual(root,case):
     d=root/"raw"/case
     log=d/"test.log";status=d/"status.txt";proof=d/"os-proof.json"
-    if not(status.is_file() and status.read_text().strip()=="0" and log.is_file() and "** TEST SUCCEEDED **" in log.read_text(errors="replace") and proof.is_file()):
+    if not(native_iphone_pass(d) and proof.is_file()):
         raise ValueError(case+": genuine native job or actual OS query proof missing")
     return validate(json.loads(proof.read_text())),dict(case=case,passed=False,logSHA256=sha(log),osProofSHA256=sha(proof))
 

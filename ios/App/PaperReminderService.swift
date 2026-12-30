@@ -26,7 +26,8 @@ final class PaperReminderService:NSObject,UNUserNotificationCenterDelegate {
     private let store:PaperReminderStore
     private let center:UNUserNotificationCenter
     private let prefix:String
-    private var busy=false
+    private let mutationGate=PaperReminderMutationGate()
+    private var busy:Bool{mutationGate.busy}
     private var opened:[UUID]=[]
     private struct OpenReceipt {let id:UUID;let generation:UUID;let deliveredAt:Date?}
     private var openedReceipts:[UUID:OpenReceipt]=[:]
@@ -66,14 +67,14 @@ final class PaperReminderService:NSObject,UNUserNotificationCenterDelegate {
         let actual=FileNotesStore(url:notebookURL)
         return try await Task.detached(priority:.utility){try actual.read()}.value
     }
-    private func mutate<T>(_ block:() async throws->T) async throws->T {
-        guard !busy else{throw PaperReminderNativeError.busy}
-        let before=try store.list()
-        busy=true
+    private func mutate<T>(reconciliation:Bool=false,waitForReconciliation:Bool=false,_ block:() async throws->T) async throws->T {
+        try await mutationGate.acquire(reconciliation ? .reconciliation:.explicit,waitForReconciliation:waitForReconciliation)
+        var before:[PaperReminder]?
         defer{
-            busy=false
-            if let after=try? store.list(),after != before{NotificationCenter.default.post(name:Self.remindersChanged,object:nil)}
+            mutationGate.release()
+            if let before,let after=try? store.list(),after != before{NotificationCenter.default.post(name:Self.remindersChanged,object:nil)}
         }
+        before=try store.list()
         do{
             let result=try await block()
             #if DEBUG
@@ -367,11 +368,12 @@ final class PaperReminderService:NSObject,UNUserNotificationCenterDelegate {
     func staged(draftID:UUID)throws->PaperReminder?{try store.staged(draftID:draftID)}
     func stage(draftID:UUID,dueAt:Date,expected:PaperReminder?=nil,checkExpected:Bool=false,
                repeatMode:PaperReminderRepeat = .once,alertMinutes:Int=0,zoneID:String=TimeZone.current.identifier) async throws->PaperReminder{
-        try await mutate {
+        try await mutate(waitForReconciliation:true) {
             // Staging applies only to a new, as-yet-unsaved draft. Existing
             // notes use scheduleSaved() explicitly. This absence check binds
             // crash promotion to the actual ID created by EditorDraft.save.
             let actual=try await notes()
+            try Task.checkCancellation()
             guard !actual.contains(where:{$0.id==draftID})else{throw PaperReminderNativeError.ambiguousDraft}
             return try store.stage(draftID:draftID,dueAt:dueAt,expected:expected,checkExpected:checkExpected,repeatMode:repeatMode,alertMinutes:alertMinutes,zoneID:zoneID)
         }
@@ -398,8 +400,9 @@ final class PaperReminderService:NSObject,UNUserNotificationCenterDelegate {
     }
     func scheduleSaved(noteID:UUID,dueAt:Date,expected:PaperReminder?=nil,checkExpected:Bool=false,
                        repeatMode:PaperReminderRepeat = .once,alertMinutes:Int=0,zoneID:String=TimeZone.current.identifier) async throws->PaperReminder{
-        try await mutate {
+        try await mutate(waitForReconciliation:true) {
             let actual=try await notes()
+            try Task.checkCancellation()
             guard actual.contains(where:{$0.id==noteID})else{throw PaperReminderNativeError.missingNote}
             return try await schedulePromotion(store.createSaved(noteID:noteID,dueAt:dueAt,expected:expected,checkExpected:checkExpected,repeatMode:repeatMode,alertMinutes:alertMinutes,zoneID:zoneID))
         }
@@ -411,9 +414,10 @@ final class PaperReminderService:NSObject,UNUserNotificationCenterDelegate {
         }
     }
     func retry(id:UUID,expectedGeneration:UUID?=nil) async throws->PaperReminder{
-        try await mutate {
+        try await mutate(waitForReconciliation:true) {
             guard let old=try store.list().first(where:{$0.id==id && (expectedGeneration==nil || $0.generation==expectedGeneration)}),let noteID=old.noteID else{throw PaperReminderError.stale}
             let actual=try await notes()
+            try Task.checkCancellation()
             guard actual.contains(where:{$0.id==noteID})else{throw PaperReminderNativeError.missingNote}
             let next=try store.retry(id:id,expectedGeneration:expectedGeneration);try await removeRegularPending(old)
             return try await activate(next)
@@ -480,7 +484,7 @@ final class PaperReminderService:NSObject,UNUserNotificationCenterDelegate {
         return try await reconcile()
     }
     func reconcile() async throws->[PaperReminder]{
-        try await mutate {
+        try await mutate(reconciliation:true) {
             let initial=try store.list();if initial.isEmpty{return initial}
             let actual=try await notes(),ids=Set(actual.map(\.id))
             let deleted=Set(initial.filter{r in r.status != .canceled && r.noteID.map{!ids.contains($0)}==true}.compactMap(\.noteID))

@@ -9,6 +9,7 @@ struct AdvancedTransformWorkspace:View{
     @Binding var engine:DrawingEngine
     @Environment(\.advancedLayoutVisibility) private var layout
     @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.paperPreviewExitGate) private var previewExitGate
     @Environment(\.colorScheme) private var scheme
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @State private var paperAlign=false
@@ -39,8 +40,23 @@ struct AdvancedTransformWorkspace:View{
     @State private var equalGaps=true
     @State private var message=""
     @State private var confirmWholeLayer=false
+    // A ready warp belongs to the exact selected image, document and mode.
+    // A same-ID pixel change (including Undo) is a different source.
+    private struct WarpSourceRequest:Equatable,Sendable{
+        let document:DrawingDocument
+        let imageID:String
+        let mode:String
+    }
+    @State private var warpLifecycleActive=false
+    @State private var warpSourceGeneration=UUID()
+    @State private var warpSourceRequest:WarpSourceRequest?
+    @State private var warpLoadTask:Task<Void,Never>?
+    @State private var warpLoading=false
+    @State private var warpSourceError:String?
     @State private var warpImage:UIImage?
-    @State private var warpObjectId:String?
+    @State private var warpApplyGeneration=UUID()
+    @State private var warpApplyTask:Task<Void,Never>?
+    @State private var warpExitOwner=UUID()
     @State private var warpWidth=0
     @State private var warpHeight=0
     @State private var warpPoints:[GeometryPoint]=[]
@@ -74,9 +90,19 @@ struct AdvancedTransformWorkspace:View{
             if confirmWholeLayer{wholeLayerConfirmation}
             if warpBusy{Color.black.opacity(0.28).ignoresSafeArea();ProgressView("Deforming actual image pixels…").padding(13).modifier(AdvancedPlate(radius:13))}
             if !message.isEmpty{VStack{Spacer();Text(message).padding(10).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-transform-feedback")}.allowsHitTesting(false)}
-        }.onAppear{_ = engine.selectTool("transform.move");syncPivot();loadWarpSource()}
-            .onChange(of:engine.selection){_ in if paper{resetInputs()};syncPivot();loadWarpSource()}
+        }.onAppear{
+            warpLifecycleActive=true
+            _ = engine.selectTool("transform.move");syncPivot();loadWarpSource(force:true)
+            if paper{previewExitGate?.register(owner:warpExitOwner,proposal:warpExitDecision)}
+        }.onDisappear{
+            warpLifecycleActive=false
+            previewExitGate?.unregister(owner:warpExitOwner)
+            invalidateWarpSource()
+            warpApplyGeneration=UUID();warpApplyTask?.cancel();warpApplyTask=nil;warpBusy=false
+        }.onChange(of:engine.selection){_ in if paper{resetInputs()};syncPivot();loadWarpSource()}
+            .onChange(of:engine.document){_ in loadWarpSource()}
             .onChange(of:mode){_ in loadWarpSource()}
+            .onChange(of:warpBusy){_ in previewExitGate?.refresh(owner:warpExitOwner)}
             .onChange(of:applyRequest){_ in applyDraft()}
     }
 
@@ -118,7 +144,7 @@ struct AdvancedTransformWorkspace:View{
             PaperAdvancedMenu(title:"Mode",items:["uniform"]+modes.map(\.id),selection:selected,
                 label:{value in value=="uniform" ? "Uniform":modes.first(where:{$0.id==value})?.title ?? value.capitalized},
                 id:"paper-transform-transform-mode",choose:{value in
-                    resetInputs();mode=value=="uniform" ? "free":value;keepRatio=value=="uniform";_ = engine.selectTool("transform.move")
+                    resetInputs();mode=value=="uniform" ? "free":value;keepRatio=value=="uniform";_ = engine.selectTool("transform.move");loadWarpSource()
                 })
             if ["free","scale","rotate","skew"].contains(mode){
                 PaperAdvancedSlider(title:"Scale",value:scaleXBinding,range:10...max(200,scaleX),step:1,scale:1,suffix:"%",id:"paper-transform-scale")
@@ -181,7 +207,7 @@ struct AdvancedTransformWorkspace:View{
                     VStack(spacing:5){
                         ForEach(modes,id:\.id){item in
                             Button{
-                                mode=item.id;resetInputs();_ = engine.selectTool("transform.move")
+                                mode=item.id;resetInputs();_ = engine.selectTool("transform.move");loadWarpSource()
                             }label:{
                                 HStack(spacing:5){Image(systemName:item.icon).foregroundStyle(AdvancedTheme.glyph);Text(item.title).font(.system(size:metrics.font(18,floor:11),design:.serif)).lineLimit(1).minimumScaleFactor(0.6);Spacer(minLength:2)}
                                     .padding(6).frame(minHeight:metrics.hit(55)).modifier(AdvancedPlate(selected:mode==item.id,radius:10,subtle:true))
@@ -259,12 +285,16 @@ struct AdvancedTransformWorkspace:View{
     private var rasterWarpControls:some View{
         VStack(alignment:.leading,spacing:6){
             Text(modes.first{$0.id==mode}?.title ?? "Raster Warp").font(.headline)
-            if let warpImage,warpWidth>0,warpHeight>0{
+            if let warpImage=currentWarpImage,warpWidth>0,warpHeight>0{
                 Text("Edit the selected source image's real pixel coordinates. Output keeps its editable bounds.").font(.caption).foregroundStyle(AdvancedTheme.secondary)
                 if mode=="mesh"{
                     HStack(spacing:4){AdvancedMenu(title:"Columns",values:Array(2...8),selected:warpColumns,label:{String($0)},onPick:{warpColumns=$0;resetWarpPoints()},metrics:metrics,id:"advanced-transform-mesh-columns");AdvancedMenu(title:"Rows",values:Array(2...8),selected:warpRows,label:{String($0)},onPick:{warpRows=$0;resetWarpPoints()},metrics:metrics,id:"advanced-transform-mesh-rows")}
                 }
-                WarpControlPad(image:warpImage,width:warpWidth,height:warpHeight,mode:mode,points:$warpPoints,columns:warpColumns,rows:warpRows,center:$liquifyCenter,delta:$liquifyDelta,radius:liquifyRadius).frame(height:max(105,metrics.x(176))).modifier(AdvancedPlate(radius:10,subtle:true)).accessibilityIdentifier("advanced-transform-warp-pad")
+                WarpControlPad(image:warpImage,width:warpWidth,height:warpHeight,mode:mode,points:$warpPoints,columns:warpColumns,rows:warpRows,center:$liquifyCenter,delta:$liquifyDelta,radius:liquifyRadius)
+                    .id(warpSourceGeneration)
+                    .frame(height:max(105,metrics.x(176))).modifier(AdvancedPlate(radius:10,subtle:true))
+                    .accessibilityElement(children:.ignore).accessibilityLabel("Raster warp source image")
+                    .accessibilityValue(warpSourceDescription).accessibilityIdentifier("advanced-transform-warp-pad")
                 if mode=="liquify" {
                     Text("Drag the brush centre to push actual pixels; the radius bounds the local deformation.").font(.caption2).foregroundStyle(AdvancedTheme.secondary)
                     AdvancedValueSlider(title:"Radius",value:$liquifyRadius,bounds:1...max(24,Double(max(warpWidth,warpHeight))),step:1,metrics:metrics,id:"advanced-transform-liquify-radius",suffix:"px")
@@ -274,23 +304,76 @@ struct AdvancedTransformWorkspace:View{
                 }
                 HStack(spacing:4){AdvancedChip(title:"Reset Warp Controls",symbol:"arrow.counterclockwise",metrics:metrics,id:"advanced-transform-warp-reset"){resetWarpPoints()};AdvancedChip(title:"Apply Warp",symbol:"checkmark",metrics:metrics,selected:true,id:"advanced-transform-warp-apply"){applyWarp()}.disabled(warpBusy)}
             }else{
+                if let request=currentWarpRequest{
+                    if warpSourceRequest != request || warpLoading{
+                        ProgressView("Decoding selected image…").accessibilityIdentifier("advanced-transform-warp-loading")
+                    }else{
+                        Text(warpSourceError ?? "The selected image could not be decoded.")
+                            .font(.caption).foregroundStyle(AdvancedTheme.secondary).accessibilityIdentifier("advanced-transform-warp-error")
+                        AdvancedChip(title:"Reload selected image",symbol:"arrow.clockwise",metrics:metrics,id:"advanced-transform-warp-reload"){loadWarpSource(force:true)}.disabled(warpBusy)
+                    }
+                }
                 Text("Select one editable raster image (up to 2048 px per side), or lift a pixel selection first. Other artwork is untouched.").font(.caption).foregroundStyle(AdvancedTheme.secondary)
                 AdvancedChip(title:"Select / Lift Pixels",symbol:"square.dashed",metrics:metrics,id:"advanced-transform-raster-select"){onPageChange(.selection)}
                 AdvancedChip(title:"Import Image",symbol:"photo",metrics:metrics,id:"advanced-transform-raster-import"){onPageChange(.importExport)}
             }
         }
     }
-    private func loadWarpSource(){
-        guard ["distort","perspective","mesh","liquify"].contains(mode)else{return}
-        let snapshot=engine.document,ids=engine.selection,modeAtStart=mode
-        guard ids.count==1,let id=ids.first,let item=snapshot.activeLayer.objects.first(where:{$0.id==id && $0.kind=="image" && $0.shape != "region-cut"}),let base64=item.imageBase64 else{warpImage=nil;warpObjectId=nil;return}
-        Task{@MainActor in
-            do{
-                let result=try await Task.detached(priority:.utility){let dimensions=try AdvancedRasterWarpMedia.dimensions(document:snapshot,objectId:id);guard let bytes=Data(base64Encoded:base64)else{throw CocoaError(.fileReadCorruptFile)};return (dimensions.width,dimensions.height,bytes)}.value
-                guard engine.document==snapshot,engine.selection==ids,mode==modeAtStart else{return}
-                warpWidth=result.0;warpHeight=result.1;warpImage=UIImage(data:result.2);warpObjectId=id;resetWarpPoints()
-            }catch{warpImage=nil;warpObjectId=nil;toast((error as? LocalizedError)?.errorDescription ?? "Raster image unavailable")}
+    private var currentWarpRequest:WarpSourceRequest?{
+        guard warpLifecycleActive,["distort","perspective","mesh","liquify"].contains(mode),
+              engine.selection.count==1,let id=engine.selection.first else{return nil}
+        let snapshot=engine.document
+        guard snapshot.activeLayer.objects.contains(where:{$0.id==id && $0.kind=="image" && $0.shape != "region-cut" && $0.objectVisible != false && $0.imageBase64 != nil}) else{return nil}
+        return .init(document:snapshot,imageID:id,mode:mode)
+    }
+    private var currentWarpImage:UIImage?{
+        guard !warpLoading,let current=currentWarpRequest,warpSourceRequest==current else{return nil}
+        return warpImage
+    }
+    private var warpSourceDescription:String{
+        guard let request=currentWarpRequest,currentWarpImage != nil,
+              let source=request.document.activeLayer.objects.first(where:{$0.id==request.imageID}) else{return "Image not decoded"}
+        let name=source.advancedAssetName ?? "Image "+String(source.id.prefix(8))
+        let modeTitle=modes.first{$0.id==request.mode}?.title ?? request.mode
+        return name+" · \(warpWidth) × \(warpHeight) px · "+modeTitle
+    }
+    private func invalidateWarpSource(){
+        warpSourceGeneration=UUID();warpLoadTask?.cancel();warpLoadTask=nil
+        warpSourceRequest=nil;warpLoading=false;warpSourceError=nil;warpImage=nil
+        warpWidth=0;warpHeight=0;warpPoints=[]
+    }
+    private func loadWarpSource(force:Bool=false){
+        let request=currentWarpRequest
+        if !force,request==warpSourceRequest{return}
+        invalidateWarpSource()
+        guard let request else{return}
+        let generation=warpSourceGeneration
+        warpSourceRequest=request;warpLoading=true
+        let worker:Task<(Int,Int,CGImage),Error> = Task.detached(priority:.utility){
+            try Task.checkCancellation()
+            let preview=try AdvancedRasterWarpMedia.preview(document:request.document,objectId:request.imageID)
+            try Task.checkCancellation()
+            return (preview.width,preview.height,preview.image)
         }
+        warpLoadTask=Task{@MainActor in
+            do{
+                let result=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
+                guard !Task.isCancelled,warpSourceGeneration==generation,currentWarpRequest==request,warpSourceRequest==request else{return}
+                guard result.2.width==result.0,result.2.height==result.1 else{throw CocoaError(.fileReadCorruptFile)}
+                // Use the decoded raw source pixels, matching the actual warp kernel.
+                warpWidth=result.0;warpHeight=result.1;warpImage=UIImage(cgImage:result.2)
+                resetWarpPoints();warpLoading=false;warpLoadTask=nil
+            }catch is CancellationError{return}
+            catch{
+                guard !Task.isCancelled,warpSourceGeneration==generation,currentWarpRequest==request,warpSourceRequest==request else{return}
+                warpImage=nil;warpLoading=false;warpLoadTask=nil
+                warpSourceError=(error as? LocalizedError)?.errorDescription ?? "The selected image could not be decoded."
+            }
+        }
+    }
+    private func warpExitDecision()->PaperPreviewExitDecision?{
+        guard paper,warpBusy else{return nil}
+        return .init(title:"Finishing raster warp",message:"The selected-image warp is processing. Wait for it to finish or fail before leaving this workspace.",canApply:false,canDiscard:false,apply:{false},discard:{false})
     }
     private func resetWarpPoints(){
         let w=Double(warpWidth),h=Double(warpHeight)
@@ -299,15 +382,34 @@ struct AdvancedTransformWorkspace:View{
         liquifyCenter=GeometryPoint(x:w/2,y:h/2);liquifyDelta=GeometryPoint(x:0,y:0);liquifyRadius=max(1,min(64,w/3,h/3))
     }
     private func applyWarp(){
-        guard !warpBusy,let id=warpObjectId,engine.selection==Set([id])else{toast("Select exactly one editable image");return}
-        let snapshot=engine.document,selected=engine.selection,mode=mode,points=warpPoints,columns=warpColumns,rows=warpRows,center=liquifyCenter,delta=liquifyDelta,radius=liquifyRadius,strength=liquifyStrength
-        warpBusy=true
-        Task{@MainActor in
-            defer{warpBusy=false}
-            do{let result=try await Task.detached(priority:.userInitiated){try AdvancedRasterWarpMedia.prepare(document:snapshot,objectId:id,mode:mode,points:mode=="liquify" ? []:points,columns:columns,rows:rows,center:center,delta:delta,radius:radius,strength:strength)}.value
-                guard engine.document==snapshot,engine.selection==selected else{toast("Artwork changed during warp; try again");return}
+        guard !warpBusy,let request=currentWarpRequest,currentWarpImage != nil,
+              warpSourceRequest==request else{toast("Wait for the current selected image to decode before applying a warp");return}
+        let sourceGeneration=warpSourceGeneration,operationGeneration=UUID()
+        let points=warpPoints,columns=warpColumns,rows=warpRows,center=liquifyCenter,delta=liquifyDelta,radius=liquifyRadius,strength=liquifyStrength
+        warpApplyGeneration=operationGeneration;warpBusy=true
+        let worker:Task<AdvancedRasterWarpResult,Error> = Task.detached(priority:.userInitiated){
+            try Task.checkCancellation()
+            let result=try AdvancedRasterWarpMedia.prepare(document:request.document,objectId:request.imageID,mode:request.mode,points:request.mode=="liquify" ? []:points,columns:columns,rows:rows,center:center,delta:delta,radius:radius,strength:strength)
+            try Task.checkCancellation()
+            return result
+        }
+        warpApplyTask=Task{@MainActor in
+            defer{
+                if warpApplyGeneration==operationGeneration{warpBusy=false;warpApplyTask=nil}
+            }
+            do{
+                let result=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
+                guard !Task.isCancelled,warpLifecycleActive,warpApplyGeneration==operationGeneration else{return}
+                guard warpSourceGeneration==sourceGeneration,currentWarpRequest==request,warpSourceRequest==request else{
+                    toast("Artwork or warp mode changed; no pixels were applied");return
+                }
                 if engine.commitAdvancedRasterWarp(result){toast("Actual raster warp applied. Undo is available.");loadWarpSource()}else{toast(engine.lastError ?? "Warp could not be committed")}
-            }catch{toast((error as? LocalizedError)?.errorDescription ?? "Raster warp could not be applied")}
+            }catch is CancellationError{return}
+            catch{
+                guard !Task.isCancelled,warpLifecycleActive,warpApplyGeneration==operationGeneration,
+                      warpSourceGeneration==sourceGeneration,currentWarpRequest==request,warpSourceRequest==request else{return}
+                toast((error as? LocalizedError)?.errorDescription ?? "Raster warp could not be applied")
+            }
         }
     }
     private var alignmentControls:some View{

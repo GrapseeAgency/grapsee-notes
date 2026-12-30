@@ -219,6 +219,134 @@ final class PaperBatchAJourneyUITests:XCTestCase {
         XCTAssertFalse(el("paper-recent-search-launch").exists);XCTAssertFalse(el("paper-recent-search-product roadmap").exists)
         proof("search-functional","Actual type counts/search four launch notes and tag, scope changes, actual note detail/Back query, image filter, stored history clear surviving process restart.")
     }
+    // Noncanonical, separate real persisted fixture. Do not call capture()
+    // here: different attachment counts must not replace either reference.
+    func testNativePaperSearchDistinctCountsJourney(){
+        diagnosticScreen="search-distinct"
+        app.terminate()
+        app.launchArguments.append("--paper-batch-a-search-distinct-fixture")
+        app.launch();wait("new-note")
+        var evidence:[String]=[]
+        action("search-notes");wait("paper-search-discovery")
+
+        func diagnostic(_ stage:String){
+            XCTAssertEqual(app.state,.runningForeground)
+            XCTAssertLessThan(app.frame.width,app.frame.height)
+            let png=XCUIScreen.main.screenshot().pngRepresentation
+            XCTAssertNotNil(UIImage(data:png)?.cgImage,"Actual native diagnostic PNG")
+            let a=XCTAttachment(data:png,uniformTypeIdentifier:"public.png")
+            a.name="diagnostic-paper-search-distinct-"+stage;a.lifetime = .keepAlways;add(a)
+            let h=XCTAttachment(string:"NONCANONICAL actual native hierarchy\n"+app.debugDescription)
+            h.name="diagnostic-paper-search-distinct-"+stage+"-hierarchy";h.lifetime = .keepAlways;add(h)
+        }
+        func selectType(_ kind:String,_ expected:[Int]){
+            let category="paper-search-type-"+kind
+            target(category)
+            let label=el(category).label
+            XCTAssertEqual(label,kind.capitalized+", "+String(expected.count))
+            diagnostic(kind+"-discovery")
+            tap(category);wait("paper-search-results");wait("paper-search-note-count")
+            XCTAssertEqual(el("paper-search-note-count").label,"\(expected.count) notes")
+            XCTAssertEqual(el("paper-search-clear-type").label,"Clear "+kind.capitalized+" filter")
+            evidence.append(label+" -> "+el("paper-search-note-count").label)
+            diagnostic(kind+"-results")
+        }
+        func collectExactRows(_ expected:[Int]){
+            let wanted=Set(expected.map{"expanded-note-"+uuid($0)})
+            let scroll=app.scrollViews.allElementsBoundByIndex.first(where:{
+                $0.isHittable && $0.frame.width>=app.frame.width*0.8 &&
+                    $0.descendants(matching:.any).matching(identifier:"paper-search-note-count").firstMatch.exists
+            })
+            guard let scroll else{XCTFail("Missing actual Search result scroll");return}
+            for _ in 0..<22 where !el("paper-search-clear-type").isHittable{
+                scroll.swipeDown()
+            }
+            target("paper-search-clear-type")
+            var observed=Set<String>()
+            for _ in 0..<22{
+                XCTAssertEqual(app.state,.runningForeground)
+                XCTAssertTrue(el("paper-search-results").exists)
+                // One native accessibility snapshot per physical materialization;
+                // do not infer result IDs from a count or fabricated UI state.
+                guard let tree=try? scroll.snapshot() else{XCTFail("No actual Search accessibility snapshot");return}
+                func rows(_ node:any XCUIElementSnapshot)->[String]{
+                    var found:[String]=[]
+                    if node.elementType == .button && node.identifier.hasPrefix("expanded-note-"){found.append(node.identifier)}
+                    for child in node.children{found.append(contentsOf:rows(child))}
+                    return found
+                }
+                let current=rows(tree)
+                XCTAssertEqual(current.count,Set(current).count,"Duplicate live result rows")
+                XCTAssertTrue(Set(current).isSubset(of:wanted),"Unexpected actual Search note identity")
+                observed.formUnion(current)
+                if observed==wanted{break}
+                scroll.swipeUp()
+            }
+            XCTAssertEqual(observed,wanted,"Every distinct expected note must materialize")
+            evidence.append("Actual unique note IDs: "+observed.sorted().joined(separator:","))
+            // Return to the real header using actual scroll gestures.
+            for _ in 0..<22 where !el("paper-search-clear-type").isHittable{
+                scroll.swipeDown()
+            }
+            target("paper-search-clear-type")
+        }
+
+        let images=work+Array(106...113)
+        selectType("images",images)
+        // First row is the exact original note, with both actual PNG files and
+        // the imported WAV. Verify the real selected reader and image preview.
+        action("expanded-note-"+uuid(2));wait("expanded-detail");wait("detail-title-resting")
+        XCTAssertEqual(el("detail-title-resting").label,"Product Roadmap")
+        wait("detail-rich-line-0")
+        let body=el("detail-rich-line-0")
+        XCTAssertTrue(body.value as? String == "The launch date is 15 January." || body.label == "The launch date is 15 January.",
+                      "Actual original note body")
+        let attachments=[(10000,"Sample image.png"),(10005,"Second sample image.png"),(10006,"Imported audio.wav")]
+        for (id,file) in attachments{
+            let row="detail-attachment-"+uuid(id).lowercased()
+            target(row);XCTAssertTrue(el(row).label.contains(file),file)
+        }
+        action("detail-attachment-"+uuid(10005).lowercased())
+        wait("paper-attachment-title");XCTAssertEqual(el("paper-attachment-title").label,"Second sample image.png")
+        wait("paper-attachment-image");XCTAssertTrue(full(el("paper-attachment-image"),hit:false),"Actual second PNG is rendered")
+        XCTAssertEqual(el("paper-attachment-position").label,"2 of 2")
+        diagnostic("second-image-preview")
+        target("paper-attachment-parent");XCTAssertTrue(el("paper-attachment-parent").label.contains("Product Roadmap"))
+        diagnostic("second-image-parent")
+        action("paper-attachment-back");wait("expanded-detail")
+        action("paper-page-back");wait("paper-search-results");absent("expanded-detail")
+        XCTAssertEqual(el("paper-search-note-count").label,"14 notes")
+        collectExactRows(images)
+        action("paper-search-clear-type");wait("paper-search-discovery")
+
+        selectType("recordings",[111,112,113])
+        absent("expanded-note-"+uuid(2)) // Imported WAV must not be a recording.
+        collectExactRows([111,112,113])
+        action("paper-search-clear-type");wait("paper-search-discovery")
+
+        let files=[2]+Array(115...123)
+        selectType("files",files)
+        // The imported audio is discoverable under Files and still opens
+        // the same original note, never a duplicate result or another note.
+        action("expanded-note-"+uuid(2));wait("expanded-detail")
+        XCTAssertEqual(el("detail-title-resting").label,"Product Roadmap")
+        let imported="detail-attachment-"+uuid(10006).lowercased()
+        target(imported);XCTAssertTrue(el(imported).label.contains("Imported audio.wav"))
+        action("paper-page-back");wait("paper-search-results");absent("expanded-detail")
+        XCTAssertEqual(el("paper-search-note-count").label,"10 notes")
+        collectExactRows(files)
+        action("paper-search-clear-type");wait("paper-search-discovery")
+
+        // Actual independent store survives relaunch with no phantom
+        // recording or new note count.
+        app.terminate();app.launch();wait("new-note")
+        action("search-notes");wait("paper-search-discovery")
+        for (kind,count) in [("images",14),("recordings",3),("files",10)]{
+            let category="paper-search-type-"+kind
+            target(category);XCTAssertEqual(el(category).label,kind.capitalized+", "+String(count))
+        }
+        proof("search-distinct-counts","Actual separate 24-note fixture with two different PNGs on original Product Roadmap and genuine imported WAV file; original reader and second rendered image identity verified. All three exact native result sets, discovery labels and post-relaunch counts verified. "+evidence.joined(separator:"\n"))
+    }
     /** The compact native LazyVGrid materializes cells only after real
      * scroll input. Do not wait on an off-screen ID before scrolling or
      * substitute another cell. Actual target remains >=44pt and hittable. */

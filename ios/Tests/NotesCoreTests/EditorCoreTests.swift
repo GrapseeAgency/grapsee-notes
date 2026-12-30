@@ -117,4 +117,80 @@ final class EditorCoreTests: XCTestCase {
         let reset=try book.save(id:id,title:"Clouds",body:"mountain",artworkIndex:nil,assignArtwork:true)
         XCTAssertEqual(reset.resolvedArtworkIndex,fallback)
     }
+
+    func testPaperTaskActionRejectsRetargetedLineAndOtherDraft()throws{
+        var original=EditorDraft(note:nil,folderId:nil,kind:.checklist)
+        original.body="Intro\n- [ ] Alpha\n- [ ] Beta\n- [x] Gamma"
+        let source=EditorTaskActionSource(original)
+        let selected=try XCTUnwrap(original.tasks.first(where:{$0.text=="Beta"}))
+        var changed=original
+        changed.editProseBlock(0,text:"New prose\nIntro")
+        XCTAssertEqual(changed.tasks.first(where:{$0.id==selected.id})?.text,"Alpha")
+        let retained=changed
+        XCTAssertFalse(source.apply(.toggle(selected.id),to:&changed))
+        XCTAssertFalse(source.apply(.delete([selected.id]),to:&changed))
+        XCTAssertFalse(source.apply(.move(from:selected.id,to:selected.id+1),to:&changed))
+        XCTAssertEqual(changed,retained)
+        var other=original;other.id=UUID()
+        let otherBefore=other
+        XCTAssertFalse(source.apply(.delete([selected.id]),to:&other))
+        XCTAssertEqual(other,otherBefore)
+        // Swift String canonical equivalence must not accept a changed
+        // underlying UTF-16 source while a native marked-text action is pending.
+        original.body="Café\n- [ ] Alpha"
+        let exact=EditorTaskActionSource(original)
+        var normalized=original;normalized.body="Cafe\u{301}\n- [ ] Alpha"
+        XCTAssertEqual(original.body,normalized.body)
+        XCTAssertFalse(exact.apply(.toggle(1),to:&normalized))
+        XCTAssertEqual(normalized.tasks[0].checked,false)
+    }
+
+    func testPaperTaskActionActualMoveToggleClearAndUndoPreserveMixedProse()throws{
+        var original=EditorDraft(note:nil,folderId:nil,kind:.checklist)
+        original.body="Intro\n- [ ] Alpha\nKeep prose\n- [ ] Beta\n- [x] Gamma\nTail"
+        original.selection=try XCTUnwrap(original.taskTextRange(id:3));original.format(.bold)
+        XCTAssertTrue(original.richRuns.contains{$0.key=="bold"})
+        var history=EditorHistory(original),edited=original
+        XCTAssertTrue(EditorTaskActionSource(edited).apply(.move(from:3,to:1),to:&edited))
+        XCTAssertEqual(edited.body,"Intro\n- [ ] Beta\nKeep prose\n- [ ] Alpha\n- [x] Gamma\nTail")
+        let movedRange=try XCTUnwrap(edited.taskTextRange(id:1))
+        XCTAssertTrue(edited.richRuns.contains{$0.key=="bold" && $0.start==movedRange.location && $0.end==NSMaxRange(movedRange)})
+        history.replace(edited)
+        history.undo();XCTAssertTrue(history.current.sameContent(original));XCTAssertFalse(history.canUndo)
+        history.redo();XCTAssertEqual(history.current,edited);XCTAssertFalse(history.canRedo)
+        let moveSnapshot=EditorTaskActionSource(edited)
+        XCTAssertTrue(moveSnapshot.apply(.toggle(3),to:&edited))
+        let toggled=edited
+        history.replace(edited)
+        XCTAssertFalse(moveSnapshot.apply(.delete([1]),to:&edited));XCTAssertEqual(edited,toggled)
+        let clearSnapshot=EditorTaskActionSource(edited)
+        XCTAssertFalse(clearSnapshot.apply(.delete([3,99]),to:&edited));XCTAssertEqual(edited,toggled)
+        XCTAssertTrue(clearSnapshot.apply(.delete([3,4]),to:&edited))
+        XCTAssertEqual(edited.body,"Intro\n- [ ] Beta\nKeep prose\nTail")
+        XCTAssertEqual(edited.tasks.map(\.text),["Beta"])
+        XCTAssertTrue(edited.richRuns.contains{$0.key=="bold"})
+        history.replace(edited)
+        history.undo();XCTAssertEqual(history.current,toggled)
+        history.redo();XCTAssertEqual(history.current,edited)
+    }
+
+    func testPaperTaskConfirmationCancelledRequestCannotFinishLaterRequest()throws{
+        var draft=EditorDraft(note:nil,folderId:nil,kind:.checklist)
+        draft.body="Keep prose\n- [ ] Alpha\n- [ ] Beta"
+        let source=EditorTaskActionSource(draft)
+        let first=EditorTaskActionRequest(source:source,action:.delete([1]))
+        let second=EditorTaskActionRequest(source:source,action:.delete([2]))
+        var gate=EditorTaskConfirmationGate()
+        XCTAssertTrue(gate.present(first));XCTAssertTrue(gate.begin(first))
+        XCTAssertTrue(gate.cancel(first));XCTAssertTrue(gate.present(second))
+        XCTAssertFalse(gate.cancel(first));XCTAssertFalse(gate.begin(first));XCTAssertNil(gate.take(first))
+        XCTAssertEqual(gate.current?.token,second.token)
+        XCTAssertTrue(gate.begin(second))
+        XCTAssertFalse(gate.begin(second));XCTAssertNil(gate.take(first))
+        let accepted=try XCTUnwrap(gate.take(second))
+        XCTAssertEqual(accepted.token,second.token);XCTAssertNil(gate.current)
+        XCTAssertTrue(accepted.source.apply(accepted.action,to:&draft))
+        XCTAssertEqual(draft.body,"Keep prose\n- [ ] Alpha")
+        XCTAssertNil(gate.take(second))
+    }
 }

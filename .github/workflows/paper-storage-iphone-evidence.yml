@@ -1,0 +1,129 @@
+# Exact private-storage core XCTest on a real disposable iPhone Simulator.
+# No UI reference/canonical frame credit and no user device/storage access.
+name: Grapsee Paper storage iPhone native evidence
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: paper-storage-iphone-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  iphone-storage:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-storage-iphone-evidence]'))
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - name: Initialize exact runner-local evidence and package paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'EVIDENCE=%s\nSTORAGE_PACKAGE=%s\nSTORAGE_DERIVED=%s\n' "$RUNNER_TEMP/paper-storage-iphone" "$RUNNER_TEMP/paper-storage-package" "$RUNNER_TEMP/paper-storage-derived" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/paper-storage-iphone" "$RUNNER_TEMP/paper-storage-package" "$RUNNER_TEMP/paper-storage-derived"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact checkout and stage the unchanged Swift package source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 tools/test-paper-storage-iphone-receipt.py
+          xcodebuild -version | tee "$EVIDENCE/xcode-version.txt"
+          xcrun --sdk iphonesimulator --show-sdk-version | tee "$EVIDENCE/iphone-sdk-version.txt"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess
+          root=pathlib.Path.cwd(); target=pathlib.Path(os.environ["STORAGE_PACKAGE"])
+          sha=os.environ["GITHUB_SHA"]
+          paths=subprocess.check_output(["git","ls-files","-z","--","ios/Package.swift","ios/Sources","ios/Tests"]).decode().split("\0")
+          files={}
+          for rel in filter(None,paths):
+              source=root / rel
+              if source.is_symlink() or not source.is_file(): raise SystemExit("Not a regular tracked Swift package input: "+rel)
+              data=source.read_bytes()
+              expected=subprocess.check_output(["git","show",sha+":"+rel])
+              if data!=expected: raise SystemExit("Source bytes do not match exact checkout: "+rel)
+              dest=target / pathlib.PurePosixPath(rel).relative_to("ios")
+              dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(data)
+              if dest.read_bytes()!=expected: raise SystemExit("Isolated package copy changed: "+rel)
+              files[rel]={"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()}
+          required={"ios/Package.swift","ios/Sources/NotesCore/StrictPrivateJSON.swift","ios/Tests/NotesCoreTests/PrivateStorageIntegrityTests.swift"}
+          if not required.issubset(files): raise SystemExit("Exact native test source or dependency missing")
+          (pathlib.Path(os.environ["EVIDENCE"])/"source-provenance.json").write_text(json.dumps({"commit":sha,"files":files},indent=2)+"\n")
+          PY
+      - name: Discover actual Xcode package scheme and iPhone Simulator destination
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$STORAGE_PACKAGE"
+          xcodebuild -list -json > "$EVIDENCE/schemes.json"
+          SCHEME="$(python3 - "$EVIDENCE/schemes.json" <<'PY'
+          import json,sys
+          value=json.load(open(sys.argv[1]))
+          schemes=(value.get("workspace") or value.get("project") or {}).get("schemes",[])
+          for name in ("NotesCore-Package","NotesCore"):
+              if name in schemes:
+                  print(name);break
+          else: raise SystemExit("Actual Xcode package test scheme not found")
+          PY
+          )"
+          printf '%s\n' "$SCHEME" > "$EVIDENCE/package-scheme.txt"
+          xcrun simctl list devicetypes --json > "$EVIDENCE/device-types.json"
+          xcrun simctl list runtimes --json > "$EVIDENCE/runtimes.json"
+          DEVICE="$(python3 -c 'import json,sys; print(next(x["identifier"] for x in json.load(open(sys.argv[1]))["devicetypes"] if x["name"]=="iPhone 16"))' "$EVIDENCE/device-types.json")"
+          RUNTIME="$(python3 -c 'import json,sys; print(next(x["identifier"] for x in reversed(json.load(open(sys.argv[1]))["runtimes"]) if x["isAvailable"] and x["name"].startswith("iOS")))' "$EVIDENCE/runtimes.json")"
+          UDID="$(xcrun simctl create "Paper Storage XCTest" "$DEVICE" "$RUNTIME")"
+          printf 'STORAGE_UDID=%s\nSTORAGE_SCHEME=%s\n' "$UDID" "$SCHEME" >> "$GITHUB_ENV"
+          printf 'device=%s\nruntime=%s\nudid=%s\nscheme=%s\n' "$DEVICE" "$RUNTIME" "$UDID" "$SCHEME" > "$EVIDENCE/simulator.txt"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcodebuild -scheme "$SCHEME" -showdestinations | tee "$EVIDENCE/xcode-destinations.txt"
+          python3 -c 'import sys; lines=open(sys.argv[2]).read().splitlines(); assert any(sys.argv[1] in line and "iOS Simulator" in line for line in lines), "Exact real iPhone Simulator destination not listed"' "$UDID" "$EVIDENCE/xcode-destinations.txt"
+      - name: Run the actual six targeted private-storage tests on iOS Simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$STORAGE_PACKAGE"
+          RESULT="$EVIDENCE/StorageNative.xcresult"
+          status=0
+          xcodebuild test -scheme "$STORAGE_SCHEME" -configuration Debug -destination "platform=iOS Simulator,id=$STORAGE_UDID" -derivedDataPath "$STORAGE_DERIVED" -parallel-testing-enabled NO -only-testing:NotesCoreTests/PrivateStorageIntegrityTests -resultBundlePath "$RESULT" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES 2>&1 | tee "$EVIDENCE/test.log" || status=$?
+          printf '%s\n' "$status" > "$EVIDENCE/status.txt"
+          if [ -d "$RESULT" ]; then
+            xcrun xcresulttool get test-results summary --path "$RESULT" > "$EVIDENCE/result-summary.json" 2> "$EVIDENCE/result-summary-error.txt" || true
+            xcrun xcresulttool get test-results tests --path "$RESULT" > "$EVIDENCE/result-tests.json" 2> "$EVIDENCE/result-tests-error.txt" || true
+          fi
+          test "$status" = 0
+      - name: Delete only the created disposable Simulator and prove absence
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${STORAGE_UDID:-}"
+          # A test can already have shut down its device. Delete itself,
+          # however, and verified absence of this exact created UUID are required.
+          xcrun simctl shutdown "$STORAGE_UDID" > "$EVIDENCE/shutdown.log" 2>&1 || true
+          xcrun simctl delete "$STORAGE_UDID" 2>&1 | tee "$EVIDENCE/cleanup.log"
+          xcrun simctl list devices --json > "$EVIDENCE/post-cleanup-devices.json"
+          python3 - "$STORAGE_UDID" "$EVIDENCE/post-cleanup-devices.json" <<'PY'
+          import json,sys
+          devices=json.load(open(sys.argv[2]))["devices"]
+          assert isinstance(devices,dict) and all(isinstance(rows,list) for rows in devices.values())
+          assert not any(row["udid"].lower()==sys.argv[1].lower() for rows in devices.values() for row in rows), "Created disposable simulator still present"
+          PY
+          printf 'deleted=%s\n' "$STORAGE_UDID" > "$EVIDENCE/cleanup-status.txt"
+      - name: Seal exact actual native XCTest evidence (no UI credit)
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/paper-storage-iphone-receipt.py --dir "$EVIDENCE" --sha "$GITHUB_SHA"
+      - name: Retain actual storage native result and receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-paper-storage-iphone-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paper-storage-iphone/
+          if-no-files-found: error
+          retention-days: 1

@@ -608,6 +608,15 @@
         "androidArgument": "11.12",
         "iphoneMethod": "testPaper1112CanvasPaper",
         "proof": "drawing-11.12"
+      },
+      {
+        "case": "warp-identity",
+        "screens": [],
+        "platforms": [
+          "iphone"
+        ],
+        "iphoneMethod": "testPaperDrawingWarpIdentitySafety",
+        "proof": "drawing-warp-identity"
       }
     ],
     "H": [

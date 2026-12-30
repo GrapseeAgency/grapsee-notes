@@ -27,7 +27,8 @@ status=0
   cd ios
   xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperBatchDJourneyUITests/$method" -resultBundlePath "$RUNNER_TEMP/paper-d-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
 ) 2>&1 | tee "$DIR/test.log" || status=$?
-grep -q '\*\* TEST SUCCEEDED \*\*' "$DIR/test.log" || status=1
+printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+python3 tools/paper_iphone_native_status.py "$DIR" || status=1
 case_name="${label#*-}";if [ "$label" = compact ];then case_name=compact;fi
 python3 tools/paper-d-native-proof.py "$DIR" --platform iphone --case "$case_name" --udid "$UDID" > "$DIR/diagnostic-d-observer.log" 2>&1 || status=1
 printf '%s\n' "$status" > "$DIR/status.txt"

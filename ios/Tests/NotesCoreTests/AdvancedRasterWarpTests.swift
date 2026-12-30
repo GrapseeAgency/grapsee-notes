@@ -28,4 +28,35 @@ final class AdvancedRasterWarpTests:XCTestCase{
         for y in 0..<16{for x in 0..<16{if (p(Double(x)+0.5,Double(y)+0.5)-c).length>=5{XCTAssertEqual(src[y*16+x],r[y*16+x])}else if src[y*16+x] != r[y*16+x]{changed+=1}}};XCTAssertGreaterThan(changed,20)
         XCTAssertThrowsError(try AdvancedRasterWarp.liquify(pixels:src,width:16,height:16,center:c,delta:p(8,0),radius:5,strength:1));XCTAssertThrowsError(try AdvancedRasterWarp.perspective(pixels:src,width:16,height:16,quad:quad(16,16),outputWidth:2049,outputHeight:1))
     }
+
+    func testRasterWarpCommitRejectsChangedSameImageAndKeepsSingleUndo()throws{
+        // Real valid, differently coloured RGBA PNGs; second object has other dimensions.
+        let originalPNG="iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAO0lEQVR4nGNgYGD4r80g+D+MQel/I4PxfwYGS/H/2pYa/8MsLf83WnoBBYr0/msX2f8PKwr431iU+B8AtoIT7SundXAAAAAASUVORK5CYII="
+        let changedPNG="iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAPElEQVR4nGMQVDL+b6Pk8j9dKfT/JKW0/wyC0V7/baKj/6dH5/yfFF0LFJiS+N9mStH/9CnN/ydNmfIfADFJGLWv1hDyAAAAAElFTkSuQmCC"
+        let stalePNG="iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAPklEQVR4nAEzAMz/ACZMcv9RTIP/fEyU/6dMpf8AJoWJ/1GFmv98hav/p4W8/wAmvqD/Ub6x/3y+wv+nvtP/yOEenRNqimoAAAAASUVORK5CYII="
+        let otherPNG="iVBORw0KGgoAAAANSUhEUgAAAAIAAAAFCAYAAABvsz2cAAAAM0lEQVR4nGOwrdr+P6PqxH8G283n/mdsvg9kvHn6P+PNNyBD9c//DFVeICNO+H9GnMp/AEtbGK/oSm03AAAAAElFTkSuQmCC"
+        let original=DrawingObject(kind:"image",toolId:"import.image",points:[.init(x:0.1,y:0.1),.init(x:0.4,y:0.5)],imageBase64:originalPNG,advancedAssetName:"First.png",advancedAssetKind:"png")
+        let other=DrawingObject(kind:"image",toolId:"import.image",points:[.init(x:0.6,y:0.1),.init(x:0.9,y:0.8)],imageBase64:otherPNG,advancedAssetName:"Second.png",advancedAssetKind:"png")
+        let layer=DrawingLayer(objects:[original,other]),frame=DrawingFrame(layers:[layer])
+        let document=DrawingDocument(width:640,height:480,frames:[frame],activeFrameId:frame.id,activeLayerId:layer.id)
+        XCTAssertTrue(document.isValid)
+        var engine=DrawingEngine(document:document)
+        XCTAssertTrue(engine.selectAdvancedObject(original.id))
+        XCTAssertFalse(engine.canUndo)
+        let first=AdvancedRasterWarpResult(objectId:original.id,original:original,pngBase64:changedPNG)
+        let stale=AdvancedRasterWarpResult(objectId:original.id,original:original,pngBase64:stalePNG)
+        XCTAssertTrue(engine.commitAdvancedRasterWarp(first))
+        var updated=original;updated.imageBase64=changedPNG
+        XCTAssertEqual(engine.document.activeLayer.objects,[updated,other])
+        let committed=engine.document
+        XCTAssertFalse(engine.commitAdvancedRasterWarp(stale))
+        XCTAssertEqual(engine.document,committed)
+        XCTAssertTrue(engine.undo())
+        XCTAssertEqual(engine.document,document)
+        XCTAssertFalse(engine.canUndo)
+        XCTAssertTrue(engine.canRedo)
+        XCTAssertTrue(engine.redo())
+        XCTAssertEqual(engine.document,committed)
+        XCTAssertFalse(engine.canRedo)
+    }
 }

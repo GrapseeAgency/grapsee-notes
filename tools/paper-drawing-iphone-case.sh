@@ -33,7 +33,8 @@ status=0
   cd ios
   xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperDrawingNativeJourneyUITests/$method" -resultBundlePath "$RUNNER_TEMP/paper-drawing-iphone-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
 ) 2>&1 | tee "$DIR/test.log" || status=$?
-grep -q '\*\* TEST SUCCEEDED \*\*' "$DIR/test.log" || status=1
+printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+python3 tools/paper_iphone_native_status.py "$DIR" || status=1
 if [ -n "$observer" ];then
   touch "$DIR/observer-stop"
   wait "$observer" || status=1

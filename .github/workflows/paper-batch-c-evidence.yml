@@ -588,6 +588,7 @@ jobs:
             ${{ runner.temp }}/paper-batch-c-iphone/*.log
             ${{ runner.temp }}/paper-batch-c-iphone/raw/*/test.log
             ${{ runner.temp }}/paper-batch-c-iphone/raw/*/status.txt
+            ${{ runner.temp }}/paper-batch-c-iphone/raw/*/xcodebuild-pipeline-status.txt
             ${{ runner.temp }}/paper-batch-c-iphone/raw/*/manifest.json
             ${{ runner.temp }}/paper-batch-c-iphone/raw/*/diagnostic-*.png
             ${{ runner.temp }}/paper-batch-c-iphone/raw/*/diagnostic-*.txt

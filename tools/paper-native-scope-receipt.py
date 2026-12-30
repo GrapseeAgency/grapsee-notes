@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Collect untouched native per-batch capture bytes; no visual parity claim."""
 import argparse,hashlib,json,pathlib,shutil,struct,sys,importlib.util
+from paper_iphone_native_status import native_iphone_pass
 THEMES=("Light","Dark")
 BASELINE="0f8d87d446d63b9dc667a1a6edf11a5a48e9c28a"
 
@@ -39,8 +40,8 @@ def copy_exact(src,dest):
 
 def native_pass(folder,platform):
     log=folder/"test.log";status=folder/"status.txt"
-    marker="OK (1 test)" if platform=="android" else "** TEST SUCCEEDED **"
-    return log.is_file() and status.is_file() and status.read_text().strip()=="0" and marker in log.read_text(errors="replace")
+    if platform=="iphone":return native_iphone_pass(folder)
+    return log.is_file() and status.is_file() and status.read_text().strip()=="0" and "OK (1 test)" in log.read_text(errors="replace")
 
 def proof(folder,platform,label):
     if platform=="android":return folder/("diagnostic-"+label+"-proof.txt")

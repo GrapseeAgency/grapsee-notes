@@ -186,7 +186,7 @@ jobs:
     # than the original whole-job limit. Bound each independent run below.
     # Permit the separate fourth bounded native journey as well as the
     # real Xcode build (observed runner build durations can exceed 40min).
-    timeout-minutes: 275
+    timeout-minutes: 355
     steps:
       - name: Initialize iPhone runner-local evidence paths
         shell: bash
@@ -279,7 +279,8 @@ jobs:
             cd ios
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperBatchAJourneyUITests/testNativePaperFoldersJourney" -resultBundlePath "$RUNNER_TEMP/paper-a-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
           ) 2>&1 | tee "$DIR/test.log" || status=$?
-          grep -q '\*\* TEST SUCCEEDED \*\*' "$DIR/test.log" || status=1
+          printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+          python3 tools/paper_iphone_native_status.py "$DIR" || status=1
           printf '%s\n' "$status" > "$DIR/status.txt"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-a-$label.xcresult" --output-path "$DIR" || true
       - name: Capture actual Batch A Light-search iPhone journey
@@ -304,7 +305,8 @@ jobs:
             cd ios
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperBatchAJourneyUITests/testNativePaperSearchJourney" -resultBundlePath "$RUNNER_TEMP/paper-a-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
           ) 2>&1 | tee "$DIR/test.log" || status=$?
-          grep -q '\*\* TEST SUCCEEDED \*\*' "$DIR/test.log" || status=1
+          printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+          python3 tools/paper_iphone_native_status.py "$DIR" || status=1
           printf '%s\n' "$status" > "$DIR/status.txt"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-a-$label.xcresult" --output-path "$DIR" || true
       - name: Capture actual Batch A Dark-folders iPhone journey
@@ -329,7 +331,8 @@ jobs:
             cd ios
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperBatchAJourneyUITests/testNativePaperFoldersJourney" -resultBundlePath "$RUNNER_TEMP/paper-a-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
           ) 2>&1 | tee "$DIR/test.log" || status=$?
-          grep -q '\*\* TEST SUCCEEDED \*\*' "$DIR/test.log" || status=1
+          printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+          python3 tools/paper_iphone_native_status.py "$DIR" || status=1
           printf '%s\n' "$status" > "$DIR/status.txt"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-a-$label.xcresult" --output-path "$DIR" || true
       - name: Capture actual Batch A Dark-search iPhone journey
@@ -354,7 +357,60 @@ jobs:
             cd ios
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperBatchAJourneyUITests/testNativePaperSearchJourney" -resultBundlePath "$RUNNER_TEMP/paper-a-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
           ) 2>&1 | tee "$DIR/test.log" || status=$?
-          grep -q '\*\* TEST SUCCEEDED \*\*' "$DIR/test.log" || status=1
+          printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+          python3 tools/paper_iphone_native_status.py "$DIR" || status=1
+          printf '%s\n' "$status" > "$DIR/status.txt"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-a-$label.xcresult" --output-path "$DIR" || true
+      - name: Capture actual Batch A Light-search-distinct iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' }}
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEVICE="$(xcrun simctl list devicetypes --json | python3 -c 'import sys,json; print(next(x["identifier"] for x in json.load(sys.stdin)["devicetypes"] if x["name"] == "iPhone 16"))')"
+          RUNTIME="$(xcrun simctl list runtimes --json | python3 -c 'import sys,json; print(next(x["identifier"] for x in reversed(json.load(sys.stdin)["runtimes"]) if x["isAvailable"] and x["name"].startswith("iOS")))')"
+          printf '%s\n' "$RUNTIME" > "$EVIDENCE/runtime.txt"
+          label=Light-search-distinct
+          DIR="$EVIDENCE/raw/$label"; mkdir -p "$DIR"
+          UDID="$(xcrun simctl create "Paper Batch A $label" "$DEVICE" "$RUNTIME")"
+          trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl ui "$UDID" appearance light
+          printf '%s\n' "$DEVICE" > "$EVIDENCE/device.txt"
+          xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          status=0
+          (
+            cd ios
+            xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperBatchAJourneyUITests/testNativePaperSearchDistinctCountsJourney" -resultBundlePath "$RUNNER_TEMP/paper-a-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
+          ) 2>&1 | tee "$DIR/test.log" || status=$?
+          printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+          python3 tools/paper_iphone_native_status.py "$DIR" || status=1
+          printf '%s\n' "$status" > "$DIR/status.txt"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-a-$label.xcresult" --output-path "$DIR" || true
+      - name: Capture actual Batch A Dark-search-distinct iPhone journey
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' }}
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEVICE="$(xcrun simctl list devicetypes --json | python3 -c 'import sys,json; print(next(x["identifier"] for x in json.load(sys.stdin)["devicetypes"] if x["name"] == "iPhone 16"))')"
+          RUNTIME="$(xcrun simctl list runtimes --json | python3 -c 'import sys,json; print(next(x["identifier"] for x in reversed(json.load(sys.stdin)["runtimes"]) if x["isAvailable"] and x["name"].startswith("iOS")))')"
+          printf '%s\n' "$RUNTIME" > "$EVIDENCE/runtime.txt"
+          label=Dark-search-distinct
+          DIR="$EVIDENCE/raw/$label"; mkdir -p "$DIR"
+          UDID="$(xcrun simctl create "Paper Batch A $label" "$DEVICE" "$RUNTIME")"
+          trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl ui "$UDID" appearance dark
+          printf '%s\n' "$DEVICE" > "$EVIDENCE/device.txt"
+          xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          status=0
+          (
+            cd ios
+            xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperBatchAJourneyUITests/testNativePaperSearchDistinctCountsJourney" -resultBundlePath "$RUNNER_TEMP/paper-a-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
+          ) 2>&1 | tee "$DIR/test.log" || status=$?
+          printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+          python3 tools/paper_iphone_native_status.py "$DIR" || status=1
           printf '%s\n' "$status" > "$DIR/status.txt"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-a-$label.xcresult" --output-path "$DIR" || true
       - name: Capture actual Batch A compact iPhone journey
@@ -379,7 +435,8 @@ jobs:
             cd ios
             xcodebuild test-without-building -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" -parallel-testing-enabled NO "-only-testing:GrapseeNotesUITests/PaperBatchAJourneyUITests/testNativePaperCompactAccessibility" -resultBundlePath "$RUNNER_TEMP/paper-a-$label.xcresult" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
           ) 2>&1 | tee "$DIR/test.log" || status=$?
-          grep -q '\*\* TEST SUCCEEDED \*\*' "$DIR/test.log" || status=1
+          printf '%s\n' "$status" > "$DIR/xcodebuild-pipeline-status.txt"
+          python3 tools/paper_iphone_native_status.py "$DIR" || status=1
           printf '%s\n' "$status" > "$DIR/status.txt"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/paper-a-$label.xcresult" --output-path "$DIR" || true
       - name: Recover actual partial Batch A XCTest attachments
@@ -388,7 +445,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for label in Light-folders Light-search Dark-folders Dark-search compact; do
+          for label in Light-folders Light-search Dark-folders Dark-search Light-search-distinct Dark-search-distinct compact; do
             DIR="$EVIDENCE/raw/$label"
             RESULT="$RUNNER_TEMP/paper-a-$label.xcresult"
             if [ -d "$RESULT" ] && [ ! -f "$DIR/manifest.json" ]; then
@@ -413,6 +470,7 @@ jobs:
             ${{ runner.temp }}/paper-batch-a-iphone/*.log
             ${{ runner.temp }}/paper-batch-a-iphone/raw/*/test.log
             ${{ runner.temp }}/paper-batch-a-iphone/raw/*/status.txt
+            ${{ runner.temp }}/paper-batch-a-iphone/raw/*/xcodebuild-pipeline-status.txt
             ${{ runner.temp }}/paper-batch-a-iphone/raw/*/manifest.json
             ${{ runner.temp }}/paper-batch-a-iphone/raw/*/diagnostic-*.png
             ${{ runner.temp }}/paper-batch-a-iphone/raw/*/diagnostic-*.txt

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Seal complete C iPhone scope only from all three genuine independent partitions."""
 import argparse,hashlib,json,pathlib,shutil,sys
+from paper_iphone_native_status import native_iphone_pass
 p=argparse.ArgumentParser();p.add_argument("input",type=pathlib.Path);p.add_argument("output",type=pathlib.Path);p.add_argument("--registry",type=pathlib.Path,required=True);p.add_argument("--commit",required=True);p.add_argument("--run",required=True)
 a=p.parse_args()
 a.output.mkdir(parents=True,exist_ok=False)
@@ -39,8 +40,7 @@ for g,(cases,compact) in groups.items():
             key=(j.get("theme"),j["case"]);assert key not in journeys
             raw=root/"raw"/(j["case"] if j["case"]=="compact" else key[0]+"-"+j["case"])
             if j["passed"]:
-                assert sha(raw/"test.log")==j["testLogSHA256"] and "** TEST SUCCEEDED **" in (raw/"test.log").read_text(errors="replace")
-                assert (raw/"status.txt").read_text().strip()=="0"
+                assert sha(raw/"test.log")==j["testLogSHA256"] and native_iphone_pass(raw)
                 assert any(sha(p)==j["proofSHA256"] for p in raw.glob("diagnostic-*.txt"))
                 if j["case"]=="share":
                     assert sha(raw/"diagnostic-share-export-manifest.json")==j["exportManifestSHA256"]

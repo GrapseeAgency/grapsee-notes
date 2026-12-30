@@ -28,4 +28,33 @@ final class AdvancedWorkspaceBridgeTests:XCTestCase{
         let legacy=String(decoding:try DrawingDocumentCodec.encode(old),as:UTF8.self)
         XCTAssertFalse(legacy.contains("advancedPaperSurface"));XCTAssertFalse(legacy.contains("advancedColourState"))
     }
+
+    func testActualSavedPaletteChoicePersistsWithoutConsumingArtworkUndo()throws{
+        var e=DrawingEngine(document:DrawingDocument(width:640,height:480))
+        XCTAssertTrue(e.saveAdvancedPalette("First set",colors:["#112233","#779966","#995533"]))
+        let first=try XCTUnwrap(e.advancedColourState.savedPalettes.first?.id)
+        XCTAssertTrue(e.saveAdvancedPalette("Second set",colors:["#223344","#BB9944"]))
+        let second=try XCTUnwrap(e.advancedColourState.savedPalettes.last?.id)
+        XCTAssertNotEqual(first,second)
+        XCTAssertEqual(e.advancedColourState.activePaletteId,second)
+        let mark=DrawingObject(kind:"stroke",toolId:"pencil.graphite",points:[.init(x:0.15,y:0.2),.init(x:0.4,y:0.5)])
+        XCTAssertTrue(e.insertObjects([mark]))
+        XCTAssertTrue(e.canUndo)
+        XCTAssertTrue(e.applyAdvancedPalette(first))
+        XCTAssertEqual(e.advancedColourState.activePaletteId,first)
+        XCTAssertEqual(e.brush.color,"#112233");XCTAssertEqual(e.document.secondaryColor,"#779966")
+        XCTAssertEqual(e.document.activeLayer.objects,[mark])
+        XCTAssertTrue(e.undo())
+        XCTAssertTrue(e.document.activeLayer.objects.isEmpty)
+        XCTAssertFalse(e.canUndo)
+        XCTAssertEqual(e.advancedColourState.activePaletteId,first)
+        XCTAssertEqual(e.brush.color,"#112233");XCTAssertEqual(e.document.secondaryColor,"#779966")
+        XCTAssertTrue(e.redo());XCTAssertEqual(e.document.activeLayer.objects,[mark])
+        XCTAssertFalse(e.canRedo)
+        let reopened=DrawingEngine(document:try DrawingDocumentCodec.decode(DrawingDocumentCodec.encode(e.document)))
+        XCTAssertEqual(reopened.document,e.document)
+        XCTAssertEqual(reopened.advancedColourState.activePaletteId,first)
+        XCTAssertEqual(reopened.brush.color,"#112233")
+        XCTAssertEqual(reopened.document.secondaryColor,"#779966")
+    }
 }

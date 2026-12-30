@@ -1635,6 +1635,8 @@ struct PaperReminderCenter:View{
     @State private var error:String?
     @State private var editing:PaperReminder?
     @State private var snoozing:PaperReminder?
+    @State private var retryOwner=UUID()
+    @State private var retryTask:Task<Void,Never>?
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     var body:some View{
         VStack(spacing:8){
@@ -1710,6 +1712,7 @@ struct PaperReminderCenter:View{
             .buttonStyle(.plain).presentationDetents([.medium,.large])
             .interactiveDismissDisabled(workingID != nil)
             .task{await refresh()}
+            .onDisappear{if retryTask != nil{retryTask?.cancel();retryTask=nil;retryOwner=UUID();workingID=nil}}
             .onReceive(NotificationCenter.default.publisher(for:PaperReminderService.remindersChanged)){_ in
                 if workingID==nil{Task{@MainActor in await refresh()}}
             }
@@ -1782,7 +1785,8 @@ struct PaperReminderCenter:View{
             }
         }
         if reminder.status == .failed && reminder.plan.next(after:Date()) != nil{
-            Button("Retry"){retry(reminder)}.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            let owner=retryOwner
+            Button("Retry"){retry(reminder,owner:owner)}.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                 .disabled(workingID != nil).accessibilityIdentifier("paper-notification-retry-"+reminder.id.uuidString)
         }
         if reminder.hasUnread{
@@ -1803,20 +1807,25 @@ struct PaperReminderCenter:View{
             error=nil
         }catch{self.error="Reminders could not be refreshed. The last known status is shown."}
     }
-    private func retry(_ reminder:PaperReminder){
-        guard workingID==nil else{return}
+    private func retry(_ reminder:PaperReminder,owner:UUID){
+        guard retryOwner==owner,workingID==nil else{return}
         workingID=reminder.id;error=nil
-        Task{@MainActor in
-            defer{workingID=nil}
+        retryTask=Task{@MainActor in
+            defer{if retryOwner==owner{workingID=nil;retryTask=nil}}
             do{
                 // Permission is requested only from this explicit re-schedule action.
-                guard try await context.service.requestPermission() else{
-                    error="Notifications are not allowed. Enable them in Settings and try again.";return
-                }
+                let permitted=try await context.service.requestPermission()
+                guard retryOwner==owner,!Task.isCancelled else{return}
+                guard permitted else{error="Notifications are not allowed. Enable them in Settings and try again.";return}
                 let result=try await context.service.retry(id:reminder.id,expectedGeneration:reminder.generation)
+                guard retryOwner==owner,!Task.isCancelled else{return}
                 await refresh()
+                guard retryOwner==owner,!Task.isCancelled else{return}
                 if result.status != .scheduled{error=result.failure ?? result.status.displayLabel}
-            }catch{self.error=(error as? LocalizedError)?.errorDescription ?? "The reminder could not be scheduled."}
+            }catch{
+                guard retryOwner==owner,!Task.isCancelled else{return}
+                self.error=(error as? LocalizedError)?.errorDescription ?? "The reminder could not be scheduled."
+            }
         }
     }
     private func snooze(_ reminder:PaperReminder,minutes:Int){

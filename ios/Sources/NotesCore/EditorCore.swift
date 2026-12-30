@@ -76,6 +76,66 @@ struct EditorTask: Identifiable, Equatable {
     let checked: Bool
 }
 
+/// Checklist row IDs are line indices, not persistent task identifiers.
+/// A delayed native action may only address rows in its exact displayed draft.
+enum EditorTaskAction:Equatable,Sendable {
+    case toggle(Int),delete([Int]),move(from:Int,to:Int)
+}
+struct EditorTaskActionSource:Sendable {
+    let draftID:UUID
+    private let body:String
+    init(_ draft:EditorDraft){draftID=draft.id;body=draft.body}
+    func matches(_ draft:EditorDraft)->Bool{
+        draft.id==draftID && draft.kind == .checklist && draft.body.utf16.elementsEqual(body.utf16)
+    }
+    @discardableResult func apply(_ action:EditorTaskAction,to draft:inout EditorDraft)->Bool{
+        guard matches(draft) else{return false}
+        let ids=Set(draft.tasks.map(\.id))
+        switch action{
+        case .toggle(let id):
+            guard ids.contains(id) else{return false}
+            draft.toggleTask(id)
+        case .delete(let selected):
+            guard !selected.isEmpty,Set(selected).count==selected.count,ids.isSuperset(of:selected) else{return false}
+            for id in selected.sorted(by:>){draft.deleteTask(id)}
+        case .move(let from,let to):
+            guard from != to,ids.contains(from),ids.contains(to) else{return false}
+            draft.moveTask(from,to)
+        }
+        return true
+    }
+}
+
+/// Ephemeral, exact confirmation identity. The card's deferred callbacks
+/// can neither confirm nor dismiss an unrelated later card.
+struct EditorTaskActionRequest:Sendable{
+    let token=UUID()
+    let source:EditorTaskActionSource
+    let action:EditorTaskAction
+}
+struct EditorTaskConfirmationGate:Sendable{
+    private(set) var current:EditorTaskActionRequest?
+    private var committing:UUID?
+    func matches(_ request:EditorTaskActionRequest)->Bool{current?.token==request.token}
+    mutating func present(_ request:EditorTaskActionRequest)->Bool{
+        guard current==nil else{return false}
+        current=request;committing=nil;return true
+    }
+    mutating func begin(_ request:EditorTaskActionRequest)->Bool{
+        guard matches(request),committing==nil else{return false}
+        committing=request.token;return true
+    }
+    mutating func cancel(_ request:EditorTaskActionRequest)->Bool{
+        guard matches(request) else{return false}
+        invalidate();return true
+    }
+    mutating func take(_ request:EditorTaskActionRequest)->EditorTaskActionRequest?{
+        guard matches(request),committing==request.token,let accepted=current else{return nil}
+        invalidate();return accepted
+    }
+    mutating func invalidate(){current=nil;committing=nil}
+}
+
 /// Actual line order and visible content; a nil checkbox is real prose.
 struct EditorBlock: Identifiable, Equatable {
     let id:Int
@@ -795,10 +855,8 @@ struct EditorDraftStore: Sendable {
     let url: URL
     private struct Document: Codable { let version: Int; let draft: EditorDraft }
     func read() throws -> EditorDraft? {
-        if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil { throw NotesError.unreadable }
-        let bytes: Data
-        do { bytes = try Data(contentsOf: url) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+        guard let bytes=try readPrivateRegularFile(url) else{return nil}
+        try validateStrictPrivateJSON(bytes)
         let document = try JSONDecoder().decode(Document.self, from: bytes)
         guard (1...draftReadSchemaVersion).contains(document.version), (document.version>=5 || !document.draft.hasPaperCoverMetadata), (document.version>=6 || !document.draft.hasBatchBCoverMetadata), (document.version>=7 || !document.draft.hasBatchCMetadata), (document.version>=8 || !document.draft.hasBatchDMetadata), document.draft.validStructure else { throw NotesError.invalidDocument }
         return document.draft
@@ -809,6 +867,7 @@ struct EditorDraftStore: Sendable {
         guard try read() == expected else { throw NotesError.changedOnDisk }
         let version=draft.hasBatchDMetadata ? 8 : (draft.hasBatchCMetadata ? 7 : (draft.hasBatchBCoverMetadata ? 6 : (draft.hasPaperCoverMetadata ? 5 : 4)))
         let bytes = try JSONEncoder().encode(Document(version: version, draft: draft))
+        try validateStrictPrivateJSON(bytes)
         let verified=try JSONDecoder().decode(Document.self,from:bytes)
         guard verified.version==version,verified.draft.validStructure,verified.draft==draft else{throw NotesError.invalidDocument}
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -850,15 +909,13 @@ struct EditorMediaCheckpointStore: Sendable {
     let url:URL
     private struct Document:Codable {let version:Int;let checkpoint:EditorMediaCheckpoint}
     private func decode(_ bytes:Data)throws->EditorMediaCheckpoint {
+        try validateStrictPrivateJSON(bytes)
         let document=try JSONDecoder().decode(Document.self,from:bytes)
         guard (1...mediaCheckpointReadSchemaVersion).contains(document.version), (document.version>=4 || !document.checkpoint.hasPaperCoverMetadata), (document.version>=5 || !document.checkpoint.hasBatchBCoverMetadata), (document.version>=6 || !document.checkpoint.hasBatchCMetadata), (document.version>=7 || !document.checkpoint.hasBatchDMetadata),document.checkpoint.isValid else{throw NotesError.invalidDocument}
         return document.checkpoint
     }
     func read()throws->EditorMediaCheckpoint? {
-        if (try? FileManager.default.destinationOfSymbolicLink(atPath:url.path)) != nil {throw NotesError.unreadable}
-        let bytes:Data
-        do {bytes=try Data(contentsOf:url)}
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile {return nil}
+        guard let bytes=try readPrivateRegularFile(url) else{return nil}
         return try decode(bytes)
     }
     func save(_ checkpoint:EditorMediaCheckpoint,expected:EditorMediaCheckpoint?)throws {

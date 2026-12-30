@@ -288,7 +288,7 @@ final class NotesWritingView:UITextView {
 // The title and task entry remain native single-line inputs (including
 // Return, IME, accessibility and selection handles), but use the same
 // vertically expanding caret as the rich writing surface.
-private final class NotesWritingField:UITextField{
+final class NotesWritingField:UITextField{
     @objc func commitGrapseeWriting(){if markedTextRange != nil{unmarkText()}}
     private let pulseView=UIView()
     private var pending:DispatchWorkItem?
@@ -297,8 +297,9 @@ private final class NotesWritingField:UITextField{
     private var observing=false
     private var suspended=false
     var writingInk:UIColor = .label
+    var animatesWritingCaret=true
     private var eligible:Bool{
-        !suspended && window != nil && UIApplication.shared.applicationState == .active &&
+        animatesWritingCaret && !suspended && window != nil && UIApplication.shared.applicationState == .active &&
         (window?.windowScene == nil || window?.windowScene?.activationState == .foregroundActive) &&
         isFirstResponder && markedTextRange==nil && selectedTextRange?.isEmpty==true
     }
@@ -351,7 +352,7 @@ private final class NotesWritingField:UITextField{
         showing=true
     }
 }
-private struct NotesSingleLineField:UIViewRepresentable{
+struct NotesSingleLineField:UIViewRepresentable{
     @Binding var text:String
     @Binding var focused:Bool
     let placeholder:String
@@ -363,6 +364,8 @@ private struct NotesSingleLineField:UIViewRepresentable{
     let label:String
     let returnKey:UIReturnKeyType
     var shrink:Bool=false
+    var animatesCaret:Bool=true
+    var acceptsInput:Bool=true
     var onBegin:()->Void={}
     var onEnd:()->Void={}
     var onSubmit:()->Void={}
@@ -405,11 +408,13 @@ private struct NotesSingleLineField:UIViewRepresentable{
         field.setContentHuggingPriority(.defaultLow,for:.horizontal)
         field.accessibilityIdentifier=identifier;field.accessibilityLabel=label;field.returnKeyType=returnKey
         field.writingInk=caretInk;field.font=font;field.textColor=ink;field.tintColor=caretInk
+        field.animatesWritingCaret=animatesCaret;field.isEnabled=acceptsInput
         return field
     }
     func updateUIView(_ field:NotesWritingField,context:Context){
         let c=context.coordinator;c.owner=self;c.applying=true;defer{c.applying=false}
-        field.writingInk=caretInk
+        field.writingInk=caretInk;field.animatesWritingCaret=animatesCaret
+        if field.isEnabled != acceptsInput{field.isEnabled=acceptsInput}
         if field.markedTextRange==nil{
             field.font=font;field.textColor=ink;field.returnKeyType=returnKey
             field.adjustsFontSizeToFitWidth=shrink;field.minimumFontSize=shrink ? font.pointSize*0.55:font.pointSize
@@ -1128,13 +1133,16 @@ struct PaperReminderDraftSheet: View{
     @State private var loading=true
     @State private var readable=true
     @State private var message:String?
+    @State private var confirmOwner=UUID()
+    @State private var confirmTask:Task<Void,Never>?
     private var palette:GrapseePaperPalette{.init(dark:scheme == .dark)}
     private var selectedPlan:PaperReminderPlan{
         PaperReminderPresentation.plan(selection:dueAt,existing:staged,loadedDate:loadedDate,repeatMode:repeatMode,alertMinutes:alertMinutes,zoneID:zoneID)
     }
     private var validSelection:Bool{PaperReminderPresentation.canConfirm(selectedPlan,existing:staged)}
     var body:some View{
-        ScrollView{
+        let owner=confirmOwner
+        return ScrollView{
             VStack(alignment:.leading,spacing:16){
                 HStack{
                     GrapseePaperIcon(name:"BellPlus",size:24,color:palette.action)
@@ -1181,7 +1189,7 @@ struct PaperReminderDraftSheet: View{
                         .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("paper-reminder-feedback")
                 }
                 if busy || loading{ProgressView("Checking reminder…").accessibilityIdentifier("paper-reminder-progress")}
-                Button(action:confirm){
+                Button{confirm(owner:owner)}label:{
                     Text(staged==nil ? "Set reminder":"Update reminder").font(GrapseePaperTypography.font(15,bold:true))
                         .foregroundStyle(palette.onPrimary).frame(maxWidth:.infinity,minHeight:44)
                         .background(palette.primaryFill,in:RoundedRectangle(cornerRadius:12)).contentShape(Rectangle())
@@ -1199,6 +1207,7 @@ struct PaperReminderDraftSheet: View{
         }.foregroundStyle(palette.text).background(palette.background.ignoresSafeArea())
             .tint(palette.action).interactiveDismissDisabled(busy)
             .presentationDetents([.medium,.large]).task{await loadStaged()}
+            .onDisappear{confirmTask?.cancel();confirmTask=nil;confirmOwner=UUID();busy=false}
     }
     private func loadStaged()async{
         defer{loading=false}
@@ -1229,12 +1238,12 @@ struct PaperReminderDraftSheet: View{
         HStack{Text(title).font(GrapseePaperTypography.font(14));Spacer();Text(value).font(GrapseePaperTypography.font(13,bold:true));GrapseePaperIcon(name:"ChevronDown",size:14,color:palette.secondary)}
             .frame(minHeight:44).contentShape(Rectangle())
     }
-    private func confirm(){
-        guard let service,readable,!busy,!loading,validSelection else{return}
+    private func confirm(owner:UUID){
+        guard confirmOwner==owner,let service,readable,!busy,!loading,validSelection else{return}
         let chosen=selectedPlan,confirmedSelection=staged
         busy=true;message=nil
-        Task{@MainActor in
-            defer{busy=false}
+        confirmTask=Task{@MainActor in
+            defer{if confirmOwner==owner{busy=false;confirmTask=nil}}
             do{
                 if savedNoteID==nil{
                     // Retain the user's exact explicit draft intention even
@@ -1249,10 +1258,14 @@ struct PaperReminderDraftSheet: View{
                     if let current,current.plan==chosen{
                         staged=current
                     }else{
-                        staged=try await service.stage(draftID:draftID,dueAt:chosen.dueAt,expected:confirmedSelection,checkExpected:true,repeatMode:chosen.repeatMode,alertMinutes:chosen.alertMinutes,zoneID:chosen.zoneID ?? zoneID)
+                        let result=try await service.stage(draftID:draftID,dueAt:chosen.dueAt,expected:confirmedSelection,checkExpected:true,repeatMode:chosen.repeatMode,alertMinutes:chosen.alertMinutes,zoneID:chosen.zoneID ?? zoneID)
+                        guard confirmOwner==owner,!Task.isCancelled else{return}
+                        staged=result
                     }
+                    guard confirmOwner==owner,!Task.isCancelled else{return}
                     loadedDate=dueAt;onChanged(true)
                     let permission=try? await service.requestPermission()
+                    guard confirmOwner==owner,!Task.isCancelled else{return}
                     if permission==true{dismiss()}
                     else{
                         message=permission==false ?
@@ -1267,10 +1280,12 @@ struct PaperReminderDraftSheet: View{
                 // saved-note intent: the service records FAILED from the
                 // actual OS authorization state without adding a notification.
                 let permission=try? await service.requestPermission()
+                guard confirmOwner==owner,!Task.isCancelled else{return}
                 guard PaperReminderPresentation.canConfirm(chosen,existing:confirmedSelection) else{
                     message="That alert time passed while permission was pending. Choose a new time.";return
                 }
                 let current=try await service.list().first{$0.noteID==savedNoteID && $0.status != .canceled}
+                guard confirmOwner==owner,!Task.isCancelled else{return}
                 // Replacing a saved reminder requires the user to confirm
                 // a new time. Reject an unseen concurrent replacement/cancel.
                 guard current==confirmedSelection else{
@@ -1287,6 +1302,7 @@ struct PaperReminderDraftSheet: View{
                 }else{
                     result=try await service.scheduleSaved(noteID:savedNoteID,dueAt:chosen.dueAt,expected:confirmedSelection,checkExpected:true,repeatMode:chosen.repeatMode,alertMinutes:chosen.alertMinutes,zoneID:chosen.zoneID ?? zoneID)
                 }
+                guard confirmOwner==owner,!Task.isCancelled else{return}
                 staged=result;loadedDate=dueAt
                 if result.status != .scheduled{
                     message=result.failure ?? (permission==false ?
@@ -1294,6 +1310,7 @@ struct PaperReminderDraftSheet: View{
                         result.status.displayLabel)
                 }
             }catch{
+                guard confirmOwner==owner,!Task.isCancelled else{return}
                 message=(error as? LocalizedError)?.errorDescription ?? "The reminder change could not be verified. Your note is unchanged."
             }
         }
@@ -1411,6 +1428,14 @@ struct ReferenceNoteEditor: View {
     @State private var pendingTask:Int?
     @State private var confirmDeleteAttachment=false
     @State private var confirmDeleteTask=false
+    private struct PaperTaskDrag{
+        let token:UUID
+        let source:EditorTaskActionSource
+        let from:Int
+    }
+    @State private var paperTaskConfirmation=EditorTaskConfirmationGate()
+    @State private var paperTaskDrag:PaperTaskDrag?
+    @State private var paperTaskActionMismatch=false
     @State private var focusedBody=false
     @State private var showEmptyChecklistIntro=false
     @State private var unsupportedSelection=false
@@ -1581,6 +1606,8 @@ struct ReferenceNoteEditor: View {
             if let target=commandTarget,!sameBody(target){closeCommands(restore:false)}
             if let target=linkTarget,!sameBody(target){linkError="The document changed. Cancel and select the text again."}
         }
+        .onChange(of:draft.id){_ in invalidatePaperTaskActions()}
+        .onDisappear{invalidatePaperTaskActions()}
         .sheet(item:paperEditorModalBinding,onDismiss:afterEditorSheetDismiss){
             item in
             switch item {
@@ -1633,18 +1660,22 @@ struct ReferenceNoteEditor: View {
                     if let id=pendingAttachment{onRemoveAttachment(id)};pendingAttachment=nil;confirmDeleteAttachment=false
                 },dismiss:{pendingAttachment=nil;confirmDeleteAttachment=false})
             } else if paperClearCompleted {
+                let request=paperTaskConfirmation.current
                 NotesDecisionCard(title:"Clear completed tasks?",message:"Only completed tasks are removed from this draft. Other writing and attachments stay. You can undo this change.",confirm:"Clear",cancel:"Cancel",destructive:true,action:{
-                    paperClearCompleted=false
-                    withCommittedPaperInput{
-                        var updated=draft
-                        for task in updated.tasks.filter(\.checked).sorted(by:{$0.id>$1.id}){updated.deleteTask(task.id)}
-                        draft=updated
-                    }
-                },dismiss:{paperClearCompleted=false})
+                    finishPaperTaskConfirmation(request,clear:true)
+                },dismiss:{dismissPaperTaskConfirmation(request,clear:true)})
             } else if confirmDeleteTask {
+                let request=paperTaskConfirmation.current,isPaper=paperEditor
                 NotesDecisionCard(title:"Delete task?",message:"This removes the task from this draft.",confirm:"Delete",cancel:"Cancel",destructive:true,action:{
-                    if let id=pendingTask{onDeleteTask(id)};pendingTask=nil;confirmDeleteTask=false
-                },dismiss:{pendingTask=nil;confirmDeleteTask=false})
+                    if isPaper{finishPaperTaskConfirmation(request,clear:false)}
+                    else{if let id=pendingTask{onDeleteTask(id)};pendingTask=nil;confirmDeleteTask=false}
+                },dismiss:{
+                    if isPaper{dismissPaperTaskConfirmation(request,clear:false)}
+                    else{pendingTask=nil;confirmDeleteTask=false}
+                })
+            } else if paperTaskActionMismatch{
+                NotesDecisionCard(title:"Checklist changed",message:"Your current writing was kept. Choose the task again before changing it.",confirm:"OK",
+                    action:{paperTaskActionMismatch=false},dismiss:{paperTaskActionMismatch=false})
             }
         }
         .toolbar {
@@ -2567,11 +2598,55 @@ struct ReferenceNoteEditor: View {
             }
         }.padding(.vertical,paperEditor ? 2:(identifier=="checklist-intro" ? 12*u:4*u))
     }
+    private func applyPaperTaskAction(_ request:EditorTaskActionRequest){
+        var updated=draft
+        guard request.source.apply(request.action,to:&updated) else{paperTaskActionMismatch=true;return}
+        draft=updated
+    }
+    private func performPaperTaskAction(_ source:EditorTaskActionSource,_ action:EditorTaskAction){
+        withCommittedPaperInput{applyPaperTaskAction(.init(source:source,action:action))}
+    }
+    private func showPaperTaskConfirmation(_ source:EditorTaskActionSource,_ action:EditorTaskAction,clear:Bool=false){
+        withCommittedPaperInput{
+            guard paperTaskConfirmation.current==nil else{return}
+            guard source.matches(draft) else{paperTaskActionMismatch=true;return}
+            guard paperTaskConfirmation.present(.init(source:source,action:action)) else{return}
+            if clear{paperClearCompleted=true}else{confirmDeleteTask=true}
+        }
+    }
+    private func activePaperTaskConfirmation(_ request:EditorTaskActionRequest,clear:Bool)->Bool{
+        paperTaskConfirmation.matches(request) && (clear ? paperClearCompleted:confirmDeleteTask)
+    }
+    private func dismissPaperTaskConfirmation(_ request:EditorTaskActionRequest?,clear:Bool){
+        guard let request,activePaperTaskConfirmation(request,clear:clear),paperTaskConfirmation.cancel(request) else{return}
+        if clear{paperClearCompleted=false}else{confirmDeleteTask=false}
+    }
+    private func finishPaperTaskConfirmation(_ request:EditorTaskActionRequest?,clear:Bool){
+        guard let request,activePaperTaskConfirmation(request,clear:clear),!commitInProgress,
+              paperTaskConfirmation.begin(request) else{return}
+        // Retain the exact card token across the same native marked-text
+        // boundary as Save, without confirming/dismissing a later card.
+        endEditing()
+        DispatchQueue.main.async{
+            guard activePaperTaskConfirmation(request,clear:clear) else{return}
+            if commitInProgress{dismissPaperTaskConfirmation(request,clear:clear);return}
+            guard let accepted=paperTaskConfirmation.take(request) else{return}
+            if clear{paperClearCompleted=false}else{confirmDeleteTask=false}
+            applyPaperTaskAction(accepted)
+        }
+    }
+    private func invalidatePaperTaskActions(){
+        paperTaskDrag=nil
+        if paperTaskConfirmation.current != nil{
+            paperTaskConfirmation.invalidate();paperClearCompleted=false;confirmDeleteTask=false
+        }
+    }
     private func taskRow(_ task:EditorTask,source:NSRange,list:[EditorTask],_ u:CGFloat)->some View {
-        VStack(spacing:paperEditor ? 0:5*u) {
+        let taskSource=EditorTaskActionSource(draft)
+        return VStack(spacing:paperEditor ? 0:5*u) {
             HStack(alignment:.top,spacing:paperEditor ? 3:25*u) {
                 Button{
-                    if paperEditor{withCommittedPaperInput{onToggleTask(task.id)}}
+                    if paperEditor{performPaperTaskAction(taskSource,.toggle(task.id))}
                     else{finishTaskEntry(refocus:false);onToggleTask(task.id)}
                 }label:{
                     Group{
@@ -2591,13 +2666,14 @@ struct ReferenceNoteEditor: View {
                 }.buttonStyle(.plain).accessibilityLabel(task.checked ? "Mark incomplete":"Mark complete").accessibilityIdentifier("checklist-toggle-"+String(task.id)).accessibilityAddTraits(task.checked ? .isSelected:[])
                 EditorTextSurface(text:Binding(get:{currentBlock(task.id).flatMap{$0.checked != nil ? $0.text:nil} ?? task.text},set:{onEditTask(task.id,$0)}),selection:blockSelection(task.id),font:nativeFont(34,u),ink:UIColor(task.checked && draft.penColor==nil ? tertiary:documentPen),identifier:"checklist-task-"+String(task.id),caretInk:caretInk,scrollable:false,struck:task.checked,richRuns:blockProjection.projected(draft.richRuns,onto:source),onReplacement:{value,range in draft.editTask(task.id,text:value,replacing:range)},onReturn:{selection in returnInTask(task.id,selection)},onSlash:{range,query in slashInBlock(task.id,range,query)},onDirectSelectionChange:invalidateDirectSelection,protectSelection:{commandOpen || showLink},focusRequest:lastWritingField=="checklist-task-"+String(task.id) ? writingFocusRequest:0,onBegin:{beginWriting("checklist-task-"+String(task.id))})
                     .frame(minHeight:44)
-                if !paperEditor || paperChecklistView{taskGrip(task,list:list,u)}
+                if !paperEditor || paperChecklistView{taskGrip(task,list:list,source:taskSource,u)}
             }
             if paperEditor{Rectangle().fill(paperPalette.divider).frame(height:0.7).padding(.leading,44)}
             else if !dark {Rectangle().fill(gold.opacity(0.16)).frame(height:0.7).padding(.leading,77*u)}
         }.padding(.vertical,paperEditor ? 1.5:10*u)
         .onDrop(of:[taskDragType],isTargeted:nil){providers in
             guard let item=providers.first else{return false}
+            if paperEditor{return acceptPaperTaskDrop(item,task:task,source:taskSource)}
             _=item.loadDataRepresentation(forTypeIdentifier:taskDragType.identifier){data,_ in
                 guard let data=data,let value=String(data:data,encoding:.utf8),let from=Int(value) else{return}
                 DispatchQueue.main.async {
@@ -2608,12 +2684,41 @@ struct ReferenceNoteEditor: View {
         }
     }
     private var taskDragType:UTType{UTType(exportedAs:"com.grapsee.notes.checklist-task")}
-    private func taskGrip(_ task:EditorTask,list:[EditorTask],_ u:CGFloat)->some View {
+    private func acceptPaperTaskDrop(_ item:NSItemProvider,task:EditorTask,source:EditorTaskActionSource)->Bool{
+        guard let drag=paperTaskDrag else{return false}
+        guard drag.source.matches(draft),source.matches(draft) else{
+            paperTaskDrag=nil;paperTaskActionMismatch=true;return false
+        }
+        _=item.loadDataRepresentation(forTypeIdentifier:taskDragType.identifier){data,_ in
+            guard let data,let value=String(data:data,encoding:.utf8),let token=UUID(uuidString:value) else{return}
+            DispatchQueue.main.async{
+                guard paperTaskDrag?.token==drag.token,token==drag.token else{return}
+                if drag.from==task.id{paperTaskDrag=nil;return}
+                withCommittedPaperInput{
+                    guard paperTaskDrag?.token==drag.token else{return}
+                    paperTaskDrag=nil
+                    guard source.matches(draft) else{paperTaskActionMismatch=true;return}
+                    applyPaperTaskAction(.init(source:drag.source,action:.move(from:drag.from,to:task.id)))
+                }
+            }
+        }
+        return true
+    }
+    private func taskGrip(_ task:EditorTask,list:[EditorTask],source:EditorTaskActionSource,_ u:CGFloat)->some View {
         let index=list.firstIndex{$0.id==task.id} ?? 0
         return Menu {
-            Button{if index>0{finishTaskEntry(refocus:false);onMoveTask(task.id,list[index-1].id)}}label:{Label("Move up",systemImage:"arrow.up")}.disabled(index==0).accessibilityIdentifier("checklist-move-up-"+String(task.id))
-            Button{if index+1<list.count{finishTaskEntry(refocus:false);onMoveTask(task.id,list[index+1].id)}}label:{Label("Move down",systemImage:"arrow.down")}.disabled(index+1>=list.count).accessibilityIdentifier("checklist-move-down-"+String(task.id))
-            Button(role:.destructive){finishTaskEntry(refocus:false);pendingTask=task.id;confirmDeleteTask=true}label:{Label("Delete task",systemImage:"trash")}
+            Button{if index>0{
+                if paperEditor{performPaperTaskAction(source,.move(from:task.id,to:list[index-1].id))}
+                else{finishTaskEntry(refocus:false);onMoveTask(task.id,list[index-1].id)}
+            }}label:{Label("Move up",systemImage:"arrow.up")}.disabled(index==0).accessibilityIdentifier("checklist-move-up-"+String(task.id))
+            Button{if index+1<list.count{
+                if paperEditor{performPaperTaskAction(source,.move(from:task.id,to:list[index+1].id))}
+                else{finishTaskEntry(refocus:false);onMoveTask(task.id,list[index+1].id)}
+            }}label:{Label("Move down",systemImage:"arrow.down")}.disabled(index+1>=list.count).accessibilityIdentifier("checklist-move-down-"+String(task.id))
+            Button(role:.destructive){
+                if paperEditor{showPaperTaskConfirmation(source,.delete([task.id]))}
+                else{finishTaskEntry(refocus:false);pendingTask=task.id;confirmDeleteTask=true}
+            }label:{Label("Delete task",systemImage:"trash")}
         } label:{
             Group{
                 if paperEditor{GrapseePaperIcon(name:"GripVertical",size:17,color:paperPalette.secondary)}
@@ -2621,10 +2726,22 @@ struct ReferenceNoteEditor: View {
             }.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel("Reorder task").accessibilityIdentifier("checklist-reorder-"+String(task.id))
         .onDrag{
-            finishTaskEntry(refocus:false)
             let provider=NSItemProvider()
-            provider.registerDataRepresentation(forTypeIdentifier:taskDragType.identifier,visibility:.ownProcess){completion in
-                completion(Data(String(task.id).utf8),nil);return nil
+            if paperEditor{
+                endEditing()
+                guard source.matches(draft) else{paperTaskDrag=nil;paperTaskActionMismatch=true;return provider}
+                let token=UUID()
+                paperTaskDrag = .init(token:token,source:source,from:task.id)
+                // Only an opaque, editor-local capability crosses the native
+                // drag provider. A stale line number cannot target another note.
+                provider.registerDataRepresentation(forTypeIdentifier:taskDragType.identifier,visibility:.ownProcess){completion in
+                    completion(Data(token.uuidString.utf8),nil);return nil
+                }
+            }else{
+                finishTaskEntry(refocus:false)
+                provider.registerDataRepresentation(forTypeIdentifier:taskDragType.identifier,visibility:.ownProcess){completion in
+                    completion(Data(String(task.id).utf8),nil);return nil
+                }
             }
             return provider
         }
@@ -3564,6 +3681,7 @@ extension ReferenceNoteEditor{
         let projection=projectedBlocks
         let open=projection.tasks.filter{!$0.checked}
         let completed=projection.tasks.filter(\.checked)
+        let taskSource=EditorTaskActionSource(draft)
         return VStack(spacing:0){
             paperEditorHeader
             if size.height>220{paperPopulatedFolderLine.padding(.top,6)}
@@ -3593,7 +3711,7 @@ extension ReferenceNoteEditor{
                                 }.frame(minHeight:44).contentShape(Rectangle())
                             }.accessibilityIdentifier("paper-checklist-completed").accessibilityValue(paperCompletedExpanded ? "Expanded":"Collapsed")
                             Spacer()
-                            Button{paperClearCompleted=true}label:{
+                            Button{showPaperTaskConfirmation(taskSource,.delete(completed.map(\.id)),clear:true)}label:{
                                 paperEditorText("Clear",13,bold:true,color:paperPalette.action).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                             }.disabled(completed.isEmpty).accessibilityIdentifier("paper-checklist-clear")
                         }.buttonStyle(.plain).padding(.top,12)

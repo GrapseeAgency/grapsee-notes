@@ -222,12 +222,37 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:25),.completed,id)
     }
     private func assertActualArchiveOrder(_ ids:[Int]){
-        let rows=ids.map{el("paper-archived-"+uuid($0))}
+        let expected=ids.map{"paper-archived-"+uuid($0)}
+        XCTAssertEqual(Set(expected).count,expected.count)
+        // One genuine accessibility hierarchy snapshot avoids serial remote
+        // exists/frame IPC for each row while preserving the exact vertical
+        // order predicate. Canonical visibility and real touch gates remain.
+        func collect(_ node:any XCUIElementSnapshot,_ predicate:(any XCUIElementSnapshot)->Bool)->[any XCUIElementSnapshot]{
+            var found:[any XCUIElementSnapshot]=predicate(node) ? [node]:[]
+            for child in node.children{found.append(contentsOf:collect(child,predicate))}
+            return found
+        }
+        var actual="No successful actual archive accessibility snapshot"
         let e=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in
-            guard rows.allSatisfy({$0.exists}) else{return false}
-            return zip(rows,rows.dropFirst()).allSatisfy{$0.0.frame.minY<$0.1.frame.minY}
+            guard self.app.state == .runningForeground,let tree=try? self.app.snapshot() else{
+                actual="Actual foreground application accessibility snapshot unavailable";return false
+            }
+            let roots=collect(tree){$0.identifier=="paper-archive"}
+            guard roots.count==1 else{actual="Actual archive roots: "+String(roots.count);return false}
+            let rows=collect(roots[0]){$0.identifier.hasPrefix("paper-archived-") && $0.elementType == .button}
+            let observed=rows.map{($0.identifier,$0.frame)}
+            actual="Actual archive snapshot rows: "+observed.map{"\($0.0) frame=\($0.1)"}.joined(separator:" | ")
+            guard observed.count==expected.count,Set(observed.map{$0.0}).count==expected.count,
+                  observed.allSatisfy({!$0.1.isEmpty && !$0.1.isNull && $0.1.minX.isFinite && $0.1.maxX.isFinite && $0.1.minY.isFinite && $0.1.maxY.isFinite}) else{return false}
+            let ordered=observed.sorted{$0.1.minY<$1.1.minY}
+            actual="Actual archive snapshot vertical order: "+ordered.map{"\($0.0) frame=\($0.1)"}.joined(separator:" | ")
+            guard ordered.map({$0.0})==expected else{return false}
+            return zip(ordered,ordered.dropFirst()).allSatisfy{$0.0.1.minY<$0.1.1.minY}
         }),object:nil)
-        XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:20),.completed,"Actual archive row order must reflect requested real metadata")
+        let result=XCTWaiter.wait(for:[e],timeout:45)
+        let detail=XCTAttachment(string:"Expected archive IDs: "+expected.joined(separator:", ")+"\n"+actual)
+        detail.name="diagnostic-paper-archive-order";detail.lifetime = .keepAlways;add(detail)
+        XCTAssertEqual(result,.completed,"Actual archive row order must reflect requested real metadata: "+actual)
     }
     private func archiveFolder(_ option:String,_ title:String){
         action("paper-archive-filter");let item=el("paper-archive-filter-"+option)

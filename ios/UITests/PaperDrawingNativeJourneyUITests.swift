@@ -418,6 +418,190 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
         proof(app,"Actual selected placed kitten; no extra ink or selection history, exactly one affine Apply, one Undo/Redo then restored original artwork.",ids:["drawing-canvas","paper-transform-scale","advanced-canvas-redo"])
     }
+    // Independent native raster-warp source ownership journey. Actual
+    // positioned images, native controls, decoded pad pixels and history;
+    // this does not produce another canonical 11.10 reference frame.
+    func testPaperDrawingWarpIdentitySafety() throws {
+        let app=open("11.10",page:"transform",extraArguments:["--paper-drawing-warp-identity-fixture"])
+        let modeID="paper-transform-transform-mode",padID="advanced-transform-warp-pad"
+        let applyID="advanced-transform-warp-apply",resetID="advanced-transform-warp-reset"
+        let canvasID="drawing-canvas",undoID="advanced-canvas-undo",redoID="advanced-canvas-redo"
+        var evidence=[String]()
+        let bird="paper-drawing-qa-bird",cat="paper-drawing-qa-cat"
+        func actualCanvas(){
+            XCTAssertEqual(app.state,.runningForeground)
+            XCTAssertEqual(objectCount(app),2)
+            XCTAssertTrue(label(el(app,canvasID)).contains("Frames 1"))
+        }
+        func select(_ isBird:Bool,mode:String="Perspective"){
+            // Transform.move preserves a selected object on later canvas taps.
+            // Use the real portrait Select control, then the original physical
+            // hit and actual workspace reentry. No synthetic owner injection.
+            portraitFromStatic(app)
+            hitTarget(app,"drawing-toolbar-select");tap(app,"drawing-toolbar-select")
+            let canvas=actionable(app,canvasID)
+            canvas.coordinate(withNormalizedOffset:CGVector(dx:isBird ? 0.25:0.75,dy:0.50)).tap()
+            wait("Actual portrait selected exactly one object"){
+                self.label(self.el(app,canvasID)).contains("Selected objects 1") && self.objectCount(app)==2
+            }
+            reenterStatic(app,page:"transform",marker:modeID)
+            choose(app,modeID,mode)
+        }
+        func pad(_ isBird:Bool,_ mode:String)->XCUIElement{
+            let name=isBird ? bird:cat,w=isBird ? 1190:319,h=isBird ? 668:231
+            let expected="\(name) · \(w) × \(h) px · "+mode
+            let p=el(app,padID)
+            wait("Exact native decoded current source "+expected,timeout:45){
+                p.exists && p.value as? String==expected &&
+                    self.label(self.el(app,canvasID)).contains("Selected objects 1") &&
+                    self.el(app,applyID).isEnabled
+            }
+            XCTAssertFalse(el(app,"advanced-transform-warp-error").exists)
+            XCTAssertFalse(el(app,"advanced-transform-warp-loading").exists)
+            if !frameVisible(app,p,hit:true){
+                let scroll=el(app,"advanced-transform-inspector")
+                for _ in 0..<5{
+                    if frameVisible(app,p,hit:true){break}
+                    XCTAssertTrue(scroll.exists&&scroll.isHittable)
+                    if p.frame.minY<scroll.frame.minY{scroll.swipeDown()}else{scroll.swipeUp()}
+                }
+            }
+            XCTAssertTrue(frameVisible(app,p,hit:true))
+            XCTAssertGreaterThanOrEqual(p.frame.width,43.99);XCTAssertGreaterThanOrEqual(p.frame.height,43.99)
+            return p
+        }
+        func fit(_ item:XCUIElement,_ isBird:Bool)->CGRect{
+            let ratio:CGFloat=isBird ? 1190.0/668.0:319.0/231.0
+            let frame=item.frame,width=min(frame.width,frame.height*ratio),height=width/ratio
+            return CGRect(x:frame.midX-width/2,y:frame.midY-height/2,width:width,height:height)
+        }
+        func pixels(_ isBird:Bool,_ stage:String,original:Bool=true)throws->(String,[UInt8]){
+            let item=pad(isBird,"Perspective")
+            let value=item.value as? String ?? ""
+            func sample(_ raw:XCUIScreenshot)->(Data,Double,Double,[UInt8])?{
+                guard let image=raw.image.cgImage,app.frame.width>app.frame.height,
+                      app.frame.minX>=(-0.5),app.frame.minY>=(-0.5) else{return nil}
+                let sx=CGFloat(image.width)/app.frame.width,sy=CGFloat(image.height)/app.frame.height
+                guard sx>1,abs(sx-sy)<0.04 else{return nil}
+                let art=fit(item,isBird)
+                let r=CGRect(x:art.minX*sx,y:art.minY*sy,width:art.width*sx,height:art.height*sy).integral
+                let interior=r.insetBy(dx:r.width*0.12,dy:r.height*0.12).integral
+                guard interior.width>50,interior.height>50,CGRect(x:0,y:0,width:image.width,height:image.height).contains(interior),
+                      let cropped=image.cropping(to:interior),let png=UIImage(cgImage:cropped).pngData()else{return nil}
+                var blue=0,white=0,total=0;var colors=[UInt8]()
+                for u in 1...9{for v in 1...9{
+                    let x=r.minX+r.width*CGFloat(u)/10,y=r.minY+r.height*CGFloat(v)/10
+                    guard let cell=image.cropping(to:CGRect(x:x.rounded(),y:y.rounded(),width:1,height:1))else{return nil}
+                    var rgba=[UInt8](repeating:0,count:4)
+                    let wrote=rgba.withUnsafeMutableBytes{bytes->Bool in
+                        guard let cs=CGColorSpace(name:CGColorSpace.sRGB),
+                              let c=CGContext(data:bytes.baseAddress,width:1,height:1,bitsPerComponent:8,bytesPerRow:4,space:cs,
+                                bitmapInfo:CGBitmapInfo.byteOrder32Big.rawValue|CGImageAlphaInfo.premultipliedLast.rawValue)else{return false}
+                        c.draw(cell,in:CGRect(x:0,y:0,width:1,height:1));return true
+                    }
+                    guard wrote else{return nil}
+                    let red=Int(rgba[0]),green=Int(rgba[1]),b=Int(rgba[2])
+                    if b>red+25 && green>red+15{blue+=1};if min(red,green,b)>235{white+=1};total+=1
+                    colors.append(contentsOf:rgba.prefix(3))
+                }}
+                guard total==81 else{return nil}
+                return(png,Double(blue)/Double(total),Double(white)/Double(total),colors)
+            }
+            var prior:Data?,stable:(XCUIScreenshot,Data,Double,Double,[UInt8])?
+            for _ in 0..<8{
+                XCTAssertEqual(item.value as? String,value);XCTAssertTrue(frameVisible(app,item,hit:false))
+                let raw=XCUIScreen.main.screenshot()
+                if let s=sample(raw){
+                    if prior==s.0{stable=(raw,s.0,s.1,s.2,s.3);break}
+                    prior=s.0
+                }
+                RunLoop.current.run(until:Date().addingTimeInterval(0.20))
+            }
+            let result=try XCTUnwrap(stable,"Actual decoded pad interior failed to stabilize")
+            if original{
+                // Independently sampled original Bird: >80% blue-green;
+                // original Cat: ~30% white, no blue-green. Broad native
+                // resampling tolerance, no assertion based on AX text alone.
+                if isBird{XCTAssertGreaterThan(result.2,0.55);XCTAssertLessThan(result.3,0.15)}
+                else{XCTAssertLessThan(result.2,0.15);XCTAssertGreaterThan(result.3,0.20)}
+            }
+            let digest=SHA256.hash(data:result.1).map{String(format:"%02x",$0)}.joined()
+            let raw=XCTAttachment(data:result.0.pngRepresentation,uniformTypeIdentifier:"public.png")
+            raw.name="diagnostic-paper-drawing-warp-identity-"+stage;raw.lifetime = .keepAlways;add(raw)
+            let crop=XCTAttachment(data:result.1,uniformTypeIdentifier:"public.png")
+            crop.name="diagnostic-paper-drawing-warp-identity-"+stage+"-pad-interior";crop.lifetime = .keepAlways;add(crop)
+            let samples=result.4.map{String(format:"%02x",$0)}.joined()
+            evidence.append(stage+" actual "+value+" rendered interior SHA256="+digest+" blue-green=\(result.2) white=\(result.3) normalized RGB="+samples)
+            return(digest,result.4)
+        }
+        func difference(_ a:(String,[UInt8]),_ b:(String,[UInt8]))->Double{
+            XCTAssertEqual(a.1.count,243);XCTAssertEqual(b.1.count,243)
+            return Double(zip(a.1,b.1).reduce(0){$0+abs(Int($1.0)-Int($1.1))})/243
+        }
+        func same(_ current:(String,[UInt8]),_ earlier:(String,[UInt8]),_ description:String){
+            // Full native screenshots and actual interior hashes retained.
+            // A physically shifted scroll viewport may rasterize the same
+            // image at a subpixel offset; compare normalized actual RGB too.
+            let mae=difference(current,earlier)
+            evidence.append(description+" actual rendered sample MAE="+String(mae))
+            XCTAssertLessThanOrEqual(mae,3.0,description)
+        }
+        actualCanvas();XCTAssertFalse(el(app,undoID).isEnabled)
+        select(true);let originalBird=try pixels(true,"original-bird")
+        choose(app,modeID,"Distort")
+        let distort=pad(true,"Distort")
+        evidence.append("Actual Bird Distort decoded "+label(distort))
+        // Real mode changes without waiting for intermediate source pixels.
+        for mode in ["Mesh Warp","Liquify","Distort","Perspective"]{choose(app,modeID,mode)}
+        same(try pixels(true,"rapid-bird"),originalBird,"Rapid Bird modes")
+        // Leave a genuine requested mode and change actual selected owner
+        // through the real portrait Select route, without waiting on decode.
+        choose(app,modeID,"Mesh Warp");select(false)
+        let originalCat=try pixels(false,"original-cat")
+        XCTAssertGreaterThan(difference(originalBird,originalCat),5.0)
+        choose(app,modeID,"Mesh Warp")
+        let mesh=pad(false,"Mesh Warp");evidence.append("Actual Cat Mesh decoded "+label(mesh))
+        choose(app,modeID,"Liquify")
+        let liquify=pad(false,"Liquify");evidence.append("Actual Cat Liquify decoded "+label(liquify))
+        for mode in ["Distort","Mesh Warp","Liquify","Perspective"]{choose(app,modeID,mode)}
+        same(try pixels(false,"rapid-cat"),originalCat,"Rapid Cat modes")
+        choose(app,modeID,"Liquify");select(true)
+        same(try pixels(true,"reselected-bird"),originalBird,"Actual owner reentry")
+        actualCanvas();XCTAssertFalse(el(app,undoID).isEnabled,"Source and mode switching must not commit edits")
+        // Move the real upper-left perspective handle into the image.
+        // Coordinates derive from the actual fitted source rect, not from
+        // hardcoded screen locations. Reset is also a true nonmutating action.
+        func moveCorner(){
+            let p=pad(true,"Perspective"),art=fit(p,true),f=p.frame
+            func normalized(_ x:CGFloat,_ y:CGFloat)->CGVector{
+                CGVector(dx:(art.minX+art.width*x-f.minX)/f.width,dy:(art.minY+art.height*y-f.minY)/f.height)
+            }
+            drag(p,from:normalized(0.025,0.025),to:normalized(0.24,0.22))
+        }
+        moveCorner();hitTarget(app,resetID);tap(app,resetID)
+        same(try pixels(true,"reset-bird"),originalBird,"Reset preserves Bird")
+        XCTAssertFalse(el(app,undoID).isEnabled)
+        moveCorner();hitTarget(app,applyID);tap(app,applyID)
+        wait("Real perspective warp commit and Undo available",timeout:45){self.el(app,undoID).isEnabled}
+        actualCanvas()
+        let warpedBird=try pixels(true,"applied-bird",original:false)
+        XCTAssertNotEqual(warpedBird.0,originalBird.0)
+        let changed=difference(warpedBird,originalBird);evidence.append("Actual warped Bird sample MAE="+String(changed))
+        XCTAssertGreaterThan(changed,5.0,"Real warped source pixels must change")
+        select(false);same(try pixels(false,"untouched-cat"),originalCat,"Apply leaves Cat")
+        undo(app)
+        wait("Undo clears selection and restores only actual edit"){self.label(self.el(app,canvasID)).contains("Selected objects 0") && !self.el(app,undoID).isEnabled}
+        select(true);same(try pixels(true,"undo-bird"),originalBird,"Undo restores Bird")
+        select(false);same(try pixels(false,"undo-cat"),originalCat,"Undo preserves Cat")
+        tap(app,redoID);wait("One actual Redo restored the only edit"){self.el(app,undoID).isEnabled}
+        select(true);same(try pixels(true,"redo-bird",original:false),warpedBird,"Redo restores warped Bird")
+        select(false);same(try pixels(false,"redo-cat"),originalCat,"Redo preserves Cat")
+        undo(app);select(true);same(try pixels(true,"final-original-bird"),originalBird,"Final Undo restores Bird")
+        select(false);same(try pixels(false,"final-original-cat"),originalCat,"Final Undo preserves Cat")
+        actualCanvas();XCTAssertFalse(el(app,undoID).isEnabled)
+        let receipt=XCTAttachment(string:"NONCANONICAL actual editable Bird1190×668 and Cat319×231; real owner changes through portrait Select and rapid true raster-mode selection, current decoded identity and native pad pixels, Reset without edit, actual perspective Apply changes only Bird rendered source, Cat unchanged, one Undo/Redo and restored originals. No canonical credit or underlying byte-equivalence claim.\n"+evidence.joined(separator:"\n")+"\n"+app.debugDescription)
+        receipt.name="diagnostic-paper-drawing-warp-identity-proof";receipt.lifetime = .keepAlways;add(receipt)
+    }
     func testPaper1111Guides() {
         let app=open("11.11",page:"guides")
         capture(app,marker:"paper-guides-perspective-kind",controls:["paper-guides-perspective-kind","advanced-guides-opacity","advanced-guides-snap-guide","advanced-guides-horizon","paper-guides-apply"],content:["drawing-canvas"])
