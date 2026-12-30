@@ -389,12 +389,20 @@ class PaperReminderJourneyTest {
         // rather than substituting a fake hour shortcut.
         screen.waitUntil(20000){screen.onAllNodesWithTag("paper-reminder-manual",useUnmergedTree=true).fetchSemanticsNodes().size==1}
         node("paper-reminder-manual").performScrollTo();tap("paper-reminder-manual")
-        text("paper-reminder-date",whenDue.toLocalDate().toString())
-        text("paper-reminder-time",whenDue.toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm")))
-        hideWritingKeyboard(s,"paper-reminder-setup")
-        node("paper-reminder-date").assertTextContains(whenDue.toLocalDate().toString())
-        node("paper-reminder-time").assertTextContains(whenDue.toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm")))
-        tap("paper-reminder-confirm")
+        try{
+            text("paper-reminder-date",whenDue.toLocalDate().toString())
+            node("paper-reminder-date").assertTextContains(whenDue.toLocalDate().toString())
+            // Native IME can resize the calendar scroll viewport between
+            // these two actual manual fields. Return to the real calendar
+            // before revealing the second one; do not replace them via VM.
+            hideWritingKeyboard(s,"paper-reminder-setup")
+            runCatching{liveReminderStage(s,"exact-date-entered-keyboard-dismissed")}
+            text("paper-reminder-time",whenDue.toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm")))
+            hideWritingKeyboard(s,"paper-reminder-setup")
+            node("paper-reminder-date").assertTextContains(whenDue.toLocalDate().toString())
+            node("paper-reminder-time").assertTextContains(whenDue.toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm")))
+            tap("paper-reminder-confirm")
+        }catch(t:Throwable){runCatching{liveReminderStage(s,"manual-fields-failed-live")};throw t}
     }
     private fun chooseReminder(s:ActivityScenario<NotesActivity>,minutes:Long=60){
         checkpoint("opening actual dedicated editor reminder calendar")
@@ -583,6 +591,54 @@ class PaperReminderJourneyTest {
         }
     }
 
+    private data class ActualShadeRow(val row:android.graphics.Rect,val body:android.graphics.Rect,val title:android.graphics.Rect)
+    private fun exactReminderShadeRow():ActualShadeRow?{
+        fun descendants(root:AccessibilityNodeInfo):List<AccessibilityNodeInfo>{
+            val q=java.util.ArrayDeque<AccessibilityNodeInfo>();q.add(root)
+            val result=mutableListOf<AccessibilityNodeInfo>()
+            while(q.isNotEmpty()){
+                val n=q.removeFirst();result+=n
+                for(i in 0 until n.childCount)n.getChild(i)?.let(q::addLast)
+            }
+            return result
+        }
+        val ui=inst.uiAutomation
+        val roots=buildList{
+            ui.rootInActiveWindow?.takeIf{it.packageName?.toString()=="com.android.systemui"}?.let(::add)
+            ui.windows.filter{it.isFocused||it.isActive}.forEach{w->
+                w.root?.takeIf{it.packageName?.toString()=="com.android.systemui"}?.let(::add)
+            }
+        }
+        val rows=linkedMapOf<String,ActualShadeRow>()
+        for(root in roots){
+            val window=android.graphics.Rect();root.getBoundsInScreen(window)
+            // Use the actual native tree, not the platform text-search
+            // shortcut that missed the observed visible title and body.
+            for(row in descendants(root).filter{
+                it.viewIdResourceName=="com.android.systemui:id/expandableNotificationRow"&&it.isVisibleToUser&&it.isEnabled&&it.isClickable
+            }){
+                val contents=descendants(row)
+                val title=contents.filter{it.viewIdResourceName=="android:id/title"&&it.text?.toString()=="Grapsee Notes"&&it.isVisibleToUser&&it.isEnabled}.singleOrNull()?:continue
+                val body=contents.filter{it.viewIdResourceName=="android:id/text"&&it.text?.toString()=="You have a note reminder."&&it.isVisibleToUser&&it.isEnabled}.singleOrNull()?:continue
+                val bounds=android.graphics.Rect();row.getBoundsInScreen(bounds)
+                val titleBounds=android.graphics.Rect();title.getBoundsInScreen(titleBounds)
+                val bodyBounds=android.graphics.Rect();body.getBoundsInScreen(bodyBounds)
+                val min=48f*ctx.resources.displayMetrics.density-.1f
+                if(!window.contains(bounds)||bounds.width()<min||bounds.height()<min||
+                    titleBounds.isEmpty||bodyBounds.isEmpty||!bounds.contains(titleBounds)||!bounds.contains(bodyBounds))continue
+                val x=bodyBounds.centerX();val y=bodyBounds.centerY()
+                val independentAction=contents.any{n->
+                    if(n===row||!n.isClickable||!n.isVisibleToUser)false else{
+                        val b=android.graphics.Rect();n.getBoundsInScreen(b);b.contains(x,y)
+                    }
+                }
+                if(independentAction)continue // Never tap expand/collapse/dismiss.
+                rows[bounds.toShortString()]=ActualShadeRow(bounds,bodyBounds,titleBounds)
+            }
+        }
+        assertTrue("Ambiguous actual system notification row",rows.size<=1)
+        return rows.values.singleOrNull()
+    }
     private fun notificationShadeDiagnostic(label:String){
         val ui=inst.uiAutomation
         val out=StringBuilder("NONCANONICAL actual native notification shade\n")
@@ -640,37 +696,15 @@ class PaperReminderJourneyTest {
             val end=SystemClock.uptimeMillis()+20000
             var tapped=false
             while(SystemClock.uptimeMillis()<end&&!tapped){
-                val active=inst.uiAutomation.rootInActiveWindow
-                val roots=buildList{
-                    if(active!=null&&active.packageName?.toString()=="com.android.systemui")add(active)
-                    inst.uiAutomation.windows.filter{it.isFocused||it.isActive}.forEach{w->
-                        w.root?.takeIf{it.packageName?.toString()=="com.android.systemui"}?.let(::add)
-                    }
-                }
-                val rows=linkedMapOf<String,android.graphics.Rect>()
-                for(root in roots){
-                    val window=android.graphics.Rect();root.getBoundsInScreen(window)
-                    val texts=root.findAccessibilityNodeInfosByText("You have a note reminder.")
-                        .filter{it.isVisibleToUser&&it.isEnabled&&it.text?.toString()=="You have a note reminder."}
-                    for(text in texts){
-                        var row:AccessibilityNodeInfo?=text
-                        while(row!=null&&!row.isClickable)row=row.parent
-                        if(row==null||!row.isVisibleToUser||!row.isEnabled)continue
-                        val sameTitle=row.findAccessibilityNodeInfosByText("Grapsee Notes").any{it.isVisibleToUser&&it.text?.toString()=="Grapsee Notes"}
-                        if(!sameTitle)continue
-                        val bounds=android.graphics.Rect();row.getBoundsInScreen(bounds)
-                        val min=48f*ctx.resources.displayMetrics.density-.1f
-                        if(window.contains(bounds)&&bounds.width()>=min&&bounds.height()>=min)rows[bounds.toShortString()]=bounds
-                    }
-                }
-                assertTrue("Ambiguous actual system notification row",rows.size<=1)
-                val bounds=rows.values.singleOrNull()
-                if(bounds!=null){
+                val row=exactReminderShadeRow()
+                if(row!=null){
                     assertTrue("Exact posted notification must still be active",manager.activeNotifications.any{it.tag==r.id&&it.id==0&&it.notification.extras.getString("grapsee-reminder-generation")==r.generation})
                     screenshot("actual-system-delivered");notificationShadeDiagnostic("delivery-exact-row")
+                    assertEquals("Exact genuine native notification row remains current",row,exactReminderShadeRow())
+                    remember("delivery-exact-row-target","Actual enabled SystemUI expandableNotificationRow=${row.row.toShortString()}; matching actual native title=${row.title.toShortString()} and private generic body=${row.body.toShortString()}; physical touch inside body, outside independent expand/collapse/dismiss actions.")
                     val start=SystemClock.uptimeMillis()
                     for(kind in listOf(android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_UP)){
-                        val event=android.view.MotionEvent.obtain(start,SystemClock.uptimeMillis(),kind,bounds.exactCenterX(),bounds.exactCenterY(),0)
+                        val event=android.view.MotionEvent.obtain(start,SystemClock.uptimeMillis(),kind,row.body.exactCenterX(),row.body.exactCenterY(),0)
                         try{event.source=android.view.InputDevice.SOURCE_TOUCHSCREEN;assertTrue(inst.uiAutomation.injectInputEvent(event,true))}finally{event.recycle()}
                     }
                     tapped=true
@@ -679,6 +713,12 @@ class PaperReminderJourneyTest {
             }
             if(!tapped)notificationShadeDiagnostic("delivery-shade-row-unreachable")
             assertTrue("Tap the genuine native system notification row",tapped)
+            try{
+                screen.waitUntil(25000){
+                    if(inst.uiAutomation.rootInActiveWindow?.packageName?.toString()!=ctx.packageName)false
+                    else{var focused=false;s.onActivity{focused=it.hasWindowFocus()};focused}
+                }
+            }catch(t:Throwable){notificationShadeDiagnostic("delivery-shade-tap-did-not-return");throw t}
             await("editor-title");assertEquals(otherDraft,actualDraft(s))
             node("editor-title").assertTextContains("Unsaved work")
             node("editor-body").assertTextContains("Do not replace this native draft")

@@ -111,9 +111,12 @@ class PaperDNotebookExportNativeTest {
     }
     private fun waitDocs():AccessibilityNodeInfo{
         checkpoint("await actual DocumentsUI owner")
-        val end=SystemClock.uptimeMillis()+30000
-        while(SystemClock.uptimeMillis()<end){root()?.let{checkpoint("actual DocumentsUI owner="+it.packageName);return it};SystemClock.sleep(150)}
-        error("Actual Android DocumentsUI did not open")
+        // Normal native Compose test synchronization lets actual
+        // asynchronously prepared UI/launch state settle. Do not manually
+        // advance the test clock or force the Activity result.
+        screen.waitUntil(30000){root()!=null}
+        val actual=requireNotNull(root()){"Actual Android DocumentsUI did not remain active"}
+        checkpoint("actual DocumentsUI owner="+actual.packageName);return actual
     }
     private fun live(name:String){
         checkpoint("capture actual window $name before UIAutomation")
@@ -128,32 +131,51 @@ class PaperDNotebookExportNativeTest {
         inst.uiAutomation.takeScreenshot()?.let{b->try{File(dir,"diagnostic-$name.png").outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}}finally{b.recycle()}}
         checkpoint("actual screenshot attempt complete $name")
     }
-    private fun systemClick(label:Set<String>){
-        checkpoint("await actual unique DocumentsUI action $label")
+    private fun systemClick(label:Set<String>,scopeSuffix:String?=null,directResourceId:String?=null,ignoreCase:Boolean=false){
+        checkpoint("await actual unique DocumentsUI action $label resource=$directResourceId scope=$scopeSuffix")
         val end=SystemClock.uptimeMillis()+20000
         while(SystemClock.uptimeMillis()<end){
             val r=root()
             if(r!=null){
-                val matches=linkedMapOf<String,AccessibilityNodeInfo>()
-                for(n in nativeNodes(r).filter{it.isVisibleToUser&&it.isEnabled&&listOf(it.text?.toString(),it.contentDescription?.toString()).any{v->v in label}}){
+                val matches=linkedMapOf<String,android.graphics.Rect>()
+                val window=android.graphics.Rect();r.getBoundsInScreen(window)
+                val min=48f*ctx.resources.displayMetrics.density-.1f
+                for(n in nativeNodes(r).filter{
+                    it.isVisibleToUser&&it.isEnabled&&!it.isEditable&&listOfNotNull(it.text?.toString(),it.contentDescription?.toString()).any{v->label.any{it.equals(v,ignoreCase)}}
+                }){
+                    if(directResourceId!=null&&(n.viewIdResourceName!=directResourceId||!n.isClickable))continue
+                    var ancestor:AccessibilityNodeInfo?=n
+                    while(ancestor!=null&&scopeSuffix!=null&&ancestor.viewIdResourceName?.endsWith(scopeSuffix)!=true)ancestor=ancestor.parent
+                    if(scopeSuffix!=null&&ancestor==null)continue
                     var action:AccessibilityNodeInfo?=n
                     repeat(4){
                         val a=action
                         if(a!=null&&a.packageName==r.packageName){
                             if(a.isClickable&&a.isEnabled&&a.isVisibleToUser){
                                 val b=android.graphics.Rect();a.getBoundsInScreen(b)
-                                if(b.width()>0&&b.height()>0)matches[a.viewIdResourceName.orEmpty()+"|"+b.toShortString()]=a
+                                if(window.contains(b)&&b.width()>=min&&b.height()>=min)matches[a.viewIdResourceName.orEmpty()+"|"+b.toShortString()]=b
                                 action=null
                             }else action=a.parent
                         }else action=null
                     }
                 }
-                if(matches.size==1&&matches.values.single().performAction(AccessibilityNodeInfo.ACTION_CLICK)){checkpoint("actual DocumentsUI action accepted $label");return}
+                assertTrue("Ambiguous actual native DocumentsUI action: $label",matches.size<=1)
+                val b=matches.values.singleOrNull()
+                if(b!=null){
+                    val live=root();assertTrue("Exact native DocumentsUI window remains active",live?.windowId==r.windowId&&live.packageName==r.packageName)
+                    checkpoint("actual full native DocumentsUI action $label target=${b.toShortString()}")
+                    val start=SystemClock.uptimeMillis()
+                    for(kind in listOf(android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_UP)){
+                        val event=android.view.MotionEvent.obtain(start,SystemClock.uptimeMillis(),kind,b.exactCenterX(),b.exactCenterY(),0)
+                        try{event.source=android.view.InputDevice.SOURCE_TOUCHSCREEN;assertTrue("Actual native DocumentsUI physical touch",inst.uiAutomation.injectInputEvent(event,true))}finally{event.recycle()}
+                    }
+                    return
+                }
             }
             SystemClock.sleep(150)
         }
         runCatching{live("picker-unreachable-action")}
-        fail("Actual unique native DocumentsUI action not reachable: $label")
+        fail("Actual unique full 48dp native DocumentsUI action not reachable: $label")
     }
     private fun shellBytes(command:String)=ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(command)).use{it.readBytes()}
     private fun sha(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it)}
@@ -217,9 +239,13 @@ class PaperDNotebookExportNativeTest {
                 selectedFile.assertAbsent() // Actual canceled native picker wrote no selected copy.
                 live("native-cancel-return")
                 exportTouch(s);waitDocs();live("native-save-picker")
-                systemClick(setOf("Show roots","Open navigation drawer"));systemClick(setOf("Downloads"))
+                systemClick(setOf("Show roots","Open navigation drawer"))
+                // Only the actual native drawer root, not the background
+                // folder title with the same visible text.
+                systemClick(setOf("Downloads"),scopeSuffix="/drawer_roots")
                 checkpoint("before actual unique native filename edit");selectedFile.renamePicker("Grapsee-notebook.json");live("native-exact-filename")
-                systemClick(setOf("Save"))
+                // Actual API35 DocumentsUI confirmation is uppercase SAVE.
+                systemClick(setOf("Save"),directResourceId="android:id/button1",ignoreCase=true)
                 revealText("paper-backup-verified");node("paper-backup-verified").assertTextContains("${before.size} bytes verified")
                 node("paper-backup-result").assertTextContains("Notebook copy saved and verified.")
                 checkpoint("actual app reports verified copy; before independently reading selected destination")
