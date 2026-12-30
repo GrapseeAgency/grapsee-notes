@@ -550,9 +550,25 @@ class PaperBatchCJourneyTest {
             action("paper-preview-parent-note");await("expanded-detail")
             awaitModel(s){it.expandedDestination==ExpandedDestination.Detail(uuid(10))}
             val beforeRemove=snapshot();val removeId="detail-attachment-remove-"+derivative.id
-            action(removeId,"expanded-detail");await("confirm-remove-attachment");fullyText(derivative.name);tapText("Cancel")
+            fun actualRemovalDialog(stage:String){
+                await("confirm-remove-attachment");await("cancel-remove-attachment");fullyText(derivative.name)
+                liveStage(stage,s,true)
+                // Both controls must be the actual unique, visible dialog
+                // targets, not an expanded external hit frame or a text-only tap.
+                listOf("confirm-remove-attachment","cancel-remove-attachment").forEach{id->
+                    target(id);node(id).assertIsEnabled()
+                }
+            }
+            action(removeId,"expanded-detail");actualRemovalDialog("attachment-reader-remove-cancel-ready")
+            tap("cancel-remove-attachment")
+            screen.waitUntil(25000){listOf("confirm-remove-attachment","cancel-remove-attachment").all{id->
+                    screen.onAllNodesWithTag(id,useUnmergedTree=true).fetchSemanticsNodes().isEmpty()
+                }&&model(s){it.expandedDestination==ExpandedDestination.Detail(uuid(10))}
+            }
+            liveStage("attachment-reader-remove-cancelled",s,true)
             assertEquals(beforeRemove,snapshot())
-            action(removeId,"expanded-detail");await("confirm-remove-attachment");fullyText(derivative.name);action("confirm-remove-attachment")
+            action(removeId,"expanded-detail");actualRemovalDialog("attachment-reader-remove-confirm-ready")
+            tap("confirm-remove-attachment")
             screen.waitUntil(25000){stored(10).attachments.none{it.id==derivative.id}}
             assertEquals(beforeRemove.notes.filter{it.id!=uuid(10)},snapshot().notes.filter{it.id!=uuid(10)})
             assertEquals(beforeRemove.notes.single{it.id==uuid(10)}.attachments.filter{it.id!=derivative.id},stored(10).attachments)

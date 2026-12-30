@@ -223,8 +223,10 @@ internal data class PaperReaderAttachmentRemoval(val snapshot:NotebookSnapshot,v
                 if(exact!=null&&exact.noteId==n.id&&exact.attachment.id==aid&&exact.matches(m.snapshot())&&
                     m.removePaperAttachments(exact.snapshot,listOf(exact.noteId to exact.attachment.id)))removePending=true
                 else{removeTarget=null;removeError="The attachment or notebook changed. Close and reopen the exact file."}
-            },enabled=!m.busy&&!removePending&&target!=null,modifier=Modifier.testTag("confirm-remove-attachment")){Text("Remove")}},
-            dismissButton={TextButton(onClick=::dismissRemoval,enabled=!removePending){Text("Cancel")}})}
+            },enabled=!m.busy&&!removePending&&target!=null,
+                modifier=Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("confirm-remove-attachment")){Text("Remove")}},
+            dismissButton={TextButton(onClick=::dismissRemoval,enabled=!removePending,
+                modifier=Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("cancel-remove-attachment")){Text("Cancel")}})}
     }
     if(tags){var chosen by remember(n.id){mutableStateOf(n.tags.toSet())};var pending by rememberSaveable{mutableStateOf(false)}
         LaunchedEffect(pending,m.busy,n.tags){if(pending&&!m.busy){if(n.tags.toSet()==chosen)tags=false;pending=false}}
