@@ -25,17 +25,30 @@ def chunk(kind, value):
     return struct.pack(">I", len(value)) + kind + value + struct.pack(">I", zlib.crc32(kind + value) & 0xffffffff)
 
 
-def synthetic_png(uniform=False):
+def synthetic_png(uniform=False, kind="color"):
     # Test the actual PNG parser, not native execution. Synthetic pixels are
     # never placed in a workflow evidence path or represented as screenshots.
     width, height = 891, 1980
-    row = b"\0" + bytes(v for x in range(width) for v in (
-        (x // 20) % 255 if not uniform else 0,
-        ((x // 40) * 13) % 255 if not uniform else 0,
-        190 if not uniform else 0,
-        255
-    ))
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(row * height)) + chunk(b"IEND", b"")
+    colored = b"\0" + bytes(v for x in range(width) for v in ((x // 20) % 255, ((x // 40) * 13) % 255, 190, 255))
+    white = b"\0" + bytes((255,255,255,255))*width
+    black = b"\0" + bytes((0,0,0,255))*width
+    near = b"\0" + bytes(v for x in range(width) for v in (250+x%5,250,250,255))
+    transparent = b"\0" + bytes(v for x in range(width) for v in (x%255, x%255, 190, 0))
+    if uniform:
+        rows = black*height
+    elif kind=="white":
+        rows = white*height
+    elif kind=="near":
+        rows = near*height
+    elif kind=="bars-only":
+        rows = colored*80 + black*(height-160) + colored*80
+    elif kind=="tiny-content":
+        rows = white*300 + colored*5 + white*(height-305)
+    elif kind=="transparent":
+        rows = transparent*height
+    else:
+        rows = colored*height
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
 class OfflineSmokeProofTests(unittest.TestCase):
@@ -57,8 +70,10 @@ class OfflineSmokeProofTests(unittest.TestCase):
         root.joinpath("diagnostic-offline-avd-teardown.txt").write_text(f"avd=paper-d-offline-smoke\nserial=emulator-5558\nbootId={BOOT}\npid=1234\nprocessStopped=true\navdmanagerDeleteSucceeded=true\navdFilesAbsent=true\n")
         root.joinpath("status.txt").write_text("0\n")
         root.joinpath("diagnostic-instrument-exit.txt").write_text("0\n")
-        root.joinpath("test.log").write_text("\n".join("Paper local export: " + stage for stage in REQUIRED_STAGES) + "\nOK (1 test)\n")
-        root.joinpath("diagnostic-native-stages.txt").write_text("\n".join(f"{i+1} actual stage={s}" for i,s in enumerate(REQUIRED_STAGES)) + "\n")
+        root.joinpath("test.log").write_text("SYNTHETIC PARSER ONLY\nOK (1 test)\n")
+        checkpoints = [f"{i+1} actual stage={s}" for i,s in enumerate(REQUIRED_STAGES)]
+        root.joinpath("diagnostic-native-stages.txt").write_text("\n".join(checkpoints) + "\n")
+        root.joinpath("diagnostic-offline-stage-logcat.txt").write_text("--------- beginning of main\n"+"\n".join("I/PaperOfflineSmoke( 1234): "+line for line in checkpoints)+"\n")
         source = FIXTURE_PATH.read_bytes()
         assert sha(source) == FIXTURE_SHA256
         for f in ("source", "copy"):
@@ -68,6 +83,14 @@ class OfflineSmokeProofTests(unittest.TestCase):
         title = "Paper Offline Smoke " + TOKEN
         body = "Offline attachment roundtrip " + TOKEN
         name = "GrapseePaperOffline-" + TOKEN + ".png"
+        # Explicit temporary synthetic parser-only hierarchy fixtures.
+        values={"picker": (name,), "saved-reader": (title,body,name), "preview": (name,),
+                "attachment-copy": (name,"Copy saved."), "notebook-save":("Notebook copy saved and verified.",)}
+        for screen, labels in values.items():
+            owner="com.google.android.documentsui" if screen=="picker" else "com.grapsee.notes"
+            rows=[f"NONCANONICAL actual native window package={owner}"]
+            rows.extend(f"synthetic unit-only text={v} desc=null frame=[1,1][50,50] visible=true clickable=false" for v in labels)
+            root.joinpath(f"diagnostic-offline-{screen}.txt").write_text("\n".join(rows)+"\n")
         notebook = {
             "notes": [{"id": TOKEN, "title": title, "body": body, "viewedAt": 100,
                        "attachments": [{"id": ATTACH, "name": name, "mime": "image/png", "size": len(source),
@@ -165,6 +188,32 @@ class OfflineSmokeProofTests(unittest.TestCase):
             notebook = root.joinpath("diagnostic-offline-notebook-actual.json")
             notebook.write_bytes(notebook.read_bytes()+b"\n")
             with self.assertRaises(ValueError): verify_offline_journey(root)
+
+    def test_actual_logcat_exact_timestamp_order_single_pid_and_hierarchy_fail_closed(self):
+        with tempfile.TemporaryDirectory(prefix="synthetic-offline-link-parser-") as d:
+            root=Path(d);self.fixture(root)
+            logcat=root/"diagnostic-offline-stage-logcat.txt";correct=logcat.read_text();lines=correct.splitlines()
+            for broken in ("\n".join(lines[:-1])+"\n",correct+lines[-1]+"\n",
+                           "\n".join([lines[0],lines[2],lines[1],*lines[3:]])+"\n",
+                           correct.replace("1234): 2 actual","9999): 2 actual"),
+                           correct.replace("1234): 2 actual","1234): 3 actual"),
+                           correct.replace("I/PaperOfflineSmoke","I/OtherTag")):
+                logcat.write_text(broken)
+                with self.assertRaises(ValueError):verify_offline_journey(root)
+            logcat.write_text(correct);p=root/"diagnostic-native-stages.txt";stage=p.read_text()
+            p.write_text(stage+stage.splitlines()[0]+"\n")
+            with self.assertRaises(ValueError):verify_offline_journey(root)
+            p.write_text(stage);hier=root/"diagnostic-offline-picker.txt";original=hier.read_text()
+            hier.write_text(original.replace("com.google.android.documentsui","com.grapsee.notes"))
+            with self.assertRaises(ValueError):verify_offline_journey(root)
+            hier.write_text(original.replace(" visible=true "," visible=false "))
+            with self.assertRaises(ValueError):verify_offline_journey(root)
+
+    def test_full_pixel_content_rejects_white_black_nearblank_bars_only_and_transparency(self):
+        evidence=png_pixels(synthetic_png(),891,1980,True)
+        self.assertGreaterEqual(evidence["substantialColorBins"],12)
+        for data in (synthetic_png(uniform=True), *(synthetic_png(kind=k) for k in ("white","near","bars-only","tiny-content","transparent"))):
+            with self.assertRaises(ValueError):png_pixels(data,891,1980,True)
 
     def test_view_navigation_only_and_distinct_inventories(self):
         with tempfile.TemporaryDirectory(prefix="synthetic-offline-view-parser-") as d:

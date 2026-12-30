@@ -42,8 +42,16 @@ class PaperDNotebookExportNativeTest {
     private fun checkpoint(name:String){
         // A plain flushed file records the last real action even if the
         // ActivityScenario, UIAutomation or Compose blocks indefinitely.
-        File(dir,"diagnostic-native-stages.txt").appendText("${SystemClock.uptimeMillis()} actual stage=$name\n")
+        val line="${SystemClock.uptimeMillis()} actual stage=$name"
+        File(dir,"diagnostic-native-stages.txt").appendText("$line\n")
         println("Paper local export: $name")
+        // The actual am instrument stream does not include Android println.
+        // Publish only these four post-assertion milestones to the same
+        // disposable guest's real native log buffer, with the identical line.
+        if(name in setOf("offline actual new note saved","offline actual Activity closed and relaunched",
+                "offline actual attachment copy verified","offline actual notebook copy verified")){
+            android.util.Log.i("PaperOfflineSmoke",line)
+        }
     }
     private fun action(id:String,container:String?=null){
         checkpoint("await actual action $id")

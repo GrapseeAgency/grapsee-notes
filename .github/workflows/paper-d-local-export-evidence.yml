@@ -253,6 +253,10 @@ jobs:
               printf '%s\n' "$offline_status" >"$offline_dir/diagnostic-instrument-exit.txt"
               grep -q '^OK (1 test)' "$offline_dir/test.log" || offline_status=1
               if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Tests run:.*Failures: [1-9]' "$offline_dir/test.log";then offline_status=1;fi
+              # Read the four genuine post-assertion native milestone messages
+              # from this exact offline guest before any reset or teardown.
+              # The ordinary am instrument output and strict status remain.
+              timeout 25 adb logcat -d -b main -v brief -s PaperOfflineSmoke:I '*:S' >"$offline_dir/diagnostic-offline-stage-logcat.txt" 2>&1 || offline_status=1
               # Capture post-state on the identical guest before any reset.
               offline_snapshot post >"$offline_dir/diagnostic-offline-post-verifier.txt" 2>&1 || offline_status=1
               timeout 35 adb pull /sdcard/Android/data/com.grapsee.notes/files/paper-d-local-export/. "$offline_dir/" >"$offline_dir/diagnostic-host-pull.txt" 2>&1 || offline_status=1

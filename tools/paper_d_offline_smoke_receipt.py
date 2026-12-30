@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Independent disposable Android offline same-state proof; never canonical credit."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 import math
@@ -153,9 +154,17 @@ def png_pixels(data, width, height, require_nonuniform=False):
     if not require_nonuniform:
         return
     prior = bytearray(stride)
-    sampled = set()
-    x_values = range(w // 10, w * 9 // 10, max(1, w // 20))
-    y_stride = max(1, h // 24)
+    # Analyze the full decoded app/system content region, not a sparse grid
+    # that misses genuine thin text and picker rows on a mostly white surface.
+    # Exclude native system bars/edges so a black body with icons cannot pass.
+    x0, x1 = w // 20, w - w // 20
+    y0, y1 = h * 6 // 100, h * 94 // 100
+    area = (x1 - x0) * (y1 - y0)
+    histogram = Counter()
+    prior_content = None
+    edge_count = 0
+    def strong(a, b):
+        return a != b and (abs(a[0] - b[0]) >= 2 or abs(a[1] - b[1]) >= 2 or abs(a[2] - b[2]) >= 2)
     for y in range(h):
         start = y * (stride + 1)
         filt = raw[start]
@@ -180,14 +189,35 @@ def png_pixels(data, width, height, require_nonuniform=False):
                 pa, pb, pc = abs(p-left), abs(p-above), abs(p-corner)
                 predictor = left if pa <= pb and pa <= pc else above if pb <= pc else corner
                 row[x] = (row[x] + predictor) & 255
-        if h // 10 <= y < h * 9 // 10 and y % y_stride == 0:
-            for x in x_values:
+        if y0 <= y < y1:
+            content = []
+            left = None
+            for i, x in enumerate(range(x0, x1)):
                 position = x * channels
-                if channels == 3 or row[position+3] != 0:
-                    sampled.add(bytes(row[position:position+3]))
+                rgb = None
+                if channels == 3 or row[position+3] >= 240:
+                    rgb = (row[position] >> 3, row[position+1] >> 3, row[position+2] >> 3)
+                    histogram[rgb] += 1
+                    if left is not None and strong(rgb, left):
+                        edge_count += 1
+                    if prior_content is not None and prior_content[i] is not None and strong(rgb, prior_content[i]):
+                        edge_count += 1
+                content.append(rgb)
+                left = rgb
+            prior_content = content
         prior = row
-    require(len(sampled) >= 5 and any(max(rgb) >= 32 for rgb in sampled),
-            "Actual nonblank native proof surface not established")
+    opaque = sum(histogram.values())
+    require(opaque >= area * 0.99 and histogram, "Actual opaque content region not established")
+    dominant, _ = histogram.most_common(1)[0]
+    contrast = sum(n for rgb, n in histogram.items() if strong(rgb, dominant))
+    substantial_colors = sum(n >= max(3, area // 10000) for n in histogram.values())
+    # Five-bit channel bins suppress isolated antialias/noise pixels. Require
+    # a substantial multi-color surface, meaningful contrast away from its
+    # dominant paint, and real horizontal/vertical content boundaries.
+    require(substantial_colors >= 12 and contrast >= area * 0.01 and edge_count >= area * 0.002 and
+            any(max(rgb) >= 4 for rgb in histogram), "Actual nonblank native proof surface not established")
+    return dict(bodyPixels=area, opaqueBodyPixels=opaque, distinctColorBins=len(histogram),
+                substantialColorBins=substantial_colors, contrastingBodyPixels=contrast, meaningfulEdges=edge_count)
 
 
 def verify_inventory(before, after, notebook_sha):
@@ -214,12 +244,28 @@ def verify_offline_journey(directory, fixture_path=FIXTURE_PATH):
             "Actual native instrumentation success not proven")
     stages = bounded(d/"diagnostic-native-stages.txt", 1_000_000)
     stage_text = stages.decode()
-    cursor = 0
+    checkpoints = []
+    cursor = -1
+    previous_uptime = -1
     for stage in REQUIRED_STAGES:
-        match = re.search(r"^\d+ actual stage=" + re.escape(stage) + r"\r?$", stage_text[cursor:], re.M)
-        require(match is not None, "Actual native stage absent or out of order: " + stage)
-        cursor += match.end()
-        require("Paper local export: " + stage in text, "Actual stage not linked to native log: " + stage)
+        found = list(re.finditer(r"^(\d+) actual stage=" + re.escape(stage) + r"\r?$", stage_text, re.M))
+        require(len(found) == 1 and found[0].start() > cursor and int(found[0][1]) > previous_uptime,
+                "Actual native stage absent, duplicate or out of order: " + stage)
+        cursor = found[0].end()
+        previous_uptime = int(found[0][1])
+        checkpoints.append(found[0][0].rstrip("\r"))
+    native_logcat = bounded(d/"diagnostic-offline-stage-logcat.txt", 64_000)
+    actual_messages = []
+    actual_pids = set()
+    for line in native_logcat.decode("utf-8").splitlines():
+        if not line or line == "--------- beginning of main":
+            continue
+        found = re.fullmatch(r"I/PaperOfflineSmoke\(\s*([1-9][0-9]*)\): (\d+ actual stage=.+)", line)
+        require(found is not None, "Unexpected native offline stage logcat record")
+        actual_pids.add(int(found[1]))
+        actual_messages.append(found[2])
+    require(len(actual_pids) == 1 and actual_messages == checkpoints,
+            "Actual native offline stage logcat/ordered file timestamp linkage differs")
     device_bytes = bounded(d/"diagnostic-offline-device.txt", 8192)
     device = kv(device_bytes, {"avd","serial","sdk","boot","fingerprint","size","density","font"})
     require(device["avd"] == "paper-d-offline-smoke" and device["serial"] == "emulator-5558" and
@@ -317,11 +363,26 @@ def verify_offline_journey(directory, fixture_path=FIXTURE_PATH):
     earlier["notes"][0]["viewedAt"] = later_viewed
     require(earlier == original, "Saved notebook changed outside its actual navigation view timestamp")
     diagnostics = {}
+    pixel_evidence = {}
+    hierarchy_evidence = {}
+    required_text = {"picker": (m["sourceName"],), "saved-reader": (m["title"], m["body"], m["sourceName"]),
+                     "preview": (m["sourceName"],), "attachment-copy": (m["sourceName"], "Copy saved."),
+                     "notebook-save": ("Notebook copy saved and verified.",)}
     for name in SCREEN_NAMES:
         file = d/f"diagnostic-offline-{name}.png"
         image = bounded(file, 12_000_000)
-        png_pixels(image, 891, 1980, require_nonuniform=True)
+        pixel_evidence[file.name] = png_pixels(image, 891, 1980, require_nonuniform=True)
         diagnostics[file.name] = sha(image)
+        hierarchy = d/f"diagnostic-offline-{name}.txt"
+        raw_hierarchy = bounded(hierarchy, 1_000_000)
+        lines = raw_hierarchy.decode("utf-8").splitlines()
+        owners = ("com.google.android.documentsui","com.android.documentsui") if name == "picker" else ("com.grapsee.notes",)
+        require(bool(lines) and lines[0] in ("NONCANONICAL actual native window package="+owner for owner in owners),
+                "Actual offline proof native window owner differs: " + name)
+        for value in required_text[name]:
+            matched = [line for line in lines[1:] if " text="+value+" desc=" in line and " visible=true " in line]
+            require(len(matched) == 1, "Actual unique visible offline proof hierarchy row differs: "+name)
+        hierarchy_evidence[hierarchy.name] = sha(raw_hierarchy)
     return {"case": "offline-smoke", "theme": "Light", "passed": True, "canonicalReferenceCredit": False,
             "samePinnedSavedState": True, "noteId": note_id, "attachmentId": attachment_id,
             "sourceInputUri": m["sourceInputUri"], "persistedAttachmentUri": m["attachmentUri"],
@@ -331,7 +392,9 @@ def verify_offline_journey(directory, fixture_path=FIXTURE_PATH):
             "notebookSHA256": notebook_sha, "notebookBytes": len(actual),
             "preOffline": before_network, "postOffline": after_network,
             "deviceSHA256": sha(device_bytes), "teardownSHA256":sha(teardown_raw), "testLogSHA256": sha(log),
-            "nativeStagesSHA256": sha(stages), "integritySHA256": sha(manifest_raw), "diagnostics": diagnostics}
+            "nativeStagesSHA256": sha(stages), "nativeStageLogcatSHA256":sha(native_logcat), "nativeStageLogcatPid":next(iter(actual_pids)),
+            "integritySHA256": sha(manifest_raw), "diagnostics": diagnostics, "diagnosticHierarchySHA256":hierarchy_evidence,
+            "diagnosticPixelEvidence":pixel_evidence}
 
 
 def main():
