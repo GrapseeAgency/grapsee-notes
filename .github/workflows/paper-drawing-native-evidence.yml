@@ -147,6 +147,7 @@ jobs:
           # canonical I reference capture. Keep the standard native viewport.
           if [ "$PAPER_SCOPE" = I ]; then
             for theme in Light Dark; do run_native "$theme-preview-identity" "$theme" previewIdentitySafetyJourney preview-identity; done
+            for theme in Light Dark; do run_native "$theme-export-only" "$theme" exportNativeSafetyJourney export-only; done
           fi
           adb shell wm size 720x1280
           adb shell wm density 360
@@ -200,6 +201,7 @@ jobs:
             ${{ runner.temp }}/paper-drawing-android/raw/*/diagnostic-*.png
             ${{ runner.temp }}/paper-drawing-android/raw/*/diagnostic-real-export.mp4
             ${{ runner.temp }}/paper-drawing-android/raw/*/diagnostic-drawing-export-validation.json
+            ${{ runner.temp }}/paper-drawing-android/raw/*/diagnostic-drawing-png-export-validation.json
             ${{ runner.temp }}/paper-drawing-android/raw/*/paper-*-hierarchy.txt
             ${{ runner.temp }}/paper-drawing-android/raw/*/paper-*.png
           if-no-files-found: error

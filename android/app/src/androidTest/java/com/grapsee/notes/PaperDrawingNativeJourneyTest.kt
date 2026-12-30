@@ -386,6 +386,23 @@ class PaperDrawingNativeJourneyTest {
         val deadline=SystemClock.uptimeMillis()+50000
         var captureStage="not yet checked"
         while(SystemClock.uptimeMillis()<deadline){
+            if(id=="11.19"){
+                // The last real Range menu choice starts Material's native
+                // popup exit. Query actual Compose semantics first so the
+                // test scheduler can settle its normal transition before
+                // asking whether the native main window has focus. No manual
+                // clock, injected dismissal, longer deadline or relaxed bars.
+                val menusGone=runCatching{
+                    screen.onAllNodes(hasTestTag("paper-export-format-mp4") or hasTestTag("paper-export-fps-12") or
+                        hasTestTag("paper-export-range-all"),useUnmergedTree=true).fetchSemanticsNodes().isEmpty()
+                }.getOrDefault(false)
+                val nativeMainReady=bars(s,true)
+                if(!menusGone||!nativeMainReady){
+                    captureStage="actual transfer dropdown dismissal/main native focus"
+                    stateIssue="Selected menu rows gone=$menusGone; original native window orientation/theme/status/navigation/IME/focus/package gate=$nativeMainReady"
+                    SystemClock.sleep(250);continue
+                }
+            }
             if(!canonicalState(id,s,expected)){captureStage="canonical before native frame commit";SystemClock.sleep(250);continue}
             if(!committed(s)){captureStage="actual native frame commit unavailable";SystemClock.sleep(250);continue}
             if(!canonicalState(id,s,expected)){captureStage="canonical after native frame commit";SystemClock.sleep(250);continue}
@@ -400,6 +417,8 @@ class PaperDrawingNativeJourneyTest {
                 assertEquals(want.first,b.width);assertEquals(want.second,b.height)
                 File(out,"paper-$id.png").outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}
                 File(out,"paper-$id-hierarchy.txt").writeText("Actual window=${ui.rootInActiveWindow?.packageName}; orientation=${if(landscape)"landscape"else"portrait"}; GDRAW=${expected.id} sha=${sha(drawingDocumentBytes(expected))}\n"+screen.onRoot(useUnmergedTree=true).printToString(maxDepth=50))
+                if(id=="11.19")File(out,"diagnostic-11.19-menu-settle.txt").writeText(
+                    "Actual selected dropdown rows disappeared through normal real Compose settlement; original main-window native focus, bars, frame commits, exact live GDRAW and stable original full screenshots all passed inside existing 50s canonical deadline.")
                 return
             }finally{a.recycle();b?.recycle()}
         }
@@ -411,26 +430,88 @@ class PaperDrawingNativeJourneyTest {
         val bytes=ctx.contentResolver.openInputStream(Uri.parse(a.uri))?.use{it.readBytes()}?:return false
         decodeDrawingNoteAttachment(a,bytes)==expected
     }.getOrDefault(false)
-    private fun clickExternal(match:(String)->Boolean):Boolean{
-        val root=inst.uiAutomation.rootInActiveWindow?:return false
-        if(root.packageName?.toString()?.contains("documentsui",true)!=true)return false
-        fun visit(n:AccessibilityNodeInfo):Boolean{if(n.isVisibleToUser&&listOfNotNull(n.text?.toString(),n.contentDescription?.toString()).any(match)){
-            var parent:AccessibilityNodeInfo?=n;repeat(5){val a=parent;if(a!=null){if(a.isClickable&&a.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true;parent=a.parent}}}
-            for(i in 0 until n.childCount)if(n.getChild(i)?.let(::visit)==true)return true;return false}
-        return visit(root)
+    private val nativeDocumentsPackages=setOf("com.google.android.documentsui","com.android.documentsui")
+    private fun transferNativeDiagnostic(label:String){
+        val root=inst.uiAutomation.rootInActiveWindow
+        val evidence=StringBuilder("NONCANONICAL actual native export window; package=").append(root?.packageName).append('\n')
+        fun visit(n:AccessibilityNodeInfo,depth:Int){
+            if(depth>45)return
+            val r=android.graphics.Rect();n.getBoundsInScreen(r)
+            evidence.append("  ".repeat(depth)).append(n.className).append(" id=").append(n.viewIdResourceName)
+                .append(" text=").append(n.text).append(" desc=").append(n.contentDescription).append(" bounds=").append(r.toShortString())
+                .append(" enabled=").append(n.isEnabled).append(" visible=").append(n.isVisibleToUser).append(" clickable=").append(n.isClickable).append('\n')
+            for(i in 0 until n.childCount)n.getChild(i)?.let{visit(it,depth+1)}
+        }
+        root?.let{visit(it,0)}
+        File(out,"diagnostic-transfer-$label.txt").writeText(evidence.toString())
+        inst.uiAutomation.takeScreenshot()?.let{bitmap->try{File(out,"diagnostic-transfer-$label.png").outputStream().use{bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}}finally{bitmap.recycle()}}
     }
-    private fun external(reason:String,action:()->Boolean){val until=SystemClock.uptimeMillis()+20000;while(SystemClock.uptimeMillis()<until){if(action())return;SystemClock.sleep(250)};fail(reason)}
+    private data class NativeTransferTarget(val pkg:String,val window:Int,val bounds:android.graphics.Rect)
+    private fun transferTarget(names:Set<String>,scopeSuffix:String?,directResourceId:String?):NativeTransferTarget?{
+        val root=inst.uiAutomation.rootInActiveWindow?:return null
+        val pkg=root.packageName?.toString()?:return null
+        if(pkg !in nativeDocumentsPackages)return null
+        val window=android.graphics.Rect();root.getBoundsInScreen(window)
+        val rows=linkedMapOf<String,android.graphics.Rect>();val queue=java.util.ArrayDeque<AccessibilityNodeInfo>();queue.add(root)
+        while(queue.isNotEmpty()){
+            val n=queue.removeFirst()
+            for(i in 0 until n.childCount)n.getChild(i)?.let(queue::addLast)
+            if(!n.isVisibleToUser||!n.isEnabled||n.isEditable||
+                listOfNotNull(n.text?.toString(),n.contentDescription?.toString()).none{label->names.any{it.equals(label,true)}})continue
+            if(directResourceId!=null&&(n.viewIdResourceName!=directResourceId||!n.isClickable))continue
+            var scope:AccessibilityNodeInfo?=n
+            while(scope!=null&&scopeSuffix!=null&&scope.viewIdResourceName?.endsWith(scopeSuffix)!=true)scope=scope.parent
+            if(scopeSuffix!=null&&scope==null)continue
+            var row:AccessibilityNodeInfo?=n
+            while(row!=null&&!row.isClickable)row=row.parent
+            if(row==null||!row.isEnabled||!row.isVisibleToUser)continue
+            val r=android.graphics.Rect();row.getBoundsInScreen(r)
+            val min=48f*ctx.resources.displayMetrics.density-.1f
+            if(window.contains(r)&&r.width()>=min&&r.height()>=min)rows[r.toShortString()]=r
+        }
+        assertTrue("Ambiguous actual native transfer target $names",rows.size<=1)
+        return rows.values.singleOrNull()?.let{NativeTransferTarget(pkg,root.windowId,it)}
+    }
+    private fun transferPhysical(names:Set<String>,scopeSuffix:String?=null,directResourceId:String?=null){
+        var found:NativeTransferTarget?=null
+        screen.waitUntil(20000){transferTarget(names,scopeSuffix,directResourceId).also{found=it}!=null}
+        val target=requireNotNull(found)
+        assertEquals("Actual native target still current before physical selection",target,transferTarget(names,scopeSuffix,directResourceId))
+        val start=SystemClock.uptimeMillis()
+        for(kind in listOf(android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_UP)){
+            val event=android.view.MotionEvent.obtain(start,SystemClock.uptimeMillis(),kind,target.bounds.exactCenterX(),target.bounds.exactCenterY(),0)
+            try{event.source=android.view.InputDevice.SOURCE_TOUCHSCREEN;assertTrue(inst.uiAutomation.injectInputEvent(event,true))}finally{event.recycle()}
+        }
+    }
+    private fun actualTransferSaf(s:ActivityScenario<NotesActivity>,selectedFile:PaperDisposableDeviceFile,defaultName:String,prefix:String){
+        try{
+            node("paper-export-start").assertIsEnabled();tap("paper-export-start")
+            screen.waitUntil(20000){inst.uiAutomation.rootInActiveWindow?.packageName?.toString() in nativeDocumentsPackages}
+            transferNativeDiagnostic("$prefix-actual-chooser")
+            transferPhysical(setOf("Show roots","Open navigation drawer"))
+            transferPhysical(setOf("Downloads"),scopeSuffix="/drawer_roots")
+            selectedFile.renamePicker(defaultName)
+            transferNativeDiagnostic("$prefix-exact-native-filename")
+            transferPhysical(setOf("Save"),directResourceId="android:id/button1")
+            screen.waitUntil(45000){
+                val actualReceipt=runCatching{
+                    screen.onAllNodesWithText("Exported",substring=true,useUnmergedTree=true).fetchSemanticsNodes().count{n->
+                        val labels=n.config.getOrNull(SemanticsProperties.Text)?.map{it.text}.orEmpty()
+                        labels.any{label->if(prefix=="mp4")label.startsWith("Exported ")&&label.contains(" actual frames · 1920 × 1080")
+                            else label.startsWith("Exported 1920 × 1080 · ")&&label.endsWith(" bytes")}
+                    }==1
+                }.getOrDefault(false)
+                actualReceipt&&bars(s,true)
+            }
+            transferNativeDiagnostic("$prefix-actual-export-receipt")
+        }catch(t:Throwable){runCatching{transferNativeDiagnostic("$prefix-native-saf-failure")};throw t}
+    }
     private fun exportMp4(s:ActivityScenario<NotesActivity>,doc:DrawingDocument):String{
         assertTrue("Reference requires actual compatible MP4 export on this test device",AdvancedAnimationExportMedia.availableVideoFormats(1920,1080,12).contains("mp4"))
         val nativeName="GrapseePaperMP4-${java.util.UUID.randomUUID()}.mp4"
         val selectedFile=PaperDisposableDeviceFile.begin(nativeName){step->File(out,"diagnostic-native-mp4-file-stages.txt").appendText(step+"\n")}
         try{
-        tap("paper-export-start");external("Actual native document destination did not open"){inst.uiAutomation.rootInActiveWindow?.packageName?.toString()?.contains("documentsui",true)==true}
-        external("Actual destination roots unavailable"){clickExternal{it.equals("Show roots",true)||it.equals("Open navigation drawer",true)}}
-        external("Actual Downloads unavailable"){clickExternal{it.equals("Downloads",true)}}
-        selectedFile.renamePicker("A river in bloom.mp4")
-        external("Actual Save unavailable"){clickExternal{it.equals("Save",true)}}
-        screen.waitUntil(45000){runCatching{screen.onNodeWithText("Exported",substring=true,useUnmergedTree=true).isDisplayed()}.getOrDefault(false)}
+        actualTransferSaf(s,selectedFile,"A river in bloom.mp4","mp4")
         val bytes=selectedFile.read();assertTrue(bytes.size>1024&&bytes.copyOfRange(4,8).toString(Charsets.US_ASCII)=="ftyp")
         val f=File(out,"diagnostic-real-export.mp4");f.writeBytes(bytes)
         val state=requireNotNull(doc.advancedAnimationState)
@@ -884,6 +965,80 @@ class PaperDrawingNativeJourneyTest {
         }
         val effectProof=if(id=="11.15")"; all four actual rapid native slider edits retained together, exact single Apply and Undo/Redo with unchanged rest of model"else""
         return "Actual editable model changed ${sha(drawingDocumentBytes(before))} → ${sha(drawingDocumentBytes(after))}; real saved GDRAW decoded byte-source matches live state$routeProof$brushProof$effectProof"
+    }
+    /** Independent real native transfer function; no canonical image or
+     * reference-state credit. Uses the same real editable source as 11.19,
+     * the actual native codec/OS destination, and unchanged persisted model. */
+    @Test fun exportNativeSafetyJourney(){
+        val theme=requireNotNull(args.getString("paperTheme"))
+        val fixture=requireNotNull(seed("11.19",theme))
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            fun currentReady(format:String){
+                val choices=if(format=="mp4")listOf("paper-export-format" to "MP4 video","paper-export-resolution" to "1920 × 1080",
+                    "paper-export-fps" to "12 fps","paper-export-range" to "All frames")else listOf("paper-export-format" to "PNG image","paper-export-resolution" to "1920 × 1080")
+                screen.waitUntil(50000){
+                    runCatching{
+                        val gone=screen.onAllNodes(hasTestTag("paper-export-format-mp4") or hasTestTag("paper-export-format-png") or
+                            hasTestTag("paper-export-fps-12") or hasTestTag("paper-export-range-all"),useUnmergedTree=true).fetchSemanticsNodes().isEmpty()
+                        val actualChoices=choices.all{(id,label)->screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag(id)),useUnmergedTree=true).isDisplayed()}
+                        val actualPreview=screen.onNodeWithContentDescription("Actual drawing to export",useUnmergedTree=true).isDisplayed()
+                        gone&&actualChoices&&actualPreview&&shown("advanced-drawing-import-export")&&bars(s,true)&&
+                            node("paper-export-start").assertIsEnabled().isDisplayed()&&document(s)==fixture
+                    }.getOrDefault(false)
+                }
+                target("paper-export-start")
+                assertTrue("Actual focused native transfer preview not committed",committed(s));assertTrue(bars(s,true))
+                assertEquals(fixture,document(s));assertTrue(persisted(fixture))
+                transferNativeDiagnostic("$format-actual-ready")
+            }
+            try{
+                assertEquals(fixture,load(s,fixture));open(s,"import-export");configure("11.19",s)
+                currentReady("mp4")
+                val movie=exportMp4(s,fixture)
+                assertEquals(fixture,document(s));assertTrue(persisted(fixture))
+                choice("paper-export-format","png")
+                currentReady("png")
+                // Exact actual selected output name, not a private encoder
+                // call. The native source image is the real active frame.
+                val nativeName="GrapseePaperPNG-${java.util.UUID.randomUUID()}.png"
+                val dest=PaperDisposableDeviceFile.begin(nativeName){File(out,"diagnostic-native-png-file-stages.txt").appendText(it+"\n")}
+                try{
+                    actualTransferSaf(s,dest,"A river in bloom.png","png")
+                    val png=dest.read()
+                    screen.onNodeWithText("Exported 1920 × 1080 · ${png.size} bytes",useUnmergedTree=true).assertIsDisplayed()
+                    assertTrue(png.size>1024&&png.copyOfRange(0,8).contentEquals(byteArrayOf(0x89.toByte(),0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a)))
+                    val source=fixture.frames.single{it.id==fixture.activeFrameId}.layers.flatMap{it.objects}.single{it.kind=="image"}
+                    val sourceBytes=java.util.Base64.getDecoder().decode(requireNotNull(source.imageBase64))
+                    val asset=inst.context.assets.open("paper-drawing-qa-transfer-scene.jpg").use{it.readBytes()}
+                    assertArrayEquals(asset,sourceBytes)
+                    val original=requireNotNull(BitmapFactory.decodeByteArray(sourceBytes,0,sourceBytes.size))
+                    val actual=requireNotNull(BitmapFactory.decodeByteArray(png,0,png.size))
+                    var error=0.0;var samples=0;val colors=mutableSetOf<Int>()
+                    try{
+                        assertEquals(1920,actual.width);assertEquals(1080,actual.height)
+                        for(iy in 0..7)for(ix in 0..7){
+                            val x=.15+.10*ix;val y=.15+.10*iy
+                            val from=original.getPixel((x*original.width).toInt(),(y*original.height).toInt())
+                            val to=actual.getPixel((x*actual.width).toInt(),(y*actual.height).toInt())
+                            assertEquals(255,Color.alpha(to));colors+=to
+                            error+=(abs(Color.red(from)-Color.red(to))+abs(Color.green(from)-Color.green(to))+abs(Color.blue(from)-Color.blue(to)))/3.0
+                            samples++
+                        }
+                        assertEquals(64,samples);error/=samples
+                        assertTrue("Actual native PNG must contain independently decoded source artwork, not blank or unrelated pixels; MAE=$error",colors.size>1&&error<18.0)
+                    }finally{original.recycle();actual.recycle()}
+                    assertEquals(fixture,document(s));assertTrue(persisted(fixture))
+                    File(out,"diagnostic-real-export.png").writeBytes(png)
+                    File(out,"diagnostic-drawing-png-export-validation.json").writeText(JSONObject()
+                        .put("name","diagnostic-real-export.png").put("nativeSelectedName",nativeName).put("sha256",sha(png)).put("bytes",png.size)
+                        .put("width",1920).put("height",1080).put("activeFrameId",fixture.activeFrameId).put("sourceObjectSHA256",sha(sourceBytes))
+                        .put("documentSHA256",sha(drawingDocumentBytes(fixture))).put("nativeDecodedNonblank",true).put("sourceSampleCount",samples).put("sourcePixelMAE",error)
+                        .put("unchangedPersistedSource",true).toString(2))
+                    File(out,"diagnostic-drawing-export-only-proof.txt").writeText(
+                        "NONCANONICAL actual native export function only; no reference frame credit. $theme\n$movie\nActual native selected PNG $nativeName ${png.size}B sha=${sha(png)}, 1920×1080 decoded original active source, $samples independent source pixels MAE=$error; actual true SAF choices and unchanged live/persisted editable source.")
+                }finally{dest.cleanup()}
+            }catch(t:Throwable){runCatching{transferNativeDiagnostic("export-only-failure")};throw t}
+        }
     }
     /** Supplemental actual native proof only. Two distinct authorized
      * artwork sources make stale pixels observable; no canonical fixture or

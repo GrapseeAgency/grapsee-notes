@@ -132,6 +132,29 @@ def verify_drawing_mp4(folder,platform):
         result.update(drawingMP4NativeValidationSHA256=sha(validation),drawingMP4ActualEncodedSamples=len(actual),drawingMP4ActualDurationMs=v["actualDurationMs"])
     return result
 
+def verify_drawing_export_only(folder,platform):
+    """Require both real native output files, independent timing and PNG source-pixel proof."""
+    if platform!="android":raise ValueError("Android-only actual export proof")
+    result=verify_drawing_mp4(folder,platform)
+    file=folder/"diagnostic-real-export.png";validation=folder/"diagnostic-drawing-png-export-validation.json"
+    v=json.loads(validation.read_text());data=file.read_bytes()
+    source=pathlib.Path(__file__).resolve().parent.parent/"android/app/src/androidTest/assets/paper-drawing-qa-transfer-scene.jpg"
+    import re,math
+    uuid=r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    video=json.loads((folder/"diagnostic-drawing-export-validation.json").read_text())
+    if not re.fullmatch(r"GrapseePaperMP4-"+uuid+r"\.mp4",video["nativeSelectedName"]):
+        raise ValueError("Invalid actual unique native MP4 filename")
+    if (v["name"]!=file.name or not re.fullmatch(r"GrapseePaperPNG-"+uuid+r"\.png",v["nativeSelectedName"]) or
+        v["sha256"]!=sha(file) or v["bytes"]!=len(data) or len(data)<1024 or dimensions(file)!=(1920,1080) or
+        (v["width"],v["height"])!=(1920,1080) or v["sourceObjectSHA256"]!=sha(source) or
+        not re.fullmatch(r"[0-9a-f]{64}",v["documentSHA256"]) or not v["activeFrameId"] or
+        v["nativeDecodedNonblank"] is not True or v["unchangedPersistedSource"] is not True or v["sourceSampleCount"]!=64 or
+        type(v["sourcePixelMAE"]) not in (float,int) or not math.isfinite(v["sourcePixelMAE"]) or not 0<=v["sourcePixelMAE"]<18):
+        raise ValueError("Invalid actual native PNG byte identity or active source pixel/unchanged model proof")
+    result.update(drawingPNGSHA256=sha(file),drawingPNGBytes=len(data),drawingPNGNativeValidationSHA256=sha(validation),
+        drawingPNGSourceSHA256=v["sourceObjectSHA256"],drawingPNGSourceSamples=v["sourceSampleCount"],drawingPNGSourceMAE=v["sourcePixelMAE"])
+    return result
+
 def applicable_journeys(journeys,platform,full_batch):
     # Every canonical screen remains mandatory on both platforms. Only
     # explicitly noncanonical supplementary cases may be platform-specific.
@@ -191,6 +214,7 @@ def main():
                 result.update(proofSHA256=sha(pr))
                 if j.get("requiresExportBytes"):result.update(verify_export_proof(folder,a.platform))
                 if j.get("requiresDurableNotebook"):result["durableNativeProof"]=verify_durable_d(folder,a.platform,j["case"])
+                if j.get("requiresDrawingExportBytes"):result.update(verify_drawing_export_only(folder,a.platform))
                 if a.scope in {"E","F","G","H","I"} and j["case"]=="11.19":result.update(verify_drawing_mp4(folder,a.platform))
                 result["passed"]=passed
             except (OSError,ValueError,KeyError,TypeError) as e:result["reason"]=str(e)

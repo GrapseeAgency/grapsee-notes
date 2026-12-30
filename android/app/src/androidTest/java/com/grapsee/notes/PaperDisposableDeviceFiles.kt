@@ -21,7 +21,7 @@ internal class PaperDisposableDeviceFile private constructor(
     internal data class StatResult(val identity:StatIdentity?,val explicitlyMissing:Boolean)
     companion object {
         private val uuid="[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-        private val accepted=Regex("(?:GrapseePaperC-$uuid-copy[.]png|Grapsee-notebook-qa-$uuid[.]json|GrapseePaperMP4-$uuid[.]mp4)")
+        private val accepted=Regex("(?:GrapseePaperC-$uuid-copy[.]png|Grapsee-notebook-qa-$uuid[.]json|GrapseePaperMP4-$uuid[.]mp4|GrapseePaperPNG-$uuid[.]png)")
         internal fun validName(value:String)=accepted.matches(value)
         private const val downloadDirectory="/sdcard/Download"
         // Toybox stat uses lstat by default (so an unexpected symlink is

@@ -708,6 +708,14 @@
         "androidMethod": "previewIdentitySafetyJourney",
         "iphoneMethod": "testPaperDrawingPreviewIdentitySafety",
         "proof": "drawing-preview-identity"
+      },
+      {
+        "case": "export-only",
+        "screens": [],
+        "platforms": ["android"],
+        "androidMethod": "exportNativeSafetyJourney",
+        "proof": "drawing-export-only",
+        "requiresDrawingExportBytes": true
       }
     ]
   }

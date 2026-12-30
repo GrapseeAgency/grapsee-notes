@@ -68,5 +68,35 @@ class SupplementalPlatformTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             select([self.canonical,self.additional,self.additional],"android",["11.18"])
 
+class DrawingExportOnlyValidatorTests(unittest.TestCase):
+    """Synthetic unit fixtures only; the actual native proof is independent."""
+    def setUp(self):
+        spec=importlib.util.spec_from_file_location("receipt",TOOL)
+        self.module=importlib.util.module_from_spec(spec);spec.loader.exec_module(self.module)
+    def test_png_identity_and_wrong_source_or_bytes_fail_closed(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory(prefix="synthetic-png-validator-unit-only-") as tmp:
+            root=pathlib.Path(tmp);token="8a26ea7a-b1f9-4fe5-b8c0-353e03a14834"
+            file=root/"diagnostic-real-export.png"
+            file.write_bytes(bytes.fromhex("89504e470d0a1a0a")+chunk(b"IHDR",struct.pack(">IIBBBBB",1920,1080,8,6,0,0,0))+
+                chunk(b"IDAT",zlib.compress((bytes((0,))+bytes((32,64,128,255))*1920)*1080))+chunk(b"IEND",b""))
+            source=TOOL.resolve().parent.parent/"android/app/src/androidTest/assets/paper-drawing-qa-transfer-scene.jpg"
+            vid=root/"diagnostic-drawing-export-validation.json";vid.write_text(json.dumps({"nativeSelectedName":"GrapseePaperMP4-"+token+".mp4"}))
+            validation=root/"diagnostic-drawing-png-export-validation.json"
+            v={"name":file.name,"nativeSelectedName":"GrapseePaperPNG-"+token+".png","sha256":self.module.sha(file),"bytes":file.stat().st_size,
+                "width":1920,"height":1080,"activeFrameId":token,"sourceObjectSHA256":self.module.sha(source),"documentSHA256":"a"*64,
+                "nativeDecodedNonblank":True,"sourceSampleCount":64,"sourcePixelMAE":4.0,"unchangedPersistedSource":True}
+            # Only isolate the already-tested MP4 gate; no synthetic byte
+            # claim is ever passed through a hosted native receipt.
+            with patch.object(self.module,"verify_drawing_mp4",return_value={"drawingMP4SHA256":"unit-mock-only"}):
+                validation.write_text(json.dumps(v));self.assertEqual(self.module.verify_drawing_export_only(root,"android")["drawingPNGSHA256"],self.module.sha(file))
+                for bad in ({"sha256":"b"*64},{"sourceObjectSHA256":"c"*64},{"width":1919},{"sourcePixelMAE":18.0},{"sourceSampleCount":63},
+                    {"unchangedPersistedSource":False},{"nativeSelectedName":"user.png"},{"nativeDecodedNonblank":False}):
+                    validation.write_text(json.dumps(dict(v,**bad)))
+                    with self.assertRaises(ValueError):self.module.verify_drawing_export_only(root,"android")
+                validation.write_text(json.dumps(v));file.unlink()
+                with self.assertRaises(OSError):self.module.verify_drawing_export_only(root,"android")
+                with self.assertRaises(ValueError):self.module.verify_drawing_export_only(root,"iphone")
+
 if __name__=="__main__":
     unittest.main()
