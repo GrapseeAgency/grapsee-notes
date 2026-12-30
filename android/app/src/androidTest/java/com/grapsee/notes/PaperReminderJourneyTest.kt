@@ -583,6 +583,25 @@ class PaperReminderJourneyTest {
         }
     }
 
+    private fun notificationShadeDiagnostic(label:String){
+        val ui=inst.uiAutomation
+        val out=StringBuilder("NONCANONICAL actual native notification shade\n")
+        fun visit(n:AccessibilityNodeInfo,depth:Int){
+            if(depth>45)return
+            val b=android.graphics.Rect();n.getBoundsInScreen(b)
+            out.append("  ".repeat(depth)).append(n.className).append(" id=").append(n.viewIdResourceName)
+                .append(" text=").append(n.text).append(" desc=").append(n.contentDescription).append(" bounds=").append(b.toShortString())
+                .append(" enabled=").append(n.isEnabled).append(" visible=").append(n.isVisibleToUser).append(" clickable=").append(n.isClickable).append('\n')
+            for(i in 0 until n.childCount)n.getChild(i)?.let{visit(it,depth+1)}
+        }
+        val root=ui.rootInActiveWindow;out.append("Active native package=").append(root?.packageName).append('\n')
+        root?.let{visit(it,0)}
+        ui.windows.forEach{w->val b=android.graphics.Rect();w.getBoundsInScreen(b)
+            out.append("Window package=").append(w.root?.packageName).append(" focused=").append(w.isFocused).append(" type=").append(w.type).append(" bounds=").append(b.toShortString()).append('\n')
+            if(w.root?.packageName?.toString()=="com.android.systemui")w.root?.let{visit(it,0)}
+        }
+        remember(label,out.toString());screenshot(label)
+    }
     @Test fun testNativeReminderObservedDelivery(){
         checkpoint("observed-delivery test entered")
         disposable()
@@ -615,22 +634,50 @@ class PaperReminderJourneyTest {
             assertEquals("Grapsee Notes",delivered.notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
             assertEquals("You have a note reminder.",delivered.notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
             actualRecord{it.id==r.id&&it.generation==r.generation&&it.status==PaperReminderStatus.DELIVERED}
+            remember("delivery-os-observed","Actual Android NotificationManager posted package=${delivered.packageName} tag=${delivered.tag} id=${delivered.id} generation=${r.generation} postTime=${delivered.postTime}; generic private title/body and persisted DELIVERED verified before native shade action.")
             shell("cmd statusbar expand-notifications")
-            val end=SystemClock.uptimeMillis()+15000
+            notificationShadeDiagnostic("delivery-shade-requested")
+            val end=SystemClock.uptimeMillis()+20000
             var tapped=false
             while(SystemClock.uptimeMillis()<end&&!tapped){
-                val root=inst.uiAutomation.rootInActiveWindow
-                if(root?.packageName?.toString()=="com.android.systemui"){
-                    val texts=root.findAccessibilityNodeInfosByText("You have a note reminder.")
-                        .filter{it.isVisibleToUser&&it.text?.toString()=="You have a note reminder."}
-                    if(texts.size==1){
-                        var row:AccessibilityNodeInfo?=texts.single()
-                        while(row!=null&&!row.isClickable){row=row.parent}
-                        if(row!=null&&row.isVisibleToUser){screenshot("actual-system-delivered");tapped=row.performAction(AccessibilityNodeInfo.ACTION_CLICK)}
+                val active=inst.uiAutomation.rootInActiveWindow
+                val roots=buildList{
+                    if(active!=null&&active.packageName?.toString()=="com.android.systemui")add(active)
+                    inst.uiAutomation.windows.filter{it.isFocused||it.isActive}.forEach{w->
+                        w.root?.takeIf{it.packageName?.toString()=="com.android.systemui"}?.let(::add)
                     }
+                }
+                val rows=linkedMapOf<String,android.graphics.Rect>()
+                for(root in roots){
+                    val window=android.graphics.Rect();root.getBoundsInScreen(window)
+                    val texts=root.findAccessibilityNodeInfosByText("You have a note reminder.")
+                        .filter{it.isVisibleToUser&&it.isEnabled&&it.text?.toString()=="You have a note reminder."}
+                    for(text in texts){
+                        var row:AccessibilityNodeInfo?=text
+                        while(row!=null&&!row.isClickable)row=row.parent
+                        if(row==null||!row.isVisibleToUser||!row.isEnabled)continue
+                        val sameTitle=row.findAccessibilityNodeInfosByText("Grapsee Notes").any{it.isVisibleToUser&&it.text?.toString()=="Grapsee Notes"}
+                        if(!sameTitle)continue
+                        val bounds=android.graphics.Rect();row.getBoundsInScreen(bounds)
+                        val min=48f*ctx.resources.displayMetrics.density-.1f
+                        if(window.contains(bounds)&&bounds.width()>=min&&bounds.height()>=min)rows[bounds.toShortString()]=bounds
+                    }
+                }
+                assertTrue("Ambiguous actual system notification row",rows.size<=1)
+                val bounds=rows.values.singleOrNull()
+                if(bounds!=null){
+                    assertTrue("Exact posted notification must still be active",manager.activeNotifications.any{it.tag==r.id&&it.id==0&&it.notification.extras.getString("grapsee-reminder-generation")==r.generation})
+                    screenshot("actual-system-delivered");notificationShadeDiagnostic("delivery-exact-row")
+                    val start=SystemClock.uptimeMillis()
+                    for(kind in listOf(android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_UP)){
+                        val event=android.view.MotionEvent.obtain(start,SystemClock.uptimeMillis(),kind,bounds.exactCenterX(),bounds.exactCenterY(),0)
+                        try{event.source=android.view.InputDevice.SOURCE_TOUCHSCREEN;assertTrue(inst.uiAutomation.injectInputEvent(event,true))}finally{event.recycle()}
+                    }
+                    tapped=true
                 }
                 if(!tapped)SystemClock.sleep(200)
             }
+            if(!tapped)notificationShadeDiagnostic("delivery-shade-row-unreachable")
             assertTrue("Tap the genuine native system notification row",tapped)
             await("editor-title");assertEquals(otherDraft,actualDraft(s))
             node("editor-title").assertTextContains("Unsaved work")

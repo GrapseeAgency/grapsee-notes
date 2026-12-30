@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -96,26 +97,47 @@ private fun reminderDateLabel(value:Long,zoneId:String?=null)=Instant.ofEpochMil
         }}
     }},confirmButton={TextButton(onClick={snooze=null}){Text("Cancel")}})}}
 }
+/** The actual ISO Monday-first calendar includes real adjacent dates,
+ * completing its leading and trailing weeks rather than blank placeholders. */
+internal fun paperReminderCalendarDays(month:YearMonth):List<LocalDate>{
+    val first=month.atDay(1)
+    val offset=first.dayOfWeek.value-1
+    val count=(offset+month.lengthOfMonth()+6)/7*7
+    val start=first.minusDays(offset.toLong())
+    return List(count){start.plusDays(it.toLong())}
+}
+internal fun paperReminderCalendarLabel(date:LocalDate,locale:Locale):String=
+    date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL).withLocale(locale))
+
 @Composable private fun PaperReminderCalendar(p:GrapseePaperPalette,selected:LocalDate,onSelect:(LocalDate)->Unit,enabled:Boolean,zone:ZoneId){
     var month by rememberSaveable(selected.toString()){mutableStateOf(YearMonth.from(selected).toString())};val actual=YearMonth.parse(month)
-    val first=actual.atDay(1);val offset=first.dayOfWeek.value-1;val slots=(offset+actual.lengthOfMonth()+6)/7*7
-    Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+    val days=remember(actual){paperReminderCalendarDays(actual)}
+    Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+        PaperText(actual.month.getDisplayName(TextStyle.FULL,Locale.getDefault())+" "+actual.year,p,17f,true,Modifier.weight(1f),maxLines=2)
         PaperIconButton("ChevronLeft","Previous month",p,Modifier.testTag("paper-reminder-month-prev"),enabled=enabled){month=actual.minusMonths(1).toString()}
-        PaperText(actual.month.getDisplayName(TextStyle.FULL,Locale.getDefault())+" "+actual.year,p,17f,true)
         PaperIconButton("ChevronRight","Next month",p,Modifier.testTag("paper-reminder-month-next"),enabled=enabled){month=actual.plusMonths(1).toString()}
     }
     BoxWithConstraints(Modifier.fillMaxWidth()){
         val calendarWidth=maxOf(maxWidth,336.dp)
         Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())){
-    Row(Modifier.width(calendarWidth)){DayOfWeek.entries.forEach{day->Box(Modifier.weight(1f).height(34.dp),contentAlignment=Alignment.Center){PaperText(day.getDisplayName(TextStyle.SHORT,Locale.getDefault()),p,11.5f,color=p.secondary,maxLines=1)}}}
-    val today=paperReminderCalendarToday(System.currentTimeMillis(),zone)
-    repeat(slots/7){week->Row(Modifier.width(calendarWidth)){repeat(7){column->val day=week*7+column-offset+1
-        if(day in 1..actual.lengthOfMonth()){val date=actual.atDay(day);val picked=date==selected
-            Box(Modifier.weight(1f).heightIn(min=48.dp).testTag("paper-reminder-day-$date").semantics{this.selected=picked}.clickable(enabled=enabled&&!date.isBefore(today),role=Role.Button){onSelect(date)},contentAlignment=Alignment.Center){
-                Box(Modifier.size(36.dp).clip(CircleShape).then(if(picked)Modifier.background(p.primaryFill)else Modifier),contentAlignment=Alignment.Center){PaperText(day.toString(),p,14f,picked,color=if(picked)p.onPrimary else if(date.isBefore(today))p.muted else p.text)}
+            Row(Modifier.width(calendarWidth)){
+                DayOfWeek.entries.forEach{day->Box(Modifier.weight(1f).height(34.dp),contentAlignment=Alignment.Center){
+                    PaperText(day.getDisplayName(TextStyle.SHORT,Locale.getDefault()),p,11.5f,color=p.secondary,maxLines=1)
+                }}
             }
-        }else Spacer(Modifier.weight(1f).height(48.dp))
-    }}}
+            val today=paperReminderCalendarToday(System.currentTimeMillis(),zone)
+            days.chunked(7).forEach{week->Row(Modifier.width(calendarWidth)){
+                week.forEach{date->
+                    val picked=date==selected;val adjacent=YearMonth.from(date)!=actual
+                    Box(Modifier.weight(1f).heightIn(min=48.dp).testTag("paper-reminder-day-$date").semantics{
+                        this.selected=picked;contentDescription=paperReminderCalendarLabel(date,Locale.getDefault())
+                    }.clickable(enabled=enabled&&!date.isBefore(today),role=Role.Button){onSelect(date)},contentAlignment=Alignment.Center){
+                        Box(Modifier.size(36.dp).clip(CircleShape).then(if(picked)Modifier.background(p.primaryFill)else Modifier),contentAlignment=Alignment.Center){
+                            PaperText(date.dayOfMonth.toString(),p,14f,picked,color=if(picked)p.onPrimary else if(adjacent||date.isBefore(today))p.muted else p.text)
+                        }
+                    }
+                }
+            }}
         }
     }
 }
@@ -151,7 +173,7 @@ private fun reminderDateLabel(value:Long,zoneId:String?=null)=Instant.ofEpochMil
         else if(note!=null&&m.notes.any{it.id==note.id})controller.schedule(note.id,whenDue,existing,selectedRepeat,alert,zone.id){result->if(!controller.allowed)permission(result.takeIf{it.status==PaperReminderStatus.FAILED});onClose()}
     }
     PaperPortraitPage(p,"paper-reminder-setup"){
-        PaperPageHeader(p,"Reminder",onClose,backEnabled=!controller.busy){PaperTextAction(p,if(controller.busy)"Saving…"else"Done","paper-reminder-confirm",enabled,::confirm)}
+        PaperPageHeader(p,"Reminder",onClose,backEnabled=!controller.busy){PaperTextAction(p,if(controller.busy)"Saving…"else if(note!=null)"Save"else"Done","paper-reminder-confirm",enabled,::confirm)}
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp)){
             Row(Modifier.fillMaxWidth().heightIn(min=75.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(13.dp)){if(note!=null)PaperNoteArt(note,p.dark,p,Modifier.size(54.dp,48.dp),false)else Box(Modifier.size(54.dp,48.dp).clip(RoundedCornerShape(8.dp)).background(p.tint),contentAlignment=Alignment.Center){GrapseePaperIcon("FileText",null,Modifier.size(24.dp),tint=p.action)}
                 Column(Modifier.weight(1f)){PaperText(note?.displayTitle?:draft?.title?.ifBlank{"Untitled note"}?:"Note",p,15f,true,maxLines=3);PaperText(if(draft!=null&&alreadySaved!=null&&staged==null)"Existing saved reminder"else if(draft!=null)"Schedule after saving"else"Local note reminder",p,12.5f,color=p.secondary)}

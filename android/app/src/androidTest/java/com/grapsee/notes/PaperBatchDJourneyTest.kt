@@ -844,6 +844,57 @@ class PaperBatchDJourneyTest {
         }
         return requireNotNull(actual)
     }
+    private fun verifyActualAdjacentCalendar(s:ActivityScenario<NotesActivity>,day:LocalDate,today:LocalDate){
+        fun visibleDay(date:LocalDate){
+            val id="paper-reminder-day-$date"
+            reveal(id);target(id)
+            val expected=date.format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.FULL).withLocale(java.util.Locale.getDefault()))
+            node(id).assertContentDescriptionEquals(expected)
+        }
+        fun selectedDay(date:LocalDate){
+            visibleDay(date)
+            node("paper-reminder-day-$date").assertIsSelected()
+            reveal("paper-reminder-date");node("paper-reminder-date").assertTextContains(date.toString())
+            reveal("paper-reminder-time");node("paper-reminder-time").assertTextContains("09:00")
+        }
+        selectedDay(day)
+        val origin=YearMonth.from(day)
+        val initialFirst=origin.atDay(1)
+        val leading=initialFirst.minusDays((initialFirst.dayOfWeek.value-1).toLong())
+        val past=leading.takeIf{it.isBefore(initialFirst)&&it.isBefore(today)}
+        if(past!=null){
+            visibleDay(past)
+            node("paper-reminder-day-$past").assertIsNotEnabled()
+        }
+        // If this month ends on Sunday it has no trailing adjacent dates.
+        // Navigate through actual month arrows to a grid with a real trailing date.
+        var month=origin
+        var steps=0
+        while(month.atEndOfMonth().dayOfWeek==java.time.DayOfWeek.SUNDAY&&steps<3){
+            reveal("paper-reminder-month-next");actualEnabled("paper-reminder-month-next");action("paper-reminder-month-next")
+            month=month.plusMonths(1);steps++
+            visibleDay(month.atDay(1))
+        }
+        assertNotEquals(java.time.DayOfWeek.SUNDAY,month.atEndOfMonth().dayOfWeek)
+        val adjacent=month.plusMonths(1).atDay(1)
+        assertTrue(adjacent.isAfter(today))
+        visibleDay(adjacent)
+        val adjacentId="paper-reminder-day-$adjacent"
+        node(adjacentId).assertIsNotSelected();actualEnabled(adjacentId);action(adjacentId)
+        selectedDay(adjacent)
+        repeat(steps+1){
+            reveal("paper-reminder-month-prev");actualEnabled("paper-reminder-month-prev");action("paper-reminder-month-prev")
+        }
+        visibleDay(day)
+        val originalId="paper-reminder-day-$day"
+        node(originalId).assertIsNotSelected();actualEnabled(originalId);action(originalId)
+        selectedDay(day)
+        actualEnabled("paper-reminder-confirm")
+        screen.onNodeWithTag("paper-reminder-confirm",useUnmergedTree=false).assertTextContains("Save")
+        assertFalse(permissionGranted());assertNull(permissionRoot())
+        assertTrue(service.list().isEmpty());assertNoPendingAlarm("adjacent-before-confirm")
+        proof("reminder-calendar-adjacent","Actual enabled adjacent date $adjacent selected from displayed month $month; full localized date semantics, original $day and time 09:00 restored, visible saved-note Save action. Past leading date blocked: ${past?:"not present in original grid"}. No permission prompted or alarm staged before explicit Save.")
+    }
     @Test fun testNativePaperReminderCalendarJourney(){
         seed();val before=snapshot();assertFalse(permissionGranted());assertNull(permissionRoot());assertTrue(service.list().isEmpty())
         // Actual calendar date is future relative to the disposable device,
@@ -860,6 +911,7 @@ class PaperBatchDJourneyTest {
             }
             assertNull(permissionRoot());assertTrue(service.list().isEmpty());assertNoPendingAlarm("before-confirm")
             action("paper-reminder-manual","paper-reminder-setup");imeText(s,"paper-reminder-date",day.toString());imeText(s,"paper-reminder-time","09:00")
+            diagnosticTransition(s,"reminder-actual-adjacent-date"){verifyActualAdjacentCalendar(s,day,today)}
             diagnosticTransition(s,"reminder-explicit-confirm"){
                 actualEnabled("paper-reminder-confirm");assertFalse(permissionGranted());assertNull(permissionRoot())
                 action("paper-reminder-confirm")

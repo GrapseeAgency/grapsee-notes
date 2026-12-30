@@ -138,9 +138,16 @@ jobs:
             # suppress dialogs, force-stop launcher, or accept an app capture
             # behind the Android-owned error/permission window.
             for _ in $(seq 1 45); do
-              actual="$(timeout 10 adb shell dumpsys window windows | tr -d '\r' | grep -m 1 'mCurrentFocus=' || true)"
+              # The API35 'windows' subcommand omits the full focus record.
+              # Read the complete native dump and require one exact focus line.
+              local window_dump
+              if window_dump="$(timeout 15 adb shell dumpsys window | tr -d '\r')"; then
+                actual="$(printf '%s\n' "$window_dump" | grep -E '^[[:space:]]*mCurrentFocus=Window\{[^}]+\}$' || true)"
+              else
+                actual=""
+              fi
               printf '%s %s\n' "$label" "$actual" >> "$dir/diagnostic-avd-launcher-focus.txt"
-              if [[ "$actual" == *'com.google.android.apps.nexuslauncher/'* ]]; then
+              if [[ "$actual" != *$'\n'* && "$actual" =~ ^[[:space:]]*mCurrentFocus=Window\{[^}]*[[:space:]]com\.google\.android\.apps\.nexuslauncher/[^}]+\}$ ]]; then
                 stable=$((stable+1))
                 if [ "$stable" -ge 3 ]; then return 0; fi
               else

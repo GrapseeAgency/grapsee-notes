@@ -67,6 +67,48 @@ class PaperDNotebookExportNativeTest {
         while(q.isNotEmpty()){val n=q.removeFirst();list+=n;for(i in 0 until n.childCount)n.getChild(i)?.let(q::addLast)}
         return list
     }
+    private fun exportPhase(s:ActivityScenario<NotesActivity>,label:String){
+        s.onActivity{a->
+            val m=ViewModelProvider(a)[NotesModel::class.java]
+            checkpoint("$label actual phase=${m.paperNotebookExport.state.phase} canStart=${m.paperNotebookExportCanStart} route=${m.expandedDestination} focus=${a.hasWindowFocus()} busy=${m.busy}")
+        }
+    }
+    private fun exportTouch(s:ActivityScenario<NotesActivity>){
+        await("paper-backup-export");val control=node("paper-backup-export")
+        control.assertIsEnabled();val semantic=control.fetchSemanticsNode();val size=semantic.boundsInRoot
+        val minimum=48f*ctx.resources.displayMetrics.density-.1f
+        assertTrue("Actual Compose target fully visible",size.width>=minimum&&size.height>=minimum&&size.width>=semantic.size.width-1&&size.height>=semantic.size.height-1)
+        exportPhase(s,"before actual export touch")
+        val end=SystemClock.uptimeMillis()+15000
+        var hit:android.graphics.Rect?=null
+        while(SystemClock.uptimeMillis()<end&&hit==null){
+            val r=inst.uiAutomation.rootInActiveWindow
+            if(r!=null&&r.packageName?.toString()==ctx.packageName){
+                val rows=linkedMapOf<String,android.graphics.Rect>()
+                val window=android.graphics.Rect();r.getBoundsInScreen(window)
+                for(n in nativeNodes(r).filter{it.text?.toString()=="Export notebook file"&&it.isVisibleToUser&&it.isEnabled}){
+                    var candidate:AccessibilityNodeInfo?=n
+                    while(candidate!=null&&!candidate.isClickable)candidate=candidate.parent
+                    if(candidate!=null&&candidate.isEnabled&&candidate.isVisibleToUser){
+                        val b=android.graphics.Rect();candidate.getBoundsInScreen(b)
+                        if(window.contains(b)&&b.width()>=minimum&&b.height()>=minimum)rows[b.toShortString()]=b
+                    }
+                }
+                assertTrue("Ambiguous actual active export button",rows.size<=1)
+                hit=rows.values.singleOrNull()
+            }
+            if(hit==null)SystemClock.sleep(150)
+        }
+        val b=checkNotNull(hit){"Actual full native export button unavailable"}
+        assertEquals(ctx.packageName,inst.uiAutomation.rootInActiveWindow?.packageName?.toString())
+        checkpoint("actual physical export target "+b.toShortString())
+        val at=SystemClock.uptimeMillis()
+        for(kind in listOf(android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_UP)){
+            val event=android.view.MotionEvent.obtain(at,SystemClock.uptimeMillis(),kind,b.exactCenterX(),b.exactCenterY(),0)
+            try{event.source=android.view.InputDevice.SOURCE_TOUCHSCREEN;assertTrue(inst.uiAutomation.injectInputEvent(event,true))}finally{event.recycle()}
+        }
+        exportPhase(s,"after actual export touch")
+    }
     private fun waitDocs():AccessibilityNodeInfo{
         checkpoint("await actual DocumentsUI owner")
         val end=SystemClock.uptimeMillis()+30000
@@ -167,14 +209,14 @@ class PaperDNotebookExportNativeTest {
                 checkpoint("actual disclosure and synthetic notebook verified; before inventory")
                 val before=book.readBytes();val original=inventory();File(dir,"diagnostic-export-notebook-before.json").writeBytes(before)
                 live("native-before-export-cancel")
-                action("paper-backup-export");waitDocs();live("native-cancel-picker")
+                exportTouch(s);waitDocs();live("native-cancel-picker")
                 // Actual device Back on the disposable external picker: no destination.
                 assertNotNull(root());checkpoint("before actual external Back, cancel no destination");shellBytes("input keyevent 4");checkpoint("after actual external Back")
                 revealText("paper-backup-result");node("paper-backup-result").assertTextContains("Export canceled. No copy was written.")
                 node("paper-backup-verified").assertDoesNotExist();val canceled=inventory();assertEquals(original,canceled);assertArrayEquals(before,book.readBytes())
                 selectedFile.assertAbsent() // Actual canceled native picker wrote no selected copy.
                 live("native-cancel-return")
-                action("paper-backup-export");waitDocs();live("native-save-picker")
+                exportTouch(s);waitDocs();live("native-save-picker")
                 systemClick(setOf("Show roots","Open navigation drawer"));systemClick(setOf("Downloads"))
                 checkpoint("before actual unique native filename edit");selectedFile.renamePicker("Grapsee-notebook.json");live("native-exact-filename")
                 systemClick(setOf("Save"))
@@ -193,7 +235,7 @@ class PaperDNotebookExportNativeTest {
                 }catch(t:Throwable){
                     // Capture the still-active real UI before closing the Activity.
                     checkpoint("actual in-Activity failure: "+t.javaClass.simpleName+": "+t.message)
-                    runCatching{live("native-export-failure-before-disposal")};throw t
+                    runCatching{exportPhase(s,"actual export failure")};runCatching{live("native-export-failure-before-disposal")};throw t
                 }
             }
         }catch(t:Throwable){checkpoint("actual outer failure: "+t.javaClass.simpleName+": "+t.message);throw t}
