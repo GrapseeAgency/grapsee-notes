@@ -287,7 +287,21 @@ class PaperBatchCJourneyTest {
         tapText("View all");await("expanded-favorites");reveal("favorite-pinned-"+uuid(2));tap("favorite-pinned-"+uuid(2));await("expanded-detail")
         awaitModel(s){it.expandedDestination==ExpandedDestination.Detail(uuid(2))}
     }
-    private fun edit(s:ActivityScenario<NotesActivity>,id:Int){action("detail-edit");await("editor-title");awaitModel(s){it.draft?.original?.id==uuid(id)}}
+    private fun edit(s:ActivityScenario<NotesActivity>,id:Int){
+        val expected=ExpandedDestination.Detail(uuid(id))
+        try{
+            awaitModel(s){it.readable&&!it.busy&&it.expandedDestination==expected&&it.draft==null}
+            reveal("detail-edit")
+            liveStage("detail-edit-$id-before",s,true)
+            screen.waitUntil(25000){model(s){it.readable&&!it.busy&&it.expandedDestination==expected&&it.draft==null}&&
+                runCatching{node("detail-edit").assertIsEnabled();fullyVisible("detail-edit")}.getOrDefault(false)}
+            target("detail-edit");node("detail-edit").assertIsEnabled()
+            node("detail-edit").performTouchInput{click()}
+            liveStage("detail-edit-$id-actual-tap",s,true)
+            await("editor-title");awaitModel(s){it.draft?.original?.id==uuid(id)}
+            liveStage("detail-edit-$id-actual-open",s,true)
+        }catch(t:Throwable){liveStage("detail-edit-$id-failure",s,true);throw t}
+    }
     private fun save(s:ActivityScenario<NotesActivity>,id:Int?=null,title:String?=null){
         action("editor-save");awaitModel(s){m->m.draft==null&&!m.busy}
         screen.waitUntil(25000){if(id!=null)snapshot().notes.any{it.id==uuid(id)}else snapshot().notes.any{it.title==title}}
@@ -456,9 +470,35 @@ class PaperBatchCJourneyTest {
             liveStage("attachment-before-copy",s,true)
             nativeAttachmentCopy(original,originalBytes);exactAttachmentPreview(s,uuid(10),original,"1 of 14")
             liveStage("attachment-before-fullscreen",s,true)
-            action("paper-preview-fullscreen");await("paper-preview-zoom");action("paper-preview-zoom-reset")
-            val closeZoom=screen.onNode(hasTestTag("paper-page-back") and hasAnyAncestor(hasTestTag("paper-preview-zoom")),useUnmergedTree=true)
-            closeZoom.assertIsDisplayed();closeZoom.performTouchInput{click()};screen.waitUntil(20000){!exists("paper-preview-zoom")}
+            try{
+                action("paper-preview-fullscreen");await("paper-preview-zoom")
+                liveStage("attachment-actual-fullscreen-open",s,true)
+                textWithin("paper-preview-zoom","100%")
+                // Fullscreen is a real non-scrolling modal; never attempt a
+                // synthetic scroll on Reset. Prove its actual full target.
+                val zoomIn=screen.onNode((hasContentDescription("Zoom in") or hasAnyDescendant(hasContentDescription("Zoom in"))) and hasClickAction() and hasAnyAncestor(hasTestTag("paper-preview-zoom")),useUnmergedTree=true)
+                screen.waitUntil(20000){runCatching{zoomIn.assertIsEnabled();zoomIn.isDisplayed()}.getOrDefault(false)}
+                val zoomNode=zoomIn.fetchSemanticsNode();val zb=zoomNode.boundsInRoot
+                val min=48f*ctx.resources.displayMetrics.density-.1f
+                assertTrue("Actual Zoom in target must be full and >=48dp",zb.width>=zoomNode.size.width-1f&&zb.height>=zoomNode.size.height-1f&&zb.width>=min&&zb.height>=min)
+                zoomIn.performTouchInput{click()}
+                screen.waitUntil(20000){runCatching{textWithin("paper-preview-zoom","125%");true}.getOrDefault(false)}
+                liveStage("attachment-actual-zoom-in",s,true)
+                await("paper-preview-zoom-reset")
+                liveStage("attachment-actual-reset-before",s,true)
+                screen.waitUntil(20000){fullyVisible("paper-preview-zoom-reset")}
+                target("paper-preview-zoom-reset");node("paper-preview-zoom-reset").assertIsEnabled();tap("paper-preview-zoom-reset")
+                screen.waitUntil(20000){runCatching{textWithin("paper-preview-zoom","100%");true}.getOrDefault(false)}
+                liveStage("attachment-actual-reset-after",s,true)
+                val closeZoom=screen.onNode(hasTestTag("paper-page-back") and hasAnyAncestor(hasTestTag("paper-preview-zoom")),useUnmergedTree=true)
+                closeZoom.assertIsDisplayed();closeZoom.assertIsEnabled()
+                val back=closeZoom.fetchSemanticsNode();val b=back.boundsInRoot
+                assertTrue("Actual fullscreen Back target must be full and >=48dp",b.width>=back.size.width-1f&&b.height>=back.size.height-1f&&b.width>=min&&b.height>=min)
+                closeZoom.performTouchInput{click()};screen.waitUntil(20000){!exists("paper-preview-zoom")}
+                exactAttachmentPreview(s,uuid(10),original,"1 of 14")
+                assertArrayEquals(originalBytes,bytes(original))
+                liveStage("attachment-actual-fullscreen-back",s,true)
+            }catch(t:Throwable){liveStage("attachment-fullscreen-or-reset-failure",s,true);throw t}
             liveStage("attachment-before-crop",s,true)
             action("paper-preview-crop");await("paper-image-edit");reveal("paper-image-crop-left")
             node("paper-image-crop-left").performSemanticsAction(SemanticsActions.SetProgress){assertTrue(it(.15f))}
@@ -601,10 +641,11 @@ class PaperBatchCJourneyTest {
         var focused=false;s.onActivity{focused=it.hasWindowFocus()}
         return focused
     }
-    /** Exact actual file row, never the separate Preview child or query.
-     * No retry unless native DocumentsUI is still the same focused window,
-     * the same unique row remains, and the real scanner ticket/queue did
-     * not change. A dispatched input alone is not a successful selection. */
+    /** Real native DocumentsUI List item accessibility action, never the
+     * separate Preview child or query. The action is valid only on the
+     * same unique enabled full-size filename row and unchanged real scanner
+     * ticket/queue. A successful dispatch is not the result: require actual
+     * foreground scanner return and later independently verified source bytes. */
     private fun selectExactGalleryRow(s:ActivityScenario<NotesActivity>,name:String,packages:Set<String>,timeout:Long):Boolean{
         fun exactRow(root:AccessibilityNodeInfo):AccessibilityNodeInfo?{
             val rows=linkedMapOf<String,AccessibilityNodeInfo>();val q=java.util.ArrayDeque<AccessibilityNodeInfo>();q.add(root)
@@ -655,49 +696,32 @@ class PaperBatchCJourneyTest {
                     fail("Actual selected provider/window/file changed before selection: $name")
                 }
                 val before=galleryCheckpoint(s)
-                var lastTouch:Pair<Int,String>?=null
-                fun proveReturn(){
-                    val (attempt,bounds)=requireNotNull(lastTouch){"No physical selection was dispatched for this exact row"}
-                    proof("gallery-selection-"+name.substringAfterLast("-page-").substringBefore(".png"),
-                        "Actual system package=$pkg; exact file=$name; unique native row=$bounds; physical attempt=$attempt; actual foreground scanner returned")
+                val current=requireNotNull(inst.uiAutomation.rootInActiveWindow)
+                assertTrue("Actual picker provider/window unchanged",current.windowId==windowId&&current.packageName?.toString()==pkg)
+                val row=requireNotNull(exactRow(current)){"Exact actual native filename row missing: $name"}
+                val bounds=android.graphics.Rect();row.getBoundsInScreen(bounds)
+                val window=android.graphics.Rect();current.getBoundsInScreen(window)
+                val min=48f*ctx.resources.displayMetrics.density-.1f
+                assertTrue("Actual unique native filename row must be fully visible and at least 48dp",window.contains(bounds)&&bounds.width()>=min&&bounds.height()>=min)
+                assertTrue("Actual unique List item must expose its native click action",
+                    row.viewIdResourceName=="$pkg:id/item_root"&&row.parent?.viewIdResourceName=="$pkg:id/dir_list"&&row.isVisibleToUser&&row.isEnabled&&row.isClickable&&
+                    row.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK})
+                liveStage("gallery-exact-list-action:$name bounds=${bounds.toShortString()}",window=true)
+                assertEquals("Actual scanner owner/token/queue unchanged before document choice",before,galleryCheckpoint(s))
+                val live=requireNotNull(inst.uiAutomation.rootInActiveWindow)
+                val liveRow=requireNotNull(exactRow(live)){"Exact row no longer present before real native action"}
+                val liveBounds=android.graphics.Rect();liveRow.getBoundsInScreen(liveBounds)
+                assertTrue("Exact actual List row and owner still match before native click",live.windowId==windowId&&live.packageName?.toString()==pkg&&
+                    liveBounds==bounds&&liveRow.viewIdResourceName=="$pkg:id/item_root"&&liveRow.parent?.viewIdResourceName=="$pkg:id/dir_list"&&
+                    liveRow.isVisibleToUser&&liveRow.isEnabled&&liveRow.isClickable&&liveRow.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK})
+                assertTrue("Actual native DocumentsUI List item ACTION_CLICK not dispatched",liveRow.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                if(!waitForeground(13400)){
+                    pickerDiagnostic("gallery-exact-list-action-no-foreground-return")
+                    fail("Actual native List selection did not return to foreground scanner: $name")
                 }
-                repeat(3){attempt->
-                    val current=inst.uiAutomation.rootInActiveWindow
-                    if(current==null||current.packageName?.toString()!=pkg||current.windowId!=windowId){
-                        assertNotNull("Actual picker changed before the first physical file touch",lastTouch)
-                        assertTrue("Actual picker selection must return to the real scanner",waitForeground(8000));proveReturn();return true
-                    }
-                    val row=exactRow(current)
-                    if(row==null||galleryCheckpoint(s)!=before){
-                        assertNotNull("Actual file row or scanner checkpoint changed before the first physical touch",lastTouch)
-                        assertTrue("Changed picker row or real scanner callback must return to the app without another touch",waitForeground(8000));proveReturn();return true
-                    }
-                    val bounds=android.graphics.Rect();row.getBoundsInScreen(bounds)
-                    val window=android.graphics.Rect();current.getBoundsInScreen(window)
-                    val min=48f*ctx.resources.displayMetrics.density-.1f
-                    assertTrue("Actual unique native filename row must be fully visible and at least 48dp",window.contains(bounds)&&bounds.width()>=min&&bounds.height()>=min)
-                    val childActions=mutableListOf<android.graphics.Rect>()
-                    fun collect(n:AccessibilityNodeInfo){if(n.isVisibleToUser&&n.isClickable){val r=android.graphics.Rect();n.getBoundsInScreen(r);childActions+=r};for(i in 0 until n.childCount)n.getChild(i)?.let(::collect)}
-                    for(i in 0 until row.childCount)row.getChild(i)?.let(::collect)
-                    val point=requireNotNull(listOf(.35 to .65,.5 to .65,.35 to .5,.5 to .5,.22 to .65,.22 to .5).map{(x,y)->(bounds.left+bounds.width()*x).toInt() to (bounds.top+bounds.height()*y).toInt()}
-                        .firstOrNull{(x,y)->bounds.contains(x,y)&&childActions.none{it.contains(x,y)}}){"No genuine row touch outside distinct clickable child"}
-                    val live=inst.uiAutomation.rootInActiveWindow
-                    assertTrue("Exact actual provider and window unchanged before touch",live?.windowId==windowId&&live.packageName?.toString()==pkg)
-                    liveStage("gallery-exact-row-touch-${attempt+1}:$name bounds=${bounds.toShortString()}")
-                    physicalScreenTouch(point.first.toFloat(),point.second.toFloat())
-                    lastTouch=(attempt+1) to bounds.toShortString()
-                    // Input dispatch does not prove selection. Only the
-                    // unchanged real picker permits a bounded same-row retry.
-                    if(waitForeground(1800)){proveReturn();return true}
-                    val after=inst.uiAutomation.rootInActiveWindow
-                    if(after==null||after.packageName?.toString()!=pkg||after.windowId!=windowId||
-                        exactRow(after)==null||galleryCheckpoint(s)!=before){
-                        assertTrue("Actual changed picker or queue must return to scanner without retry",waitForeground(8000))
-                        proveReturn();return true
-                    }
-                }
-                pickerDiagnostic("gallery-exact-row-unchanged-after-bounded-touches")
-                fail("Actual system picker stayed open after three exact physical file selections: $name")
+                proof("gallery-selection-"+name.substringAfterLast("-page-").substringBefore(".png"),
+                    "Actual system package=$pkg; exact file=$name; unique native List row=${bounds.toShortString()}; real ACTION_CLICK; actual foreground scanner returned")
+                return true
             }
             SystemClock.sleep(150)
         }
