@@ -13,29 +13,65 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+
+/** Keep the reference-sized single writing header unchanged. At narrow
+ * width or enlarged text, the real title and all five separate actions must
+ * fit without shrinking or truncating their accessible touch targets. */
+internal fun paperEditorCompactLayout(width:Dp,fontScale:Float):Boolean=width<340.dp||fontScale>1.2f
+internal fun paperEditorHeaderNeedsSplit(width:Dp,titleWidth:Dp,saveLabelWidth:Dp,referenceInset:Boolean):Boolean{
+    val saveTarget=maxOf(54.dp,saveLabelWidth+16.dp)
+    return width-(if(referenceInset)9.dp else 0.dp)-192.dp-saveTarget<titleWidth
+}
+internal fun paperEditorBodyMinimum(room:Dp,compact:Boolean):Dp=if(compact)90.dp else maxOf(90.dp,room*.36f)
+internal fun paperEditorMetaFooterGap(room:Dp,compact:Boolean):Dp=if(compact)8.dp else (room*.1f).coerceAtMost(72.dp)
 
 @Composable internal fun PaperEditorHeader(p:GrapseePaperPalette,saving:Boolean,enabled:Boolean,canUndo:Boolean,canRedo:Boolean,
     onBack:()->Unit,onUndo:()->Unit,onRedo:()->Unit,onMore:()->Unit,onSave:()->Unit,title:String="New note"){
     // Targets are partitioned. The visual Save pill is 54×34 while its live
     // surrounding target is taller; no invisible overlay intercepts More.
     BoxWithConstraints(Modifier.fillMaxWidth()){
-    val reference=maxWidth>=370.dp&&LocalDensity.current.fontScale<=1.2f
-    val opticalY=if(reference)(-2).dp else 0.dp
-    Row(Modifier.fillMaxWidth().padding(end=if(reference)9.dp else 0.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
-        PaperIconButton("ChevronLeft","Back",p,Modifier.testTag("editor-back"),enabled=enabled,glyphOffsetY=opticalY,action=onBack)
-        PaperText(title,p,16.6f,true,Modifier.weight(1f).offset(y=opticalY),maxLines=2)
-        PaperIconButton("Undo2","Undo",p,Modifier.testTag("editor-undo"),size=20.dp,enabled=canUndo,glyphOffsetX=if(reference)14.dp else 0.dp,glyphOffsetY=opticalY,action=onUndo)
-        PaperIconButton("Redo2","Redo",p,Modifier.testTag("editor-redo"),size=20.dp,enabled=canRedo,glyphOffsetX=if(reference)9.dp else 0.dp,glyphOffsetY=opticalY,action=onRedo)
-        PaperIconButton("Ellipsis","More",p,Modifier.testTag("editor-more"),size=20.dp,enabled=enabled,glyphOffsetX=if(reference)1.dp else 0.dp,glyphOffsetY=opticalY,action=onMore)
-        Box(Modifier.widthIn(min=54.dp).heightIn(min=48.dp).testTag("editor-save")
-            .clickable(enabled=enabled,role=Role.Button,onClick=onSave),contentAlignment=Alignment.Center){
-            Box(Modifier.offset(y=opticalY).widthIn(min=54.dp).heightIn(min=34.dp).clip(RoundedCornerShape(12.dp)).background(p.primaryFill)
-                .padding(horizontal=8.dp,vertical=4.dp),contentAlignment=Alignment.Center){
-                PaperText(if(saving)"Saving…"else"Save",p,14f,true,color=p.onPrimary)
+        val density=LocalDensity.current
+        val referenceCandidate=maxWidth>=370.dp&&density.fontScale<=1.2f
+        val measurer=rememberTextMeasurer()
+        val titleWidth=with(density){measurer.measure(AnnotatedString(title),GrapseePaperTypography.style(16.6f,true),maxLines=1,softWrap=false).size.width.toDp()}
+        val saveWidth=with(density){measurer.measure(AnnotatedString(if(saving)"Saving…"else"Save"),GrapseePaperTypography.style(14f,true),maxLines=1,softWrap=false).size.width.toDp()}
+        val compact=paperEditorHeaderNeedsSplit(maxWidth,titleWidth,saveWidth,referenceCandidate)
+        val reference=referenceCandidate&&!compact
+        val opticalY=if(reference)(-2).dp else 0.dp
+        val back:@Composable ()->Unit={PaperIconButton("ChevronLeft","Back",p,Modifier.testTag("editor-back"),enabled=enabled,glyphOffsetY=opticalY,action=onBack)}
+        val undo:@Composable ()->Unit={PaperIconButton("Undo2","Undo",p,Modifier.testTag("editor-undo"),size=20.dp,enabled=canUndo,glyphOffsetX=if(reference)14.dp else 0.dp,glyphOffsetY=opticalY,action=onUndo)}
+        val redo:@Composable ()->Unit={PaperIconButton("Redo2","Redo",p,Modifier.testTag("editor-redo"),size=20.dp,enabled=canRedo,glyphOffsetX=if(reference)9.dp else 0.dp,glyphOffsetY=opticalY,action=onRedo)}
+        val more:@Composable ()->Unit={PaperIconButton("Ellipsis","More",p,Modifier.testTag("editor-more"),size=20.dp,enabled=enabled,glyphOffsetX=if(reference)1.dp else 0.dp,glyphOffsetY=opticalY,action=onMore)}
+        val save:@Composable ()->Unit={
+            Box(Modifier.widthIn(min=54.dp).heightIn(min=48.dp).testTag("editor-save")
+                .clickable(enabled=enabled,role=Role.Button,onClick=onSave),contentAlignment=Alignment.Center){
+                Box(Modifier.offset(y=opticalY).widthIn(min=54.dp).heightIn(min=34.dp).clip(RoundedCornerShape(12.dp)).background(p.primaryFill)
+                    .padding(horizontal=8.dp,vertical=4.dp),contentAlignment=Alignment.Center){
+                    PaperText(if(saving)"Saving…"else"Save",p,14f,true,color=p.onPrimary)
+                }
             }
         }
-    }
+        if(compact){
+            Column(Modifier.fillMaxWidth()){
+                Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+                    back()
+                    PaperText(title,p,16.6f,true,Modifier.weight(1f).testTag("paper-editor-header-title"))
+                    save()
+                }
+                Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.End){
+                    undo();redo();more()
+                }
+            }
+        }else Row(Modifier.fillMaxWidth().padding(end=if(reference)9.dp else 0.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+            back()
+            PaperText(title,p,16.6f,true,Modifier.weight(1f).offset(y=opticalY).testTag("paper-editor-header-title"),maxLines=2)
+            undo();redo();more();save()
+        }
     }
 }
 @Composable internal fun PaperEditorFolderRow(p:GrapseePaperPalette,folder:String,hasCover:Boolean,enabled:Boolean,onFolder:()->Unit,onCover:()->Unit,trailingOverride:Pair<String,()->Unit>?=null,dueAt:Long?=null){
