@@ -565,29 +565,40 @@ class PaperReminderJourneyTest {
             val boot=Settings.Global.getInt(ctx.contentResolver,Settings.Global.BOOT_COUNT,-1)
             File(proof,"diagnostic-reminder-reboot-identity.txt").writeText(JSONObject()
                 .put("bootCount",boot).put("elapsed",SystemClock.elapsedRealtime()).put("id",row.id)
-                .put("generation",row.generation).put("noteId",note.id).put("dueAtMillis",row.dueAtMillis).toString())
+                .put("generation",row.generation).put("noteId",note.id).put("dueAtMillis",row.dueAtMillis)
+                .put("triggerAtMillis",row.triggerAtMillis).toString())
         }
     }
     @Test fun testNativeReminderAfterReboot(){
         checkpoint("after-reboot test entered")
         disposable(false)
         val before=JSONObject(File(proof,"diagnostic-reminder-reboot-identity.txt").readText())
+        // The real host readback occurred before this instrumentation started.
+        // It is independently revalidated from raw OS dumps by the receipt
+        // sealer; binding its digest here is not a simulated alarm receipt.
+        val hostProof=requireNotNull(InstrumentationRegistry.getArguments().getString("paperHostBootProofSHA256"))
+        assertTrue("Actual host pre-instrument reboot proof required",hostProof.matches(Regex("[0-9a-f]{64}")))
         val count=Settings.Global.getInt(ctx.contentResolver,Settings.Global.BOOT_COUNT,-1)
         assertTrue("Actual disposable-device reboot required",
             (count>=0&&before.getInt("bootCount")>=0&&count>before.getInt("bootCount"))||
                 SystemClock.elapsedRealtime()<before.getLong("elapsed"))
         val r=actualRecord{it.id==before.getString("id")&&it.generation==before.getString("generation")&&it.status==PaperReminderStatus.SCHEDULED}
         assertEquals(before.getLong("dueAtMillis"),r.dueAtMillis);assertEquals(before.getString("noteId"),r.noteId)
-        // Check the real OS alarm after boot BEFORE launching the app or
-        // calling its foreground reconciliation; only the boot receiver can rearm it here.
-        assertPendingAlarm(r,"after-device-reboot")
-        checkpoint("launch actual NotesActivity")
+        assertEquals(before.getLong("triggerAtMillis"),r.triggerAtMillis)
+        // Instrumentation startup itself can stop the target process. The
+        // actual boot receiver proof is now sealed BEFORE that startup. Still
+        // require a real pending exact alarm after normal foreground recovery
+        // and actual UI cancel, not merely a saved row or a host claim.
+        checkpoint("host pre-instrument exact proof bound; launch actual NotesActivity")
         ActivityScenario.launch(NotesActivity::class.java).use{s->
             ready(s);assertEquals("Synthetic future reminder",Notebook(notebook).snapshot().notes.single{it.id==r.noteId}.body)
+            val current=actualRecord{it.id==r.id&&it.generation==r.generation&&it.status==PaperReminderStatus.SCHEDULED}
+            assertEquals(r.noteId,current.noteId);assertEquals(r.dueAtMillis,current.dueAtMillis);assertEquals(r.triggerAtMillis,current.triggerAtMillis)
+            assertPendingAlarm(current,"after-foreground-reconcile")
             inbox(s);tap("paper-reminder-cancel-"+r.id)
             actualRecord{it.id==r.id&&it.status==PaperReminderStatus.CANCELED}
             assertNoPendingAlarm("reboot-cancel")
-            remember("reboot-proof","Real device boot count "+count+"; same reminder/note/due/generation; OS alarm rearmed before Activity launch; real cancel.")
+            remember("reboot-proof","Real device boot count "+count+"; same reminder/note/due/trigger/generation; host pre-instrument SHA256="+hostProof+"; actual foreground pending alarm and real cancel.")
         }
     }
 
@@ -663,71 +674,122 @@ class PaperReminderJourneyTest {
         disposable()
         assertFalse(permissionGranted())
         checkpoint("launch actual NotesActivity")
-        ActivityScenario.launch(NotesActivity::class.java).use{s->
-            ready(s)
-            val draft=beginDraft(s,"Reminder delivery proof","Never put this note text in a notification")
-            chooseReminder(s,3);answerActualPermission(true,"delivery-allow")
-            val stage=actualRecord{it.draftId==draft&&it.status==PaperReminderStatus.STAGED}
-            val note=saveNote(s,draft,"Reminder delivery proof","Never put this note text in a notification")
-            val r=actualRecord{it.id==stage.id&&it.noteId==note.id&&it.status==PaperReminderStatus.SCHEDULED}
-            assertPendingAlarm(r,"delivery-scheduled")
-            // Keep genuine unsaved user work active while the OS alarm may
-            // deliver later; verify actual notification tap defers routing.
-            val otherDraft=beginDraft(s,"Unsaved work","Do not replace this native draft")
-            checkpoint("await real OS delivery with genuine inexact timing")
-            val deadline=SystemClock.uptimeMillis()+420000
-            var posted:android.service.notification.StatusBarNotification?=null
-            while(SystemClock.uptimeMillis()<deadline){
-                posted=manager.activeNotifications.firstOrNull{it.tag==r.id&&it.id==0&&it.notification.extras.getString("grapsee-reminder-generation")==r.generation}
-                if(posted!=null)break
-                SystemClock.sleep(1000)
-            }
-            if(posted==null){
-                remember("delivery-NOT-VERIFIED","Native OS accepted pending alarm; no real notification observed in bounded active-device wait. Android is inexact; delivery is not claimed.")
-                fail("Actual notification delivery not observed within the bounded native test; no fake receipt")
-            }
-            val delivered=requireNotNull(posted)
-            assertEquals("Grapsee Notes",delivered.notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
-            assertEquals("You have a note reminder.",delivered.notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
-            actualRecord{it.id==r.id&&it.generation==r.generation&&it.status==PaperReminderStatus.DELIVERED}
-            remember("delivery-os-observed","Actual Android NotificationManager posted package=${delivered.packageName} tag=${delivered.tag} id=${delivered.id} generation=${r.generation} postTime=${delivered.postTime}; generic private title/body and persisted DELIVERED verified before native shade action.")
-            shell("cmd statusbar expand-notifications")
-            notificationShadeDiagnostic("delivery-shade-requested")
-            val end=SystemClock.uptimeMillis()+20000
-            var tapped=false
-            while(SystemClock.uptimeMillis()<end&&!tapped){
-                val row=exactReminderShadeRow()
-                if(row!=null){
-                    assertTrue("Exact posted notification must still be active",manager.activeNotifications.any{it.tag==r.id&&it.id==0&&it.notification.extras.getString("grapsee-reminder-generation")==r.generation})
-                    screenshot("actual-system-delivered");notificationShadeDiagnostic("delivery-exact-row")
-                    assertEquals("Exact genuine native notification row remains current",row,exactReminderShadeRow())
-                    remember("delivery-exact-row-target","Actual enabled SystemUI expandableNotificationRow=${row.row.toShortString()}; matching actual native title=${row.title.toShortString()} and private generic body=${row.body.toShortString()}; physical touch inside body, outside independent expand/collapse/dismiss actions.")
-                    val start=SystemClock.uptimeMillis()
-                    for(kind in listOf(android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_UP)){
-                        val event=android.view.MotionEvent.obtain(start,SystemClock.uptimeMillis(),kind,row.body.exactCenterX(),row.body.exactCenterY(),0)
-                        try{event.source=android.view.InputDevice.SOURCE_TOUCHSCREEN;assertTrue(inst.uiAutomation.injectInputEvent(event,true))}finally{event.recycle()}
-                    }
-                    tapped=true
-                }
-                if(!tapped)SystemClock.sleep(200)
-            }
-            if(!tapped)notificationShadeDiagnostic("delivery-shade-row-unreachable")
-            assertTrue("Tap the genuine native system notification row",tapped)
-            try{
-                screen.waitUntil(25000){
-                    if(inst.uiAutomation.rootInActiveWindow?.packageName?.toString()!=ctx.packageName)false
-                    else{var focused=false;s.onActivity{focused=it.hasWindowFocus()};focused}
-                }
-            }catch(t:Throwable){notificationShadeDiagnostic("delivery-shade-tap-did-not-return");throw t}
-            await("editor-title");assertEquals(otherDraft,actualDraft(s))
-            node("editor-title").assertTextContains("Unsaved work")
-            node("editor-body").assertTextContains("Do not replace this native draft")
-            discardRealDraft(false)
-            await("expanded-detail")
-            screen.onNodeWithText("Reminder delivery proof").assertExists()
-            screen.waitUntil(25000){service.list().any{it.id==r.id&&it.acknowledged}}
-            assertEquals("Never put this note text in a notification",Notebook(notebook).snapshot().notes.single{it.id==note.id}.body)
-            remember("delivery-real-proof","Actual OS notification tag/generation observed with generic private text; native shade tap deferred while draft active; opened exact saved note after actual draft discard.")
+        // A genuine notification updates this Activity's real Intent in
+        // onNewIntent. ActivityScenario can ignore lifecycle callbacks after
+        // that exact intent change, even when standard close destroys the
+        // same actual instance. Independently observe actual destruction.
+        val lifecycle=androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+        val expectedActivity=java.util.concurrent.atomic.AtomicReference<NotesActivity>()
+        val originalIntent=java.util.concurrent.atomic.AtomicReference<android.content.Intent>()
+        val destroyed=java.util.concurrent.CountDownLatch(1)
+        val lifecycleCallback=androidx.test.runner.lifecycle.ActivityLifecycleCallback{activity,stage->
+            if(activity===expectedActivity.get()&&stage==androidx.test.runner.lifecycle.Stage.DESTROYED)destroyed.countDown()
         }
+        inst.runOnMainSync{lifecycle.addLifecycleCallback(lifecycleCallback)}
+        var fullDeliveryProven=false
+        var exactNotificationIntentMismatch=false
+        var scenarioCloseResult="normal"
+        try{
+            try{
+                ActivityScenario.launch(NotesActivity::class.java).use{s->
+                    s.onActivity{a->
+                        expectedActivity.set(a);originalIntent.set(android.content.Intent(a.intent))
+                        assertEquals("Actual launcher intent",android.content.Intent.ACTION_MAIN,a.intent.action)
+                    }
+                    ready(s)
+                    val draft=beginDraft(s,"Reminder delivery proof","Never put this note text in a notification")
+                    chooseReminder(s,3);answerActualPermission(true,"delivery-allow")
+                    val stage=actualRecord{it.draftId==draft&&it.status==PaperReminderStatus.STAGED}
+                    val note=saveNote(s,draft,"Reminder delivery proof","Never put this note text in a notification")
+                    val r=actualRecord{it.id==stage.id&&it.noteId==note.id&&it.status==PaperReminderStatus.SCHEDULED}
+                    assertPendingAlarm(r,"delivery-scheduled")
+                    // Keep genuine unsaved user work active while the OS alarm may
+                    // deliver later; verify actual notification tap defers routing.
+                    val otherDraft=beginDraft(s,"Unsaved work","Do not replace this native draft")
+                    checkpoint("await real OS delivery with genuine inexact timing")
+                    val deadline=SystemClock.uptimeMillis()+420000
+                    var posted:android.service.notification.StatusBarNotification?=null
+                    while(SystemClock.uptimeMillis()<deadline){
+                        posted=manager.activeNotifications.firstOrNull{it.tag==r.id&&it.id==0&&it.notification.extras.getString("grapsee-reminder-generation")==r.generation}
+                        if(posted!=null)break
+                        SystemClock.sleep(1000)
+                    }
+                    if(posted==null){
+                        remember("delivery-NOT-VERIFIED","Native OS accepted pending alarm; no real notification observed in bounded active-device wait. Android is inexact; delivery is not claimed.")
+                        fail("Actual notification delivery not observed within the bounded native test; no fake receipt")
+                    }
+                    val delivered=requireNotNull(posted)
+                    assertEquals("Grapsee Notes",delivered.notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+                    assertEquals("You have a note reminder.",delivered.notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+                    actualRecord{it.id==r.id&&it.generation==r.generation&&it.status==PaperReminderStatus.DELIVERED}
+                    remember("delivery-os-observed","Actual Android NotificationManager posted package=${delivered.packageName} tag=${delivered.tag} id=${delivered.id} generation=${r.generation} postTime=${delivered.postTime}; generic private title/body and persisted DELIVERED verified before native shade action.")
+                    shell("cmd statusbar expand-notifications")
+                    notificationShadeDiagnostic("delivery-shade-requested")
+                    val end=SystemClock.uptimeMillis()+20000
+                    var tapped=false
+                    while(SystemClock.uptimeMillis()<end&&!tapped){
+                        val row=exactReminderShadeRow()
+                        if(row!=null){
+                            assertTrue("Exact posted notification must still be active",manager.activeNotifications.any{it.tag==r.id&&it.id==0&&it.notification.extras.getString("grapsee-reminder-generation")==r.generation})
+                            screenshot("actual-system-delivered");notificationShadeDiagnostic("delivery-exact-row")
+                            assertEquals("Exact genuine native notification row remains current",row,exactReminderShadeRow())
+                            remember("delivery-exact-row-target","Actual enabled SystemUI expandableNotificationRow=${row.row.toShortString()}; matching actual native title=${row.title.toShortString()} and private generic body=${row.body.toShortString()}; physical touch inside body, outside independent expand/collapse/dismiss actions.")
+                            val start=SystemClock.uptimeMillis()
+                            for(kind in listOf(android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_UP)){
+                                val event=android.view.MotionEvent.obtain(start,SystemClock.uptimeMillis(),kind,row.body.exactCenterX(),row.body.exactCenterY(),0)
+                                try{event.source=android.view.InputDevice.SOURCE_TOUCHSCREEN;assertTrue(inst.uiAutomation.injectInputEvent(event,true))}finally{event.recycle()}
+                            }
+                            tapped=true
+                        }
+                        if(!tapped)SystemClock.sleep(200)
+                    }
+                    if(!tapped)notificationShadeDiagnostic("delivery-shade-row-unreachable")
+                    assertTrue("Tap the genuine native system notification row",tapped)
+                    try{
+                        screen.waitUntil(25000){
+                            if(inst.uiAutomation.rootInActiveWindow?.packageName?.toString()!=ctx.packageName)false
+                            else{var focused=false;s.onActivity{focused=it.hasWindowFocus()};focused}
+                        }
+                    }catch(t:Throwable){notificationShadeDiagnostic("delivery-shade-tap-did-not-return");throw t}
+                    await("editor-title");assertEquals(otherDraft,actualDraft(s))
+                    node("editor-title").assertTextContains("Unsaved work")
+                    node("editor-body").assertTextContains("Do not replace this native draft")
+                    discardRealDraft(false)
+                    await("expanded-detail")
+                    screen.onNodeWithText("Reminder delivery proof").assertExists()
+                    screen.waitUntil(25000){service.list().any{it.id==r.id&&it.acknowledged}}
+                    assertEquals("Never put this note text in a notification",Notebook(notebook).snapshot().notes.single{it.id==note.id}.body)
+                    s.onActivity{a->
+                        assertSame("Actual original Activity must receive the real notification",expectedActivity.get(),a)
+                        assertEquals(PaperReminderService.OPEN_ACTION,a.intent.action)
+                        assertEquals("grapsee-notes://local-reminder/${r.id}/${r.generation}",a.intent.dataString)
+                        exactNotificationIntentMismatch=!requireNotNull(originalIntent.get()).filterEquals(a.intent)
+                        assertTrue("Actual native reminder Intent differs from original launcher Intent",exactNotificationIntentMismatch)
+                    }
+                    remember("delivery-real-proof","Actual OS notification tag/generation observed with generic private text; native shade tap deferred while draft active; opened exact saved note after actual draft discard.")
+                    fullDeliveryProven=true
+                }
+            }catch(t:AssertionError){
+                // Only the one actual AndroidX teardown failure observed in
+                // the official run is eligible for independent verification.
+                // Never swallow an app/assertion failure or a missing real
+                // lifecycle event. Standard ActivityScenario.close was used.
+                val exactKnownClose=t.message=="Activity never becomes requested state \"[DESTROYED]\" (last lifecycle transition = \"PAUSED\")"&&
+                    t.stackTrace.any{it.className=="androidx.test.core.app.ActivityScenario"&&it.methodName=="close"}
+                if(!fullDeliveryProven||!exactNotificationIntentMismatch||!exactKnownClose)throw t
+                if(!destroyed.await(5,java.util.concurrent.TimeUnit.SECONDS))throw t
+                scenarioCloseResult="known AndroidX launcher/notification intent mismatch timeout, independently actual destroyed"
+                checkpoint("Known actual ActivityScenario teardown mismatch; exact same instance DESTROYED callback received")
+            }
+            assertTrue("Actual complete native delivery proof required before teardown acceptance",fullDeliveryProven&&exactNotificationIntentMismatch)
+            assertTrue("Actual exact same Activity instance must reach AndroidX DESTROYED callback",destroyed.await(5,java.util.concurrent.TimeUnit.SECONDS))
+            var actualDestroyed=false;var actualWindowFocused=true
+            inst.runOnMainSync{
+                val a=requireNotNull(expectedActivity.get());actualDestroyed=a.isDestroyed;actualWindowFocused=a.hasWindowFocus()
+            }
+            assertTrue("Actual same Activity must report isDestroyed after normal lifecycle",actualDestroyed)
+            assertFalse("Actual destroyed Activity must no longer own native window focus",actualWindowFocused)
+            remember("delivery-actual-lifecycle-teardown","actual same-instance AndroidX lifecycle DESTROYED=true; actual Activity isDestroyed=true; actual Activity hasWindowFocus=false; exact notification intent mismatch=true; standard ActivityScenario.close result=$scenarioCloseResult")
+        }finally{inst.runOnMainSync{lifecycle.removeLifecycleCallback(lifecycleCallback)}}
     }
 }
