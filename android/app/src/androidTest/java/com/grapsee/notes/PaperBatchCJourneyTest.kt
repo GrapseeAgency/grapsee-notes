@@ -71,6 +71,14 @@ class PaperBatchCJourneyTest {
         screen.waitUntil(20000){runCatching{item.isDisplayed()}.getOrDefault(false)}
         item.performTouchInput{click()}
     }
+    private fun dialogAction(title:String,label:String){
+        val dialog=SemanticsMatcher.keyIsDefined(SemanticsProperties.IsDialog)
+        val titleNode=screen.onNode(hasText(title) and hasAnyAncestor(dialog),useUnmergedTree=true)
+        screen.waitUntil(20000){runCatching{titleNode.isDisplayed()}.getOrDefault(false)}
+        val item=screen.onNode(hasText(label) and hasAnyAncestor(dialog))
+        screen.waitUntil(20000){runCatching{item.assertIsEnabled();item.isDisplayed()}.getOrDefault(false)}
+        item.performTouchInput{click()}
+    }
     private fun fullyVisible(id:String):Boolean=runCatching{
         val n=node(id).fetchSemanticsNode();val b=n.boundsInRoot
         node(id).isDisplayed()&&n.size.width>0&&n.size.height>0&&b.width>=n.size.width-1f&&b.height>=n.size.height-1f
@@ -357,7 +365,10 @@ class PaperBatchCJourneyTest {
             action("editor-undo");awaitModel(s){it.draft?.body==original.body}
             action("paper-checklist-completed");screen.waitUntil(15000){!exists("checklist-toggle-4")}
             action("paper-checklist-completed");await("checklist-toggle-4")
-            action("paper-checklist-clear");tapText("Clear");awaitModel(s){tasks(it.draft!!.body).size==4&&tasks(it.draft!!.body).none{r->r.second.checked}}
+            action("paper-checklist-clear");dialogAction("Clear completed tasks?","Cancel")
+            awaitModel(s){it.draft?.body==original.body}
+            action("paper-checklist-clear");dialogAction("Clear completed tasks?","Clear")
+            awaitModel(s){tasks(it.draft!!.body).size==4&&tasks(it.draft!!.body).none{r->r.second.checked}}
             action("editor-undo");awaitModel(s){it.draft?.body==original.body}
             action("checklist-due-date");action("paper-checklist-remove-date");awaitModel(s){it.draft?.checklistDueAt==null}
             save(s,6);assertNull(stored(6).checklistDueAt);assertEquals(original.body,stored(6).body)
@@ -412,7 +423,9 @@ class PaperBatchCJourneyTest {
             liveStage("copy-before-save-action",window=true)
             action("paper-preview-save");liveStage("copy-save-action-returned",window=true)
             systemClickExact({it.contentDescription?.toString() in setOf("Show roots","Open navigation drawer")},packages,30000)
-            systemClickExact({it.text?.toString()=="Downloads"||it.contentDescription?.toString()=="Downloads"},packages,20000)
+            // Native DocumentsUI can expose the background folder title and
+            // the drawer row simultaneously. Target only the actual drawer.
+            physicalExact("Downloads",packages,"/drawer_roots")
             liveStage("copy-downloads-selected",window=true)
             selectedFile.renamePicker(source.name)
             liveStage("copy-name-entered",window=true)
@@ -502,6 +515,47 @@ class PaperBatchCJourneyTest {
             SystemClock.sleep(150)
         }
         return false
+    }
+    /** Physically touch the unique actual enabled native row, not a
+     * semantic test action or label of a different/background window. */
+    private fun physicalExact(label:String,packages:Set<String>,scopeSuffix:String?=null){
+        var result:android.graphics.Rect?=null
+        var exactPackage:String?=null
+        val deadline=SystemClock.uptimeMillis()+15000
+        while(SystemClock.uptimeMillis()<deadline&&result==null){
+            val root=inst.uiAutomation.rootInActiveWindow
+            if(root!=null&&root.packageName?.toString() in packages){
+                val rows=linkedMapOf<String,android.graphics.Rect>()
+                val q=java.util.ArrayDeque<AccessibilityNodeInfo>();q.add(root)
+                val window=android.graphics.Rect();root.getBoundsInScreen(window)
+                while(q.isNotEmpty()){
+                    val n=q.removeFirst()
+                    for(i in 0 until n.childCount)n.getChild(i)?.let(q::addLast)
+                    if(!n.isVisibleToUser||!n.isEnabled||n.isEditable||
+                        (n.text?.toString()!=label&&n.contentDescription?.toString()!=label))continue
+                    var scope:AccessibilityNodeInfo?=n
+                    while(scope!=null&&scopeSuffix!=null&&scope.viewIdResourceName?.endsWith(scopeSuffix)!=true)scope=scope.parent
+                    if(scopeSuffix!=null&&scope==null)continue
+                    var row:AccessibilityNodeInfo?=n
+                    while(row!=null&&!row.isClickable)row=row.parent
+                    if(row==null||!row.isEnabled||!row.isVisibleToUser)continue
+                    val bounds=android.graphics.Rect();row.getBoundsInScreen(bounds)
+                    val minimum=48f*ctx.resources.displayMetrics.density-.1f
+                    if(window.contains(bounds)&&bounds.width()>=minimum&&bounds.height()>=minimum)
+                        rows[bounds.toShortString()]=bounds
+                }
+                if(rows.size>1)fail("Ambiguous actual native row $label")
+                if(rows.size==1){result=rows.values.single();exactPackage=root.packageName?.toString()}
+            }
+            if(result==null)SystemClock.sleep(150)
+        }
+        val bounds=checkNotNull(result){"No actual full 48dp native row: $label"}
+        assertEquals(exactPackage,inst.uiAutomation.rootInActiveWindow?.packageName?.toString())
+        val start=SystemClock.uptimeMillis()
+        for(kind in listOf(android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_UP)){
+            val event=android.view.MotionEvent.obtain(start,SystemClock.uptimeMillis(),kind,bounds.exactCenterX(),bounds.exactCenterY(),0)
+            try{event.source=android.view.InputDevice.SOURCE_TOUCHSCREEN;assertTrue("Actual native touchscreen event",inst.uiAutomation.injectInputEvent(event,true))}finally{event.recycle()}
+        }
     }
     /** Real external system picker failure state, only on the disposable
      * native emulator. Never substitute its pixels for a canonical app view. */
@@ -702,11 +756,16 @@ class PaperBatchCJourneyTest {
         ctx.contentResolver.update(uri,ContentValues().apply{put(MediaStore.Images.Media.IS_PENDING,0)},null,null)
         return uri
     }
-    private fun chooseGallery(index:Int){
+    private fun chooseGallery(s:ActivityScenario<NotesActivity>,index:Int){
+        liveStage("scan-gallery-$index-before",s,true)
         action("paper-scan-gallery")
         val name="GrapseePaperC-$galleryToken-page-$index.png"
-        pickExactGalleryFile(name)
-        await("paper-scan-review");await("paper-scan-actual-page")
+        try{
+            pickExactGalleryFile(name)
+            liveStage("scan-gallery-$index-actual-choice",s,true)
+            await("paper-scan-review");await("paper-scan-actual-page")
+            liveStage("scan-gallery-$index-current-review",s,true)
+        }catch(t:Throwable){liveStage("scan-gallery-$index-failure",s,true);throw t}
     }
     private fun assertGalleryPageBytes(id:String,input:ByteArray){
         // The production import intentionally normalizes the selected PNG
@@ -724,10 +783,10 @@ class PaperBatchCJourneyTest {
         seed();val input=PaperBatchCFixture.scanPages();val uris=input.mapIndexed{i,b->addGalleryPage(b,i+1)}
         try{
             ActivityScenario.launch(NotesActivity::class.java).use{s->
-                ready(s);scannerStart(s);chooseGallery(1)
+                ready(s);scannerStart(s);chooseGallery(s,1)
                 val first=exactScanPage(s,0,1,filter=0,rotation=0).pages.single()
                 assertGalleryPageBytes(first,input[0])
-                action("paper-scan-add-page");await("paper-scanner");chooseGallery(2)
+                action("paper-scan-add-page");await("paper-scanner");chooseGallery(s,2)
                 val pair=exactScanPage(s,1,2,filter=0,rotation=0).pages
                 assertEquals(first,pair.first());assertNotEquals(first,pair.last())
                 assertFalse(input[0].contentEquals(input[1]))
@@ -735,7 +794,7 @@ class PaperBatchCJourneyTest {
                 action("paper-scan-prev");exactScanPage(s,0,2,first,0,0)
                 reveal("paper-scan-filter-1");target("paper-scan-filter-1");node("paper-scan-filter-1").assertIsEnabled()
                 liveStage("scan-real-filter-before",s,true)
-                node("paper-scan-filter-1").performTouchInput{click()}
+                physicalExact("Colour",setOf(ctx.packageName))
                 liveStage("scan-real-filter-tapped",s,true)
                 exactScanPage(s,0,2,first,1,0)
                 action("paper-scan-crop");progress("paper-scan-crop-0",.04f);progress("paper-scan-crop-1",.037f);progress("paper-scan-crop-2",.96f);progress("paper-scan-crop-3",.963f);action("paper-scan-crop-done")
@@ -876,7 +935,10 @@ class PaperBatchCJourneyTest {
             assertFalse(runCatching{replace.isDisplayed()}.getOrDefault(false))
             awaitModel(s){it.draft==exact}
             liveStage("compact-real-chooser-restored",s,true)
-            action("paper-page-back");await("editor-title")
+            reveal("paper-page-back");target("paper-page-back");node("paper-page-back").assertIsEnabled()
+            physicalExact("Back",setOf(ctx.packageName))
+            liveStage("compact-real-chooser-back-tapped",s,true)
+            try{await("editor-title")}catch(t:Throwable){liveStage("compact-real-chooser-back-failed",s,true);throw t}
             awaitModel(s){it.draft==exact}
             target("editor-save");action("editor-save")
             awaitModel(s){it.draft==null&&!it.busy}

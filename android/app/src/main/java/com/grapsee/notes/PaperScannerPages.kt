@@ -3,6 +3,8 @@ package com.grapsee.notes
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.pm.ApplicationInfo
+import android.util.Log
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas as NativeCanvas
@@ -26,6 +28,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -62,6 +65,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 private fun paperScanFile(context:Context,id:String):File{
     require(id.matches(Regex("[0-9a-f-]{36}")))
@@ -145,6 +149,20 @@ private class PaperScanCheckpointCursor{
 /** A decoded frame is displayed or used solely when its exact immutable
  * page and edit identity still match the live review controls. */
 internal data class PaperScanPreviewIdentity(val pageId:String,val edits:String?=null)
+internal data class PaperScanEditTarget(val draftId:String,val token:String,val pageId:String,val encodedEdit:String)
+
+/** A current review action transforms only its actual selected page's exact
+ * current edit. A stale page/ticket or changed edit receipt cannot apply.
+ * Field-specific transforms preserve newer edits to all other fields. */
+internal fun paperScanReviewEdit(queue:PaperScanQueue,target:PaperScanEditTarget,
+    transform:(ScanEdits)->ScanEdits):PaperScanQueue?{
+    if(!queue.valid()||!queue.review||queue.prepared.isNotEmpty()||
+        queue.draftId!=target.draftId||queue.token!=target.token||
+        queue.pages.getOrNull(queue.current)!=target.pageId||queue.edits.getOrNull(queue.current)!=target.encodedEdit)return null
+    val next=transform(ScanEdits.decode(target.encodedEdit)).encode()
+    return queue.copy(edits=queue.edits.toMutableList().also{it[queue.current]=next}).takeIf{it.valid()}
+}
+
 private data class PaperScanPreviewFrame(val identity:PaperScanPreviewIdentity,val bitmap:Bitmap)
 @Composable internal fun PaperScannerPage(m:NotesModel,draftId:String,token:String,onClose:()->Unit){
     val p=GrapseePaperPalette(notesDarkTheme());val context=LocalContext.current;val scope=rememberCoroutineScope();val owner=LocalLifecycleOwner.current
@@ -160,6 +178,14 @@ private data class PaperScanPreviewFrame(val identity:PaperScanPreviewIdentity,v
     var discard by rememberSaveable{mutableStateOf(false)}
     var hydrated by remember(token){mutableStateOf(false)}
     val checkpoint=remember(token){PaperScanCheckpointCursor()}
+    val reviewScroll=rememberScrollState()
+    val reviewDebug=remember(token){AtomicInteger()}
+    fun reviewEditDiagnostic(event:String){
+        // Actual debug-only action lifecycle, bounded per live scanner.
+        // No page/draft/ticket identifiers, content or edit values are logged.
+        if(context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE !=0&&reviewDebug.getAndIncrement()<64)
+            Log.d("PaperScanReview",event)
+    }
     fun queue(prepared:List<Pair<String,String>> = emptyList())=PaperScanQueue(draftId,token,pages.toList(),edits.toList(),current.coerceIn(0,maxOf(0,pages.lastIndex)),review,replacing,prepared)
     fun ticketLive()=!closed&&m.draft?.draftId==draftId&&m.paperScanHandoffToken(draftId)==token
     suspend fun persist(next:PaperScanQueue,clearPrepared:Boolean=false)=withContext(NonCancellable){
@@ -331,8 +357,29 @@ private data class PaperScanPreviewFrame(val identity:PaperScanPreviewIdentity,v
     if(hydrated&&review&&pages.isNotEmpty()){
         val index=current.coerceIn(pages.indices);val id=pages[index];val actualEdit=ScanEdits.decode(edits.getOrNull(index))
         fun samePage()=ticketLive()&&pages.getOrNull(current)==id
-        fun update(edit:ScanEdits){if(!working&&samePage()&&current in edits.indices)edits=ArrayList(edits).also{it[current]=edit.encode()}}
-        PaperScanReview(p,context,id,current,pages.size,actualEdit,working,error,ocrLanguage=m.paperOcrLanguage,
+        fun update(transform:(ScanEdits)->ScanEdits){
+            reviewEditDiagnostic("edit received")
+            if(working||!samePage()||current !in edits.indices){
+                reviewEditDiagnostic("edit rejected owner or page");return
+            }
+            // Capture the exact currently selected owner/page/edit before
+            // applying the one intended field change. Never replace a
+            // newer edit with a stale entire copy from previous composition.
+            val before=queue()
+            val target=PaperScanEditTarget(draftId,token,id,before.edits[before.current])
+            val next=paperScanReviewEdit(before,target,transform)
+            if(next==null||working||!samePage()||queue()!=before){
+                reviewEditDiagnostic("edit rejected exact edit");return
+            }
+            if(next==before){reviewEditDiagnostic("edit no change");return}
+            edits=ArrayList(next.edits)
+            reviewEditDiagnostic("edit accepted")
+        }
+        // A real page switch disposes the previous page's actions as well
+        // as its render slots. Preserve the actual review scroll lane so
+        // small-screen users don't jump back to the top on every Next/Prev.
+        key(token,id){
+        PaperScanReview(p,context,id,current,pages.size,actualEdit,working,error,reviewScroll,ocrLanguage=m.paperOcrLanguage,
             onBack={if(!working)review=false},onPage={if(!working&&samePage())current=it.coerceIn(pages.indices)},onEdit=::update,
             onRetake={if(!working&&samePage()){replacing=current;review=false}},onAdd={if(!working&&samePage()&&pages.size<30){replacing=null;review=false}},onSave={
                 if(working||m.busy||!samePage()||ScanEdits.decode(edits.getOrNull(current))!=actualEdit)return@PaperScanReview
@@ -355,6 +402,7 @@ private data class PaperScanPreviewFrame(val identity:PaperScanPreviewIdentity,v
                     }finally{working=false}
                 }
             })
+        }
     }else PaperPortraitPage(p,"paper-scanner"){
         Box(Modifier.fillMaxWidth().heightIn(min=48.dp),contentAlignment=Alignment.Center){
             PaperText("Scan document",p,17.2f,true,Modifier.padding(horizontal=102.dp),maxLines=2)
@@ -399,7 +447,7 @@ private data class PaperScanPreviewFrame(val identity:PaperScanPreviewIdentity,v
     }},confirmButton={TextButton(onClick={scannerSettings=false}){Text("Done")}})}
     if(discard)PaperPopupTheme(p){AlertDialog(onDismissRequest={discard=false},title={Text("Discard scans?")},text={Text("Only the current uncommitted scanner pages will be deleted. Your note remains unchanged.")},confirmButton={TextButton(enabled=!working,onClick=::discardExact){Text("Discard")}},dismissButton={TextButton(onClick={discard=false}){Text("Keep editing")}})}
 }
-@Composable private fun PaperScanReview(p:GrapseePaperPalette,context:Context,id:String,index:Int,count:Int,edits:ScanEdits,working:Boolean,error:String?,ocrLanguage:String,onBack:()->Unit,onPage:(Int)->Unit,onEdit:(ScanEdits)->Unit,onRetake:()->Unit,onAdd:()->Unit,onSave:()->Unit){
+@Composable private fun PaperScanReview(p:GrapseePaperPalette,context:Context,id:String,index:Int,count:Int,edits:ScanEdits,working:Boolean,error:String?,scroll:ScrollState,ocrLanguage:String,onBack:()->Unit,onPage:(Int)->Unit,onEdit:((ScanEdits)->ScanEdits)->Unit,onRetake:()->Unit,onAdd:()->Unit,onSave:()->Unit){
     val scope=rememberCoroutineScope()
     val originalIdentity=PaperScanPreviewIdentity(id)
     val frameIdentity=PaperScanPreviewIdentity(id,edits.encode())
@@ -420,7 +468,7 @@ private data class PaperScanPreviewFrame(val identity:PaperScanPreviewIdentity,v
     var ocrBusy by remember(id,edits,ocrLanguage){mutableStateOf(false)}
     PaperPortraitPage(p,"paper-scan-review"){
         PaperPageHeader(p,"Review scan",onBack,backEnabled=!working){PaperTextAction(p,if(working)"Saving…"else"Save PDF","paper-scan-save",!working&&result!=null,onSave)}
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp),horizontalAlignment=Alignment.CenterHorizontally){
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal=22.dp),horizontalAlignment=Alignment.CenterHorizontally){
             Spacer(Modifier.height(10.dp));val preview=result
             Box(Modifier.fillMaxWidth().heightIn(min=300.dp).aspectRatio(.78f).clip(RoundedCornerShape(8.dp)).background(p.fill),contentAlignment=Alignment.Center){
                 if(preview!=null){Box(Modifier.fillMaxSize().testTag("paper-scan-page-$id")){Image(preview.asImageBitmap(),"Actual scanned page",Modifier.fillMaxSize().testTag("paper-scan-actual-page"),contentScale=ContentScale.Fit)}
@@ -433,7 +481,7 @@ private data class PaperScanPreviewFrame(val identity:PaperScanPreviewIdentity,v
                     Image(source.asImageBitmap(),"Original for crop",Modifier.fillMaxSize(),contentScale=ContentScale.FillBounds)
                     Canvas(Modifier.fillMaxSize()){val l=edits.left*size.width;val t=edits.top*size.height;val r=edits.right*size.width;val b=edits.bottom*size.height;drawRect(p.action,Offset(l,t),androidx.compose.ui.geometry.Size(r-l,b-t),style=androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx()))}
                 }
-                listOf("Left" to edits.left,"Top" to edits.top,"Right" to edits.right,"Bottom" to edits.bottom).forEachIndexed{i,(label,value)->PaperText(label,p,13f,modifier=Modifier.fillMaxWidth());Slider(value,{v->onEdit(when(i){0->edits.copy(left=v.coerceAtMost(edits.right-.05f));1->edits.copy(top=v.coerceAtMost(edits.bottom-.05f));2->edits.copy(right=v.coerceAtLeast(edits.left+.05f));else->edits.copy(bottom=v.coerceAtLeast(edits.top+.05f))})},modifier=Modifier.fillMaxWidth().testTag("paper-scan-crop-$i"))}
+                listOf("Left" to edits.left,"Top" to edits.top,"Right" to edits.right,"Bottom" to edits.bottom).forEachIndexed{i,(label,value)->PaperText(label,p,13f,modifier=Modifier.fillMaxWidth());Slider(value,{v->onEdit{live->when(i){0->live.copy(left=v.coerceAtMost(live.right-.05f));1->live.copy(top=v.coerceAtMost(live.bottom-.05f));2->live.copy(right=v.coerceAtLeast(live.left+.05f));else->live.copy(bottom=v.coerceAtLeast(live.top+.05f))}}},modifier=Modifier.fillMaxWidth().testTag("paper-scan-crop-$i"))}
                 PaperTextAction(p,"Done","paper-scan-crop-done"){crop=false}
             }
             Spacer(Modifier.height(18.dp))
@@ -441,14 +489,14 @@ private data class PaperScanPreviewFrame(val identity:PaperScanPreviewIdentity,v
                 val sampleIdentity=PaperScanPreviewIdentity(id,ScanEdits(filter=i).encode())
                 val sampleFrame by produceState<PaperScanPreviewFrame?>(null,sampleIdentity,original){value=null;value=original?.let{source->withContext(Dispatchers.Default){val mini=Bitmap.createScaledBitmap(source,96,(96f*source.height/source.width).toInt().coerceAtLeast(1),true);val filtered=renderPaperScan(mini,ScanEdits(filter=i));if(filtered!==mini&&mini!==source)mini.recycle();PaperScanPreviewFrame(sampleIdentity,filtered)}}}
                 val sample=sampleFrame?.takeIf{it.identity==sampleIdentity}?.bitmap
-                Column(Modifier.width(76.dp).testTag("paper-scan-filter-$i").semantics{selected=edits.filter==i}.clickable(enabled=!working&&original!=null){onEdit(edits.copy(filter=i))}.padding(4.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                Column(Modifier.width(76.dp).testTag("paper-scan-filter-$i").semantics{selected=edits.filter==i}.clickable(enabled=!working&&original!=null,role=Role.Button){onEdit{live->live.copy(filter=i)}}.padding(4.dp),horizontalAlignment=Alignment.CenterHorizontally){
                     Box(Modifier.size(58.dp,55.dp).clip(RoundedCornerShape(6.dp)).border(if(edits.filter==i)2.dp else .5.dp,if(edits.filter==i)p.action else p.divider,RoundedCornerShape(6.dp))){sample?.let{Image(it.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}};PaperText(label,p,11.5f,color=if(edits.filter==i)p.action else p.secondary,maxLines=2)
                 }
             }}
             Row(Modifier.fillMaxWidth().heightIn(min=48.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){PaperIconButton("ChevronLeft","Previous page",p,Modifier.testTag("paper-scan-prev"),enabled=index>0&&!working){onPage(index-1)};PaperText("Page ${index+1} of $count",p,14f,true);PaperIconButton("ChevronRight","Next page",p,Modifier.testTag("paper-scan-next"),enabled=index+1<count&&!working){onPage(index+1)}}
             error?.let{PaperText(it,p,13f,color=p.destructive,maxLines=4)}
         }
-        PaperRule(p);val actions=listOf(Triple("Retake","ScanLine",onRetake),Triple("Crop","Crop",{crop=!crop}),Triple("Rotate","RotateCw",{onEdit(edits.copy(rotation=(edits.rotation+90)%360))}),Triple(if(ocrBusy)"Reading…"else"Text","TextSelect",{val image=result;if(image!=null&&!ocrBusy){ocrBusy=true;scope.launch{try{val text=withContext(Dispatchers.IO){AdvancedOfflineOcr.recognize(context,image,ocrLanguage)}.ifBlank{"No text recognized."};if(latestFrameIdentity==frameIdentity&&latestOcrLanguage==ocrLanguage)ocr=text}catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e;if(latestFrameIdentity==frameIdentity&&latestOcrLanguage==ocrLanguage)ocr="Offline text recognition unavailable for this page."}finally{ocrBusy=false}}}}),Triple("Add page","FilePlus",onAdd))
+        PaperRule(p);val actions=listOf(Triple("Retake","ScanLine",onRetake),Triple("Crop","Crop",{crop=!crop}),Triple("Rotate","RotateCw",{onEdit{live->live.copy(rotation=(live.rotation+90)%360)}}),Triple(if(ocrBusy)"Reading…"else"Text","TextSelect",{val image=result;if(image!=null&&!ocrBusy){ocrBusy=true;scope.launch{try{val text=withContext(Dispatchers.IO){AdvancedOfflineOcr.recognize(context,image,ocrLanguage)}.ifBlank{"No text recognized."};if(latestFrameIdentity==frameIdentity&&latestOcrLanguage==ocrLanguage)ocr=text}catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e;if(latestFrameIdentity==frameIdentity&&latestOcrLanguage==ocrLanguage)ocr="Offline text recognition unavailable for this page."}finally{ocrBusy=false}}}}),Triple("Add page","FilePlus",onAdd))
         Row(Modifier.fillMaxWidth().heightIn(min=64.dp),verticalAlignment=Alignment.CenterVertically){actions.forEachIndexed{i,(label,icon,action)->Column(Modifier.weight(1f).heightIn(min=48.dp).testTag(listOf("paper-scan-retake","paper-scan-crop","paper-scan-rotate","paper-scan-ocr","paper-scan-add-page")[i]).clickable(enabled=!working&&(i!=4||count<30)&&(i !in 1..2||original!=null)&&(i!=3||!ocrBusy&&result!=null),onClick=action),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){GrapseePaperIcon(icon,null,Modifier.size(21.dp),tint=p.text);Spacer(Modifier.height(5.dp));PaperText(label,p,11.2f,maxLines=2)}}}
         if(ocr!=null)PaperPopupTheme(p){AlertDialog(onDismissRequest={ocr=null},title={Text("Recognized text")},text={Column(Modifier.verticalScroll(rememberScrollState())){androidx.compose.foundation.text.selection.SelectionContainer{Text(ocr.orEmpty())}}},confirmButton={TextButton(onClick={ocr=null}){Text("Done")}})}
     }

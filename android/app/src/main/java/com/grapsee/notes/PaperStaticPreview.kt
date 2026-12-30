@@ -45,15 +45,23 @@ internal suspend fun collectPaperCanvasDimensionCandidates(requests:Flow<PaperCa
     return result?.takeIf{it.request==request}
 }
 private class StaticPreviewExit(val source:DrawingDocument,val action:()->Unit)
+/** A dirty explicit Apply/Discard may immediately perform real Undo/Redo.
+ * Both actual engine changes can coalesce into one Compose frame, leaving
+ * the final owner equal to the original observed model. Synchronize only
+ * the completed local preview to the final live owner, after the action. */
+internal fun completePaperStaticPreviewAction(action:()->Unit,currentOwner:()->DrawingDocument,synchronize:(DrawingDocument)->Unit){
+    try{action()}finally{synchronize(currentOwner())}
+}
 /** Only actual Paper static workspaces use this guard. A preview is neither
  * silently applied nor silently discarded when navigating away. */
 @Composable internal fun rememberPaperStaticPreviewGuard(p:GrapseePaperPalette,source:DrawingDocument,
-    currentOwner:()->DrawingDocument,isDirty:()->Boolean,canApply:Boolean,apply:()->Boolean,discard:()->Unit):((()->Unit)->Unit){
+    currentOwner:()->DrawingDocument,isDirty:()->Boolean,canApply:Boolean,apply:()->Boolean,discard:()->Unit,
+    synchronize:(DrawingDocument)->Unit={}):((()->Unit)->Unit){
     var exit by remember{mutableStateOf<StaticPreviewExit?>(null)}
     var failure by remember{mutableStateOf(false)}
     exit?.let{pending->
         val current=pending.source===source&&pending.source===currentOwner()
-        fun finish(){exit=null;failure=false;pending.action()}
+        fun finish(){exit=null;failure=false;completePaperStaticPreviewAction(pending.action,currentOwner,synchronize)}
         PaperPopupTheme(p){AlertDialog(onDismissRequest={exit=null;failure=false},modifier=Modifier.testTag("paper-static-preview-navigation"),
             title={PaperText("Unapplied preview changes",p,19f,true)},text={Column(Modifier.fillMaxWidth()){
                 PaperText(if(current)"Apply commits this preview before continuing and may clear redo history. Discard removes only this preview before continuing. Stay here keeps editing."else"The drawing changed while this choice was open. Stay here and review the current preview.",p,13.5f,color=p.secondary,maxLines=6)

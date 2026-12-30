@@ -51,6 +51,12 @@ internal fun paperCanvasDimensionCandidate(source:DrawingDocument,width:Int,heig
         if(candidate.setAdvancedPaperDimensions(width,height,dpi))candidate.document else null
     }.getOrNull()
 }
+internal data class PaperCommittedDimensionFields(val width:Int,val height:Int,val dpi:Int,val preset:String)
+internal fun paperCommittedDimensionFields(doc:DrawingDocument):PaperCommittedDimensionFields{
+    val dpi=doc.resolutionDpi?:300
+    val preset=AdvancedPaperPresets.ids.firstOrNull{it!="custom"&&AdvancedPaperPresets.fromId(it,dpi)?.let{d->d.width==doc.width&&d.height==doc.height}==true}?:"custom"
+    return PaperCommittedDimensionFields(doc.width,doc.height,dpi,preset)
+}
 internal fun paperCanvasSurfaceLabel(doc:DrawingDocument):String{
     if(doc.transparentPaper==true)return "Transparent"
     val hex=doc.background.uppercase()
@@ -159,13 +165,14 @@ internal fun paperCanvasSurfaceLabel(doc:DrawingDocument):String{
     var height by remember(doc.width,doc.height){mutableDoubleStateOf(doc.height.toDouble())}
     var resolution by remember(dpi){mutableDoubleStateOf(dpi.toDouble())}
     var colour by remember(doc.background){mutableStateOf(doc.background)}
-    val preset=AdvancedPaperPresets.ids.firstOrNull{it!="custom"&&AdvancedPaperPresets.fromId(it,dpi)?.let{d->d.width==doc.width&&d.height==doc.height}==true}?:"custom"
+    val preset=paperCommittedDimensionFields(doc).preset
     val labels=linkedMapOf("custom" to "Custom","a4" to "A4 (297 × 210 mm)","a3" to "A3 (420 × 297 mm)","square" to "Square (1:1)","16:9" to "16:9 (1920×1080)","4:3" to "4:3 (1600×1200)")
     var paperPreset by rememberSaveable(doc.width,doc.height){mutableStateOf(preset)}
     val paperStatic=paperNative&&LocalGrapseePaper.current
     val focusManager=LocalFocusManager.current
     var widthValid by remember(doc.id){mutableStateOf(true)}
     var heightValid by remember(doc.id){mutableStateOf(true)}
+    var dimensionFieldReceipt by remember(doc.id){mutableIntStateOf(0)}
     var linkRatio by rememberSaveable(doc.width,doc.height){mutableDoubleStateOf(doc.width.toDouble()/doc.height)}
     val request=if(paperStatic&&widthValid&&heightValid)PaperCanvasDimensionRequest(doc,width.roundToInt(),height.roundToInt(),resolution.roundToInt())else null
     val validated=if(paperStatic)rememberPaperCanvasDimensionOutcome(engine,request)else null
@@ -181,14 +188,22 @@ internal fun paperCanvasSurfaceLabel(doc:DrawingDocument):String{
             val ok=engine.setAdvancedPaperDimensions(exact.width,exact.height,exact.dpi);onMutation();ok
         }catch(e:Exception){engine.reportError(e.message?.take(200)?:"Could not resize the drawing.");onMutation();false}
     }
-    fun discardDimensions(){
+    fun synchronizeDimensions(live:DrawingDocument){
+        if(live.id!=doc.id)return
         focusManager.clearFocus(force=true)
-        width=doc.width.toDouble();height=doc.height.toDouble();resolution=dpi.toDouble()
-        widthValid=true;heightValid=true;paperPreset=preset
+        val exact=paperCommittedDimensionFields(live)
+        width=exact.width.toDouble();height=exact.height.toDouble();resolution=exact.dpi.toDouble()
+        widthValid=true;heightValid=true;paperPreset=exact.preset
         if(linked)linkRatio=width/height
+        // The native raw field may be invalid or have the same previous
+        // numeric value; reset its local formatting only after an actual
+        // completed Apply/Discard decision, never while Stay keeps editing.
+        dimensionFieldReceipt++
     }
+    fun discardDimensions(){synchronizeDimensions(engine.document)}
     val guarded:((()->Unit)->Unit)=if(paperStatic)rememberPaperStaticPreviewGuard(
-        GrapseePaperPalette(dark),doc,{engine.document},::hasPendingDimensions,candidate!=null,::applyValidatedDimensions,::discardDimensions)
+        GrapseePaperPalette(dark),doc,{engine.document},::hasPendingDimensions,candidate!=null,::applyValidatedDimensions,::discardDimensions,
+        ::synchronizeDimensions)
         else {action->action()}
     androidx.activity.compose.BackHandler(enabled=paperStatic){guarded(onClose)}
     AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.CanvasPaper,revision,onMutation,
@@ -247,6 +262,7 @@ internal fun paperCanvasSurfaceLabel(doc:DrawingDocument):String{
                     PaperAdvancedToggle(pp,"Transparent",doc.transparentPaper==true,"advanced-paper-background-transparent"){s.perform{engine.setTransparentPaper(it)}}
                 }else{
                     PaperAdvancedChoice(pp,"Size",paperPreset,labels.toList(),"paper-canvas-size",onPick=::chooseSize)
+                    key(dimensionFieldReceipt){
                     BoxWithConstraints(Modifier.fillMaxWidth()){
                         val wide=maxWidth>=220.dp
                         val widthField:@Composable (Modifier)->Unit={mod->
@@ -270,6 +286,7 @@ internal fun paperCanvasSurfaceLabel(doc:DrawingDocument):String{
                         }else Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally){
                             widthField(Modifier.fillMaxWidth());link();heightField(Modifier.fillMaxWidth())
                         }
+                    }
                     }
                     PaperAdvancedChoice(pp,"Resolution",resolution.roundToInt().toString(),listOf(72,96,150,200,300,600,1200).map{it.toString() to "$it dpi"},
                         "paper-canvas-resolution"){id->

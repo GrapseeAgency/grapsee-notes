@@ -51,9 +51,12 @@ private fun effectPreviewDocument(doc:DrawingDocument,id:String):DrawingDocument
             onMutation();ok
         }catch(e:Exception){engine.reportError(e.message?.take(200)?:"Could not apply image effects.");onMutation();false}
     }
+    fun synchronizeEffects(live:DrawingDocument){
+        if(live.id==doc.id)paperDraft=live.activeLayer.advancedImageEffects?:AdvancedEffectStack()
+    }
     val guarded:((()->Unit)->Unit)=if(paperStatic)rememberPaperStaticPreviewGuard(
         GrapseePaperPalette(dark),doc,{engine.document},{paperDraft!=stack},!layer.locked&&paperDraft.isValid(),
-        ::applyPendingEffects,{paperDraft=stack})else {action->action()}
+        ::applyPendingEffects,{paperDraft=stack},::synchronizeEffects)else {action->action()}
     androidx.activity.compose.BackHandler(enabled=paperStatic){guarded(onClose)}
     AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Effects,revision,onMutation,
         {next->guarded{onPageChange(next)}},{guarded(onClose)},{tool->guarded{onPortraitTool(tool)}},onSave,modifier,

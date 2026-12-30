@@ -1,6 +1,5 @@
 package com.grapsee.notes
 
-import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -66,19 +66,27 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
     var progress by remember{mutableDoubleStateOf(0.0)}
     var job by remember{mutableStateOf<Job?>(null)}
     var pending by rememberSaveable(stateSaver=paperAnimationReceiptSaver){mutableStateOf<AdvancedAnimationExportReceipt?>(null)}
+    val selection=PaperTransferSelection(format,maximum,fps,range)
     val exportState=remember(timeline,doc,range,fps){paperAnimationRange(timeline,doc,range,fps)}
     val video=paperExportResolution(doc,maximum,true)
     val resolved=paperExportResolution(doc,maximum,format in paperVideoFormats)
-    val codecs by produceState<List<String>?>(null,video,fps){
+    val codecRequest=PaperCodecRequest(video.first,video.second,selection.fps)
+    var codecAttempt by remember(engine){mutableIntStateOf(0)}
+    val codecGeneration=codecAttempt
+    val codecReceipt by produceState<PaperCurrentReceipt<PaperCodecRequest,PaperCodecCheck>?>(null,codecRequest,codecGeneration){
         value=null
-        value=withContext(Dispatchers.Default){runCatching{AdvancedAnimationExportMedia.availableVideoFormats(video.first,video.second,fps)}.getOrDefault(emptyList())}
+        val formats=try{withContext(Dispatchers.Default){
+            AdvancedAnimationExportMedia.availableVideoFormats(codecRequest.width,codecRequest.height,codecRequest.fps)
+        }}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}catch(_:OutOfMemoryError){null}
+        value=PaperCurrentReceipt(codecRequest,codecGeneration,PaperCodecCheck(formats))
     }
+    val codecCheck=codecReceipt?.currentFor(codecRequest,codecGeneration)
+    val codecs=codecCheck?.formats
     val canExport=format !in paperVideoFormats||format in codecs.orEmpty()
-    val preview by produceState<Bitmap?>(null,doc,timeline,timeline.playheadMs){
-        value=null
-        value=try{withContext(Dispatchers.Default){DrawingRaster.renderAdvancedAnimation(doc,timeline,timeline.activeSceneId,timeline.playheadMs,768,false)}}
-        catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}catch(_:OutOfMemoryError){null}
-    }
+    val previewGate=remember(engine){Mutex()}
+    val previewDiagnostics=rememberPaperPreviewDiagnostics(engine,"transfer")
+    val previewRequest=PaperPreviewRequest(PaperPreviewOwner(doc,timeline,timeline.activeSceneId),timeline.playheadMs,false)
+    val preview=rememberPaperEvaluatedPreview(engine,previewRequest,true,previewGate,previewDiagnostics)
     fun deliver(uri:Uri?){
         val result=pending?:return;pending=null
         if(uri==null){result.file.delete();info="Export destination cancelled.";return}
@@ -99,10 +107,23 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
     val zip=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip"),::deliver)
     fun export(){
         if(exporting||busyImage||pending!=null)return
-        if(format !in paperAnimatedFormats){onImageExport(format,resolved.first,resolved.second);return}
+        if(engine.document!==doc||selection!=PaperTransferSelection(format,maximum,fps,range)){
+            info="Export options changed. Review and tap Export again.";return
+        }
+        if(selection.format !in paperAnimatedFormats){onImageExport(selection.format,resolved.first,resolved.second);return}
         val actual=exportState?:run{info="The selected frame range is invalid.";return}
-        if(!canExport){info="This Android device does not provide a compatible encoder at the chosen resolution and frame rate.";return}
-        val snapshot=doc;val fixedFormat=format;val side=maximum;val fixedRange=range;val actualTimeline=timeline
+        if(selection.format in paperVideoFormats){
+            // Recheck the actual current receipt at the action boundary,
+            // including a retry or selection change before recomposition.
+            val proven=codecReceipt?.currentFor(codecRequest,codecAttempt)
+            if(selection.format !in proven?.formats.orEmpty()){
+                info=when{proven==null->"Checking encoder availability for this choice."
+                    proven.formats==null->"Could not confirm encoder availability. Retry the check."
+                    else->"This Android device does not provide a compatible encoder at the chosen resolution and frame rate."}
+                return
+            }
+        }
+        val snapshot=doc;val fixedFormat=selection.format;val side=selection.maximum;val fixedRange=selection.range;val actualTimeline=timeline
         exporting=true;progress=0.0;info=null
         job=scope.launch{
             val ext=if(fixedFormat=="png-sequence")"zip"else fixedFormat
@@ -131,11 +152,19 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
     PaperAdvancedChrome("Import & export",AdvancedDrawingPage.ImportExport,dark,
         PaperAdvancedActions(onClose,{engine.undo();onMutation()},{engine.redo();onMutation()},engine.canUndo,engine.canRedo,zoom,{dialog="zoom"},
             {focus=!focus;zoom=1f},{onPage(AdvancedDrawingPage.Layers)},{tab="export"},{dialog="pages"},onSave),modifier){pp,regular->
+        // Only this real regular Transfer workspace has the measured
+        // selected bottom-rail clipping defect. Compact and other pages
+        // retain their existing genuine scroll behavior.
+        CompositionLocalProvider(LocalPaperPinTransferWorkspaces provides regular){
         PaperAdvancedSplit(pp,regular,"workspaces",rail,focused=focus,main={
             Column(Modifier.fillMaxSize().padding(horizontal=if(regular)74.dp else 12.dp,vertical=if(regular)22.dp else 9.dp)){
                 Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(5.dp)).background(pp.surface).testTag("paper-export-preview"),contentAlignment=Alignment.Center){
-                    preview?.let{Image(it.asImageBitmap(),"Actual drawing to export",Modifier.fillMaxSize().graphicsLayer(scaleX=zoom,scaleY=zoom),contentScale=ContentScale.Fit)}
-                        ?:PaperText("Rendering actual drawing…",pp,12f,color=pp.secondary)
+                    val bitmap=preview.bitmap;val error=preview.error
+                    if(bitmap!=null)Image(bitmap.asImageBitmap(),"Actual drawing to export",Modifier.fillMaxSize().graphicsLayer(scaleX=zoom,scaleY=zoom),contentScale=ContentScale.Fit)
+                    else if(error!=null)Column(Modifier.padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                        PaperText(error,pp,12f,color=pp.destructive)
+                        PaperTextAction(pp,"Retry preview","paper-transfer-preview-retry",onClick=preview.retry)
+                    }else PaperText("Rendering actual drawing…",pp,12f,color=pp.secondary)
                 }
                 Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
                     PaperText(doc.title,pp,15f,true,Modifier.weight(1f),maxLines=2)
@@ -176,12 +205,23 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
                 if(exporting){
                     PaperText("${(progress*100).roundToInt()}% rendered",pp,12.5f,true,color=pp.action)
                     TextButton(onClick={job?.cancel()},modifier=Modifier.heightIn(min=48.dp).testTag("paper-export-cancel")){PaperText("Cancel export",pp,13f,color=pp.destructive)}
-                }else PaperAdvancedPrimary(pp,if(busyImage)"Preparing…"else if(format in paperVideoFormats)"Export video"else if(format in paperAnimatedFormats)"Export animation"else"Export",
-                    "paper-export-start",!busyImage&&pending==null&&canExport,::export)
-                if(format in paperVideoFormats&&codecs!=null&&!canExport)PaperText("No compatible native encoder for this choice.",pp,11.5f,color=pp.secondary,maxLines=3)
+                }else PaperAdvancedPrimary(pp,when{
+                    busyImage->"Preparing…"
+                    format in paperVideoFormats&&codecCheck==null->"Checking encoder…"
+                    format in paperVideoFormats->"Export video"
+                    format in paperAnimatedFormats->"Export animation"
+                    else->"Export"
+                },"paper-export-start",!busyImage&&pending==null&&canExport,::export)
+                if(format in paperVideoFormats&&codecCheck!=null){
+                    if(codecs==null){
+                        PaperText("Could not confirm encoder availability.",pp,11.5f,color=pp.destructive,maxLines=3)
+                        PaperTextAction(pp,"Retry encoder check","paper-export-codec-retry",!exporting&&!busyImage){codecAttempt++}
+                    }else if(!canExport)PaperText("No compatible native encoder for this choice.",pp,11.5f,color=pp.secondary,maxLines=3)
+                }
             }
             (info?:imageInfo)?.let{PaperText(it,pp,11.5f,color=pp.secondary,maxLines=5)}
         })
+        }
     }
     when(dialog){
         "pages"->PaperAdvancedWorkspaceMenu(p,AdvancedDrawingPage.ImportExport,{dialog=null},onFullControls,onPage)

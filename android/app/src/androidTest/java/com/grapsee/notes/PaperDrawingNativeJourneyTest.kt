@@ -83,7 +83,17 @@ class PaperDrawingNativeJourneyTest {
         return ok&&inst.uiAutomation.rootInActiveWindow?.packageName?.toString()==ctx.packageName&&
             inst.uiAutomation.windows.none{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD}
     }
-    private fun orient(s:ActivityScenario<NotesActivity>,tag:String,landscape:Boolean){screen.waitUntil(35000){shown(tag)&&bars(s,landscape)};assertTrue(bars(s,landscape))}
+    private fun orient(s:ActivityScenario<NotesActivity>,tag:String,landscape:Boolean){
+        var consecutiveSince=0L
+        screen.waitUntil(35000){
+            val actual=shown(tag)&&bars(s,landscape)
+            if(!actual){consecutiveSince=0L;false}else{
+                val now=SystemClock.uptimeMillis()
+                if(consecutiveSince==0L)consecutiveSince=now
+                now-consecutiveSince>=600L
+            }
+        }
+    }
     private fun committed(s:ActivityScenario<NotesActivity>):Boolean{
         repeat(2){val latch=CountDownLatch(1);var registered=false;s.onActivity{a->val v=a.window.decorView
             if(v.isHardwareAccelerated&&v.isShown&&v.hasWindowFocus()){v.viewTreeObserver.registerFrameCommitCallback{latch.countDown()};registered=true;v.postInvalidateOnAnimation()}}

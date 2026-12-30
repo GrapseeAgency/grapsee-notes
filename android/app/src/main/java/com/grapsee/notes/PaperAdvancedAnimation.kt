@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,6 +29,8 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** A new Paper timeline projects only the user's actual stored frames and
@@ -80,7 +83,10 @@ internal fun paperAnimationRange(state:AdvancedAnimationState,document:DrawingDo
     var zoom by rememberSaveable{mutableFloatStateOf(1f)}
     var focus by rememberSaveable{mutableStateOf(false)}
     var dialog by rememberSaveable{mutableStateOf<String?>(null)}
-    var preview by remember{mutableStateOf<Bitmap?>(null)}
+    var playbackGeneration by remember(engine){mutableIntStateOf(0)}
+    var playbackReceipt by remember(engine){mutableStateOf<PaperPreviewReceipt<Bitmap>?>(null)}
+    val previewGate=remember(engine){Mutex()}
+    val previewDiagnostics=rememberPaperPreviewDiagnostics(engine,"animation")
     var feedback by remember{mutableStateOf<String?>(null)}
     val onion=state.onionPrevious>0||state.onionNext>0
     var restoreOnionPrevious by rememberSaveable(doc.id){mutableIntStateOf(state.onionPrevious.takeIf{it>0||state.onionNext>0}?:1)}
@@ -111,25 +117,52 @@ internal fun paperAnimationRange(state:AdvancedAnimationState,document:DrawingDo
             time=engine.advancedAnimationState?.playheadMs?:time;onMutation();feedback=null
         }else feedback=engine.lastError?:"Could not add the editable animation frame."
     }
-    val playbackKey=if(playing)-1 else time
-    LaunchedEffect(doc,state,scene.id,playing,playbackKey,loop){
+    val owner=PaperPreviewOwner(doc,state,scene.id)
+    val requestedTime=time.coerceIn(0,scene.durationMs)
+    val stillRequest=PaperPreviewRequest(owner,requestedTime,onion)
+    val playbackRequest=PaperPreviewRequest(owner,requestedTime,false)
+    val liveOwner by rememberUpdatedState(owner)
+    val still=rememberPaperEvaluatedPreview(engine,stillRequest,!playing,previewGate,previewDiagnostics)
+    val preview=if(playing)playbackReceipt?.currentFor(playbackRequest,playbackGeneration)else still.bitmap
+    LaunchedEffect(engine,owner,playing,loop,playbackGeneration){
+        if(!playing)return@LaunchedEffect
+        val generation=playbackGeneration
+        val queued=SystemClock.elapsedRealtime()
+        fun current()=playing&&playbackGeneration==generation&&liveOwner==owner&&engine.document===doc
+        previewDiagnostics.record("playback queued",queued)
         try{
-            if(!playing)preview=withContext(Dispatchers.Default){DrawingRaster.renderAdvancedAnimation(doc,state,scene.id,time,768,onion)}
-            else{
-                val projection=withContext(Dispatchers.Default){AdvancedAnimationMedia.prepare(doc,state)}
-                val start=SystemClock.elapsedRealtime();val initialTime=time
-                while(isActive){
-                    val elapsed=initialTime+SystemClock.elapsedRealtime()-start
-                    val frameTime=if(loop=="forever")(elapsed%scene.durationMs).toInt()else elapsed.coerceAtMost(scene.durationMs.toLong()).toInt()
-                    preview=withContext(Dispatchers.Default){DrawingRaster.renderAdvancedAnimationPlan(projection.project(scene.id,frameTime),768)}
-                    time=frameTime
-                    if(loop!="forever"&&frameTime>=scene.durationMs){playing=false;break}
-                    delay((1000/state.fps).toLong().coerceAtLeast(1))
+            val projection=previewGate.withLock{withContext(Dispatchers.Default){
+                previewDiagnostics.record("playback prepare start",queued)
+                AdvancedAnimationMedia.prepare(doc,state).also{previewDiagnostics.record("playback prepared",queued)}
+            }}
+            val start=SystemClock.elapsedRealtime();val initialTime=time
+            var first=true
+            while(isActive&&current()){
+                val elapsed=initialTime+SystemClock.elapsedRealtime()-start
+                val frameTime=if(loop=="forever")(elapsed%scene.durationMs).toInt()else elapsed.coerceAtMost(scene.durationMs.toLong()).toInt()
+                val request=PaperPreviewRequest(owner,frameTime,false)
+                val bitmap=renderPaperPreviewBitmap(previewGate){
+                    DrawingRaster.renderAdvancedAnimationPlan(projection.project(scene.id,frameTime),768)
                 }
+                if(!current()){bitmap.recycle();break}
+                // One atomic native state publication: the displayed bitmap
+                // and its real playhead cannot refer to different frames.
+                Snapshot.withMutableSnapshot {
+                    time=frameTime;playbackReceipt=PaperPreviewReceipt(request,generation,bitmap)
+                }
+                if(first){previewDiagnostics.record("playback first frame accepted",queued);first=false}
+                if(loop!="forever"&&frameTime>=scene.durationMs){playing=false;break}
+                delay((1000/state.fps).toLong().coerceAtLeast(1))
             }
-        }catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch(e:Exception){feedback=e.message?.take(150)?:"Could not render actual animation.";playing=false}
-        catch(_:OutOfMemoryError){feedback="Not enough memory for this preview.";playing=false}
+            previewDiagnostics.record("playback stopped",queued)
+        }catch(e:kotlinx.coroutines.CancellationException){previewDiagnostics.record("playback canceled",queued);throw e}
+        catch(_:OutOfMemoryError){
+            previewDiagnostics.record("playback memory error",queued)
+            if(current()){feedback="Not enough memory for animation playback.";playing=false}
+        }catch(e:Exception){
+            previewDiagnostics.record("playback render error",queued)
+            if(current()){feedback=e.message?.take(150)?:"Could not render actual animation.";playing=false}
+        }
     }
     fun go(page:AdvancedDrawingPage){
         playing=false
@@ -143,8 +176,11 @@ internal fun paperAnimationRange(state:AdvancedAnimationState,document:DrawingDo
             zoom,{dialog="zoom"},{focus=!focus;zoom=1f},{go(AdvancedDrawingPage.Layers)},{go(AdvancedDrawingPage.ImportExport)},{playing=false;dialog="pages"},
             {playing=false;if(nextState(state,time))onSave()}),modifier){pp,regular->
         PaperAdvancedSplit(pp,regular,"workspaces",rail,focused=focus,main={
-            PaperAnimationLanding(pp,regular,doc,scene,preview,selectedIndex,playing,zoom,
-                onPlay={if(!playing&&time>=scene.durationMs)time=0;playing=!playing},
+            PaperAnimationLanding(pp,regular,doc,scene,preview,if(playing)null else still.error,still.retry,selectedIndex,playing,zoom,
+                onPlay={
+                    if(!playing){if(time>=scene.durationMs)time=0;playbackGeneration++;playbackReceipt=null;feedback=null}
+                    playing=!playing
+                },
                 onPrev={seek(scene.clips[(selectedIndex-1).coerceAtLeast(0)].startMs)},onNext={seek(scene.clips[(selectedIndex+1).coerceAtMost(scene.clips.lastIndex)].startMs)},
                 onSeek={seek(scene.clips[it].startMs)},onDuplicate={appendFrame(true)},onAdd={appendFrame(false)})
         },inspector={
@@ -184,11 +220,14 @@ internal fun paperAnimationRange(state:AdvancedAnimationState,document:DrawingDo
     }
 }
 @Composable private fun PaperAnimationLanding(p:GrapseePaperPalette,regular:Boolean,doc:DrawingDocument,scene:AdvancedAnimationScene,preview:Bitmap?,
-    index:Int,playing:Boolean,zoom:Float,onPlay:()->Unit,onPrev:()->Unit,onNext:()->Unit,onSeek:(Int)->Unit,onDuplicate:()->Unit,onAdd:()->Unit){
+    previewError:String?,retryPreview:()->Unit,index:Int,playing:Boolean,zoom:Float,onPlay:()->Unit,onPrev:()->Unit,onNext:()->Unit,onSeek:(Int)->Unit,onDuplicate:()->Unit,onAdd:()->Unit){
     Column(Modifier.fillMaxSize().padding(horizontal=if(regular)16.dp else 6.dp,vertical=8.dp),horizontalAlignment=Alignment.CenterHorizontally){
         Box(Modifier.weight(1f).fillMaxWidth(if(regular).75f else .96f).clip(RoundedCornerShape(5.dp)).background(p.surface).testTag("advanced-animation-preview"),contentAlignment=Alignment.Center){
-            preview?.let{Image(it.asImageBitmap(),"Actual evaluated animation frame",Modifier.fillMaxSize().graphicsLayer(scaleX=zoom,scaleY=zoom),contentScale=ContentScale.Fit)}
-                ?:PaperText("Rendering actual scene…",p,12f,color=p.secondary)
+            if(preview!=null)Image(preview.asImageBitmap(),"Actual evaluated animation frame",Modifier.fillMaxSize().graphicsLayer(scaleX=zoom,scaleY=zoom),contentScale=ContentScale.Fit)
+            else if(previewError!=null)Column(Modifier.padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                PaperText(previewError,p,12f,color=p.destructive)
+                PaperTextAction(p,"Retry preview","paper-animation-preview-retry",onClick=retryPreview)
+            }else PaperText("Rendering actual scene…",p,12f,color=p.secondary)
         }
         Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
             PaperIconButton("SkipBack","Previous frame",p,Modifier.testTag("advanced-animation-prev-frame"),size=17.dp,enabled=index>0,action=onPrev)
@@ -211,11 +250,16 @@ internal fun paperAnimationRange(state:AdvancedAnimationState,document:DrawingDo
     }
 }
 @Composable private fun PaperAnimationThumb(p:GrapseePaperPalette,doc:DrawingDocument,frameId:String,index:Int,chosen:Boolean,action:()->Unit){
-    val bitmap by produceState<Bitmap?>(null,doc,frameId){
+    val request=PaperThumbnailRequest(doc,frameId)
+    val rendered by produceState<PaperCurrentReceipt<PaperThumbnailRequest,Bitmap>?>(null,request){
         value=null
-        value=try{withContext(Dispatchers.Default){DrawingRaster.render(doc,frameId,maxDimension=152)}}
+        val bitmap=try{withContext(Dispatchers.Default){DrawingRaster.render(request.document,request.frameId,maxDimension=152)}}
         catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}catch(_:OutOfMemoryError){null}
+        value=bitmap?.let{PaperCurrentReceipt(request,0,it)}
     }
+    // produceState retains the previous value until its new producer runs.
+    // Show only pixels from the exact immutable current frame source.
+    val bitmap=rendered?.currentFor(request,0)
     val shape=RoundedCornerShape(6.dp)
     Box(Modifier.size(60.dp,58.dp).clip(shape).then(if(chosen)Modifier.border(1.7.dp,p.action,shape).padding(2.dp)else Modifier)
         .testTag("paper-animation-frame-$index").semantics{selected=chosen}.clickable(role=Role.Button,onClick=action),contentAlignment=Alignment.Center){

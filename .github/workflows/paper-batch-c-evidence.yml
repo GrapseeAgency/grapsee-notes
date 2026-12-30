@@ -146,6 +146,9 @@ jobs:
             if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Tests run:.*Failures: [1-9]' "$dir/test.log"; then status=1; fi
             printf '%s\n' "$status" > "$dir/status.txt"
             timeout 20 adb shell dumpsys activity lastanr > "$dir/diagnostic-last-anr.txt" 2>&1 || true
+            if [ "$status" != 0 ]; then
+              timeout 20 adb logcat -d -s PaperScanReview:D PaperCNative:I > "$dir/diagnostic-scan-lifecycle-logcat.txt" 2>&1 || true
+            fi
             adb pull /sdcard/Android/data/com.grapsee.notes/files/paper-batch-c/. "$dir/" || true
           }
           for theme in Light Dark; do

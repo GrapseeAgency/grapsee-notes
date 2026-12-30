@@ -137,23 +137,61 @@ private val paperAdvancedRailEntries=listOf(
     PaperRailEntry("vector-paths","PenTool","Vector paths"),PaperRailEntry("typography","Type","Typography"),
     PaperRailEntry("workspaces","LayoutGrid","All drawing workspaces")
 )
+// Only the actual regular Transfer landing requests the selected bottom
+// workspace target to remain fully visible in a constrained native rail.
+internal val LocalPaperPinTransferWorkspaces=compositionLocalOf{false}
+internal fun paperPinTransferWorkspaces(optedIn:Boolean,chosen:String,bodyHeight:Dp):Boolean=
+    optedIn&&chosen=="workspaces"&&bodyHeight>=96.dp&&bodyHeight<336.dp
+@Composable private fun PaperAdvancedRailButton(p:GrapseePaperPalette,entry:PaperRailEntry,index:Int,chosen:String,
+    staticLabels:Boolean,onPick:(String)->Unit,pinned:Boolean=false){
+    val selected=chosen==entry.id
+    Box(Modifier.size(48.dp).testTag("paper-advanced-rail-${entry.id}")
+        .semantics{this.selected=selected}.clickable(role=Role.Button){onPick(entry.id)},contentAlignment=Alignment.Center){
+        Box(Modifier.offset(y=if(pinned)(-2).dp else (3-3*index).coerceAtLeast(-12).dp).size(36.dp).clip(RoundedCornerShape(11.dp))
+            .background(if(selected)p.tint else Color.Transparent),contentAlignment=Alignment.Center){
+            val label=if(staticLabels)when(entry.id){"pan"->"Canvas";"brush"->"Brushes";else->entry.label}else entry.label
+            GrapseePaperIcon(entry.icon,label,Modifier.size(19.dp),tint=if(selected)p.action else p.text)
+        }
+    }
+}
+@Composable private fun PaperAdvancedScrollableRail(p:GrapseePaperPalette,chosen:String,onPick:(String)->Unit,
+    staticLabels:Boolean,scroll:ScrollState){
+    Column(Modifier.fillMaxHeight().width(57.dp).verticalScroll(scroll),horizontalAlignment=Alignment.CenterHorizontally){
+        paperAdvancedRailEntries.forEachIndexed{index,entry->
+            PaperAdvancedRailButton(p,entry,index,chosen,staticLabels,onPick)
+        }
+    }
+}
 @Composable internal fun PaperAdvancedRail(p:GrapseePaperPalette,chosen:String,onPick:(String)->Unit,modifier:Modifier=Modifier,staticLabels:Boolean=false){
     val scroll=rememberScrollState()
+    val optedIn=LocalPaperPinTransferWorkspaces.current
     Box(modifier.width(58.dp).fillMaxHeight().background(p.background).testTag("paper-advanced-rail")){
-        Column(Modifier.fillMaxHeight().width(57.dp).verticalScroll(scroll),horizontalAlignment=Alignment.CenterHorizontally){
-            paperAdvancedRailEntries.forEachIndexed{index,entry->
-                val selected=chosen==entry.id
-                Box(Modifier.size(48.dp).testTag("paper-advanced-rail-${entry.id}")
-                    .semantics{this.selected=selected}.clickable(role=Role.Button){onPick(entry.id)},
-                    contentAlignment=Alignment.Center){
-                    Box(Modifier.offset(y=(3-3*index).coerceAtLeast(-12).dp).size(36.dp).clip(RoundedCornerShape(11.dp))
-                        .background(if(selected)p.tint else Color.Transparent),contentAlignment=Alignment.Center){
-                        val label=if(staticLabels)when(entry.id){"pan"->"Canvas";"brush"->"Brushes";else->entry.label}else entry.label
-                        GrapseePaperIcon(entry.icon,label,Modifier.size(19.dp),tint=if(selected)p.action else p.text)
+        if(optedIn&&chosen=="workspaces")BoxWithConstraints(Modifier.fillMaxSize()){
+            if(paperPinTransferWorkspaces(optedIn,chosen,maxHeight)){
+                Column(Modifier.fillMaxHeight().width(57.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                    Box(Modifier.weight(1f).fillMaxWidth()){
+                        Column(Modifier.fillMaxSize().verticalScroll(scroll).testTag("paper-advanced-rail-scroll"),
+                            horizontalAlignment=Alignment.CenterHorizontally){
+                            paperAdvancedRailEntries.dropLast(1).forEachIndexed{index,entry->
+                                PaperAdvancedRailButton(p,entry,index,chosen,staticLabels,onPick)
+                            }
+                        }
+                        // Actual overflow hint; all six independently sized
+                        // controls may be scrolled fully into the real lane.
+                        if(scroll.maxValue in 1 until Int.MAX_VALUE)Canvas(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(2.dp)){
+                            if(size.height>0f){
+                                val thumb=(size.height*size.height/(size.height+scroll.maxValue)).coerceAtLeast(12.dp.toPx()).coerceAtMost(size.height)
+                                val top=(size.height-thumb)*(scroll.value.toFloat()/scroll.maxValue)
+                                drawLine(p.secondary.copy(alpha=.32f),Offset(size.width/2,top),Offset(size.width/2,top+thumb),1.dp.toPx(),StrokeCap.Round)
+                            }
+                        }
                     }
+                    // Real final selected control, not a duplicate or overlay:
+                    // its full 48dp lies inside the native safe viewport.
+                    PaperAdvancedRailButton(p,paperAdvancedRailEntries.last(),paperAdvancedRailEntries.lastIndex,chosen,staticLabels,onPick,pinned=true)
                 }
-            }
-        }
+            }else PaperAdvancedScrollableRail(p,chosen,onPick,staticLabels,scroll)
+        }else PaperAdvancedScrollableRail(p,chosen,onPick,staticLabels,scroll)
         Box(Modifier.align(if(LocalPaperDrawingHand.current=="left")Alignment.CenterStart else Alignment.CenterEnd).heightIn(min=1.dp).fillMaxHeight().width(.7.dp).background(p.divider))
     }
 }
