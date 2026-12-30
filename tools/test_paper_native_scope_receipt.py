@@ -143,5 +143,57 @@ class ScannerCleanupUnitTests(unittest.TestCase):
             pdf.write_bytes(b"%PDF-CHANGED-SYNTHETIC")
             with self.assertRaises(ValueError):self.module.verify_c_scan_cleanup(root,"Light")
 
+class LauncherRetryUnitTests(unittest.TestCase):
+    """Synthetic parser-only unit fixtures, never native or hosted evidence."""
+    def test_only_exact_external_preinstall_anr_and_distinct_boot_are_accepted(self):
+        spec=importlib.util.spec_from_file_location("receipt",TOOL)
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory(prefix="synthetic-launcher-retry-unit-only-") as tmp:
+            root=pathlib.Path(tmp);check=lambda:module.verify_c_launcher_retry(root,"Dark","scanner")
+            self.assertIsNone(check())
+            old="10200000-0000-4000-8000-000000000001";new="10200000-0000-4000-8000-000000000002"
+            avd="paper-batch-c-Dark-scanner";identity=f"avd={avd}\nserial=emulator-5572\n"
+            boot=lambda b:identity+f"bootId={b}\nSDK=35\nboot=1\n"
+            end=lambda b,p:identity+f"bootId={b}\npid={p}\nprocessStopped=true\navdmanagerDeleteSucceeded=true\navdFilesAbsent=true\n"
+            anr_focus="  mCurrentFocus=Window{unit u0 Application Not Responding: com.google.android.apps.nexuslauncher}\n"
+            launcher="  mCurrentFocus=Window{unit u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}\n"
+            data={
+                "retry-first-focus":"before-viewport "+launcher+"before-viewport "+anr_focus,
+                "retry-first-window":"Application at fault: ActivityRecord{unit u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity t7}\n"+anr_focus,
+                "retry-first-last-anr":"Reason: Input dispatching timed out (Application does not have a focused window).\n    topResumedActivity=ActivityRecord{unit u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity t7}\n",
+                "retry-first-identity":boot(old),
+                "retry-first-teardown":end(old,123)+"phase=launcher-before-viewport\n",
+                "retry-first-emulator":f"SYNTHETIC UNIT ONLY androidboot.qemu.avd_name={avd}\n",
+                "retry-first-packages":"package:com.google.android.apps.nexuslauncher\n",
+                "boot-identity":boot(new),
+                "launcher-focus":("before-viewport "+launcher)*3+("after-install "+launcher)*3,
+                "readiness":boot(new)+"preflightAttempt=2\nsize=Override size: 891x1980\ndensity=Override density: 360\nfont=1.0\nfingerprint=synthetic-sdk_gphone-unit-only\n",
+                "teardown":end(new,456)}
+            def path(k):return root/("diagnostic-avd-"+k+".txt")
+            for k,v in data.items():path(k).write_text(v)
+            accepted=check();self.assertEqual((accepted["oldBootId"],accepted["newBootId"]),(old,new))
+            self.assertEqual(len(accepted["firstRawSHA256"]),7)
+            for k,bad in (
+                ("retry-first-focus",data["retry-first-focus"]+"after-install "+launcher),
+                ("retry-first-window",data["retry-first-window"].replace("Application at fault:","Other application:")),
+                ("retry-first-window",data["retry-first-window"]+anr_focus),
+                ("retry-first-last-anr",data["retry-first-last-anr"].replace("Input dispatching timed out","Other error")),
+                ("retry-first-packages",data["retry-first-packages"]+"package:com.grapsee.notes.test\n"),
+                ("retry-first-teardown",data["retry-first-teardown"].replace("launcher-before-viewport","viewport-install")),
+                ("retry-first-teardown",data["retry-first-teardown"].replace("avdFilesAbsent=true","avdFilesAbsent=false")),
+                ("boot-identity",boot(old)),("launcher-focus",("before-viewport "+launcher)*3+("after-install "+launcher)*2),
+                ("readiness",data["readiness"].replace(new,old)),("readiness",data["readiness"].replace("emulator-5572","emulator-5574")),
+                ("readiness",data["readiness"].replace("891x1980","720x1280")),("readiness",data["readiness"].replace("preflightAttempt=2","preflightAttempt=1")),
+                ("teardown",data["teardown"].replace("processStopped=true","processStopped=false")),
+                ("retry-first-emulator",data["retry-first-emulator"].replace(avd,"different-guest"))):
+                path(k).write_text(bad)
+                with self.subTest(k=k),self.assertRaises(ValueError):check()
+                path(k).write_text(data[k])
+            path("retry-first-identity").unlink()
+            with self.assertRaises(OSError):check()
+            for k in data:
+                if k.startswith("retry-first-") and path(k).exists():path(k).unlink()
+            with self.assertRaises(ValueError):check()
+
 if __name__=="__main__":
     unittest.main()

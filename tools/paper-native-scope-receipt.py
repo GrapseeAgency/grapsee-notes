@@ -82,6 +82,76 @@ def verify_export_proof(folder,platform):
             raise ValueError("Independent actual PDFKit/ImageIO export validation missing")
     return dict(exportManifestSHA256=sha(manifest),actualExports=entries)
 
+def verify_c_launcher_retry(folder,theme,case):
+    """Verify the only permitted retry: failed pre-viewport official launcher
+    ANR, exact old guest destroyed, distinct new boot. Never retry an app action."""
+    import re
+    files={name:folder/("diagnostic-avd-retry-first-"+name+".txt")
+           for name in ("focus","window","last-anr","identity","teardown","emulator","packages")}
+    # A normal one-guest case has no retry record. A partial/invalid apparent
+    # retry cannot be used to accept a subsequent native case.
+    def kv(p):
+        rows=p.read_text().splitlines();pairs=[x.split("=",1) for x in rows if "=" in x]
+        if len(rows)!=len(pairs) or len({x[0] for x in pairs})!=len(rows):
+            raise ValueError("Malformed actual launcher retry identity")
+        return dict(pairs)
+    new_ready=folder/"diagnostic-avd-readiness.txt"
+    if not any(f.exists() for f in files.values()):
+        if new_ready.is_file() and kv(new_ready).get("preflightAttempt")=="2":
+            raise ValueError("Missing actual failed first guest retry proof")
+        return None
+    focus=files["focus"].read_text();window=files["window"].read_text();anr=files["last-anr"].read_text()
+    expected_focus=r"[ \t]*mCurrentFocus=Window\{[^}]*[ \t]Application Not Responding: com[.]google[.]android[.]apps[.]nexuslauncher\}"
+    current=re.findall(r"^[ \t]*mCurrentFocus=Window\{[^}]+\}[ \t]*$",window,re.M)
+    if (len(current)!=1 or not re.fullmatch(expected_focus,current[0].rstrip()) or
+        "Application Not Responding: com.google.android.apps.nexuslauncher}" not in focus or
+        any(not x.startswith("before-viewport ") for x in focus.splitlines()) or
+        "Reason: Input dispatching timed out (Application does not have a focused window)." not in anr or
+        not re.search(r"topResumedActivity=ActivityRecord\{[^}]*com[.]google[.]android[.]apps[.]nexuslauncher/[.]NexusLauncherActivity",anr) or
+        not re.search(r"Application at fault: ActivityRecord\{[^}]*com[.]google[.]android[.]apps[.]nexuslauncher/[.]NexusLauncherActivity",window)):
+        raise ValueError("Actual pre-viewport external launcher ANR not independently verified")
+    packages=files["packages"].read_text().splitlines()
+    if ("package:com.google.android.apps.nexuslauncher" not in packages or
+        any(x in packages for x in ("package:com.grapsee.notes","package:com.grapsee.notes.test"))):
+        raise ValueError("Actual first guest must not contain either app APK")
+    new_focus=folder/"diagnostic-avd-launcher-focus.txt";observations=new_focus.read_text().splitlines()
+    before=[x for x in observations if x.startswith("before-viewport ")]
+    after=[x for x in observations if x.startswith("after-install ")]
+    launcher=r"(?:before-viewport|after-install) +mCurrentFocus=Window\{[^}]*[ \t]com[.]google[.]android[.]apps[.]nexuslauncher/[^}]+\}"
+    if (observations!=before+after or len(before)<3 or len(after)<3 or
+        any(not re.fullmatch(launcher,x) for x in before[-3:]+after[-3:])):
+        raise ValueError("Actual second guest stable native launcher not proven before viewport and after install")
+    order=("writing","attachments","scanner","scan-review","templates","share")
+    if case=="compact":label="compact";serial="emulator-5580"
+    else:
+        label=theme+"-"+case
+        serial="emulator-"+str(5556+2*(order.index(case)+(0 if theme=="Light" else 6)))
+    avd="paper-batch-c-"+label
+    old=kv(files["identity"]);stopped=kv(files["teardown"])
+    new_identity=folder/"diagnostic-avd-boot-identity.txt";new_end=folder/"diagnostic-avd-teardown.txt"
+    new=kv(new_identity);ready=kv(new_ready);end=kv(new_end)
+    boot_id=r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    if (any(x.get("avd")!=avd or x.get("serial")!=serial for x in (old,stopped,new,ready,end)) or
+        any(x.get("SDK")!="35" or x.get("boot")!="1" for x in (old,new,ready)) or
+        not re.fullmatch(boot_id,old.get("bootId","")) or not re.fullmatch(boot_id,new.get("bootId","")) or
+        old["bootId"]==new["bootId"] or stopped.get("bootId")!=old["bootId"] or end.get("bootId")!=new["bootId"] or
+        ready.get("bootId")!=new["bootId"] or ready.get("preflightAttempt")!="2" or
+        stopped.get("phase")!="launcher-before-viewport" or
+        any(not re.fullmatch(r"[1-9][0-9]*",x.get("pid","")) or
+            any(x.get(k)!="true" for k in ("processStopped","avdmanagerDeleteSucceeded","avdFilesAbsent")) for x in (stopped,end))):
+        raise ValueError("Not the same actual stopped old guest and distinctly booted new official guest")
+    expected_size="720x1280" if case=="compact" else "891x1980"
+    if (ready.get("size") not in ("Override size: "+expected_size,"Physical size: "+expected_size) or
+        ready.get("density") not in ("Override density: 360","Physical density: 360") or
+        ready.get("font")!=("1.5" if case=="compact" else "1.0") or
+        not any(k in ready.get("fingerprint","") for k in ("sdk_gphone","generic"))):
+        raise ValueError("Actual retried official guest viewport/readiness not proven")
+    if "androidboot.qemu.avd_name="+avd not in files["emulator"].read_text(errors="replace"):
+        raise ValueError("Actual failed old emulator log unavailable")
+    return dict(reason="external Pixel Launcher ANR before viewport/install/instrumentation",oldBootId=old["bootId"],newBootId=new["bootId"],
+                firstRawSHA256={name:sha(p) for name,p in files.items()},newBootIdentitySHA256=sha(new_identity),
+                newReadinessSHA256=sha(new_ready),newLauncherFocusSHA256=sha(new_focus),newTeardownSHA256=sha(new_end))
+
 def verify_c_scan_cleanup(folder,theme):
     """Actual current scanner input/durable PDF and same fresh guest cleanup.
     No production permission is requested, and a refused local source
@@ -278,8 +348,10 @@ def main():
                 if j.get("requiresExportBytes"):result.update(verify_export_proof(folder,a.platform))
                 if j.get("requiresDurableNotebook"):result["durableNativeProof"]=verify_durable_d(folder,a.platform,j["case"])
                 if j.get("requiresDrawingExportBytes"):result.update(verify_drawing_export_only(folder,a.platform))
-                if a.scope=="C" and a.platform=="android" and j["case"]=="scan-review":
-                    result["nativeScanCleanupProof"]=verify_c_scan_cleanup(folder,theme)
+                if a.scope=="C" and a.platform=="android":
+                    retry=verify_c_launcher_retry(folder,theme,j["case"])
+                    if retry is not None:result["nativeLauncherPreflightRetry"]=retry
+                    if j["case"]=="scan-review":result["nativeScanCleanupProof"]=verify_c_scan_cleanup(folder,theme)
                 if a.scope in {"E","F","G","H","I"} and j["case"]=="11.19":result.update(verify_drawing_mp4(folder,a.platform))
                 result["passed"]=passed
             except (OSError,ValueError,KeyError,TypeError) as e:result["reason"]=str(e)
@@ -318,6 +390,9 @@ def main():
             if not pr.is_file() or pr.stat().st_size==0:raise ValueError("No actual compact proof")
             compact_result.update(proofSHA256=sha(pr))
             if a.scope=="D":compact_result["durableNativeProof"]=verify_durable_d(compact,a.platform,"compact")
+            if a.scope=="C" and a.platform=="android":
+                retry=verify_c_launcher_retry(compact,"Light","compact")
+                if retry is not None:compact_result["nativeLauncherPreflightRetry"]=retry
             compact_result["passed"]=native_pass(compact,a.platform)
         except (OSError,ValueError,KeyError,TypeError) as e:compact_result["reason"]=str(e)
         receipt["journeys"].append(compact_result)

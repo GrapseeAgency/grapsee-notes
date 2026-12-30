@@ -13,7 +13,7 @@ jobs:
   android:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-d-local-export-native]'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 80
+    timeout-minutes: 130
     env:
       ANDROID_SERIAL: emulator-5556
     steps:
@@ -36,6 +36,7 @@ jobs:
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           python3 tools/check-writing-command-parity.py --self-test --require-callout --require-opening-lead
           python3 tools/check-note-personalization.py --self-test
+          python3 tools/test_paper_d_offline_smoke_receipt.py
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
           (
@@ -90,7 +91,25 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           printf 'no\n' | avdmanager create avd --name paper-d-local-export --package "$IMAGE" --device pixel_7
           emulator -avd paper-d-local-export -port 5556 -wipe-data -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on > "$EVIDENCE/emulator.log" 2>&1 &
-          trap 'timeout 20 adb emu kill || true' EXIT
+          current_pid=$!
+          # Do not start the independent offline guest until the exact
+          # runner-owned original emulator process has actually stopped.
+          stop_guest() {
+            if [ -n "$current_pid" ]; then
+              timeout 20 adb emu kill >/dev/null 2>&1 || kill "$current_pid" 2>/dev/null || true
+              for _ in $(seq 1 60); do
+                kill -0 "$current_pid" 2>/dev/null || break
+                sleep 1
+              done
+              if kill -0 "$current_pid" 2>/dev/null; then
+                echo 'Disposable emulator did not terminate; refuse overlapping guest' >&2
+                return 1
+              fi
+              wait "$current_pid" || true
+              current_pid=""
+            fi
+          }
+          trap 'stop_guest || true' EXIT
           timeout 90 adb wait-for-device
           for _ in $(seq 1 100); do
             [ "$(timeout 8 adb shell getprop sys.boot_completed | tr -d "\r" || true)" = "1" ] && break
@@ -132,6 +151,146 @@ jobs:
             fi
             timeout 25 adb pull /sdcard/Android/data/com.grapsee.notes/files/paper-d-local-export/. "$dir/" > "$dir/diagnostic-host-pull.txt" 2>&1 || true
           done
+          # One independent, explicitly offline, noncanonical same-state
+          # journey. The original two theme cases keep exactly their methods.
+          offline_dir="$EVIDENCE/raw/offline-smoke"
+          mkdir -p "$offline_dir"
+          offline_guest_created=0
+          offline_launcher_ready() {
+            local label="$1" stable=0 actual="" deadline=$((SECONDS+100)) window_dump
+            while [ "$SECONDS" -lt "$deadline" ]; do
+              if window_dump="$(timeout 15 adb shell dumpsys window | tr -d '\r')"; then
+                actual="$(printf '%s\n' "$window_dump" | grep -E '^[[:space:]]*mCurrentFocus=Window\{[^}]+\}$' || true)"
+              else
+                actual=""
+              fi
+              printf '%s %s\n' "$label" "$actual" >>"$offline_dir/diagnostic-offline-launcher.txt"
+              if [[ "$actual" != *$'\n'* && "$actual" =~ ^[[:space:]]*mCurrentFocus=Window\{[^}]*[[:space:]]com\.google\.android\.apps\.nexuslauncher/[^}]+\}$ ]]; then
+                stable=$((stable+1))
+                [ "$stable" -ge 3 ] && return 0
+              else stable=0; fi
+              sleep 2
+            done
+            return 1
+          }
+          prepare_offline_guest() {
+            local deadline fingerprint size density font boot sdk serial name
+            stop_guest || return 1
+            export ANDROID_SERIAL=emulator-5558
+            # A fresh owned runner-local name only; never delete a pre-existing
+            # AVD (or a user/device) while attempting this proof.
+            [ ! -e "$ANDROID_AVD_HOME/paper-d-offline-smoke.ini" ] && [ ! -e "$ANDROID_AVD_HOME/paper-d-offline-smoke.avd" ] || return 1
+            printf 'no\n' | timeout 60 avdmanager create avd --name paper-d-offline-smoke --package "$IMAGE" --device pixel_7 || return 1
+            offline_guest_created=1
+            emulator -avd paper-d-offline-smoke -port 5558 -wipe-data -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on >"$EVIDENCE/emulator-offline-smoke.log" 2>&1 &
+            current_pid=$!
+            timeout 90 adb wait-for-device || return 1
+            deadline=$((SECONDS+180))
+            while [ "$SECONDS" -lt "$deadline" ]; do
+              [ "$(timeout 8 adb shell getprop sys.boot_completed | tr -d '\r' || true)" = 1 ] && break
+              sleep 1
+            done
+            boot="$(timeout 8 adb shell getprop sys.boot_completed | tr -d '\r')" || return 1
+            sdk="$(timeout 8 adb shell getprop ro.build.version.sdk | tr -d '\r')" || return 1
+            serial="$(timeout 8 adb get-serialno | tr -d '\r')" || return 1
+            name="$(timeout 15 adb emu avd name | tr -d '\r' | head -n 1)" || return 1
+            fingerprint="$(timeout 10 adb shell getprop ro.build.fingerprint | tr -d '\r')" || return 1
+            [ "$boot" = 1 ] && [ "$sdk" = 35 ] && [ "$serial" = emulator-5558 ] && [ "$name" = paper-d-offline-smoke ] || return 1
+            [[ "$fingerprint" == *sdk_gphone* || "$fingerprint" == *generic* ]] || return 1
+            [ "$fingerprint" = "$(tr -d '\r\n' <"$EVIDENCE/device-os.txt")" ] || return 1
+            timeout 15 adb shell input keyevent 82 || return 1
+            offline_launcher_ready before-viewport || return 1
+            timeout 15 adb shell wm size 891x1980 || return 1
+            timeout 15 adb shell wm density 360 || return 1
+            timeout 15 adb shell settings put system font_scale 1.0 || return 1
+            timeout 15 adb shell settings put system accelerometer_rotation 0 || return 1
+            timeout 15 adb shell settings put system user_rotation 0 || return 1
+            timeout 15 adb shell cmd uimode night no || return 1
+            timeout 120 adb install -r android/app/build/outputs/apk/debug/app-debug.apk || return 1
+            timeout 120 adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk || return 1
+            timeout 30 adb shell pm clear com.grapsee.notes || return 1
+            offline_launcher_ready after-install || return 1
+            size="$(timeout 10 adb shell wm size | tr -d '\r' | tail -n 1)" || return 1
+            density="$(timeout 10 adb shell wm density | tr -d '\r' | tail -n 1)" || return 1
+            font="$(timeout 10 adb shell settings get system font_scale | tr -d '\r')" || return 1
+            [[ "$size" = 'Override size: 891x1980' || "$size" = 'Physical size: 891x1980' ]] || return 1
+            [[ "$density" = 'Override density: 360' || "$density" = 'Physical density: 360' ]] || return 1
+            [ "$font" = 1.0 ] || return 1
+            printf 'avd=%s\nserial=%s\nsdk=%s\nboot=%s\nfingerprint=%s\nsize=%s\ndensity=%s\nfont=%s\n' "$name" "$serial" "$sdk" "$boot" "$fingerprint" "$size" "$density" "$font" >"$offline_dir/diagnostic-offline-device.txt"
+            # Only this fresh disposable, verified exact AVD. No real user
+            # device or network, and no network permission in the app.
+            timeout 15 adb shell cmd connectivity airplane-mode enable || return 1
+            timeout 15 adb shell svc wifi disable || return 1
+            timeout 15 adb shell svc data disable || return 1
+          }
+          offline_snapshot() {
+            local phase="$1" prefix="$offline_dir/diagnostic-offline-$1" serial name boot_id uptime
+            timeout 10 adb shell settings get global airplane_mode_on >"$prefix-airplane.txt" || return 1
+            timeout 10 adb shell settings get global wifi_on >"$prefix-wifi.txt" || return 1
+            timeout 10 adb shell settings get global mobile_data >"$prefix-data.txt" || return 1
+            timeout 15 adb shell cmd wifi status >"$prefix-wifi-status.txt" || return 1
+            timeout 25 adb shell dumpsys connectivity >"$prefix-connectivity.txt" || return 1
+            serial="$(timeout 8 adb get-serialno | tr -d '\r')" || return 1
+            name="$(timeout 15 adb emu avd name | tr -d '\r' | head -n 1)" || return 1
+            boot_id="$(timeout 8 adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')" || return 1
+            uptime="$(timeout 8 adb shell cat /proc/uptime | tr -d '\r')" || return 1
+            printf 'avd=%s\nserial=%s\nbootId=%s\nuptime=%s\n' "$name" "$serial" "$boot_id" "$uptime" >"$prefix-identity.txt"
+            python3 tools/paper_d_offline_smoke_receipt.py "$offline_dir" --phase "$phase"
+          }
+          offline_status=1
+          if prepare_offline_guest; then
+            deadline=$((SECONDS+70))
+            offline_ready=0
+            while [ "$SECONDS" -lt "$deadline" ]; do
+              if offline_snapshot pre >"$offline_dir/diagnostic-offline-pre-verifier.txt" 2>&1; then
+                offline_ready=1;break
+              fi
+              sleep 2
+            done
+            if [ "$offline_ready" = 1 ]; then
+              offline_status=0
+              timeout 900 adb shell am instrument -w -e class com.grapsee.notes.PaperDNotebookExportNativeTest#testNativeOfflineCreatedNoteAttachmentAndExport -e paperDisposableAvd true -e paperTheme Light com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$offline_dir/test.log" || offline_status=$?
+              printf '%s\n' "$offline_status" >"$offline_dir/diagnostic-instrument-exit.txt"
+              grep -q '^OK (1 test)' "$offline_dir/test.log" || offline_status=1
+              if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Tests run:.*Failures: [1-9]' "$offline_dir/test.log";then offline_status=1;fi
+              # Capture post-state on the identical guest before any reset.
+              offline_snapshot post >"$offline_dir/diagnostic-offline-post-verifier.txt" 2>&1 || offline_status=1
+              timeout 35 adb pull /sdcard/Android/data/com.grapsee.notes/files/paper-d-local-export/. "$offline_dir/" >"$offline_dir/diagnostic-host-pull.txt" 2>&1 || offline_status=1
+            else
+              printf 'Actual offline connectivity preflight not proven; no instrumentation started.\n' >"$offline_dir/test.log"
+            fi
+          else
+            printf 'Actual independent offline AVD preflight failed; no instrumentation started.\n' >"$offline_dir/test.log"
+          fi
+          if [ "$offline_status" -ne 0 ] && [ "$ANDROID_SERIAL" = emulator-5558 ]; then
+            timeout 20 adb shell dumpsys activity lastanr >"$offline_dir/diagnostic-last-anr.txt" 2>&1 || true
+            timeout 20 adb shell dumpsys window >"$offline_dir/diagnostic-host-window.txt" 2>&1 || true
+          fi
+          # The native test preserves the exact published synthetic source
+          # until all bytes and the post-offline state are collected. Remove
+          # only the actual fresh runner-owned AVD after its process stops.
+          finished_pid="$current_pid"
+          finished_boot_id="$(sed -n 's/^bootId=//p' "$offline_dir/diagnostic-offline-post-identity.txt" 2>/dev/null || true)"
+          if stop_guest; then
+            if [ "$offline_guest_created" = 1 ] && [ "$ANDROID_SERIAL" = emulator-5558 ] &&
+               [ -n "$finished_pid" ] && ! kill -0 "$finished_pid" 2>/dev/null &&
+               timeout 30 avdmanager delete avd --name paper-d-offline-smoke >"$offline_dir/diagnostic-offline-avd-delete.txt" 2>&1 &&
+               [ ! -e "$ANDROID_AVD_HOME/paper-d-offline-smoke.ini" ] &&
+               [ ! -e "$ANDROID_AVD_HOME/paper-d-offline-smoke.avd" ]; then
+              if [[ "$finished_boot_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+                printf 'avd=paper-d-offline-smoke\nserial=emulator-5558\nbootId=%s\npid=%s\nprocessStopped=true\navdmanagerDeleteSucceeded=true\navdFilesAbsent=true\n' "$finished_boot_id" "$finished_pid" >"$offline_dir/diagnostic-offline-avd-teardown.txt"
+              else
+                offline_status=1
+                printf 'Actual offline AVD deleted, but post-run boot identity was not proven.\n' >"$offline_dir/diagnostic-offline-avd-stop-failed.txt"
+              fi
+            else
+              offline_status=1
+              printf 'Exact fresh offline AVD teardown could not be verified.\n' >"$offline_dir/diagnostic-offline-avd-stop-failed.txt"
+            fi
+          else
+            offline_status=1
+          fi
+          printf '%s\n' "$offline_status" >"$offline_dir/status.txt"
       - name: Independently seal actual local notebook file and cancel evidence
         if: always()
         shell: bash

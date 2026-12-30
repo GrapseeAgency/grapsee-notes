@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Independent local notebook file export proof, no canonical screenshot credit."""
 import argparse,hashlib,json,pathlib,re,sys
+from paper_d_offline_smoke_receipt import verify_offline_journey
 p=argparse.ArgumentParser()
 p.add_argument("root",type=pathlib.Path);p.add_argument("--commit",required=True);p.add_argument("--run",required=True)
 a=p.parse_args();root=a.root
@@ -33,7 +34,14 @@ for theme in ["Light","Dark"]:
         row.update(passed=True,actualDocumentSHA256=sha(actual),actualBytes=len(e),testLogSHA256=sha(log),integritySHA256=sha(manifest),diagnostics={f.name:sha(f) for f in images})
     except (OSError,AssertionError,KeyError,TypeError,ValueError) as exc:row["reason"]=repr(exc)
     results.append(row)
-gate=build_ok and len(results)==2 and all(row["passed"] for row in results)
-receipt={"schema":1,"task":"paper-d-local-notebook-export","platform":"android","commit":a.commit,"run":a.run,"disposableOnly":True,"buildProofSHA256":sha(build) if build.is_file() else None,"results":results,"nativeFunctionalGate":gate,"canonicalReferenceCredit":False,"scope":"Explicitly selected local saved notebook JSON, exact verified bytes; separate attachment/drawing files, drafts, reminders, templates and preferences excluded. No upload; not a full restorable backup."}
+# Keep the original two theme gates unchanged; the independent chain adds
+# no canonical screen credit and must itself pass the actual offline proof.
+offline_smoke={"case":"offline-smoke","theme":"Light","passed":False,"canonicalReferenceCredit":False}
+try:
+    offline_smoke=verify_offline_journey(root/"raw"/"offline-smoke")
+except (OSError,AssertionError,KeyError,TypeError,ValueError,UnicodeError) as exc:
+    offline_smoke["reason"]=repr(exc)
+gate=build_ok and len(results)==2 and all(row["passed"] for row in results) and offline_smoke["passed"]
+receipt={"schema":1,"task":"paper-d-local-notebook-export","platform":"android","commit":a.commit,"run":a.run,"disposableOnly":True,"buildProofSHA256":sha(build) if build.is_file() else None,"results":results,"offlineSmoke":offline_smoke,"nativeFunctionalGate":gate,"canonicalReferenceCredit":False,"scope":"Explicitly selected local saved notebook JSON, exact verified bytes; separate attachment/drawing files, drafts, reminders, templates and preferences excluded. No upload; not a full restorable backup."}
 (root/"receipt.json").write_text(json.dumps(receipt,indent=2))
 print(json.dumps(receipt,indent=2));sys.exit(0 if gate else 1)

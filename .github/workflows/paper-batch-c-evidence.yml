@@ -120,6 +120,9 @@ jobs:
           # or went offline during artifact pull; do not reuse a failed guest.
           current_pid=""
           current_avd=""
+          guest_boot_id=""
+          required_distinct_boot=""
+          preflight_phase=""
           stop_device() {
             if [ -n "$current_pid" ]; then
               timeout 20 adb emu kill >/dev/null 2>&1 || kill "$current_pid" 2>/dev/null || true
@@ -171,6 +174,8 @@ jobs:
             local label="$1" port="$2" theme="$3" wanted_size="$4" font="$5" dir="$EVIDENCE/raw/$1"
             local avd="paper-batch-c-$label" sdk boot actual_name actual_serial actual_size actual_density actual_font fingerprint deadline
             stop_device || return 1
+            preflight_phase="boot"
+            guest_boot_id=""
             export ANDROID_SERIAL="emulator-$port"
             printf 'no\n' | timeout 60 avdmanager create avd --name "$avd" --package "$IMAGE" --device pixel_7 || return 1
             current_avd="$avd"
@@ -187,8 +192,14 @@ jobs:
             actual_serial="$(timeout 8 adb get-serialno | tr -d '\r')" || return 1
             actual_name="$(timeout 15 adb emu avd name | tr -d '\r' | head -n 1)" || return 1
             [ "$boot" = 1 ] && [ "$sdk" = 35 ] && [ "$actual_serial" = "$ANDROID_SERIAL" ] && [ "$actual_name" = "$avd" ] || return 1
+            guest_boot_id="$(timeout 8 adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')" || return 1
+            [[ "$guest_boot_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 1
+            [ -z "$required_distinct_boot" ] || [ "$guest_boot_id" != "$required_distinct_boot" ] || return 1
+            printf 'avd=%s\nserial=%s\nbootId=%s\nSDK=%s\nboot=%s\n' "$actual_name" "$actual_serial" "$guest_boot_id" "$sdk" "$boot" >"$dir/diagnostic-avd-boot-identity.txt"
             timeout 15 adb shell input keyevent 82 || return 1
+            preflight_phase="launcher-before-viewport"
             launcher_ready before-viewport "$dir" || return 1
+            preflight_phase="viewport-install"
             # Configure the requested genuine device viewport only after the
             # launcher has drawn and owns a stable actual focused window.
             timeout 15 adb shell wm size "$wanted_size" || return 1
@@ -217,13 +228,66 @@ jobs:
             timeout 30 adb shell pm clear com.grapsee.notes || return 1
             timeout 15 adb shell cmd uimode night >"$dir/night.txt" || return 1
             launcher_ready after-install "$dir" || return 1
-            printf 'avd=%s\nserial=%s\nSDK=%s\nboot=%s\nsize=%s\ndensity=%s\nfont=%s\nfingerprint=%s\n' "$actual_name" "$actual_serial" "$sdk" "$boot" "$actual_size" "$actual_density" "$actual_font" "$fingerprint" >"$dir/diagnostic-avd-readiness.txt"
+            local ready_boot attempt=1
+            ready_boot="$(timeout 8 adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')" || return 1
+            [ "$ready_boot" = "$guest_boot_id" ] || return 1
+            if [ -n "$required_distinct_boot" ]; then attempt=2; fi
+            printf 'avd=%s\nserial=%s\nSDK=%s\nboot=%s\nbootId=%s\npreflightAttempt=%s\nsize=%s\ndensity=%s\nfont=%s\nfingerprint=%s\n' "$actual_name" "$actual_serial" "$sdk" "$boot" "$ready_boot" "$attempt" "$actual_size" "$actual_density" "$actual_font" "$fingerprint" >"$dir/diagnostic-avd-readiness.txt"
+            preflight_phase="ready"
+          }
+          retry_proven_launcher_anr() {
+            local label="$1" port="$2" dir="$3" focus old_pid="$current_pid" old_boot="$guest_boot_id"
+            local avd="paper-batch-c-$label" serial="emulator-$port"
+            # Only the exact observed external Pixel Launcher ANR before
+            # viewport, app installation or instrumentation. No retries for
+            # any other preflight failure or any genuine app/test action.
+            [ "$preflight_phase" = launcher-before-viewport ] &&
+              [ "$current_avd" = "$avd" ] && [ "$ANDROID_SERIAL" = "$serial" ] && [ -n "$old_pid" ] &&
+              [ -z "$required_distinct_boot" ] && [ -f "$dir/diagnostic-avd-boot-identity.txt" ] &&
+              [ -f "$dir/diagnostic-avd-launcher-focus.txt" ] &&
+              [ ! -f "$dir/diagnostic-avd-readiness.txt" ] && [ ! -f "$dir/test.log" ] || return 1
+            timeout 20 adb shell dumpsys window >"$dir/diagnostic-avd-preflight-current-window.txt" || return 1
+            timeout 20 adb shell dumpsys activity lastanr >"$dir/diagnostic-avd-preflight-current-last-anr.txt" || return 1
+            focus="$(tr -d '\r' <"$dir/diagnostic-avd-preflight-current-window.txt" | grep -E '^[[:space:]]*mCurrentFocus=Window\{[^}]+\}$' || true)"
+            [[ "$focus" != *$'\n'* && "$focus" =~ ^[[:space:]]*mCurrentFocus=Window\{[^}]*[[:space:]]Application[[:space:]]Not[[:space:]]Responding:[[:space:]]com\.google\.android\.apps\.nexuslauncher\}$ ]] || return 1
+            grep -Fq 'Application Not Responding: com.google.android.apps.nexuslauncher}' "$dir/diagnostic-avd-launcher-focus.txt" || return 1
+            grep -Fq 'Reason: Input dispatching timed out (Application does not have a focused window).' "$dir/diagnostic-avd-preflight-current-last-anr.txt" || return 1
+            grep -Eq 'topResumedActivity=ActivityRecord\{[^}]*com[.]google[.]android[.]apps[.]nexuslauncher/[.]NexusLauncherActivity' "$dir/diagnostic-avd-preflight-current-last-anr.txt" || return 1
+            grep -Eq 'Application at fault: ActivityRecord\{[^}]*com[.]google[.]android[.]apps[.]nexuslauncher/[.]NexusLauncherActivity' "$dir/diagnostic-avd-preflight-current-window.txt" || return 1
+            if grep -qv '^before-viewport ' "$dir/diagnostic-avd-launcher-focus.txt"; then return 1; fi
+            # Independently prove neither actual APK was present; read-only
+            # native package manager query on this exact fresh disposable guest.
+            [ "$(timeout 8 adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')" = "$old_boot" ] || return 1
+            timeout 15 adb shell pm list packages --user 0 | tr -d '\r' >"$dir/diagnostic-avd-retry-first-packages.txt" || return 1
+            grep -Fxq 'package:com.google.android.apps.nexuslauncher' "$dir/diagnostic-avd-retry-first-packages.txt" || return 1
+            if grep -Eq '^package:com[.]grapsee[.]notes([.]test)?$' "$dir/diagnostic-avd-retry-first-packages.txt"; then return 1; fi
+            # Preserve observed old guest, including the actual ANR and the
+            # pre-viewport focus log, before stopping it. Never dismiss ANR.
+            mv "$dir/diagnostic-avd-preflight-current-window.txt" "$dir/diagnostic-avd-retry-first-window.txt" || return 1
+            mv "$dir/diagnostic-avd-preflight-current-last-anr.txt" "$dir/diagnostic-avd-retry-first-last-anr.txt" || return 1
+            mv "$dir/diagnostic-avd-launcher-focus.txt" "$dir/diagnostic-avd-retry-first-focus.txt" || return 1
+            mv "$dir/diagnostic-avd-boot-identity.txt" "$dir/diagnostic-avd-retry-first-identity.txt" || return 1
+            stop_device || return 1
+            [ -z "$current_pid" ] && [ -z "$current_avd" ] &&
+              ! kill -0 "$old_pid" 2>/dev/null &&
+              [ ! -e "$ANDROID_AVD_HOME/$avd.ini" ] && [ ! -e "$ANDROID_AVD_HOME/$avd.avd" ] || return 1
+            mv "$EVIDENCE/emulator-$label.log" "$dir/diagnostic-avd-retry-first-emulator.txt" || return 1
+            printf 'avd=%s\nserial=%s\nbootId=%s\npid=%s\nphase=launcher-before-viewport\nprocessStopped=true\navdmanagerDeleteSucceeded=true\navdFilesAbsent=true\n' "$avd" "$serial" "$old_boot" "$old_pid" >"$dir/diagnostic-avd-retry-first-teardown.txt"
+            required_distinct_boot="$old_boot"
           }
           run_native() {
-            local label="$1" port="$2" theme="$3" method="$4" wanted_size="$5" font="$6" status=0
+            local label="$1" port="$2" theme="$3" method="$4" wanted_size="$5" font="$6" status=0 prepared=0
             local dir="$EVIDENCE/raw/$label"
             mkdir -p "$dir"
+            required_distinct_boot=""
             if prepare_device "$label" "$port" "$theme" "$wanted_size" "$font"; then
+              prepared=1
+            elif retry_proven_launcher_anr "$label" "$port" "$dir"; then
+              # One new official guest only, same exact source/test/viewport;
+              # prepare_device independently proves a distinct actual boot ID.
+              if prepare_device "$label" "$port" "$theme" "$wanted_size" "$font"; then prepared=1; fi
+            fi
+            if [ "$prepared" = 1 ]; then
               timeout 540 adb shell am instrument -w -e class "com.grapsee.notes.PaperBatchCJourneyTest#$method" -e paperTheme "$theme" -e paperDisposableAvd true com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$dir/test.log" || status=$?
               grep -q '^OK (1 test)' "$dir/test.log" || status=1
               if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Tests run:.*Failures: [1-9]' "$dir/test.log"; then status=1; fi
@@ -248,7 +312,11 @@ jobs:
                 timeout 20 adb shell dumpsys window > "$dir/diagnostic-native-window.txt" 2>&1 || true
               fi
             fi
-            local finished_avd="$current_avd" finished_pid="$current_pid" finished_serial="$ANDROID_SERIAL"
+            local finished_avd="$current_avd" finished_pid="$current_pid" finished_serial="$ANDROID_SERIAL" finished_boot=""
+            if [ -f "$dir/diagnostic-avd-readiness.txt" ]; then
+              finished_boot="$(timeout 8 adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')" || status=1
+              if [ "$finished_boot" != "$guest_boot_id" ]; then status=1; fi
+            fi
             if ! stop_device; then
               status=1
               printf 'Actual disposable AVD did not stop/cleanly release; no overlapping next guest.\n' >"$dir/diagnostic-avd-stop-failed.txt"
@@ -258,13 +326,13 @@ jobs:
               # after a successful import; only verified destruction of this
               # exact guest can close that test-only cleanup obligation.
               if [ "$finished_avd" = "paper-batch-c-$label" ] && [ -n "$finished_pid" ] &&
-                 [ "$finished_serial" = "emulator-$port" ] &&
+                 [ "$finished_serial" = "emulator-$port" ] && [ "$finished_boot" = "$guest_boot_id" ] && [ -n "$finished_boot" ] &&
                  [ -z "$current_pid" ] && [ -z "$current_avd" ] &&
                  ! kill -0 "$finished_pid" 2>/dev/null &&
                  [ ! -e "$ANDROID_AVD_HOME/$finished_avd.ini" ] &&
                  [ ! -e "$ANDROID_AVD_HOME/$finished_avd.avd" ]; then
-                printf 'avd=%s\nserial=%s\npid=%s\nprocessStopped=true\navdmanagerDeleteSucceeded=true\navdFilesAbsent=true\n' \
-                  "$finished_avd" "$finished_serial" "$finished_pid" >"$dir/diagnostic-avd-teardown.txt"
+                printf 'avd=%s\nserial=%s\npid=%s\nbootId=%s\nprocessStopped=true\navdmanagerDeleteSucceeded=true\navdFilesAbsent=true\n' \
+                  "$finished_avd" "$finished_serial" "$finished_pid" "$finished_boot" >"$dir/diagnostic-avd-teardown.txt"
               else
                 status=1
                 printf 'Exact actual disposable AVD teardown could not be independently verified.\n' >"$dir/diagnostic-avd-stop-failed.txt"

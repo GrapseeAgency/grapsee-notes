@@ -267,4 +267,242 @@ class PaperDNotebookExportNativeTest {
         }catch(t:Throwable){checkpoint("actual outer failure: "+t.javaClass.simpleName+": "+t.message);throw t}
         finally{selectedFile.cleanup()}
     }
+
+    /** Noncanonical real offline chain. The host proves the same fresh
+     * official guest has no active network before/after this method. Only
+     * the uniquely named synthetic source is created; no model/URI injection. */
+    @Test fun testNativeOfflineCreatedNoteAttachmentAndExport(){
+        assertEquals("true",InstrumentationRegistry.getArguments().getString("paperDisposableAvd"))
+        assertEquals("Light",InstrumentationRegistry.getArguments().getString("paperTheme"))
+        assertTrue(Build.VERSION.SDK_INT==35&&(Build.FINGERPRINT.contains("sdk_gphone")||Build.FINGERPRINT.contains("generic")))
+        assertTrue(dir.isDirectory||dir.mkdirs());assertFalse(book.exists())
+        fun actualAirplaneMode(){assertEquals("1",shellBytes("settings get global airplane_mode_on").decodeToString().trim())}
+        actualAirplaneMode()
+        assertTrue(ctx.getSharedPreferences("grapsee.appearance",Context.MODE_PRIVATE).edit().putString("style","paper").putString("mode","system").commit())
+        val service=inst.uiAutomation.serviceInfo
+        service.flags=service.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        inst.uiAutomation.serviceInfo=service
+        val token=java.util.UUID.randomUUID().toString()
+        val title="Paper Offline Smoke $token";val body="Offline attachment roundtrip $token"
+        val sourceName="GrapseePaperOffline-$token.png"
+        val source=inst.context.assets.open("paper-drawing-qa-cat.png").use{it.readBytes()}
+        assertEquals(104835,source.size)
+        val sourceBitmap=requireNotNull(android.graphics.BitmapFactory.decodeByteArray(source,0,source.size))
+        try{assertEquals(319,sourceBitmap.width);assertEquals(231,sourceBitmap.height)}finally{sourceBitmap.recycle()}
+        val resolver=ctx.contentResolver
+        val values=android.content.ContentValues().apply{
+            put(android.provider.MediaStore.Downloads.DISPLAY_NAME,sourceName)
+            put(android.provider.MediaStore.Downloads.MIME_TYPE,"image/png")
+            put(android.provider.MediaStore.Downloads.RELATIVE_PATH,android.os.Environment.DIRECTORY_DOWNLOADS)
+            put(android.provider.MediaStore.Downloads.IS_PENDING,1)
+        }
+        val inputUri=requireNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values))
+        requireNotNull(resolver.openOutputStream(inputUri)).use{it.write(source)}
+        assertEquals(1,resolver.update(inputUri,android.content.ContentValues().apply{put(android.provider.MediaStore.Downloads.IS_PENDING,0)},null,null))
+        requireNotNull(resolver.query(inputUri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME,android.provider.OpenableColumns.SIZE),null,null,null)).use{c->
+            assertTrue(c.moveToFirst());assertEquals(sourceName,c.getString(0));assertEquals(source.size.toLong(),c.getLong(1));assertFalse(c.moveToNext())
+        }
+        assertArrayEquals(source,requireNotNull(resolver.openInputStream(inputUri)).use{it.readBytes()})
+        File(dir,"diagnostic-offline-source.png").writeBytes(source)
+        checkpoint("offline actual unique local source published and byte verified")
+        val copyFile=PaperDisposableDeviceFile.begin("GrapseePaperC-"+java.util.UUID.randomUUID()+"-copy.png",::checkpoint)
+        val notebookFile=PaperDisposableDeviceFile.begin("Grapsee-notebook-qa-"+java.util.UUID.randomUUID()+".json",::checkpoint)
+        fun <T:Any> actualModel(s:ActivityScenario<NotesActivity>,read:(NotesModel)->T):T{
+            var value:T?=null;s.onActivity{value=read(ViewModelProvider(it)[NotesModel::class.java])}
+            return requireNotNull(value)
+        }
+        fun nativeIme(s:ActivityScenario<NotesActivity>):Boolean{
+            var shown=false;s.onActivity{a->
+                val insets=a.window.decorView.rootWindowInsets;val type=android.view.WindowInsets.Type.ime()
+                shown=insets?.isVisible(type)==true||(insets?.getInsets(type)?.bottom?:0)>0
+            };return shown||inst.uiAutomation.windows.any{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD}
+        }
+        fun editableText(s:ActivityScenario<NotesActivity>,id:String,expected:String,owner:String){
+            revealText(id);val field=node(id);field.assertIsEnabled();field.assertIsDisplayed()
+            field.performTouchInput{click()};screen.waitUntil(15000){nativeIme(s)}
+            field.performTextReplacement(expected);field.assertTextContains(expected)
+            assertEquals(owner,actualModel(s){requireNotNull(it.draft?.draftId)})
+            shellBytes("input keyevent 4");var hidden=0L
+            screen.waitUntil(20000){if(nativeIme(s)){hidden=0L;false}else{
+                val now=SystemClock.uptimeMillis();if(hidden==0L)hidden=now;now-hidden>=500
+            }}
+            assertEquals(owner,actualModel(s){requireNotNull(it.draft?.draftId)})
+        }
+        fun actualForeground(s:ActivityScenario<NotesActivity>):Boolean{
+            if(inst.uiAutomation.rootInActiveWindow?.packageName?.toString()!=ctx.packageName)return false
+            var focus=false;s.onActivity{focus=it.hasWindowFocus()};return focus
+        }
+        fun currentAttachmentBytes(a:NoteAttachment):ByteArray=requireNotNull(resolver.openInputStream(android.net.Uri.parse(a.uri))).use{it.readBytes()}
+        fun grant(a:NoteAttachment)=resolver.persistedUriPermissions.any{it.uri.toString()==a.uri&&it.isReadPermission}
+        fun exactFileRow(r:AccessibilityNodeInfo,pkg:String):Pair<AccessibilityNodeInfo,android.graphics.Rect>?{
+            val seen=linkedMapOf<String,Pair<AccessibilityNodeInfo,android.graphics.Rect>>()
+            val window=android.graphics.Rect();r.getBoundsInScreen(window);val min=48f*ctx.resources.displayMetrics.density-.1f
+            for(n in nativeNodes(r)){
+                val text=n.text?.toString();val desc=n.contentDescription?.toString().orEmpty()
+                if(!n.isVisibleToUser||!n.isEnabled||n.isEditable||(text!=sourceName&&desc!=sourceName&&!desc.startsWith(sourceName+",")))continue
+                var row:AccessibilityNodeInfo?=n
+                while(row!=null){
+                    val parent=row.parent?:break
+                    if(parent.viewIdResourceName=="$pkg:id/dir_list"){
+                        val b=android.graphics.Rect();row.getBoundsInScreen(b)
+                        if(row.viewIdResourceName=="$pkg:id/item_root"&&row.isVisibleToUser&&row.isEnabled&&row.isClickable&&
+                            row.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK}&&window.contains(b)&&b.width()>=min&&b.height()>=min)seen[b.toShortString()]=row to b
+                        break
+                    }
+                    row=parent
+                }
+            }
+            assertTrue("Actual local source filename List row must be unique",seen.size<=1)
+            return seen.values.singleOrNull()
+        }
+        fun chooseActualSource(s:ActivityScenario<NotesActivity>,owner:String){
+            action("editor-attach")
+            val first=waitDocs();val pkg=requireNotNull(first.packageName?.toString())
+            val ticket=actualModel(s){m->
+                assertEquals(owner,m.draft?.draftId);assertTrue(m.draft?.attachments?.isEmpty()==true)
+                assertEquals(owner,m.pendingDraftPickerId);requireNotNull(m.pendingDraftPickerToken)
+            }
+            fun unchanged()=actualModel(s){m->m.draft?.draftId==owner&&m.draft?.attachments?.isEmpty()==true&&
+                m.pendingDraftPickerId==owner&&m.pendingDraftPickerToken==ticket}
+            systemClick(setOf("Show roots","Open navigation drawer"))
+            systemClick(setOf("Downloads"),scopeSuffix="/drawer_roots")
+            val end=SystemClock.uptimeMillis()+20000
+            var prior:String?=null;var toggled=false;var windowId:Int?=null;var bounds:android.graphics.Rect?=null
+            while(SystemClock.uptimeMillis()<end&&windowId==null){
+                assertTrue("Actual same offline draft/picker ticket unchanged",unchanged())
+                val current=root()
+                if(current==null){prior=null;SystemClock.sleep(150);continue}
+                assertEquals(pkg,current.packageName?.toString())
+                val listResource="$pkg:id/sub_menu_list"
+                val list=nativeNodes(current).filter{it.viewIdResourceName==listResource&&it.contentDescription?.toString()=="List view"&&it.isVisibleToUser&&it.isEnabled&&it.isClickable}
+                assertTrue(list.size<=1)
+                if(!toggled&&list.size==1){
+                    systemClick(setOf("List view"),directResourceId=listResource)
+                    toggled=true;prior=null;SystemClock.sleep(150);continue
+                }
+                val row=exactFileRow(current,pkg)
+                val currentKey=row?.let{current.windowId.toString()+"|"+it.second.toShortString()}
+                if(currentKey!=null&&currentKey==prior){windowId=current.windowId;bounds=requireNotNull(row).second;break}
+                prior=currentKey;SystemClock.sleep(150)
+            }
+            val exactWindow=requireNotNull(windowId){"Actual exact offline source List row was not committed"}
+            val exactBounds=requireNotNull(bounds)
+            live("offline-picker")
+            assertTrue(unchanged())
+            val now=requireNotNull(root());val row=requireNotNull(exactFileRow(now,pkg))
+            assertTrue("Actual source provider/window and exact full row still current",now.packageName?.toString()==pkg&&now.windowId==exactWindow&&row.second==exactBounds)
+            assertTrue("Actual single native source List row ACTION_CLICK",row.first.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            screen.waitUntil(30000){actualForeground(s)&&actualModel(s){m->m.draft?.draftId==owner&&
+                m.pendingDraftPickerId==null&&m.pendingDraftPickerToken==null&&m.draft?.attachments?.size==1}}
+        }
+        var saved:Note?=null;var firstActivity:NotesActivity?=null;var primary:Throwable?=null
+        try{
+            val first=ActivityScenario.launch(NotesActivity::class.java)
+            first.use{
+                first.onActivity{firstActivity=it}
+                screen.waitUntil(30000){actualModel(first){m->m.readable&&!m.busy&&m.notes.isEmpty()&&m.draft==null}}
+                action("home-new-note");await("editor-title")
+                val draftId=actualModel(first){requireNotNull(it.draft?.draftId)}
+                editableText(first,"editor-title",title,draftId)
+                editableText(first,"editor-body",body,draftId)
+                chooseActualSource(first,draftId)
+                val draftAttachment=actualModel(first){requireNotNull(it.draft).attachments.single()}
+                assertEquals(sourceName,draftAttachment.name);assertEquals("image/png",draftAttachment.mime);assertEquals(source.size.toLong(),draftAttachment.size)
+                assertEquals(NoteAttachmentKind.IMAGE,draftAttachment.sourceKind);assertTrue(grant(draftAttachment));assertArrayEquals(source,currentAttachmentBytes(draftAttachment))
+                action("editor-save")
+                screen.waitUntil(30000){actualModel(first){m->!m.busy&&m.draft==null&&m.notes.singleOrNull()?.let{it.title==title&&it.body==body&&it.attachments.singleOrNull()==draftAttachment}==true}}
+                saved=Notebook(book.toPath()).snapshot().notes.single()
+                val actual=requireNotNull(saved)
+                assertEquals(title,actual.title);assertEquals(body,actual.body);assertEquals(draftAttachment,actual.attachments.single())
+                assertArrayEquals(source,currentAttachmentBytes(actual.attachments.single()))
+                checkpoint("offline actual new note saved")
+            }
+            assertEquals(androidx.lifecycle.Lifecycle.State.DESTROYED,first.state)
+            inst.runOnMainSync{assertTrue(requireNotNull(firstActivity).isDestroyed&&!requireNotNull(firstActivity).hasWindowFocus())}
+            val original=requireNotNull(saved);val attachment=original.attachments.single()
+            ActivityScenario.launch(NotesActivity::class.java).use{s->
+                s.onActivity{assertNotSame(firstActivity,it)}
+                screen.waitUntil(30000){actualModel(s){m->m.readable&&!m.busy&&m.draft==null&&m.notes.singleOrNull()?.let{
+                    it.id==original.id&&it.title==title&&it.body==body&&it.attachments.singleOrNull()==attachment
+                }==true}}
+                val fromDisk=Notebook(book.toPath()).snapshot().notes.single()
+                assertEquals(original.id,fromDisk.id);assertEquals(title,fromDisk.title);assertEquals(body,fromDisk.body)
+                assertEquals(attachment,fromDisk.attachments.single());assertTrue(grant(attachment));assertArrayEquals(source,currentAttachmentBytes(attachment))
+                checkpoint("offline actual Activity closed and relaunched")
+                action("home-note-"+original.id);await("expanded-detail")
+                screen.waitUntil(30000){actualModel(s){m->!m.busy&&m.expandedDestination==ExpandedDestination.Detail(original.id)}}
+                screen.onNodeWithText(title,useUnmergedTree=true).assertIsDisplayed()
+                screen.onNodeWithText(body,substring=true,useUnmergedTree=true).assertIsDisplayed()
+                val rowId="detail-attachment-"+attachment.id
+                screen.onNode(hasText(sourceName) and hasAnyAncestor(hasTestTag(rowId)),useUnmergedTree=true).assertIsDisplayed()
+                live("offline-saved-reader")
+                action("detail-attachment-"+attachment.id,"expanded-detail");await("paper-attachment-preview")
+                screen.waitUntil(30000){actualModel(s){m->!m.busy&&m.expandedDestination==ExpandedDestination.AttachmentPreview(original.id,attachment.id)}&&shown("paper-preview-actual-image")}
+                node("paper-preview-file-name").assertTextContains(sourceName)
+                node("paper-preview-actual-image").assertContentDescriptionEquals(sourceName)
+                live("offline-preview")
+                val copyPrivateBefore=inventory();val copyNotebookBefore=book.readBytes()
+                File(dir,"diagnostic-offline-attachment-notebook-before.json").writeBytes(copyNotebookBefore)
+                action("paper-preview-save");waitDocs()
+                systemClick(setOf("Show roots","Open navigation drawer"));systemClick(setOf("Downloads"),scopeSuffix="/drawer_roots")
+                copyFile.renamePicker(sourceName)
+                systemClick(setOf("Save"),directResourceId="android:id/button1",ignoreCase=true)
+                screen.waitUntil(45000){actualForeground(s)&&runCatching{
+                    screen.onAllNodesWithText("Copy saved.",useUnmergedTree=true).fetchSemanticsNodes().size==1
+                }.getOrDefault(false)}
+                val receipt=screen.onNodeWithText("Copy saved.",useUnmergedTree=true)
+                if(!receipt.isDisplayed())receipt.performScrollTo();receipt.assertIsDisplayed()
+                val copy=copyFile.read();assertArrayEquals(source,copy);assertArrayEquals(source,currentAttachmentBytes(attachment))
+                assertArrayEquals(copyNotebookBefore,book.readBytes());val copyPrivateAfter=inventory();assertEquals(copyPrivateBefore,copyPrivateAfter)
+                File(dir,"diagnostic-offline-copy.png").writeBytes(copy);live("offline-attachment-copy")
+                checkpoint("offline actual attachment copy verified")
+                action("paper-page-back");await("expanded-detail");action("paper-page-back");await("tab-more")
+                action("tab-more");await("expanded-more");action("paper-more-settings","expanded-more");await("paper-settings")
+                action("paper-settings-sync","paper-settings");await("paper-backup-export")
+                screen.onNodeWithText("This is not a full restorable backup.",substring=true,useUnmergedTree=true).assertExists()
+                screen.onNodeWithText("Separate attachment and drawing files, unsaved drafts, local reminders, templates and preferences are not included.",substring=true,useUnmergedTree=true).assertExists()
+                val exactBefore=Notebook(book.toPath()).snapshot().notes.single()
+                assertEquals(original.id,exactBefore.id);assertEquals(title,exactBefore.title);assertEquals(body,exactBefore.body);assertEquals(attachment,exactBefore.attachments.single())
+                val notebookBefore=book.readBytes();val privateBefore=inventory()
+                File(dir,"diagnostic-offline-notebook-before.json").writeBytes(notebookBefore)
+                exportTouch(s);waitDocs()
+                systemClick(setOf("Show roots","Open navigation drawer"));systemClick(setOf("Downloads"),scopeSuffix="/drawer_roots")
+                notebookFile.renamePicker("Grapsee-notebook.json")
+                systemClick(setOf("Save"),directResourceId="android:id/button1",ignoreCase=true)
+                revealText("paper-backup-verified");node("paper-backup-verified").assertTextContains(notebookBefore.size.toString()+" bytes verified")
+                node("paper-backup-result").assertTextContains("Notebook copy saved and verified.")
+                val exactExport=notebookFile.read();assertArrayEquals(notebookBefore,exactExport);assertArrayEquals(notebookBefore,book.readBytes())
+                val privateAfter=inventory();assertEquals(privateBefore,privateAfter)
+                assertTrue(grant(attachment));assertArrayEquals(source,currentAttachmentBytes(attachment))
+                File(dir,"diagnostic-offline-notebook-actual.json").writeBytes(exactExport);live("offline-notebook-save")
+                actualAirplaneMode();checkpoint("offline actual notebook copy verified")
+                val report=JSONObject().put("noteId",original.id).put("attachmentId",attachment.id)
+                    .put("title",title).put("body",body).put("sourceName",sourceName)
+                    .put("sourceSHA256",sha(source)).put("copySHA256",sha(copy))
+                    .put("notebookBeforeSHA256",sha(notebookBefore)).put("notebookActualSHA256",sha(exactExport))
+                    .put("attachmentUri",attachment.uri).put("mime",attachment.mime).put("bytes",attachment.size)
+                    .put("sourceInputUri",inputUri.toString()).put("nativeCopyDestination",copyFile.name).put("nativeNotebookDestination",notebookFile.name)
+                    .put("copyBytes",copy.size).put("notebookBytes",exactExport.size)
+                    .put("privateBefore",JSONObject(privateBefore)).put("privateAfter",JSONObject(privateAfter))
+                    .put("attachmentNotebookSHA256",sha(copyNotebookBefore))
+                    .put("attachmentPrivateBefore",JSONObject(copyPrivateBefore)).put("attachmentPrivateAfter",JSONObject(copyPrivateAfter))
+                    .put("actualUniqueNativeSource",true).put("nativeAttachmentCopy",true).put("actualNotebookExport",true)
+                    .put("activityClosedAndRelaunched",true).put("relaunchVerified",true).put("persistedGrant",true).put("privateInventoryUnchanged",true)
+                    .put("noExternalRecipient",true).put("scope","Actual attachment copy is separate from the exact saved notebook JSON, not a full restorable backup.")
+                File(dir,"diagnostic-offline-integrity.json").writeText(report.toString(2))
+            }
+        }catch(t:Throwable){
+            primary=t;runCatching{checkpoint("offline actual failure: "+t.javaClass.simpleName+": "+t.message)};throw t
+        }finally{
+            // Output destinations only: exact unique known read/absent paths.
+            // Keep the real locally selected source until this same verified
+            // fresh disposable guest is destroyed, never revoke it earlier.
+            var failedCleanup:Throwable?=null
+            for(destination in listOf(copyFile,notebookFile))try{destination.cleanup()}catch(t:Throwable){
+                if(failedCleanup==null)failedCleanup=t else failedCleanup!!.addSuppressed(t)
+            }
+            failedCleanup?.let{failure->if(primary!=null)primary!!.addSuppressed(failure)else throw failure}
+        }
+    }
+
 }
