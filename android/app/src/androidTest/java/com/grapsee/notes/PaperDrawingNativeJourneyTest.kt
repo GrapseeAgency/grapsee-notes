@@ -137,6 +137,29 @@ class PaperDrawingNativeJourneyTest {
         fun at(p:Pair<Double,Double>)=Offset((x+p.first*doc.width*f).toFloat(),(y+p.second*doc.height*f).toFloat())
         down(at(points.first()));for(p in points.drop(1)){advanceEventTime(16);moveTo(at(p))};up()}}
     private fun at(id:String,doc:DrawingDocument,x:Double,y:Double){gesture(id,doc,listOf(x to y))}
+    private val referenceEffectSliders=listOf(
+        Triple("advanced-effect-exposure",.55f,"+0.3"),
+        Triple("advanced-effect-contrast",.57f,"+14"),
+        Triple("advanced-effect-saturation",.62f,"+24"),
+        Triple("advanced-effect-temperature",.53f,"+6")
+    )
+    private fun actualReferenceEffectValues()=referenceEffectSliders.all{(tag,_,want)->
+        runCatching{shown(tag)&&node(tag).fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)==want}.getOrDefault(false)
+    }
+    private fun rapidActualEffectDraft(s:ActivityScenario<NotesActivity>,before:DrawingDocument){
+        // Four genuine visible, enabled native slider callbacks from the
+        // same current composition. Run them on the actual UI thread before
+        // the next recomposition: this is the rapid sibling-field regression,
+        // not a direct edit of the pending model.
+        val callbacks=referenceEffectSliders.map{(tag,amount,_)->
+            target(tag);node(tag).assertIsEnabled()
+            val setter=requireNotNull(node(tag).fetchSemanticsNode().config[SemanticsActions.SetProgress].action)
+            setter to amount
+        }
+        screen.runOnIdle{callbacks.forEach{(set,amount)->assertTrue(set(amount))}}
+        screen.waitUntil(20000){actualReferenceEffectValues()}
+        assertEquals(before,document(s))
+    }
     private fun configure(id:String,s:ActivityScenario<NotesActivity>){val doc=document(s)
         when(id){
             "11.05"->{choice("paper-selection-tool","freehand");choice("paper-selection-mode","add");progress("advanced-selection-feather",4.0/64)
@@ -147,9 +170,26 @@ class PaperDrawingNativeJourneyTest {
                 screen.waitUntil(30000){engineCheck(s){it.rasterSelection!=null}}}
             "11.08"->{tap("advanced-shape-choice-polygon")}
             "11.09"->{
-                // Select a genuine curved flower petal, not fixture screenshot.
-                at("advanced-live-canvas",doc,.483,.32);await("paper-vector-node-type");choice("paper-vector-node-type","smooth");choice("paper-vector-handle-mode","symmetric")
-                if(!engineCheck(s){it.advancedGuideState.snapObjects==true})tap("paper-vector-snap-points")}
+                // Actual authored open upper petal has a real symmetric
+                // midpoint. First touch selects its real editable path;
+                // second touches that existing anchor, not a fake handle.
+                val overlay=doc.activeLayer.objects.last();val path=requireNotNull(overlay.vectorRegion).contours.single()
+                assertFalse(path.closed);assertEquals("symmetric",path.nodes[1].mode)
+                val midpoint=path.nodes[1].point
+                at("advanced-live-canvas",doc,midpoint.x,midpoint.y)
+                screen.waitUntil(20000){engineCheck(s){it.selection==setOf(overlay.id)}&&shown("paper-vector-node-type")}
+                at("advanced-live-canvas",doc,midpoint.x,midpoint.y)
+                screen.waitUntil(20000){engineCheck(s){val cursor=AdvancedDirectPath.forEngine(it).cursor
+                    it.selection==setOf(overlay.id)&&cursor!=null&&cursor.id==overlay.id&&cursor.node==1}}
+                assertEquals(doc.frames,document(s).frames)
+                if(!engineCheck(s){it.advancedGuideState.snapObjects==true})tap("paper-vector-snap-points")
+                assertTrue(engineCheck(s){it.advancedGuideState.mode=="none"&&it.advancedGuideState.snapObjects==true})
+            }
+            "11.12"->{
+                if(node("paper-canvas-link").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected)!=true)tap("paper-canvas-link")
+                node("paper-canvas-link").assertIsSelected()
+                assertEquals(doc,document(s))
+            }
             "11.10"->{
                 // Real Transform entry must prepare the actual pointer, not
                 // inherit the previous ink tool. One actual image only.
@@ -198,7 +238,7 @@ class PaperDrawingNativeJourneyTest {
                 assertEquals(prepared,document(s));assertTrue(engineCheck(s){it.selection==setOf(source.id)&&!it.canUndo&&!it.canRedo})
             }
             "11.14"->{tap("advanced-material-kind-stamps");tap("paper-sticker-k6");progress("advanced-material-stamp-size",brushFraction(148.0));progress("advanced-material-stamp-opacity",.97)}
-            "11.15"->{progress("advanced-effect-exposure",.55);progress("advanced-effect-contrast",.57);progress("advanced-effect-saturation",.62);progress("advanced-effect-temperature",.53)}
+            "11.15"->rapidActualEffectDraft(s,doc)
             "11.19"->{choice("paper-export-format","mp4");choice("paper-export-fps","12");choice("paper-export-range","all")}
         }
     }
@@ -230,34 +270,46 @@ class PaperDrawingNativeJourneyTest {
     }
     private var stateIssue="not yet checked"
     private fun canonicalState(id:String,s:ActivityScenario<NotesActivity>,expected:DrawingDocument):Boolean=runCatching{
-        val route=routes[id];assertTrue(bars(s,route!=null));assertEquals(expected,document(s));assertTrue(expected.isValid())
+        val route=routes[id]
+        assertTrue("Actual window orientation/theme/status/navigation/IME/focus/package gate",bars(s,route!=null))
+        assertEquals("Exact live editable document",expected,document(s))
+        assertTrue("Expected live editable document validity",expected.isValid())
         val root=if(route!=null)"advanced-drawing-$route" else if(id=="11.01")"paper-drawing-canvas-portrait"else"drawing-library"
         node(root).assertIsDisplayed();landmarks(id).forEach(::target)
         if(route!=null){target("advanced-drawing-back");target("advanced-drawing-save")}
-        assertFalse(textVisible("Rendering actual scene…"));assertFalse(textVisible("Rendering actual drawing…"))
-        if(id=="11.18"){node("paper-animation-frame-3").assertIsSelected();assertTrue(textVisible("Frame 4 of 8"));assertEquals(8,expected.frames.size)}
-        if(id=="11.05"){node("paper-selection-antialias").assertIsSelected();assertTrue(engineCheck(s){it.rasterSelection!=null&&it.advancedSelectionSettings.mode=="freehand"&&it.advancedSelectionSettings.combine=="add"&&abs(it.advancedSelectionSettings.feather-4.0)<.1})}
+        assertFalse("Scene still rendering",textVisible("Rendering actual scene…"));assertFalse("Drawing still rendering",textVisible("Rendering actual drawing…"))
+        if(id=="11.18"){node("paper-animation-frame-3").assertIsSelected();assertTrue("Actual frame 4 of 8 metadata visible",textVisible("Frame 4 of 8"));assertEquals("Expected eight editable animation frames",8,expected.frames.size)}
+        if(id=="11.05"){node("paper-selection-antialias").assertIsSelected();assertTrue("Actual selection mask and configured freehand/add/feather",engineCheck(s){it.rasterSelection!=null&&it.advancedSelectionSettings.mode=="freehand"&&it.advancedSelectionSettings.combine=="add"&&abs(it.advancedSelectionSettings.feather-4.0)<.1})}
         if(id=="11.03"){
-            assertTrue(engineCheck(s){it.advancedBrushState.selectedId=="advanced.paper-studio-pen"})
+            assertTrue("Actual Studio pen selected",engineCheck(s){it.advancedBrushState.selectedId=="advanced.paper-studio-pen"})
             listOf("advanced.paper-studio-pen","advanced.paper-fine-liner","advanced.paper-sumi-ink","advanced.broad-nib","advanced.paper-dry-ink","advanced.paper-felt-pen").forEach{node("advanced-brush-card-preview-$it-rendered").assertIsDisplayed()}
             node("advanced-brush-main-preview-rendered").assertIsDisplayed()
             node("paper-brush-group-inking").assertIsSelected()
             node("advanced-brush-favourite-advanced.paper-studio-pen").assertIsSelected()
         }
         if(id=="11.04")(0..2).forEach{node("paper-brush-test-sample-$it-rendered").assertIsDisplayed()}
-        if(id=="11.13")assertEquals("51 px",node("advanced-text-font-size").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription))
+        if(id=="11.13")assertEquals("Actual text font-size semantics","51 px",node("advanced-text-font-size").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription))
         if(id=="11.15")screen.onNodeWithContentDescription("Compare actual original and edited artwork",useUnmergedTree=true).assertIsDisplayed()
         if(id=="11.02"){
-            assertEquals(4,expected.favorites.size)
+            assertEquals("Actual favorite tool count",4,expected.favorites.size)
             expected.favorites.forEach{id->target("paper-drawing-favourite-tile-$id")}
         }
         if(id=="11.07"){
             val inks=requireNotNull(expected.advancedColourState).recentColors
-            assertEquals(6,inks.size)
+            assertEquals("Actual recent ink count",6,inks.size)
             inks.indices.forEach{target("advanced-colour-recent-$it")}
         }
+        if(id=="11.09"){
+            val overlay=expected.activeLayer.objects.last();val path=requireNotNull(overlay.vectorRegion).contours.single()
+            assertFalse("Actual selected upper petal remains open",path.closed);assertEquals("Actual selected midpoint has mirrored handles","symmetric",path.nodes[1].mode)
+            assertTrue("Actual selected open path and midpoint with real snap/no grid",engineCheck(s){val cursor=AdvancedDirectPath.forEngine(it).cursor
+                it.selection==setOf(overlay.id)&&cursor!=null&&cursor.id==overlay.id&&cursor.node==1&&it.advancedGuideState.mode=="none"&&it.advancedGuideState.snapObjects==true})
+            screen.onNode(hasText("Close path") and hasAnyAncestor(hasTestTag("paper-vector-toggle-path")),useUnmergedTree=true).assertIsDisplayed()
+        }
         if(id=="11.12"){
-            node("paper-canvas-link").assertIsNotSelected()
+            node("paper-canvas-link").assertIsSelected()
+            assertTrue("Actual fixture paper texture enabled",expected.paperTexture);assertEquals("Actual fixture surface",AdvancedPaperSurface.Textured.id,expected.advancedPaperSurface)
+            assertEquals("Actual fixture warm ivory source","#FFF7E2",expected.background)
             screen.onNodeWithContentDescription("Actual pending canvas artwork",useUnmergedTree=true).assertIsDisplayed()
             node("paper-canvas-preview-width").assertContentDescriptionEquals("Preview width ${expected.width} px")
             node("paper-canvas-preview-height").assertContentDescriptionEquals("Preview height ${expected.height} px")
@@ -271,32 +323,79 @@ class PaperDrawingNativeJourneyTest {
             target("paper-advanced-rail-workspaces")
             node("paper-advanced-rail-workspaces").assertIsSelected()
             screen.onNodeWithContentDescription("Actual drawing to export",useUnmergedTree=true).assertIsDisplayed()
-            assertEquals("A river in bloom",expected.title);assertEquals(1920,expected.width);assertEquals(1080,expected.height)
-            assertEquals(8,expected.frames.size);assertEquals(12,requireNotNull(expected.advancedAnimationState).fps)
+            assertEquals("Actual export document title","A river in bloom",expected.title);assertEquals("Actual export source width",1920,expected.width);assertEquals("Actual export source height",1080,expected.height)
+            assertEquals("Actual export source frame count",8,expected.frames.size);assertEquals("Actual export source FPS",12,requireNotNull(expected.advancedAnimationState).fps)
             // Real selected choices and preview metadata must be visible
             // together, not merely a menu was tapped before a stale frame.
             listOf("paper-export-format" to "MP4 video","paper-export-resolution" to "1920 × 1080",
                 "paper-export-fps" to "12 fps","paper-export-range" to "All frames").forEach{(tag,label)->
                 screen.onNode(hasText(label) and hasAnyAncestor(hasTestTag(tag)),useUnmergedTree=true).assertIsDisplayed()
             }
-            assertTrue(textVisible("A river in bloom"));assertTrue(textVisible("8 frames · 12 fps"))
+            assertTrue("Exact export preview title uniquely visible",textVisible("A river in bloom"));assertTrue("Exact export preview frame/rate metadata uniquely visible",textVisible("8 frames · 12 fps"))
         }
         if(id=="11.20")listOf("Botanical ink","Pencil study","Felt lettering","Dry charcoal").forEach{screen.onNodeWithContentDescription("Rendered $it sample",useUnmergedTree=true).assertIsDisplayed()}
-        if(id=="11.04")assertTrue(engineCheck(s){abs((it.advancedBrushState.selectedProfile.settings.taper?:-1.0)-.47)<.001&&it.advancedBrushState.selectedProfile.settings.pressureEnabled!=false})
-        if(id=="11.05")assertTrue(engineCheck(s){it.advancedSelectionSettings.antiAlias})
-        if(id=="11.17")assertTrue(expected.advancedInputSettings?.let{it.pressureEnabled==true&&it.pencilDoubleTap=="eraser"&&it.drawingHand=="right"}==true)
-        if(id=="11.18")assertTrue(expected.advancedAnimationState?.let{it.loopPlayback==true&&it.onionPrevious==1&&it.onionNext==0&&abs(it.onionOpacity-.32)<.001}==true)
-        if(id=="11.20"){assertEquals(setOf("Botanical ink","Pencil study","Felt lettering","Dry charcoal"),expected.advancedBrushState!!.custom.map{it.name}.toSet());assertEquals("advanced.paper-studio-pen",requireNotNull(expected.advancedBrushState).selectedProfile.sourceBrushId)}
+        if(id=="11.04")assertTrue("Actual brush taper and pressure values",engineCheck(s){abs((it.advancedBrushState.selectedProfile.settings.taper?:-1.0)-.47)<.001&&it.advancedBrushState.selectedProfile.settings.pressureEnabled!=false})
+        if(id=="11.05")assertTrue("Actual selection antialias",engineCheck(s){it.advancedSelectionSettings.antiAlias})
+        if(id=="11.17")assertTrue("Actual input pressure/double tap/hand",expected.advancedInputSettings?.let{it.pressureEnabled==true&&it.pencilDoubleTap=="eraser"&&it.drawingHand=="right"}==true)
+        if(id=="11.18")assertTrue("Actual loop and onion settings",expected.advancedAnimationState?.let{it.loopPlayback==true&&it.onionPrevious==1&&it.onionNext==0&&abs(it.onionOpacity-.32)<.001}==true)
+        if(id=="11.20"){assertEquals("Actual editable custom preset names",setOf("Botanical ink","Pencil study","Felt lettering","Dry charcoal"),expected.advancedBrushState!!.custom.map{it.name}.toSet());assertEquals("Actual preset source brush","advanced.paper-studio-pen",requireNotNull(expected.advancedBrushState).selectedProfile.sourceBrushId)}
         stateIssue="valid";true
-    }.onFailure{stateIssue=it.message?:it.toString()}.getOrDefault(false)
+    }.onFailure{t->
+        val location=t.stackTrace.firstOrNull{it.className==javaClass.name}
+        stateIssue=(t.message?:t.toString())+" at "+(location?.toString()?:"unknown assertion")
+    }.getOrDefault(false)
     private fun sha(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it)}
+    // Extra evidence only after deadline; no diagnostic observation can
+    // satisfy a failed canonical assertion or replace the two original frames.
+    private fun canonicalFailureEvidence(id:String,s:ActivityScenario<NotesActivity>,expected:DrawingDocument,stage:String){
+        val detail=StringBuilder("NONCANONICAL post-failure actual native observation\nlast capture stage=$stage\nlast predicate=$stateIssue\n")
+        runCatching{
+            s.onActivity{a->
+                val decor=a.window.decorView;val cfg=a.resources.configuration;val inset=decor.rootWindowInsets
+                detail.append("requestedLandscape=${id in routes} requestedTheme=${args.getString("paperTheme")} actualOrientation=${cfg.orientation} actualNightMask=${cfg.uiMode and Configuration.UI_MODE_NIGHT_MASK} fontScale=${cfg.fontScale}\n")
+                detail.append("statusVisible=${inset?.isVisible(WindowInsets.Type.statusBars())} navVisible=${inset?.isVisible(WindowInsets.Type.navigationBars())} imeVisible=${inset?.isVisible(WindowInsets.Type.ime())} imeBottom=${inset?.getInsets(WindowInsets.Type.ime())?.bottom}\n")
+                detail.append("focused=${a.hasWindowFocus()} shown=${decor.isShown} hardwareAccelerated=${decor.isHardwareAccelerated} lifecycle=${a.lifecycle.currentState}\n")
+            }
+        }.onFailure{detail.append("Activity observation failed: $it\n")}
+        runCatching{
+            val ui=inst.uiAutomation
+            detail.append("expectedPackage=${ctx.packageName} activePackage=${ui.rootInActiveWindow?.packageName}\n")
+            ui.windows.forEach{w->val r=android.graphics.Rect();w.getBoundsInScreen(r)
+                detail.append("window type=${w.type} focused=${w.isFocused} active=${w.isActive} package=${w.root?.packageName} frame=${r.toShortString()}\n")
+            }
+        }.onFailure{detail.append("Native window observation failed: $it\n")}
+        runCatching{
+            val actual=document(s)
+            listOf("expected" to expected,"current" to actual).forEach{(label,d)->
+                detail.append("$label document id=${d.id} title=${d.title} width=${d.width} height=${d.height} frames=${d.frames.size} fps=${d.advancedAnimationState?.fps} valid=${d.isValid()} sha256=${sha(drawingDocumentBytes(d))}\n")
+            }
+            detail.append("exactDocumentEquality=${expected==actual}\n")
+        }.onFailure{detail.append("Document observation failed: $it\n")}
+        if(id=="11.19"){
+            for(label in listOf("A river in bloom","8 frames · 12 fps","Rendering actual scene…","Rendering actual drawing…")){
+                runCatching{
+                    val matches=screen.onAllNodesWithText(label,useUnmergedTree=true).fetchSemanticsNodes()
+                    detail.append("exactText '$label' count=${matches.size} uniqueDisplayed=${textVisible(label)} frames=${matches.map{it.boundsInRoot}}\n")
+                }.onFailure{detail.append("exactText '$label' observation failed: $it\n")}
+            }
+        }
+        File(out,"diagnostic-$id-canonical-gate.txt").writeText(detail.toString())
+    }
     private fun capture(id:String,s:ActivityScenario<NotesActivity>,expected:DrawingDocument){
         val ui=inst.uiAutomation;val flags=ui.serviceInfo;flags.flags=flags.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;ui.serviceInfo=flags
         val deadline=SystemClock.uptimeMillis()+50000
+        var captureStage="not yet checked"
         while(SystemClock.uptimeMillis()<deadline){
-            if(!canonicalState(id,s,expected)||!committed(s)||!canonicalState(id,s,expected)){SystemClock.sleep(250);continue}
-            val a=ui.takeScreenshot()?:continue;val b=try{SystemClock.sleep(350);ui.takeScreenshot()}catch(e:Exception){a.recycle();throw e}
-            try{if(b==null||!a.sameAs(b)||!canonicalState(id,s,expected))continue
+            if(!canonicalState(id,s,expected)){captureStage="canonical before native frame commit";SystemClock.sleep(250);continue}
+            if(!committed(s)){captureStage="actual native frame commit unavailable";SystemClock.sleep(250);continue}
+            if(!canonicalState(id,s,expected)){captureStage="canonical after native frame commit";SystemClock.sleep(250);continue}
+            val a=ui.takeScreenshot()?:run{captureStage="first actual screenshot unavailable";null}
+            if(a==null)continue
+            val b=try{SystemClock.sleep(350);ui.takeScreenshot()}catch(e:Exception){a.recycle();throw e}
+            try{
+                if(b==null){captureStage="second actual screenshot unavailable";continue}
+                if(!a.sameAs(b)){captureStage="actual consecutive full native screenshots differed";continue}
+                if(!canonicalState(id,s,expected)){captureStage="canonical after consecutive screenshots";continue}
                 val landscape=id in routes;val want=if(landscape)1980 to 891 else 891 to 1980
                 assertEquals(want.first,b.width);assertEquals(want.second,b.height)
                 File(out,"paper-$id.png").outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}
@@ -304,7 +403,8 @@ class PaperDrawingNativeJourneyTest {
                 return
             }finally{a.recycle();b?.recycle()}
         }
-        fail("No stable, exact-size, target-owned canonical native state for $id: $stateIssue")
+        runCatching{canonicalFailureEvidence(id,s,expected,captureStage)}
+        fail("No stable, exact-size, target-owned canonical native state for $id: $captureStage; $stateIssue")
     }
     private fun persisted(expected:DrawingDocument):Boolean=runCatching{
         val a=Notebook(bookFile).snapshot().notes.flatMap{it.attachments}.single{it.id==expected.id}
@@ -668,7 +768,15 @@ class PaperDrawingNativeJourneyTest {
                 assertNotEquals(before.brush.color,document(s).brush.color)
             }
             "11.08"->{tap("advanced-shape-insert");assertTrue(document(s).activeLayer.objects.size>before.activeLayer.objects.size)}
-            "11.09"->{tap("paper-vector-toggle-path");assertNotEquals(before.activeLayer.objects,document(s).activeLayer.objects)}
+            "11.09"->{
+                val overlay=before.activeLayer.objects.last()
+                tap("paper-vector-toggle-path")
+                val after=document(s)
+                assertEquals(before.activeLayer.objects.dropLast(1),after.activeLayer.objects.dropLast(1))
+                val closed=after.activeLayer.objects.last()
+                assertEquals(overlay.id,closed.id);assertTrue(requireNotNull(closed.vectorRegion).contours.single().closed)
+                assertNotEquals(overlay,closed)
+            }
             "11.10"->{
                 val source=before.activeLayer.objects.single()
                 assertEquals("image",source.kind);assertTrue(engineCheck(s){it.selection==setOf(source.id)&&!it.canUndo})
@@ -686,6 +794,8 @@ class PaperDrawingNativeJourneyTest {
             }
             "11.11"->{progress("advanced-guide-opacity",.65);tap("paper-guide-apply");assertEquals(.65,document(s).advancedGuideState!!.opacity,.02)}
             "11.12"->{
+                node("paper-canvas-link").assertIsSelected()
+                tap("paper-canvas-link");node("paper-canvas-link").assertIsNotSelected()
                 tap("paper-canvas-link");node("paper-canvas-link").assertIsSelected()
                 reveal("advanced-paper-width");node("advanced-paper-width").performTextReplacement("1800")
                 // A valid live draft already updates the actual preview,
@@ -704,7 +814,24 @@ class PaperDrawingNativeJourneyTest {
             }
             "11.13"->{choice("paper-text-style","regular");tap("paper-text-apply");screen.waitUntil(20000){document(s).activeLayer.objects.any{it.advancedText?.family=="caveat"&&it.advancedText?.weight==400}}}
             "11.14"->{tap("paper-place-stamp");screen.waitUntil(35000){document(s).activeLayer.objects.any{it.advancedAssetName=="Artist cat"}}}
-            "11.15"->{tap("paper-effect-apply");assertEquals(.3,document(s).activeLayer.advancedImageEffects!!.adjustments.exposure,.03);staticRailRoundTrip(id,s,document(s));staticDirtyRoundTrips(id,s,document(s));staticSaveHistoryProof(id,s,document(s))}
+            "11.15"->{
+                assertTrue(actualReferenceEffectValues());assertEquals(before,document(s))
+                tap("paper-effect-apply")
+                screen.waitUntil(20000){document(s).activeLayer.advancedImageEffects!=null}
+                val actual=document(s);val stack=requireNotNull(actual.activeLayer.advancedImageEffects)
+                val a=stack.adjustments
+                assertEquals(.3,a.exposure,.03);assertEquals(.14,a.contrast,.01)
+                assertEquals(.24,a.saturation,.01);assertEquals(.06,a.temperature,.01)
+                val expectedLayer=before.activeLayer.copy(advancedImageEffects=stack)
+                val expected=before.copy(frames=before.frames.map{f->if(f.id==before.activeFrameId)
+                    f.copy(layers=f.layers.map{l->if(l.id==before.activeLayerId)expectedLayer else l})else f})
+                assertEquals(expected,actual)
+                tap("advanced-drawing-undo");screen.waitUntil(20000){document(s)==before}
+                assertTrue(engineCheck(s){!it.canUndo&&it.canRedo})
+                tap("advanced-drawing-redo");screen.waitUntil(20000){document(s)==actual&&actualReferenceEffectValues()}
+                assertTrue(engineCheck(s){it.canUndo&&!it.canRedo})
+                staticRailRoundTrip(id,s,actual);staticDirtyRoundTrips(id,s,actual);staticSaveHistoryProof(id,s,actual)
+            }
             "11.16"->{tap("advanced-diagram-add-node");await("advanced-diagram-node-title");node("advanced-diagram-node-title").performTextReplacement("Native branch proof")
                 var ime=false;s.onActivity{ime=it.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime())==true}
                 if(ime){shell("input keyevent 4");screen.waitUntil(20000){var visible=false;s.onActivity{visible=it.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime())==true};!visible}}
@@ -755,7 +882,8 @@ class PaperDrawingNativeJourneyTest {
             "11.04"->"; all three genuine native test samples changed pixels after actual taper edit; original editable artwork unchanged"
             else->""
         }
-        return "Actual editable model changed ${sha(drawingDocumentBytes(before))} → ${sha(drawingDocumentBytes(after))}; real saved GDRAW decoded byte-source matches live state$routeProof$brushProof"
+        val effectProof=if(id=="11.15")"; all four actual rapid native slider edits retained together, exact single Apply and Undo/Redo with unchanged rest of model"else""
+        return "Actual editable model changed ${sha(drawingDocumentBytes(before))} → ${sha(drawingDocumentBytes(after))}; real saved GDRAW decoded byte-source matches live state$routeProof$brushProof$effectProof"
     }
     /** Supplemental actual native proof only. Two distinct authorized
      * artwork sources make stale pixels observable; no canonical fixture or

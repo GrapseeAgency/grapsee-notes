@@ -345,9 +345,12 @@ internal fun paperSplitMeasure(width:Dp,regular:Boolean,paletteGrid:Boolean=fals
     Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag(tag).semantics{selected=value}
         .toggleable(value=value,enabled=enabled,role=Role.Switch,onValueChange=onChange),verticalAlignment=Alignment.CenterVertically){
         PaperText(label,p,12.5f,modifier=Modifier.weight(1f),color=if(enabled)p.text else p.muted)
-        Box(Modifier.size(40.dp,24.dp).clip(CircleShape).background(if(value&&enabled)p.primaryFill else p.muted).padding(3.dp),
+        Box(Modifier.size(40.dp,24.dp).clip(CircleShape).background(if(value&&enabled)p.primaryFill else p.divider).padding(3.dp),
             contentAlignment=if(value)Alignment.CenterEnd else Alignment.CenterStart){
-            Box(Modifier.size(18.dp).clip(CircleShape).background(p.surface))
+            // Exact measured Paper white thumb in both themes. Disabled
+            // controls remain visually distinct and their real state/role
+            // and nonoverlapping native target are unchanged.
+            Box(Modifier.size(18.dp).clip(CircleShape).background(if(enabled)Color.White else p.muted))
         }
     }
 }

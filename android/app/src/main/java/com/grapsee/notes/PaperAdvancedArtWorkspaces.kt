@@ -49,27 +49,58 @@ internal fun paperEffectDocument(doc:DrawingDocument,stack:AdvancedEffectStack?)
     val frame=doc.activeFrame.copy(layers=doc.activeFrame.layers.map{if(it.id==layer.id)it.copy(advancedImageEffects=stack)else it})
     return doc.copy(frames=doc.frames.map{if(it.id==frame.id)frame else it})
 }
+/** Render receipts identify the actual immutable source instance and the
+ * exact pending effect stack (null is the genuine original without effects). */
+internal class PaperEffectComparisonRequest(val document:DrawingDocument,val stack:AdvancedEffectStack?){
+    override fun equals(other:Any?)=other is PaperEffectComparisonRequest&&document===other.document&&stack==other.stack
+    override fun hashCode()=31*System.identityHashCode(document)+(stack?.hashCode()?:0)
+}
+internal data class PaperEffectComparisonFrame<T>(val image:T?,val failure:String?=null)
+internal data class PaperEffectComparisonState<T>(val original:T?,val edited:T?,val failure:String?=null){
+    val ready get()=original!=null&&edited!=null
+}
+internal fun <T> paperCurrentEffectComparison(
+    original:PaperCurrentReceipt<PaperEffectComparisonRequest,PaperEffectComparisonFrame<T>>?,
+    edited:PaperCurrentReceipt<PaperEffectComparisonRequest,PaperEffectComparisonFrame<T>>?,
+    originalRequest:PaperEffectComparisonRequest,editedRequest:PaperEffectComparisonRequest,attempt:Int
+):PaperEffectComparisonState<T>{
+    val a=original?.currentFor(originalRequest,attempt);val b=edited?.currentFor(editedRequest,attempt)
+    // Never display one current half with an earlier source or edit. Only a
+    // current actual failure can present the real Retry affordance.
+    return if(a?.image!=null&&b?.image!=null)PaperEffectComparisonState(a.image,b.image)
+    else PaperEffectComparisonState(null,null,a?.failure?:b?.failure)
+}
+@Composable private fun rememberPaperEffectComparisonFrame(request:PaperEffectComparisonRequest,attempt:Int):
+    PaperCurrentReceipt<PaperEffectComparisonRequest,PaperEffectComparisonFrame<ImageBitmap>>?{
+    val receipt by produceState<PaperCurrentReceipt<PaperEffectComparisonRequest,PaperEffectComparisonFrame<ImageBitmap>>?>(null,request,attempt){
+        val result=try{PaperEffectComparisonFrame(withContext(Dispatchers.Default){
+            DrawingRaster.render(paperEffectDocument(request.document,request.stack),maxDimension=1024).asImageBitmap()
+        })}catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:OutOfMemoryError){PaperEffectComparisonFrame<ImageBitmap>(null,"Not enough memory to render this comparison.")}
+        catch(_:Exception){PaperEffectComparisonFrame<ImageBitmap>(null,"Could not render the artwork comparison.")}
+        value=PaperCurrentReceipt(request,attempt,result)
+    }
+    return receipt
+}
 @Composable internal fun PaperEffectComparison(p:GrapseePaperPalette,regular:Boolean,document:DrawingDocument,draft:AdvancedEffectStack,zoom:Float,modifier:Modifier=Modifier){
     val context=LocalContext.current
     remember(context.applicationContext){DrawingRaster.initialize(context.applicationContext);true}
     var split by rememberSaveable(document.id,document.activeLayerId){mutableFloatStateOf(.5f)}
-    val original=remember(document){paperEffectDocument(document,null)}
-    val edited=remember(document,draft){paperEffectDocument(document,draft)}
-    val raw by produceState<ImageBitmap?>(null,original){
-        value=null
-        value=try{withContext(Dispatchers.Default){DrawingRaster.render(original,maxDimension=1024).asImageBitmap()}}
-        catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}catch(_:OutOfMemoryError){null}
-    }
-    val changed by produceState<ImageBitmap?>(null,edited){
-        value=null
-        value=try{withContext(Dispatchers.Default){DrawingRaster.render(edited,maxDimension=1024).asImageBitmap()}}
-        catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}catch(_:OutOfMemoryError){null}
-    }
+    var attempt by remember(document.id,document.activeFrameId,document.activeLayerId){mutableIntStateOf(0)}
+    val originalRequest=PaperEffectComparisonRequest(document,null)
+    val editedRequest=PaperEffectComparisonRequest(document,draft)
+    val liveOriginalRequest by rememberUpdatedState(originalRequest)
+    val liveEditedRequest by rememberUpdatedState(editedRequest)
+    val shownAttempt=attempt
+    val originalReceipt=rememberPaperEffectComparisonFrame(originalRequest,attempt)
+    val editedReceipt=rememberPaperEffectComparisonFrame(editedRequest,attempt)
+    val comparison=paperCurrentEffectComparison(originalReceipt,editedReceipt,originalRequest,editedRequest,attempt)
+    val raw=comparison.original;val changed=comparison.edited
         BoxWithConstraints(modifier.fillMaxSize().padding(horizontal=if(regular)25.dp else 9.dp,vertical=if(regular)18.dp else 9.dp)
         .clip(RoundedCornerShape(5.dp)).background(p.surface).testTag("paper-effect-before-after")){
         val containerWidth=maxWidth
         Canvas(Modifier.fillMaxSize().testTag("paper-effect-comparison-slider").semantics{
-            contentDescription=if(raw!=null&&changed!=null)"Compare actual original and edited artwork" else "Rendering actual artwork comparison";progressBarRangeInfo=ProgressBarRangeInfo(split,0f..1f)
+            contentDescription=if(comparison.ready)"Compare actual original and edited artwork" else if(comparison.failure!=null)"Artwork comparison unavailable" else "Rendering actual artwork comparison";progressBarRangeInfo=ProgressBarRangeInfo(split,0f..1f)
             setProgress{split=it.coerceIn(0f,1f);true}
         }.pointerInput(Unit){
             awaitEachGesture{
@@ -94,7 +125,14 @@ internal fun paperEffectDocument(doc:DrawingDocument,stack:AdvancedEffectStack?)
             }
         }
         if(raw==null||changed==null){
-            PaperText("Rendering the actual artwork…",p,13f,color=p.secondary,modifier=Modifier.align(Alignment.Center))
+            val failure=comparison.failure
+            if(failure==null)PaperText("Rendering the actual artwork…",p,13f,color=p.secondary,modifier=Modifier.align(Alignment.Center))
+            else Column(Modifier.align(Alignment.Center).padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                PaperText(failure,p,13f,color=p.destructive)
+                PaperTextAction(p,"Retry comparison","paper-effect-comparison-retry"){
+                    if(liveOriginalRequest==originalRequest&&liveEditedRequest==editedRequest&&attempt==shownAttempt)attempt++
+                }
+            }
         }else{
             listOf("Original" to Alignment.TopStart,"Edited" to Alignment.TopEnd).forEach{(label,alignment)->
                 Box(Modifier.align(alignment).padding(16.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xc0181434))

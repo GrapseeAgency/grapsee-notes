@@ -182,6 +182,13 @@ internal fun paperPressureSampleDocument(source:DrawingDocument,settings:Advance
     val frame=blank.activeFrame.copy(layers=listOf(blank.activeLayer.copy(objects=objects)))
     return blank.copy(frames=listOf(frame)).normalizedPaperSchema()
 }
+/** The calibration pad is an independent real drawing. Its background
+ * follows the measured Paper test-area token, never the user's source
+ * artwork or a transparent checkerboard. Brush/pressure behavior is unchanged. */
+internal fun paperPressurePadDocument(brush:DrawingBrushPreset,settings:AdvancedInputSettings,dark:Boolean):DrawingDocument=
+    DrawingDocument(width=480,height=480,background=if(dark)"#232139"else"#F2EEF1",
+        transparentPaper=false,paperTexture=false,brush=brush,advancedInputSettings=settings).normalizedPaperSchema()
+
 @Composable private fun PaperPressureTestPad(p:GrapseePaperPalette,doc:DrawingDocument,settings:AdvancedInputSettings,zoom:Float,revision:Int,modifier:Modifier){
     val sample=remember(doc.brush,doc.background,settings){paperPressureSampleDocument(doc,settings)}
     val bitmap by produceState<Bitmap?>(null,sample){
@@ -191,9 +198,8 @@ internal fun paperPressureSampleDocument(source:DrawingDocument,settings:Advance
     }
     var reset by rememberSaveable(doc.id){mutableIntStateOf(0)}
     var marks by remember{mutableIntStateOf(0)}
-    val pad=remember(doc.id,doc.brush,doc.background,settings,reset){
-        DrawingEngine(DrawingDocument(width=480,height=480,background=doc.background,transparentPaper=true,paperTexture=false,
-            brush=sample.brush,advancedInputSettings=settings))
+    val pad=remember(doc.id,doc.brush,doc.background,settings,reset,p.dark){
+        DrawingEngine(paperPressurePadDocument(sample.brush,settings,p.dark))
     }
     Box(modifier.testTag("paper-stylus-test"),contentAlignment=Alignment.Center){
         DrawingCanvas(pad,Modifier.fillMaxSize().testTag("paper-stylus-test-canvas"),zoom,onChanged={marks++},modelRevision=revision+marks)
