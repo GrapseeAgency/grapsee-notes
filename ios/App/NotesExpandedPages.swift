@@ -1778,7 +1778,7 @@ struct ExpandedNotesPage: View {
                 Button(note.favorite ? "Remove favourite":"Favourite"){run{try await onMetadata(note,nil,!note.favorite,nil,nil)}}
             }
     }
-    private func paperOrganizedNoteRow(_ note:Note,star:Bool=false)->some View{
+    private func paperOrganizedNoteRow(_ note:Note,star:Bool=false,rowHeight:CGFloat=74)->some View{
         VStack(spacing:0){
             HStack(spacing:10){
                 Button{onRead(note)}label:{
@@ -1804,7 +1804,7 @@ struct ExpandedNotesPage: View {
                     }label:{paperDots(paperPalette.text).frame(width:44,height:44).contentShape(Rectangle())}
                         .accessibilityLabel("Options for "+note.displayTitle)
                 }
-            }.frame(minHeight:74)
+            }.frame(minHeight:rowHeight)
             paperOrganizingRule().padding(.leading,69)
         }
     }
@@ -2412,17 +2412,22 @@ struct ExpandedNotesPage: View {
     }
     private var paperAllNotesPage:some View{
         let live=paperOrdered(paperActiveNotes)
-        return paperOrganized(header:{PaperBrand(title:"Grapsee Notes",p:paperPalette,dark:dark,search:{onNavigate(.search)},notifications:{onNavigate(.notifications)})},content:{
-            paperLibraryHero("All notes",subtitle:"\(live.count) notes · \(book.folders.count) folders",asset:"paper_k0")
-            paperOrganizingRule().padding(.top,12)
-            paperSortBar().padding(.top,9)
-            if grid{
-                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:22),count:ampleText ? 1:2),spacing:22){ForEach(live){paperBookCard($0)}}
-            }else{
-                LazyVStack(spacing:0){ForEach(live){paperOrganizedNoteRow($0)}}
-            }
-            if live.isEmpty{PaperCopy(value:"No active notes",size:15,color:paperPalette.secondary).padding(.vertical,20)}
-        },footer:{paperOrganizingRail("Notes")})
+        return GeometryReader{viewport in
+            // A shorter ordinary viewport needs only three points less row padding.
+            // The real note and options controls retain their own 44pt minimum.
+            let rowHeight:CGFloat=viewport.size.height<790 && !ampleText ? 71:74
+            paperOrganized(header:{PaperBrand(title:"Grapsee Notes",p:paperPalette,dark:dark,search:{onNavigate(.search)},notifications:{onNavigate(.notifications)})},content:{
+                paperLibraryHero("All notes",subtitle:"\(live.count) notes · \(book.folders.count) folders",asset:"paper_k0")
+                paperOrganizingRule().padding(.top,12)
+                paperSortBar().padding(.top,9)
+                if grid{
+                    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:22),count:ampleText ? 1:2),spacing:22){ForEach(live){paperBookCard($0)}}
+                }else{
+                    LazyVStack(spacing:0){ForEach(live){paperOrganizedNoteRow($0,rowHeight:rowHeight)}}
+                }
+                if live.isEmpty{PaperCopy(value:"No active notes",size:15,color:paperPalette.secondary).padding(.vertical,20)}
+            },footer:{paperOrganizingRail("Notes")})
+        }
     }
     private var paperCreatePage:some View{
         paperOrganized(header:{
@@ -2555,6 +2560,21 @@ struct ExpandedNotesPage: View {
             paperBackupData=data
         },onSuccess:{paperSettingsSheet=nil;DispatchQueue.main.async{paperBackupExport=true}})
     }
+    private func paperAppearanceToggle(_ title:String,icon:String,id:String,value:Binding<Bool>)->some View{
+        // The whole visible row is the real control, not the native switch's
+        // intrinsic 31pt accessibility hit frame.
+        Button{value.wrappedValue.toggle()}label:{
+            HStack(spacing:8){
+                GrapseePaperIcon(name:icon,size:20,color:paperPalette.text)
+                PaperCopy(value:title,size:14.8,color:paperPalette.text)
+                Spacer()
+                Toggle(title,isOn:value).labelsHidden().tint(paperPalette.primaryFill)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }.frame(maxWidth:.infinity,minHeight:54,alignment:.leading).contentShape(Rectangle())
+        }.accessibilityLabel(title).accessibilityValue(value.wrappedValue ? "1":"0")
+            .accessibilityAddTraits(value.wrappedValue ? .isSelected:[])
+            .accessibilityIdentifier(id)
+    }
     private var paperAppearancePage:some View{
         paperOrganized(header:{paperHeader("Appearance",back:onBack)},content:{
             paperPageHeading("Theme").padding(.top,4)
@@ -2595,11 +2615,9 @@ struct ExpandedNotesPage: View {
                     .accessibilityIdentifier("paper-appearance-default-view")
             }.frame(minHeight:54)
             paperOrganizingRule()
-            Toggle(isOn:$paperShowCovers){HStack{GrapseePaperIcon(name:"BookImage",size:20,color:paperPalette.text);PaperCopy(value:"Show covers",size:14.8,color:paperPalette.text)}}
-                .tint(paperPalette.primaryFill).frame(minHeight:54).accessibilityIdentifier("paper-appearance-covers")
+            paperAppearanceToggle("Show covers",icon:"BookImage",id:"paper-appearance-covers",value:$paperShowCovers)
             paperOrganizingRule()
-            Toggle(isOn:$paperShowIllustrations){HStack{GrapseePaperIcon(name:"Image",size:20,color:paperPalette.text);PaperCopy(value:"Show illustrations",size:14.8,color:paperPalette.text)}}
-                .tint(paperPalette.primaryFill).frame(minHeight:54).accessibilityIdentifier("paper-appearance-illustrations")
+            paperAppearanceToggle("Show illustrations",icon:"Image",id:"paper-appearance-illustrations",value:$paperShowIllustrations)
             paperOrganizingRule()
             HStack{
                 PaperCopy(value:"Design system",size:14.8,color:paperPalette.text)
