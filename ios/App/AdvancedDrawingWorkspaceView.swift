@@ -792,6 +792,10 @@ struct PaperAdvancedRail:View{
     let onPage:(AdvancedDrawingPage)->Void
     let onClose:()->Void
     let onMore:()->Void
+    init(engine:Binding<DrawingEngine>,page:AdvancedDrawingPage,onPage:@escaping(AdvancedDrawingPage)->Void,
+         onClose:@escaping()->Void,onMore:@escaping()->Void){
+        _engine=engine;self.page=page;self.onPage=onPage;self.onClose=onClose;self.onMore=onMore
+    }
     @Environment(\.colorScheme) private var scheme
     @Environment(\.paperPreviewExitGate) private var previewExitGate
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
