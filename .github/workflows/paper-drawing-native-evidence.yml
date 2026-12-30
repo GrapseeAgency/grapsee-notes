@@ -17,7 +17,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [E, F, G, H, I]
+        # Only an explicit native F-only push narrows the default full matrix.
+        scope: ${{ fromJSON(github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-drawing-f-only]') && '["F"]' || '["E","F","G","H","I"]') }}
     env:
       ANDROID_SERIAL: emulator-5556
       PAPER_SCOPE: ${{ matrix.scope }}

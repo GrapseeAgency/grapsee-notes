@@ -18,8 +18,9 @@ import kotlin.math.roundToInt
  * stale-safe P3 worker, no duplicated raster effects or sample documents. */
 @Composable internal fun PaperSelectionWorkspaceBody(p:GrapseePaperPalette,regular:Boolean,s:AdvancedCanvasSession,
     tab:String,onTab:(String)->Unit,settings:AdvancedSelectionSettings,edge:Double,
-    selected:Boolean,busy:Boolean,layer:DrawingLayer,pixels:Int?,onPick:(String)->Unit,onFeather:(Double)->Unit,
-    onMask:(String)->Unit,onFullControls:()->Unit,onRefine:()->Unit,onClear:()->Unit,onTransform:()->Unit){
+    selected:Boolean,rasterSelected:Boolean,busy:Boolean,layer:DrawingLayer,pixels:Int?,onPick:(String)->Unit,onFeather:(Double)->Unit,
+    onMask:(String)->Unit,onFullControls:()->Unit,onRefine:()->Unit,onClear:()->Unit,onTransform:()->Unit,
+    onActualCanvasChanged:()->Unit){
     PaperAdvancedSplit(p,regular,"selection",{id->when(id){
         "selection"->onTab("selection")
         "workspaces"->onFullControls()
@@ -31,7 +32,7 @@ import kotlin.math.roundToInt
         Box(Modifier.fillMaxSize().padding(horizontal=if(regular)25.dp else 9.dp,vertical=if(regular)18.dp else 9.dp)
             .clip(RoundedCornerShape(5.dp)).background(p.surface).testTag("advanced-live-canvas")){
             DrawingCanvas(s.engine,Modifier.fillMaxSize(),s.zoom,
-                onChanged={s.onMutation();s.engine.lastError?.let(s.report)},
+                onChanged={onActualCanvasChanged();s.onMutation();s.engine.lastError?.let(s.report)},
                 onZoomChanged=s.setZoom,modelRevision=s.revision,navigationOnly=s.panMode,
                 showAdvancedGuides=LocalAdvancedWorkspaceLayout.current?.showGuides!=false)
         }
@@ -67,16 +68,16 @@ import kotlin.math.roundToInt
             }
         }else{
             PaperAdvancedPrimary(p,"Create mask","advanced-selection-add-mask",selected&&!busy&&!layer.locked){onMask("add")}
-            PaperAdvancedPrimary(p,"Subtract mask","advanced-selection-subtract-mask",s.engine.rasterSelection!=null&&!busy&&!layer.locked){onMask("subtract")}
+            PaperAdvancedPrimary(p,"Subtract mask","advanced-selection-subtract-mask",rasterSelected&&!busy&&!layer.locked){onMask("subtract")}
             PaperAdvancedPrimary(p,"Refine mask","advanced-selection-refine-mask",
-                s.engine.rasterSelection!=null&&!busy&&!layer.locked&&(layer.rasterMaskBase64!=null||layer.mask.isNotEmpty())){onMask("intersect")}
+                rasterSelected&&!busy&&!layer.locked&&(layer.rasterMaskBase64!=null||layer.mask.isNotEmpty())){onMask("intersect")}
             if(layer.rasterMaskBase64!=null||layer.mask.isNotEmpty())
                 TextButton(onClick={s.perform{s.engine.clearLayerMask()}},enabled=!busy&&!layer.locked,modifier=Modifier.heightIn(min=48.dp).testTag("advanced-selection-clear-mask")){
                     PaperText("Clear layer mask",p,13f,color=p.destructive)
                 }
         }
         pixels?.let{PaperText("$it selected pixels",p,11.5f,color=p.secondary)}
-        if(s.engine.rasterSelection!=null){
+        if(rasterSelected){
             TextButton(onClick=onRefine,enabled=!busy,modifier=Modifier.heightIn(min=48.dp).testTag("advanced-selection-refine")){PaperText("Refine selected pixels",p,12f,color=p.action)}
         }
         if(busy)PaperText("Updating selected pixels…",p,12f,color=p.secondary)

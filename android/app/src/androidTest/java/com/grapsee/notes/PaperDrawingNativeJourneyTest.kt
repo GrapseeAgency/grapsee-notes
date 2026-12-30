@@ -167,7 +167,10 @@ class PaperDrawingNativeJourneyTest {
                 // Actual freehand bird contour on the independently loaded image.
                 val points=listOf(212.0 to 193.0,230.0 to 149.0,268.0 to 139.0,305.0 to 153.0,320.0 to 178.0,349.0 to 196.0,372.0 to 218.0,310.0 to 199.0,296.0 to 218.0,287.0 to 268.0,252.0 to 288.0,257.0 to 306.0,216.0 to 309.0,172.0 to 335.0,170.0 to 300.0,177.0 to 215.0,212.0 to 193.0)
                 gesture("advanced-live-canvas",doc,points.map{(x,y)->(x-83)/502 to (y-74)/282})
-                screen.waitUntil(30000){engineCheck(s){it.rasterSelection!=null}}}
+                // The real gesture must establish an editable raster region
+                // AND its current genuinely enabled Paper mask control.
+                screen.waitUntil(30000){engineCheck(s){e->e.rasterSelection?.let{it.isValid()&&it.width==doc.width&&it.height==doc.height}==true}&&
+                    runCatching{node("advanced-selection-add-mask").assertIsEnabled();full("advanced-selection-add-mask")}.getOrDefault(false)}}
             "11.08"->{tap("advanced-shape-choice-polygon")}
             "11.09"->{
                 // Actual authored open upper petal has a real symmetric
@@ -279,7 +282,21 @@ class PaperDrawingNativeJourneyTest {
         if(route!=null){target("advanced-drawing-back");target("advanced-drawing-save")}
         assertFalse("Scene still rendering",textVisible("Rendering actual scene…"));assertFalse("Drawing still rendering",textVisible("Rendering actual drawing…"))
         if(id=="11.18"){node("paper-animation-frame-3").assertIsSelected();assertTrue("Actual frame 4 of 8 metadata visible",textVisible("Frame 4 of 8"));assertEquals("Expected eight editable animation frames",8,expected.frames.size)}
-        if(id=="11.05"){node("paper-selection-antialias").assertIsSelected();assertTrue("Actual selection mask and configured freehand/add/feather",engineCheck(s){it.rasterSelection!=null&&it.advancedSelectionSettings.mode=="freehand"&&it.advancedSelectionSettings.combine=="add"&&abs(it.advancedSelectionSettings.feather-4.0)<.1})}
+        if(id=="11.05"){
+            node("paper-selection-antialias").assertIsSelected()
+            var livePixels=0
+            assertTrue("Actual selection mask and configured freehand/add/feather",engineCheck(s){engine->
+                val raster=engine.rasterSelection
+                if(raster!=null&&raster.isValid()&&raster.width==expected.width&&raster.height==expected.height)livePixels=raster.pixels.count{(it ushr 24)!=0}
+                livePixels>0&&livePixels<expected.width*expected.height&&!engine.document.activeLayer.locked&&
+                    engine.advancedSelectionSettings.mode=="freehand"&&engine.advancedSelectionSettings.combine=="add"&&abs(engine.advancedSelectionSettings.feather-4.0)<.1
+            })
+            val actualCanvas=screen.onNodeWithContentDescription("Drawing canvas",useUnmergedTree=true).fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)
+            assertTrue("Actual native canvas current selected pixel count",actualCanvas?.contains("Raster selection active; Selected pixels $livePixels")==true)
+            // A real enabled full-size action is part of the canonical state,
+            // not merely its visible disabled button or a separate live model.
+            node("advanced-selection-add-mask").assertIsEnabled();target("advanced-selection-add-mask")
+        }
         if(id=="11.03"){
             assertTrue("Actual Studio pen selected",engineCheck(s){it.advancedBrushState.selectedId=="advanced.paper-studio-pen"})
             listOf("advanced.paper-studio-pen","advanced.paper-fine-liner","advanced.paper-sumi-ink","advanced.broad-nib","advanced.paper-dry-ink","advanced.paper-felt-pen").forEach{node("advanced-brush-card-preview-$it-rendered").assertIsDisplayed()}
@@ -925,7 +942,49 @@ class PaperDrawingNativeJourneyTest {
                     "NONCANONICAL actual current native brush previews after real taper change; all three genuine regions changed: $counts pixels. Exact editable frame content unchanged.")
                 assertEquals(changed,document(s))
             }
-            "11.05"->{tap("advanced-selection-add-mask");screen.waitUntil(35000){document(s).activeLayer.rasterMaskBase64!=null||document(s).activeLayer.mask.isNotEmpty()}}
+            "11.05"->{
+                val tag="advanced-selection-add-mask"
+                var liveOwner:DrawingEngine?=null
+                var liveRaster:DrawingRasterSelection?=null
+                s.onActivity{a->
+                    val e=requireNotNull(ViewModelProvider(a)[NotesModel::class.java].drawingSession?.engine)
+                    assertEquals(before,e.document);assertFalse(e.canUndo);assertFalse(e.canRedo)
+                    liveOwner=e;liveRaster=requireNotNull(e.rasterSelection)
+                }
+                val owner=requireNotNull(liveOwner);val selected=requireNotNull(liveRaster)
+                assertTrue(selected.isValid());assertEquals(before.width,selected.width);assertEquals(before.height,selected.height)
+                val originalAlpha=IntArray(selected.pixels.size){selected.pixels[it] ushr 24}
+                val count=originalAlpha.count{it>0};assertTrue(count>0&&count<originalAlpha.size)
+                assertFalse(before.activeLayer.locked);assertNull(before.activeLayer.rasterMaskBase64);assertTrue(before.activeLayer.mask.isEmpty())
+                // Exactly the genuine enabled 48dp native action; no fallback
+                // tap on a disabled/occluded control, no worker/model injection.
+                target(tag);node(tag).assertIsEnabled()
+                assertTrue("Same current actual selected pixels, layer and owner before mask",engineCheck(s){e->
+                    e===owner&&e.document==before&&e.rasterSelection===selected&&
+                        selected.pixels.indices.all{(selected.pixels[it] ushr 24)==originalAlpha[it]}&&!e.canUndo&&!e.canRedo})
+                node(tag).performTouchInput{click()}
+                screen.waitUntil(35000){document(s).activeLayer.rasterMaskBase64!=null}
+                val after=document(s);val mask=requireNotNull(after.activeLayer.rasterMaskBase64)
+                val expected=before.copy(frames=before.frames.map{frame->if(frame.id!=before.activeFrameId)frame else
+                    frame.copy(layers=frame.layers.map{layer->if(layer.id==before.activeLayerId)layer.copy(rasterMaskBase64=mask)else layer})})
+                assertEquals("Actual one layer mask only; every other document field unchanged",expected,after)
+                assertTrue(after.isValid());assertTrue(engineCheck(s){it===owner&&it.canUndo&&!it.canRedo})
+                val maskBytes=java.util.Base64.getDecoder().decode(mask)
+                assertTrue("Actual native mask PNG bytes",maskBytes.size>24&&maskBytes.take(8).toByteArray().contentEquals(byteArrayOf(0x89.toByte(),0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a)))
+                val decoded=requireNotNull(BitmapFactory.decodeByteArray(maskBytes,0,maskBytes.size))
+                try{
+                    assertEquals(before.width,decoded.width);assertEquals(before.height,decoded.height)
+                    val pixels=IntArray(decoded.width*decoded.height);decoded.getPixels(pixels,0,decoded.width,0,0,decoded.width,decoded.height)
+                    assertArrayEquals("Every actual full-resolution saved mask alpha equals original gesture selection",originalAlpha,IntArray(pixels.size){pixels[it] ushr 24})
+                }finally{decoded.recycle()}
+                File(out,"diagnostic-selection-mask-actual.png").writeBytes(maskBytes)
+                target("advanced-drawing-undo");node("advanced-drawing-undo").assertIsEnabled();tap("advanced-drawing-undo");screen.waitUntil(20000){document(s)==before}
+                assertTrue(engineCheck(s){it===owner&&!it.canUndo&&it.canRedo&&it.rasterSelection==null})
+                target("advanced-drawing-redo");node("advanced-drawing-redo").assertIsEnabled();tap("advanced-drawing-redo");screen.waitUntil(20000){document(s)==after}
+                assertTrue(engineCheck(s){it===owner&&it.canUndo&&!it.canRedo})
+                File(out,"diagnostic-selection-mask-proof.txt").writeText(
+                    "NONCANONICAL actual native Create mask was enabled and fully visible; one physical action; $count real selected pixels; actual ${before.width}x${before.height} full-resolution native PNG sha=${sha(maskBytes)}; every saved alpha matches original actual selected pixels; only active layer mask changed; exact single Undo/Redo verified.")
+            }
             "11.07"->{
                 fun inkField(tag:String,text:String,want:String){
                     tap(tag);node(tag).performTextReplacement(text);node(tag).performImeAction()

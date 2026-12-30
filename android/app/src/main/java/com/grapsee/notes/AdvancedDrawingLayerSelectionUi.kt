@@ -184,6 +184,21 @@ import kotlin.math.roundToInt
     }
 }
 
+/** A Paper inspector observes the exact engine selection for the current
+ * mutation revision. The raster reference is retained, never copied or
+ * replaced, and observing it does not alter the editable drawing/history. */
+internal data class PaperSelectionInspectorState(val raster:DrawingRasterSelection?,val objectsSelected:Boolean){
+    val selected:Boolean get()=raster!=null||objectsSelected
+}
+internal fun paperSelectionInspectorState(engine:DrawingEngine)=
+    PaperSelectionInspectorState(engine.rasterSelection,engine.selection.isNotEmpty())
+/** Reference-only identity for the async display count, including an empty
+ * selection. Equal geometry/bytes are not a replacement's work receipt. */
+internal class PaperSelectionRasterOwner(private val raster:DrawingRasterSelection?){
+    override fun equals(other:Any?)=other is PaperSelectionRasterOwner&&raster===other.raster
+    override fun hashCode()=System.identityHashCode(raster)
+}
+
 @Composable internal fun AdvancedSelectionWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
     onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier,
     paperNative:Boolean=false,onFullControls:()->Unit={}){
@@ -192,13 +207,34 @@ import kotlin.math.roundToInt
     var edge by rememberSaveable{mutableDoubleStateOf(engine.advancedSelectionSettings.feather)}
     var busy by remember{mutableStateOf(false)}
     val scope=rememberCoroutineScope()
+    val paper=paperNative&&LocalGrapseePaper.current
+    // DrawingEngine's transient selection is not Compose snapshot state.
+    // Observe it here, outside the nested canvas/inspector composition, on
+    // the shared mutation revision AND the canvas's actual completion event.
+    // A native async freehand completion must invalidate the inspector even
+    // if the nested subcomposition retained its earlier empty snapshot.
+    var paperCanvasRevision by remember(engine){mutableIntStateOf(0)}
+    val paperSelection=if(paper)remember(engine,revision,paperCanvasRevision){paperSelectionInspectorState(engine)}else null
     LaunchedEffect(engine){if(engine.setAdvancedSelection(mode=engine.advancedSelectionSettings.mode))onMutation()}
     AdvancedCanvasFrame(engine,dark,AdvancedDrawingPage.Selection,revision,onMutation,onPageChange,onClose,onPortraitTool,onSave,modifier,
         saveLabel=if(paperNative)"Save"else"Done",onFinish=if(paperNative)null else onClose,
         paperNative=paperNative,onFullControls=onFullControls){p,m,s->
-        val raster=engine.rasterSelection;val layer=s.document.activeLayer;val selected=engine.selection.isNotEmpty()||raster!=null
+        val raster=if(paperSelection!=null)paperSelection.raster else engine.rasterSelection
+        val layer=s.document.activeLayer
+        val selected=paperSelection?.selected?: (engine.selection.isNotEmpty()||raster!=null)
         val settings=engine.advancedSelectionSettings
-        val pixels by produceState<Int?>(null,raster){value=if(raster==null)null else withContext(Dispatchers.Default){raster.pixels.count{(it ushr 24)!=0}}}
+        val pixels=if(paper){
+            // A changed real raster must not show the previous count while
+            // the worker computes its replacement. The old effect only owns
+            // its old count cell; the actual pixels remain on the same engine.
+            val owner=PaperSelectionRasterOwner(raster)
+            val count=remember(owner){mutableStateOf<Int?>(null)}
+            LaunchedEffect(owner){count.value=if(raster==null)null else withContext(Dispatchers.Default){raster.pixels.count{(it ushr 24)!=0}}}
+            count.value
+        }else{
+            val count by produceState<Int?>(null,raster){value=if(raster==null)null else withContext(Dispatchers.Default){raster.pixels.count{(it ushr 24)!=0}}}
+            count
+        }
         fun refine(invert:Boolean=false){
             val current=engine.rasterSelection?:run{s.report("Select actual pixels first.");return};if(busy)return
             val snapshot=s.document;busy=true
@@ -252,10 +288,11 @@ import kotlin.math.roundToInt
                 "add","subtract","intersect","replace"->s.perform{engine.setAdvancedSelection(combine=id)}
                 "invert"->refine(true);else->s.perform{engine.setAdvancedSelection(mode=id)}}
         }
-        if(paperNative&&LocalGrapseePaper.current){
+        if(paper){
             PaperSelectionWorkspaceBody(GrapseePaperPalette(dark),m.width>=760.dp&&m.height>=260.dp&&!m.largeText,s,
-                tab,{tab=it},settings,edge,selected,busy,layer,pixels,::pick,{edge=it;s.perform{engine.setAdvancedSelection(feather=it)}},
-                ::mask,onFullControls,{refine()},{s.perform{engine.clearSelection()}},::transform)
+                tab,{tab=it},settings,edge,selected,raster!=null,busy,layer,pixels,::pick,{edge=it;s.perform{engine.setAdvancedSelection(feather=it)}},
+                ::mask,onFullControls,{refine()},{s.perform{engine.clearSelection()}},::transform,
+                onActualCanvasChanged={paperCanvasRevision++})
             return@AdvancedCanvasFrame
         }
         Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.spacedBy(m.gap)){
