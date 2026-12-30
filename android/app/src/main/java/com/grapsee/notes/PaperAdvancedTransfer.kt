@@ -19,6 +19,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,9 +54,10 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
 /** Actual Paper transfer landing. Static image/document export delegates to
  * the existing authorized SAF pipeline; video uses the existing exact native
  * evaluated animation encoder and runtime device-capability decision. */
-@Composable internal fun PaperAdvancedTransferLanding(engine:DrawingEngine,dark:Boolean,revision:Int,busyImage:Boolean,imageInfo:String?,
+@Composable internal fun PaperAdvancedTransferLanding(engine:DrawingEngine,dark:Boolean,revision:Int,busyImage:Boolean,imageInfo:String?,feedback:PaperTransferFeedback,
+    beginFeedback:()->String?,publishFeedback:(String,PaperExportStage,String?)->Boolean,
     onMutation:()->Unit,onPage:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,onFullControls:()->Unit,
-    onImport:()->Unit,onCamera:()->Unit,onClipboard:()->Unit,onImageExport:(String,Int,Int)->Unit,
+    onImport:()->Unit,onCamera:()->Unit,onClipboard:()->Unit,onImageExport:(String,Int,Int,String)->Unit,
     staticDocument:DrawingDocument,staticTransparent:Boolean,modifier:Modifier=Modifier){
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     remember(context.applicationContext){DrawingRaster.initialize(context.applicationContext);true}
@@ -70,11 +73,12 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
     var zoom by rememberSaveable{mutableFloatStateOf(1f)}
     var focus by rememberSaveable{mutableStateOf(false)}
     var dialog by rememberSaveable{mutableStateOf<String?>(null)}
-    var info by remember{mutableStateOf<String?>(null)}
     var exporting by remember{mutableStateOf(false)}
     var progress by remember{mutableDoubleStateOf(0.0)}
     var job by remember{mutableStateOf<Job?>(null)}
     var pending by rememberSaveable(stateSaver=paperAnimationReceiptSaver){mutableStateOf<AdvancedAnimationExportReceipt?>(null)}
+    var pendingFeedbackToken by rememberSaveable{mutableStateOf<String?>(null)}
+    val transferBusy=busyImage||exporting||pending!=null||feedback.active
     val selection=PaperTransferSelection(format,maximum,fps,range)
     val exportState=remember(timeline,doc,range,fps){paperAnimationRange(timeline,doc,range,fps)}
     val video=paperExportResolution(doc,maximum,true)
@@ -97,47 +101,55 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
     val previewRequest=paperTransferPreviewRequest(doc,timeline,format,staticDocument,staticTransparent)
     val livePreviewRequest by rememberUpdatedState(previewRequest)
     val preview=rememberPaperEvaluatedPreview(engine,previewRequest,true,previewGate,previewDiagnostics)
-    fun deliver(uri:Uri?){
-        val result=pending?:return;pending=null
-        if(uri==null){result.file.delete();info="Export destination cancelled.";return}
+    fun deliver(uri:Uri?,expectedFormat:String){
+        val result=pending?:return
+        // The real launcher is format-specific. A mismatched delayed
+        // callback cannot consume another format's current pending file.
+        if(result.format!=expectedFormat)return
+        val token=pendingFeedbackToken
+        pending=null;pendingFeedbackToken=null
+        if(uri==null){result.file.delete();if(token!=null)publishFeedback(token,PaperExportStage.CANCELLED,"Export destination cancelled.");return}
+        if(token==null||!publishFeedback(token,PaperExportStage.WRITING,null)){result.file.delete();return}
         scope.launch{
             try{withContext(NonCancellable+Dispatchers.IO){
                 require(result.file.canonicalPath.startsWith(context.cacheDir.canonicalPath+"/paper-animation-exports/")&&result.file.isFile&&result.file.length()>0)
                 val copied=context.contentResolver.openOutputStream(uri,"w")?.use{output->result.file.inputStream().use{it.copyTo(output)}}?:error("Could not open the chosen destination.")
                 require(copied==result.file.length()){"Export copy was incomplete."}
-            };info="Exported ${result.frames} actual frames · ${result.width} × ${result.height}. ${result.note}"}
-            catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){info=e.message?.take(170)?:"Could not write export."}
+            };publishFeedback(token,PaperExportStage.COMPLETE,"Exported ${result.frames} actual frames · ${result.width} × ${result.height}. ${result.note}")}
+            catch(e:kotlinx.coroutines.CancellationException){publishFeedback(token,PaperExportStage.FAILED,"Export interrupted before confirmation. Check the destination before retrying.");throw e}
+            catch(e:Exception){publishFeedback(token,PaperExportStage.FAILED,e.message?.take(170)?:"Could not write export.")}
             finally{result.file.delete()}
         }
     }
-    val mp4=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4"),::deliver)
-    val webm=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/webm"),::deliver)
-    val gif=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/gif"),::deliver)
-    val zip=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip"),::deliver)
+    val mp4=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")){deliver(it,"mp4")}
+    val webm=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/webm")){deliver(it,"webm")}
+    val gif=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/gif")){deliver(it,"gif")}
+    val zip=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")){deliver(it,"png-sequence")}
     fun export(){
         if(exporting||busyImage||pending!=null)return
+        val token=beginFeedback()?:return
+        fun fail(message:String){publishFeedback(token,PaperExportStage.FAILED,message)}
         if(engine.document!==doc||selection!=PaperTransferSelection(format,maximum,fps,range)){
-            info="Export options changed. Review and tap Export again.";return
+            fail("Export options changed. Review and tap Export again.");return
         }
         if(selection.format !in paperAnimatedFormats){
-            if(livePreviewRequest!=previewRequest){info="The selected artwork or export settings changed. Review the current preview.";return}
-            onImageExport(selection.format,resolved.first,resolved.second);return
+            if(livePreviewRequest!=previewRequest){fail("The selected artwork or export settings changed. Review the current preview.");return}
+            onImageExport(selection.format,resolved.first,resolved.second,token);return
         }
-        val actual=exportState?:run{info="The selected frame range is invalid.";return}
+        val actual=exportState?:run{fail("The selected frame range is invalid.");return}
         if(selection.format in paperVideoFormats){
             // Recheck the actual current receipt at the action boundary,
             // including a retry or selection change before recomposition.
             val proven=codecReceipt?.currentFor(codecRequest,codecAttempt)
             if(selection.format !in proven?.formats.orEmpty()){
-                info=when{proven==null->"Checking encoder availability for this choice."
+                fail(when{proven==null->"Checking encoder availability for this choice."
                     proven.formats==null->"Could not confirm encoder availability. Retry the check."
-                    else->"This Android device does not provide a compatible encoder at the chosen resolution and frame rate."}
+                    else->"This Android device does not provide a compatible encoder at the chosen resolution and frame rate."})
                 return
             }
         }
         val snapshot=doc;val fixedFormat=selection.format;val side=selection.maximum;val fixedRange=selection.range;val actualTimeline=timeline
-        exporting=true;progress=0.0;info=null
+        exporting=true;progress=0.0
         job=scope.launch{
             val ext=if(fixedFormat=="png-sequence")"zip"else fixedFormat
             val directory=File(context.cacheDir,"paper-animation-exports").apply{mkdirs()}
@@ -151,12 +163,13 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
                     },
                     progress={progress=it.coerceIn(0.0,1.0)})
                 require(result.file.isFile&&result.file.length()>0){"Encoder produced no verified file."}
-                pending=result
+                if(!publishFeedback(token,PaperExportStage.CHOOSING,null)){output.delete();return@launch}
+                pending=result;pendingFeedbackToken=token
                 val filename=AdvancedImportExportMedia.safeName(snapshot.title)+".$ext"
                 when(fixedFormat){"mp4"->mp4.launch(filename);"webm"->webm.launch(filename);"gif"->gif.launch(filename);else->zip.launch(filename)}
-            }catch(e:kotlinx.coroutines.CancellationException){output.delete();throw e}
-            catch(e:Exception){pending=null;output.delete();info=e.message?.take(180)?:"Animation export failed."}
-            catch(_:OutOfMemoryError){pending=null;output.delete();info="Choose a smaller export size."}
+            }catch(e:kotlinx.coroutines.CancellationException){output.delete();pending=null;pendingFeedbackToken=null;publishFeedback(token,PaperExportStage.CANCELLED,"Export cancelled.");throw e}
+            catch(e:Exception){pending=null;pendingFeedbackToken=null;output.delete();fail(e.message?.take(180)?:"Animation export failed.")}
+            catch(_:OutOfMemoryError){pending=null;pendingFeedbackToken=null;output.delete();fail("Choose a smaller export size.")}
             finally{exporting=false}
         }
     }
@@ -191,17 +204,17 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
             PaperAdvancedSegment(pp,listOf("import" to "Import","export" to "Export"),tab,"paper-transfer-tab"){tab=it}
             Spacer(Modifier.height(9.dp))
             if(tab=="import"){
-                PaperAdvancedPrimary(pp,"Choose file","paper-import-device",!busyImage&&!exporting,onImport)
-                PaperAdvancedPrimary(pp,"Camera","paper-import-camera",!busyImage&&!exporting,onCamera)
-                PaperAdvancedPrimary(pp,"Clipboard","paper-import-clipboard",!busyImage&&!exporting,onClipboard)
-                TextButton(onClick=onFullControls,modifier=Modifier.heightIn(min=48.dp).testTag("paper-import-full")){
+                PaperAdvancedPrimary(pp,"Choose file","paper-import-device",!transferBusy,onImport)
+                PaperAdvancedPrimary(pp,"Camera","paper-import-camera",!transferBusy,onCamera)
+                PaperAdvancedPrimary(pp,"Clipboard","paper-import-clipboard",!transferBusy,onClipboard)
+                TextButton(onClick=onFullControls,enabled=!transferBusy,modifier=Modifier.heightIn(min=48.dp).testTag("paper-import-full")){
                     PaperText("Scanner and more import tools",pp,12.5f,color=pp.action,maxLines=3)
                 }
             }else{
                 val names=listOf("mp4" to "MP4 video","webm" to "WebM video","gif" to "GIF animation","png-sequence" to "PNG sequence",
                     "png" to "PNG image","jpg" to "JPEG image","svg" to "SVG vector","psd" to "PSD layered","pdf" to "PDF","gdraw" to "GDRAW project")
                 val choices=names.map{(id,name)->id to if(id in paperVideoFormats&&codecs!=null&&id !in codecs.orEmpty())"$name · unavailable"else name}
-                PaperAdvancedChoice(pp,"Format",format,choices,"paper-export-format",enabled=!exporting&&!busyImage){format=it}
+                PaperAdvancedChoice(pp,"Format",format,choices,"paper-export-format",enabled=!transferBusy){format=it}
                 if(format in setOf("svg","psd","gdraw"))PaperText("Original: ${doc.width} × ${doc.height}",pp,12.5f,color=pp.secondary)
                 else{
                     val sizes=(listOf(480,720,1080,1920,2048,maximum)+maxOf(doc.width,doc.height).coerceIn(64,2048)).distinct().sorted()
@@ -209,32 +222,50 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
                         val d=paperExportResolution(doc,size,format in paperVideoFormats)
                         size.toString() to "${d.first} × ${d.second}"
                     }.distinctBy{it.second}.let{opts->if(opts.none{it.first==maximum.toString()})opts+(maximum.toString() to "${resolved.first} × ${resolved.second}")else opts},
-                        "paper-export-resolution",enabled=!exporting&&!busyImage){maximum=it.toInt()}
+                        "paper-export-resolution",enabled=!transferBusy){maximum=it.toInt()}
                 }
                 if(format in paperAnimatedFormats){
                     PaperAdvancedChoice(pp,"Frame rate",fps.toString(),AdvancedAnimationState.allowedFps.map{it.toString() to "$it fps"},
-                        "paper-export-fps",enabled=!exporting){fps=it.toInt()}
+                        "paper-export-fps",enabled=!transferBusy){fps=it.toInt()}
                     PaperAdvancedChoice(pp,"Range",range,listOf("all" to "All frames","scene" to "Current scene","frame" to "Current frame"),
-                        "paper-export-range",enabled=!exporting){range=it}
+                        "paper-export-range",enabled=!transferBusy){range=it}
                 }
                 if(exporting){
                     PaperText("${(progress*100).roundToInt()}% rendered",pp,12.5f,true,color=pp.action)
                     TextButton(onClick={job?.cancel()},modifier=Modifier.heightIn(min=48.dp).testTag("paper-export-cancel")){PaperText("Cancel export",pp,13f,color=pp.destructive)}
                 }else PaperAdvancedPrimary(pp,when{
-                    busyImage->"Preparing…"
+                    feedback.stage==PaperExportStage.CHOOSING->"Choosing destination…"
+                    feedback.stage==PaperExportStage.WRITING->"Saving actual file…"
+                    busyImage||feedback.stage==PaperExportStage.PREPARING->"Preparing…"
                     format in paperVideoFormats&&codecCheck==null->"Checking encoder…"
                     format in paperVideoFormats->"Export video"
                     format in paperAnimatedFormats->"Export animation"
                     else->"Export"
-                },"paper-export-start",!busyImage&&pending==null&&canExport,::export)
+                },"paper-export-start",!transferBusy&&canExport,::export)
                 if(format in paperVideoFormats&&codecCheck!=null){
                     if(codecs==null){
                         PaperText("Could not confirm encoder availability.",pp,11.5f,color=pp.destructive,maxLines=3)
-                        PaperTextAction(pp,"Retry encoder check","paper-export-codec-retry",!exporting&&!busyImage){codecAttempt++}
+                        PaperTextAction(pp,"Retry encoder check","paper-export-codec-retry",!transferBusy){codecAttempt++}
                     }else if(!canExport)PaperText("No compatible native encoder for this choice.",pp,11.5f,color=pp.secondary,maxLines=3)
                 }
             }
-            (info?:imageInfo)?.let{PaperText(it,pp,11.5f,color=pp.secondary,maxLines=5)}
+            val ownsExportFeedback=tab=="export"&&feedback.token!=null
+            (if(ownsExportFeedback)feedback.message else imageInfo)?.let{message->
+                val actualStage=if(ownsExportFeedback)feedback.stage else null
+                val description=when(actualStage){
+                    PaperExportStage.PREPARING->"Preparing export"
+                    PaperExportStage.CHOOSING->"Choosing export destination"
+                    PaperExportStage.WRITING->"Saving export"
+                    PaperExportStage.COMPLETE->"Export complete"
+                    PaperExportStage.FAILED->"Export failed"
+                    PaperExportStage.CANCELLED->"Export cancelled"
+                    null->null
+                }
+                // Screen readers receive the genuine outcome alongside the
+                // existing visible message, not a separate status element.
+                val semantics=if(description==null)Modifier else Modifier.testTag("paper-transfer-feedback").semantics{stateDescription=description}
+                PaperText(message,pp,11.5f,modifier=semantics,color=pp.secondary,maxLines=5)
+            }
         })
         }
     }

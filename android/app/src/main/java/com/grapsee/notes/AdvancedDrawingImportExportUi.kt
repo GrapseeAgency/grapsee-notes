@@ -46,6 +46,10 @@ private val advancedExportReceiptSaver=listSaver<AdvancedExportReceipt?,Any>(
     save={r->if(r==null)emptyList()else listOf(r.file.absolutePath,r.format,r.width,r.height,r.bytes)},
     restore={if(it.size!=5)null else AdvancedExportReceipt(File(it[0] as String),it[1] as String,it[2] as Int,it[3] as Int,it[4] as Long)}
 )
+private val paperTransferFeedbackSaver=listSaver<PaperTransferFeedback,String>(
+    save={f->if(f.token==null||f.stage==null)emptyList()else listOf(f.token,f.stage.name,f.message.orEmpty())},
+    restore={v->if(v.size!=3)PaperTransferFeedback()else PaperTransferFeedback(v[0],PaperExportStage.valueOf(v[1]),v[2].ifEmpty{null}).restored()}
+)
 private fun actualFileName(context:Context,uri:Uri):String=context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{c->if(c.moveToFirst())c.getString(0)else null}
     ?:uri.lastPathSegment?.substringAfterLast('/')?:"Imported file"
 
@@ -83,6 +87,20 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
     var ocrLanguage by rememberSaveable{mutableStateOf("eng")}
     var ocrText by rememberSaveable{mutableStateOf("")}
     var pendingOutput by rememberSaveable(stateSaver=advancedExportReceiptSaver){mutableStateOf<AdvancedExportReceipt?>(null)}
+    var pendingOutputToken by rememberSaveable{mutableStateOf<String?>(null)}
+    var paperFeedback by rememberSaveable(doc.id,stateSaver=paperTransferFeedbackSaver){mutableStateOf(PaperTransferFeedback())}
+    fun beginPaperFeedback():String?{
+        if(busy||pendingOutput!=null||paperFeedback.active)return null
+        val token=UUID.randomUUID().toString()
+        paperFeedback=paperFeedback.begin(token)
+        return token
+    }
+    fun publishPaperFeedback(token:String,stage:PaperExportStage,text:String?):Boolean{
+        val next=paperFeedback.advance(token,stage,text)
+        if(next===paperFeedback)return false
+        paperFeedback=next
+        return true
+    }
     var receipt by remember{mutableStateOf<AdvancedExportReceipt?>(null)}
     val queue=remember(engine){AdvancedExportSessionQueues.queue(engine)}
     val asset=assets.find{it.objectId==selectedAsset}
@@ -156,21 +174,45 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
                 else if(perform{engine.insertAdvancedText(text,GeometryPoint(doc.width*.2,doc.height*.4),AdvancedTextStyle(fillColor=engine.brush.color))})info="Inserted actual clipboard text"}
         }catch(e:Exception){info=e.message}
     }
-    val pngDest=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")){uri->deliverExport(context,scope,uri,pendingOutput,{pendingOutput=null},{receipt=it;info="Exported ${it.width} × ${it.height} · ${it.bytes} bytes"},{info=it})}
-    val jpgDest=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")){uri->deliverExport(context,scope,uri,pendingOutput,{pendingOutput=null},{receipt=it;info="Exported ${it.width} × ${it.height} · ${it.bytes} bytes"},{info=it})}
-    val svgDest=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/svg+xml")){uri->deliverExport(context,scope,uri,pendingOutput,{pendingOutput=null},{receipt=it;info="Exported ${it.width} × ${it.height} · ${it.bytes} bytes"},{info=it})}
-    val pdfDest=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")){uri->deliverExport(context,scope,uri,pendingOutput,{pendingOutput=null},{receipt=it;info="Exported ${it.width} × ${it.height} · ${it.bytes} bytes"},{info=it})}
-    val binaryDest=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->deliverExport(context,scope,uri,pendingOutput,{pendingOutput=null},{receipt=it;info="Exported ${it.width} × ${it.height} · ${it.bytes} bytes"},{info=it})}
-    val zipDest=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")){uri->deliverExport(context,scope,uri,pendingOutput,{pendingOutput=null},{receipt=it;info="Verified batch ZIP · ${it.bytes} bytes"},{info=it})}
+    fun deliverStatic(uri:Uri?,expectedFormats:Set<String>,batch:Boolean=false){
+        val pending=pendingOutput
+        val token=pendingOutputToken
+        if(token!=null&&pending?.format !in expectedFormats)return
+        fun clear(){pendingOutput=null;pendingOutputToken=null}
+        if(token!=null){
+            // A callback can only write the file whose real chooser is still
+            // owned by this request. Retire stale private temp output without
+            // opening someone else's chosen destination.
+            val valid=pending!=null&&paperFeedback.owns(token,PaperExportStage.CHOOSING)
+            if(!valid||(uri!=null&&!publishPaperFeedback(token,PaperExportStage.WRITING,null))){
+                deliverExport(context,scope,null,pending,::clear,{},{})
+                return
+            }
+        }
+        deliverExport(context,scope,uri,pending,::clear,{actual->
+            val message=if(batch)"Verified batch ZIP · ${actual.bytes} bytes"else"Exported ${actual.width} × ${actual.height} · ${actual.bytes} bytes"
+            if(token==null){receipt=actual;info=message}
+            else if(publishPaperFeedback(token,PaperExportStage.COMPLETE,message))receipt=actual
+        },{failure->if(token==null)info=failure else publishPaperFeedback(token,PaperExportStage.FAILED,failure?:"Could not save output.")},
+            cancel={if(token!=null)publishPaperFeedback(token,PaperExportStage.CANCELLED,"Export destination cancelled.")})
+    }
+    val pngDest=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")){uri->deliverStatic(uri,setOf("png"))}
+    val jpgDest=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")){uri->deliverStatic(uri,setOf("jpg"))}
+    val svgDest=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/svg+xml")){uri->deliverStatic(uri,setOf("svg"))}
+    val pdfDest=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")){uri->deliverStatic(uri,setOf("pdf"))}
+    val binaryDest=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->deliverStatic(uri,setOf("psd","gdraw"))}
+    val zipDest=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")){uri->deliverStatic(uri,setOf("zip"),true)}
     fun spec():AdvancedExportSpec{
         val intrinsic=format in setOf("svg","psd","gdraw")
         return AdvancedExportSpec(format,if(intrinsic)selectedDocument.width else width,if(intrinsic)selectedDocument.height else height,quality,
             if(format=="gdraw")true else layers,embedded&&format in setOf("png","jpg"),if(format=="gdraw")selectedDocument.transparentPaper==true else transparent&&format!="jpg")
     }
-    fun export(batch:Boolean){
-        if(busy||pendingOutput!=null)return
+    fun export(batch:Boolean,paperToken:String?=null){
+        fun failed(message:String?){if(paperToken==null)info=message else publishPaperFeedback(paperToken,PaperExportStage.FAILED,message?:"Export failed.")}
+        if(busy||pendingOutput!=null){if(paperToken!=null)failed("Another file is being prepared.");return}
+        if(paperToken!=null&&!paperFeedback.owns(paperToken,PaperExportStage.PREPARING))return
         val items=if(batch)queue.toList()else listOf(AdvancedExportQueueItem(title=selectedDocument.title,document=selectedDocument,spec=spec()))
-        try{require(items.isNotEmpty());items.forEach{AdvancedImportExportMedia.preflight(it.document,it.spec)}}catch(e:Exception){info=e.message;return}
+        try{require(items.isNotEmpty());items.forEach{AdvancedImportExportMedia.preflight(it.document,it.spec)}}catch(e:Exception){failed(e.message);return}
         busy=true;scope.launch{
             val folder=File(context.cacheDir,"advanced-export-${UUID.randomUUID()}");var keep=false
             try{
@@ -191,23 +233,25 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
                     }
                 }
                 // Destination is offered only after a real, verified nonempty file exists.
-                pendingOutput=actual;keep=true
+                if(paperToken!=null&&!publishPaperFeedback(paperToken,PaperExportStage.CHOOSING,null))return@launch
+                pendingOutput=actual;pendingOutputToken=paperToken;keep=true
                 when(actual.format){"png"->pngDest.launch(actual.file.name.substringAfter('-'));"jpg"->jpgDest.launch(actual.file.name.substringAfter('-'));"svg"->svgDest.launch(actual.file.name.substringAfter('-'))
                     "pdf"->pdfDest.launch(actual.file.name.substringAfter('-'));"zip"->zipDest.launch(actual.file.name);else->binaryDest.launch(actual.file.name.substringAfter('-'))}
-            }catch(e:Exception){info=e.message;pendingOutput=null;keep=false}catch(e:OutOfMemoryError){info="Export exceeded device memory; choose a smaller explicit output.";pendingOutput=null;keep=false}
+            }catch(e:Exception){failed(e.message);pendingOutput=null;pendingOutputToken=null;keep=false;if(paperToken!=null&&e is kotlinx.coroutines.CancellationException)throw e}
+            catch(e:OutOfMemoryError){failed("Export exceeded device memory; choose a smaller explicit output.");pendingOutput=null;pendingOutputToken=null;keep=false}
             finally{busy=false;if(!keep)folder.deleteRecursively()}
         }
     }
     if(paperNative&&LocalGrapseePaper.current&&dialog==null){
         // Any real import confirmation/scan/PDF dialog still uses the
         // original full dialog implementation below until it is dismissed.
-        PaperAdvancedTransferLanding(engine,dark,revision,busy,info,onMutation,onPageChange,onClose,onPortraitTool,onSave,onFullControls,
+        PaperAdvancedTransferLanding(engine,dark,revision,busy,info,paperFeedback,::beginPaperFeedback,::publishPaperFeedback,onMutation,onPageChange,onClose,onPortraitTool,onSave,onFullControls,
             onImport={pick("device")},onCamera={capture("camera")},onClipboard=::clipboard,
-            onImageExport={id,w,h->
+            onImageExport={id,w,h,token->
                 format=id;width=w;height=h
                 if(id=="jpg")transparent=false
                 if(id !in setOf("png","jpg"))embedded=false
-                export(false)
+                export(false,token)
             },staticDocument=selectedDocument,staticTransparent=transparent,modifier=modifier)
         return
     }
@@ -381,7 +425,7 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
     }
 }
 private fun deliverExport(context:Context,scope:kotlinx.coroutines.CoroutineScope,uri:Uri?,pending:AdvancedExportReceipt?,clear:()->Unit,
-    success:(AdvancedExportReceipt)->Unit,failure:(String?)->Unit){
+    success:(AdvancedExportReceipt)->Unit,failure:(String?)->Unit,cancel:()->Unit={}){
     clear();if(pending==null)return
     scope.launch{
         try{
@@ -391,7 +435,7 @@ private fun deliverExport(context:Context,scope:kotlinx.coroutines.CoroutineScop
                 val written=context.contentResolver.openOutputStream(uri,"w")?.use{out->pending.file.inputStream().use{it.copyTo(out)}}?:error("Could not open destination.")
                 require(written==pending.bytes){"Output copy was incomplete."}}
                 success(pending)
-            }
+            }else cancel()
         }catch(e:Exception){failure(e.message?: "Could not save output.")}
         finally{withContext(NonCancellable+Dispatchers.IO){pending.file.parentFile?.takeIf{it.canonicalPath.startsWith(context.cacheDir.canonicalPath+"/advanced-export-")}?.deleteRecursively()}}
     }

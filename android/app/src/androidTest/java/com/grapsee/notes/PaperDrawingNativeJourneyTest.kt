@@ -447,10 +447,11 @@ class PaperDrawingNativeJourneyTest {
         inst.uiAutomation.takeScreenshot()?.let{bitmap->try{File(out,"diagnostic-transfer-$label.png").outputStream().use{bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}}finally{bitmap.recycle()}}
     }
     private data class NativeTransferTarget(val pkg:String,val window:Int,val bounds:android.graphics.Rect)
-    private fun transferTarget(names:Set<String>,scopeSuffix:String?,directResourceId:String?):NativeTransferTarget?{
+    private fun transferTarget(names:Set<String>,scopeSuffix:String?,directResourceId:String?,
+        packages:Set<String> = nativeDocumentsPackages,expectedNativeBounds:android.graphics.Rect?=null):NativeTransferTarget?{
         val root=inst.uiAutomation.rootInActiveWindow?:return null
         val pkg=root.packageName?.toString()?:return null
-        if(pkg !in nativeDocumentsPackages)return null
+        if(pkg !in packages)return null
         val window=android.graphics.Rect();root.getBoundsInScreen(window)
         val rows=linkedMapOf<String,android.graphics.Rect>();val queue=java.util.ArrayDeque<AccessibilityNodeInfo>();queue.add(root)
         while(queue.isNotEmpty()){
@@ -467,7 +468,9 @@ class PaperDrawingNativeJourneyTest {
             if(row==null||!row.isEnabled||!row.isVisibleToUser)continue
             val r=android.graphics.Rect();row.getBoundsInScreen(r)
             val min=48f*ctx.resources.displayMetrics.density-.1f
-            if(window.contains(r)&&r.width()>=min&&r.height()>=min)rows[r.toShortString()]=r
+            val expected=expectedNativeBounds
+            val exactTarget=expected==null||listOf(abs(r.left-expected.left),abs(r.top-expected.top),abs(r.right-expected.right),abs(r.bottom-expected.bottom)).all{it<=1}
+            if(window.contains(r)&&r.width()>=min&&r.height()>=min&&exactTarget&&row.windowId==root.windowId&&row.packageName?.toString()==pkg)rows[r.toShortString()]=r
         }
         assertTrue("Ambiguous actual native transfer target $names",rows.size<=1)
         return rows.values.singleOrNull()?.let{NativeTransferTarget(pkg,root.windowId,it)}
@@ -477,32 +480,121 @@ class PaperDrawingNativeJourneyTest {
         screen.waitUntil(20000){transferTarget(names,scopeSuffix,directResourceId).also{found=it}!=null}
         val target=requireNotNull(found)
         assertEquals("Actual native target still current before physical selection",target,transferTarget(names,scopeSuffix,directResourceId))
+        nativeTransferTouch(target)
+    }
+    private fun nativeTransferTouch(target:NativeTransferTarget){
         val start=SystemClock.uptimeMillis()
         for(kind in listOf(android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_UP)){
             val event=android.view.MotionEvent.obtain(start,SystemClock.uptimeMillis(),kind,target.bounds.exactCenterX(),target.bounds.exactCenterY(),0)
             try{event.source=android.view.InputDevice.SOURCE_TOUCHSCREEN;assertTrue(inst.uiAutomation.injectInputEvent(event,true))}finally{event.recycle()}
         }
     }
+    private fun actualExportNativeBounds(s:ActivityScenario<NotesActivity>):android.graphics.Rect{
+        target("paper-export-start");node("paper-export-start").assertIsEnabled()
+        val frame=node("paper-export-start").fetchSemanticsNode().boundsInWindow
+        val origin=IntArray(2);s.onActivity{a->a.window.decorView.getLocationOnScreen(origin)}
+        return android.graphics.Rect(kotlin.math.round(frame.left).toInt()+origin[0],kotlin.math.round(frame.top).toInt()+origin[1],
+            kotlin.math.round(frame.right).toInt()+origin[0],kotlin.math.round(frame.bottom).toInt()+origin[1])
+    }
+    private fun awaitActualExportChooser(s:ActivityScenario<NotesActivity>,prefix:String){
+        // One actual native export action, exact owner+tag bounds. A static
+        // Export tab may share this visible label, but not this actual hit.
+        assertTrue("Actual transfer Activity focused before the single physical Export tap",bars(s,true))
+        val names=setOf(if(prefix=="mp4")"Export video"else"Export")
+        val expected=actualExportNativeBounds(s)
+        val native=checkNotNull(transferTarget(names,null,null,setOf(ctx.packageName),expected)){"Unique actual enabled native export hit missing"}
+        transferNativeDiagnostic("$prefix-before-real-export-tap")
+        assertEquals("Actual export target still current before physical touch",native,transferTarget(names,null,null,setOf(ctx.packageName),actualExportNativeBounds(s)))
+        nativeTransferTouch(native)
+        val ui=inst.uiAutomation;val flags=ui.serviceInfo;flags.flags=flags.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;ui.serviceInfo=flags
+        val begun=SystemClock.uptimeMillis();val trace=File(out,"diagnostic-transfer-$prefix-live-stages.txt")
+        trace.appendText("Actual physical tap at monotonic $begun; package=${native.pkg} window=${native.window} bounds=${native.bounds.toShortString()}\n")
+        var lastTrace=0L;var lastState="";var sawPending=false;var noWorkSince=0L;var unexpectedOwnerSince=0L
+        // Previous actual MP4 timeout left a disabled native control with the
+        // encoder's output pending; allow a longer ceiling only while the real
+        // preparation/choosing/OS transition is genuinely observable. Never
+        // retry or synthetically launch a chooser.
+        screen.waitUntil(90000){
+            val now=SystemClock.uptimeMillis()
+            val root=ui.rootInActiveWindow;val activePackage=root?.packageName?.toString()
+            var focus=false;var lifecycle="unknown"
+            s.onActivity{a->focus=a.hasWindowFocus();lifecycle=a.lifecycle.currentState.name}
+            val windows=runCatching{ui.windows.joinToString("|"){w->
+                val r=android.graphics.Rect();w.getBoundsInScreen(r)
+                "type=${w.type},focused=${w.isFocused},active=${w.isActive},pkg=${w.root?.packageName},bounds=${r.toShortString()}"
+            }}.getOrDefault("unavailable")
+            if(activePackage in nativeDocumentsPackages){
+                trace.appendText("elapsed=${now-begun}ms actual system chooser became active; pkg=$activePackage window=${root?.windowId} focus=$focus lifecycle=$lifecycle windows=$windows\n")
+                return@waitUntil true
+            }
+            // Query the current actual Compose semantics (normal automatic
+            // runner synchronization), never advance its clock manually.
+            val buttons=runCatching{screen.onAllNodesWithTag("paper-export-start",useUnmergedTree=true).fetchSemanticsNodes()}.getOrDefault(emptyList())
+            val label=runCatching{screen.onAllNodes(hasAnyAncestor(hasTestTag("paper-export-start")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text),useUnmergedTree=true)
+                .fetchSemanticsNodes().flatMap{it.config.getOrNull(SemanticsProperties.Text).orEmpty().map{t->t.text}}.singleOrNull()}.getOrNull()
+            val enabled=buttons.singleOrNull()?.config?.let{!it.contains(SemanticsProperties.Disabled)}==true
+            val progress=runCatching{screen.onAllNodesWithText("% rendered",substring=true,useUnmergedTree=true).fetchSemanticsNodes()
+                .flatMap{it.config.getOrNull(SemanticsProperties.Text).orEmpty().map{t->t.text}}.singleOrNull()}.getOrNull()
+            val actualCancel=runCatching{node("paper-export-cancel").assertIsEnabled();shown("paper-export-cancel")}.getOrDefault(false)
+            val realPending=(label in setOf("Preparing…","Choosing destination…","Saving actual file…")&&!enabled)||
+                (progress?.matches(Regex("(?:100|[0-9]{1,2})% rendered"))==true&&actualCancel)
+            val realTerminal=runCatching{screen.onNodeWithTag("paper-transfer-feedback",useUnmergedTree=true).fetchSemanticsNode().config
+                .getOrNull(SemanticsProperties.StateDescription)}.getOrNull()
+            if(realPending)sawPending=true
+            val summary="pkg=$activePackage window=${root?.windowId} focus=$focus lifecycle=$lifecycle enabled=$enabled label=$label progress=$progress cancel=$actualCancel pending=$realPending terminal=$realTerminal"
+            if(summary!=lastState||now-lastTrace>=2000){
+                trace.appendText("elapsed=${now-begun}ms $summary windows=$windows\n");lastState=summary;lastTrace=now
+            }
+            if(activePackage!=null&&activePackage!=ctx.packageName&&activePackage!="com.android.systemui"){
+                if(unexpectedOwnerSince==0L)unexpectedOwnerSince=now
+                if(now-unexpectedOwnerSince>=3000L)fail("Unexpected actual window owner before native destination: $summary")
+            }else unexpectedOwnerSince=0L
+            if(activePackage==ctx.packageName&&focus){
+                if(realTerminal in setOf("Export failed","Export cancelled")||(sawPending&&realTerminal=="Export complete"))
+                    fail("Actual current export terminated before proven system destination: $summary")
+                if(realPending){noWorkSince=0L;return@waitUntil false}
+                // A focused idle/disabled control with no actual new export
+                // state is not a genuine ongoing operation. A short stable
+                // post-touch transition is allowed, not a 90-second retry.
+                if(noWorkSince==0L)noWorkSince=now
+                val grace=if(sawPending)1500L else 3000L
+                if(now-noWorkSince>=grace)fail("Actual export returned/stayed idle without genuine pending chooser: $summary")
+            }else{
+                // Owner loss/root change is an actual native transition. Never
+                // claim completion from it; only the exact provider can pass.
+                noWorkSince=0L
+                if(focus&&!sawPending&&now-begun>=3000L)fail("No genuine export preparation or owner transition to native chooser: $summary")
+            }
+            false
+        }
+        trace.appendText("Actual exact DocumentsUI chooser now active after ${SystemClock.uptimeMillis()-begun}ms; package=${ui.rootInActiveWindow?.packageName}\n")
+    }
     private fun actualTransferSaf(s:ActivityScenario<NotesActivity>,selectedFile:PaperDisposableDeviceFile,defaultName:String,prefix:String){
         try{
-            node("paper-export-start").assertIsEnabled();tap("paper-export-start")
-            screen.waitUntil(20000){inst.uiAutomation.rootInActiveWindow?.packageName?.toString() in nativeDocumentsPackages}
+            awaitActualExportChooser(s,prefix)
             transferNativeDiagnostic("$prefix-actual-chooser")
             transferPhysical(setOf("Show roots","Open navigation drawer"))
             transferPhysical(setOf("Downloads"),scopeSuffix="/drawer_roots")
             selectedFile.renamePicker(defaultName)
             transferNativeDiagnostic("$prefix-exact-native-filename")
             transferPhysical(setOf("Save"),directResourceId="android:id/button1")
-            screen.waitUntil(45000){
-                val actualReceipt=runCatching{
-                    screen.onAllNodesWithText("Exported",substring=true,useUnmergedTree=true).fetchSemanticsNodes().count{n->
-                        val labels=n.config.getOrNull(SemanticsProperties.Text)?.map{it.text}.orEmpty()
-                        labels.any{label->if(prefix=="mp4")label.startsWith("Exported ")&&label.contains(" actual frames · 1920 × 1080")
-                            else label.startsWith("Exported 1920 × 1080 · ")&&label.endsWith(" bytes")}
-                    }==1
-                }.getOrDefault(false)
-                actualReceipt&&bars(s,true)
+            fun currentReceipt():Boolean{
+                val realFeedback=runCatching{node("paper-transfer-feedback").fetchSemanticsNode().config}.getOrNull()
+                val stage=realFeedback?.getOrNull(SemanticsProperties.StateDescription)
+                if(stage in setOf("Export failed","Export cancelled"))fail("Actual export terminal failure after real system Save: "+realFeedback?.getOrNull(SemanticsProperties.Text))
+                val labels=realFeedback?.getOrNull(SemanticsProperties.Text)?.map{it.text}.orEmpty()
+                return stage=="Export complete"&&labels.count{label->
+                    if(prefix=="mp4")label.startsWith("Exported ")&&label.contains(" actual frames · 1920 × 1080")
+                    else label.startsWith("Exported 1920 × 1080 · ")&&label.endsWith(" bytes")
+                }==1&&bars(s,true)
             }
+            screen.waitUntil(45000){currentReceipt()}
+            // This is the real post-operation inspector, not the canonical
+            // resting reference. The earlier actual MP4 receipt was clipped
+            // below its genuine scrolling pane; reveal the actual current
+            // message just as a user can and require its full physical text.
+            if(!full("paper-transfer-feedback"))node("paper-transfer-feedback").performScrollTo()
+            assertTrue("Actual current native export receipt fully visible after genuine scrolling",full("paper-transfer-feedback")&&currentReceipt())
             transferNativeDiagnostic("$prefix-actual-export-receipt")
         }catch(t:Throwable){runCatching{transferNativeDiagnostic("$prefix-native-saf-failure")};throw t}
     }

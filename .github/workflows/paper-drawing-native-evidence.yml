@@ -116,12 +116,15 @@ jobs:
           adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           run_native(){
             local label="$1" theme="$2" method="$3" id="${4:-}"
-            local dir="$EVIDENCE/raw/$label" status=0
+            local dir="$EVIDENCE/raw/$label" status=0 crash_since=""
             mkdir -p "$dir"
             adb shell pm clear com.grapsee.notes
             adb shell settings put system user_rotation 0
             if [ "$theme" = Dark ]; then adb shell cmd uimode night yes; else adb shell cmd uimode night no; fi
             adb shell cmd uimode night > "$dir/night.txt"
+            if [ "$method" = compactWorkspaceJourney ]; then
+              crash_since="$(timeout 8 adb shell date '+%m-%d %H:%M:%S.000' | tr -d '\r' || true)"
+            fi
             # This AVD exclusively contains our synthetic artwork. Remove only
             # the exact prior fixture export name before testing the native SAF.
             if [ "$id" = 11.19 ]; then adb shell "rm -f '/sdcard/Download/A river in bloom.mp4'"; fi
@@ -130,6 +133,28 @@ jobs:
             if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Tests run:.*Failures: [1-9]' "$dir/test.log"; then status=1; fi
             printf '%s\n' "$status" > "$dir/status.txt"
             timeout 20 adb shell dumpsys activity lastanr > "$dir/diagnostic-last-anr.txt" 2>&1 || true
+            # A failed genuine compact instrumentation crashed without ANR
+            # in the actual 3c2 I run. Keep only bounded crash-buffer records
+            # explicitly attributed to this current disposable app/test PID,
+            # never an unfiltered unrelated device log or a replacement proof.
+            if [ "$method" = compactWorkspaceJourney ] && [ "$status" != 0 ]; then
+              tmp_crash="$(mktemp)"
+              if [ -n "$crash_since" ]; then
+                timeout 20 adb logcat -b crash -d -T "$crash_since" -v threadtime > "$tmp_crash" 2>/dev/null || true
+              fi
+              python3 - "$tmp_crash" "$dir/diagnostic-current-app-crash.txt" <<'PYCRASH'
+          import pathlib,re,sys
+          raw=pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()
+          prefix=re.compile(r"^\d\d-\d\d\s+\d\d:\d\d:\d\d\.\d+\s+(\d+)\s+\d+\s+[VDIWEAF]\s+[^:]+:\s*(.*)$")
+          own=re.compile(r"(?:Process:|Cmdline:)\s+com\.grapsee\.notes(?:\.test)?(?:,\s*PID:\s*\d+|\s*)$")
+          pids={m.group(1) for line in raw if (m:=prefix.match(line)) and own.search(m.group(2))}
+          lines=[line for line in raw if (m:=prefix.match(line)) and m.group(1) in pids]
+          target=pathlib.Path(sys.argv[2])
+          target.write_text("Bounded disposable current exact app crash buffer, unrelated process records excluded.\n"+
+              ("\n".join(lines)+"\n" if lines else "No exact package-attributed current crash record returned; not a crash cause or success claim.\n"))
+          PYCRASH
+              rm -f "$tmp_crash"
+            fi
             if [ "$method" = previewIdentitySafetyJourney ] && [ "$status" != 0 ]; then
               timeout 20 adb logcat -d -s PaperDrawingPreview:D '*:S' > "$dir/diagnostic-preview-render-logcat.txt" 2>&1 || true
             fi
