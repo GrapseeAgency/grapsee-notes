@@ -52,6 +52,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -106,16 +111,42 @@ internal fun decodePaperLocalImage(context:Context,uri:Uri,limit:Int=2048,maxPix
     when(orientation){android.media.ExifInterface.ORIENTATION_ROTATE_90->matrix.postRotate(90f);android.media.ExifInterface.ORIENTATION_ROTATE_180->matrix.postRotate(180f);android.media.ExifInterface.ORIENTATION_ROTATE_270->matrix.postRotate(270f);android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL->matrix.postScale(-1f,1f);android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL->matrix.postScale(1f,-1f);android.media.ExifInterface.ORIENTATION_TRANSPOSE->{matrix.postRotate(90f);matrix.postScale(-1f,1f)};android.media.ExifInterface.ORIENTATION_TRANSVERSE->{matrix.postRotate(270f);matrix.postScale(-1f,1f)}}
     return if(matrix.isIdentity)bitmap else Bitmap.createBitmap(bitmap,0,0,bitmap.width,bitmap.height,matrix,true).also{if(it!==bitmap)bitmap.recycle()}
 }
-private data class MediaBitmap(val bitmap:Bitmap?,val unavailable:Boolean=false,val pageCount:Int=0)
+private data class MediaBitmap(val bitmap:Bitmap?,val unavailable:Boolean=false,val pageCount:Int=0,val retry:(()->Unit)?=null)
 internal data class PaperAttachmentDecodeIdentity(val attachment:NoteAttachment,val page:Int,val limit:Int)
-private data class PaperAttachmentDecodedFrame(val identity:PaperAttachmentDecodeIdentity,val result:MediaBitmap)
+internal class PaperAttachmentPreviewRequest(val identity:PaperAttachmentDecodeIdentity,val attempt:Int)
+internal data class PaperAttachmentPreviewReceipt<T>(val request:PaperAttachmentPreviewRequest,val result:T)
+internal fun <T> PaperAttachmentPreviewReceipt<T>?.forRequest(request:PaperAttachmentPreviewRequest)=this?.takeIf{it.request===request}
+// Real native image decodes may compete for a provider stream and bitmap
+// allocations when a thumbnail row enters composition together. Queue them
+// cancellably off the UI thread; retry only the genuine bounded decode.
+private val paperImagePreviewDecoder=Mutex()
+internal suspend fun <T:Any> paperReadImagePreviewBounded(
+    read:suspend ()->T?, pause:suspend (Long)->Unit={delay(it)}
+):T?{
+    repeat(3){attempt->
+        currentCoroutineContext().ensureActive()
+        val actual=try{read()}catch(e:CancellationException){throw e}catch(_:Exception){null}
+        currentCoroutineContext().ensureActive()
+        if(actual!=null)return actual
+        if(attempt<2)pause(if(attempt==0)120L else 360L)
+    }
+    return null
+}
 @Composable private fun paperMediaBitmap(a:NoteAttachment,page:Int=0,limit:Int=1800):MediaBitmap{
     val context=LocalContext.current.applicationContext
     val identity=PaperAttachmentDecodeIdentity(a,page,limit)
-    val frame by produceState<PaperAttachmentDecodedFrame?>(null,identity){
-        value=null
+    val image=a.mime.startsWith("image/")
+    var attempt by remember(identity){mutableIntStateOf(0)}
+    val request=remember(identity,attempt){PaperAttachmentPreviewRequest(identity,attempt)}
+    val currentRequest by rememberUpdatedState(request)
+    val frame by produceState<PaperAttachmentPreviewReceipt<MediaBitmap>?>(null,request){
         val decoded=try{withContext(Dispatchers.IO){
-            if(a.mime.startsWith("image/"))MediaBitmap(decodePaperLocalImage(context,Uri.parse(a.uri),limit))
+            if(image){
+                val actual=paperReadImagePreviewBounded({
+                    paperImagePreviewDecoder.withLock{decodePaperLocalImage(context,Uri.parse(a.uri),limit)}
+                })
+                MediaBitmap(actual,unavailable=actual==null)
+            }
             else if(a.mime=="application/pdf"||a.name.endsWith(".pdf",true)){
                 val fd=context.contentResolver.openFileDescriptor(Uri.parse(a.uri),"r")?:throw IOException("PDF is unavailable.")
                 val renderer=try{PdfRenderer(fd)}catch(e:Exception){fd.close();throw e}
@@ -125,17 +156,20 @@ private data class PaperAttachmentDecodedFrame(val identity:PaperAttachmentDecod
                 }}
             }else MediaBitmap(null,true)
         }}catch(e:CancellationException){throw e}catch(_:Exception){MediaBitmap(null,true)}
-        value=PaperAttachmentDecodedFrame(identity,decoded)
+        currentCoroutineContext().ensureActive()
+        value=PaperAttachmentPreviewReceipt(request,decoded)
     }
-    // produceState retains its old value until the next producer runs.
-    // Reject that frame synchronously when the actual source/page changes.
-    return frame?.takeIf{it.identity==identity}?.result?:MediaBitmap(null)
+    // A previous receipt can remain in produceState until the new native
+    // request runs. Neither pixels nor failure actions belong to a different
+    // source, page, visit or retry, even if the attachment ID is the same.
+    val current=frame.forRequest(request)?.result?:return MediaBitmap(null)
+    return if(image&&current.unavailable)current.copy(retry={if(currentRequest===request&&attempt==request.attempt)attempt++})else current
 }
 @Composable private fun PaperAttachmentThumb(p:GrapseePaperPalette,a:NoteAttachment,modifier:Modifier){
     val preview=paperMediaBitmap(a,limit=360);val bitmap=preview.bitmap
     Box(modifier.clip(RoundedCornerShape(11.dp)).background(p.fill),contentAlignment=Alignment.Center){
         if(bitmap!=null)Image(bitmap.asImageBitmap(),a.name,Modifier.fillMaxSize().testTag("paper-attachment-decoded-"+a.id),contentScale=ContentScale.Crop)
-        else GrapseePaperIcon(mediaIcon(a),a.name,Modifier.size(25.dp),tint=paperAttachmentPigment(p,a))
+        else GrapseePaperIcon(mediaIcon(a),if(preview.unavailable)"Preview unavailable: ${a.name}"else"Opening ${a.name}",Modifier.size(25.dp),tint=paperAttachmentPigment(p,a))
     }
 }
 @Composable internal fun PaperAttachmentsPage(m:NotesModel,onBack:()->Unit,onOpen:(NoteAttachment)->Unit){
@@ -169,10 +203,10 @@ private data class PaperAttachmentDecodedFrame(val identity:PaperAttachmentDecod
             if(images.isNotEmpty()){
                 item("images-heading"){if(measured)Spacer(Modifier.height(14.dp));Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){PaperText("Images",p,19f,true,Modifier.weight(1f));if(filter==0)PaperTextAction(p,"View all","paper-attachments-view-images"){filter=1};Box{PaperIconButton("ArrowDownWideNarrow","Sort attachments",p,Modifier.testTag("paper-attachments-sort"),size=19.dp){sortMenu=true};PaperDropdownMenu(p,sortMenu,{sortMenu=false}){listOf("Last added","Name","Size").forEachIndexed{i,label->DropdownMenuItem(text={Text(label)},onClick={sort=i;sortMenu=false})}}}};if(measured)Spacer(Modifier.height(12.dp))}
                 items((if(filter==0)images.take(3)else images).chunked(3),key={"images-"+key(it.first())}){row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp)){
-                    row.forEach{media->Box(Modifier.weight(1f).height(117.dp).testTag("paper-attachment-image-${media.attachment.id}").clickable{tap(media)}){
+                    row.forEach{media->key(media.note.id,media.attachment.id){Box(Modifier.weight(1f).height(117.dp).testTag("paper-attachment-image-${media.attachment.id}").clickable{tap(media)}){
                         PaperAttachmentThumb(p,media.attachment,Modifier.fillMaxSize())
                         if(selecting)Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).clip(RoundedCornerShape(8.dp)).background(p.surface)){Checkbox(key(media) in chosen,onCheckedChange=null)}
-                    }};repeat(3-row.size){Spacer(Modifier.weight(1f))}
+                    }}};repeat(3-row.size){Spacer(Modifier.weight(1f))}
                 };Spacer(Modifier.height(8.dp))}
             }
             if(filter!=1)item("recent"){if(measured&&images.isNotEmpty())Spacer(Modifier.height(3.dp));Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(top=if(images.isNotEmpty())20.dp else 0.dp),verticalAlignment=Alignment.CenterVertically){PaperText(if(filter==0)"Recent files"else listOf("","Photos","Files","Scans","Audio","Drawings")[filter],p,19f,true,Modifier.weight(1f));if(images.isEmpty())Box{PaperIconButton("ArrowDownWideNarrow","Sort attachments",p,Modifier.testTag("paper-attachments-sort"),size=19.dp){sortMenu=true};PaperDropdownMenu(p,sortMenu,{sortMenu=false}){listOf("Last added","Name","Size").forEachIndexed{i,label->DropdownMenuItem(text={Text(label)},onClick={sort=i;sortMenu=false})}}}};if(measured&&images.isNotEmpty())Spacer(Modifier.height(13.dp))}
@@ -262,14 +296,45 @@ private fun writePaperAttachmentCopy(context:Context,ticket:PaperAttachmentCopyT
     staged.inputStream().use{source->val out=context.contentResolver.openOutputStream(destination,"w")?:throw IOException("Destination unavailable.");out.use{source.copyTo(it)}}
 }
 private data class PaperAttachmentEditFrame(val source:NoteAttachment,val mode:String,val bitmap:Bitmap)
+@Composable private fun PaperAttachmentZoomPage(p:GrapseePaperPalette,a:NoteAttachment,preview:MediaBitmap,onBack:()->Unit){
+    var magnification by remember(a){mutableFloatStateOf(1f)}
+    var pan by remember(a){mutableStateOf(Offset.Zero)}
+    val bitmap=preview.bitmap
+    PaperPortraitPage(p,"paper-preview-zoom"){
+        PaperPageHeader(p,a.name,onBack)
+        Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(p.fill).pointerInput(a,bitmap){
+            if(bitmap!=null)detectTransformGestures{_,change,scale,_->magnification=(magnification*scale).coerceIn(1f,5f);pan=if(magnification==1f)Offset.Zero else pan+change}
+        },contentAlignment=Alignment.Center){
+            if(bitmap!=null)Image(bitmap.asImageBitmap(),a.name,Modifier.fillMaxSize().testTag("paper-preview-zoom-actual-image").graphicsLayer(scaleX=magnification,scaleY=magnification,translationX=pan.x,translationY=pan.y),contentScale=ContentScale.Fit)
+            else Column(horizontalAlignment=Alignment.CenterHorizontally){
+                PaperText(if(preview.unavailable)"Image preview unavailable."else"Opening attachment…",p,14f,color=p.secondary)
+                preview.retry?.let{retry->PaperTextAction(p,"Retry preview","paper-preview-zoom-retry",onClick=retry)}
+            }
+        }
+        // The unweighted, safe-inset footer owns its real touch height.
+        // Even compact widths/large fonts can scroll controls horizontally
+        // without clipping them vertically or shrinking a physical target.
+        BoxWithConstraints(Modifier.fillMaxWidth()){
+            val regular=maxWidth>=240.dp&&LocalDensity.current.fontScale<=1.2f
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).then(if(regular)Modifier else Modifier.horizontalScroll(rememberScrollState())),
+                horizontalArrangement=if(regular)Arrangement.SpaceEvenly else Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically){
+                PaperIconButton("Minus","Zoom out",p,enabled=bitmap!=null&&magnification>1f){magnification=(magnification-.25f).coerceAtLeast(1f);if(magnification==1f)pan=Offset.Zero}
+                PaperText("${(magnification*100).toInt()}%",p,14f)
+                PaperIconButton("Plus","Zoom in",p,enabled=bitmap!=null&&magnification<5f){magnification=(magnification+.25f).coerceAtMost(5f)}
+                PaperTextAction(p,"Reset","paper-preview-zoom-reset",bitmap!=null){magnification=1f;pan=Offset.Zero}
+            }
+        }
+    }
+}
 @Composable internal fun PaperAttachmentPreview(m:NotesModel,noteId:String,attachmentId:String,onBack:()->Unit,onExternal:(NoteAttachment)->Unit,sort:Int=0){
     val p=GrapseePaperPalette(notesDarkTheme());val context=LocalContext.current;val note=m.notes.firstOrNull{it.id==noteId};val a=note?.attachments?.firstOrNull{it.id==attachmentId}
     if(note==null||a==null){PaperPortraitPage(p,"paper-attachment-preview"){PaperPageHeader(p,"Preview",onBack);PaperText("Attachment unavailable.",p,14f,modifier=Modifier.padding(22.dp))};return}
     var page by rememberSaveable(a.id){mutableIntStateOf(0)};var zoom by rememberSaveable(a.id){mutableFloatStateOf(1f)};var edit by rememberSaveable(a.id){mutableStateOf<String?>(null)};var editTarget by remember{mutableStateOf<NoteAttachment?>(null)};var message by remember{mutableStateOf<String?>(null)};var working by remember{mutableStateOf(false)};var delete by rememberSaveable{mutableStateOf(false)};var deleteTarget by remember{mutableStateOf<Pair<NotebookSnapshot,NoteAttachment>?>(null)};var details by rememberSaveable{mutableStateOf(false)};var pendingCopy by rememberSaveable{mutableStateOf<String?>(null)};var exportTicket by rememberSaveable{mutableStateOf<ArrayList<String>?>(null)};var zoomDialog by rememberSaveable(a.id){mutableStateOf(false)}
     val scope=rememberCoroutineScope();val preview=paperMediaBitmap(a,page);val bitmap=preview.bitmap
+    val previewScroll=rememberScrollState()
     LaunchedEffect(preview.pageCount,page){if(preview.pageCount>0&&page>=preview.pageCount){page=0;zoom=1f}}
     fun stillLive(ticket:PaperAttachmentCopyTicket)=m.readable&&m.draft==null&&ticket.matches(m.expandedDestination,m.notes)
-    fun canInteract()=!working&&exportTicket==null&&m.expandedDestination==ExpandedDestination.AttachmentPreview(noteId,attachmentId,sort)&&m.notes.any{it.id==noteId&&a in it.attachments}
+    fun canInteract()=!zoomDialog&&!working&&exportTicket==null&&m.expandedDestination==ExpandedDestination.AttachmentPreview(noteId,attachmentId,sort)&&m.notes.any{it.id==noteId&&a in it.attachments}
     fun leavePreview(){if(!working){exportTicket=null;onBack()}}
     BackHandler(enabled=working||exportTicket!=null){if(!working)leavePreview()}
     LaunchedEffect(pendingCopy,m.busy,note.attachments){val id=pendingCopy;if(id!=null&&!m.busy){if(note.attachments.any{it.id==id}){message="Edited copy added. Original kept.";pendingCopy=null}else if(m.lastMutation?.state==NotesMutationState.FAILED){message=m.error?:"Could not attach edited copy. Original kept.";pendingCopy=null}}}
@@ -310,16 +375,26 @@ private data class PaperAttachmentEditFrame(val source:NoteAttachment,val mode:S
             finally{working=false}
         }
     }
+    // The viewer is an exclusive page inside the real Activity. A second
+    // edge-to-edge Dialog can be positioned below the Activity status inset
+    // while still measuring to the whole screen, pushing controls below the
+    // navigation bar. Use the genuine page's safe insets exactly once.
+    if(zoomDialog){
+        BackHandler{zoomDialog=false}
+        PaperAttachmentZoomPage(p,a,preview){zoomDialog=false}
+        return
+    }
     val measured=paperCMeasuredOptics()
     PaperPortraitPage(p,"paper-attachment-preview"){
         PaperPageHeader(p,if(imageIndex>=0)"${imageIndex+1} of ${imageCollection.size}"else if(preview.pageCount>0)"Page ${page+1} of ${preview.pageCount}"else"Attachment",::leavePreview,backEnabled=!working){PaperIconButton("Share","Share attachment",p,Modifier.testTag("paper-attachment-share"),enabled=canInteract()){if(!canInteract())return@PaperIconButton;try{val intent=Intent(Intent.ACTION_SEND).setType(a.mime).putExtra(Intent.EXTRA_STREAM,Uri.parse(a.uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);context.startActivity(Intent.createChooser(intent,"Share attachment"))}catch(_:Exception){message="No sharing app is available."}}}
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())){
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(previewScroll)){
             Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){Spacer(Modifier.height(20.dp));PaperText(a.name,p,21f,true,Modifier.testTag("paper-preview-file-name"),maxLines=4);val kind=when(paperAttachmentKind(a)){NoteAttachmentKind.IMAGE->"Image";NoteAttachmentKind.SCAN->"Scan";NoteAttachmentKind.AUDIO->"Audio";NoteAttachmentKind.DRAWING->"Drawing";else->if(a.mime=="application/pdf")"PDF"else"File"};PaperText(kind+" · "+paperAttachmentBytes(a),p,12.7f,modifier=Modifier.testTag("paper-preview-file-metadata"),color=p.secondary,maxLines=3)}
             Spacer(Modifier.height(if(measured&&imageIndex>=0&&bitmap!=null)43.dp else 22.dp))
             if(bitmap!=null)Box(Modifier.fillMaxWidth().aspectRatio(1f).background(p.fill).clip(RoundedCornerShape(3.dp)).pointerInput(a.id,imageIndex,imageCollection){var drag=0f;detectHorizontalDragGestures(onDragStart={drag=0f},onDragEnd={if(zoom==1f&&kotlin.math.abs(drag)>60f)browse(if(drag<0)1 else -1)},onHorizontalDrag={change,delta->change.consume();drag+=delta})}.clickable(enabled=canInteract()){if(canInteract())zoomDialog=true},contentAlignment=Alignment.Center){
                 Image(bitmap.asImageBitmap(),a.name,Modifier.fillMaxSize().testTag("paper-preview-actual-image").then(if(zoom>1f)Modifier.graphicsLayer(scaleX=zoom,scaleY=zoom)else Modifier),contentScale=ContentScale.Fit)
             }else Column(Modifier.fillMaxWidth().heightIn(min=220.dp).padding(22.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-                GrapseePaperIcon(mediaIcon(a),null,Modifier.size(48.dp),tint=p.action);PaperText(if(preview.unavailable)"Preview unavailable for this file type."else"Opening attachment…",p,14f,color=p.secondary)
+                GrapseePaperIcon(mediaIcon(a),null,Modifier.size(48.dp),tint=p.action);PaperText(if(preview.unavailable)if(a.mime.startsWith("image/"))"Image preview unavailable."else"Preview unavailable for this file type."else"Opening attachment…",p,14f,color=p.secondary)
+                preview.retry?.let{retry->PaperTextAction(p,"Retry preview","paper-preview-retry",canInteract()){if(canInteract())retry()}}
                 PaperTextAction(p,"Open original","paper-attachment-external",canInteract()){if(canInteract())onExternal(a)}
             }
             if(bitmap!=null)Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(horizontal=22.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
@@ -358,14 +433,6 @@ private data class PaperAttachmentEditFrame(val source:NoteAttachment,val mode:S
         PaperRule(p);val actions=listOf(Triple("Save","Download",::beginCopy),Triple("Crop","Crop",{editTarget=a;edit="crop"}),Triple("Markup","PencilLine",{editTarget=a;edit="markup"}),Triple("Details","Info",{details=true}),Triple("Delete","Trash2",{deleteTarget=m.snapshot() to a;delete=true}))
         Row(Modifier.fillMaxWidth().heightIn(min=64.dp),verticalAlignment=Alignment.CenterVertically){actions.forEachIndexed{i,(label,icon,action)->Column(Modifier.weight(1f).heightIn(min=48.dp).testTag("paper-preview-"+label.lowercase()).clickable(enabled=canInteract()&&!m.busy&&(i !in 1..2||bitmap!=null&&a.mime.startsWith("image/")),role=Role.Button,onClick={if(canInteract())action()}),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){GrapseePaperIcon(icon,null,Modifier.size(21.dp),tint=if(i==4)p.destructive else p.text);Spacer(Modifier.height(5.dp));PaperText(label,p,11.2f,color=if(i==4)p.destructive else p.secondary)}}}
     }
-    if(zoomDialog&&bitmap!=null)PaperFullPageDialog(p,{zoomDialog=false}){PaperPortraitPage(p,"paper-preview-zoom"){
-        PaperPageHeader(p,a.name,{zoomDialog=false})
-        var magnification by remember{mutableFloatStateOf(1f)};var pan by remember{mutableStateOf(Offset.Zero)}
-        Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(p.fill).pointerInput(a.id){detectTransformGestures{_,change,scale,_->magnification=(magnification*scale).coerceIn(1f,5f);pan=if(magnification==1f)Offset.Zero else pan+change}},contentAlignment=Alignment.Center){
-            Image(bitmap.asImageBitmap(),a.name,Modifier.fillMaxSize().graphicsLayer(scaleX=magnification,scaleY=magnification,translationX=pan.x,translationY=pan.y),contentScale=ContentScale.Fit)
-        }
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){PaperIconButton("Minus","Zoom out",p,enabled=magnification>1f){magnification=(magnification-.25f).coerceAtLeast(1f);if(magnification==1f)pan=Offset.Zero};PaperText("${(magnification*100).toInt()}%",p,14f);PaperIconButton("Plus","Zoom in",p,enabled=magnification<5f){magnification=(magnification+.25f).coerceAtMost(5f)};PaperTextAction(p,"Reset","paper-preview-zoom-reset"){magnification=1f;pan=Offset.Zero}}
-    }}
     val frozenEdit=editTarget
     val editorFrame by produceState<PaperAttachmentEditFrame?>(null,frozenEdit,edit){
         value=null

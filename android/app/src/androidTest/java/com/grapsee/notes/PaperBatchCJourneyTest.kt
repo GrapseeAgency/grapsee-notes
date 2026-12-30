@@ -216,7 +216,9 @@ class PaperBatchCJourneyTest {
                 target("paper-attachments-select");node("paper-attachments-filter-0").assertIsSelected()
                 (0..4).forEach{target("paper-attachments-filter-$it")}
                 target("paper-attachments-view-images");target("paper-attachments-sort")
-                listOf(3010,3008,3003).forEach{target("paper-attachment-image-"+uuid(it));assertTrue(fullyVisible("paper-attachment-decoded-"+uuid(it)))}
+                listOf(3010,3008,3003).forEach{id->
+                    target("paper-attachment-image-"+uuid(id));assertTrue("Actual current attachment image decoded at full native target: "+uuid(id),fullyVisible("paper-attachment-decoded-"+uuid(id)))
+                }
                 listOf(2002 to "2 pages",2003 to "02:14",2007 to "4 pages",2010 to "3 pages").forEach{(i,v)->
                     target("paper-attachment-"+uuid(i));target("paper-attachment-options-"+uuid(i));textWithin("paper-attachment-"+uuid(i),v,true)
                 }
@@ -472,28 +474,62 @@ class PaperBatchCJourneyTest {
             liveStage("attachment-before-fullscreen",s,true)
             try{
                 action("paper-preview-fullscreen");await("paper-preview-zoom")
+                // Fullscreen now owns the same genuine Activity as an
+                // exclusive page. No invisible underlying reader controls,
+                // off-screen modal or alternate synthetic route is accepted.
+                fun exclusiveZoomReady()=runCatching{
+                    shown("paper-preview-zoom")&&screen.onAllNodesWithTag("paper-attachment-preview",useUnmergedTree=true).fetchSemanticsNodes().isEmpty()&&
+                        galleryForeground(s)&&!nativeIme(s)&&model(s){it.expandedDestination==ExpandedDestination.AttachmentPreview(uuid(10),uuid(3010))&&it.draft==null}
+                }.getOrDefault(false)
+                screen.waitUntil(25000){exclusiveZoomReady()}
                 liveStage("attachment-actual-fullscreen-open",s,true)
                 textWithin("paper-preview-zoom","100%")
-                // Fullscreen is a real non-scrolling modal; never attempt a
-                // synthetic scroll on Reset. Prove its actual full target.
-                val zoomIn=screen.onNode((hasContentDescription("Zoom in") or hasAnyDescendant(hasContentDescription("Zoom in"))) and hasClickAction() and hasAnyAncestor(hasTestTag("paper-preview-zoom")),useUnmergedTree=true)
-                screen.waitUntil(20000){runCatching{zoomIn.assertIsEnabled();zoomIn.isDisplayed()}.getOrDefault(false)}
-                val zoomNode=zoomIn.fetchSemanticsNode();val zb=zoomNode.boundsInRoot
+                fun actualZoomImage(full:Boolean){
+                    await("paper-preview-zoom-actual-image")
+                    node("paper-preview-zoom-actual-image").assertContentDescriptionEquals("Kingfisher.png")
+                    if(full)assertTrue("Actual unzoomed source image within the viewport",fullyVisible("paper-preview-zoom-actual-image"))
+                }
+                actualZoomImage(true)
                 val min=48f*ctx.resources.displayMetrics.density-.1f
-                assertTrue("Actual Zoom in target must be full and >=48dp",zb.width>=zoomNode.size.width-1f&&zb.height>=zoomNode.size.height-1f&&zb.width>=min&&zb.height>=min)
+                fun safeZoomTarget(item:SemanticsNodeInteraction,label:String){
+                    val actual=item.fetchSemanticsNode();val b=actual.boundsInRoot;val windowBounds=actual.boundsInWindow
+                    var safe:android.graphics.Rect?=null
+                    s.onActivity{a->
+                        val inset=requireNotNull(a.window.decorView.rootWindowInsets).getInsets(android.view.WindowInsets.Type.systemBars())
+                        val size=a.windowManager.currentWindowMetrics.bounds
+                        safe=android.graphics.Rect(inset.left,inset.top,size.width()-inset.right,size.height()-inset.bottom)
+                    }
+                    val viewport=requireNotNull(safe)
+                    assertTrue("Actual $label target fully visible and >=48dp on safe physical Activity viewport $viewport: $windowBounds",
+                        item.isDisplayed()&&b.width>=actual.size.width-1f&&b.height>=actual.size.height-1f&&b.width>=min&&b.height>=min&&
+                        windowBounds.left>=viewport.left-1f&&windowBounds.top>=viewport.top-1f&&windowBounds.right<=viewport.right+1f&&windowBounds.bottom<=viewport.bottom+1f)
+                }
+                fun fullZoomControl(label:String):SemanticsNodeInteraction{
+                    val item=screen.onNode((hasContentDescription(label) or hasAnyDescendant(hasContentDescription(label))) and
+                        SemanticsMatcher.expectValue(SemanticsProperties.Role,androidx.compose.ui.semantics.Role.Button) and hasAnyAncestor(hasTestTag("paper-preview-zoom")),useUnmergedTree=true)
+                    screen.waitUntil(20000){runCatching{item.isDisplayed()}.getOrDefault(false)}
+                    safeZoomTarget(item,label)
+                    return item
+                }
+                val zoomIn=fullZoomControl("Zoom in");zoomIn.assertIsEnabled()
+                val zoomOut=fullZoomControl("Zoom out");zoomOut.assertIsNotEnabled()
+                target("paper-preview-zoom-reset");safeZoomTarget(node("paper-preview-zoom-reset"),"Reset");node("paper-preview-zoom-reset").assertIsEnabled()
                 zoomIn.performTouchInput{click()}
-                screen.waitUntil(20000){runCatching{textWithin("paper-preview-zoom","125%");true}.getOrDefault(false)}
+                screen.waitUntil(20000){runCatching{textWithin("paper-preview-zoom","125%");exclusiveZoomReady()}.getOrDefault(false)}
+                actualZoomImage(false)
+                fullZoomControl("Zoom out").assertIsEnabled();fullZoomControl("Zoom in").assertIsEnabled()
                 liveStage("attachment-actual-zoom-in",s,true)
                 await("paper-preview-zoom-reset")
                 liveStage("attachment-actual-reset-before",s,true)
                 screen.waitUntil(20000){fullyVisible("paper-preview-zoom-reset")}
-                target("paper-preview-zoom-reset");node("paper-preview-zoom-reset").assertIsEnabled();tap("paper-preview-zoom-reset")
-                screen.waitUntil(20000){runCatching{textWithin("paper-preview-zoom","100%");true}.getOrDefault(false)}
+                target("paper-preview-zoom-reset");safeZoomTarget(node("paper-preview-zoom-reset"),"Reset");node("paper-preview-zoom-reset").assertIsEnabled();tap("paper-preview-zoom-reset")
+                screen.waitUntil(20000){runCatching{textWithin("paper-preview-zoom","100%");exclusiveZoomReady()}.getOrDefault(false)}
+                actualZoomImage(true)
+                fullZoomControl("Zoom out").assertIsNotEnabled();fullZoomControl("Zoom in").assertIsEnabled()
                 liveStage("attachment-actual-reset-after",s,true)
                 val closeZoom=screen.onNode(hasTestTag("paper-page-back") and hasAnyAncestor(hasTestTag("paper-preview-zoom")),useUnmergedTree=true)
                 closeZoom.assertIsDisplayed();closeZoom.assertIsEnabled()
-                val back=closeZoom.fetchSemanticsNode();val b=back.boundsInRoot
-                assertTrue("Actual fullscreen Back target must be full and >=48dp",b.width>=back.size.width-1f&&b.height>=back.size.height-1f&&b.width>=min&&b.height>=min)
+                safeZoomTarget(closeZoom,"Back")
                 closeZoom.performTouchInput{click()};screen.waitUntil(20000){!exists("paper-preview-zoom")}
                 exactAttachmentPreview(s,uuid(10),original,"1 of 14")
                 assertArrayEquals(originalBytes,bytes(original))
