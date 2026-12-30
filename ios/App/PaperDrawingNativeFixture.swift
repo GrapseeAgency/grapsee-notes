@@ -118,13 +118,16 @@ enum PaperDrawingNativeFixture {
             style:.init(fillColor:nil,strokeColor:dark ? "#7639E6":"#6A23DA",strokeWidth:2.0*1.19*2)))
         try require(engine.setAdvancedGuideState(.init(mode:"none",snapObjects:false)))
     }
-    private static func graph(_ engine:inout DrawingEngine)throws{
+    private static func graph(_ engine:inout DrawingEngine,dark:Bool)throws{
+        // Theme-specific paints belong only to this explicit disposable
+        // reference document. Ordinary saved graph paints are never recoloured.
+        let leafFill=dark ? "#1C1B30":"#FFFFFF",leafText=dark ? "#F9F7FF":"#181434"
         func node(_ id:String,_ title:String,_ x:Double,_ y:Double,_ w:Double,_ h:Double,_ color:String,root:Bool=false)->GeometryDiagramNode{
             let point=p(x,y)
             return GeometryDiagramNode(id:id,title:title,rect:.init(x:point.x,y:point.y,width:w*2,height:h*2),
-                paint:.init(fillColor:root ? color:"#FFFFFF",strokeColor:color,textColor:root ? "#FFFFFF":"#181434",cornerRadius:26,bold:true))
+                paint:.init(fillColor:root ? color:leafFill,strokeColor:color,textColor:root ? "#FFFFFF":leafText,cornerRadius:26,bold:true))
         }
-        let nodes=[node("root","My notebook",260,185,148,50,"#6923DA",root:true),
+        let nodes=[node("root","My notebook",260,185,148,50,dark ? "#7639E6":"#6A23DA",root:true),
             node("folders","Folders",111,112,114,42,"#507BBB"),node("checklists","Checklists",111,266,114,42,"#348A78"),
             node("templates","Templates",441,112,114,42,"#BE6D44"),node("sketches","Sketches",441,266,114,42,"#AC5894")]
         let colors=["#507BBB","#348A78","#BE6D44","#AC5894"]
@@ -134,7 +137,7 @@ enum PaperDrawingNativeFixture {
         // The reference is a mind map; preserve real manual node positions,
         // then the actual radial layout control may lay it out on demand.
         let graph=GeometryDiagramGraph(nodes:nodes,edges:edges,kind:"mind-map",rootId:"root")
-        let style=AdvancedDiagramStyle(strokeWidth:2.8,fontSize:23,cornerRadius:26,fontFamily:"sans")
+        let style=AdvancedDiagramStyle(fillColor:"#9360ED",textColor:"#FFFFFF",strokeWidth:2.8,fontSize:23,cornerRadius:26,fontFamily:"sans")
         try require(engine.setAdvancedDiagramGraph(graph,style:style))
     }
     private static func timeline(_ engine:inout DrawingEngine,asset:Asset)throws{
@@ -208,7 +211,7 @@ enum PaperDrawingNativeFixture {
         if !["11.01","11.02","11.03","11.04","11.07","11.17","11.20"].contains(id){
             document.width=1004;document.height=564
         }
-        if ["11.08","11.09","11.11"].contains(id){document.background=dark ? "#1C1B30":"#FFFFFF"}
+        if ["11.08","11.09","11.11","11.16"].contains(id){document.background=dark ? "#1C1B30":"#FFFFFF"}
         if id=="11.12"{
             document.width=2400;document.height=1600;document.background="#FFF7E2";document.resolutionDpi=300;document.transparentPaper=false
             document.paperTexture=true;document.advancedPaperSurface=AdvancedPaperSurface.textured.rawValue
@@ -263,7 +266,7 @@ enum PaperDrawingNativeFixture {
                 try require(engine.insertObjects([try image(.bird)]))
             }
             try require(engine.setAdvancedImageEffects(.init(adjustments:.init(exposure:0.3,contrast:0.14,saturation:0.24,temperature:0.06))))
-        case "11.16":try graph(&engine)
+        case "11.16":try graph(&engine,dark:dark)
         case "11.17":
             var input=AdvancedInputSettings(pressureCurve:[0,0.68,0.87,1],tiltEnabled:true)
             input.pressureEnabled=true;input.palmRejection=true;input.pencilDoubleTap="eraser";input.drawingHand="right"

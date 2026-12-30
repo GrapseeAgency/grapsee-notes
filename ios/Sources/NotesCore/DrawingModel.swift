@@ -1672,6 +1672,18 @@ public struct DrawingEngine:Sendable {
         guard let r=advancedVectorRegion(objectId),r.contours.count==1 else{reportError("Offset one simple contour at a time.");return false}
         do{return updateAdvancedVector(objectId,region:GeometryRegion(contours:[try DrawingGeometry.offset(path:r.contours[0],distance:distance)]))}catch{reportError(error.localizedDescription);return false}
     }
+    /// The Paper Typography selection outline is the same real, transformed
+    /// four-corner text geometry used for hit-testing. It belongs only to
+    /// one currently selected visible advanced text object, never a stale id
+    /// or a decorative rectangle inferred from the reference image.
+    public func paperSelectedTextContour()->[DrawingPoint]?{
+        guard selection.count==1,let id=selection.first,document.activeLayer.visible,
+            let object=document.activeLayer.objects.first(where:{$0.id==id}),object.kind=="text",
+            object.objectVisible != false,object.advancedText != nil else{return nil}
+        let (points,closed)=geometry(object)
+        guard closed,points.count==4,points.allSatisfy({$0.x.isFinite && $0.y.isFinite})else{return nil}
+        return points
+    }
     public func advancedObjectBounds(_ objectId:String)->GeometryRect?{
         guard let o=document.activeLayer.objects.first(where:{$0.id==objectId})else{return nil}
         if let region=o.vectorRegion{return try? AdvancedVector.bounds(AdvancedVector.physical(region,width:document.width,height:document.height))}

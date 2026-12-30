@@ -932,11 +932,18 @@ struct PaperAdvancedLiveCanvas:View{
     var diagramEditing:Bool=false
     var diagramControls:NativeDiagramControls?=nil
     var vectorControls:NativeVectorControls?=nil
+    var textSelectionContour:Bool=false
     var onViewport:((DrawingRulerProjection)->Void)?=nil
     var overlayContent:((DrawingRulerProjection?)->AnyView)?=nil
     @State private var projection:DrawingRulerProjection?
     @Environment(\.colorScheme) private var scheme
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var textSelectionInk:UIColor?{
+        guard textSelectionContour else{return nil}
+        // Actual Paper selection-outline inks from the two approved modes.
+        return p.dark ? UIColor(red:118.0/255,green:57.0/255,blue:230.0/255,alpha:1):
+            UIColor(red:106.0/255,green:35.0/255,blue:218.0/255,alpha:1)
+    }
     var body:some View{
         GeometryReader{geo in
             let aspect=CGFloat(engine.document.width)/CGFloat(max(1,engine.document.height))
@@ -946,7 +953,8 @@ struct PaperAdvancedLiveCanvas:View{
             let width=min(availableWidth,availableHeight*aspect),height=width/max(0.01,aspect)
             ZStack{
                 DrawingCanvas(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showGuides,diagramEditing:diagramEditing,
-                    diagramControls:diagramControls,vectorControls:vectorControls,onViewport:{value in projection=value;onViewport?(value)})
+                    diagramControls:diagramControls,vectorControls:vectorControls,textSelectionInk:textSelectionInk,
+                    onViewport:{value in projection=value;onViewport?(value)})
                 if let overlayContent{overlayContent(projection)}
             }.frame(width:max(1,width),height:max(1,height)).clipShape(RoundedRectangle(cornerRadius:5))
                 .frame(maxWidth:.infinity,maxHeight:.infinity)

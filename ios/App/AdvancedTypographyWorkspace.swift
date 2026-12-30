@@ -75,7 +75,7 @@ struct AdvancedTypographyWorkspace:View{
     }
     private var paperTypographyPage:some View{
         PaperAdvancedColumns(engine:$engine,page:.typography,onPage:onPageChange,onClose:onClose,onMore:onMore,showLeft:layout.left,showRight:layout.right,center:{
-            PaperAdvancedLiveCanvas(engine:$engine,zoom:$zoom,pan:pan,showGuides:layout.guides)
+            PaperAdvancedLiveCanvas(engine:$engine,zoom:$zoom,pan:pan,showGuides:layout.guides,textSelectionContour:!paperCalligraphy)
         },inspector:{
             ScrollView(.vertical,showsIndicators:false){
                 VStack(alignment:.leading,spacing:1){

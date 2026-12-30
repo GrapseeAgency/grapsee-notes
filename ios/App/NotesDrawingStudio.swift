@@ -151,6 +151,105 @@ private struct StudioRatioSlider:View {
     }
 }
 
+/// The Paper portrait brush-size control is a genuine native UISlider with
+/// a real 44-point view. A touch anywhere in its bounds can track the same
+/// slider value; the accessibility frame describes that actual touch area.
+private final class PaperBrushSizeNativeSlider:UISlider{
+    private var expandedTracking=false
+    override var intrinsicContentSize:CGSize{
+        let natural=super.intrinsicContentSize
+        return CGSize(width:natural.width,height:max(44,natural.height))
+    }
+    override var accessibilityFrame:CGRect{
+        get{window==nil ? super.accessibilityFrame:UIAccessibility.convertToScreenCoordinates(bounds,in:self)}
+        set{super.accessibilityFrame=newValue}
+    }
+    override func point(inside point:CGPoint,with event:UIEvent?)->Bool{
+        isEnabled && bounds.contains(point)
+    }
+    override func beginTracking(_ touch:UITouch,with event:UIEvent?)->Bool{
+        expandedTracking=false
+        let point=touch.location(in:self)
+        guard isEnabled,bounds.contains(point)else{return false}
+        // Native thumb dragging remains native. Other touches throughout
+        // the real 44pt control start actual endpoint-based track movement,
+        // rather than trusting the intrinsic track to accept an outer hit.
+        let track=trackRect(forBounds:bounds)
+        if thumbRect(forBounds:bounds,trackRect:track,value:value).contains(point),
+           super.beginTracking(touch,with:event){return true}
+        expandedTracking=true
+        trackExpanded(point)
+        return true
+    }
+    override func continueTracking(_ touch:UITouch,with event:UIEvent?)->Bool{
+        guard expandedTracking else{return super.continueTracking(touch,with:event)}
+        trackExpanded(touch.location(in:self))
+        return true
+    }
+    override func endTracking(_ touch:UITouch?,with event:UIEvent?){
+        guard expandedTracking else{super.endTracking(touch,with:event);return}
+        if let touch{trackExpanded(touch.location(in:self))}
+        expandedTracking=false
+    }
+    override func cancelTracking(with event:UIEvent?){
+        if expandedTracking{expandedTracking=false}else{super.cancelTracking(with:event)}
+    }
+    private func trackExpanded(_ point:CGPoint){
+        let track=trackRect(forBounds:bounds)
+        let first=thumbRect(forBounds:bounds,trackRect:track,value:minimumValue).midX
+        let last=thumbRect(forBounds:bounds,trackRect:track,value:maximumValue).midX
+        let span=last-first
+        guard point.x.isFinite,span.isFinite,abs(span)>0.001 else{return}
+        // Thumb endpoints are the native slider's real physical positions,
+        // including any effective RTL reversal.
+        let fraction=min(1,max(0,(point.x-first)/span))
+        let next=minimumValue+Float(fraction)*(maximumValue-minimumValue)
+        if next != value{setValue(next,animated:false);sendActions(for:.valueChanged)}
+    }
+}
+
+private struct PaperBrushSizeControl:UIViewRepresentable{
+    let size:Double
+    let tint:UIColor
+    let onSet:(Double)->Void
+    private static let logMinimum=log(0.5),logMaximum=log(512.0)
+    private static func fraction(_ size:Double)->Float{
+        Float(min(1,max(0,(log(max(0.5,size))-logMinimum)/(logMaximum-logMinimum))))
+    }
+    private static func pixels(_ fraction:Float)->Double{
+        if fraction<=0{return 0.5};if fraction>=1{return 512}
+        return exp(logMinimum+Double(fraction)*(logMaximum-logMinimum))
+    }
+    final class Coordinator:NSObject{
+        var onSet:(Double)->Void
+        init(onSet:@escaping(Double)->Void){self.onSet=onSet}
+        @objc func changed(_ slider:UISlider){
+            let size=PaperBrushSizeControl.pixels(slider.value)
+            slider.accessibilityValue="\(Int(size.rounded())) pixels"
+            onSet(size)
+        }
+    }
+    func makeCoordinator()->Coordinator{Coordinator(onSet:onSet)}
+    func makeUIView(context:Context)->PaperBrushSizeNativeSlider{
+        let slider=PaperBrushSizeNativeSlider(frame:.zero)
+        slider.minimumValue=0;slider.maximumValue=1;slider.isContinuous=true
+        slider.isAccessibilityElement=true
+        slider.accessibilityLabel="Brush size";slider.accessibilityIdentifier="drawing-brush-size"
+        slider.addTarget(context.coordinator,action:#selector(Coordinator.changed(_:)),for:.valueChanged)
+        return slider
+    }
+    func updateUIView(_ slider:PaperBrushSizeNativeSlider,context:Context){
+        context.coordinator.onSet=onSet
+        slider.tintColor=tint;slider.minimumTrackTintColor=tint
+        let fraction=Self.fraction(size)
+        if abs(slider.value-fraction)>0.000001{slider.setValue(fraction,animated:false)}
+        slider.accessibilityValue="\(Int(size.rounded())) pixels"
+    }
+    func sizeThatFits(_ proposal:ProposedViewSize,uiView:PaperBrushSizeNativeSlider,context:Context)->CGSize?{
+        CGSize(width:max(44,proposal.width ?? uiView.intrinsicContentSize.width),height:44)
+    }
+}
+
 private struct StudioExportFile: FileDocument {
     static var readableContentTypes:[UTType] { [.png,.gif,.svg,.json,.data,UTType(filenameExtension:"psd") ?? .data,UTType(filenameExtension:"gdraw") ?? .data] }
     let bytes:Data
@@ -557,12 +656,10 @@ struct DrawingStudioView: View {
                     }.frame(width:44,height:44).contentShape(Rectangle())
                 }.accessibilityLabel("Current pen colour").accessibilityValue(engine.brush.color).accessibilityIdentifier("drawing-colour-swatch")
             }.padding(.top,10)
-            // A genuine logarithmic 0.5–512 px brush size control; retains
-            // full range and supports native accessibility-adjustable values.
-            Slider(value:Binding(get:{log(max(0.5,engine.brush.size))},set:{engine.setBrush(size:exp($0))}),in:log(0.5)...log(512.0))
-                .tint(paperPalette.primaryFill).frame(minHeight:44)
-                .accessibilityLabel("Brush size").accessibilityValue("\(Int(engine.brush.size.rounded())) pixels")
-                .accessibilityIdentifier("drawing-brush-size")
+            // Keep the native slider and exact logarithmic 0.5–512px
+            // control. Its actual view and tracking are now the full 44pt.
+            PaperBrushSizeControl(size:engine.brush.size,tint:UIColor(paperPalette.primaryFill)){engine.setBrush(size:$0)}
+                .frame(maxWidth:.infinity).frame(height:44)
         }.padding(.horizontal,23).padding(.bottom,9)
     }
     private var paperCanvasToolRail:some View{

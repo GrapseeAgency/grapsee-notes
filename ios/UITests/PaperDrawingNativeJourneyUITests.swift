@@ -208,6 +208,35 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         XCTAssertFalse(el(app,"drawing-undo").isEnabled,"Fresh canvas must have no edit history")
         wait("Fresh actual canvas not blank"){self.objectCount(app)==0}
         capture(app,marker:"paper-drawing-canvas-page",controls:["drawing-save","drawing-tools-grid","drawing-brush-size"],content:["drawing-canvas"])
+        // Actual canonical frame is retained before this independent native
+        // upper/lower hit-area exercise. No fixture or model state injection.
+        let brush=actionable(app,"drawing-brush-size")
+        XCTAssertEqual(brush.elementType,.slider)
+        hitTarget(app,"drawing-brush-size")
+        XCTAssertTrue(frameVisible(app,brush,hit:true))
+        func roundedPixels()->Int? {
+            let actual=brush.value as? String ?? ""
+            guard actual.hasSuffix(" pixels") else{return nil}
+            return Int(actual.dropLast(" pixels".count))
+        }
+        XCTAssertNotNil(roundedPixels())
+        // Touch near opposite physical ends outside the old intrinsic
+        // 31pt area, still INSIDE the real native 44pt control.
+        brush.coordinate(withNormalizedOffset:CGVector(dx:0.99,dy:0.08)).tap()
+        wait("Actual upper-edge slider endpoint did not track"){[1,512].contains(roundedPixels() ?? -1)}
+        let upper=roundedPixels()
+        brush.coordinate(withNormalizedOffset:CGVector(dx:0.01,dy:0.92)).tap()
+        wait("Actual lower-edge opposite slider endpoint did not track"){roundedPixels() != upper && [1,512].contains(roundedPixels() ?? -1)}
+        let lower=roundedPixels()
+        XCTAssertEqual(Set([upper,lower].compactMap{$0}),Set([1,512]),"Real endpoint readouts must span the complete control (subpixel minimum rounds to 1)")
+        brush.coordinate(withNormalizedOffset:CGVector(dx:0.40,dy:0.08)).tap()
+        wait("Actual off-thumb upper hit did not select an interior size"){if let n=roundedPixels(){return n>1 && n<512};return false}
+        let interiorUpper=roundedPixels()
+        brush.coordinate(withNormalizedOffset:CGVector(dx:0.60,dy:0.92)).tap()
+        wait("Actual off-thumb lower hit did not change the interior size"){if let n=roundedPixels(){return n>1 && n<512 && n != interiorUpper};return false}
+        XCTAssertEqual(objectCount(app),0,"Brush touch must not ink or mutate artwork")
+        XCTAssertFalse(el(app,"drawing-undo").isEnabled,"Brush size is a preference, not an artwork undo entry")
+        let brushHitProof="Actual native slider >=44pt; real upper/lower endpoint readouts \(upper ?? -1)/\(lower ?? -1) rounded px; distinct actual interior readouts \(interiorUpper ?? -1)/\(roundedPixels() ?? -1) px; untouched blank artwork and history. "
         drag(el(app,"drawing-canvas"),from:CGVector(dx:0.25,dy:0.35),to:CGVector(dx:0.67,dy:0.55))
         wait("Real stroke did not create exactly one object and Undo"){self.el(app,"drawing-undo").isEnabled && self.objectCount(app)==1}
         tap(app,"drawing-undo")
@@ -236,7 +265,7 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         wait("Actual saved editable stroke did not survive process restart",timeout:30){
             self.objectCount(app)==1 && self.label(self.el(app,"drawing-title")).contains(title)
         }
-        proof(app,"Blank 0, real stroke 1, Undo 0, Redo 1, actual Save=Saved and exact title/one editable stroke after app restart.",ids:["drawing-title","drawing-canvas","drawing-save"])
+        proof(app,brushHitProof+"Blank 0, real stroke 1, Undo 0, Redo 1, actual Save=Saved and exact title/one editable stroke after app restart.",ids:["drawing-title","drawing-canvas","drawing-save","drawing-brush-size"])
     }
     func testPaper1102Tools() {
         let app=open("11.02")

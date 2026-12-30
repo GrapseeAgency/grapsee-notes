@@ -1483,7 +1483,8 @@ enum DrawingStudioRenderer {
         ctx.addPath(path);ctx.strokePath()
     }
 
-    static func selection(_ ctx:CGContext,engine:DrawingEngine,rasterPreview:UIImage?=nil) {
+    static func selection(_ ctx:CGContext,engine:DrawingEngine,rasterPreview:UIImage?=nil,
+                          textSelectionInk:UIColor?=nil,pointsPerPixel:CGFloat=1) {
         let document=engine.document,s=size(document)
         if let preview=rasterPreview{inContext(ctx){preview.draw(in:CGRect(origin:.zero,size:s))}}
         if engine.advancedMeasurementActive || engine.advancedMeasurement != nil{guideMeasurement(ctx,engine:engine);return}
@@ -1502,6 +1503,22 @@ enum DrawingStudioRenderer {
             }else{
                 ctx.stroke(CGRect(x:min(first.x,last.x),y:min(first.y,last.y),width:abs(last.x-first.x),height:abs(last.y-first.y)))
             }
+        }
+        // Typography's Paper Text route supplies a real themed contour.
+        // Keep the physical transformed hit corners, not an axis-aligned
+        // bounding box or a padded baseline anchor. No simulated handles.
+        if let ink=textSelectionInk,selected.count==1,let object=selected.first,
+           object.kind=="text",object.advancedText != nil{
+            // Hidden or stale text is not a visible selection: never fall
+            // through to a misleading generic text bounding box.
+            guard pointsPerPixel.isFinite,pointsPerPixel>0,
+                let outline=engine.paperSelectedTextContour(),let first=outline.first else{return}
+            ctx.setStrokeColor(ink.cgColor);ctx.setLineWidth(1.3/pointsPerPixel)
+            ctx.setLineDash(phase:0,lengths:[])
+            ctx.move(to:canvasPoint(first,size:s))
+            for point in outline.dropFirst(){ctx.addLine(to:canvasPoint(point,size:s))}
+            ctx.closePath();ctx.strokePath()
+            return
         }
         for object in selected {
             let pts=object.points.map{canvasPoint($0,size:s)}
@@ -1528,15 +1545,16 @@ struct DrawingCanvas: UIViewRepresentable {
     var diagramEditing:Bool=false
     var diagramControls:NativeDiagramControls?=nil
     var vectorControls:NativeVectorControls?=nil
+    var textSelectionInk:UIColor?=nil
     var onViewport:((DrawingRulerProjection)->Void)?=nil
 
     func makeUIView(context:Context) -> DrawingCanvasView {
         let view = DrawingCanvasView(frame:.zero)
-        view.configure(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showAdvancedGuides,diagramEditing:diagramEditing,diagramControls:diagramControls,vectorControls:vectorControls,onViewport:onViewport,fitGeneration:fitGeneration)
+        view.configure(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showAdvancedGuides,diagramEditing:diagramEditing,diagramControls:diagramControls,vectorControls:vectorControls,textSelectionInk:textSelectionInk,onViewport:onViewport,fitGeneration:fitGeneration)
         return view
     }
     func updateUIView(_ view:DrawingCanvasView,context:Context) {
-        view.configure(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showAdvancedGuides,diagramEditing:diagramEditing,diagramControls:diagramControls,vectorControls:vectorControls,onViewport:onViewport,fitGeneration:fitGeneration)
+        view.configure(engine:$engine,zoom:$zoom,pan:pan,showAdvancedGuides:showAdvancedGuides,diagramEditing:diagramEditing,diagramControls:diagramControls,vectorControls:vectorControls,textSelectionInk:textSelectionInk,onViewport:onViewport,fitGeneration:fitGeneration)
     }
 }
 
@@ -1550,6 +1568,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate,UIPencilInterac
     private var zoom:Binding<Double>?
     private var isPan=false
     private var showAdvancedGuides=true
+    private var textSelectionInk:UIColor?
     private var diagramEditing=false
     private var diagramControls:NativeDiagramControls?=nil
     private var pickSource:NativeDiagramPickSource?
@@ -1706,7 +1725,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate,UIPencilInterac
         if let doc=engine?.wrappedValue.document{keepOffsetVisible(document:doc,zoom:zoom?.wrappedValue ?? 1);setNeedsDisplay()}
     }
 
-    func configure(engine:Binding<DrawingEngine>,zoom:Binding<Double>,pan:Bool,showAdvancedGuides:Bool,diagramEditing:Bool,diagramControls:NativeDiagramControls?,vectorControls:NativeVectorControls?,onViewport:((DrawingRulerProjection)->Void)?,fitGeneration:Int) {
+    func configure(engine:Binding<DrawingEngine>,zoom:Binding<Double>,pan:Bool,showAdvancedGuides:Bool,diagramEditing:Bool,diagramControls:NativeDiagramControls?,vectorControls:NativeVectorControls?,textSelectionInk:UIColor?,onViewport:((DrawingRulerProjection)->Void)?,fitGeneration:Int) {
         let document=engine.wrappedValue.document
         if documentID != document.id {
             pencilReturn=nil
@@ -1722,7 +1741,7 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate,UIPencilInterac
             tracking=nil;trackingStartTimestamp=nil;vectorGesture=nil
         }
         if onViewport==nil {lastViewport=nil};self.onViewport=onViewport
-        self.vectorControls=vectorControls
+        self.vectorControls=vectorControls;self.textSelectionInk=textSelectionInk
         accessibilityIdentifier=diagramEditing ? "advanced-diagram-node-overlay":"drawing-canvas"
         let settings=document.advancedInputSettings
         if DrawingCatalog.find(engine.wrappedValue.toolId)?.kind != "erase"{pencilReturn=nil}
@@ -1893,7 +1912,8 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate,UIPencilInterac
             return image
         }
         if showAdvancedGuides{DrawingStudioRenderer.guides(ctx,document:document)}
-        DrawingStudioRenderer.selection(ctx,engine:engine,rasterPreview:rasterSelectionPreview)
+        DrawingStudioRenderer.selection(ctx,engine:engine,rasterPreview:rasterSelectionPreview,
+            textSelectionInk:textSelectionInk,pointsPerPixel:sx)
         if let selected=diagramControls?.selection{diagramHalo(selected,in:ctx,document:document,pointsPerPixel:sx)}
         vectorControls?.draw(in:ctx,scale:Double(sx),gesture:vectorGesture)
         ctx.restoreGState()
