@@ -764,13 +764,13 @@ private struct PaperSquareHSVWheel:View{
             let huePoint=CGPoint(x:center.x+radius*cos(angle),y:center.y+radius*sin(angle))
             let sv=CGPoint(x:rect.minX+rect.width*CGFloat(saturation),y:rect.minY+rect.height*CGFloat(1-brightness))
             ZStack(alignment:.topLeading){
-                Circle().strokeBorder(AngularGradient(colors:[.red,.yellow,.green,.cyan,.blue,Color(hue:5.0/6,saturation:1,brightness:1),.red],center:.center),lineWidth:ring)
+                Circle().strokeBorder(AngularGradient(colors:(0...6).map{ringPigment(Double($0)*60)},center:.center),lineWidth:ring)
                     .frame(width:side,height:side)
                 ZStack{
                     LinearGradient(colors:[.white,Color(hue:hue/360,saturation:1,brightness:1)],startPoint:.leading,endPoint:.trailing)
                     LinearGradient(colors:[.clear,.black],startPoint:.top,endPoint:.bottom)
                 }.frame(width:rect.width,height:rect.height).clipShape(RoundedRectangle(cornerRadius:6)).position(x:rect.midX,y:rect.midY)
-                marker(Color(hue:hue/360,saturation:1,brightness:1)).position(huePoint)
+                marker(ringPigment(hue)).position(huePoint)
                 marker(Color(hue:hue/360,saturation:saturation,brightness:brightness)).position(sv)
             }.frame(width:side,height:side).contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance:0).onChanged{value in
@@ -796,6 +796,11 @@ private struct PaperSquareHSVWheel:View{
                 @unknown default:break
                 }
             }.accessibilityIdentifier("advanced-colour-wheel")
+    }
+    /// Measured hue-only pigment has fixed saturation/value; actual ink
+    /// and the full SV square keep the user's independent exact HSV choice.
+    private func ringPigment(_ value:Double)->Color{
+        Color(hue:value/360,saturation:167.0/241.0,brightness:241.0/255.0)
     }
     private func marker(_ color:Color)->some View{
         Circle().fill(color).overlay(Circle().strokeBorder(Color.white,lineWidth:2))

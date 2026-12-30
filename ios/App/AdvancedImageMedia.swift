@@ -16,16 +16,16 @@ enum AdvancedImageMedia{
     }
     static func dimensions(document:DrawingDocument,objectId:String)throws->(width:Int,height:Int){let(_,_,w,h)=try source(document,objectId,"inspect");return(w,h)}
     /// Exact current source for the actual selected operation, not a metadata
-    /// probe. Eagerly decode the original bytes with the same ImageIO path and
-    /// raw pixel dimensions used by prepare; never re-encode or mutate them.
-    static func operationPreview(document:DrawingDocument,objectId:String,operation:String)throws->(width:Int,height:Int,bytes:Data){
-        let(object,src,w,h)=try source(document,objectId,operation)
-        guard let raw=object.imageBase64,let bytes=Data(base64Encoded:raw),
-            let decoded=CGImageSourceCreateImageAtIndex(src,0,[kCGImageSourceShouldCache:true,kCGImageSourceShouldCacheImmediately:true] as CFDictionary),
+    /// probe. Keep the eagerly decoded immutable pixels from the same ImageIO
+    /// path and raw pixel dimensions used by prepare. Never re-encode, mutate
+    /// or decode those source bytes a second time on the UI thread.
+    static func operationPreview(document:DrawingDocument,objectId:String,operation:String)throws->(width:Int,height:Int,image:CGImage){
+        let(_,src,w,h)=try source(document,objectId,operation)
+        guard let decoded=CGImageSourceCreateImageAtIndex(src,0,[kCGImageSourceShouldCache:true,kCGImageSourceShouldCacheImmediately:true] as CFDictionary),
             decoded.width==w,decoded.height==h else{
             throw AdvancedImageOperations.ImageError.invalid("The selected image could not be decoded for this operation.")
         }
-        return(w,h,bytes)
+        return(w,h,decoded)
     }
     private static func argb(_ cg:CGImage,_ w:Int,_ h:Int)throws->[UInt32]{
         var bytes=[UInt8](repeating:0,count:w*h*4)

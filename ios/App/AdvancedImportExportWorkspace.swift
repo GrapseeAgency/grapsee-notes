@@ -145,7 +145,7 @@ struct AdvancedImportExportWorkspace:View{
                     .frame(maxHeight:.infinity)
                 if exportMode{
                     HStack{
-                        PaperCopy(value:useAsset ? (selectedAsset?.name ?? doc.title):doc.title,size:15,bold:true,color:p.text).lineLimit(1)
+                        PaperCopy(value:useAsset ? (selectedAsset?.name ?? "No selected image"):doc.title,size:15,bold:true,color:p.text).lineLimit(1)
                         Spacer(minLength:4)
                         PaperCopy(value:paperExportMetadata,size:12,color:p.secondary).lineLimit(1).minimumScaleFactor(0.72)
                     }.accessibilityIdentifier("paper-export-metadata")
@@ -176,14 +176,20 @@ struct AdvancedImportExportWorkspace:View{
             let height=width/max(0.01,aspect)
             ZStack{
                 p.surface
-                if (!exportMode || useAsset),let selectedAsset{ImportedAssetPreview(asset:selectedAsset,document:doc)}
-                else{PaperExportDocumentPreview(document:doc)}
+                if exportMode && useAsset && selectedAsset==nil{
+                    PaperCopy(value:"The selected image is unavailable. Choose an available raster image.",size:13,color:p.secondary)
+                        .accessibilityIdentifier("paper-export-asset-preview-failure")
+                }else if (!exportMode || useAsset),let selectedAsset{
+                    PaperImportedAssetPreview(asset:selectedAsset,exportFormat:exportMode && useAsset ? format:nil,transparent:transparency)
+                }else{
+                    PaperExportDocumentPreview(document:doc,exportFormat:exportMode ? format:nil,transparent:transparency,preserveLayers:preserveLayers)
+                }
             }.frame(width:width,height:height).clipShape(RoundedRectangle(cornerRadius:5))
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
         }.accessibilityIdentifier("paper-export-preview")
     }
     private var paperExportMetadata:String{
-        if useAsset,let selectedAsset{return assetInfo(selectedAsset)}
+        if useAsset{return selectedAsset.map{assetInfo($0)} ?? "No available raster source"}
         if format.animation{
             if let state=paperTimeline(){return "\(state.scenes.reduce(0){$0+$1.clips.count}) frames · \(state.fps) fps"}
             return "\(doc.frames.count) frames"
@@ -482,38 +488,194 @@ private struct StudioDocumentPreview:View{
     @State private var image:UIImage?
     var body:some View{ZStack{modern.background;if let image{Image(uiImage:image).resizable().scaledToFit()}}.task(id:document){let snapshot=document;let bytes=try? await Task.detached(priority:.utility){try DrawingStudioRenderer.framePreviewData(document:snapshot,frameId:snapshot.activeFrameId,maximumSide:600)}.value;guard !Task.isCancelled else{return};image=bytes.flatMap{UIImage(data:$0)}}.accessibilityHidden(true)}
 }
+/// Paper preview pixels use the existing export source/rendering rules at a
+/// bounded display size. They never change the document or the native encoder.
+private enum PaperExportPreviewPixels{
+    static func whiteComposite(_ image:CGImage)throws->CGImage{
+        guard let space=CGColorSpace(name:CGColorSpace.sRGB),
+            let context=CGContext(data:nil,width:image.width,height:image.height,bitsPerComponent:8,bytesPerRow:0,
+                space:space,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)else{throw CocoaError(.fileReadCorruptFile)}
+        let bounds=CGRect(x:0,y:0,width:CGFloat(image.width),height:CGFloat(image.height))
+        // Match the existing raster file exporter: an opaque requested
+        // output fills the backdrop white, including originally clear paper.
+        context.setFillColor(UIColor.white.cgColor);context.fill(bounds)
+        context.interpolationQuality = .high;context.draw(image,in:bounds)
+        guard let output=context.makeImage()else{throw CocoaError(.fileWriteUnknown)}
+        return output
+    }
+    static func asset(_ asset:ImportAsset,opaque:Bool)throws->(CGImage,Int,Int){
+        guard let raw=asset.object.imageBase64,let bytes=Data(base64Encoded:raw),(24...2097152).contains(bytes.count),
+            let source=CGImageSourceCreateWithData(bytes as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
+            let properties=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+            let w=properties[kCGImagePropertyPixelWidth] as? NSNumber,let h=properties[kCGImagePropertyPixelHeight] as? NSNumber,
+            (1...4096).contains(w.intValue),(1...4096).contains(h.intValue),
+            let image=CGImageSourceCreateThumbnailAtIndex(source,0,[
+                kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:false,
+                kCGImageSourceThumbnailMaxPixelSize:600,kCGImageSourceShouldCache:true,kCGImageSourceShouldCacheImmediately:true
+            ] as CFDictionary),(1...601).contains(image.width),(1...601).contains(image.height)else{throw CocoaError(.fileReadCorruptFile)}
+        let scale=min(1,600.0/Double(max(w.intValue,h.intValue)))
+        let expectedW=max(1,Int((Double(w.intValue)*scale).rounded())),expectedH=max(1,Int((Double(h.intValue)*scale).rounded()))
+        guard abs(image.width-expectedW)<=1,abs(image.height-expectedH)<=1 else{throw CocoaError(.fileReadCorruptFile)}
+        // The real exporter reads raw first-image pixels, never EXIF display
+        // rotation; the bounded preview follows the same orientation.
+        return (opaque ? try whiteComposite(image):image,w.intValue,h.intValue)
+    }
+}
+
 /// Paper export preview uses the actual decoded current-document rendering.
-/// A stale previous document or renderer failure is never presented as ready.
+/// Animation formats sample real scene time; static formats sample the active
+/// frame. The existing transparency/raster backdrop choice is also respected.
 private struct PaperExportDocumentPreview:View{
     let document:DrawingDocument
+    let exportFormat:AdvancedOutputFormat?
+    let transparent:Bool
+    let preserveLayers:Bool
     @Environment(\.colorScheme) private var scheme
     @State private var image:UIImage?
-    @State private var displayed:DrawingDocument?
+    @State private var displayed:Key?
+    @State private var generation=UUID()
     @State private var failed=false
+    private struct Key:Equatable,Sendable{
+        let document:DrawingDocument
+        let exportFormat:AdvancedOutputFormat?
+        let transparent:Bool
+        let preserveLayers:Bool
+        var animation:AdvancedAnimationState?{exportFormat?.animation==true ? document.advancedAnimationState:nil}
+        var rasterized:Bool{exportFormat?.raster==true || (exportFormat == .psd && !preserveLayers)}
+        var opaqueRaster:Bool{rasterized && (exportFormat == .jpg || !transparent)}
+        var frameName:String?{
+            if let animation{
+                guard let scene=animation.activeScene else{return nil}
+                let id=scene.frameAt(animation.playheadMs)
+                return document.frames.first(where:{$0.id==id})?.name
+            }
+            return document.activeFrame.name
+        }
+        var reading:String{
+            var value="\(document.title), \(document.width) × \(document.height) pixels"
+            if let name=frameName{value += "; "+name}
+            if let animation{value += "; \(animation.playheadMs) milliseconds"}
+            if (rasterized && transparent && !opaqueRaster) || (exportFormat == .svg && transparent){value += "; Transparent background option"}
+            return value
+        }
+    }
+    private var key:Key{.init(document:document,exportFormat:exportFormat,transparent:transparent,preserveLayers:preserveLayers)}
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     var body:some View{
         ZStack{
             p.surface
-            if displayed==document,let image{
+            if displayed==key,let image{
                 Image(uiImage:image).resizable().scaledToFit()
                     .accessibilityLabel("Rendered current drawing")
-                    .accessibilityValue("\(document.title), \(document.width) × \(document.height) pixels")
+                    .accessibilityValue(key.reading)
                     .accessibilityIdentifier("paper-export-rendered-image")
-            }else if displayed==document && failed{
+            }else if displayed==key && failed{
                 PaperCopy(value:"The current drawing could not be previewed.",size:13,color:p.secondary)
                     .accessibilityIdentifier("paper-export-preview-failure")
             }else{ProgressView("Rendering actual drawing…").font(.caption)}
-        }.task(id:document){
-            let snapshot=document
-            let bytes=try? await Task.detached(priority:.utility){
-                try DrawingStudioRenderer.framePreviewData(document:snapshot,frameId:snapshot.activeFrameId,maximumSide:600)
-            }.value
+        }.task(id:key){
             guard !Task.isCancelled else{return}
-            let decoded=bytes.flatMap{UIImage(data:$0)}
-            image=decoded;failed=decoded==nil;displayed=snapshot
+            let snapshot=key,owner=UUID()
+            generation=owner
+            let worker:Task<CGImage,Error> = Task.detached(priority:.utility){
+                try Task.checkCancellation()
+                let bytes:Data
+                if let animation=snapshot.animation{
+                    guard let scene=animation.activeScene else{throw CocoaError(.fileReadCorruptFile)}
+                    // Animation previews match the actual playhead with no
+                    // display onion. The editable active frame is independent.
+                    let rendered=try DrawingStudioRenderer.renderAdvancedAnimation(document:snapshot.document,state:animation,sceneId:scene.id,
+                        timeMs:animation.playheadMs,maximumSide:600,onion:false)
+                    guard let data=rendered.pngData()else{throw CocoaError(.fileWriteUnknown)}
+                    bytes=data
+                }else{
+                    var source=snapshot.document
+                    // SVG exporter explicitly chooses its paper flag; other
+                    // raster formats use the actual transparent renderer flag.
+                    if snapshot.exportFormat == .svg{source.transparentPaper=snapshot.transparent}
+                    bytes=try DrawingStudioRenderer.framePreviewData(document:source,frameId:source.activeFrameId,maximumSide:600,
+                        transparent:snapshot.rasterized && snapshot.transparent)
+                }
+                try Task.checkCancellation()
+                guard let decoded=PaperNativePreviewPixels.decode(bytes,maximumSide:600)else{throw CocoaError(.fileReadCorruptFile)}
+                try Task.checkCancellation()
+                return snapshot.opaqueRaster ? try PaperExportPreviewPixels.whiteComposite(decoded):decoded
+            }
+            do{
+                let result=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
+                guard !Task.isCancelled,generation==owner else{return}
+                image=UIImage(cgImage:result);failed=false;displayed=snapshot
+            }catch{
+                guard !Task.isCancelled,generation==owner else{return}
+                image=nil;failed=true;displayed=snapshot
+            }
         }
     }
 }
+
+/// A selected imported asset is a separate actual export source, not the
+/// drawing's active frame. Only decoded pixels for its current identity and
+/// output choice may be presented; the legacy asset grid is unchanged.
+private struct PaperImportedAssetPreview:View{
+    let asset:ImportAsset
+    let exportFormat:AdvancedOutputFormat?
+    let transparent:Bool
+    @Environment(\.colorScheme) private var scheme
+    @State private var image:UIImage?
+    @State private var actualSize:CGSize?
+    @State private var displayed:Key?
+    @State private var generation=UUID()
+    @State private var failed=false
+    private struct Key:Equatable,Sendable{
+        let asset:ImportAsset
+        let exportFormat:AdvancedOutputFormat?
+        let transparent:Bool
+        var rasterAllowed:Bool{exportFormat==nil || exportFormat?.raster==true}
+        var opaque:Bool{exportFormat != nil && (exportFormat == .jpg || !transparent)}
+    }
+    private var key:Key{.init(asset:asset,exportFormat:exportFormat,transparent:transparent)}
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        ZStack{
+            p.surface
+            if !key.rasterAllowed || (exportFormat != nil && asset.object.imageBase64==nil){
+                PaperCopy(value:"Choose PNG, JPG or PDF for a supported raster asset.",size:13,color:p.secondary)
+            }else if asset.object.imageBase64==nil{
+                if let vector=asset.object.vectorRegion{
+                    VectorRegionPreview(region:vector,fill:asset.object.advancedVectorStyle?.fillColor,stroke:asset.object.advancedVectorStyle?.strokeColor)
+                }else{PaperCopy(value:"This editable asset has no standalone raster preview.",size:13,color:p.secondary)}
+            }else if displayed==key,let image,let actualSize{
+                Image(uiImage:image).resizable().scaledToFit()
+                    .accessibilityLabel("Rendered imported image")
+                    .accessibilityValue(asset.name+", \(Int(actualSize.width)) × \(Int(actualSize.height)) pixels"+(exportFormat != nil && transparent && !key.opaque ? "; Transparent background option":""))
+                    .accessibilityIdentifier("paper-export-rendered-asset")
+            }else if displayed==key && failed{
+                PaperCopy(value:"The selected image could not be previewed.",size:13,color:p.secondary)
+                    .accessibilityIdentifier("paper-export-asset-preview-failure")
+            }else{ProgressView("Decoding selected image…").font(.caption)}
+        }.task(id:key){
+            guard !Task.isCancelled else{return}
+            let snapshot=key,owner=UUID()
+            generation=owner
+            guard snapshot.rasterAllowed,snapshot.asset.object.imageBase64 != nil else{return}
+            let worker:Task<(CGImage,Int,Int),Error> = Task.detached(priority:.utility){
+                try Task.checkCancellation()
+                let result=try PaperExportPreviewPixels.asset(snapshot.asset,opaque:snapshot.opaque)
+                try Task.checkCancellation()
+                return result
+            }
+            do{
+                let result=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
+                guard !Task.isCancelled,generation==owner else{return}
+                image=UIImage(cgImage:result.0);actualSize=CGSize(width:CGFloat(result.1),height:CGFloat(result.2));failed=false;displayed=snapshot
+            }catch{
+                guard !Task.isCancelled,generation==owner else{return}
+                image=nil;actualSize=nil;failed=true;displayed=snapshot
+            }
+        }
+    }
+}
+
 private enum NativeBatchExporter{
     static func prepare(_ jobs:[ExportJob])async throws->PreparedExportBatch{
         guard !jobs.isEmpty,jobs.count<=8 else{throw CocoaError(.fileWriteUnknown)}

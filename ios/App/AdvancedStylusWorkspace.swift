@@ -69,12 +69,11 @@ struct AdvancedStylusWorkspace:View{
                     PaperAdvancedSegments(items:[InputWorkspaceTab.stylus,.gestures],selection:tab == .stylus ? .stylus:.gestures,
                         title:{$0 == .stylus ? "Stylus":"Gestures"},id:{"advanced-stylus-tab-"+$0.rawValue},choose:{tab=$0})
                     if tab == .stylus{
-                        Toggle("Pressure sensitivity",isOn:Binding(get:{settings.pressureEnabled != false},set:{value in update{$0.pressureEnabled=value}}))
-                            .font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44).accessibilityIdentifier("paper-stylus-pressure-enabled")
-                        Toggle("Tilt shading",isOn:Binding(get:{settings.tiltEnabled != false},set:{value in update{$0.tiltEnabled=value}}))
-                            .font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44).accessibilityIdentifier("advanced-stylus-tilt-enabled")
-                        Toggle("Palm rejection",isOn:binding(\.palmRejection)).font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44)
-                            .accessibilityIdentifier("advanced-stylus-palm-rejection")
+                        PaperAdvancedToggle(title:"Pressure sensitivity",value:Binding(get:{settings.pressureEnabled != false},set:{value in update{$0.pressureEnabled=value}}),
+                            id:"paper-stylus-pressure-enabled")
+                        PaperAdvancedToggle(title:"Tilt shading",value:Binding(get:{settings.tiltEnabled != false},set:{value in update{$0.tiltEnabled=value}}),
+                            id:"advanced-stylus-tilt-enabled")
+                        PaperAdvancedToggle(title:"Palm rejection",value:binding(\.palmRejection),id:"advanced-stylus-palm-rejection")
                         PaperAdvancedMenu(title:"Double tap",items:["none","eraser","undo","redo"],selection:settings.pencilDoubleTap ?? "none",
                             label:{$0=="none" ? "Off":$0.capitalized},id:"paper-stylus-double-tap",choose:{value in update{$0.pencilDoubleTap=value}})
                         PaperAdvancedMenu(title:"Drawing hand",items:["right","left"],selection:settings.drawingHand ?? "right",
@@ -322,7 +321,13 @@ private struct StylusSamplePad:UIViewRepresentable{
         var onSample:((StylusReceipt)->Void)?
         var settings=AdvancedInputSettings()
         var paperDark:Bool?{didSet{
-            if let paperDark{backgroundColor=paperDark ? UIColor(red:0.16,green:0.12,blue:0.19,alpha:1):UIColor(red:0.95,green:0.93,blue:0.95,alpha:1)}
+            if let paperDark{
+                // This independent UIKit calibration surface is opaque
+                // Paper material; it never alters the actual drawing.
+                backgroundColor=paperDark
+                    ? UIColor(red:35.0/255,green:33.0/255,blue:57.0/255,alpha:1)
+                    : UIColor(red:242.0/255,green:238.0/255,blue:241.0/255,alpha:1)
+            }
             else{backgroundColor=UIColor(red:0.05,green:0.045,blue:0.08,alpha:1)}
         }}
         var target=CGPoint(x:0.5,y:0.5)

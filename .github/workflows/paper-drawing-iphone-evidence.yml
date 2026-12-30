@@ -313,6 +313,26 @@ jobs:
         timeout-minutes: 26
         shell: bash
         run: bash tools/paper-drawing-iphone-case.sh Dark-11.20 testPaper1120Presets dark
+      - name: Exercise real Light image operation (noncanonical)
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'H' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-image-operation testPaperDrawingImageOperationSafety light
+      - name: Exercise real Dark image operation (noncanonical)
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'H' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-image-operation testPaperDrawingImageOperationSafety dark
+      - name: Exercise real Light preview identity (noncanonical)
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'I' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Light-preview-identity testPaperDrawingPreviewIdentitySafety light
+      - name: Exercise real Dark preview identity (noncanonical)
+        if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' && matrix.scope == 'I' }}
+        timeout-minutes: 26
+        shell: bash
+        run: bash tools/paper-drawing-iphone-case.sh Dark-preview-identity testPaperDrawingPreviewIdentitySafety dark
       - name: Capture actual compact iPhone drawing journey
         if: ${{ always() && !cancelled() && steps.paper_iphone_build.conclusion == 'success' && steps.paper_fixture.conclusion == 'success' }}
         timeout-minutes: 26
@@ -324,7 +344,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for label in Light-11.01 Light-11.02 Light-11.03 Light-11.04 Light-11.05 Light-11.07 Light-11.08 Light-11.09 Light-11.10 Light-11.11 Light-11.12 Light-11.13 Light-11.14 Light-11.15 Light-11.16 Light-11.17 Light-11.18 Light-11.19 Light-11.20 Dark-11.01 Dark-11.02 Dark-11.03 Dark-11.04 Dark-11.05 Dark-11.07 Dark-11.08 Dark-11.09 Dark-11.10 Dark-11.11 Dark-11.12 Dark-11.13 Dark-11.14 Dark-11.15 Dark-11.16 Dark-11.17 Dark-11.18 Dark-11.19 Dark-11.20 compact; do
+          for label in Light-11.01 Light-11.02 Light-11.03 Light-11.04 Light-11.05 Light-11.07 Light-11.08 Light-11.09 Light-11.10 Light-11.11 Light-11.12 Light-11.13 Light-11.14 Light-11.15 Light-11.16 Light-11.17 Light-11.18 Light-11.19 Light-11.20 Dark-11.01 Dark-11.02 Dark-11.03 Dark-11.04 Dark-11.05 Dark-11.07 Dark-11.08 Dark-11.09 Dark-11.10 Dark-11.11 Dark-11.12 Dark-11.13 Dark-11.14 Dark-11.15 Dark-11.16 Dark-11.17 Dark-11.18 Dark-11.19 Dark-11.20 Light-image-operation Dark-image-operation Light-preview-identity Dark-preview-identity compact; do
             DIR="$EVIDENCE/raw/$label"
             RESULT="$RUNNER_TEMP/paper-drawing-iphone-$label.xcresult"
             if [ -d "$RESULT" ] && [ ! -f "$DIR/manifest.json" ]; then

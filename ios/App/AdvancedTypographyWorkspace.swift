@@ -64,11 +64,14 @@ struct AdvancedTypographyWorkspace:View{
             if !message.isEmpty{VStack{Spacer();Text(message).padding(9).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-typography-feedback")}.allowsHitTesting(false)}
         }.onAppear{
             style.fillColor=engine.brush.color;x=Double(engine.document.width)*0.23;y=Double(engine.document.height)*0.32
+            // A real Paper Text workspace picks existing objects, never
+            // paints with the previously active ink before the first touch.
+            if paper && !paperCalligraphy && engine.toolId != "select.rect"{_ = engine.selectTool("select.rect")}
             if let item=textObjects.last(where:{engine.selection.contains($0.id)}){select(item)}
-            else if paper,textObjects.count==1,let item=textObjects.first{select(item)}
-        }.onChange(of:engine.selection){_ in if let item=textObjects.last(where:{engine.selection.contains($0.id)}){select(item)}}
+            else if paper,engine.selection.isEmpty,textObjects.count==1,let item=textObjects.first{select(item)}
+        }.onChange(of:engine.selection){_ in syncCanvasTextSelection()}
             .onChange(of:engine.document.activeLayerId){_ in selectedID=nil;content=""}
-            .onChange(of:selectedObject){item in if let item{select(item)}}
+            .onChange(of:selectedObject){item in if let item,!paper || engine.selection.contains(item.id){select(item)}}
     }
     private var paperTypographyPage:some View{
         PaperAdvancedColumns(engine:$engine,page:.typography,onPage:onPageChange,onClose:onClose,onMore:onMore,showLeft:layout.left,showRight:layout.right,center:{
@@ -79,7 +82,7 @@ struct AdvancedTypographyWorkspace:View{
                     PaperAdvancedSegments(items:[false,true],selection:paperCalligraphy,title:{$0 ? "Calligraphy":"Text"},
                         id:{$0 ? "paper-typography-calligraphy":"paper-typography-text"},choose:{value in
                             paperCalligraphy=value;inputFocused=false
-                            if value{calligraphy()}else{_ = engine.selectTool("select.rect")}
+                            if value{calligraphy()}else{_ = engine.selectTool("select.rect");syncCanvasTextSelection()}
                         })
                     if paperCalligraphy{
                         PaperCopy(value:"Draw lettering directly on the canvas.",size:13,color:p.secondary).padding(.vertical,5)
@@ -307,6 +310,7 @@ struct AdvancedTypographyWorkspace:View{
                     HStack(spacing:5){Image(systemName:"textformat").foregroundStyle(AdvancedTheme.glyph);Text(item.text).font(.system(size:metrics.font(19,floor:12),design:.serif)).lineLimit(1);Spacer();if selectedID==item.id{Image(systemName:"checkmark.circle.fill")}}
                         .padding(6).frame(minHeight:metrics.hit(42)).modifier(AdvancedPlate(selected:selectedID==item.id,radius:8,subtle:true))
                 }.accessibilityIdentifier("advanced-typography-object-"+item.id)
+                    .accessibilityAddTraits(paper && engine.selection.contains(item.id) ? .isSelected:[])
             }
             AdvancedTitle(title:"Layers",metrics:metrics){Text("\(engine.document.activeFrame.layers.count)").font(.caption)}
             ForEach(Array(engine.document.activeFrame.layers.reversed())){layer in
@@ -395,7 +399,15 @@ struct AdvancedTypographyWorkspace:View{
         }}
     }
     private func calligraphy(){if engine.selectTool("ink.calligraphy"){toast("Calligraphy pen selected. Draw on the canvas.")}else{toast("Calligraphy pen unavailable")}}
-    private func newText(){selectedID=nil;content="";tab = .text;inputFocused=false}
+    private func newText(){selectedID=nil;content="";tab = .text;inputFocused=false;if paper{engine.clearSelection()}}
+    private func syncCanvasTextSelection(){
+        if let item=textObjects.last(where:{engine.selection.contains($0.id)}){select(item)}
+        else if paper,!paperCalligraphy,selectedID != nil{
+            // An explicit selection moved away from the old text. Drop
+            // that hidden target rather than applying edits to its UUID.
+            selectedID=nil;content="";inputFocused=false
+        }
+    }
     private func select(_ item:DrawingObject){
         selectedID=item.id;content=item.text
         if !engine.selection.contains(item.id){_ = engine.selectAdvancedObject(item.id)}
@@ -408,7 +420,11 @@ struct AdvancedTypographyWorkspace:View{
         inputFocused=false
         let point=GeometryPoint(x:x,y:y)
         if let selectedID{
-            guard selectedObject != nil else{toast("The selected text no longer exists. Select it again.");return}
+            guard selectedObject != nil,!paper || engine.selection.contains(selectedID) else{
+                if paper{syncCanvasTextSelection();toast("The selected text is no longer active. Select it again.")}
+                else{toast("The selected text no longer exists. Select it again.")}
+                return
+            }
             if engine.updateAdvancedText(selectedID,text:text,at:point,style:style){toast("Text updated. Undo is available.")}else{toast(engine.lastError ?? "Text properties could not be applied")}
         }else if engine.insertAdvancedText(text,at:point,style:style){
             if let added=engine.document.activeLayer.objects.last(where:{$0.kind=="text"}){select(added)}

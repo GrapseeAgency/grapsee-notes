@@ -514,6 +514,50 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         let id=String(status.identifier.dropFirst("paper-notification-status-".count));XCTAssertNotNil(UUID(uuidString:id))
         return id
     }
+    private func actualAdjacentCalendar(_ day:Date,calendar base:Calendar){
+        var cal=base;cal.firstWeekday=2
+        let formatter=DateFormatter();formatter.locale=cal.locale ?? .current
+        formatter.calendar=cal;formatter.timeZone=cal.timeZone;formatter.dateStyle = .full;formatter.timeStyle = .none
+        func id(_ date:Date)->String{
+            let d=cal.dateComponents([.year,.month,.day],from:date)
+            return "paper-reminder-day-\(d.year!)-\(d.month!)-\(d.day!)"
+        }
+        func dateLabel(_ date:Date){let item=el(id(date));target(id(date));XCTAssertEqual(item.label,formatter.string(from:date))}
+        dateLabel(day);XCTAssertTrue(el(id(day)).isSelected)
+        let origin=cal.dateInterval(of:.month,for:day)!.start
+        let leadingOffset=(cal.component(.weekday,from:origin)-cal.firstWeekday+7)%7
+        let leading=cal.date(byAdding:.day,value:-leadingOffset,to:origin)!
+        var past="not present in original grid"
+        if leadingOffset>0 && leading<cal.startOfDay(for:Date()){
+            // Disabled date has real full bounds but no available action.
+            let item=el(id(leading));wait(id(leading))
+            XCTAssertTrue(full(item,hit:false));XCTAssertGreaterThanOrEqual(item.frame.width,43.99)
+            XCTAssertGreaterThanOrEqual(item.frame.height,43.99)
+            XCTAssertEqual(item.label,formatter.string(from:leading));XCTAssertFalse(item.isEnabled)
+            past=formatter.string(from:leading)
+        }
+        // Real month arrows only. A Sunday month end has no trailing
+        // adjacent dates; move to a month with a genuine trailing date.
+        var month=origin;var steps=0
+        func last(_ m:Date)->Date{cal.date(byAdding:.day,value:-1,to:cal.date(byAdding:.month,value:1,to:m)!)!}
+        while cal.component(.weekday,from:last(month))==1 && steps<3{
+            action("paper-reminder-next-month");month=cal.date(byAdding:.month,value:1,to:month)!;steps+=1
+            dateLabel(month)
+        }
+        XCTAssertNotEqual(cal.component(.weekday,from:last(month)),1)
+        let adjacent=cal.date(byAdding:.month,value:1,to:month)!
+        XCTAssertGreaterThan(adjacent,cal.startOfDay(for:Date()))
+        dateLabel(adjacent);XCTAssertFalse(el(id(adjacent)).isSelected)
+        action(id(adjacent));dateLabel(adjacent);XCTAssertTrue(el(id(adjacent)).isSelected)
+        XCTAssertFalse(springboard.alerts.firstMatch.exists)
+        for _ in 0...steps{action("paper-reminder-prev-month")}
+        dateLabel(day);XCTAssertFalse(el(id(day)).isSelected)
+        action(id(day));dateLabel(day);XCTAssertTrue(el(id(day)).isSelected)
+        let confirm=el("paper-reminder-confirm");target("paper-reminder-confirm")
+        XCTAssertEqual(confirm.label,"Save");XCTAssertTrue(confirm.isEnabled)
+        XCTAssertFalse(springboard.alerts.firstMatch.exists)
+        proof("reminder-calendar-adjacent","Actual future trailing adjacent date \(formatter.string(from:adjacent)) selected and real original date \(formatter.string(from:day)) restored; full localized day semantics and 44pt native actions. Earlier leading date disabled: \(past). No permission prompt before explicit Save.")
+    }
     func testNativePaperReminderCalendarJourney(){
         let cal=Calendar.current
         let approved=cal.date(from:DateComponents(year:2027,month:1,day:7,hour:9))!
@@ -524,6 +568,7 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         XCTAssertFalse(springboard.alerts.firstMatch.exists)
         for _ in 0..<3 where !el(dayID).exists{action("paper-reminder-next-month")}
         action(dayID);XCTAssertTrue(el(dayID).isSelected)
+        actualAdjacentCalendar(day,calendar:cal)
         action("paper-reminder-time")
         wait("paper-reminder-datepicker-time")
         let wheels=el("paper-reminder-datepicker-time").pickerWheels.allElementsBoundByIndex

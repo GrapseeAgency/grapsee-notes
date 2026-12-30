@@ -152,10 +152,10 @@ struct AdvancedGuidesWorkspace:View{
                 })
             PaperAdvancedSlider(title:"Grid opacity",value:Binding(get:{actualPaperGuideDraft.opacity},set:{value in editPaperGuide{$0.opacity=value}}),
                 range:0...1,id:"advanced-guides-opacity")
-            Toggle("Snap to guides",isOn:Binding(get:{actualPaperGuideDraft.guideSnap},set:{value in editPaperGuide{$0.guideSnap=value}}))
-                .font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44).accessibilityIdentifier("advanced-guides-snap-guide")
-            Toggle("Show horizon",isOn:Binding(get:{actualPaperGuideDraft.horizon},set:{value in editPaperGuide{$0.horizon=value}}))
-                .font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44).accessibilityIdentifier("advanced-guides-horizon")
+            PaperAdvancedToggle(title:"Snap to guides",value:Binding(get:{actualPaperGuideDraft.guideSnap},set:{value in editPaperGuide{$0.guideSnap=value}}),
+                id:"advanced-guides-snap-guide")
+            PaperAdvancedToggle(title:"Show horizon",value:Binding(get:{actualPaperGuideDraft.horizon},set:{value in editPaperGuide{$0.horizon=value}}),
+                id:"advanced-guides-horizon")
             PaperAdvancedPrimary(title:"Set guides",id:"paper-guides-apply"){applyPaperGuides()}
         }
     }

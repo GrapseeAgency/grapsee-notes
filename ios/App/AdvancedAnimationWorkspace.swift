@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import ImageIO
 
 private enum AnimationInspectorTab:String,CaseIterable,Identifiable{
     case animation,properties,effects
@@ -11,7 +12,30 @@ private struct AnimationTarget:Identifiable,Hashable{
     let id:String,kind:String,name:String,icon:String
 }
 private struct AnimationPreviewRequest:Equatable{
-    let document:DrawingDocument,animation:AdvancedAnimationState,sceneId:String,timeMs:Int,onion:Bool
+    let document:DrawingDocument,animation:AdvancedAnimationState,sceneId:String,timeMs:Int,onion:Bool,paper:Bool
+    var frameName:String?{
+        guard let scene=animation.scenes.first(where:{$0.id==sceneId})else{return nil}
+        let id=scene.frameAt(timeMs)
+        return document.frames.first(where:{$0.id==id})?.name
+    }
+}
+
+/// Only actual bounded native PNG output may advertise a rendered preview.
+/// Eagerly decode the original renderer bytes, without changing dimensions,
+/// orientation or pixels. Called off-main; the resulting CGImage is immutable.
+enum PaperNativePreviewPixels{
+    static func decode(_ bytes:Data,maximumSide:Int)->CGImage?{
+        guard (1...768).contains(maximumSide),!bytes.isEmpty,bytes.count<=4*1024*1024,
+              bytes.starts(with:[137,80,78,71,13,10,26,10]),
+              let source=CGImageSourceCreateWithData(bytes as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
+              CGImageSourceGetCount(source)==1,
+              let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+              let w=props[kCGImagePropertyPixelWidth] as? NSNumber,let h=props[kCGImagePropertyPixelHeight] as? NSNumber,
+              (1...(maximumSide+1)).contains(w.intValue),(1...(maximumSide+1)).contains(h.intValue),
+              let image=CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCache:true,kCGImageSourceShouldCacheImmediately:true] as CFDictionary),
+              image.width==w.intValue,image.height==h.intValue else{return nil}
+        return image
+    }
 }
 
 private struct TimingEditContext{
@@ -140,7 +164,7 @@ struct AdvancedAnimationWorkspace:View{
         // Bounded playback preview requests are intentionally coarser than
         // the export sample plan. Final export retains exact scene timing.
         let t=playing ? min(scene.durationMs,Int((Double(timeMs)/1000*Double(min(12,fps))).rounded(.down)*1000/Double(min(12,fps)))):timeMs
-        return .init(document:engine.document,animation:animation,sceneId:scene.id,timeMs:t,onion:showOnion && !playing)
+        return .init(document:engine.document,animation:animation,sceneId:scene.id,timeMs:t,onion:showOnion && !playing,paper:paper)
     }
     var body:some View{
         ZStack{
@@ -174,7 +198,11 @@ struct AdvancedAnimationWorkspace:View{
         .onChange(of:request){value in enqueuePreview(value)}
         .onAppear{enqueuePreview(request)}
         .onChange(of:paperFullTools){_ in paperOnionDrag=nil}
-        .onDisappear{previewWorker?.cancel();previewWorker=nil;pendingPreview=nil;playing=false;clearDrag();paperOnionDrag=nil}
+        .onDisappear{
+            previewRequestToken &+= 1;previewWorker?.cancel();previewWorker=nil;pendingPreview=nil
+            if paper{preview=nil;paperRenderedRequest=nil;paperFailedRequest=nil;previewFailed=false}
+            playing=false;clearDrag();paperOnionDrag=nil
+        }
     }
     private var paperFrameSlots:[(frameId:String,start:Int)]{
         if let scene{return scene.clips.map{(frameId:$0.frameId,start:$0.startMs)}}
@@ -206,8 +234,7 @@ struct AdvancedAnimationWorkspace:View{
                         PaperAdvancedMenu(title:"Loop",items:[false,true],selection:animation?.loopPlayback==true,label:{$0 ? "Forever":"Once"},id:"paper-animation-loop-menu",choose:{value in
                             if var next=animation{next.loopPlayback=value;commit(next)}
                         })
-                        Toggle("Onion skin",isOn:$showOnion).font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44)
-                            .accessibilityIdentifier("advanced-animation-onion-enabled")
+                        PaperAdvancedToggle(title:"Onion skin",value:$showOnion,id:"advanced-animation-onion-enabled")
                         if (animation?.onionPrevious ?? 0)>0{
                             paperOnionSlider(title:"Previous frame",previous:true,id:"advanced-animation-onion-opacity")
                         }
@@ -237,13 +264,13 @@ struct AdvancedAnimationWorkspace:View{
             ZStack{
                 p.surface
                 if let preview,let rendered=paperRenderedRequest,let current=request,
-                   rendered==current || (playing && rendered.document==current.document && rendered.sceneId==current.sceneId){
+                   rendered==current || (playing && samePlaybackSource(rendered,current)){
                     // At rest, an older render may never appear as the newly
                     // selected frame. Active playback may display a coalesced
                     // actual earlier sample, identified by its exact render time.
                     Image(uiImage:preview).resizable().scaledToFit()
                         .accessibilityLabel("Rendered animation frame")
-                        .accessibilityValue("\(rendered.timeMs) milliseconds")
+                        .accessibilityValue("\(rendered.timeMs) milliseconds"+(rendered.frameName.map{"; "+$0} ?? ""))
                         .accessibilityIdentifier(rendered==current ? "paper-animation-rendered-frame":"paper-animation-sampled-frame")
                 }else if previewFailed && paperFailedRequest==request{
                     PaperCopy(value:"Animation preview exceeds supported render limits.",size:13,color:p.secondary)
@@ -887,35 +914,48 @@ struct AdvancedAnimationWorkspace:View{
         }
         if !Task.isCancelled{syncKeyValue()}
     }
+    private func samePlaybackSource(_ older:AnimationPreviewRequest,_ current:AnimationPreviewRequest)->Bool{
+        older.document==current.document && older.sceneId==current.sceneId &&
+            older.animation==current.animation && older.onion==current.onion && older.paper==current.paper
+    }
     private func enqueuePreview(_ value:AnimationPreviewRequest?){
         pendingPreview=value
         guard value != nil else{preview=nil;paperRenderedRequest=nil;paperFailedRequest=nil;previewFailed=false;return}
         guard previewWorker==nil else{return}
-        previewWorker=Task{@MainActor in await renderPendingPreviews()}
+        previewRequestToken &+= 1
+        let token=previewRequestToken
+        previewWorker=Task{@MainActor in await renderPendingPreviews(token:token)}
     }
-    private func renderPendingPreviews()async{
-        defer{previewWorker=nil}
-        while !Task.isCancelled,let next=pendingPreview{
+    private func renderPendingPreviews(token:Int)async{
+        // A cancelled old route can finish after a new worker starts. Only
+        // the owning generation may clear the current worker or publish.
+        defer{if previewRequestToken==token{previewWorker=nil}}
+        while !Task.isCancelled,previewRequestToken==token,let next=pendingPreview{
             pendingPreview=nil
-            if !playing{try? await Task.sleep(nanoseconds:50_000_000);if pendingPreview != nil{continue}}
+            if !playing{
+                try? await Task.sleep(nanoseconds:50_000_000)
+                guard !Task.isCancelled,previewRequestToken==token else{return}
+                if pendingPreview != nil{continue}
+            }
             do{
-                let data=try await Task.detached(priority:.userInitiated){
+                let result=try await Task.detached(priority:.userInitiated){
                     let frame=try DrawingStudioRenderer.renderAdvancedAnimation(document:next.document,state:next.animation,sceneId:next.sceneId,timeMs:next.timeMs,maximumSide:640,onion:next.onion)
-                    guard let bytes=frame.pngData()else{throw CocoaError(.fileWriteUnknown)};return bytes
+                    guard let bytes=frame.pngData()else{throw CocoaError(.fileWriteUnknown)}
+                    let pixels=next.paper ? PaperNativePreviewPixels.decode(bytes,maximumSide:640):nil
+                    return (bytes,pixels)
                 }.value
-                guard !Task.isCancelled else{return}
-                // Only the active document/scene may display a result. During
-                // playback a completed older sample is honest, its exact time
-                // remains labelled, and a single coalesced worker catches up.
-                guard let current=request,current.document==next.document,current.sceneId==next.sceneId else{continue}
-                if playing || current==next{
-                    let decoded=UIImage(data:data)
+                guard !Task.isCancelled,previewRequestToken==token else{return}
+                guard let current=request,current.document==next.document,current.sceneId==next.sceneId,current.paper==next.paper else{continue}
+                // The Paper live playback sample may differ only in time,
+                // never its actual animation state/onion/source identity.
+                if current==next || (playing && (!paper || samePlaybackSource(next,current))){
+                    let decoded=next.paper ? result.1.map{UIImage(cgImage:$0)}:UIImage(data:result.0)
                     preview=decoded;previewFailed=decoded==nil;renderedFrameMs=next.timeMs
                     paperRenderedRequest=decoded==nil ? nil:next
                     paperFailedRequest=decoded==nil ? next:nil
                 }
             }catch{
-                guard !Task.isCancelled else{return}
+                guard !Task.isCancelled,previewRequestToken==token else{return}
                 if request==next{preview=nil;previewFailed=true;paperRenderedRequest=nil;paperFailedRequest=next}
             }
         }
@@ -980,12 +1020,12 @@ private struct PaperAnimationFrameTile:View{
             .accessibilityAddTraits(selected ? .isSelected:[])
             .task(id:key){
                 let snapshot=key
-                let bytes=try? await Task.detached(priority:.utility){
-                    try DrawingStudioRenderer.framePreviewData(document:snapshot.document,frameId:snapshot.frameID,maximumSide:240)
+                let pixels=await Task.detached(priority:.utility){
+                    guard let bytes=try? DrawingStudioRenderer.framePreviewData(document:snapshot.document,frameId:snapshot.frameID,maximumSide:240) else{return nil as CGImage?}
+                    return PaperNativePreviewPixels.decode(bytes,maximumSide:240)
                 }.value
                 guard !Task.isCancelled else{return}
-                let decoded=bytes.flatMap{UIImage(data:$0)}
-                thumbnail=decoded;failed=decoded==nil;displayed=snapshot
+                thumbnail=pixels.map{UIImage(cgImage:$0)};failed=pixels==nil;displayed=snapshot
             }
     }
 }

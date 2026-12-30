@@ -126,8 +126,7 @@ struct AdvancedTransformWorkspace:View{
                     PaperAdvancedSlider(title:"Scale Y",value:scaleYBinding,range:10...max(200,scaleY),step:1,scale:1,suffix:"%",id:"paper-transform-scale-y")
                 }
                 PaperAdvancedSlider(title:"Rotation",value:$angle,range:-180...180,step:1,scale:1,suffix:"°",id:"advanced-transform-rotation")
-                Toggle("Snap to centre",isOn:$paperSnapCentre).font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44)
-                    .accessibilityIdentifier("paper-transform-snap-centre")
+                PaperAdvancedToggle(title:"Snap to centre",value:$paperSnapCentre,id:"paper-transform-snap-centre")
                 PaperAdvancedPrimary(title:"Apply",id:"advanced-transform-apply",disabled:!hasSelection || engine.document.activeLayer.locked || paperPreviewCandidate==nil){applyDraft()}
             }else if mode=="warp"{bendControls}else{rasterWarpControls}
         }

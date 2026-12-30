@@ -372,12 +372,20 @@ struct DrawingStudioView: View {
             }
         }
     }
+    @ViewBuilder private var identifiedStudioSurface:some View{
+        let content=studioSurface
+            .background(AdvancedWorkspaceOrientationEffect(active:advancedPage != nil).frame(width:0,height:0).accessibilityHidden(true))
+            .foregroundStyle(p.ink).tint(p.selected)
+            .buttonStyle(StudioPress())
+        if paper{
+            // A genuine container owns the page identifier, not every
+            // descendant. Keep the real UIKit canvas and Save/Back actions
+            // individually identifiable and accessible in native journeys.
+            content.accessibilityElement(children:.contain).accessibilityIdentifier("drawing-studio")
+        }else{content.accessibilityIdentifier("drawing-studio")}
+    }
     var body:some View {
-        studioSurface
-        .background(AdvancedWorkspaceOrientationEffect(active:advancedPage != nil).frame(width:0,height:0).accessibilityHidden(true))
-        .foregroundStyle(p.ink).tint(p.selected)
-        .buttonStyle(StudioPress())
-        .accessibilityIdentifier("drawing-studio")
+        identifiedStudioSurface
         .interactiveDismissDisabled()
         .onChange(of:library){visible in if !visible{librarySearchFocused=false}}
         .onChange(of:panel){presented in
@@ -528,7 +536,7 @@ struct DrawingStudioView: View {
                 paperCanvasToolRail
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
-            .accessibilityIdentifier("paper-drawing-canvas-page")
+            .accessibilityElement(children:.contain).accessibilityIdentifier("paper-drawing-canvas-page")
     }
     private var paperCanvasBrushStrip:some View{
         VStack(spacing:0){
@@ -643,7 +651,7 @@ struct DrawingStudioView: View {
                     else{paperWorkspaceLibrary}
                 }.padding(.horizontal,22).padding(.bottom,20)
             }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively).accessibilityIdentifier("drawing-library-scroll")
-        }.accessibilityIdentifier("drawing-library")
+        }.accessibilityElement(children:.contain).accessibilityIdentifier("drawing-library")
     }
     private var paperWorkspaceLibrary:some View{
         VStack(alignment:.leading,spacing:0){

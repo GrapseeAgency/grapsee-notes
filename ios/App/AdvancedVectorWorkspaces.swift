@@ -107,6 +107,10 @@ struct AdvancedVectorWorkspace:View{
             }
         }.onAppear{
             tab=vectorPage ? .path:.shape;setInitialDraft()
+            // A fresh Paper path workspace first picks editable artwork.
+            // Keep any existing selection and never draw inherited ink as a
+            // side effect of touching a path before its node handles exist.
+            if paper && vectorPage && engine.toolId != "select.rect"{_ = engine.selectTool("select.rect")}
             if paper && !vectorPage && selected.isEmpty{
                 shape="hexagon";sides=6;strokeWidth=2;fillEnabled=true;fillOpacity=0.12
                 let dw=Double(engine.document.width),dh=Double(engine.document.height)
@@ -176,8 +180,7 @@ struct AdvancedVectorWorkspace:View{
                 if shape != "star" && shape != "burst"{shape=value==6 ? "hexagon":value==3 ? "triangle":"polygon"}
             })
             PaperAdvancedSlider(title:"Stroke width",value:$strokeWidth,range:0.5...100,step:0.5,scale:1,suffix:" px",id:"advanced-vector-stroke-width")
-            Toggle("Snap to grid",isOn:$paperSnapGrid).font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44)
-                .accessibilityIdentifier("paper-shape-snap-grid")
+            PaperAdvancedToggle(title:"Snap to grid",value:$paperSnapGrid,id:"paper-shape-snap-grid")
             PaperAdvancedPrimary(title:"Insert shape",id:"advanced-shape-insert",disabled:draftPath==nil || engine.document.activeLayer.locked || !engine.document.activeLayer.visible){insertDraft()}
             DisclosureGroup(isExpanded:$paperMoreGeometry){
                 shapeInputs
@@ -208,8 +211,7 @@ struct AdvancedVectorWorkspace:View{
                         paperPathIcon("FlipHorizontal2","Reverse contour","advanced-vector-reverse"){mutatePath{try DrawingGeometry.reverse(path:$0)}}
                     }
                 }
-                Toggle("Snap to points",isOn:$paperSnapPoints).font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44)
-                    .accessibilityIdentifier("paper-vector-snap-points")
+                PaperAdvancedToggle(title:"Snap to points",value:$paperSnapPoints,id:"paper-vector-snap-points")
                 PaperAdvancedPrimary(title:contour.closed ? "Open path":"Close path",id:"advanced-vector-path-closed",disabled:contour.nodes.count<3 || engine.document.activeLayer.locked){
                     mutatePath{value in var next=value;next.closed.toggle();return next}
                 }
@@ -334,6 +336,7 @@ struct AdvancedVectorWorkspace:View{
                                     if engine.selection.contains(object.id){Image(systemName:"checkmark.circle.fill").foregroundStyle(AdvancedTheme.glyph)}
                                 }.padding(5).modifier(AdvancedPlate(selected:engine.selection.contains(object.id),radius:9,subtle:true))
                             }.accessibilityIdentifier("advanced-vector-object-"+object.id)
+                                .accessibilityAddTraits(paper && engine.selection.contains(object.id) ? .isSelected:[])
                         }
                         if objects.isEmpty{Text("No vector paths yet. Add a shape or path to this layer.").font(.caption).foregroundStyle(AdvancedTheme.secondary).padding(6)}
                     }

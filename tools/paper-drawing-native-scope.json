@@ -650,6 +650,15 @@
         "androidArgument": "11.16",
         "iphoneMethod": "testPaper1116Diagrams",
         "proof": "drawing-11.16"
+      },
+      {
+        "case": "image-operation",
+        "screens": [],
+        "platforms": [
+          "iphone"
+        ],
+        "iphoneMethod": "testPaperDrawingImageOperationSafety",
+        "proof": "drawing-image-operation"
       }
     ],
     "I": [
@@ -696,10 +705,8 @@
       {
         "case": "preview-identity",
         "screens": [],
-        "platforms": [
-          "android"
-        ],
         "androidMethod": "previewIdentitySafetyJourney",
+        "iphoneMethod": "testPaperDrawingPreviewIdentitySafety",
         "proof": "drawing-preview-identity"
       }
     ]

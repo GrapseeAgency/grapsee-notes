@@ -330,8 +330,8 @@ struct AdvancedBrushWorkspace: View {
                 // and the actual pressure bypass, not proxies for unrelated controls.
                 PaperAdvancedSlider(title:"Taper",value:Binding(get:{draft.taper ?? 0},set:{value in var next=draft;next.taper=value;update(next)}),
                     range:0...1,id:"paper-brush-taper")
-                Toggle("Pressure",isOn:Binding(get:{draft.pressureEnabled ?? true},set:{value in var next=draft;next.pressureEnabled=value;update(next)}))
-                    .font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44).accessibilityIdentifier("paper-brush-pressure")
+                PaperAdvancedToggle(title:"Pressure",value:Binding(get:{draft.pressureEnabled ?? true},set:{value in var next=draft;next.pressureEnabled=value;update(next)}),
+                    id:"paper-brush-pressure")
             }else{
                 dynamicsRows(stacked:true)
             }

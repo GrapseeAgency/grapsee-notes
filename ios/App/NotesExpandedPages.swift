@@ -1288,23 +1288,27 @@ struct ExpandedNotesPage: View {
         let tags=book.tags.enumerated().sorted{a,b in
             a.element.pinned == b.element.pinned ? a.offset<b.offset:a.element.pinned
         }.map(\.element)
-        return paperOrganized(header:{PaperBrand(title:"Grapsee Tags",p:paperPalette,dark:dark,search:{onNavigate(.search)},notifications:{onNavigate(.notifications)})},content:{
-            paperLibraryHero("My tags",subtitle:"\(tags.count) tags · \(book.collections.count) collections",asset:"paper_k2")
-            paperPageHeading("Tags",icon:"Tag",actionIcon:"Plus",actionLabel:"Create tag",id:"paper-tags-create",action:{onNavigate(.tagForm(nil))}).padding(.top,22)
-            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:ampleText ? 1:2),spacing:8){
-                ForEach(tags){tag in paperTagCard(tag)}
-            }
-            if tags.isEmpty{PaperCopy(value:"No tags yet",size:14,color:paperPalette.secondary).padding(.vertical,12)}
-            paperPageHeading("Smart collections",icon:"Layers",actionIcon:"Plus",actionLabel:"Create collection",id:"paper-collection-create",action:{onNavigate(.collectionForm(nil))}).padding(.top,32)
-            ForEach(book.collections){collection in paperCollectionLibraryRow(collection,previews:false)}
-            if book.collections.isEmpty{PaperCopy(value:"Create a collection to group matching notes automatically.",size:13,color:paperPalette.secondary).padding(.vertical,10)}
-            Button{onNavigate(.collections)}label:{
-                HStack{PaperCopy(value:"All collections",size:14,bold:true,color:paperPalette.action);Spacer();GrapseePaperIcon(name:"ChevronRight",size:18,color:paperPalette.action)}
-                    .frame(minHeight:44).contentShape(Rectangle())
-            }.accessibilityIdentifier("paper-collections-open")
-            paperPageHeading("Library collections",icon:"BookOpen")
-            ForEach(NoteCollection.builtins){collection in paperCollectionLibraryRow(collection,previews:false)}
-        },footer:{paperOrganizingRail("Tags")})
+        return GeometryReader{viewport in
+            // Preserve the real row targets in a shorter ordinary safe viewport.
+            let compact=viewport.size.height<790 && !ampleText
+            paperOrganized(header:{PaperBrand(title:"Grapsee Tags",p:paperPalette,dark:dark,search:{onNavigate(.search)},notifications:{onNavigate(.notifications)})},content:{
+                paperLibraryHero("My tags",subtitle:"\(tags.count) tags · \(book.collections.count) collections",asset:"paper_k2")
+                paperPageHeading("Tags",icon:"Tag",actionIcon:"Plus",actionLabel:"Create tag",id:"paper-tags-create",action:{onNavigate(.tagForm(nil))}).padding(.top,compact ? 14:22)
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:ampleText ? 1:2),spacing:8){
+                    ForEach(tags){tag in paperTagCard(tag)}
+                }
+                if tags.isEmpty{PaperCopy(value:"No tags yet",size:14,color:paperPalette.secondary).padding(.vertical,12)}
+                paperPageHeading("Smart collections",icon:"Layers",actionIcon:"Plus",actionLabel:"Create collection",id:"paper-collection-create",action:{onNavigate(.collectionForm(nil))}).padding(.top,compact ? 26:32)
+                ForEach(book.collections){collection in paperCollectionLibraryRow(collection,previews:false)}
+                if book.collections.isEmpty{PaperCopy(value:"Create a collection to group matching notes automatically.",size:13,color:paperPalette.secondary).padding(.vertical,10)}
+                Button{onNavigate(.collections)}label:{
+                    HStack{PaperCopy(value:"All collections",size:14,bold:true,color:paperPalette.action);Spacer();GrapseePaperIcon(name:"ChevronRight",size:18,color:paperPalette.action)}
+                        .frame(minHeight:44).contentShape(Rectangle())
+                }.accessibilityIdentifier("paper-collections-open")
+                paperPageHeading("Library collections",icon:"BookOpen")
+                ForEach(NoteCollection.builtins){collection in paperCollectionLibraryRow(collection,previews:false)}
+            },footer:{paperOrganizingRail("Tags")})
+        }
     }
     private func paperTagCard(_ tag:NoteTag)->some View{
         Button{onNavigate(.collection("tag:"+tag.id))}label:{
@@ -5192,14 +5196,26 @@ private struct PaperSavedReminderPage:View{
         Button(action:action){GrapseePaperIcon(name:name,size:20,color:p.text).frame(width:44,height:44).contentShape(Rectangle())}
             .disabled(busy).accessibilityLabel(label).accessibilityIdentifier(id)
     }
+    private func reminderCalendarLabel(_ day:Date,weekday:Bool=false,narrow:Bool=false)->String{
+        let formatter=DateFormatter()
+        formatter.locale=calendar.locale ?? .current
+        formatter.calendar=calendar;formatter.timeZone=calendar.timeZone
+        if weekday{formatter.dateFormat=narrow ? "EEEEE":"EEEE"}
+        else{formatter.dateStyle = .full;formatter.timeStyle = .none}
+        return formatter.string(from:day)
+    }
     private var monthCalendar:some View{
         GeometryReader{geometry in
         ScrollView(.horizontal,showsIndicators:false){
             VStack(spacing:3){
                 HStack(spacing:0){
-                    ForEach(["M","T","W","T","F","S","S"].indices,id:\.self){index in
-                        PaperCopy(value:["M","T","W","T","F","S","S"][index],size:12,bold:true,color:p.secondary)
+                    // The genuine contiguous calendar already begins on
+                    // Monday in the selected zone. Localize its narrow and full
+                    // weekday names from those very dates, not static letters.
+                    ForEach(Array(calendarDays.prefix(7)),id:\.self){day in
+                        PaperCopy(value:reminderCalendarLabel(day,weekday:true,narrow:true),size:12,bold:true,color:p.secondary)
                             .frame(maxWidth:.infinity,minHeight:34)
+                            .accessibilityLabel(reminderCalendarLabel(day,weekday:true))
                     }
                 }
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible(minimum:44),spacing:0),count:7),spacing:3){
@@ -5213,7 +5229,7 @@ private struct PaperSavedReminderPage:View{
                                 .frame(width:36,height:36).background(selected ? p.primaryFill:Color.clear,in:Circle())
                                 .overlay(Circle().strokeBorder(today && !selected ? p.action:Color.clear,lineWidth:1))
                                 .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                        }.disabled(!enabled || busy).accessibilityLabel(day.formatted(date:.complete,time:.omitted))
+                        }.disabled(!enabled || busy).accessibilityLabel(reminderCalendarLabel(day))
                             .accessibilityIdentifier("paper-reminder-day-"+String(calendar.component(.year,from:day))+"-"+String(calendar.component(.month,from:day))+"-"+String(calendar.component(.day,from:day)))
                             .accessibilityAddTraits(selected ? .isSelected:[])
                     }

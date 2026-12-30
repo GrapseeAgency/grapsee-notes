@@ -102,8 +102,7 @@ struct AdvancedMaterialsWorkspace:View{
                         if paperSet=="Grapsee cats"{
                             PaperAdvancedSlider(title:"Size",value:$paperSize,range:8...512,step:1,scale:1,suffix:" px",id:"paper-material-stamp-size")
                             PaperAdvancedSlider(title:"Opacity",value:$paperOpacity,range:0...1,step:0.01,id:"paper-material-stamp-opacity")
-                            Toggle("Rotate to stroke",isOn:$paperRotate).font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44)
-                                .accessibilityIdentifier("paper-material-rotate-stroke")
+                            PaperAdvancedToggle(title:"Rotate to stroke",value:$paperRotate,id:"paper-material-rotate-stroke")
                             PaperAdvancedPrimary(title:paperPlacement ? "Back to stamps":"Place stamp",id:"paper-material-place-stamp",disabled:!paperPlacement && activeLayer.locked){
                                 if paperPlacement{paperPlacement=false;paperPlacementTarget=nil}
                                 else{paperPlacementTarget=engine.document;paperPlacement=true}

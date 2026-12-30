@@ -253,8 +253,7 @@ struct AdvancedPresetsWorkspace:View{
                 })
             PaperAdvancedSlider(title:"Size",value:$paperDraft.size,range:0.5...512,step:0.5,scale:1,suffix:" px",id:"advanced-preset-slider-size")
             PaperAdvancedSlider(title:"Opacity",value:$paperDraft.opacity,range:0...1,step:0.01,id:"advanced-preset-slider-opacity")
-            Toggle("Include colour",isOn:$paperIncludeColour).font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44)
-                .accessibilityIdentifier("paper-preset-include-colour")
+            PaperAdvancedToggle(title:"Include colour",value:$paperIncludeColour,id:"paper-preset-include-colour")
             PaperAdvancedPrimary(title:"Use preset",id:"advanced-preset-apply"){paperApply()}
             if paperIncludeColour && original.presetColor==nil{PaperCopy(value:"This preset has no stored colour. Your current ink is retained.",size:11,color:p.secondary)}
             Button("Save as a new preset"){

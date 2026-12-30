@@ -125,6 +125,21 @@ struct AdvancedDiagramsWorkspace:View{
     }
     @State private var message=""
     @State private var creatingNode=false
+    private struct PaperBranchContext{
+        let document:DrawingDocument
+        let parentID:String?
+        let smartConnect:Bool
+        let kind,shape,connectorStyle,connectorArrow:String
+        let gap:Double
+        let style:AdvancedDiagramStyle
+    }
+    private enum PaperBranchFocus:Hashable{case title,width,height}
+    @State private var paperBranchContext:PaperBranchContext?
+    @State private var paperBranchFailure:String?
+    @State private var paperBranchWidthText=""
+    @State private var paperBranchHeightText=""
+    @State private var paperBranchInvalid=Set<PaperBranchFocus>()
+    @FocusState private var paperBranchFocus:PaperBranchFocus?
     @State private var confirmingRemove=false
     @State private var importing=false
     @State private var exporting=false
@@ -151,6 +166,9 @@ struct AdvancedDiagramsWorkspace:View{
             if confirmingRemove{removeOverlay}
             if !message.isEmpty{VStack{Spacer();Text(message).padding(10).modifier(AdvancedPlate(radius:11)).padding(8).accessibilityIdentifier("advanced-diagram-feedback")}.allowsHitTesting(false)}
         }.onAppear{syncGraph()}.onChange(of:document.activeLayerId){_ in syncGraph()}.onChange(of:graph){_ in reconcileSelection()}.onChange(of:savedPaint){_ in refreshPaint()}
+            .onChange(of:nodeTitle){_ in if creatingNode{paperBranchFailure=nil}}
+            .onChange(of:nodeW){_ in if creatingNode{paperBranchFailure=nil}}
+            .onChange(of:nodeH){_ in if creatingNode{paperBranchFailure=nil}}
             .fileExporter(isPresented:$exporting,document:file,contentType:.json,defaultFilename:"Grapsee-Diagram"){result in if case .success = result{toast("Diagram exported as editable setup")};file=nil}
             .fileImporter(isPresented:$importing,allowedContentTypes:[.json]){importGraph($0)}
     }
@@ -343,7 +361,95 @@ struct AdvancedDiagramsWorkspace:View{
     private var layerList:some View{VStack(alignment:.leading,spacing:5){AdvancedRule();AdvancedTitle(title:"Layers",metrics:metrics){AdvancedIconButton(symbol:"plus",label:"Add layer",id:"advanced-diagram-layer-add",metrics:metrics){if !engine.addLayer(){toast(engine.lastError ?? "Layer limit reached")}}};ForEach(Array(document.activeFrame.layers.reversed())){layer in Button{if !engine.selectLayer(layer.id){toast("Layer unavailable")}}label:{HStack{Image(systemName:layer.advancedDiagramGraph == nil ? "square.3.layers.3d":"point.3.connected.trianglepath.dotted").foregroundStyle(AdvancedTheme.glyph);Text(layer.name).font(.caption).lineLimit(1);Spacer();if let graph=layer.advancedDiagramGraph{Text("\(graph.nodes.count) nodes").font(.caption2)};if layer.locked{Image(systemName:"lock.fill")}}.padding(5).modifier(AdvancedPlate(selected:layer.id==document.activeLayerId,radius:8))}.accessibilityIdentifier("advanced-diagram-layer-"+layer.id)};AdvancedChip(title:"Layer Compositing",symbol:"square.3.layers.3d",metrics:metrics,id:"advanced-diagram-open-layers"){onPageChange(.layers)}}}
     private var exportControls:some View{VStack(alignment:.leading,spacing:7){Text("Export actual graph and style as an editable Grapsee JSON setup, or use Import & Export Studio for rendering.").font(.caption);AdvancedChip(title:"Export Diagram Setup",symbol:"square.and.arrow.up",metrics:metrics,selected:true,id:"advanced-diagram-export-json"){exportGraph()}.disabled(graph==nil);AdvancedChip(title:"Import Diagram Setup",symbol:"square.and.arrow.down",metrics:metrics,id:"advanced-diagram-import-json"){importing=true};AdvancedChip(title:"Export Artwork",symbol:"square.and.arrow.up",metrics:metrics,id:"advanced-diagram-export-artwork"){onPageChange(.importExport)}}}
     private var footer:some View{CanvasFooterStrip(engine:$engine,metrics:metrics,onPageChange:onPageChange,showFrames:false){HStack(spacing:4){CanvasFooterAction(title:"Templates",icon:"book",id:"advanced-diagram-footer-templates",metrics:metrics,selected:tab == .layout){tab = .layout};CanvasFooterAction(title:"Elements",icon:"square.on.circle",id:"advanced-diagram-footer-elements",metrics:metrics){beginNode()};CanvasFooterAction(title:"Stickers",icon:"leaf",id:"advanced-diagram-footer-stickers",metrics:metrics){onPageChange(.materials)};CanvasFooterAction(title:"Icons",icon:"square.grid.2x2",id:"advanced-diagram-footer-icons",metrics:metrics){tab = .style};ForEach(["mind-map","flowchart","org-chart","timeline"],id:\.self){item in CanvasFooterAction(title:kindTitle(item),icon:kindIcon(item),id:"advanced-diagram-template-"+item,metrics:metrics,selected:kind==item){selectKind(item)}};AdvancedIconButton(symbol:"plus",label:"New diagram node",id:"advanced-diagram-footer-add",metrics:metrics){beginNode()};CanvasFooterAction(title:"Colour Palette",icon:"paintpalette",id:"advanced-diagram-footer-colour",metrics:metrics){onPageChange(.colourStudio)};CanvasFooterAction(title:"Materials",icon:"square.3.layers.3d",id:"advanced-diagram-footer-materials",metrics:metrics){onPageChange(.materials)};CanvasFooterAction(title:"Presets",icon:"star",id:"advanced-diagram-footer-presets",metrics:metrics){onPageChange(.presets)}}}}
-    private var nodeOverlay:some View{ZStack{Color.black.opacity(0.48).ignoresSafeArea().onTapGesture{creatingNode=false};VStack(alignment:.leading,spacing:8){HStack{Text(graph==nil ? "Create Diagram":"Add Node").font(.headline);Spacer();AdvancedIconButton(symbol:"xmark",label:"Close",id:"advanced-diagram-node-overlay-close",metrics:metrics){creatingNode=false}};TextField("Node title",text:$nodeTitle).textFieldStyle(.roundedBorder).accessibilityIdentifier("advanced-diagram-create-title");HStack{field("Width",$nodeW,id:"advanced-diagram-create-width");field("Height",$nodeH,id:"advanced-diagram-create-height")};AdvancedChip(title:"Create Node",symbol:"plus",metrics:metrics,selected:true,id:"advanced-diagram-node-create"){addNode()}}.padding(16).frame(width:min(430,metrics.width*0.6)).modifier(AdvancedPlate(radius:18)).accessibilityAddTraits(.isModal)}}
+    private var nodeOverlay:some View{
+        ZStack{
+            Color.black.opacity(0.48).ignoresSafeArea().onTapGesture{cancelNode()}
+            VStack(alignment:.leading,spacing:8){
+                HStack{
+                    Text(graph==nil ? "Create Diagram":"Add Node").font(.headline);Spacer()
+                    AdvancedIconButton(symbol:"xmark",label:"Close",id:"advanced-diagram-node-overlay-close",metrics:metrics){cancelNode()}
+                }
+                if paper{
+                    TextField("Node title",text:$nodeTitle).textFieldStyle(.roundedBorder)
+                        .focused($paperBranchFocus,equals:.title).submitLabel(.done).onSubmit{dismissPaperBranchKeyboard()}
+                        .frame(minHeight:44).contentShape(Rectangle()).accessibilityIdentifier("advanced-diagram-create-title")
+                    HStack{
+                        paperBranchNumberField("Width",value:$nodeW,text:$paperBranchWidthText,focus:.width,id:"advanced-diagram-create-width")
+                        paperBranchNumberField("Height",value:$nodeH,text:$paperBranchHeightText,focus:.height,id:"advanced-diagram-create-height")
+                    }
+                    if paperBranchFocus != nil{
+                        HStack{Spacer();Button("Done",action:dismissPaperBranchKeyboard)
+                            .font(GrapseePaperTypography.font(13,bold:true)).foregroundStyle(p.action)
+                            .frame(minWidth:44,minHeight:44).contentShape(Rectangle()).accessibilityIdentifier("paper-diagram-branch-keyboard-done")}
+                    }
+                    if !paperBranchSizesValid{
+                        PaperCopy(value:"Enter a valid positive width and height.",size:13,color:p.destructive)
+                            .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("paper-diagram-branch-size-error")
+                    }
+                    if let failure=paperBranchFailure{
+                        PaperCopy(value:failure,size:13,color:p.destructive).fixedSize(horizontal:false,vertical:true)
+                            .accessibilityIdentifier("paper-diagram-branch-error")
+                    }
+                }else{
+                    TextField("Node title",text:$nodeTitle).textFieldStyle(.roundedBorder).accessibilityIdentifier("advanced-diagram-create-title")
+                    HStack{
+                        field("Width",$nodeW,id:"advanced-diagram-create-width")
+                        field("Height",$nodeH,id:"advanced-diagram-create-height")
+                    }
+                }
+                AdvancedChip(title:"Create Node",symbol:"plus",metrics:metrics,selected:true,id:"advanced-diagram-node-create"){addNode()}
+                    .disabled(paper && !paperBranchCanCreate)
+            }.padding(16).frame(width:min(430,metrics.width*0.6)).modifier(AdvancedPlate(radius:18)).accessibilityAddTraits(.isModal)
+        }
+    }
+    private var paperBranchSizesValid:Bool{
+        paperBranchInvalid.isEmpty && nodeW.isFinite && nodeH.isFinite && nodeW>0 && nodeH>0
+    }
+    private var paperBranchCanCreate:Bool{
+        let title=nodeTitle.trimmingCharacters(in:.whitespacesAndNewlines)
+        return paperBranchSizesValid && !title.isEmpty && title.utf16.count<=500
+    }
+    private func paperBranchNumber(_ raw:String)->Double?{
+        let separator=Locale.current.decimalSeparator ?? "."
+        var normalized=""
+        for character in raw.trimmingCharacters(in:.whitespacesAndNewlines){
+            if let digit=character.wholeNumberValue,(0...9).contains(digit){normalized.append(String(digit))}
+            else if character=="." || String(character)==separator{normalized.append(".")}
+            else if character=="-" || character=="−"{normalized.append("-")}
+            else if character=="+"{normalized.append("+")}
+            else{return nil}
+        }
+        guard let number=Double(normalized),number.isFinite else{return nil}
+        return number
+    }
+    private func paperBranchNumberField(_ title:String,value:Binding<Double>,text:Binding<String>,focus:PaperBranchFocus,id:String)->some View{
+        let editing=Binding<String>(get:{text.wrappedValue},set:{new in
+            guard new.count<=24 else{return}
+            text.wrappedValue=new;paperBranchFailure=nil
+            if let parsed=paperBranchNumber(new){value.wrappedValue=parsed;paperBranchInvalid.remove(focus)}
+            else{paperBranchInvalid.insert(focus)}
+        })
+        return HStack(spacing:3){
+            PaperCopy(value:title,size:12,color:p.text)
+            TextField(title,text:editing).keyboardType(.numbersAndPunctuation)
+                .font(GrapseePaperTypography.font(13,bold:true)).multilineTextAlignment(.trailing)
+                .focused($paperBranchFocus,equals:focus).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                .accessibilityLabel(title).accessibilityIdentifier(id)
+            PaperCopy(value:"px",size:11,color:p.secondary)
+        }.padding(.horizontal,5).background(p.fill,in:RoundedRectangle(cornerRadius:8))
+    }
+    private func dismissPaperBranchKeyboard(){
+        guard paper else{return}
+        paperBranchFocus=nil
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+    }
+    private func cancelNode(){
+        if paper{
+            dismissPaperBranchKeyboard();paperBranchContext=nil;paperBranchFailure=nil
+            paperBranchWidthText="";paperBranchHeightText="";paperBranchInvalid=[]
+        }
+        creatingNode=false
+    }
     private var removeOverlay:some View{ZStack{Color.black.opacity(0.48).ignoresSafeArea().onTapGesture{confirmingRemove=false};VStack(spacing:8){Text("Remove this node and its attached connectors?").font(.headline);Text("Undo is available.").font(.caption);AdvancedChip(title:"Remove",symbol:"trash",metrics:metrics,selected:true,id:"advanced-diagram-node-delete-confirm"){confirmingRemove=false;removeNode()};AdvancedChip(title:"Cancel",metrics:metrics,id:"advanced-diagram-node-delete-cancel"){confirmingRemove=false}}.padding(15).frame(width:min(430,metrics.width*0.56)).modifier(AdvancedPlate(radius:18)).accessibilityAddTraits(.isModal)}}
     private func syncGraph(){
         kind=graph?.kind ?? "mind-map";selectedNodeId=graph?.nodes.first?.id;selectedEdgeId=nil;connectorStyle=graph?.edges.first?.style ?? "curve"
@@ -371,8 +477,48 @@ struct AdvancedDiagramsWorkspace:View{
     }
     private func refreshPaint(){let value=savedPaint;style=value;paintBaseline=value}
     private func selectKind(_ value:String){kind=value;guard var graph else{return};graph.kind=value;applyGraph(graph,layout:autoLayout)}
-    private func beginNode(){nodeTitle="";nodeW=min(240,Double(document.width)*0.20);nodeH=min(100,Double(document.height)*0.086);creatingNode=true}
-    private func addNode(){let title=nodeTitle.trimmingCharacters(in:.whitespacesAndNewlines);guard !title.isEmpty,title.count<=500,nodeW.isFinite,nodeH.isFinite,nodeW>0,nodeH>0 else{toast("Enter a title and valid size");return};let id=UUID().uuidString.lowercased();let x=max(0,(Double(document.width)-nodeW)/2),y=max(0,(Double(document.height)-nodeH)/2);let node=GeometryDiagramNode(id:id,title:title,rect:.init(x:x,y:y,width:nodeW,height:nodeH),shape:newNodeShape);var next=graph ?? GeometryDiagramGraph(nodes:[],edges:[],kind:kind,rootId:id);next.nodes.append(node);if smartConnect,let selectedNodeId,selectedNodeId != id,next.nodes.contains(where:{$0.id==selectedNodeId}){next.edges.append(.init(id:UUID().uuidString.lowercased(),fromId:selectedNodeId,toId:id,style:connectorStyle,arrow:connectorArrow))};if applyGraph(next,layout:autoLayout){creatingNode=false;selectNode(id);tab = .data}}
+    private func beginNode(){
+        nodeTitle="";nodeW=min(240,Double(document.width)*0.20);nodeH=min(100,Double(document.height)*0.086)
+        if paper{
+            let prior=graph
+            let parent=selectedNodeId.flatMap{candidate in prior?.nodes.first(where:{$0.id==candidate})?.id} ?? prior?.rootId ?? prior?.nodes.first?.id
+            paperBranchContext=PaperBranchContext(document:document,parentID:parent,smartConnect:smartConnect,kind:kind,shape:newNodeShape,
+                connectorStyle:connectorStyle,connectorArrow:connectorArrow,gap:equalGaps ? gap:0,style:diagramStyle)
+            paperBranchWidthText=nodeW.formatted(.number.grouping(.never).precision(.fractionLength(0...3)))
+            paperBranchHeightText=nodeH.formatted(.number.grouping(.never).precision(.fractionLength(0...3)))
+            nodeW=paperBranchNumber(paperBranchWidthText) ?? nodeW;nodeH=paperBranchNumber(paperBranchHeightText) ?? nodeH
+            paperBranchInvalid=[];paperBranchFailure=nil
+        }
+        creatingNode=true
+    }
+    private func addNode(){
+        let title=nodeTitle.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !title.isEmpty,title.count<=500,nodeW.isFinite,nodeH.isFinite,nodeW>0,nodeH>0 else{
+            if paper{paperBranchFailure="Enter a title and valid size."}else{toast("Enter a title and valid size")};return
+        }
+        let id=UUID().uuidString.lowercased()
+        let x=max(0,(Double(document.width)-nodeW)/2),y=max(0,(Double(document.height)-nodeH)/2)
+        let node=GeometryDiagramNode(id:id,title:title,rect:.init(x:x,y:y,width:nodeW,height:nodeH),shape:newNodeShape)
+        if paper{
+            guard paperBranchCanCreate else{return}
+            dismissPaperBranchKeyboard()
+            guard let context=paperBranchContext,context.document==document else{
+                paperBranchFailure="The diagram or active layer changed. Close and reopen Add branch.";return
+            }
+            var placed=node;placed.shape=context.shape
+            let edge:GeometryDiagramEdge?=context.smartConnect ? context.parentID.map{.init(id:UUID().uuidString.lowercased(),fromId:$0,toId:id,style:context.connectorStyle,arrow:context.connectorArrow)}:nil
+            guard engine.appendPaperDiagramNode(placed,edge:edge,kind:context.kind,style:context.style,gap:context.gap)else{
+                paperBranchFailure=engine.lastError ?? "Could not place the branch. Check the active layer and available space.";return
+            }
+            cancelNode();selectNode(id);tab = .data;return
+        }
+        // Retain the original legacy automatic-layout create flow.
+        var next=graph ?? GeometryDiagramGraph(nodes:[],edges:[],kind:kind,rootId:id);next.nodes.append(node)
+        if smartConnect,let selectedNodeId,selectedNodeId != id,next.nodes.contains(where:{$0.id==selectedNodeId}){
+            next.edges.append(.init(id:UUID().uuidString.lowercased(),fromId:selectedNodeId,toId:id,style:connectorStyle,arrow:connectorArrow))
+        }
+        if applyGraph(next,layout:autoLayout){creatingNode=false;selectNode(id);tab = .data}
+    }
     private func updateNode(){guard var next=graph,let id=selectedNodeId,let i=next.nodes.firstIndex(where:{$0.id==id})else{return};let title=nodeTitle.trimmingCharacters(in:.whitespacesAndNewlines);guard !title.isEmpty,[nodeX,nodeY,nodeW,nodeH].allSatisfy(\.isFinite),nodeW>0,nodeH>0 else{toast("Enter valid node geometry");return};next.nodes[i].title=title;next.nodes[i].rect = .init(x:nodeX,y:nodeY,width:nodeW,height:nodeH);next.nodes[i].shape=shape;if applyGraph(next,layout:false){selectNode(id)}}
     private func applyNodeShape(){guard var graph,let i=graph.nodes.firstIndex(where:{$0.id==selectedNodeId})else{return};graph.nodes[i].shape=shape;_ = applyGraph(graph,layout:false)}
     private func moveNode(_ id:String,rect:GeometryRect){guard let graph else{return};do{let next=try DrawingDiagramLayout.moveNode(graph:graph,id:id,rect:rect);if applyGraph(next,layout:false){selectNode(id)}}catch{toast(error.localizedDescription)}}

@@ -169,9 +169,9 @@ struct AdvancedPaperWorkspace:View{
             }
             PaperAdvancedMenu(title:"Resolution",items:Array(Set([72,96,150,200,240,300,600,1200,dpiInput])).sorted(),selection:dpiInput,
                 label:{"\($0) dpi"},id:"advanced-paper-resolution-list",choose:{setPaperDpi($0)})
-            Toggle("Transparent",isOn:Binding(get:{document.transparentPaper ?? false},set:{enabled in
+            PaperAdvancedToggle(title:"Transparent",value:Binding(get:{document.transparentPaper ?? false},set:{enabled in
                 apply(engine.setTransparentPaper(enabled),"Paper transparency could not be changed")
-            })).font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44).accessibilityIdentifier("advanced-paper-transparent")
+            }),id:"advanced-paper-transparent")
             PaperAdvancedPrimary(title:"Resize canvas",id:"advanced-paper-dimensions-apply",disabled:!dimensionsReady){
                 dismissDimensionKeyboard();applyDimensions()
             }
@@ -288,6 +288,9 @@ struct AdvancedPaperWorkspace:View{
         },discard:{
             guard request==dimensionRequest else{toast("The canvas or proposed dimensions changed. Review the current values.");return false}
             dismissDimensionKeyboard();sync();return true
+        },afterAction:{
+            guard paperEnabled,document.id==request.document.id else{return}
+            dimensionGeneration=nil;dimensionResult=nil;sync()
         })
     }
     private var paperCanvasDimensionsPreview:some View{

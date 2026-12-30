@@ -22,6 +22,47 @@ public enum DrawingDiagramLayout{
     public static let styles:Set<String>=["straight","curve","elbow","dashed","arrow"]
     private static func validate(_ g:GeometryDiagramGraph)throws{guard g.isValid()else{throw DrawingGeometryError.invalid("Invalid graph, missing endpoint or diagram limit")}}
     private static func overlap(_ a:GeometryRect,_ b:GeometryRect)->Bool{a.x<b.x+b.width-1e-6 && a.x+a.width>b.x+1e-6 && a.y<b.y+b.height-1e-6 && a.y+a.height>b.y+1e-6}
+    /// Find a bounded free position for just one new Paper node. Existing
+    /// manually arranged/overlapping nodes remain exactly where they are.
+    /// The nearest feasible top-left lies at the preferred axis/bounds or
+    /// gap-expanded obstacle edges, so the deterministic sweep is finite.
+    static func paperFreeBranchRect(old:[GeometryDiagramNode],size:GeometryRect,paper:GeometryRect,anchor:GeometryPoint,gap:Double)throws->GeometryRect?{
+        guard paper.valid,paper.width>0,paper.height>0,size.valid,size.width>0,size.height>0,
+            anchor.valid,gap.isFinite,gap>=0,old.allSatisfy({$0.rect.valid}) else{
+            throw DrawingGeometryError.invalid("Invalid diagram branch geometry.")
+        }
+        let lowX=paper.x,highX=paper.x+paper.width-size.width
+        let lowY=paper.y,highY=paper.y+paper.height-size.height
+        guard highX>=lowX,highY>=lowY else{return nil}
+        let preferredX=max(lowX,min(highX,anchor.x-size.width/2))
+        let preferredY=max(lowY,min(highY,anchor.y-size.height/2))
+        let obstacles=old.map(\.rect),eps=1e-7
+        var yCandidates:Set<Double>=[lowY,highY,preferredY]
+        for obstacle in obstacles{
+            let above=obstacle.y-gap-size.height,below=obstacle.y+obstacle.height+gap
+            if (lowY...highY).contains(above){yCandidates.insert(above)}
+            if (lowY...highY).contains(below){yCandidates.insert(below)}
+        }
+        var best:GeometryRect?,bestDistance=Double.infinity
+        // Ascending Y then X is the same deterministic tie break as Android.
+        for y in yCandidates.sorted(){
+            let dy=y-preferredY
+            let blockers=obstacles.filter{y<$0.y+$0.height+gap-eps && y+size.height>$0.y-gap+eps}
+            var xCandidates:Set<Double>=[lowX,highX,preferredX]
+            for obstacle in blockers{
+                let left=obstacle.x-gap-size.width,right=obstacle.x+obstacle.width+gap
+                if (lowX...highX).contains(left){xCandidates.insert(left)}
+                if (lowX...highX).contains(right){xCandidates.insert(right)}
+            }
+            for x in xCandidates.sorted(){
+                let dx=x-preferredX,distance=dx*dx+dy*dy
+                guard distance<bestDistance else{continue}
+                guard !blockers.contains(where:{x<$0.x+$0.width+gap-eps && x+size.width>$0.x-gap+eps}) else{continue}
+                best=GeometryRect(x:x,y:y,width:size.width,height:size.height);bestDistance=distance
+            }
+        }
+        return best
+    }
     public static func layout(graph:GeometryDiagramGraph,rect:GeometryRect,gap:Double=16)throws->GeometryDiagramGraph{
         try validate(graph);guard rect.valid,rect.width>0,rect.height>0,gap.isFinite,gap>=0 else{throw DrawingGeometryError.invalid("Invalid diagram bounds")}
         let nodes=graph.nodes,by=Dictionary(uniqueKeysWithValues:graph.nodes.map{($0.id,$0)}),root=graph.rootId ?? graph.nodes[0].id;var positions:[String:GeometryRect]=[:]

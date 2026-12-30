@@ -82,7 +82,7 @@ enum PaperDrawingNativeFixture {
             return (.init(a:a,b:p,c:s,d:v),.init(a:v,b:u,c:r,d:d))
         }
     }
-    private static func flower(_ engine:inout DrawingEngine)throws{
+    private static func flower(_ engine:inout DrawingEngine,dark:Bool)throws{
         let matrix:[Double]=[1.19,0,0,1.19,331,200]
         try path(&engine,"M0 12Q-12 57 -4 118",fill:nil,stroke:"#477B59",width:4.7,matrix:matrix)
         try path(&engine,"M-8 99Q-67 84 -76 41Q-29 44 -8 99Z M-6 90 Q8 41 69 52 Q51 85 -6 90Z",fill:"#71AF78",stroke:"#34684D",width:1.5,matrix:matrix)
@@ -94,18 +94,29 @@ enum PaperDrawingNativeFixture {
         for i in 0...7{
             let angle=Double(i)*Double.pi/4,co=cos(angle)*1.19,si=sin(angle)*1.19
             func mapped(_ point:GeometryPoint)->GeometryPoint{p(co*point.x-si*point.y+331,si*point.x+co*point.y+200)}
-            var nodes=segments.enumerated().map{index,segment in
+            let nodes=segments.enumerated().map{index,segment in
                 GeometryNode(point:mapped(segment.a),incoming:mapped(segments[(index+2)%3].c),outgoing:mapped(segment.b),mode:"smooth")
             }
-            let closed=i != 0
-            if !closed{var end=nodes[0];end.outgoing=nil;nodes[0].incoming=nil;nodes.append(end)}
-            try require(engine.insertAdvancedVector(.init(contours:[.init(nodes:nodes,closed:closed)]),
-                style:.init(fillColor:"#FFF4CE",strokeColor:"#DC9344",strokeWidth:3.1)))
+            try require(engine.insertAdvancedVector(.init(contours:[.init(nodes:nodes,closed:true)]),
+                style:.init(fillColor:"#FFF4CE",strokeColor:"#DC9344",strokeWidth:3.094)))
             try path(&engine,"M0 -20 L0 -59",fill:nil,stroke:"#E8BE75",width:1,matrix:[co,si,-si,co,331,200])
         }
-        let centre=p(331,200)
-        let round=try DrawingGeometry.shape(id:"ellipse",rect:.init(x:centre.x-25,y:centre.y-25,width:50,height:50))
-        try require(engine.insertAdvancedVector(.init(contours:[round]),style:.init(fillColor:"#F7B938",strokeColor:"#DC9344",strokeWidth:2.6)))
+        let centre=p(331,200),radius=20.0*1.19*2
+        let round=try DrawingGeometry.shape(id:"ellipse",rect:.init(x:centre.x-radius,y:centre.y-radius,width:radius*2,height:radius*2))
+        try require(engine.insertAdvancedVector(.init(contours:[round]),style:.init(fillColor:"#FFBA2D",strokeColor:"#DC8737",strokeWidth:1.6*1.19*2)))
+        // An independent actual open editable outline follows the filled
+        // upper petal. De Casteljau split preserves the cubic and gives its
+        // shared midpoint true mirrored tangent handles. No painted nodes.
+        let (left,right)=cubic.split(0.5)
+        func top(_ value:GeometryPoint)->GeometryPoint{p(value.x*1.19+331,value.y*1.19+200)}
+        let overlay=GeometryPath(nodes:[
+            GeometryNode(point:top(left.a),outgoing:top(left.b)),
+            GeometryNode(point:top(right.a),incoming:top(left.c),outgoing:top(right.b),mode:"symmetric"),
+            GeometryNode(point:top(right.d),incoming:top(right.c))
+        ],closed:false)
+        try require(engine.insertAdvancedVector(.init(contours:[overlay]),
+            style:.init(fillColor:nil,strokeColor:dark ? "#7639E6":"#6A23DA",strokeWidth:2.0*1.19*2)))
+        try require(engine.setAdvancedGuideState(.init(mode:"none",snapObjects:false)))
     }
     private static func graph(_ engine:inout DrawingEngine)throws{
         func node(_ id:String,_ title:String,_ x:Double,_ y:Double,_ w:Double,_ h:Double,_ color:String,root:Bool=false)->GeometryDiagramNode{
@@ -144,6 +155,27 @@ enum PaperDrawingNativeFixture {
         animation.loopPlayback=true
         try require(engine.setAdvancedAnimationState(animation))
     }
+    /// Explicit independent native preview-identity test only. These are
+    /// two genuinely different editable frames using the validated original
+    /// artwork bytes. Keep the drawing's active frame at Bird while a user
+    /// seeks Cat on the timeline, so animation export must use the playhead.
+    private static func identityTimeline(_ engine:inout DrawingEngine)throws{
+        try require(engine.setFrameName("Bird study"))
+        try require(engine.insertObjects([try image(.bird)]))
+        try require(engine.setFrameDuration(250))
+        try require(engine.addFrame("Cat study"))
+        try require(engine.insertObjects([try image(.cat,rect:.init(x:0.22,y:0.14,width:0.56,height:0.72))]))
+        try require(engine.setFrameDuration(250))
+        let frames=engine.document.frames
+        guard frames.count==2 else{throw CocoaError(.fileReadCorruptFile)}
+        try require(engine.selectFrame(frames[0].id))
+        let clips=[AdvancedFrameClip(frameId:frames[0].id,startMs:0,durationMs:250),
+            AdvancedFrameClip(frameId:frames[1].id,startMs:250,durationMs:250)]
+        let scene=AdvancedAnimationScene(name:"Distinct frame identity",durationMs:500,clips:clips)
+        let animation=AdvancedAnimationState(scenes:[scene],activeSceneId:scene.id,fps:12,playheadMs:0,
+            onionPrevious:0,onionNext:0,onionOpacity:0.32,loopPlayback:true)
+        try require(engine.setAdvancedAnimationState(animation))
+    }
     private static func presets(_ engine:inout DrawingEngine)throws{
         func save(_ name:String,_ profile:String,_ ink:String,_ size:Double,_ opacity:Double)throws{
             try require(engine.selectAdvancedBrush(profile,includeColor:true))
@@ -164,15 +196,26 @@ enum PaperDrawingNativeFixture {
         precondition(requested)
         let id=scenario
         guard ids.contains(id),base.isValid else{throw CocoaError(.fileReadCorruptFile)}
+        guard !ProcessInfo.processInfo.arguments.contains("--paper-drawing-image-operation-fixture") || id=="11.15" else{
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let identityVariant=ProcessInfo.processInfo.arguments.contains("--paper-drawing-animation-identity-fixture")
+        guard !identityVariant || id=="11.18" else{throw CocoaError(.fileReadCorruptFile)}
         var document=base
+        // The DEBUG fixture receives the actual Paper new drawing default
+        // generated by the active native appearance, never recolours user art.
+        let dark=base.background.uppercased()=="#191827"
         if !["11.01","11.02","11.03","11.04","11.07","11.17","11.20"].contains(id){
             document.width=1004;document.height=564
         }
+        if ["11.08","11.09","11.11"].contains(id){document.background=dark ? "#1C1B30":"#FFFFFF"}
         if id=="11.12"{
-            document.width=2400;document.height=1600;document.background="#FFF4D8";document.resolutionDpi=300;document.transparentPaper=false
+            document.width=2400;document.height=1600;document.background="#FFF7E2";document.resolutionDpi=300;document.transparentPaper=false
+            document.paperTexture=true;document.advancedPaperSurface=AdvancedPaperSurface.textured.rawValue
         }
         if id=="11.18" || id=="11.19"{
-            document.title="A river in bloom";document.width=1920;document.height=1080;document.background="#FFFFFF"
+            document.title=identityVariant ? "Distinct frame identity":"A river in bloom"
+            document.width=1920;document.height=1080;document.background="#FFFFFF"
         }
         var engine=DrawingEngine(document:document.normalizedPaperSchema())
         // Reject a default-document fallback rather than letting a synthetic
@@ -184,31 +227,50 @@ enum PaperDrawingNativeFixture {
         case "11.07":
             for color in ["#C7B9D5","#243A61","#F78579","#F2AF35","#46B4AF","#6923DA"]{try require(engine.setAdvancedForeground(color))}
         case "11.08":
-            try path(&engine,"M335 110 L425 162 L425 267 L335 319 L245 267 L245 162Z",fill:"#EEE6FF",stroke:"#6923DA",width:2)
-            try path(&engine,"M245 162L335 215L425 162 M335 215V319",fill:nil,stroke:"#6923DA",width:2)
-            try path(&engine,"M335 110V215 M245 267L425 162 M245 162L425 267",fill:nil,stroke:"#6923DA",width:0.65)
-            try require(engine.setAdvancedGuideState(.init(mode:"square",spacingX:42,spacingY:42,color:"#DFD9DF",opacity:1,gridSnap:true)))
-        case "11.09":try flower(&engine)
+            let ink=dark ? "#BA9CFF":"#6923DA"
+            try path(&engine,"M335 110 L425 162 L425 267 L335 319 L245 267 L245 162Z",fill:dark ? "#342554":"#EEE6FF",stroke:ink,width:2)
+            try path(&engine,"M245 162L335 215L425 162 M335 215V319",fill:nil,stroke:ink,width:2)
+            try path(&engine,"M335 110V215 M245 267L425 162 M245 162L425 267",fill:nil,stroke:ink,width:0.65)
+            try require(engine.setAdvancedGuideState(.init(mode:"square",spacingX:42,spacingY:42,color:dark ? "#36344C":"#DFD9DF",opacity:1,gridSnap:true)))
+        case "11.09":try flower(&engine,dark:dark)
         case "11.10":try require(engine.insertObjects([try image(.cat,rect:.init(x:0.247,y:0.18,width:0.506,height:0.646))]))
         case "11.11":
-            try path(&engine,"M341 99L221 147.83116883116884 L221 255.46753246753246 L341 323Z",fill:"#EEE6FF",stroke:"#6923DA",width:2)
-            try path(&engine,"M341 99L469 154.96279069767442 L469 245.6046511627907 L341 323Z",fill:"#D8C8FF",stroke:"#6923DA",width:2)
-            try path(&engine,"M221 255.46753246753246 L359.7459554000875 229.59554000874505 L469 245.6046511627907",fill:nil,stroke:"#6923DA",width:1)
-            let guides=AdvancedGuideState(mode:"perspective",spacingX:50,spacingY:50,color:"#B6B6E4",opacity:0.4,guideSnap:true,perspectiveKind:"two",
+            let ink=dark ? "#BA9CFF":"#6923DA"
+            try path(&engine,"M341 99L221 147.83116883116884 L221 255.46753246753246 L341 323Z",fill:dark ? "#342554":"#EEE6FF",stroke:ink,width:2)
+            try path(&engine,"M341 99L469 154.96279069767442 L469 245.6046511627907 L341 323Z",fill:dark ? "#563894":"#D8C8FF",stroke:ink,width:2)
+            try path(&engine,"M221 255.46753246753246 L359.7459554000875 229.59554000874505 L469 245.6046511627907",fill:nil,stroke:ink,width:1)
+            let guides=AdvancedGuideState(mode:"perspective",spacingX:50,spacingY:50,color:dark ? "#646492":"#B6B6E4",opacity:0.4,guideSnap:true,perspectiveKind:"two",
                 vanishingPoints:[.init(x:27.0/502,y:119.0/282),.init(x:473.0/502,y:119.0/282)],horizon:true)
             try require(engine.setAdvancedGuideState(guides))
         case "11.13":
             try require(engine.insertObjects([try image(.text)]))
-            try require(engine.insertAdvancedText("A river in bloom",at:.init(x:290,y:194),style:.init(family:"caveat",fontSize:51,weight:700,alignment:"center",fillColor:"#FFFFFF")))
+            // Actual centered editable native lettering. The measured
+            // baseline offset uses the bundled Caveat Bold glyph bounds;
+            // scale/rotation are real editable object affine, not raster art.
+            let anchor=GeometryPoint(x:(325+16.8*0.06196-83)*2,y:(176+16.8*0.998079-74)*2)
+            let rotation=atan2(-0.06196,0.998079)*180/Double.pi
+            try require(engine.insertAdvancedText("A river in bloom",at:anchor,
+                style:.init(family:"caveat",fontSize:51,weight:700,alignment:"center",tracking:-1.785,fillColor:"#FFFDF4")))
+            try require(engine.transformAdvancedSelection(scaleX:2,scaleY:2,rotation:rotation,pivot:anchor))
         case "11.15":
-            try require(engine.insertObjects([try image(.bird)]))
+            // Additional native operation proof only, never canonical.
+            // Both image sources are existing authorized actual DEBUG art
+            // with distinct verified decoded bytes and dimensions.
+            if ProcessInfo.processInfo.arguments.contains("--paper-drawing-image-operation-fixture"){
+                let bird=try image(.bird),cat=try image(.cat,rect:.init(x:0.64,y:0.58,width:0.26,height:0.31))
+                try require(engine.insertObjects([bird,cat]))
+            }else{
+                try require(engine.insertObjects([try image(.bird)]))
+            }
             try require(engine.setAdvancedImageEffects(.init(adjustments:.init(exposure:0.3,contrast:0.14,saturation:0.24,temperature:0.06))))
         case "11.16":try graph(&engine)
         case "11.17":
             var input=AdvancedInputSettings(pressureCurve:[0,0.68,0.87,1],tiltEnabled:true)
             input.pressureEnabled=true;input.palmRejection=true;input.pencilDoubleTap="eraser";input.drawingHand="right"
             try require(engine.setAdvancedInputSettings(input))
-        case "11.18":try timeline(&engine,asset:.animation)
+        case "11.18":
+            if identityVariant{try identityTimeline(&engine)}
+            else{try timeline(&engine,asset:.animation)}
         case "11.19":try timeline(&engine,asset:.transfer)
         case "11.20":try presets(&engine)
         default:throw CocoaError(.fileReadCorruptFile)

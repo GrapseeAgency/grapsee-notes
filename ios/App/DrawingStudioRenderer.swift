@@ -153,9 +153,9 @@ enum DrawingStudioRenderer {
 
     /// Actual bounded animation preview; file export never consumes this
     /// reduced raster. The caller may pre-cache a work-budgeted frame set.
-    static func framePreviewData(document:DrawingDocument,frameId:String,maximumSide:Int=480)throws->Data {
+    static func framePreviewData(document:DrawingDocument,frameId:String,maximumSide:Int=480,transparent:Bool=false)throws->Data {
         guard (64...768).contains(maximumSide),let frame=document.frames.first(where:{$0.id==frameId}) else{throw RenderError.invalidCanvas}
-        let image=try raster(document:document,frame:frame,transparent:false,maximumSide:maximumSide)
+        let image=try raster(document:document,frame:frame,transparent:transparent,maximumSide:maximumSide)
         guard let data=image.pngData() else{throw RenderError.encodingFailed};return data
     }
 
@@ -1744,7 +1744,11 @@ final class DrawingCanvasView:UIView,UIGestureRecognizerDelegate,UIPencilInterac
         }
         let visible=document.activeFrame.layers.filter{$0.visible}
         let total=document.activeFrame.layers.reduce(0){$0+$1.objects.count}
-        accessibilityValue="Objects \(total); Layers \(document.activeFrame.layers.count); Visible layers \(visible.count); Frames \(document.frames.count); Selected objects \(engine.wrappedValue.selection.count); Raster selection \(selectedRaster != nil ? "active":"none"); Selected pixels \(selectedRaster == nil ? 0:selectedPixelCount)"
+        let canvasAccessibility="Objects \(total); Layers \(document.activeFrame.layers.count); Visible layers \(visible.count); Frames \(document.frames.count); Selected objects \(engine.wrappedValue.selection.count); Raster selection \(selectedRaster != nil ? "active":"none"); Selected pixels \(selectedRaster == nil ? 0:selectedPixelCount)"
+        if diagramEditing{
+            let graph=document.activeLayer.advancedDiagramGraph
+            accessibilityValue=canvasAccessibility+"; Diagram nodes \(graph?.nodes.count ?? 0); Connectors \(graph?.edges.count ?? 0)"
+        }else{accessibilityValue=canvasAccessibility}
         // Invalidate layers from another frame rather than retaining every
         // animation frame in the display cache.
         let ids=Set(document.activeFrame.layers.map(\.id))

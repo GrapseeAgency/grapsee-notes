@@ -674,6 +674,41 @@ public struct DrawingEngine:Sendable {
         var layer=document.activeLayer;guard layerEditable(layer)else{reportError(layerEditError(layer));return false};let selected=style ?? layer.advancedDiagramStyle ?? AdvancedDiagramStyle();guard selected.isValid else{return false}
         do{layer.advancedDiagramGraph=try graph.map{try AdvancedDiagramState.normalized(graph:$0,width:document.width,height:document.height)};layer.advancedDiagramStyle=graph==nil ? nil:selected;return commit(onLayer(layer))}catch{reportError(error.localizedDescription);return false}
     }
+    /// Paper Add branch is one real edit: place and normalize only the new
+    /// node, preserve the exact stored prior nodes/edges/style, and add the
+    /// explicit connector if supplied. Explicit Layout remains a separate tool.
+    @discardableResult public mutating func appendPaperDiagramNode(_ node:GeometryDiagramNode,edge:GeometryDiagramEdge?,kind:String,style:AdvancedDiagramStyle,gap:Double=16)->Bool{
+        var layer=document.activeLayer
+        guard layerEditable(layer)else{reportError(layerEditError(layer));return false}
+        guard style.isValid else{reportError("Invalid diagram style.");return false}
+        let stored=layer.advancedDiagramGraph,prior=advancedDiagramGraph
+        guard stored==nil || prior != nil else{reportError("The current diagram geometry is unavailable.");return false}
+        let previous=prior?.nodes ?? []
+        guard !previous.contains(where:{$0.id==node.id}),edge.map({item in item.toId==node.id && previous.contains(where:{$0.id==item.fromId})}) ?? true else{
+            reportError("The diagram branch source changed.");return false
+        }
+        let w=Double(document.width),h=Double(document.height)
+        let paper=GeometryRect(x:w*0.05,y:h*0.05,width:w*0.9,height:h*0.9)
+        let anchor=previous.first(where:{$0.id==edge?.fromId})?.rect.center ?? paper.center
+        do{
+            guard let rect=try DrawingDiagramLayout.paperFreeBranchRect(old:previous,size:node.rect,paper:paper,anchor:anchor,gap:gap) else{
+                reportError("No free room for this branch. Move existing nodes, resize the canvas, or use explicit layout controls.");return false
+            }
+            var placed=node;placed.rect=rect
+            let actualKind=stored?.kind ?? kind
+            // Normalize one validated node only; never multiply/divide the
+            // previous normalized coordinates and disturb their exact bits.
+            let one=GeometryDiagramGraph(nodes:[placed],edges:[],kind:actualKind,rootId:placed.id)
+            let normalized=try AdvancedDiagramState.normalized(graph:one,width:document.width,height:document.height)
+            guard let newNode=normalized.nodes.first else{reportError("Invalid diagram branch.");return false}
+            var exact=stored ?? GeometryDiagramGraph(nodes:[],edges:[],kind:actualKind,rootId:newNode.id)
+            exact.nodes.append(newNode);if let edge{exact.edges.append(edge)}
+            guard exact.isValid(normalized:true)else{reportError("Invalid diagram branch.");return false}
+            layer.advancedDiagramGraph=exact
+            if stored==nil{layer.advancedDiagramStyle=style}
+            return commit(onLayer(layer))
+        }catch{reportError(error.localizedDescription);return false}
+    }
     @discardableResult public mutating func setAdvancedDiagramStyle(_ style:AdvancedDiagramStyle)->Bool{var l=document.activeLayer;guard l.advancedDiagramGraph != nil,style.isValid,layerEditable(l)else{return false};l.advancedDiagramStyle=style;return commit(onLayer(l))}
     @discardableResult public mutating func setDiagramNodePaint(_ id:String,paint:AdvancedDiagramNodePaint?)->Bool{
         var layer=document.activeLayer
@@ -1436,8 +1471,18 @@ public struct DrawingEngine:Sendable {
                 let tw=o.size*Double(max(1,line))*0.56/Double(document.width)
                 let th=o.size*(0.95+1.2*Double(max(0,lines.count-1)))/Double(document.height)
                 let top=a.y-(o.fontStyle=="curve" ? th+o.size/Double(document.height):th)
-                let pts=[DrawingPoint(x:a.x,y:top),DrawingPoint(x:a.x+tw,y:top),
-                         DrawingPoint(x:a.x+tw,y:a.y+th*0.25),DrawingPoint(x:a.x,y:a.y+th*0.25)]
+                // Advanced text renders around its actual baseline
+                // alignment. Shift the existing deterministic hit estimate
+                // before the same physical rotation/scale/affine; retain
+                // legacy left geometry and its existing width/height math.
+                let left:Double
+                switch o.advancedText?.alignment{
+                case "center":left=a.x-tw/2
+                case "right":left=a.x-tw
+                default:left=a.x
+                }
+                let pts=[DrawingPoint(x:left,y:top),DrawingPoint(x:left+tw,y:top),
+                         DrawingPoint(x:left+tw,y:a.y+th*0.25),DrawingPoint(x:left,y:a.y+th*0.25)]
                 return (pts.map{transformedPoint($0,cx:a.x,cy:a.y,o)},true)
             }
             if ["line","arrow"].contains(o.shape){return (o.points.map{transformedPoint($0,cx:cx,cy:cy,o)},false)}

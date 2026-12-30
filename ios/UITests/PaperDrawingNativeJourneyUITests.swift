@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import CryptoKit
 
 /// Runs only against explicit disposable DEBUG fixtures. Every canonical frame
 /// is a native full-display screenshot from a distinct user-driven route. No
@@ -168,10 +169,10 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         let hierarchy=XCTAttachment(string:app.debugDescription)
         hierarchy.name="paper-"+scene+"-hierarchy";hierarchy.lifetime = .keepAlways;add(hierarchy)
     }
-    private func open(_ id:String,page:String?=nil)->XCUIApplication {
+    private func open(_ id:String,page:String?=nil,extraArguments:[String]=[])->XCUIApplication {
         scene=id
         let app=XCUIApplication()
-        app.launchArguments=["--paper-drawing-native-fixture","--paper-drawing-scene="+id]
+        app.launchArguments=["--paper-drawing-native-fixture","--paper-drawing-scene="+id]+extraArguments
         diagnosticApp=app;app.launch()
         tap(app,"home-draw")
         XCTAssertTrue(el(app,"paper-drawing-canvas-page").waitForExistence(timeout:25),"Actual drawing canvas unavailable")
@@ -327,24 +328,66 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
     }
     func testPaper1109Vector() {
         let app=open("11.09",page:"vector-paths")
-        let canvas=el(app,"drawing-canvas")
+        let canvas=el(app,"drawing-canvas"),handles="paper-vector-handles",type="paper-vector-node-type"
+        let undoID="advanced-canvas-undo",redoID="advanced-canvas-redo",more="paper-vector-more"
         XCTAssertTrue(canvas.waitForExistence(timeout:20))
-        // Select the real editable upper petal, not a fixture state flag.
-        canvas.coordinate(withNormalizedOffset:CGVector(dx:0.49,dy:0.23)).tap()
-        capture(app,marker:"advanced-vector-inspector",controls:["paper-vector-node-type","paper-vector-handles","advanced-vector-add-node","advanced-vector-reverse","paper-vector-snap-points","advanced-vector-path-closed"],content:["drawing-canvas"])
-        tap(app,"advanced-vector-add-node");undo(app)
-        proof(app,"Tapped real editable petal and Add Node; actual Undo produced native Redo.",ids:["drawing-canvas","advanced-canvas-redo","paper-vector-node-type"])
+        XCTAssertEqual(objectCount(app),21);XCTAssertFalse(el(app,undoID).isEnabled)
+        let rows=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@","advanced-vector-object-"))
+        tap(app,more)
+        wait("Actual upper open outline row materialized"){rows.firstMatch.exists}
+        let rowID=rows.firstMatch.identifier
+        XCTAssertTrue(label(rows.firstMatch).contains("3 nodes"))
+        XCTAssertFalse(rows.firstMatch.isSelected,"No injected initial path selection")
+        tap(app,more)
+        func selectMidpoint(){
+            let point=canvas.coordinate(withNormalizedOffset:CGVector(dx:248.0/502,dy:37.6425/282))
+            point.tap();point.tap()
+            wait("Actual native geometric node selection"){self.el(app,handles).exists && self.label(self.el(app,handles)).contains("Mirrored")}
+            XCTAssertTrue(label(el(app,type)).contains("Smooth"))
+            tap(app,more);let actual=el(app,rowID)
+            XCTAssertTrue(actual.waitForExistence(timeout:20));reveal(app,actual)
+            XCTAssertTrue(actual.isSelected);XCTAssertTrue(label(actual).contains("3 nodes"));tap(app,more)
+        }
+        selectMidpoint()
+        XCTAssertEqual(objectCount(app),21);XCTAssertFalse(el(app,undoID).isEnabled,"Real selection cannot ink or mutate")
+        let snap=el(app,"paper-vector-snap-points")
+        XCTAssertEqual(snap.value as? String,"1");toggle(app,"paper-vector-snap-points")
+        XCTAssertEqual(snap.value as? String,"0");toggle(app,"paper-vector-snap-points")
+        XCTAssertEqual(snap.value as? String,"1")
+        capture(app,marker:"advanced-vector-inspector",controls:[type,handles,"advanced-vector-add-node","advanced-vector-reverse","paper-vector-snap-points","advanced-vector-path-closed"],content:["drawing-canvas"])
+        choose(app,handles,"Aligned");undo(app)
+        selectMidpoint()
+        tap(app,"advanced-vector-add-node");tap(app,more)
+        wait("Actual original open path has fourth node"){self.label(self.el(app,rowID)).contains("4 nodes")}
+        tap(app,more);undo(app);selectMidpoint()
+        XCTAssertTrue(label(el(app,"advanced-vector-path-closed")).contains("Close path"))
+        tap(app,"advanced-vector-path-closed")
+        wait("Actual contour closed"){self.label(self.el(app,"advanced-vector-path-closed")).contains("Open path")}
+        undo(app);selectMidpoint()
+        XCTAssertTrue(label(el(app,"advanced-vector-path-closed")).contains("Close path"))
+        XCTAssertEqual(objectCount(app),21);XCTAssertFalse(el(app,undoID).isEnabled)
+        proof(app,"Real 21-object editable flower and exact top cubic midpoint selected without history; native mirrored/smooth handles, real local snap toggle, Aligned/change Undo, Add Node 3→4/Undo, Close path/Undo, same original path.",ids:["drawing-canvas",redoID,type,handles])
     }
     func testPaper1110Transform() {
         let app=open("11.10",page:"transform")
         let canvas=el(app,"drawing-canvas")
         XCTAssertTrue(canvas.waitForExistence(timeout:20))
+        XCTAssertEqual(objectCount(app),1);XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
         canvas.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.52)).tap()
-        wait("Actual Transform workspace pointer rail selected"){self.el(app,"paper-advanced-tool-pointer").isSelected}
+        wait("Actual Transform workspace pointer rail and genuine selected candidate"){
+            self.el(app,"paper-advanced-tool-pointer").isSelected &&
+                self.el(app,"paper-transform-draft").exists && self.el(app,"advanced-transform-apply").isEnabled
+        }
+        XCTAssertEqual(objectCount(app),1);XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
         capture(app,marker:"paper-transform-transform-mode",controls:["paper-advanced-tool-pointer","paper-transform-transform-mode","paper-transform-scale","advanced-transform-rotation","paper-transform-snap-centre","advanced-transform-apply"],content:["drawing-canvas"],selected:["paper-advanced-tool-pointer"])
         slide(app,"paper-transform-scale",to:0.58)
         tap(app,"advanced-transform-apply");undo(app)
-        proof(app,"Actual selected placed kitten; scale adjustment and explicit transform Apply, actual Undo and Redo availability.",ids:["drawing-canvas","paper-transform-scale","advanced-canvas-redo"])
+        XCTAssertEqual(objectCount(app),1);XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
+        tap(app,"advanced-canvas-redo")
+        wait("One real Transform Redo"){self.el(app,"advanced-canvas-undo").isEnabled}
+        XCTAssertEqual(objectCount(app),1);undo(app)
+        XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
+        proof(app,"Actual selected placed kitten; no extra ink or selection history, exactly one affine Apply, one Undo/Redo then restored original artwork.",ids:["drawing-canvas","paper-transform-scale","advanced-canvas-redo"])
     }
     func testPaper1111Guides() {
         let app=open("11.11",page:"guides")
@@ -422,7 +465,14 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         let surface=el(app,"paper-canvas-surface-name"),lock=el(app,"advanced-paper-lock-ratio")
         XCTAssertTrue(surface.waitForExistence(timeout:20))
         XCTAssertEqual(surface.label,"Warm ivory")
-        XCTAssertEqual(surface.value as? String,"#FFF4D8","Actual colour retained, no fixture-only naming")
+        XCTAssertEqual(surface.value as? String,"#FFF7E2","Actual colour retained, no fixture-only naming")
+        tap(app,"advanced-paper-tab-paper")
+        let textured=el(app,"advanced-paper-surface-textured")
+        XCTAssertTrue(textured.waitForExistence(timeout:20));XCTAssertTrue(textured.isSelected,"Actual stored textured paper")
+        tap(app,"advanced-paper-tab-canvas")
+        if !lock.isSelected{tap(app,"advanced-paper-lock-ratio")}
+        XCTAssertTrue(lock.isSelected)
+        XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled,"Navigating actual settings and lock must not mutate")
         capture(app,marker:"advanced-paper-size-preset",controls:["advanced-paper-size-preset","advanced-paper-lock-ratio","advanced-paper-resolution-list","advanced-paper-transparent","advanced-paper-dimensions-apply"],content:["advanced-paper-width","advanced-paper-height","paper-canvas-width-readout","paper-canvas-height-readout","paper-canvas-surface-name"])
         XCTAssertTrue(label(width).contains("2400"))
         XCTAssertTrue(label(height).contains("1600"))
@@ -510,11 +560,55 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
     }
     func testPaper1113Text() {
         let app=open("11.13",page:"typography")
-        capture(app,marker:"advanced-typography-font",controls:["advanced-typography-font","paper-typography-style","advanced-typography-size","advanced-typography-bold","advanced-typography-italic","advanced-typography-apply"],content:["drawing-canvas"])
+        let canvas=el(app,"drawing-canvas"),more="paper-typography-more"
+        let undoID="advanced-canvas-undo",italic=el(app,"advanced-typography-italic")
+        XCTAssertTrue(canvas.waitForExistence(timeout:20));XCTAssertEqual(objectCount(app),2)
+        XCTAssertFalse(el(app,undoID).isEnabled)
+        func row()->XCUIElement{
+            tap(app,more);tap(app,"advanced-typography-tab-arrange")
+            let rows=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@","advanced-typography-object-"))
+            wait("Actual unique editable text object"){rows.firstMatch.exists}
+            XCTAssertEqual(rows.count,1)
+            let actual=rows.firstMatch;reveal(app,actual)
+            XCTAssertTrue(label(actual).contains("A river in bloom"))
+            return actual
+        }
+        func closeDetails(){
+            tap(app,"advanced-typography-tab-text");tap(app,more)
+            let font=el(app,"advanced-typography-font");reveal(app,font)
+        }
+        let original=row(),id=original.identifier
+        XCTAssertTrue(original.isSelected);closeDetails()
+        // A real touch on the underlying photo must not retain text edit
+        // ownership. Select the left-of-anchor glyph using the actual
+        // centered, rotated, doubled Caveat glyph geometry, not an injected id.
+        canvas.coordinate(withNormalizedOffset:CGVector(dx:0.10,dy:0.10)).tap()
+        wait("Underlying image selection must clear stale text edit"){
+            self.el(app,"advanced-typography-apply").exists && !self.el(app,"advanced-typography-apply").isEnabled
+        }
+        let cleared=row();XCTAssertEqual(cleared.identifier,id);XCTAssertFalse(cleared.isSelected)
+        closeDetails()
+        func actualGlyph(){
+            canvas.coordinate(withNormalizedOffset:CGVector(dx:0.38055,dy:0.3692)).tap()
+            wait("Actual text glyph hit must restore editable text ownership"){
+                self.el(app,"advanced-typography-apply").exists && self.el(app,"advanced-typography-apply").isEnabled
+            }
+            let selected=row();XCTAssertEqual(selected.identifier,id);XCTAssertTrue(selected.isSelected)
+            closeDetails()
+        }
+        actualGlyph()
+        XCTAssertEqual(objectCount(app),2);XCTAssertFalse(el(app,undoID).isEnabled)
         XCTAssertTrue(label(el(app,"advanced-typography-font")).localizedCaseInsensitiveContains("Caveat"))
-        tap(app,"advanced-typography-italic")
+        XCTAssertTrue(label(el(app,"advanced-typography-size")).contains("51"))
+        XCTAssertTrue(el(app,"advanced-typography-align-center").isSelected)
+        XCTAssertFalse(italic.isSelected)
+        capture(app,marker:"advanced-typography-font",controls:["advanced-typography-font","paper-typography-style","advanced-typography-size","advanced-typography-bold","advanced-typography-italic","advanced-typography-apply"],content:["drawing-canvas"])
+        tap(app,"advanced-typography-italic");XCTAssertTrue(italic.isSelected)
         tap(app,"advanced-typography-apply");undo(app)
-        proof(app,"Actual editable Caveat text and Italic toggle, Apply and Undo yielded real Redo.",ids:["advanced-typography-font","drawing-canvas","advanced-canvas-redo"])
+        actualGlyph()
+        XCTAssertFalse(italic.isSelected);XCTAssertEqual(objectCount(app),2)
+        XCTAssertFalse(el(app,undoID).isEnabled)
+        proof(app,"Actual original two objects, underlying photo clear stale selected text, true left-side transformed glyph selected exact original text UUID, Caveat51 center, one actual Italic Apply and Undo restored original editable artwork without extra ink or history.",ids:["advanced-typography-font","drawing-canvas","advanced-canvas-redo"])
     }
     func testPaper1114Stamps() {
         let app=open("11.14",page:"materials")
@@ -580,15 +674,123 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         reopenSavedStatic(app,title:title,page:page,marker:exposureID);current(proposed)
         proof(app,"Real Before/After divider and Exposure; direct Apply/Undo, actual Stay, Discard, Apply and one-step Undo/Redo; dirty Save Stay preserved Draft, Discard saved committed effect, Apply saved exact effect and reopened after process restart.",ids:["paper-effects-compare-divider",exposureID,"paper-effects-before-after"])
     }
+    // Independent genuine editable two-image proof; no canonical capture
+    // or claimed simulator camera/Pencil input. Actual source dimensions
+    // come from the native decoded image operation request and engine.
+    func testPaperDrawingImageOperationSafety(){
+        let app=open("11.15",page:"effects",extraArguments:["--paper-drawing-image-operation-fixture"])
+        let bird="paper-drawing-qa-bird",cat="paper-drawing-qa-cat"
+        let previewID="advanced-effects-operation-preview",sourceID="advanced-effects-operation-image"
+        let applyID="advanced-effects-operation-apply",cropID="advanced-effects-crop",closeID="advanced-effects-operation-close"
+        let widthID="advanced-image-crop-width",heightID="advanced-image-crop-height"
+        let exposure="advanced-effects-adjust-exposure",more="paper-effects-more"
+        let original=label(el(app,exposure))
+        func actualFrame(_ objects:Int,_ frames:Int){
+            portraitFromStatic(app)
+            wait("Actual portrait engine object/frame counts"){
+                self.objectCount(app)==objects && self.label(self.el(app,"drawing-canvas")).contains("Frames \(frames)")
+            }
+            reenterStatic(app,page:"effects",marker:exposure)
+        }
+        actualFrame(2,1);XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
+        func expand(){if !el(app,cropID).exists{tap(app,more)};hitTarget(app,cropID)}
+        func openCrop(){expand();tap(app,cropID);XCTAssertTrue(el(app,sourceID).waitForExistence(timeout:25))}
+        func source(_ name:String,_ w:Int,_ h:Int){
+            hitTarget(app,sourceID)
+            if !label(el(app,sourceID)).contains(name){choose(app,sourceID,name)}
+            wait("Actual current exact decoded source "+name,timeout:45){
+                (self.el(app,previewID).value as? String)=="\(name) · \(w) × \(h) px" &&
+                self.label(self.el(app,"advanced-effects-operation-source-dimensions")).contains("Source: \(w) × \(h) px") &&
+                self.el(app,applyID).isEnabled
+            }
+            XCTAssertEqual(el(app,widthID).value as? String,String(w))
+            XCTAssertEqual(el(app,heightID).value as? String,String(h))
+        }
+        func numeric(_ id:String,_ value:String,invalid:Bool=false){
+            let field=actionable(app,id);hitTarget(app,id);field.tap()
+            let old=field.value as? String ?? "";XCTAssertFalse(old.isEmpty)
+            field.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:old.count)+value)
+            if invalid{
+                wait("Actual incomplete native crop disables Apply"){self.el(app,"paper-effects-operation-number-error").exists && !self.el(app,applyID).isEnabled}
+            }
+            tap(app,"paper-effects-operation-keyboard-done")
+            wait("Actual crop numeric keyboard dismissed"){!app.keyboards.firstMatch.exists}
+            if invalid{
+                XCTAssertTrue(el(app,"paper-effects-operation-number-error").exists)
+                XCTAssertFalse(el(app,applyID).isEnabled)
+            }else{XCTAssertEqual(field.value as? String,value)}
+        }
+        func close(){tap(app,closeID);wait("Real crop closed"){!self.el(app,sourceID).exists}}
+        openCrop();source(bird,1190,668);numeric(widthID,"200")
+        source(cat,319,231);source(bird,1190,668);close()
+        actualFrame(2,1);XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
+        openCrop();source(cat,319,231)
+        numeric(widthID,"",invalid:true)
+        // Actual native field remains empty after Done, not falsely using
+        // old 319. Re-enter a genuine bounded nonzero-alpha crop.
+        let width=actionable(app,widthID);width.tap();width.typeText("160")
+        tap(app,"paper-effects-operation-keyboard-done")
+        wait("Exact valid current crop restored"){!self.el(app,"paper-effects-operation-number-error").exists && self.el(app,applyID).isEnabled && (width.value as? String)=="160"}
+        numeric(heightID,"115")
+        tap(app,applyID)
+        wait("Actual native crop did not complete",timeout:45){!self.el(app,sourceID).exists && self.el(app,"advanced-canvas-undo").isEnabled}
+        actualFrame(2,1)
+        openCrop();source(bird,1190,668);source(cat,160,115);close()
+        undo(app)
+        XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
+        openCrop();source(bird,1190,668);source(cat,319,231);close()
+        // Actual detailed Add Frame is a dirty-preview navigation action.
+        // Stay preserves the actual preview and exact original frame count;
+        // Discard commits only Add frame, one Undo restores the prior artwork.
+        if !el(app,"advanced-add-frame").exists{tap(app,more)}
+        slide(app,exposure,to:0.72);let pending=label(el(app,exposure));XCTAssertNotEqual(pending,original)
+        previewDecision(app,from:"advanced-add-frame",title:"Keep image adjustments?",choice:"Stay here")
+        wait("Stay preserved actual dirty preview"){self.label(self.el(app,exposure))==pending}
+        XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled,"Stay must not mutate actual history")
+        previewDecision(app,from:"advanced-add-frame",title:"Keep image adjustments?",choice:"Discard preview")
+        actualFrame(0,2)
+        undo(app)
+        actualFrame(2,1)
+        wait("One actual Undo restored original exposure"){self.label(self.el(app,exposure))==original}
+        XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
+        openCrop();source(bird,1190,668);source(cat,319,231);close()
+        let receipt=XCTAttachment(string:"NONCANONICAL actual two genuine editable image source identities; switch/reload dimensions while older crop is discarded, incomplete native crop disabled, real Cat 160×115 output untouched Bird1190×668, one Undo restored original unique source dimensions and history. Actual dirty Add frame Stay/Discard and one Undo restored real original two images, one frame and Exposure.\n"+app.debugDescription)
+        receipt.name="diagnostic-drawing-image-operation-proof";receipt.lifetime = .keepAlways;add(receipt)
+    }
     func testPaper1116Diagrams() {
         let app=open("11.16",page:"diagrams")
+        let overlay=el(app,"advanced-diagram-node-overlay"),create="advanced-diagram-node-create"
+        func counts(_ nodes:Int,_ edges:Int){
+            wait("Actual stored diagram count \(nodes) / \(edges)"){
+                self.label(overlay).contains("Diagram nodes \(nodes); Connectors \(edges)")
+            }
+        }
+        counts(5,4);XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
         capture(app,marker:"paper-diagram-kind",controls:["paper-diagram-kind","paper-diagram-layout","paper-diagram-branches","paper-diagram-shape","advanced-diagram-add-node"],content:["advanced-diagram-node-overlay"])
         tap(app,"advanced-diagram-add-node")
-        let name=actionable(app,"advanced-diagram-create-title");name.tap()
+        let name=actionable(app,"advanced-diagram-create-title");hitTarget(app,"advanced-diagram-create-title");name.tap()
         let previousName=name.value as? String ?? ""
         name.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:previousName.count)+"Native branch")
-        tap(app,"advanced-diagram-node-create");undo(app)
-        proof(app,"Actual editable mind-map branch creation with typed title then native Undo.",ids:["advanced-diagram-node-overlay","paper-diagram-kind","advanced-canvas-redo"])
+        tap(app,"paper-diagram-branch-keyboard-done")
+        let widthID="advanced-diagram-create-width",width=actionable(app,widthID)
+        hitTarget(app,widthID);let prior=width.value as? String ?? "";XCTAssertFalse(prior.isEmpty)
+        func editWidth(_ value:String){
+            width.tap()
+            let old=width.value as? String ?? ""
+            width.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:old.count)+value)
+            tap(app,"paper-diagram-branch-keyboard-done")
+            wait("Actual diagram keyboard dismissed"){!app.keyboards.firstMatch.exists}
+        }
+        editWidth("0")
+        wait("Actual invalid branch size disables Create"){self.el(app,"paper-diagram-branch-size-error").exists && !self.el(app,create).isEnabled}
+        counts(5,4)
+        editWidth(prior)
+        wait("Actual valid branch size enables Create"){self.el(app,create).isEnabled && !self.el(app,"paper-diagram-branch-size-error").exists}
+        tap(app,create);counts(6,5);undo(app);counts(5,4)
+        XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
+        tap(app,"advanced-canvas-redo");counts(6,5);undo(app);counts(5,4)
+        XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
+        proof(app,"Actual original five-node/four-edge editable graph, invalid native width blocked, valid real branch creates six/five, one Undo/Redo and restored original graph.",ids:["advanced-diagram-node-overlay","paper-diagram-kind","advanced-canvas-redo"])
     }
     func testPaper1117Stylus() {
         let app=open("11.17",page:"stylus")
@@ -642,6 +844,110 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         tap(app,"paper-advanced-redo")
         wait("Redo did not restore only previous opacity"){self.label(previousDetail).contains(expected) && self.label(nextDetail).contains("32%")}
         proof(app,"Eight actual editable frames, seek actual frame2, copy→9 and Undo→8; native independent previous opacity "+expected+", next remained32%, one Undo/Redo.",ids:["paper-animation-onion-previous-detail","paper-animation-onion-next-detail","paper-advanced-undo"])
+    }
+    // Noncanonical independent two editable frames, actual renderer pixels
+    // and actual timeline selection. The ordinary eight-frame capture below
+    // is unchanged. No injected bitmap, test-only navigation or fake worker.
+    func testPaperDrawingPreviewIdentitySafety(){
+        let app=open("11.18",page:"animation",extraArguments:["--paper-drawing-animation-identity-fixture"])
+        let renderedID="paper-animation-rendered-frame",exportID="paper-export-rendered-image"
+        let frame1="paper-animation-frame-1",frame2="paper-animation-frame-2"
+        var evidence=[String]()
+        func state(_ index:Int){
+            wait("Actual selected timeline clip and both genuine decoded thumbnails",timeout:45){
+                self.label(self.el(app,"paper-animation-frame-counter")).contains("Frame \(index) of 2") &&
+                (self.el(app,index==1 ? frame1:frame2).isSelected) &&
+                [frame1,frame2].allSatisfy{self.el(app,$0).value as? String=="Rendered"}
+            }
+        }
+        func pixels(_ id:String,_ value:String,_ bird:Bool,_ stage:String)->String{
+            let element=el(app,id)
+            wait("Exact current decoded native source: "+value,timeout:45){
+                element.exists && (element.value as? String)==value && self.frameVisible(app,element,hit:false)
+            }
+            func sample(_ raw:XCUIScreenshot)->(Data,Double,Double)?{
+                guard let image=raw.image.cgImage,app.frame.width>app.frame.height,
+                      app.frame.minX>=(-0.5),app.frame.minY>=(-0.5) else{return nil}
+                let sx=CGFloat(image.width)/app.frame.width,sy=CGFloat(image.height)/app.frame.height
+                guard sx>1,abs(sx-sy)<0.04 else{return nil}
+                let bounds=element.frame
+                let width=min(bounds.width,bounds.height*16/9)
+                let height=width*9/16
+                let art=CGRect(x:bounds.midX-width/2,y:bounds.midY-height/2,width:width,height:height)
+                let r=CGRect(x:art.minX*sx,y:art.minY*sy,width:art.width*sx,height:art.height*sy).integral
+                guard r.width>100,r.height>100,CGRect(x:0,y:0,width:image.width,height:image.height).contains(r),
+                      let cropped=image.cropping(to:r.insetBy(dx:r.width*0.06,dy:r.height*0.06).integral),
+                      let encoded=UIImage(cgImage:cropped).pngData() else{return nil}
+                // Authorised original bird and cat assets are independently
+                // distinguishable: blue-green bird image vs cream/white cat.
+                // Test interior actual screen RGB; never compare only AX text.
+                var blue=0,white=0,total=0
+                for u in 1...9{for v in 1...8{
+                    let x=r.minX+r.width*CGFloat(u)/10
+                    let y=r.minY+r.height*(0.04+CGFloat(v)/10)
+                    guard let cell=image.cropping(to:CGRect(x:x.rounded(),y:y.rounded(),width:1,height:1))else{return nil}
+                    var rgba=[UInt8](repeating:0,count:4)
+                    let wrote=rgba.withUnsafeMutableBytes{bytes->Bool in
+                        guard let cs=CGColorSpace(name:CGColorSpace.sRGB),
+                              let c=CGContext(data:bytes.baseAddress,width:1,height:1,bitsPerComponent:8,bytesPerRow:4,space:cs,
+                                              bitmapInfo:CGBitmapInfo.byteOrder32Big.rawValue|CGImageAlphaInfo.premultipliedLast.rawValue) else{return false}
+                        c.draw(cell,in:CGRect(x:0,y:0,width:1,height:1));return true
+                    }
+                    guard wrote else{return nil}
+                    let red=Int(rgba[0]),green=Int(rgba[1]),b=Int(rgba[2])
+                    if b>red+25 && green>red+15{blue+=1}
+                    if min(red,green,b)>235{white+=1}
+                    total+=1
+                }}
+                guard total==72 else{return nil}
+                return(encoded,Double(blue)/Double(total),Double(white)/Double(total))
+            }
+            var previous:Data?
+            var stable:(XCUIScreenshot,Data,Double,Double)?
+            for _ in 0..<8{
+                XCTAssertEqual(element.value as? String,value,"Actual rendered source changed before capture")
+                XCTAssertTrue(frameVisible(app,element,hit:false))
+                let raw=XCUIScreen.main.screenshot()
+                if let (data,blue,white)=sample(raw){
+                    if previous==data{stable=(raw,data,blue,white);break}
+                    previous=data
+                }
+                RunLoop.current.run(until:Date().addingTimeInterval(0.3))
+            }
+            guard let result=stable else{XCTFail("Native current artwork pixels did not stabilize");return ""}
+            XCTAssertEqual(element.value as? String,value)
+            if bird{XCTAssertGreaterThan(result.2,0.55);XCTAssertLessThan(result.3,0.15)}
+            else{XCTAssertLessThan(result.2,0.15);XCTAssertGreaterThan(result.3,0.30)}
+            let digest=SHA256.hash(data:result.1).map{String(format:"%02x",$0)}.joined()
+            let raw=XCTAttachment(data:result.0.pngRepresentation,uniformTypeIdentifier:"public.png")
+            raw.name="diagnostic-drawing-preview-identity-"+stage;raw.lifetime = .keepAlways;add(raw)
+            evidence.append(stage+" actual "+value+" artwork SHA256="+digest+" blue-green=\(result.2) white=\(result.3)")
+            return digest
+        }
+        state(1)
+        let first=pixels(renderedID,"0 milliseconds; Bird study",true,"first")
+        hitTarget(app,frame2);tap(app,frame2);state(2)
+        let second=pixels(renderedID,"250 milliseconds; Cat study",false,"second")
+        XCTAssertNotEqual(first,second)
+        // Real rapid tap sequence. No test waits for intermediate pixels.
+        for id in [frame1,frame2,frame1]{let item=el(app,id);XCTAssertTrue(item.isHittable && item.isEnabled);item.tap()}
+        state(1);XCTAssertEqual(pixels(renderedID,"0 milliseconds; Bird study",true,"rapid-first"),first)
+        for id in [frame2,frame1,frame2]{let item=el(app,id);XCTAssertTrue(item.isHittable && item.isEnabled);item.tap()}
+        state(2);XCTAssertEqual(pixels(renderedID,"250 milliseconds; Cat study",false,"rapid-second"),second)
+        tap(app,"advanced-animation-export")
+        wait("Actual transfer MP4 format selected"){self.el(app,"paper-export-format").value as? String=="MP4 video"}
+        let current="Distinct frame identity, 1920 × 1080 pixels"
+        _=pixels(exportID,current+"; Cat study; 250 milliseconds",false,"transfer-playhead")
+        choose(app,"paper-export-format","PNG")
+        XCTAssertEqual(el(app,"paper-export-format").value as? String,"PNG")
+        _=pixels(exportID,current+"; Bird study",true,"transfer-active-frame")
+        choose(app,"paper-export-format","MP4 video")
+        _=pixels(exportID,current+"; Cat study; 250 milliseconds",false,"transfer-playhead-again")
+        tap(app,"paper-advanced-back")
+        wait("Actual portrait Canvas restored automatically",timeout:30){app.frame.height>app.frame.width && self.el(app,"drawing-canvas").exists}
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        let receipt=XCTAttachment(string:"NONCANONICAL actual two distinct native source images; real current time/frame, rapid true frame controls and actual decoded native screen RGB, real MP4 preview uses playhead while PNG uses independent active editable frame. No external export.\n"+evidence.joined(separator:"\n")+"\n"+app.debugDescription)
+        receipt.name="diagnostic-drawing-preview-identity-proof";receipt.lifetime = .keepAlways;add(receipt)
     }
     func testPaper1119Transfer() {
         let app=open("11.19",page:"import-export")

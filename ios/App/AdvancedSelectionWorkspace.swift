@@ -89,9 +89,8 @@ struct AdvancedSelectionWorkspace:View{
                 feather=value;apply(engine.setAdvancedSelection(feather:value),"Feather could not be changed")
             }),range:0...64,step:1,scale:1,suffix:" px",id:"advanced-selection-feather")
                 .accessibilityHint("Sets the edge softness of new selections")
-            Toggle("Anti-alias",isOn:Binding(get:{settings.antiAlias},set:{value in apply(engine.setAdvancedSelection(antiAlias:value),"Anti-alias could not be changed")}))
-                .font(GrapseePaperTypography.font(13)).tint(p.primaryFill).frame(minHeight:44)
-                .accessibilityIdentifier("paper-selection-anti-alias").accessibilityHint("Sets geometric edge coverage for new selections")
+            PaperAdvancedToggle(title:"Anti-alias",value:Binding(get:{settings.antiAlias},set:{value in apply(engine.setAdvancedSelection(antiAlias:value),"Anti-alias could not be changed")}),
+                id:"paper-selection-anti-alias").accessibilityHint("Sets geometric edge coverage for new selections")
             PaperAdvancedPrimary(title:"Create mask",id:"advanced-mask-create",disabled:!hasSelection || engine.document.activeLayer.locked){mask(mode:"replace")}
             DisclosureGroup(isExpanded:$paperMoreSelection){
                 selectionTools

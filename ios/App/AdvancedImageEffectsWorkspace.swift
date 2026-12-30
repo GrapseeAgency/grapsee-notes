@@ -340,19 +340,20 @@ struct AdvancedImageEffectsWorkspace:View{
         guard let request=currentOperationRequest else{return}
         let generation=operationGeneration
         operationPreviewRequest=request;operationPreviewLoading=true
-        let worker:Task<(Int,Int,Data),Error> = Task.detached(priority:.utility){
+        let worker:Task<(Int,Int,CGImage),Error> = Task.detached(priority:.utility){
             try Task.checkCancellation()
             let preview=try AdvancedImageMedia.operationPreview(document:request.document,objectId:request.imageID,operation:request.operation)
             try Task.checkCancellation()
-            return (preview.width,preview.height,preview.bytes)
+            return (preview.width,preview.height,preview.image)
         }
         operationLoadTask=Task{@MainActor in
             do{
                 let result=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
                 guard !Task.isCancelled,operationGeneration==generation,currentOperationRequest==request,operationPreviewRequest==request else{return}
-                guard let decoded=UIImage(data:result.2)?.cgImage,decoded.width==result.0,decoded.height==result.1 else{throw CocoaError(.fileReadCorruptFile)}
+                let decoded=result.2
+                guard decoded.width==result.0,decoded.height==result.1 else{throw CocoaError(.fileReadCorruptFile)}
                 // Pixel operations use raw image coordinates, not EXIF display
-                // rotation. The same decoded pixel orientation is shown here.
+                // rotation. Display the actual pixels already decoded off-main.
                 operationWidth=result.0;operationHeight=result.1;operationPreview=UIImage(cgImage:decoded)
                 cropX=0;cropY=0;cropW=Double(result.0);cropH=Double(result.1)
                 effectCenterX=Double(result.0)/2;effectCenterY=Double(result.1)/2
@@ -451,6 +452,9 @@ struct AdvancedImageEffectsWorkspace:View{
         },discard:{
             guard document==capturedDocument,draft==capturedDraft,!busy else{toast("The layer or its proposed effects changed. Review the current artwork.");return false}
             sync();return true
+        },afterAction:{
+            guard paper,document.id==capturedDocument.id else{return}
+            sync()
         })
     }
     private func sync(){draft=layer.advancedImageEffects ?? AdvancedEffectStack()}
@@ -513,7 +517,8 @@ private struct PaperBeforeAfterPreview:View{
     @State private var divider=0.5
     @State private var failed=false
     @State private var displayed:Key?
-    private struct Key:Equatable{let doc:DrawingDocument;let draft:AdvancedEffectStack}
+    @State private var renderGeneration=UUID()
+    private struct Key:Equatable,Sendable{let doc:DrawingDocument;let draft:AdvancedEffectStack}
     private var key:Key{.init(doc:document,draft:draft)}
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     var body:some View{
@@ -548,11 +553,14 @@ private struct PaperBeforeAfterPreview:View{
                 .coordinateSpace(name:"paper-effect-preview")
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
         }.task(id:key){
-            let requested=key
+            guard !Task.isCancelled else{return}
+            let requested=key,generation=UUID()
+            renderGeneration=generation
             do{
                 try await Task.sleep(nanoseconds:110_000_000)
                 try Task.checkCancellation()
-                let result=try await Task.detached(priority:.utility){
+                let worker:Task<(CGImage,CGImage),Error> = Task.detached(priority:.utility){
+                    try Task.checkCancellation()
                     // Direct preview copies may preserve the real locked layer;
                     // rendering does not commit user history or change its lock.
                     var originalDoc=requested.doc,editedDoc=requested.doc
@@ -560,13 +568,22 @@ private struct PaperBeforeAfterPreview:View{
                         let l=originalDoc.frames[f].layers.firstIndex(where:{$0.id==originalDoc.activeLayer.id}) else{throw CocoaError(.fileReadCorruptFile)}
                     originalDoc.frames[f].layers[l].advancedImageEffects=nil
                     editedDoc.frames[f].layers[l].advancedImageEffects=requested.draft.isIdentity ? nil:requested.draft
-                    return (try DrawingStudioRenderer.framePreviewData(document:originalDoc,frameId:originalDoc.activeFrameId,maximumSide:768),
-                        try DrawingStudioRenderer.framePreviewData(document:editedDoc,frameId:editedDoc.activeFrameId,maximumSide:768))
-                }.value
-                guard !Task.isCancelled else{return}
-                original=UIImage(data:result.0);edited=UIImage(data:result.1);failed=original==nil || edited==nil;displayed=requested
+                    let before=try DrawingStudioRenderer.framePreviewData(document:originalDoc,frameId:originalDoc.activeFrameId,maximumSide:768)
+                    try Task.checkCancellation()
+                    guard let beforePixels=PaperNativePreviewPixels.decode(before,maximumSide:768)else{throw CocoaError(.fileReadCorruptFile)}
+                    try Task.checkCancellation()
+                    let after=try DrawingStudioRenderer.framePreviewData(document:editedDoc,frameId:editedDoc.activeFrameId,maximumSide:768)
+                    try Task.checkCancellation()
+                    guard let afterPixels=PaperNativePreviewPixels.decode(after,maximumSide:768),
+                        beforePixels.width==afterPixels.width,beforePixels.height==afterPixels.height else{throw CocoaError(.fileReadCorruptFile)}
+                    try Task.checkCancellation()
+                    return (beforePixels,afterPixels)
+                }
+                let result=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
+                guard !Task.isCancelled,renderGeneration==generation else{return}
+                original=UIImage(cgImage:result.0);edited=UIImage(cgImage:result.1);failed=false;displayed=requested
             }catch{
-                guard !Task.isCancelled else{return}
+                guard !Task.isCancelled,renderGeneration==generation else{return}
                 original=nil;edited=nil;failed=true;displayed=requested
             }
         }.accessibilityIdentifier("paper-effects-before-after")

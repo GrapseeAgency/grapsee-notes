@@ -14,9 +14,10 @@ struct PaperPreviewExitDecision {
     let canDiscard:Bool
     let apply:()->Bool
     let discard:()->Bool
-    init(title:String,message:String,canApply:Bool,canDiscard:Bool=true,apply:@escaping()->Bool,discard:@escaping()->Bool){
+    let afterAction:()->Void
+    init(title:String,message:String,canApply:Bool,canDiscard:Bool=true,apply:@escaping()->Bool,discard:@escaping()->Bool,afterAction:@escaping()->Void={}){
         self.title=title;self.message=message;self.canApply=canApply;self.canDiscard=canDiscard
-        self.apply=apply;self.discard=discard
+        self.apply=apply;self.discard=discard;self.afterAction=afterAction
     }
 }
 
@@ -68,7 +69,13 @@ final class PaperPreviewExitGate:ObservableObject {
         guard let request=pending,request.owner==owner else{stay();return}
         let accepted=apply ? (canApply && request.decision.apply()):(canDiscard && request.decision.discard())
         stay()
-        if accepted{request.action()}
+        if accepted{
+            request.action()
+            // Apply and a deferred Undo may coalesce into the same SwiftUI
+            // observed model keys. Synchronize the original live owner from
+            // the actual final engine, not from the intermediate committed draft.
+            if owner==request.owner{request.decision.afterAction()}
+        }
     }
 }
 private struct PaperPreviewExitGateKey:EnvironmentKey{static let defaultValue:PaperPreviewExitGate?=nil}
@@ -1018,6 +1025,30 @@ struct PaperAdvancedMenu<Item:Hashable>:View{
                 GrapseePaperIcon(name:"ChevronDown",size:14,color:p.secondary)
             }.frame(minHeight:44).contentShape(Rectangle())
         }.accessibilityIdentifier(id).accessibilityLabel(title).accessibilityValue(label(selection))
+    }
+}
+/// A real full-row Paper action owns the target. The unchanged native
+/// switch remains the visual indicator of the same live binding, while
+/// its intrinsic 31pt accessibility frame cannot steal the 44pt row hit.
+/// Older/detail workspace toggles retain their original native behavior.
+struct PaperAdvancedToggle:View{
+    let title:String
+    @Binding var value:Bool
+    let id:String
+    @Environment(\.colorScheme) private var scheme
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    var body:some View{
+        Button{value.toggle()}label:{
+            HStack(spacing:6){
+                Text(title).font(GrapseePaperTypography.font(13)).foregroundStyle(p.text)
+                Spacer(minLength:4)
+                Toggle(title,isOn:$value).labelsHidden().tint(p.primaryFill)
+                    .fixedSize(horizontal:true,vertical:true).allowsHitTesting(false).accessibilityHidden(true)
+            }.frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel(title).accessibilityValue(value ? "1":"0")
+            .accessibilityAddTraits(value ? .isSelected:[])
+            .accessibilityIdentifier(id)
     }
 }
 struct PaperAdvancedSlider:View{
