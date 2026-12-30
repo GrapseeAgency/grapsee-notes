@@ -1,5 +1,6 @@
 package com.grapsee.notes
 
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.*
 import org.junit.Test
@@ -28,6 +29,25 @@ class PaperCompactWritingLayoutTest {
         assertEquals(8.dp,paperEditorMetaFooterGap(compactRoom,true))
         assertTrue(paperEditorBodyMinimum(compactRoom,true)<paperEditorBodyMinimum(compactRoom,false))
         assertTrue(paperEditorMetaFooterGap(compactRoom,true)<paperEditorMetaFooterGap(compactRoom,false))
+    }
+    @Test fun regularMixedFormattingGapReservesExactlyTwoPhysicalPixelsWithoutShrinkingTargets(){
+        listOf(1f,1.5f,2.25f,3f,3.5f).forEach{scale->
+            val density=Density(scale)
+            with(density){
+                val original=paperMixedFormattingSectionGap(density,false)
+                val reserved=paperMixedFormattingSectionGap(density,true)
+                assertEquals(22.dp,original)
+                assertEquals(2,original.roundToPx()-reserved.roundToPx())
+                assertTrue(reserved>0.dp)
+                // At the actual 360dpi reference this is 50→48px, which
+                // leaves the original real 108px checkbox completely intact.
+                if(scale==2.25f){
+                    assertEquals(50,original.roundToPx())
+                    assertEquals(48,reserved.roundToPx())
+                    assertEquals(108,48.dp.roundToPx())
+                }
+            }
+        }
     }
     @Test fun compactBodyNeverShrinksBelowAccessibleWritingHeightAndLegacyFormulaUnchanged(){
         assertEquals(90.dp,paperEditorBodyMinimum(140.dp,true))

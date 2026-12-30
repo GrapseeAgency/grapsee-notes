@@ -699,13 +699,13 @@ class PaperBatchCJourneyTest {
      * ticket/queue. A successful dispatch is not the result: require actual
      * foreground scanner return and later independently verified source bytes. */
     private fun selectExactGalleryRow(s:ActivityScenario<NotesActivity>,name:String,packages:Set<String>,timeout:Long):Boolean{
-        fun exactRow(root:AccessibilityNodeInfo):AccessibilityNodeInfo?{
+        fun exactRow(root:AccessibilityNodeInfo,wanted:String=name):AccessibilityNodeInfo?{
             val rows=linkedMapOf<String,AccessibilityNodeInfo>();val q=java.util.ArrayDeque<AccessibilityNodeInfo>();q.add(root)
             while(q.isNotEmpty()){
                 val n=q.removeFirst()
                 val title=n.text?.toString();val desc=n.contentDescription?.toString().orEmpty()
                 if(n.isVisibleToUser&&n.isEnabled&&!n.isEditable&&
-                    (title==name||desc==name||desc.startsWith(name+","))){
+                    (title==wanted||desc==wanted||desc.startsWith(wanted+","))){
                     var row:AccessibilityNodeInfo?=n
                     while(row!=null){
                         val parent=row.parent?:break
@@ -719,7 +719,7 @@ class PaperBatchCJourneyTest {
                 }
                 for(i in 0 until n.childCount)n.getChild(i)?.let(q::addLast)
             }
-            if(rows.size>1)fail("Ambiguous actual native exact filename rows: $name")
+            if(rows.size>1)fail("Ambiguous actual native exact rows: $wanted")
             return rows.values.singleOrNull()
         }
         fun waitForeground(ms:Long):Boolean{
@@ -727,37 +727,79 @@ class PaperBatchCJourneyTest {
             do{if(galleryForeground(s))return true;SystemClock.sleep(150)}while(SystemClock.uptimeMillis()<end)
             return false
         }
+        fun imagesParent(root:AccessibilityNodeInfo,pkg:String):Boolean{
+            // Actual failed API35 transition exposed the Images root's only
+            // real folder GrapseePaperC, not the exact selected filename.
+            val q=java.util.ArrayDeque<AccessibilityNodeInfo>();q.add(root)
+            val crumbs=mutableListOf<String>()
+            while(q.isNotEmpty()){
+                val n=q.removeFirst()
+                if(n.isVisibleToUser&&n.viewIdResourceName=="$pkg:id/breadcrumb_text")crumbs+=n.text?.toString().orEmpty()
+                for(i in 0 until n.childCount)n.getChild(i)?.let(q::addLast)
+            }
+            return crumbs==listOf("Images")&&exactRow(root,"GrapseePaperC")!=null&&exactRow(root)==null
+        }
+        fun actualListRow(root:AccessibilityNodeInfo,pkg:String,wanted:String):Pair<AccessibilityNodeInfo,android.graphics.Rect>?{
+            val row=exactRow(root,wanted)?:return null
+            val bounds=android.graphics.Rect();row.getBoundsInScreen(bounds)
+            val window=android.graphics.Rect();root.getBoundsInScreen(window)
+            val min=48f*ctx.resources.displayMetrics.density-.1f
+            return if(window.contains(bounds)&&bounds.width()>=min&&bounds.height()>=min&&
+                row.viewIdResourceName=="$pkg:id/item_root"&&row.parent?.viewIdResourceName=="$pkg:id/dir_list"&&
+                row.isVisibleToUser&&row.isEnabled&&row.isClickable&&row.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK})
+                row to bounds else null
+        }
         val deadline=SystemClock.uptimeMillis()+timeout
         while(SystemClock.uptimeMillis()<deadline){
-            var root=inst.uiAutomation.rootInActiveWindow
-            if(root!=null&&root.packageName?.toString() in packages&&exactRow(root)!=null){
-                val pkg=requireNotNull(root.packageName?.toString())
-                val windowId=root.windowId
-                // The observed official picker offers native List view.
-                // Prefer the real visible filename row; never force a view
-                // unavailable on this actual provider.
-                val listResource="$pkg:id/sub_menu_list"
-                val listToggle=systemNode({it.viewIdResourceName==listResource&&it.contentDescription?.toString()=="List view"&&it.isEnabled&&it.isClickable&&it.isVisibleToUser},packages)
-                if(listToggle!=null){
-                    physicalExact("List view",packages,directResourceId=listResource)
-                    SystemClock.sleep(700)
-                    root=inst.uiAutomation.rootInActiveWindow
-                }
-                if(root==null||root.packageName?.toString()!=pkg||root.windowId!=windowId||exactRow(root)==null){
-                    pickerDiagnostic("gallery-list-view-exact-row-unavailable")
-                    fail("Actual selected provider/window/file changed before selection: $name")
-                }
+            val initial=inst.uiAutomation.rootInActiveWindow
+            if(initial!=null&&initial.packageName?.toString() in packages&&
+                (exactRow(initial)!=null||imagesParent(initial,requireNotNull(initial.packageName?.toString())))){
+                val pkg=requireNotNull(initial.packageName?.toString())
                 val before=galleryCheckpoint(s)
-                val current=requireNotNull(inst.uiAutomation.rootInActiveWindow)
-                assertTrue("Actual picker provider/window unchanged",current.windowId==windowId&&current.packageName?.toString()==pkg)
-                val row=requireNotNull(exactRow(current)){"Exact actual native filename row missing: $name"}
-                val bounds=android.graphics.Rect();row.getBoundsInScreen(bounds)
-                val window=android.graphics.Rect();current.getBoundsInScreen(window)
-                val min=48f*ctx.resources.displayMetrics.density-.1f
-                assertTrue("Actual unique native filename row must be fully visible and at least 48dp",window.contains(bounds)&&bounds.width()>=min&&bounds.height()>=min)
-                assertTrue("Actual unique List item must expose its native click action",
-                    row.viewIdResourceName=="$pkg:id/item_root"&&row.parent?.viewIdResourceName=="$pkg:id/dir_list"&&row.isVisibleToUser&&row.isEnabled&&row.isClickable&&
-                    row.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK})
+                val listResource="$pkg:id/sub_menu_list"
+                val listToggle=systemNode({it.viewIdResourceName==listResource&&it.contentDescription?.toString()=="List view"&&it.isEnabled&&it.isClickable&&it.isVisibleToUser},setOf(pkg))
+                if(listToggle!=null)physicalExact("List view",setOf(pkg),directResourceId=listResource)
+                // List view/directory navigation may replace the actual
+                // DocumentsUI window or initially expose its Images parent.
+                // Do not reuse the pre-transition root, click a stale file,
+                // or allow any scanner callback before the one exact file.
+                val settle=SystemClock.uptimeMillis()+10000
+                var observed:String?=null
+                var folderOpened=false
+                var acceptedWindow:Int?=null
+                var acceptedBounds:android.graphics.Rect?=null
+                while(SystemClock.uptimeMillis()<settle&&acceptedWindow==null){
+                    assertEquals("Actual scanner owner/token/queue unchanged before native file action",before,galleryCheckpoint(s))
+                    val actual=inst.uiAutomation.rootInActiveWindow
+                    if(actual==null){observed=null;SystemClock.sleep(150);continue}
+                    assertEquals("Actual selected provider must remain the same during native navigation",pkg,actual.packageName?.toString())
+                    val file=actualListRow(actual,pkg,name)
+                    val folder=if(file==null&&!folderOpened&&imagesParent(actual,pkg))actualListRow(actual,pkg,"GrapseePaperC")else null
+                    val wanted=if(file!=null)name else if(folder!=null)"GrapseePaperC"else null
+                    val hit=file?:folder
+                    val key=if(wanted!=null&&hit!=null)"${actual.windowId}|$wanted|${hit.second.toShortString()}"else null
+                    if(key!=null&&key==observed&&hit!=null&&wanted!=null){
+                        if(wanted==name){acceptedWindow=actual.windowId;acceptedBounds=hit.second;break}
+                        // This is only the genuine parent directory navigation.
+                        // Verify the actual current native directory again after
+                        // taking noncanonical diagnostics, before one ACTION_CLICK.
+                        liveStage("gallery-actual-images-parent-directory",s,true)
+                        assertEquals(before,galleryCheckpoint(s))
+                        val live=requireNotNull(inst.uiAutomation.rootInActiveWindow)
+                        val current=requireNotNull(actualListRow(live,pkg,"GrapseePaperC")){"Exact native directory changed"}
+                        assertTrue("Exact Images-parent List directory remains current",
+                            live.packageName?.toString()==pkg&&live.windowId==actual.windowId&&imagesParent(live,pkg)&&current.second==hit.second)
+                        assertTrue("Actual native directory ACTION_CLICK",current.first.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                        folderOpened=true;observed=null;SystemClock.sleep(150);continue
+                    }
+                    observed=key;SystemClock.sleep(150)
+                }
+                if(acceptedWindow==null||acceptedBounds==null){
+                    pickerDiagnostic("gallery-list-view-exact-row-unavailable")
+                    fail("Actual current native List filename not verified after bounded provider navigation: $name")
+                }
+                val windowId=requireNotNull(acceptedWindow)
+                val bounds=requireNotNull(acceptedBounds)
                 liveStage("gallery-exact-list-action:$name bounds=${bounds.toShortString()}",window=true)
                 assertEquals("Actual scanner owner/token/queue unchanged before document choice",before,galleryCheckpoint(s))
                 val live=requireNotNull(inst.uiAutomation.rootInActiveWindow)
@@ -893,13 +935,19 @@ class PaperBatchCJourneyTest {
         }
         proof("scanner-functional","Real disposable platform Camera2 preview + permission action, actual shutter/image review and single-page native PDF persisted. Emulator camera not physical phone/document parity.")
     }
-    private fun addGalleryPage(bytes:ByteArray,index:Int):Uri{
+    private data class GalleryInput(val uri:Uri,val name:String,val sha256:String)
+    private fun addGalleryPage(bytes:ByteArray,index:Int):GalleryInput{
         val name="GrapseePaperC-$galleryToken-page-$index.png"
         val values=ContentValues().apply{put(MediaStore.Images.Media.DISPLAY_NAME,name);put(MediaStore.Images.Media.MIME_TYPE,"image/png");put(MediaStore.Images.Media.RELATIVE_PATH,"Pictures/GrapseePaperC");put(MediaStore.Images.Media.IS_PENDING,1)}
         val uri=requireNotNull(ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values))
         requireNotNull(ctx.contentResolver.openOutputStream(uri)).use{it.write(bytes)}
-        ctx.contentResolver.update(uri,ContentValues().apply{put(MediaStore.Images.Media.IS_PENDING,0)},null,null)
-        return uri
+        assertEquals(1,ctx.contentResolver.update(uri,ContentValues().apply{put(MediaStore.Images.Media.IS_PENDING,0)},null,null))
+        assertEquals("content",uri.scheme);assertEquals("media",uri.authority)
+        requireNotNull(ctx.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)).use{c->
+            assertTrue(c.moveToFirst());assertEquals(name,c.getString(0));assertFalse(c.moveToNext())
+        }
+        assertArrayEquals(bytes,requireNotNull(ctx.contentResolver.openInputStream(uri)).use{it.readBytes()})
+        return GalleryInput(uri,name,sha(bytes))
     }
     private fun chooseGallery(s:ActivityScenario<NotesActivity>,index:Int){
         liveStage("scan-gallery-$index-before",s,true)
@@ -925,7 +973,9 @@ class PaperBatchCJourneyTest {
     }
     private fun progress(id:String,value:Float){reveal(id);node(id).performSemanticsAction(SemanticsActions.SetProgress){assertTrue(it(value))}}
     @Test fun testNativePaperScanReviewJourney(){
-        seed();val input=PaperBatchCFixture.scanPages();val uris=input.mapIndexed{i,b->addGalleryPage(b,i+1)}
+        seed();val input=PaperBatchCFixture.scanPages();val sources=input.mapIndexed{i,b->addGalleryPage(b,i+1)}
+        assertEquals(2,sources.map{it.uri}.distinct().size)
+        var completed=false;var primary:Throwable?=null
         try{
             ActivityScenario.launch(NotesActivity::class.java).use{s->
                 ready(s);scannerStart(s);chooseGallery(s,1)
@@ -956,7 +1006,45 @@ class PaperBatchCJourneyTest {
             }
             assertEquals(18,snapshot().notes.size)
             proof("scan-review-functional","Two actual imported private document PNGs through native picker, real filter/crop/rotation/offline OCR verified and genuine multipage native PDF attachment persisted. Input sha256="+input.joinToString(","){sha(it)})
-        }finally{uris.forEach{ctx.contentResolver.delete(it,null,null)}}
+            completed=true
+        }catch(t:Throwable){primary=t;throw t}
+        finally{
+            val records=org.json.JSONArray()
+            var cleanupFailure:Throwable?=null
+            for((index,source) in sources.withIndex()){
+                val record=org.json.JSONObject().put("uri",source.uri.toString()).put("name",source.name).put("inputSHA256",source.sha256)
+                try{
+                    assertEquals("GrapseePaperC-$galleryToken-page-${index+1}.png",source.name)
+                    assertEquals(sha(input[index]),source.sha256)
+                    assertEquals("content",source.uri.scheme);assertEquals("media",source.uri.authority)
+                    val removed=ctx.contentResolver.delete(source.uri,null,null)
+                    assertEquals("Delete only the exact test-created source",1,removed)
+                    record.put("result","deleted").put("deletedRows",removed)
+                }catch(denied:SecurityException){
+                    // The genuine scanner already normalized and persisted
+                    // both pages. The native MediaStore may deny deleting its
+                    // now-released exact synthetic source after the real proof.
+                    // Do not request broad permission or swallow any other
+                    // failure. The strict host receipt must prove that this
+                    // fresh disposable AVD itself was subsequently deleted.
+                    val expected="${ctx.packageName} has no access to ${source.uri}"
+                    if(completed&&denied.message==expected){
+                        record.put("result","provider-denied-disposable-teardown-required").put("actualError",expected)
+                    }else{
+                        record.put("result","cleanup-failure").put("actualError",denied.toString())
+                        if(cleanupFailure==null)cleanupFailure=denied else cleanupFailure!!.addSuppressed(denied)
+                    }
+                }catch(t:Throwable){
+                    record.put("result","cleanup-failure").put("actualError",t.toString())
+                    if(cleanupFailure==null)cleanupFailure=t else cleanupFailure!!.addSuppressed(t)
+                }
+                records.put(record)
+            }
+            try{File(dir,"diagnostic-scan-gallery-cleanup.json").writeText(org.json.JSONObject()
+                .put("functionalVerified",completed).put("sources",records).toString(2))}
+            catch(t:Throwable){if(cleanupFailure==null)cleanupFailure=t else cleanupFailure!!.addSuppressed(t)}
+            cleanupFailure?.let{failure->if(primary!=null)primary!!.addSuppressed(failure)else throw failure}
+        }
     }
     @Test fun testNativePaperTemplatesJourney(){
         seed();val id="paper-weekly-planner";val template=paperAdditionalTemplates.single{it.id==id}

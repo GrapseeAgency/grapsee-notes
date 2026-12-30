@@ -82,6 +82,69 @@ def verify_export_proof(folder,platform):
             raise ValueError("Independent actual PDFKit/ImageIO export validation missing")
     return dict(exportManifestSHA256=sha(manifest),actualExports=entries)
 
+def verify_c_scan_cleanup(folder,theme):
+    """Actual current scanner input/durable PDF and same fresh guest cleanup.
+    No production permission is requested, and a refused local source
+    deletion is acceptable only after the real functional test and verified
+    destruction of that exact disposable AVD, never a user's file."""
+    import re
+    def fields(p):
+        lines=p.read_text().splitlines();pairs=[x.split("=",1) for x in lines if "=" in x]
+        if len(pairs)!=len(lines) or len({p[0] for p in pairs})!=len(lines):
+            raise ValueError("Malformed actual AVD evidence")
+        return dict(pairs)
+    readiness=folder/"diagnostic-avd-readiness.txt";teardown=folder/"diagnostic-avd-teardown.txt"
+    ready,end=fields(readiness),fields(teardown)
+    avd="paper-batch-c-"+theme+"-scan-review";serial={"Light":"emulator-5562","Dark":"emulator-5574"}[theme]
+    if (ready.get("avd")!=avd or ready.get("serial")!=serial or ready.get("SDK")!="35" or ready.get("boot")!="1" or
+        ready.get("size") not in ("Override size: 891x1980","Physical size: 891x1980") or
+        ready.get("density") not in ("Override density: 360","Physical density: 360") or ready.get("font")!="1.0" or
+        not any(k in ready.get("fingerprint","") for k in ("sdk_gphone","generic"))):
+        raise ValueError("Exact fresh native scanner guest readiness missing")
+    if (end.get("avd")!=avd or end.get("serial")!=serial or not re.fullmatch(r"[1-9][0-9]*",end.get("pid","")) or
+        any(end.get(k)!="true" for k in ("processStopped","avdmanagerDeleteSucceeded","avdFilesAbsent"))):
+        raise ValueError("Exact native scanner guest teardown/delete not independently verified")
+    cleanup=folder/"diagnostic-scan-gallery-cleanup.json";data=json.loads(cleanup.read_text())
+    sources=data.get("sources")
+    if data.get("functionalVerified") is not True or not isinstance(sources,list) or len(sources)!=2:
+        raise ValueError("Actual final scanner functional/source cleanup proof missing")
+    token=None;uris=set();hashes=[];results=[]
+    for i,item in enumerate(sources,1):
+        match=re.fullmatch(r"GrapseePaperC-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-page-"+str(i)+r"\.png",item.get("name",""))
+        uri=item.get("uri","");digest=item.get("inputSHA256","")
+        if (not match or (token is not None and match[1]!=token) or
+            not re.fullmatch(r"content://media/(?:external|external_primary)/images/media/[0-9]+",uri) or uri in uris or
+            not re.fullmatch(r"[0-9a-f]{64}",digest)):
+            raise ValueError("Cleanup source is not the exact distinct synthetic scanner input")
+        token=match[1];uris.add(uri);hashes.append(digest)
+        choice=folder/f"diagnostic-gallery-selection-{i}-proof.txt"
+        if ("exact file="+item["name"]+";" not in choice.read_text() or
+            "real ACTION_CLICK; actual foreground scanner returned" not in choice.read_text()):
+            raise ValueError("Actual native exact scanner file choice missing")
+        exact=[f for f in folder.glob("diagnostic-gallery-exact-page-*-proof.txt") if "input sha="+digest+" " in f.read_text()]
+        if len(exact)!=1:raise ValueError("Actual normalized scanner source bytes proof missing")
+        result=item.get("result")
+        if result=="deleted":
+            if type(item.get("deletedRows")) is not int or item["deletedRows"]!=1:
+                raise ValueError("Exact scanner input deletion not verified")
+        elif result=="provider-denied-disposable-teardown-required":
+            if item.get("actualError")!="com.grapsee.notes has no access to "+uri:
+                raise ValueError("Unexpected scanner cleanup exception")
+        else:raise ValueError("Actual scanner source cleanup failed")
+        results.append(result)
+    if len(set(hashes))!=2:raise ValueError("Scanner requires distinct genuine document images")
+    if "Input sha256="+",".join(hashes) not in (folder/"diagnostic-scan-review-functional-proof.txt").read_text():
+        raise ValueError("Actual completed scanner proof not linked to both original sources")
+    pdf=folder/"diagnostic-scan-Imported-scan-proof.pdf";raw=pdf.read_bytes()
+    native=folder/"diagnostic-scan-Imported-scan-proof-bytes-proof.txt"
+    if (len(raw)<5 or not raw.startswith(b"%PDF-") or
+        f"Exact native scan PDF bytes={len(raw)}, pages=2, sha256={sha(pdf)};" not in native.read_text() or
+        "persisted real SCAN attachment ID=" not in native.read_text()):
+        raise ValueError("Actual persisted two-page native PDF bytes/proof missing")
+    return dict(cleanupSHA256=sha(cleanup),actualSourceCleanupResults=results,
+                avdReadinessSHA256=sha(readiness),avdTeardownSHA256=sha(teardown),
+                actualSourceInputSHA256=hashes,actualPDFSHA256=sha(pdf),actualPDFBytes=len(raw),nativePDFProofSHA256=sha(native))
+
 def verify_durable_d(folder,platform,case):
     script=pathlib.Path(__file__).with_name("paper-d-native-proof.py")
     spec=importlib.util.spec_from_file_location("paper_d_native_proof",script)
@@ -215,6 +278,8 @@ def main():
                 if j.get("requiresExportBytes"):result.update(verify_export_proof(folder,a.platform))
                 if j.get("requiresDurableNotebook"):result["durableNativeProof"]=verify_durable_d(folder,a.platform,j["case"])
                 if j.get("requiresDrawingExportBytes"):result.update(verify_drawing_export_only(folder,a.platform))
+                if a.scope=="C" and a.platform=="android" and j["case"]=="scan-review":
+                    result["nativeScanCleanupProof"]=verify_c_scan_cleanup(folder,theme)
                 if a.scope in {"E","F","G","H","I"} and j["case"]=="11.19":result.update(verify_drawing_mp4(folder,a.platform))
                 result["passed"]=passed
             except (OSError,ValueError,KeyError,TypeError) as e:result["reason"]=str(e)

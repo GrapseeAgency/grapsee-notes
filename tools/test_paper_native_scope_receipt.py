@@ -98,5 +98,50 @@ class DrawingExportOnlyValidatorTests(unittest.TestCase):
                 with self.assertRaises(OSError):self.module.verify_drawing_export_only(root,"android")
                 with self.assertRaises(ValueError):self.module.verify_drawing_export_only(root,"iphone")
 
+class ScannerCleanupUnitTests(unittest.TestCase):
+    """Synthetic unit-only parser fixtures; never native evidence."""
+    def setUp(self):
+        spec=importlib.util.spec_from_file_location("receipt",TOOL)
+        self.module=importlib.util.module_from_spec(spec);spec.loader.exec_module(self.module)
+    def test_exact_cleanup_and_actual_guest_binding_fail_closed(self):
+        with tempfile.TemporaryDirectory(prefix="synthetic-scan-cleanup-unit-only-") as tmp:
+            root=pathlib.Path(tmp);token="8a26ea7a-b1f9-4fe5-b8c0-353e03a14834"
+            ready=root/"diagnostic-avd-readiness.txt";end=root/"diagnostic-avd-teardown.txt"
+            ready.write_text("avd=paper-batch-c-Light-scan-review\nserial=emulator-5562\nSDK=35\nboot=1\nsize=Override size: 891x1980\ndensity=Override density: 360\nfont=1.0\nfingerprint=synthetic-sdk_gphone-unit-only\n")
+            teardown="avd=paper-batch-c-Light-scan-review\nserial=emulator-5562\npid=123\nprocessStopped=true\navdmanagerDeleteSucceeded=true\navdFilesAbsent=true\n";end.write_text(teardown)
+            sources=[]
+            for i,digest in enumerate(("a"*64,"b"*64),1):
+                uri=f"content://media/external/images/media/{i}"
+                name=f"GrapseePaperC-{token}-page-{i}.png"
+                item={"uri":uri,"name":name,"inputSHA256":digest,"result":"provider-denied-disposable-teardown-required","actualError":"com.grapsee.notes has no access to "+uri}
+                sources.append(item)
+                (root/f"diagnostic-gallery-selection-{i}-proof.txt").write_text(f"SYNTHETIC UNIT exact file={name}; real ACTION_CLICK; actual foreground scanner returned")
+                (root/f"diagnostic-gallery-exact-page-{i}-proof.txt").write_text(f"SYNTHETIC UNIT input sha={digest} normalized")
+            (root/"diagnostic-scan-review-functional-proof.txt").write_text("SYNTHETIC UNIT Input sha256="+",".join(s["inputSHA256"] for s in sources))
+            pdf=root/"diagnostic-scan-Imported-scan-proof.pdf";pdf.write_bytes(b"%PDF-SYNTHETIC-UNIT-ONLY")
+            (root/"diagnostic-scan-Imported-scan-proof-bytes-proof.txt").write_text(f"SYNTHETIC UNIT Exact native scan PDF bytes={pdf.stat().st_size}, pages=2, sha256={self.module.sha(pdf)}; persisted real SCAN attachment ID=synthetic")
+            cleanup=root/"diagnostic-scan-gallery-cleanup.json"
+            data={"functionalVerified":True,"sources":sources}
+            cleanup.write_text(json.dumps(data));valid=self.module.verify_c_scan_cleanup(root,"Light")
+            self.assertEqual(valid["actualSourceInputSHA256"],["a"*64,"b"*64])
+            for bad in (
+                dict(data,functionalVerified=False),
+                dict(data,sources=[sources[0],sources[0]]),
+                dict(data,sources=[dict(sources[0],uri="content://other/1"),sources[1]]),
+                dict(data,sources=[dict(sources[0],actualError="unexpected error"),sources[1]]),
+                dict(data,sources=[dict(sources[0],name="user.png"),sources[1]]),
+                dict(data,sources=[dict(sources[0],result="deleted",deletedRows=0),sources[1]])):
+                cleanup.write_text(json.dumps(bad))
+                with self.assertRaises(ValueError):self.module.verify_c_scan_cleanup(root,"Light")
+            cleanup.write_text(json.dumps(data))
+            for broken in (teardown.replace("avdFilesAbsent=true","avdFilesAbsent=false"),teardown.replace("emulator-5562","emulator-5574")):
+                end.write_text(broken)
+                with self.assertRaises(ValueError):self.module.verify_c_scan_cleanup(root,"Light")
+            end.unlink()
+            with self.assertRaises(OSError):self.module.verify_c_scan_cleanup(root,"Light")
+            end.write_text(teardown)
+            pdf.write_bytes(b"%PDF-CHANGED-SYNTHETIC")
+            with self.assertRaises(ValueError):self.module.verify_c_scan_cleanup(root,"Light")
+
 if __name__=="__main__":
     unittest.main()

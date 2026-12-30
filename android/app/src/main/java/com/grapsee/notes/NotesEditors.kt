@@ -228,6 +228,13 @@ private data class DirectPersonalizationAction(val id:String,val title:String,va
 
 
 private fun editorDate(value:Long)=SimpleDateFormat("MMM d, yyyy, h:mm a",Locale.getDefault()).format(Date(value))
+
+/** Reserve two actual measured screen pixels in the existing noninteractive
+ * prose gap when the regular mixed editor's expanded format strip is visible.
+ * A full 48dp checklist row must not lose its final pixel to that viewport. */
+internal fun paperMixedFormattingSectionGap(density:Density,reserve:Boolean):Dp=
+    if(!reserve)22.dp else with(density){(22.dp.roundToPx()-2).coerceAtLeast(0).toDp()}
+
 private val editorPresetItems by lazy {
     richCommands.map{WriterItem(it.id,if(it.key=="size")it.value+" sp" else it.label,it.category,it.key,it.value)}
 }
@@ -1077,7 +1084,9 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                         }
                     }
                     }
-                    Spacer(Modifier.height(if(ime)8.dp else if(compactPaperEditor)10.dp else if(paperChecklist)15.dp else if(paperPopulated)22.dp else if(paper)22.dp else 14.dp))
+                    Spacer(Modifier.height(if(ime)8.dp else if(compactPaperEditor)10.dp else if(paperChecklist)15.dp
+                        else if(paperPopulated)paperMixedFormattingSectionGap(LocalDensity.current,d.checklist&&directFormat&&!hasPalette)
+                        else if(paper)22.dp else 14.dp))
                     if(!d.checklist){
                         WriterField("editor-body",d.body,runs=d.runs,style=if(paper)GrapseePaperTypography.style(if(paperPopulated)15.3f else 16f).copy(color=s.pen,lineHeight=24.sp)
                             else TextStyle(fontFamily=FontFamily.Serif,fontSize=s.t(36),color=s.pen,lineHeight=s.t(53)),

@@ -248,9 +248,27 @@ jobs:
                 timeout 20 adb shell dumpsys window > "$dir/diagnostic-native-window.txt" 2>&1 || true
               fi
             fi
+            local finished_avd="$current_avd" finished_pid="$current_pid" finished_serial="$ANDROID_SERIAL"
             if ! stop_device; then
               status=1
               printf 'Actual disposable AVD did not stop/cleanly release; no overlapping next guest.\n' >"$dir/diagnostic-avd-stop-failed.txt"
+            elif [ -f "$dir/diagnostic-avd-readiness.txt" ]; then
+              # This must be the same genuinely started fresh disposable AVD.
+              # A scanner source may be denied deletion by its local provider
+              # after a successful import; only verified destruction of this
+              # exact guest can close that test-only cleanup obligation.
+              if [ "$finished_avd" = "paper-batch-c-$label" ] && [ -n "$finished_pid" ] &&
+                 [ "$finished_serial" = "emulator-$port" ] &&
+                 [ -z "$current_pid" ] && [ -z "$current_avd" ] &&
+                 ! kill -0 "$finished_pid" 2>/dev/null &&
+                 [ ! -e "$ANDROID_AVD_HOME/$finished_avd.ini" ] &&
+                 [ ! -e "$ANDROID_AVD_HOME/$finished_avd.avd" ]; then
+                printf 'avd=%s\nserial=%s\npid=%s\nprocessStopped=true\navdmanagerDeleteSucceeded=true\navdFilesAbsent=true\n' \
+                  "$finished_avd" "$finished_serial" "$finished_pid" >"$dir/diagnostic-avd-teardown.txt"
+              else
+                status=1
+                printf 'Exact actual disposable AVD teardown could not be independently verified.\n' >"$dir/diagnostic-avd-stop-failed.txt"
+              fi
             fi
             printf '%s\n' "$status" >"$dir/status.txt"
           }
