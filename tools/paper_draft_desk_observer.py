@@ -32,7 +32,15 @@ def read_android_path(guest,path):
     if path not in {"files/"+n for n in NAMES["android"].values()} | {"shared_prefs/paper-draft-desk.xml"}:
         raise ValueError("Not an authorized synthetic leaf")
     script=f"if [ -L {path} ]; then exit 23; elif [ ! -e {path} ]; then printf 'MISSING\\n'; elif [ -f {path} ]; then printf 'PRESENT\\n'; cat {path}; else exit 24; fi"
-    result=command(["adb","-s",guest,"exec-out","run-as",PKG,"sh","-c",shlex.quote(script)])
+    # ADB exec-out escapes individual arguments itself. A pre-quoted sh -c
+    # script then becomes a literal quoted command and exec-out does not
+    # propagate the remote exit status. Use shell protocol v2 with no PTY:
+    # one remote command string, exactly one shlex quoting boundary, real
+    # remote status and distinct stderr, preserving exact binary stdout.
+    remote="run-as "+PKG+" sh -c "+shlex.quote(script)
+    result=command(["adb","-s",guest,"shell","-T",remote],allow_failure=True)
+    if result.returncode!=0 or result.stderr:
+        raise RuntimeError(f"Actual Android run-as leaf command failed (status={result.returncode}, stderrBytes={len(result.stderr)})")
     if result.stdout==b"MISSING\n":return None
     if not result.stdout.startswith(b"PRESENT\n"):raise RuntimeError("Actual Android run-as leaf read not established")
     data=result.stdout[8:]

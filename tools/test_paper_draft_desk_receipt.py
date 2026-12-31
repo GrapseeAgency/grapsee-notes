@@ -2,7 +2,7 @@
 import hashlib,json,tempfile,unittest
 from pathlib import Path
 import paper_draft_desk_receipt as r
-from paper_draft_desk_observer import info,process_iphone
+from paper_draft_desk_observer import info,process_iphone,read_android_path
 from unittest.mock import patch
 from types import SimpleNamespace
 import struct,zlib
@@ -75,5 +75,42 @@ class DeskReceiptTests(unittest.TestCase):
         raw=b"PID\tStatus\tLabel\n123\t0\tUIKitApplication:com.grapsee.notes[abc][rb-legacy]\n456\t0\tUIKitApplication:com.grapsee.notes.test[abc]\n"
         with patch("paper_draft_desk_observer.command",return_value=SimpleNamespace(stdout=raw)):
             self.assertEqual(process_iphone("synthetic"),(123,["123\t0\tUIKitApplication:com.grapsee.notes[abc][rb-legacy]"]))
+
+    def test_android_real_shell_quoting_local_fixture_only(self):
+        # Execute the exact generated final remote sh -c argument locally on
+        # only our synthetic temporary leaf. This is not an adb/device test.
+        import shlex,subprocess
+        files=self.d/"files";files.mkdir()
+        leaf=files/"notes-v1.json"
+        calls=[]
+        def simulated_transport(args,**kwargs):
+            self.assertEqual(args[:5],["adb","-s","emulator-5556","shell","-T"])
+            self.assertEqual(len(args),6);self.assertEqual(kwargs,{"allow_failure":True})
+            remote=shlex.split(args[5]);self.assertEqual(remote[:4],["run-as","com.grapsee.notes","sh","-c"])
+            self.assertEqual(len(remote),5);calls.append(remote[-1])
+            return subprocess.run(["sh","-c",remote[-1]],cwd=self.d,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        with patch("paper_draft_desk_observer.command",side_effect=simulated_transport):
+            self.assertIsNone(read_android_path("emulator-5556","files/notes-v1.json"))
+            source=b'{\r\n"Unicode": "\xe0\xa6\xac", "value": "\\u0000"}\n'
+            leaf.write_bytes(source)
+            self.assertEqual(read_android_path("emulator-5556","files/notes-v1.json"),source)
+            leaf.unlink();leaf.symlink_to(self.d/"missing")
+            with self.assertRaisesRegex(RuntimeError,"status=23"):
+                read_android_path("emulator-5556","files/notes-v1.json")
+            leaf.unlink();leaf.mkdir()
+            with self.assertRaisesRegex(RuntimeError,"status=24"):
+                read_android_path("emulator-5556","files/notes-v1.json")
+            with self.assertRaisesRegex(ValueError,"Not an authorized synthetic leaf"):
+                read_android_path("emulator-5556","files/../other.json")
+        self.assertEqual(len(calls),4);self.assertTrue(all(call==calls[0] for call in calls))
+        # The former ADB per-argument extra quoting passes the literal
+        # already-quoted script to sh -c, not executable shell source.
+        old=subprocess.run(["sh","-c",shlex.quote(calls[0])],cwd=self.d,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        self.assertNotEqual(old.returncode,0);self.assertEqual(old.stdout,b"")
+    def test_android_remote_status_stderr_and_marker_fail_closed(self):
+        for status,stderr,stdout in ((17,b"",b"MISSING\n"),(0,b"unexpected shell warning",b"MISSING\n"),(0,b"",b"'MISSING\n'"),(0,b"",b"PRESENT\n")):
+            with patch("paper_draft_desk_observer.command",return_value=SimpleNamespace(returncode=status,stderr=stderr,stdout=stdout)):
+                with self.assertRaises((RuntimeError,ValueError)):
+                    read_android_path("emulator-5556","files/notes-v1.json")
 
 if __name__=="__main__":unittest.main()
