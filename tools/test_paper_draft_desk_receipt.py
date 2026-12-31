@@ -113,4 +113,55 @@ class DeskReceiptTests(unittest.TestCase):
                 with self.assertRaises((RuntimeError,ValueError)):
                     read_android_path("emulator-5556","files/notes-v1.json")
 
+    def synthetic_retry(self):
+        # Parser fixtures only: no claim that a guest or external ANR ran.
+        pre=dict(avd="paper-android-draft-desk-Light",serial="emulator-5556",pid="321",bootId="aaaaaaaa-0000-4000-8000-000000000001",sdk="35",boot="1")
+        old=dict(pre,pid="123",bootId="aaaaaaaa-0000-4000-8000-000000000002")
+        def field_file(p,vals):p.write_text("".join(f"{k}={v}\n" for k,v in vals.items()))
+        field_file(self.d/"boot-identity.txt",pre);(self.d/"preflight-attempt.txt").write_text("2\n")
+        first=self.d/"retry-first";first.mkdir(exist_ok=True);field_file(first/"boot-identity.txt",old)
+        for name in ("adb-devices-before.txt","adb-devices-after-teardown.txt"):(first/name).write_text("List of devices attached\n\n")
+        (first/"emulator.log").write_text("INFO | androidboot.qemu.avd_name="+old["avd"]+"\n")
+        focus="  mCurrentFocus=Window{123 u0 Application Not Responding: com.google.android.apps.nexuslauncher}"
+        (first/"launcher-focus.txt").write_text("".join("before-viewport "+focus+"\n" for _ in range(3)))
+        (first/"retry-window.txt").write_text("Application at fault: ActivityRecord{123 u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity\n"+focus+"\n")
+        (first/"retry-last-anr.txt").write_text(r.LAUNCHER_ANR_REASON+"\ntopResumedActivity=ActivityRecord{123 u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity\n")
+        (first/"retry-packages.txt").write_text("package:com.google.android.apps.nexuslauncher\npackage:com.android.systemui\n")
+        (first/"avd-delete.txt").write_text("")
+        field_file(first/"teardown.txt",dict(avd=old["avd"],pid=old["pid"],bootId=old["bootId"],processExited="true",serialAbsent="true",avdDeleteSucceeded="true",avdDirectoryAbsent="true",avdIniAbsent="true"))
+        return pre,old,first
+    def test_external_launcher_retry_requires_exact_old_guest(self):
+        pre,old,first=self.synthetic_retry();receipt=r.verify_desk_external_retry(self.d,pre)
+        self.assertEqual(receipt["firstBootId"],old["bootId"]);self.assertEqual(receipt["replacementBootId"],pre["bootId"]);self.assertEqual(receipt["attempts"],2)
+        for name,oldval,newval in (
+            ("boot-identity.txt",old["bootId"],pre["bootId"]),
+            ("launcher-focus.txt","before-viewport ","after-install "),
+            ("retry-window.txt","Application at fault:","Other service:"),
+            ("retry-last-anr.txt",r.LAUNCHER_ANR_REASON,"Unknown reason"),
+            ("retry-packages.txt","package:com.android.systemui","package:com.grapsee.notes"),
+            ("retry-packages.txt","package:com.android.systemui","package:com.grapsee.notes.test"),
+            ("adb-devices-after-teardown.txt","List of devices attached","List of devices attached\nemulator-5556 device"),
+            ("teardown.txt","avdIniAbsent=true","avdIniAbsent=false"),
+            ("emulator.log",old["avd"],"wrong-avd"),
+        ):
+            with self.subTest(name=name,newval=newval):
+                p=first/name;data=p.read_text();p.write_text(data.replace(oldval,newval))
+                try:
+                    with self.assertRaises(ValueError):r.verify_desk_external_retry(self.d,pre)
+                finally:p.write_text(data)
+        (first/"test.log").write_text("unallowed synthetic instrumentation")
+        with self.assertRaises(ValueError):r.verify_desk_external_retry(self.d,pre)
+        (first/"test.log").unlink();(self.d/"preflight-attempt.txt").write_text("3\n")
+        with self.assertRaises(ValueError):r.verify_desk_external_retry(self.d,pre)
+    def test_normal_attempt_and_partial_or_changed_boot_reject(self):
+        import shutil
+        pre,old,first=self.synthetic_retry();shutil.rmtree(first)
+        (self.d/"preflight-attempt.txt").write_text("1\n")
+        self.assertIsNone(r.verify_desk_external_retry(self.d,pre))
+        with self.assertRaises(ValueError):r.verify_desk_external_retry(self.d,dict(pre,bootId=old["bootId"]))
+        (self.d/"preflight-attempt.txt").write_text("2\n")
+        with self.assertRaises(ValueError):r.verify_desk_external_retry(self.d,pre)
+        (self.d/"preflight-attempt.txt").unlink()
+        with self.assertRaises(ValueError):r.verify_desk_external_retry(self.d,pre)
+
 if __name__=="__main__":unittest.main()

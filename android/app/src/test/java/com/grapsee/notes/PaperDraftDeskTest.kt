@@ -81,6 +81,32 @@ class PaperDraftDeskTest{
             assertArrayEquals(corrupted,Files.readAllBytes(ep));assertArrayEquals(bytes,Files.readAllBytes(mp))
         }
     }
+    @Test fun initialUnownedReadActuallyObservesLaterOwnerAndCurrentReceipt(){
+        val scope=DraftDeskObservableOwner();val config=DraftDeskObservableOwner();val route=Any();val other=Any()
+        val receipt=androidx.compose.runtime.mutableStateOf<DraftDeskRead>(DraftDeskRead.Idle)
+        val ready=DraftDeskRead.Ready(observeDraftDesk(DraftDeskSnapshot(DraftDeskCheckpoint.Missing,DraftDeskCheckpoint.Missing),empty))
+        val observer=androidx.compose.runtime.snapshots.SnapshotStateObserver{it()}
+        val readToken=Any();val configToken=Any();var readInvalidations=0;var configInvalidations=0
+        fun read()=if(scope.matches(route,route))receipt.value else DraftDeskRead.Idle
+        observer.start()
+        try{
+            observer.observeReads(readToken,{readInvalidations++}){assertSame(DraftDeskRead.Idle,read())}
+            observer.observeReads(configToken,{configInvalidations++}){assertFalse(config.matches(route,route))}
+            scope.value=route;receipt.value=ready;config.value=route
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            assertTrue("An actual initially unowned native read must invalidate",readInvalidations>0)
+            assertTrue(configInvalidations>0)
+            observer.observeReads(readToken,{readInvalidations++}){assertSame(ready,read());assertTrue(ready.observation.canStartNew)}
+            assertTrue(config.matches(route,route))
+            val before=readInvalidations;receipt.value=DraftDeskRead.Loading
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            assertTrue("The actual current receipt remains observed",readInvalidations>before)
+            scope.value=other;config.value=other
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            assertSame(DraftDeskRead.Idle,read());assertFalse(config.matches(route,route));assertFalse(scope.matches(other,route))
+        }finally{observer.stop();observer.clear()}
+    }
+
     @Test fun currentRenderedReadRouteSelectionAndPrivacyAreNotReusable(){
         val d=draft();val snapshot=DraftDeskSnapshot(DraftDeskCheckpoint.Available(d),DraftDeskCheckpoint.Missing)
         val actual=observeDraftDesk(snapshot,empty);val a=DraftDeskRead.Ready(actual);val b=DraftDeskRead.Ready(actual);val owner=Any()

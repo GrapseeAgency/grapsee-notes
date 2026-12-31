@@ -581,17 +581,23 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     internal var paperDraftDeskSelected by mutableStateOf<DraftDeskSource?>(null);private set
     internal var paperDraftDeskMessage by mutableStateOf<String?>(null);private set
     internal var paperDraftDeskConfig by mutableStateOf<Any?>(null);private set
-    private var draftDeskReadOwner:Any?=null
-    private var draftDeskConfigOwner:Any?=null
+    private val draftDeskReadScope=DraftDeskObservableOwner()
+    private var draftDeskReadOwner:Any?
+        get()=draftDeskReadScope.value
+        set(value){draftDeskReadScope.value=value}
+    private val draftDeskConfigScope=DraftDeskObservableOwner()
+    private var draftDeskConfigOwner:Any?
+        get()=draftDeskConfigScope.value
+        set(value){draftDeskConfigScope.value=value}
     private var draftDeskReadRequest:Any?=null
     private var draftDeskActionOwner:Any?=null
     private var draftDeskActionRequest by mutableStateOf<Any?>(null)
     private fun draftDeskRouteCurrent(owner:Any)=owner===homeDeleteRouteOwner&&expandedDestination==ExpandedDestination.DraftDesk&&
         draft==null&&drawingSession==null&&!drawingOpenPending&&!showRecoveryPrompt&&readable
     internal fun paperDraftDeskReadFor(owner:Any):DraftDeskRead=
-        if(draftDeskReadOwner===owner&&owner===homeDeleteRouteOwner)paperDraftDeskRead else DraftDeskRead.Idle
-    internal fun paperDraftDeskMessageFor(owner:Any)=paperDraftDeskMessage.takeIf{draftDeskReadOwner===owner&&owner===homeDeleteRouteOwner}
-    internal fun paperDraftDeskConfigFor(owner:Any)=paperDraftDeskConfig.takeIf{draftDeskConfigOwner===owner&&owner===homeDeleteRouteOwner}
+        if(draftDeskReadScope.matches(owner,homeDeleteRouteOwner))paperDraftDeskRead else DraftDeskRead.Idle
+    internal fun paperDraftDeskMessageFor(owner:Any)=paperDraftDeskMessage.takeIf{draftDeskReadScope.matches(owner,homeDeleteRouteOwner)}
+    internal fun paperDraftDeskConfigFor(owner:Any)=paperDraftDeskConfig.takeIf{draftDeskConfigScope.matches(owner,homeDeleteRouteOwner)}
     internal fun paperDraftDeskActionsEnabled(owner:Any)=draftDeskRouteCurrent(owner)&&draftDeskReadOwner===owner&&!busy&&draftDeskActionRequest==null&&paperDraftDeskConfig==null
     private suspend fun inspectCurrentDraftDesk():DraftDeskObservation=withContext(Dispatchers.IO){
         val slots=draftStore.inspectDraftDesk(handoffStore)

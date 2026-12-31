@@ -58,6 +58,45 @@ def actual_notes(book):
     ids=[same_id(n.get("id")) for n in notes]
     require(len(ids)==len(set(ids)),"Duplicate durable note ID")
     return dict(zip(ids,notes))
+BOOT_IDENTITY_FIELDS={"avd","serial","pid","bootId","sdk","boot"}
+FIRST_RETRY_FILES={"adb-devices-before.txt","emulator.log","boot-identity.txt","launcher-focus.txt",
+                   "retry-window.txt","retry-last-anr.txt","retry-packages.txt","adb-devices-after-teardown.txt",
+                   "avd-delete.txt","teardown.txt"}
+LAUNCHER_ANR_FOCUS=re.compile(r"\s*mCurrentFocus=Window\{[^}]*\sApplication Not Responding: com[.]google[.]android[.]apps[.]nexuslauncher\}")
+LAUNCHER_ANR_REASON="Reason: Input dispatching timed out (Application does not have a focused window)."
+
+def verify_desk_external_retry(directory:Path,pre:dict):
+    """Actual old guest in its own raw directory, never an app/test retry.
+    The current successful guest must retain the unchanged normal gates."""
+    first=directory/"retry-first";attempt=directory/"preflight-attempt.txt";bootstrap=directory/"boot-identity.txt"
+    # The new runner always records both actual bootstrap and attempt count;
+    # no success from an older or incomplete evidence directory.
+    number=raw(attempt).strip();require(number in {"1","2"},"Wrong actual preflight attempt count")
+    expected_identity={k:pre[k] for k in BOOT_IDENTITY_FIELDS}
+    require(fields(bootstrap)==expected_identity,"Actual successful guest changed from pre-viewport boot")
+    if number=="1":
+        require(not first.exists() and not first.is_symlink(),"Unexpected first preflight retry evidence")
+        return None
+    require(first.is_dir() and not first.is_symlink(),"Actual first external preflight evidence absent")
+    require({x.name for x in first.iterdir()}==FIRST_RETRY_FILES and all(x.is_file() and not x.is_symlink() for x in first.iterdir()),
+            "Actual first preflight evidence incomplete or contains app/test work")
+    old=fields(first/"boot-identity.txt")
+    require(set(old)==BOOT_IDENTITY_FIELDS and old["avd"]==pre["avd"] and old["serial"]==pre["serial"] and old["sdk"]=="35" and old["boot"]=="1" and old["pid"].isdigit() and int(old["pid"])>0 and UUID.fullmatch(old["bootId"]) and old["bootId"]!=pre["bootId"],"Actual first/replacement guest identity not distinct")
+    for name in ("adb-devices-before.txt","adb-devices-after-teardown.txt"):
+        lines=raw(first/name).splitlines();require(lines and lines[0]=="List of devices attached" and not any(re.match(r"^emulator-5556\s",x) for x in lines),"First actual serial was occupied or not torn down")
+    emulator=raw(first/"emulator.log")
+    require(len(re.findall(r"(?m)^.*androidboot[.]qemu[.]avd_name="+re.escape(old["avd"])+r"\s*$",emulator))==1,"First actual official AVD log identity absent")
+    focus=raw(first/"launcher-focus.txt").splitlines()
+    require(len(focus)>=3 and all(x.startswith("before-viewport ") for x in focus) and all(LAUNCHER_ANR_FOCUS.fullmatch(x.removeprefix("before-viewport ")) for x in focus[-3:]),"Actual first failure not persistent launcher ANR before viewport")
+    window=raw(first/"retry-window.txt");last=raw(first/"retry-last-anr.txt")
+    focused=re.findall(r"(?m)^\s*mCurrentFocus=Window\{[^}\n]+\}$",window)
+    require(len(focused)==1 and LAUNCHER_ANR_FOCUS.fullmatch(focused[0]) and re.search(r"(?m)^\s*Application at fault: ActivityRecord\{[^}\n]*com[.]google[.]android[.]apps[.]nexuslauncher/[.]NexusLauncherActivity",window) and LAUNCHER_ANR_REASON in last and re.search(r"topResumedActivity=ActivityRecord\{[^}\n]*com[.]google[.]android[.]apps[.]nexuslauncher/[.]NexusLauncherActivity",last),"Actual first current window/lastANR does not prove external Launcher")
+    packages=raw(first/"retry-packages.txt").splitlines()
+    require(len(packages)==len(set(packages)) and all(re.fullmatch(r"package:[A-Za-z0-9_.]+",x) for x in packages) and "package:com.google.android.apps.nexuslauncher" in packages and not any(x in packages for x in ("package:com.grapsee.notes","package:com.grapsee.notes.test")),"Actual first guest had app/test or package proof absent")
+    require(fields(first/"teardown.txt")=={"avd":old["avd"],"pid":old["pid"],"bootId":old["bootId"],"processExited":"true","serialAbsent":"true","avdDeleteSucceeded":"true","avdDirectoryAbsent":"true","avdIniAbsent":"true"},"Actual first exact teardown missing")
+    raw(first/"avd-delete.txt")
+    return dict(reason="External NexusLauncher ANR before viewport/install/instrumentation",firstBootId=old["bootId"],firstPid=int(old["pid"]),replacementBootId=pre["bootId"],attempts=2)
+
 def verify_android_guest(directory: Path, label: str):
     theme, method = label, ANDROID_METHOD
     request = fields(directory / "instrument-request.txt")
@@ -103,7 +142,8 @@ def verify_android_guest(directory: Path, label: str):
             and re.search(r"(?m)^Time: [0-9]+(?:\.[0-9]+)?\s*$", test_log),
             "actual exact single native test did not pass")
     require(raw(directory / "observer-and-runner-status.txt").strip()=="0", "Actual runner/observer did not succeed")
-    return pre
+    retry=verify_desk_external_retry(directory,pre)
+    return dict(pre,externalLauncherRetry=retry) if retry is not None else pre
 
 def prove_observation(directory,guest,platform,checkpoint,final):
     rows=[strict_json(line.encode()) for line in raw(directory/"host-observations.jsonl").splitlines()]
@@ -313,6 +353,7 @@ def seal(root,revision,platform):
         except Exception as e:cases[theme]={"passed":False,"error":str(e)};errors.append(theme+": "+str(e))
     passed=[x for x in cases.values() if x["passed"]]
     ids=[x["guest"]["bootId" if platform=="android" else "udid"] for x in passed]
+    if platform=="android":ids.extend(x["guest"]["externalLauncherRetry"]["firstBootId"] for x in passed if "externalLauncherRetry" in x["guest"])
     if len(ids)!=len(set(ids)):errors.append("Fresh guest identity was reused")
     if len(passed)==2 and passed[0]["draftId"]==passed[1]["draftId"]:errors.append("Synthetic created draft identity was reused")
     files={}

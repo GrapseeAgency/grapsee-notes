@@ -142,6 +142,32 @@ class PaperDraftDeskNativeTest {
         }
         ready(s)
     }
+    /** Preserve the actual foreground and model/semantics state before
+     * ActivityScenario closes on failure. Diagnostics never replace the
+     * original strict assertion or permit a second action. */
+    private fun captureInitialDeskFailure(s:ActivityScenario<NotesActivity>,failure:Throwable){
+        runCatching{
+            val state=model(s){m->
+                val owner=m.homeDeleteRouteOwner
+                val read=m.paperDraftDeskReadFor(owner)
+                JSONObject().put("route",m.expandedDestination.toString())
+                    .put("read",read.javaClass.simpleName)
+                    .put("canStartNew",(read as? DraftDeskRead.Ready)?.observation?.canStartNew?:false)
+                    .put("actionsEnabled",m.paperDraftDeskActionsEnabled(owner))
+                    .put("busy",m.busy).put("editorOpen",m.draft!=null)
+                    .put("showRecoveryPrompt",m.showRecoveryPrompt)
+            }
+            val nodes=JSONObject()
+            for(tag in listOf("paper-draft-desk","paper-draft-desk-tile","paper-draft-desk-new",
+                "paper-draft-desk-resume","paper-draft-desk-retry","paper-draft-desk-refresh")){
+                val matches=screen.onAllNodesWithTag(tag,useUnmergedTree=true).fetchSemanticsNodes()
+                nodes.put(tag,JSONObject().put("count",matches.size).put("displayed",shown(tag)))
+            }
+            state.put("actualNodes",nodes)
+            File(dir,"diagnostic-draft-desk-initial-failure-state.json").writeText(state.toString())
+        }.exceptionOrNull()?.let(failure::addSuppressed)
+        runCatching{capture(s,"initial-failure-live")}.exceptionOrNull()?.let(failure::addSuppressed)
+    }
     private fun verifyHidden(){
         exactText("paper-draft-desk-preview-hidden","Body preview is hidden.")
         absent("paper-draft-desk-preview")
@@ -176,7 +202,11 @@ class PaperDraftDeskNativeTest {
                 assertEquals(theme=="Dark",(a.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES)}
             assertEquals(GrapseeAppearanceStyle.Paper,model(s){it.appearanceStyle})
             openDeskFromHome(s);assertTrue(ready(s).observation.canStartNew)
-            assertFalse(model(s){it.paperDraftDeskShowPreview});target("paper-draft-desk-new")
+            assertFalse(model(s){it.paperDraftDeskShowPreview})
+            try{target("paper-draft-desk-new")}catch(failure:Throwable){
+                captureInitialDeskFailure(s,failure)
+                throw failure
+            }
             absent("paper-draft-desk-resume");absent("paper-draft-desk-title")
             val staleEmpty=callback("paper-draft-desk-tile")
             capture(s,"empty")

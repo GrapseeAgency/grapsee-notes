@@ -1,5 +1,17 @@
 package com.grapsee.notes
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/** Actual scoped native reader/config incarnation is observable even when the
+ * first render has no current owner. Returning Idle cannot prevent Compose
+ * from observing a subsequent genuine owner and its current receipt. */
+internal class DraftDeskObservableOwner {
+    var value by mutableStateOf<Any?>(null)
+    fun matches(shown:Any,live:Any):Boolean=value===shown&&shown===live
+}
+
 /** One exact private durable checkpoint source. An unreadable file is never
  * absence, and a valid counterpart remains independently visible. */
 internal sealed interface DraftDeskCheckpoint<out T>{

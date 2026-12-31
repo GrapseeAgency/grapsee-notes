@@ -386,10 +386,18 @@ private fun ExpNotification(s:ExpandedStyle,onOpen:()->Unit){
     // Never imply existing device-local reminders do not exist.
     ExpCircle(s,"Notifications",ExpandedGlyph.Bell,"expanded-notifications",action=onOpen)
 }
+/** The retained reader's real parent must not clip its existing 48dp
+ * controls to the smaller reference ornament height. Other Legacy headers
+ * preserve their existing layout until independently measured. */
+internal fun legacyReaderActionRowMinimumHeight(referenceHeight:Dp):Dp=maxOf(48.dp,referenceHeight)
 @Composable
-private fun ExpHeader(s:ExpandedStyle,title:String,subtitle:String,onBack:()->Unit,titleSize:Int=58,titleWidth:Int=810,titleIndent:Int=0,titleIcon:ExpandedGlyph?=null,titleIconGap:Int=12,trailingSpace:Int=14,titleColor:Color=s.ink,actions:@Composable RowScope.()->Unit={}){
+private fun ExpHeader(s:ExpandedStyle,title:String,subtitle:String,onBack:()->Unit,titleSize:Int=58,titleWidth:Int=810,titleIndent:Int=0,titleIcon:ExpandedGlyph?=null,titleIconGap:Int=12,trailingSpace:Int=14,titleColor:Color=s.ink,fullReaderActionRow:Boolean=false,actions:@Composable RowScope.()->Unit={}){
     Column(Modifier.fillMaxWidth()){
-        Row(Modifier.fillMaxWidth().then(if(s.compact)Modifier.heightIn(min=s.target(68))else Modifier.height(s.d(68))),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(9))){
+        Row(Modifier.fillMaxWidth().then(when{
+            fullReaderActionRow->Modifier.heightIn(min=legacyReaderActionRowMinimumHeight(s.d(68)))
+            s.compact->Modifier.heightIn(min=s.target(68))
+            else->Modifier.height(s.d(68))
+        }),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(9))){
             ExpCircle(s,"Back",ExpandedGlyph.Back,"expanded-back",action=onBack)
             ExpArt(s,"leaf",Modifier.size(s.d(57)),ContentScale.Fit)
             ExpText(s,"Grapsee Notes",28,true,max=if(s.compact)2 else 1,modifier=Modifier.weight(1f).testTag("expanded-brand"))
@@ -1067,12 +1075,12 @@ private fun ExpFavorites(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBa
 @Composable
 private fun ExpDetail(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:String,onBack:()->Unit,onPickAttachment:(String)->Unit,onOpenAttachment:(NoteAttachment)->Unit){
     val note=snap.notes.firstOrNull{it.id==id}
-    if(note==null){ExpHeader(s,"Note Details","This note is no longer available.",onBack);return}
+    if(note==null){ExpHeader(s,"Note Details","This note is no longer available.",onBack,fullReaderActionRow=true);return}
     var menu by remember{mutableStateOf(false)};var tags by remember{mutableStateOf(false)}
     val destructiveOwner=m.homeDeleteRouteOwner
     var tagPending by remember{mutableStateOf<Set<String>?>(null)}
     LaunchedEffect(m.busy,tagPending,note.tags){if(tagPending!=null&&!m.busy){if(note.tags.toSet()==tagPending)tags=false;tagPending=null}}
-    ExpHeader(s,note.displayTitle,"",onBack,titleSize=47,titleWidth=488,titleIndent=10,titleColor=s.pen){
+    ExpHeader(s,note.displayTitle,"",onBack,titleSize=47,titleWidth=488,titleIndent=10,titleColor=s.pen,fullReaderActionRow=true){
         ExpCircle(s,"Edit note",ExpandedGlyph.Pencil,"detail-edit"){m.open(note)}
         ExpCircle(s,"Share note",ExpandedGlyph.Share,"detail-share"){m.shareNote(id)}
         ExpCircle(s,if(note.favorite)"Remove favorite" else "Favorite",ExpandedGlyph.Star,"detail-favorite",enabled=!m.busy,active=note.favorite){m.setNoteMetadata(id,favorite=!note.favorite)}
