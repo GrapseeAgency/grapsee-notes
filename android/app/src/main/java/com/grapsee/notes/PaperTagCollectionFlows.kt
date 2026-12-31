@@ -277,7 +277,8 @@ private fun ruleOptions(k:PaperCollectionRuleKind,s:NotebookSnapshot):List<Paper
     val p=GrapseePaperPalette(notesDarkTheme());var deletePending by rememberSaveable(id){mutableStateOf(false)}
     LaunchedEffect(deletePending,m.busy,m.tags){if(deletePending&&!m.busy){if(m.tags.none{it.id==id})onBack();deletePending=false}}
     val tag=m.tags.firstOrNull{it.id==id}?:run{PaperPortraitPage(p,"paper-tag-missing"){PaperPageHeader(p,"Tag",onBack);PaperText("This tag is unavailable.",p,14f,modifier=Modifier.padding(22.dp))};return}
-    var grid by rememberSaveable(id){mutableStateOf(m.paperDefaultGrid)};var alphabetical by rememberSaveable(id){mutableStateOf(false)};var menu by rememberSaveable{mutableStateOf(false)};var deleteTag by rememberSaveable{mutableStateOf(false)};var deleteId by rememberSaveable{mutableStateOf<String?>(null)}
+    var grid by rememberSaveable(id){mutableStateOf(m.paperDefaultGrid)};var alphabetical by rememberSaveable(id){mutableStateOf(false)};var menu by rememberSaveable{mutableStateOf(false)};var deleteTag by rememberSaveable{mutableStateOf(false)}
+    val destructiveOwner=m.homeDeleteRouteOwner
     val notes=m.notes.filter{!it.archived&&id in it.tags}.let{if(alphabetical)it.sortedBy{n->n.displayTitle.lowercase(Locale.ROOT)}else it.sortedByDescending{n->n.updated}}
     val today=LocalDate.now()
     PaperPortraitPage(p,"paper-tag-detail",receiptInTabs=true){
@@ -289,12 +290,12 @@ private fun ruleOptions(k:PaperCollectionRuleKind,s:NotebookSnapshot):List<Paper
                 if(LocalPaperIllustrations.current)Image(painterResource(R.drawable.paper_k2),null,Modifier.size(100.dp,84.dp),contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
             };Spacer(Modifier.height(if(paperBatchBOptics())11.dp else 15.dp));PaperRule(p);PaperCollectionSort(p,grid,alphabetical,{grid=it},{alphabetical=it})}
             if(notes.isEmpty())item("empty"){PaperText("No notes with this tag.",p,14f,color=p.secondary,modifier=Modifier.padding(vertical=12.dp))}
-            if(grid)items(notes.chunked(2),key={"grid-${it.first().id}"}){row->Row(Modifier.fillMaxWidth().padding(bottom=20.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){row.forEach{n->PaperBookCard(m,n,p,p.dark,today,Modifier.weight(1f),{it?.let{note->onNavigate(ExpandedDestination.Detail(note.id))}},{deleteId=it.id},artInset=12.dp,tagPrefix="paper-tag-note-")};if(row.size==1)Spacer(Modifier.weight(1f))}}
-            else items(notes,key={it.id}){n->PaperFolderNoteRow(p,m,n,today,{onNavigate(ExpandedDestination.Detail(n.id))},{deleteId=n.id},rowHeight=75.dp)}
+            if(grid)items(notes.chunked(2),key={"grid-${it.first().id}"}){row->Row(Modifier.fillMaxWidth().padding(bottom=20.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){row.forEach{n->PaperBookCard(m,n,p,p.dark,today,Modifier.weight(1f),{it?.let{note->onNavigate(ExpandedDestination.Detail(note.id))}},{m.requestPageNoteDelete(it,destructiveOwner)},artInset=12.dp,tagPrefix="paper-tag-note-")};if(row.size==1)Spacer(Modifier.weight(1f))}}
+            else items(notes,key={it.id}){n->PaperFolderNoteRow(p,m,n,today,{onNavigate(ExpandedDestination.Detail(n.id))},{m.requestPageNoteDelete(n,destructiveOwner)},rowHeight=75.dp)}
         };PaperTabs(m,p,"tags",{m.openInCollection("tag:$id")},onDraw={m.openDrawing(p.dark)},homeMarks=false)
     }
     if(deleteTag)PaperPopupTheme(p){AlertDialog(onDismissRequest={if(!deletePending)deleteTag=false},containerColor=p.surface,title={PaperText("Delete tag?",p,18f,true)},text={PaperText("Remove this tag from your notes and collection rules. The notes themselves are kept.",p,14f)},confirmButton={TextButton(onClick={deletePending=true;m.deleteTag(id)},enabled=!m.busy&&!deletePending){Text("Delete")}},dismissButton={TextButton(onClick={deleteTag=false},enabled=!deletePending){Text("Cancel")}})}
-    deleteId?.let{PaperDeleteNoteDialog(p,m,it){deleteId=null}}
+    m.pageNoteDeleteFor(destructiveOwner)?.let{PaperDeleteNoteDialog(p,m,it)}
 }
 @Composable private fun PaperTaskProgressRow(p:GrapseePaperPalette,m:NotesModel,n:Note,onOpen:()->Unit,onDelete:()->Unit){
     val tasks=remember(n.body,n.richVersion,n.checklist){if(!n.rich||n.checklist)draftChecklistLines(n.body).filter{it.second.text.isNotBlank()}else emptyList()}
@@ -334,7 +335,8 @@ private fun ruleOptions(k:PaperCollectionRuleKind,s:NotebookSnapshot):List<Paper
     val p=GrapseePaperPalette(notesDarkTheme());val s=m.snapshot();var deletePending by rememberSaveable(id){mutableStateOf(false)}
     LaunchedEffect(deletePending,m.busy,m.collections){if(deletePending&&!m.busy){if(m.collections.none{it.id==id})onBack();deletePending=false}}
     val collection=(smartCollections+s.collections).firstOrNull{it.id==id}?:run{PaperPortraitPage(p,"paper-collection-missing"){PaperPageHeader(p,"Smart collection",onBack);PaperText("This collection is unavailable.",p,14f,modifier=Modifier.padding(22.dp))};return}
-    var grid by rememberSaveable(id){mutableStateOf(m.paperDefaultGrid)};var alphabetical by rememberSaveable(id){mutableStateOf(false)};var find by rememberSaveable{mutableStateOf(false)};var query by rememberSaveable{mutableStateOf("")};var menu by rememberSaveable{mutableStateOf(false)};var delete by rememberSaveable{mutableStateOf(false)};var deleteId by rememberSaveable{mutableStateOf<String?>(null)}
+    var grid by rememberSaveable(id){mutableStateOf(m.paperDefaultGrid)};var alphabetical by rememberSaveable(id){mutableStateOf(false)};var find by rememberSaveable{mutableStateOf(false)};var query by rememberSaveable{mutableStateOf("")};var menu by rememberSaveable{mutableStateOf(false)};var delete by rememberSaveable{mutableStateOf(false)}
+    val destructiveOwner=m.homeDeleteRouteOwner
     val all=remember(s,id){collectionNotes(s,id)};val notes=remember(all,query,alphabetical){searchNotes(all,query).let{if(alphabetical)it.sortedBy{n->n.displayTitle.lowercase(Locale.ROOT)}else it}}
     val tasksLeft=all.sumOf{n->if(!n.rich||n.checklist)draftChecklistLines(n.body).count{!it.second.checked&&it.second.text.isNotBlank()}else 0}
     val isTask=collection.rules?.any{it.kind==PaperCollectionRuleKind.CHECKLIST}==true;val custom=s.collections.any{it.id==id};val today=LocalDate.now()
@@ -349,10 +351,10 @@ private fun ruleOptions(k:PaperCollectionRuleKind,s:NotebookSnapshot):List<Paper
                 if(custom)PaperTextAction(p,"Edit rules","paper-edit-rules"){onNavigate(ExpandedDestination.CreateCollection(id))}
             };PaperRule(p);if(paperBatchBOptics())Spacer(Modifier.height(10.dp));if(find)PaperInputField(p,query,{query=it},"Search collection","paper-collection-query","Search");PaperCollectionSort(p,grid,alphabetical,{grid=it},{alphabetical=it})}}
             if(notes.isEmpty())item("empty"){PaperText("No matching notes.",p,14f,color=p.secondary,modifier=Modifier.padding(vertical=15.dp))}
-            if(grid)items(notes.chunked(2),key={"grid-${it.first().id}"}){row->Row(Modifier.fillMaxWidth().padding(bottom=20.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){row.forEach{n->PaperBookCard(m,n,p,p.dark,today,Modifier.weight(1f),{it?.let{note->onNavigate(ExpandedDestination.Detail(note.id))}},{deleteId=it.id},artInset=12.dp,tagPrefix="paper-collection-note-")};if(row.size==1)Spacer(Modifier.weight(1f))}}
-            else items(notes,key={it.id}){n->if(isTask)PaperTaskProgressRow(p,m,n,{onNavigate(ExpandedDestination.Detail(n.id))},{deleteId=n.id})else PaperFolderNoteRow(p,m,n,today,{onNavigate(ExpandedDestination.Detail(n.id))},{deleteId=n.id})}
+            if(grid)items(notes.chunked(2),key={"grid-${it.first().id}"}){row->Row(Modifier.fillMaxWidth().padding(bottom=20.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){row.forEach{n->PaperBookCard(m,n,p,p.dark,today,Modifier.weight(1f),{it?.let{note->onNavigate(ExpandedDestination.Detail(note.id))}},{m.requestPageNoteDelete(it,destructiveOwner)},artInset=12.dp,tagPrefix="paper-collection-note-")};if(row.size==1)Spacer(Modifier.weight(1f))}}
+            else items(notes,key={it.id}){n->if(isTask)PaperTaskProgressRow(p,m,n,{onNavigate(ExpandedDestination.Detail(n.id))},{m.requestPageNoteDelete(n,destructiveOwner)})else PaperFolderNoteRow(p,m,n,today,{onNavigate(ExpandedDestination.Detail(n.id))},{m.requestPageNoteDelete(n,destructiveOwner)})}
         };PaperTabs(m,p,"tags",{m.openInCollection(id)},onDraw={m.openDrawing(p.dark)},homeMarks=false)
     }
     if(delete)PaperPopupTheme(p){AlertDialog(onDismissRequest={if(!deletePending)delete=false},containerColor=p.surface,title={PaperText("Delete collection?",p,18f,true)},text={PaperText("Delete these collection rules. Your notes are kept.",p,14f)},confirmButton={TextButton(onClick={deletePending=true;m.deleteCollection(id)},enabled=!m.busy&&!deletePending){Text("Delete")}},dismissButton={TextButton(onClick={delete=false},enabled=!deletePending){Text("Cancel")}})}
-    deleteId?.let{PaperDeleteNoteDialog(p,m,it){deleteId=null}}
+    m.pageNoteDeleteFor(destructiveOwner)?.let{PaperDeleteNoteDialog(p,m,it)}
 }

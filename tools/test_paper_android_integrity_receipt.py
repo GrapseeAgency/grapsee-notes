@@ -60,7 +60,10 @@ class IntegrityReceiptTest(unittest.TestCase):
         if label=="storage":
             self.write(base+"native-logcat.txt", "--------- beginning of main\nI/PaperStorageIntegrity( 4789): actual-sdk=35 notebook-bytes=600001 write-ms=13 read-ms=8 exact-roundtrip+export+corruption-rollback+draft+symlink=PASS\n")
         else:
-            wanted=R.EDITOR_PROOF if label.endswith("-editor-owner") else R.HOME_PROOF
+            wanted=R.EDITOR_PROOF if label.endswith("-editor-owner") else [*R.HOME_PROOF[:-1],
+                "actual Bin modal paper-bin-restore-confirm widthDp=48.0 heightDp=48.0 visibleBounds=108.0x108.0 semanticSize=108x108",
+                "actual Bin modal paper-bin-restore-cancel widthDp=48.0 heightDp=48.0 visibleBounds=108.0x108.0 semanticSize=108x108",
+                "one actual confirmed Bin Restore touch after both genuine full48 actions",R.HOME_PROOF[-1]]
             lines=[f"{100+i*2} actual {value}" for i,value in enumerate(["touch synthetic parser fixture",*wanted])]
             self.write(base+"native-stages.txt", "\n".join(lines)+"\n")
             self.write(base+"native-logcat.txt", "--------- beginning of main\n"+"\n".join("I/PaperDraftExitOwner( 4789): "+v for v in lines)+"\n")
@@ -89,6 +92,23 @@ class IntegrityReceiptTest(unittest.TestCase):
         self.write(base+"native-stages.txt","\n".join(lines)+"\n")
         self.write(base+"native-logcat.txt","\n".join("I/PaperDraftExitOwner( 4789): "+v for v in lines)+"\n")
         self.assertFalse(R.seal(self.root,self.sha)["gatePassed"])
+
+    def test_old_nine_home_proofs_without_two_actual_openers_rejected(self):
+        base="raw/Light-home-owner/";p=self.root/(base+"native-stages.txt")
+        lines=[line for line in p.read_text().splitlines() if R.HOME_OPENER not in line]
+        self.assertEqual(9,sum(R.HOME_REJECT in line for line in lines))
+        self.write(base+"native-stages.txt","\n".join(lines)+"\n")
+        self.write(base+"native-logcat.txt","\n".join("I/PaperDraftExitOwner( 4789): "+v for v in lines)+"\n")
+        self.assertFalse(R.seal(self.root,self.sha)["gatePassed"])
+    def test_actual_bin_full_targets_and_single_touch_required(self):
+        base="raw/Light-home-owner/"
+        p=self.root/(base+"native-stages.txt");original=p.read_text()
+        for altered in (original.replace("heightDp=48.0 visibleBounds=108.0x108.0","heightDp=40.0 visibleBounds=108.0x90.0",1),
+                        original.replace("visibleBounds=108.0x108.0 semanticSize=108x108","visibleBounds=108.0x107.0 semanticSize=108x108",1),
+                        "\n".join(line for line in original.splitlines() if "one actual confirmed Bin Restore" not in line)+"\n"):
+            self.write(base+"native-stages.txt",altered)
+            self.write(base+"native-logcat.txt","\n".join("I/PaperDraftExitOwner( 4789): "+line for line in altered.splitlines())+"\n")
+            self.assertFalse(R.seal(self.root,self.sha)["gatePassed"])
 
     def test_wrong_process_or_timing_rejected(self):
         name="raw/Light-editor-owner/native-logcat.txt";text=(self.root/name).read_text()

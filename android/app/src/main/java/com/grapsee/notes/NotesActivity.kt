@@ -1348,6 +1348,11 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     internal var homeDeleteRouteOwner by mutableStateOf(Any());private set
     internal var homeDeleteRequest by mutableStateOf<HomeNoteDeleteRequest?>(null);private set
     internal var homeDeletePending by mutableStateOf(false);private set
+    internal var pageNoteDeleteRequest by mutableStateOf<PageNoteDeleteRequest?>(null);private set
+    internal var pageNoteDeletePending by mutableStateOf(false);private set
+    internal var readerRemovalRequest by mutableStateOf<ReaderAttachmentRemovalRequest?>(null);private set
+    internal var readerRemovalPending by mutableStateOf(false);private set
+    internal var readerRemovalError by mutableStateOf<String?>(null);private set
     internal fun requestDraftExit(action:DraftExitAction,owner:String?){
         DraftExitConfirmation.forOwner(action,owner,draft,busy,saveRequested,isRecordingVoice)?.let{
             draftExitConfirmation=it
@@ -2028,10 +2033,12 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         draft==null&&drawingSession==null&&!drawingOpenPending&&!showRecoveryPrompt
     private fun invalidateHomeDeleteRoute(){
         homeDeleteRouteOwner=Any();homeDeleteRequest=null;homeDeletePending=false
+        pageNoteDeleteRequest=null;pageNoteDeletePending=false
+        readerRemovalRequest=null;readerRemovalPending=false;readerRemovalError=null
     }
     internal fun requestHomeDelete(note:Note,owner:Any){
         if(owner!==homeDeleteRouteOwner||!homeDeleteRouteCurrent||!readable||busy||homeDeletePending||
-            notes.none{it==note})return
+            homeDeleteRequest!=null||pageNoteDeleteRequest!=null||readerRemovalRequest!=null||notes.none{it==note})return
         homeDeleteRequest=HomeNoteDeleteRequest(note,owner)
     }
     internal fun canConfirmHomeDelete(request:HomeNoteDeleteRequest)=request.canConfirm(homeDeleteRequest,
@@ -2051,6 +2058,88 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         // real CAS. An unrelated changed note does not retarget this request.
         removeNote(request.note.id)
         return true
+    }
+    private fun pageDeleteSurfaceCurrent()=draft==null&&drawingSession==null&&!drawingOpenPending&&!showRecoveryPrompt
+    private fun pageDeleteRouteCurrent(note:Note):Boolean{
+        if(!pageDeleteSurfaceCurrent())return false
+        return when(val route=expandedDestination){
+            is ExpandedDestination.Detail->route.id==note.id
+            is ExpandedDestination.Folder->!note.archived&&note.folderId==route.id
+            ExpandedDestination.Favorites->!note.archived&&(note.favorite||note.pinned)
+            ExpandedDestination.AllNotes,ExpandedDestination.Search->!note.archived
+            is ExpandedDestination.Collection->if(route.id.startsWith("tag:")){
+                val id=route.id.removePrefix("tag:")
+                !note.archived&&id in note.tags&&tags.any{it.id==id}
+            }else collectionNotes(snapshot(),route.id).any{it.id==note.id}
+            null->!note.archived&&(destination as? NotesDestination.Folder)?.id?.let{it==note.folderId}==true
+            else->false
+        }
+    }
+    internal fun requestPageNoteDelete(note:Note,owner:Any,searchContext:SearchPageDeleteContext?=null){
+        if(owner!==homeDeleteRouteOwner||!pageDeleteRouteCurrent(note)||!readable||busy||
+            pageNoteDeletePending||homeDeleteRequest!=null||pageNoteDeleteRequest!=null||readerRemovalRequest!=null||notes.none{it==note})return
+        if(expandedDestination==ExpandedDestination.Search){
+            if(searchContext==null||searchContext.query!=query||searchContext.snapshot!=snapshot())return
+        }else if(searchContext!=null)return
+        pageNoteDeleteRequest=PageNoteDeleteRequest(note,owner,searchContext)
+    }
+    // A changed result stays explicitly cancelable while its exact route
+    // incarnation is current. Its destructive Confirm is independently disabled.
+    internal fun pageNoteDeleteFor(owner:Any)=pageNoteDeleteRequest?.takeIf{
+        it.routeOwner===owner&&owner===homeDeleteRouteOwner&&pageDeleteSurfaceCurrent()
+    }
+    internal fun canConfirmPageNoteDelete(request:PageNoteDeleteRequest,searchProjectionCurrent:Boolean=false)=readable&&!busy&&!pageNoteDeletePending&&
+        request.matches(pageNoteDeleteRequest,homeDeleteRouteOwner,pageDeleteRouteCurrent(request.note),notes.firstOrNull{it.id==request.note.id})&&
+        request.matchesSearch(query,snapshot())&&(request.searchContext==null||searchProjectionCurrent)
+    internal fun dismissPageNoteDelete(request:PageNoteDeleteRequest){
+        if(pageNoteDeleteRequest===request&&!pageNoteDeletePending)pageNoteDeleteRequest=null
+    }
+    internal fun finishPageNoteDelete(request:PageNoteDeleteRequest){
+        if(pageNoteDeleteRequest!==request||!pageNoteDeletePending||busy)return
+        if(notes.none{it.id==request.note.id})pageNoteDeleteRequest=null
+        pageNoteDeletePending=false
+    }
+    internal fun confirmPageNoteDelete(request:PageNoteDeleteRequest,searchProjectionCurrent:Boolean=false):Boolean{
+        if(!canConfirmPageNoteDelete(request,searchProjectionCurrent))return false
+        pageNoteDeletePending=true;removeNote(request.note.id);return true
+    }
+    private fun readerRemovalRouteCurrent(noteId:String)=expandedDestination==ExpandedDestination.Detail(noteId)&&pageDeleteSurfaceCurrent()
+    internal fun requestReaderRemoval(note:Note,attachment:NoteAttachment,owner:Any,paper:Boolean){
+        if(owner!==homeDeleteRouteOwner||!readerRemovalRouteCurrent(note.id)||!readable||busy||
+            homeDeleteRequest!=null||pageNoteDeleteRequest!=null||readerRemovalRequest!=null||readerRemovalPending||
+            notes.none{it==note}||attachment !in note.attachments)return
+        val current=snapshot();val target=PaperReaderAttachmentRemoval(current,note.id,attachment)
+        if(!target.matches(current))return
+        readerRemovalRequest=ReaderAttachmentRemovalRequest(target,owner,paper);readerRemovalError=null
+    }
+    internal fun readerRemovalFor(owner:Any,noteId:String)=readerRemovalRequest?.takeIf{
+        it.routeOwner===owner&&owner===homeDeleteRouteOwner&&it.target.noteId==noteId&&readerRemovalRouteCurrent(noteId)
+    }
+    internal fun canConfirmReaderRemoval(request:ReaderAttachmentRemovalRequest)=readable&&!busy&&!readerRemovalPending&&
+        readerRemovalError==null&&request.matches(readerRemovalRequest,homeDeleteRouteOwner,readerRemovalRouteCurrent(request.target.noteId),snapshot())
+    internal fun dismissReaderRemoval(request:ReaderAttachmentRemovalRequest){
+        if(readerRemovalRequest===request&&!readerRemovalPending){readerRemovalRequest=null;readerRemovalError=null}
+    }
+    internal fun finishReaderRemoval(request:ReaderAttachmentRemovalRequest){
+        if(readerRemovalRequest!==request||!readerRemovalPending||busy)return
+        if(notes.none{it.id==request.target.noteId&&request.target.attachment in it.attachments}){
+            readerRemovalRequest=null;readerRemovalError=null
+        }else readerRemovalError=error?:"The exact attachment could not be removed. Reopen its confirmation."
+        readerRemovalPending=false
+    }
+    internal fun confirmReaderRemoval(request:ReaderAttachmentRemovalRequest):Boolean{
+        if(!canConfirmReaderRemoval(request))return false
+        val target=request.target
+        if(request.paper){
+            if(!removePaperAttachments(target.snapshot,listOf(target.noteId to target.attachment.id)))return false
+        }else{
+            // Preserve the Original reader's existing actual single-unlink
+            // mutation, but use only the exact displayed durable snapshot.
+            perform("remove-attachment",target.attachment.id){
+                publish(withContext(Dispatchers.IO){book.removeAttachment(target.snapshot,target.noteId,target.attachment.id)})
+            }
+        }
+        readerRemovalPending=true;return true
     }
     fun removeNote(id:String){
         if(!readable||busy||notes.none{it.id==id})return
@@ -2215,6 +2304,14 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
             else m.finishHomeDelete(homeDelete)
         }
     }
+    val pageDelete=m.pageNoteDeleteRequest
+    val readerRemove=m.readerRemovalRequest
+    LaunchedEffect(pageDelete,m.pageNoteDeletePending,m.busy,m.notes){
+        pageDelete?.let(m::finishPageNoteDelete)
+    }
+    LaunchedEffect(readerRemove,m.readerRemovalPending,m.busy,m.notes){
+        readerRemove?.let(m::finishReaderRemoval)
+    }
     val d = m.draft
     val pendingConfirmation=m.draftExitConfirmation
     val activeConfirmation=pendingConfirmation?.takeIf{it.matches(d)}
@@ -2358,7 +2455,7 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
                 }})
         }
     }
-    if(d==null&&homeDelete==null&&!m.busy&&m.error!=null&&(m.expandedDestination!=null||m.readable)) {
+    if(d==null&&homeDelete==null&&pageDelete==null&&readerRemove==null&&!m.busy&&m.error!=null&&(m.expandedDestination!=null||m.readable)) {
         val failure=m.error.orEmpty()
         MaterialTheme(colorScheme=editorScheme) {
             AlertDialog(onDismissRequest={if(m.readable)m.dismissMutationError()},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,

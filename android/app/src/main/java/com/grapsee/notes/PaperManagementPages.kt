@@ -115,7 +115,8 @@ private fun paperTimeLabel(time:Long)=DateFormat.getDateTimeInstance(DateFormat.
 }
 @Composable internal fun PaperAllNotesPage(m:NotesModel,onNavigate:(ExpandedDestination)->Unit){
     val p=GrapseePaperPalette(notesDarkTheme());val active=m.notes.filterNot{it.archived}
-    var grid by rememberSaveable{mutableStateOf(m.paperDefaultGrid)};var sort by rememberSaveable{mutableIntStateOf(0)};var menu by rememberSaveable{mutableStateOf(false)};var delete by rememberSaveable{mutableStateOf<String?>(null)}
+    var grid by rememberSaveable{mutableStateOf(m.paperDefaultGrid)};var sort by rememberSaveable{mutableIntStateOf(0)};var menu by rememberSaveable{mutableStateOf(false)}
+    val destructiveOwner=m.homeDeleteRouteOwner
     val sorted=when(sort){1->active.sortedBy{it.displayTitle.lowercase(Locale.ROOT)};2->active.sortedBy{it.updated};else->active.sortedByDescending{it.updated}}
     val today=LocalDate.now()
     PaperPortraitPage(p,"paper-all-notes",receiptInTabs=true){
@@ -126,13 +127,13 @@ private fun paperTimeLabel(time:Long)=DateFormat.getDateTimeInstance(DateFormat.
                 PaperIconButton("LayoutGrid","Grid view",p,Modifier.testTag("paper-all-grid").semantics{selected=grid},tint=if(grid)p.action else p.secondary){grid=true}
                 PaperIconButton("List","List view",p,Modifier.testTag("paper-all-list").semantics{selected=!grid},tint=if(!grid)p.action else p.secondary){grid=false}
             }}
-            if(grid){items(sorted.chunked(2),key={it.first().id}){row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)){row.forEach{n->PaperBookCard(m,n,p,p.dark,today,Modifier.weight(1f),{onNavigate(ExpandedDestination.Detail(n.id))},{delete=n.id},tagPrefix="paper-all-note-")};repeat(2-row.size){Spacer(Modifier.weight(1f))}}}}
-            else items(sorted,key={it.id}){n->PaperFolderNoteRow(p,m,n,today,{onNavigate(ExpandedDestination.Detail(n.id))},{delete=n.id},77.dp)}
+            if(grid){items(sorted.chunked(2),key={it.first().id}){row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)){row.forEach{n->PaperBookCard(m,n,p,p.dark,today,Modifier.weight(1f),{onNavigate(ExpandedDestination.Detail(n.id))},{m.requestPageNoteDelete(n,destructiveOwner)},tagPrefix="paper-all-note-")};repeat(2-row.size){Spacer(Modifier.weight(1f))}}}}
+            else items(sorted,key={it.id}){n->PaperFolderNoteRow(p,m,n,today,{onNavigate(ExpandedDestination.Detail(n.id))},{m.requestPageNoteDelete(n,destructiveOwner)},77.dp)}
             if(sorted.isEmpty())item("empty"){PaperText("No notes yet.",p,14f,color=p.secondary)}
         }
         PaperTabs(m,p,"notes",{m.open(null)},onDraw={m.openDrawing(p.dark)},homeMarks=false)
     }
-    delete?.let{id->PaperDeleteNoteDialog(p,m,id){delete=null}}
+    m.pageNoteDeleteFor(destructiveOwner)?.let{PaperDeleteNoteDialog(p,m,it)}
 }
 /** All menu actions carry the exact real archived record shown when opened.
  * A stale same-ID replacement cannot receive a restore/delete/metadata action. */
@@ -356,7 +357,7 @@ internal fun paperTrashEligibilityLabel(row:DeletedNote,now:Long=System.currentT
                 (listOf(null to "All notes")+snapshot.folders.map{it.id to it.name}).forEach{(id,label)->Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable{folder=id},verticalAlignment=Alignment.CenterVertically){RadioButton(folder==id,onClick=null);Text(label)}}
                 snapshot.tags.forEach{t->Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable{tags=if(t.id in tags)tags-t.id else tags+t.id},verticalAlignment=Alignment.CenterVertically){Checkbox(t.id in tags,onCheckedChange=null);Text(t.name)}}
             }else Text("Restore the original note, folder, tags and attachments.")
-        }},confirmButton={TextButton(onClick={if(m.restorePaperDeleted(snapshot,row,missing,if(missing)folder else null,if(missing)tags.toList()else null))restore=null else{message="Notebook changed. Review again.";restore=null}},enabled=!m.busy){Text("Restore")}},dismissButton={TextButton(onClick={restore=null}){Text("Cancel")}})}
+        }},confirmButton={TextButton(onClick={if(m.restorePaperDeleted(snapshot,row,missing,if(missing)folder else null,if(missing)tags.toList()else null))restore=null else{message="Notebook changed. Review again.";restore=null}},enabled=!m.busy,modifier=Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("paper-bin-restore-confirm")){Text("Restore")}},dismissButton={TextButton(onClick={restore=null},modifier=Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("paper-bin-restore-cancel")){Text("Cancel")}})}
     }
     all?.let{(snapshot,chosen)->
         val subset=selecting

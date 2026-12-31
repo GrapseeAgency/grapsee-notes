@@ -165,7 +165,8 @@ private class PaperVoiceHandle{
     val focus=LocalFocusManager.current;val keyboard=LocalSoftwareKeyboardController.current
     var scope by rememberSaveable{mutableIntStateOf(0)};var typeKey by rememberSaveable{mutableStateOf<String?>(null)}
     val type=typeKey?.let{key->PaperSearchType.entries.firstOrNull{it.name==key}}
-    var titleSort by rememberSaveable{mutableStateOf(false)};var filterOpen by rememberSaveable{mutableStateOf(false)};var sortOpen by rememberSaveable{mutableStateOf(false)};var deleteId by rememberSaveable{mutableStateOf<String?>(null)}
+    var titleSort by rememberSaveable{mutableStateOf(false)};var filterOpen by rememberSaveable{mutableStateOf(false)};var sortOpen by rememberSaveable{mutableStateOf(false)}
+    val destructiveOwner=m.homeDeleteRouteOwner
     val active=remember(snap.notes){snap.notes.filterNot{it.archived}}
     val input=remember(snap.notes,snap.folders,snap.tags,snap.collections){searchMatchingSnapshot(snap)}
     data class Projection(val query:String,val snap:NotebookSnapshot,val result:NotebookSearchResult)
@@ -173,6 +174,11 @@ private class PaperVoiceHandle{
     val result=computed?.takeIf{it.query==query&&it.snap==input}?.result
     val showResults=query.isNotBlank()||type!=null||scope!=0
     val noteMatches=if(scope==0||scope==1)(result?.notes.orEmpty()).filter{type==null||paperSearchTypeMatches(it,type)}.let{if(titleSort)it.sortedBy{n->n.displayTitle.lowercase(Locale.ROOT)}else it}else emptyList()
+    val displayedScope=scope;val displayedType=typeKey;val liveNoteMatches by rememberUpdatedState(noteMatches)
+    fun requestDelete(note:Note){
+        if(scope==displayedScope&&typeKey==displayedType&&m.query==query&&liveNoteMatches.any{it==note})
+            m.requestPageNoteDelete(note,destructiveOwner,SearchPageDeleteContext(query,snap,displayedScope,displayedType))
+    }
     val folderMatches=if(type==null&&(scope==0||scope==2))result?.folders.orEmpty()else emptyList()
     val tagMatches=if(type==null&&(scope==0||scope==3))result?.tags.orEmpty()else emptyList()
     val collectionMatches=if(type==null&&(scope==0||scope==4))result?.collections.orEmpty()else emptyList()
@@ -228,7 +234,7 @@ private class PaperVoiceHandle{
                             DropdownMenuItem(text={Text("Last edited")},onClick={titleSort=false;sortOpen=false});DropdownMenuItem(text={Text("Name")},onClick={titleSort=true;sortOpen=false})}}
                     }}
                     if(result!=null&&noteMatches.isEmpty())item("no-notes"){PaperText("No matching notes.",p,14f,color=p.secondary,modifier=Modifier.padding(vertical=12.dp))}
-                    items(noteMatches,key={"search-note-${it.id}"}){n->PaperResultRow(p,m,n,query,today,{openNote(n)},{deleteId=n.id})}
+                    items(noteMatches,key={"search-note-${it.id}"}){n->PaperResultRow(p,m,n,query,today,{openNote(n)},{requestDelete(n)})}
                 }
                 if(folderMatches.isNotEmpty()){
                     item("folder-heading"){PaperText("${folderMatches.size} ${if(folderMatches.size==1)"folder"else"folders"}",p,18f,true,Modifier.padding(vertical=12.dp))}
@@ -250,7 +256,11 @@ private class PaperVoiceHandle{
         listOf("All","Notes","Folders","Tags","Collections").forEachIndexed{i,label->Row(Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("search-option-$i").clickable{scope=i;typeKey=null},verticalAlignment=Alignment.CenterVertically){RadioButton(scope==i,onClick=null);Text(label)}}
         PaperRule(p);PaperSearchType.entries.forEach{t->Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable{typeKey=t.name;scope=1},verticalAlignment=Alignment.CenterVertically){RadioButton(type==t,onClick=null);Text(t.label)}}
     }},confirmButton={TextButton(onClick={filterOpen=false}){Text("Done")}})}
-    deleteId?.let{id->PaperDeleteNoteDialog(p,m,id){deleteId=null}}
+    m.pageNoteDeleteFor(destructiveOwner)?.let{request->
+        PaperDeleteNoteDialog(p,m,request){
+            request.matchesSearchProjection(scope,typeKey,liveNoteMatches.any{it==request.note})
+        }
+    }
 }
 @Composable private fun PaperSearchScopes(p:GrapseePaperPalette,scope:Int,onSelect:(Int)->Unit,onMore:()->Unit){
     val labels=listOf("All","Notes","Folders","Tags");val icons=listOf(null,"FileText","Folder","Tag");val weights=listOf(.62f,.95f,1.12f,.91f)

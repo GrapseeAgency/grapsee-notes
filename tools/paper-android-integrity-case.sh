@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Five exact noncanonical native journeys, each in a fresh runner-owned official API35 guest.
+# Exact noncanonical native journeys, each in a fresh runner-owned official API35 guest.
 set -euo pipefail
 : "${EVIDENCE:?}" "${ANDROID_HOME:?}" "${ANDROID_AVD_HOME:?}" "${JAVA_HOME_17_X64:?}"
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -32,6 +32,13 @@ else
 fi
 timeout 20 emulator -accel-check > "$EVIDENCE/emulator-acceleration.txt"
 export ANDROID_SERIAL=emulator-5556
+# Default original five-case integrity partition is unchanged. The explicit
+# second workflow selects six separate actual route-owner guests.
+case "${PAPER_OWNER_CASE_SCOPE:-integrity}" in
+  integrity) AVD_PREFIX=paper-android-integrity ;;
+  routes) AVD_PREFIX=paper-android-route-owner ;;
+  *) echo "Unknown native owner scope" >&2; exit 1 ;;
+esac
 current_pid="";current_avd="";current_boot="";current_dir=""
 stop_device() {
   if [ -n "$current_pid" ]; then
@@ -53,7 +60,7 @@ stop_device() {
     printf '%s\n' "$devices" > "$dir/adb-devices-after-teardown.txt"
   fi
   if [ -n "$current_avd" ]; then
-    [[ "$current_avd" == paper-android-integrity-* ]] || return 1
+    [[ "$current_avd" == "$AVD_PREFIX"-* ]] || return 1
     timeout 30 avdmanager delete avd --name "$current_avd" > "$current_dir/avd-delete.txt" 2>&1 || return 1
     [ ! -e "$ANDROID_AVD_HOME/$current_avd.avd" ] && [ ! -L "$ANDROID_AVD_HOME/$current_avd.avd" ] &&
       [ ! -e "$ANDROID_AVD_HOME/$current_avd.ini" ] && [ ! -L "$ANDROID_AVD_HOME/$current_avd.ini" ] || return 1
@@ -101,7 +108,7 @@ readiness() {
   printf 'avd=%s\nserial=%s\npid=%s\nbootId=%s\nsdk=%s\nboot=%s\nsize=%s\ndensity=%s\nfont=%s\nfingerprint=%s\nnight=%s\n' "$actual_name" "$actual_serial" "$current_pid" "$actual_boot" "$sdk" "$boot" "$actual_size" "$actual_density" "$actual_font" "$fingerprint" "$night" > "$d/$phase.txt"
 }
 prepare_device() {
-  local label="$1" theme="$2" d="$3" avd="paper-android-integrity-$1" deadline
+  local label="$1" theme="$2" d="$3" avd="$AVD_PREFIX-$1" deadline
   stop_device || return 1
   current_dir="$d";current_boot=""
   # This exact serial must not already be occupied; never terminate an unrelated guest.
@@ -164,9 +171,17 @@ run_case() {
   [ "$status" = 0 ] && [ "$prep" = 0 ]
 }
 failed=0
-for theme in Light Dark; do
-  run_case "$theme-editor-owner" "$theme" 'com.grapsee.notes.PaperDraftExitOwnerNativeTest#testRealDraftExitOwnerAcrossRecreationAndNoteSwitch' || failed=1
-  run_case "$theme-home-owner" "$theme" 'com.grapsee.notes.PaperDraftExitOwnerNativeTest#testRealHomeDeleteOwnerAcrossCancelAndNavigation' || failed=1
-done
-run_case storage Light 'com.grapsee.notes.NotebookPrivateStorageNativeTest#testActualPrivateStoreNoFollowRoundtripAndCorruptionRollback' || failed=1
+if [ "${PAPER_OWNER_CASE_SCOPE:-integrity}" = routes ]; then
+  for theme in Light Dark; do
+    run_case "$theme-paper-folder-reader" "$theme" 'com.grapsee.notes.PaperDraftExitOwnerNativeTest#testPaperFolderFavoritesAndReaderDestructiveOwners' || failed=1
+    run_case "$theme-paper-search-collections" "$theme" 'com.grapsee.notes.PaperDraftExitOwnerNativeTest#testPaperAllNotesSearchTagAndCollectionDeleteOwners' || failed=1
+    run_case "$theme-legacy-reader" "$theme" 'com.grapsee.notes.PaperDraftExitOwnerNativeTest#testLegacyReaderDestructiveOwners' || failed=1
+  done
+else
+  for theme in Light Dark; do
+    run_case "$theme-editor-owner" "$theme" 'com.grapsee.notes.PaperDraftExitOwnerNativeTest#testRealDraftExitOwnerAcrossRecreationAndNoteSwitch' || failed=1
+    run_case "$theme-home-owner" "$theme" 'com.grapsee.notes.PaperDraftExitOwnerNativeTest#testRealHomeDeleteOwnerAcrossCancelAndNavigation' || failed=1
+  done
+  run_case storage Light 'com.grapsee.notes.NotebookPrivateStorageNativeTest#testActualPrivateStoreNoFollowRoundtripAndCorruptionRollback' || failed=1
+fi
 exit "$failed"

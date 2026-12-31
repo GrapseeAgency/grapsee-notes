@@ -25,8 +25,11 @@ EDITOR_PROOF = [
     *([EDITOR_REJECT] * 4),
     "fresh actual recreated Delete moved only B to durable Bin; C and both original bodies exact",
 ]
+HOME_REJECT = "captured old actual Home action rejected with exact current modal/route and notebook bytes"
+HOME_OPENER = "captured old actual Home opener rejected while fresh real modal retains its request and bytes"
 HOME_PROOF = [
-    *(["captured old actual Home action rejected with exact current modal/route and notebook bytes"] * 9),
+    HOME_REJECT, HOME_REJECT, HOME_OPENER, HOME_REJECT, HOME_REJECT, HOME_OPENER,
+    *([HOME_REJECT] * 5),
     "fresh actual Home Delete moved only A to real durable Bin",
     "actual native Bin Restore durably preserved both exact note records",
 ]
@@ -72,11 +75,33 @@ def stage_proof(directory: Path, label: str, native_lines: list[tuple[str, str, 
     require(actual == wanted, "actual proof milestones missing, duplicate or out of order")
     proof_times = [int(x.group(1)) for x in parsed if x.group(2) in set(wanted)]
     require(all(a < b for a, b in zip(proof_times, proof_times[1:])), "actual proof times not strictly ordered")
-    return {"process": native_lines[0][1], "stageCount": len(stages), "proofStages": actual, "proofUptimeMillis": proof_times}
+    proof = {"process": native_lines[0][1], "stageCount": len(stages), "proofStages": actual, "proofUptimeMillis": proof_times}
+    if label.endswith("-home-owner"):
+        geometry = re.compile(r"actual Bin modal (paper-bin-restore-(?:confirm|cancel)) widthDp=([0-9.]+) heightDp=([0-9.]+) visibleBounds=([0-9.]+)x([0-9.]+) semanticSize=(\d+)x(\d+)")
+        touch = "one actual confirmed Bin Restore touch after both genuine full48 actions"
+        measured = []
+        for i, match in enumerate(parsed):
+            if entry := geometry.fullmatch(match.group(2)):
+                tag, wd, hd, wp, hp, sw, sh = entry.groups()
+                values = list(map(float, (wd, hd, wp, hp, sw, sh)))
+                require(values[0] >= 47.98 and values[1] >= 47.98 and values[2] >= values[4]-1 and values[3] >= values[5]-1,
+                        "actual real Bin dialog target not full48/visible")
+                require(abs(values[0]*2.25-values[2]) <= .25 and abs(values[1]*2.25-values[3]) <= .25,
+                        "actual Bin modal dp/pixel geometry inconsistent")
+                measured.append((i, tag, wd, hd, wp, hp))
+        require([x[1] for x in measured] == ["paper-bin-restore-confirm", "paper-bin-restore-cancel"],
+                "actual unique Bin Restore/Cancel geometry missing")
+        touches = [i for i,x in enumerate(parsed) if x.group(2) == touch]
+        moved = [i for i,x in enumerate(parsed) if x.group(2) == HOME_PROOF[-2]]
+        restored = [i for i,x in enumerate(parsed) if x.group(2) == HOME_PROOF[-1]]
+        require(len(touches)==len(moved)==len(restored)==1 and moved[0]<measured[0][0]<measured[1][0]<touches[0]<restored[0],
+                "actual measured single Restore touch sequence missing")
+        proof["actualBinRestoreTargets"] = [{"tag":tag,"widthDp":float(wd),"heightDp":float(hd),"widthPx":float(wp),"heightPx":float(hp)} for _,tag,wd,hd,wp,hp in measured]
+    return proof
 
 
-def verify_case(directory: Path, label: str):
-    theme, method = CASES[label]
+def verify_case(directory: Path, label: str, *, cases=CASES, avd_prefix="paper-android-integrity", stage_verifier=stage_proof):
+    theme, method = cases[label]
     request = fields(directory / "instrument-request.txt")
     require(request == {"method": method, "theme": theme}, "wrong actual native invocation")
     pre = fields(directory / "preflight.txt")
@@ -84,7 +109,7 @@ def verify_case(directory: Path, label: str):
     require(pre == post, "actual guest changed during the test")
     require(set(pre) == {"avd", "serial", "pid", "bootId", "sdk", "boot", "size", "density", "font", "fingerprint", "night"},
             "incomplete actual guest fields")
-    require(pre["avd"] == f"paper-android-integrity-{label}" and pre["serial"] == "emulator-5556"
+    require(pre["avd"] == f"{avd_prefix}-{label}" and pre["serial"] == "emulator-5556"
             and pre["pid"].isdigit() and int(pre["pid"]) > 0 and UUID.fullmatch(pre["bootId"])
             and pre["sdk"] == "35" and pre["boot"] == "1", "wrong actual guest identity")
     require(pre["size"] in {"Override size: 891x1980", "Physical size: 891x1980"}
@@ -129,7 +154,7 @@ def verify_case(directory: Path, label: str):
         proof = {"process": native_lines[0][1], "notebookBytes": int(match.group(1)),
                  "writeMillis": int(match.group(2)), "readMillis": int(match.group(3)), "nativeProof": line}
     else:
-        proof = stage_proof(directory, label, native_lines)
+        proof = stage_verifier(directory, label, native_lines)
     return {"passed": True, "method": method, "theme": theme, "guest": pre, "proof": proof}
 
 
@@ -163,7 +188,7 @@ def verify_build(root: Path, revision: str):
     return host
 
 
-def seal(root: Path, revision: str):
+def seal(root: Path, revision: str, *, cases_expected=CASES, case_verifier=verify_case):
     errors = []
     try:
         host = verify_build(root, revision)
@@ -171,9 +196,9 @@ def seal(root: Path, revision: str):
         host = None
         errors.append(f"build: {exc}")
     cases = {}
-    for label in CASES:
+    for label in cases_expected:
         try:
-            cases[label] = verify_case(root / "raw" / label, label)
+            cases[label] = case_verifier(root / "raw" / label, label)
         except Exception as exc:
             cases[label] = {"passed": False, "error": str(exc)}
             errors.append(f"{label}: {exc}")

@@ -183,7 +183,8 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
     val p=GrapseePaperPalette(notesDarkTheme());val today=LocalDate.now();val regular=folderReferenceOptics()
     var grid by rememberSaveable(folder.id){mutableStateOf(m.paperDefaultGrid)};var alphabetical by rememberSaveable(folder.id){mutableStateOf(false)}
     var searching by rememberSaveable(folder.id){mutableStateOf(false)};var query by rememberSaveable(folder.id){mutableStateOf("")}
-    var options by rememberSaveable{mutableStateOf(false)};var sort by rememberSaveable{mutableStateOf(false)};var deleteId by rememberSaveable{mutableStateOf<String?>(null)}
+    var options by rememberSaveable{mutableStateOf(false)};var sort by rememberSaveable{mutableStateOf(false)}
+    val destructiveOwner=m.homeDeleteRouteOwner
     val focus=LocalFocusManager.current;val keyboard=LocalSoftwareKeyboardController.current
     val all=remember(m.notes,folder.id){m.notes.filter{it.folderId==folder.id&&!it.archived}}
     val entries=remember(all,query,alphabetical){searchNotes(all,query).let{if(alphabetical)it.sortedBy{n->n.displayTitle.lowercase()}else it}}
@@ -235,13 +236,13 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
             // Keep the wider metadata lane and both real 48dp options hits.
             // At 396dp this gives book starts x26/x209 and bodies 160dp wide.
             if(grid)items(entries.chunked(2),key={"grid-${it.first().id}"}){row->Row(Modifier.fillMaxWidth().padding(start=4.dp,top=if(regular&&row.firstOrNull()?.id==entries.firstOrNull()?.id)5.dp else 0.dp,bottom=if(shelf)16.dp else if(regular)18.dp else 22.dp),horizontalArrangement=Arrangement.spacedBy(if(shelf)9.dp else 5.dp)){
-                row.forEach{n->PaperBookCard(m,n,p,p.dark,today,Modifier.weight(1f),{it?.let{m.showExpanded(ExpandedDestination.Detail(it.id))}},{deleteId=it.id},artInset=if(shelf)14.dp else 12.dp,tagPrefix="folder-note-",folderGrid=true)};if(row.size==1)Spacer(Modifier.weight(1f))
-            }} else items(entries,key={"note-${it.id}"}){n->PaperFolderNoteRow(p,m,n,today,{m.showExpanded(ExpandedDestination.Detail(n.id))},{deleteId=n.id},showDivider=n.id!=entries.lastOrNull()?.id)}
+                row.forEach{n->PaperBookCard(m,n,p,p.dark,today,Modifier.weight(1f),{it?.let{m.showExpanded(ExpandedDestination.Detail(it.id))}},{m.requestPageNoteDelete(it,destructiveOwner)},artInset=if(shelf)14.dp else 12.dp,tagPrefix="folder-note-",folderGrid=true)};if(row.size==1)Spacer(Modifier.weight(1f))
+            }} else items(entries,key={"note-${it.id}"}){n->PaperFolderNoteRow(p,m,n,today,{m.showExpanded(ExpandedDestination.Detail(n.id))},{m.requestPageNoteDelete(n,destructiveOwner)},showDivider=n.id!=entries.lastOrNull()?.id)}
             item("tail"){Spacer(Modifier.height(18.dp))}
         }
         if(!ime)PaperTabs(m,p,"folders",{m.open(null,folder.id)},onDraw={m.openDrawing(p.dark)},homeMarks=false)
     }
-    deleteId?.let{id->PaperDeleteNoteDialog(p,m,id){deleteId=null}}
+    m.pageNoteDeleteFor(destructiveOwner)?.let{PaperDeleteNoteDialog(p,m,it)}
 }
 @Composable internal fun PaperFolderNoteRow(p:GrapseePaperPalette,m:NotesModel,n:Note,today:LocalDate,onOpen:()->Unit,onDelete:()->Unit,rowHeight:Dp=88.dp,showDivider:Boolean=true){
     val target=(rowHeight-18.dp).coerceAtLeast(48.dp)
@@ -256,11 +257,10 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
         };if(showDivider)PaperRule(p,Modifier.padding(start=69.dp))
     }
 }
-@Composable internal fun PaperDeleteNoteDialog(p:GrapseePaperPalette,m:NotesModel,id:String,dismiss:()->Unit){
-    var pending by rememberSaveable(id){mutableStateOf(false)}
-    val note=m.notes.firstOrNull{it.id==id}
-    LaunchedEffect(pending,m.busy,note){if(pending&&!m.busy){if(note==null)dismiss();pending=false}}
-    if(note==null)return
-    PaperPopupTheme(p){AlertDialog(onDismissRequest={if(!pending)dismiss()},containerColor=p.surface,title={PaperText("Delete this note?",p,20f,true)},text={Column{PaperText("Move ${note.displayTitle} to Recently deleted? You can restore the note and its attachments there.",p,14f,maxLines=5);m.error?.let{PaperText(it,p,13f,color=p.destructive,maxLines=4)}}},
-        confirmButton={TextButton(onClick={pending=true;m.removeNote(id)},enabled=m.readable&&!m.busy&&!pending,modifier=Modifier.testTag("confirm-delete-note")){PaperText(if(pending)"Deleting…"else"Delete",p,14f,true,color=p.destructive)}},dismissButton={TextButton(onClick=dismiss,enabled=!pending){Text("Cancel")}})}
+@Composable internal fun PaperDeleteNoteDialog(p:GrapseePaperPalette,m:NotesModel,request:PageNoteDeleteRequest,searchProjectionCurrent:()->Boolean={false}){
+    val note=request.note;val pending=m.pageNoteDeletePending
+    val current=m.notes.firstOrNull{it.id==note.id}==note
+    val projectionCurrent=request.searchContext==null||searchProjectionCurrent()&&request.matchesSearch(m.query,m.snapshot())
+    PaperPopupTheme(p){AlertDialog(onDismissRequest={m.dismissPageNoteDelete(request)},containerColor=p.surface,title={PaperText("Delete this note?",p,20f,true)},text={Column{PaperText("Move ${note.displayTitle} to Recently deleted? You can restore the note and its attachments there.",p,14f,maxLines=5);if(!current&&!pending)PaperText("This note changed. Cancel and review it again.",p,13f,color=p.destructive,maxLines=4);if(!projectionCurrent&&!pending)PaperText("Search results changed. Cancel and review the current results.",p,13f,color=p.destructive,maxLines=4);m.error?.let{PaperText(it,p,13f,color=p.destructive,maxLines=4)}}},
+        confirmButton={TextButton(onClick={m.confirmPageNoteDelete(request,searchProjectionCurrent())},enabled=m.canConfirmPageNoteDelete(request,searchProjectionCurrent()),modifier=Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("confirm-delete-note")){PaperText(if(pending)"Deleting…"else"Delete",p,14f,true,color=p.destructive)}},dismissButton={TextButton(onClick={m.dismissPageNoteDelete(request)},enabled=!pending,modifier=Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("cancel-delete-note")){Text("Cancel")}})}
 }
