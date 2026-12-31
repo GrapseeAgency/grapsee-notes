@@ -615,6 +615,70 @@ class PaperDrawingNativeJourneyTest {
             transferNativeDiagnostic("$prefix-actual-export-receipt")
         }catch(t:Throwable){runCatching{transferNativeDiagnostic("$prefix-native-saf-failure")};throw t}
     }
+    /** Independent post-canonical real transfer ownership regression. The
+     * original native physical MP4 export and bytes/PTS proof stays intact.
+     * A second actual request is explicitly cancelled, never silently lost. */
+    private fun actualTransferOwnerGuard(s:ActivityScenario<NotesActivity>,expected:DrawingDocument){
+        val route="import-export";val canvas="paper-advanced-rail-pan"
+        screen.onNode(hasContentDescription("Canvas") and hasAnyAncestor(hasTestTag(canvas)),useUnmergedTree=true).assertIsDisplayed()
+        tap(canvas);orient(s,"drawing-canvas",false);assertEquals(expected,document(s))
+        // Genuine drawing and Undo establish an actual enabled Redo action
+        // without changing the canonical/durable drawing model.
+        gesture("drawing-canvas",expected,listOf(.25 to .40,.36 to .45,.48 to .50))
+        screen.waitUntil(20000){document(s).activeLayer.objects.size==expected.activeLayer.objects.size+1}
+        tap("drawing-undo");screen.waitUntil(20000){document(s)==expected}
+        assertTrue(engineCheck(s){it.canRedo})
+        open(s,route);configure("11.19",s)
+        val start="paper-export-start";val importTab="paper-transfer-tab-import"
+        val redo="advanced-drawing-redo";val zoom="advanced-drawing-zoom";val pages="advanced-drawing-more"
+        val save="advanced-drawing-save";val back="advanced-drawing-back"
+        screen.waitUntil(40000){runCatching{node(start).assertIsEnabled().isDisplayed()&&
+            screen.onNodeWithContentDescription("Actual drawing to export",useUnmergedTree=true).isDisplayed()}.getOrDefault(false)}
+        listOf(start,importTab,redo,zoom,pages,save,back,canvas).forEach{target(it);node(it).assertIsEnabled()}
+        fun currentClick(id:String)=requireNotNull(node(id).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val begin=currentClick(start)
+        val attempted=listOf(importTab,redo,zoom,pages,save,back,canvas).map(::currentClick)
+        screen.runOnIdle{
+            assertTrue(begin())
+            // Real native callbacks captured before Start must read the
+            // actual accepted operation owner immediately, not stale flags.
+            attempted.forEach{assertTrue(it())}
+        }
+        val ui=inst.uiAutomation
+        screen.waitUntil(90000){
+            ui.rootInActiveWindow?.packageName?.toString() in nativeDocumentsPackages ||
+                runCatching{node("paper-export-cancel").assertIsEnabled().isDisplayed()}.getOrDefault(false)
+        }
+        // Explicitly cancel actual native encoding or the actual file
+        // chooser if it already appeared. No output is falsely claimed.
+        if(ui.rootInActiveWindow?.packageName?.toString() in nativeDocumentsPackages)shell("input keyevent 4")
+        else tap("paper-export-cancel")
+        screen.waitUntil(45000){runCatching{
+            shown("advanced-drawing-$route")&&bars(s,true)&&
+                node("paper-transfer-feedback").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)=="Export cancelled"
+        }.getOrDefault(false)}
+        assertEquals(expected,document(s));assertTrue(engineCheck(s){it.canRedo})
+        node("paper-transfer-tab-export").assertIsSelected()
+        assertFalse(exists("advanced-drawing-zoom-dialog"));assertFalse(exists("advanced-drawing-page-menu"))
+        tap(canvas);orient(s,"drawing-canvas",false);assertEquals(expected,document(s))
+        assertTrue(engineCheck(s){it.canRedo})
+        open(s,route);assertEquals(expected,document(s))
+        // Real external input chooser also owns its current request before
+        // window transition; a captured Canvas callback must not escape.
+        tap("paper-transfer-tab-import")
+        val device="paper-import-device"
+        listOf(device,canvas).forEach{target(it);node(it).assertIsEnabled()}
+        val chooseFile=currentClick(device);val exitDuringChoice=currentClick(canvas)
+        screen.runOnIdle{assertTrue(chooseFile());assertTrue(exitDuringChoice())}
+        screen.waitUntil(30000){ui.rootInActiveWindow?.packageName?.toString() in nativeDocumentsPackages}
+        assertTrue(ui.rootInActiveWindow?.packageName?.toString() in nativeDocumentsPackages)
+        shell("input keyevent 4");orient(s,"advanced-drawing-$route",true)
+        screen.waitUntil(25000){runCatching{node(device).assertIsEnabled().isDisplayed()}.getOrDefault(false)}
+        assertEquals(expected,document(s));assertTrue(engineCheck(s){it.canRedo})
+        tap(canvas);orient(s,"drawing-canvas",false);assertEquals(expected,document(s))
+        open(s,route);assertEquals(expected,document(s))
+        File(out,"diagnostic-transfer-owner-proof.txt").writeText("NONCANONICAL actual prior successful MP4 receipt retained; genuine editable stroke and Undo created real Redo; same native Start/Import/Redo/Zoom/Pages/Save/Back/Canvas callbacks could not leave, mutate or silently cancel actual owner; explicit real export cancellation terminal; actual OpenDocument with simultaneous Canvas attempt then genuine provider Back released current import owner; true Canvas and reentry exact original model/history.")
+    }
     private fun exportMp4(s:ActivityScenario<NotesActivity>,doc:DrawingDocument):String{
         assertTrue("Reference requires actual compatible MP4 export on this test device",AdvancedAnimationExportMedia.availableVideoFormats(1920,1080,12).contains("mp4"))
         val nativeName="GrapseePaperMP4-${java.util.UUID.randomUUID()}.mp4"
@@ -1197,7 +1261,11 @@ class PaperDrawingNativeJourneyTest {
                 tap("advanced-drawing-undo");screen.waitUntil(15000){document(s)==old}
                 tap("advanced-drawing-redo");screen.waitUntil(15000){document(s)==latest}
             }
-            "11.19"->return exportMp4(s,before)
+            "11.19"->{
+                val proof=exportMp4(s,before)
+                actualTransferOwnerGuard(s,before)
+                return proof+"; actual operation-owner interlock and explicit cancel / Canvas round trip preserved exact original drawing and real Redo."
+            }
             "11.20"->{progress("paper-preset-size",brushFraction(9.0));tap("paper-preset-use");orient(s,"drawing-canvas",false)
                 val used=document(s);assertEquals(9.0,used.brush.size,.05);assertEquals("#1A8976",used.brush.color);assertEquals("ink.fine",used.brush.toolId)
                 assertEquals(5.0,used.advancedBrushState!!.custom.single{it.name=="Botanical ink"}.settings.size,0.0)}
@@ -1391,6 +1459,280 @@ class PaperDrawingNativeJourneyTest {
                 throw e
             }
         }}finally{bird.recycle();cat.recycle()}
+    }
+    /** Independently exercises real local file import/confirmation ownership,
+     * with no canonical screenshot credit. The active source remains exactly
+     * the same between each actual A cancel and B selection. */
+    @Test fun importConfirmationOwnerJourney(){
+        val theme=requireNotNull(args.getString("paperTheme"))
+        val fixture=requireNotNull(seed("11.19",theme))
+        val localFiles=mutableListOf<File>();val localMedia=mutableListOf<Uri>()
+        val prefix="GrapseePaperImport-"+java.util.UUID.randomUUID().toString()
+        val cr=ctx.contentResolver
+        fun fixtureSource(id:String,title:String)=PaperDrawingNativeFixture.document(id,theme=="Dark"){name->inst.context.assets.open(name).use{it.readBytes()}}.copy(title=title)
+        val sourceA=fixtureSource("11.08","Project A");val sourceB=fixtureSource("11.09","Project B")
+        assertTrue(sourceA.isValid()&&sourceB.isValid());assertNotEquals(sourceA.frames,sourceB.frames)
+        fun privateFile(suffix:String,bytes:ByteArray):File{
+            val f=File(File(ctx.filesDir,"editor-media").apply{mkdirs()},prefix+suffix)
+            check(!f.exists());f.writeBytes(bytes);localFiles+=f;assertArrayEquals(bytes,f.readBytes());return f
+        }
+        fun pdf(colour:Int):ByteArray{
+            val d=android.graphics.pdf.PdfDocument()
+            return try{val page=d.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(240,180,1).create())
+                page.canvas.drawColor(colour);d.finishPage(page)
+                java.io.ByteArrayOutputStream().use{d.writeTo(it);it.toByteArray()}
+            }finally{d.close()}
+        }
+        fun scanMedia(suffix:String,label:String):Pair<Uri,String>{
+            val name=prefix+suffix
+            val bitmap=Bitmap.createBitmap(1200,360,Bitmap.Config.ARGB_8888)
+            val bytes=try{
+                val canvas=android.graphics.Canvas(bitmap);canvas.drawColor(Color.WHITE)
+                val ink=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply{
+                    color=Color.BLACK;textSize=120f;typeface=android.graphics.Typeface.create("sans-serif",android.graphics.Typeface.BOLD)
+                }
+                canvas.drawText(label,75f,220f,ink)
+                java.io.ByteArrayOutputStream().use{assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it));it.toByteArray()}
+            }finally{bitmap.recycle()}
+            val values=android.content.ContentValues().apply{
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,name)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"image/png")
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,"Download/")
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING,1)
+            }
+            val uri=requireNotNull(cr.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values));localMedia+=uri
+            requireNotNull(cr.openOutputStream(uri)).use{it.write(bytes)}
+            assertEquals(1,cr.update(uri,android.content.ContentValues().apply{put(android.provider.MediaStore.MediaColumns.IS_PENDING,0)},null,null))
+            assertArrayEquals(bytes,requireNotNull(cr.openInputStream(uri)).use{it.readBytes()})
+            return uri to name
+        }
+        try{
+            val sourceABytes=drawingDocumentBytes(sourceA)
+            val a=privateFile("-A.gdraw",sourceABytes);val b=privateFile("-B.gdraw",drawingDocumentBytes(sourceB))
+            // One genuine original-byte corruption inside the disposable
+            // editable fixture title; every other actual source byte is kept.
+            // The former lossy String conversion would substitute a character.
+            val titleMarker="Project A".toByteArray(Charsets.US_ASCII)
+            val titleOffsets=(0..sourceABytes.size-titleMarker.size).filter{offset->titleMarker.indices.all{sourceABytes[offset+it]==titleMarker[it]}}
+            assertEquals(1,titleOffsets.size);val titleOffset=titleOffsets.single()
+            val malformedBytes=sourceABytes.copyOfRange(0,titleOffset)+byteArrayOf(0xc3.toByte(),0x28)+sourceABytes.copyOfRange(titleOffset+titleMarker.size,sourceABytes.size)
+            val malformed=privateFile("-malformed.gdraw",malformedBytes)
+            val pa=privateFile("-A.pdf",pdf(Color.RED));val pb=privateFile("-B.pdf",pdf(Color.BLUE))
+            val scans=listOf(scanMedia("-A.png","PAPER ALPHA"),scanMedia("-B.png","PAPER BETA"))
+            ActivityScenario.launch(NotesActivity::class.java).use{s->
+                assertEquals(fixture,load(s,fixture))
+                fun putActualClipboard(file:File){
+                    s.onActivity{activity->
+                        val uri=FileProvider.getUriForFile(activity,ctx.packageName+".editorfiles",file)
+                        val cm=activity.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newUri(activity.contentResolver,"Disposable actual import",uri))
+                    }
+                }
+                // Establish genuine unsaved editable work and Undo history
+                // before the malformed native import, not just a blank canvas.
+                gesture("drawing-canvas",fixture,listOf(.25 to .40,.36 to .45,.48 to .50))
+                screen.waitUntil(20000){document(s).activeLayer.objects.size==fixture.activeLayer.objects.size+1}
+                val unsaved=document(s);assertTrue(engineCheck(s){it.canUndo});assertFalse(engineCheck(s){it.canRedo})
+                val notebookBefore=java.nio.file.Files.readAllBytes(bookFile)
+                val actualSaved=Notebook(bookFile).snapshot().notes.flatMap{it.attachments}.single{it.id==fixture.id}
+                fun savedBytes()=requireNotNull(cr.openInputStream(Uri.parse(actualSaved.uri))).use{it.readBytes()}
+                val savedBefore=savedBytes();assertTrue(persisted(fixture));assertArrayEquals(sourceABytes,a.readBytes())
+                val unsavedBefore=drawingDocumentBytes(unsaved)
+                // Retain only this explicitly seeded disposable actual fixture's
+                // raw bytes. The independent receipt can check physical inputs
+                // and paired durability itself, not rely on a claimed hash.
+                val rawFiles=JSONObject()
+                fun rawReceipt(key:String,suffix:String,bytes:ByteArray){
+                    val raw=File(out,"diagnostic-malformed-gdraw-$suffix");raw.writeBytes(bytes)
+                    assertArrayEquals(bytes,raw.readBytes())
+                    rawFiles.put(key,JSONObject().put("file",raw.name).put("bytes",bytes.size).put("sha256",sha(raw.readBytes())))
+                }
+                rawReceipt("validSource","valid-source.gdraw",a.readBytes())
+                rawReceipt("invalidSource","invalid-source.gdraw",malformed.readBytes())
+                rawReceipt("notebookBefore","notebook-before.json",notebookBefore)
+                rawReceipt("savedBefore","saved-before.gdraw",savedBefore)
+                rawReceipt("liveBefore","live-before.gdraw",unsavedBefore)
+                open(s,"import-export");assertEquals(unsaved,document(s))
+                val invalidMessage="Drawing file is not valid UTF-8 JSON.";val invalidReplace="advanced-project-replace-dialog"
+                fun noReplaceModal()=screen.onAllNodesWithTag(invalidReplace,useUnmergedTree=true).fetchSemanticsNodes().isEmpty()&&
+                    screen.onAllNodesWithTag("advanced-project-replace-confirm",useUnmergedTree=true).fetchSemanticsNodes().isEmpty()
+                assertTrue(screen.onAllNodesWithText(invalidMessage,useUnmergedTree=true).fetchSemanticsNodes().isEmpty());assertTrue(noReplaceModal())
+                putActualClipboard(malformed);tap("paper-transfer-tab-import");tap("paper-import-clipboard")
+                screen.waitUntil(30000){runCatching{screen.onAllNodesWithText(invalidMessage,useUnmergedTree=true).fetchSemanticsNodes().size==1&&
+                    node("paper-import-clipboard").assertIsEnabled().isDisplayed()&&noReplaceModal()}.getOrDefault(false)}
+                val errorNode=screen.onNodeWithText(invalidMessage,useUnmergedTree=true)
+                if(!errorNode.isDisplayed())errorNode.performScrollTo()
+                errorNode.assertIsDisplayed();assertTrue(committed(s));assertTrue(bars(s,true));errorNode.assertIsDisplayed()
+                assertTrue(noReplaceModal())
+                val actualErrorText=errorNode.fetchSemanticsNode().config[SemanticsProperties.Text].joinToString(""){it.text};assertEquals(invalidMessage,actualErrorText)
+                assertEquals(unsaved,document(s));assertTrue(engineCheck(s){it.canUndo});assertFalse(engineCheck(s){it.canRedo})
+                assertArrayEquals(malformedBytes,malformed.readBytes());assertArrayEquals(sourceABytes,a.readBytes())
+                val notebookAfter=java.nio.file.Files.readAllBytes(bookFile);val savedAfter=savedBytes();val unsavedAfter=drawingDocumentBytes(document(s))
+                assertArrayEquals(notebookBefore,notebookAfter);assertArrayEquals(savedBefore,savedAfter);assertArrayEquals(unsavedBefore,unsavedAfter);assertTrue(persisted(fixture))
+                rawReceipt("notebookAfter","notebook-after.json",notebookAfter)
+                rawReceipt("savedAfter","saved-after.gdraw",savedAfter)
+                rawReceipt("liveAfter","live-after.gdraw",unsavedAfter)
+                transferNativeDiagnostic("malformed-gdraw-actual-rejection")
+                val malformedProof=JSONObject().put("scope","NONCANONICAL actual original-byte native rejection")
+                    .put("actualVisibleError",actualErrorText).put("actualNoReplaceModal",noReplaceModal())
+                    .put("actualInvalidSourceSHA256",sha(malformed.readBytes())).put("actualValidSourceSHA256",sha(a.readBytes()))
+                    .put("actualNotebookSHA256",sha(java.nio.file.Files.readAllBytes(bookFile))).put("actualSavedDrawingSHA256",sha(savedBytes()))
+                    .put("actualUnsavedDrawingSHA256",sha(unsavedAfter)).put("actualRawFiles",rawFiles)
+                // Actual Undo/Redo proves the earlier genuine stroke survived
+                // the error with its real history, then restores the exact
+                // original fixture for the unchanged valid A/B journey.
+                tap("paper-advanced-rail-pan");orient(s,"drawing-canvas",false);assertEquals(unsaved,document(s))
+                tap("drawing-undo");screen.waitUntil(20000){document(s)==fixture};assertTrue(engineCheck(s){it.canRedo})
+                tap("drawing-redo");screen.waitUntil(20000){document(s)==unsaved}
+                tap("drawing-undo");screen.waitUntil(20000){document(s)==fixture}
+                assertArrayEquals(notebookBefore,java.nio.file.Files.readAllBytes(bookFile));assertArrayEquals(savedBefore,savedBytes());assertTrue(persisted(fixture))
+                malformedProof.put("actualUndoRedoUndoExact",true)
+                File(out,"diagnostic-malformed-gdraw-native-proof.json").writeText(malformedProof.toString())
+                open(s,"import-export");assertEquals(fixture,document(s))
+                fun capture(id:String):()->Boolean{reveal(id);node(id).assertIsEnabled();return requireNotNull(node(id).fetchSemanticsNode().config[SemanticsActions.OnClick].action)}
+                fun fromClipboard(file:File,modal:String){
+                    putActualClipboard(file)
+                    tap("paper-transfer-tab-import");tap("paper-import-clipboard");await(modal)
+                }
+                fun assertStale(owner:String,oldActions:List<()->Boolean>,expected:DrawingDocument){
+                    // Real previously rendered native callbacks from canceled A
+                    // must not close B, confirm B, start a worker or mutate
+                    // the actual editable drawing. No test-only model setter.
+                    screen.runOnIdle{oldActions.forEach{assertTrue(it())}}
+                    screen.waitForIdle();await(owner);assertEquals(expected,document(s))
+                }
+                val replace="advanced-project-replace-dialog";val confirm="advanced-project-replace-confirm"
+                fromClipboard(a,replace)
+                screen.onNodeWithText("Project A · "+sourceA.width+" × "+sourceA.height,useUnmergedTree=true).assertIsDisplayed()
+                val oldReplace=capture(confirm);val oldReplaceClose=capture("$replace-close")
+                tap("$replace-close");await("paper-transfer-tab-import")
+                assertEquals(fixture,document(s));fromClipboard(b,replace)
+                screen.onNodeWithText("Project B · "+sourceB.width+" × "+sourceB.height,useUnmergedTree=true).assertIsDisplayed()
+                assertStale(replace,listOf(oldReplace,oldReplaceClose),fixture)
+                node(confirm).assertIsEnabled();tap(confirm)
+                val replaced=sourceB.copy(id=fixture.id)
+                screen.waitUntil(30000){document(s)==replaced&&!exists(replace)}
+                assertEquals(replaced,document(s))
+                val pdfModal="advanced-pdf-dialog";val pdfConfirm="advanced-pdf-import"
+                fromClipboard(pa,pdfModal)
+                screen.onNodeWithText(pa.name+" · 1 pages. Imports one actual rasterized page, not proprietary Illustrator paths.",useUnmergedTree=true).assertIsDisplayed()
+                val oldPdf=capture(pdfConfirm);val oldPdfClose=capture("$pdfModal-close")
+                tap("$pdfModal-close");await("paper-transfer-tab-import");assertEquals(replaced,document(s))
+                fromClipboard(pb,pdfModal)
+                screen.onNodeWithText(pb.name+" · 1 pages. Imports one actual rasterized page, not proprietary Illustrator paths.",useUnmergedTree=true).assertIsDisplayed()
+                assertStale(pdfModal,listOf(oldPdf,oldPdfClose),replaced)
+                node(pdfConfirm).assertIsEnabled();tap(pdfConfirm)
+                screen.waitUntil(30000){document(s).activeLayer.objects.size==replaced.activeLayer.objects.size+1&&!exists(pdfModal)}
+                val pdfAdded=document(s);val actualPage=pdfAdded.activeLayer.objects.last()
+                assertEquals(replaced.activeLayer.objects,pdfAdded.activeLayer.objects.dropLast(1))
+                assertEquals("pdf",actualPage.advancedAssetKind);assertEquals(pb.nameWithoutExtension+" — page 1",actualPage.advancedAssetName)
+                val pixels=java.util.Base64.getDecoder().decode(requireNotNull(actualPage.imageBase64))
+                val raster=requireNotNull(BitmapFactory.decodeByteArray(pixels,0,pixels.size))
+                try{val centre=raster.getPixel(raster.width/2,raster.height/2);assertTrue(Color.blue(centre)>230&&Color.red(centre)<20&&Color.green(centre)<20)}finally{raster.recycle()}
+                // Detailed actual Paper OCR source still uses native picker
+                // and actual bundled offline recognition, not fake text.
+                tap("paper-transfer-tab-import");tap("paper-import-full");await("advanced-import-sources")
+                val ocr="advanced-ocr-dialog";val recognize="advanced-ocr-recognize"
+                fun chooseScan(name:String,viaScan:Boolean=false):(() -> Boolean)?{
+                    val priorClose=if(viaScan){
+                        tap("advanced-import-source-scan");await("advanced-scan-dialog")
+                        val captured=capture("advanced-scan-dialog-close");tap("advanced-scan-picker");captured
+                    }else{tap("advanced-import-source-ocr");null}
+                    screen.waitUntil(30000){inst.uiAutomation.rootInActiveWindow?.packageName?.toString() in nativeDocumentsPackages}
+                    val names=setOf(name,name.substringBeforeLast('.'))
+                    // Exact actual chosen row if Recent shows it; otherwise
+                    // open the real native Downloads drawer and select it.
+                    if(transferTarget(names,null,null)==null){
+                        transferPhysical(setOf("Show roots","Open navigation drawer"))
+                        transferPhysical(setOf("Downloads"),"/drawer_roots")
+                    }
+                    transferPhysical(names);await(ocr)
+                    screen.waitUntil(30000){runCatching{screen.onNodeWithContentDescription("Actual selected scan",useUnmergedTree=true).isDisplayed()}.getOrDefault(false)}
+                    screen.onNodeWithContentDescription("Actual selected scan",useUnmergedTree=true).assertIsDisplayed()
+                    return priorClose
+                }
+                val oldScanChooserClose=requireNotNull(chooseScan(scans[0].second,viaScan=true))
+                val oldRecognize=capture(recognize);val oldImage=capture("advanced-ocr-image");val oldOcrClose=capture("$ocr-close")
+                tap("$ocr-close");await("advanced-import-sources");assertEquals(pdfAdded,document(s))
+                chooseScan(scans[1].second)
+                assertStale(ocr,listOf(oldScanChooserClose,oldRecognize,oldImage,oldOcrClose),pdfAdded)
+                node(recognize).assertIsEnabled();assertFalse(exists("advanced-ocr-text"))
+                tap(recognize)
+                screen.waitUntil(90000){runCatching{node("advanced-ocr-text").fetchSemanticsNode().config[SemanticsProperties.EditableText].text.trim().uppercase().contains("PAPER BETA")}.getOrDefault(false)}
+                val actualText=node("advanced-ocr-text").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+                assertTrue(actualText.trim().uppercase().contains("PAPER BETA"));assertEquals(pdfAdded,document(s))
+                tap("advanced-ocr-insert")
+                screen.waitUntil(30000){document(s).activeLayer.objects.size==pdfAdded.activeLayer.objects.size+1&&!exists(ocr)}
+                val final=document(s);assertEquals(pdfAdded.activeLayer.objects,final.activeLayer.objects.dropLast(1))
+                assertEquals(actualText,final.activeLayer.objects.last().text)
+                tap("advanced-drawing-back");orient(s,"drawing-canvas",false)
+                tap("drawing-save");screen.waitUntil(40000){persisted(final)&&model(s){!it.busy}}
+                assertTrue(persisted(final))
+                File(out,"diagnostic-drawing-import-confirmation-owner-proof.txt").writeText("NONCANONICAL actual malformed original UTF-8 GDRAW rejected through genuine native import with visible error, no replace, exact unsaved model/history and raw saved inputs/Notebook unchanged; actual Undo/Redo/Undo preserved and restored fixture. Both genuine actual editable GDRAW A/B and PDF A/B, same source before each A cancel/B select; stale true captured A confirm/close actions cannot mutate/clear B. Actual explicit Project B replace exact source, actual B PDF blue pixels and name; actual native selected OCR A/B valid allocated image fixtures, stale prior actual Scan chooser Close and A recognize/insert/close cannot hide B or mutate, genuine local B OCR recognized actual text and actual editable insertion, exact final persisted GDRAW.")
+                s.onActivity{(it.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).clearPrimaryClip()}
+            }
+        }catch(e:Throwable){
+            File(out,"diagnostic-import-confirmation-owner-failure.txt").writeText(e.stackTraceToString()+System.lineSeparator()+runCatching{screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60)}.getOrDefault("No hierarchy"))
+            transferNativeDiagnostic("import-confirmation-owner-failure");throw e
+        }finally{
+            localMedia.forEach{cr.delete(it,null,null)};localFiles.forEach{it.delete()}
+        }
+    }
+    /** Real native existing UTF16 cap at a saved brush preset boundary.
+     * The actual draft is composed using a complete grapheme, not a split
+     * surrogate or a text-only simulated save. Independent from canonical. */
+    @Test fun presetGraphemeCapJourney(){
+        val theme=requireNotNull(args.getString("paperTheme"))
+        val fixture=requireNotNull(seed("11.20",theme))
+        // Existing cap is 120 UTF16 units. The actual last artist emoji
+        // spans five UTF16 units; a raw take(120) splits its surrogate.
+        val prefix="Grapsee-"+"a".repeat(111)
+        val typed=prefix+"\uD83D\uDC69‍\uD83C\uDFA8"
+        assertEquals(119,prefix.length);assertTrue(typed.length>120)
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            try{
+                assertEquals(fixture,load(s,fixture));open(s,"presets")
+                val oldProfiles=fixture.advancedBrushState!!.custom
+                tap("paper-preset-create");reveal("paper-preset-name")
+                val field=screen.onNode(hasTestTag("paper-preset-name") and hasAnyAncestor(isDialog()),useUnmergedTree=true)
+                field.assertIsEnabled();field.performTouchInput{click()};field.assertIsFocused()
+                screen.waitUntil(12000){runCatching{field.fetchSemanticsNode().config[SemanticsProperties.Focused]&&field.isDisplayed()}.getOrDefault(false)}
+                // The actual modal may own the IME rather than the Activity.
+                // A hardware input method is allowed; never send Back merely
+                // because focus exists. Require the same real modal/edit after
+                // any actually visible keyboard is dismissed.
+                fun currentKeyboard():Boolean{var inset=false;s.onActivity{inset=it.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime())==true}
+                    return inset||inst.uiAutomation.windows.any{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD}}
+                field.performTextReplacement(typed)
+                screen.waitUntil(15000){field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text==prefix}
+                assertEquals(prefix,field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+                assertEquals(fixture,document(s))
+                if(currentKeyboard())shell("input keyevent 4")
+                var keyboardHiddenSince=0L
+                screen.waitUntil(20000){if(currentKeyboard()){keyboardHiddenSince=0L;false}else{
+                    val now=SystemClock.uptimeMillis();if(keyboardHiddenSince==0L)keyboardHiddenSince=now;now-keyboardHiddenSince>=500L
+                }}
+                field.assertIsDisplayed();assertEquals(prefix,field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+                val save=screen.onNode(hasText("Save") and hasClickAction() and hasAnyAncestor(isDialog()),useUnmergedTree=false)
+                save.assertIsDisplayed();save.assertIsEnabled()
+                val real=save.fetchSemanticsNode();val bounds=real.boundsInRoot;val density=ctx.resources.displayMetrics.density
+                assertTrue("Actual preset create Save hit target fully visible",bounds.width>=real.size.width-1f&&bounds.height>=real.size.height-1f)
+                assertTrue("Actual preset create Save at least48dp",bounds.width/density>=47.98f&&bounds.height/density>=47.98f)
+                save.performTouchInput{click()}
+                screen.waitUntil(30000){document(s).advancedBrushState?.custom?.size==oldProfiles.size+1}
+                val after=document(s);val profiles=after.advancedBrushState!!.custom
+                assertEquals(oldProfiles,profiles.dropLast(1));assertEquals(prefix,profiles.last().name);assertEquals(fixture.frames,after.frames)
+                assertEquals(after,DrawingDocumentCodec.decode(drawingDocumentBytes(after)))
+                tap("advanced-drawing-back");orient(s,"drawing-canvas",false);assertEquals(after,document(s))
+                tap("drawing-save");screen.waitUntil(40000){persisted(after)&&model(s){!it.busy}}
+                assertTrue(persisted(after));assertEquals(after,document(s))
+                File(out,"diagnostic-drawing-preset-grapheme-cap-proof.txt").writeText("NONCANONICAL actual native typed existing120 UTF16 label cap: whole crossing artist emoji omitted, exact 119-unit prefix saved as a genuine new brush profile, all prior profiles and frames unchanged, actual advanced-header Back to Canvas and exact persisted GDRAW.")
+            }catch(e:Throwable){
+                File(out,"diagnostic-preset-grapheme-cap-failure.txt").writeText(e.stackTraceToString()+System.lineSeparator()+runCatching{screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60)}.getOrDefault("No hierarchy"))
+                inst.uiAutomation.takeScreenshot()?.let{b->try{File(out,"diagnostic-preset-grapheme-cap-failure.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)}}finally{b.recycle()}}
+                throw e
+            }
+        }
     }
     @Test fun compactWorkspaceJourney(){
         // Separate small native viewport + large font, no canonical PNG.

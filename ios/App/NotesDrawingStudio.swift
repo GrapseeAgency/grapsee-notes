@@ -2569,7 +2569,7 @@ struct DrawingStudioView: View {
         let imageData:Data
         if svg{
             if let vectors=try DrawingSVGImport.editableObjects(data,canvasWidth:canvasWidth,canvasHeight:canvasHeight),!vectors.isEmpty{
-                let name=String(url.lastPathComponent.prefix(120))
+                let name=boundedDrawingAssetLabel(url.lastPathComponent,characterLimit:120)
                 return .vectors(vectors.map{value in var object=value;object.advancedAssetName=name;object.advancedAssetKind="svg";return object})
             }
             imageData=try DrawingSVGImport.pngData(data)
@@ -2582,7 +2582,7 @@ struct DrawingStudioView: View {
                 let original=CGImageSourceGetType(source).map{String($0)} ?? ""
                 let type:String
                 if svg{type="svg"}else if original==UTType.jpeg.identifier{type="jpeg"}else if original.contains("heic") || original.contains("heif"){type="heic"}else if original.lowercased().contains("webp"){type="webp"}else{type="png"}
-                let name=String(url.lastPathComponent.prefix(120))+(!svg && type=="png" && original != UTType.png.identifier ? " (normalized PNG)":"")
+                let name=boundedDrawingAssetLabel(url.lastPathComponent,characterLimit:120,suffix:!svg && type=="png" && original != UTType.png.identifier ? " (normalized PNG)":"")
                 return .image(png,image.width,image.height,svg,name,type)
             }
         }

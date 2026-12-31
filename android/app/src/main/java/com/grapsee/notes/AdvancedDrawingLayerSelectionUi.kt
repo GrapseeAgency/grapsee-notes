@@ -131,7 +131,7 @@ import kotlin.math.roundToInt
                     AdvButton(p,m,"Layer effects","advanced-composite-effect",{dialog=null;s.openSection(AdvancedDrawingPage.Effects,"effects")},Modifier.fillMaxWidth())
                 }
                 "group","rename"->{
-                    AdvField(p,m,name,{name=it.take(120)},"advanced-layer-name-input",Modifier.fillMaxWidth(),if(current=="group")"Group name"else"Name")
+                    AdvField(p,m,name,{name=it.takeCompleteGraphemes(120)},"advanced-layer-name-input",Modifier.fillMaxWidth(),if(current=="group")"Group name"else"Name")
                     if(current=="group"){
                         AdvText(if(folder==null)"Create a root group"else"Create inside ${folder.name}",p,m,17)
                         AdvToggle(p,m,"Move active layer into new group","advanced-layer-group-move-active",moveActive){moveActive=it}

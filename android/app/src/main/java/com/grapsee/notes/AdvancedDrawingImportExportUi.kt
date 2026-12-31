@@ -57,6 +57,7 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
     onPageChange:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,modifier:Modifier=Modifier,
     paperNative:Boolean=false,onFullControls:()->Unit={}){
     val context=LocalContext.current;val scope=rememberCoroutineScope()
+    val paperInputs=LocalGrapseePaper.current
     val doc=engine.document
     val assets=AdvancedImportExportMedia.assets(doc)
     var tab by rememberSaveable{mutableStateOf("assets")}
@@ -74,6 +75,14 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
     var dialog by rememberSaveable{mutableStateOf<String?>(null)}
     var info by remember{mutableStateOf<String?>(null)}
     var busy by remember{mutableStateOf(false)}
+    // Track only actual Paper landing import ownership through chooser and
+    // source read. A canceled/recreated reader is not a stuck saved lock.
+    var paperInputChooser by rememberSaveable{mutableStateOf(false)}
+    var paperInputReading by remember{mutableStateOf(false)}
+    var paperInputRequest by remember(engine){mutableStateOf<PaperTransferInputRequest?>(null)}
+    // Exact source is carried across real import confirmation, not merely
+    // an ID that might now refer to an edited document.
+    var paperModalRequest by remember(engine){mutableStateOf<PaperTransferModalRequest?>(null)}
     var pickerKind by rememberSaveable{mutableStateOf("device")}
     var cameraFile by rememberSaveable{mutableStateOf<String?>(null)}
     var importDocument by remember{mutableStateOf<DrawingDocument?>(null)}
@@ -89,8 +98,48 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
     var pendingOutput by rememberSaveable(stateSaver=advancedExportReceiptSaver){mutableStateOf<AdvancedExportReceipt?>(null)}
     var pendingOutputToken by rememberSaveable{mutableStateOf<String?>(null)}
     var paperFeedback by rememberSaveable(doc.id,stateSaver=paperTransferFeedbackSaver){mutableStateOf(PaperTransferFeedback())}
+    fun paperOperationOwned():Boolean=busy||pendingOutput!=null||paperFeedback.active||paperModalRequest!=null||
+        (paperInputRequest!=null&&(paperInputChooser||paperInputReading))
+    fun ownsModal(request:PaperTransferModalRequest?,kind:String,payload:Any?):Boolean=
+        if(request==null)paperModalRequest==null else dialog==kind&&paperTransferModalOwns(request,paperModalRequest,kind,payload)
+    fun currentModal(request:PaperTransferModalRequest?,kind:String,payload:Any?):Boolean{
+        if(!ownsModal(request,kind,payload))return false
+        if(request!=null&&!paperTransferModalMatches(request,paperModalRequest,kind,payload,engine.document)){
+            info="The current drawing changed; reselect the file.";return false
+        }
+        return true
+    }
+    fun closeModal(request:PaperTransferModalRequest?,kind:String,payload:Any?,clear:()->Unit){
+        if(ownsModal(request,kind,payload)){paperModalRequest=null;clear()}
+    }
+    fun closeUntracked(kind:String,after:()->Unit={}){
+        if(paperTransferUntrackedModalOwns(paperInputs,kind,dialog,paperModalRequest)){dialog=null;after()}
+    }
+    fun guardPaperDetail(action:()->Unit){
+        if(paperInputs&&paperOperationOwned()){info="Finish or cancel the current import or export first.";return}
+        action()
+    }
+    // The true decoded payload is transient. Never resurrect an orphan
+    // confirmation from saved UI state after actual Activity recreation.
+    LaunchedEffect(engine,paperInputs,dialog){
+        if(paperInputs&&paperModalRequest==null&&when(dialog){
+            "replace"->importDocument==null;"pdf"->pdfBytes==null;"ocr"->pendingScanBytes==null;else->false
+        }){dialog=null;info="The selected file is no longer open. Choose it again."}
+    }
+    fun beginPaperInput(chooser:Boolean):PaperTransferInputRequest?{
+        if(paperOperationOwned()||paperInputChooser){
+            info="Finish or cancel the previous file chooser, or return to Canvas and reopen.";return null
+        }
+        val request=PaperTransferInputRequest(engine.document)
+        paperInputRequest=request;paperInputChooser=chooser;paperInputReading=!chooser
+        return request
+    }
+    fun releasePaperInput(request:PaperTransferInputRequest?){
+        if(paperInputRequest===request){paperInputRequest=null;paperInputChooser=false;paperInputReading=false}
+    }
+    fun acceptsPaperInput(request:PaperTransferInputRequest?)=paperTransferInputMatches(request,paperInputRequest,engine.document)
     fun beginPaperFeedback():String?{
-        if(busy||pendingOutput!=null||paperFeedback.active)return null
+        if(paperOperationOwned())return null
         val token=UUID.randomUUID().toString()
         paperFeedback=paperFeedback.begin(token)
         return token
@@ -110,39 +159,49 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
         val fit=fitDrawingImage(r.width,r.height,engine.document.width,engine.document.height)
         return perform{engine.insertAdvancedImage(r.pngBase64,r.name,r.kind,fit.first,fit.second)}.also{if(it){selectedAsset=engine.document.activeLayer.objects.lastOrNull()?.id;info="Imported ${r.width} × ${r.height} pixels"}}
     }
-    fun loadBytes(bytes:ByteArray,name:String,kind:String){
+    fun loadBytes(bytes:ByteArray,name:String,kind:String,paperRequest:PaperTransferInputRequest?=null){
+        if(paperRequest!=null&&!acceptsPaperInput(paperRequest)){info="The drawing changed. Choose the source again.";return}
         if(busy)return
         busy=true;val snapshot=engine.document
+        val tracked=paperRequest!=null
+        fun currentSource():Boolean=if(tracked)engine.document===snapshot else engine.document==snapshot
         scope.launch{
             try{
                 val extension=name.substringAfterLast('.',"").lowercase()
                 when{
                     kind=="ocr"||kind=="scan"||kind=="camera"||kind=="clipboard"&&extension !in setOf("svg","gdraw","psd","pdf","ai","obj")->{
                         val normalized=withContext(Dispatchers.Default){AdvancedImportExportMedia.raster(bytes,name,if(kind=="ocr")"scan"else kind)}
-                        check(engine.document==snapshot){"Drawing changed while opening the image."}
-                        if(kind=="ocr"||kind=="scan"){pendingScan=normalized;pendingScanBytes=bytes;dialog="ocr"}else insert(normalized)
+                        check(currentSource()){"Drawing changed while opening the image."}
+                        if(kind=="ocr"||kind=="scan"){paperModalRequest=paperRequest?.let{PaperTransferModalRequest(it,"ocr",bytes)};pendingScan=normalized;pendingScanBytes=bytes;if(tracked)ocrText="";dialog="ocr"}else insert(normalized)
                     }
                     extension=="gdraw"||extension=="json"&&runCatching{bytes.take(128).toByteArray().toString(Charsets.UTF_8).contains("schemaVersion")}.getOrDefault(false)->{
-                        importDocument=withContext(Dispatchers.Default){DrawingDocumentCodec.decode(bytes.toString(Charsets.UTF_8))}
-                        importAtId=engine.document.id;dialog="replace"
+                        val imported=withContext(Dispatchers.Default){DrawingDocumentCodec.decode(bytes)}
+                        if(tracked)check(currentSource()){"Drawing changed while decoding the project."}
+                        importDocument=imported;importAtId=engine.document.id;paperModalRequest=paperRequest?.let{PaperTransferModalRequest(it,"replace",imported)};dialog="replace"
                     }
-                    extension=="psd"->{importDocument=withContext(Dispatchers.Default){DrawingLayeredPsdMedia.decode(bytes,name.substringBeforeLast('.').take(120))};importAtId=engine.document.id;dialog="replace"}
+                    extension=="psd"->{
+                        val imported=withContext(Dispatchers.Default){DrawingLayeredPsdMedia.decode(bytes,name.substringBeforeLast('.').takeCompleteGraphemes(120))}
+                        if(tracked)check(currentSource()){"Drawing changed while decoding the layered project."}
+                        importDocument=imported;importAtId=engine.document.id;paperModalRequest=paperRequest?.let{PaperTransferModalRequest(it,"replace",imported)};dialog="replace"
+                    }
                     extension=="svg"->{
-                        val objects=withContext(Dispatchers.Default){DrawingEditableSvg.decode(bytes,snapshot.width,snapshot.height).map{it.copy(advancedAssetName=name.take(180),advancedAssetKind="svg")}}
-                        check(engine.document==snapshot){"Drawing changed while parsing SVG."};if(perform{engine.insertObjects(objects)})info="Imported ${objects.size} editable SVG objects"
+                        val objects=withContext(Dispatchers.Default){DrawingEditableSvg.decode(bytes,snapshot.width,snapshot.height).map{it.copy(advancedAssetName=name.takeCompleteGraphemes(180),advancedAssetKind="svg")}}
+                        check(currentSource()){"Drawing changed while parsing SVG."};if(perform{engine.insertObjects(objects)})info="Imported ${objects.size} editable SVG objects"
                     }
                     extension=="pdf"||extension=="ai"->{
                         val n=withContext(Dispatchers.IO){AdvancedImportExportMedia.pdfPages(context,bytes)}
-                        require(n>0){"PDF contains no pages."};pdfBytes=bytes;pdfName=name;pdfCount=n;pdfIndex=1;dialog="pdf"
+                        require(n>0){"PDF contains no pages."}
+                        if(tracked)check(currentSource()){"Drawing changed while reading the PDF."}
+                        paperModalRequest=paperRequest?.let{PaperTransferModalRequest(it,"pdf",bytes)};pdfBytes=bytes;pdfName=name;pdfCount=n;pdfIndex=1;dialog="pdf"
                     }
                     extension=="obj"->{
                         val raster=withContext(Dispatchers.Default){val bitmap=AdvancedObjPreview.decode(bytes);try{AdvancedImportExportMedia.normalized(bitmap,name,"3d-render")}finally{bitmap.recycle()}}
-                        check(engine.document==snapshot){"Drawing changed while loading OBJ."};insert(raster)
+                        check(currentSource()){"Drawing changed while loading OBJ."};insert(raster)
                     }
                     else->{
                         val k=when(extension){"jpg","jpeg"->"jpeg";"webp"->"webp";"heic","heif"->"heic";else->"png"}
                         val raster=withContext(Dispatchers.Default){AdvancedImportExportMedia.raster(bytes,name,k)}
-                        check(engine.document==snapshot){"Drawing changed while decoding the file."};insert(raster)
+                        check(currentSource()){"Drawing changed while decoding the file."};insert(raster)
                     }
                 }
             }catch(e:Exception){info=e.message?:"File import failed."}catch(e:OutOfMemoryError){info="This file exceeds available device memory. Choose a smaller source."}
@@ -150,29 +209,69 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
         }
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null&&!busy)scope.launch{try{
-            val named=withContext(Dispatchers.IO){actualFileName(context,uri) to (context.contentResolver.openInputStream(uri)?.use{it.readBytesBounded(20*1024*1024)}?:error("Could not read selected file."))}
-            loadBytes(named.second,named.first,pickerKind)
-        }catch(e:Exception){info=e.message}}
+        val tracked=paperInputChooser;val request=paperInputRequest;paperInputChooser=false
+        if(tracked&&(uri==null||busy||!acceptsPaperInput(request))){
+            releasePaperInput(request)
+            if(uri!=null)info="The previous import no longer owns this drawing. Choose the file again."
+        }else if(uri!=null&&!busy){
+            if(tracked)paperInputReading=true
+            val requestedKind=pickerKind
+            scope.launch{try{
+                val named=withContext(Dispatchers.IO){actualFileName(context,uri) to (context.contentResolver.openInputStream(uri)?.use{it.readBytesBounded(20*1024*1024)}?:error("Could not read selected file."))}
+                if(tracked)check(acceptsPaperInput(request)){"The drawing changed. Choose the source again."}
+                loadBytes(named.second,named.first,if(tracked)requestedKind else pickerKind,if(tracked)request else null)
+            }catch(e:kotlinx.coroutines.CancellationException){if(tracked)throw e else info=e.message}
+            catch(e:Exception){info=e.message}finally{if(tracked)releasePaperInput(request)}}
+        }
     }
     val camera=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()){ok->
+        val tracked=paperInputChooser;val request=paperInputRequest;paperInputChooser=false
         val f=cameraFile?.let(::File);cameraFile=null
-        if(f!=null)scope.launch{try{if(ok&&f.isFile){val bytes=withContext(Dispatchers.IO){f.inputStream().use{it.readBytesBounded(20*1024*1024)}};loadBytes(bytes,f.name,pickerKind)}}catch(e:Exception){info=e.message}finally{f.delete()}}
+        if(tracked&&(!ok||f==null||busy||!acceptsPaperInput(request))){
+            releasePaperInput(request);f?.delete()
+            if(ok)info="The previous camera input no longer owns this drawing. Capture again."
+        }else if(f!=null){
+            if(tracked&&ok)paperInputReading=true
+            val requestedKind=pickerKind
+            scope.launch{try{if(ok&&f.isFile){
+                val bytes=withContext(Dispatchers.IO){f.inputStream().use{it.readBytesBounded(20*1024*1024)}}
+                if(tracked)check(acceptsPaperInput(request)){"The drawing changed. Capture again."}
+                loadBytes(bytes,f.name,if(tracked)requestedKind else pickerKind,if(tracked)request else null)
+            }}catch(e:kotlinx.coroutines.CancellationException){if(tracked)throw e else info=e.message}
+            catch(e:Exception){info=e.message}finally{if(tracked)releasePaperInput(request);f.delete()}}
+        }
     }
-    fun pick(kind:String){pickerKind=kind;try{picker.launch(if(kind=="ocr"||kind=="scan")arrayOf("image/*")else arrayOf("*/*"))}catch(e:Exception){info=e.message}}
-    fun capture(kind:String){
+    fun pick(kind:String,trackPaper:Boolean=false){
+        val request=if(trackPaper)beginPaperInput(true)?:return else null
+        pickerKind=kind
+        try{picker.launch(if(kind=="ocr"||kind=="scan")arrayOf("image/*")else arrayOf("*/*"))}
+        catch(e:Exception){if(trackPaper)releasePaperInput(request);info=e.message}
+    }
+    fun capture(kind:String,trackPaper:Boolean=false){
+        val request=if(trackPaper)beginPaperInput(true)?:return else null
         try{pickerKind=kind;val f=File(context.filesDir,"editor-media/advanced-camera/${UUID.randomUUID()}.jpg").apply{parentFile?.mkdirs()}
             cameraFile=f.absolutePath;camera.launch(FileProvider.getUriForFile(context,context.packageName+".editorfiles",f))
-        }catch(e:Exception){info=e.message;cameraFile?.let{File(it).delete()};cameraFile=null}
+        }catch(e:Exception){if(trackPaper)releasePaperInput(request);info=e.message;cameraFile?.let{File(it).delete()};cameraFile=null}
     }
-    fun clipboard(){
+    fun clipboard(trackPaper:Boolean=false){
+        val request=if(trackPaper)beginPaperInput(false)?:return else null
+        var handedOff=false
         try{val clip=(context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?:error("Clipboard is empty.")
             val item=clip.getItemAt(0)
-            if(item.uri!=null)scope.launch{try{val named=withContext(Dispatchers.IO){actualFileName(context,item.uri) to (context.contentResolver.openInputStream(item.uri)?.use{it.readBytesBounded(20*1024*1024)}?:error("Could not open clipboard file."))};loadBytes(named.second,named.first,"clipboard")}catch(e:Exception){info=e.message}}
-            else{val text=item.text?.toString()?.take(2001)?:error("Clipboard has no local image or text.")
-                require(text.length<=2000){"Text exceeds the editable text object limit."};if(text.trimStart().startsWith("<svg"))loadBytes(text.toByteArray(),"Clipboard.svg","clipboard")
+            if(item.uri!=null){
+                handedOff=true
+                scope.launch{try{
+                    val named=withContext(Dispatchers.IO){actualFileName(context,item.uri) to (context.contentResolver.openInputStream(item.uri)?.use{it.readBytesBounded(20*1024*1024)}?:error("Could not open clipboard file."))}
+                    if(trackPaper)check(acceptsPaperInput(request)){"The drawing changed. Choose the clipboard source again."}
+                    loadBytes(named.second,named.first,"clipboard",request)
+                }catch(e:kotlinx.coroutines.CancellationException){if(trackPaper)throw e else info=e.message}
+                    catch(e:Exception){info=e.message}finally{if(trackPaper)releasePaperInput(request)}}
+            }else{val text=item.text?.toString()?.take(2001)?:error("Clipboard has no local image or text.")
+                if(trackPaper)check(acceptsPaperInput(request)){"The drawing changed. Choose the clipboard source again."}
+                require(text.length<=2000){"Text exceeds the editable text object limit."};if(text.trimStart().startsWith("<svg"))loadBytes(text.toByteArray(),"Clipboard.svg","clipboard",request)
                 else if(perform{engine.insertAdvancedText(text,GeometryPoint(doc.width*.2,doc.height*.4),AdvancedTextStyle(fillColor=engine.brush.color))})info="Inserted actual clipboard text"}
         }catch(e:Exception){info=e.message}
+        finally{if(trackPaper&&!handedOff)releasePaperInput(request)}
     }
     fun deliverStatic(uri:Uri?,expectedFormats:Set<String>,batch:Boolean=false){
         val pending=pendingOutput
@@ -245,8 +344,9 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
     if(paperNative&&LocalGrapseePaper.current&&dialog==null){
         // Any real import confirmation/scan/PDF dialog still uses the
         // original full dialog implementation below until it is dismissed.
-        PaperAdvancedTransferLanding(engine,dark,revision,busy,info,paperFeedback,::beginPaperFeedback,::publishPaperFeedback,onMutation,onPageChange,onClose,onPortraitTool,onSave,onFullControls,
-            onImport={pick("device")},onCamera={capture("camera")},onClipboard=::clipboard,
+        PaperAdvancedTransferLanding(engine,dark,revision,busy,info,paperFeedback,::beginPaperFeedback,::publishPaperFeedback,
+            ::paperOperationOwned,{paperFeedback},onMutation,onPageChange,onClose,onPortraitTool,onSave,onFullControls,
+            onImport={pick("device",true)},onCamera={capture("camera",true)},onClipboard={clipboard(true)},
             onImageExport={id,w,h,token->
                 format=id;width=w;height=h
                 if(id=="jpg")transparent=false
@@ -255,14 +355,14 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
             },staticDocument=selectedDocument,staticTransparent=transparent,modifier=modifier)
         return
     }
-    AdvancedStudioFrame("11.19  Import & Export Studio","import-export",dark,onClose,modifier,modern=true,
-        actions={p,m->AdvButton(p,m,"Assets","advanced-assets-tab",{tab="assets"},chosen=tab=="assets",compact=true)
-            AdvIcon(p,m,StudioGlyph.More,"Drawing workspaces","advanced-import-more",{dialog="pages"});AdvButton(p,m,"Save","advanced-drawing-save",onSave,glyph=StudioGlyph.Check,chosen=true)}
+    AdvancedStudioFrame("11.19  Import & Export Studio","import-export",dark,{guardPaperDetail(onClose)},modifier,modern=true,
+        actions={p,m->AdvButton(p,m,"Assets","advanced-assets-tab",{guardPaperDetail{tab="assets"}},chosen=tab=="assets",compact=true)
+            AdvIcon(p,m,StudioGlyph.More,"Drawing workspaces","advanced-import-more",{guardPaperDetail{dialog="pages"}});AdvButton(p,m,"Save","advanced-drawing-save",{guardPaperDetail(onSave)},glyph=StudioGlyph.Check,chosen=true)}
     ){p,m->
         Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.spacedBy(m.gap)){
             AdvRail(p,m,listOf(AdvTab("canvas","Canvas",StudioGlyph.Home),AdvTab("brush-library","Draw",StudioGlyph.Brush),AdvTab("vector-paths","Vector",StudioGlyph.Vector),
                 AdvTab("layers","Layers",StudioGlyph.Layers),AdvTab("assets","Assets",StudioGlyph.Shapes),AdvTab("import-export","Import & Export",StudioGlyph.Import),AdvTab("stylus","Settings",StudioGlyph.Settings)),
-                "import-export",{if(it=="canvas")onClose()else if(it=="assets")tab="assets"else if(it!="import-export")AdvancedDrawingPage.fromId(it)?.let(onPageChange)},Modifier.weight(.065f),tag="advanced-import-rail")
+                "import-export",{id->guardPaperDetail{if(id=="canvas")onClose()else if(id=="assets")tab="assets"else if(id!="import-export")AdvancedDrawingPage.fromId(id)?.let(onPageChange)}},Modifier.weight(.065f),tag="advanced-import-rail")
             Column(Modifier.weight(.935f).fillMaxHeight(),verticalArrangement=Arrangement.spacedBy(m.gap)){
                 Row(Modifier.fillMaxWidth().advPanel(p,m.radius).padding(m.gap),verticalAlignment=Alignment.CenterVertically){
                     StudioGlyphView(StudioGlyph.Import,p.olive,Modifier.size(m.d(48,28f)))
@@ -274,7 +374,7 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
                         AdvSectionTitle(p,m,"Import")
                         listOf(Triple("device","From Device",StudioGlyph.Import),Triple("cloud","From Cloud Provider",StudioGlyph.Import),Triple("camera","Camera",StudioGlyph.Shapes),
                             Triple("scan","Scan Document",StudioGlyph.Paper),Triple("ocr","OCR Text",StudioGlyph.Text),Triple("clipboard","From Clipboard",StudioGlyph.Duplicate),Triple("library","Local Asset Library",StudioGlyph.Grid),Triple("obj","OBJ 2D preview",StudioGlyph.Transform)).forEach{(id,label,glyph)->
-                            AdvButton(p,m,label,"advanced-import-source-$id",{when(id){"camera"->capture("camera");"scan"->dialog="scan";"clipboard"->clipboard();"library"->{tab="assets";filter="all"};"obj"->pick("device");else->pick(id)}},Modifier.fillMaxWidth(),glyph,enabled=!busy)
+                            AdvButton(p,m,label,"advanced-import-source-$id",{guardPaperDetail{when(id){"camera"->capture("camera",paperInputs);"scan"->dialog="scan";"clipboard"->clipboard(paperInputs);"library"->{tab="assets";filter="all"};"obj"->pick("device",paperInputs);else->pick(id,paperInputs)}}},Modifier.fillMaxWidth(),glyph,enabled=!busy)
                         }
                         AdvSectionTitle(p,m,"Supported formats")
                         AdvText("PNG · JPEG · WebP · HEIC (device support)",p,m,17,muted=true,maxLines=3)
@@ -308,14 +408,14 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
                                 AdvText(asset?.name?:doc.title,p,m,23,strong=true,maxLines=2)
                                 AdvText("${actual.width} × ${actual.height} canvas pixels",p,m,17,muted=true)
                                 AdvToggle(p,m,"Export selected source asset","advanced-export-selected-asset",selectedOnly&&asset!=null){selectedOnly=it&&asset!=null}
-                                asset?.let{a->AdvButton(p,m,"Open source layer","advanced-asset-open-layer",{perform{engine.selectFrame(a.frameId);engine.selectLayer(a.layerId);engine.selectAdvancedObject(a.objectId)};onPageChange(AdvancedDrawingPage.Layers)},Modifier.fillMaxWidth(),StudioGlyph.Layers)}
+                                asset?.let{a->AdvButton(p,m,"Open source layer","advanced-asset-open-layer",{guardPaperDetail{perform{engine.selectFrame(a.frameId);engine.selectLayer(a.layerId);engine.selectAdvancedObject(a.objectId)};onPageChange(AdvancedDrawingPage.Layers)}},Modifier.fillMaxWidth(),StudioGlyph.Layers)}
                             }
                         }
                         AdvPane(p,m,Modifier.weight(.24f),scroll=false,tag="advanced-export-queue"){
                             Row(verticalAlignment=Alignment.CenterVertically){AdvText("Batch Export Queue (${queue.size})",p,m,22,Modifier.weight(1f),strong=true)
                                 AdvButton(p,m,"Add","advanced-export-queue-add",{
                                     try{val s=spec();AdvancedImportExportMedia.preflight(selectedDocument,s);require(queue.size<8){"Batch limit: 8 items."};queue.add(AdvancedExportQueueItem(title=selectedDocument.title,document=selectedDocument,spec=s));info="Queued exact snapshot."}catch(e:Exception){info=e.message}
-                                },glyph=StudioGlyph.Plus);AdvButton(p,m,"Export ZIP","advanced-export-batch",{export(true)},glyph=StudioGlyph.Export,chosen=true,enabled=queue.isNotEmpty()&&!busy)}
+                                },glyph=StudioGlyph.Plus);AdvButton(p,m,"Export ZIP","advanced-export-batch",{guardPaperDetail{export(true)}},glyph=StudioGlyph.Export,chosen=true,enabled=queue.isNotEmpty()&&!busy)}
                             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(m.gap)){
                                 queue.forEach{q->Row(Modifier.advPanel(p,m.d(9,4f)).padding(m.gap),verticalAlignment=Alignment.CenterVertically){
                                     Column{AdvText(q.title,p,m,17,strong=true);AdvText("${q.spec.format.uppercase()} · ${q.spec.width}×${q.spec.height}",p,m,15,muted=true)}
@@ -327,11 +427,11 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
                     AdvPane(p,m,Modifier.weight(.30f),tag="advanced-export-inspector"){
                         AdvSectionTitle(p,m,"Export")
                         AdvText("Format",p,m,19,strong=true)
-                        listOf(listOf("png","jpg","svg"),listOf("psd","ai","pdf")).forEach{row->Row(horizontalArrangement=Arrangement.spacedBy(m.gap)){row.forEach{f->AdvButton(p,m,f.uppercase(),"advanced-export-format-$f",{
+                        listOf(listOf("png","jpg","svg"),listOf("psd","ai","pdf")).forEach{row->Row(horizontalArrangement=Arrangement.spacedBy(m.gap)){row.forEach{f->AdvButton(p,m,f.uppercase(),"advanced-export-format-$f",{guardPaperDetail{
                             if(f=="ai")dialog="illustrator" else{
                                 format=f;if(f in setOf("svg","psd","gdraw")){width=selectedDocument.width;height=selectedDocument.height};if(f=="jpg")transparent=false;if(f !in setOf("png","jpg"))embedded=false
                             }
-                        },Modifier.weight(1f),chosen=format==f)}}}
+                        }},Modifier.weight(1f),chosen=format==f)}}}
                         AdvButton(p,m,"GDRAW editable project","advanced-export-format-gdraw",{format="gdraw";width=selectedDocument.width;height=selectedDocument.height;embedded=false},Modifier.fillMaxWidth(),StudioGlyph.Save,format=="gdraw")
                         AdvText("Illustrator: actual SVG or PDF interchange, not proprietary .ai output.",p,m,14,muted=true,maxLines=4)
                         AdvSectionTitle(p,m,"Resolution")
@@ -350,9 +450,9 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
                         else if(format=="gdraw")AdvText("All editable document data and layers preserved.",p,m,16,muted=true,maxLines=3)
                         if(format in setOf("png","jpg"))AdvToggle(p,m,"Embed sRGB ICC profile","advanced-export-icc",embedded){embedded=it}
                         if(format!="jpg"&&format!="gdraw")AdvToggle(p,m,"Transparent background","advanced-export-transparent",transparent){transparent=it}
-                        AdvButton(p,m,"Advanced Options","advanced-export-advanced",{dialog="advanced"},Modifier.fillMaxWidth(),StudioGlyph.Settings)
-                        AdvButton(p,m,"Animation / video export","advanced-export-animation",{onPageChange(AdvancedDrawingPage.Animation)},Modifier.fillMaxWidth(),StudioGlyph.Animation)
-                        AdvButton(p,m,if(busy)"Preparing actual file…"else"Export","advanced-export-start",{export(false)},Modifier.fillMaxWidth(),StudioGlyph.Export,chosen=true,enabled=!busy&&pendingOutput==null)
+                        AdvButton(p,m,"Advanced Options","advanced-export-advanced",{guardPaperDetail{dialog="advanced"}},Modifier.fillMaxWidth(),StudioGlyph.Settings)
+                        AdvButton(p,m,"Animation / video export","advanced-export-animation",{guardPaperDetail{onPageChange(AdvancedDrawingPage.Animation)}},Modifier.fillMaxWidth(),StudioGlyph.Animation)
+                        AdvButton(p,m,if(busy)"Preparing actual file…"else"Export","advanced-export-start",{guardPaperDetail{export(false)}},Modifier.fillMaxWidth(),StudioGlyph.Export,chosen=true,enabled=!busy&&pendingOutput==null)
                         receipt?.let{AdvText("Last output: ${it.bytes} bytes · ${it.width}×${it.height}",p,m,16,muted=true,maxLines=3)}
                         info?.let{AdvText(it,p,m,16,muted=true,maxLines=7)}
                     }
@@ -360,66 +460,113 @@ private fun actualFileName(context:Context,uri:Uri):String=context.contentResolv
             }
         }
         when(dialog){
-            "illustrator"->AdvDialog(p,m,"Illustrator interchange","advanced-export-illustrator-dialog",{dialog=null}){
+            "illustrator"->AdvDialog(p,m,"Illustrator interchange","advanced-export-illustrator-dialog",{closeUntracked("illustrator")}){
                 AdvText("Proprietary Illustrator .ai editing/export is not available. Export actual editable SVG geometry where possible, or a true PDF raster page for Illustrator.",p,m,18,muted=true,maxLines=7)
-                AdvButton(p,m,"SVG interchange","advanced-export-illustrator-svg",{format="svg";width=selectedDocument.width;height=selectedDocument.height;embedded=false;dialog=null},Modifier.fillMaxWidth(),StudioGlyph.Vector,chosen=true)
-                AdvButton(p,m,"PDF interchange","advanced-export-illustrator-pdf",{format="pdf";embedded=false;dialog=null},Modifier.fillMaxWidth(),StudioGlyph.Paper)
+                AdvButton(p,m,"SVG interchange","advanced-export-illustrator-svg",{closeUntracked("illustrator"){format="svg";width=selectedDocument.width;height=selectedDocument.height;embedded=false}},Modifier.fillMaxWidth(),StudioGlyph.Vector,chosen=true)
+                AdvButton(p,m,"PDF interchange","advanced-export-illustrator-pdf",{closeUntracked("illustrator"){format="pdf";embedded=false}},Modifier.fillMaxWidth(),StudioGlyph.Paper)
             }
-            "advanced"->AdvDialog(p,m,"Advanced export options","advanced-export-advanced-dialog",{dialog=null}){
+            "advanced"->AdvDialog(p,m,"Advanced export options","advanced-export-advanced-dialog",{closeUntracked("advanced")}){
                 val current=spec()
                 AdvText("Actual output: ${current.width} × ${current.height} pixels · ${current.format.uppercase()}",p,m,18,strong=true,maxLines=3)
                 AdvText("Document resolution ${selectedDocument.resolutionDpi?:300} dpi. Edit original paper settings in Canvas & Paper if needed.",p,m,17,muted=true,maxLines=5)
                 if(format in setOf("png","jpg"))AdvToggle(p,m,"Embed original sRGB ICC profile","advanced-export-advanced-profile",embedded){embedded=it}
                 if(format=="psd")AdvToggle(p,m,"Preserve editable layers","advanced-export-advanced-layers",layers){layers=it}
                 if(format!="jpg"&&format!="gdraw")AdvToggle(p,m,"Transparent paper","advanced-export-advanced-transparent",transparent){transparent=it}
-                AdvButton(p,m,"Canvas & Paper Settings","advanced-export-paper",{dialog=null;onPageChange(AdvancedDrawingPage.CanvasPaper)},Modifier.fillMaxWidth(),StudioGlyph.Paper)
-                AdvButton(p,m,"Done","advanced-export-advanced-done",{dialog=null},Modifier.fillMaxWidth(),StudioGlyph.Check,chosen=true)
+                AdvButton(p,m,"Canvas & Paper Settings","advanced-export-paper",{guardPaperDetail{closeUntracked("advanced"){onPageChange(AdvancedDrawingPage.CanvasPaper)}}},Modifier.fillMaxWidth(),StudioGlyph.Paper)
+                AdvButton(p,m,"Done","advanced-export-advanced-done",{closeUntracked("advanced")},Modifier.fillMaxWidth(),StudioGlyph.Check,chosen=true)
             }
-            "pages"->AdvDialog(p,m,"Drawing workspaces","advanced-import-pages",{dialog=null}){readyAdvancedDrawingPages.forEach{page->AdvButton(p,m,page.title,"advanced-import-open-${page.id}",{dialog=null;onPageChange(page)},Modifier.fillMaxWidth(),advancedPageGlyph(page))}}
-            "scan"->AdvDialog(p,m,"Scan Document","advanced-scan-dialog",{dialog=null}){
-                AdvButton(p,m,"Capture with camera","advanced-scan-camera",{dialog=null;capture("scan")},Modifier.fillMaxWidth(),StudioGlyph.Shapes)
-                AdvButton(p,m,"Select stored image","advanced-scan-picker",{dialog=null;pick("scan")},Modifier.fillMaxWidth(),StudioGlyph.Import)
+            "pages"->AdvDialog(p,m,"Drawing workspaces","advanced-import-pages",{closeUntracked("pages")}){readyAdvancedDrawingPages.forEach{page->AdvButton(p,m,page.title,"advanced-import-open-${page.id}",{guardPaperDetail{closeUntracked("pages"){onPageChange(page)}}},Modifier.fillMaxWidth(),advancedPageGlyph(page))}}
+            "scan"->AdvDialog(p,m,"Scan Document","advanced-scan-dialog",{closeUntracked("scan")}){
+                AdvButton(p,m,"Capture with camera","advanced-scan-camera",{guardPaperDetail{closeUntracked("scan"){capture("scan",paperInputs)}}},Modifier.fillMaxWidth(),StudioGlyph.Shapes)
+                AdvButton(p,m,"Select stored image","advanced-scan-picker",{guardPaperDetail{closeUntracked("scan"){pick("scan",paperInputs)}}},Modifier.fillMaxWidth(),StudioGlyph.Import)
             }
-            "replace"->AdvDialog(p,m,"Replace current editable drawing?","advanced-project-replace-dialog",{dialog=null;importDocument=null}){
-                AdvText("Imported project/PSD contains real layers. Replacing the current document clears its in-memory Undo history. Save the existing document first if you want to keep it.",p,m,18,muted=true,maxLines=8)
-                AdvButton(p,m,"Replace with imported drawing","advanced-project-replace-confirm",{
-                    val value=importDocument
-                    if(value!=null&&engine.document.id==importAtId){if(perform{engine.replaceDocument(value.copy(id=engine.document.id));true}){dialog=null;importDocument=null;selectedAsset=null;width=engine.document.width;height=engine.document.height;info="Opened actual editable document"}}
-                    else info="The current document changed; reselect the file."
-                },Modifier.fillMaxWidth(),chosen=true)
-            }
-            "pdf"->AdvDialog(p,m,"PDF page preview","advanced-pdf-dialog",{dialog=null;pdfBytes=null}){
-                AdvText("$pdfName · $pdfCount pages. Imports one actual rasterized page, not proprietary Illustrator paths.",p,m,18,muted=true,maxLines=5)
-                AdvNumber(p,m,pdfIndex.toDouble(),1.0..pdfCount.coerceAtLeast(1).toDouble(),"Page","advanced-pdf-page",{pdfIndex=it.toInt()})
-                AdvButton(p,m,"Import page","advanced-pdf-import",{
-                    val bytes=pdfBytes;if(bytes!=null){busy=true;scope.launch{try{val raster=withContext(Dispatchers.IO){AdvancedImportExportMedia.pdf(context,bytes,pdfIndex-1,pdfName)};if(insert(raster)){dialog=null;pdfBytes=null}}catch(e:Exception){info=e.message}finally{busy=false}}}
-                },Modifier.fillMaxWidth(),StudioGlyph.Import,chosen=true,enabled=!busy)
-            }
-            "ocr"->AdvDialog(p,m,"Offline text recognition","advanced-ocr-dialog",{dialog=null;pendingScan=null;pendingScanBytes=null;ocrText=""}){
-                val scan=pendingScan
-                val bmp by produceState<Bitmap?>(null,scan){value=withContext(Dispatchers.Default){scan?.let{val b=java.util.Base64.getDecoder().decode(it.pngBase64);BitmapFactory.decodeByteArray(b,0,b.size)}}}
-                bmp?.let{Image(it.asImageBitmap(),"Actual selected scan",Modifier.fillMaxWidth().height(m.d(200,100f)),contentScale=ContentScale.Fit)}
-                AdvTabs(p,m,listOf(AdvTab("eng","English"),AdvTab("ben","Bengali"),AdvTab("eng+ben","Both")),ocrLanguage,"advanced-ocr-language",{ocrLanguage=it})
-                AdvText("Recognizes selected scan locally using bundled Tesseract. Review recognized text before inserting.",p,m,16,muted=true,maxLines=4)
-                AdvButton(p,m,if(busy)"Recognizing…"else"Recognize text","advanced-ocr-recognize",{
-                    val scanBytes=pendingScanBytes
-                    if(scanBytes!=null){busy=true;scope.launch{try{ocrText=withContext(Dispatchers.Default){
-                        val original=AdvancedImportExportMedia.ocrBitmap(scanBytes)
-                        try{AdvancedOfflineOcr.recognize(context,original,ocrLanguage)}finally{original.recycle()}
-                    };if(ocrText.isBlank())info="No text recognized. Try a sharper scan."}catch(e:Exception){info=e.message}catch(e:LinkageError){info="The bundled local OCR engine is unavailable on this device."}finally{busy=false}}}
-                },Modifier.fillMaxWidth(),StudioGlyph.Text,chosen=true,enabled=!busy&&pendingScanBytes!=null)
-                if(ocrText.isNotBlank()){
-                    AdvSectionTitle(p,m,"Review recognized text")
-                    BasicTextField(ocrText,{ocrText=it.take(20000)},Modifier.fillMaxWidth().heightIn(min=m.d(115,65f),max=m.d(250,125f)).advPanel(p,m.radius).padding(m.gap).testTag("advanced-ocr-text"),
-                        textStyle=TextStyle(color=p.ink,fontSize=m.f(18)),cursorBrush=SolidColor(p.gold),singleLine=false,minLines=4,maxLines=12)
-                    AdvButton(p,m,"Copy all recognized text","advanced-ocr-copy",{
-                        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Recognized scan text",ocrText));info="Complete recognized text copied locally."
-                    },Modifier.fillMaxWidth(),StudioGlyph.Duplicate)
-                    if(ocrText.length>2000)AdvText("An editable text object supports up to 2000 characters. Copy the full result, shorten the selection or insert the original scan.",p,m,15,muted=true,maxLines=4)
+            "replace"->{
+                val request=paperModalRequest;val displayed=importDocument
+                fun dismiss(){closeModal(request,"replace",displayed){dialog=null;importDocument=null}}
+                AdvDialog(p,m,"Replace current editable drawing?","advanced-project-replace-dialog",::dismiss){
+                    AdvText("Imported project/PSD contains real layers. Replacing the current document clears its in-memory Undo history. Save the existing document first if you want to keep it.",p,m,18,muted=true,maxLines=8)
+                    if(request!=null&&displayed!=null)AdvText(displayed.title+" · "+displayed.width+" × "+displayed.height,p,m,18,strong=true,maxLines=4)
+                    AdvButton(p,m,"Replace with imported drawing","advanced-project-replace-confirm",{
+                        val value=if(request!=null)displayed else importDocument
+                        if(currentModal(request,"replace",displayed)&&value!=null&&engine.document.id==importAtId&&(request==null||(!busy&&importDocument===displayed))){
+                            if(perform{engine.replaceDocument(value.copy(id=engine.document.id));true}){
+                                dismiss();selectedAsset=null;width=engine.document.width;height=engine.document.height;info="Opened actual editable document"
+                            }
+                        }else if(request==null&&paperModalRequest==null)info="The current document changed; reselect the file."
+                    },Modifier.fillMaxWidth(),chosen=true)
+                    if(request!=null)info?.let{AdvText(it,p,m,16,muted=true,maxLines=4)}
                 }
-                AdvButton(p,m,"Insert recognized text","advanced-ocr-insert",{if(perform{engine.insertAdvancedText(ocrText,GeometryPoint(doc.width*.16,doc.height*.2),AdvancedTextStyle(fillColor=engine.brush.color))}){dialog=null;ocrText="";pendingScan=null;pendingScanBytes=null}},Modifier.fillMaxWidth(),enabled=ocrText.isNotBlank()&&ocrText.length<=2000)
-                AdvButton(p,m,"Insert original scan image","advanced-ocr-image",{if(scan!=null&&insert(scan)){dialog=null;pendingScan=null;pendingScanBytes=null;ocrText=""}},Modifier.fillMaxWidth(),StudioGlyph.Import)
-                info?.let{AdvText(it,p,m,16,muted=true,maxLines=5)}
+            }
+            "pdf"->{
+                val request=paperModalRequest;val displayed=pdfBytes
+                fun dismiss(){closeModal(request,"pdf",displayed){dialog=null;pdfBytes=null}}
+                fun current()=currentModal(request,"pdf",displayed)&&(request==null||pdfBytes===displayed)
+                AdvDialog(p,m,"PDF page preview","advanced-pdf-dialog",::dismiss){
+                    AdvText("$pdfName · $pdfCount pages. Imports one actual rasterized page, not proprietary Illustrator paths.",p,m,18,muted=true,maxLines=5)
+                    AdvNumber(p,m,pdfIndex.toDouble(),1.0..pdfCount.coerceAtLeast(1).toDouble(),"Page","advanced-pdf-page",{
+                        if(request==null&&paperModalRequest==null||request!=null&&current()&&!busy)pdfIndex=it.toInt()
+                    })
+                    AdvButton(p,m,"Import page","advanced-pdf-import",{
+                        val bytes=if(request!=null)displayed else pdfBytes
+                        if(bytes!=null&&current()&&(request==null||!busy)){
+                            val page=pdfIndex;val name=pdfName
+                            busy=true;scope.launch{try{
+                                val raster=withContext(Dispatchers.IO){AdvancedImportExportMedia.pdf(context,bytes,if(request!=null)page-1 else pdfIndex-1,if(request!=null)name else pdfName)}
+                                if(request==null&&paperModalRequest==null||request!=null&&current()&&pdfIndex==page){
+                                    if(insert(raster))dismiss()
+                                }
+                            }catch(e:kotlinx.coroutines.CancellationException){if(request!=null)throw e else info=e.message}
+                            catch(e:Exception){if(ownsModal(request,"pdf",displayed))info=e.message}
+                            finally{busy=false}}
+                        }
+                    },Modifier.fillMaxWidth(),StudioGlyph.Import,chosen=true,enabled=!busy)
+                    if(request!=null)info?.let{AdvText(it,p,m,16,muted=true,maxLines=4)}
+                }
+            }
+            "ocr"->{
+                val request=paperModalRequest;val displayed=pendingScanBytes;val scan=pendingScan
+                fun dismiss(){closeModal(request,"ocr",displayed){dialog=null;pendingScan=null;pendingScanBytes=null;ocrText=""}}
+                fun current()=currentModal(request,"ocr",displayed)&&(request==null||pendingScanBytes===displayed&&pendingScan===scan)
+                fun ready()=current()&&(request==null||!busy)
+                AdvDialog(p,m,"Offline text recognition","advanced-ocr-dialog",::dismiss){
+                    val bmp by produceState<Bitmap?>(null,scan){if(request!=null)value=null;value=withContext(Dispatchers.Default){scan?.let{val b=java.util.Base64.getDecoder().decode(it.pngBase64);BitmapFactory.decodeByteArray(b,0,b.size)}}}
+                    bmp?.let{Image(it.asImageBitmap(),"Actual selected scan",Modifier.fillMaxWidth().height(m.d(200,100f)),contentScale=ContentScale.Fit)}
+                    AdvTabs(p,m,listOf(AdvTab("eng","English"),AdvTab("ben","Bengali"),AdvTab("eng+ben","Both")),ocrLanguage,"advanced-ocr-language",{if(ready())ocrLanguage=it})
+                    AdvText("Recognizes selected scan locally using bundled Tesseract. Review recognized text before inserting.",p,m,16,muted=true,maxLines=4)
+                    AdvButton(p,m,if(busy)"Recognizing…"else"Recognize text","advanced-ocr-recognize",{
+                        val scanBytes=if(request!=null)displayed else pendingScanBytes
+                        if(scanBytes!=null&&ready()){
+                            val language=ocrLanguage;busy=true;scope.launch{try{
+                                val result=withContext(Dispatchers.Default){
+                                    val original=AdvancedImportExportMedia.ocrBitmap(scanBytes)
+                                    try{AdvancedOfflineOcr.recognize(context,original,if(request!=null)language else ocrLanguage)}finally{original.recycle()}
+                                }
+                                if(current()&&(request==null||language==ocrLanguage)){
+                                    ocrText=result;if(ocrText.isBlank())info="No text recognized. Try a sharper scan."
+                                }
+                            }catch(e:kotlinx.coroutines.CancellationException){if(request!=null)throw e else info=e.message}
+                            catch(e:Exception){if(ownsModal(request,"ocr",displayed))info=e.message}
+                            catch(e:LinkageError){if(ownsModal(request,"ocr",displayed))info="The bundled local OCR engine is unavailable on this device."}
+                            finally{busy=false}}
+                        }
+                    },Modifier.fillMaxWidth(),StudioGlyph.Text,chosen=true,enabled=!busy&&pendingScanBytes!=null)
+                    if(ocrText.isNotBlank()){
+                        AdvSectionTitle(p,m,"Review recognized text")
+                        BasicTextField(ocrText,{if(ready())ocrText=it.take(20000)},Modifier.fillMaxWidth().heightIn(min=m.d(115,65f),max=m.d(250,125f)).advPanel(p,m.radius).padding(m.gap).testTag("advanced-ocr-text"),
+                            textStyle=TextStyle(color=p.ink,fontSize=m.f(18)),cursorBrush=SolidColor(p.gold),singleLine=false,minLines=4,maxLines=12,readOnly=request!=null&&busy)
+                        AdvButton(p,m,"Copy all recognized text","advanced-ocr-copy",{
+                            if(ready()){(context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Recognized scan text",ocrText));info="Complete recognized text copied locally."}
+                        },Modifier.fillMaxWidth(),StudioGlyph.Duplicate,enabled=request==null||!busy)
+                        if(ocrText.length>2000)AdvText("An editable text object supports up to 2000 characters. Copy the full result, shorten the selection or insert the original scan.",p,m,15,muted=true,maxLines=4)
+                    }
+                    AdvButton(p,m,"Insert recognized text","advanced-ocr-insert",{
+                        if(ready()&&(request==null||ocrText.isNotBlank()&&ocrText.length<=2000)&&perform{engine.insertAdvancedText(ocrText,GeometryPoint(doc.width*.16,doc.height*.2),AdvancedTextStyle(fillColor=engine.brush.color))})dismiss()
+                    },Modifier.fillMaxWidth(),enabled=ocrText.isNotBlank()&&ocrText.length<=2000&&(request==null||!busy))
+                    AdvButton(p,m,"Insert original scan image","advanced-ocr-image",{
+                        if(ready()&&scan!=null&&insert(scan))dismiss()
+                    },Modifier.fillMaxWidth(),StudioGlyph.Import,enabled=request==null||!busy)
+                    info?.let{AdvText(it,p,m,16,muted=true,maxLines=5)}
+                }
             }
         }
     }

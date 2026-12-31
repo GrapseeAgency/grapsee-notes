@@ -432,7 +432,7 @@ internal fun advancedPageGlyph(page:AdvancedDrawingPage)=when(page){
             when(open){
                 "save-palette"->{
                     ColourSwatchLine(p,m,toSave,"advanced-colour-save-preview",foreground,::pickForeground)
-                    AdvField(p,m,paletteName,{paletteName=it.take(80)},"advanced-colour-palette-name",Modifier.fillMaxWidth(),"Palette name")
+                    AdvField(p,m,paletteName,{paletteName=it.takeCompleteGraphemes(80)},"advanced-colour-palette-name",Modifier.fillMaxWidth(),"Palette name")
                     AdvButton(p,m,"Save palette in drawing","advanced-colour-palette-confirm",{
                         if(operation{engine.saveAdvancedPalette(paletteName.trim(),toSave)}){dialog=null;message="Palette saved";onSaveDrawing()}
                     },Modifier.fillMaxWidth(),StudioGlyph.Check,true,enabled=paletteName.isNotBlank()&&toSave.isNotEmpty())

@@ -1,5 +1,20 @@
 import Foundation
 
+/// Only the existing stored text-size choices are interpreted. Unknown old
+/// values fall back to System without rewriting UserDefaults on read.
+enum PaperTextSizePreference:String,CaseIterable,Equatable,Sendable {
+    case system,standard,large,extraLarge
+    static func resolved(_ raw:String)->Self {Self(rawValue:raw) ?? .system}
+    var label:String {
+        switch self {
+        case .system:return "System"
+        case .standard:return "Standard"
+        case .large:return "Large"
+        case .extraLarge:return "Extra large"
+        }
+    }
+}
+
 // Navigation ownership is one value, not an independently mutable selected-tab
 // flag plus a pushed screen. Tab selection cannot momentarily become Home.
 enum NotesRootDestination: String, Equatable {

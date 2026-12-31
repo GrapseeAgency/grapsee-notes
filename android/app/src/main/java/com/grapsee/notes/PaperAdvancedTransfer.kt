@@ -51,11 +51,38 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
     val w=(doc.width*factor).roundToInt().coerceAtLeast(1); val h=(doc.height*factor).roundToInt().coerceAtLeast(1)
     return if(video)((w+1)/2*2) to ((h+1)/2*2) else w to h
 }
+/** A transfer owns its operation until actual terminal receipt/cancel.
+ * Read live state at the action boundary, never only a composed disabled
+ * flag; a captured route/history/segment callback may run after Start. */
+/** Each accepted device/Camera/clipboard input has its exact immutable
+ * drawing owner, not merely a matching persistent document ID. */
+internal class PaperTransferInputRequest(val source:DrawingDocument)
+internal fun paperTransferInputMatches(request:PaperTransferInputRequest?,owner:PaperTransferInputRequest?,document:DrawingDocument):Boolean=
+    request!=null&&request===owner&&request.source===document
+/** A decoded actual file must own the exact displayed confirmation
+ * incarnation independently of the drawing's persistent or reference ID. */
+internal class PaperTransferModalRequest(val input:PaperTransferInputRequest,val kind:String,val payload:Any)
+internal fun paperTransferModalOwns(request:PaperTransferModalRequest?,owner:PaperTransferModalRequest?,kind:String,payload:Any?):Boolean=
+    request!=null&&request===owner&&request.kind==kind&&request.payload===payload
+internal fun paperTransferModalMatches(request:PaperTransferModalRequest?,owner:PaperTransferModalRequest?,kind:String,payload:Any?,document:DrawingDocument):Boolean=
+    paperTransferModalOwns(request,owner,kind,payload)&&request?.input?.source===document
+/** A previously rendered non-file dialog has no authority over a later
+ * tracked decoded file confirmation, even on the same Drawing instance. */
+internal fun paperTransferUntrackedModalOwns(paper:Boolean,renderedKind:String,currentKind:String?,owner:PaperTransferModalRequest?):Boolean=
+    !paper||currentKind==renderedKind&&owner==null
+internal fun paperTransferOperationBlocked(parentOwned:Boolean,encoding:Boolean,pendingDestination:Boolean):Boolean=
+    parentOwned||encoding||pendingDestination
+internal fun withPaperTransferOperation(parentOwned:()->Boolean,encoding:()->Boolean,pendingDestination:()->Boolean,
+    onBlocked:()->Unit,action:()->Unit):Boolean{
+    if(paperTransferOperationBlocked(parentOwned(),encoding(),pendingDestination())){onBlocked();return false}
+    action();return true
+}
 /** Actual Paper transfer landing. Static image/document export delegates to
  * the existing authorized SAF pipeline; video uses the existing exact native
  * evaluated animation encoder and runtime device-capability decision. */
 @Composable internal fun PaperAdvancedTransferLanding(engine:DrawingEngine,dark:Boolean,revision:Int,busyImage:Boolean,imageInfo:String?,feedback:PaperTransferFeedback,
     beginFeedback:()->String?,publishFeedback:(String,PaperExportStage,String?)->Boolean,
+    parentOperationOwned:()->Boolean,currentFeedback:()->PaperTransferFeedback,
     onMutation:()->Unit,onPage:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,onFullControls:()->Unit,
     onImport:()->Unit,onCamera:()->Unit,onClipboard:()->Unit,onImageExport:(String,Int,Int,String)->Unit,
     staticDocument:DrawingDocument,staticTransparent:Boolean,modifier:Modifier=Modifier){
@@ -78,7 +105,23 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
     var job by remember{mutableStateOf<Job?>(null)}
     var pending by rememberSaveable(stateSaver=paperAnimationReceiptSaver){mutableStateOf<AdvancedAnimationExportReceipt?>(null)}
     var pendingFeedbackToken by rememberSaveable{mutableStateOf<String?>(null)}
-    val transferBusy=busyImage||exporting||pending!=null||feedback.active
+    val transferBusy=busyImage||paperTransferOperationBlocked(parentOperationOwned(),exporting,pending!=null)
+    var blockedNotice by remember{mutableStateOf<String?>(null)}
+    fun operationOwned()=paperTransferOperationBlocked(parentOperationOwned(),exporting,pending!=null)
+    fun guardTransfer(action:()->Unit){
+        withPaperTransferOperation(parentOperationOwned,{exporting},{pending!=null},{
+            blockedNotice=when{
+                exporting->"An export is rendering. Cancel export or wait for it to finish."
+                currentFeedback().stage==PaperExportStage.WRITING->"Saving the actual file. Wait for the result."
+                currentFeedback().stage==PaperExportStage.CHOOSING->"Finish or cancel the actual destination chooser."
+                else->"Please wait for the current file operation."
+            }
+        }){blockedNotice=null;action()}
+    }
+    // The OS Back action is still real; only an active Paper operation
+    // blocks it. A native document chooser handles its own Back separately.
+    androidx.activity.compose.BackHandler{guardTransfer(onClose)}
+    LaunchedEffect(transferBusy){if(!transferBusy)blockedNotice=null}
     val selection=PaperTransferSelection(format,maximum,fps,range)
     val exportState=remember(timeline,doc,range,fps){paperAnimationRange(timeline,doc,range,fps)}
     val video=paperExportResolution(doc,maximum,true)
@@ -126,7 +169,7 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
     val gif=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/gif")){deliver(it,"gif")}
     val zip=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")){deliver(it,"png-sequence")}
     fun export(){
-        if(exporting||busyImage||pending!=null)return
+        if(operationOwned())return
         val token=beginFeedback()?:return
         fun fail(message:String){publishFeedback(token,PaperExportStage.FAILED,message)}
         if(engine.document!==doc||selection!=PaperTransferSelection(format,maximum,fps,range)){
@@ -173,16 +216,25 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
             finally{exporting=false}
         }
     }
-    val rail:(String)->Unit={id->when(id){"pan"->{focus=!focus;zoom=1f};"brush"->onPage(AdvancedDrawingPage.BrushLibrary);
-        "eraser"->onPortraitTool("erase.hard");"workspaces"->{dialog="pages"};else->AdvancedDrawingPage.fromId(id)?.let(onPage)}}
+    val rail:(String)->Unit={id->guardTransfer{
+        when(id){
+            "pan"->onClose()
+            "brush"->onPage(AdvancedDrawingPage.BrushLibrary)
+            "eraser"->onPortraitTool("erase.hard")
+            "workspaces"->dialog="pages"
+            else->AdvancedDrawingPage.fromId(id)?.let(onPage)
+        }
+    }}
     PaperAdvancedChrome("Import & export",AdvancedDrawingPage.ImportExport,dark,
-        PaperAdvancedActions(onClose,{engine.undo();onMutation()},{engine.redo();onMutation()},engine.canUndo,engine.canRedo,zoom,{dialog="zoom"},
-            {focus=!focus;zoom=1f},{onPage(AdvancedDrawingPage.Layers)},{tab="export"},{dialog="pages"},onSave),modifier){pp,regular->
+        PaperAdvancedActions({guardTransfer(onClose)},{guardTransfer{engine.undo();onMutation()}},{guardTransfer{engine.redo();onMutation()}},
+            engine.canUndo,engine.canRedo,zoom,{guardTransfer{dialog="zoom"}},
+            {guardTransfer{focus=!focus;zoom=1f}},{guardTransfer{onPage(AdvancedDrawingPage.Layers)}},
+            {guardTransfer{tab="export"}},{guardTransfer{dialog="pages"}},{guardTransfer(onSave)}),modifier){pp,regular->
         // Only this real regular Transfer workspace has the measured
         // selected bottom-rail clipping defect. Compact and other pages
         // retain their existing genuine scroll behavior.
         CompositionLocalProvider(LocalPaperPinTransferWorkspaces provides regular){
-        PaperAdvancedSplit(pp,regular,"workspaces",rail,focused=focus,main={
+        PaperAdvancedStaticSplit(pp,regular,"workspaces",rail,focused=focus,main={
             Column(Modifier.fillMaxSize().padding(horizontal=if(regular)74.dp else 12.dp,vertical=if(regular)22.dp else 9.dp)){
                 Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(5.dp)).background(pp.surface).testTag("paper-export-preview"),contentAlignment=Alignment.Center){
                     val bitmap=preview.bitmap;val error=preview.error
@@ -201,20 +253,20 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
                 }
             }
         },inspector={
-            PaperAdvancedSegment(pp,listOf("import" to "Import","export" to "Export"),tab,"paper-transfer-tab"){tab=it}
+            PaperAdvancedSegment(pp,listOf("import" to "Import","export" to "Export"),tab,"paper-transfer-tab",enabled=!transferBusy){next->guardTransfer{tab=next}}
             Spacer(Modifier.height(9.dp))
             if(tab=="import"){
-                PaperAdvancedPrimary(pp,"Choose file","paper-import-device",!transferBusy,onImport)
-                PaperAdvancedPrimary(pp,"Camera","paper-import-camera",!transferBusy,onCamera)
-                PaperAdvancedPrimary(pp,"Clipboard","paper-import-clipboard",!transferBusy,onClipboard)
-                TextButton(onClick=onFullControls,enabled=!transferBusy,modifier=Modifier.heightIn(min=48.dp).testTag("paper-import-full")){
+                PaperAdvancedPrimary(pp,"Choose file","paper-import-device",!transferBusy){guardTransfer(onImport)}
+                PaperAdvancedPrimary(pp,"Camera","paper-import-camera",!transferBusy){guardTransfer(onCamera)}
+                PaperAdvancedPrimary(pp,"Clipboard","paper-import-clipboard",!transferBusy){guardTransfer(onClipboard)}
+                TextButton(onClick={guardTransfer(onFullControls)},enabled=!transferBusy,modifier=Modifier.heightIn(min=48.dp).testTag("paper-import-full")){
                     PaperText("Scanner and more import tools",pp,12.5f,color=pp.action,maxLines=3)
                 }
             }else{
                 val names=listOf("mp4" to "MP4 video","webm" to "WebM video","gif" to "GIF animation","png-sequence" to "PNG sequence",
                     "png" to "PNG image","jpg" to "JPEG image","svg" to "SVG vector","psd" to "PSD layered","pdf" to "PDF","gdraw" to "GDRAW project")
                 val choices=names.map{(id,name)->id to if(id in paperVideoFormats&&codecs!=null&&id !in codecs.orEmpty())"$name · unavailable"else name}
-                PaperAdvancedChoice(pp,"Format",format,choices,"paper-export-format",enabled=!transferBusy){format=it}
+                PaperAdvancedChoice(pp,"Format",format,choices,"paper-export-format",enabled=!transferBusy){next->guardTransfer{format=next}}
                 if(format in setOf("svg","psd","gdraw"))PaperText("Original: ${doc.width} × ${doc.height}",pp,12.5f,color=pp.secondary)
                 else{
                     val sizes=(listOf(480,720,1080,1920,2048,maximum)+maxOf(doc.width,doc.height).coerceIn(64,2048)).distinct().sorted()
@@ -222,17 +274,18 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
                         val d=paperExportResolution(doc,size,format in paperVideoFormats)
                         size.toString() to "${d.first} × ${d.second}"
                     }.distinctBy{it.second}.let{opts->if(opts.none{it.first==maximum.toString()})opts+(maximum.toString() to "${resolved.first} × ${resolved.second}")else opts},
-                        "paper-export-resolution",enabled=!transferBusy){maximum=it.toInt()}
+                        "paper-export-resolution",enabled=!transferBusy){next->guardTransfer{maximum=next.toInt()}}
                 }
                 if(format in paperAnimatedFormats){
                     PaperAdvancedChoice(pp,"Frame rate",fps.toString(),AdvancedAnimationState.allowedFps.map{it.toString() to "$it fps"},
-                        "paper-export-fps",enabled=!transferBusy){fps=it.toInt()}
+                        "paper-export-fps",enabled=!transferBusy){next->guardTransfer{fps=next.toInt()}}
                     PaperAdvancedChoice(pp,"Range",range,listOf("all" to "All frames","scene" to "Current scene","frame" to "Current frame"),
-                        "paper-export-range",enabled=!transferBusy){range=it}
+                        "paper-export-range",enabled=!transferBusy){next->guardTransfer{range=next}}
                 }
                 if(exporting){
                     PaperText("${(progress*100).roundToInt()}% rendered",pp,12.5f,true,color=pp.action)
-                    TextButton(onClick={job?.cancel()},modifier=Modifier.heightIn(min=48.dp).testTag("paper-export-cancel")){PaperText("Cancel export",pp,13f,color=pp.destructive)}
+                    val ownedJob=job
+                    TextButton(onClick={if(exporting&&job===ownedJob)ownedJob?.cancel()},modifier=Modifier.heightIn(min=48.dp).testTag("paper-export-cancel")){PaperText("Cancel export",pp,13f,color=pp.destructive)}
                 }else PaperAdvancedPrimary(pp,when{
                     feedback.stage==PaperExportStage.CHOOSING->"Choosing destination…"
                     feedback.stage==PaperExportStage.WRITING->"Saving actual file…"
@@ -245,10 +298,11 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
                 if(format in paperVideoFormats&&codecCheck!=null){
                     if(codecs==null){
                         PaperText("Could not confirm encoder availability.",pp,11.5f,color=pp.destructive,maxLines=3)
-                        PaperTextAction(pp,"Retry encoder check","paper-export-codec-retry",!transferBusy){codecAttempt++}
+                        PaperTextAction(pp,"Retry encoder check","paper-export-codec-retry",!transferBusy){guardTransfer{codecAttempt++}}
                     }else if(!canExport)PaperText("No compatible native encoder for this choice.",pp,11.5f,color=pp.secondary,maxLines=3)
                 }
             }
+            if(transferBusy)blockedNotice?.let{PaperText(it,pp,11.5f,modifier=Modifier.testTag("paper-transfer-operation-busy"),color=pp.secondary,maxLines=4)}
             val ownsExportFeedback=tab=="export"&&feedback.token!=null
             (if(ownsExportFeedback)feedback.message else imageInfo)?.let{message->
                 val actualStage=if(ownsExportFeedback)feedback.stage else null
@@ -270,7 +324,7 @@ internal fun paperExportResolution(doc:DrawingDocument,maximum:Int,video:Boolean
         }
     }
     when(dialog){
-        "pages"->PaperAdvancedWorkspaceMenu(p,AdvancedDrawingPage.ImportExport,{dialog=null},onFullControls,onPage)
-        "zoom"->PaperAdvancedZoomDialog(p,zoom,{zoom=it},{dialog=null})
+        "pages"->PaperAdvancedWorkspaceMenu(p,AdvancedDrawingPage.ImportExport,{dialog=null},{guardTransfer(onFullControls)},{page->guardTransfer{onPage(page)}})
+        "zoom"->PaperAdvancedZoomDialog(p,zoom,{next->guardTransfer{zoom=next}},{dialog=null})
     }
 }

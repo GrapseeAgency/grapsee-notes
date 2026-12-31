@@ -2863,11 +2863,14 @@ struct ExpandedNotesPage: View {
                 PaperCopy(value:"Text size",size:14.8,color:paperPalette.text)
                 Spacer()
                 Menu{
-                    ForEach(["system","standard","large","extraLarge"],id:\.self){value in
-                        Button(value=="extraLarge" ? "Extra large":value.capitalized){paperTextSize=value}
+                    ForEach(PaperTextSizePreference.allCases,id:\.self){value in
+                        Button{paperTextSize=value.rawValue}label:{
+                            if value==PaperTextSizePreference.resolved(paperTextSize){Label(value.label,systemImage:"checkmark")}
+                            else{Text(value.label)}
+                        }.accessibilityAddTraits(value==PaperTextSizePreference.resolved(paperTextSize) ? .isSelected:[])
                     }
                 }label:{
-                    HStack{PaperCopy(value:paperTextSize=="extraLarge" ? "Extra large":paperTextSize.capitalized,size:13,color:paperPalette.secondary);GrapseePaperIcon(name:"ChevronDown",size:16,color:paperPalette.secondary)}
+                    HStack{PaperCopy(value:PaperTextSizePreference.resolved(paperTextSize).label,size:13,color:paperPalette.secondary);GrapseePaperIcon(name:"ChevronDown",size:16,color:paperPalette.secondary)}
                         .frame(minHeight:44).contentShape(Rectangle())
                 }.accessibilityIdentifier("paper-appearance-text-size")
             }.frame(minHeight:54).padding(.top,24)

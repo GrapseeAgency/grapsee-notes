@@ -47,7 +47,7 @@ internal object DrawingLayeredPsdMedia {
         val layers=doc.layers.mapIndexed{index,l->
             val path=l.groups.joinToString(GROUP_SEPARATOR);val parent=imported.parents[index]
             if(parent==null&&(path.length>120||l.groups.any{GROUP_SEPARATOR in it}))fail("Legacy pass-through group path exceeds the editable name budget.")
-            val group=if(parent!=null)path.take(120)else path
+            val group=if(parent!=null)path.takeCompleteGraphemes(120)else path
             val objects=l.raster?.let{r->listOf(DrawingObject(kind="image",toolId="import.image",
                 points=listOf(DrawingPoint(l.left.toDouble()/w,l.top.toDouble()/h),DrawingPoint((l.left+r.width).toDouble()/w,(l.top+r.height).toDouble()/h)),imageBase64=png(r)))}
                 ?:emptyList()
@@ -56,7 +56,7 @@ internal object DrawingLayeredPsdMedia {
         }
         val frame=DrawingFrame(layers=layers,layerFolders=imported.folders.takeIf{it.isNotEmpty()})
         val active=layers.lastOrNull{AdvancedLayerTree.visible(it,frame)&&!AdvancedLayerTree.locked(it,frame)}?:layers.last()
-        val result=DrawingDocument(title=title.trim().take(240).ifBlank{"Imported PSD"},width=w,height=h,
+        val result=DrawingDocument(title=title.trim().takeCompleteGraphemes(240).ifBlank{"Imported PSD"},width=w,height=h,
             frames=listOf(frame),activeFrameId=frame.id,activeLayerId=active.id,paperTexture=false,transparentPaper=true)
         if(!result.isValid())fail("PSD layers exceed this editable project's lossless storage budget. Reduce image sizes/layers and try again.")
         // Actual local serialization limit checked before returning a candidate.

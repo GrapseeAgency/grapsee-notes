@@ -73,7 +73,7 @@ private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchar
             val id=UUID.randomUUID().toString()
             val nw=(doc.width*.21).coerceIn(24.0,320.0);val nh=(doc.height*.09).coerceIn(20.0,100.0)
             val ix=((graph?.nodes?.size?:0)%4)*nw*.24
-            val node=GeometryDiagramNode(id,name.trim().take(500),GeometryRect((doc.width-nw)*.5+ix,(doc.height-nh)*.5+ix,nw,nh),newShape)
+            val node=GeometryDiagramNode(id,name.trim().takeCompleteGraphemes(500),GeometryRect((doc.width-nw)*.5+ix,(doc.height-nh)*.5+ix,nw,nh),newShape)
             val prior=graph
             val parent=nodeId?.takeIf{source->prior?.nodes?.any{it.id==source}==true}
             val newEdge=if(smartConnect&&parent!=null)GeometryDiagramEdge(UUID.randomUUID().toString(),parent,id,connector,arrow)else null
@@ -276,7 +276,7 @@ private val diagramNames=mapOf("mind-map" to "Mind Map","flowchart" to "Flowchar
             "advanced-diagram-dialog-$id",{dialog=null}){
             when(id){
                 "new","rename"->{
-                    AdvField(p,m,name,{name=it.take(500);nodeAddFailure=null},"advanced-diagram-node-title",Modifier.fillMaxWidth(),"Enter node label")
+                    AdvField(p,m,name,{name=it.takeCompleteGraphemes(500);nodeAddFailure=null},"advanced-diagram-node-title",Modifier.fillMaxWidth(),"Enter node label")
                     if(id=="new"&&paperEnabled)nodeAddFailure?.let{message->AdvText(message,p,m,14,muted=true,maxLines=6)}
                     AdvButton(p,m,"Apply","advanced-diagram-node-apply",{
                         if(id=="new")addNode()

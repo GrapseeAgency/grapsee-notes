@@ -170,7 +170,7 @@ private fun paperBrushInitialGroup(state:AdvancedBrushState,brush:DrawingBrushPr
         }
         "save-preset"->AlertDialog(onDismissRequest={dialog=null},containerColor=p.surface,title={PaperText("Save brush preset",p,18f,true)},
             text={Column(Modifier.fillMaxWidth()){
-                BasicTextField(name,{name=it.take(120)},Modifier.fillMaxWidth().heightIn(min=48.dp).clip(RoundedCornerShape(12.dp)).background(p.fill)
+                BasicTextField(name,{name=it.takeCompleteGraphemes(120)},Modifier.fillMaxWidth().heightIn(min=48.dp).clip(RoundedCornerShape(12.dp)).background(p.fill)
                     .padding(12.dp).testTag("advanced-brush-name"),textStyle=GrapseePaperTypography.style(14f).copy(color=p.text),cursorBrush=SolidColor(p.action),singleLine=true)
                 PaperAdvancedToggle(p,"Save current ink",saveColour,"paper-brush-save-ink"){saveColour=it}
             }},

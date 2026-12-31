@@ -34,7 +34,7 @@ internal fun drawingDocumentBytes(document: DrawingDocument): ByteArray {
 internal fun decodeDrawingNoteAttachment(attachment: NoteAttachment, bytes: ByteArray): DrawingDocument? {
     if (!isDrawingNoteAttachment(attachment)) return null
     require(bytes.isNotEmpty() && bytes.size <= drawingAttachmentMaxBytes && bytes.size.toLong() == attachment.size)
-    val document=DrawingDocumentCodec.decode(StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString())
+    val document=DrawingDocumentCodec.decode(bytes)
     require(document.isValid() && document.id == attachment.id && UUID.fromString(document.id).toString() == document.id) {
         "Saved drawing does not match its attachment."
     }

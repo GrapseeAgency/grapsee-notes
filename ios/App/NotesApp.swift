@@ -13,8 +13,14 @@ struct GrapseeNotesApp: App {
     @AppStorage("grapsee.paper.textSize") private var paperTextSize="system"
     @Environment(\.dynamicTypeSize) private var systemTextSize
     private var resolvedTextSize:DynamicTypeSize{
-        if systemTextSize.isAccessibilitySize || appearanceStyle=="legacy" || paperTextSize=="system"{return systemTextSize}
-        return paperTextSize=="large" ? .xLarge:paperTextSize=="extraLarge" ? .xxxLarge:.large
+        let stored=PaperTextSizePreference.resolved(paperTextSize)
+        if systemTextSize.isAccessibilitySize || appearanceStyle=="legacy" || stored == .system{return systemTextSize}
+        switch stored {
+        case .large:return .xLarge
+        case .extraLarge:return .xxxLarge
+        case .standard:return .large
+        case .system:return systemTextSize
+        }
     }
     var body: some Scene {
         WindowGroup {

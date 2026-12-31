@@ -218,7 +218,7 @@ internal object DrawingEditableSvg {
                         Matrix().apply{setValues(floatArrayOf(sx,0f,(width-sx*vw)/2-ox*sx,0f,sy,(height-sy*vh)/2-oy*sy,0f,0f,1f))}
                     }else Matrix(parent?.matrix?:error("SVG root is missing."))
                     matrix.preConcat(transform(a["transform"]))
-                    val label=(a["aria-label"]?:a["id"]?:parent?.label)?.trim()?.take(120)?.takeIf{it.isNotBlank()}
+                    val label=(a["aria-label"]?:a["id"]?:parent?.label)?.trim()?.takeCompleteGraphemes(120)?.takeIf{it.isNotBlank()}
                     val state=State(tag,matrix,style(parent?.style?:Style(),a,tag),label);stack.addLast(state)
                     fun n(name:String,default:Float?=null)=numeric(a[name],default)
                     when(tag){

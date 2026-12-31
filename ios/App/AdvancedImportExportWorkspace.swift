@@ -432,7 +432,7 @@ private enum NativeAssetCodec{
         var rgba=Data(capacity:preview.pixels.count*4)
         for pixel in preview.pixels{rgba.append(UInt8((pixel>>16)&255));rgba.append(UInt8((pixel>>8)&255));rgba.append(UInt8(pixel&255));rgba.append(UInt8((pixel>>24)&255))}
         let png=try DrawingStudioRenderer.pngData(raster:DrawingRgbaRaster(width:preview.width,height:preview.height,rgba:rgba))
-        return try normalize(data:png,name:String(name.prefix(100))+" · OBJ 2D preview",kind:"3d-render",ocr:false)
+        return try normalize(data:png,name:boundedDrawingAssetLabel(name,characterLimit:100,suffix:" · OBJ 2D preview"),kind:"3d-render",ocr:false)
     }
     static func pdfPages(_ data:Data,name:String,remaining:Int)throws->[NormalizedStudioImage]{
         guard data.count<=32*1024*1024,data.prefix(5)==Data("%PDF-".utf8),
@@ -458,7 +458,7 @@ private enum NativeAssetCodec{
             context.concatenate(page.getDrawingTransform(.cropBox,rect:bounds,rotate:0,preserveAspectRatio:true))
             context.drawPDFPage(page)
             guard let image=context.makeImage(),let png=UIImage(cgImage:image).pngData()else{throw CocoaError(.fileReadCorruptFile)}
-            let title=String(name.prefix(90))+" · Page "+String(index)+" (image)"
+            let title=boundedDrawingAssetLabel(name,characterLimit:90,suffix:" · Page "+String(index)+" (image)")
             pages.append(try normalize(data:png,name:title,kind:"pdf",ocr:false))
         }
         return pages
@@ -471,7 +471,7 @@ private enum NativeAssetCodec{
             let originalType=CGImageSourceGetType(source).map{String($0)} ?? ""
             let resolvedKind:String
             if kind != "image"{resolvedKind=kind}else if originalType==UTType.jpeg.identifier{resolvedKind="jpeg"}else if originalType==UTType.png.identifier{resolvedKind="png"}else if originalType.contains("heic") || originalType.contains("heif"){resolvedKind="heic"}else if originalType.lowercased().contains("webp"){resolvedKind="webp"}else{resolvedKind="png"}
-            let label=kind=="image" && resolvedKind=="png" && originalType != UTType.png.identifier ? String(name.prefix(100))+" (normalized PNG)":String(name.prefix(120))
+            let label=kind=="image" && resolvedKind=="png" && originalType != UTType.png.identifier ? boundedDrawingAssetLabel(name,characterLimit:100,suffix:" (normalized PNG)"):boundedDrawingAssetLabel(name,characterLimit:120)
             return NormalizedStudioImage(name:label,kind:resolvedKind,bytes:bytes,width:cg.width,height:cg.height,recognizedText:recognized)
         }};throw CocoaError(.fileReadTooLarge)
     }

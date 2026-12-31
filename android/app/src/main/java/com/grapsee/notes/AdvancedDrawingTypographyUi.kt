@@ -327,7 +327,7 @@ internal fun preparePaperTypographyEntry(engine:DrawingEngine,calligraphy:Boolea
             }
         }
         if(entry)AdvDialog(p,m,if(selected==null)"Add text to your drawing"else"Edit drawing text","advanced-text-entry",{entry=false}){
-            BasicTextField(text,{text=it.take(2000)},Modifier.fillMaxWidth().heightIn(min=m.d(132,85f)).advPanel(p,m.radius).padding(m.gap).testTag("advanced-text-input"),
+            BasicTextField(text,{text=it.takeCompleteGraphemes(2000)},Modifier.fillMaxWidth().heightIn(min=m.d(132,85f)).advPanel(p,m.radius).padding(m.gap).testTag("advanced-text-input"),
                 textStyle=TextStyle(color=p.ink,fontFamily=FontFamily.Serif,fontSize=m.f(26)),cursorBrush=SolidColor(p.gold),minLines=3,maxLines=10)
             NativeTypefaceSample(p,m,draft,Modifier.fillMaxWidth().height(m.d(75,44f)),text.take(32).ifBlank{"Aa"})
             AdvButton(p,m,"Place text","advanced-text-place",::place,Modifier.fillMaxWidth(),StudioGlyph.Check,true,enabled=text.isNotBlank())

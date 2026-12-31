@@ -43,6 +43,7 @@ jobs:
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           python3 tools/check-writing-command-parity.py --self-test --require-callout --require-opening-lead
           python3 tools/check-note-personalization.py --self-test
+          if [ "$PAPER_SCOPE" = I ]; then python3 tools/test-verify-malformed-gdraw-native-proof.py; fi
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
           (
@@ -175,6 +176,8 @@ jobs:
           if [ "$PAPER_SCOPE" = I ]; then
             for theme in Light Dark; do run_native "$theme-preview-identity" "$theme" previewIdentitySafetyJourney preview-identity; done
             for theme in Light Dark; do run_native "$theme-export-only" "$theme" exportNativeSafetyJourney export-only; done
+            for theme in Light Dark; do run_native "$theme-import-confirmation-owner" "$theme" importConfirmationOwnerJourney import-confirmation-owner; done
+            for theme in Light Dark; do run_native "$theme-preset-grapheme-cap" "$theme" presetGraphemeCapJourney preset-grapheme-cap; done
           fi
           adb shell wm size 720x1280
           adb shell wm density 360
@@ -229,6 +232,8 @@ jobs:
             ${{ runner.temp }}/paper-drawing-android/raw/*/diagnostic-real-export.mp4
             ${{ runner.temp }}/paper-drawing-android/raw/*/diagnostic-drawing-export-validation.json
             ${{ runner.temp }}/paper-drawing-android/raw/*/diagnostic-drawing-png-export-validation.json
+            ${{ runner.temp }}/paper-drawing-android/raw/*/diagnostic-malformed-gdraw-*.json
+            ${{ runner.temp }}/paper-drawing-android/raw/*/diagnostic-malformed-gdraw-*.gdraw
             ${{ runner.temp }}/paper-drawing-android/raw/*/paper-*-hierarchy.txt
             ${{ runner.temp }}/paper-drawing-android/raw/*/paper-*.png
           if-no-files-found: error

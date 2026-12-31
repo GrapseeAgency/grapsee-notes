@@ -20,7 +20,7 @@ object AdvancedLayerTree{
         val ids=folders.map{it.id}.toSet();if(layers.any{it.folderId!=null&&it.folderId !in ids})return false
         for(folder in folders){if(folder.parentId!=null&&folder.parentId !in ids)return false;val lineage=ancestors(folder.id,folders);if(lineage.size>8||lineage.lastOrNull()?.parentId!=null)return false};return true
     }
-    fun path(id:String?,folders:List<AdvancedLayerFolder>):String=ancestors(id,folders).asReversed().joinToString(" / "){it.name}.take(120)
+    fun path(id:String?,folders:List<AdvancedLayerFolder>):String=ancestors(id,folders).asReversed().joinToString(" / "){it.name}.takeCompleteGraphemes(120)
     fun visible(layer:DrawingLayer,frame:DrawingFrame):Boolean=layer.visible&&ancestors(layer.folderId,frame.layerFolders.orEmpty()).all{it.visible}
     fun locked(layer:DrawingLayer,frame:DrawingFrame):Boolean=layer.locked||ancestors(layer.folderId,frame.layerFolders.orEmpty()).any{it.locked}
     fun descendants(id:String,folders:List<AdvancedLayerFolder>):Set<String> = folders.filter{ancestors(it.id,folders).any{a->a.id==id}}.map{it.id}.toSet()

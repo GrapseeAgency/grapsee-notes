@@ -42,7 +42,7 @@ internal object AdvancedImportExportMedia{
         val layer=l.copy(objects=objs.map{it.copy(objectVisible=null,advancedTextPathObjectId=null)},visible=true,locked=false,opacity=1.0,blendMode="normal",group="",mask=emptyList(),
             rasterMaskBase64=null,folderId=null,clippingMask=null,alphaLock=null,advancedDiagramGraph=null,advancedDiagramStyle=null,advancedMaterial=null,advancedImageEffects=null)
         val frame=f.copy(layers=listOf(layer),layerFolders=null)
-        return document.copy(title=asset.name.take(120),frames=listOf(frame),activeFrameId=frame.id,activeLayerId=layer.id,advancedAnimationState=null,onionSkin=false,transparentPaper=true)
+        return document.copy(title=asset.name.takeCompleteGraphemes(120),frames=listOf(frame),activeFrameId=frame.id,activeLayerId=layer.id,advancedAnimationState=null,onionSkin=false,transparentPaper=true)
     }
     /** Exact default original dimensions. Intrinsic vector/project/layered
      * formats cannot be silently resized. Unsupported requests fail before
@@ -137,7 +137,7 @@ internal object AdvancedImportExportMedia{
         try{
             repeat(7){
                 val bytes=StudioMedia.png(image)
-                if(bytes.size<=2*1024*1024)return AdvancedImportedRaster(Base64.getEncoder().encodeToString(bytes),image.width,image.height,name.take(180).ifBlank{"Imported image"},kind)
+                if(bytes.size<=2*1024*1024)return AdvancedImportedRaster(Base64.getEncoder().encodeToString(bytes),image.width,image.height,name.takeCompleteGraphemes(180).ifBlank{"Imported image"},kind)
                 val next=Bitmap.createScaledBitmap(image,(image.width*.76).roundToInt().coerceAtLeast(1),(image.height*.76).roundToInt().coerceAtLeast(1),true)
                 if(image!==bitmap&&image!==next)image.recycle();image=next
             }

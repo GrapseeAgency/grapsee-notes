@@ -414,7 +414,7 @@ private class StudioMediaActions(
             scope.launch{
                 try{
                     val imported=withContext(Dispatchers.IO){context.contentResolver.openInputStream(uri)?.use{stream->
-                        DrawingDocumentCodec.decode(readBoundedDrawingBytes(stream,DrawingDocumentCodec.maximumBytes).toString(Charsets.UTF_8))
+                        DrawingDocumentCodec.decode(readBoundedDrawingBytes(stream,DrawingDocumentCodec.maximumBytes))
                     }?:error("Couldn't read drawing file.")}
                     stageReplacement(imported,"Editable drawing")
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
@@ -1031,7 +1031,7 @@ private class StudioMediaActions(
                         }
                         if(textEditId==null)StudioButtonRow(p,listOf("Plain text" to {diagramText=false},"Diagram note" to {diagramText=true;textStyle="sans"}))
                         StudioText(if(diagramText)"Diagram note"else if(textEditId!=null)"Edit text"else"Insert text",p,15,strong=true)
-                        StudioField(p,textInput,{textInput=it.take(10000)},"Write text","drawing-text-input",single=false)
+                        StudioField(p,textInput,{textInput=it.takeCompleteGraphemes(10000)},"Write text","drawing-text-input",single=false)
                         if(!diagramText||textEditId!=null)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                             listOf("serif","sans","mono","bold","italic","curve").forEach{style->
                                 StudioPill(p,if(style=="mono")"Monospace"else style.replaceFirstChar{it.uppercase()},{textStyle=style},chosen=textStyle==style,small=true,tag="drawing-text-style-$style")
@@ -1172,7 +1172,7 @@ private class StudioMediaActions(
                             }
                         }
                         var frameName by remember(activeFrame.id){mutableStateOf(activeFrame.name)}
-                        StudioField(p,frameName,{frameName=it.take(120)},"Frame name","drawing-frame-name")
+                        StudioField(p,frameName,{frameName=it.takeCompleteGraphemes(120)},"Frame name","drawing-frame-name")
                         StudioPill(p,"Rename frame",{if(frameName.isNotBlank()&&mutate{engine.setFrameName(frameName)})finishFrameEntry()},small=true,tag="drawing-frame-rename",enabled=frameName.isNotBlank())
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                             StudioPill(p,"Earlier",{mutate{engine.reorderFrame(activeFrame.id,(document.frames.indexOf(activeFrame)-1).coerceAtLeast(0))}},
@@ -1216,7 +1216,7 @@ private class StudioMediaActions(
                     }
                     StudioPanel.Presets->{
                         StudioText("Brush presets",p,15,strong=true)
-                        StudioField(p,presetInput,{presetInput=it.take(120)},"Brush preset name","drawing-preset-name")
+                        StudioField(p,presetInput,{presetInput=it.takeCompleteGraphemes(120)},"Brush preset name","drawing-preset-name")
                         StudioPill(p,"Save current brush preset",{if(presetInput.isNotBlank()&&mutate{engine.savePreset(presetInput.trim())}){presetInput="";message="Brush preset saved"}},Modifier.fillMaxWidth(),true,StudioGlyph.Plus,"drawing-preset-save",enabled=presetInput.isNotBlank())
                         if(document.presets.isEmpty())StudioText("Your saved brushes appear here.",p,13,muted=true,maxLines=3)
                         document.presets.forEach{preset->
@@ -1232,7 +1232,7 @@ private class StudioMediaActions(
                         }
                         StudioText("Workspace presets",p,15,strong=true)
                         StudioText("Save brush, colours, guides and gesture preferences. Applying a workspace never replaces artwork or layers.",p,12,muted=true,maxLines=4)
-                        StudioField(p,workspaceInput,{workspaceInput=it.take(120)},"Workspace name","drawing-workspace-name")
+                        StudioField(p,workspaceInput,{workspaceInput=it.takeCompleteGraphemes(120)},"Workspace name","drawing-workspace-name")
                         StudioPill(p,"Save current workspace",{if(workspaceInput.isNotBlank()&&mutate{engine.saveWorkspacePreset(workspaceInput.trim())}){workspaceInput="";message="Workspace saved"}},
                             Modifier.fillMaxWidth(),true,StudioGlyph.Plus,"drawing-workspace-save",enabled=workspaceInput.isNotBlank())
                         document.workspacePresets.orEmpty().forEach{preset->

@@ -725,6 +725,20 @@
         "androidMethod": "exportNativeSafetyJourney",
         "proof": "drawing-export-only",
         "requiresDrawingExportBytes": true
+      },
+      {
+        "case": "import-confirmation-owner",
+        "screens": [],
+        "platforms": ["android"],
+        "androidMethod": "importConfirmationOwnerJourney",
+        "proof": "drawing-import-confirmation-owner"
+      },
+      {
+        "case": "preset-grapheme-cap",
+        "screens": [],
+        "platforms": ["android"],
+        "androidMethod": "presetGraphemeCapJourney",
+        "proof": "drawing-preset-grapheme-cap"
       }
     ]
   }

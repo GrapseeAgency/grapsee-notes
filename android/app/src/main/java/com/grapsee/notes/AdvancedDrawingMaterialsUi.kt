@@ -130,7 +130,7 @@ private val stampCatalog=listOf("stamp.leaf" to "Leaf","stamp.flower" to "Flower
                             }
                             require(bytes.size<=2*1024*1024){"Custom texture exceeds editable budget."}
                             val name=runCatching{resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{c->if(c.moveToFirst())c.getString(0)else null}}.getOrNull()
-                            AdvancedMaterialImage((name?: "Custom texture").take(60),image.width,image.height,Base64.getEncoder().encodeToString(bytes))
+                            AdvancedMaterialImage((name?: "Custom texture").takeCompleteGraphemes(60),image.width,image.height,Base64.getEncoder().encodeToString(bytes))
                         }finally{image.recycle()}
                     }
                     require(engine.document==snapshot){"The drawing changed. Choose the texture again."}

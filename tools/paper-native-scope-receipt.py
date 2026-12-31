@@ -290,6 +290,19 @@ def verify_drawing_export_only(folder,platform):
         drawingPNGSourceSHA256=v["sourceObjectSHA256"],drawingPNGSourceSamples=v["sourceSampleCount"],drawingPNGSourceMAE=v["sourcePixelMAE"])
     return result
 
+def verify_drawing_malformed_gdraw(folder,platform):
+    # Only the explicit Android I noncanonical import-confirmation-owner
+    # journey. Genuine raw originals, live model, current native error and
+    # unchanged complete valid continuation are mandatory before strict seal.
+    if platform!="android":raise ValueError("Malformed GDRAW proof belongs to Android native import only")
+    script=pathlib.Path(__file__).with_name("verify-malformed-gdraw-native-proof.py")
+    spec=importlib.util.spec_from_file_location("verify_malformed_gdraw_native_proof",script)
+    if spec is None or spec.loader is None:raise ValueError("Missing actual malformed GDRAW proof verifier")
+    try:
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        return module.verify(folder)
+    except Exception as e:raise ValueError("Actual malformed GDRAW native proof failed: "+str(e)) from e
+
 def applicable_journeys(journeys,platform,full_batch):
     # Every canonical screen remains mandatory on both platforms. Only
     # explicitly noncanonical supplementary cases may be platform-specific.
@@ -350,6 +363,8 @@ def main():
                 if j.get("requiresExportBytes"):result.update(verify_export_proof(folder,a.platform))
                 if j.get("requiresDurableNotebook"):result["durableNativeProof"]=verify_durable_d(folder,a.platform,j["case"])
                 if j.get("requiresDrawingExportBytes"):result.update(verify_drawing_export_only(folder,a.platform))
+                if a.scope=="I" and a.platform=="android" and j["case"]=="import-confirmation-owner":
+                    result.update(verify_drawing_malformed_gdraw(folder,a.platform))
                 if a.scope=="C" and a.platform=="android":
                     retry=verify_c_launcher_retry(folder,theme,j["case"])
                     if retry is not None:result["nativeLauncherPreflightRetry"]=retry

@@ -8,6 +8,21 @@ private func validDrawingColor(_ color:String)->Bool {
 internal let drawingLayerEffects:Set<String>=["none","grayscale","sepia","brightness","contrast","autoTone","learned-denoise"]
 private func validRasterMask(_ value:String)->Bool{value.hasPrefix("iVBORw0KGgo") && DrawingObject.validImage(value)}
 private func validNumber(_ n:Double,_ lo:Double,_ hi:Double)->Bool {n.isFinite && n>=lo && n<=hi}
+// Asset labels alone already validate at 180 UTF-16 units. Preserve the
+// caller's existing Character limit and any explicit format/page suffix.
+internal func boundedDrawingAssetLabel(_ raw:String,characterLimit:Int,suffix:String="")->String{
+    let suffixUnits=suffix.utf16.count
+    guard characterLimit>=0,suffixUnits<=180 else{return ""}
+    var end=raw.startIndex,units=suffixUnits
+    for _ in 0..<characterLimit{
+        guard end<raw.endIndex else{break}
+        let next=raw.index(after:end)
+        let clusterUnits=raw[end..<next].utf16.count
+        guard clusterUnits<=180-units else{break}
+        units+=clusterUnits;end=next
+    }
+    return String(raw[..<end])+suffix
+}
 public struct DrawingPoint: Codable, Equatable, Sendable {
     public var x:Double; public var y:Double; public var pressure:Double; public var tilt:Double;public var elapsedMs:Double?
     public init(x:Double,y:Double,pressure:Double=1,tilt:Double=0,elapsedMs:Double?=nil){self.x=x;self.y=y;self.pressure=pressure;self.tilt=tilt;self.elapsedMs=elapsedMs}
@@ -412,6 +427,9 @@ public enum DrawingDocumentCodec {
     }
     public static func decode(_ bytes:Data)throws->DrawingDocument{
         guard bytes.count<=maximumBytes else{throw Failure.tooLarge}
+        // Validate the original UTF-8 bytes and decoded-key uniqueness before
+        // Foundation can silently choose one duplicate value or recover input.
+        do{try validateStrictPrivateJSON(bytes)}catch{throw Failure.invalidDocument}
         let doc=try JSONDecoder().decode(DrawingDocument.self,from:bytes)
         guard doc.isValid else{throw Failure.invalidDocument};return doc
     }
@@ -1740,7 +1758,7 @@ public struct DrawingEngine:Sendable {
         return objects(document.activeLayer.objects.map{item in var o=item;if o.id==target.id{o.advancedTextPath=path;o.advancedTextPathObjectId=pathObjectId};return o})
     }
     @discardableResult public mutating func insertAdvancedImage(_ base64:String,name:String,sourceKind:String,topLeft:DrawingPoint=DrawingPoint(x:0.15,y:0.2),bottomRight:DrawingPoint=DrawingPoint(x:0.85,y:0.8))->Bool{
-        let value=DrawingObject(kind:"image",toolId:"import.image",points:[topLeft,bottomRight],imageBase64:base64,advancedAssetName:String(name.trimmingCharacters(in:.whitespacesAndNewlines).prefix(180)),advancedAssetKind:sourceKind)
+        let value=DrawingObject(kind:"image",toolId:"import.image",points:[topLeft,bottomRight],imageBase64:base64,advancedAssetName:boundedDrawingAssetLabel(name.trimmingCharacters(in:.whitespacesAndNewlines),characterLimit:180),advancedAssetKind:sourceKind)
         guard value.isValid,objects(document.activeLayer.objects+[value])else{return false};clearSelection();selection=[value.id];return true
     }
     @discardableResult public mutating func insertText(_ text:String,at:DrawingPoint=DrawingPoint(x:0.28,y:0.4),fontStyle:String="serif",fontSize:Double?=nil,color:String?=nil)->Bool{

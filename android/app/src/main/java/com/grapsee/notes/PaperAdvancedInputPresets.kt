@@ -327,7 +327,7 @@ private data class PaperPresetEntry(val id:String,val name:String,val brush:Draw
         "pages"->PaperAdvancedWorkspaceMenu(p,AdvancedDrawingPage.Presets,{dialog=null},onFullControls,onPage)
         "create"->AlertDialog(onDismissRequest={dialog=null},containerColor=p.surface,title={PaperText("Name your preset",p,18f,true)},
             text={Column(Modifier.fillMaxWidth()){
-                BasicTextField(name,{name=it.take(120)},Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("paper-preset-name"),
+                BasicTextField(name,{name=it.takeCompleteGraphemes(120)},Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("paper-preset-name"),
                     textStyle=GrapseePaperTypography.style(14f).copy(color=p.text),cursorBrush=SolidColor(p.action),singleLine=true)
                 if(engine.brush.advancedBrush!=null)PaperAdvancedToggle(p,"Save current ink",saveColour,"paper-preset-save-ink"){saveColour=it}
             }},

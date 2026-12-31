@@ -332,7 +332,7 @@ private fun readBrushFile(context:android.content.Context,uri:Uri):String {
             "advanced-brush-dialog-$modal",{dialog=null}){
             when(modal){
                 "new","save"->{
-                    AdvField(p,m,name,{name=it.take(120)},"advanced-brush-preset-name",Modifier.fillMaxWidth(),"Preset name")
+                    AdvField(p,m,name,{name=it.takeCompleteGraphemes(120)},"advanced-brush-preset-name",Modifier.fillMaxWidth(),"Preset name")
                     AdvText("Save these real brush settings in this drawing so they reopen with the editable project.",p,m,17,maxLines=3)
                     AdvButton(p,m,if(modal=="new")"Create New Preset"else"Save Preset","advanced-brush-confirm-save",{
                         if(name.trim().isNotEmpty()&&action{engine.saveAdvancedBrush(name.trim(),modal=="new")}){
@@ -361,7 +361,7 @@ private fun readBrushFile(context:android.content.Context,uri:Uri):String {
                     }
                 }
                 "new-set"->{
-                    AdvField(p,m,name,{name=it.take(120)},"advanced-brush-set-name",Modifier.fillMaxWidth(),"Set name")
+                    AdvField(p,m,name,{name=it.takeCompleteGraphemes(120)},"advanced-brush-set-name",Modifier.fillMaxWidth(),"Set name")
                     all.forEach{profile->AdvButton(p,m,profile.name,"advanced-brush-set-member-${profile.id}",{
                         collectionSelection=if(profile.id in collectionSelection)collectionSelection-profile.id else collectionSelection+profile.id
                     },Modifier.fillMaxWidth(),StudioGlyph.Brush,profile.id in collectionSelection)}

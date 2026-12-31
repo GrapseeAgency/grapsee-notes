@@ -253,7 +253,7 @@ private data class PresetRecord(val id:String,val name:String,val type:String,va
                             val tags=engine.advancedToolPresetTags(it.id)
                             tags.forEach{tag->Row(verticalAlignment=Alignment.CenterVertically){AdvText(tag,p,m,16,Modifier.weight(1f),maxLines=2)
                                 AdvIcon(p,m,StudioGlyph.Close,"Remove tag $tag","advanced-preset-tag-remove-$tag",{perform{engine.setAdvancedToolPresetTags(it.id,tags-tag)}},px=34)}}
-                            AdvField(p,m,tagInput,{tagInput=it.take(48)},"advanced-preset-tag-input",Modifier.fillMaxWidth(),"Add label")
+                            AdvField(p,m,tagInput,{tagInput=it.takeCompleteGraphemes(48)},"advanced-preset-tag-input",Modifier.fillMaxWidth(),"Add label")
                             AdvButton(p,m,"Add tag","advanced-preset-tag-add",{if(perform{engine.setAdvancedToolPresetTags(it.id,tags+tagInput)})tagInput=""},Modifier.fillMaxWidth(),StudioGlyph.Plus,enabled=tagInput.isNotBlank()&&tags.size<12)
                         }
                     }
@@ -264,7 +264,7 @@ private data class PresetRecord(val id:String,val name:String,val type:String,va
             "device-library"->AdvancedPresetDeviceDialog(p,m,engine,onMutation,{dialog=null})
             "pages"->AdvDialog(p,m,"Drawing workspaces","advanced-preset-pages",{dialog=null}){readyAdvancedDrawingPages.forEach{page->AdvButton(p,m,page.title,"advanced-preset-open-${page.id}",{dialog=null;onPageChange(page)},Modifier.fillMaxWidth(),advancedPageGlyph(page))}}
             "create","duplicate","collection"->AdvDialog(p,m,when(dialog){"duplicate"->"Duplicate preset";"collection"->"New brush collection";else->"Create New Preset"},"advanced-preset-create-dialog",{dialog=null}){
-                AdvField(p,m,name,{name=it.take(120)},"advanced-preset-name",Modifier.fillMaxWidth(),"Preset name")
+                AdvField(p,m,name,{name=it.takeCompleteGraphemes(120)},"advanced-preset-name",Modifier.fillMaxWidth(),"Preset name")
                 var kind by remember(tab,dialog){mutableStateOf(if(tab=="all")"brush"else tab)}
                 if(dialog=="create")AdvTabs(p,m,listOf(AdvTab("brush","Brush"),AdvTab("vector","Vector"),AdvTab("effect","Effects"),AdvTab("sets","Tools"),AdvTab("layouts","Layout")),kind,"advanced-preset-create-kind",{kind=it})
                 if(dialog=="collection"||kind=="sets"&&dialog=="create"){

@@ -4,6 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
 import java.util.UUID
+import java.nio.CharBuffer
+import java.nio.charset.StandardCharsets
 import kotlin.math.*
 
 private fun drawingId(): String = UUID.randomUUID().toString()
@@ -953,7 +955,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         if(plan.layerIds!=layerIds||DrawingEditRaster.dimensions(pngBase64)!=(document.width to document.height)){reportError("The layer selection changed or the merged PNG does not match the full paper resolution.");return false}
         val frame=document.activeFrame
         val image=DrawingObject(kind="image",toolId="import.image",shape="merged-layer",points=listOf(DrawingPoint(0.0,0.0),DrawingPoint(1.0,1.0)),imageBase64=pngBase64)
-        val merged=DrawingLayer(name=plan.name.take(120),objects=listOf(image),folderId=plan.retainedFolderId,group=AdvancedLayerTree.path(plan.retainedFolderId,frame.layerFolders.orEmpty()))
+        val merged=DrawingLayer(name=plan.name.takeCompleteGraphemes(120),objects=listOf(image),folderId=plan.retainedFolderId,group=AdvancedLayerTree.path(plan.retainedFolderId,frame.layerFolders.orEmpty()))
         val rest=frame.layers.filterNot{it.id in layerIds}.toMutableList()
         val position=if(operation=="down")frame.layers.indexOfFirst{it.id==layerIds.first()}.coerceIn(0,rest.size)else rest.size
         rest.add(position,merged)
@@ -1169,7 +1171,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         toolId=activeBrushTool(p.toolId);preferences(document.copy(brush=p));return true
     }
     fun deletePreset(id:String)=preferences(document.copy(presets=document.presets.filterNot { it.id==id }))
-    fun setTitle(title:String)=commit(document.copy(title=title.trim().ifEmpty { "Untitled Drawing" }.take(240)))
+    fun setTitle(title:String)=commit(document.copy(title=title.trim().ifEmpty { "Untitled Drawing" }.takeCompleteGraphemes(240)))
     fun setBackground(color:String)=commit(document.copy(background=color))
     fun setCanvasSize(width:Int,height:Int):Boolean{
         if(document.advancedGuideState?.let{runCatching{it.paths(width,height)}.isFailure}==true){reportError("Increase guide spacing before resizing this paper.");return false}
@@ -1203,7 +1205,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         val frame=document.activeFrame;val folders=frame.layerFolders.orEmpty()
         if(folderId!=null&&folders.none{it.id==folderId})return false
         if(AdvancedLayerTree.ancestors(folderId,folders).any{it.locked}){reportError("Unlock the destination group first.");return false}
-        val layer=DrawingLayer(name=if(name=="Layer")"Layer ${frame.layers.size+1}" else name.trim().take(120),folderId=folderId,group=AdvancedLayerTree.path(folderId,folders))
+        val layer=DrawingLayer(name=if(name=="Layer")"Layer ${frame.layers.size+1}" else name.trim().takeCompleteGraphemes(120),folderId=folderId,group=AdvancedLayerTree.path(folderId,folders))
         val layers=frame.layers.toMutableList();val members=folderId?.let{AdvancedLayerTree.descendants(it,folders)}.orEmpty()
         val last=layers.indexOfLast{it.folderId in members};val position=if(folderId==null)layers.size else if(last>=0)last+1 else folders.first{it.id==folderId}.order.coerceIn(0,layers.size)
         layers.add(position,layer);return commit(onFrame(frame.copy(layers=layers),layer.id))
@@ -1211,7 +1213,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     fun addLayer(name:String="Layer"):Boolean {
         val parent=document.activeLayer.folderId
         if(AdvancedLayerTree.ancestors(parent,document.activeFrame.layerFolders.orEmpty()).any{it.locked}){reportError("Unlock the group before adding a layer.");return false}
-        val l=DrawingLayer(name=if(name=="Layer") "Layer ${document.activeFrame.layers.size+1}" else name.trim().take(120),folderId=parent,group=AdvancedLayerTree.path(parent,document.activeFrame.layerFolders.orEmpty()))
+        val l=DrawingLayer(name=if(name=="Layer") "Layer ${document.activeFrame.layers.size+1}" else name.trim().takeCompleteGraphemes(120),folderId=parent,group=AdvancedLayerTree.path(parent,document.activeFrame.layerFolders.orEmpty()))
         return commit(onFrame(document.activeFrame.copy(layers=document.activeFrame.layers+l),l.id))
     }
     fun selectLayer(id:String):Boolean {
@@ -1228,14 +1230,14 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     }
     fun duplicateLayer():Boolean {
         val current=document.activeLayer
-        val copy=current.copy(id=drawingId(),name=(current.name+" copy").take(120),locked=false,
+        val copy=current.copy(id=drawingId(),name=(current.name+" copy").takeCompleteGraphemes(120),locked=false,
             objects=current.objects.map { it.copy(id=drawingId()) })
         return commit(onFrame(document.activeFrame.copy(layers=document.activeFrame.layers+copy),copy.id))
     }
     fun setLayer(id:String,name:String?=null,visible:Boolean?=null,locked:Boolean?=null,opacity:Double?=null,blendMode:String?=null):Boolean {
         val old=document.activeFrame.layers.find { it.id==id } ?:return false
         cancel()
-        return commit(onLayer(old.copy(name=name?.trim()?.take(120) ?: old.name,visible=visible ?: old.visible,
+        return commit(onLayer(old.copy(name=name?.trim()?.takeCompleteGraphemes(120) ?: old.name,visible=visible ?: old.visible,
             locked=locked ?:old.locked,opacity=opacity ?:old.opacity,blendMode=blendMode ?:old.blendMode)))
     }
     fun reorderLayer(id:String,index:Int):Boolean {
@@ -1245,7 +1247,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         ls.add(index,ls.removeAt(old));return commit(onFrame(document.activeFrame.copy(layers=ls)))
     }
     fun addFrame(name:String="Frame"):Boolean {
-        val f=DrawingFrame(name=if(name=="Frame")"Frame ${document.frames.size+1}" else name.trim().take(120))
+        val f=DrawingFrame(name=if(name=="Frame")"Frame ${document.frames.size+1}" else name.trim().takeCompleteGraphemes(120))
         return commit(document.copy(frames=document.frames+f,activeFrameId=f.id,activeLayerId=f.layers.first().id))
     }
     private fun copiedFrame(source:DrawingFrame):Pair<DrawingFrame,Map<String,String>>?{
@@ -1275,7 +1277,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
                     sourceStrokeId=it.sourceStrokeId?.let{old->mapped(old)?:old})},advancedDiagramGraph=graph)
         }
         val folders=source.layerFolders?.map{it.copy(id=folderIds.getValue(it.id),parentId=it.parentId?.let{old->folderIds.getValue(old)})}
-        return source.copy(id=drawingId(),name=(source.name+" copy").take(120),layers=layers,layerFolders=folders) to layerIds
+        return source.copy(id=drawingId(),name=(source.name+" copy").takeCompleteGraphemes(120),layers=layers,layerFolders=folders) to layerIds
     }
     fun duplicateFrame():Boolean{
         val f=copiedFrame(document.activeFrame)?.first?:run{reportError("Frame has ambiguous artwork identifiers.");return false}
@@ -1318,7 +1320,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
             activeLayerId=if(selected.id==document.activeFrameId)document.activeLayerId else selected.layers.last().id))
     }
     fun setFrameDuration(ms:Int)=commit(onFrame(document.activeFrame.copy(durationMs=ms)))
-    fun setFrameName(name:String)=commit(onFrame(document.activeFrame.copy(name=name.trim().take(120))))
+    fun setFrameName(name:String)=commit(onFrame(document.activeFrame.copy(name=name.trim().takeCompleteGraphemes(120))))
     fun reorderFrame(id:String,index:Int):Boolean {
         val fs=document.frames.toMutableList(); val old=fs.indexOfFirst { it.id==id }
         if(old<0 || index !in fs.indices)return false
@@ -1723,7 +1725,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
         return objects(document.activeLayer.objects.map{if(it.id==text.id)it.copy(advancedTextPath=path,advancedTextPathObjectId=pathObjectId)else it})
     }
     fun insertAdvancedImage(base64:String,name:String,sourceKind:String,topLeft:DrawingPoint=DrawingPoint(.15,.2),bottomRight:DrawingPoint=DrawingPoint(.85,.8)):Boolean{
-        val mark=DrawingObject(kind="image",toolId="import.image",points=listOf(topLeft,bottomRight),imageBase64=base64,advancedAssetName=name.trim().take(180),advancedAssetKind=sourceKind)
+        val mark=DrawingObject(kind="image",toolId="import.image",points=listOf(topLeft,bottomRight),imageBase64=base64,advancedAssetName=name.trim().takeCompleteGraphemes(180),advancedAssetKind=sourceKind)
         if(!mark.isValid())return false;if(!objects(document.activeLayer.objects+mark))return false;clearSelection();selection=setOf(mark.id);return true
     }
     fun insertText(text:String,at:DrawingPoint=DrawingPoint(.28,.4),fontStyle:String="serif",fontSize:Double?=null,color:String?=null):Boolean {
@@ -1781,7 +1783,7 @@ class DrawingEngine(initial: DrawingDocument = DrawingDocument()) {
     }
     fun setLayerGroup(id:String,group:String):Boolean {
         val layer=document.activeFrame.layers.find{it.id==id} ?:return false
-        return commit(onLayer(layer.copy(group=group.trim().take(120))))
+        return commit(onLayer(layer.copy(group=group.trim().takeCompleteGraphemes(120))))
     }
     fun setGroupVisibility(group:String,visible:Boolean):Boolean {
         if(group.isBlank() || document.activeFrame.layers.none{it.group==group})return false
@@ -1914,13 +1916,32 @@ object DrawingDocumentCodec {
             "recent" to arr(document.recent),"brush" to brush(document.brush),"secondaryColor" to document.secondaryColor,
             "resolutionDpi" to document.resolutionDpi,"swatches" to document.swatches?.let(::arr),
             "workspacePresets" to document.workspacePresets?.let{arr(it.map(::workspace))},
-            "fingerDrawing" to document.fingerDrawing,"twoFingerUndo" to document.twoFingerUndo,"transparentPaper" to document.transparentPaper).apply{document.advancedBrushState?.let{put("advancedBrushState",AdvancedBrushCodec.state(it))};document.advancedColourState?.let{put("advancedColourState",AdvancedColourCodec.encode(it))};document.advancedPaperSurface?.let{put("advancedPaperSurface",it)};document.advancedGuideState?.let{put("advancedGuideState",AdvancedGuideCodec.encode(it))};document.advancedMaterialFavorites?.let{put("advancedMaterialFavorites",JSONArray(it))};document.advancedAnimationState?.let{put("advancedAnimationState",AdvancedAnimationCodec.encode(it))};document.advancedToolPresetState?.let{put("advancedToolPresetState",AdvancedToolPresetCodec.encode(it))};document.advancedInputSettings?.let{put("advancedInputSettings",AdvancedInputCodec.encode(it))};document.advancedSelectionAntiAlias?.let{put("advancedSelectionAntiAlias",it)};document.paperFeatures?.let{put("paperFeatures",JSONArray(it))}}.toString()
-        require(s.toByteArray(Charsets.UTF_8).size<=maximumBytes){"Drawing exceeds the editable document size limit"}
-        return s
+            "fingerDrawing" to document.fingerDrawing,"twoFingerUndo" to document.twoFingerUndo,"transparentPaper" to document.transparentPaper).apply{document.advancedBrushState?.let{put("advancedBrushState",AdvancedBrushCodec.state(it))};document.advancedColourState?.let{put("advancedColourState",AdvancedColourCodec.encode(it))};document.advancedPaperSurface?.let{put("advancedPaperSurface",it)};document.advancedGuideState?.let{put("advancedGuideState",AdvancedGuideCodec.encode(it))};document.advancedMaterialFavorites?.let{put("advancedMaterialFavorites",JSONArray(it))};document.advancedAnimationState?.let{put("advancedAnimationState",AdvancedAnimationCodec.encode(it))};document.advancedToolPresetState?.let{put("advancedToolPresetState",AdvancedToolPresetCodec.encode(it))};document.advancedInputSettings?.let{put("advancedInputSettings",AdvancedInputCodec.encode(it))};document.advancedSelectionAntiAlias?.let{put("advancedSelectionAntiAlias",it)};document.paperFeatures?.let{put("paperFeatures",JSONArray(it))}}
+        // Reject malformed UTF-16 instead of allowing a writer to replace it
+        // silently when a drawing is exported or saved as an attachment.
+        val bytes=try{strictLocalJsonBytes(s)}catch(e:Exception){
+            throw IllegalArgumentException("Drawing contains invalid JSON text.",e)
+        }
+        require(bytes.size<=maximumBytes){"Drawing exceeds the editable document size limit"}
+        return bytes.toString(Charsets.UTF_8)
     }
     fun decode(json:String):DrawingDocument {
-        require(json.toByteArray(Charsets.UTF_8).size<=maximumBytes)
-        val o=JSONObject(json);val g=o.getJSONObject("guide")
+        // The existing String entry point is also strict; encoding with REPORT
+        // prevents malformed surrogate pairs from becoming replacement bytes.
+        require(json.length<=maximumBytes)
+        val encoded=try{StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap(json))}catch(e:Exception){
+            throw IllegalArgumentException("Drawing contains invalid Unicode text.",e)
+        }
+        require(encoded.remaining()<=maximumBytes)
+        return decode(ByteArray(encoded.remaining()).also{encoded.get(it)})
+    }
+    fun decode(bytes:ByteArray):DrawingDocument {
+        require(bytes.size<=maximumBytes)
+        // Validate actual original UTF-8 and unique decoded JSON keys before
+        // JSONObject can recover or coerce malformed input. Do not migrate it.
+        val o=try{strictLocalJsonObject(bytes)}catch(e:Exception){
+            throw IllegalArgumentException("Drawing file is not valid UTF-8 JSON.",e)
+        };val g=o.getJSONObject("guide")
         val document=DrawingDocument(o.getInt("schemaVersion"),o.getString("id"),o.getString("title"),o.getInt("width"),o.getInt("height"),
             o.getString("background"),parse(o.getJSONArray("frames"),60,::frame),o.getString("activeFrameId"),o.getString("activeLayerId"),
             o.getBoolean("onionSkin"),DrawingGuide(g.getString("kind"),g.getDouble("spacing"),g.getBoolean("snap")),o.getBoolean("paperTexture"),

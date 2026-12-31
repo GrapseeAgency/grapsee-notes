@@ -439,7 +439,7 @@ private fun timelineTime(ms:Int)="%02d:%02d.%02d".format(java.util.Locale.ROOT,m
                     feedback?.let{AdvText(it,p,m,16,muted=true,maxLines=4)}
                 }
                 "scene","scene-edit"->{
-                    AdvField(p,m,sceneName,{sceneName=it.take(80)},"advanced-animation-scene-name",Modifier.fillMaxWidth(),"Scene name")
+                    AdvField(p,m,sceneName,{sceneName=it.takeCompleteGraphemes(80)},"advanced-animation-scene-name",Modifier.fillMaxWidth(),"Scene name")
                     AdvNumber(p,m,sceneDuration,40.0..120000.0,"Duration ms","advanced-animation-scene-duration",{sceneDuration=it},Modifier.fillMaxWidth(),
                         formatter={"${it.roundToInt()} ms"})
                     if(id=="scene")doc.frames.forEach{frame->AdvButton(p,m,frame.name,"advanced-animation-scene-frame-${frame.id}",{sceneFrame=frame.id},Modifier.fillMaxWidth(),StudioGlyph.Animation,chosen=sceneFrame==frame.id)}

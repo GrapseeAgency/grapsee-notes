@@ -195,5 +195,15 @@ class LauncherRetryUnitTests(unittest.TestCase):
                 if k.startswith("retry-first-") and path(k).exists():path(k).unlink()
             with self.assertRaises(ValueError):check()
 
+class MalformedDrawingScopeProofTests(unittest.TestCase):
+    def test_actual_missing_raw_or_wrong_scope_never_passes(self):
+        import pathlib,tempfile
+        spec=importlib.util.spec_from_file_location("receipt",TOOL)
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory(prefix="synthetic-malformed-scope-only-") as d:
+            folder=pathlib.Path(d)
+            for platform in ("android","iphone"):
+                with self.assertRaises(ValueError):module.verify_drawing_malformed_gdraw(folder,platform)
+
 if __name__=="__main__":
     unittest.main()
