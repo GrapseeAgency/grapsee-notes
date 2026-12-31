@@ -64,8 +64,10 @@ class AssetReceiptTests(unittest.TestCase):
         focus="  mCurrentFocus=Window{5d63ca3 u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}"
         self.write("launcher-focus.txt","".join(phase+" "+focus+"\n" for phase in ("before-viewport","after-install") for _ in range(3)))
         self.write("teardown.txt",f"avd={f['avd']}\npid={f['pid']}\nbootId={f['bootId']}\nprocessExited=true\nserialAbsent=true\navdDeleteSucceeded=true\navdDirectoryAbsent=true\navdIniAbsent=true\n")
-        for name in ("instrument-status","runner-status","native-private-before-status"):self.write(name+".txt","0\n")
+        for name in ("instrument-status","runner-status","native-private-before-status","native-log-status"):self.write(name+".txt","0\n")
         self.write("avd-delete.txt","")
+        self.write("preflight-attempt.txt","1\n")
+        self.write("boot-identity.txt","".join(f"{k}={f[k]}\n" for k in ("avd","serial","pid","bootId","sdk","boot")))
         self.write("test.log",r.OWNER+":.\nTime: 2.1\nOK (1 test)\n")
         return label,f
     def test_guest_strict_and_teardown_rejected(self):
@@ -75,6 +77,37 @@ class AssetReceiptTests(unittest.TestCase):
     def test_guest_actual_native_success_required(self):
         label,_=self.guest();self.write("test.log",r.OWNER+":.\n")
         with self.assertRaises(ValueError):r.verify_guest(self.d,label)
+    def test_actual_measured_query_and_cover_targets(self):
+        target=dict(actualNodeId=20,actualWidthPx=330,actualHeightPx=108,actualSemanticWidthPx=330,actualSemanticHeightPx=108,actualDensity=2.25,actualEnabled=True)
+        other=dict(target,actualNodeId=21)
+        query=dict(actualSearch="Sticker",actualResult="Stickers",actualQueryTarget=target,actualResultTarget=other,actualStickerPickerPresent=True,actualRootImeObservedAndDismissed=True,actualDraftAndNotebookUnchangedWhileTyping=True)
+        name="diagnostic-asset-sticker-command-query.json"
+        self.write(name,json.dumps([query]));self.assertEqual(r.actual_sticker_query(self.d,1)[0]["query"]["heightDp"],48)
+        query["actualQueryTarget"]=dict(target,actualHeightPx=62,actualSemanticHeightPx=62)
+        self.write(name,json.dumps([query]))
+        with self.assertRaisesRegex(ValueError,"full48"):r.actual_sticker_query(self.d,1)
+        c=dict(actualOwningCoverList=True,actualPhysicalSwipes=3,actualBrowseTarget=other,actualCoverPickerPresent=True)
+        name="diagnostic-asset-cover-list-browse.json";self.write(name,json.dumps(c));self.assertEqual(r.actual_cover_browse(self.d)["physicalSwipes"],3)
+        c["actualPhysicalSwipes"]=0;self.write(name,json.dumps(c))
+        with self.assertRaises(ValueError):r.actual_cover_browse(self.d)
+    def test_actual_storage_trace_requires_true_payload_rejection_commit_and_same_process(self):
+        capacity=dict(actualSdk=35,actualPrivateDirectory=True,actualJavaGetFileStoreSecurityException=True,actualStatFsAvailableBytes=12_000_000)
+        self.write("diagnostic-asset-pack-private-storage-capacity.json",json.dumps(capacity))
+        events=[(1,x) for x in r.PACK_CORRUPT]+[(2,x) for x in r.PACK_VALID]
+        def logs(events,pid=48):
+            self.write("asset-pack-debug-logcat.txt","".join(f"I/PaperAssetPackDebug( {pid}): request={request} step={i+1} {value}\n" for i,(request,value) in enumerate(events)))
+        logs(events);self.assertEqual(r.actual_pack_storage(self.d,48)["process"],48)
+        perm=[(q,"FAILED STORAGE_PREPARATION PERMISSION" if x=="FAILED PAYLOAD_VALIDATION IO" else x) for q,x in events];logs(perm)
+        with self.assertRaisesRegex(ValueError,"rejection versus valid"):r.actual_pack_storage(self.d,48)
+        logs(events[:-1])
+        with self.assertRaises(ValueError):r.actual_pack_storage(self.d,48)
+        logs(events,49)
+        with self.assertRaisesRegex(ValueError,"same native process"):r.actual_pack_storage(self.d,48)
+    def test_actual_first_retry_requires_separate_proof(self):
+        label,_=self.guest();self.write("preflight-attempt.txt","2\n")
+        with self.assertRaisesRegex(ValueError,"first external preflight"):r.verify_guest(self.d,label)
+        label,_=self.guest();self.write("native-log-status.txt","1\n")
+        with self.assertRaisesRegex(ValueError,"wrapper log status"):r.verify_guest(self.d,label)
     def test_same_notebook_raw_not_enough_when_unrelated_changed(self):
         with self.assertRaises(ValueError):r.unchanged({"title":"Actual","attachments":[]},{"title":"Actual","attachments":["wrong"]})
         r.unchanged({"title":"Actual","viewedAt":1},{"title":"Actual","viewedAt":2},("viewedAt",))

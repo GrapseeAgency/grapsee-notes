@@ -542,9 +542,17 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             if(typed==null){
                 EditorIcon(s,ExpandedGlyph.Search,Modifier.padding(horizontal=4.dp).size(19.dp),s.muted)
-                BasicTextField(query,change,modifier=Modifier.weight(1f).heightIn(min=48.dp).padding(horizontal=5.dp,vertical=10.dp).testTag("editor-command-query")
+                BasicTextField(query,change,modifier=Modifier.weight(1f).heightIn(min=48.dp).testTag("editor-command-query")
                     .semantics{contentDescription="Search commands, for example heading, bold or blue"},singleLine=true,textStyle=TextStyle(color=s.ink,fontSize=15.sp),
-                    cursorBrush=SolidColor(s.gold),decorationBox={inner->Box{if(query.isEmpty())Text("Search: heading, bold, blue…",color=s.muted,fontSize=14.sp,maxLines=1);inner()}})
+                    cursorBrush=SolidColor(s.gold),decorationBox={inner->
+                        // Keep the actual editable field and touch area at
+                        // full height. Padding belongs to its text decoration,
+                        // not outside the native editor semantics.
+                        Box(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(horizontal=5.dp,vertical=10.dp),contentAlignment=Alignment.CenterStart){
+                            if(query.isEmpty())Text("Search: heading, bold, blue…",color=s.muted,fontSize=14.sp,maxLines=1)
+                            inner()
+                        }
+                    })
             }else Text(if(q.isEmpty())"Slash commands" else "/$q",modifier=Modifier.weight(1f).padding(horizontal=8.dp),color=s.ink,fontSize=15.sp,fontWeight=FontWeight.SemiBold)
             ActionChip(s,"Close commands","editor-command-close",action=onClose){EditorMiniIcon(EditorMiniGlyph.Close,s.muted,Modifier.size(22.dp))}
         }

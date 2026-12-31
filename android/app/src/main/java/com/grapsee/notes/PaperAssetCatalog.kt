@@ -1,6 +1,7 @@
 package com.grapsee.notes
 
 import android.content.Context
+import android.os.StatFs
 import java.io.DataInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -107,7 +108,8 @@ private fun writeNewAsset(path:Path,bytes:ByteArray) {
 /** Fixed diagnostic phases only; never record art identity or user content. */
 internal enum class PaperAssetPackInstallPhase {
     MAGIC, MANIFEST_LENGTH, MANIFEST_BYTES, MANIFEST_VALIDATION, CURRENT_CATALOG,
-    STORAGE_PREPARATION, STAGING_DIRECTORY, PAYLOAD_READ, PAYLOAD_VALIDATION,
+    STORAGE_PREPARATION, STORAGE_ROOT_READY, STORAGE_CLEANUP_COMPLETE, STORAGE_AVAILABLE_BYTES,
+    STORAGE_SPACE_VALIDATED, STAGING_DIRECTORY, PAYLOAD_READ, PAYLOAD_VALIDATION,
     PAYLOAD_WRITE, TRAILING_BYTES, MANIFEST_WRITE, ATOMIC_COMMIT, COMMITTED, STAGING_CLEANUP
 }
 
@@ -152,6 +154,8 @@ class PaperAssetCatalogStore(
         return statuses
     }
     private fun scan():Index {
+        val available=readAvailable()
+        val knownById=available.associateBy{it.id}
         val locations=linkedMapOf<String,MutableList<Location>>()
         val statuses=linkedMapOf(starter.id to starter.status(true))
         fun append(m:AssetPackManifest,dir:Path?){
@@ -178,13 +182,22 @@ class PaperAssetCatalogStore(
                         val attrs=Files.readAttributes(dir.resolve("art").resolve(e.sha256+".png"),BasicFileAttributes::class.java,NOFOLLOW_LINKS)
                         if(!attrs.isRegularFile||attrs.size()!=e.byteCount.toLong())throw IOException("Installed art is incomplete.")
                     }
-                    append(m,dir);statuses[id]=m.status(false)
+                    val installed=m.status(false)
+                    val known=knownById[id]
+                    if(known!=null&&known.manifestSha256!=m.digest){
+                        // An earlier unlisted local pack may now collide with
+                        // a verified available ID. Keep its bytes for explicit
+                        // review/removal, never authorize its art as current.
+                        statuses[id]=installed.copy(problem="Installed local pack differs from the verified collection. Remove it to install the verified pack.")
+                    }else{
+                        append(m,dir);statuses[id]=installed
+                    }
                 }catch(e:Exception){
                     statuses[id]=PaperAssetPackStatus(id,id,0,0,digest,false,true,e.message?:"Installed pack needs repair.")
                 }
             }}
         }
-        readAvailable().forEach{known->if(known.id !in statuses)statuses[known.id]=known}
+        available.forEach{known->if(known.id !in statuses)statuses[known.id]=known}
         val items=locations.values.map{it.first().entry}
         return Index(PaperAssetCatalogSnapshot(items,statuses.values.toList()),locations)
     }
@@ -249,8 +262,12 @@ class PaperAssetCatalogStore(
         for(e in m.entries)if(before.locations[e.id]?.firstOrNull()?.entry?.let{it!=e}==true)throw IOException("Conflicting asset identity: ${e.id}")
         mark(PaperAssetPackInstallPhase.STORAGE_PREPARATION)
         ensureRoot()
+        mark(PaperAssetPackInstallPhase.STORAGE_ROOT_READY)
         cleanupInterruptedWrites()
+        mark(PaperAssetPackInstallPhase.STORAGE_CLEANUP_COMPLETE)
+        mark(PaperAssetPackInstallPhase.STORAGE_AVAILABLE_BYTES)
         if(usableBytes(root)<m.byteCount+raw.size+65536L)throw IOException("Not enough local storage for this asset pack.")
+        mark(PaperAssetPackInstallPhase.STORAGE_SPACE_VALIDATED)
         val stage=root.resolve(".stage-"+UUID.randomUUID().toString())
         val destination=root.resolve("pack-"+m.id)
         mark(PaperAssetPackInstallPhase.STAGING_DIRECTORY)
@@ -332,7 +349,11 @@ class PaperAssetCatalogStore(
             val manifest=context.assets.open(base+"starter/manifest.json").use{readSmallAssetStream(it,PaperAssetPackLimits.manifestBytes)}
             val available=try{context.assets.open(base+"available-packs.json").use{readSmallAssetStream(it,PaperAssetPackLimits.manifestBytes)}}catch(_:java.io.FileNotFoundException){null}
             return PaperAssetCatalogStore(context.filesDir.toPath().resolve("paper-asset-packs"),manifest,
-                {name->context.assets.open(base+"starter/art/"+name)},available)
+                {name->context.assets.open(base+"starter/art/"+name)},available,
+                // Android FileStore access always throws SecurityException.
+                // Measure actual app-available bytes on our exact privately
+                // owned directory, after ensureRoot, with the native API.
+                usableBytes={ownedPrivatePath->StatFs(ownedPrivatePath.toString()).availableBytes})
         }
     }
 }

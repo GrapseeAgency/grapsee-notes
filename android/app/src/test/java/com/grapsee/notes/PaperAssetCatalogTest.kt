@@ -177,4 +177,46 @@ class PaperAssetCatalogTest {
         assertArrayEquals(byteArrayOf(1,2,3,4),Files.readAllBytes(note))
         assertTrue(catalog.remove(pack));assertArrayEquals(byteArrayOf(1,2,3,4),Files.readAllBytes(note))
     }
+    @Test fun laterKnownDescriptorConflictsKeepExactLocalPackAndEmbeddedArtworkUntilExplicitRemove(){
+        val old=store();val localRow=row(id="fixture:local",name="Local alternate").put("roles",JSONArray(listOf("sticker","folder")))
+        val local=old.install(ByteArrayInputStream(pack(rows=listOf(localRow))))
+        val stale=old.snapshot().items.single{it.id=="fixture:local"}
+        val selected=old.loadSticker(stale);val selectedCover=old.loadCover(stale)
+        val bookPath=temporary.root.toPath().resolve("descriptor-upgrade-note.json")
+        val book=Notebook(bookPath)
+        val saved=book.commitDraft(book.snapshot(),Draft(null,"Preserved","Exact writing").addSticker(selected)!!.withCover(null,selectedCover)!!)
+        val notebookBytes=Files.readAllBytes(bookPath)
+        val oldDir=root.resolve("pack-fixture-pack")
+        val manifestBytes=Files.readAllBytes(oldDir.resolve("manifest.json"))
+        val imagePath=oldDir.resolve("art").resolve(stale.sha256+".png");val imageBytes=Files.readAllBytes(imagePath)
+        val verifiedWire=pack(rows=listOf(row(id="fixture:official",name="Verified fixture")))
+        val raw=java.io.DataInputStream(ByteArrayInputStream(verifiedWire)).use{
+            val magic=ByteArray(PaperAssetCatalogStore.magic.size);it.readFully(magic)
+            assertArrayEquals(PaperAssetCatalogStore.magic,magic)
+            ByteArray(it.readInt()).also{bytes->it.readFully(bytes)}
+        }
+        val verifiedDigest=paperAssetSha256(raw);assertNotEquals(local.manifestSha256,verifiedDigest)
+        val available=strictLocalJsonBytes(JSONObject().put("format","grapsee-paper-available-packs").put("version",1)
+            .put("packs",JSONArray(listOf(JSONObject().put("packId",local.id).put("title","Fixture pack").put("entryCount",1)
+                .put("byteCount",art.size).put("manifestSha256",verifiedDigest)))))
+        val upgraded=PaperAssetCatalogStore(root,Files.readAllBytes(starter.resolve("manifest.json")),
+            {name->Files.newInputStream(starter.resolve("art").resolve(name))},available)
+        val snapshot=upgraded.snapshot();val conflict=snapshot.packs.single{it.id==local.id}
+        assertTrue(conflict.installed);assertNotNull(conflict.problem);assertEquals(local.manifestSha256,conflict.manifestSha256)
+        assertEquals(82,snapshot.items.size);assertFalse(snapshot.items.contains(stale))
+        reject{upgraded.loadSticker(stale)};reject{upgraded.loadCover(stale)}
+        reject{upgraded.install(ByteArrayInputStream(verifiedWire))}
+        assertArrayEquals(manifestBytes,Files.readAllBytes(oldDir.resolve("manifest.json")));assertArrayEquals(imageBytes,Files.readAllBytes(imagePath))
+        assertArrayEquals(notebookBytes,Files.readAllBytes(bookPath));assertEquals(saved,Notebook(bookPath).snapshot())
+        assertFalse(upgraded.remove(local));assertTrue(upgraded.remove(conflict));assertFalse(Files.exists(oldDir))
+        val current=upgraded.install(ByteArrayInputStream(verifiedWire));assertTrue(current.installed);assertNull(current.problem)
+        assertEquals(verifiedDigest,current.manifestSha256)
+        assertArrayEquals(art,upgraded.loadSticker(upgraded.snapshot().items.single{it.id=="fixture:official"}).bytes())
+        reject{upgraded.loadSticker(stale)}
+        val reopened=Notebook(bookPath).snapshot();assertEquals(saved,reopened)
+        assertArrayEquals(selected.bytes(),reopened.notes.single().stickers.single().art.bytes())
+        assertArrayEquals(selectedCover.bytes(),reopened.notes.single().customCover!!.bytes())
+        assertArrayEquals(notebookBytes,Files.readAllBytes(bookPath));noPartial()
+    }
+
 }

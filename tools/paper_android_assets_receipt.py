@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse,base64,hashlib,importlib.util,json,math,re,subprocess,sys
 from pathlib import Path
 from paper_d_offline_smoke_receipt import bounded,strict_json,png_pixels
+from paper_draft_desk_receipt import verify_desk_external_retry
 
 TOOL=Path(__file__).parent
 spec=importlib.util.spec_from_file_location("paper_integrity",TOOL/"paper-android-integrity-receipt.py")
@@ -91,7 +92,9 @@ def verify_guest(directory: Path, label: str):
             and re.search(r"(?m)^Time: [0-9]+(?:\.[0-9]+)?\s*$", test_log),
             "actual exact single native test did not pass")
     require(raw(directory/"runner-status.txt").strip()=="0" and raw(directory/"native-private-before-status.txt").strip()=="0","Actual native runner/private initial proof failed")
-    return pre
+    require(raw(directory/"native-log-status.txt").strip()=="0","Actual truthful native wrapper log status differs")
+    retry=verify_desk_external_retry(directory,pre)
+    return dict(pre,externalLauncherRetry=retry) if retry else pre
 
 def stage_proof(d,theme,kind):
     lines=raw(d/"diagnostic-asset-native-stages.txt").splitlines()
@@ -104,6 +107,47 @@ def stage_proof(d,theme,kind):
     matches=[m for m in matches if m]
     require(len(matches)==len(lines) and len({m.group(1) for m in matches})==1 and int(matches[0].group(1))>0 and [m.group(2) for m in matches]==lines,"Actual exact native logcat/stage file mismatch")
     return dict(process=int(matches[0].group(1)),milestones=expected)
+
+def actual_target(x):
+    expected={"actualNodeId","actualWidthPx","actualHeightPx","actualSemanticWidthPx","actualSemanticHeightPx","actualDensity","actualEnabled"}
+    require(isinstance(x,dict) and set(x)==expected and type(x["actualNodeId"]) is int and x["actualNodeId"]>0 and x["actualEnabled"] is True and x["actualDensity"]==2.25,"Actual native target identity/density/enabled proof invalid")
+    require(all(type(x[k]) in (float,int) and math.isfinite(x[k]) and x[k]>0 for k in expected if k not in ("actualNodeId","actualEnabled","actualDensity")),"Actual target bounds invalid")
+    require(x["actualWidthPx"]>=x["actualSemanticWidthPx"]-1 and x["actualHeightPx"]>=x["actualSemanticHeightPx"]-1 and x["actualWidthPx"]/2.25>=47.98 and x["actualHeightPx"]/2.25>=47.98,"Actual native target is not complete full48")
+    return dict(node=x["actualNodeId"],widthDp=x["actualWidthPx"]/2.25,heightDp=x["actualHeightPx"]/2.25)
+
+def actual_sticker_query(d,count):
+    rows=j(d/"diagnostic-asset-sticker-command-query.json")
+    require(isinstance(rows,list) and len(rows)==count,"Actual native command search count differs")
+    out=[]
+    for x in rows:
+        require(set(x)=={"actualSearch","actualResult","actualQueryTarget","actualResultTarget","actualStickerPickerPresent","actualRootImeObservedAndDismissed","actualDraftAndNotebookUnchangedWhileTyping"} and x["actualSearch"]=="Sticker" and x["actualResult"]=="Stickers" and x["actualStickerPickerPresent"] is True and x["actualRootImeObservedAndDismissed"] is True and x["actualDraftAndNotebookUnchangedWhileTyping"] is True,"Actual native filtered query/result/picker differs")
+        q=actual_target(x["actualQueryTarget"]);result=actual_target(x["actualResultTarget"])
+        require(q["node"]!=result["node"],"Actual input and filtered result are not distinct")
+        out.append(dict(query=q,result=result))
+    return out
+
+def actual_cover_browse(d):
+    x=j(d/"diagnostic-asset-cover-list-browse.json")
+    require(set(x)=={"actualOwningCoverList","actualPhysicalSwipes","actualBrowseTarget","actualCoverPickerPresent"} and x["actualOwningCoverList"] is True and x["actualCoverPickerPresent"] is True and type(x["actualPhysicalSwipes"]) is int and 1<=x["actualPhysicalSwipes"]<=16,"Actual owned cover-list gesture/Browse proof differs")
+    return dict(physicalSwipes=x["actualPhysicalSwipes"],browse=actual_target(x["actualBrowseTarget"]))
+
+PACK_PREFIX=["RESULT_ACCEPTED","METADATA_QUERY","EXTENSION_ACCEPTED","STREAM_OPENED",
+ "STORE_MAGIC","STORE_MANIFEST_LENGTH","STORE_MANIFEST_BYTES","STORE_MANIFEST_VALIDATION","STORE_CURRENT_CATALOG",
+ "STORE_STORAGE_PREPARATION","STORE_STORAGE_ROOT_READY","STORE_STORAGE_CLEANUP_COMPLETE","STORE_STORAGE_AVAILABLE_BYTES","STORE_STORAGE_SPACE_VALIDATED","STORE_STAGING_DIRECTORY"]
+PAYLOAD=["STORE_PAYLOAD_READ","STORE_PAYLOAD_VALIDATION","STORE_PAYLOAD_WRITE"]
+PACK_CORRUPT=PACK_PREFIX+PAYLOAD+PAYLOAD[:2]+["STORE_STAGING_CLEANUP","FAILED PAYLOAD_VALIDATION IO"]
+PACK_VALID=PACK_PREFIX+PAYLOAD*2+["STORE_TRAILING_BYTES","STORE_MANIFEST_WRITE","STORE_ATOMIC_COMMIT","STORE_COMMITTED","REFRESH_STARTED","CURRENT_RECEIPT_CONFIRMED"]
+
+def actual_pack_storage(d,native_process):
+    x=j(d/"diagnostic-asset-pack-private-storage-capacity.json")
+    require(set(x)=={"actualSdk","actualPrivateDirectory","actualJavaGetFileStoreSecurityException","actualStatFsAvailableBytes"} and x["actualSdk"]==35 and x["actualPrivateDirectory"] is True and x["actualJavaGetFileStoreSecurityException"] is True and type(x["actualStatFsAvailableBytes"]) is int and x["actualStatFsAvailableBytes"]>63463+65536,"Actual API35 private storage diagnosis/capacity absent")
+    pattern=re.compile(r"I/PaperAssetPackDebug\(\s*(\d+)\): request=(\d+) step=(\d+) (.+)")
+    lines=raw(d/"asset-pack-debug-logcat.txt").splitlines();rows=[pattern.fullmatch(l) for l in lines if l.startswith("I/PaperAssetPackDebug")]
+    require(rows and all(rows) and all(int(m.group(1))==native_process for m in rows),"Actual fixed install trace not linked to same native process")
+    require([int(m.group(3)) for m in rows]==list(range(1,len(rows)+1)),"Actual install diagnostics missing/repeated/out of order")
+    expected=[(1,x) for x in PACK_CORRUPT]+[(2,x) for x in PACK_VALID]
+    require([(int(m.group(2)),m.group(4)) for m in rows]==expected,"Actual corrupt payload rejection versus valid atomic install/current receipt not proved")
+    return dict(storage=x,corrupt=PACK_CORRUPT,valid=PACK_VALID,process=native_process)
 
 def keyed(rows,what):
     require(isinstance(rows,list) and all(isinstance(x,dict) and isinstance(x.get("id"),str) for x in rows),"Actual invalid "+what)
@@ -347,9 +391,14 @@ def seal(root,revision):
             label={"sticker":"ordinary-sticker-functional","pack":"asset-pack-portability","appearance":"catalog-appearance"}[kind]
             proof=raw(d/f"diagnostic-{label}-proof.txt")
             require(proof.startswith("NONCANONICAL real native functional evidence\n"),"Actual native proof file missing")
-            cases[name]=dict(passed=True,guest=g,native=native,result={"sticker":sticker,"pack":pack,"appearance":appearance}[kind](d))
+            result={"sticker":sticker,"pack":pack,"appearance":appearance}[kind](d)
+            if kind in ("sticker","pack"):result["actualFilteredStickerCommand"]=actual_sticker_query(d,2 if kind=="sticker" else 1)
+            if kind=="pack":result["actualPrivateStorageAndInstallTrace"]=actual_pack_storage(d,native["process"])
+            if kind=="appearance":result["actualCoverListBrowse"]=actual_cover_browse(d)
+            cases[name]=dict(passed=True,guest=g,native=native,result=result)
         except Exception as e:cases[name]=dict(passed=False,error=str(e));errors.append(name+": "+str(e))
     boots=[c["guest"]["bootId"] for c in cases.values() if c["passed"]]
+    boots.extend(c["guest"]["externalLauncherRetry"]["firstBootId"] for c in cases.values() if c["passed"] and "externalLauncherRetry" in c["guest"])
     if len(boots)!=len(set(boots)):errors.append("Actual unique fresh guest boot identity reused")
     hashes={}
     for p in sorted(root.rglob("*")):

@@ -16,6 +16,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -1105,21 +1106,76 @@ class PaperBatchCJourneyTest {
         runCatching{File(dir,"diagnostic-asset-failure-$safe-compose.txt").writeText(screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60))}
             .exceptionOrNull()?.let(failure::addSuppressed)
     }
+    private fun measuredAssetTarget(id:String):JSONObject{
+        target(id);node(id).assertIsEnabled()
+        val n=node(id).fetchSemanticsNode();val b=n.boundsInRoot;val density=ctx.resources.displayMetrics.density
+        return JSONObject().put("actualNodeId",n.id).put("actualWidthPx",b.width.toDouble()).put("actualHeightPx",b.height.toDouble())
+            .put("actualSemanticWidthPx",n.size.width).put("actualSemanticHeightPx",n.size.height)
+            .put("actualDensity",density.toDouble()).put("actualEnabled",true)
+    }
     private fun openActualStickerCommand(s:ActivityScenario<NotesActivity>){
         try{
             action("editor-insert");if(shown("paper-format-all"))action("paper-format-all")
             await("editor-command-menu")
-            val sticker="editor-command-insert-sticker"
-            if(!exists(sticker)){
-                // The actual Writer command LazyVerticalGrid owns scrolling.
-                // No broad descendant scroll selector or repeated command.
-                val owner=hasTestTag("editor-command-grid") and hasAnyAncestor(hasTestTag("editor-command-menu")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
-                screen.waitUntil(25000){screen.onAllNodes(owner,useUnmergedTree=true).fetchSemanticsNodes().size==1}
-                screen.onNode(owner,useUnmergedTree=true).performScrollToNode(hasTestTag(sticker))
+            val query="editor-command-query";val sticker="editor-command-insert-sticker"
+            val owner=hasTestTag(query) and hasAnyAncestor(hasTestTag("editor-command-menu")) and SemanticsMatcher.keyIsDefined(SemanticsActions.SetText)
+            screen.waitUntil(25000){screen.onAllNodes(owner,useUnmergedTree=true).fetchSemanticsNodes().size==1}
+            val actualQuery=measuredAssetTarget(query)
+            // Actual user command search. No broad lazy-grid traversal or
+            // retry after an action; the real filtered result must exist.
+            var displayed:Draft?=null;var route:ExpandedDestination?=null
+            s.onActivity{a->val m=ViewModelProvider(a)[NotesModel::class.java];displayed=m.draft;route=m.expandedDestination}
+            val original=requireNotNull(displayed);val diskBefore=java.nio.file.Files.readAllBytes(file)
+            fun current()=model(s){m->m.draft===original&&m.expandedDestination==route}
+            fun actualRootIme():Boolean{
+                var visible=false;s.onActivity{a->val root=a.window.decorView.rootWindowInsets;val type=android.view.WindowInsets.Type.ime()
+                    visible=root?.isVisible(type)==true||(root?.getInsets(type)?.bottom?:0)>0};return visible
             }
-            reveal(sticker);target(sticker);node(sticker).assertIsEnabled();tap(sticker)
-            await("paper-asset-catalog-sticker")
+            tap(query);node(query).performTextReplacement("Sticker")
+            screen.waitUntil(12000){actualRootIme()}
+            assertTrue(current());await("editor-command-menu")
+            // Only dismiss an actually visible current root IME, not a
+            // retained accessibility-window record after focus changes.
+            shell("input keyevent 4")
+            var since=0L
+            screen.waitUntil(20000){if(nativeIme(s)){since=0;false}else{
+                val now=SystemClock.uptimeMillis();if(since==0L)since=now;now-since>=500
+            }}
+            await("editor-command-menu");assertTrue(current())
+            assertArrayEquals(diskBefore,java.nio.file.Files.readAllBytes(file))
+            assertEquals("Sticker",node(query).fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+            val actualResult=hasTestTag(sticker) and hasAnyAncestor(hasTestTag("editor-command-grid")) and hasAnyAncestor(hasTestTag("editor-command-menu"))
+            screen.waitUntil(25000){screen.onAllNodes(actualResult,useUnmergedTree=true).fetchSemanticsNodes().size==1&&fullyVisible(sticker)}
+            val resultTarget=measuredAssetTarget(sticker);textWithin(sticker,"Stickers")
+            tap(sticker);await("paper-asset-catalog-sticker")
+            val evidence=File(dir,"diagnostic-asset-sticker-command-query.json")
+            val rows=if(evidence.isFile)JSONArray(evidence.readText())else JSONArray()
+            rows.put(JSONObject().put("actualSearch","Sticker").put("actualResult","Stickers").put("actualQueryTarget",actualQuery)
+                .put("actualResultTarget",resultTarget).put("actualStickerPickerPresent",true)
+                .put("actualRootImeObservedAndDismissed",true).put("actualDraftAndNotebookUnchangedWhileTyping",true))
+            evidence.writeText(rows.toString())
         }catch(failure:Throwable){assetFailure(s,"actual-sticker-command",failure);throw failure}
+    }
+    private fun openActualCoverCatalogFromChooser(s:ActivityScenario<NotesActivity>){
+        try{
+            await("note-cover-chooser")
+            val tag="editor-catalog-cover-browse"
+            val owner=hasAnyAncestor(hasTestTag("note-cover-chooser")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+            screen.waitUntil(25000){screen.onAllNodes(owner,useUnmergedTree=true).fetchSemanticsNodes().size==1}
+            var swipes=0
+            while(!(exists(tag)&&fullyVisible(tag))&&swipes<16){
+                val scroll=screen.onNode(owner,useUnmergedTree=true);assertTrue(scroll.isDisplayed())
+                val n=scroll.fetchSemanticsNode();val b=n.boundsInRoot
+                assertTrue("Actual current cover list visible",b.width>=n.size.width-1f&&b.height>=n.size.height-1f&&b.height>108)
+                scroll.performTouchInput{swipe(Offset(width*.5f,height*.85f),Offset(width*.5f,height*.15f),450)}
+                swipes++;screen.waitForIdle()
+            }
+            assertTrue("Actual bounded current cover list scroll revealed Browse",swipes>0&&exists(tag)&&fullyVisible(tag))
+            val actual=measuredAssetTarget(tag);textWithin(tag,"Browse more notebook covers")
+            tap(tag);await("paper-asset-catalog-cover")
+            File(dir,"diagnostic-asset-cover-list-browse.json").writeText(JSONObject().put("actualOwningCoverList",true)
+                .put("actualPhysicalSwipes",swipes).put("actualBrowseTarget",actual).put("actualCoverPickerPresent",true).toString())
+        }catch(failure:Throwable){assetFailure(s,"actual-cover-list-browse",failure);throw failure}
     }
     private fun openActualIllustratedFolderCatalog(s:ActivityScenario<NotesActivity>){
         try{
@@ -1425,6 +1481,16 @@ class PaperBatchCJourneyTest {
         // already verified disposable native instrumentation process.
         val diagnostics=PaperAssetPackNativeDiagnostics.begin(ctx)
         try{
+            // Actual official API35 app-private storage diagnostic. This is
+            // not a permission workaround, parser bypass, or success proof.
+            assertTrue(ctx.filesDir.isDirectory)
+            val unavailable=runCatching{java.nio.file.Files.getFileStore(ctx.filesDir.toPath())}.exceptionOrNull()
+            assertTrue("Actual Android Java getFileStore is unsupported",unavailable is SecurityException)
+            val available=android.os.StatFs(ctx.filesDir.path).availableBytes
+            assertTrue("Actual owned private storage has usable capacity",available>good.size+65536L)
+            File(dir,"diagnostic-asset-pack-private-storage-capacity.json").writeText(JSONObject()
+                .put("actualSdk",Build.VERSION.SDK_INT).put("actualPrivateDirectory",true)
+                .put("actualJavaGetFileStoreSecurityException",true).put("actualStatFsAvailableBytes",available).toString())
             val invalidName=source(bad);val validName=source(good)
             File(dir,"diagnostic-asset-pack-real-input.gpaperpack").writeBytes(good)
             File(dir,"diagnostic-asset-pack-invalid-input.sha256").writeText(sha(bad))
@@ -1616,7 +1682,7 @@ class PaperBatchCJourneyTest {
             }
             action("editor-more");action("editor-art");await("note-cover-chooser")
             val oldApply=oldClick("editor-art-apply");val oldBack=oldClick("paper-page-back")
-            action("editor-catalog-cover-browse");await("paper-asset-catalog-cover");choose(s,coverArt,"Winter fir tree with snow")
+            openActualCoverCatalogFromChooser(s);choose(s,coverArt,"Winter fir tree with snow")
             await("note-cover-chooser");awaitModel(s){it.chooserCustomCover?.let{c->sha(c.bytes())==coverSHA}==true}
             assertEquals(untouched,live(s));assertArrayEquals(originalBytes,java.nio.file.Files.readAllBytes(file))
             screen.runOnIdle{oldApply();oldBack()};screen.waitForIdle();await("note-cover-chooser")
