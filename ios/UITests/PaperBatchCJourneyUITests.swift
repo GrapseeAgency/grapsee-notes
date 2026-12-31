@@ -475,4 +475,343 @@ final class PaperBatchCJourneyUITests:XCTestCase {
         XCTAssertTrue(app.staticTexts["Actual compact writing"].exists)
         proof("compact-functional","Actual compact large-text native 44pt save/format controls, typed real note content, saved and reopened actual note by native search.")
     }
+    // Separate, noncanonical authentic ordinary-art journeys. Only the existing
+    // disposable C fixture is seeded; all selection, editing and saving below
+    // are real visible native actions. Independent host byte/pixel receipts
+    // are required in addition to these original native UI attachments.
+    private func assetEventually(_ message:String,_ predicate:@escaping()->Bool){
+        let e=XCTNSPredicateExpectation(predicate:NSPredicate{_,_ in predicate()},object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:30),.completed,message)
+    }
+    private func assetUnique(_ id:String)->XCUIElement{
+        let matches=app.descendants(matching:.any).matching(identifier:id)
+        assetEventually("Exact native element "+id){matches.count==1}
+        XCTAssertEqual(matches.count,1,id)
+        return matches.firstMatch
+    }
+    private func assetAction(_ id:String,anchor:String?=nil){
+        if let anchor{materialize(el(id),anchor:anchor)}
+        let item=assetUnique(id)
+        assetEventually("Native enabled "+id){item.exists && item.isEnabled}
+        reveal(item)
+        assetEventually("Current actual native target "+id){item.exists && item.isEnabled && item.isHittable}
+        target(id);XCTAssertTrue(item.isEnabled && item.isHittable,id)
+        XCTAssertEqual(app.descendants(matching:.any).matching(identifier:id).count,1,id)
+        item.tap()
+    }
+    private func assetInput(_ id:String,_ text:String,submit:Bool){
+        let field=assetUnique(id)
+        target(id);XCTAssertTrue(field.isEnabled);field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:15))
+        field.typeText(text)
+        assetEventually("Complete native text entry "+id){field.value as? String==text}
+        if submit{
+            field.typeText("\n")
+            assetEventually("Actual native keyboard dismissal "+id){!self.app.keyboards.firstMatch.exists}
+            XCTAssertEqual(field.value as? String,text)
+        }
+    }
+    private func assetStage(_ key:String,_ facts:String=""){
+        XCTAssertEqual(app.state,.runningForeground)
+        XCTAssertGreaterThan(app.frame.height,app.frame.width)
+        let a=XCTAttachment(data:XCUIScreen.main.screenshot().pngRepresentation,uniformTypeIdentifier:"public.png")
+        a.name="diagnostic-paper-authentic-"+key;a.lifetime = .keepAlways;add(a)
+        let h=XCTAttachment(string:"NONCANONICAL actual native "+key+"\n"+facts+"\n"+app.debugDescription)
+        h.name="diagnostic-paper-authentic-"+key+"-hierarchy";h.lifetime = .keepAlways;add(h)
+    }
+    private let assetWinterID="sheet:a2a698409759f5014234ed2f2cb39a2193c9f8c300b8f02f735e7265c6f51f12:r01c01"
+    private let assetWinterTitle="Snowboarding kitten"
+    private let assetMarineID="sheet:4f46ffd77aff7d6e7139d3e991f4f76bdd6748b721e190a1fad425663b60527b:r01c01"
+    private let assetMarineTitle="Clownfish and anemone"
+    private let assetFolderID="sheet:903aec28b86ec79efd0be145578dad8611fe5f23582605ca964817aaf67148f1:r01c01"
+    private let assetFolderTitle="Paraglider over hills"
+    private let assetCoverID="covers:cv-0168"
+    private let assetCoverTitle="Winter fir tree with snow · Washi book"
+    private func assetCommandPicker(){
+        assetAction("editor-commands")
+        assetInput("editor-command-search","Stickers",submit:false)
+        assetAction("editor-stickers")
+        wait("paper-sticker-picker")
+        assetEventually("Actual picker, not native IME"){!self.app.keyboards.firstMatch.exists}
+        XCTAssertFalse(el("paper-sticker-picker-insert").isEnabled)
+    }
+    private func assetPackPickerCancel(){
+        assetAction("paper-sticker-manage-packs");wait("paper-asset-pack-manager")
+        assetAction("paper-packs-import")
+        let query=app.buttons.matching(NSPredicate(format:"label == %@ AND identifier != %@","Cancel","paper-packs-close"))
+        assetEventually("Unique genuine native Files Cancel"){
+            query.allElementsBoundByIndex.filter{$0.isHittable && $0.isEnabled}.count==1 &&
+                !self.el("paper-packs-import").isHittable
+        }
+        let cancel=query.allElementsBoundByIndex.filter{$0.isHittable && $0.isEnabled}.first!
+        XCTAssertTrue(full(cancel));XCTAssertGreaterThanOrEqual(cancel.frame.width,43.99)
+        XCTAssertGreaterThanOrEqual(cancel.frame.height,43.99)
+        assetStage("pack-files-picker","Actual system Files selection opened; no file selected.")
+        cancel.tap()
+        assetEventually("Actual pack manager resumed"){self.el("paper-packs-import").isHittable && self.el("paper-packs-import").isEnabled}
+        assetStage("pack-files-canceled","Actual native picker canceled; no installation is claimed.")
+        assetAction("paper-packs-close")
+        assetEventually("Actual sticker picker resumed"){self.el("paper-sticker-picker-close").isHittable}
+        XCTAssertFalse(el("paper-sticker-picker-insert").isEnabled)
+    }
+    private func assetStickerChoice(_ id:String,_ title:String,insert:Bool){
+        wait("paper-sticker-picker");assetInput("paper-sticker-picker-search",title,submit:true)
+        let tile="paper-sticker-art-"+id
+        assetAction(tile)
+        XCTAssertEqual(assetUnique(tile).label,title);XCTAssertTrue(el(tile).isSelected)
+        XCTAssertEqual(el("paper-sticker-picker-insert").value as? String,title)
+        assetStage(insert ? (id==assetWinterID ? "winter-selected":"marine-selected"):"sticker-cancel-selected",
+                   "Exact loaded native catalogue title: "+title+"; ID: "+id)
+        if insert{assetAction("paper-sticker-picker-insert")}else{assetAction("paper-sticker-picker-close")}
+        absent("paper-sticker-picker");wait("note-title");XCTAssertEqual(el("note-title").value as? String,"Product Roadmap")
+    }
+    private func assetPlacementID(_ title:String)->String{
+        let q=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label == %@",
+                                              "editor-sticker-select-","Select "+title))
+        assetEventually("Exact real sticker selector "+title){q.count==1}
+        let id=String(q.firstMatch.identifier.dropFirst("editor-sticker-select-".count))
+        XCTAssertNotNil(UUID(uuidString:id));XCTAssertFalse(id.isEmpty)
+        return id
+    }
+    private func assetSelectSticker(_ id:String,_ title:String){
+        let selector="editor-sticker-select-"+id
+        assetAction(selector)
+        XCTAssertEqual(assetUnique(selector).label,"Select "+title)
+        XCTAssertTrue(el(selector).isSelected)
+        wait("editor-sticker-geometry")
+    }
+    private func assetReadOnlyVisible(_ item:XCUIElement){
+        if let scroll=app.scrollViews.allElementsBoundByIndex.first(where:{
+            $0.isHittable && $0.frame.width>=app.frame.width*0.8 && $0.descendants(matching:.any).matching(identifier:item.identifier).firstMatch.exists
+        }){
+            let viewport=scroll.frame.intersection(app.frame)
+            for _ in 0..<10 where !full(item,inside:viewport,hit:false){
+                if item.frame.midY<viewport.midY{scroll.swipeDown()}else{scroll.swipeUp()}
+            }
+            XCTAssertTrue(full(item,inside:viewport,hit:false),item.identifier)
+        }
+        XCTAssertTrue(full(item,hit:false),item.identifier)
+    }
+    private func assetGeometry()->String{
+        let g=assetUnique("editor-sticker-geometry");assetReadOnlyVisible(g)
+        let value=g.label
+        let parts=assetGeometryParts(value)
+        XCTAssertEqual(value,"X \(parts[0])%, Y \(parts[1])%, width \(parts[2])%, rotation \(parts[3])°")
+        return value
+    }
+    private func assetGeometryParts(_ value:String)->[Int]{
+        let expression=try! NSRegularExpression(pattern:"-?[0-9]+")
+        let ns=value as NSString
+        let parts=expression.matches(in:value,range:NSRange(location:0,length:ns.length)).compactMap{Int(ns.substring(with:$0.range))}
+        XCTAssertEqual(parts.count,4,value)
+        return parts.count==4 ? parts:[Int.min,Int.min,Int.min,Int.min]
+    }
+    private func assetGeometryEquals(_ expected:String){
+        assetEventually("Exact actual selected sticker geometry "+expected){self.el("editor-sticker-geometry").label==expected}
+        XCTAssertEqual(assetGeometry(),expected)
+    }
+    private func assetGesture(_ id:String,_ title:String,kind:String)->String{
+        assetSelectSticker(id,title)
+        let before=assetGeometry(),parts=assetGeometryParts(before)
+        let placement="editor-sticker-placement-"+id
+        let item=assetUnique(placement)
+        target(placement);XCTAssertEqual(item.label,title);XCTAssertTrue(item.isSelected)
+        switch kind{
+        case "move":
+            let start=item.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+            start.press(forDuration:0.10,thenDragTo:start.withOffset(CGVector(dx:15,dy:0)))
+        case "resize":item.pinch(withScale:1.25,velocity:1)
+        case "rotate":item.rotate(CGFloat.pi/6,withVelocity:1)
+        default:XCTFail("Unknown actual native gesture");return before
+        }
+        assetEventually("Real \(kind) must change selected placement"){self.el("editor-sticker-geometry").label != before && self.el("editor-sticker-geometry").exists}
+        let after=assetGeometry(),changed=assetGeometryParts(after)
+        switch kind{
+        case "move":XCTAssertGreaterThanOrEqual(abs(changed[0]-parts[0]),2)
+        case "resize":XCTAssertGreaterThanOrEqual(changed[2]-parts[2],3)
+        case "rotate":
+            let delta=abs(changed[3]-parts[3]);XCTAssertGreaterThanOrEqual(min(delta,360-delta),10)
+        default:break
+        }
+        assetStage("sticker-"+kind,"placement=\(id)\nbefore=\(before)\nafter=\(after)")
+        // A single true Undo and Redo must restore the exact readout; no
+        // synthesized geometry or direct draft setter is available to XCUI.
+        assetAction("editor-undo");assetSelectSticker(id,title);assetGeometryEquals(before)
+        assetAction("editor-redo");assetSelectSticker(id,title);assetGeometryEquals(after)
+        return after
+    }
+    private func assetReaderArtwork(_ id:String,_ title:String){
+        let item=assetUnique("detail-sticker-"+id)
+        assetReadOnlyVisible(item);XCTAssertEqual(item.label,title)
+    }
+    private func assetProductWriting(){
+        XCTAssertEqual(el("note-title").value as? String,"Product Roadmap")
+        let actual=app.textViews.allElementsBoundByIndex.compactMap{$0.value as? String}.joined(separator:" ")
+        XCTAssertTrue(actual.contains("January release"));XCTAssertTrue(actual.contains("Before we ship"))
+        for (label,checked) in productTasks{task(label,checked)}
+    }
+    private func assetRelaunch(){
+        app.terminate()
+        assetEventually("Real first application process stopped"){self.app.state == .notRunning}
+        // Give the independent host observer time to read actual process
+        // absence; no simulated process identity or data is injected.
+        Thread.sleep(forTimeInterval:3);XCTAssertEqual(app.state,.notRunning)
+        app.launch();XCTAssertEqual(app.state,.runningForeground)
+    }
+    func testActualPaperOrdinaryStickerRoundtripAndExport(){
+        diagnosticScreen="authentic-sticker"
+        openProduct();edit();assetProductWriting()
+        assetCommandPicker();assetPackPickerCancel();assetStickerChoice(assetWinterID,assetWinterTitle,insert:false)
+        XCTAssertFalse(el("editor-sticker-region").exists);assetProductWriting()
+        assetStage("sticker-canceled","Original editable mixed note retained; no sticker region.")
+        assetCommandPicker();assetStickerChoice(assetWinterID,assetWinterTitle,insert:true)
+        wait("editor-sticker-region");let winter=assetPlacementID(assetWinterTitle)
+        assetSelectSticker(winter,assetWinterTitle);let initial=assetGeometry()
+        assetAction("editor-sticker-add");assetStickerChoice(assetMarineID,assetMarineTitle,insert:true)
+        let marine=assetPlacementID(assetMarineTitle);XCTAssertNotEqual(winter,marine)
+        assetSelectSticker(marine,assetMarineTitle);let marineInitial=assetGeometry()
+        assetSelectSticker(winter,assetWinterTitle);assetGeometryEquals(initial)
+        assetStage("stickers-inserted","winter=\(winter)\nmarine=\(marine)\nwinterGeometry=\(initial)\nmarineGeometry=\(marineInitial)")
+        for kind in ["move","resize","rotate"]{_ = assetGesture(winter,assetWinterTitle,kind:kind)}
+        assetSelectSticker(winter,assetWinterTitle);let beforeStep=assetGeometry()
+        assetAction("editor-sticker-rotate-right")
+        assetEventually("Actual accessible rotate changed geometry"){self.el("editor-sticker-geometry").label != beforeStep}
+        let finalWinter=assetGeometry()
+        let beforeAngle=assetGeometryParts(beforeStep)[3]
+        let expectedAngle=((beforeAngle+15+180)%360+360)%360-180
+        XCTAssertEqual(assetGeometryParts(finalWinter)[3],expectedAngle)
+        assetAction("editor-undo");assetSelectSticker(winter,assetWinterTitle);assetGeometryEquals(beforeStep)
+        assetAction("editor-redo");assetSelectSticker(winter,assetWinterTitle);assetGeometryEquals(finalWinter)
+        assetSelectSticker(marine,assetMarineTitle);assetGeometryEquals(marineInitial)
+        assetAction("editor-sticker-remove");absent("editor-sticker-select-"+marine)
+        XCTAssertTrue(el("editor-sticker-select-"+winter).exists)
+        assetAction("editor-undo");assetSelectSticker(marine,assetMarineTitle);assetGeometryEquals(marineInitial)
+        assetAction("editor-redo");absent("editor-sticker-select-"+marine)
+        assetAction("editor-undo");assetSelectSticker(marine,assetMarineTitle);assetGeometryEquals(marineInitial)
+        assetSelectSticker(winter,assetWinterTitle);assetGeometryEquals(finalWinter)
+        assetStage("stickers-final-editor","winter=\(winter)\nmarine=\(marine)\nwinterGeometry=\(finalWinter)\nmarineGeometry=\(marineInitial)")
+        assetAction("editor-sticker-done");assetProductWriting();saveEditor()
+        assetRelaunch();openProduct()
+        XCTAssertTrue(detailFile("Launch brief.pdf").waitForExistence(timeout:25))
+        waitLabel(detailFile("Launch brief.pdf"),"2 pages")
+        wait("detail-sticker-board");assetReaderArtwork(winter,assetWinterTitle);assetReaderArtwork(marine,assetMarineTitle)
+        assetStage("stickers-reopened-reader","Same actual persisted placement IDs, original 2-page PDF retained.")
+        edit();assetProductWriting();assetSelectSticker(winter,assetWinterTitle);assetGeometryEquals(finalWinter)
+        assetSelectSticker(marine,assetMarineTitle);assetGeometryEquals(marineInitial)
+        assetAction("editor-sticker-done");saveEditor()
+        openProduct();assetAction("detail-share");wait("paper-share-send")
+        if el("paper-share-include-cover").value as? String=="1"{assetAction("paper-share-include-cover")}
+        XCTAssertEqual(el("paper-share-include-cover").value as? String,"0")
+        for format in ["pdf","png","txt","md"]{
+            assetAction("paper-share-format-"+format)
+            XCTAssertTrue(el("paper-share-format-"+format).isSelected)
+            if format=="txt" || format=="md"{
+                let notice=assetUnique("paper-share-sticker-format-notice");assetReadOnlyVisible(notice)
+                XCTAssertTrue(notice.label.contains("omits sticker artwork"))
+                XCTAssertTrue(notice.label.contains("PDF or PNG"))
+                assetStage("sticker-export-\(format)-disclosure")
+            }else{XCTAssertFalse(el("paper-share-sticker-format-notice").exists)}
+            openActualShareSheet(format,label:"authentic-sticker")
+        }
+        assetAction("paper-share-back");wait("expanded-detail")
+        XCTAssertEqual(el("detail-title-resting").label,"Product Roadmap")
+        proof("authentic-sticker-functional","Actual unique winter=\(winter), marine=\(marine), final actual geometry=\(finalWinter) | \(marineInitial). Canceled actual selection; true native drag/pinch/rotate/step; exact one Undo/Redo and actual remove; durable app relaunch and same editor content/readout. Native share sheets opened and canceled; actual independent original-file and pixel receipts still required. Real Files pack picker opened/canceled only, not installation.")
+    }
+    private func assetCatalogueChoice(_ id:String,_ title:String,query:String,apply:Bool,key:String){
+        wait("paper-catalogue-cover-picker")
+        assetInput("paper-catalogue-cover-search",query,submit:true)
+        let tile="paper-catalogue-cover-"+id
+        assetAction(tile);XCTAssertEqual(assetUnique(tile).label,title);XCTAssertTrue(el(tile).isSelected)
+        XCTAssertEqual(el("paper-catalogue-cover-apply").value as? String,title)
+        assetStage(key,"Exact loaded native artwork ID="+id+" title="+title)
+        assetAction(apply ? "paper-catalogue-cover-apply":"paper-catalogue-cover-cancel");absent("paper-catalogue-cover-picker")
+    }
+    private func assetOpenCover(){
+        assetAction("editor-more");assetAction("editor-cover-picker");wait("editor-artwork-done")
+    }
+    private func assetBrowseCover(){
+        assetAction("paper-note-cover-catalogue",anchor:"editor-preset-cover-preview")
+    }
+    private func assetFolderAppearance(){
+        home();assetAction("folders-tab");assetAction("paper-folder-work");wait("folder-page-title")
+        XCTAssertEqual(el("folder-page-title").label,"Work")
+        assetAction("paper-folder-detail-options");assetAction("paper-folder-appearance")
+        wait("paper-folder-appearance-editor")
+    }
+    private func assetFolderStatus(_ value:String){
+        let status=assetUnique("paper-folder-appearance-status");assetReadOnlyVisible(status)
+        XCTAssertEqual(status.label,value)
+    }
+    private func assetFolderBrowse(){
+        assetAction("paper-folder-appearance-catalogue",anchor:"paper-folder-appearance-preview")
+    }
+    func testActualPaperFolderArtworkIconAndNoteCover(){
+        diagnosticScreen="authentic-cover-folder"
+        assetFolderAppearance();assetFolderStatus("Automatic")
+        assetFolderBrowse();assetCatalogueChoice(assetFolderID,assetFolderTitle,query:assetFolderTitle,apply:false,key:"folder-catalogue-cancel-selected")
+        assetFolderStatus("Automatic")
+        assetFolderBrowse();assetCatalogueChoice(assetFolderID,assetFolderTitle,query:assetFolderTitle,apply:true,key:"folder-catalogue-selected-before-outer-cancel")
+        assetFolderStatus("Catalogue folder artwork")
+        assetAction("paper-folder-appearance-cancel");absent("paper-folder-appearance-editor")
+        assetFolderAppearance();assetFolderStatus("Automatic")
+        assetFolderBrowse();assetCatalogueChoice(assetFolderID,assetFolderTitle,query:assetFolderTitle,apply:true,key:"folder-catalogue-selected")
+        assetFolderStatus("Catalogue folder artwork")
+        assetAction("paper-folder-appearance-icon-13",anchor:"paper-folder-appearance-status")
+        XCTAssertTrue(el("paper-folder-appearance-icon-13").isSelected)
+        assetAction("paper-folder-appearance-apply");absent("paper-folder-appearance-editor")
+        assetRelaunch();assetFolderAppearance();assetFolderStatus("Catalogue folder artwork")
+        let artPreview=assetUnique("paper-folder-appearance-preview");assetReadOnlyVisible(artPreview)
+        assetStage("folder-artwork-reopened-preview","Actual full typed folder art preview after real process restart.")
+        materialize(el("paper-folder-appearance-icon-13"),anchor:"paper-folder-appearance-status")
+        XCTAssertTrue(el("paper-folder-appearance-icon-13").isSelected)
+        assetStage("folder-artwork-reopened","Actual typed artwork and selected native stationery glyph persisted.")
+        assetAction("paper-folder-appearance-none");assetFolderStatus("No artwork")
+        assetAction("paper-folder-appearance-apply");absent("paper-folder-appearance-editor")
+        assetRelaunch();assetFolderAppearance();assetFolderStatus("No artwork")
+        let iconPreview=assetUnique("paper-folder-appearance-preview");assetReadOnlyVisible(iconPreview)
+        assetStage("folder-icon-reopened-preview","Actual full no-art folder glyph preview after real process restart.")
+        materialize(el("paper-folder-appearance-icon-13"),anchor:"paper-folder-appearance-status")
+        XCTAssertTrue(el("paper-folder-appearance-icon-13").isSelected)
+        assetStage("folder-icon-reopened","Explicit Remove artwork persists and the exact selected icon remains.")
+        assetAction("paper-folder-appearance-cancel");absent("paper-folder-appearance-editor")
+        openProduct();edit();assetProductWriting();assetOpenCover()
+        XCTAssertTrue(el("editor-paper-artwork-5").isSelected)
+        assetBrowseCover();assetCatalogueChoice(assetCoverID,assetCoverTitle,query:"Winter fir tree with snow",apply:false,key:"note-cover-catalogue-cancel-selected")
+        XCTAssertTrue(el("editor-paper-artwork-5").isSelected)
+        assetBrowseCover();assetCatalogueChoice(assetCoverID,assetCoverTitle,query:"Winter fir tree with snow",apply:true,key:"note-cover-selected-before-outer-cancel")
+        XCTAssertEqual(el("editor-custom-cover-preview").value as? String,assetCoverTitle)
+        assetAction("paper-cover-back");wait("note-title");assetOpenCover()
+        XCTAssertTrue(el("editor-paper-artwork-5").isSelected)
+        assetBrowseCover();assetCatalogueChoice(assetCoverID,assetCoverTitle,query:"Winter fir tree with snow",apply:true,key:"note-cover-catalogue-selected")
+        XCTAssertEqual(el("editor-custom-cover-preview").value as? String,assetCoverTitle)
+        assetStage("note-cover-pending","Genuine original cover selected, pending only.")
+        assetAction("editor-artwork-done");wait("note-title")
+        assetAction("editor-undo");assetOpenCover();XCTAssertTrue(el("editor-paper-artwork-5").isSelected)
+        assetAction("paper-cover-back");wait("note-title")
+        assetAction("editor-redo");assetOpenCover()
+        XCTAssertEqual(el("editor-custom-cover-preview").value as? String,"Custom image")
+        assetAction("paper-cover-back");wait("note-title");assetProductWriting();saveEditor()
+        assetRelaunch();openProduct()
+        let cover=assetUnique("detail-note-cover");assetReadOnlyVisible(cover)
+        assetStage("note-cover-reopened-reader","Actual custom notebook cover after true process restart.")
+        edit();assetProductWriting();assetOpenCover()
+        XCTAssertEqual(el("editor-custom-cover-preview").value as? String,"Custom image")
+        assetAction("paper-cover-remove");XCTAssertTrue(el("paper-cover-remove").isSelected)
+        XCTAssertEqual(el("editor-preset-cover-preview").value as? String,"No cover")
+        assetAction("editor-artwork-done");wait("note-title")
+        assetAction("editor-undo");assetOpenCover();XCTAssertEqual(el("editor-custom-cover-preview").value as? String,"Custom image")
+        assetAction("paper-cover-back");wait("note-title")
+        assetAction("editor-redo");assetOpenCover()
+        XCTAssertEqual(el("editor-preset-cover-preview").value as? String,"No cover")
+        assetAction("paper-cover-back");wait("note-title");saveEditor()
+        assetRelaunch();openProduct();assetAction("detail-share");wait("paper-share-include-cover")
+        XCTAssertEqual(el("paper-share-include-cover").value as? String,"0")
+        XCTAssertFalse(el("paper-share-include-cover").isEnabled)
+        assetAction("paper-share-back");wait("expanded-detail")
+        edit();assetProductWriting();assetOpenCover()
+        XCTAssertEqual(el("editor-preset-cover-preview").value as? String,"No cover");XCTAssertTrue(el("paper-cover-remove").isSelected)
+        assetStage("note-cover-removed-reopened")
+        assetAction("paper-cover-back");wait("note-title");saveEditor()
+        proof("authentic-cover-folder-functional","Actual native Folder artwork exact selected ID, separate picker/outer Cancel and Apply, glyph13 after durable process reopen and explicit art removal. Genuine source cover pending/Cancel, exact one Undo/Redo, durable native reader and explicit hidden-cover persist; original mixed writing/tasks retained. Actual independent original portable art bytes and untouched records required.")
+    }
 }

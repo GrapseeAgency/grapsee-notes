@@ -68,7 +68,7 @@ private struct ExpandedFinish: View {
 // are native SwiftUI and are calculated from the local notebook.
 /// A real, bounded photo selected through the platform picker. Import the
 /// selected still-file with the same validated private PNG path as note covers.
-private struct PaperFolderPickedPhoto:Transferable,Sendable {
+struct PaperFolderPickedPhoto:Transferable,Sendable {
     let cover:NoteCoverImage
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType:.image,shouldAttemptToOpenInPlace:false){ received in
@@ -163,6 +163,14 @@ struct PaperFolderDraftChoice:Equatable,Sendable{
     var icon:Int=0
     var legacyCover:Int = -1
     var custom:NoteCoverImage?
+    var catalogArtworkID:String?
+    var catalogArtworkSHA256:String?
+    var hasCatalogueArtwork:Bool{catalogArtworkID != nil}
+    mutating func clearCatalogue(){catalogArtworkID=nil;catalogArtworkSHA256=nil}
+    mutating func setCatalogue(_ cover:NoteCoverImage,_ entry:PaperAssetEntry){
+        custom=cover;illustration=nil;legacyCover = -1
+        catalogArtworkID=entry.id;catalogArtworkSHA256=entry.sha256
+    }
 }
 
 struct ExpandedNotesPage: View {
@@ -293,6 +301,7 @@ struct ExpandedNotesPage: View {
     @State private var paperFolderCandidate=PaperFolderDraftChoice()
     @State private var paperCoverBrowser=false
     @State private var paperCoverSegment=0
+    @State private var paperFolderCatalogueOwner:UUID?
     @State private var paperDescriptionCandidate=""
     @State private var paperParentID:String?
     @State private var paperParentInitialized=false
@@ -491,7 +500,7 @@ struct ExpandedNotesPage: View {
                 paperParentInitialized=true;paperParentID=paperInitialFolderParent
             }
         }
-        .onDisappear{pageActive=false;paperPhotoToken=nil;paperSpeech.stop();paperSearchNativeFocused=false;paperOrganizerNativeFocus=nil;paperOrganizerCommitToken=nil;paperOrganizerFormOwner=UUID()}
+        .onDisappear{pageActive=false;paperPhotoToken=nil;paperFolderCatalogueOwner=nil;paperSpeech.stop();paperSearchNativeFocused=false;paperOrganizerNativeFocus=nil;paperOrganizerCommitToken=nil;paperOrganizerFormOwner=UUID()}
         .onChange(of:paperScenePhase){phase in if phase == .background{paperSpeech.stop()}}
         .onChange(of:searchFocused){focused in if focused{paperSpeech.stop()}}
         .onChange(of: destination) { _ in
@@ -609,7 +618,7 @@ struct ExpandedNotesPage: View {
     }
     private func paperFolderPreview(_ choice:PaperFolderDraftChoice,width:CGFloat,height:CGFloat)->some View{
         PaperFolderArtwork(illustration:choice.illustration,color:choice.color,icon:choice.icon,legacyCover:choice.legacyCover,
-                           custom:choice.custom,dark:dark,forceIllustrations:true).frame(width:width,height:height)
+                           custom:choice.custom,catalogArtwork:choice.hasCatalogueArtwork,dark:dark,forceIllustrations:true).frame(width:width,height:height)
     }
     private var paperFolderDisplayName:String{
         let trimmed=name.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -656,7 +665,7 @@ struct ExpandedNotesPage: View {
                             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),count:ampleText ? 2:4),spacing:compact ? 5:8){
                                 ForEach(0..<8){index in
                                     paperCoverChoice(index:index,selected:paperFolderChoice.custom==nil && paperFolderChoice.illustration==index,height:compact ? 60:69){
-                                        createField=nil;paperFolderChoice.illustration=index;paperFolderChoice.custom=nil;paperFolderChoice.legacyCover = -1
+                                        createField=nil;paperFolderChoice.illustration=index;paperFolderChoice.custom=nil;paperFolderChoice.legacyCover = -1;paperFolderChoice.clearCatalogue()
                                     }
                                 }
                             }.padding(.top,5).padding(.bottom,compact ? 10:17)
@@ -703,6 +712,15 @@ struct ExpandedNotesPage: View {
             }.frame(maxWidth:520).frame(maxWidth:.infinity)
         }.background(p.background.ignoresSafeArea()).foregroundStyle(p.text).tint(p.action).buttonStyle(.plain)
             .sheet(isPresented:$paperLocationOpen){paperFolderLocationSheet}
+            .sheet(isPresented:Binding(get:{paperFolderCatalogueOwner != nil},set:{if !$0{paperFolderCatalogueOwner=nil}})){
+                if let owner=paperFolderCatalogueOwner{
+                    PaperCatalogueCoverPicker(role:"folder",close:{if paperFolderCatalogueOwner==owner{paperFolderCatalogueOwner=nil}},choose:{cover,entry in
+                        guard pageActive,paperCoverBrowser,paperFolderCatalogueOwner==owner,!paperPhotoLoading else{return "The folder cover choice changed. Open it again."}
+                        paperFolderCandidate.setCatalogue(cover,entry);paperFolderCatalogueOwner=nil
+                        return nil
+                    })
+                }
+            }
             .onChange(of:paperPhotoSelection){selection in
                 guard let selection,paperCoverBrowser else{return}
                 let token=UUID();paperPhotoToken=token;paperPhotoLoading=true;paperPhotoError=nil
@@ -711,7 +729,7 @@ struct ExpandedNotesPage: View {
                     do{
                         guard let picked=try await selection.loadTransferable(type:PaperFolderPickedPhoto.self) else{throw NotesError.invalidMetadata}
                         guard paperPhotoToken==token,paperCoverBrowser else{return}
-                        paperFolderCandidate.custom=picked.cover;paperFolderCandidate.illustration=nil;paperFolderCandidate.legacyCover = -1
+                        paperFolderCandidate.custom=picked.cover;paperFolderCandidate.illustration=nil;paperFolderCandidate.legacyCover = -1;paperFolderCandidate.clearCatalogue()
                     }catch{if paperPhotoToken==token{paperPhotoError="That image could not be imported. Your current cover has not changed."}}
                 }
             }
@@ -735,12 +753,12 @@ struct ExpandedNotesPage: View {
     }
     private func paperOpenCoverBrowser(){
         createField=nil;paperFolderCandidate=paperFolderChoice;paperDescriptionCandidate=description
-        paperCoverSegment=paperFolderChoice.custom != nil ? 2:paperFolderChoice.illustration==nil ? 1:0
+        paperCoverSegment=paperFolderChoice.hasCatalogueArtwork ? 0:(paperFolderChoice.custom != nil ? 2:paperFolderChoice.illustration==nil ? 1:0)
         paperCoverBrowser=true;paperPhotoError=nil
     }
     private func paperCloseCoverBrowser(){
         guard !paperPhotoLoading else{return}
-        createField=nil;paperCoverBrowser=false;paperPhotoSelection=nil;paperPhotoToken=nil;paperPhotoError=nil
+        createField=nil;paperCoverBrowser=false;paperFolderCatalogueOwner=nil;paperPhotoSelection=nil;paperPhotoToken=nil;paperPhotoError=nil
     }
     private func paperApplyCover(){
         guard !paperPhotoLoading else{return}
@@ -775,16 +793,33 @@ struct ExpandedNotesPage: View {
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:ampleText ? 2:3),spacing:compact ? 9:13){
                     ForEach(0..<9){index in
                         paperCoverChoice(index:index,selected:paperFolderCandidate.custom==nil && paperFolderCandidate.illustration==index,height:compact ? 94:104){
-                            paperFolderCandidate.illustration=index;paperFolderCandidate.custom=nil;paperFolderCandidate.legacyCover = -1
+                            paperFolderCandidate.illustration=index;paperFolderCandidate.custom=nil;paperFolderCandidate.legacyCover = -1;paperFolderCandidate.clearCatalogue()
                         }
                     }
                 }.padding(.top,9)
+                Button{createField=nil;paperFolderCatalogueOwner=UUID()}label:{
+                    HStack{
+                        GrapseePaperIcon(name:"Folder",size:20,color:p.action)
+                        VStack(alignment:.leading,spacing:3){
+                            PaperCopy(value:"Installed folder artwork",size:15,bold:true,color:p.action)
+                            if paperFolderCandidate.hasCatalogueArtwork{PaperCopy(value:"Catalogue artwork selected",size:12,color:p.secondary)}
+                        }
+                        Spacer();GrapseePaperIcon(name:"ChevronRight",size:15,color:p.secondary)
+                    }.frame(minHeight:48).contentShape(Rectangle())
+                }.accessibilityIdentifier("paper-folder-catalogue-open").padding(.top,8)
+                if paperFolderCandidate.hasCatalogueArtwork{
+                    Button{
+                        paperFolderCandidate.custom=nil;paperFolderCandidate.illustration=nil
+                        paperFolderCandidate.legacyCover = -1;paperFolderCandidate.clearCatalogue()
+                    }label:{PaperCopy(value:"Remove artwork",size:14,bold:true,color:p.destructive).frame(minWidth:44,minHeight:44).contentShape(Rectangle())}
+                        .accessibilityIdentifier("paper-folder-catalogue-remove")
+                }
             }else if paperCoverSegment==1{
                 PaperCopy(value:"Folder colour",size:18,bold:true,color:p.text).padding(.top,18)
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:44,maximum:ampleText ? 96:55),spacing:6)],spacing:8){
                     ForEach(palette.indices,id:\.self){index in
                         Button{
-                            paperFolderCandidate.color=index;paperFolderCandidate.illustration=nil;paperFolderCandidate.custom=nil;paperFolderCandidate.legacyCover = -1
+                            paperFolderCandidate.color=index;paperFolderCandidate.illustration=nil;paperFolderCandidate.custom=nil;paperFolderCandidate.legacyCover = -1;paperFolderCandidate.clearCatalogue()
                         }label:{
                             Circle().fill(rgb(palette[index])).frame(width:30,height:30)
                                 .overlay{if paperFolderCandidate.illustration==nil && paperFolderCandidate.custom==nil && paperFolderCandidate.color==index{GrapseePaperIcon(name:"Check",size:14,color:.white)}}
@@ -797,7 +832,7 @@ struct ExpandedNotesPage: View {
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:44,maximum:ampleText ? 96:55),spacing:6)],spacing:8){
                     ForEach(icons.indices,id:\.self){index in
                         Button{
-                            paperFolderCandidate.icon=index;paperFolderCandidate.illustration=nil;paperFolderCandidate.custom=nil
+                            paperFolderCandidate.icon=index;paperFolderCandidate.illustration=nil;paperFolderCandidate.custom=nil;paperFolderCandidate.clearCatalogue()
                         }label:{
                             Image(systemName:icons[index]).font(.system(size:20)).foregroundStyle(paperFolderCandidate.illustration==nil && paperFolderCandidate.custom==nil && paperFolderCandidate.icon==index ? p.action:p.secondary)
                                 .frame(minWidth:44,minHeight:44)
@@ -811,7 +846,7 @@ struct ExpandedNotesPage: View {
                     HStack{
                         ForEach(-1..<4,id:\.self){i in
                             Button{
-                                paperFolderCandidate.legacyCover=i;paperFolderCandidate.illustration=nil;paperFolderCandidate.custom=nil
+                                paperFolderCandidate.legacyCover=i;paperFolderCandidate.illustration=nil;paperFolderCandidate.custom=nil;paperFolderCandidate.clearCatalogue()
                             }label:{
                                 Group{
                                     if i<0{GrapseePaperIcon(name:"X",size:22,color:p.secondary)}
@@ -836,7 +871,7 @@ struct ExpandedNotesPage: View {
                     .padding(7).background(p.fill,in:RoundedRectangle(cornerRadius:12)).accessibilityIdentifier("paper-folder-description")
             }else{
                 PaperCopy(value:"My photos",size:18,bold:true,color:p.text).padding(.top,20)
-                if let photo=paperFolderCandidate.custom{
+                if let photo=paperFolderCandidate.custom,!paperFolderCandidate.hasCatalogueArtwork{
                     NotesCoverArtwork(custom:photo,asset:"").frame(height:150).frame(maxWidth:.infinity).clipped().clipShape(RoundedRectangle(cornerRadius:12))
                 }
                 PhotosPicker(selection:$paperPhotoSelection,matching:.images){
@@ -846,8 +881,8 @@ struct ExpandedNotesPage: View {
                         Spacer();GrapseePaperIcon(name:"ChevronRight",size:15,color:p.action)
                     }.padding(.horizontal,12).frame(minHeight:52).background(p.fill,in:RoundedRectangle(cornerRadius:12)).contentShape(Rectangle())
                 }.disabled(paperPhotoLoading).accessibilityIdentifier("paper-folder-photo-picker").padding(.top,12)
-                if paperFolderCandidate.custom != nil{
-                    Button{paperFolderCandidate.custom=nil;paperFolderCandidate.illustration=0;paperFolderCandidate.legacyCover = -1}label:{
+                if paperFolderCandidate.custom != nil,!paperFolderCandidate.hasCatalogueArtwork{
+                    Button{paperFolderCandidate.custom=nil;paperFolderCandidate.illustration=0;paperFolderCandidate.legacyCover = -1;paperFolderCandidate.clearCatalogue()}label:{
                         PaperCopy(value:"Remove photo",size:14,bold:true,color:p.destructive).frame(minHeight:44)
                     }.disabled(paperPhotoLoading).accessibilityIdentifier("paper-folder-photo-remove")
                 }
@@ -2232,6 +2267,7 @@ struct ExpandedNotesPage: View {
             }else{
                 ForEach(Array(note.body.components(separatedBy:"\n").enumerated()),id:\.offset){item in paperLegacyDocumentLine(note,item.offset,item.element,color:bodyColor)}
             }
+            if !note.stickers.isEmpty{PaperNoteStickerReaderBoard(stickers:note.stickers)}
         }.frame(maxWidth:.infinity,alignment:.leading)
             .padding(detailHasPaper ? 12:0)
             .background(detailHasPaper ? (detailColors?.background ?? paperPalette.background):Color.clear,in:RoundedRectangle(cornerRadius:12))
@@ -3962,7 +3998,16 @@ struct ExpandedNotesPage: View {
                 text("Grapsee Notes",29,u,serif:true)
                 Spacer(minLength:0)
                 circle("pencil",u,"Edit note"){onOpen(note)}.accessibilityIdentifier("detail-edit")
-                ShareLink(item:note.displayTitle+"\n\n"+noteShareBody(note)) {symbol("square.and.arrow.up",u,28).frame(width:61*u,height:61*u).background(Circle().fill(fill))}.buttonStyle(.plain).accessibilityLabel("Share note").accessibilityIdentifier("detail-share")
+                if note.stickers.isEmpty{
+                    ShareLink(item:note.displayTitle+"\n\n"+noteShareBody(note)) {symbol("square.and.arrow.up",u,28).frame(width:61*u,height:61*u).background(Circle().fill(fill))}.buttonStyle(.plain).accessibilityLabel("Share note").accessibilityIdentifier("detail-share")
+                }else{
+                    // The existing Legacy reader can also export real visual
+                    // artwork; untouched legacy notes retain their share path.
+                    Button{paperShareTarget=note}label:{
+                        symbol("square.and.arrow.up",u,28).frame(width:61*u,height:61*u).background(Circle().fill(fill))
+                            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel("Share note").accessibilityIdentifier("detail-share")
+                }
                 circle(note.favorite ? "star.fill" : "star",u,note.favorite ? "Remove favorite" : "Favorite"){run("Updating note…"){try await onMetadata(note,nil,!note.favorite,nil,nil)}}.foregroundColor(gold).accessibilityIdentifier("detail-favorite").accessibilityAddTraits(note.favorite ? .isSelected : [])
                 Menu {
                     Button(note.pinned ? "Unpin":"Pin"){run("Updating note…"){try await onMetadata(note,!note.pinned,nil,nil,nil)}}.accessibilityIdentifier("detail-pin")
@@ -4020,6 +4065,7 @@ struct ExpandedNotesPage: View {
                             markdownLine(line.element,u,note,line.offset)
                         }
                     }
+                    if !note.stickers.isEmpty{PaperNoteStickerReaderBoard(stickers:note.stickers)}
                     Rectangle().fill(gold.opacity(0.4)).frame(height:0.8).padding(.vertical,7*u)
                     section("Attachments ("+String(note.attachments.count)+")","paperclip",u,trailing:"Add") {onPickAttachment(note.id)}
                     LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible()),GridItem(.flexible())],spacing:13*u) {
@@ -5024,14 +5070,16 @@ private enum PaperNoteExport{
         let coverImage=withCover ? cover(note,dark:dark):nil
         if withCover && coverImage==nil{throw NotesError.invalidMetadata}
         var files:[(String,Data)]=[]
+        let stickerText=note.stickers.isEmpty ? "":"\n\nStickers (artwork not embedded in text; choose PDF or PNG for images):\n"+note.stickers.map{"• "+$0.art.title}.joined(separator:"\n")
+        let stickerMarkdown=note.stickers.isEmpty ? "":"\n\n## Stickers\n\nArtwork is not embedded in Markdown. Choose PDF or PNG for images.\n\n"+note.stickers.map{"- "+escape($0.art.title)}.joined(separator:"\n")
         switch format{
         case .text:
-            files.append((stem+".txt",Data((note.displayTitle+"\n\n"+plainShareNoteBody(note)).utf8)))
+            files.append((stem+".txt",Data((note.displayTitle+"\n\n"+plainShareNoteBody(note)+stickerText).utf8)))
             if let coverImage,let bytes=coverImage.pngData(){files.append((stem+"-cover.png",bytes))}
         case .markdown:
             let coverFile="cover.png"
             let header=withCover ? "![Cover]("+coverFile.replacingOccurrences(of:" ",with:"%20")+")\n\n":""
-            let output="# "+escape(note.displayTitle)+"\n\n"+header+markdown(note)
+            let output="# "+escape(note.displayTitle)+"\n\n"+header+markdown(note)+stickerMarkdown
             files.append((stem+".md",Data(output.utf8)))
             if let coverImage,let data=coverImage.pngData(){files.append((coverFile,data))}
         case .pdf:
@@ -5092,7 +5140,7 @@ private enum PaperNoteExport{
             return String(repeating:"  ",count:line.indent)+prefix+body
         }.joined(separator:"\n")
     }
-    private static func document(_ note:Note,cover:UIImage?,dark:Bool)throws->NSAttributedString{
+    private static func document(_ note:Note,cover:UIImage?,dark:Bool,splitStickerPages:Bool)throws->NSAttributedString{
         let p=GrapseePaperPalette(dark:dark)
         let user=NotesPersonalizationUI.colors(note.themeIndex,dark:dark,paper:note.paperColor,pen:note.penColor)
         let ink=UIColor(user?.pen ?? p.text)
@@ -5129,6 +5177,22 @@ private enum PaperNoteExport{
             let imported=RichTextCore.importLegacy(note.body,kind:note.kind)
             result.append(NotesRichDisplay.attributed(imported.body,runs:imported.runs,font:base,ink:ink));add("\n")
         }
+        if !note.stickers.isEmpty{
+            // Every pixel comes from the actual portable embedded artworks.
+            // The export shares the exact body-width/center/rotation model.
+            let board=try stickerRaster(note.stickers)
+            guard let raster=board.cgImage else{throw NotesError.invalidMetadata}
+            let height=raster.height
+            let sliceHeight=splitStickerPages ? 640:height
+            for top in stride(from:0,to:height,by:sliceHeight){
+                let pixels=min(sliceHeight,height-top)
+                guard let slice=raster.cropping(to:CGRect(x:0,y:CGFloat(top),width:CGFloat(raster.width),height:CGFloat(pixels))) else{throw NotesError.invalidMetadata}
+                let attachment=NSTextAttachment()
+                attachment.image=UIImage(cgImage:slice)
+                attachment.bounds=CGRect(x:0,y:0,width:CGFloat(raster.width),height:CGFloat(pixels))
+                result.append(NSAttributedString(attachment:attachment));add("\n")
+            }
+        }
         if !note.attachments.isEmpty{
             add("\nAttachments\n",font:GrapseePaperTypography.uiFont(18,bold:true))
             var pixels=0
@@ -5145,12 +5209,36 @@ private enum PaperNoteExport{
         }
         return result
     }
+    private static func stickerRaster(_ stickers:[NoteStickerPlacement])throws->UIImage{
+        guard !stickers.isEmpty,validNoteStickers(stickers) else{throw NotesError.invalidMetadata}
+        let width:CGFloat=540
+        let height=ceil(width*CGFloat(PaperNoteStickerImages.heightUnits(stickers)))
+        guard height>0,height<=ceil(width*CGFloat(NoteStickerLimits.maximumHeight)) else{throw NotesError.invalidMetadata}
+        let format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=false
+        var failed=false
+        let board=UIGraphicsImageRenderer(size:CGSize(width:width,height:height),format:format).image{renderer in
+            let context=renderer.cgContext
+            for item in stickers{
+                // Keep the existing bounded decode cache; do not retain a
+                // separate full array of all decoded sticker images.
+                guard let image=PaperNoteStickerImages.image(item.art) else{failed=true;return}
+                let w=CGFloat(item.width)*width,h=CGFloat(item.height)*width
+                context.saveGState()
+                context.translateBy(x:CGFloat(item.centerX)*width,y:CGFloat(item.centerY)*width)
+                context.rotate(by:CGFloat(item.rotationDegrees)*CGFloat.pi/180)
+                image.draw(in:CGRect(x:-w/2,y:-h/2,width:w,height:h))
+                context.restoreGState()
+            }
+        }
+        guard !failed else{throw NotesError.invalidMetadata}
+        return board
+    }
     private static func background(_ note:Note,dark:Bool)->UIColor{
         let palette=GrapseePaperPalette(dark:dark)
         return UIColor(NotesPersonalizationUI.colors(note.themeIndex,dark:dark,paper:note.paperColor,pen:note.penColor)?.background ?? palette.background)
     }
     static func pdf(_ note:Note,cover:UIImage?,dark:Bool)throws->Data{
-        let storage=NSTextStorage(attributedString:try document(note,cover:cover,dark:dark))
+        let storage=NSTextStorage(attributedString:try document(note,cover:cover,dark:dark,splitStickerPages:true))
         let manager=NSLayoutManager();storage.addLayoutManager(manager)
         let bounds=CGRect(x:0,y:0,width:612,height:792),margin:CGFloat=36
         var pages:[NSRange]=[]
@@ -5179,7 +5267,7 @@ private enum PaperNoteExport{
         return data
     }
     static func png(_ note:Note,cover:UIImage?,dark:Bool)throws->Data{
-        let storage=NSTextStorage(attributedString:try document(note,cover:cover,dark:dark))
+        let storage=NSTextStorage(attributedString:try document(note,cover:cover,dark:dark,splitStickerPages:false))
         let manager=NSLayoutManager();storage.addLayoutManager(manager)
         let width:CGFloat=612,margin:CGFloat=36,limit:CGFloat=8192
         let container=NSTextContainer(size:CGSize(width:width-2*margin,height:limit-2*margin));container.lineFragmentPadding=0
@@ -5268,6 +5356,10 @@ private struct PaperSharePage:View{
                     else if includeCover && (format == .markdown || format == .text){
                         PaperCopy(value:"The cover is shared as a separate image alongside the text file.",size:12,color:p.secondary)
                     }
+                    if !note.stickers.isEmpty && (format == .markdown || format == .text){
+                        PaperCopy(value:"This format omits sticker artwork. Choose PDF or PNG to include the complete visual sticker region.",size:12,color:p.secondary)
+                            .accessibilityIdentifier("paper-share-sticker-format-notice").fixedSize(horizontal:false,vertical:true)
+                    }
                     if let error{PaperCopy(value:error,size:13,color:p.destructive).padding(.top,8)}
                 }.padding(.horizontal,22).padding(.bottom,12)
             }.scrollIndicators(.hidden)
@@ -5294,7 +5386,13 @@ private struct PaperSharePage:View{
                 guard active,life==token else{try? FileManager.default.removeItem(at:result.directory);return}
                 cleanup=result.directory;bundle=result
             }catch{
-                self.error=selected == .png ? "This note is too large for a single image. Try PDF or text; your writing is unchanged.":"The requested copy could not be prepared. No note was changed."
+                if !source.stickers.isEmpty && selected == .png{
+                    self.error="The full page with its stickers could not fit in a single PNG. Try PDF; no partial image was prepared."
+                }else if !source.stickers.isEmpty && selected == .pdf{
+                    self.error="The full note and sticker artwork could not be exported. No partial copy was prepared."
+                }else{
+                    self.error=selected == .png ? "This note is too large for a single image. Try PDF or text; your writing is unchanged.":"The requested copy could not be prepared. No note was changed."
+                }
             }
         }
     }
@@ -5778,13 +5876,12 @@ private struct PaperDraftDeskPage:View{
     }
     private func recordInfo(_ draft:EditorDraft,metrics:PaperDraftDeskMetrics,title:String,id:String)->some View{
         let name=draft.title.trimmingCharacters(in:.whitespacesAndNewlines)
-        let words=metrics.words
         return VStack(alignment:.leading,spacing:6){
             PaperCopy(value:title,size:12.8,bold:true,color:p.action)
             PaperCopy(value:name.isEmpty ? "Untitled":name,size:18,bold:true,color:p.text)
                 .fixedSize(horizontal:false,vertical:true)
                 .accessibilityIdentifier(id+"-title")
-            PaperCopy(value:"\(words) "+(words==1 ? "word":"words")+" · \(draft.attachments.count) "+(draft.attachments.count==1 ? "attachment":"attachments"),size:13,color:p.secondary)
+            PaperCopy(value:PaperDraftDeskSnapshot.detailCounts(draft,metrics:metrics),size:13,color:p.secondary)
                 .accessibilityIdentifier(id+"-counts")
             PaperCopy(value:String(metrics.characters)+" characters",size:12,color:p.secondary)
                 .accessibilityIdentifier(id+"-characters")

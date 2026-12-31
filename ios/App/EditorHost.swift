@@ -352,7 +352,7 @@ struct EditorHost: View {
                         alternative:history.current.isExisting && history.current.validContent ? "Save text as new note" : nil,
                         alternativeAction:saveCopy,action:reloadAfterError,dismiss:{confirmation=nil})
                 case .validation:
-                    NotesDecisionCard(title:"Nothing to save",message:"Add a title, text, checklist task, attachment or your own cover before saving the note.",confirm:"OK",
+                    NotesDecisionCard(title:"Nothing to save",message:"Add a title, text, checklist task, attachment, your own cover or a sticker before saving the note.",confirm:"OK",
                         action:{confirmation=nil},dismiss:{confirmation=nil})
                 case .mediaPending:
                     NotesDecisionCard(title:"Finish media first",message:voice.recording ? "Stop recording to attach your audio, then save the note." : "Wait for the current media operation to finish, then save. Your unsaved note remains here.",confirm:"Keep editing",action:{confirmation=nil},dismiss:{confirmation=nil})
@@ -482,6 +482,7 @@ struct EditorHost: View {
             copy.title=current.title;copy.body=current.body;copy.artworkIndex=current.artworkIndex;copy.paperCoverIndex=current.paperCoverIndex;copy.hideCover=current.hideCover;copy.checklistDueAt=current.checklistDueAt;copy.customCover=current.customCover;copy.themeIndex=current.themeIndex;copy.paperColor=current.paperColor;copy.penColor=current.penColor
             copy.richVersion=current.richVersion;copy.richRuns=current.richRuns;copy.typingStyles=current.typingStyles;copy.legacyTextSource=current.effectiveLegacySource
             copy.tags=current.tags;copy.pinned=current.pinned;copy.favorite=current.favorite;copy.archived=current.archived;copy.attachments=current.attachments
+            copy.stickers=current.stickers
             history=EditorHistory(copy);finishing=false;save()
         }
     }

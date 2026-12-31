@@ -1,0 +1,237 @@
+# Separate authentic-artwork native scopes; no canonical layout/device claim.
+name: Grapsee Paper iPhone authentic artwork native evidence
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: paper-iphone-assets-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  iphone-ui:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-iphone-assets-ui-native]'))
+    runs-on: macos-15-intel
+    timeout-minutes: 260
+    steps:
+      - name: Initialize separate evidence and derived paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'EVIDENCE=%s\nDERIVED=%s\n' "$RUNNER_TEMP/paper-iphone-assets-ui" "$RUNNER_TEMP/paper-iphone-assets-ui-derived" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/paper-iphone-assets-ui" "$RUNNER_TEMP/paper-iphone-assets-ui-derived"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install bounded independent original-pixel verifier dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/paper-iphone-assets-python"
+          "$RUNNER_TEMP/paper-iphone-assets-python/bin/python" -m pip install 'Pillow==13.0.0' 'numpy==2.3.5'
+          echo "$RUNNER_TEMP/paper-iphone-assets-python/bin" >> "$GITHUB_PATH"
+          if ! command -v pdftoppm;then brew install poppler;fi
+          command -v pdftoppm
+      - name: Build exact iPhone source and verify real code and fixture
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 tools/paper_iphone_assets_source.py > "$EVIDENCE/source-manifest-before.json"
+          printf 'sha=%s\n' "$GITHUB_SHA" > "$EVIDENCE/revision.txt"
+          xcodebuild -version | tee "$EVIDENCE/xcode-version.txt"
+          python3 -m unittest discover -s tools -p 'test_paper_iphone_assets_receipt.py' 2>&1 | tee "$EVIDENCE/receipt-unit-tests.log"
+          python3 tools/verify-iphone-native-sticker-export-pixels.py --self-test ios/App/PaperAssets/starter > "$EVIDENCE/pixel-verifier-synthetic-self-test.log"
+          (cd ios; swift test) 2>&1 | tee "$EVIDENCE/core-tests.log"
+          printf '0\n' > "$EVIDENCE/core-status.txt"
+          DEVICE="$(xcrun simctl list devicetypes --json | python3 -c 'import sys,json; print(next(x["identifier"] for x in json.load(sys.stdin)["devicetypes"] if x["name"]=="iPhone 16"))')"
+          RUNTIME="$(xcrun simctl list runtimes --json | python3 -c 'import sys,json; print(next(x["identifier"] for x in reversed(json.load(sys.stdin)["runtimes"]) if x["isAvailable"] and x["name"].startswith("iOS")))')"
+          UDID="$(xcrun simctl create "Paper authentic artwork build" "$DEVICE" "$RUNTIME")"
+          trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
+          xcrun simctl boot "$UDID";xcrun simctl bootstatus "$UDID" -b
+          (cd ios; xcodebuild build-for-testing -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES) 2>&1 | tee "$EVIDENCE/build.log"
+          xcrun simctl shutdown "$UDID";xcrun simctl delete "$UDID"
+          xcrun simctl list devices --json | python3 -c 'import sys,json; u=sys.argv[1]; assert not any(x["udid"]==u for xs in json.load(sys.stdin)["devices"].values() for x in xs); print(u)' "$UDID" > "$EVIDENCE/build-device-deleted.txt"
+          trap - EXIT
+          python3 tools/paper_draft_desk_code_proof.py "$DERIVED" "$EVIDENCE/build.log" > "$EVIDENCE/build-code.json"
+          cp "$EVIDENCE/build-code.json" "$EVIDENCE/code-before-fixture.json"
+          python3 tools/paper_iphone_assets_bundle.py "$DERIVED" > "$EVIDENCE/build-artwork.json"
+          APP="$DERIVED/Build/Products/Debug-iphonesimulator/GrapseeNotes.app"
+          python3 - "$APP" "$EVIDENCE" <<'PYFIXTURE'
+          import json,hashlib,pathlib,shutil,sys
+          app=pathlib.Path(sys.argv[1]);evidence=pathlib.Path(sys.argv[2]);proof={}
+          for row in json.load(open("tools/paper-batch-c-fixture-manifest.json"))["files"]:
+              source=pathlib.Path(row["path"])
+              assert row["testOnly"] and source.parent==pathlib.Path("android/app/src/androidTest/assets")
+              assert source.name in {"paper-batch-c-kingfisher.png","paper-batch-c-boat.png","paper-batch-c-audio.m4a"}
+              assert source.is_file() and not source.is_symlink() and source.stat().st_size==row["bytes"]
+              raw=source.read_bytes();assert hashlib.sha256(raw).hexdigest()==row["sha256"]
+              dest=app/source.name;assert not dest.exists();shutil.copyfile(source,dest)
+              assert dest.read_bytes()==raw
+              proof[source.name]={"bytes":len(raw),"sha256":hashlib.sha256(raw).hexdigest()}
+          assert len(proof)==3
+          (evidence/"test-only-media-proof.json").write_text(json.dumps(proof,sort_keys=True))
+          PYFIXTURE
+          python3 tools/paper_draft_desk_code_proof.py "$DERIVED" "$EVIDENCE/build.log" > "$EVIDENCE/code-after-fixture.json"
+          cmp "$EVIDENCE/code-before-fixture.json" "$EVIDENCE/code-after-fixture.json"
+          python3 tools/paper_iphone_assets_bundle.py "$DERIVED" > "$EVIDENCE/artwork-after-fixture.json"
+          cmp "$EVIDENCE/build-artwork.json" "$EVIDENCE/artwork-after-fixture.json"
+          python3 tools/paper_iphone_assets_source.py > "$EVIDENCE/source-manifest-after.json"
+          cmp "$EVIDENCE/source-manifest-before.json" "$EVIDENCE/source-manifest-after.json"
+      - name: Actual Light ordinary note stickers and system picker Cancel
+        if: always() && !cancelled() && steps.build.conclusion == 'success'
+        timeout-minutes: 48
+        shell: bash
+        run: bash tools/paper-iphone-assets-case.sh Light sticker
+      - name: Actual Dark ordinary note stickers and system picker Cancel
+        if: always() && !cancelled() && steps.build.conclusion == 'success'
+        timeout-minutes: 48
+        shell: bash
+        run: bash tools/paper-iphone-assets-case.sh Dark sticker
+      - name: Actual Light folder artwork icon and notebook cover
+        if: always() && !cancelled() && steps.build.conclusion == 'success'
+        timeout-minutes: 48
+        shell: bash
+        run: bash tools/paper-iphone-assets-case.sh Light cover-folder
+      - name: Actual Dark folder artwork icon and notebook cover
+        if: always() && !cancelled() && steps.build.conclusion == 'success'
+        timeout-minutes: 48
+        shell: bash
+        run: bash tools/paper-iphone-assets-case.sh Dark cover-folder
+      - name: Seal genuine native UI original artwork and independent exported pixels
+        if: always()
+        shell: bash
+        run: python3 tools/paper_iphone_assets_receipt.py --partition ui --evidence "$EVIDENCE" --revision "$GITHUB_SHA"
+      - name: Preserve native evidence including actual failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-paper-iphone-assets-ui-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paper-iphone-assets-ui/
+          if-no-files-found: error
+          retention-days: 7
+  iphone-selected-pack:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-iphone-assets-pack-native]'))
+    runs-on: macos-15-intel
+    timeout-minutes: 100
+    steps:
+      - name: Initialize exact isolated package and evidence paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'EVIDENCE=%s\nPACK_PACKAGE=%s\nPACK_DERIVED=%s\n' "$RUNNER_TEMP/paper-iphone-assets-pack" "$RUNNER_TEMP/paper-iphone-assets-package" "$RUNNER_TEMP/paper-iphone-assets-package-derived" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/paper-iphone-assets-pack" "$RUNNER_TEMP/paper-iphone-assets-package" "$RUNNER_TEMP/paper-iphone-assets-package-derived"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Stage exact Swift package and authorized small artwork fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/paper-iphone-pack-python"
+          "$RUNNER_TEMP/paper-iphone-pack-python/bin/python" -m pip install 'Pillow==13.0.0'
+          echo "$RUNNER_TEMP/paper-iphone-pack-python/bin" >> "$GITHUB_PATH"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 tools/paper_iphone_assets_source.py > "$EVIDENCE/source-manifest-before.json"
+          xcodebuild -version | tee "$EVIDENCE/xcode-version.txt"
+          xcrun --sdk iphonesimulator --show-sdk-version | tee "$EVIDENCE/iphone-sdk-version.txt"
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,subprocess
+          root=pathlib.Path.cwd();target=pathlib.Path(os.environ["PACK_PACKAGE"]);sha=os.environ["GITHUB_SHA"]
+          paths=subprocess.check_output(["git","ls-files","-z","--","ios/Package.swift","ios/Sources","ios/Tests"]).decode().split("\0")
+          files={}
+          for rel in filter(None,paths):
+              source=root/rel;assert source.is_file() and not source.is_symlink()
+              data=source.read_bytes();assert data==subprocess.check_output(["git","show",sha+":"+rel])
+              dest=target/pathlib.PurePosixPath(rel).relative_to("ios")
+              dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(data);assert dest.read_bytes()==data
+              files[rel]={"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()}
+          assert files["ios/Tests/NotesCoreTests/ArtworkFixture/qa-coastal-two-001.gpaperpack"]["sha256"]=="ad27408070a03ebfe754109f64200c3236896c0d7d3339fee58d9ce6d86b3e90"
+          (pathlib.Path(os.environ["EVIDENCE"])/"package-copy-before.json").write_text(json.dumps(files,sort_keys=True))
+          PY
+      - name: Actual native Apple package scheme and disposable iPhone destination
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PACK_PACKAGE"
+          xcodebuild -list -json > "$EVIDENCE/schemes.json"
+          SCHEME="$(python3 - "$EVIDENCE/schemes.json" <<'PY'
+          import json,sys
+          value=json.load(open(sys.argv[1]));schemes=(value.get("workspace") or value.get("project") or {}).get("schemes",[])
+          for name in ("NotesCore-Package","NotesCore"):
+              if name in schemes: print(name);break
+          else:raise SystemExit("Actual Xcode package test scheme unavailable")
+          PY
+          )"
+          printf '%s\n' "$SCHEME" > "$EVIDENCE/package-scheme.txt"
+          DEVICE="$(xcrun simctl list devicetypes --json | python3 -c 'import sys,json; print(next(x["identifier"] for x in json.load(sys.stdin)["devicetypes"] if x["name"]=="iPhone 16"))')"
+          RUNTIME="$(xcrun simctl list runtimes --json | python3 -c 'import sys,json; print(next(x["identifier"] for x in reversed(json.load(sys.stdin)["runtimes"]) if x["isAvailable"] and x["name"].startswith("iOS")))')"
+          UDID="$(xcrun simctl create "Paper actual selected regular file pack" "$DEVICE" "$RUNTIME")"
+          printf 'PACK_UDID=%s\nPACK_SCHEME=%s\n' "$UDID" "$SCHEME" >> "$GITHUB_ENV"
+          printf 'device=%s\nruntime=%s\nudid=%s\nscheme=%s\n' "$DEVICE" "$RUNTIME" "$UDID" "$SCHEME" > "$EVIDENCE/simulator.txt"
+          xcrun simctl boot "$UDID";xcrun simctl bootstatus "$UDID" -b
+          xcodebuild -scheme "$SCHEME" -showdestinations | tee "$EVIDENCE/xcode-destinations.txt"
+          python3 -c 'import sys; assert any(sys.argv[1] in line and "iOS Simulator" in line for line in open(sys.argv[2]).read().splitlines())' "$UDID" "$EVIDENCE/xcode-destinations.txt"
+      - name: Actual selected local regular-file native package test
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PACK_PACKAGE"
+          RESULT="$EVIDENCE/SelectedPackNative.xcresult";status=0
+          xcodebuild test -scheme "$PACK_SCHEME" -configuration Debug -destination "platform=iOS Simulator,id=$PACK_UDID" -derivedDataPath "$PACK_DERIVED" -parallel-testing-enabled NO -only-testing:NotesCoreTests/PaperActualSelectedPackTests/testActualAuthorizedSelectedRegularFileInstallRemovePortableArtwork -resultBundlePath "$RESULT" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES 2>&1 | tee "$EVIDENCE/test.log" || status=$?
+          printf '%s\n' "$status" > "$EVIDENCE/xcodebuild-pipeline-status.txt"
+          if [ -d "$RESULT" ];then
+            xcrun xcresulttool export attachments --path "$RESULT" --output-path "$EVIDENCE" || status=1
+            xcrun xcresulttool get test-results summary --path "$RESULT" > "$EVIDENCE/result-summary.json" || status=1
+            xcrun xcresulttool get test-results tests --path "$RESULT" > "$EVIDENCE/result-tests.json" || status=1
+          else status=1;fi
+          printf '%s\n' "$status" > "$EVIDENCE/status.txt"
+          test "$status" = 0
+      - name: Verify actual isolated package input bytes unchanged
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/paper_iphone_assets_source.py > "$EVIDENCE/source-manifest-after.json"
+          cmp "$EVIDENCE/source-manifest-before.json" "$EVIDENCE/source-manifest-after.json"
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib
+          evidence=pathlib.Path(os.environ["EVIDENCE"]);target=pathlib.Path(os.environ["PACK_PACKAGE"])
+          before=json.loads((evidence/"package-copy-before.json").read_text());after={}
+          for rel in before:
+              p=target/pathlib.PurePosixPath(rel).relative_to("ios")
+              assert p.is_file() and not p.is_symlink()
+              data=p.read_bytes();after[rel]={"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()}
+          assert before==after
+          (evidence/"package-copy-after.json").write_text(json.dumps(after,sort_keys=True))
+          PY
+      - name: Delete only the exact newly created disposable package Simulator
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${PACK_UDID:-}"
+          xcrun simctl shutdown "$PACK_UDID" > "$EVIDENCE/shutdown.log" 2>&1 || true
+          xcrun simctl delete "$PACK_UDID" 2>&1 | tee "$EVIDENCE/cleanup.log"
+          xcrun simctl list devices --json > "$EVIDENCE/post-cleanup-devices.json"
+          python3 - "$PACK_UDID" "$EVIDENCE/post-cleanup-devices.json" <<'PY'
+          import json,sys
+          devices=json.load(open(sys.argv[2]))["devices"]
+          assert isinstance(devices,dict) and all(isinstance(rows,list) for rows in devices.values())
+          assert not any(row["udid"].lower()==sys.argv[1].lower() for rows in devices.values() for row in rows)
+          PY
+          printf 'deleted=%s\n' "$PACK_UDID" > "$EVIDENCE/cleanup-status.txt"
+      - name: Seal actual local selected-file native result (not Files selection)
+        if: always() && !cancelled()
+        shell: bash
+        run: python3 tools/paper_iphone_assets_receipt.py --partition pack --evidence "$EVIDENCE" --revision "$GITHUB_SHA"
+      - name: Preserve real package-native result and exact attachments
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-paper-iphone-assets-selected-pack-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paper-iphone-assets-pack/
+          if-no-files-found: error
+          retention-days: 7

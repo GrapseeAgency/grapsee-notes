@@ -170,6 +170,9 @@ struct EditorDraft: Codable, Equatable, Sendable {
     var legacyTextSource: String? = nil
     private var storedRichRuns: [RichRun]? = nil
     private var storedTypingStyles: [String:String]? = nil
+    @SparseNoteStickerPlacements private var stickerPlacements:[NoteStickerPlacement] = []
+    var stickers:[NoteStickerPlacement]{get{stickerPlacements}set{stickerPlacements=newValue}}
+    var hasStickerMetadata:Bool{!stickerPlacements.isEmpty || original?.hasStickerMetadata==true}
     var richRuns: [RichRun] { get { storedRichRuns ?? [] } set { storedRichRuns=newValue.isEmpty ? nil : newValue } }
     var typingStyles: [String:String] { get { storedTypingStyles ?? [:] } set { storedTypingStyles=newValue.isEmpty ? nil : newValue } }
     var selectionLocation = 0
@@ -183,7 +186,7 @@ struct EditorDraft: Codable, Equatable, Sendable {
         artworkIndex = note?.artworkIndex;customCover=note?.customCover;paperCoverIndex=note?.paperCoverIndex;checklistDueAt=note?.checklistDueAt;hideCover=note?.hideCover;themeIndex=note?.themeIndex;paperColor=note?.paperColor;penColor=note?.penColor; tags = note?.tags ?? []; pinned = note?.pinned ?? false
         favorite = note?.favorite ?? false; archived = note?.archived ?? false
         attachments = note?.attachments ?? []; self.kind = note?.kind ?? kind
-        richVersion=note?.richVersion;richRuns=note?.richRuns ?? [];legacyTextSource=note?.legacyTextSource
+        richVersion=note?.richVersion;richRuns=note?.richRuns ?? [];legacyTextSource=note?.legacyTextSource;stickers=note?.stickers ?? []
         if note == nil {richVersion=1}
         else {promoteLegacy()}
     }
@@ -460,9 +463,10 @@ struct EditorDraft: Codable, Equatable, Sendable {
         if kind == .checklist {return !intro.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || tasks.contains{!$0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}}
         return !body.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
     }
-    var validContent:Bool {hasWrittenContent || !attachments.isEmpty || customCover?.isValid == true || (original != nil && hideCover == true)}
+    var validContent:Bool {validNoteStickers(stickers) && (hasWrittenContent || !attachments.isEmpty || customCover?.isValid == true || (original != nil && hideCover == true) || !stickers.isEmpty)}
     var validStructure: Bool {
         (original == nil || original?.id == id) &&
+        validNoteStickers(stickers) && (original?.validStickerMetadata ?? true) &&
         (artworkIndex.map { (0...19).contains($0) } ?? true) && (customCover.map{$0.isValid && artworkIndex==nil} ?? true) &&
         validPaperCover(paperCoverIndex,artworkIndex:artworkIndex,customCover:customCover) && validHiddenCover(hideCover,artworkIndex:artworkIndex,customCover:customCover,paperCoverIndex:paperCoverIndex) &&
         (checklistDueAt.map{$0.timeIntervalSince1970.isFinite} ?? true) &&
@@ -496,14 +500,14 @@ struct EditorDraft: Codable, Equatable, Sendable {
     func matchesCommitted(_ note: Note) -> Bool {
         id == note.id && Array(title.utf16)==Array(note.title.utf16) && Array(body.utf16)==Array(note.body.utf16) && folderId == note.folderId &&
         artworkIndex == note.artworkIndex && customCover==note.customCover && paperCoverIndex==note.paperCoverIndex && checklistDueAt==note.checklistDueAt && hideCover==note.hideCover && themeIndex==note.themeIndex && paperColor==note.paperColor && penColor==note.penColor && tags == note.tags && pinned == note.pinned &&
-        favorite == note.favorite && archived == note.archived && attachments == note.attachments && kind == note.kind &&
+        favorite == note.favorite && archived == note.archived && attachments == note.attachments && stickers==note.stickers && kind == note.kind &&
         richVersion==note.richVersion && richRuns==note.richRuns &&
         effectiveLegacySource.map({Array($0.utf16)})==note.legacyTextSource.map({Array($0.utf16)})
     }
     func sameContent(_ other: EditorDraft) -> Bool {
         Array(title.utf16)==Array(other.title.utf16) && Array(body.utf16)==Array(other.body.utf16) && folderId == other.folderId &&
         artworkIndex == other.artworkIndex && customCover==other.customCover && paperCoverIndex==other.paperCoverIndex && checklistDueAt==other.checklistDueAt && hideCover==other.hideCover && themeIndex==other.themeIndex && paperColor==other.paperColor && penColor==other.penColor && tags == other.tags && pinned == other.pinned &&
-        favorite == other.favorite && archived == other.archived && attachments == other.attachments && kind == other.kind &&
+        favorite == other.favorite && archived == other.archived && attachments == other.attachments && stickers==other.stickers && kind == other.kind &&
         richVersion==other.richVersion && richRuns==other.richRuns &&
         legacyTextSource.map({Array($0.utf16)})==other.legacyTextSource.map({Array($0.utf16)})
     }
@@ -849,15 +853,15 @@ struct EditorHistory {
 }
 
 /// Highest understood editor and media checkpoint schemas, not forced writer versions.
-let draftReadSchemaVersion=8
-let mediaCheckpointReadSchemaVersion=7
+let draftReadSchemaVersion=9
+let mediaCheckpointReadSchemaVersion=8
 struct EditorDraftStore: Sendable {
     let url: URL
     private struct Document: Codable { let version: Int; let draft: EditorDraft }
     private func decode(_ bytes:Data) throws -> EditorDraft {
         try validateStrictPrivateJSON(bytes)
         let document = try JSONDecoder().decode(Document.self, from: bytes)
-        guard (1...draftReadSchemaVersion).contains(document.version), (document.version>=5 || !document.draft.hasPaperCoverMetadata), (document.version>=6 || !document.draft.hasBatchBCoverMetadata), (document.version>=7 || !document.draft.hasBatchCMetadata), (document.version>=8 || !document.draft.hasBatchDMetadata), document.draft.validStructure else { throw NotesError.invalidDocument }
+        guard (1...draftReadSchemaVersion).contains(document.version), (document.version>=5 || !document.draft.hasPaperCoverMetadata), (document.version>=6 || !document.draft.hasBatchBCoverMetadata), (document.version>=7 || !document.draft.hasBatchCMetadata), (document.version>=8 || !document.draft.hasBatchDMetadata), (document.version>=9 || !document.draft.hasStickerMetadata), document.draft.validStructure else { throw NotesError.invalidDocument }
         return document.draft
     }
     func read() throws -> EditorDraft? {
@@ -872,7 +876,7 @@ struct EditorDraftStore: Sendable {
         try NotesPersistence.transaction {
         guard draft.validStructure else { throw NotesError.invalidMetadata }
         guard try read() == expected else { throw NotesError.changedOnDisk }
-        let version=draft.hasBatchDMetadata ? 8 : (draft.hasBatchCMetadata ? 7 : (draft.hasBatchBCoverMetadata ? 6 : (draft.hasPaperCoverMetadata ? 5 : 4)))
+        let version=draft.hasStickerMetadata ? 9 : (draft.hasBatchDMetadata ? 8 : (draft.hasBatchCMetadata ? 7 : (draft.hasBatchBCoverMetadata ? 6 : (draft.hasPaperCoverMetadata ? 5 : 4))))
         let bytes = try JSONEncoder().encode(Document(version: version, draft: draft))
         try validateStrictPrivateJSON(bytes)
         let verified=try JSONDecoder().decode(Document.self,from:bytes)
@@ -910,6 +914,7 @@ struct EditorMediaCheckpoint: Codable, Equatable, Identifiable, Sendable {
     var hasBatchBCoverMetadata:Bool {draft.hasBatchBCoverMetadata || previousSavedDraft?.hasBatchBCoverMetadata==true}
     var hasBatchCMetadata:Bool {draft.hasBatchCMetadata || previousSavedDraft?.hasBatchCMetadata==true}
     var hasBatchDMetadata:Bool {draft.hasBatchDMetadata || previousSavedDraft?.hasBatchDMetadata==true}
+    var hasStickerMetadata:Bool {draft.hasStickerMetadata || previousSavedDraft?.hasStickerMetadata==true}
 }
 
 struct EditorMediaCheckpointStore: Sendable {
@@ -918,7 +923,7 @@ struct EditorMediaCheckpointStore: Sendable {
     private func decode(_ bytes:Data)throws->EditorMediaCheckpoint {
         try validateStrictPrivateJSON(bytes)
         let document=try JSONDecoder().decode(Document.self,from:bytes)
-        guard (1...mediaCheckpointReadSchemaVersion).contains(document.version), (document.version>=4 || !document.checkpoint.hasPaperCoverMetadata), (document.version>=5 || !document.checkpoint.hasBatchBCoverMetadata), (document.version>=6 || !document.checkpoint.hasBatchCMetadata), (document.version>=7 || !document.checkpoint.hasBatchDMetadata),document.checkpoint.isValid else{throw NotesError.invalidDocument}
+        guard (1...mediaCheckpointReadSchemaVersion).contains(document.version), (document.version>=4 || !document.checkpoint.hasPaperCoverMetadata), (document.version>=5 || !document.checkpoint.hasBatchBCoverMetadata), (document.version>=6 || !document.checkpoint.hasBatchCMetadata), (document.version>=7 || !document.checkpoint.hasBatchDMetadata),(document.version>=8 || !document.checkpoint.hasStickerMetadata),document.checkpoint.isValid else{throw NotesError.invalidDocument}
         return document.checkpoint
     }
     func read()throws->EditorMediaCheckpoint? {
@@ -933,7 +938,7 @@ struct EditorMediaCheckpointStore: Sendable {
         try NotesPersistence.transaction {
         guard checkpoint.isValid else{throw NotesError.invalidMetadata}
         guard try read()==expected else{throw NotesError.changedOnDisk}
-        let version=checkpoint.hasBatchDMetadata ? 7 : (checkpoint.hasBatchCMetadata ? 6 : (checkpoint.hasBatchBCoverMetadata ? 5 : (checkpoint.hasPaperCoverMetadata ? 4 : 3)))
+        let version=checkpoint.hasStickerMetadata ? 8 : (checkpoint.hasBatchDMetadata ? 7 : (checkpoint.hasBatchCMetadata ? 6 : (checkpoint.hasBatchBCoverMetadata ? 5 : (checkpoint.hasPaperCoverMetadata ? 4 : 3))))
         let bytes=try JSONEncoder().encode(Document(version:version,checkpoint:checkpoint))
         guard try decode(bytes)==checkpoint else{throw NotesError.invalidDocument}
         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
@@ -1027,6 +1032,11 @@ struct PaperDraftDeskSnapshot:Equatable,Sendable{
     static func metrics(_ draft:EditorDraft)->PaperDraftDeskMetrics{
         let body=visibleBody(draft)
         return PaperDraftDeskMetrics(words:countWords(body),characters:body.count,preview:String(body.prefix(160)))
+    }
+    static func detailCounts(_ draft:EditorDraft,metrics:PaperDraftDeskMetrics)->String{
+        let words=metrics.words,attachments=draft.attachments.count,stickers=draft.stickers.count
+        let counts="\(words) "+(words==1 ? "word":"words")+" · \(attachments) "+(attachments==1 ? "attachment":"attachments")
+        return stickers==0 ? counts:counts+" · \(stickers) "+(stickers==1 ? "sticker":"stickers")
     }
     private static func countWords(_ body:String)->Int{
         #if canImport(Darwin)

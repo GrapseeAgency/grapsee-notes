@@ -284,25 +284,29 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
     private var storedArchived: Bool? = nil
     private var storedTags: [String]? = nil
     private var storedAttachments: [NoteAttachment]? = nil
+    @SparseNoteStickerPlacements private var storedStickerPlacements:[NoteStickerPlacement] = []
 
     var pinned: Bool { get { storedPinned ?? false } set { storedPinned = newValue ? true : nil } }
     var favorite: Bool { get { storedFavorite ?? false } set { storedFavorite = newValue ? true : nil } }
     var archived: Bool { get { storedArchived ?? false } set { storedArchived = newValue ? true : nil } }
     var tags: [String] { get { storedTags ?? [] } set { storedTags = newValue.isEmpty ? nil : newValue } }
     var attachments: [NoteAttachment] { get { storedAttachments ?? [] } set { storedAttachments = newValue.isEmpty ? nil : newValue } }
+    var stickers:[NoteStickerPlacement] {get{storedStickerPlacements} set{storedStickerPlacements=newValue}}
+    var hasStickerMetadata:Bool{!storedStickerPlacements.isEmpty}
+    var validStickerMetadata:Bool{validNoteStickers(stickers)}
 
     init(id: UUID, title: String, body: String, updatedAt: Date, folderId: String? = nil,
          pinned: Bool = false, favorite: Bool = false, archived: Bool = false,
-         tags: [String] = [], attachments: [NoteAttachment] = [], artworkIndex: Int? = nil, customCover:NoteCoverImage?=nil, themeIndex: Int? = nil,paperColor:String?=nil,penColor:String?=nil,kind: NoteKind = .note, richVersion: Int? = nil, richRuns: [RichRun] = [], legacyTextSource: String? = nil, paperCoverIndex:Int?=nil, checklistDueAt:Date?=nil, archivedAt:Date?=nil, hideCover:Bool?=nil) {
+         tags: [String] = [], attachments: [NoteAttachment] = [], artworkIndex: Int? = nil, customCover:NoteCoverImage?=nil, themeIndex: Int? = nil,paperColor:String?=nil,penColor:String?=nil,kind: NoteKind = .note, richVersion: Int? = nil, richRuns: [RichRun] = [], legacyTextSource: String? = nil, paperCoverIndex:Int?=nil, checklistDueAt:Date?=nil, archivedAt:Date?=nil, hideCover:Bool?=nil, stickers:[NoteStickerPlacement]=[]) {
         self.id = id; self.title = title; self.body = body; self.updatedAt = updatedAt; self.folderId = folderId
-        self.pinned = pinned; self.favorite = favorite; self.archived = archived; self.tags = tags; self.attachments = attachments; self.artworkIndex = artworkIndex; self.customCover=customCover;self.paperCoverIndex=paperCoverIndex;self.checklistDueAt=checklistDueAt;self.hideCover=hideCover;self.archivedAt=archivedAt; self.themeIndex=themeIndex;self.paperColor=paperColor;self.penColor=penColor; self.kind = kind; self.richVersion = richVersion; self.richRuns = richRuns; self.legacyTextSource = legacyTextSource
+        self.pinned = pinned; self.favorite = favorite; self.archived = archived; self.tags = tags; self.attachments = attachments; self.artworkIndex = artworkIndex; self.customCover=customCover;self.paperCoverIndex=paperCoverIndex;self.checklistDueAt=checklistDueAt;self.hideCover=hideCover;self.archivedAt=archivedAt; self.themeIndex=themeIndex;self.paperColor=paperColor;self.penColor=penColor; self.kind = kind; self.richVersion = richVersion; self.richRuns = richRuns; self.legacyTextSource = legacyTextSource;self.stickers=stickers
     }
     private enum CodingKeys: String, CodingKey {
         case id, title, body, updatedAt, viewedAt, folderId, artworkIndex,customCover,paperCoverIndex,checklistDueAt,hideCover,archivedAt, themeIndex,paperColor,penColor, richVersion, legacyTextSource
         case storedRichRuns = "richRuns"
         case storedKind = "kind"
         case storedPinned = "pinned", storedFavorite = "favorite", storedArchived = "archived"
-        case storedTags = "tags", storedAttachments = "attachments"
+        case storedTags = "tags", storedAttachments = "attachments", storedStickerPlacements = "stickerPlacements"
     }
 
     static func == (lhs:Note,rhs:Note)->Bool {
@@ -314,14 +318,14 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
               lhs.storedRichRuns==rhs.storedRichRuns, lhs.storedKind==rhs.storedKind else{return false}
         return lhs.storedPinned==rhs.storedPinned && lhs.storedFavorite==rhs.storedFavorite &&
                lhs.storedArchived==rhs.storedArchived && lhs.storedTags==rhs.storedTags &&
-               lhs.storedAttachments==rhs.storedAttachments
+               lhs.storedAttachments==rhs.storedAttachments && lhs.storedStickerPlacements==rhs.storedStickerPlacements
     }
 
     /// Material writing/appearance/attachment changes create real prior versions.
     /// View, collection placement, labels and pin/archive state are not edits.
     func sameRevisionContent(_ other:Note)->Bool {
         guard Array(title.utf16)==Array(other.title.utf16), Array(body.utf16)==Array(other.body.utf16),
-              attachments==other.attachments, artworkIndex==other.artworkIndex,
+              attachments==other.attachments, stickers==other.stickers, artworkIndex==other.artworkIndex,
               customCover==other.customCover, paperCoverIndex==other.paperCoverIndex,hideCover==other.hideCover else{return false}
         guard checklistDueAt==other.checklistDueAt, themeIndex==other.themeIndex,
               paperColor==other.paperColor, penColor==other.penColor, kind==other.kind,
@@ -329,7 +333,7 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
         return legacyTextSource.map{Array($0.utf16)}==other.legacyTextSource.map{Array($0.utf16)}
     }
     mutating func replaceRevisionContent(_ source:Note) {
-        title=source.title;body=source.body;attachments=source.attachments
+        title=source.title;body=source.body;attachments=source.attachments;stickers=source.stickers
         artworkIndex=source.artworkIndex;customCover=source.customCover;paperCoverIndex=source.paperCoverIndex
         checklistDueAt=source.checklistDueAt;hideCover=source.hideCover;themeIndex=source.themeIndex;paperColor=source.paperColor;penColor=source.penColor
         kind=source.kind;richVersion=source.richVersion;richRuns=source.richRuns;legacyTextSource=source.legacyTextSource
@@ -342,7 +346,7 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
     var hasContent: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
             !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty ||
-            customCover?.isValid == true
+            customCover?.isValid == true || !stickers.isEmpty
     }
 
     var displayTitle: String {
@@ -390,30 +394,67 @@ struct NoteFolder: Codable, Equatable, Identifiable, Sendable {
     private var storedIcon: Int? = nil
     private var storedDescription: String? = nil
     private var storedCover: Int? = nil
-    let paperIllustration:Int?
+    private(set) var paperIllustration:Int?
     private var storedPinned:Bool?
     var pinned:Bool {storedPinned ?? false}
     let parentId:String?
-    let customCover:NoteCoverImage?
+    private(set) var customCover:NoteCoverImage?
+    private(set) var catalogArtworkID:String?
+    private(set) var catalogArtworkSHA256:String?
+    var hasCatalogArtwork:Bool{catalogArtworkID != nil || catalogArtworkSHA256 != nil}
+    var validCatalogArtwork:Bool{
+        guard hasCatalogArtwork else{return true}
+        guard let id=catalogArtworkID,let digest=catalogArtworkSHA256,let cover=customCover,cover.isValid,paperIllustration==nil,
+              id.range(of:"^[a-z0-9][a-z0-9:_-]{0,127}$",options:.regularExpression)==(id.startIndex..<id.endIndex),
+              digest.utf8.count==64,digest.range(of:"^[0-9a-f]{64}$",options:.regularExpression)==(digest.startIndex..<digest.endIndex) else{return false}
+        return paperAssetSHA256(cover.data)==digest && validPaperAlphaPng(cover.data,cover.width,cover.height)
+    }
     var hasPaperMetadata:Bool {paperIllustration != nil || pinned || parentId != nil || customCover != nil}
     var color: Int { storedColor ?? 0 }
     var icon: Int { storedIcon ?? 0 }
     var description: String { storedDescription ?? "" }
     var cover: Int { storedCover ?? -1 }
     init(id: String, name: String, art: Int, color: Int = 0, icon: Int = 0, description: String = "", cover: Int = -1,
-         paperIllustration:Int?=nil,pinned:Bool=false,parentId:String?=nil,customCover:NoteCoverImage?=nil) {
+         paperIllustration:Int?=nil,pinned:Bool=false,parentId:String?=nil,customCover:NoteCoverImage?=nil,
+         catalogArtworkID:String?=nil,catalogArtworkSHA256:String?=nil) {
         self.id = id; self.name = name; self.art = art
         storedColor = color == 0 ? nil : color; storedIcon = icon == 0 ? nil : icon
         storedDescription = description.isEmpty ? nil : description
         storedCover = cover == -1 ? nil : cover
         self.paperIllustration=paperIllustration;storedPinned=pinned ? true : nil
-        self.parentId=parentId;self.customCover=customCover
+        self.parentId=parentId;self.customCover=customCover;self.catalogArtworkID=catalogArtworkID;self.catalogArtworkSHA256=catalogArtworkSHA256
     }
     private enum CodingKeys: String, CodingKey {
         case id, name, art
         case storedColor = "color", storedIcon = "icon", storedDescription = "description", storedCover = "cover"
-        case paperIllustration,parentId,customCover
+        case paperIllustration,parentId,customCover,catalogArtworkID,catalogArtworkSHA256
         case storedPinned = "pinned"
+    }
+
+    /// Retain the actual unchanged optional metadata representation and
+    /// historical UTF-16 names/descriptions, not a trimmed/rebuilt record.
+    func withAppearance(color:Int,icon:Int,cover:Int,paperIllustration:Int?,customCover:NoteCoverImage?)->NoteFolder {
+        let keep=self.customCover==customCover && paperIllustration==nil
+        return withAppearance(color:color,icon:icon,cover:cover,paperIllustration:paperIllustration,customCover:customCover,
+            catalogArtworkID:keep ? catalogArtworkID:nil,catalogArtworkSHA256:keep ? catalogArtworkSHA256:nil)
+    }
+    func withAppearance(color:Int,icon:Int,cover:Int,paperIllustration:Int?,customCover:NoteCoverImage?,
+                        catalogArtworkID:String?,catalogArtworkSHA256:String?)->NoteFolder {
+        var next=self
+        if color != self.color{next.storedColor=color==0 ? nil:color}
+        if icon != self.icon{next.storedIcon=icon==0 ? nil:icon}
+        if cover != self.cover{next.storedCover=cover == -1 ? nil:cover}
+        next.paperIllustration=paperIllustration;next.customCover=customCover
+        next.catalogArtworkID=catalogArtworkID;next.catalogArtworkSHA256=catalogArtworkSHA256
+        return next
+    }
+    static func ==(a:NoteFolder,b:NoteFolder)->Bool{
+        Array(a.id.utf16)==Array(b.id.utf16) && Array(a.name.utf16)==Array(b.name.utf16) && a.art==b.art &&
+        a.storedColor==b.storedColor && a.storedIcon==b.storedIcon && a.storedCover==b.storedCover &&
+        a.storedDescription.map{Array($0.utf16)}==b.storedDescription.map{Array($0.utf16)} &&
+        a.paperIllustration==b.paperIllustration && a.storedPinned==b.storedPinned &&
+        a.parentId.map{Array($0.utf16)}==b.parentId.map{Array($0.utf16)} && a.customCover==b.customCover &&
+        a.catalogArtworkID==b.catalogArtworkID && a.catalogArtworkSHA256==b.catalogArtworkSHA256
     }
 
     static let starters: [NoteFolder] = ["Personal", "Work", "Study", "Projects", "Ideas", "Reading"]
@@ -458,8 +499,8 @@ private func validFolderGraph(_ folders:[NoteFolder])->Bool {
     return true
 }
 private func validPaperFolder(_ folder:NoteFolder)->Bool {
-    (folder.paperIllustration.map{(0..<paperFolderIllustrationCount).contains($0)} ?? true) &&
-    (folder.customCover.map{$0.isValid && folder.paperIllustration==nil} ?? true)
+    (folder.paperIllustration.map{(-1..<paperFolderIllustrationCount).contains($0)} ?? true) &&
+    (folder.customCover.map{$0.isValid && folder.paperIllustration==nil} ?? true) && folder.validCatalogArtwork
 }
 
 /// Full original identity/content survives trash. Eligibility is informational only.
@@ -485,7 +526,7 @@ struct NotesSnapshot: Equatable, Sendable {
     var revisions:[NoteRevision]=[]
 }
 private func validHistoricalNote(_ note:Note)->Bool {
-    guard note.hasContent, (note.archived || note.archivedAt==nil),
+    guard note.hasContent,note.validStickerMetadata, (note.archived || note.archivedAt==nil),
           note.archivedAt.map({$0.timeIntervalSince1970.isFinite}) ?? true,
           note.artworkIndex.map({(0...19).contains($0)}) ?? true,
           note.customCover.map({$0.isValid && note.artworkIndex==nil}) ?? true,
@@ -530,12 +571,23 @@ enum NotesPersistence {
     }
 }
 /// Highest understood schema; documents without Paper metadata still write v6.
-let notebookReadSchemaVersion=10
+let notebookReadSchemaVersion=11
 struct FileNotesStore: Sendable {
     let url: URL
 
     private struct Header: Decodable {
         let version: Int
+        let stickerAssets:[String:NotebookStickerPayload]?
+        private enum CodingKeys:String,CodingKey{case version,stickerAssets}
+        init(from decoder:Decoder)throws{
+            let c=try decoder.container(keyedBy:CodingKeys.self)
+            version=try c.decode(Int.self,forKey:.version)
+            guard (1...notebookReadSchemaVersion).contains(version) else{throw NotesError.invalidDocument}
+            if c.contains(.stickerAssets){
+                guard version>=11 else{throw NotesError.invalidDocument}
+                stickerAssets=try c.decode([String:NotebookStickerPayload].self,forKey:.stickerAssets)
+            }else{stickerAssets=nil}
+        }
     }
 
     private struct Document: Codable {
@@ -547,6 +599,17 @@ struct FileNotesStore: Sendable {
         let recentSearches: [String]?
         let deletedNotes:[DeletedNote]?
         let revisions:[NoteRevision]?
+    }
+    private struct WriteDocument:Encodable{
+        let version:Int
+        let notes:[Note]
+        let folders:[NoteFolder]?
+        let tags:[NoteTag]?
+        let collections:[NoteCollection]?
+        let recentSearches:[String]?
+        let deletedNotes:[DeletedNote]?
+        let revisions:[NoteRevision]?
+        let stickerAssets:[String:NotebookStickerPayload]?
     }
 
     func read() throws -> [Note] { try snapshot().notes }
@@ -561,11 +624,11 @@ struct FileNotesStore: Sendable {
     private func decodeSnapshot(_ data: Data) throws -> NotesSnapshot {
         try validateStrictPrivateJSON(data)
         let decoder = JSONDecoder()
-        let version = try decoder.decode(Header.self, from: data).version
-        guard (1...notebookReadSchemaVersion).contains(version) else {
-            throw NotesError.invalidDocument
-        }
+        let header=try decoder.decode(Header.self,from:data),version=header.version
+        let assets=try NotebookStickerAssets(header.stickerAssets)
+        decoder.userInfo[.notebookStickerAssets]=assets
         let document = try decoder.decode(Document.self, from: data)
+        try assets.requireAllReferenced()
         guard Set(document.notes.map(\.id)).count == document.notes.count,
               document.notes.allSatisfy(\.hasContent) else {
             throw NotesError.invalidDocument
@@ -598,6 +661,7 @@ struct FileNotesStore: Sendable {
               !document.notes.contains(where:{($0.paperCoverIndex ?? -1)>=3})) else{throw NotesError.invalidDocument}
         guard version>=9 || !document.notes.contains(where:{($0.paperCoverIndex ?? -1)>=5 ||  $0.checklistDueAt != nil || $0.hideCover != nil || $0.attachments.contains(where:{ $0.hasPaperMetadata })}) else{throw NotesError.invalidDocument}
         let deleted=document.deletedNotes ?? [],revisions=document.revisions ?? []
+        guard version>=11 || (!(document.folders ?? []).contains(where:{$0.hasCatalogArtwork}) && !(document.notes+deleted.map{$0.note}+revisions.map{$0.note}).contains(where:{$0.hasStickerMetadata})) else{throw NotesError.invalidDocument}
         guard version>=10 || (deleted.isEmpty && revisions.isEmpty && !document.notes.contains(where:{$0.archivedAt != nil || ($0.paperCoverIndex ?? -1)>=10})) else{throw NotesError.invalidDocument}
         let durableIDs=Set(document.notes.map(\.id)+deleted.map(\.id))
         guard durableIDs.count==document.notes.count+deleted.count,
@@ -633,10 +697,13 @@ struct FileNotesStore: Sendable {
         let hasA=next.folders.contains(where:{$0.hasPaperMetadata}) || next.notes.contains(where:{$0.paperCoverIndex != nil})
         let hasC=next.notes.contains(where:{($0.paperCoverIndex ?? -1)>=5 ||  $0.checklistDueAt != nil || $0.hideCover != nil || $0.attachments.contains(where:{ $0.hasPaperMetadata })})
         let hasD=next.deletedNotes.count>0 || next.revisions.count>0 || next.notes.contains(where:{$0.archivedAt != nil || ($0.paperCoverIndex ?? -1)>=10})
-        let version=hasD ? 10 : (hasC ? 9 : (hasB ? 8 : (hasA ? 7 : 6)))
-        let data = try JSONEncoder().encode(Document(version:version,notes:next.notes,folders:next.folders,tags:next.tags,collections:next.collections,recentSearches:next.recentSearches,
-                                                     deletedNotes:next.deletedNotes.isEmpty ? nil : next.deletedNotes,
-                                                     revisions:next.revisions.isEmpty ? nil:next.revisions))
+        let hasStickers=next.folders.contains(where:{$0.hasCatalogArtwork}) || (next.notes+next.deletedNotes.map{$0.note}+next.revisions.map{$0.note}).contains(where:{$0.hasStickerMetadata})
+        let version=hasStickers ? 11 : (hasD ? 10 : (hasC ? 9 : (hasB ? 8 : (hasA ? 7 : 6))))
+        let table=try NotebookStickerAssets.encode(next.notes+next.deletedNotes.map{$0.note}+next.revisions.map{$0.note})
+        let encoder=JSONEncoder();encoder.userInfo[.notebookStickerReferences]=true
+        let data=try encoder.encode(WriteDocument(version:version,notes:next.notes,folders:next.folders,tags:next.tags,collections:next.collections,recentSearches:next.recentSearches,
+            deletedNotes:next.deletedNotes.isEmpty ? nil : next.deletedNotes,revisions:next.revisions.isEmpty ? nil:next.revisions,
+            stickerAssets:table.isEmpty ? nil:table))
         // Validate the complete encoded document before touching the on-disk
         // notebook; a malformed mutation must not replace the last valid snapshot.
         guard try decodeSnapshot(data) == next else { throw NotesError.invalidDocument }
@@ -823,7 +890,7 @@ struct NotesBook: Sendable {
         if draft.richVersion==1 { value.preserveLegacySource(draft.effectiveLegacySource) }
         value.tags = draft.tags; value.pinned = draft.pinned; value.favorite = draft.favorite
         if value.archived != draft.archived{value.archivedAt=draft.archived ? now:nil}
-        value.archived = draft.archived; value.attachments = draft.attachments
+        value.archived = draft.archived; value.attachments = draft.attachments;value.stickers=draft.stickers
         if current == nil, let origin = draft.origin, collections.first(where: { $0.id == origin })?.requireAttachment == true {
             value.viewedAt = now
         }
@@ -940,7 +1007,8 @@ struct NotesBook: Sendable {
 
     @discardableResult
     mutating func createFolder(name: String, color: Int = 0, icon: Int = 0, description: String = "", cover: Int = -1,
-                               paperIllustration:Int?=nil,pinned:Bool=false,parentId:String?=nil,customCover:NoteCoverImage?=nil) throws -> NoteFolder {
+                               paperIllustration:Int?=nil,pinned:Bool=false,parentId:String?=nil,customCover:NoteCoverImage?=nil,
+                               catalogArtworkID:String?=nil,catalogArtworkSHA256:String?=nil) throws -> NoteFolder {
         guard isReadable else { throw NotesError.unreadable }
         let clean = cleaned(name)
         guard validName(clean), !folders.contains(where: { nameKey($0.name) == nameKey(clean) }),
@@ -948,7 +1016,8 @@ struct NotesBook: Sendable {
               description.utf16.count <= 160, (-1...5).contains(cover) else { throw NotesError.invalidFolder }
         let value=NoteFolder(id: UUID().uuidString, name: clean, art: cover >= 0 ? cover : folders.count % 6,
                              color:color,icon:icon,description:description,cover:cover,paperIllustration:paperIllustration,
-                             pinned:pinned,parentId:parentId,customCover:customCover)
+                             pinned:pinned,parentId:parentId,customCover:customCover,
+                             catalogArtworkID:catalogArtworkID,catalogArtworkSHA256:catalogArtworkSHA256)
         let next=folders+[value]
         guard validPaperFolder(value),validFolderGraph(next) else{throw NotesError.invalidFolder}
         try commit(notes,nextFolders:next)
@@ -958,16 +1027,45 @@ struct NotesBook: Sendable {
     /// Explicit edit preserves durable folder identity, children and original art.
     mutating func updateFolder(id:String,name:String,color:Int,icon:Int,description:String,cover:Int,
                                paperIllustration:Int?,pinned:Bool,parentId:String?,customCover:NoteCoverImage?) throws {
+        let old=folders.first(where:{$0.id==id})
+        let keep=old?.customCover==customCover && paperIllustration==nil
+        try updateFolder(id:id,name:name,color:color,icon:icon,description:description,cover:cover,paperIllustration:paperIllustration,
+            pinned:pinned,parentId:parentId,customCover:customCover,catalogArtworkID:keep ? old?.catalogArtworkID:nil,
+            catalogArtworkSHA256:keep ? old?.catalogArtworkSHA256:nil)
+    }
+    mutating func updateFolder(id:String,name:String,color:Int,icon:Int,description:String,cover:Int,
+                               paperIllustration:Int?,pinned:Bool,parentId:String?,customCover:NoteCoverImage?,
+                               catalogArtworkID:String?,catalogArtworkSHA256:String?) throws {
         guard isReadable else{throw NotesError.unreadable}
         guard let old=folders.first(where:{$0.id==id}) else{throw NotesError.invalidFolder}
         let clean=cleaned(name)
         guard validName(clean),!folders.contains(where:{$0.id != id && nameKey($0.name)==nameKey(clean)}),
               (0...7).contains(color),(0...15).contains(icon),description.utf16.count<=160,(-1...5).contains(cover) else{throw NotesError.invalidFolder}
         let value=NoteFolder(id:id,name:clean,art:old.art,color:color,icon:icon,description:description,cover:cover,
-                             paperIllustration:paperIllustration,pinned:pinned,parentId:parentId,customCover:customCover)
+                             paperIllustration:paperIllustration,pinned:pinned,parentId:parentId,customCover:customCover,
+                             catalogArtworkID:catalogArtworkID,catalogArtworkSHA256:catalogArtworkSHA256)
         let next=folders.map{$0.id==id ? value : $0}
         guard validPaperFolder(value),validFolderGraph(next) else{throw NotesError.invalidFolder}
         try commit(notes,nextFolders:next)
+    }
+
+    /// Exact appearance-only CAS: -1 hides the Paper illustration, nil
+    /// keeps Automatic and 0...8 remain the existing presets. The older app's
+    /// existing validator refuses -1. Do not trim or rebuild historical names.
+    mutating func updateFolderAppearance(expected:NoteFolder,color:Int,icon:Int,cover:Int,paperIllustration:Int?,customCover:NoteCoverImage?)throws{
+        let keep=expected.customCover==customCover && paperIllustration==nil
+        try updateFolderAppearance(expected:expected,color:color,icon:icon,cover:cover,paperIllustration:paperIllustration,customCover:customCover,
+            catalogArtworkID:keep ? expected.catalogArtworkID:nil,catalogArtworkSHA256:keep ? expected.catalogArtworkSHA256:nil)
+    }
+    mutating func updateFolderAppearance(expected:NoteFolder,color:Int,icon:Int,cover:Int,paperIllustration:Int?,customCover:NoteCoverImage?,
+                                         catalogArtworkID:String?,catalogArtworkSHA256:String?)throws{
+        guard isReadable else{throw NotesError.unreadable}
+        guard let actual=folders.first(where:{$0.id==expected.id}),actual==expected else{throw NotesError.changedOnDisk}
+        guard (0...7).contains(color),(0...15).contains(icon),(-1...5).contains(cover) else{throw NotesError.invalidFolder}
+        let updated=actual.withAppearance(color:color,icon:icon,cover:cover,paperIllustration:paperIllustration,customCover:customCover,
+            catalogArtworkID:catalogArtworkID,catalogArtworkSHA256:catalogArtworkSHA256)
+        guard validPaperFolder(updated) else{throw NotesError.invalidFolder}
+        try commit(notes,nextFolders:folders.map{$0.id==actual.id ? updated:$0})
     }
 
     /// No cascade or silent relocation: require an explicitly selected empty leaf.

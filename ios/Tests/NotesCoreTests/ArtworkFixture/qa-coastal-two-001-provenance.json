@@ -1,0 +1,40 @@
+{
+  "purpose": "DEBUG-only exact two actual nonstarter original supplied artwork entries, no user data",
+  "parentPackSHA256": "71e4b80187ed00f458bafa56e7bccd5c4f092c371ad78b7014099bd179fb3ad1",
+  "parentPackId": "sheet-coastal100-001",
+  "packSHA256": "ad27408070a03ebfe754109f64200c3236896c0d7d3339fee58d9ce6d86b3e90",
+  "manifestSHA256": "9601cfdd8127cfd30272c3bf434e819d2da34504f832b123ec1464e71301cb33",
+  "bytes": 63463,
+  "entries": [
+    {
+      "byteCount": 32429,
+      "category": "illustrated-folders",
+      "height": 121,
+      "id": "sheet:44a2217105031f06680fe9cccf60995621ebcf43d7c4fc31c19bb769dde97835:r01c01",
+      "roles": [
+        "folder",
+        "sticker"
+      ],
+      "sha256": "3cb35766076d41aed378f93499eab6f183a4d190db65821d4b8febb9b844ea4e",
+      "sourceName": "Whimsical Coastal Story Folder Sticker Sheet.png / r01c01",
+      "sourceSHA256": "44a2217105031f06680fe9cccf60995621ebcf43d7c4fc31c19bb769dde97835",
+      "title": "Starfish tide pool",
+      "width": 119
+    },
+    {
+      "byteCount": 29965,
+      "category": "illustrated-folders",
+      "height": 120,
+      "id": "sheet:44a2217105031f06680fe9cccf60995621ebcf43d7c4fc31c19bb769dde97835:r01c02",
+      "roles": [
+        "folder",
+        "sticker"
+      ],
+      "sha256": "181d65d5ec80d6332a5dc4d23c95db6611202e5439aaabfc19cbeb0fe7d6002a",
+      "sourceName": "Whimsical Coastal Story Folder Sticker Sheet.png / r01c02",
+      "sourceSHA256": "44a2217105031f06680fe9cccf60995621ebcf43d7c4fc31c19bb769dde97835",
+      "title": "Crab tide pool",
+      "width": 116
+    }
+  ]
+}

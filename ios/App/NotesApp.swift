@@ -877,6 +877,15 @@ private struct NotesList: View {
                         pinned:pinned,parentId:expected.parentId,customCover:expected.customCover)
                 }
             },
+            appearanceSnapshot:book.snapshotValue,
+            onUpdateFolderAppearance:{expected,snapshot,choice in
+                try await state.mutateAsync{current in
+                    guard current.snapshotValue==snapshot,current.folders.first(where:{$0.id==expected.id})==expected else{throw NotesError.changedOnDisk}
+                    try current.updateFolderAppearance(expected:expected,color:choice.color,icon:choice.icon,
+                        cover:choice.legacyCover,paperIllustration:choice.illustration,customCover:choice.custom,
+                        catalogArtworkID:choice.catalogArtworkID,catalogArtworkSHA256:choice.catalogArtworkSHA256)
+                }
+            },
             createMenu:{openEditor(EditRoute(note:nil))},
             checklist:{openEditor(EditRoute(note:nil,initialText:"- [ ] "))},
             scan:{openEditor(EditRoute(note:nil,initialScan:true))},draw:{openDrawing(folderID:paper ? active.wrappedValue:nil)},globalSearch:{navigate(.search,folderContext:paper ? active.wrappedValue:nil)},
@@ -947,7 +956,8 @@ private struct NotesList: View {
             onCreatePaperFolder:{name,choice,description,parent,pin in
                 try await state.mutateAsync{current in
                     _ = try current.createFolder(name:name,color:choice.color,icon:choice.icon,description:description,
-                        cover:choice.legacyCover,paperIllustration:choice.illustration,pinned:pin,parentId:parent,customCover:choice.custom)
+                        cover:choice.legacyCover,paperIllustration:choice.illustration,pinned:pin,parentId:parent,customCover:choice.custom,
+                        catalogArtworkID:choice.catalogArtworkID,catalogArtworkSHA256:choice.catalogArtworkSHA256)
                 }
             },
             onCreateTag: { name, color in try await state.mutateAsync { _ = try $0.createTag(name: name, color: color) } },

@@ -1,5 +1,7 @@
 import SwiftUI
 import Combine
+import PhotosUI
+import UIKit
 
 // Geometry follows the supplied 934 x 1684 light/dark artwork. Text, rows,
 // icons, buttons, navigation and safe areas remain native and independently live.
@@ -1090,6 +1092,8 @@ struct NotesFoldersView: View {
     var onArchiveNote:(Note)->Void={_ in}
     var onDeleteNote:(Note)->Void={_ in}
     var onUpdateFolder:(NoteFolder,String,Bool) async throws->Void={_,_,_ in}
+    var appearanceSnapshot:NotesSnapshot?=nil
+    var onUpdateFolderAppearance:((NoteFolder,NotesSnapshot,PaperFolderDraftChoice) async throws->Void)?=nil
     var createMenu: () -> Void = {}
     var checklist: () -> Void = {}
     var scan: () -> Void = {}
@@ -1114,6 +1118,7 @@ struct NotesFoldersView: View {
     @State private var paperVisibleNote:UUID?
     @State private var paperFolderHeadingVisible=true
     @State private var paperRenameFolder:NoteFolder?
+    @State private var paperAppearanceRequest:PaperFolderAppearanceRequest?
     @State private var paperRenameName=""
     @State private var paperFolderFeedback:String?
     @State private var paperFolderBusy=false
@@ -1154,10 +1159,25 @@ struct NotesFoldersView: View {
                 .frame(width:85*s,height:max(44,82*s)).contentShape(Rectangle())
         }.accessibilityLabel(label)
     }
-    @ViewBuilder var body: some View {
-        if paper{
-            if let current{paperFolderDetail(current)}else{paperLibrary}
-        }else{legacyLibrary}
+    var body: some View {
+        Group{
+            if paper{
+                if let current{paperFolderDetail(current)}else{paperLibrary}
+            }else{legacyLibrary}
+        }.sheet(item:$paperAppearanceRequest){request in
+            PaperFolderAppearanceEditor(request:request,close:{
+                if paperAppearanceRequest?.id==request.id{paperAppearanceRequest=nil}
+            },apply:{choice in
+                guard paperAppearanceRequest?.id==request.id,let onUpdateFolderAppearance else{throw NotesError.changedOnDisk}
+                try await onUpdateFolderAppearance(request.folder,request.snapshot,choice)
+            })
+        }
+    }
+    private func openFolderAppearance(_ folder:NoteFolder,snapshot:NotesSnapshot?){
+        guard let snapshot,onUpdateFolderAppearance != nil,appearanceSnapshot==snapshot,
+              snapshot.folders.first(where:{$0.id==folder.id})==folder,
+              paperAppearanceRequest==nil,!paperFolderBusy else{return}
+        paperAppearanceRequest=PaperFolderAppearanceRequest(folder:folder,snapshot:snapshot)
     }
 
     private var legacyLibrary: some View {
@@ -1352,6 +1372,12 @@ struct NotesFoldersView: View {
                         }
                     }.contentShape(Rectangle())
             }.accessibilityLabel("Folder "+folder.name+", "+noteCount)
+                .contextMenu{
+                    if onUpdateFolderAppearance != nil{
+                        Button("Appearance"){openFolderAppearance(folder,snapshot:appearanceSnapshot)}
+                            .accessibilityIdentifier("paper-folder-appearance-"+folder.id)
+                    }
+                }
             if !p.dark {Rectangle().fill(p.outline.opacity(0.25)).frame(height:s)}
         }.padding(.horizontal,63*s).padding(.bottom,(p.dark ? 10 : 2)*s)
     }
@@ -1437,6 +1463,205 @@ struct PaperNoteArtwork:View {
     }
 }
 
+/// Immutable rendered owner: appearance edits never rebuild unrelated folder
+/// metadata or overwrite a newer notebook snapshot.
+private struct PaperFolderAppearanceRequest:Identifiable{
+    let id=UUID()
+    let folder:NoteFolder
+    let snapshot:NotesSnapshot
+}
+
+private struct PaperFolderAppearanceEditor:View{
+    let request:PaperFolderAppearanceRequest
+    let close:()->Void
+    let apply:(PaperFolderDraftChoice) async throws->Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var choice:PaperFolderDraftChoice
+    @State private var active=false
+    @State private var busy=false
+    @State private var feedback:String?
+    @State private var catalogueOwner:UUID?
+    @State private var photo:PhotosPickerItem?
+    @State private var photoOwner:UUID?
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var dark:Bool{scheme == .dark}
+    private var pending:NoteFolder{
+        request.folder.withAppearance(color:choice.color,icon:choice.icon,cover:choice.legacyCover,
+            paperIllustration:choice.illustration,customCover:choice.custom,catalogArtworkID:choice.catalogArtworkID,
+            catalogArtworkSHA256:choice.catalogArtworkSHA256)
+    }
+    private var plain:Bool{choice.illustration == nil || choice.illustration == -1}
+    private var hasAutomaticArtwork:Bool{PaperFolderArtwork.defaultIllustrations[request.folder.id] != nil}
+    private var automatic:Bool{hasAutomaticArtwork && choice.illustration==nil && choice.custom==nil && choice.legacyCover == -1}
+    private var noArtwork:Bool{(choice.illustration == -1 || (!hasAutomaticArtwork && choice.illustration==nil)) && choice.custom==nil && choice.legacyCover == -1}
+    init(request:PaperFolderAppearanceRequest,close:@escaping()->Void,apply:@escaping(PaperFolderDraftChoice) async throws->Void){
+        self.request=request;self.close=close;self.apply=apply
+        let folder=request.folder
+        _choice=State(initialValue:PaperFolderDraftChoice(illustration:folder.paperIllustration,color:folder.color,
+            icon:folder.icon,legacyCover:folder.cover,custom:folder.customCover,
+            catalogArtworkID:folder.catalogArtworkID,catalogArtworkSHA256:folder.catalogArtworkSHA256))
+    }
+    var body:some View{
+        VStack(spacing:0){
+            HStack{
+                Button{guard active,!busy else{return};active=false;close()}label:{
+                    GrapseePaperIcon(name:"X",size:21,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("Cancel appearance").accessibilityIdentifier("paper-folder-appearance-cancel").disabled(busy)
+                Spacer();PaperCopy(value:"Folder appearance",size:17.2,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
+                Spacer();Color.clear.frame(width:44,height:44).accessibilityHidden(true)
+            }.padding(.horizontal,8)
+            ScrollView{
+                VStack(alignment:.leading,spacing:15){
+                    VStack(spacing:6){
+                        PaperFolderArtwork(folder:pending,dark:dark,forceIllustrations:true).frame(width:180,height:148)
+                        PaperCopy(value:request.folder.name,size:18,bold:true,color:p.text)
+                        PaperCopy(value:status,size:13,color:p.secondary).accessibilityIdentifier("paper-folder-appearance-status")
+                    }.frame(maxWidth:.infinity).accessibilityElement(children:.contain).accessibilityIdentifier("paper-folder-appearance-preview")
+                    HStack(spacing:9){
+                        if hasAutomaticArtwork{
+                            choiceButton("Automatic",icon:"RotateCw",selected:automatic,id:"paper-folder-appearance-automatic"){clearArtwork(illustration:nil)}
+                        }
+                        choiceButton("Remove artwork",icon:"X",selected:noArtwork,id:"paper-folder-appearance-none"){
+                            clearArtwork(illustration:hasAutomaticArtwork ? -1:nil)
+                        }
+                    }
+                    PaperCopy(value:"Illustrated covers",size:16,bold:true,color:p.text)
+                    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:typeSize.isAccessibilitySize ? 2:3),spacing:9){
+                        ForEach(0..<9){index in
+                            Button{clearArtwork(illustration:index)}label:{
+                                Image("paper_f"+String(index)).resizable().scaledToFit().padding(7)
+                                    .frame(maxWidth:.infinity,minHeight:78,maxHeight:105)
+                                    .background(choice.illustration==index ? p.tint:p.fill,in:RoundedRectangle(cornerRadius:12))
+                                    .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(choice.illustration==index ? p.action:Color.clear,lineWidth:1.5))
+                                    .contentShape(Rectangle())
+                            }.accessibilityLabel("Illustrated cover \(index+1)")
+                                .accessibilityIdentifier("paper-folder-appearance-cover-\(index)")
+                                .accessibilityAddTraits(choice.illustration==index ? .isSelected:[])
+                        }
+                    }
+                    choiceButton("Installed folder artwork",icon:"Folder",selected:choice.hasCatalogueArtwork,id:"paper-folder-appearance-catalogue"){
+                        catalogueOwner=UUID()
+                    }
+                    PaperCopy(value:"Folder colour",size:16,bold:true,color:p.text)
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:48),spacing:7)],spacing:7){
+                        ForEach(PaperFolderArtwork.colors.indices,id:\.self){index in
+                            let hex=PaperFolderArtwork.colors[index]
+                            let color=Color(red:Double((hex>>16)&255)/255,green:Double((hex>>8)&255)/255,blue:Double(hex&255)/255)
+                            Button{choice.color=index;feedback=nil}label:{
+                                Circle().fill(color).frame(width:30,height:30)
+                                    .overlay{if choice.color==index{GrapseePaperIcon(name:"Check",size:14,color:.white)}}
+                                    .frame(minWidth:48,minHeight:48).contentShape(Rectangle())
+                            }.accessibilityLabel("Folder color \(index+1)").accessibilityIdentifier("paper-folder-appearance-color-\(index)")
+                                .accessibilityAddTraits(choice.color==index ? .isSelected:[])
+                        }
+                    }
+                    PaperCopy(value:"Folder icon",size:16,bold:true,color:p.text)
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:48),spacing:7)],spacing:7){
+                        ForEach(PaperFolderArtwork.symbols.indices,id:\.self){index in
+                            Button{choice.icon=index;feedback=nil}label:{
+                                Image(systemName:PaperFolderArtwork.symbols[index]).font(.system(size:20))
+                                    .foregroundStyle(choice.icon==index ? p.action:p.secondary)
+                                    .frame(minWidth:48,minHeight:48).frame(maxWidth:.infinity)
+                                    .background(choice.icon==index ? p.tint:p.fill,in:RoundedRectangle(cornerRadius:9)).contentShape(Rectangle())
+                            }.accessibilityLabel(PaperFolderArtwork.symbols[index]).accessibilityIdentifier("paper-folder-appearance-icon-\(index)")
+                                .accessibilityAddTraits(choice.icon==index ? .isSelected:[])
+                        }
+                    }
+                    if !PaperFolderArtwork.colors.indices.contains(choice.color) || !PaperFolderArtwork.symbols.indices.contains(choice.icon){
+                        PaperCopy(value:"The saved color or icon has no distinct artwork here. It stays unchanged unless you select a new one.",size:12,color:p.secondary)
+                    }
+                    if !plain || choice.hasCatalogueArtwork{
+                        PaperCopy(value:"Folder color and icon are used when artwork is not shown.",size:12,color:p.secondary)
+                    }
+                    PaperCopy(value:"Legacy covers",size:16,bold:true,color:p.text)
+                    ScrollView(.horizontal,showsIndicators:false){
+                        HStack(spacing:8){ForEach(0..<4){index in
+                            Button{clearArtwork(illustration:nil);choice.legacyCover=index}label:{
+                                Image((dark ? "dark_":"light_")+"expand_cover_"+String(index)).resizable().scaledToFill()
+                                    .frame(width:64,height:64).clipped().clipShape(RoundedRectangle(cornerRadius:9))
+                                    .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(choice.legacyCover==index && choice.custom==nil ? p.action:Color.clear,lineWidth:2))
+                                    .contentShape(Rectangle())
+                            }.accessibilityLabel("Cover \(index+1)").accessibilityIdentifier("paper-folder-appearance-legacy-\(index)")
+                                .accessibilityAddTraits(choice.legacyCover==index && choice.custom==nil ? .isSelected:[])
+                        }}
+                    }
+                    PhotosPicker(selection:$photo,matching:.images){
+                        HStack{
+                            GrapseePaperIcon(name:"ImagePlus",size:20,color:p.action)
+                            PaperCopy(value:"Choose a photo",size:14,bold:true,color:p.action)
+                            Spacer();GrapseePaperIcon(name:"ChevronRight",size:15,color:p.secondary)
+                        }.frame(minHeight:48).contentShape(Rectangle())
+                    }.accessibilityIdentifier("paper-folder-appearance-photo")
+                    if photoOwner != nil{ProgressView("Importing selected photo…")}
+                    if let feedback{PaperCopy(value:feedback,size:13,color:p.destructive).accessibilityIdentifier("paper-folder-appearance-error")}
+                }.padding(.horizontal,22).padding(.vertical,12).disabled(busy || photoOwner != nil)
+            }.scrollIndicators(.hidden)
+            Button(action:save){
+                Group{
+                    if busy{ProgressView("Applying appearance…").tint(.white).foregroundStyle(.white)}
+                    else{PaperCopy(value:"Apply",size:16,bold:true,color:.white)}
+                }.frame(maxWidth:.infinity,minHeight:49).background(p.action,in:RoundedRectangle(cornerRadius:13)).contentShape(Rectangle())
+            }.padding(.horizontal,22).padding(.vertical,8).disabled(busy || photoOwner != nil || pending==request.folder)
+                .accessibilityIdentifier("paper-folder-appearance-apply")
+        }.background(p.background.ignoresSafeArea()).buttonStyle(.plain)
+            .accessibilityElement(children:.contain).accessibilityIdentifier("paper-folder-appearance-editor")
+            .onAppear{active=true}
+            .onDisappear{active=false;photoOwner=nil;catalogueOwner=nil}
+            .interactiveDismissDisabled(busy || photoOwner != nil)
+            .sheet(isPresented:Binding(get:{catalogueOwner != nil},set:{if !$0{catalogueOwner=nil}})){
+                if let owner=catalogueOwner{
+                    PaperCatalogueCoverPicker(role:"folder",close:{if catalogueOwner==owner{catalogueOwner=nil}},choose:{cover,entry in
+                        guard active,!busy,catalogueOwner==owner else{return "The appearance editor changed. Open it again."}
+                        choice.setCatalogue(cover,entry);catalogueOwner=nil;feedback=nil;return nil
+                    })
+                }
+            }
+            .onChange(of:photo){item in
+                guard active,!busy,let item else{return}
+                let owner=UUID();photoOwner=owner;feedback=nil
+                Task{@MainActor in
+                    defer{if photoOwner==owner{photoOwner=nil;photo=nil}}
+                    do{
+                        guard let picked=try await item.loadTransferable(type:PaperFolderPickedPhoto.self) else{throw NotesError.invalidMetadata}
+                        guard active,photoOwner==owner,!busy else{return}
+                        choice.custom=picked.cover;choice.illustration=nil;choice.legacyCover = -1;choice.clearCatalogue()
+                    }catch{if photoOwner==owner{feedback="The photo could not be imported. Your folder has not changed."}}
+                }
+            }
+    }
+    private var status:String{
+        if choice.hasCatalogueArtwork{return "Catalogue folder artwork"}
+        if choice.custom != nil{return "Custom photo"}
+        if let i=choice.illustration,i>=0{return "Illustrated cover \(i+1)"}
+        if noArtwork{return "No artwork"}
+        if choice.legacyCover>=0{return "Legacy cover \(choice.legacyCover+1)"}
+        return hasAutomaticArtwork ? "Automatic":"No artwork"
+    }
+    private func clearArtwork(illustration:Int?){
+        guard active,!busy else{return}
+        choice.illustration=illustration;choice.custom=nil;choice.legacyCover = -1;choice.clearCatalogue();feedback=nil
+    }
+    private func choiceButton(_ title:String,icon:String,selected:Bool,id:String,action:@escaping()->Void)->some View{
+        Button(action:action){
+            HStack(spacing:7){
+                GrapseePaperIcon(name:icon,size:18,color:selected ? p.action:p.secondary)
+                PaperCopy(value:title,size:13,bold:true,color:selected ? p.action:p.text).multilineTextAlignment(.leading)
+                Spacer(minLength:0)
+            }.padding(.horizontal,8).frame(maxWidth:.infinity,minHeight:48).background(selected ? p.tint:p.fill,in:RoundedRectangle(cornerRadius:10)).contentShape(Rectangle())
+        }.accessibilityIdentifier(id).accessibilityAddTraits(selected ? .isSelected:[])
+    }
+    private func save(){
+        guard active,!busy,photoOwner==nil,pending != request.folder else{return}
+        let expected=choice;busy=true;feedback=nil
+        Task{@MainActor in
+            defer{busy=false}
+            do{try await apply(expected);guard active else{return};active=false;close()}
+            catch{if active{feedback="The folder changed or could not be saved. Your pending choices are not applied. Cancel and reopen to check the latest folder."}}
+        }
+    }
+}
+
 struct PaperFolderArtwork:View{
     @AppStorage("grapsee.paper.showIllustrations") private var showIllustrations=true
     static let defaultIllustrations:[String:Int]=["work":0,"personal":1,"journal":2,"ideas":3,"study":4,"travel":5,"projects":6,"reading":7]
@@ -1447,6 +1672,7 @@ struct PaperFolderArtwork:View{
     let icon:Int
     let legacyCover:Int
     let custom:NoteCoverImage?
+    let catalogArtwork:Bool
     let dark:Bool
     let forceIllustrations:Bool
     static func illustration(for folder:NoteFolder)->Int?{
@@ -1455,13 +1681,15 @@ struct PaperFolderArtwork:View{
         return nil
     }
     init(folder:NoteFolder,dark:Bool,forceIllustrations:Bool=false){
-        illustration=Self.illustration(for:folder);color=folder.color;icon=folder.icon;legacyCover=folder.cover;custom=folder.customCover;self.dark=dark;self.forceIllustrations=forceIllustrations
+        illustration=Self.illustration(for:folder);color=folder.color;icon=folder.icon;legacyCover=folder.cover;custom=folder.customCover;catalogArtwork=folder.hasCatalogArtwork;self.dark=dark;self.forceIllustrations=forceIllustrations
     }
-    init(illustration:Int?,color:Int=0,icon:Int=0,legacyCover:Int = -1,custom:NoteCoverImage?=nil,dark:Bool,forceIllustrations:Bool=false){
-        self.illustration=illustration;self.color=color;self.icon=icon;self.legacyCover=legacyCover;self.custom=custom;self.dark=dark;self.forceIllustrations=forceIllustrations
+    init(illustration:Int?,color:Int=0,icon:Int=0,legacyCover:Int = -1,custom:NoteCoverImage?=nil,catalogArtwork:Bool=false,dark:Bool,forceIllustrations:Bool=false){
+        self.illustration=illustration;self.color=color;self.icon=icon;self.legacyCover=legacyCover;self.custom=custom;self.catalogArtwork=catalogArtwork;self.dark=dark;self.forceIllustrations=forceIllustrations
     }
     var body:some View{
-        if let illustration,(0..<9).contains(illustration),custom==nil,(showIllustrations || forceIllustrations){
+        if catalogArtwork,(showIllustrations || forceIllustrations),let custom{
+            CustomCoverThumbnail(cover:custom,fit:true).accessibilityHidden(true)
+        }else if let illustration,(0..<9).contains(illustration),custom==nil,(showIllustrations || forceIllustrations){
             Image("paper_f"+String(illustration)).resizable().scaledToFit()
                 .opacity(dark ? 0.93:1).accessibilityHidden(true)
         }else{
@@ -1472,7 +1700,7 @@ struct PaperFolderArtwork:View{
                 let height=min(geo.size.height,width/1.18)
                 ZStack{
                     Image(systemName:"folder.fill").resizable().scaledToFit().foregroundStyle(tone)
-                    if custom != nil || (0..<4).contains(legacyCover){
+                    if !catalogArtwork && (custom != nil || (0..<4).contains(legacyCover)){
                         NotesCoverArtwork(custom:custom,asset:(dark ? "dark_":"light_")+"expand_cover_"+String(max(0,legacyCover)))
                             .frame(width:width*0.68,height:height*0.58).clipShape(RoundedRectangle(cornerRadius:width*0.05))
                     }
@@ -2338,6 +2566,10 @@ extension NotesFoldersView {
                             Button("Create subfolder"){createChildFolder(folder.id)}
                             Button(folder.pinned ? "Unpin folder":"Pin to top"){paperUpdateFolder(folder,name:folder.name,pinned:!folder.pinned)}
                             Button("Rename folder"){paperRenameName=folder.name;paperRenameFolder=folder}
+                            if onUpdateFolderAppearance != nil{
+                                Button("Appearance"){openFolderAppearance(folder,snapshot:appearanceSnapshot)}
+                                    .accessibilityIdentifier("paper-folder-appearance")
+                            }
                         }label:{paperDots(p.text).frame(width:44,height:44).contentShape(Rectangle())}
                             .accessibilityLabel("Folder options").accessibilityIdentifier("paper-folder-detail-options")
                     }
@@ -2534,7 +2766,7 @@ extension NotesFoldersView {
     private func paperFolderCell(_ folder:NoteFolder,_ p:GrapseePaperPalette,artHeight:CGFloat)->some View{
         let folderCount=notes.filter{$0.folderId==folder.id && !$0.archived}.count
         let illustration=PaperFolderArtwork.illustration(for:folder)
-        let appearance=folder.customCover != nil ? "Custom photo":
+        let appearance=folder.hasCatalogArtwork ? "Catalogue folder artwork":folder.customCover != nil ? "Custom photo":
             (illustration.map{folder.paperIllustration != nil ? "Illustrated cover "+String($0+1):"Illustrated stationery"} ?? folderArtworkAccessibilityValue(folder))
         return VStack(alignment:.leading,spacing:0){
             Button{paperOpenFolder(folder)}label:{
@@ -2553,6 +2785,10 @@ extension NotesFoldersView {
                 Menu {
                     Button("Open folder"){paperOpenFolder(folder)}
                     Button("New note here"){newNote(folder.id)}
+                    if onUpdateFolderAppearance != nil{
+                        Button("Appearance"){openFolderAppearance(folder,snapshot:appearanceSnapshot)}
+                            .accessibilityIdentifier("paper-folder-appearance-"+folder.id)
+                    }
                 }label:{paperDots(p.text).frame(width:44,height:44).contentShape(Rectangle())}
                     .accessibilityLabel("Options for "+folder.name)
             }

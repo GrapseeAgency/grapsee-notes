@@ -8,6 +8,6 @@ let package = Package(
     targets: [
         .systemLibrary(name: "CZlib", pkgConfig: "zlib"),
         .target(name: "NotesCore", dependencies: ["CZlib"], resources: [.process("Resources")]),
-        .testTarget(name: "NotesCoreTests", dependencies: ["NotesCore"])
+        .testTarget(name: "NotesCoreTests", dependencies: ["NotesCore"], resources: [.copy("ArtworkFixture")])
     ]
 )
