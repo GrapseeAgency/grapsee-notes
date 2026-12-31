@@ -164,6 +164,17 @@ class DeskReceiptTests(unittest.TestCase):
         (self.d/"preflight-attempt.txt").unlink()
         with self.assertRaises(ValueError):r.verify_desk_external_retry(self.d,pre)
 
+    def test_iphone_refresh_reentry_actual_order_and_truthful_loading_observation(self):
+        stem="diagnostic-paper-draft-desk-refresh-reentry-proof"
+        leaf=self.d/"synthetic-refresh-reentry.txt"
+        self.put("manifest.json",[{"attachments":[{"suggestedHumanReadableName":stem,"exportedFileName":leaf.name}]}])
+        value="refreshStarted=1\nrefreshReturned=2\nbackReturned=3\nreentered=4\nactualLoadingObserved=false\nactualMoreReturned=true\nactualSameSavedContentAndPrivacy=true\n"
+        leaf.write_text(value)
+        result=r.verify_iphone_refresh_reentry(self.d);self.assertFalse(result["actualLoadingObserved"]);self.assertFalse(result["actualWorkerCancellationClaimed"])
+        leaf.write_text(value.replace("actualLoadingObserved=false","actualLoadingObserved=true"));self.assertTrue(r.verify_iphone_refresh_reentry(self.d)["actualLoadingObserved"])
+        for a,b in (("backReturned=3","backReturned=0.5"),("actualMoreReturned=true","actualMoreReturned=false"),("actualLoadingObserved=false","actualLoadingObserved=unknown")):
+            leaf.write_text(value.replace(a,b))
+            with self.assertRaises(ValueError):r.verify_iphone_refresh_reentry(self.d)
     def synthetic_rendered_actions(self):
         did="aaaaaaaa-0000-4000-8000-000000000002";checkpoint=b"synthetic-only raw draft"
         self.put("diagnostic-draft-desk-rendered-actions.json",dict(actualOldResumeNodeId=10,actualOldTileNodeId=11,actualNewResumeNodeId=12,actualNewTileNodeId=13,actualReadChanged=True))

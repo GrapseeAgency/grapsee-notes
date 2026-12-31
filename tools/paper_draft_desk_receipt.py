@@ -28,7 +28,7 @@ IPHONE_METHOD="testActualDraftDeskExplicitRoundtripPrivacyAndRelaunch"
 TITLE="Paper Desk QA Cafe\u0301"
 BODY="Blue paper\nCafe\u0301 garden"
 ANDROID_STAGES=("empty","saved-hidden","explicit-preview","actual-relaunch-preview","actual-resumed","committed-empty")
-IPHONE_STAGES=("empty","actual-editor","first-saved-hidden","refreshed-hidden","explicit-preview","actual-relaunch-preview","relaunch-hidden","actual-resumed","actual-committed-empty","actual-saved-reopen")
+IPHONE_STAGES=("empty","actual-editor","first-saved-hidden","refreshed-hidden","refresh-back-reentered-hidden","explicit-preview","actual-relaunch-preview","relaunch-hidden","actual-resumed","actual-committed-empty","actual-saved-reopen")
 MILESTONES=[
     "actual empty Draft desk displays real New and default privacy",
     "actual tile New and real Save Draft persisted exact source identity and live counts",
@@ -281,9 +281,9 @@ def iphone_raw_capture(directory,name,pid):
     orientation=component("paper_iphone_capture_orientation")
     encoded,exif,display=orientation.inspect_png(pic)
     require(exif in (None,1) and encoded==display and abs(display[0]-3*w)<=2 and abs(display[1]-3*hp)<=2,"Wrong actual portrait encoded PNG scale or EXIF")
-    if name in ("first-saved-hidden","refreshed-hidden","relaunch-hidden","explicit-preview","actual-relaunch-preview"):
+    if name in ("first-saved-hidden","refreshed-hidden","refresh-back-reentered-hidden","relaunch-hidden","explicit-preview","actual-relaunch-preview"):
         for token in ("paper-draft-desk-saved-title","4 words","22 characters","Changed ","paper-draft-desk-resume",TITLE):require(token in h,"Actual saved UI missing "+token)
-    if name in ("first-saved-hidden","refreshed-hidden","relaunch-hidden"):
+    if name in ("first-saved-hidden","refreshed-hidden","refresh-back-reentered-hidden","relaunch-hidden"):
         require("paper-draft-desk-saved-preview" not in h and "Blue paper" not in h,"Actual hidden privacy leakage")
     if name in ("explicit-preview","actual-relaunch-preview"):require("paper-draft-desk-saved-preview" in h and "Blue paper" in h and "garden" in h,"Actual opted-in view missing")
     if name in ("actual-editor","actual-resumed"):require("note-title" in h and "note-body" in h and TITLE in h and "Blue paper" in h and "garden" in h,"Actual editor exact text/hierarchy absent")
@@ -291,6 +291,17 @@ def iphone_raw_capture(directory,name,pid):
     if name=="actual-saved-reopen":require("expanded-detail" in h and "detail-title-resting" in h and TITLE in h,"Actual independently reopened note absent")
     data=bytes_file(pic);pixels=png_pixels(data,*display,True)
     return dict(pngSHA256=digest(data),hierarchySHA256=digest(bytes_file(hier)),encoded=list(encoded),actualPid=pid,pixels=pixels)
+
+def verify_iphone_refresh_reentry(d):
+    proof=attachment(d,"diagnostic-paper-draft-desk-refresh-reentry-proof",".txt")
+    values=fields(proof)
+    keys=("refreshStarted","refreshReturned","backReturned","reentered")
+    require(set(values)==set(keys)|{"actualLoadingObserved","actualMoreReturned","actualSameSavedContentAndPrivacy"} and values["actualLoadingObserved"] in ("true","false") and values["actualMoreReturned"]=="true" and values["actualSameSavedContentAndPrivacy"]=="true","Actual native Refresh/Back/re-entry proof incomplete")
+    times=[float(values[x]) for x in keys]
+    require(all(math.isfinite(t) and t>0 for t in times) and times[0]<=times[1]<=times[2]<times[3],"Actual native Refresh/Back/re-entry clock order invalid")
+    # This is truthful observation of the actual UI; a race/cancellation
+    # is never inferred merely from rapid sequential touches.
+    return dict(actualUptimeSeconds=dict(zip(keys,times)),actualLoadingObserved=values["actualLoadingObserved"]=="true",actualBackToMore=True,actualSavedContentAndPrivacyRetained=True,actualWorkerCancellationClaimed=False,proofSHA256=digest(bytes_file(proof)))
 
 def verify_iphone_build(root,revision):
     require(fields(root/"revision.txt")=={"sha":revision} and re.fullmatch(r"[0-9a-f]{40}",revision),"Wrong actual iPhone source revision")
@@ -342,10 +353,10 @@ def iphone_case(d,label,build):
     first=obs["process"]["firstPID"];second=obs["process"]["relaunchedPID"]
     captures={}
     for name in IPHONE_STAGES:
-        captures[name]=iphone_raw_capture(d,name,first if name in ("empty","actual-editor","first-saved-hidden","refreshed-hidden","explicit-preview") else second)
+        captures[name]=iphone_raw_capture(d,name,first if name in ("empty","actual-editor","first-saved-hidden","refreshed-hidden","refresh-back-reentered-hidden","explicit-preview") else second)
     proof=attachment(d,"diagnostic-paper-draft-desk-functional-proof",".txt")
     require("NONCANONICAL native functional evidence" in raw(proof) and "Independent actual private checkpoint/notebook identity and bytes required." in raw(proof),"Actual native functional proof missing")
-    return dict(passed=True,guest=g,draftId=did,noteId=did,checkpointSHA256=digest(checkpoint),notebookSHA256=digest(final),observer=obs,captures=captures,proofSHA256=digest(bytes_file(proof)))
+    return dict(passed=True,guest=g,draftId=did,noteId=did,checkpointSHA256=digest(checkpoint),notebookSHA256=digest(final),observer=obs,refreshReentry=verify_iphone_refresh_reentry(d),captures=captures,proofSHA256=digest(bytes_file(proof)))
 
 def verify_source(root,revision,platform):
     before=obj(root/"source-manifest-before.json");after=obj(root/"source-manifest-after.json")

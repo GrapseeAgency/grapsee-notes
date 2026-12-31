@@ -55,6 +55,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -117,7 +120,7 @@ class NotesActivity : ComponentActivity() {
             }catch(_:Exception){file.delete();Toast.makeText(this,"Couldn't keep the recording.",Toast.LENGTH_SHORT).show()}
         }else{file?.delete();Toast.makeText(this,"No recording was saved.",Toast.LENGTH_SHORT).show()}
     }
-    override fun onStop(){stopVoice();super.onStop()}
+    override fun onStop(){stopVoice();reminderModel?.checkpointActiveRecoveryNow();super.onStop()}
     override fun onResume(){super.onResume();reminderModel?.takeIf{it.readable}?.paperReminders?.refresh()}
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent);setIntent(intent)
@@ -217,7 +220,7 @@ class NotesActivity : ComponentActivity() {
             // when the user's current draft/drawing/recovery is safe.
             val pendingDetailPicker by model.pendingAttachmentPresentation.collectAsState()
             LaunchedEffect(model.pendingPaperReminderIntent,model.readable,model.busy,model.draft?.draftId,activeDrawing,
-                model.showRecoveryPrompt,pendingDetailPicker,model.reminderDrawingOpenPending){
+                model.showRecoveryPrompt,model.activeRecoveryPrompt,pendingDetailPicker,model.reminderDrawingOpenPending){
                 model.openPendingPaperReminder()
             }
             val dark = model.appearanceMode.resolveDark(isSystemInDarkTheme())
@@ -450,7 +453,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     private var pendingNotebookExportPicker:String?
         get()=savedState["paper.notebook-export-picker"]
         set(value){savedState["paper.notebook-export-picker"]=value}
-    private fun paperNotebookExportRouteIsCurrent()=expandedDestination==ExpandedDestination.Settings&&readable&&!busy&&draft==null&&drawingSession==null&&!showRecoveryPrompt
+    private fun paperNotebookExportRouteIsCurrent()=expandedDestination==ExpandedDestination.Settings&&readable&&!busy&&draft==null&&drawingSession==null&&!showRecoveryPrompt&&activeRecoveryPrompt==null
     internal val paperNotebookExportAwaitingRestoredPicker:Boolean
         get()=pendingNotebookExportPicker!=null&&paperNotebookExport.state.phase==PaperNotebookExportPhase.IDLE
     internal val paperNotebookExportCanStart:Boolean
@@ -480,7 +483,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             pendingPaperReminderIntent=Intent(intent.action).setData(intent.data)
         }
     }
-    private fun reminderNavigationSafe()=readable&&!busy&&draft==null&&drawingSession==null&&!drawingOpenPending&&!showRecoveryPrompt&&pendingAttachment==null
+    private fun reminderNavigationSafe()=readable&&!busy&&draft==null&&drawingSession==null&&!drawingOpenPending&&!showRecoveryPrompt&&activeRecoveryPrompt==null&&pendingAttachment==null
     internal suspend fun openPendingPaperReminder(){
         val intent=pendingPaperReminderIntent?:return
         if(!reminderNavigationSafe())return
@@ -524,6 +527,176 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     }
     // Deliberately distinct from the user's explicit Save Draft checkpoint.
     private val handoffStore=DraftFileStore(app.filesDir.toPath().resolve("handoff-editor-draft.json"))
+    // Ordinary interrupted editing is a distinct app-private recovery slot.
+    // The actual explicit Save Draft and media checkpoints remain authoritative
+    // for their existing actions; an unresolved older journal is never evicted.
+    private val activeRecoveryStore=ActiveDraftRecoveryStore(app.filesDir.toPath().resolve("editor-active-recovery.json"))
+    private val activeRecoveryMutex=Mutex()
+    private var activeRecoveryDriver:ActiveDraftRecoveryDriver?=null
+    private var activeRecoveryDebounce:Job?=null
+    private var activeRecoveryPaused=false
+    private var activeRecoveryLater=false
+    private var activeRecoveryReviewRequest:Any?=null
+    internal var activeRecoveryRead by mutableStateOf<ActiveRecoveryRead>(ActiveRecoveryRead.Loading);private set
+    internal var activeRecoveryPrompt by mutableStateOf<ActiveRecoveryPrompt?>(null);private set
+    internal var activeEditorRecoveryStatus by mutableStateOf<ActiveEditorRecoveryStatus>(ActiveEditorRecoveryStatus.Idle);private set
+    internal var activeRecoveryLastDurable by mutableStateOf<ActiveDraftRecovery?>(null);private set
+    private fun activeRecoverySameOwner(driver:ActiveDraftRecoveryDriver,shown:Draft):Boolean=
+        activeRecoveryDriver===driver&&draft?.draftId==shown.draftId
+    private fun publishActiveRecoveryResult(driver:ActiveDraftRecoveryDriver,shown:Draft,result:ActiveRecoveryWrite,mediaKept:Boolean=false){
+        if(!activeRecoverySameOwner(driver,shown))return
+        if(result.state==ActiveRecoveryWriteState.DURABLE)activeRecoveryLastDurable=result.record
+        if(result.state==ActiveRecoveryWriteState.DURABLE&&draft!==shown){
+            activeEditorRecoveryStatus=ActiveEditorRecoveryStatus.Waiting;return
+        }
+        activeEditorRecoveryStatus=when(result.state){
+            ActiveRecoveryWriteState.DURABLE->result.record?.let{ActiveEditorRecoveryStatus.Durable(it)}?:ActiveEditorRecoveryStatus.Failed
+            ActiveRecoveryWriteState.UNCHANGED->if(mediaKept)ActiveEditorRecoveryStatus.MediaKept else ActiveEditorRecoveryStatus.Idle
+            ActiveRecoveryWriteState.OCCUPIED->if(mediaKept)ActiveEditorRecoveryStatus.MediaKept else ActiveEditorRecoveryStatus.EarlierCopyKept
+            ActiveRecoveryWriteState.CHANGED->if(mediaKept)ActiveEditorRecoveryStatus.MediaKept else ActiveEditorRecoveryStatus.Changed
+            ActiveRecoveryWriteState.FAILED->if(mediaKept)ActiveEditorRecoveryStatus.MediaKept else ActiveEditorRecoveryStatus.Failed
+        }
+    }
+    private fun beginActiveRecoveryDriver(value:Draft){
+        activeRecoveryDebounce?.cancel()
+        activeRecoveryDriver=ActiveDraftRecoveryDriver(activeRecoveryStore,draftStore,handoffStore,value.draftId)
+        activeRecoveryPrompt=null;activeRecoveryLastDurable=null
+        activeEditorRecoveryStatus=if(activeRecoveryRead is ActiveRecoveryRead.Available||activeRecoveryRead==ActiveRecoveryRead.Unreadable)
+            ActiveEditorRecoveryStatus.EarlierCopyKept else ActiveEditorRecoveryStatus.Idle
+    }
+    // A debounce can be canceled, but an already begun actual IO operation is
+    // never canceled to make newer input look saved. The same mutex serializes
+    // true Save/Discard and media operations with those writes.
+    private fun scheduleActiveRecovery(shown:Draft?,immediate:Boolean=false){
+        activeRecoveryDebounce?.cancel();activeRecoveryDebounce=null
+        val driver=activeRecoveryDriver?:return
+        if(shown==null||activeRecoveryPaused||!activeRecoverySameOwner(driver,shown)||(!shown.changed&&activeEditorRecoveryStatus==ActiveEditorRecoveryStatus.Idle))return
+        if(activeEditorRecoveryStatus==ActiveEditorRecoveryStatus.Idle||activeEditorRecoveryStatus is ActiveEditorRecoveryStatus.Durable)
+            activeEditorRecoveryStatus=ActiveEditorRecoveryStatus.Waiting
+        activeRecoveryDebounce=viewModelScope.launch{
+            if(!immediate)kotlinx.coroutines.delay(350)
+            if(activeRecoveryPaused||draft!==shown||!activeRecoverySameOwner(driver,shown))return@launch
+            // This inner job is not the cancelable debounce job.
+            viewModelScope.launch{
+                activeRecoveryMutex.withLock{
+                    if(activeRecoveryPaused||draft!==shown||!activeRecoverySameOwner(driver,shown))return@withLock
+                    val saved=savedDraft;val media=handoffRecord
+                    if(savedDraftBroken||handoffBroken||savedCheckpointConflict||handoffCheckpointConflict){
+                        activeEditorRecoveryStatus=ActiveEditorRecoveryStatus.Changed;return@withLock
+                    }
+                    val result=withContext(Dispatchers.IO){driver.checkpoint(shown,saved,media)}
+                    publishActiveRecoveryResult(driver,shown,result)
+                }
+            }
+        }
+    }
+    internal fun checkpointActiveRecoveryNow(){scheduleActiveRecovery(draft,immediate=true)}
+    private suspend fun <T> withActiveRecoveryPaused(action:suspend ()->T):T{
+        activeRecoveryPaused=true;activeRecoveryDebounce?.cancel();activeRecoveryDebounce=null
+        return try{activeRecoveryMutex.withLock{action()}}finally{
+            activeRecoveryPaused=false;draft?.let{scheduleActiveRecovery(it)}
+        }
+    }
+    private fun performWithActiveRecoveryPaused(operation:String,target:String?,action:suspend ()->Unit){
+        perform(operation,target){withActiveRecoveryPaused(action)}
+    }
+    private suspend fun <T> guardActiveCheckpointMutation(affectedDraftIds:Set<String>,replacingExistingBase:Boolean,action:()->T):T{
+        val driver=activeRecoveryDriver
+        return withContext(Dispatchers.IO){
+            // Obtain the in-memory owned receipt before the shared writer lock;
+            // the driver uses the forward driver→checkpoint→journal lock order.
+            val owned=driver?.ownedRecord()
+            draftStore.guardActiveRecoveryMutation(activeRecoveryStore,owned,affectedDraftIds,replacingExistingBase,action)
+        }
+    }
+    private suspend fun finishOwnedActiveRecovery():Boolean{
+        val driver=activeRecoveryDriver?:return true
+        return withContext(Dispatchers.IO){driver.finishOwned()}
+    }
+    private suspend fun activeRecoveryAfterDurableMedia(current:Draft,expectedSaved:Draft?,record:MediaHandoffRecord){
+        val driver=activeRecoveryDriver?:return
+        if(!activeRecoverySameOwner(driver,current))return
+        val written=withContext(Dispatchers.IO){driver.afterDurableMedia(current,expectedSaved,record)}
+        publishActiveRecoveryResult(driver,current,written,mediaKept=true)
+    }
+    private suspend fun observeActiveRecovery(fresh:NotebookSnapshot):ActiveRecoveryRead{
+        val saved=savedDraft;val media=handoffRecord;val known=!savedDraftBroken&&!handoffBroken
+        return withContext(Dispatchers.IO){
+            val journal=try{activeRecoveryStore.load()}catch(e:CancellationException){throw e}catch(_:Exception){return@withContext ActiveRecoveryRead.Unreadable}
+                ?:return@withContext ActiveRecoveryRead.Missing
+            val base=if(known)try{draftStore.withActiveRecoveryBase(handoffStore,saved,media){it}}
+                catch(e:CancellationException){throw e}catch(_:Exception){null}else null
+            val sameOwners=(saved==null||saved.draftId==journal.draft.draftId&&saved.original==journal.draft.original)&&
+                (media==null||media.draft.draftId==journal.draft.draftId&&media.draft.original==journal.draft.original)
+            ActiveRecoveryRead.Available(journal,journal.baseStatus(fresh),base!=null&&journal.matchesCheckpointBase(base),sameOwners)
+        }
+    }
+    private suspend fun refreshActiveRecoveryRead(fresh:NotebookSnapshot?=null){
+        activeRecoveryRead=observeActiveRecovery(fresh?:withContext(Dispatchers.IO){book.snapshot()})
+        if(draft==null&&!activeRecoveryLater&&!showRecoveryPrompt&&activeRecoveryRead!=ActiveRecoveryRead.Missing&&activeRecoveryRead!=ActiveRecoveryRead.Loading)
+            activeRecoveryPrompt=ActiveRecoveryPrompt(activeRecoveryRead)
+        else if(activeRecoveryRead==ActiveRecoveryRead.Missing)activeRecoveryPrompt=null
+    }
+    internal fun reviewActiveRecovery(prompt:ActiveRecoveryPrompt?=null,routeOwner:Any?=null){
+        if(busy||draft!=null||drawingSession!=null||!readable||showRecoveryPrompt||activeRecoveryPrompt!==prompt||
+            (routeOwner!=null&&(routeOwner!==homeDeleteRouteOwner||expandedDestination!=ExpandedDestination.DraftDesk)))return
+        val owner=homeDeleteRouteOwner;val ticket=Any();activeRecoveryReviewRequest=ticket
+        viewModelScope.launch{
+            val read=try{observeActiveRecovery(withContext(Dispatchers.IO){book.snapshot()})}
+                catch(e:CancellationException){throw e}catch(_:Exception){ActiveRecoveryRead.Unreadable}
+            if(activeRecoveryReviewRequest!==ticket||owner!==homeDeleteRouteOwner||draft!=null||busy||showRecoveryPrompt||activeRecoveryPrompt!==prompt)return@launch
+            activeRecoveryLater=false;activeRecoveryReviewRequest=null;activeRecoveryRead=read
+            activeRecoveryPrompt=if(read==ActiveRecoveryRead.Missing)null else ActiveRecoveryPrompt(read)
+        }
+    }
+    internal fun reviewActiveRecoveryFromDesk(owner:Any,shown:ActiveRecoveryRead){
+        if(!paperDraftDeskActionsEnabled(owner)||activeRecoveryRead!==shown)return
+        reviewActiveRecovery(routeOwner=owner)
+    }
+    internal fun laterActiveRecovery(prompt:ActiveRecoveryPrompt){
+        if(activeRecoveryPrompt!==prompt||busy)return
+        activeRecoveryLater=true;activeRecoveryReviewRequest=null;activeRecoveryPrompt=null
+    }
+    internal fun resumeActiveRecovery(prompt:ActiveRecoveryPrompt){
+        if(activeRecoveryPrompt!==prompt||busy||draft!=null||!readable||drawingSession!=null||showRecoveryPrompt)return
+        val shown=prompt.shown as? ActiveRecoveryRead.Available?:return
+        if(!shown.canResume||activeRecoveryRead!==shown||savedDraftBroken||handoffBroken)return
+        val saved=savedDraft;val media=handoffRecord
+        perform("resume-active-recovery",shown.record.draft.draftId){
+            val before=withContext(Dispatchers.IO){book.snapshot()}
+            val claimed=try{withContext(Dispatchers.IO){ActiveDraftRecoveryDriver.claim(activeRecoveryStore,draftStore,handoffStore,shown.record,saved,media,before)}}
+                catch(e:CancellationException){throw e}catch(_:Exception){refreshActiveRecoveryRead(before);throw ActiveDraftRecoveryChanged()}
+            val actual=claimed.ownedRecord()?:throw ActiveDraftRecoveryChanged()
+            // No stale base is presented merely because its journal claim
+            // succeeded. Reread current durable notebook and raw checkpoints.
+            val fresh=withContext(Dispatchers.IO){book.snapshot()}
+            val exact=withContext(Dispatchers.IO){
+                runCatching{draftStore.withActiveRecoveryBase(handoffStore,saved,media){base->actual.matchesCheckpointBase(base)&&activeRecoveryStore.load()==actual}}.getOrDefault(false)
+            }
+            if(!exact||actual.baseStatus(fresh)!=ActiveDraftRecoveryBaseStatus.EDITABLE||activeRecoveryPrompt!==prompt){
+                claimed.relinquish();refreshActiveRecoveryRead(fresh);throw ActiveDraftRecoveryChanged()
+            }
+            publish(fresh);beginDraft(actual.draft);activeRecoveryDriver=claimed
+            activeRecoveryLastDurable=actual;activeEditorRecoveryStatus=ActiveEditorRecoveryStatus.Durable(actual)
+            activeRecoveryPrompt=null;activeRecoveryLater=false;showRecoveryPrompt=false;conflict=false
+        }
+    }
+    internal fun discardActiveRecovery(prompt:ActiveRecoveryPrompt){
+        if(activeRecoveryPrompt!==prompt||busy||draft!=null||!readable||showRecoveryPrompt)return
+        val shown=prompt.shown as? ActiveRecoveryRead.Available?:return
+        if(activeRecoveryRead!==shown)return
+        perform("discard-active-recovery",shown.record.draft.draftId){
+            // Explicit destructive action targets only the exact shown journal.
+            try{withContext(Dispatchers.IO){activeRecoveryStore.removeExpected(shown.record)}}
+                catch(e:CancellationException){throw e}catch(_:Exception){refreshActiveRecoveryRead();throw ActiveDraftRecoveryChanged()}
+            activeRecoveryPrompt=null;activeRecoveryLater=false
+            (shown.record.draft.attachments+shown.record.draft.original?.attachments.orEmpty()).map{it.uri}.distinct().forEach{releaseIfUnused(it)}
+            // Do not cancel a staged reminder here: another exact same-ID
+            // committed or checkpoint owner could have appeared. A dedicated
+            // atomic retention proof is required; leaving staged is fail-closed.
+            refreshActiveRecoveryRead()
+        }
+    }
     private var handoffRecord by mutableStateOf<MediaHandoffRecord?>(null)
     private var handoffBroken by mutableStateOf(false)
     private var savedCheckpointConflict=false
@@ -571,10 +744,14 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     }
     private var savedDraft by mutableStateOf<Draft?>(null)
     private var savedDraftBroken by mutableStateOf(false)
-    var showRecoveryPrompt by mutableStateOf(false);private set
-    private val recoverableHandoff get()=handoffRecord?.takeUnless{record->notes.any{committedDraftMatches(it,record.draft)}}
-    val recoverableDraft get()=savedDraft!=null||savedDraftBroken||handoffBroken||recoverableHandoff!=null
-    val canResumeSavedDraft get()=savedDraft!=null&&!savedDraftBroken||recoverableHandoff!=null
+    private val savedCheckpointReviewScope=SavedCheckpointReviewScope()
+    var showRecoveryPrompt:Boolean
+        get()=savedCheckpointReviewScope.visible
+        private set(value){savedCheckpointReviewScope.setVisible(value)}
+    internal val savedCheckpointReviewToken get()=savedCheckpointReviewScope.token
+    internal val savedCheckpointSelection get()=savedCheckpointResumeSelection(notes,savedDraft,handoffRecord,savedDraftBroken,handoffBroken)
+    val recoverableDraft get()=savedCheckpointSelection.needsReview
+    val canResumeSavedDraft get()=savedCheckpointSelection.resume!=null
     // New-only in-app Draft Desk reads the existing two private checkpoints.
     // It owns no parallel draft store, and cannot commit or discard a note.
     internal var paperDraftDeskRead by mutableStateOf<DraftDeskRead>(DraftDeskRead.Idle);private set
@@ -593,7 +770,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     private var draftDeskActionOwner:Any?=null
     private var draftDeskActionRequest by mutableStateOf<Any?>(null)
     private fun draftDeskRouteCurrent(owner:Any)=owner===homeDeleteRouteOwner&&expandedDestination==ExpandedDestination.DraftDesk&&
-        draft==null&&drawingSession==null&&!drawingOpenPending&&!showRecoveryPrompt&&readable
+        draft==null&&drawingSession==null&&!drawingOpenPending&&!showRecoveryPrompt&&activeRecoveryPrompt==null&&readable
     internal fun paperDraftDeskReadFor(owner:Any):DraftDeskRead=
         if(draftDeskReadScope.matches(owner,homeDeleteRouteOwner))paperDraftDeskRead else DraftDeskRead.Idle
     internal fun paperDraftDeskMessageFor(owner:Any)=paperDraftDeskMessage.takeIf{draftDeskReadScope.matches(owner,homeDeleteRouteOwner)}
@@ -625,7 +802,8 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         viewModelScope.launch{
             try{
                 val actual=inspectCurrentDraftDesk()
-                if(draftDeskReadRequest===request&&draftDeskRouteCurrent(owner))publishDraftDeskRead(owner,actual)
+                val recovery=observeActiveRecovery(withContext(Dispatchers.IO){book.snapshot()})
+                if(draftDeskReadRequest===request&&draftDeskRouteCurrent(owner)){activeRecoveryRead=recovery;publishDraftDeskRead(owner,actual)}
             }catch(e:CancellationException){throw e}
             catch(_:Exception){
                 if(draftDeskReadRequest===request&&draftDeskRouteCurrent(owner)){
@@ -658,7 +836,9 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         viewModelScope.launch{
             try{
                 val actual=inspectCurrentDraftDesk()
+                val recovery=observeActiveRecovery(withContext(Dispatchers.IO){book.snapshot()})
                 if(draftDeskActionRequest!==ticket||!draftDeskRouteCurrent(owner)||busy||paperDraftDeskConfig!=null)return@launch
+                activeRecoveryRead=recovery
                 if(!draftDeskRequestCurrent(shown,paperDraftDeskRead,owner,homeDeleteRouteOwner,true,source,paperDraftDeskSelected,actual)){
                     publishDraftDeskRead(owner,actual)
                     paperDraftDeskMessage="The recovery copies changed. Review the current draft before continuing."
@@ -677,6 +857,9 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         withCurrentDraftDeskRead(owner,shown,null){actual->
             if(!actual.canStartNew||!deskModelMatches(actual.snapshot)||recoverableDraft){
                 paperDraftDeskMessage="A recovery copy needs review before creating another note. Existing content is kept."
+            }else if(activeRecoveryRead!=ActiveRecoveryRead.Missing){
+                paperDraftDeskMessage="Review the interrupted editor recovery before creating another draft. Existing content is kept."
+                reviewActiveRecovery(routeOwner=owner)
             }else open(null,newFolder=null)
         }
     }
@@ -719,7 +902,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             previousCustomCoverDraftId!=null&&previousCustomCoverDraftId!=value.draftId ||
             coverRequestDraftId!=null&&coverRequestDraftId!=value.draftId)clearPendingCustomCover()
         dismissSaveFeedback();emptySavePrompt=false
-        draft=richEditorDraft(value);undoStack=emptyList();redoStack=emptyList();resetRichTyping()
+        draft=richEditorDraft(value);beginActiveRecoveryDriver(value);undoStack=emptyList();redoStack=emptyList();resetRichTyping()
         savedCheckpointConflict=false;handoffCheckpointConflict=false
         stagedGrantUris.clear();stagedGrantUris.addAll(value.attachments.map{it.uri})
         refreshLiveAttachmentReferences()
@@ -813,42 +996,69 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         draft=next.copy(modified=System.currentTimeMillis());resetRichTyping();reconcileEditorFeedback(next);refreshLiveAttachmentReferences()
     }
     private fun offerRecovery():Boolean{
-        if(!recoverableDraft)return false
-        showRecoveryPrompt=true;return true
-    }
-    fun dismissRecoveryPrompt(){showRecoveryPrompt=false}
-    fun resumeSavedDraft(){
-        if(busy||!readable||draft!=null)return
-        val recovered=savedDraft?:recoverableHandoff?.draft?:return
-        val folder=recovered.folderId?.takeIf{id->folders.any{it.id==id}}
-        val retained=recovered.tags.filter{id->tags.any{it.id==id}}
-        beginDraft(recovered.copy(folderId=folder,tags=retained))
-        val media=recoverableHandoff
-        if(savedDraft!=null&&media!=null&&media.draft!=recovered)handoffCheckpointConflict=true
-        if(media?.draft==recovered){
-            richSelectionStart=media.ticket.selectionStart;richSelectionEnd=media.ticket.selectionEnd
+        if(recoverableDraft){showRecoveryPrompt=true;return true}
+        if(activeRecoveryPrompt!=null)return true
+        if(!activeRecoveryLater&&(activeRecoveryRead is ActiveRecoveryRead.Available||activeRecoveryRead==ActiveRecoveryRead.Unreadable)){
+            activeRecoveryPrompt=ActiveRecoveryPrompt(activeRecoveryRead);return true
         }
-        val old=recovered.original
-        conflict=(old!=null&&notes.firstOrNull{it.id==old.id}?.let{it.copy(viewed=old.viewed)}!=old)||
-            notes.any{it.committedDraftId==recovered.draftId&&!committedDraftMatches(it,recovered)}
+        return false
+    }
+    internal fun dismissRecoveryPrompt(token:Any,owner:Any){
+        if(busy||draft!=null||!savedCheckpointReviewScope.matches(token,owner,homeDeleteRouteOwner))return
         showRecoveryPrompt=false
+        if(!activeRecoveryLater&&(activeRecoveryRead is ActiveRecoveryRead.Available||activeRecoveryRead==ActiveRecoveryRead.Unreadable))
+            activeRecoveryPrompt=ActiveRecoveryPrompt(activeRecoveryRead)
+    }
+    internal fun resumeSavedDraft(token:Any?=null,shownOwner:Any?=null){
+        if(busy||!readable||draft!=null)return
+        val owner=homeDeleteRouteOwner
+        if(token==null){if(showRecoveryPrompt)return}
+        else if(shownOwner==null||!savedCheckpointReviewScope.matches(token,shownOwner,owner))return
+        val shown=savedCheckpointSelection;val recovered=shown.resume?:return
+        perform("resume-saved-draft",recovered.draftId){
+            // A retained duplicate must not reopen as unsaved just because
+            // the old prompt predates another process's actual note commit.
+            val (fresh,actual)=withContext(Dispatchers.IO){book.snapshot() to draftStore.inspectDraftDesk(handoffStore)}
+            if(owner!==homeDeleteRouteOwner||draft!=null||!deskModelMatches(actual)||
+                (token!=null&&(shownOwner==null||!savedCheckpointReviewScope.matches(token,shownOwner,homeDeleteRouteOwner))))throw ActiveDraftRecoveryChanged()
+            publish(fresh)
+            val current=savedCheckpointSelection
+            if(current!=shown){
+                showRecoveryPrompt=current.needsReview
+                throw ActiveDraftRecoveryChanged()
+            }
+            val folder=recovered.folderId?.takeIf{id->folders.any{it.id==id}}
+            val retained=recovered.tags.filter{id->tags.any{it.id==id}}
+            beginDraft(recovered.copy(folderId=folder,tags=retained))
+            val media=current.resumeMedia
+            if(current.resumeExplicit!=null&&media!=null&&media.draft!=recovered)handoffCheckpointConflict=true
+            if(media?.draft==recovered){
+                richSelectionStart=media.ticket.selectionStart;richSelectionEnd=media.ticket.selectionEnd
+            }
+            val old=recovered.original
+            conflict=(old!=null&&notes.firstOrNull{it.id==old.id}?.let{it.copy(viewed=old.viewed)}!=old)||
+                notes.any{it.committedDraftId==recovered.draftId&&!committedDraftMatches(it,recovered)}
+            showRecoveryPrompt=false
+        }
     }
     private suspend fun cancelDiscardedPaperReminder(id:String){
         if(draft?.draftId==id||savedDraft?.draftId==id||handoffRecord?.draft?.draftId==id||savedDraftBroken||handoffBroken)return
         val retained=withContext(Dispatchers.IO){
-            try{draftStore.load()?.draftId==id||handoffStore.loadHandoff()?.draft?.draftId==id}
+            try{draftStore.load()?.draftId==id||handoffStore.loadHandoff()?.draft?.draftId==id||
+                activeRecoveryStore.load()?.draft?.draftId==id||book.snapshot().notes.any{it.committedDraftId==id}}
             catch(e:CancellationException){throw e}catch(_:Exception){true}
         }
         if(!retained)paperReminders.discarded(id)
     }
-    fun discardSavedDraft(){
-        if(busy||draft!=null)return
+    internal fun discardSavedDraft(shown:SavedCheckpointResumeSelection,owner:Any,token:Any){
+        if(busy||draft!=null||!savedCheckpointReviewScope.matches(token,owner,homeDeleteRouteOwner)||savedCheckpointSelection!=shown)return
         savedCheckpointConflict=false;handoffCheckpointConflict=false
         val previous=savedDraft
         val media=handoffRecord
         perform("discard-draft",previous?.draftId?:media?.draft?.draftId){
             if(previous!=null||savedDraftBroken){
-                withContext(Dispatchers.IO){if(previous!=null)draftStore.removeExpected(previous)else draftStore.discardUnreadableExpected()}
+                if(previous!=null)guardActiveCheckpointMutation(setOf(previous.draftId),true){draftStore.removeExpected(previous)}
+                else guardActiveCheckpointMutation(emptySet(),true){draftStore.discardUnreadableExpected()}
                 // Discard only the selected explicit checkpoint. A distinct
                 // same-ID media snapshot may contain newer unsaved text.
                 if(previous!=null&&media?.draft==previous)clearMediaHandoffFor(previous.draftId)
@@ -858,7 +1068,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 clearMediaHandoffFor(media.draft.draftId)
                 media.draft.attachments.forEach{releaseIfUnused(it.uri)}
             }else if(handoffBroken){
-                withContext(Dispatchers.IO){handoffStore.discardUnreadableExpected()}
+                guardActiveCheckpointMutation(emptySet(),true){handoffStore.discardUnreadableExpected()}
                 handoffBroken=false;setPendingMedia(null);setPendingMediaResult(null)
             }
             listOfNotNull(previous?.draftId,media?.draft?.draftId).distinct().forEach{cancelDiscardedPaperReminder(it)}
@@ -871,17 +1081,20 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(isRecordingVoice){error="Stop voice recording before saving the draft.";return}
         if(savedCheckpointConflict){error=checkpointConflictMessage;return}
         val expected=savedDraft
-        perform("save-draft",current.draftId){
-            withContext(Dispatchers.IO){draftStore.writeExpected(expected,current)}
+        performWithActiveRecoveryPaused("save-draft",current.draftId){
+            guardActiveCheckpointMutation(setOfNotNull(expected?.draftId,current.draftId),expected!=null){draftStore.writeExpected(expected,current)}
             savedDraft=current;savedDraftBroken=false
-            clearMediaHandoffFor(current.draftId)
+            val journalFinished=finishOwnedActiveRecovery()
+            val mediaRetained=try{clearMediaHandoffFor(current.draftId);false}catch(_:ActiveDraftRecoveryChanged){true}
             draft=null;conflict=false;showRecoveryPrompt=false
             savedCheckpointConflict=false;handoffCheckpointConflict=false
-            clearEditorHistory()
-            setSaveFeedback("Draft saved. Resume it from Notes.")
+            clearEditorHistory();refreshActiveRecoveryRead()
+            setSaveFeedback(if(journalFinished&&!mediaRetained)"Draft saved. Resume it from Notes." else "Draft saved. Recovery copies remain for review.",requiresDismissal=!journalFinished||mediaRetained)
         }
     }
     private fun clearEditorHistory(){
+        activeRecoveryDebounce?.cancel();activeRecoveryDebounce=null;activeRecoveryDriver=null
+        activeEditorRecoveryStatus=ActiveEditorRecoveryStatus.Idle;activeRecoveryLastDurable=null
         paperStickerInsertRequest=null;paperStickerEditRequest=null;paperCoverChooserOwner=null
         clearPendingCustomCover()
         undoStack=emptyList();redoStack=emptyList();resetRichTyping()
@@ -1095,7 +1308,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 // last loaded. Unknown/corrupt persisted state fails closed.
                 val durableRef=runCatching{uri in book.snapshot().referencedAttachmentUris()}.getOrDefault(true)
                 if(durableRef)return@releaseIfUnreferenced
-                liveAttachmentReferences.releaseIfUnreferenced(uri){
+                activeRecoveryStore.releaseIfUnreferenced(uri){liveAttachmentReferences.releaseIfUnreferenced(uri){
                 val parsed=Uri.parse(uri)
                 if(parsed.authority==app.packageName+".editorfiles"&&parsed.pathSegments.firstOrNull()=="editor_media"){
                     val name=parsed.lastPathSegment.orEmpty()
@@ -1106,7 +1319,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                     }
                 }else try{app.contentResolver.releasePersistableUriPermission(parsed,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
                 catch(_:Exception){/* Grant already missing or revoked; never delete provider data. */}
-                }
+                }}
             }
         }
     }
@@ -1314,13 +1527,14 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val selection=if(richSelectionStart<0||richSelectionEnd<0)(-1 to -1)
             else richSelectionBounds(current.body,richSelectionStart,richSelectionEnd)
         val expected=handoffRecord;val expectedSaved=savedDraft
-        perform("prepare-editor-media",draftId){
+        performWithActiveRecoveryPaused("prepare-editor-media",draftId){
             try{
                 val digest=withContext(Dispatchers.IO){draftStore.explicitFingerprint(expectedSaved)}
                 val ticket=MediaHandoffTicket(UUID.randomUUID().toString(),draftId,kind,selection.first,selection.second,digest)
                 val next=MediaHandoffRecord(current,ticket)
-                withContext(Dispatchers.IO){handoffStore.writeHandoffExpected(expected,next)}
+                guardActiveCheckpointMutation(setOfNotNull(expected?.draft?.draftId,next.draft.draftId),expected!=null){handoffStore.writeHandoffExpected(expected,next)}
                 handoffRecord=next
+                activeRecoveryAfterDurableMedia(current,expectedSaved,next)
                 setPendingMedia(ticket)
                 launch(ticket.token)
             }catch(e:Exception){onFailure();throw e}
@@ -1348,7 +1562,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     private suspend fun clearMediaHandoffFor(id:String){
         val record=handoffRecord?:return
         if(record.draft.draftId!=id||handoffCheckpointConflict)return
-        withContext(Dispatchers.IO){handoffStore.removeHandoffExpected(record)}
+        guardActiveCheckpointMutation(setOf(record.draft.draftId),true){handoffStore.removeHandoffExpected(record)}
         handoffRecord=null
         if(pendingMediaTicket?.draftId==id)setPendingMedia(null)
         if(pendingMediaResult?.ticket?.draftId==id){
@@ -1373,19 +1587,29 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             result.attachment?.let{releaseIfUnused(it.uri)}
             error="This attachment is not available.";return true
         }
-        perform("finish-editor-media",result.ticket.draftId){
+        performWithActiveRecoveryPaused("finish-editor-media",result.ticket.draftId){
             if(result.attachment==null){
-                clearMediaHandoffFor(result.ticket.draftId)
-                // The cleanup itself is a real IO mutation and clears stale
-                // errors at entry. Surface a launch failure only after this
-                // exact handoff is canceled, rather than losing its feedback.
+                val driver=activeRecoveryDriver
+                if(driver==null){
+                    // Unknown session: retain the real media checkpoint rather
+                    // than removing the only exact durable recovery source.
+                    activeEditorRecoveryStatus=ActiveEditorRecoveryStatus.MediaKept
+                }else{
+                    val canceled=withContext(Dispatchers.IO){driver.cancelMedia(current,savedDraft,record)}
+                    if(canceled.mediaKnown){handoffRecord=canceled.media;handoffBroken=false}
+                    else{handoffBroken=true;handoffCheckpointConflict=true}
+                    publishActiveRecoveryResult(driver,current,canceled.write,mediaKept=canceled.mediaKnown&&canceled.media!=null)
+                }
+                setPendingMediaResult(null);setPendingMedia(null)
+                // The actual latest journal or retained media identity decides
+                // recovery safety, never just the canceled picker token.
                 if(draft?.draftId==result.ticket.draftId)result.failure?.let{error=it}
             }else{
                 val updated=if(merged!=current)merged.copy(modified=System.currentTimeMillis())else current
                 // Persist the selected attachment before publishing it to the
                 // active draft. Keep this snapshot until explicit save/discard.
                 val next=MediaHandoffRecord(updated,result.ticket)
-                withContext(Dispatchers.IO){handoffStore.writeHandoffExpected(record,next)}
+                guardActiveCheckpointMutation(setOf(record.draft.draftId,next.draft.draftId),true){handoffStore.writeHandoffExpected(record,next)}
                 handoffRecord=next
                 if(updated!=current){
                     undoStack=(undoStack+current).takeLast(60);redoStack=emptyList()
@@ -1393,6 +1617,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                     draft=updated
                     refreshLiveAttachmentReferences()
                 }
+                activeRecoveryAfterDurableMedia(updated,savedDraft,next)
                 setPendingMediaResult(null);setPendingMedia(null)
             }
         }
@@ -1436,7 +1661,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         pendingEdit=null // A popped/replaced page must never launch a delayed editor.
     }
     fun showExpanded(d:ExpandedDestination){
-        if(draft!=null||expandedDestination==d)return
+        if(draft!=null||activeRecoveryPrompt!=null||expandedDestination==d)return
         setExpanded(expandedStack+d)
         if(d is ExpandedDestination.Detail) {
             queueViewed(d.id)
@@ -1447,11 +1672,11 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(draft!=null||expandedDestination!=ExpandedDestination.AttachmentPreview(oldNote,oldAttachment,sort)||notes.none{it.id==noteId&&it.attachments.any{a->a.id==attachmentId}})return
         setExpanded(expandedStack.dropLast(1)+ExpandedDestination.AttachmentPreview(noteId,attachmentId,sort))
     }
-    fun expandedBack(){if(expandedStack.isNotEmpty())setExpanded(expandedStack.dropLast(1))}
+    fun expandedBack(){if(activeRecoveryPrompt==null&&expandedStack.isNotEmpty())setExpanded(expandedStack.dropLast(1))}
     // One idempotent selection replaces the root and stack together. Nested
     // search results use a pushed destination, not a root-tab reset.
     fun root(root:String){
-        if(draft!=null)return
+        if(draft!=null||activeRecoveryPrompt!=null)return
         val selected=selectNotesRoot(root,destination,expandedStack,folders.map { it.id }.toSet())?:return
         if(selected.base!=destination){
             invalidateHomeDeleteRoute()
@@ -1614,7 +1839,10 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         savedState["notes.pendingAttachments"]=encodePendingAttachments(pendingAttachments)
         refreshLiveAttachmentReferences()
     }
-    init { refreshLiveAttachmentReferences();reload();loadNoteCatalog() }
+    init {
+        refreshLiveAttachmentReferences();reload();loadNoteCatalog()
+        viewModelScope.launch{snapshotFlow{draft}.collect{scheduleActiveRecovery(it)}}
+    }
 
     private fun flushPending(){
         if(busy||!readable)return
@@ -1628,7 +1856,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             pendingEdit=null
             if(edit.matches(destination,expandedStack)){
                 notes.firstOrNull{it.id==edit.noteId}?.let{open(it)}
-                if(draft!=null||showRecoveryPrompt)return
+                if(draft!=null||showRecoveryPrompt||activeRecoveryPrompt!=null)return
             }
         }
         // A picker may return while a search/view write is in progress.
@@ -1718,6 +1946,10 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             catch (_: DraftCheckpointChanged) {
                 refreshCheckpointConflict()
             }
+            catch (_: ActiveDraftRecoveryChanged) {
+                error="Another recovery owner or unreadable copy must be reviewed. Existing content is kept."
+                activeEditorRecoveryStatus=ActiveEditorRecoveryStatus.Changed
+            }
             catch (_: NotebookChanged) {
                 readable = false
                 error = "The notebook changed on disk. Reload it, then retry the requested change. Your unsaved draft is kept."
@@ -1758,13 +1990,14 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val fresh = withContext(Dispatchers.IO) { book.snapshot() }
         publish(fresh)
         if(draft==null){
+            val journalMayExist=withContext(Dispatchers.IO){try{activeRecoveryStore.load()!=null}catch(e:CancellationException){throw e}catch(_:Exception){true}}
             try{
                 val recovered=withContext(Dispatchers.IO){draftStore.load()}
-                if(recovered!=null&&fresh.notes.any{committedDraftMatches(it,recovered)}){
-                    savedDraft=recovered
-                    try{withContext(Dispatchers.IO){draftStore.removeExpected(recovered)};savedDraft=null}
-                    catch(_:DraftCheckpointChanged){refreshCheckpointConflict()}
-                }else savedDraft=recovered
+                // An exact already-committed recovery copy remains a real
+                // private record, even after a separate journal was discarded.
+                // Never silently clean it during a reload; review can offer
+                // deliberate removal without reopening it as unsaved.
+                savedDraft=recovered
                 savedDraftBroken=false
             }catch(_:Exception){savedDraftBroken=true;savedDraft=null}
             try{
@@ -1782,9 +2015,13 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                     val committed=fresh.notes.any{committedDraftMatches(it,record.draft)}
                     val explicit=savedDraft
                     val sameExplicit=pendingMediaTicket!=record.ticket&&explicit==record.draft
-                    if(committed||sameExplicit){
+                    if(!journalMayExist&&!committed&&sameExplicit){
+                        // Existing matching *unsaved* explicit checkpoint is
+                        // still a safe ordinary media deduplication. A real
+                        // committed copy instead stays for explicit review.
                         try{clearMediaHandoffFor(record.draft.draftId)}catch(_:DraftCheckpointChanged){refreshCheckpointConflict()}
-                    }else if(!savedDraftBroken&&(explicit==null||explicit.draftId==record.draft.draftId)){
+                    }else if(!committed&&(!journalMayExist||pendingMediaTicket==record.ticket||pendingMediaResult?.ticket==record.ticket)&&
+                        !savedDraftBroken&&(explicit==null||explicit.draftId==record.draft.draftId)){
                         val unchanged=try{withContext(Dispatchers.IO){draftStore.explicitFingerprint(explicit)}==record.ticket.expectedSavedFingerprint}
                             catch(_:DraftCheckpointChanged){refreshCheckpointConflict();false}
                         // Active picker restoration is useful even when the
@@ -1814,6 +2051,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             edit.copy(folderId=folder,tags=retained,newTags=edit.newTags.filter{id->fresh.tags.any{it.id==id}})
         }
         readable = true
+        if(draft==null)refreshActiveRecoveryRead(fresh)
         val unused=deferredUnusedMediaUris.toList();deferredUnusedMediaUris.clear()
         unused.forEach{releaseIfUnused(it)}
         paperReminders.refresh()
@@ -2054,18 +2292,19 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             attachments.isEmpty()||attachments.any{a->a.sourceKind!=NoteAttachmentKind.SCAN||a.size<=0||a.mime!="application/pdf"||Uri.parse(a.uri).authority!=getApplication<Application>().packageName+".editorfiles"}||
             attachments.map{it.id}.distinct().size!=attachments.size||current.attachments.any{a->attachments.any{it.id==a.id}})return@withContext false
         busy=true
-        try{
+        try{withActiveRecoveryPaused{
             val updated=current.copy(attachments=current.attachments+attachments,modified=System.currentTimeMillis())
             val next=MediaHandoffRecord(updated,record.ticket)
             // Attach the whole captured page set before changing visible draft
             // or releasing scanner originals. Process death recovers every
             // committed new page together; no partial attachment history.
-            withContext(Dispatchers.IO){handoffStore.writeHandoffExpected(record,next)}
+            guardActiveCheckpointMutation(setOf(record.draft.draftId,next.draft.draftId),true){handoffStore.writeHandoffExpected(record,next)}
             handoffRecord=next
             undoStack=(undoStack+current).takeLast(60);redoStack=emptyList()
             stagedGrantUris.addAll(updated.attachments.map{it.uri});draft=updated;refreshLiveAttachmentReferences()
+            activeRecoveryAfterDurableMedia(updated,savedDraft,next)
             setPendingMedia(null);error=null;true
-        }catch(_:DraftCheckpointChanged){refreshCheckpointConflict();false}
+        }}catch(_:DraftCheckpointChanged){refreshCheckpointConflict();false}
         catch(_:Exception){error="Couldn't save the scanned pages. Your original draft and captures remain.";false}
         finally{busy=false;flushPending()}
     }
@@ -2107,7 +2346,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         else->false
     }
     internal fun openPaperFolderAppearance(original:NoteFolder,owner:Any){
-        if(owner!==homeDeleteRouteOwner||!currentPaperFolderDetail(original.id)||!readable||busy||draft!=null||drawingSession!=null||drawingOpenPending||showRecoveryPrompt||folders.none{it==original})return
+        if(owner!==homeDeleteRouteOwner||!currentPaperFolderDetail(original.id)||!readable||busy||draft!=null||drawingSession!=null||drawingOpenPending||showRecoveryPrompt||activeRecoveryPrompt!=null||folders.none{it==original})return
         val expected=snapshot()
         showExpanded(ExpandedDestination.FolderAppearance(original.id))
         if(expandedDestination==ExpandedDestination.FolderAppearance(original.id))startPaperFolderAppearance(original,expected)
@@ -2125,7 +2364,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     // A process-restored route reads the current real record; an existing
     // session retains its exact original snapshot and is never silently rebased.
     internal fun restorePaperFolderAppearance(id:String,owner:Any){
-        if(owner!==homeDeleteRouteOwner||expandedDestination!=ExpandedDestination.FolderAppearance(id)||!readable||busy||draft!=null||drawingSession!=null||showRecoveryPrompt||paperFolderAppearanceFor(id)!=null)return
+        if(owner!==homeDeleteRouteOwner||expandedDestination!=ExpandedDestination.FolderAppearance(id)||!readable||busy||draft!=null||drawingSession!=null||showRecoveryPrompt||activeRecoveryPrompt!=null||paperFolderAppearanceFor(id)!=null)return
         val original=folders.firstOrNull{it.id==id}?:return
         startPaperFolderAppearance(original,snapshot())
     }
@@ -2134,7 +2373,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         paperFolderAppearanceSession=null;paperFolderAppearanceChoice=null
     }
     internal fun canEditPaperFolderAppearance(request:PaperFolderAppearanceRequest):Boolean=request.canEdit(
-        paperFolderAppearanceFor(request.original.id),homeDeleteRouteOwner,expandedDestination,snapshot(),readable&&!busy&&draft==null&&drawingSession==null&&!showRecoveryPrompt)
+        paperFolderAppearanceFor(request.original.id),homeDeleteRouteOwner,expandedDestination,snapshot(),readable&&!busy&&draft==null&&drawingSession==null&&!showRecoveryPrompt&&activeRecoveryPrompt==null)
     internal fun changePaperFolderAppearance(request:PaperFolderAppearanceRequest,shown:PaperFolderAppearanceChoice,next:PaperFolderAppearanceChoice):Boolean{
         if(!canEditPaperFolderAppearance(request)||paperFolderAppearanceChoice!=shown||!next.validFor(request.original))return false
         paperFolderAppearanceChoice=next
@@ -2301,7 +2540,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     // Rotate the actual route incarnation on navigation/editor/drawing entry,
     // and hold the single exact active destructive confirmation transiently.
     internal val homeDeleteRouteCurrent get()=destination==NotesDestination.Home&&expandedStack.isEmpty()&&
-        draft==null&&drawingSession==null&&!drawingOpenPending&&!showRecoveryPrompt
+        draft==null&&drawingSession==null&&!drawingOpenPending&&!showRecoveryPrompt&&activeRecoveryPrompt==null
     private fun invalidateHomeDeleteRoute(){
         homeDeleteRouteOwner=Any();homeDeleteRequest=null;homeDeletePending=false
         pageNoteDeleteRequest=null;pageNoteDeletePending=false
@@ -2330,7 +2569,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         removeNote(request.note.id)
         return true
     }
-    private fun pageDeleteSurfaceCurrent()=draft==null&&drawingSession==null&&!drawingOpenPending&&!showRecoveryPrompt
+    private fun pageDeleteSurfaceCurrent()=draft==null&&drawingSession==null&&!drawingOpenPending&&!showRecoveryPrompt&&activeRecoveryPrompt==null
     private fun pageDeleteRouteCurrent(note:Note):Boolean{
         if(!pageDeleteSurfaceCurrent())return false
         return when(val route=expandedDestination){
@@ -2424,26 +2663,31 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     fun close(feedback:String?=null){
         if(busy||isRecordingVoice||saveRequested)return
         val d=draft?:return
-        if(savedDraft?.draftId==d.draftId||handoffRecord?.draft?.draftId==d.draftId||savedCheckpointConflict||handoffCheckpointConflict||
-            paperReminders.items.any{it.draftId==d.draftId&&it.status==PaperReminderStatus.STAGED}){
-            perform("discard-draft",d.draftId){
-                val checkpoint=savedDraft
-                if(checkpoint?.draftId==d.draftId&&!savedCheckpointConflict){
-                    withContext(Dispatchers.IO){draftStore.removeExpected(checkpoint)}
-                    savedDraft=null
-                }
-                if(!handoffCheckpointConflict)clearMediaHandoffFor(d.draftId)
-                draft=null;conflict=false;clearEditorHistory()
-                savedCheckpointConflict=false;handoffCheckpointConflict=false
-                cancelDiscardedPaperReminder(d.draftId)
-                if(recoverableDraft)showRecoveryPrompt=true
-                setSaveFeedback(feedback)
-            }
-        }else{
+        val hasRecoveryWork=d.changed||activeEditorRecoveryStatus!=ActiveEditorRecoveryStatus.Idle||
+            savedDraft?.draftId==d.draftId||handoffRecord?.draft?.draftId==d.draftId||savedCheckpointConflict||handoffCheckpointConflict||
+            paperReminders.items.any{it.draftId==d.draftId&&it.status==PaperReminderStatus.STAGED}
+        if(!hasRecoveryWork){
             draft=null;conflict=false
             if(readable)error=null
             clearEditorHistory();setSaveFeedback(feedback);flushPending()
             viewModelScope.launch{cancelDiscardedPaperReminder(d.draftId)}
+            return
+        }
+        performWithActiveRecoveryPaused("discard-draft",d.draftId){
+            val checkpoint=savedDraft
+            var retainedBase=false
+            if(checkpoint?.draftId==d.draftId&&!savedCheckpointConflict){
+                try{guardActiveCheckpointMutation(setOf(checkpoint.draftId),true){draftStore.removeExpected(checkpoint)};savedDraft=null}
+                catch(_:ActiveDraftRecoveryChanged){retainedBase=true}
+            }
+            if(!handoffCheckpointConflict)try{clearMediaHandoffFor(d.draftId)}catch(_:ActiveDraftRecoveryChanged){retainedBase=true}
+            val journalFinished=finishOwnedActiveRecovery()
+            draft=null;conflict=false;clearEditorHistory()
+            savedCheckpointConflict=false;handoffCheckpointConflict=false
+            cancelDiscardedPaperReminder(d.draftId)
+            if(recoverableDraft)showRecoveryPrompt=true
+            refreshActiveRecoveryRead()
+            setSaveFeedback(if(journalFinished&&!retainedBase)feedback else "Editor closed. Recovery copies remain for review.",requiresDismissal=!journalFinished||retainedBase)
         }
     }
 
@@ -2463,10 +2707,10 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val d=if(copyAsNew&&notes.any{it.id==active.draftId||it.committedDraftId==active.draftId})
             active.copy(draftId=UUID.randomUUID().toString())else active
         val expectedCheckpoint=savedDraft
-        perform(if(id==null)"create-note" else "save-note",id?:d.draftId){
+        performWithActiveRecoveryPaused(if(id==null)"create-note" else "save-note",id?:d.draftId){
             // Exact checkpoint CAS before publishing a real note. A newer
             // draft from another Activity is never replaced or removed.
-            withContext(Dispatchers.IO){draftStore.writeExpected(expectedCheckpoint,d)}
+            guardActiveCheckpointMutation(setOfNotNull(expectedCheckpoint?.draftId,d.draftId,active.draftId),expectedCheckpoint!=null){draftStore.writeExpected(expectedCheckpoint,d)}
             savedDraft=d
             if(d.draftId!=active.draftId){
                 draft=d
@@ -2474,8 +2718,9 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             }
             val next=withContext(Dispatchers.IO){book.commitDraft(expected,d,copyAsNew)}
             publish(next)
+            val journalFinished=finishOwnedActiveRecovery()
             try{
-                withContext(Dispatchers.IO){draftStore.removeExpected(d)}
+                guardActiveCheckpointMutation(setOf(d.draftId,active.draftId),true){draftStore.removeExpected(d)}
                 savedDraft=null
                 clearMediaHandoffFor(d.draftId)
             }catch(_:DraftCheckpointChanged){
@@ -2489,7 +2734,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             }
             draft=null;conflict=false;showRecoveryPrompt=recoverableDraft
             savedCheckpointConflict=false;handoffCheckpointConflict=false
-            clearEditorHistory()
+            clearEditorHistory();refreshActiveRecoveryRead(next)
             // The actual note is already durably committed. Reminder IO,
             // denied permission or an elapsed time cannot undo that success.
             val savedNote=next.notes.singleOrNull{committedDraftMatches(it,d)}
@@ -2497,8 +2742,9 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 else savedNote?.let{paperReminders.saved(d.draftId,it.id)}
             // Combined actual reminder status must remain available for
             // explicit review in Paper, including a failed or pending alarm.
-            setSaveFeedback(listOfNotNull(if(copyAsNew)"Note saved as a separate copy." else "Note saved.",reminderFeedback).joinToString(" "),
-                requiresDismissal=reminderFeedback!=null)
+            setSaveFeedback(listOfNotNull(if(copyAsNew)"Note saved as a separate copy." else "Note saved.",reminderFeedback,
+                if(!journalFinished)"A recovery copy remains for review." else null).joinToString(" "),
+                requiresDismissal=reminderFeedback!=null||!journalFinished)
             if(id==null&&d.needsAttachment&&d.attachments.isEmpty()){
                 next.notes.firstOrNull{it.committedDraftId==d.draftId}?.let{showExpanded(ExpandedDestination.Detail(it.id))}
             }
@@ -2509,20 +2755,23 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val id = draft?.original?.id ?: return
         if (!readable || conflict) return
         val expected=snapshot()
-        perform("delete-note",id) {
+        performWithActiveRecoveryPaused("delete-note",id) {
             publish(withContext(Dispatchers.IO){book.removeSnapshot(expected,id)})
             paperReminders.deleted(id)
             val oldDraft=draft
             val checkpoint=savedDraft
             if(oldDraft!=null&&checkpoint?.draftId==oldDraft.draftId&&!savedCheckpointConflict){
-                try{withContext(Dispatchers.IO){draftStore.removeExpected(checkpoint)};savedDraft=null}
+                try{guardActiveCheckpointMutation(setOf(checkpoint.draftId),true){draftStore.removeExpected(checkpoint)};savedDraft=null}
                 catch(_:Exception){refreshCheckpointConflict()}
             }
             if(oldDraft!=null&&!handoffCheckpointConflict)try{clearMediaHandoffFor(oldDraft.draftId)}catch(_:Exception){refreshCheckpointConflict()}
+            val journalFinished=finishOwnedActiveRecovery()
             draft = null;clearEditorHistory()
             savedCheckpointConflict=false;handoffCheckpointConflict=false
             oldDraft?.let{cancelDiscardedPaperReminder(it.draftId)}
             if(recoverableDraft)showRecoveryPrompt=true
+            refreshActiveRecoveryRead()
+            if(!journalFinished)setSaveFeedback("Note deleted. A recovery copy remains for review.",requiresDismissal=true)
             if(expandedDestination==ExpandedDestination.Detail(id))expandedBack()
         }
     }
@@ -2714,19 +2963,55 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
             kotlinx.coroutines.delay(4300);m.dismissSaveFeedback()
         }
     }
-    if(d==null&&m.showRecoveryPrompt&&m.recoverableDraft&&m.readable&&!m.busy){
-        MaterialTheme(colorScheme=editorScheme){
-            AlertDialog(onDismissRequest=m::dismissRecoveryPrompt,shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
-                title={NotesOverlayTitle(if(m.canResumeSavedDraft)"Saved Draft" else "Saved draft needs attention",ExpandedGlyph.Note,editorInk,editorAccent,editorSurface,paper=paperRoute)},
-                text={Text(if(m.canResumeSavedDraft)"Resume your saved editor work, or discard that draft. Published notes are not changed." else "The saved draft could not be read. Your notebook remains available.")},
-                confirmButton={if(m.canResumeSavedDraft)NotesOverlayAction("Resume Draft",ExpandedGlyph.Pencil,editorInk,editorAccent,editorSurface,Modifier.testTag("editor-resume-draft"),primaryFill=editorFill,action=m::resumeSavedDraft)},
+    val savedReviewToken=m.savedCheckpointReviewToken
+    if(d==null&&savedReviewToken!=null&&m.showRecoveryPrompt&&m.recoverableDraft&&m.readable&&!m.busy){
+        val shown=m.savedCheckpointSelection;val recoveryOwner=m.homeDeleteRouteOwner
+        key(recoveryOwner,savedReviewToken){MaterialTheme(colorScheme=editorScheme){
+            AlertDialog(onDismissRequest={m.dismissRecoveryPrompt(savedReviewToken,recoveryOwner)},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
+                title={NotesOverlayTitle(if(shown.hasCommittedCopy)"Saved recovery copy" else if(m.canResumeSavedDraft)"Saved Draft" else "Saved draft needs attention",ExpandedGlyph.Note,editorInk,editorAccent,editorSurface,paper=paperRoute)},
+                text={Text(when{
+                    shown.hasCommittedCopy&&shown.resume!=null->"One recovery copy is already saved in your notebook. The separate unsaved draft can be resumed. Published notes are not changed."
+                    shown.hasCommittedCopy&&(shown.explicitUnreadable||shown.mediaUnreadable)->"A recovery copy is already saved in your notebook. Another file needs attention. Existing copies are kept."
+                    shown.hasCommittedCopy->"This exact work is already saved in your notebook. The recovery copy remains separate. Discarding the copy does not delete the published note."
+                    m.canResumeSavedDraft->"Resume your saved editor work, or discard that draft. Published notes are not changed."
+                    else->"The saved draft could not be read. Your notebook remains available."
+                })},
+                confirmButton={if(m.canResumeSavedDraft)NotesOverlayAction("Resume Draft",ExpandedGlyph.Pencil,editorInk,editorAccent,editorSurface,Modifier.testTag("editor-resume-draft"),primaryFill=editorFill){
+                    if(m.savedCheckpointSelection==shown)m.resumeSavedDraft(savedReviewToken,recoveryOwner)
+                }},
                 dismissButton={Column(horizontalAlignment=Alignment.End){
-                    NotesOverlayAction("Later",ExpandedGlyph.Clock,editorInk,editorAccent,editorSurface,Modifier.testTag("editor-recovery-later"),primary=false,action=m::dismissRecoveryPrompt)
-                    NotesOverlayAction("Discard Draft",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,Modifier.testTag("editor-discard-draft"),primary=false,destructive=true,action=m::discardSavedDraft)
+                    NotesOverlayAction("Later",ExpandedGlyph.Clock,editorInk,editorAccent,editorSurface,Modifier.testTag("editor-recovery-later"),primary=false){m.dismissRecoveryPrompt(savedReviewToken,recoveryOwner)}
+                    NotesOverlayAction(if(shown.discardTargetsCommitted)"Discard recovery copy" else "Discard Draft",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,Modifier.testTag("editor-discard-draft"),primary=false,destructive=true){m.discardSavedDraft(shown,recoveryOwner,savedReviewToken)}
                 }})
-        }
+        }}
     }
-    if(d==null&&homeDelete==null&&pageDelete==null&&readerRemove==null&&!m.busy&&m.error!=null&&(m.expandedDestination!=null||m.readable)) {
+    val activePrompt=m.activeRecoveryPrompt
+    if(d==null&&activePrompt!=null&&m.readable&&!m.busy&&!m.showRecoveryPrompt&&homeDelete==null&&pageDelete==null&&readerRemove==null){
+        val shown=activePrompt.shown;val actual=shown as? ActiveRecoveryRead.Available
+        key(activePrompt){MaterialTheme(colorScheme=editorScheme){
+            AlertDialog(onDismissRequest={m.laterActiveRecovery(activePrompt)},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
+                title={NotesOverlayTitle("Interrupted editor recovery",ExpandedGlyph.Note,editorInk,editorAccent,editorSurface,paper=paperRoute)},
+                text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    if(actual!=null){
+                        Text(actual.record.draft.title.ifBlank{"Untitled draft"},Modifier.testTag("active-recovery-title"),fontWeight=FontWeight.SemiBold)
+                        Text(when{
+                            actual.notebookStatus==ActiveDraftRecoveryBaseStatus.ALREADY_COMMITTED->"This exact work is already saved. The recovery copy remains separate."
+                            actual.notebookStatus==ActiveDraftRecoveryBaseStatus.CONFLICT->"The original note or its folder changed. This recovery copy is kept, but cannot safely replace it."
+                            !actual.exactCheckpointBase||!actual.sameEditorCheckpointOwners->"Another saved or media recovery copy changed. Both are kept. Review the existing copies before resuming."
+                            else->"Resume this exact interrupted draft without changing your published notebook."
+                        })
+                        Text("Recovery copy from "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(actual.record.draft.modified)),Modifier.testTag("active-recovery-updated"))
+                    }else Text("This recovery file could not be read. It has not been removed; your notebook is kept.")
+                }},
+                confirmButton={if(actual?.canResume==true)NotesOverlayAction("Resume interrupted draft",ExpandedGlyph.Pencil,editorInk,editorAccent,editorSurface,Modifier.testTag("active-recovery-resume"),primaryFill=editorFill){m.resumeActiveRecovery(activePrompt)}
+                    else NotesOverlayAction("Review again",ExpandedGlyph.Arrow,editorInk,editorAccent,editorSurface,Modifier.testTag("active-recovery-retry"),primaryFill=editorFill){m.reviewActiveRecovery(activePrompt)}},
+                dismissButton={Column(horizontalAlignment=Alignment.End){
+                    NotesOverlayAction("Later",ExpandedGlyph.Clock,editorInk,editorAccent,editorSurface,Modifier.testTag("active-recovery-later"),primary=false){m.laterActiveRecovery(activePrompt)}
+                    if(actual!=null)NotesOverlayAction("Discard recovery copy",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,Modifier.testTag("active-recovery-discard"),primary=false,destructive=true){m.discardActiveRecovery(activePrompt)}
+                }})
+        }}
+    }
+    if(d==null&&homeDelete==null&&pageDelete==null&&readerRemove==null&&!m.busy&&m.activeRecoveryPrompt==null&&m.error!=null&&(m.expandedDestination!=null||m.readable)) {
         val failure=m.error.orEmpty()
         MaterialTheme(colorScheme=editorScheme) {
             AlertDialog(onDismissRequest={if(m.readable)m.dismissMutationError()},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,

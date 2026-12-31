@@ -1,0 +1,241 @@
+package com.grapsee.notes
+
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.Build
+import android.os.SystemClock
+import android.view.WindowInsets
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.security.MessageDigest
+import java.util.UUID
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+/** Separate actual disposable native startup fixture. Uses only real private
+ * storage APIs to establish exact persisted test copies; actual UI owns all
+ * Later/Resume/Discard decisions and ordinary Save. No hidden model mutation. */
+@OptIn(ExperimentalTestApi::class)
+class PaperActiveRecoveryDuplicateNativeTest {
+    @get:Rule val screen=createEmptyComposeRule()
+    private val inst=InstrumentationRegistry.getInstrumentation()
+    private val ctx get()=inst.targetContext
+    private val dir get()=File(requireNotNull(ctx.getExternalFilesDir(null)),"paper-active-recovery-duplicate-native")
+    private val book get()=File(ctx.filesDir,"notes-v1.json")
+    private val explicit get()=File(ctx.filesDir,"saved-editor-draft.json")
+    private val media get()=File(ctx.filesDir,"handoff-editor-draft.json")
+    private val journal get()=File(ctx.filesDir,"editor-active-recovery.json")
+    private fun node(tag:String)=screen.onNodeWithTag(tag,useUnmergedTree=true)
+    private fun exists(tag:String)=runCatching{screen.onAllNodesWithTag(tag,useUnmergedTree=true).fetchSemanticsNodes().size==1}.getOrDefault(false)
+    private fun shown(tag:String)=runCatching{exists(tag)&&node(tag).isDisplayed()}.getOrDefault(false)
+    private fun await(tag:String)=screen.waitUntil(30000){shown(tag)}
+    private fun absent(tag:String)=screen.waitUntil(25000){screen.onAllNodesWithTag(tag,useUnmergedTree=true).fetchSemanticsNodes().isEmpty()}
+    private fun full(tag:String):Boolean{val n=node(tag).fetchSemanticsNode();val b=n.boundsInRoot
+        return b.width>0&&b.height>0&&b.width>=n.size.width-1f&&b.height>=n.size.height-1f}
+    private fun target(tag:String){
+        screen.waitUntil(30000){exists(tag)};if(!shown(tag)||!full(tag))node(tag).performScrollTo()
+        await(tag);node(tag).assertIsEnabled();assertTrue(full(tag))
+        val b=node(tag).fetchSemanticsNode().boundsInRoot;val d=ctx.resources.displayMetrics.density
+        assertTrue("Actual full48 $tag ${b.width/d}x${b.height/d}",b.width/d>=47.98f&&b.height/d>=47.98f)
+    }
+    private fun stage(value:String){val line="${SystemClock.uptimeMillis()} actual $value"
+        File(dir,"native-stages.txt").appendText(line+"\n");android.util.Log.i("PaperActiveRecoveryDuplicateNative",line)}
+    private fun tap(tag:String){target(tag);stage("touch $tag");node(tag).performTouchInput{click()}}
+    private data class Rendered(val id:Int,val action:()->Boolean)
+    private fun rendered(tag:String):Rendered{target(tag);val n=node(tag).fetchSemanticsNode();assertTrue(n.id>0)
+        return Rendered(n.id,requireNotNull(n.config[SemanticsActions.OnClick].action))}
+    private fun <T> model(s:ActivityScenario<NotesActivity>,read:(NotesModel)->T):T{
+        var result:Any?=null;s.onActivity{result=read(ViewModelProvider(it)[NotesModel::class.java])}
+        @Suppress("UNCHECKED_CAST") return result as T
+    }
+    private fun idle(s:ActivityScenario<NotesActivity>)=screen.waitUntil(30000){model(s){it.readable&&!it.busy&&!it.saveRequested}}
+    private fun exactText(tag:String,value:String){
+        screen.waitUntil(30000){runCatching{node(tag).assertTextEquals(value);true}.getOrDefault(false)}
+        if(!shown(tag)||!full(tag))node(tag).performScrollTo()
+        await(tag);node(tag).assertTextEquals(value);assertTrue(full(tag))
+    }
+    private fun actualBook()=Notebook(book.toPath()).snapshot()
+    private fun sha(b:ByteArray)=MessageDigest.getInstance("SHA-256").digest(b).joinToString(""){"%02x".format(it.toInt() and 255)}
+    private fun actualJournal()=ActiveDraftRecoveryStore(journal.toPath()).load()
+    private fun noRecoveryFiles(){assertFalse(explicit.exists());assertFalse(media.exists());assertFalse(journal.exists())}
+    private fun capture(s:ActivityScenario<NotesActivity>,name:String){
+        screen.waitForIdle()
+        screen.waitUntil(25000){
+            var ime=false;s.onActivity{a->val t=WindowInsets.Type.ime();val i=a.window.decorView.rootWindowInsets
+                ime=i?.isVisible(t)==true||(i?.getInsets(t)?.bottom?:0)>0}
+            !ime&&inst.uiAutomation.windows.none{it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD}&&
+                inst.uiAutomation.rootInActiveWindow?.packageName?.toString()==ctx.packageName
+        }
+        inst.uiAutomation.waitForIdle(100,3000)
+        val root=requireNotNull(inst.uiAutomation.rootInActiveWindow)
+        val lines=StringBuilder("actual foreground package=${root.packageName}\n")
+        fun append(n:AccessibilityNodeInfo,depth:Int){if(depth>60)return;val b=Rect();n.getBoundsInScreen(b)
+            lines.append("  ".repeat(depth)).append(n.className).append(" ").append(n.viewIdResourceName)
+                .append(" bounds=").append(b.toShortString()).append(" text=").append(n.text)
+                .append(" contentDescription=").append(n.contentDescription).append(" enabled=").append(n.isEnabled).append('\n')
+            for(i in 0 until n.childCount)n.getChild(i)?.let{append(it,depth+1)}}
+        append(root,0);File(dir,"$name-hierarchy.txt").writeText(lines.toString())
+        val raw=requireNotNull(inst.uiAutomation.takeScreenshot())
+        try{assertEquals(891,raw.width);assertEquals(1980,raw.height)
+            File(dir,"$name.png").outputStream().use{assertTrue(raw.compress(Bitmap.CompressFormat.PNG,100,it))}}
+        finally{raw.recycle()}
+    }
+    private fun verifyTheme(s:ActivityScenario<NotesActivity>,theme:String){
+        idle(s);s.onActivity{a->assertEquals(theme=="Dark",(a.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES)
+            assertEquals(GrapseeAppearanceStyle.Paper,ViewModelProvider(a)[NotesModel::class.java].appearanceStyle)}
+    }
+
+    private fun actualFailure(s:ActivityScenario<NotesActivity>,label:String,original:Throwable){
+        runCatching{
+            val state=model(s){m->JSONObject().put("actualRoute",m.expandedDestination.toString())
+                .put("actualDraftId",m.draft?.draftId?:JSONObject.NULL).put("actualSavedPrompt",m.showRecoveryPrompt)
+                .put("actualReviewTokenPresent",m.savedCheckpointReviewToken!=null).put("actualActivePrompt",m.activeRecoveryPrompt!=null)
+                .put("actualBusy",m.busy).put("actualCanResume",m.canResumeSavedDraft)}
+            state.put("actualRootPackage",inst.uiAutomation.rootInActiveWindow?.packageName?.toString()?:JSONObject.NULL)
+                .put("actualBookPresent",book.isFile).put("actualExplicitPresent",explicit.isFile)
+                .put("actualMediaPresent",media.isFile).put("actualJournalPresent",journal.isFile)
+            File(dir,"$label-live-failure-state.json").writeText(state.toString())
+            val b=requireNotNull(inst.uiAutomation.takeScreenshot())
+            try{File(dir,"$label-live-failure.png").outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}}
+            finally{b.recycle()}
+        }.exceptionOrNull()?.let(original::addSuppressed)
+        runCatching{File(dir,"$label-live-failure-compose.txt").writeText(screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60))}
+            .exceptionOrNull()?.let(original::addSuppressed)
+    }
+
+    @Test fun testActualCommittedDuplicateAndSavedReviewIncarnation(){
+        assertEquals("true",InstrumentationRegistry.getArguments().getString("paperDisposableAvd"))
+        val theme=requireNotNull(InstrumentationRegistry.getArguments().getString("paperTheme"))
+        assertTrue(theme in listOf("Light","Dark"));assertTrue(Build.VERSION.SDK_INT==35&&Build.HARDWARE in setOf("ranchu","goldfish")&&
+            (Build.FINGERPRINT.contains("sdk_gphone")||Build.FINGERPRINT.contains("generic")))
+        assertFalse(book.exists());noRecoveryFiles();assertTrue(dir.isDirectory||dir.mkdirs())
+        assertTrue(ctx.getSharedPreferences("grapsee.appearance",Context.MODE_PRIVATE).edit().putString("style","paper").putString("mode","system").commit())
+        val ui=inst.uiAutomation;val info=ui.serviceInfo;info.flags=info.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;ui.setServiceInfo(info)
+        val explicitStore=DraftFileStore(explicit.toPath())
+        val handoffStore=DraftFileStore(media.toPath())
+        val recoveryStore=ActiveDraftRecoveryStore(journal.toPath())
+        val ordinary=Draft(null,"Saved review QA","Actual saved checkpoint writing")
+        explicitStore.writeExpected(null,ordinary);val ordinaryRaw=explicit.readBytes()
+        File(dir,"ordinary-explicit-before.json").writeBytes(ordinaryRaw)
+        val ordinaryTags=listOf("editor-resume-draft","editor-discard-draft","editor-recovery-later")
+        lateinit var firstSaved:Note
+        ActivityScenario.launch(NotesActivity::class.java).use{s->try{
+            verifyTheme(s,theme);stage("actual disposable saved review Paper $theme")
+            ordinaryTags.forEach(::target)
+            val oldToken=requireNotNull(model(s){it.savedCheckpointReviewToken})
+            val old=ordinaryTags.map(::rendered)
+            capture(s,"ordinary-actual-first-modal")
+            tap("editor-recovery-later");absent("editor-recovery-later");await("home-new-note")
+            tap("home-new-note");ordinaryTags.forEach(::target)
+            val freshToken=requireNotNull(model(s){it.savedCheckpointReviewToken})
+            val fresh=ordinaryTags.map(::rendered)
+            assertNotSame(oldToken,freshToken);assertEquals(6,(old+fresh).map{it.id}.toSet().size)
+            File(dir,"ordinary-rendered-actions.json").writeText(JSONObject()
+                .put("actualOldResumeNodeId",old[0].id).put("actualOldDiscardNodeId",old[1].id).put("actualOldLaterNodeId",old[2].id)
+                .put("actualNewResumeNodeId",fresh[0].id).put("actualNewDiscardNodeId",fresh[1].id).put("actualNewLaterNodeId",fresh[2].id)
+                .put("actualDifferentReviewToken",oldToken!==freshToken).toString())
+            for((index,action) in old.withIndex()){
+                screen.runOnIdle{action.action()};screen.waitForIdle()
+                assertTrue(model(s){it.showRecoveryPrompt&&!it.busy&&it.draft==null&&it.savedCheckpointReviewToken===freshToken})
+                assertArrayEquals(ordinaryRaw,explicit.readBytes());assertFalse(book.exists());assertFalse(media.exists());assertFalse(journal.exists())
+                File(dir,"ordinary-after-stale-$index.json").writeBytes(explicit.readBytes())
+            }
+            capture(s,"ordinary-actual-stale-rejected")
+            stage("actual old Resume Discard Later same-record native callbacks rejected")
+            tap("editor-resume-draft");await("editor-title");idle(s)
+            val opened=requireNotNull(model(s){it.draft});assertEquals(ordinary,opened)
+            node("editor-title").assertTextContains(ordinary.title);node("editor-body").assertTextContains(ordinary.body)
+            tap("editor-save")
+            screen.waitUntil(30000){model(s){it.readable&&!it.busy&&it.draft==null}&&actualBook().notes.any{committedDraftMatches(it,ordinary)}}
+            firstSaved=actualBook().notes.single();assertTrue(committedDraftMatches(firstSaved,ordinary))
+            noRecoveryFiles();File(dir,"ordinary-notebook-saved.json").writeBytes(book.readBytes())
+            stage("actual current Resume and Save published exact ordinary checkpoint once")
+        }catch(failure:Throwable){actualFailure(s,"ordinary",failure);throw failure}}
+        // Deliberately create the exact durable startup state possible after
+        // a completed note commit and before cleanup of older recovery copies.
+        // All storage writes use the existing real file validation and CAS.
+        val duplicate=Draft(null,"Committed recovery QA","Already durable original note")
+        explicitStore.writeExpected(null,duplicate)
+        val pending=MediaHandoffRecord(duplicate,MediaHandoffTicket(UUID.randomUUID().toString(),duplicate.draftId,"picker",
+            expectedSavedFingerprint=explicitStore.explicitFingerprint(duplicate)))
+        handoffStore.writeHandoffExpected(null,pending)
+        val base=explicitStore.withActiveRecoveryBase(handoffStore,duplicate,pending){it}
+        val record=ActiveDraftRecovery(UUID.randomUUID().toString(),1L,duplicate,base.explicitFingerprint,base.mediaToken,base.mediaFingerprint)
+        recoveryStore.writeExpected(null,record)
+        val store=Notebook(book.toPath());val before=store.commitDraft(store.snapshot(),duplicate)
+        val committed=before.notes.single{committedDraftMatches(it,duplicate)}
+        assertEquals(firstSaved,before.notes.single{it.id==firstSaved.id});assertEquals(2,before.notes.size)
+        val allRaw=listOf(book,explicit,media,journal).associateWith{it.readBytes()}
+        File(dir,"committed-notebook-before.json").writeBytes(allRaw.getValue(book))
+        File(dir,"committed-explicit-before.json").writeBytes(allRaw.getValue(explicit))
+        File(dir,"committed-media-before.json").writeBytes(allRaw.getValue(media))
+        File(dir,"committed-journal-before.json").writeBytes(allRaw.getValue(journal))
+        fun exactAll(){allRaw.forEach{(file,bytes)->assertArrayEquals(bytes,file.readBytes())}}
+        ActivityScenario.launch(NotesActivity::class.java).use{s->try{
+            verifyTheme(s,theme);target("editor-discard-draft");absent("editor-resume-draft")
+            assertTrue(model(s){it.savedCheckpointSelection.explicitCommitted&&it.savedCheckpointSelection.mediaCommitted&&
+                !it.canResumeSavedDraft&&it.draft==null&&it.showRecoveryPrompt})
+            exactAll();capture(s,"committed-actual-no-resume")
+            val oldToken=requireNotNull(model(s){it.savedCheckpointReviewToken})
+            val oldDiscard=rendered("editor-discard-draft");val oldLater=rendered("editor-recovery-later")
+            tap("editor-recovery-later")
+            exactText("active-recovery-title",duplicate.title);absent("active-recovery-resume");target("active-recovery-retry")
+            assertTrue(model(s){(it.activeRecoveryPrompt?.shown as? ActiveRecoveryRead.Available)?.let{a->a.notebookStatus==ActiveDraftRecoveryBaseStatus.ALREADY_COMMITTED&&!a.canResume}==true})
+            exactAll();capture(s,"committed-actual-journal-no-resume")
+            tap("active-recovery-later");await("home-new-note")
+            tap("home-new-note");target("editor-discard-draft");absent("editor-resume-draft")
+            val freshToken=requireNotNull(model(s){it.savedCheckpointReviewToken})
+            val freshDiscard=rendered("editor-discard-draft");val freshLater=rendered("editor-recovery-later")
+            assertNotSame(oldToken,freshToken);assertEquals(4,setOf(oldDiscard.id,oldLater.id,freshDiscard.id,freshLater.id).size)
+            for(action in listOf(oldDiscard,oldLater)){
+                screen.runOnIdle{action.action()};screen.waitForIdle()
+                assertTrue(model(s){it.showRecoveryPrompt&&it.savedCheckpointReviewToken===freshToken&&it.draft==null&&!it.busy})
+                exactAll()
+            }
+            File(dir,"committed-rendered-actions.json").writeText(JSONObject().put("actualOldDiscardNodeId",oldDiscard.id)
+                .put("actualOldLaterNodeId",oldLater.id).put("actualNewDiscardNodeId",freshDiscard.id)
+                .put("actualNewLaterNodeId",freshLater.id).put("actualDifferentReviewToken",oldToken!==freshToken).toString())
+            stage("actual committed recovery copies never offered Resume and stale same-record actions kept raw copies")
+            tap("editor-recovery-later");await("home-new-note")
+            tap("tab-more");tap("paper-more-draft-desk");await("paper-draft-desk")
+            tap("paper-draft-desk-active-review");exactText("active-recovery-title",duplicate.title);absent("active-recovery-resume")
+            target("active-recovery-discard");tap("active-recovery-discard")
+            screen.waitUntil(30000){!journal.exists()&&model(s){it.activeRecoveryPrompt==null&&!it.busy}}
+            assertArrayEquals(allRaw.getValue(book),book.readBytes());assertArrayEquals(allRaw.getValue(explicit),explicit.readBytes())
+            assertArrayEquals(allRaw.getValue(media),media.readBytes());assertEquals(before,actualBook())
+            File(dir,"committed-explicit-after-journal-discard.json").writeBytes(explicit.readBytes())
+            File(dir,"committed-media-after-journal-discard.json").writeBytes(media.readBytes())
+            stage("actual current deliberate journal Discard removed only journal kept committed note and both other copies")
+            // Genuine Review reload after journal deletion must still preserve
+            // the exact already-committed other copies, not silently clean them.
+            await("paper-draft-desk");target("paper-draft-desk-review");tap("paper-draft-desk-review")
+            target("editor-discard-draft");absent("editor-resume-draft")
+            assertArrayEquals(allRaw.getValue(book),book.readBytes());assertArrayEquals(allRaw.getValue(explicit),explicit.readBytes())
+            assertArrayEquals(allRaw.getValue(media),media.readBytes());assertFalse(journal.exists())
+            capture(s,"committed-actual-review-kept-copies")
+            tap("editor-discard-draft")
+            screen.waitUntil(30000){model(s){!it.busy&&it.draft==null&&!it.showRecoveryPrompt}&&!explicit.exists()&&!media.exists()}
+            noRecoveryFiles();assertEquals(before,actualBook());assertArrayEquals(allRaw.getValue(book),book.readBytes())
+            assertEquals(committed,actualBook().notes.single{it.id==committed.id})
+            File(dir,"committed-notebook-final.json").writeBytes(book.readBytes())
+            File(dir,"duplicate-result.json").writeText(JSONObject().put("ordinaryNoteId",firstSaved.id).put("committedNoteId",committed.id)
+                .put("committedDraftId",duplicate.draftId).put("notebookSHA256",sha(book.readBytes()))
+                .put("explicitSHA256",sha(allRaw.getValue(explicit))).put("mediaSHA256",sha(allRaw.getValue(media)))
+                .put("journalSHA256",sha(allRaw.getValue(journal)))
+                .put("actualNoResumeWhenCommitted",true).put("actualAllCopiesAbsent",true)
+                .put("actualNotebookUnchanged",true).toString())
+            stage("actual current deliberate committed-copy Discard removed exact copies and not published notes")
+        }catch(failure:Throwable){actualFailure(s,"committed",failure);throw failure}}
+    }
+}

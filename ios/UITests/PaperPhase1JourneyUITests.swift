@@ -158,6 +158,40 @@ final class PaperPhase1JourneyUITests:XCTestCase {
     private func isUnder(_ node:ActualAXNode,_ owner:ActualAXNode)->Bool{
         node.path.count>owner.path.count && Array(node.path.prefix(owner.path.count))==owner.path
     }
+    // SwiftUI Menu can expose the actual labeled 44pt outer accessibility
+    // Button with one anonymous native Button at the identical frame. The
+    // outer wrapper may be nonhittable even though its real child is the
+    // touch target. Require exact ownership/geometry and the live child;
+    // never substitute an unrelated button, coordinate or hidden alias.
+    private func actualEditorFolderTarget(_ app:XCUIApplication,label:String,
+                                          snapshot:(any XCUIElementSnapshot)?=nil)->XCUIElement?{
+        let wrappers=app.buttons.matching(identifier:"editor-folder")
+        guard wrappers.count==1 else{return nil}
+        let owner=wrappers.firstMatch
+        guard owner.exists,owner.isEnabled,owner.label==label,
+              owner.frame.width>=43.99,owner.frame.height>=43.99,
+              frameFullyVisible(owner,in:app.frame,requireHit:false) else{return nil}
+        let node: any XCUIElementSnapshot
+        if let snapshot{node=snapshot}
+        else{guard let live=try? owner.snapshot() else{return nil};node=live}
+        func sameFrame(_ a:CGRect,_ b:CGRect)->Bool{
+            abs(a.minX-b.minX)<=0.5 && abs(a.minY-b.minY)<=0.5 &&
+                abs(a.width-b.width)<=0.5 && abs(a.height-b.height)<=0.5
+        }
+        guard node.identifier=="editor-folder",node.elementType == .button,node.label==label,
+              sameFrame(node.frame,owner.frame) else{return nil}
+        if owner.isHittable{return owner}
+        let nativeChildren=node.children.filter{$0.elementType == .button}
+        guard nativeChildren.count==1,let snapshotChild=nativeChildren.first,
+              snapshotChild.identifier.isEmpty,sameFrame(snapshotChild.frame,node.frame) else{return nil}
+        let children=owner.children(matching:.button)
+        guard children.count==1 else{return nil}
+        let child=children.firstMatch
+        guard child.exists,child.identifier.isEmpty,child.elementType == .button,
+              sameFrame(child.frame,owner.frame),child.frame.width>=43.99,child.frame.height>=43.99,
+              child.isEnabled,child.isHittable,frameFullyVisible(child,in:app.frame) else{return nil}
+        return child
+    }
     // The genuine iOS blank editor is a later sibling native sheet, while
     // the scaled underlying Home can retain inaccessible AX markers.
     private func activeBlankEditorOwner(_ app:XCUIApplication)->Bool{
@@ -195,10 +229,11 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         }
         // Independently assert real current sheet native hit actions; keep
         // all original blank/editor full frame/keyboard predicates below.
-        return ["editor-save","editor-cancel","editor-folder","note-title","editor-commands","editor-voice"].allSatisfy{
+        guard ["editor-save","editor-cancel","note-title","editor-commands","editor-voice"].allSatisfy({
             let item=el(app,$0)
             return item.exists && item.isHittable && item.isEnabled
-        }
+        }),let folder=required.first(where:{$0.element.identifier=="editor-folder"}) else{return false}
+        return actualEditorFolderTarget(app,label:"Folder, All notes",snapshot:folder.element) != nil
     }
     /// Check the exact live native route and fixture immediately around the
     /// screenshot, not only an earlier successful navigation assertion.
@@ -371,6 +406,39 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         XCTAssertTrue(choice.waitForExistence(timeout:15),"Missing actual menu item "+name)
         XCTAssertTrue(choice.isHittable);choice.tap()
     }
+    private func actualEditorFolderSelection(_ app:XCUIApplication){
+        guard let live=actualEditorFolderTarget(app,label:"Folder, All notes") else{
+            attachDiagnostic(app,"09","No actual enabled/hittable unique full44 folder native Menu target","folder-menu-target")
+            XCTFail("Blank editor actual Folder native Menu Button not hittable")
+            return
+        }
+        live.tap()
+        let work=app.buttons.matching(identifier:"editor-folder-work")
+        let opened=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in
+            work.count==1 && work.firstMatch.exists && work.firstMatch.isEnabled &&
+                work.firstMatch.isHittable && self.frameFullyVisible(work.firstMatch,in:app.frame)
+        }),object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[opened],timeout:30),.completed,"Actual native folder Menu must open its unique genuine Work choice")
+        let choice=work.firstMatch
+        XCTAssertEqual(choice.label,"Work")
+        attachDiagnostic(app,"09","Actual unique native Work choice after genuine Folder Button tap","folder-menu-open")
+        choice.tap()
+        waitNativeLabel(el(app,"editor-folder"),"Folder, Work")
+        XCTAssertEqual(el(app,"editor-folder").label,"Folder, Work")
+        XCTAssertTrue(el(app,"editor-undo").isEnabled,"Actual folder metadata change must enter the real editor history")
+        attachDiagnostic(app,"09","Actual draft folder changed to Work","folder-menu-work")
+        // Restore the original blank draft through a real Undo. The
+        // canonical blank capture happened before this extra interaction.
+        tap(app,"editor-undo")
+        waitNativeLabel(el(app,"editor-folder"),"Folder, All notes")
+        XCTAssertEqual(el(app,"editor-folder").label,"Folder, All notes")
+        XCTAssertFalse(el(app,"editor-undo").isEnabled)
+        XCTAssertTrue(el(app,"editor-redo").isEnabled)
+        XCTAssertTrue(el(app,"note-title").value as? String == "Title" || (el(app,"note-title").value as? String ?? "").isEmpty)
+        XCTAssertTrue((el(app,"note-body").value as? String ?? "").isEmpty)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        attachDiagnostic(app,"09","Actual native Folder change and one Undo preserved blank unfiled draft","folder-menu-undo")
+    }
     private func actualEditorInputRegression(_ app:XCUIApplication,body:XCUIElement,title:String,text:String){
         // Native typing, not a model injection. This proves editor focus,
         // history, structural commands and literal text preservation; it
@@ -460,6 +528,7 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         XCTAssertTrue(el(app,"editor-save").isHittable)
         capture(app,"09")
         target(app,"editor-save")
+        actualEditorFolderSelection(app)
         // Native editor interaction followed by a real process restart.
         let titleField=el(app,"note-title")
         titleField.tap();titleField.typeText("Paper Phase 1 persistence")

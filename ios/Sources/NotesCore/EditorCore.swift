@@ -1066,6 +1066,19 @@ struct PaperDraftDeskSnapshot:Equatable,Sendable{
         #endif
     }
 }
+/// Ephemeral UI request incarnation. It never becomes saved draft metadata.
+struct PaperDraftDeskLoadKey:Hashable,Sendable{
+    let root:UUID?
+    let refresh:UUID
+    func mayBegin(current:Self,opening:Bool,cancelled:Bool)->Bool{
+        self==current && !opening && !cancelled
+    }
+    func mayPublish(current:Self,token:UUID,owner:UUID,active:Bool,cancelled:Bool)->Bool{
+        self==current && token==owner && active && !cancelled
+    }
+    func isReady(completed:Self?,loading:Bool)->Bool{completed==self && !loading}
+}
+
 enum PaperDraftDeskAction:Equatable,Sendable{
     case new,resumeSaved,reviewMedia,openCommittedSaved,openCommittedMedia
 }

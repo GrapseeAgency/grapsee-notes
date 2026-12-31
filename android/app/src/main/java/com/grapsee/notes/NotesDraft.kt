@@ -184,6 +184,31 @@ internal class DraftFileStore(private val path:Path){
             catch(_:Exception){DraftDeskCheckpoint.Unreadable}
         DraftDeskSnapshot(explicit,media)
     }
+    /** Observe both exact current persisted owners under their shared actual
+     * writer lock. A media ticket can retain its token when attachment data
+     * changes; bind raw bytes, not a token-only identity. Journal operations
+     * called here must not acquire a DraftFileStore lock from the reverse order. */
+    internal fun <T> withActiveRecoveryBase(handoff:DraftFileStore,expectedExplicit:Draft?,
+        expectedMedia:MediaHandoffRecord?,action:(ActiveDraftCheckpointBase)->T):T=synchronized(writerLock){
+        if(loadExplicitLocked()!=expectedExplicit||handoff.loadHandoffLocked()!=expectedMedia)throw DraftCheckpointChanged()
+        fun fingerprint(store:DraftFileStore,present:Boolean):String?=if(!present)null else
+            MessageDigest.getInstance("SHA-256").digest(readLocalRegularFile(store.path)?:throw DraftCheckpointChanged())
+                .joinToString(""){(it.toInt() and 0xff).toString(16).padStart(2,'0')}
+        action(ActiveDraftCheckpointBase(fingerprint(this,expectedExplicit!=null),expectedMedia?.ticket?.token,
+            fingerprint(handoff,expectedMedia!=null)))
+    }
+    /** An exact current journal owned by another editor may depend on the
+     * actual explicit/media base. Protect that same-ID source under this
+     * store's real shared writer lock; unrelated known editors remain usable.
+     * Unknown journal bytes can never justify replacing an existing base. */
+    internal fun <T> guardActiveRecoveryMutation(journal:ActiveDraftRecoveryStore,owned:ActiveDraftRecovery?,
+        affectedDraftIds:Set<String>,replacingExistingBase:Boolean,action:()->T):T=synchronized(writerLock){
+        val current=try{journal.load()}catch(_:Exception){
+            if(replacingExistingBase)throw ActiveDraftRecoveryChanged() else null
+        }
+        if(current!=null&&(affectedDraftIds.isEmpty()||current.draft.draftId in affectedDraftIds)&&current!=owned)throw ActiveDraftRecoveryChanged()
+        action()
+    }
     fun explicitFingerprint(expected:Draft?):String?=synchronized(writerLock){
         if(loadExplicitLocked()!=expected)throw DraftCheckpointChanged()
         if(expected==null)null else MessageDigest.getInstance("SHA-256").digest(readLocalRegularFile(path)?:throw DraftCheckpointChanged())
@@ -214,10 +239,44 @@ internal class DraftFileStore(private val path:Path){
     }
     private fun loadRecord():Pair<Draft,MediaHandoffTicket?>?{
         val bytes=readLocalRegularFile(path)?:return null
-        return decodeRecord(bytes)
+        return DraftCheckpointCodec.decodeDraftRecord(bytes)
     }
-    private fun decodeRecord(bytes:ByteArray):Pair<Draft,MediaHandoffTicket?>{
-        val o=strictLocalJsonObject(bytes)
+    // Compatibility fixture helper. Actual editor writes use exact CAS above.
+    fun write(d:Draft,handoff:MediaHandoffTicket?=null)=synchronized(writerLock){writeLocked(d,handoff)}
+    private fun writeLocked(d:Draft,handoff:MediaHandoffTicket?=null){
+        val bytes=DraftCheckpointCodec.encodeDraftRecord(d,handoff)
+        Files.createDirectories(path.parent)
+        val tmp=Files.createTempFile(path.parent,".draft-",".tmp")
+        try{
+            FileChannel.open(tmp,WRITE).use{channel->val buffer=ByteBuffer.wrap(bytes);while(buffer.hasRemaining())channel.write(buffer);channel.force(true)}
+            Files.move(tmp,path,REPLACE_EXISTING,ATOMIC_MOVE)
+        }finally{Files.deleteIfExists(tmp)}
+    }
+    fun remove(id:String)=synchronized(writerLock){val existing=loadExplicitLocked();if(existing?.draftId==id)Files.deleteIfExists(path)else false}
+    fun removeHandoff(ticket:MediaHandoffTicket)=synchronized(writerLock){
+        val existing=loadHandoffLocked()
+        if(existing?.ticket==ticket&&existing.draft.draftId==ticket.draftId)Files.deleteIfExists(path)else false
+    }
+    /** Keep the check and known-grant release in the same critical section
+     * as checkpoint writes. If either store is corrupt/unreadable, fail shut. */
+    fun releaseIfUnreferenced(other:DraftFileStore,uri:String,release:()->Unit):Boolean=synchronized(writerLock){
+        val clear=try{
+            val here=loadRecord()?.first;val there=other.loadRecord()?.first
+            fun holds(d:Draft?)=d?.let{(it.attachments+it.original?.attachments.orEmpty()).any{a->a.uri==uri}}==true
+            !holds(here)&&!holds(there)
+        }catch(_:Exception){false}
+        if(clear)release()
+        clear
+    }
+}
+
+
+/** The exact explicit-draft/media codec also protects active editor recovery.
+ * No additional draft schema, invented fields, or lossy conversion. */
+internal object DraftCheckpointCodec {
+    fun decodeDraftRecord(bytes:ByteArray):Pair<Draft,MediaHandoffTicket?> = decodeDraftObject(strictLocalJsonObject(bytes))
+
+    fun decodeDraftObject(o:JSONObject):Pair<Draft,MediaHandoffTicket?>{
         val version=o.get("version") as? Int?:throw InvalidNotebook()
         require(version in 1..draftReadSchemaVersion)
         fun requiresRichFields(value:JSONObject,editor:Boolean){
@@ -281,9 +340,7 @@ internal class DraftFileStore(private val path:Path){
     private fun validHandoffSelection(ticket:MediaHandoffTicket,text:String):Boolean =
         (ticket.selectionStart==-1&&ticket.selectionEnd==-1)||
             (ticket.selectionStart in 0..text.length&&ticket.selectionEnd in ticket.selectionStart..text.length)
-    // Compatibility fixture helper. Actual editor writes use exact CAS above.
-    fun write(d:Draft,handoff:MediaHandoffTicket?=null)=synchronized(writerLock){writeLocked(d,handoff)}
-    private fun writeLocked(d:Draft,handoff:MediaHandoffTicket?=null){
+    fun encodeDraftObject(d:Draft,handoff:MediaHandoffTicket?=null):JSONObject{
         require(handoff==null||handoff.draftId==d.draftId&&validHandoffSelection(handoff,d.body))
         require(validNoteAppearance(d.artIndex,d.themeIndex,d.paperColor,d.penColor,d.customCover,d.paperCoverIndex,d.hideCover))
         d.original?.let{require(validNoteAppearance(it.artIndex,it.themeIndex,it.paperColor,it.penColor,it.customCover,it.paperCoverIndex,it.hideCover)&&(it.archived||it.archivedAt==null))}
@@ -323,29 +380,12 @@ internal class DraftFileStore(private val path:Path){
                 d.checklistDueAt?.let{put("checklistDueAt",it)};d.hideCover?.let{put("hideCover",it)}
                 if(d.stickers.isNotEmpty())put("stickerPlacements",noteStickersJson(d.stickers))
                 handoff?.let{put("mediaHandoff",JSONArray(it.encode()))}}
-        val bytes=strictLocalJsonBytes(o)
-        if(decodeRecord(bytes)!=(d to handoff))throw InvalidNotebook()
-        Files.createDirectories(path.parent)
-        val tmp=Files.createTempFile(path.parent,".draft-",".tmp")
-        try{
-            FileChannel.open(tmp,WRITE).use{channel->val buffer=ByteBuffer.wrap(bytes);while(buffer.hasRemaining())channel.write(buffer);channel.force(true)}
-            Files.move(tmp,path,REPLACE_EXISTING,ATOMIC_MOVE)
-        }finally{Files.deleteIfExists(tmp)}
+        return o
     }
-    fun remove(id:String)=synchronized(writerLock){val existing=loadExplicitLocked();if(existing?.draftId==id)Files.deleteIfExists(path)else false}
-    fun removeHandoff(ticket:MediaHandoffTicket)=synchronized(writerLock){
-        val existing=loadHandoffLocked()
-        if(existing?.ticket==ticket&&existing.draft.draftId==ticket.draftId)Files.deleteIfExists(path)else false
-    }
-    /** Keep the check and known-grant release in the same critical section
-     * as checkpoint writes. If either store is corrupt/unreadable, fail shut. */
-    fun releaseIfUnreferenced(other:DraftFileStore,uri:String,release:()->Unit):Boolean=synchronized(writerLock){
-        val clear=try{
-            val here=loadRecord()?.first;val there=other.loadRecord()?.first
-            fun holds(d:Draft?)=d?.let{(it.attachments+it.original?.attachments.orEmpty()).any{a->a.uri==uri}}==true
-            !holds(here)&&!holds(there)
-        }catch(_:Exception){false}
-        if(clear)release()
-        clear
+
+    fun encodeDraftRecord(d:Draft,handoff:MediaHandoffTicket?=null):ByteArray {
+        val bytes=strictLocalJsonBytes(encodeDraftObject(d,handoff))
+        if(decodeDraftRecord(bytes)!=(d to handoff))throw InvalidNotebook()
+        return bytes
     }
 }

@@ -10,6 +10,28 @@ final class PaperDraftDeskTests:XCTestCase{
                EditorDraftStore(url:directory.appendingPathComponent("editor-draft.json")),
                EditorMediaCheckpointStore(url:directory.appendingPathComponent("editor-handoff.json")))
     }
+    func testActualLoadIncarnationRejectsObsoleteOrCanceledStartAndPublication(){
+        let root=UUID(),old=PaperDraftDeskLoadKey(root:root,refresh:UUID())
+        let fresh=PaperDraftDeskLoadKey(root:root,refresh:UUID())
+        let replacedRoot=PaperDraftDeskLoadKey(root:UUID(),refresh:fresh.refresh)
+        let token=UUID(),replacement=UUID()
+        XCTAssertFalse(old.mayBegin(current:fresh,opening:false,cancelled:false))
+        XCTAssertFalse(fresh.mayBegin(current:fresh,opening:false,cancelled:true))
+        XCTAssertFalse(fresh.mayBegin(current:replacedRoot,opening:false,cancelled:false))
+        XCTAssertFalse(fresh.mayBegin(current:fresh,opening:true,cancelled:false))
+        XCTAssertTrue(fresh.mayBegin(current:fresh,opening:false,cancelled:false))
+        XCTAssertFalse(old.mayPublish(current:fresh,token:token,owner:token,active:true,cancelled:false))
+        XCTAssertFalse(fresh.mayPublish(current:fresh,token:token,owner:replacement,active:true,cancelled:false))
+        XCTAssertFalse(fresh.mayPublish(current:fresh,token:token,owner:token,active:false,cancelled:false))
+        XCTAssertFalse(fresh.mayPublish(current:fresh,token:token,owner:token,active:true,cancelled:true))
+        XCTAssertFalse(fresh.mayPublish(current:replacedRoot,token:token,owner:token,active:true,cancelled:false))
+        XCTAssertTrue(fresh.mayPublish(current:fresh,token:token,owner:token,active:true,cancelled:false))
+        XCTAssertFalse(fresh.isReady(completed:old,loading:false))
+        XCTAssertFalse(replacedRoot.isReady(completed:fresh,loading:false))
+        XCTAssertFalse(fresh.isReady(completed:nil,loading:false))
+        XCTAssertFalse(fresh.isReady(completed:fresh,loading:true))
+        XCTAssertTrue(fresh.isReady(completed:fresh,loading:false))
+    }
     func testDeskReadAndNewWithoutAStoredCopyIsNonMutating()throws{
         let (directory,notebook,drafts,media)=try fixture()
         defer{try? FileManager.default.removeItem(at:directory)}

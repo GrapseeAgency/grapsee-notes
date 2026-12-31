@@ -56,11 +56,12 @@ internal sealed interface DraftDeskRead{
  * accessibility action still references that exact node. Use true owner/read
  * identity, including the actual rendered source, as its composition key. */
 internal class DraftDeskActionIncarnation(
-    private val owner:Any,private val read:DraftDeskRead,private val source:DraftDeskSource?
+    private val owner:Any,private val read:DraftDeskRead,private val source:DraftDeskSource?,
+    private val activeRecovery:ActiveRecoveryRead?=null
 ){
     override fun equals(other:Any?):Boolean=other is DraftDeskActionIncarnation&&
-        owner===other.owner&&read===other.read&&source==other.source
-    override fun hashCode():Int=31*(31*System.identityHashCode(owner)+System.identityHashCode(read))+(source?.hashCode()?:0)
+        owner===other.owner&&read===other.read&&source==other.source&&activeRecovery===other.activeRecovery
+    override fun hashCode():Int=31*(31*(31*System.identityHashCode(owner)+System.identityHashCode(read))+(source?.hashCode()?:0))+System.identityHashCode(activeRecovery)
 }
 
 internal fun draftDeskRequestCurrent(shown:DraftDeskRead.Ready,active:DraftDeskRead,shownOwner:Any,liveOwner:Any,

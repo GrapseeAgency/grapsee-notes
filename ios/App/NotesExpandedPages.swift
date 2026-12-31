@@ -297,6 +297,11 @@ struct ExpandedNotesPage: View {
     @State private var cover = 0
     @State private var folderSaving=false
     @State private var folderFeedback=""
+    @State private var paperFolderNameNativeFocused=false
+    @State private var paperFolderFormOwner=UUID()
+    @State private var paperFolderNameCommitToken:UUID?
+    @State private var paperFolderSavingOwner:UUID?
+    private var paperFolderNameCommitPending:Bool{paperFolderNameCommitToken != nil}
     @State private var paperFolderChoice=PaperFolderDraftChoice()
     @State private var paperFolderCandidate=PaperFolderDraftChoice()
     @State private var paperCoverBrowser=false
@@ -444,7 +449,7 @@ struct ExpandedNotesPage: View {
             if create {
                 ToolbarItemGroup(placement:.keyboard) {
                     Spacer()
-                    Button("Done"){createField=nil}.accessibilityIdentifier("create-folder-done")
+                    Button("Done"){if paper{dismissPaperFolderInput()}else{createField=nil}}.accessibilityIdentifier("create-folder-done")
                 }
             }else if paper && paperOrganizingDestination{
                 ToolbarItemGroup(placement:.keyboard){
@@ -500,7 +505,7 @@ struct ExpandedNotesPage: View {
                 paperParentInitialized=true;paperParentID=paperInitialFolderParent
             }
         }
-        .onDisappear{pageActive=false;paperPhotoToken=nil;paperFolderCatalogueOwner=nil;paperSpeech.stop();paperSearchNativeFocused=false;paperOrganizerNativeFocus=nil;paperOrganizerCommitToken=nil;paperOrganizerFormOwner=UUID()}
+        .onDisappear{pageActive=false;paperPhotoToken=nil;paperFolderCatalogueOwner=nil;invalidatePaperFolderForm();paperSpeech.stop();paperSearchNativeFocused=false;paperOrganizerNativeFocus=nil;paperOrganizerCommitToken=nil;paperOrganizerFormOwner=UUID()}
         .onChange(of:paperScenePhase){phase in if phase == .background{paperSpeech.stop()}}
         .onChange(of:searchFocused){focused in if focused{paperSpeech.stop()}}
         .onChange(of: destination) { _ in
@@ -508,7 +513,9 @@ struct ExpandedNotesPage: View {
             paperFavoritesEditing=false;paperPinnedNameOrder=false;paperPinnedSortPresented=false
             paperArchiveFolderFilter = .all
             searchFocused=false;paperSearchNativeFocused=false;collectionFilterFocused=false;createField=nil;paperOrganizerFocus=nil;paperOrganizerNativeFocus=nil;paperOrganizerCommitToken=nil;paperOrganizerFormOwner=UUID()
+            invalidatePaperFolderForm()
         }
+        .onChange(of:paperLocationOpen){_ in if paper && create{invalidatePaperFolderForm()}}
         .onChange(of: sheet) { _ in sheetError = "" }
         .sheet(isPresented:$paperTagPicker){paperTagPickerSheet}
         .sheet(isPresented:$paperRulePreview){paperCollectionPreviewSheet}
@@ -624,8 +631,30 @@ struct ExpandedNotesPage: View {
         let trimmed=name.trimmingCharacters(in:.whitespacesAndNewlines)
         return trimmed.isEmpty ? "New folder":trimmed
     }
+    private func invalidatePaperFolderForm(){
+        // The old native field/callback must not acquire a newly rendered
+        // form after browser/location/route transitions.
+        paperFolderFormOwner=UUID();paperFolderNameCommitToken=nil;paperFolderNameNativeFocused=false
+        if paperFolderSavingOwner != nil{paperFolderSavingOwner=nil;folderSaving=false}
+    }
+    private func dismissPaperFolderInput(){
+        UIApplication.shared.sendAction(#selector(NotesWritingField.commitGrapseeWriting),to:nil,from:nil,for:nil)
+        createField=nil;paperFolderNameNativeFocused=false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+    }
+    private func withCommittedPaperFolderName(owner:UUID,_ action:@escaping()->Void){
+        guard paper,create,pageActive,paperFolderFormOwner==owner,!paperCoverBrowser,!paperLocationOpen,
+              !folderSaving,!paperFolderNameCommitPending else{return}
+        let token=UUID();paperFolderNameCommitToken=token;dismissPaperFolderInput()
+        DispatchQueue.main.async{
+            guard paperFolderFormOwner==owner,paperFolderNameCommitToken==token else{return}
+            paperFolderNameCommitToken=nil
+            guard paper,create,pageActive,!paperCoverBrowser,!paperLocationOpen,!folderSaving else{return}
+            action()
+        }
+    }
     private var paperCreateFolderPage:some View{
-        let p=paperPalette
+        let p=paperPalette,owner=paperFolderFormOwner
         return GeometryReader{viewport in
             let compact=viewport.size.height<790 && !ampleText
             VStack(spacing:0){
@@ -633,7 +662,7 @@ struct ExpandedNotesPage: View {
                     paperHeader("Folder covers",back:paperCloseCoverBrowser,trailing:"Apply",action:paperApplyCover,routeID:"expanded-folder-covers").disabled(paperPhotoLoading)
                     ScrollView{paperCoverBrowserContent(compact:compact).disabled(paperPhotoLoading)}.scrollDismissesKeyboard(.interactively)
                 }else{
-                    paperHeader("Create folder",back:{createField=nil;onBack()},routeID:"expanded-create-folder").disabled(folderSaving)
+                    paperHeader("Create folder",back:{withCommittedPaperFolderName(owner:owner,onBack)},routeID:"expanded-create-folder").disabled(folderSaving || paperFolderNameCommitPending)
                     ScrollView{
                         VStack(alignment:.leading,spacing:0){
                             VStack(spacing:8){
@@ -644,18 +673,33 @@ struct ExpandedNotesPage: View {
                             PaperCopy(value:"Folder name",size:15,bold:true,color:p.text).padding(.bottom,9)
                             HStack(spacing:12){
                                 GrapseePaperIcon(name:"Folder",size:19,color:p.secondary)
-                                TextField("Folder name",text:$name).font(GrapseePaperTypography.font(14))
-                                    .focused($createField,equals:.name).submitLabel(.done).onSubmit{createField=nil}
-                                    .accessibilityIdentifier("create-folder-name").onChange(of:name){_ in folderFeedback=""}
+                                // The prior native UITextField was only 20pt
+                                // high inside its 44pt outer row. Use the same
+                                // true native 44pt full-height input as Tags.
+                                let text=Binding(get:{name},set:{value in
+                                    guard pageActive,paperFolderFormOwner==owner,!paperCoverBrowser,!folderSaving else{return}
+                                    name=value;folderFeedback=""
+                                })
+                                let focused=Binding(get:{paperFolderFormOwner==owner && paperFolderNameNativeFocused},set:{value in
+                                    guard pageActive,paperFolderFormOwner==owner,!paperCoverBrowser else{return}
+                                    paperFolderNameNativeFocused=value
+                                })
+                                NotesSingleLineField(text:text,focused:focused,placeholder:"Folder name",
+                                    font:GrapseePaperTypography.uiFont(14*typeMultiplier),ink:UIColor(p.text),
+                                    placeholderInk:UIColor(p.secondary),caretInk:UIColor(p.action),identifier:"create-folder-name",
+                                    label:"Folder name",returnKey:.done,animatesCaret:false,
+                                    acceptsInput:!folderSaving && !paperFolderNameCommitPending,
+                                    onSubmit:{if paperFolderFormOwner==owner{dismissPaperFolderInput()}})
+                                    .frame(minHeight:44).id(owner)
                                 if !name.isEmpty{
-                                    Button{name=""}label:{GrapseePaperIcon(name:"CircleX",size:18,color:p.secondary).frame(width:44,height:44).contentShape(Rectangle())}
+                                    Button{withCommittedPaperFolderName(owner:owner){name="";folderFeedback=""}}label:{GrapseePaperIcon(name:"CircleX",size:18,color:p.secondary).frame(width:44,height:44).contentShape(Rectangle())}
                                         .accessibilityLabel("Clear folder name").accessibilityIdentifier("paper-folder-clear-name")
                                 }
                             }.padding(.leading,12).padding(.trailing,2).frame(minHeight:44).background(p.fill,in:RoundedRectangle(cornerRadius:14))
                             HStack{
                                 PaperCopy(value:"Folder cover",size:18,bold:true,color:p.text)
                                 Spacer()
-                                Button(action:paperOpenCoverBrowser){
+                                Button{withCommittedPaperFolderName(owner:owner,paperOpenCoverBrowser)}label:{
                                     HStack(spacing:7){
                                         PaperCopy(value:"View all",size:13,bold:true,color:p.action)
                                         GrapseePaperIcon(name:"ChevronRight",size:14,color:p.action)
@@ -665,12 +709,14 @@ struct ExpandedNotesPage: View {
                             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),count:ampleText ? 2:4),spacing:compact ? 5:8){
                                 ForEach(0..<8){index in
                                     paperCoverChoice(index:index,selected:paperFolderChoice.custom==nil && paperFolderChoice.illustration==index,height:compact ? 60:69){
-                                        createField=nil;paperFolderChoice.illustration=index;paperFolderChoice.custom=nil;paperFolderChoice.legacyCover = -1;paperFolderChoice.clearCatalogue()
+                                        withCommittedPaperFolderName(owner:owner){
+                                            paperFolderChoice.illustration=index;paperFolderChoice.custom=nil;paperFolderChoice.legacyCover = -1;paperFolderChoice.clearCatalogue()
+                                        }
                                     }
                                 }
                             }.padding(.top,5).padding(.bottom,compact ? 10:17)
                             Rectangle().fill(p.divider).frame(height:0.7)
-                            Button{createField=nil;paperLocationOpen=true}label:{
+                            Button{withCommittedPaperFolderName(owner:owner){paperLocationOpen=true}}label:{
                                 HStack(spacing:12){
                                     GrapseePaperIcon(name:"FolderTree",size:20,color:p.text)
                                     PaperCopy(value:"Location",size:15,color:p.text)
@@ -683,7 +729,7 @@ struct ExpandedNotesPage: View {
                             // The whole visible row changes the real draft pin value. A native
                             // Toggle alone exposes only its intrinsic 31pt switch hit frame.
                             Button{
-                                createField=nil;paperPinFolder.toggle()
+                                withCommittedPaperFolderName(owner:owner){paperPinFolder.toggle()}
                             }label:{
                                 HStack(spacing:12){
                                     GrapseePaperIcon(name:"Pin",size:20,color:p.text)
@@ -696,18 +742,18 @@ struct ExpandedNotesPage: View {
                                 .accessibilityAddTraits(paperPinFolder ? .isSelected:[])
                                 .accessibilityIdentifier("paper-folder-pinned")
                         }.padding(.horizontal,22).padding(.bottom,8).frame(maxWidth:520).frame(maxWidth:.infinity)
-                    }.scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden)
+                    }.scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden).disabled(folderSaving || paperFolderNameCommitPending)
                     if !folderFeedback.isEmpty{
                         Text(folderFeedback).font(.caption).foregroundStyle(p.destructive).padding(.horizontal,22)
                             .accessibilityIdentifier("folder-save-feedback")
                     }
-                    Button(action:savePaperFolder){
+                    Button{withCommittedPaperFolderName(owner:owner){savePaperFolder(owner:owner)}}label:{
                         HStack(spacing:10){
                             if folderSaving{ProgressView().tint(p.onPrimary)}
                             else{GrapseePaperIcon(name:"Plus",size:21,color:p.onPrimary)}
                             PaperCopy(value:folderSaving ? "Creating…":"Create folder",size:15.3,bold:true,color:p.onPrimary)
                         }.frame(maxWidth:.infinity,minHeight:49).background(p.primaryFill,in:RoundedRectangle(cornerRadius:15)).contentShape(Rectangle())
-                    }.disabled(folderSaving).padding(.horizontal,22).padding(.bottom,8).accessibilityIdentifier("save-folder")
+                    }.disabled(folderSaving || paperFolderNameCommitPending).padding(.horizontal,22).padding(.bottom,8).accessibilityIdentifier("save-folder")
                 }
             }.frame(maxWidth:520).frame(maxWidth:.infinity)
         }.background(p.background.ignoresSafeArea()).foregroundStyle(p.text).tint(p.action).buttonStyle(.plain)
@@ -752,13 +798,13 @@ struct ExpandedNotesPage: View {
             .accessibilityIdentifier("paper-folder-cover-"+String(index)).accessibilityAddTraits(selected ? .isSelected:[])
     }
     private func paperOpenCoverBrowser(){
-        createField=nil;paperFolderCandidate=paperFolderChoice;paperDescriptionCandidate=description
+        createField=nil;invalidatePaperFolderForm();paperFolderCandidate=paperFolderChoice;paperDescriptionCandidate=description
         paperCoverSegment=paperFolderChoice.hasCatalogueArtwork ? 0:(paperFolderChoice.custom != nil ? 2:paperFolderChoice.illustration==nil ? 1:0)
         paperCoverBrowser=true;paperPhotoError=nil
     }
     private func paperCloseCoverBrowser(){
         guard !paperPhotoLoading else{return}
-        createField=nil;paperCoverBrowser=false;paperFolderCatalogueOwner=nil;paperPhotoSelection=nil;paperPhotoToken=nil;paperPhotoError=nil
+        createField=nil;invalidatePaperFolderForm();paperCoverBrowser=false;paperFolderCatalogueOwner=nil;paperPhotoSelection=nil;paperPhotoToken=nil;paperPhotoError=nil
     }
     private func paperApplyCover(){
         guard !paperPhotoLoading else{return}
@@ -918,18 +964,21 @@ struct ExpandedNotesPage: View {
             }
         }.background(p.background.ignoresSafeArea()).buttonStyle(.plain).presentationDetents([.medium,.large])
     }
-    private func savePaperFolder(){
-        guard !folderSaving,!paperPhotoLoading else{return}
+    private func savePaperFolder(owner:UUID){
+        guard paper,create,pageActive,paperFolderFormOwner==owner,!folderSaving,!paperPhotoLoading,!paperCoverBrowser,!paperLocationOpen else{return}
         let clean=name.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !clean.isEmpty,clean.utf16.count<=120 else{folderFeedback="Enter a folder name of 1–120 characters.";createField = .name;return}
+        guard !clean.isEmpty,clean.utf16.count<=120 else{folderFeedback="Enter a folder name of 1–120 characters.";paperFolderNameNativeFocused=true;return}
         guard !book.folders.contains(where:{$0.name.caseInsensitiveCompare(clean) == .orderedSame}) else{folderFeedback="Choose a unique folder name.";return}
         guard description.utf16.count<=160 else{folderFeedback="Use 160 characters or fewer in the description.";return}
         let selection=paperFolderChoice,desc=description,parent=paperParentID,pin=paperPinFolder
-        folderSaving=true;folderFeedback="";createField=nil
+        folderSaving=true;paperFolderSavingOwner=owner;folderFeedback="";createField=nil
         Task{@MainActor in
-            defer{folderSaving=false}
-            do{try await onCreatePaperFolder(clean,selection,desc,parent,pin);onBack()}
-            catch{folderFeedback="The folder was not saved. Your choices are still here."}
+            defer{if paperFolderSavingOwner==owner{paperFolderSavingOwner=nil;folderSaving=false}}
+            do{
+                try await onCreatePaperFolder(clean,selection,desc,parent,pin)
+                if pageActive,paperFolderFormOwner==owner,paperFolderSavingOwner==owner{onBack()}
+            }
+            catch{if pageActive,paperFolderFormOwner==owner,paperFolderSavingOwner==owner{folderFeedback="The folder was not saved. Your choices are still here."}}
         }
     }
 
@@ -5695,10 +5744,6 @@ extension EnvironmentValues{
         set{self[PaperDraftDeskUIKey.self]=newValue}
     }
 }
-private struct PaperDraftDeskLoadKey:Hashable{
-    let root:UUID?
-    let refresh:UUID
-}
 private struct PaperDraftDeskPage:View{
     let notebook:FileNotesStore
     let close:()->Void
@@ -5707,6 +5752,9 @@ private struct PaperDraftDeskPage:View{
     @Environment(\.dynamicTypeSize) private var textSize
     @AppStorage("grapsee.paper.draftWidget.preview") private var showPreview=false
     @State private var snapshot:PaperDraftDeskSnapshot?
+    @State private var completedRequest:PaperDraftDeskLoadKey?
+    @State private var activeRequest:PaperDraftDeskLoadKey?
+    @State private var observedRoot:UUID?
     @State private var refreshID=UUID()
     @State private var loadOwner=UUID()
     @State private var pageActive=false
@@ -5714,20 +5762,33 @@ private struct PaperDraftDeskPage:View{
     @State private var opening=false
     @State private var feedback:String?
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private enum RenderRole:Hashable{case refresh,tile,preview,records}
+    private struct RenderIdentity:Hashable{
+        let request:PaperDraftDeskLoadKey
+        let owner:UUID
+        let role:RenderRole
+    }
+    private var currentLoadKey:PaperDraftDeskLoadKey{.init(root:context?.refreshID,refresh:refreshID)}
+    // The root may change before its .task begins. Never render or activate
+    // a previous ready snapshot under the new current request in that gap.
+    private var checking:Bool{
+        activeRequest != currentLoadKey || !currentLoadKey.isReady(completed:completedRequest,loading:loading)
+    }
+    private var visibleSnapshot:PaperDraftDeskSnapshot?{checking ? nil:snapshot}
     private var featuredMetrics:PaperDraftDeskMetrics?{
-        guard let snapshot else{return nil}
+        guard let snapshot=visibleSnapshot else{return nil}
         if snapshot.hasProtectedMedia{return snapshot.mediaMetrics}
         return snapshot.savedMetrics ?? snapshot.mediaMetrics
     }
     private var tileStatus:String{
-        if loading{return "Checking"}
-        guard let snapshot else{return "Unavailable"}
+        if checking{return "Checking"}
+        guard let snapshot=visibleSnapshot else{return "Unavailable"}
         if snapshot.hasProtectedMedia{return "Recovery copy"}
         if let _=snapshot.saved{return snapshot.savedMatchesCommitted ? "Already saved":"Saved draft"}
         return snapshot.mediaMatchesCommitted ? "Already saved":"No draft"
     }
     private var tileAction:(PaperDraftDeskAction,String)?{
-        guard let action=snapshot?.primaryAction else{return nil}
+        guard let action=visibleSnapshot?.primaryAction else{return nil}
         switch action{
         case .reviewMedia:return (action,"Review interrupted media")
         case .resumeSaved:return (action,"Resume draft")
@@ -5736,7 +5797,8 @@ private struct PaperDraftDeskPage:View{
         }
     }
     var body:some View{
-        VStack(spacing:0){
+        let request=currentLoadKey,renderedOwner=loadOwner
+        return VStack(spacing:0){
             ZStack{
                 PaperCopy(value:"My desk",size:17.2,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
                 HStack{
@@ -5744,10 +5806,10 @@ private struct PaperDraftDeskPage:View{
                         GrapseePaperIcon(name:"ChevronLeft",size:23,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
                     }.accessibilityLabel("Back").accessibilityIdentifier("paper-draft-desk-back")
                     Spacer()
-                    Button{requestRefresh()}label:{
+                    Button{requestRefresh(owner:renderedOwner,request:request)}label:{
                         GrapseePaperIcon(name:"RotateCw",size:21,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
                     }.accessibilityLabel("Refresh draft widget").accessibilityIdentifier("paper-draft-desk-refresh")
-                        .disabled(loading || opening)
+                        .disabled(checking || opening).id(RenderIdentity(request:request,owner:renderedOwner,role:.refresh))
                 }.padding(.horizontal,8)
             }.frame(minHeight:44)
             ScrollView{
@@ -5757,17 +5819,17 @@ private struct PaperDraftDeskPage:View{
                         PaperCopy(value:"Tap a widget to open it. Use the action beneath for a quick update.",size:14,color:p.secondary)
                     }.frame(maxWidth:.infinity,alignment:.leading)
                     draftTile
-                        .frame(maxWidth:.infinity)
+                        .frame(maxWidth:.infinity).id(RenderIdentity(request:request,owner:renderedOwner,role:.tile))
                     PaperCopy(value:"Configure",size:17,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
-                    previewPreference
-                    if loading{ProgressView("Checking saved drafts…").accessibilityIdentifier("paper-draft-desk-loading")}
-                    if let feedback{
+                    previewPreference.id(RenderIdentity(request:request,owner:renderedOwner,role:.preview))
+                    if checking{ProgressView("Checking saved drafts…").accessibilityIdentifier("paper-draft-desk-loading")}
+                    if let feedback,!checking{
                         PaperCopy(value:feedback,size:13,color:p.destructive)
                             .accessibilityIdentifier("paper-draft-desk-feedback")
                             .fixedSize(horizontal:false,vertical:true)
                     }
-                    if let snapshot,!loading{
-                        records(snapshot)
+                    if let snapshot=visibleSnapshot{
+                        records(snapshot).id(RenderIdentity(request:request,owner:renderedOwner,role:.records))
                     }
                     PaperCopy(value:"This widget reads the private local notebook. No draft is published or automatically saved.",size:12,color:p.secondary)
                         .fixedSize(horizontal:false,vertical:true)
@@ -5775,9 +5837,18 @@ private struct PaperDraftDeskPage:View{
             }.scrollIndicators(.hidden)
         }.background(p.background.ignoresSafeArea()).buttonStyle(.plain)
             .accessibilityElement(children:.contain).accessibilityIdentifier("paper-draft-desk")
-            .onAppear{pageActive=true}
-            .task(id:PaperDraftDeskLoadKey(root:context?.refreshID,refresh:refreshID)){await load()}
-            .onDisappear{pageActive=false;loadOwner=UUID();opening=false}
+            .onAppear{
+                pageActive=true;observedRoot=context?.refreshID
+                invalidateReadForRefresh(root:observedRoot)
+            }
+            .onChange(of:context?.refreshID){rootChanged($0)}
+            // The closure owns the specific rendered request, not whichever
+            // refresh happens to be current when an old task starts.
+            .task(id:request){await load(request)}
+            .onDisappear{
+                pageActive=false;opening=false;activeRequest=nil;observedRoot=nil
+                loadOwner=UUID();refreshID=UUID();snapshot=nil;completedRequest=nil;loading=true;feedback=nil
+            }
     }
     private var draftTile:some View{
         let count=featuredMetrics.map{String($0.words)} ?? "—"
@@ -5785,10 +5856,10 @@ private struct PaperDraftDeskPage:View{
         let ink=Color(red:0x26/255.0,green:0x20/255.0,blue:0x39/255.0)
         // A delayed tap belongs to the exact rendered durable owner,
         // not a replacement snapshot that happened to arrive meanwhile.
-        let displayed=snapshot,displayedAction=tileAction,displayedOwner=loadOwner
+        let displayed=visibleSnapshot,displayedAction=tileAction,displayedOwner=loadOwner,request=currentLoadKey
         return Button{
             guard let expected=displayed,let action=displayedAction?.0 else{return}
-            perform(action,expected:expected,owner:displayedOwner)
+            perform(action,expected:expected,owner:displayedOwner,request:request)
         }label:{
           VStack(spacing:6){
             ZStack(alignment:.topLeading){
@@ -5816,16 +5887,16 @@ private struct PaperDraftDeskPage:View{
                 PaperCopy(value:title,size:13,bold:true,color:p.action)
             }
           }.frame(minHeight:44).contentShape(Rectangle())
-        }.disabled(displayedAction==nil || loading || opening || context==nil)
+        }.disabled(displayedAction==nil || checking || opening || context==nil)
             .accessibilityLabel("Draft widget, "+tileStatus)
             .accessibilityValue(featuredMetrics == nil ? "No word count":count+" words")
             .accessibilityHint(displayedAction?.1 ?? "Refresh to check the draft")
             .accessibilityIdentifier("paper-draft-desk-tile")
     }
     private var previewPreference:some View{
-        let displayedOwner=loadOwner
+        let displayedOwner=loadOwner,request=currentLoadKey
         return Button{
-            guard pageActive,loadOwner==displayedOwner,!opening else{return}
+            guard pageActive,loadOwner==displayedOwner,activeRequest==request,currentLoadKey==request,!opening else{return}
             showPreview.toggle()
         }label:{
             HStack{
@@ -5841,16 +5912,16 @@ private struct PaperDraftDeskPage:View{
             .accessibilityAddTraits(showPreview ? .isSelected:[]).accessibilityIdentifier("paper-draft-desk-preview")
     }
     @ViewBuilder private func records(_ value:PaperDraftDeskSnapshot)->some View{
-        let displayedOwner=loadOwner
+        let displayedOwner=loadOwner,request=currentLoadKey
         if let checkpoint=value.media,let metrics=value.mediaMetrics{
             VStack(alignment:.leading,spacing:9){
                 recordInfo(checkpoint.draft,metrics:metrics,title:value.mediaMatchesCommitted ? "Interrupted copy already saved":"Interrupted media recovery",id:"paper-draft-desk-media")
                 if value.mediaMatchesCommitted{
-                    deskButton("Open saved note",id:"paper-draft-desk-open-media",enabled:true){perform(.openCommittedMedia,expected:value,owner:displayedOwner)}
+                    deskButton("Open saved note",id:"paper-draft-desk-open-media",enabled:true){perform(.openCommittedMedia,expected:value,owner:displayedOwner,request:request)}
                 }else{
                     PaperCopy(value:"Review this recovery copy before resuming a separate saved draft. No unfinished attachment is claimed.",size:12.5,color:p.secondary)
                         .fixedSize(horizontal:false,vertical:true)
-                    deskButton("Review interrupted media",id:"paper-draft-desk-review",enabled:true){perform(.reviewMedia,expected:value,owner:displayedOwner)}
+                    deskButton("Review interrupted media",id:"paper-draft-desk-review",enabled:true){perform(.reviewMedia,expected:value,owner:displayedOwner,request:request)}
                 }
             }.padding(14).background(p.fill,in:RoundedRectangle(cornerRadius:14))
         }
@@ -5858,20 +5929,20 @@ private struct PaperDraftDeskPage:View{
             VStack(alignment:.leading,spacing:9){
                 recordInfo(draft,metrics:metrics,title:value.savedMatchesCommitted ? "Draft copy already saved":"Saved draft",id:"paper-draft-desk-saved")
                 if value.savedMatchesCommitted{
-                    deskButton("Open saved note",id:"paper-draft-desk-open-saved",enabled:true){perform(.openCommittedSaved,expected:value,owner:displayedOwner)}
+                    deskButton("Open saved note",id:"paper-draft-desk-open-saved",enabled:true){perform(.openCommittedSaved,expected:value,owner:displayedOwner,request:request)}
                 }else{
                     if !value.mayResumeSaved{
                         PaperCopy(value:"The saved draft is kept separately. Review interrupted media first.",size:12.5,color:p.secondary)
                             .fixedSize(horizontal:false,vertical:true)
                     }
-                    deskButton("Resume draft",id:"paper-draft-desk-resume",enabled:value.mayResumeSaved){perform(.resumeSaved,expected:value,owner:displayedOwner)}
+                    deskButton("Resume draft",id:"paper-draft-desk-resume",enabled:value.mayResumeSaved){perform(.resumeSaved,expected:value,owner:displayedOwner,request:request)}
                 }
             }.padding(14).background(p.fill,in:RoundedRectangle(cornerRadius:14))
         }
         if value.mayStartNew{
             PaperCopy(value:"No saved draft yet. Start writing, then explicitly Save draft to see it here.",size:14,color:p.secondary)
                 .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("paper-draft-desk-empty")
-            deskButton("New note",id:"paper-draft-desk-new",enabled:true){perform(.new,expected:value,owner:displayedOwner)}
+            deskButton("New note",id:"paper-draft-desk-new",enabled:true){perform(.new,expected:value,owner:displayedOwner,request:request)}
         }
     }
     private func recordInfo(_ draft:EditorDraft,metrics:PaperDraftDeskMetrics,title:String,id:String)->some View{
@@ -5899,15 +5970,37 @@ private struct PaperDraftDeskPage:View{
                 .padding(.horizontal,12).frame(maxWidth:.infinity,minHeight:49)
                 .background(p.primaryFill.opacity(enabled ? 1:0.4),in:RoundedRectangle(cornerRadius:13))
                 .contentShape(Rectangle())
-        }.disabled(!enabled || opening || loading || context==nil).accessibilityIdentifier(id)
+        }.disabled(!enabled || opening || checking || context==nil).accessibilityIdentifier(id)
     }
-    @MainActor private func requestRefresh(){
-        guard pageActive,!opening else{return}
-        loadOwner=UUID();snapshot=nil;loading=true;feedback=nil;refreshID=UUID()
+    @MainActor private func invalidateReadForRefresh(root:UUID?){
+        let next=PaperDraftDeskLoadKey(root:root,refresh:UUID())
+        activeRequest=next;refreshID=next.refresh
+        loadOwner=UUID();snapshot=nil;completedRequest=nil;loading=true;feedback=nil
     }
-    @MainActor private func load()async{
-        guard !opening else{return}
-        let token=UUID();loadOwner=token;snapshot=nil;loading=true;feedback=nil
+    @MainActor private func rootChanged(_ root:UUID?){
+        guard pageActive else{return}
+        observedRoot=root
+        if opening{
+            // The already-started open owns its own completion. Prevent any
+            // further action/publication, but do not let a new request take
+            // over its busy completion. It schedules the latest read below.
+            activeRequest=nil;refreshID=UUID();snapshot=nil;completedRequest=nil;loading=true;feedback=nil
+        }else{invalidateReadForRefresh(root:root)}
+    }
+    @MainActor private func requestRefresh(owner:UUID,request:PaperDraftDeskLoadKey){
+        guard pageActive,!opening,!checking,loadOwner==owner,activeRequest==request,currentLoadKey==request else{return}
+        invalidateReadForRefresh(root:observedRoot)
+    }
+    @MainActor private func load(_ request:PaperDraftDeskLoadKey)async{
+        // SwiftUI cancellation does not promise that an obsolete task never
+        // begins executing. It must not acquire a new load owner or clear a
+        // newer valid snapshot before rejecting cancellation/request identity.
+        // The active request lives in @State so an old closure cannot see an
+        // obsolete captured @Environment root as though it were still live.
+        // onAppear explicitly creates a fresh request, even if an initial
+        // pre-appearance .task was delivered before pageActive became true.
+        guard pageActive,let current=activeRequest,request.mayBegin(current:current,opening:opening,cancelled:Task.isCancelled) else{return}
+        let token=UUID();loadOwner=token;snapshot=nil;completedRequest=nil;loading=true;feedback=nil
         let store=notebook
         let directory=store.url.deletingLastPathComponent()
         let worker=Task.detached(priority:.userInitiated){
@@ -5916,24 +6009,34 @@ private struct PaperDraftDeskPage:View{
         }
         do{
             let value=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
-            guard pageActive,loadOwner==token,!Task.isCancelled else{return}
-            snapshot=value;loading=false
+            guard let current=activeRequest,request.mayPublish(current:current,token:token,owner:loadOwner,active:pageActive,cancelled:Task.isCancelled) else{return}
+            snapshot=value;completedRequest=request;loading=false
         }catch{
-            guard pageActive,loadOwner==token,!Task.isCancelled else{return}
-            loading=false;feedback="The local draft or media recovery copy could not be read safely. Nothing was replaced. Refresh to check again."
+            guard let current=activeRequest,request.mayPublish(current:current,token:token,owner:loadOwner,active:pageActive,cancelled:Task.isCancelled) else{return}
+            snapshot=nil;completedRequest=request;loading=false;feedback="The local draft or media recovery copy could not be read safely. Nothing was replaced. Refresh to check again."
         }
     }
-    @MainActor private func perform(_ action:PaperDraftDeskAction,expected:PaperDraftDeskSnapshot,owner:UUID){
-        guard pageActive,loadOwner==owner,!opening,!loading,snapshot==expected,let context else{return}
+    @MainActor private func perform(_ action:PaperDraftDeskAction,expected:PaperDraftDeskSnapshot,owner:UUID,request:PaperDraftDeskLoadKey){
+        guard pageActive,loadOwner==owner,activeRequest==request,currentLoadKey==request,!opening,!checking,visibleSnapshot==expected,let context else{return}
         opening=true;feedback=nil
         Task{@MainActor in
-            defer{if loadOwner==owner{opening=false}}
+            defer{
+                if loadOwner==owner{
+                    opening=false
+                    // A root identity change during the explicit open may
+                    // have caused that request's load task to skip while
+                    // opening was true. Start a fresh read for the still
+                    // visible desk, never leave an earlier ready snapshot.
+                    if pageActive,activeRequest != request{invalidateReadForRefresh(root:observedRoot)}
+                }
+            }
             do{
+                guard pageActive,loadOwner==owner,activeRequest==request,currentLoadKey==request,visibleSnapshot==expected else{return}
                 try await context.open(action,expected,context.refreshID){
-                    pageActive && loadOwner==owner && snapshot==expected
+                    pageActive && loadOwner==owner && activeRequest==request && currentLoadKey==request && visibleSnapshot==expected
                 }
             }catch{
-                guard pageActive,loadOwner==owner else{return}
+                guard pageActive,loadOwner==owner,activeRequest==request,currentLoadKey==request else{return}
                 // Never replace a different draft or let an older callback
                 // hide a newer view. Re-read on an explicit refresh.
                 snapshot=nil;feedback="The draft changed or is unavailable. Refresh before trying again."

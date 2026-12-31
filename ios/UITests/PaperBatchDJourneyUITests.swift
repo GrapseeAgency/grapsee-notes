@@ -465,6 +465,27 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         saved(preview:false,stage:"first-saved-hidden")
         // Genuine refresh, real privacy control and underlying actual record.
         action("paper-draft-desk-refresh");saved(preview:false,stage:"refreshed-hidden")
+        // A second genuine Refresh immediately followed by actual Back and
+        // re-entry. There is deliberately no artificial worker delay or
+        // claim that an obsolete task was observed if loading is too quick.
+        target("paper-draft-desk-refresh");target("paper-draft-desk-back")
+        let refreshStarted=ProcessInfo.processInfo.systemUptime
+        action("paper-draft-desk-refresh")
+        let refreshReturned=ProcessInfo.processInfo.systemUptime
+        let actualLoadingObserved=el("paper-draft-desk-loading").exists
+        action("paper-draft-desk-back")
+        let backReturned=ProcessInfo.processInfo.systemUptime
+        let returned=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in
+            self.app.state == .runningForeground && self.el("paper-more-draft-desk").exists &&
+                self.el("paper-more-draft-desk").isHittable && !self.el("paper-draft-desk-back").isHittable
+        }),object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[returned],timeout:25),.completed,"Actual More returned without a foreground earlier Desk")
+        action("paper-more-draft-desk")
+        saved(preview:false,stage:"refresh-back-reentered-hidden")
+        let reentered=ProcessInfo.processInfo.systemUptime
+        XCTAssertTrue(refreshStarted<=refreshReturned && refreshReturned<=backReturned && backReturned<reentered)
+        let reentry=XCTAttachment(string:"refreshStarted=\(refreshStarted)\nrefreshReturned=\(refreshReturned)\nbackReturned=\(backReturned)\nreentered=\(reentered)\nactualLoadingObserved=\(actualLoadingObserved)\nactualMoreReturned=true\nactualSameSavedContentAndPrivacy=true\n")
+        reentry.name="diagnostic-paper-draft-desk-refresh-reentry-proof";reentry.lifetime = .keepAlways;add(reentry)
         action("paper-draft-desk-preview")
         saved(preview:true,stage:"explicit-preview")
         app.terminate()

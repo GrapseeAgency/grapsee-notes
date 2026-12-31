@@ -814,4 +814,173 @@ final class PaperBatchCJourneyUITests:XCTestCase {
         assetAction("paper-cover-back");wait("note-title");saveEditor()
         proof("authentic-cover-folder-functional","Actual native Folder artwork exact selected ID, separate picker/outer Cancel and Apply, glyph13 after durable process reopen and explicit art removal. Genuine source cover pending/Cancel, exact one Undo/Redo, durable native reader and explicit hidden-cover persist; original mixed writing/tasks retained. Actual independent original portable art bytes and untouched records required.")
     }
+    // Separate supplemental native cases. These are not canonical C screens
+    // and are not part of the first authentic-artwork evidence matrix.
+    private let extraFolderTitle="Catalogue research Cafe\u{0301} বসন্ত"
+    private func extraFolderQuery()->XCUIElementQuery{
+        app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label == %@",
+            "paper-folder-","Folder "+extraFolderTitle+", 0 notes"))
+    }
+    private func extraExactFolderName(){
+        let field=assetUnique("create-folder-name")
+        XCTAssertEqual(field.elementType,.textField)
+        XCTAssertEqual(Array((field.value as? String ?? "").utf16),Array(extraFolderTitle.utf16),
+                       "Actual native input must retain the exact decomposed and Bengali UTF-16 sequence")
+    }
+    private func extraFolderForm(){
+        home();assetAction("folders-tab");assetAction("paper-folder-create");wait("expanded-create-folder")
+        assetInput("create-folder-name",extraFolderTitle,submit:true);extraExactFolderName()
+        assetAction("paper-folder-cover-0")
+        XCTAssertTrue(el("paper-folder-cover-0").isSelected)
+        assetAction("paper-folder-covers-all");wait("expanded-folder-covers")
+    }
+    private func extraFolderCatalogue(apply:Bool,key:String){
+        assetAction("paper-folder-catalogue-open",anchor:"paper-cover-segment-0")
+        assetCatalogueChoice(assetFolderID,assetFolderTitle,query:assetFolderTitle,apply:apply,key:key)
+        wait("expanded-folder-covers")
+        if apply{
+            materialize(el("paper-folder-catalogue-remove"),anchor:"paper-cover-segment-0")
+            target("paper-folder-catalogue-remove")
+            XCTAssertTrue(el("paper-folder-catalogue-remove").isEnabled)
+        }else{
+            materialize(el("paper-folder-cover-0"),anchor:"paper-cover-segment-0")
+            XCTAssertTrue(el("paper-folder-cover-0").isSelected)
+            XCTAssertFalse(el("paper-folder-catalogue-remove").exists)
+        }
+    }
+    private func extraCreatedFolder()->XCUIElement{
+        let query=extraFolderQuery()
+        if query.count==0{
+            guard let scroll=app.scrollViews.allElementsBoundByIndex.first(where:{
+                $0.isHittable && $0.frame.width>=app.frame.width*0.8 &&
+                $0.descendants(matching:.any).matching(identifier:"paper-folder-work").firstMatch.exists
+            })else{XCTFail("Actual library scroll not found");return query.firstMatch}
+            for _ in 0..<12 where query.count==0{scroll.swipeUp()}
+        }
+        assetEventually("Unique genuinely created folder"){query.count==1 && query.firstMatch.exists}
+        XCTAssertEqual(query.count,1)
+        let item=query.firstMatch
+        target(item.identifier);XCTAssertEqual(item.value as? String,"Catalogue folder artwork")
+        let actualID=String(item.identifier.dropFirst("paper-folder-".count))
+        XCTAssertNotNil(UUID(uuidString:actualID))
+        return item
+    }
+    func testActualPaperNewFolderCatalogueCancelCreateAndReopen(){
+        diagnosticScreen="authentic-new-folder-extra"
+        extraFolderForm()
+        extraFolderCatalogue(apply:false,key:"extra-newfolder-catalogue-cancel")
+        extraFolderCatalogue(apply:true,key:"extra-newfolder-catalogue-before-browser-cancel")
+        assetAction("paper-page-back");wait("expanded-create-folder")
+        extraExactFolderName()
+        XCTAssertTrue(el("paper-folder-cover-0").isSelected)
+        assetStage("extra-newfolder-browser-canceled","Real inner art choice was canceled; original create-form selection retained.")
+        assetAction("paper-folder-covers-all");wait("expanded-folder-covers")
+        extraFolderCatalogue(apply:true,key:"extra-newfolder-catalogue-before-form-cancel")
+        assetAction("paper-folder-cover-apply");wait("expanded-create-folder")
+        extraExactFolderName()
+        XCTAssertFalse(el("paper-folder-cover-0").isSelected)
+        assetStage("extra-newfolder-form-pending","Typed catalogue choice applied to the real create form only; no Save requested.")
+        // The independent read-only observer must actually see the unchanged
+        // notebook during the pending form, not infer it from this delay.
+        Thread.sleep(forTimeInterval:3)
+        assetAction("paper-page-back");assetEventually("Actual folder library after Cancel"){
+            self.el("paper-folder-create").isHittable && !self.el("expanded-create-folder").isHittable
+        }
+        XCTAssertEqual(extraFolderQuery().count,0)
+        assetStage("extra-newfolder-form-canceled","No actual created folder exposed after form Cancel.")
+        // Re-enter the true native create route and commit only the new
+        // independently selected authentic typed art.
+        assetAction("paper-folder-create");wait("expanded-create-folder")
+        assetInput("create-folder-name",extraFolderTitle,submit:false);extraExactFolderName()
+        // This second real form intentionally does not press Return. The
+        // genuine View all action must commit the current native input and
+        // dismiss the actual keyboard as the browser opens. Unicode typing
+        // is asserted; XCTest does not prove marked-text IME composition.
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        assetAction("paper-folder-covers-all");wait("expanded-folder-covers")
+        assetEventually("Actual folder browser committed input and dismissed keyboard"){!self.app.keyboards.firstMatch.exists}
+        extraFolderCatalogue(apply:true,key:"extra-newfolder-catalogue-before-create")
+        assetAction("paper-folder-cover-apply");wait("expanded-create-folder")
+        extraExactFolderName()
+        assetAction("save-folder")
+        assetEventually("Actual durable create returned to Folders"){
+            self.el("paper-folder-create").isHittable && !self.el("expanded-create-folder").isHittable
+        }
+        let original=extraCreatedFolder().identifier
+        assetStage("extra-newfolder-created","Actual new folder identity="+original)
+        assetRelaunch();home();assetAction("folders-tab")
+        XCTAssertEqual(extraCreatedFolder().identifier,original)
+        assetStage("extra-newfolder-reopened","Actual same restored folder identity="+original)
+        assetAction(original);wait("folder-page-title")
+        XCTAssertEqual(el("folder-page-title").label,extraFolderTitle)
+        assetAction("paper-folder-detail-options");assetAction("paper-folder-appearance")
+        wait("paper-folder-appearance-editor");assetFolderStatus("Catalogue folder artwork")
+        let image=assetUnique("paper-folder-appearance-preview");assetReadOnlyVisible(image)
+        assetStage("extra-newfolder-appearance","Actual restored complete typed folder artwork preview; independent embedded bytes required.")
+        assetAction("paper-folder-appearance-cancel");absent("paper-folder-appearance-editor")
+        proof("authentic-extra-newfolder-functional","Genuine Unicode UTF-16 title entry, actual Done and separate direct View all keyboard dismissal, catalogue selection/Cancel, browser/form Cancel, deliberate native Create and same persisted folder ID after actual process replacement. No marked IME composition claim. Independent exact title/source-art bytes and unchanged six original folders/seventeen notes required.")
+    }
+    private func extraProductTask(_ checked:Bool){
+        XCTAssertEqual(el("note-title").value as? String,"Product Roadmap")
+        let visible=app.textViews.allElementsBoundByIndex.compactMap{$0.value as? String}.joined(separator:" ")
+        XCTAssertTrue(visible.contains("January release"));XCTAssertTrue(visible.contains("Before we ship"))
+        for (label,initial) in productTasks{task(label,label=="Choose the launch cover" ? checked:initial)}
+    }
+    private func extraActualPhotoCancel(){
+        assetAction("editor-custom-cover-import")
+        let query=app.buttons.matching(NSPredicate(format:"label == %@", "Cancel"))
+        assetEventually("Unique actual system Files Cancel before selecting any file"){
+            query.allElementsBoundByIndex.filter{$0.isHittable && $0.isEnabled}.count==1 &&
+                !self.el("editor-custom-cover-import").isHittable && !self.el("editor-save").isHittable
+        }
+        let matches=query.allElementsBoundByIndex.filter{$0.isHittable && $0.isEnabled}
+        XCTAssertEqual(matches.count,1);let cancel=matches[0]
+        XCTAssertTrue(full(cancel));XCTAssertGreaterThanOrEqual(cancel.frame.width,43.99)
+        XCTAssertGreaterThanOrEqual(cancel.frame.height,43.99)
+        assetStage("extra-photo-files-open","Actual file importer opened following real protected media handoff. No file selected.")
+        // Require the independent observer to retain actual in-flight
+        // checkpoint bytes for this real edited draft while Files is open.
+        Thread.sleep(forTimeInterval:5)
+        XCTAssertTrue(cancel.isEnabled && cancel.isHittable);cancel.tap()
+        assetEventually("Actual native editor resumes after external Cancel"){
+            self.el("note-title").exists && self.el("note-title").isHittable &&
+                self.el("editor-save").isEnabled && self.el("editor-save").isHittable &&
+                query.allElementsBoundByIndex.filter{$0.isHittable && $0.isEnabled}.isEmpty
+        }
+    }
+    func testActualPaperCoverFilePickerCancelPreservesDraftAndStoredCover(){
+        diagnosticScreen="authentic-photo-cancel-extra"
+        openProduct();edit();assetProductWriting();assetOpenCover()
+        XCTAssertTrue(el("editor-paper-artwork-5").isSelected)
+        assetBrowseCover();assetCatalogueChoice(assetCoverID,assetCoverTitle,query:"Winter fir tree with snow",apply:true,key:"extra-photo-catalogue-selected")
+        XCTAssertEqual(el("editor-custom-cover-preview").value as? String,assetCoverTitle)
+        assetAction("editor-artwork-done");wait("note-title");saveEditor()
+        openProduct();edit();assetProductWriting();assetOpenCover()
+        XCTAssertEqual(el("editor-custom-cover-preview").value as? String,"Custom image")
+        assetAction("paper-cover-back");wait("note-title")
+        XCTAssertFalse(el("editor-undo").isEnabled)
+        taskTap("Choose the launch cover");extraProductTask(true)
+        XCTAssertTrue(el("editor-undo").isEnabled)
+        assetStage("extra-photo-unsaved-task","Real unsaved checklist change in an existing note with the actual persisted catalogue cover.")
+        assetOpenCover();XCTAssertEqual(el("editor-custom-cover-preview").value as? String,"Custom image")
+        extraActualPhotoCancel()
+        extraProductTask(true);XCTAssertTrue(el("editor-undo").isEnabled)
+        assetStage("extra-photo-canceled-editor","Actual editor title, prose, task state and history retained after system Files Cancel.")
+        assetOpenCover();XCTAssertEqual(el("editor-custom-cover-preview").value as? String,"Custom image")
+        assetStage("extra-photo-cover-retained","Actual current custom cover still selected after canceled external file picker.")
+        assetAction("paper-cover-back");wait("note-title")
+        assetAction("editor-undo");assetProductWriting();XCTAssertFalse(el("editor-undo").isEnabled);XCTAssertTrue(el("editor-redo").isEnabled)
+        assetAction("editor-redo");extraProductTask(true)
+        assetAction("editor-undo");assetProductWriting();XCTAssertFalse(el("editor-undo").isEnabled)
+        assetAction("editor-cancel");absent("note-title")
+        assetRelaunch();openProduct()
+        let cover=assetUnique("detail-note-cover");assetReadOnlyVisible(cover)
+        XCTAssertTrue(detailFile("Launch brief.pdf").waitForExistence(timeout:25));waitLabel(detailFile("Launch brief.pdf"),"2 pages")
+        assetStage("extra-photo-reopened-reader","Actual original stored custom cover and PDF after genuine process replacement.")
+        edit();assetProductWriting();assetOpenCover()
+        XCTAssertEqual(el("editor-custom-cover-preview").value as? String,"Custom image")
+        assetStage("extra-photo-reopened-editor","Actual restored previously saved cover, original title/prose/five task states and file.")
+        assetAction("paper-cover-back");wait("note-title");assetAction("editor-cancel");absent("note-title")
+        proof("authentic-extra-photo-cancel-functional","Genuine system Files selection Cancel only, no file import. Actual saved catalogue cover and unsaved task retained, exact one Undo/Redo restored original task, genuine process replacement confirmed original source cover and note. Independent media checkpoint owner/body/cover bytes and exact cleanup required.")
+    }
 }

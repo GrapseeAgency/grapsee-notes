@@ -1219,6 +1219,15 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
                         }}
                     }
 
+                    if(m.activeEditorRecoveryStatus in listOf(ActiveEditorRecoveryStatus.EarlierCopyKept,ActiveEditorRecoveryStatus.Changed,ActiveEditorRecoveryStatus.Failed,ActiveEditorRecoveryStatus.MediaKept)){
+                        val message=when(m.activeEditorRecoveryStatus){
+                            ActiveEditorRecoveryStatus.EarlierCopyKept->"Earlier recovery copy kept. This editor is not protected yet."
+                            ActiveEditorRecoveryStatus.MediaKept->"The media recovery copy is kept. Later edits may need protection."
+                            ActiveEditorRecoveryStatus.Changed->"Another recovery copy changed. This editor is not protected yet."
+                            else->"Recovery copy could not be updated. Your writing is kept here."
+                        }
+                        EditorText(s,message,24,Modifier.testTag("editor-active-recovery-warning"),color=s.muted)
+                    }
                     if(m.conflict)EditorText(s,"The original changed. Save creates a separate note and keeps both versions.",27,color=s.muted)
                     Spacer(Modifier.height(if(d.checklist||ime)22.dp else if(paper)8.dp else s.d(170)))
                 }
@@ -1367,6 +1376,7 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
                 Spacer(Modifier.height(4.dp));HorizontalDivider(color=s.edge.copy(alpha=.6f))
                 EditorText(s,"Save & organize",30,bold=true,color=s.gold)
                 EditorDialogAction(s,"Save Draft","editor-save-draft",!m.busy&&!m.saveRequested){requestSave(asDraft=true)}
+                EditorDialogAction(s,"Recovery status","editor-recovery-status",!m.busy&&!m.saveRequested){dialog="recovery-status"}
                 EditorDialogAction(s,if(d.favorite)"Remove from Favorites" else "Add to Favorites","editor-favorite",!m.busy,active=d.favorite,glyph=if(d.favorite)ExpandedGlyph.StarFilled else ExpandedGlyph.Star){if(m.toggleDraftFavorite())dialog=""}
                 EditorDialogAction(s,if(d.pinned)"Unpin" else "Pin","editor-pin",!m.busy,active=d.pinned,glyph=if(d.pinned)ExpandedGlyph.PinFilled else ExpandedGlyph.Pin){if(m.toggleDraftPinned())dialog=""}
                 EditorDialogAction(s,"Tags","editor-tags"){dialog="tags"}
@@ -1374,6 +1384,23 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
                 if(d.checklist&&draftChecklistIntro(d.body).isBlank())EditorDialogAction(s,"Add introduction","checklist-edit-intro"){introOpen=true;dialog="";restoreTarget("checklist-intro",TextRange.Zero,showIme=true)}
                 if(d.original!=null)EditorDialogAction(s,"Delete note","editor-delete"){dialog="";onDelete()}
                 EditorDialogAction(s,"Cancel editing","editor-cancel"){departEditor();onCancel()}
+            }
+            "recovery-status"->EditorDialog(s,"Interrupted editor recovery",{dialog="more"}){
+                val state=m.activeEditorRecoveryStatus
+                val message=when(state){
+                    ActiveEditorRecoveryStatus.Idle->"No ordinary edit needs protection yet."
+                    ActiveEditorRecoveryStatus.Waiting->"Updating the recovery copy…"
+                    is ActiveEditorRecoveryStatus.Durable->"Current draft recovery copy saved."
+                    ActiveEditorRecoveryStatus.EarlierCopyKept->"Earlier recovery copy kept. This draft is not protected yet."
+                    ActiveEditorRecoveryStatus.MediaKept->"The actual media recovery copy is kept. Later edits may need protection."
+                    ActiveEditorRecoveryStatus.Changed->"Another recovery copy changed. Your writing is kept here, but this editor is not protected yet."
+                    ActiveEditorRecoveryStatus.Failed->"Recovery could not be updated. Your current writing is still here."
+                }
+                EditorText(s,message,28,Modifier.testTag("editor-active-recovery-status"))
+                m.activeRecoveryLastDurable?.let{record->EditorText(s,"Last protected "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(record.draft.modified)),24,
+                    Modifier.testTag("editor-active-recovery-last-protected"),color=s.muted)}
+                EditorText(s,"A recovery copy is not a saved note or an explicit saved draft.",24,color=s.muted)
+                EditorDialogAction(s,"Refresh recovery copy","editor-active-recovery-refresh",!m.busy&&!m.saveRequested){m.checkpointActiveRecoveryNow()}
             }
             "art"->{
                 val actualKey=coverPageKey;val actualEpoch=coverActionEpoch

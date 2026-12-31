@@ -253,6 +253,8 @@ final class PaperAssetCatalogStore:@unchecked Sendable {
         }
     }
     private func scan()throws->Index{
+        let available=try availablePacks(availableManifest)
+        let knownById=Dictionary(uniqueKeysWithValues:available.map{($0.id,$0)})
         var locations=[String:[Location]](),order=[String](),statuses=[starter.status(true)]
         func append(_ m:AssetPackManifest,_ directory:URL?)throws{
             for e in m.entries{
@@ -281,13 +283,22 @@ final class PaperAssetCatalogStore:@unchecked Sendable {
                         guard let s=try pathInformation(art.appendingPathComponent(e.sha256+".png")),
                           (s.st_mode & mode_t(S_IFMT))==mode_t(S_IFREG),Int64(s.st_size)==Int64(e.byteCount) else{throw rejectAsset("Installed art is incomplete.")}
                     }
-                    try append(m,dir);statuses.append(m.status(false))
+                    var installed=m.status(false)
+                    if let known=knownById[id],known.manifestSha256 != m.digest{
+                        // An earlier unlisted local pack may now collide with
+                        // a verified available ID. Retain its exact local bytes
+                        // for explicit review/removal, not current selections.
+                        installed.problem="Installed local pack differs from the verified collection. Remove it to install the verified pack."
+                        statuses.append(installed)
+                    }else{
+                        try append(m,dir);statuses.append(installed)
+                    }
                 }catch{
                     statuses.append(PaperAssetPackStatus(id:id,title:id,entryCount:0,byteCount:0,manifestSha256:digest,bundled:false,installed:true,problem:"Installed pack needs repair."))
                 }
             }
         }
-        for known in try availablePacks(availableManifest) where !statuses.contains(where:{$0.id==known.id}){statuses.append(known)}
+        for known in available where !statuses.contains(where:{$0.id==known.id}){statuses.append(known)}
         return Index(snapshot:PaperAssetCatalogSnapshot(items:order.compactMap{locations[$0]?.first?.entry},packs:statuses),locations:locations)
     }
     func snapshot()throws->PaperAssetCatalogSnapshot{

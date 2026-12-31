@@ -127,4 +127,43 @@ final class PaperAssetCatalogTests:XCTestCase {
         XCTAssertEqual(try Data(contentsOf:note),Data([1,2,3,4]))
         XCTAssertTrue(try catalog.remove(expected:installed));XCTAssertEqual(try Data(contentsOf:note),Data([1,2,3,4]))
     }
+    func testLaterKnownDescriptorConflictPreservesLocalBytesAndEmbeddedArtworkUntilExplicitRemove()throws{
+        let dir=temporary();try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        defer{try? FileManager.default.removeItem(at:dir)}
+        let root=dir.appendingPathComponent("packs"),localURL=dir.appendingPathComponent("local.gpaperpack"),officialURL=dir.appendingPathComponent("verified.gpaperpack")
+        var localRow=row(id:"fixture:local",title:"Local alternate");localRow["roles"]=["sticker","folder"]
+        try pack(url:localURL,rows:[localRow]);let old=try store(root),local=try old.install(from:localURL)
+        let stale=try XCTUnwrap(old.snapshot().items.first(where:{$0.id=="fixture:local"}))
+        let selected=try old.loadSticker(stale),selectedCover=try old.loadCover(stale)
+        let bookURL=dir.appendingPathComponent("notebook.json")
+        var book=NotesBook(store:FileNotesStore(url:bookURL));try book.reload()
+        var draft=EditorDraft(note:nil,folderId:nil,kind:.note);draft.title="Preserved";draft.body="Exact writing";draft.customCover=selectedCover
+        XCTAssertTrue(draft.addSticker(selected));let saved=try book.saveEditorDraft(draft)
+        let noteBytes=try Data(contentsOf:bookURL),oldDir=root.appendingPathComponent("pack-fixture-pack")
+        let manifestURL=oldDir.appendingPathComponent("manifest.json"),imageURL=oldDir.appendingPathComponent("art").appendingPathComponent(stale.sha256+".png")
+        let manifestBytes=try Data(contentsOf:manifestURL),imageBytes=try Data(contentsOf:imageURL)
+        try pack(url:officialURL,rows:[row(id:"fixture:official",title:"Verified fixture")])
+        let wire=try Data(contentsOf:officialURL),offset=PaperAssetCatalogStore.magic.count
+        let length=wire[offset..<(offset+4)].reduce(0){$0*256+Int($1)},digest=paperAssetSHA256(wire[(offset+4)..<(offset+4+length)])
+        XCTAssertNotEqual(local.manifestSha256,digest)
+        let available=try JSONSerialization.data(withJSONObject:["format":"grapsee-paper-available-packs","version":1,
+            "packs":[["packId":local.id,"title":"Fixture pack","entryCount":1,"byteCount":art.count,"manifestSha256":digest]]])
+        let upgraded=try PaperAssetCatalogStore(root:root,bundledDirectory:base.appendingPathComponent("starter"),availableManifest:available)
+        let snapshot=try upgraded.snapshot(),conflict=try XCTUnwrap(snapshot.packs.first(where:{$0.id==local.id}))
+        XCTAssertTrue(conflict.installed);XCTAssertNotNil(conflict.problem);XCTAssertEqual(conflict.manifestSha256,local.manifestSha256)
+        XCTAssertEqual(snapshot.items.count,82);XCTAssertFalse(snapshot.items.contains(stale))
+        XCTAssertThrowsError(try upgraded.loadSticker(stale));XCTAssertThrowsError(try upgraded.loadCover(stale))
+        XCTAssertThrowsError(try upgraded.install(from:officialURL))
+        XCTAssertEqual(try Data(contentsOf:manifestURL),manifestBytes);XCTAssertEqual(try Data(contentsOf:imageURL),imageBytes)
+        XCTAssertEqual(try Data(contentsOf:bookURL),noteBytes);XCTAssertEqual(try FileNotesStore(url:bookURL).snapshot().notes,[saved])
+        XCTAssertFalse(try upgraded.remove(expected:local));XCTAssertTrue(try upgraded.remove(expected:conflict))
+        XCTAssertFalse(FileManager.default.fileExists(atPath:oldDir.path))
+        let verified=try upgraded.install(from:officialURL);XCTAssertTrue(verified.installed);XCTAssertNil(verified.problem);XCTAssertEqual(verified.manifestSha256,digest)
+        XCTAssertEqual(try upgraded.loadSticker(XCTUnwrap(upgraded.snapshot().items.first(where:{$0.id=="fixture:official"}))).data,art)
+        XCTAssertThrowsError(try upgraded.loadSticker(stale))
+        let reopened=try FileNotesStore(url:bookURL).snapshot();XCTAssertEqual(reopened.notes,[saved])
+        XCTAssertEqual(reopened.notes[0].stickers[0].art.data,selected.data);XCTAssertEqual(reopened.notes[0].customCover?.data,selectedCover.data)
+        XCTAssertEqual(try Data(contentsOf:bookURL),noteBytes);try noPartial(root)
+    }
+
 }

@@ -37,7 +37,7 @@ import java.text.DateFormat
 import java.util.Date
 
 private fun draftSourceLabel(source:DraftDeskSource)=if(source==DraftDeskSource.Explicit)"Saved draft"else"Media recovery"
-private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics:DraftDeskMetrics)
+private data class DraftDeskMetricReceipt(val draft:Draft,val metrics:DraftDeskMetrics)
 
 /** Exact blank user-provided Typewriter artwork. The real current word count
  * is drawn as native text over the measured175×175 slots, not sample pixels.
@@ -75,16 +75,21 @@ private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics
     val read=m.paperDraftDeskReadFor(owner)
     val ready=read as? DraftDeskRead.Ready
     val observed=ready?.observation;val choice=ready?.snapshot?.choice(m.paperDraftDeskSelected)
-    val actionIncarnation=DraftDeskActionIncarnation(owner,read,choice?.source)
-    val computed by produceState<DraftDeskMetricReceipt?>(null,choice){
+    val active=m.activeRecoveryRead
+    val actionIncarnation=DraftDeskActionIncarnation(owner,read,choice?.source,active)
+    val journal=active as? ActiveRecoveryRead.Available
+    val activeNeedsReview=active!=ActiveRecoveryRead.Missing&&active!=ActiveRecoveryRead.Loading
+    val displayedDraft=choice?.draft?:journal?.record?.draft
+    val computed by produceState<DraftDeskMetricReceipt?>(null,displayedDraft){
         value=null
-        if(choice!=null)value=withContext(Dispatchers.Default){DraftDeskMetricReceipt(choice,draftDeskMetrics(choice.draft))}
+        if(displayedDraft!=null)value=withContext(Dispatchers.Default){DraftDeskMetricReceipt(displayedDraft,draftDeskMetrics(displayedDraft))}
     }
-    val metrics=computed?.takeIf{it.choice==choice}?.metrics
-    val enabled=m.paperDraftDeskActionsEnabled(owner)
+    val metrics=computed?.takeIf{it.draft==displayedDraft}?.metrics
+    val enabled=m.paperDraftDeskActionsEnabled(owner)&&active!=ActiveRecoveryRead.Loading
     val config=m.paperDraftDeskConfigFor(owner)
     val primaryLabel=when{
-        ready==null->"Reading draft"
+        ready==null||active==ActiveRecoveryRead.Loading->"Reading draft"
+        ready.observation.canStartNew&&activeNeedsReview->"Review interrupted draft"
         ready.observation.canStartNew->"New note"
         ready.observation.canResumeExplicit(choice?.source)->"Resume draft"
         else->"Review recovery"
@@ -92,6 +97,7 @@ private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics
     fun primaryAction(){
         val shown=ready?:return
         when{
+            shown.observation.canStartNew&&activeNeedsReview->m.reviewActiveRecoveryFromDesk(owner,active)
             shown.observation.canStartNew->m.newPaperDraftDeskNote(owner,shown)
             shown.observation.canResumeExplicit(choice?.source)->m.resumePaperDraftDesk(owner,shown,DraftDeskSource.Explicit)
             else->m.reviewPaperDraftDeskRecovery(owner,shown,choice?.source)
@@ -145,6 +151,18 @@ private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics
                                     if(stickerCount>0)PaperText("$stickerCount ${if(stickerCount==1)"sticker"else"stickers"}",p,13f,modifier=Modifier.testTag("paper-draft-desk-stickers"),color=p.secondary)
                                     PaperText("Updated "+DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(choice.draft.modified)),p,12f,modifier=Modifier.testTag("paper-draft-desk-updated"),color=p.secondary,maxLines=3)
                                 }
+                                journal!=null->{
+                                    val actual=journal.record.draft
+                                    PaperText("Interrupted editor recovery",p,12.5f,color=p.action)
+                                    PaperText(actual.title.ifBlank{"Untitled draft"},p,17f,true,Modifier.testTag("paper-draft-desk-active-title"),maxLines=5)
+                                    if(journal.notebookStatus==ActiveDraftRecoveryBaseStatus.ALREADY_COMMITTED)PaperText("Already saved in the notebook. A recovery copy remains.",p,13f,color=p.secondary,maxLines=4)
+                                    PaperText(if(metrics!=null)"${metrics.words} words"else"Counting words…",p,13f,modifier=Modifier.testTag("paper-draft-desk-active-words"),color=p.secondary)
+                                    PaperText(if(metrics!=null)"${metrics.characters} characters"else"Counting characters…",p,13f,modifier=Modifier.testTag("paper-draft-desk-active-characters"),color=p.secondary)
+                                    val count=actual.stickers.size
+                                    if(count>0)PaperText("$count ${if(count==1)"sticker"else"stickers"}",p,13f,modifier=Modifier.testTag("paper-draft-desk-active-stickers"),color=p.secondary)
+                                    PaperText("Updated "+DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(actual.modified)),p,12f,modifier=Modifier.testTag("paper-draft-desk-active-updated"),color=p.secondary,maxLines=3)
+                                }
+                                active==ActiveRecoveryRead.Unreadable->PaperText("Interrupted editor recovery needs attention. The file has been kept.",p,13f,color=p.destructive,maxLines=5)
                                 observed?.needsAttention==true->PaperText("A recovery file needs attention. Existing content is kept.",p,13f,color=p.destructive,maxLines=5)
                                 else->PaperText("No saved draft",p,14f,true,color=p.secondary)
                             }
@@ -152,15 +170,15 @@ private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics
                     }
                     if(side){
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                            key(actionIncarnation){PaperDraftWidgetArt(metrics?.words,choice!=null,primaryLabel,enabled&&ready!=null,::primaryAction)}
+                            key(actionIncarnation){PaperDraftWidgetArt(metrics?.words,displayedDraft!=null,primaryLabel,enabled&&ready!=null,::primaryAction)}
                             Box(Modifier.weight(1f)){Detail()}
                         }
                     }else Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)){
-                        key(actionIncarnation){PaperDraftWidgetArt(metrics?.words,choice!=null,primaryLabel,enabled&&ready!=null,::primaryAction)}
+                        key(actionIncarnation){PaperDraftWidgetArt(metrics?.words,displayedDraft!=null,primaryLabel,enabled&&ready!=null,::primaryAction)}
                         Box(Modifier.fillMaxWidth()){Detail()}
                     }
                 }
-                if(choice!=null){
+                if(displayedDraft!=null){
                     if(!m.paperDraftDeskShowPreview){
                         PaperText("Body preview is hidden.",p,13f,modifier=Modifier.testTag("paper-draft-desk-preview-hidden"),color=p.secondary)
                     }else if(metrics!=null){
@@ -171,6 +189,7 @@ private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics
                 if(ready!=null){
                     val current=ready.observation
                     key(actionIncarnation){when{
+                        current.canStartNew&&activeNeedsReview->PaperPrimary(p,primaryLabel,"paper-draft-desk-active-review",enabled,icon="FileText",onClick=::primaryAction)
                         current.canStartNew->PaperPrimary(p,primaryLabel,"paper-draft-desk-new",enabled,icon="Plus",onClick=::primaryAction)
                         current.canResumeExplicit(choice?.source)->PaperPrimary(p,primaryLabel,"paper-draft-desk-resume",enabled,icon="Pencil",onClick=::primaryAction)
                         else->PaperPrimary(p,primaryLabel,"paper-draft-desk-review",enabled,icon="FileText",onClick=::primaryAction)
@@ -183,6 +202,13 @@ private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics
                             PaperText("The matching media checkpoint is kept until the existing editor resolves it.",p,12.5f,color=p.secondary,maxLines=4)
                     }
                 }else key(actionIncarnation){PaperPrimary(p,"Refresh","paper-draft-desk-retry",enabled,icon="RotateCcw"){m.refreshPaperDraftDesk(owner)}}
+                if(activeNeedsReview&&choice!=null){
+                    PaperRule(p)
+                    PaperText("Interrupted editor recovery",p,15f,true)
+                    if(journal!=null)PaperText(journal.record.draft.title.ifBlank{"Untitled draft"},p,13f,color=p.secondary,maxLines=3)
+                    else PaperText("A separate recovery file needs attention. Existing copies are kept.",p,13f,color=p.destructive,maxLines=4)
+                    key(actionIncarnation){PaperTextAction(p,"Review interrupted draft","paper-draft-desk-active-review",enabled){m.reviewActiveRecoveryFromDesk(owner,active)}}
+                }
                 key(actionIncarnation){PaperTextAction(p,"Configure widget","paper-draft-desk-config",enabled){m.openPaperDraftDeskConfig(owner)}}
                 m.paperDraftDeskMessageFor(owner)?.let{message->
                     PaperText(message,p,13f,color=p.destructive,modifier=Modifier.testTag("paper-draft-desk-feedback"),maxLines=6)

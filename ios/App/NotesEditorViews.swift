@@ -4815,7 +4815,6 @@ struct PaperAssetPackManager:View{
     }
     @State private var removal:Removal?
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
-    private var packType:UTType{UTType(exportedAs:"com.grapsee.notes.paper-asset-pack",conformingTo:.data)}
     var body:some View{
         VStack(spacing:0){
             HStack{
@@ -4856,7 +4855,7 @@ struct PaperAssetPackManager:View{
             .onDisappear{active=false;owner=UUID();removal=nil;importRequest=nil}
             .interactiveDismissDisabled(busy)
             .sheet(item:$importRequest){request in
-                PaperPackFilePicker(type:packType){url in
+                PaperPackFilePicker{url in
                     guard active,owner==request.pageOwner,importRequest?.id==request.id else{return}
                     importRequest=nil
                     if let url{install(url)}
@@ -4918,6 +4917,12 @@ struct PaperAssetPackManager:View{
     }
     @MainActor private func install(_ url:URL){
         guard active,!busy,!loading else{return}
+        // A Files provider may label a genuine .gpaperpack as image/png
+        // or arbitrary binary data. The explicit picker permits data files,
+        // but only the exact user-chosen pack extension can reach scoped IO.
+        guard url.isFileURL,url.pathExtension.lowercased()=="gpaperpack" else{
+            message="Choose a .gpaperpack file. No artwork was imported.";return
+        }
         let token=UUID(),source=store;owner=token;busy=true;message=nil
         Task{@MainActor in
             defer{if owner==token{busy=false}}
@@ -4962,11 +4967,13 @@ struct PaperAssetPackManager:View{
 /// selection or cancellation. The manager separately verifies the active
 /// request before opening the security-scoped file in the actual store.
 private struct PaperPackFilePicker:UIViewControllerRepresentable{
-    let type:UTType
     let completion:(URL?)->Void
     func makeCoordinator()->Coordinator{Coordinator(completion:completion)}
     func makeUIViewController(context:Context)->UIDocumentPickerViewController{
-        let picker=UIDocumentPickerViewController(forOpeningContentTypes:[type],asCopy:false)
+        // Only this explicit Add Pack route accepts generic file data.
+        // The manager verifies the filename before the existing strict
+        // regular-file/header/manifest/digest validation can access it.
+        let picker=UIDocumentPickerViewController(forOpeningContentTypes:[.data],asCopy:false)
         picker.allowsMultipleSelection=false;picker.delegate=context.coordinator
         return picker
     }
