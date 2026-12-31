@@ -234,9 +234,12 @@ run_case() {
   [ "$status" = 0 ] && [ "$prep" = 0 ] && [ "$native_log_status" = 0 ]
 }
 failed=0
+case "${PAPER_ASSET_APPEARANCE_ONLY:-false}" in true|false) ;; *) exit 2;;esac
 for theme in Light Dark; do
-  run_case "$theme-sticker" "$theme" 'com.grapsee.notes.PaperBatchCJourneyTest#testActualOrdinaryNoteStickerRoundtripAndExport' || failed=1
-  run_case "$theme-pack" "$theme" 'com.grapsee.notes.PaperBatchCJourneyTest#testActualAssetPackPortableArtworkJourney' || failed=1
+  if [ "${PAPER_ASSET_APPEARANCE_ONLY:-false}" != true ];then
+    run_case "$theme-sticker" "$theme" 'com.grapsee.notes.PaperBatchCJourneyTest#testActualOrdinaryNoteStickerRoundtripAndExport' || failed=1
+    run_case "$theme-pack" "$theme" 'com.grapsee.notes.PaperBatchCJourneyTest#testActualAssetPackPortableArtworkJourney' || failed=1
+  fi
   run_case "$theme-appearance" "$theme" 'com.grapsee.notes.PaperBatchCJourneyTest#testActualFolderArtIconAndNoteCoverJourney' || failed=1
 done
 exit "$failed"

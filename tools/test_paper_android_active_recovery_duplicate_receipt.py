@@ -79,4 +79,20 @@ class DuplicateReceiptTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"stable sample"):R.prove_host(self.d,self.guest,101,self.data,self.hs)
         self.host();(self.d/f"host-observed-media-{self.hs['media']}.json").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError,"raw mismatch"):R.prove_host(self.d,self.guest,101,self.data,self.hs)
+    def test_modal_geometry_both_real_distinct_full_actions(self):
+        def action(tag,label,id,cy):
+            return dict(tag=tag,label=label,nodeId=id,density=2.25,semanticSize=[200,108],composeBounds=[20,cy,220,cy+108],scrollBounds=[0,0,720,934],nativeBounds=[105,552+cy,305,660+cy],windowBounds=[85,552,805,1486],visibleEnabledUniqueNativeAction=True,nativeHierarchySHA256="a"*64,nativeScreenshotSHA256="b"*64)
+        a=action("active-recovery-later","Later",3,600);z=action("active-recovery-discard","Discard recovery copy",4,720)
+        row=dict(dialogNodeId=1,scrollNodeId=2,actualRetainedOwner=True,actualRawUnchangedBeforeTouch=True,other=a,selected=z)
+        self.assertEqual(R.prove_modal_geometry(row,z["tag"]),row)
+        import copy
+        for key,mutation in (("clipped",lambda x:x["selected"].update(nativeBounds=[105,1272,305,1326])),
+           ("outside",lambda x:x["selected"].update(scrollBounds=[0,0,720,780])),
+           ("wrong-id",lambda x:x["selected"].update(nodeId=3)),
+           ("wrong-label",lambda x:x["selected"].update(label="Later")),
+           ("moved",lambda x:x["selected"].update(nativeBounds=[105,1273,305,1381])),
+           ("stale",lambda x:x.update(actualRetainedOwner=False))):
+            with self.subTest(key=key):
+                broken=copy.deepcopy(row);mutation(broken)
+                with self.assertRaises(ValueError):R.prove_modal_geometry(broken,z["tag"])
 if __name__=="__main__":unittest.main()

@@ -39,7 +39,10 @@ class JournalReceiptTests(unittest.TestCase):
         return dict(guest=self.guest["serial"],bootId=BOOT,monotonicNs=t,pid=p,processRows=[] if p is None else [f"{p} com.grapsee.notes"],private=dict(notebook=book,journal=journal,explicit=None,media=None))
     def host(self):
         h=self.hs;r=self.raw;d=self.d
-        (d/"host-phase1-ready.json").write_bytes((d/"phase1-ready.json").read_bytes())
+        for name in ("phase1","immediately-before-stop","after-stop","after-phase2"):
+            (d/f"host-{name}-ready.json").write_bytes((d/"phase1-ready.json").read_bytes())
+        write(d/"host-initial-ready-state.json",dict(guest=self.guest["serial"],bootId=BOOT,pid=None,privateReadyPresent=False))
+        (d/"phase1-observer.log").write_text("ACTUAL_PRIVATE_READY_WAIT attempts=1 elapsedSeconds=0\nACTUAL_PRIVATE_READY_OBSERVED attempts=2\n")
         write(d/"host-initial.json",self.row(1,None))
         for label,t,p,book,j in (("phase1",2,101,"old","journal"),("immediately-before-stop",3,101,"old","journal"),("after-stop",4,None,"old","journal"),("after-phase2",12,None,"final",None)):
             write(d/f"host-{label}.json",self.row(t,p,h[book],h[j] if j else None))
@@ -119,10 +122,19 @@ class JournalReceiptTests(unittest.TestCase):
             import shlex
             parsed=shlex.split(args[3])
             self.assertEqual(parsed[:4],["run-as","com.grapsee.notes","sh","-c"])
-            self.assertEqual(len(parsed),5);self.assertIn(O.EXTERNAL,parsed[4])
+            self.assertEqual(len(parsed),5);self.assertIn("files/"+O.READY,parsed[4]);self.assertNotIn("/sdcard",parsed[4])
         with patch.object(O,"adb") as adb:
             with self.assertRaises(ValueError):O.leaf("emulator-5556","arbitrary")
             adb.assert_not_called()
+    def test_private_ready_requires_exact_original_through_stop_and_phase2(self):
+        self.host();p=self.d/"host-after-stop-ready.json";p.write_bytes(p.read_bytes()+b" ")
+        with self.assertRaisesRegex(ValueError,"private STOPPED marker differs"):self.verify_host()
+        self.host();p=self.d/"host-after-phase2-ready.json";p.unlink()
+        with self.assertRaises(ValueError):self.verify_host()
+        self.host();p=self.d/"host-initial-ready-state.json";x=json.loads(p.read_bytes());x["privateReadyPresent"]=True;write(p,x)
+        with self.assertRaisesRegex(ValueError,"not absent"):self.verify_host()
+        self.host();(self.d/"phase1-observer.log").write_text("ACTUAL_PRIVATE_READY_WAIT attempts=1 elapsedSeconds=0\n")
+        with self.assertRaisesRegex(ValueError,"polling/terminal"):self.verify_host()
     def test_actual_native_log_two_pid_and_order(self):
         values=["actual phase1 fresh native Paper Light","touch home-new-note","touch editor-save","touch home-note-"+A,"touch detail-edit","touch editor-more","touch editor-recovery-status","actual phase1 stopped latest durable journal ready for host process stop",R.PHASE2[0],"touch active-recovery-later",R.PHASE2[1],"touch home-new-note","touch editor-save",R.PHASE2[2],"touch tab-more","touch paper-more-draft-desk","touch paper-draft-desk-active-review","touch active-recovery-resume",R.PHASE2[3],"touch editor-save",R.PHASE2[4]]
         lines=[f"{i+1} actual {x}" for i,x in enumerate(values)]

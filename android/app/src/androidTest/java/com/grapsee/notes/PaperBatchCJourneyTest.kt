@@ -19,6 +19,7 @@ import android.os.SystemClock
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.core.content.FileProvider
@@ -1103,8 +1104,17 @@ class PaperBatchCJourneyTest {
             }
             File(dir,"diagnostic-asset-failure-$safe-state.json").writeText(info.toString())
         }.exceptionOrNull()?.let(failure::addSuppressed)
-        runCatching{File(dir,"diagnostic-asset-failure-$safe-compose.txt").writeText(screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60))}
-            .exceptionOrNull()?.let(failure::addSuppressed)
+        runCatching{
+            val roots=screen.onAllNodes(isRoot(),useUnmergedTree=true)
+            val actual=roots.fetchSemanticsNodes()
+            val text=StringBuilder("Actual Compose roots="+actual.size+"\n")
+            actual.forEachIndexed{i,n->
+                text.append("Root ").append(i).append(" actualNodeId=").append(n.id).append('\n')
+                runCatching{roots[i].printToString(maxDepth=60)}.fold({text.append(it).append('\n')},
+                    {text.append("Actual current root diagnostic unavailable: ").append(it.javaClass.simpleName).append('\n')})
+            }
+            File(dir,"diagnostic-asset-failure-$safe-compose.txt").writeText(text.toString())
+        }.exceptionOrNull()?.let(failure::addSuppressed)
     }
     private fun measuredAssetTarget(id:String):JSONObject{
         target(id);node(id).assertIsEnabled()
@@ -1156,26 +1166,132 @@ class PaperBatchCJourneyTest {
             evidence.writeText(rows.toString())
         }catch(failure:Throwable){assetFailure(s,"actual-sticker-command",failure);throw failure}
     }
+    private data class PhysicalCoverBrowse(val bounds:android.graphics.Rect,val window:android.graphics.Rect,
+        val safe:android.graphics.Rect,val display:android.graphics.Rect)
+    private fun actualCoverBrowseBounds(s:ActivityScenario<NotesActivity>):PhysicalCoverBrowse?{
+        val root=inst.uiAutomation.rootInActiveWindow?:return null
+        if(root.packageName?.toString()!=ctx.packageName)return null
+        val window=android.graphics.Rect();root.getBoundsInScreen(window)
+        val shot=inst.uiAutomation.takeScreenshot()?:return null
+        val display=try{android.graphics.Rect(0,0,shot.width,shot.height)}finally{shot.recycle()}
+        var safe=android.graphics.Rect()
+        s.onActivity{a->
+            val insets=a.windowManager.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
+                android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+            safe=android.graphics.Rect(insets.left,insets.top,display.right-insets.right,display.bottom-insets.bottom)
+        }
+        if(!display.contains(window)||!display.contains(safe)||safe.isEmpty)return null
+        val matches=linkedMapOf<String,android.graphics.Rect>()
+        val pending=java.util.ArrayDeque<AccessibilityNodeInfo>();pending.add(root)
+        while(pending.isNotEmpty()){
+            val n=pending.removeFirst()
+            for(i in 0 until n.childCount)n.getChild(i)?.let(pending::addLast)
+            if(!n.isVisibleToUser||!n.isEnabled||listOfNotNull(n.text?.toString(),n.contentDescription?.toString()).none{it=="Browse more notebook covers"})continue
+            var button:AccessibilityNodeInfo?=n
+            while(button!=null&&!button.isClickable)button=button.parent
+            if(button==null||!button.isVisibleToUser||!button.isEnabled)continue
+            val bounds=android.graphics.Rect();button.getBoundsInScreen(bounds)
+            val min=48f*ctx.resources.displayMetrics.density-.1f
+            if(window.contains(bounds)&&safe.contains(bounds)&&bounds.width()>=min&&bounds.height()>=min)
+                matches[bounds.toShortString()]=bounds
+        }
+        if(matches.size>1)fail("Ambiguous actual native Browse cover target")
+        val bounds=matches.values.singleOrNull()?:return null
+        return PhysicalCoverBrowse(bounds,window,safe,display)
+    }
     private fun openActualCoverCatalogFromChooser(s:ActivityScenario<NotesActivity>){
         try{
             await("note-cover-chooser")
             val tag="editor-catalog-cover-browse"
             val owner=hasAnyAncestor(hasTestTag("note-cover-chooser")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
             screen.waitUntil(25000){screen.onAllNodes(owner,useUnmergedTree=true).fetchSemanticsNodes().size==1}
+            fun complete()=exists(tag)&&fullyVisible(tag)&&actualCoverBrowseBounds(s)!=null
             var swipes=0
-            while(!(exists(tag)&&fullyVisible(tag))&&swipes<16){
+            while(!complete()&&swipes<16){
                 val scroll=screen.onNode(owner,useUnmergedTree=true);assertTrue(scroll.isDisplayed())
                 val n=scroll.fetchSemanticsNode();val b=n.boundsInRoot
                 assertTrue("Actual current cover list visible",b.width>=n.size.width-1f&&b.height>=n.size.height-1f&&b.height>108)
                 scroll.performTouchInput{swipe(Offset(width*.5f,height*.85f),Offset(width*.5f,height*.15f),450)}
                 swipes++;screen.waitForIdle()
             }
-            assertTrue("Actual bounded current cover list scroll revealed Browse",swipes>0&&exists(tag)&&fullyVisible(tag))
+            assertTrue("Actual bounded owning cover list revealed full native Browse",swipes>0&&complete())
             val actual=measuredAssetTarget(tag);textWithin(tag,"Browse more notebook covers")
-            tap(tag);await("paper-asset-catalog-cover")
+            val physical=requireNotNull(actualCoverBrowseBounds(s))
+            assertEquals(891,physical.display.width());assertEquals(1980,physical.display.height())
+            assertEquals(actual.getDouble("actualWidthPx"),physical.bounds.width().toDouble(),2.0)
+            assertEquals(actual.getDouble("actualHeightPx"),physical.bounds.height().toDouble(),2.0)
+            fun rect(r:android.graphics.Rect)=JSONArray(listOf(r.left,r.top,r.right,r.bottom))
+            pickerDiagnostic("actual-cover-list-browse-target")
+            assertEquals(physical,actualCoverBrowseBounds(s))
+            physicalScreenTouch(physical.bounds.exactCenterX(),physical.bounds.exactCenterY())
+            await("paper-asset-catalog-cover")
             File(dir,"diagnostic-asset-cover-list-browse.json").writeText(JSONObject().put("actualOwningCoverList",true)
-                .put("actualPhysicalSwipes",swipes).put("actualBrowseTarget",actual).put("actualCoverPickerPresent",true).toString())
+                .put("actualPhysicalSwipes",swipes).put("actualBrowseTarget",actual).put("actualCoverPickerPresent",true)
+                .put("actualNativeScreenBounds",rect(physical.bounds)).put("actualNativeWindowBounds",rect(physical.window))
+                .put("actualSafeDisplayBounds",rect(physical.safe)).put("actualPhysicalDisplayBounds",rect(physical.display)).toString())
         }catch(failure:Throwable){assetFailure(s,"actual-cover-list-browse",failure);throw failure}
+    }
+    private fun openActualAppearanceCatalogSearch(s:ActivityScenario<NotesActivity>,role:String,id:String,title:String){
+        try{
+            require(role in setOf("folder","cover"))
+            val rootTag="paper-asset-catalog-$role";val query="paper-asset-search";val item="paper-asset-item-$id"
+            await(rootTag)
+            val matcher=hasTestTag(query) and hasAnyAncestor(hasTestTag(rootTag)) and SemanticsMatcher.keyIsDefined(SemanticsActions.SetText)
+            screen.waitUntil(25000){screen.onAllNodes(matcher,useUnmergedTree=true).fetchSemanticsNodes().size==1}
+            val actualQuery=measuredAssetTarget(query)
+            var route:ExpandedDestination?=null;var routeOwner:Any?=null;var request:Any?=null;var draft:Draft?=null
+            var folderChoice:PaperFolderAppearanceChoice?=null;var cover:CustomNoteCover?=null
+            s.onActivity{a->val m=ViewModelProvider(a)[NotesModel::class.java];route=m.expandedDestination;routeOwner=m.homeDeleteRouteOwner;draft=m.draft
+                if(role=="folder"){request=m.paperFolderAppearanceFor("work");folderChoice=m.paperFolderAppearanceChoice}
+                else{request=draft?.let{m.catalogCoverFor(it.draftId)};cover=m.chooserCustomCover}}
+            val exactRequest=requireNotNull(request)
+            val before=java.nio.file.Files.readAllBytes(file)
+            fun current()=shown(rootTag)&&model(s){m->
+                m.expandedDestination==route&&m.homeDeleteRouteOwner===routeOwner&&m.draft===draft&&!m.busy&&
+                    if(role=="folder")m.paperFolderAppearanceFor("work")===exactRequest&&m.paperFolderAppearanceChoice==folderChoice
+                    else draft?.let{m.catalogCoverFor(it.draftId)===exactRequest&&m.chooserCustomCover==cover}==true
+            }
+            fun actualRootIme():Boolean{
+                var visible=false;s.onActivity{a->val insets=a.window.decorView.rootWindowInsets;val type=android.view.WindowInsets.Type.ime()
+                    visible=insets?.isVisible(type)==true||(insets?.getInsets(type)?.bottom?:0)>0};return visible
+            }
+            fun value()=node(query).fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+            fun focused()=node(query).fetchSemanticsNode().config.getOrNull(SemanticsProperties.Focused)==true
+            assertTrue(current());assertEquals("",value())
+            tap(query)
+            screen.waitUntil(15000){runCatching{current()&&shown(query)&&actualRootIme()&&focused()}.getOrDefault(false)}
+            node(query).assertIsEnabled();node(query).assertIsFocused()
+            // Exactly ONE real text replacement after the current focused
+            // field and native root IME are ready. No retry of lost text.
+            node(query).performTextReplacement(title)
+            val immediate=JSONObject().put("actualRole",role).put("actualQuery",title)
+                .put("actualImmediatelyObservedText",value()).put("actualFocused",focused()).put("actualRootIme",actualRootIme())
+                .put("actualSelection",node(query).fetchSemanticsNode().config.getOrNull(SemanticsProperties.TextSelectionRange)?.toString()?:JSONObject.NULL)
+                .put("actualRootPackage",inst.uiAutomation.rootInActiveWindow?.packageName?.toString()?:JSONObject.NULL)
+            File(dir,"diagnostic-asset-appearance-search-live.json").writeText(immediate.toString())
+            screen.waitUntil(15000){runCatching{current()&&focused()&&value()==title}.getOrDefault(false)}
+            assertEquals(title,value());assertTrue(current())
+            val beforeBack=actualRootIme()
+            if(beforeBack)shell("input keyevent 4")
+            var since=0L
+            screen.waitUntil(20000){if(nativeIme(s)){since=0;false}else{
+                val now=SystemClock.uptimeMillis();if(since==0L)since=now;now-since>=500
+            }}
+            assertTrue(current());assertEquals(title,value())
+            assertArrayEquals(before,java.nio.file.Files.readAllBytes(file))
+            val result=hasTestTag(item) and hasAnyAncestor(hasTestTag("paper-asset-grid")) and hasAnyAncestor(hasTestTag(rootTag))
+            screen.waitUntil(25000){screen.onAllNodes(result,useUnmergedTree=true).fetchSemanticsNodes().size==1&&fullyVisible(item)}
+            val actualResult=measuredAssetTarget(item);textWithin(item,title,substring=true);assertTrue(current())
+            val evidence=File(dir,"diagnostic-asset-appearance-search.json")
+            val rows=if(evidence.isFile)JSONArray(evidence.readText())else JSONArray()
+            rows.put(JSONObject().put("actualRole",role).put("actualQuery",title).put("actualCatalogueId",id)
+                .put("actualQueryTarget",actualQuery).put("actualResultTarget",actualResult)
+                .put("actualRootImeBeforeInput",true).put("actualFocusedBeforeInput",true).put("actualReplacementCount",1)
+                .put("actualTextBeforeBack",title).put("actualRootImeBeforeBack",beforeBack).put("actualBackSent",beforeBack)
+                .put("actualTextAfterBack",value()).put("actualCurrentOwnerAndDraftAndRawNotebookUnchanged",true))
+            evidence.writeText(rows.toString())
+            tap(item)
+        }catch(failure:Throwable){assetFailure(s,"actual-appearance-$role-query",failure);throw failure}
     }
     private fun openActualIllustratedFolderCatalog(s:ActivityScenario<NotesActivity>){
         try{
@@ -1602,7 +1718,7 @@ class PaperBatchCJourneyTest {
         fun routeFolder(){for(i in 0..4){if(shown("tab-folders"))break;action("paper-page-back")};action("tab-folders");action("paper-folder-work");await("paper-folder-detail")}
         fun appearance(){action("folder-options");action("folder-appearance-open");await("paper-folder-appearance")}
         fun choose(s:ActivityScenario<NotesActivity>,id:String,title:String){
-            imeText(s,"paper-asset-search",title);action("paper-asset-item-$id","paper-asset-grid")
+            openActualAppearanceCatalogSearch(s,if(id==folderArt)"folder" else "cover",id,title)
             node("paper-asset-item-$id").assertIsSelected()
             reveal("paper-asset-image-$id","paper-asset-grid");assertTrue(fullyVisible("paper-asset-image-$id"))
             action("paper-asset-confirm-selection")
@@ -1633,7 +1749,7 @@ class PaperBatchCJourneyTest {
             chosenIcon=if(folderBase.icon==13)12 else 13
             val before=java.nio.file.Files.readAllBytes(file);File(dir,"diagnostic-catalog-folder-before.json").writeBytes(before)
             appearance();openActualIllustratedFolderCatalog(s)
-            imeText(s,"paper-asset-search","Paraglider over hills");action("paper-asset-item-$folderArt","paper-asset-grid")
+            openActualAppearanceCatalogSearch(s,"folder",folderArt,"Paraglider over hills")
             node("paper-asset-item-$folderArt").assertIsSelected()
             action("paper-asset-cancel-selection");await("paper-folder-appearance")
             awaitModel(s){it.paperFolderAppearanceChoice==PaperFolderAppearanceChoice.from(folderBase)}

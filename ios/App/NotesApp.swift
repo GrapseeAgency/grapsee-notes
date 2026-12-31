@@ -77,10 +77,11 @@ private final class NotesState: ObservableObject {
             reminderNotice="The note was deleted, but reminder cleanup could not be verified. Review Notifications."
         }
     }
-    func cancelReminderAfterDraftDiscard(_ draftID:UUID){
-        guard let service=reminderService else{return}
-        do{try service.cancelDraft(draftID:draftID)}
-        catch{reminderNotice="The recovery copy was discarded, but its staged reminder could not be cleared."}
+    func observedStagedDraftReminder(_ draftID:UUID)->PaperReminder?{try? reminderService?.staged(draftID:draftID)}
+    func cancelReminderAfterDraftDiscard(_ draftID:UUID,expected:PaperReminder?)async{
+        guard let service=reminderService,let expected else{return}
+        do{_ = try await service.cancelDraftIfUnowned(draftID:draftID,expected:expected)}
+        catch{reminderNotice="The recovery copy was discarded, but its staged reminder could not be cleared safely."}
     }
 
     func reload()async {
@@ -129,6 +130,9 @@ private final class NotesState: ObservableObject {
 
     var mediaCheckpointStore:EditorMediaCheckpointStore? {
         book.map { EditorMediaCheckpointStore(url:$0.store.url.deletingLastPathComponent().appendingPathComponent("editor-handoff.json")) }
+    }
+    var activeRecoveryStore:ActiveEditorRecoveryStore?{
+        book.map{ActiveEditorRecoveryStore(url:$0.store.url.deletingLastPathComponent().appendingPathComponent("editor-active-recovery.json"))}
     }
 
     /// Capture an immutable per-window snapshot before leaving the actor.
@@ -270,7 +274,10 @@ private struct EditRoute: Identifiable {
     var initialTemplate:NoteTemplate?=nil
     var draft: EditorDraft? = nil
     var previousSavedDraft: EditorDraft? = nil
+    var previousSavedSHA256:String? = nil
     var previousMediaCheckpoint: EditorMediaCheckpoint? = nil
+    var previousMediaSHA256:String? = nil
+    var claimedRecovery:ActiveEditorRecoveryObservation? = nil
 }
 
 /// Ephemeral route ownership, not a remembered folder preference. An explicit
@@ -296,8 +303,34 @@ private struct NotesList: View {
     @State private var route: EditRoute?
     @State private var drawingRoute:DrawingRoute?
     @State private var requestedEditor: EditRoute?
-    @State private var recoveredDraft: EditorDraft?
-    @State private var recoveredMediaCheckpoint:EditorMediaCheckpoint?
+    private struct PresentedMediaRecovery{
+        let id=UUID()
+        let owner:ActiveEditorMediaOwner
+        let committedID:UUID?
+        let alongsideEditorRecovery:Bool
+        let navigation:NotesNavigationState
+        let requestedID:UUID?
+    }
+    private struct PresentedSavedRecovery{
+        let id=UUID()
+        let owner:ActiveEditorSavedOwner
+        let committedID:UUID?
+        let navigation:NotesNavigationState
+        let requestedID:UUID?
+    }
+    @State private var presentedMediaRecovery:PresentedMediaRecovery?
+    @State private var presentedSavedRecovery:PresentedSavedRecovery?
+    private var recoveredMediaCheckpoint:EditorMediaCheckpoint?{presentedMediaRecovery?.owner.checkpoint}
+    private var recoveredDraft:EditorDraft?{presentedSavedRecovery?.owner.draft}
+    private struct PresentedActiveRecovery{
+        let id=UUID()
+        let offer:ActiveEditorRecoveryOffer
+        let navigation:NotesNavigationState
+        let requestedID:UUID?
+    }
+    @State private var activeRecoveryOffer:PresentedActiveRecovery?
+    @State private var confirmingRecoveryDiscard:UUID?
+    @State private var deferredRecovery:ActiveEditorRecoveryObservation?
     @State private var editorCleanupNotice:String?
     @State private var draftRecoveryError: String?
     @State private var pendingEditorExit: EditorExit?
@@ -400,14 +433,14 @@ private struct NotesList: View {
         .task {
             guard !started else { return }
             await reloadNotebook()
-            if let store=state.mediaCheckpointStore,let notebook=state.book?.store {
-                do {recoveredMediaCheckpoint=try await Task.detached(priority:.userInitiated){
-                    try recoverEditorMedia(notebook:notebook,media:store)
-                }.value}
-                catch {draftRecoveryError="An interrupted media recovery copy could not be read. It has not been replaced."}
-            }
+            await inspectStartupRecovery()
             started=true
             await refreshReminderLifecycle()
+        }
+        .onChange(of:navigation){current in
+            if let presented=activeRecoveryOffer,presented.navigation != current{clearActiveRecovery(presented)}
+            if let presented=presentedMediaRecovery,presented.navigation != current{clearPresentedMedia(presented)}
+            if let presented=presentedSavedRecovery,presented.navigation != current{clearPresentedSaved(presented)}
         }
         .onChange(of:scenePhase){phase in
             if phase == .active{Task{@MainActor in await refreshReminderLifecycle()}}
@@ -466,7 +499,8 @@ private struct NotesList: View {
         }
         .sheet(item: $route, onDismiss: finishEditorExit) { route in
             if let draft = route.draft {
-                EditorHost(initial: draft, previousSavedDraft: route.previousSavedDraft,previousMediaCheckpoint:route.previousMediaCheckpoint,initialScan:route.initialScan,
+                EditorHost(initial: draft, previousSavedDraft: route.previousSavedDraft,previousSavedSHA256:route.previousSavedSHA256,previousMediaCheckpoint:route.previousMediaCheckpoint,previousMediaSHA256:route.previousMediaSHA256,
+                    recoveryStore:state.activeRecoveryStore,claimedRecovery:route.claimedRecovery,initialScan:route.initialScan,
                     folders: state.book?.folders ?? [], tags: state.book?.tags ?? [],reminderService:state.reminderService,
                     templateStore:state.book.map{PaperTemplateStore(url:$0.store.url.deletingLastPathComponent().appendingPathComponent("paper-templates-v1.json"),builtIns:paperAdditionalTemplates+noteTemplates)},
                     onReload: reloadNotebook,
@@ -481,19 +515,30 @@ private struct NotesList: View {
                     },
                     onSaveDraft: { edited, expected in
                         guard let store = state.draftStore else { throw NotesError.unreadable }
-                        try await Task.detached(priority:.userInitiated){try store.save(edited,expected:expected)}.value
+                        try await Task.detached(priority:.userInitiated){
+                            try NotesPersistence.transaction{
+                                if let expected{try requireExactActiveSaved(expected,drafts:store)}
+                                try store.save(edited,expected:expected?.draft)
+                            }
+                        }.value
                     },
                     onDiscardDraft: { expected in
                         guard let store = state.draftStore else { throw NotesError.unreadable }
-                        try await Task.detached(priority:.userInitiated){try store.discard(expected:expected)}.value
+                        try await Task.detached(priority:.userInitiated){try discardExactActiveSaved(expected,drafts:store)}.value
                     },
                     onCheckpoint: { checkpoint,expected in
                         guard let store=state.mediaCheckpointStore else{throw NotesError.unreadable}
-                        try await Task.detached(priority:.userInitiated){try store.save(checkpoint,expected:expected)}.value
+                        return try await Task.detached(priority:.userInitiated){
+                            try NotesPersistence.transaction{
+                                if let expected{try requireExactActiveMedia(expected,media:store)}
+                                try store.save(checkpoint,expected:expected?.checkpoint)
+                                return try exactActiveMediaOwner(checkpoint,media:store)
+                            }
+                        }.value
                     },
                     onClearCheckpointAsync: { expected in
                         guard let store=state.mediaCheckpointStore else{throw NotesError.unreadable}
-                        try await Task.detached(priority:.userInitiated){try store.discard(expected:expected)}.value
+                        try await Task.detached(priority:.userInitiated){try discardExactActiveMedia(expected,media:store)}.value
                     },
                     onCleanupWarning: { notice in editorCleanupNotice=(editorCleanupNotice.map{$0+"\n"} ?? "")+notice },
                     onDelete: { edited in
@@ -508,68 +553,50 @@ private struct NotesList: View {
         }
         .quickLookPreview(previewBinding)
         .overlay {
-            if let checkpoint=recoveredMediaCheckpoint {
-                NotesDecisionCard(title:"Recover unsaved note",
-                    message:"An external file, cover selection or document scan was interrupted. Your note, previously applied cover and staged files were preserved. The interrupted item must be selected again.",
-                    confirm:"Resume",cancel:"Later",alternative:"Discard recovery copy",
-                    alternativeAction:{
-                        let requested=requestedEditor
-                        guard !rootMutation else{return}
-                        rootMutation=true
-                        Task { @MainActor in
-                            defer{rootMutation=false}
-                            do {
-                                guard let store=state.mediaCheckpointStore else{throw NotesError.unreadable}
-                                try await Task.detached(priority:.userInitiated){try store.discard(expected:checkpoint)}.value
-                                // A previously saved draft is still recoverable; do not
-                                // clear its staged reminder when only media recovery is discarded.
-                                if checkpoint.previousSavedDraft?.id != checkpoint.draft.id{
-                                    state.cancelReminderAfterDraftDiscard(checkpoint.draft.id)
-                                }
-                                recoveredMediaCheckpoint=nil;requestedEditor=nil
-                                if let requested{openEditor(requested)}
-                            }catch{
-                                recoveredMediaCheckpoint=nil;requestedEditor=nil
-                                draftRecoveryError="The interrupted media recovery copy could not be discarded safely."
-                            }
-                        }
-                    },
-                    action:{
-                        guard !rootMutation else{return}
-                        recoveredMediaCheckpoint=nil;requestedEditor=nil
-                        let draft=checkpoint.draft
-                        route=EditRoute(note:draft.original,folderId:draft.folderId,initialCollectionID:draft.origin,
-                                        draft:draft,previousSavedDraft:checkpoint.previousSavedDraft,
-                                        previousMediaCheckpoint:checkpoint)
-                    },dismiss:{recoveredMediaCheckpoint=nil;requestedEditor=nil})
+            if let presented=activeRecoveryOffer{
+                let offer=presented.offer
+                if confirmingRecoveryDiscard==presented.id{
+                    NotesDecisionCard(title:"Discard recovery copy?",message:"Only this private recovery copy will be removed. Any separately saved draft, interrupted-media copy or saved note is kept.",
+                        confirm:"Discard recovery copy",cancel:"Keep copy",destructive:true,
+                        action:{discardActiveRecovery(presented)},dismiss:{
+                            if currentRecovery(presented),!rootMutation{confirmingRecoveryDiscard=nil}
+                        }).accessibilityElement(children:.contain).accessibilityIdentifier("active-editor-recovery-discard")
+                }else{
+                    NotesDecisionCard(title:"Recover unsaved editor",
+                        message:activeRecoveryMessage(offer),
+                        confirm:offer.baseStatus == .alreadyCommitted ? "Open saved note":offer.hasSeparateMedia ? "Review interrupted media":"Resume",
+                        cancel:"Later",alternative:"Discard recovery copy",
+                        alternativeAction:{
+                            if currentRecovery(presented),!rootMutation{confirmingRecoveryDiscard=presented.id}
+                        },action:{
+                            if offer.baseStatus == .alreadyCommitted{openCommittedRecovery(presented)}
+                            else if offer.hasSeparateMedia{deferActiveRecovery(presented,reviewMedia:true)}
+                            else{resumeActiveRecovery(presented)}
+                        },dismiss:{deferActiveRecovery(presented,reviewMedia:false)})
+                        .accessibilityElement(children:.contain).accessibilityIdentifier("active-editor-recovery-offer")
+                }
+            }else if let presented=presentedMediaRecovery{
+                let committed=presented.committedID != nil
+                NotesDecisionCard(title:committed ? "Interrupted copy already saved":"Recover unsaved note",
+                    message:(committed ? "This exact interrupted copy is already saved as a note. The private copy is kept until you explicitly discard it.":"An external file, cover selection or document scan was interrupted. Your note, previously applied cover and staged files were preserved. The interrupted item must be selected again.")+(presented.alongsideEditorRecovery ? " An editor recovery copy is also kept separately.":""),
+                    confirm:committed ? "Open saved note":"Resume",cancel:"Later",alternative:"Discard recovery copy",
+                    alternativeAction:{discardPresentedMedia(presented)},action:{resumePresentedMedia(presented)},
+                    dismiss:{if currentMedia(presented),!rootMutation{clearPresentedMedia(presented)}})
+                    .accessibilityElement(children:.contain).accessibilityIdentifier("editor-media-recovery-offer")
             } else if let reminderNotice=state.reminderNotice {
                 NotesDecisionCard(title:"Reminder status",message:reminderNotice,confirm:"OK",
                     action:{state.reminderNotice=nil;consumeReminderResponse()},dismiss:{state.reminderNotice=nil;consumeReminderResponse()})
             } else if let editorCleanupNotice {
                 NotesDecisionCard(title:"Saved with recovery copy",message:editorCleanupNotice,confirm:"OK",
                     action:{self.editorCleanupNotice=nil},dismiss:{self.editorCleanupNotice=nil})
-            } else if let draft = recoveredDraft, let requested = requestedEditor {
-                NotesDecisionCard(title: "Saved draft", message: "A private draft is waiting. Resume it, or discard it and open your requested editor.",
-                    confirm: "Resume draft", cancel: "Cancel", alternative: "Discard draft and continue",
-                    alternativeAction: {
-                        guard !rootMutation else{return}
-                        rootMutation=true
-                        Task { @MainActor in
-                            defer{rootMutation=false}
-                            do {
-                                guard let store=state.draftStore else{throw NotesError.unreadable}
-                                try await Task.detached(priority:.userInitiated){try store.discard(expected:draft)}.value
-                                state.cancelReminderAfterDraftDiscard(draft.id)
-                                recoveredDraft=nil;requestedEditor=nil;beginEditor(requested)
-                            }catch{recoveredDraft=nil;requestedEditor=nil;draftRecoveryError="The saved draft could not be discarded safely."}
-                        }
-                    },
-                    action: {
-                        guard !rootMutation else{return}
-                        recoveredDraft=nil; requestedEditor=nil
-                        route = EditRoute(note: draft.original, folderId: draft.folderId,
-                                          initialCollectionID: draft.origin, draft: draft, previousSavedDraft: draft)
-                    }, dismiss: { recoveredDraft=nil; requestedEditor=nil })
+            } else if let presented=presentedSavedRecovery{
+                let committed=presented.committedID != nil
+                NotesDecisionCard(title:committed ? "Draft copy already saved":"Saved draft",
+                    message:committed ? "This exact draft is already saved as a note. The private copy is kept until you explicitly discard it.":"A private draft is waiting. Resume it, or discard it and open your requested editor.",
+                    confirm:committed ? "Open saved note":"Resume draft",cancel:"Cancel",
+                    alternative:"Discard draft and continue",alternativeAction:{discardPresentedSaved(presented)},
+                    action:{resumePresentedSaved(presented)},dismiss:{if currentSaved(presented),!rootMutation{clearPresentedSaved(presented)}})
+                    .accessibilityElement(children:.contain).accessibilityIdentifier("editor-saved-recovery-offer")
             } else if let draftRecoveryError {
                 NotesDecisionCard(title: "Draft unavailable", message: draftRecoveryError, confirm: "OK",
                     alternative: requestedEditor != nil ? "Open without recovering" : nil,
@@ -613,28 +640,308 @@ private struct NotesList: View {
         }
     }
 
+    private func presentMedia(_ owner:ActiveEditorMediaOwner,committedID:UUID?,alongsideRecovery:Bool){
+        presentedMediaRecovery=PresentedMediaRecovery(owner:owner,committedID:committedID,alongsideEditorRecovery:alongsideRecovery,
+                                                       navigation:navigation,requestedID:requestedEditor?.id)
+    }
+    private func presentSaved(_ owner:ActiveEditorSavedOwner,committedID:UUID?){
+        presentedSavedRecovery=PresentedSavedRecovery(owner:owner,committedID:committedID,navigation:navigation,requestedID:requestedEditor?.id)
+    }
+    private func currentMedia(_ presented:PresentedMediaRecovery)->Bool{
+        presentedMediaRecovery?.id==presented.id && requestedEditor?.id==presented.requestedID &&
+            navigation==presented.navigation && route==nil && drawingRoute==nil
+    }
+    private func currentSaved(_ presented:PresentedSavedRecovery)->Bool{
+        presentedSavedRecovery?.id==presented.id && requestedEditor?.id==presented.requestedID &&
+            navigation==presented.navigation && route==nil && drawingRoute==nil
+    }
+    private func clearPresentedMedia(_ presented:PresentedMediaRecovery){
+        guard presentedMediaRecovery?.id==presented.id else{return}
+        presentedMediaRecovery=nil;requestedEditor=nil;paperDraftDeskRefresh=UUID()
+    }
+    private func clearPresentedSaved(_ presented:PresentedSavedRecovery){
+        guard presentedSavedRecovery?.id==presented.id else{return}
+        presentedSavedRecovery=nil;requestedEditor=nil;paperDraftDeskRefresh=UUID()
+    }
+    private func discardPresentedMedia(_ presented:PresentedMediaRecovery){
+        guard currentMedia(presented),!rootMutation,let store=state.mediaCheckpointStore else{return}
+        let request=requestedEditor,id=presented.owner.checkpoint.draft.id,expected=presented.owner
+        let staged=state.observedStagedDraftReminder(id);rootMutation=true
+        Task{@MainActor in
+            defer{rootMutation=false}
+            do{
+                try await Task.detached(priority:.userInitiated){try discardExactActiveMedia(expected,media:store)}.value
+                await state.cancelReminderAfterDraftDiscard(id,expected:staged)
+                guard currentMedia(presented) else{return}
+                clearPresentedMedia(presented);rootMutation=false
+                if let request{openEditor(request)}
+                else{await inspectStartupRecovery()}
+            }catch{
+                guard currentMedia(presented) else{return}
+                clearPresentedMedia(presented);draftRecoveryError="The interrupted media recovery copy could not be discarded safely."
+            }
+        }
+    }
+    private func resumePresentedMedia(_ presented:PresentedMediaRecovery){
+        guard currentMedia(presented),!rootMutation,let store=state.mediaCheckpointStore,
+              let drafts=state.draftStore,let notebook=state.book?.store else{return}
+        let expected=presented.owner,committedID=presented.committedID;rootMutation=true
+        Task{@MainActor in
+            defer{rootMutation=false}
+            do{
+                let saved=try await Task.detached(priority:.userInitiated){()->ActiveEditorSavedOwner? in
+                    try NotesPersistence.transaction{
+                        try requireExactActiveMedia(expected,media:store)
+                        guard try actualCommittedCopyID(expected.checkpoint.draft,notebook:notebook)==committedID else{throw ActiveEditorRecoveryError.changed}
+                        guard committedID==nil else{return nil}
+                        return try historicalSavedOwner(expected.checkpoint,drafts:drafts)
+                    }
+                }.value
+                guard currentMedia(presented),state.book?.store.url==notebook.url else{return}
+                if let id=committedID{
+                    await reloadNotebook()
+                    guard currentMedia(presented),state.book?.notes.contains(where:{$0.id==id})==true else{throw NotesError.changedOnDisk}
+                    clearPresentedMedia(presented);navigate(.detail(id))
+                }else{
+                    clearPresentedMedia(presented)
+                    let draft=expected.checkpoint.draft
+                    route=EditRoute(note:draft.original,folderId:draft.folderId,initialCollectionID:draft.origin,draft:draft,
+                        previousSavedDraft:saved?.draft,previousSavedSHA256:saved?.rawSHA256,
+                        previousMediaCheckpoint:expected.checkpoint,previousMediaSHA256:expected.rawSHA256)
+                }
+            }catch{
+                guard currentMedia(presented) else{return}
+                clearPresentedMedia(presented);draftRecoveryError="The interrupted-media recovery copy or saved note changed. It has not been replaced."
+            }
+        }
+    }
+    private func discardPresentedSaved(_ presented:PresentedSavedRecovery){
+        guard currentSaved(presented),!rootMutation,let store=state.draftStore else{return}
+        let request=requestedEditor,id=presented.owner.draft.id,expected=presented.owner
+        let staged=state.observedStagedDraftReminder(id);rootMutation=true
+        Task{@MainActor in
+            defer{rootMutation=false}
+            do{
+                try await Task.detached(priority:.userInitiated){try discardExactActiveSaved(expected,drafts:store)}.value
+                await state.cancelReminderAfterDraftDiscard(id,expected:staged)
+                guard currentSaved(presented) else{return}
+                clearPresentedSaved(presented);rootMutation=false
+                if let request{openEditor(request)}
+            }catch{
+                guard currentSaved(presented) else{return}
+                clearPresentedSaved(presented);draftRecoveryError="The saved draft could not be discarded safely."
+            }
+        }
+    }
+    private func resumePresentedSaved(_ presented:PresentedSavedRecovery){
+        guard currentSaved(presented),!rootMutation,let store=state.draftStore,let notebook=state.book?.store else{return}
+        let expected=presented.owner,committedID=presented.committedID;rootMutation=true
+        Task{@MainActor in
+            defer{rootMutation=false}
+            do{
+                try await Task.detached(priority:.userInitiated){
+                    try NotesPersistence.transaction{
+                        try requireExactActiveSaved(expected,drafts:store)
+                        guard try actualCommittedCopyID(expected.draft,notebook:notebook)==committedID else{throw ActiveEditorRecoveryError.changed}
+                    }
+                }.value
+                guard currentSaved(presented),state.book?.store.url==notebook.url else{return}
+                if let id=committedID{
+                    await reloadNotebook()
+                    guard currentSaved(presented),state.book?.notes.contains(where:{$0.id==id})==true else{throw NotesError.changedOnDisk}
+                    clearPresentedSaved(presented);navigate(.detail(id))
+                }else{
+                    clearPresentedSaved(presented)
+                    let draft=expected.draft
+                    route=EditRoute(note:draft.original,folderId:draft.folderId,initialCollectionID:draft.origin,draft:draft,
+                        previousSavedDraft:draft,previousSavedSHA256:expected.rawSHA256)
+                }
+            }catch{
+                guard currentSaved(presented) else{return}
+                clearPresentedSaved(presented);draftRecoveryError="The saved draft or note changed. It has not been replaced."
+            }
+        }
+    }
+    private func currentRecovery(_ presented:PresentedActiveRecovery)->Bool{
+        activeRecoveryOffer?.id==presented.id && requestedEditor?.id==presented.requestedID &&
+            navigation==presented.navigation && route==nil && drawingRoute==nil
+    }
+    private func presentActiveRecovery(_ offer:ActiveEditorRecoveryOffer){
+        activeRecoveryOffer=PresentedActiveRecovery(offer:offer,navigation:navigation,requestedID:requestedEditor?.id);confirmingRecoveryDiscard=nil
+    }
+    private func activeRecoveryMessage(_ offer:ActiveEditorRecoveryOffer)->String{
+        if offer.baseStatus == .alreadyCommitted{return "This exact recovery copy is already saved as a note. Your independently saved drafts remain separate."}
+        if offer.hasSeparateMedia{return "An interrupted-media copy and an editor recovery copy are both kept separately. Review the interrupted media first. Nothing will be merged automatically."}
+        var text="A private copy of your last protected edit is available. Resume it or keep it for later. It has not been saved as a note."
+        if offer.baseStatus == .conflict{text += " The original note or its location changed; saving will require the existing conflict decision."}
+        if offer.explicit != nil,offer.previousExplicit==nil{text += " A different explicitly saved draft is kept separately."}
+        return text
+    }
+    private func clearActiveRecovery(_ presented:PresentedActiveRecovery){
+        guard activeRecoveryOffer?.id==presented.id else{return}
+        activeRecoveryOffer=nil;confirmingRecoveryDiscard=nil;requestedEditor=nil;paperDraftDeskRefresh=UUID()
+    }
+    private func inspectStartupRecovery()async{
+        guard route==nil,let book=state.book,book.isReadable,let drafts=state.draftStore,
+              let media=state.mediaCheckpointStore,let recovery=state.activeRecoveryStore else{return}
+        let owner=navigation,token=UUID()
+        guard openingEditorID==nil else{return};openingEditorID=token
+        defer{if openingEditorID==token{openingEditorID=nil}}
+        do{
+            let result=try await Task.detached(priority:.userInitiated){
+                try inspectOpeningActiveRecovery(notebook:book.store,drafts:drafts,media:media,recovery:recovery)
+            }.value
+            guard openingEditorID==token,route==nil,navigation==owner,activeRecoveryOffer==nil else{return}
+            switch result{
+            case .media(let owner,let committedID):presentMedia(owner,committedID:committedID,alongsideRecovery:true)
+            case .offer(let offer) where offer.observation != deferredRecovery:presentActiveRecovery(offer)
+            default:openingEditorID=nil;await showStartupMedia()
+            }
+        }catch{
+            guard openingEditorID==token,route==nil,navigation==owner else{return}
+            draftRecoveryError="A private recovery copy could not be read. It has not been replaced."
+        }
+    }
+    private func showStartupMedia(alongsideRecovery:Bool=false)async{
+        guard let media=state.mediaCheckpointStore,let notebook=state.book?.store,route==nil,activeRecoveryOffer==nil else{return}
+        let owner=navigation,token=UUID()
+        guard openingEditorID==nil else{return};openingEditorID=token
+        defer{if openingEditorID==token{openingEditorID=nil}}
+        do{
+            let result=try await Task.detached(priority:.userInitiated){()->(ActiveEditorMediaOwner,UUID?)? in
+                try NotesPersistence.transaction{
+                    guard let actual=try recoverEditorMedia(notebook:notebook,media:media) else{return nil}
+                    return (try exactActiveMediaOwner(actual,media:media),try actualCommittedCopyID(actual.draft,notebook:notebook))
+                }
+            }.value
+            guard openingEditorID==token,navigation==owner,route==nil,activeRecoveryOffer==nil else{return}
+            if let result{presentMedia(result.0,committedID:result.1,alongsideRecovery:alongsideRecovery)}
+        }catch{
+            guard openingEditorID==token,navigation==owner,route==nil else{return}
+            draftRecoveryError="An interrupted media recovery copy could not be read. It has not been replaced."
+        }
+    }
+    private func deferActiveRecovery(_ presented:PresentedActiveRecovery,reviewMedia:Bool){
+        guard currentRecovery(presented),!rootMutation else{return}
+        let request=requestedEditor
+        deferredRecovery=presented.offer.observation;clearActiveRecovery(presented)
+        if let request{openEditor(request)}
+        else if reviewMedia{Task{@MainActor in await showStartupMedia(alongsideRecovery:true)}}
+    }
+    private func resumeActiveRecovery(_ presented:PresentedActiveRecovery){
+        guard currentRecovery(presented),!rootMutation,!presented.offer.hasSeparateMedia,
+              let notebook=state.book?.store,let drafts=state.draftStore,let media=state.mediaCheckpointStore,let recovery=state.activeRecoveryStore else{return}
+        let offer=presented.offer;rootMutation=true
+        Task{@MainActor in
+            defer{rootMutation=false}
+            do{
+                let claimed=try await Task.detached(priority:.userInitiated){
+                    try claimActiveEditorRecovery(expected:offer,notebook:notebook,drafts:drafts,media:media,recovery:recovery,newSessionID:UUID())
+                }.value
+                guard currentRecovery(presented),state.book?.store.url==notebook.url else{return}
+                clearActiveRecovery(presented);deferredRecovery=nil
+                let draft=claimed.record.draft
+                route=EditRoute(note:draft.original,folderId:draft.folderId,initialCollectionID:draft.origin,draft:draft,
+                                previousSavedDraft:offer.previousExplicit,previousSavedSHA256:offer.previousExplicitSHA256,previousMediaCheckpoint:offer.previousMedia,
+                                previousMediaSHA256:offer.previousMediaSHA256,claimedRecovery:claimed)
+            }catch{
+                guard currentRecovery(presented) else{return}
+                clearActiveRecovery(presented);draftRecoveryError="This recovery copy changed or could not be safely opened. Nothing was replaced. Open an editor to check again."
+            }
+        }
+    }
+    private func discardActiveRecovery(_ presented:PresentedActiveRecovery){
+        guard currentRecovery(presented),confirmingRecoveryDiscard==presented.id,!rootMutation,
+              let notebook=state.book?.store,let drafts=state.draftStore,let media=state.mediaCheckpointStore,let recovery=state.activeRecoveryStore else{return}
+        let offer=presented.offer,id=offer.record.draft.id,request=requestedEditor
+        let staged=state.observedStagedDraftReminder(id);rootMutation=true
+        Task{@MainActor in
+            defer{rootMutation=false}
+            do{
+                try await Task.detached(priority:.userInitiated){
+                    try discardActiveEditorRecovery(expected:offer,notebook:notebook,drafts:drafts,media:media,recovery:recovery)
+                }.value
+                await state.cancelReminderAfterDraftDiscard(id,expected:staged)
+                guard currentRecovery(presented),state.book?.store.url==notebook.url else{return}
+                clearActiveRecovery(presented);deferredRecovery=nil
+                rootMutation=false
+                if let request{openEditor(request)}
+                else{await showStartupMedia()}
+            }catch{
+                guard currentRecovery(presented) else{return}
+                clearActiveRecovery(presented);draftRecoveryError="The recovery copy changed or could not be discarded safely. Nothing was replaced."
+            }
+        }
+    }
+    private func openCommittedRecovery(_ presented:PresentedActiveRecovery){
+        guard currentRecovery(presented),!rootMutation,presented.offer.baseStatus == .alreadyCommitted,
+              let notebook=state.book?.store,let drafts=state.draftStore,let media=state.mediaCheckpointStore,let recovery=state.activeRecoveryStore else{return}
+        let offer=presented.offer,id=offer.record.draft.id;rootMutation=true
+        Task{@MainActor in
+            defer{rootMutation=false}
+            do{
+                let verified=try await Task.detached(priority:.userInitiated){
+                    try verifyCommittedActiveRecovery(expected:offer,notebook:notebook,drafts:drafts,media:media,recovery:recovery)
+                }.value
+                guard verified==id,currentRecovery(presented),state.book?.store.url==notebook.url else{return}
+                await reloadNotebook()
+                guard currentRecovery(presented),state.book?.store.url==notebook.url else{return}
+                clearActiveRecovery(presented)
+                if state.book?.notes.contains(where:{$0.id==id})==true{navigate(.detail(id))}
+                else{draftRecoveryError="The previously saved note is not available in the current notebook."}
+            }catch{
+                guard currentRecovery(presented) else{return}
+                clearActiveRecovery(presented);draftRecoveryError="The already-saved note or recovery copy changed. Check the notebook again."
+            }
+        }
+    }
+
     private func openEditor(_ request:EditRoute) {
-        guard route==nil,drawingRoute==nil,recoveredDraft==nil,recoveredMediaCheckpoint==nil,openingEditorID==nil,preparingPreviewID==nil,preview==nil else{return}
-        guard let media=state.mediaCheckpointStore,let drafts=state.draftStore,
+        guard route==nil,drawingRoute==nil,recoveredDraft==nil,recoveredMediaCheckpoint==nil,activeRecoveryOffer==nil,openingEditorID==nil,preparingPreviewID==nil,preview==nil,!rootMutation else{return}
+        guard let media=state.mediaCheckpointStore,let drafts=state.draftStore,let recovery=state.activeRecoveryStore,
               let book=state.book,book.isReadable else{return}
         let token=UUID(),base=navigation
         openingEditorID=token
         Task { @MainActor in
             defer{if openingEditorID==token{openingEditorID=nil}}
             do {
-                let result=try await Task.detached(priority:.userInitiated){
-                    try lookupEditorRecovery(notebook:book.store,drafts:drafts,media:media)
+                let active=try await Task.detached(priority:.userInitiated){
+                    try inspectOpeningActiveRecovery(notebook:book.store,drafts:drafts,media:media,recovery:recovery)
                 }.value
                 guard openingEditorID==token,navigation==base,route==nil else{return}
-                switch result {
-                case .media(let checkpoint):requestedEditor=request;recoveredMediaCheckpoint=checkpoint
-                case .saved(let saved):requestedEditor=request;recoveredDraft=saved
+                switch active{
+                case .media(let owner,let committedID):
+                    requestedEditor=request;presentMedia(owner,committedID:committedID,alongsideRecovery:true);return
+                case .offer(let offer) where offer.observation != deferredRecovery:
+                    requestedEditor=request;presentActiveRecovery(offer);return
+                default:break
+                }
+                let (result,mediaOwner,savedOwner)=try await Task.detached(priority:.userInitiated){()->(EditorRecoveryLookup,ActiveEditorMediaOwner?,ActiveEditorSavedOwner?) in
+                    try NotesPersistence.transaction{
+                        let result=try lookupEditorRecovery(notebook:book.store,drafts:drafts,media:media)
+                        switch result{
+                        case .media(let checkpoint),.committedMedia(let checkpoint):return (result,try exactActiveMediaOwner(checkpoint,media:media),nil)
+                        case .saved(let draft),.committedSaved(let draft):return (result,nil,try exactActiveSavedOwner(draft,drafts:drafts))
+                        case .none:return (result,nil,nil)
+                        }
+                    }
+                }.value
+                guard openingEditorID==token,navigation==base,route==nil else{return}
+                switch result{
+                case .media(let checkpoint),.committedMedia(let checkpoint):
+                    guard let mediaOwner,mediaOwner.checkpoint==checkpoint else{throw NotesError.changedOnDisk}
+                    let committedID:UUID?;if case .committedMedia=result{committedID=checkpoint.draft.id}else{committedID=nil}
+                    requestedEditor=request;presentMedia(mediaOwner,committedID:committedID,alongsideRecovery:false)
+                case .saved(let draft),.committedSaved(let draft):
+                    guard let savedOwner,savedOwner.draft==draft else{throw NotesError.changedOnDisk}
+                    let committedID:UUID?;if case .committedSaved=result{committedID=draft.id}else{committedID=nil}
+                    requestedEditor=request;presentSaved(savedOwner,committedID:committedID)
                 case .none:beginEditor(request)
                 }
             }catch{
                 guard openingEditorID==token,navigation==base,route==nil else{return}
                 requestedEditor=request
-                draftRecoveryError="The saved draft or interrupted-media recovery copy could not be read. It has not been replaced. You can open an editor without recovering it; saving a note will not replace the damaged copy."
+                draftRecoveryError="A private saved draft or recovery copy could not be read. It has not been replaced. You can open an editor without recovering it; saving a note will not replace the damaged copy."
             }
         }
     }
@@ -642,18 +949,19 @@ private struct NotesList: View {
     @MainActor private func openPaperDraftDesk(_ action:PaperDraftDeskAction,expected:PaperDraftDeskSnapshot,
                                                 displayedRootRefresh:UUID,stillCurrent:@MainActor ()->Bool)async throws{
         guard stillCurrent(),displayedRootRefresh==paperDraftDeskRefresh,paper,expandedPageIsCurrent(.draftDesk),canOpenReminderNote,!routingReminder,
-              let book=state.book,book.isReadable,let drafts=state.draftStore,let media=state.mediaCheckpointStore
+              let book=state.book,book.isReadable,let drafts=state.draftStore,let media=state.mediaCheckpointStore,
+              let recovery=state.activeRecoveryStore
         else{throw NotesError.changedOnDisk}
         let owner=navigation,token=UUID()
         openingEditorID=token
         defer{if openingEditorID==token{openingEditorID=nil}}
         let result=try await Task.detached(priority:.userInitiated){
-            try verifyPaperDraftDeskAction(action,expected:expected,notebook:book.store,drafts:drafts,media:media)
+            try verifyPaperDraftDeskAction(action,expected:expected,notebook:book.store,drafts:drafts,media:media,recovery:recovery)
         }.value
         try Task.checkCancellation()
         guard stillCurrent(),displayedRootRefresh==paperDraftDeskRefresh,openingEditorID==token,navigation==owner,
               paper,expandedPageIsCurrent(.draftDesk),route==nil,drawingRoute==nil,
-              requestedEditor==nil,recoveredDraft==nil,recoveredMediaCheckpoint==nil,preview==nil,
+              requestedEditor==nil,recoveredDraft==nil,recoveredMediaCheckpoint==nil,activeRecoveryOffer==nil,preview==nil,
               preparingPreviewID==nil,attachmentRequest==nil,activeAttachmentRequest==nil,readingAttachment==nil,
               !rootMutation,!reloadingNotebook,!routingReminder,!reminderPanelVisible,draftRecoveryError==nil,
               editorCleanupNotice==nil,deleteTarget==nil,!showDeleteError,!metadataError,attachmentError==nil,
@@ -663,15 +971,21 @@ private struct NotesList: View {
         case .new:
             beginEditor(EditRoute(note:nil))
         case .saved(let draft):
+            guard let rawSHA=expected.savedSHA256 else{throw NotesError.changedOnDisk}
             route=EditRoute(note:draft.original,folderId:draft.folderId,initialCollectionID:draft.origin,
-                            draft:draft,previousSavedDraft:draft)
+                            draft:draft,previousSavedDraft:draft,previousSavedSHA256:rawSHA)
         case .media(let checkpoint):
             // The same native editor recovery route as the existing explicit
             // Resume action, with exact original media/explicit expectations.
             let draft=checkpoint.draft
+            guard let rawSHA=expected.mediaSHA256 else{throw NotesError.changedOnDisk}
+            let explicit=expected.saved.flatMap{saved in expected.savedSHA256.map{ActiveEditorSavedOwner(draft:saved,rawSHA256:$0)}}
+            let owned=historicalSavedOwner(checkpoint,current:explicit)
             route=EditRoute(note:draft.original,folderId:draft.folderId,initialCollectionID:draft.origin,
-                            draft:draft,previousSavedDraft:checkpoint.previousSavedDraft,
-                            previousMediaCheckpoint:checkpoint)
+                            draft:draft,previousSavedDraft:owned?.draft,previousSavedSHA256:owned?.rawSHA256,
+                            previousMediaCheckpoint:checkpoint,previousMediaSHA256:rawSHA)
+        case .recovery(let offer):
+            presentActiveRecovery(offer)
         case .committed(let id):
             guard state.book?.notes.contains(where:{$0.id==id})==true else{throw NotesError.changedOnDisk}
             navigate(.detail(id))
@@ -728,7 +1042,7 @@ private struct NotesList: View {
     }
     private var canOpenReminderNote:Bool{
         started && state.book?.isReadable==true && route==nil && drawingRoute==nil &&
-            requestedEditor==nil && recoveredDraft==nil && recoveredMediaCheckpoint==nil &&
+            requestedEditor==nil && recoveredDraft==nil && recoveredMediaCheckpoint==nil && activeRecoveryOffer==nil &&
             openingEditorID==nil && preview==nil && attachmentRequest==nil && activeAttachmentRequest==nil &&
             readingAttachment==nil && preparingPreviewID==nil && !rootMutation && !reloadingNotebook &&
             deleteTarget==nil && !showDeleteError && !metadataError && attachmentError==nil &&
@@ -1229,7 +1543,7 @@ private struct NotesList: View {
     }
 
     private var canOpenDrawing:Bool{
-        drawingRoute==nil && route==nil && requestedEditor==nil && recoveredMediaCheckpoint==nil &&
+        drawingRoute==nil && route==nil && requestedEditor==nil && recoveredMediaCheckpoint==nil && activeRecoveryOffer==nil &&
             openingEditorID==nil && attachmentRequest==nil && readingAttachment==nil && preparingPreviewID==nil &&
             preview==nil && !rootMutation && !reloadingNotebook && state.book?.isReadable==true
     }

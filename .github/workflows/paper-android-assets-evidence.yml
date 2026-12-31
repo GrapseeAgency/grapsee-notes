@@ -11,9 +11,11 @@ concurrency:
   cancel-in-progress: false
 jobs:
   android:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-android-assets-native]'))
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[paper-android-assets-native]') || contains(github.event.head_commit.message, '[paper-android-assets-appearance-only]')))
     runs-on: ubuntu-24.04
     timeout-minutes: 260
+    env:
+      PAPER_ASSET_APPEARANCE_ONLY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-android-assets-appearance-only]') && 'true' || 'false' }}
     steps:
       - name: Initialize separate authentic asset evidence and fresh AVD paths
         shell: bash
@@ -76,7 +78,7 @@ jobs:
           pdftoppm -v > "$EVIDENCE/pdf-renderer-version.txt" 2>&1
           "$RUNNER_TEMP/paper-asset-pixels/bin/python" -m pip freeze > "$EVIDENCE/pixel-verifier-packages.txt"
           "$RUNNER_TEMP/paper-asset-pixels/bin/python" tools/verify-native-sticker-export-pixels.py --self-test android/app/src/main/assets/paper_asset_catalog/starter --output "$EVIDENCE/pixel-verifier-synthetic-self-test.json"
-      - name: Exercise six real sticker pack folder and cover journeys in separate official guests
+      - name: Exercise exact scoped genuine artwork journeys in separate official guests
         shell: bash
         run: bash tools/paper-android-assets-case.sh
       - name: Seal strict actual native original-art evidence
@@ -86,12 +88,16 @@ jobs:
           set -euo pipefail
           PYTHON="$RUNNER_TEMP/paper-asset-pixels/bin/python"
           if [ ! -x "$PYTHON" ];then PYTHON=python3;fi
-          "$PYTHON" tools/paper_android_assets_receipt.py --evidence "$EVIDENCE" --revision "$GITHUB_SHA"
+          if [ "$PAPER_ASSET_APPEARANCE_ONLY" = true ];then
+            "$PYTHON" tools/paper_android_assets_receipt.py --evidence "$EVIDENCE" --revision "$GITHUB_SHA" --appearance-only
+          else
+            "$PYTHON" tools/paper_android_assets_receipt.py --evidence "$EVIDENCE" --revision "$GITHUB_SHA"
+          fi
       - name: Preserve native evidence including true failures, never APKs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: grapsee-paper-android-assets-${{ github.run_attempt }}
+          name: grapsee-paper-android-assets${{ env.PAPER_ASSET_APPEARANCE_ONLY == 'true' && '-appearance' || '' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/paper-android-assets/
           if-no-files-found: error
           retention-days: 7

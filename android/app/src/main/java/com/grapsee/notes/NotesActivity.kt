@@ -2993,26 +2993,37 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
     if(d==null&&activePrompt!=null&&m.readable&&!m.busy&&!m.showRecoveryPrompt&&homeDelete==null&&pageDelete==null&&readerRemove==null){
         val shown=activePrompt.shown;val actual=shown as? ActiveRecoveryRead.Available
         key(activePrompt){MaterialTheme(colorScheme=editorScheme){
-            AlertDialog(onDismissRequest={m.laterActiveRecovery(activePrompt)},shape=RoundedCornerShape(22.dp),containerColor=editorSurface,
-                title={NotesOverlayTitle("Interrupted editor recovery",ExpandedGlyph.Note,editorInk,editorAccent,editorSurface,paper=paperRoute)},
-                text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                    if(actual!=null){
-                        Text(actual.record.draft.title.ifBlank{"Untitled draft"},Modifier.testTag("active-recovery-title"),fontWeight=FontWeight.SemiBold)
-                        Text(when{
-                            actual.notebookStatus==ActiveDraftRecoveryBaseStatus.ALREADY_COMMITTED->"This exact work is already saved. The recovery copy remains separate."
-                            actual.notebookStatus==ActiveDraftRecoveryBaseStatus.CONFLICT->"The original note or its folder changed. This recovery copy is kept, but cannot safely replace it."
-                            !actual.exactCheckpointBase||!actual.sameEditorCheckpointOwners->"Another saved or media recovery copy changed. Both are kept. Review the existing copies before resuming."
-                            else->"Resume this exact interrupted draft without changing your published notebook."
-                        })
-                        Text("Recovery copy from "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(actual.record.draft.modified)),Modifier.testTag("active-recovery-updated"))
-                    }else Text("This recovery file could not be read. It has not been removed; your notebook is kept.")
-                }},
-                confirmButton={if(actual?.canResume==true)NotesOverlayAction("Resume interrupted draft",ExpandedGlyph.Pencil,editorInk,editorAccent,editorSurface,Modifier.testTag("active-recovery-resume"),primaryFill=editorFill){m.resumeActiveRecovery(activePrompt)}
-                    else NotesOverlayAction("Review again",ExpandedGlyph.Arrow,editorInk,editorAccent,editorSurface,Modifier.testTag("active-recovery-retry"),primaryFill=editorFill){m.reviewActiveRecovery(activePrompt)}},
-                dismissButton={Column(horizontalAlignment=Alignment.End){
-                    NotesOverlayAction("Later",ExpandedGlyph.Clock,editorInk,editorAccent,editorSurface,Modifier.testTag("active-recovery-later"),primary=false){m.laterActiveRecovery(activePrompt)}
-                    if(actual!=null)NotesOverlayAction("Discard recovery copy",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,Modifier.testTag("active-recovery-discard"),primary=false,destructive=true){m.discardActiveRecovery(activePrompt)}
-                }})
+            // The Material AlertDialog action FlowRow can crop a stacked
+            // dismiss column when its long primary action occupies a separate
+            // row. Keep all of this prompt's content in one genuinely bounded
+            // scrolling dialog, including every real 48dp action. No action is
+            // outside the scroll viewport on compact or large-text displays.
+            androidx.compose.ui.window.Dialog(onDismissRequest={m.laterActiveRecovery(activePrompt)}){
+                Surface(modifier=Modifier.fillMaxWidth().testTag("active-recovery-dialog"),shape=RoundedCornerShape(22.dp),color=editorSurface){
+                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).testTag("active-recovery-dialog-scroll")
+                        .padding(24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
+                        NotesOverlayTitle("Interrupted editor recovery",ExpandedGlyph.Note,editorInk,editorAccent,editorSurface,paper=paperRoute)
+                        Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                            if(actual!=null){
+                                Text(actual.record.draft.title.ifBlank{"Untitled draft"},Modifier.testTag("active-recovery-title"),fontWeight=FontWeight.SemiBold)
+                                Text(when{
+                                    actual.notebookStatus==ActiveDraftRecoveryBaseStatus.ALREADY_COMMITTED->"This exact work is already saved. The recovery copy remains separate."
+                                    actual.notebookStatus==ActiveDraftRecoveryBaseStatus.CONFLICT->"The original note or its folder changed. This recovery copy is kept, but cannot safely replace it."
+                                    !actual.exactCheckpointBase||!actual.sameEditorCheckpointOwners->"Another saved or media recovery copy changed. Both are kept. Review the existing copies before resuming."
+                                    else->"Resume this exact interrupted draft without changing your published notebook."
+                                })
+                                Text("Recovery copy from "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(actual.record.draft.modified)),Modifier.testTag("active-recovery-updated"))
+                            }else Text("This recovery file could not be read. It has not been removed; your notebook is kept.")
+                        }
+                        Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(4.dp)){
+                            if(actual?.canResume==true)NotesOverlayAction("Resume interrupted draft",ExpandedGlyph.Pencil,editorInk,editorAccent,editorSurface,Modifier.testTag("active-recovery-resume"),primaryFill=editorFill){m.resumeActiveRecovery(activePrompt)}
+                            else NotesOverlayAction("Review again",ExpandedGlyph.Arrow,editorInk,editorAccent,editorSurface,Modifier.testTag("active-recovery-retry"),primaryFill=editorFill){m.reviewActiveRecovery(activePrompt)}
+                            NotesOverlayAction("Later",ExpandedGlyph.Clock,editorInk,editorAccent,editorSurface,Modifier.testTag("active-recovery-later"),primary=false){m.laterActiveRecovery(activePrompt)}
+                            if(actual!=null)NotesOverlayAction("Discard recovery copy",ExpandedGlyph.Trash,editorInk,editorAccent,editorSurface,Modifier.testTag("active-recovery-discard"),primary=false,destructive=true){m.discardActiveRecovery(activePrompt)}
+                        }
+                    }
+                }
+            }
         }}
     }
     if(d==null&&homeDelete==null&&pageDelete==null&&readerRemove==null&&!m.busy&&m.activeRecoveryPrompt==null&&m.error!=null&&(m.expandedDestination!=null||m.readable)) {

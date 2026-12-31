@@ -137,7 +137,14 @@ def actual_row(x,guest):
 
 def prove_host(d,guest,ready,result,files,hs):
     p1,p2=ready["pid"],result["pid"]
-    require(bytes_file(d/"host-phase1-ready.json")==bytes_file(d/"phase1-ready.json"),"Actual independent STOPPED marker differs from native bytes")
+    external=bytes_file(d/"phase1-ready.json")
+    for name in ("phase1","immediately-before-stop","after-stop","after-phase2"):
+        require(bytes_file(d/f"host-{name}-ready.json")==external,"Actual independent private STOPPED marker differs from external native bytes at "+name)
+    require(obj(d/"host-initial-ready-state.json")==dict(guest=guest["serial"],bootId=guest["bootId"],pid=None,privateReadyPresent=False),"Actual fresh private readiness marker was not absent")
+    progress=raw(d/"phase1-observer.log").splitlines()
+    waits=[re.fullmatch(r"ACTUAL_PRIVATE_READY_WAIT attempts=(\d+) elapsedSeconds=(\d+)",line) for line in progress[:-1]]
+    terminal=re.fullmatch(r"ACTUAL_PRIVATE_READY_OBSERVED attempts=(\d+)",progress[-1]) if progress else None
+    require(waits and all(waits) and terminal and int(waits[0].group(1))==1 and int(waits[0].group(2))==0 and all(int(a.group(1))<int(b.group(1)) and int(a.group(2))<int(b.group(2)) for a,b in zip(waits,waits[1:])) and int(terminal.group(1))>=int(waits[-1].group(1)),"Actual private readiness observer polling/terminal proof absent")
     expected={"notebook":hs["old"],"journal":hs["journal"],"explicit":None,"media":None}
     initial=actual_row(obj(d/"host-initial.json"),guest)
     require(initial["pid"] is None and all(v is None for v in initial["private"].values()),"Actual fresh guest was not empty/no process")
@@ -180,7 +187,7 @@ def prove_host(d,guest,ready,result,files,hs):
     require(start and b and claim and start[0]<b[0]<claim[0],"Actual new process did not independently preserve original A during B and then claim same A")
     # Final output independently read again after the true single native method.
     require(snapshots[3]["private"]["notebook"]==hs["final"] and snapshots[3]["private"]["journal"] is None,"Actual final recovery absence not observed")
-    return dict(priorPid=p1,newPid=p2,actualSameBoot=True,actualAbsentInterval=True,actualStoppedLifecycle=ready["actualLifecycle"],observedSamples=len(rows),originalSamples=len(start),unchangedWhileBSavedSamples=len(b),claimedSamples=len(claim),retained=observed)
+    return dict(priorPid=p1,newPid=p2,actualSameBoot=True,actualAbsentInterval=True,actualStoppedLifecycle=ready["actualLifecycle"],privateReadySHA256=digest(external),observedSamples=len(rows),originalSamples=len(start),unchangedWhileBSavedSamples=len(b),claimedSamples=len(claim),retained=observed)
 
 def prove_native(d,theme,ready,result):
     lines=raw(d/"native-stages.txt").splitlines()

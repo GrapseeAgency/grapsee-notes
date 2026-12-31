@@ -121,6 +121,18 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
                     // This is a genuinely full-page cover picker, not a dimmed
                     // modal sheet. Keep native status/navigation bars and their
                     // contrast, without a dark overlay from the Activity behind it.
+                    if(android.os.Build.VERSION.SDK_INT>=30){
+                        // Floating Dialog windows can still fit the *parent*
+                        // frame to system bars even when decorFits=false.
+                        // Keep the full actual cover window within the display;
+                        // PaperPortraitPage handles its real status/nav/IME
+                        // insets below instead of fitting them a second time.
+                        val attrs=w.attributes
+                        attrs.setFitInsetsTypes(0)
+                        attrs.setFitInsetsSides(0)
+                        attrs.layoutInDisplayCutoutMode=android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                        w.attributes=attrs
+                    }
                     w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                     w.setDimAmount(0f)
                     @Suppress("DEPRECATION")
@@ -134,7 +146,8 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
             }
             onDispose{}
         }
-        PaperPopupTheme(p){Box(Modifier.fillMaxSize().background(p.background)){content()}}
+        PaperPopupTheme(p){Box(Modifier.fillMaxSize().background(p.background)
+            .then(if(flatSystemChrome&&android.os.Build.VERSION.SDK_INT>=30)Modifier.displayCutoutPadding() else Modifier)){content()}}
     }
 }
 @Composable private fun PaperCoverAction(p:GrapseePaperPalette,icon:String,label:String,tag:String,enabled:Boolean,

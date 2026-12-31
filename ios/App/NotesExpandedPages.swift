@@ -5778,12 +5778,13 @@ private struct PaperDraftDeskPage:View{
     private var featuredMetrics:PaperDraftDeskMetrics?{
         guard let snapshot=visibleSnapshot else{return nil}
         if snapshot.hasProtectedMedia{return snapshot.mediaMetrics}
-        return snapshot.savedMetrics ?? snapshot.mediaMetrics
+        return snapshot.recoveryMetrics ?? snapshot.savedMetrics ?? snapshot.mediaMetrics
     }
     private var tileStatus:String{
         if checking{return "Checking"}
         guard let snapshot=visibleSnapshot else{return "Unavailable"}
         if snapshot.hasProtectedMedia{return "Recovery copy"}
+        if let offer=snapshot.activeRecovery{return offer.baseStatus == .alreadyCommitted ? "Already saved":"Editor recovery copy"}
         if let _=snapshot.saved{return snapshot.savedMatchesCommitted ? "Already saved":"Saved draft"}
         return snapshot.mediaMatchesCommitted ? "Already saved":"No draft"
     }
@@ -5791,6 +5792,7 @@ private struct PaperDraftDeskPage:View{
         guard let action=visibleSnapshot?.primaryAction else{return nil}
         switch action{
         case .reviewMedia:return (action,"Review interrupted media")
+        case .reviewRecovery:return (action,"Review editor recovery")
         case .resumeSaved:return (action,"Resume draft")
         case .openCommittedSaved,.openCommittedMedia:return (action,"Open saved note")
         case .new:return (action,"New note")
@@ -5925,6 +5927,16 @@ private struct PaperDraftDeskPage:View{
                 }
             }.padding(14).background(p.fill,in:RoundedRectangle(cornerRadius:14))
         }
+        if let offer=value.activeRecovery,let metrics=value.recoveryMetrics{
+            VStack(alignment:.leading,spacing:9){
+                recordInfo(offer.record.draft,metrics:metrics,title:offer.baseStatus == .alreadyCommitted ? "Recovery copy already saved":"Editor recovery copy",id:"paper-draft-desk-active-recovery")
+                PaperCopy(value:"An interrupted ordinary editing session, kept separately from explicit Save draft and media recovery.",size:12.5,color:p.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+                deskButton("Review editor recovery",id:"paper-draft-desk-review-active-recovery",enabled:true){
+                    perform(.reviewRecovery,expected:value,owner:displayedOwner,request:request)
+                }
+            }.padding(14).background(p.fill,in:RoundedRectangle(cornerRadius:14))
+        }
         if let draft=value.saved,let metrics=value.savedMetrics{
             VStack(alignment:.leading,spacing:9){
                 recordInfo(draft,metrics:metrics,title:value.savedMatchesCommitted ? "Draft copy already saved":"Saved draft",id:"paper-draft-desk-saved")
@@ -6005,7 +6017,8 @@ private struct PaperDraftDeskPage:View{
         let directory=store.url.deletingLastPathComponent()
         let worker=Task.detached(priority:.userInitiated){
             try readPaperDraftDesk(notebook:store,drafts:EditorDraftStore(url:directory.appendingPathComponent("editor-draft.json")),
-                                  media:EditorMediaCheckpointStore(url:directory.appendingPathComponent("editor-handoff.json")))
+                                  media:EditorMediaCheckpointStore(url:directory.appendingPathComponent("editor-handoff.json")),
+                                  recovery:ActiveEditorRecoveryStore(url:directory.appendingPathComponent("editor-active-recovery.json")))
         }
         do{
             let value=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
@@ -6013,7 +6026,7 @@ private struct PaperDraftDeskPage:View{
             snapshot=value;completedRequest=request;loading=false
         }catch{
             guard let current=activeRequest,request.mayPublish(current:current,token:token,owner:loadOwner,active:pageActive,cancelled:Task.isCancelled) else{return}
-            snapshot=nil;completedRequest=request;loading=false;feedback="The local draft or media recovery copy could not be read safely. Nothing was replaced. Refresh to check again."
+            snapshot=nil;completedRequest=request;loading=false;feedback="A local draft or recovery copy could not be read safely. Nothing was replaced. Refresh to check again."
         }
     }
     @MainActor private func perform(_ action:PaperDraftDeskAction,expected:PaperDraftDeskSnapshot,owner:UUID,request:PaperDraftDeskLoadKey){

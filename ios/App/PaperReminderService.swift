@@ -378,6 +378,22 @@ final class PaperReminderService:NSObject,UNUserNotificationCenterDelegate {
             return try store.stage(draftID:draftID,dueAt:dueAt,expected:expected,checkExpected:checkExpected,repeatMode:repeatMode,alertMinutes:alertMinutes,zoneID:zoneID)
         }
     }
+    /// Called only after actual explicit owner removal. The shared local
+    /// transaction rechecks every independent recovery copy and the exact
+    /// previously observed staged row off the main actor.
+    func cancelDraftIfUnowned(draftID:UUID,expected:PaperReminder)async throws->Bool{
+        try await mutate{
+            let noteURL=notebookURL,reminderURL=store.url
+            return try await Task.detached(priority:.utility){
+                let folder=noteURL.deletingLastPathComponent()
+                return try cancelStagedReminderAfterOwnedDiscard(expected,draftID:draftID,
+                    notebook:FileNotesStore(url:noteURL),drafts:EditorDraftStore(url:folder.appendingPathComponent("editor-draft.json")),
+                    media:EditorMediaCheckpointStore(url:folder.appendingPathComponent("editor-handoff.json")),
+                    recovery:ActiveEditorRecoveryStore(url:folder.appendingPathComponent("editor-active-recovery.json")),
+                    reminders:PaperReminderStore(url:reminderURL))
+            }.value
+        }
+    }
     func cancelDraft(draftID:UUID,expected:PaperReminder?=nil,checkExpected:Bool=false)throws{
         guard !busy else{throw PaperReminderNativeError.busy}
         let before=try store.staged(draftID:draftID)

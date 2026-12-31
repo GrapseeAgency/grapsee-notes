@@ -128,8 +128,59 @@ def actual_sticker_query(d,count):
 
 def actual_cover_browse(d):
     x=j(d/"diagnostic-asset-cover-list-browse.json")
-    require(set(x)=={"actualOwningCoverList","actualPhysicalSwipes","actualBrowseTarget","actualCoverPickerPresent"} and x["actualOwningCoverList"] is True and x["actualCoverPickerPresent"] is True and type(x["actualPhysicalSwipes"]) is int and 1<=x["actualPhysicalSwipes"]<=16,"Actual owned cover-list gesture/Browse proof differs")
-    return dict(physicalSwipes=x["actualPhysicalSwipes"],browse=actual_target(x["actualBrowseTarget"]))
+    keys={"actualOwningCoverList","actualPhysicalSwipes","actualBrowseTarget","actualCoverPickerPresent",
+          "actualNativeScreenBounds","actualNativeWindowBounds","actualSafeDisplayBounds","actualPhysicalDisplayBounds"}
+    require(set(x)==keys and x["actualOwningCoverList"] is True and x["actualCoverPickerPresent"] is True
+            and type(x["actualPhysicalSwipes"]) is int and 1<=x["actualPhysicalSwipes"]<=16,
+            "Actual owned cover-list gesture/Browse proof differs")
+    def rect(k):
+        v=x[k];require(isinstance(v,list) and len(v)==4 and all(type(n) is int for n in v) and v[0]<v[2] and v[1]<v[3],"Malformed actual "+k)
+        return v
+    bounds,window,safe,display=[rect(k) for k in ("actualNativeScreenBounds","actualNativeWindowBounds","actualSafeDisplayBounds","actualPhysicalDisplayBounds")]
+    def contains(a,b):return a[0]<=b[0] and a[1]<=b[1] and a[2]>=b[2] and a[3]>=b[3]
+    target=actual_target(x["actualBrowseTarget"])
+    require(display==[0,0,891,1980] and contains(display,window) and contains(display,safe) and contains(window,bounds) and contains(safe,bounds)
+            and (bounds[2]-bounds[0])/2.25>=47.98 and (bounds[3]-bounds[1])/2.25>=47.98
+            and abs(bounds[2]-bounds[0]-x["actualBrowseTarget"]["actualWidthPx"])<=2
+            and abs(bounds[3]-bounds[1]-x["actualBrowseTarget"]["actualHeightPx"])<=2,
+            "Actual full48 Browse physical bounds clipped outside real window/safe display")
+    stem="diagnostic-system-actual-cover-list-browse-target";h=raw(d/(stem+".txt"));pic=b(d/(stem+".png"))
+    require(h.startswith("NONCANONICAL genuine native system window.\nPackage=com.grapsee.notes\n"),"Actual Browse foreground native window missing")
+    lines=h.splitlines();indices=[i for i,line in enumerate(lines) if "text=Browse more notebook covers desc=" in line and "visible=true" in line]
+    require(len(indices)==1,"Actual visible exact Browse label missing or ambiguous")
+    label=lines[indices[0]];indent=len(label)-len(label.lstrip());match=False
+    btxt=f"bounds=[{bounds[0]},{bounds[1]}][{bounds[2]},{bounds[3]}]"
+    for line in reversed(lines[:indices[0]]):
+        depth=len(line)-len(line.lstrip())
+        if depth>=indent:continue
+        if btxt in line and "visible=true" in line and "clickable=true" in line:match=True;break
+        indent=depth
+    require(match,"Actual native clickable ancestor does not match measured full physical Browse")
+    return dict(physicalSwipes=x["actualPhysicalSwipes"],browse=target,physicalBounds=bounds,nativeWindow=window,
+                safeDisplay=safe,display=display,actualHierarchySHA256=sha(b(d/(stem+".txt"))),
+                actualPNGSHA256=sha(pic),actualPixels=png_pixels(pic,891,1980,True))
+
+def actual_appearance_query(d):
+    rows=j(d/"diagnostic-asset-appearance-search.json")
+    expected=[("folder","Paraglider over hills","sheet:903aec28b86ec79efd0be145578dad8611fe5f23582605ca964817aaf67148f1:r01c01")]*3+[("cover","Winter fir tree with snow","covers:cv-0168")]*2
+    require(isinstance(rows,list) and len(rows)==len(expected),"Actual five appearance catalogue searches missing")
+    answer=[]
+    keys={"actualRole","actualQuery","actualCatalogueId","actualQueryTarget","actualResultTarget","actualRootImeBeforeInput",
+          "actualFocusedBeforeInput","actualReplacementCount","actualTextBeforeBack","actualRootImeBeforeBack","actualBackSent",
+          "actualTextAfterBack","actualCurrentOwnerAndDraftAndRawNotebookUnchanged"}
+    for x,(role,query,ident) in zip(rows,expected):
+        require(set(x)==keys and x["actualRole"]==role and x["actualQuery"]==query and x["actualCatalogueId"]==ident
+                and x["actualRootImeBeforeInput"] is True and x["actualFocusedBeforeInput"] is True
+                and type(x["actualReplacementCount"]) is int and x["actualReplacementCount"]==1
+                and x["actualTextBeforeBack"]==x["actualTextAfterBack"]==query
+                and type(x["actualRootImeBeforeBack"]) is bool and type(x["actualBackSent"]) is bool
+                and x["actualBackSent"]==x["actualRootImeBeforeBack"]
+                and x["actualCurrentOwnerAndDraftAndRawNotebookUnchanged"] is True,
+                "Actual current catalogue one native query/IME/owner/raw proof differs")
+        q,res=actual_target(x["actualQueryTarget"]),actual_target(x["actualResultTarget"])
+        require(q["node"]!=res["node"],"Actual current search and result native identity collide")
+        answer.append(dict(role=role,query=query,catalogueId=ident,queryTarget=q,resultTarget=res,actualOneReplacement=True,actualBackSent=x["actualBackSent"]))
+    return answer
 
 PACK_PREFIX=["RESULT_ACCEPTED","METADATA_QUERY","EXTENSION_ACCEPTED","STREAM_OPENED",
  "STORE_MAGIC","STORE_MANIFEST_LENGTH","STORE_MANIFEST_BYTES","STORE_MANIFEST_VALIDATION","STORE_CURRENT_CATALOG",
@@ -378,12 +429,13 @@ def build_proof(root,revision):
     require("numpy==2.3.5" in raw(root/"pixel-verifier-packages.txt") and "pillow==13.0.0" in raw(root/"pixel-verifier-packages.txt").lower() and "pdftoppm" in raw(root/"pdf-renderer-version.txt"),"Actual independent checker tool version missing")
     return dict(hostTests=host,sourceCount=len(files),sourceManifestSHA256=sha(b(root/"source-manifest-before.json")))
 
-def seal(root,revision):
+def seal(root,revision,appearance_only=False):
     errors=[]
     try:build=build_proof(root,revision)
     except Exception as e:build=None;errors.append("build: "+str(e))
     cases={}
-    for name,(theme,_) in CASES.items():
+    selected={k:v for k,v in CASES.items() if not appearance_only or k.endswith("-appearance")}
+    for name,(theme,_) in selected.items():
         try:
             require(build is not None,"Actual complete build evidence missing")
             d=root/"raw"/name;kind=name.split("-")[1];g=verify_guest(d,name)
@@ -394,7 +446,9 @@ def seal(root,revision):
             result={"sticker":sticker,"pack":pack,"appearance":appearance}[kind](d)
             if kind in ("sticker","pack"):result["actualFilteredStickerCommand"]=actual_sticker_query(d,2 if kind=="sticker" else 1)
             if kind=="pack":result["actualPrivateStorageAndInstallTrace"]=actual_pack_storage(d,native["process"])
-            if kind=="appearance":result["actualCoverListBrowse"]=actual_cover_browse(d)
+            if kind=="appearance":
+                result["actualCoverListBrowse"]=actual_cover_browse(d)
+                result["actualAppearanceCatalogueSearches"]=actual_appearance_query(d)
             cases[name]=dict(passed=True,guest=g,native=native,result=result)
         except Exception as e:cases[name]=dict(passed=False,error=str(e));errors.append(name+": "+str(e))
     boots=[c["guest"]["bootId"] for c in cases.values() if c["passed"]]
@@ -408,11 +462,13 @@ def seal(root,revision):
                 h=hashlib.sha256()
                 for block in iter(lambda:stream.read(1024*1024),b""):h.update(block)
             hashes[str(p.relative_to(root))]=h.hexdigest()
-    return dict(format=1,revision=revision,gatePassed=not errors,noncanonical=True,canonicalCredit=0,physicalDevice=False,build=build,cases=cases,errors=errors,rawFileSHA256=hashes)
+    report=dict(format=1,revision=revision,gatePassed=not errors,noncanonical=True,canonicalCredit=0,physicalDevice=False,build=build,cases=cases,errors=errors,rawFileSHA256=hashes)
+    if appearance_only:report.update(scope="appearance-only",fullArtworkGate=False)
+    return report
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument("--evidence",type=Path,required=True);p.add_argument("--revision",required=True)
-    a=p.parse_args();report=seal(a.evidence,a.revision)
+    p=argparse.ArgumentParser();p.add_argument("--evidence",type=Path,required=True);p.add_argument("--revision",required=True);p.add_argument("--appearance-only",action="store_true")
+    a=p.parse_args();report=seal(a.evidence,a.revision,a.appearance_only)
     (a.evidence/"receipt.json").write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
     print(json.dumps({"gatePassed":report["gatePassed"],"errors":report["errors"]}))
     raise SystemExit(0 if report["gatePassed"] else 1)

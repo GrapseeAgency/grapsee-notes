@@ -1342,6 +1342,7 @@ struct ReferenceNoteEditor: View {
     let templateStore:PaperTemplateStore?
     let reminderStaged:Bool
     let reminderStatusUnavailable:Bool
+    let activeRecoveryProtection:ActiveEditorProtection
     let onReminderStageChanged:(Bool)->Void
     let onSave:()->Void
     let onSaveDraft:()->Void
@@ -2050,9 +2051,21 @@ struct ReferenceNoteEditor: View {
             }else if !hasSavableContent{
                 Label(saveRequirement,systemImage:"info.circle")
                     .accessibilityIdentifier("editor-save-requirement")
+            }else if let recoveryStatusText{
+                Label(recoveryStatusText,systemImage:activeRecoveryProtection == .saved ? "checkmark.shield":"info.circle")
+                    .accessibilityIdentifier("editor-active-recovery-status")
             }
         }.font(.caption2).foregroundStyle(tertiary).frame(maxWidth:.infinity,alignment:.leading)
             .fixedSize(horizontal:false,vertical:true)
+    }
+    private var recoveryStatusText:String?{
+        switch activeRecoveryProtection{
+        case .idle:return nil
+        case .pending:return "Recovery copy pending"
+        case .saved:return "Recovery copy saved"
+        case .earlierKept:return "Earlier recovery copy kept; this editor is not protected yet"
+        case .unavailable(let lastCopy):return lastCopy ? "Recovery update unavailable; last saved copy may still be available":"Recovery copy unavailable; save your changes explicitly"
+        }
     }
     private func paletteViewportHeight(_ height:CGFloat,_ u:CGFloat)->CGFloat{
         // Keep a usable writing viewport where geometry allows. On very
@@ -2061,7 +2074,7 @@ struct ReferenceNoteEditor: View {
         let condensed=commandOpen && height<300
         let header:CGFloat=condensed ? 46:splitHeader(u) ? 92:46
         let bottom:CGFloat=condensed ? 0:dynamicType.isAccessibilitySize && !checklist && !commandOpen ? 90:46
-        let status:CGFloat=commitInProgress || mediaBusy || !hasSavableContent ? 30:0
+        let status:CGFloat=commitInProgress || mediaBusy || !hasSavableContent || recoveryStatusText != nil ? 30:0
         let available=height-header-bottom-44-status-(condensed ? 38:58)
         return max(condensed ? 100:140,min(condensed ? 180:300,min(height*(condensed ? 0.58:0.48),available)))
     }
@@ -3805,7 +3818,7 @@ extension ReferenceNoteEditor{
         VStack(spacing:0){
             paperEditorHeader
             if size.height>220{paperPopulatedFolderLine.padding(.top,6)}
-            if saving || mediaBusy{saveStatusLine.padding(.horizontal,22)}
+            if saving || mediaBusy || recoveryStatusText != nil{saveStatusLine.padding(.horizontal,22)}
             ScrollViewReader{proxy in
                 ScrollView{
                     VStack(alignment:.leading,spacing:0){
@@ -3909,7 +3922,7 @@ extension ReferenceNoteEditor{
         return VStack(spacing:0){
             paperEditorHeader
             if size.height>220{paperPopulatedFolderLine.padding(.top,6)}
-            if saving || mediaBusy{saveStatusLine.padding(.horizontal,22)}
+            if saving || mediaBusy || recoveryStatusText != nil{saveStatusLine.padding(.horizontal,22)}
             ScrollViewReader{proxy in
                 ScrollView{
                     VStack(alignment:.leading,spacing:0){
@@ -3967,7 +3980,7 @@ extension ReferenceNoteEditor{
         VStack(spacing:0){
             paperEditorHeader
             if size.height>220{paperFolderLine.padding(.top,10)}
-            if saving || mediaBusy {saveStatusLine.padding(.horizontal,22)}
+            if saving || mediaBusy || recoveryStatusText != nil {saveStatusLine.padding(.horizontal,22)}
             ScrollViewReader{proxy in
                 ScrollView{
                     VStack(alignment:.leading,spacing:18){

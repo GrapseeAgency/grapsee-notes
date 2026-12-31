@@ -148,10 +148,18 @@ final class CustomCoverTests:XCTestCase {
         XCTAssertEqual(try file.read().first?.customCover,original)
         var newer=blank;newer.title="Newer unsaved draft"
         try drafts.save(newer,expected:nil)
+        let keptMedia=try Data(contentsOf:media.url),keptDraft=try Data(contentsOf:drafts.url)
+        if case .committedMedia(let actual)=try lookupEditorRecovery(notebook:file,drafts:drafts,media:media){
+            XCTAssertEqual(actual,checkpoint)
+        }else{XCTFail("Exact committed media copy must remain available for explicit review")}
+        XCTAssertEqual(try Data(contentsOf:media.url),keptMedia)
+        XCTAssertEqual(try Data(contentsOf:drafts.url),keptDraft)
+        // Deliberate exact copy discard, not a side effect of opening.
+        try discardExactActiveMedia(try exactActiveMediaOwner(checkpoint,media:media),media:media)
         if case .saved(let actual)=try lookupEditorRecovery(notebook:file,drafts:drafts,media:media){
             XCTAssertEqual(actual,newer)
         }else{XCTFail("Newer explicit draft was not preserved")}
-        XCTAssertNil(try media.read());XCTAssertEqual(try drafts.read(),newer)
+        XCTAssertNil(try media.read());XCTAssertEqual(try Data(contentsOf:drafts.url),keptDraft)
         var coverOnly=EditorDraft(note:nil,folderId:nil,kind:.note);_ = coverOnly.setCustomCover(original)
         let template=try XCTUnwrap(noteTemplates.first)
         XCTAssertTrue(coverOnly.applyTemplate(template))

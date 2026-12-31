@@ -12,6 +12,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -52,6 +53,95 @@ class PaperActiveRecoveryDuplicateNativeTest {
     private fun stage(value:String){val line="${SystemClock.uptimeMillis()} actual $value"
         File(dir,"native-stages.txt").appendText(line+"\n");android.util.Log.i("PaperActiveRecoveryDuplicateNative",line)}
     private fun tap(tag:String){target(tag);stage("touch $tag");node(tag).performTouchInput{click()}}
+    // Only this actual platform-dialog route may use its unique vertical scroll.
+    // Match native screen geometry independently from Compose's dialog-local bounds.
+    private fun activeModalTouch(s:ActivityScenario<NotesActivity>,tag:String){
+        val owner=requireNotNull(model(s){it.activeRecoveryPrompt})
+        assertTrue(tag in setOf("active-recovery-later","active-recovery-discard"))
+        val files=listOf(book,explicit,media,journal)
+        val before=files.map{it.takeIf(File::isFile)?.readBytes()}
+        fun exactOwner(){
+            assertTrue(model(s){it.activeRecoveryPrompt===owner&&!it.showRecoveryPrompt&&it.draft==null&&!it.busy})
+            files.zip(before).forEach{(file,bytes)->if(bytes==null)assertFalse(file.exists()) else assertArrayEquals(bytes,file.readBytes())}
+        }
+        val modalTag="active-recovery-dialog";val scrollTag="active-recovery-dialog-scroll"
+        val scrollMatcher=hasTestTag(scrollTag) and hasAnyAncestor(hasTestTag(modalTag)) and
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and
+            SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollBy)
+        await(modalTag);await(scrollTag);exactOwner()
+        assertEquals(1,screen.onAllNodes(scrollMatcher,useUnmergedTree=true).fetchSemanticsNodes().size)
+        val modal=node(modalTag).fetchSemanticsNode()
+        val scroll=screen.onNode(scrollMatcher,useUnmergedTree=true).fetchSemanticsNode()
+        assertNotEquals(modal.id,scroll.id)
+        fun measure(actionTag:String,label:String,retain:Boolean=true):JSONObject{
+            val matcher=hasTestTag(actionTag) and hasAnyAncestor(hasTestTag(modalTag)) and hasAnyAncestor(hasTestTag(scrollTag))
+            val interaction=screen.onNode(matcher,useUnmergedTree=true)
+            screen.waitUntil(25000){exists(actionTag)}
+            if(!shown(actionTag)||!full(actionTag)){
+                interaction.performScrollTo();screen.waitForIdle()
+            }
+            exactOwner();await(actionTag);interaction.assertIsEnabled();assertTrue(full(actionTag))
+            val currentModal=node(modalTag).fetchSemanticsNode();val currentScroll=screen.onNode(scrollMatcher,useUnmergedTree=true).fetchSemanticsNode()
+            assertEquals(modal.id,currentModal.id);assertEquals(scroll.id,currentScroll.id)
+            val n=interaction.fetchSemanticsNode();assertTrue(n.id>0&&n.id!=modal.id&&n.id!=scroll.id)
+            val local=n.boundsInRoot;val viewport=currentScroll.boundsInRoot
+            assertTrue(viewport.left<=local.left&&viewport.top<=local.top&&viewport.right>=local.right&&viewport.bottom>=local.bottom)
+            val density=ctx.resources.displayMetrics.density
+            assertTrue(local.width/density>=47.98f&&local.height/density>=47.98f)
+            val root=requireNotNull(inst.uiAutomation.rootInActiveWindow)
+            assertEquals(ctx.packageName,root.packageName?.toString())
+            val window=Rect();root.getBoundsInScreen(window)
+            val bounds=Rect(kotlin.math.round(window.left+local.left).toInt(),kotlin.math.round(window.top+local.top).toInt(),
+                kotlin.math.round(window.left+local.right).toInt(),kotlin.math.round(window.top+local.bottom).toInt())
+            assertTrue(window.contains(bounds)&&Rect(0,0,891,1980).contains(bounds))
+            val candidates=mutableListOf<AccessibilityNodeInfo>()
+            fun labels(a:AccessibilityNodeInfo):Boolean{
+                if(a.text?.toString()==label||a.contentDescription?.toString()==label)return true
+                return (0 until a.childCount).any{a.getChild(it)?.let(::labels)==true}
+            }
+            fun walk(a:AccessibilityNodeInfo){
+                val r=Rect();a.getBoundsInScreen(r)
+                if(a.isVisibleToUser&&a.isEnabled&&a.isClickable&&r==bounds&&labels(a))candidates.add(a)
+                for(i in 0 until a.childCount)a.getChild(i)?.let(::walk)
+            }
+            walk(root);assertEquals("Actual unique enabled native action $label in the real foreground dialog",1,candidates.size)
+            val native=Rect();candidates.single().getBoundsInScreen(native)
+            assertTrue(native.width()/density>=47.98f&&native.height()/density>=47.98f)
+            fun rect(r:Rect)=org.json.JSONArray(listOf(r.left,r.top,r.right,r.bottom))
+            fun composeRect(r:androidx.compose.ui.geometry.Rect)=org.json.JSONArray(listOf(r.left,r.top,r.right,r.bottom))
+            val result=JSONObject().put("tag",actionTag).put("label",label).put("nodeId",n.id)
+                .put("density",density.toDouble()).put("semanticSize",org.json.JSONArray(listOf(n.size.width,n.size.height)))
+                .put("composeBounds",composeRect(local)).put("scrollBounds",composeRect(viewport))
+                .put("nativeBounds",rect(native)).put("windowBounds",rect(window))
+                .put("visibleEnabledUniqueNativeAction",true)
+            if(retain){
+                val name="$tag-$actionTag-target"
+                capture(s,name);exactOwner()
+                assertEquals(result.toString(),measure(actionTag,label,false).toString())
+                result.put("nativeHierarchySHA256",sha(File(dir,"$name-hierarchy.txt").readBytes()))
+                    .put("nativeScreenshotSHA256",sha(File(dir,"$name.png").readBytes()))
+            }
+            return result
+        }
+        val other=if(tag=="active-recovery-later")"active-recovery-discard" else "active-recovery-later"
+        fun label(t:String)=if(t=="active-recovery-later")"Later" else "Discard recovery copy"
+        val first=measure(other,label(other));val selected=measure(tag,label(tag))
+        assertNotEquals(first.getInt("nodeId"),selected.getInt("nodeId"));exactOwner()
+        val result=JSONObject().put("dialogNodeId",modal.id).put("scrollNodeId",scroll.id)
+            .put("actualRetainedOwner",true).put("actualRawUnchangedBeforeTouch",true)
+            .put("other",first).put("selected",selected)
+        File(dir,"$tag-target-proof.json").writeText(result.toString())
+        val r=selected.getJSONArray("nativeBounds")
+        val x=(r.getInt(0)+r.getInt(2))/2f;val y=(r.getInt(1)+r.getInt(3))/2f
+        stage("active modal full48 physical proof $tag sha256="+sha(File(dir,"$tag-target-proof.json").readBytes()))
+        stage("touch $tag")
+        val down=SystemClock.uptimeMillis()
+        for(kind in listOf(android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_UP)){
+            val event=android.view.MotionEvent.obtain(down,SystemClock.uptimeMillis(),kind,x,y,0)
+            try{event.source=android.view.InputDevice.SOURCE_TOUCHSCREEN;assertTrue(inst.uiAutomation.injectInputEvent(event,true))}
+            finally{event.recycle()}
+        }
+    }
     private data class Rendered(val id:Int,val action:()->Boolean)
     private fun rendered(tag:String):Rendered{target(tag);val n=node(tag).fetchSemanticsNode();assertTrue(n.id>0)
         return Rendered(n.id,requireNotNull(n.config[SemanticsActions.OnClick].action))}
@@ -83,7 +173,8 @@ class PaperActiveRecoveryDuplicateNativeTest {
         fun append(n:AccessibilityNodeInfo,depth:Int){if(depth>60)return;val b=Rect();n.getBoundsInScreen(b)
             lines.append("  ".repeat(depth)).append(n.className).append(" ").append(n.viewIdResourceName)
                 .append(" bounds=").append(b.toShortString()).append(" text=").append(n.text)
-                .append(" contentDescription=").append(n.contentDescription).append(" enabled=").append(n.isEnabled).append('\n')
+                .append(" contentDescription=").append(n.contentDescription).append(" enabled=").append(n.isEnabled)
+                .append(" visible=").append(n.isVisibleToUser).append(" clickable=").append(n.isClickable).append('\n')
             for(i in 0 until n.childCount)n.getChild(i)?.let{append(it,depth+1)}}
         append(root,0);File(dir,"$name-hierarchy.txt").writeText(lines.toString())
         val raw=requireNotNull(inst.uiAutomation.takeScreenshot())
@@ -110,7 +201,7 @@ class PaperActiveRecoveryDuplicateNativeTest {
             try{File(dir,"$label-live-failure.png").outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}}
             finally{b.recycle()}
         }.exceptionOrNull()?.let(original::addSuppressed)
-        runCatching{File(dir,"$label-live-failure-compose.txt").writeText(screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60))}
+        runCatching{File(dir,"$label-live-failure-compose.txt").writeText(screen.onAllNodes(isRoot(),useUnmergedTree=true).printToString(maxDepth=60))}
             .exceptionOrNull()?.let(original::addSuppressed)
     }
 
@@ -193,7 +284,7 @@ class PaperActiveRecoveryDuplicateNativeTest {
             exactText("active-recovery-title",duplicate.title);absent("active-recovery-resume");target("active-recovery-retry")
             assertTrue(model(s){(it.activeRecoveryPrompt?.shown as? ActiveRecoveryRead.Available)?.let{a->a.notebookStatus==ActiveDraftRecoveryBaseStatus.ALREADY_COMMITTED&&!a.canResume}==true})
             exactAll();capture(s,"committed-actual-journal-no-resume")
-            tap("active-recovery-later");await("home-new-note")
+            activeModalTouch(s,"active-recovery-later");await("home-new-note")
             tap("home-new-note");target("editor-discard-draft");absent("editor-resume-draft")
             val freshToken=requireNotNull(model(s){it.savedCheckpointReviewToken})
             val freshDiscard=rendered("editor-discard-draft");val freshLater=rendered("editor-recovery-later")
@@ -210,7 +301,7 @@ class PaperActiveRecoveryDuplicateNativeTest {
             tap("editor-recovery-later");await("home-new-note")
             tap("tab-more");tap("paper-more-draft-desk");await("paper-draft-desk")
             tap("paper-draft-desk-active-review");exactText("active-recovery-title",duplicate.title);absent("active-recovery-resume")
-            target("active-recovery-discard");tap("active-recovery-discard")
+            activeModalTouch(s,"active-recovery-discard")
             screen.waitUntil(30000){!journal.exists()&&model(s){it.activeRecoveryPrompt==null&&!it.busy}}
             assertArrayEquals(allRaw.getValue(book),book.readBytes());assertArrayEquals(allRaw.getValue(explicit),explicit.readBytes())
             assertArrayEquals(allRaw.getValue(media),media.readBytes());assertEquals(before,actualBook())

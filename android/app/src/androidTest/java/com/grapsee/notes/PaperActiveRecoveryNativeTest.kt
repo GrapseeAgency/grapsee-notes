@@ -40,6 +40,11 @@ class PaperActiveRecoveryNativeTest {
     private val explicit get()=File(ctx.filesDir,"saved-editor-draft.json")
     private val media get()=File(ctx.filesDir,"handoff-editor-draft.json")
     private val journal get()=File(ctx.filesDir,"editor-active-recovery.json")
+    // Test-owned handshake only. The host observes this exact regular
+    // file using the same private run-as scope as the real journal. External
+    // artifacts remain independent evidence, not a second host input path.
+    private val privateReady get()=File(ctx.filesDir,"paper-active-recovery-native-ready.json")
+    private val privateReadyTemp get()=File(ctx.filesDir,".paper-active-recovery-native-ready.tmp")
     private val originalTitle="Paper recovery QA Original A"
     private val originalBody="Published writing before interruption"
     private val interruptedTitle="Paper recovery QA Interrupted A"
@@ -118,6 +123,7 @@ class PaperActiveRecoveryNativeTest {
         if(first){
             assertFalse(notebook.exists());assertFalse(journal.exists());noOtherCheckpoint()
             assertFalse(File(dir,"phase1-ready.json").exists());assertFalse(File(dir,"native-stages.txt").exists())
+            assertFalse(privateReady.exists());assertFalse(privateReadyTemp.exists())
             assertTrue(ctx.getSharedPreferences("grapsee.appearance",Context.MODE_PRIVATE).edit().putString("style","paper").putString("mode","system").commit())
         }
         val ui=inst.uiAutomation;val info=ui.serviceInfo;info.flags=info.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;ui.setServiceInfo(info)
@@ -209,9 +215,20 @@ class PaperActiveRecoveryNativeTest {
         }.exceptionOrNull()?.let(original::addSuppressed)
     }
     private fun writeReady(info:JSONObject){
-        val temp=File(dir,"phase1-ready.tmp");val ready=File(dir,"phase1-ready.json")
-        assertFalse(ready.exists());FileOutputStream(temp).use{it.write(info.toString().toByteArray(Charsets.UTF_8));it.fd.sync()}
-        assertTrue(temp.renameTo(ready));assertTrue(ready.isFile)
+        val bytes=info.toString().toByteArray(Charsets.UTF_8)
+        fun writeAtomic(temp:File,ready:File){
+            assertFalse(temp.exists());assertFalse(ready.exists())
+            FileOutputStream(temp).use{it.write(bytes);it.fd.sync()}
+            assertTrue(temp.renameTo(ready));assertTrue(ready.isFile);assertFalse(temp.exists())
+            assertArrayEquals(bytes,ready.readBytes())
+        }
+        val external=File(dir,"phase1-ready.json")
+        // Complete the real native external artifact first. Only then
+        // publish the exact same bytes as the one authoritative private
+        // host readiness marker, after the actual STOPPED checkpoint.
+        writeAtomic(File(dir,"phase1-ready.tmp"),external)
+        writeAtomic(privateReadyTemp,privateReady)
+        assertArrayEquals(external.readBytes(),privateReady.readBytes())
     }
 
     @Test fun testActualPhase1CheckpointBeforeProcessStop(){
@@ -273,7 +290,10 @@ class PaperActiveRecoveryNativeTest {
     }
 
     @Test fun testActualPhase2ResumeAfterProcessStop(){
-        val theme=preflight(false);val prior=JSONObject(File(dir,"phase1-ready.json").readText())
+        val theme=preflight(false);val external=File(dir,"phase1-ready.json").readBytes()
+        assertTrue(privateReady.isFile);assertFalse(privateReadyTemp.exists())
+        assertArrayEquals(external,privateReady.readBytes())
+        val prior=JSONObject(String(external,Charsets.UTF_8))
         val pid=Process.myPid();assertNotEquals(prior.getInt("pid"),pid)
         assertTrue(prior.getBoolean("actualStopped"));assertEquals("CREATED",prior.getString("actualLifecycle"))
         val oldRaw=File(dir,"phase1-notebook-before-interruption.json").readBytes()

@@ -86,10 +86,45 @@ class AssetReceiptTests(unittest.TestCase):
         query["actualQueryTarget"]=dict(target,actualHeightPx=62,actualSemanticHeightPx=62)
         self.write(name,json.dumps([query]))
         with self.assertRaisesRegex(ValueError,"full48"):r.actual_sticker_query(self.d,1)
-        c=dict(actualOwningCoverList=True,actualPhysicalSwipes=3,actualBrowseTarget=other,actualCoverPickerPresent=True)
+        # Synthetic-only hierarchy + PNG exercising the independent physical
+        # bounds parser. No native evidence or current app result.
+        import struct,zlib
+        def chunk(t,v):return struct.pack(">I",len(v))+t+v+struct.pack(">I",zlib.crc32(t+v)&0xffffffff)
+        row=b"\0"+b"".join(bytes((i%250,(2*i)%251,(3*i)%249)) for i in range(891))
+        png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",891,1980,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(row*1980))+chunk(b"IEND",b"")
+        self.write("diagnostic-system-actual-cover-list-browse-target.txt","NONCANONICAL genuine native system window.\nPackage=com.grapsee.notes\nandroid.view.View bounds=[100,1300][430,1408] visible=true clickable=true\n  android.widget.TextView text=Browse more notebook covers desc=null bounds=[110,1320][420,1380] visible=true clickable=false\n")
+        (self.d/"diagnostic-system-actual-cover-list-browse-target.png").write_bytes(png)
+        c=dict(actualOwningCoverList=True,actualPhysicalSwipes=3,actualBrowseTarget=other,actualCoverPickerPresent=True,
+               actualNativeScreenBounds=[100,1300,430,1408],actualNativeWindowBounds=[0,0,891,1980],
+               actualSafeDisplayBounds=[0,112,891,1914],actualPhysicalDisplayBounds=[0,0,891,1980])
         name="diagnostic-asset-cover-list-browse.json";self.write(name,json.dumps(c));self.assertEqual(r.actual_cover_browse(self.d)["physicalSwipes"],3)
-        c["actualPhysicalSwipes"]=0;self.write(name,json.dumps(c))
+        for k,v in (("actualPhysicalSwipes",0),("actualNativeWindowBounds",[0,112,891,2092]),
+                    ("actualNativeScreenBounds",[100,1957,430,2065]),("actualNativeScreenBounds",[100,1300,430,1354])):
+            bad=dict(c);bad[k]=v;self.write(name,json.dumps(bad))
+            with self.assertRaises(ValueError):r.actual_cover_browse(self.d)
+        self.write(name,json.dumps(c))
+        self.write("diagnostic-system-actual-cover-list-browse-target.txt","NONCANONICAL genuine native system window.\nPackage=com.grapsee.notes\nandroid.view.View bounds=[100,1300][430,1408] visible=false clickable=true\n  android.widget.TextView text=Browse more notebook covers desc=null bounds=[110,1320][420,1380] visible=true clickable=false\n")
         with self.assertRaises(ValueError):r.actual_cover_browse(self.d)
+    def test_appearance_queries_require_exact_current_owner_and_one_root_ime_replacement(self):
+        target=dict(actualNodeId=20,actualWidthPx=330,actualHeightPx=108,actualSemanticWidthPx=330,actualSemanticHeightPx=108,actualDensity=2.25,actualEnabled=True)
+        result=dict(target,actualNodeId=21)
+        data=[]
+        for role,query,ident in [("folder","Paraglider over hills","sheet:903aec28b86ec79efd0be145578dad8611fe5f23582605ca964817aaf67148f1:r01c01")]*3+[("cover","Winter fir tree with snow","covers:cv-0168")]*2:
+            data.append(dict(actualRole=role,actualQuery=query,actualCatalogueId=ident,actualQueryTarget=target,actualResultTarget=result,
+                actualRootImeBeforeInput=True,actualFocusedBeforeInput=True,actualReplacementCount=1,actualTextBeforeBack=query,
+                actualRootImeBeforeBack=True,actualBackSent=True,actualTextAfterBack=query,actualCurrentOwnerAndDraftAndRawNotebookUnchanged=True))
+        name="diagnostic-asset-appearance-search.json";self.write(name,json.dumps(data));self.assertEqual(len(r.actual_appearance_query(self.d)),5)
+        for k,v in (("actualReplacementCount",2),("actualRootImeBeforeInput",False),("actualFocusedBeforeInput",False),
+                    ("actualTextBeforeBack",""),("actualTextAfterBack",""),("actualBackSent",False),
+                    ("actualCurrentOwnerAndDraftAndRawNotebookUnchanged",False)):
+            bad=[dict(x) for x in data];bad[2][k]=v;self.write(name,json.dumps(bad))
+            with self.assertRaises(ValueError):r.actual_appearance_query(self.d)
+    def test_targeted_appearance_receipt_cannot_pass_full_scope(self):
+        r1=r.seal(self.d,"a"*40,True)
+        self.assertEqual(set(r1["cases"]),{"Light-appearance","Dark-appearance"})
+        self.assertFalse(r1["fullArtworkGate"]);self.assertFalse(r1["gatePassed"])
+        r2=r.seal(self.d,"a"*40)
+        self.assertEqual(set(r2["cases"]),set(r.CASES));self.assertNotIn("fullArtworkGate",r2)
     def test_actual_storage_trace_requires_true_payload_rejection_commit_and_same_process(self):
         capacity=dict(actualSdk=35,actualPrivateDirectory=True,actualJavaGetFileStoreSecurityException=True,actualStatFsAvailableBytes=12_000_000)
         self.write("diagnostic-asset-pack-private-storage-capacity.json",json.dumps(capacity))

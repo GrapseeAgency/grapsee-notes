@@ -240,9 +240,40 @@ private struct EditorDocumentScanner: UIViewControllerRepresentable {
 }
 
 @MainActor
+private final class ActiveEditorRecoveryPresentation:ObservableObject {
+    @Published private(set) var protection:ActiveEditorProtection
+    let session:ActiveEditorRecoverySession?
+    private let initial:EditorDraft
+    init(store:ActiveEditorRecoveryStore?,initial:EditorDraft,explicitBase:EditorDraft?,explicitBaseSHA256:String?,mediaBaseID:UUID?,mediaBaseSHA256:String?,
+         claimed:ActiveEditorRecoveryObservation?){
+        self.initial=initial
+        let actual=store.map{ActiveEditorRecoverySession(store:$0,initial:initial,explicitBase:explicitBase,explicitBaseSHA256:explicitBaseSHA256,
+                                                         mediaBaseID:mediaBaseID,mediaBaseSHA256:mediaBaseSHA256,claimed:claimed)}
+        session=actual;protection=actual?.protection ?? .idle
+        actual?.onProtectionChanged={[weak self] in self?.protection=$0}
+    }
+    var ownsCopy:Bool{session?.hasOwnedCopy==true}
+    func observe(_ draft:EditorDraft){
+        if let session{session.observe(draft)}
+        else if !initial.sameContent(draft){protection = .unavailable(lastCopy:false)}
+    }
+    @discardableResult func pauseAndFlush(_ draft:EditorDraft)async->Bool{
+        if let session{return await session.pauseAndFlush(draft)}
+        observe(draft);return initial.sameContent(draft)
+    }
+    func resume(_ draft:EditorDraft){if let session{session.resume(draft)}else{observe(draft)}}
+    func removeAfterSuccess()async throws{try await session?.removeAfterSuccess()}
+}
+
+@MainActor
 struct EditorHost: View {
     let initial: EditorDraft
     let previousSavedDraft: EditorDraft?
+    let previousSavedSHA256:String?
+    private var exactSavedOwner:ActiveEditorSavedOwner?{
+        guard let draft=previousSavedDraft,let sha=previousSavedSHA256 else{return nil}
+        return ActiveEditorSavedOwner(draft:draft,rawSHA256:sha)
+    }
     let previousMediaCheckpoint:EditorMediaCheckpoint?
     let folders: [NoteFolder]
     let tags: [NoteTag]
@@ -250,10 +281,10 @@ struct EditorHost: View {
     let templateStore:PaperTemplateStore?
     let onReload: () async -> Void
     let onCommit: (EditorDraft) async throws -> Void
-    let onSaveDraft: (EditorDraft,EditorDraft?) async throws -> Void
-    let onDiscardDraft: (EditorDraft?) async throws -> Void
-    let onCheckpoint:(EditorMediaCheckpoint,EditorMediaCheckpoint?) async throws -> Void
-    let onClearCheckpointAsync:(EditorMediaCheckpoint) async throws -> Void
+    let onSaveDraft: (EditorDraft,ActiveEditorSavedOwner?) async throws -> Void
+    let onDiscardDraft: (ActiveEditorSavedOwner) async throws -> Void
+    let onCheckpoint:(EditorMediaCheckpoint,ActiveEditorMediaOwner?) async throws -> ActiveEditorMediaOwner
+    let onClearCheckpointAsync:(ActiveEditorMediaOwner) async throws -> Void
     let onCleanupWarning:(String)->Void
     let onDelete: (EditorDraft) async throws -> Void
     @Environment(\.dismiss) private var dismiss
@@ -264,7 +295,13 @@ struct EditorHost: View {
     @State private var hasStagedReminder=false
     @State private var reminderStageUnavailable=false
     @StateObject private var voice = EditorVoiceRecorder()
+    @StateObject private var activeRecovery:ActiveEditorRecoveryPresentation
+    @State private var backgroundRecoveryTask:UIBackgroundTaskIdentifier = .invalid
+    @State private var backgroundRecoveryOwner:UUID?
     @State private var finishing = false
+    // A failed deliberate Save Copy restores the exact original live draft
+    // and its local Undo/Redo history. The new ID was never committed.
+    @State private var saveCopyFallback:EditorHistory?
     @State private var finishingLabel="Saving…"
     @State private var confirmation: Confirmation?
     @State private var errorText = ""
@@ -287,24 +324,33 @@ struct EditorHost: View {
     @State private var active = true
     @State private var pendingInitialScan=false
     @State private var mediaCheckpoint:EditorMediaCheckpoint?
+    @State private var mediaCheckpointSHA256:String?
+    private var exactMediaOwner:ActiveEditorMediaOwner?{
+        guard let checkpoint=mediaCheckpoint,let rawSHA=mediaCheckpointSHA256 else{return nil}
+        return ActiveEditorMediaOwner(checkpoint:checkpoint,rawSHA256:rawSHA)
+    }
     private enum Confirmation:Equatable { case discard, delete, error, mediaError, mediaPending, validation }
 
-    init(initial: EditorDraft, previousSavedDraft: EditorDraft?, previousMediaCheckpoint:EditorMediaCheckpoint?, initialScan:Bool=false, folders: [NoteFolder], tags: [NoteTag],reminderService:PaperReminderService?=nil,templateStore:PaperTemplateStore?=nil,
+    init(initial: EditorDraft, previousSavedDraft: EditorDraft?,previousSavedSHA256:String?, previousMediaCheckpoint:EditorMediaCheckpoint?,previousMediaSHA256:String?,
+         recoveryStore:ActiveEditorRecoveryStore?,claimedRecovery:ActiveEditorRecoveryObservation?, initialScan:Bool=false, folders: [NoteFolder], tags: [NoteTag],reminderService:PaperReminderService?=nil,templateStore:PaperTemplateStore?=nil,
          onReload: @escaping () async -> Void, onCommit: @escaping (EditorDraft)async throws->Void,
-         onSaveDraft: @escaping (EditorDraft,EditorDraft?)async throws->Void, onDiscardDraft: @escaping (EditorDraft?)async throws->Void,
-         onCheckpoint:@escaping (EditorMediaCheckpoint,EditorMediaCheckpoint?)async throws->Void,
-         onClearCheckpointAsync:@escaping (EditorMediaCheckpoint)async throws->Void,onCleanupWarning:@escaping (String)->Void,
+         onSaveDraft: @escaping (EditorDraft,ActiveEditorSavedOwner?)async throws->Void, onDiscardDraft: @escaping (ActiveEditorSavedOwner)async throws->Void,
+         onCheckpoint:@escaping (EditorMediaCheckpoint,ActiveEditorMediaOwner?)async throws->ActiveEditorMediaOwner,
+         onClearCheckpointAsync:@escaping (ActiveEditorMediaOwner)async throws->Void,onCleanupWarning:@escaping (String)->Void,
          onDelete: @escaping (EditorDraft)async throws->Void) {
         var working=initial;working.promoteLegacy()
-        self.initial=working;self.previousSavedDraft=previousSavedDraft;self.previousMediaCheckpoint=previousMediaCheckpoint;self.folders=folders;self.tags=tags;self.reminderService=reminderService;self.templateStore=templateStore
+        self.initial=working;self.previousSavedDraft=previousSavedDraft;self.previousSavedSHA256=previousSavedSHA256;self.previousMediaCheckpoint=previousMediaCheckpoint;self.folders=folders;self.tags=tags;self.reminderService=reminderService;self.templateStore=templateStore
         self.onReload=onReload;self.onCommit=onCommit;self.onSaveDraft=onSaveDraft;self.onDiscardDraft=onDiscardDraft;self.onDelete=onDelete
         self.onCheckpoint=onCheckpoint;self.onClearCheckpointAsync=onClearCheckpointAsync;self.onCleanupWarning=onCleanupWarning
         _history=State(initialValue:EditorHistory(working))
+        _activeRecovery=StateObject(wrappedValue:ActiveEditorRecoveryPresentation(store:recoveryStore,initial:working,
+            explicitBase:previousSavedDraft,explicitBaseSHA256:previousSavedSHA256,mediaBaseID:previousMediaCheckpoint?.id,mediaBaseSHA256:previousMediaSHA256,claimed:claimedRecovery))
         _mediaCheckpoint=State(initialValue:previousMediaCheckpoint)
+        _mediaCheckpointSHA256=State(initialValue:previousMediaSHA256)
         _pendingInitialScan=State(initialValue:initialScan && working.original==nil)
     }
     private var draft: Binding<EditorDraft> {
-        Binding(get: { history.current }, set: { if !finishing {history.replace($0)} })
+        Binding(get: { history.current }, set: { if !finishing {history.replace($0);recordActiveRecovery()} })
     }
     private var dirty: Bool { !history.current.sameContent(initial) }
     private var mediaBusy: Bool { pendingCoverCandidate != nil || preparingPreviewID != nil || checkpointBusy || readingFile || voice.recording || voice.preparing || showScanner || activeScannerID != nil || activeFileID != nil || filePresentationPending }
@@ -313,6 +359,7 @@ struct EditorHost: View {
     var body: some View {
         ReferenceNoteEditor(draft: draft, folders: folders, tags: tags,
             reminderService:reminderService,templateStore:templateStore,reminderStaged:hasStagedReminder,reminderStatusUnavailable:reminderStageUnavailable,
+            activeRecoveryProtection:activeRecovery.protection,
             onReminderStageChanged:{hasStagedReminder=$0;reminderStageUnavailable=false},
             onSave: save, onSaveDraft: saveDraft, onCancel: cancel, onDelete: { confirmation = .delete },
             onAttach: { openFiles(imageOnly:false) }, onImage: { openFiles(imageOnly:true) },
@@ -320,14 +367,14 @@ struct EditorHost: View {
             customCoverCandidate:customCoverCandidate,onChooseCustomCover:{openFile(.cover)},
             onClearCustomCoverCandidate:clearCoverCandidate,
             onRemoveAttachment: { id in change { $0.attachments.removeAll { $0.id == id } } },
-            onViewAttachment: preview, onUndo: { history.undo() }, onRedo: { history.redo() },
+            onViewAttachment: preview, onUndo: { history.undo();recordActiveRecovery() }, onRedo: { history.redo();recordActiveRecovery() },
             canUndo: history.canUndo, canRedo: history.canRedo,
             onFormat: { format in change { $0.format(format) } },
             onApplyStyle: { key,value,slashRange in
                 guard !finishing else{return false}
                 var updated=history.current
                 guard updated.applyCommand(key:key,value:value,slashRange:slashRange) else{return false}
-                history.replace(updated);return true
+                history.replace(updated);recordActiveRecovery();return true
             },
             onAddTask: { value in change { $0.addTask(value) } },
             onToggleTask: { id in change { $0.toggleTask(id) } },
@@ -399,7 +446,10 @@ struct EditorHost: View {
             .onChange(of:confirmation){value in if value==nil{publishPendingCover()}}
             .interactiveDismissDisabled(dirty || hasStagedReminder || reminderStageUnavailable || previousSavedDraft != nil || mediaCheckpoint != nil || finishing || mediaBusy)
             .onChange(of:scenePhase) { phase in
-                if phase == .background {voice.stopForInterruption()}
+                if phase == .background {
+                    voice.stopForInterruption()
+                    protectForBackground()
+                }else if phase == .active,active,!finishing,!mediaBusy{activeRecovery.resume(history.current)}
             }
             .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { notice in
                 if let type=notice.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -408,6 +458,7 @@ struct EditorHost: View {
             .onAppear {
                 active=true
                 refreshStagedReminder()
+                if !finishing,!mediaBusy{activeRecovery.resume(history.current)}
                 // Consume only this explicit Home Scan entry intent, once.
                 // Existing/recovered note editors and later appearances do
                 // not launch a camera.
@@ -425,13 +476,44 @@ struct EditorHost: View {
                 // not abandonment of the originating draft.
                 if finishing || (!mediaBusy && previewURL == nil) {
                     active=false;voice.cancel();clearPreview()
+                    // A true unexpected disappearance is not confirmation to
+                    // delete anything. The exact last durable copy remains.
+                    if !finishing{protectForBackground()}
                 }
             }
     }
 
     private func change(_ action: (inout EditorDraft)->Void) {
         guard !finishing else { return }
-        var value=history.current;action(&value);history.replace(value)
+        var value=history.current;action(&value);history.replace(value);recordActiveRecovery()
+    }
+    private func recordActiveRecovery(){activeRecovery.observe(history.current)}
+    private func protectForBackground(){
+        guard !finishing,backgroundRecoveryOwner==nil else{return}
+        // UIKit grants a genuinely bounded background interval. Expiration
+        // does not claim that the pending write reached durable storage.
+        let owner=UUID();backgroundRecoveryOwner=owner
+        let task=UIApplication.shared.beginBackgroundTask(withName:"Grapsee editor recovery"){
+            Task{@MainActor in endBackgroundRecovery(owner)}
+        }
+        backgroundRecoveryTask=task
+        Task{@MainActor in
+            guard backgroundRecoveryOwner==owner,!finishing,scenePhase == .background || !active else{
+                endBackgroundRecovery(owner);return
+            }
+            // Read the latest actual editor value at this accepted owner,
+            // not an old pre-suspension snapshot after foreground reentry.
+            _=await activeRecovery.pauseAndFlush(history.current)
+            let stillOwner=backgroundRecoveryOwner==owner
+            endBackgroundRecovery(owner)
+            if stillOwner,scenePhase == .active,active,!finishing,!mediaBusy{activeRecovery.resume(history.current)}
+        }
+    }
+    private func endBackgroundRecovery(_ owner:UUID){
+        guard backgroundRecoveryOwner==owner else{return}
+        let token=backgroundRecoveryTask
+        backgroundRecoveryTask = .invalid;backgroundRecoveryOwner=nil
+        if token != .invalid{UIApplication.shared.endBackgroundTask(token)}
     }
     private func fail(_ error: Error) {
         errorText=(error as? LocalizedError)?.errorDescription ?? "Your draft is still here. The requested change could not be saved."
@@ -441,22 +523,33 @@ struct EditorHost: View {
         errorText=(error as? LocalizedError)?.errorDescription ?? "The selected media could not be attached."
         confirmation = .mediaError
     }
-    private func finish(_ label:String="Saving…",_ action:@escaping ()async throws->Void) {
-        guard !finishing else { return }
+    private func finish(_ label:String="Saving…",afterJournal:(()async ->Void)?=nil,_ action:@escaping ()async throws->Void) {
+        guard active,!finishing else { return }
         guard !mediaBusy else { confirmation = .mediaPending; return }
         finishingLabel=label;finishing=true;confirmation=nil
         Task { @MainActor in
+            _=await activeRecovery.pauseAndFlush(history.current)
+            guard active,finishing else{return}
             do {
                 try await action()
                 await clearCheckpointAfterSuccess()
-                confirmation=nil;dismiss()
-            } catch {finishing=false;fail(error)}
+                do{try await activeRecovery.removeAfterSuccess()}
+                catch{onCleanupWarning("Your requested change succeeded, but an earlier recovery copy remains. A newer copy was not deleted.")}
+                await afterJournal?()
+                saveCopyFallback=nil;confirmation=nil;dismiss()
+            } catch {
+                if let fallback=saveCopyFallback{history=fallback;saveCopyFallback=nil}
+                finishing=false;activeRecovery.resume(history.current);fail(error)
+            }
         }
     }
     private func save() {
         guard !finishing else{return}
         guard !mediaBusy else{confirmation = .mediaPending;return}
-        guard history.current.validContent else {confirmation = .validation;return}
+        guard history.current.validContent else {
+            if let fallback=saveCopyFallback{history=fallback;saveCopyFallback=nil;activeRecovery.resume(history.current)}
+            confirmation = .validation;return
+        }
         let edited=history.current
         finish("Saving note…") {
             try await onCommit(edited)
@@ -465,7 +558,10 @@ struct EditorHost: View {
     }
     private func saveDraft() {
         let edited=history.current
-        finish("Saving draft…") {try await onSaveDraft(edited,previousSavedDraft)}
+        finish("Saving draft…") {
+            guard previousSavedDraft==nil || exactSavedOwner != nil else{throw NotesError.changedOnDisk}
+            try await onSaveDraft(edited,exactSavedOwner)
+        }
     }
     private func reloadAfterError(){
         guard !finishing,!mediaBusy else{return}
@@ -477,12 +573,17 @@ struct EditorHost: View {
         let current=history.current
         finishingLabel="Loading notes…";finishing=true;confirmation=nil
         Task { @MainActor in
+            // Preserve the exact original recovery identity before an
+            // explicitly requested Save Copy changes the live draft ID.
+            _=await activeRecovery.pauseAndFlush(current)
             await onReload()
+            guard active,finishing,history.current.id==current.id,history.current.sameContent(current) else{return}
             var copy=EditorDraft(note:nil,folderId:current.folderId,kind:current.kind)
             copy.title=current.title;copy.body=current.body;copy.artworkIndex=current.artworkIndex;copy.paperCoverIndex=current.paperCoverIndex;copy.hideCover=current.hideCover;copy.checklistDueAt=current.checklistDueAt;copy.customCover=current.customCover;copy.themeIndex=current.themeIndex;copy.paperColor=current.paperColor;copy.penColor=current.penColor
             copy.richVersion=current.richVersion;copy.richRuns=current.richRuns;copy.typingStyles=current.typingStyles;copy.legacyTextSource=current.effectiveLegacySource
             copy.tags=current.tags;copy.pinned=current.pinned;copy.favorite=current.favorite;copy.archived=current.archived;copy.attachments=current.attachments
             copy.stickers=current.stickers
+            saveCopyFallback=history
             history=EditorHistory(copy);finishing=false;save()
         }
     }
@@ -490,7 +591,7 @@ struct EditorHost: View {
         guard !finishing else { return }
         if checkpointBusy{confirmation = .mediaPending;return}
         if mediaBusy { confirmation = .discard }
-        else if dirty || hasStagedReminder || reminderStageUnavailable || previousSavedDraft != nil || mediaCheckpoint != nil { confirmation = .discard }
+        else if dirty || hasStagedReminder || reminderStageUnavailable || previousSavedDraft != nil || mediaCheckpoint != nil || activeRecovery.ownsCopy { confirmation = .discard }
         else { dismiss() }
     }
     private func discard() {
@@ -502,14 +603,19 @@ struct EditorHost: View {
         voice.cancel(); preparingPreviewID=nil;activeFileID=nil;activeFileCheckpointID=nil;filePresentationPending=false
         readingFile=false;fileRequest=nil;activeScannerID=nil;scannerResultHandled=false;showScanner=false
         importingCover=false;customCoverCandidate=nil;pendingCoverCandidate=nil;coverPreviewCheckpointID=nil
-        finish("Discarding draft…") {
+        let draftID=history.current.id
+        let staged:PaperReminder?=try? reminderService?.staged(draftID:draftID)
+        finish("Discarding draft…",afterJournal:{
+            if let reminderService,let staged{
+                do{
+                    if try await reminderService.cancelDraftIfUnowned(draftID:draftID,expected:staged){hasStagedReminder=false}
+                }catch{onCleanupWarning("The draft was discarded, but its staged reminder could not be cleared safely.")}
+            }
+        }){
             try await clearCheckpointStrictAsync()
-            if let previousSavedDraft {try await onDiscardDraft(previousSavedDraft)}
-            // The actual discard above succeeded; only now discard the
-            // reminder linked to this exact unpublished draft.
-            if let reminderService{
-                do{try reminderService.cancelDraft(draftID:history.current.id);hasStagedReminder=false}
-                catch{onCleanupWarning("The draft was discarded, but its staged reminder could not be cleared.")}
+            if previousSavedDraft != nil{
+                guard let exactSavedOwner else{throw NotesError.changedOnDisk}
+                try await onDiscardDraft(exactSavedOwner)
             }
         }
     }
@@ -526,35 +632,58 @@ struct EditorHost: View {
     }
     private func beginMediaHandoff(_ kind:EditorMediaHandoff,onReady:@escaping(UUID)->Void) {
         guard active,!mediaBusy,!finishing else{return}
-        let checkpoint=EditorMediaCheckpoint(kind:kind,draft:history.current,previousSavedDraft:previousSavedDraft)
-        let expected=mediaCheckpoint
+        let checkpoint=EditorMediaCheckpoint(kind:kind,draft:history.current,previousSavedDraft:previousSavedDraft,previousSavedDraftSHA256:previousSavedSHA256)
+        let expected=exactMediaOwner
+        guard mediaCheckpoint==nil || expected != nil else{
+            errorText="The previous media recovery owner could not be verified. It has been kept.";confirmation = .mediaError;return
+        }
         checkpointBusy=true
         Task { @MainActor in
+            _=await activeRecovery.pauseAndFlush(checkpoint.draft)
+            guard active,!finishing,checkpointBusy,exactMediaOwner==expected,
+                  history.current.id==checkpoint.draft.id,history.current.sameContent(checkpoint.draft) else{
+                checkpointBusy=false
+                if active,!finishing{activeRecovery.resume(history.current)}
+                return
+            }
             do {
-                try await onCheckpoint(checkpoint,expected)
-                mediaCheckpoint=checkpoint
+                let owned=try await onCheckpoint(checkpoint,expected)
+                guard owned.checkpoint==checkpoint else{throw NotesError.changedOnDisk}
+                mediaCheckpoint=owned.checkpoint;mediaCheckpointSHA256=owned.rawSHA256
                 checkpointBusy=false
                 guard active,!finishing else{return}
                 onReady(checkpoint.id)
             } catch {
-                checkpointBusy=false
+                checkpointBusy=false;activeRecovery.resume(history.current)
                 errorText="The unsaved note could not be protected for the external media picker. No picker was opened."
                 confirmation = .mediaError
             }
         }
     }
     private func finishMediaHandoff(expectedID:UUID) {
-        guard active,let checkpoint=mediaCheckpoint,checkpoint.id==expectedID,!checkpointBusy else{return}
+        guard active,let owner=exactMediaOwner,owner.checkpoint.id==expectedID,!checkpointBusy else{return}
         checkpointBusy=true
         Task { @MainActor in
+            // The latest actual result (including a newly added attachment
+            // or cover) must be durably protected before removing the older
+            // media handoff. Never discard an older recovery copy on failure.
+            let protected=await activeRecovery.pauseAndFlush(history.current)
+            guard active,checkpointBusy,exactMediaOwner==owner else{
+                checkpointBusy=false;return
+            }
+            guard protected else{
+                checkpointBusy=false;activeRecovery.resume(history.current)
+                errorText="The current edit remains open. Its earlier media recovery copy was kept because the latest recovery could not be saved."
+                confirmation = .mediaError;return
+            }
             do {
-                try await onClearCheckpointAsync(checkpoint)
-                if mediaCheckpoint?.id==expectedID{mediaCheckpoint=nil}
+                try await onClearCheckpointAsync(owner)
+                if exactMediaOwner==owner{mediaCheckpoint=nil;mediaCheckpointSHA256=nil}
             } catch {
                 errorText="The media handoff ended, but its private recovery copy could not be cleared. Your current editor remains unchanged."
                 confirmation = .mediaError
             }
-            checkpointBusy=false
+            checkpointBusy=false;activeRecovery.resume(history.current)
         }
     }
     private func clearCoverCandidate(){
@@ -567,20 +696,24 @@ struct EditorHost: View {
         // Both the deliberate draft discard and the post-Save cleanup use the
         // same serialized, exact durable checkpoint ownership boundary.
         guard !checkpointBusy else{throw NotesError.changedOnDisk}
-        guard let checkpoint=mediaCheckpoint else{return}
+        guard mediaCheckpoint != nil else{return}
+        guard let owner=exactMediaOwner else{throw NotesError.changedOnDisk}
         checkpointBusy=true
         defer{checkpointBusy=false}
-        try await onClearCheckpointAsync(checkpoint)
-        guard mediaCheckpoint?.id==checkpoint.id else{throw NotesError.changedOnDisk}
-        mediaCheckpoint=nil
+        try await onClearCheckpointAsync(owner)
+        guard exactMediaOwner==owner else{throw NotesError.changedOnDisk}
+        mediaCheckpoint=nil;mediaCheckpointSHA256=nil
     }
     private func clearCheckpointAfterSuccess()async {
         do {try await clearCheckpointStrictAsync()}
         catch {onCleanupWarning("Your requested change succeeded, but an interrupted-media recovery copy remains. It has not overwritten your saved content.")}
     }
     private func clearExplicitDraftAfterCommit()async {
-        guard let previousSavedDraft else{return}
-        do {try await onDiscardDraft(previousSavedDraft)}
+        guard previousSavedDraft != nil else{return}
+        do {
+            guard let exactSavedOwner else{throw NotesError.changedOnDisk}
+            try await onDiscardDraft(exactSavedOwner)
+        }
         catch {onCleanupWarning("Your requested change succeeded, but a saved draft could not be cleared safely. A newer draft has not been deleted.")}
     }
 

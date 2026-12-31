@@ -10,7 +10,7 @@ from paper_d_offline_smoke_receipt import strict_json
 GUEST="emulator-5556"
 PACKAGE="com.grapsee.notes"
 PRIVATE={"notebook":"notes-v1.json","explicit":"saved-editor-draft.json","media":"handoff-editor-draft.json","journal":"editor-active-recovery.json"}
-EXTERNAL="/sdcard/Android/data/com.grapsee.notes/files/paper-active-recovery-native/phase1-ready.json"
+READY="paper-active-recovery-native-ready.json"
 MAX=16*1024*1024
 UUID=re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 HEX=re.compile(r"[0-9a-f]{64}")
@@ -48,7 +48,7 @@ def actual_process(guest):
 
 def leaf(guest,name):
     if name=="ready":
-        path=EXTERNAL;prefix=path.rsplit("/",1)[0];private=True
+        path="files/"+READY;prefix="files";private=True
     else:
         require(name in PRIVATE,"Not an authorized synthetic leaf")
         path="files/"+PRIVATE[name];prefix="files";private=True
@@ -100,21 +100,28 @@ def actual_ready(guest,boot):
     require(all(isinstance(ready[k],str) and UUID.fullmatch(ready[k]) for k in ("noteId","draftId","sessionId")) and all(isinstance(ready[k],str) and HEX.fullmatch(ready[k]) for k in ("originalNotebookSHA256","journalSHA256")),"Actual native STOPPED owner/hash malformed")
     raw,meta=leaves(guest,boot)
     require(meta["pid"]==ready["pid"] and meta["private"]["notebook"]==ready["originalNotebookSHA256"] and meta["private"]["journal"]==ready["journalSHA256"] and meta["private"]["explicit"] is None and meta["private"]["media"] is None,"Actual live STOPPED notebook/recovery/PID bytes differ from native marker")
+    if leaf(guest,"ready")!=marker:raise SnapshotRaced("Actual private readiness marker changed during observation")
     return marker,ready,raw,meta
 
 def initial(guest,boot,directory):
     raw,meta=leaves(guest,boot)
     require(all(x is None for x in raw.values()) and meta["pid"] is None and leaf(guest,"ready") is None,"Fresh disposable app not empty/stopped")
     persist(directory,"initial",raw,meta)
+    write_json(directory,"host-initial-ready-state.json",dict(guest=guest,bootId=boot,pid=None,privateReadyPresent=False))
 
 def wait_ready(guest,boot,directory):
-    deadline=time.monotonic()+480
+    started=time.monotonic();deadline=started+480;attempts=0;next_report=started
     while time.monotonic()<deadline:
+        attempts+=1
+        if time.monotonic()>=next_report:
+            print(f"ACTUAL_PRIVATE_READY_WAIT attempts={attempts} elapsedSeconds={int(time.monotonic()-started)}",flush=True)
+            next_report=time.monotonic()+10
         try:found=actual_ready(guest,boot)
         except SnapshotRaced:time.sleep(.2);continue
         if found is None:time.sleep(.35);continue
         marker,ready,raw,meta=found
-        write_once(directory,"host-phase1-ready.json",marker);persist(directory,"phase1",raw,meta);return
+        write_once(directory,"host-phase1-ready.json",marker);persist(directory,"phase1",raw,meta)
+        print(f"ACTUAL_PRIVATE_READY_OBSERVED attempts={attempts}",flush=True);return
     raise RuntimeError("Actual native STOPPED checkpoint marker was not observed")
 
 def stop_live(guest,boot,directory):
@@ -124,6 +131,7 @@ def stop_live(guest,boot,directory):
     require(found is not None and found[0]==original,"Actual live phase1 changed before host stop")
     _,ready,raw,meta=found
     require(all(raw[k] is None or raw[k]==(directory/f"host-phase1-{k}.json").read_bytes() for k in PRIVATE),"Actual phase1 bytes changed before host stop")
+    write_once(directory,"host-immediately-before-stop-ready.json",original)
     persist(directory,"immediately-before-stop",raw,meta)
     require(actual_process(guest)[0]==ready["pid"] and boot_id(guest)==boot,"Actual target process changed before stop")
     actual=adb(guest,"shell","-T","am force-stop "+PACKAGE,allow_failure=True,timeout=20)
@@ -139,6 +147,9 @@ def stop_live(guest,boot,directory):
     stopped,stopped_meta=leaves(guest,boot)
     persist(directory,"after-stop",stopped,stopped_meta)
     require(stopped==raw and stopped_meta["pid"] is None and not stopped_meta["processRows"],"Actual process stop altered protected scoped bytes or app still running")
+    stopped_ready=leaf(guest,"ready")
+    require(stopped_ready==original and actual_process(guest)[0] is None and boot_id(guest)==boot,"Actual private readiness marker changed or process returned after stop")
+    write_once(directory,"host-after-stop-ready.json",stopped_ready)
 
 def observe(guest,boot,directory):
     known={};stop=directory/"observer-stop";deadline=time.monotonic()+1000;seen=False
@@ -160,6 +171,9 @@ def observe(guest,boot,directory):
 def after(guest,boot,directory):
     raw,meta=leaves(guest,boot)
     persist(directory,"after-phase2",raw,meta)
+    marker=leaf(guest,"ready")
+    require(marker==(directory/"host-phase1-ready.json").read_bytes() and boot_id(guest)==boot,"Actual private readiness marker changed through phase2")
+    write_once(directory,"host-after-phase2-ready.json",marker)
     require(raw["notebook"] is not None and all(raw[k] is None for k in ("journal","explicit","media")),"Actual final durable note/recovery cleanup missing")
 
 def main():

@@ -854,7 +854,7 @@ struct EditorHistory {
 
 /// Highest understood editor and media checkpoint schemas, not forced writer versions.
 let draftReadSchemaVersion=9
-let mediaCheckpointReadSchemaVersion=8
+let mediaCheckpointReadSchemaVersion=9
 struct EditorDraftStore: Sendable {
     let url: URL
     private struct Document: Codable { let version: Int; let draft: EditorDraft }
@@ -868,7 +868,7 @@ struct EditorDraftStore: Sendable {
         guard let bytes=try readPrivateRegularFile(url) else{return nil}
         return try decode(bytes)
     }
-    fileprivate func draftDeskRecord()throws->(EditorDraft,Data)?{
+    func draftDeskRecord()throws->(EditorDraft,Data)?{
         guard let bytes=try readPrivateRegularFile(url) else{return nil}
         return (try decode(bytes),bytes)
     }
@@ -906,10 +906,24 @@ struct EditorMediaCheckpoint: Codable, Equatable, Identifiable, Sendable {
     let kind: EditorMediaHandoff
     let draft: EditorDraft
     let previousSavedDraft: EditorDraft?
-    init(id:UUID=UUID(),kind:EditorMediaHandoff,draft:EditorDraft,previousSavedDraft:EditorDraft?) {
-        self.id=id;self.kind=kind;self.draft=draft;self.previousSavedDraft=previousSavedDraft
+    // Only an actual observed historical explicit owner can grant later
+    // destructive authority. Older media versions never inferred one.
+    let previousSavedDraftSHA256:String?
+    private enum CodingKeys:String,CodingKey{case id,kind,draft,previousSavedDraft,previousSavedDraftSHA256}
+    init(id:UUID=UUID(),kind:EditorMediaHandoff,draft:EditorDraft,previousSavedDraft:EditorDraft?,previousSavedDraftSHA256:String?=nil) {
+        self.id=id;self.kind=kind;self.draft=draft;self.previousSavedDraft=previousSavedDraft;self.previousSavedDraftSHA256=previousSavedDraftSHA256
     }
-    var isValid:Bool {draft.validStructure && (previousSavedDraft?.validStructure ?? true)}
+    init(from decoder:Decoder)throws{
+        let c=try decoder.container(keyedBy:CodingKeys.self)
+        id=try c.decode(UUID.self,forKey:.id);kind=try c.decode(EditorMediaHandoff.self,forKey:.kind)
+        draft=try c.decode(EditorDraft.self,forKey:.draft);previousSavedDraft=try c.decodeIfPresent(EditorDraft.self,forKey:.previousSavedDraft)
+        previousSavedDraftSHA256=c.contains(.previousSavedDraftSHA256) ? try c.decode(String.self,forKey:.previousSavedDraftSHA256):nil
+    }
+    var isValid:Bool{
+        draft.validStructure && (previousSavedDraft?.validStructure ?? true) &&
+        (previousSavedDraftSHA256.map{hash in previousSavedDraft != nil && hash.utf8.count==64 && hash.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil} ?? true)
+    }
+    var hasPreviousSavedFingerprint:Bool{previousSavedDraftSHA256 != nil}
     var hasPaperCoverMetadata:Bool {draft.hasPaperCoverMetadata || previousSavedDraft?.hasPaperCoverMetadata==true}
     var hasBatchBCoverMetadata:Bool {draft.hasBatchBCoverMetadata || previousSavedDraft?.hasBatchBCoverMetadata==true}
     var hasBatchCMetadata:Bool {draft.hasBatchCMetadata || previousSavedDraft?.hasBatchCMetadata==true}
@@ -923,14 +937,14 @@ struct EditorMediaCheckpointStore: Sendable {
     private func decode(_ bytes:Data)throws->EditorMediaCheckpoint {
         try validateStrictPrivateJSON(bytes)
         let document=try JSONDecoder().decode(Document.self,from:bytes)
-        guard (1...mediaCheckpointReadSchemaVersion).contains(document.version), (document.version>=4 || !document.checkpoint.hasPaperCoverMetadata), (document.version>=5 || !document.checkpoint.hasBatchBCoverMetadata), (document.version>=6 || !document.checkpoint.hasBatchCMetadata), (document.version>=7 || !document.checkpoint.hasBatchDMetadata),(document.version>=8 || !document.checkpoint.hasStickerMetadata),document.checkpoint.isValid else{throw NotesError.invalidDocument}
+        guard (1...mediaCheckpointReadSchemaVersion).contains(document.version), (document.version>=4 || !document.checkpoint.hasPaperCoverMetadata), (document.version>=5 || !document.checkpoint.hasBatchBCoverMetadata), (document.version>=6 || !document.checkpoint.hasBatchCMetadata), (document.version>=7 || !document.checkpoint.hasBatchDMetadata),(document.version>=8 || !document.checkpoint.hasStickerMetadata),((document.version==9)==document.checkpoint.hasPreviousSavedFingerprint),document.checkpoint.isValid else{throw NotesError.invalidDocument}
         return document.checkpoint
     }
     func read()throws->EditorMediaCheckpoint? {
         guard let bytes=try readPrivateRegularFile(url) else{return nil}
         return try decode(bytes)
     }
-    fileprivate func draftDeskRecord()throws->(EditorMediaCheckpoint,Data)?{
+    func draftDeskRecord()throws->(EditorMediaCheckpoint,Data)?{
         guard let bytes=try readPrivateRegularFile(url) else{return nil}
         return (try decode(bytes),bytes)
     }
@@ -938,7 +952,7 @@ struct EditorMediaCheckpointStore: Sendable {
         try NotesPersistence.transaction {
         guard checkpoint.isValid else{throw NotesError.invalidMetadata}
         guard try read()==expected else{throw NotesError.changedOnDisk}
-        let version=checkpoint.hasStickerMetadata ? 8 : (checkpoint.hasBatchDMetadata ? 7 : (checkpoint.hasBatchCMetadata ? 6 : (checkpoint.hasBatchBCoverMetadata ? 5 : (checkpoint.hasPaperCoverMetadata ? 4 : 3))))
+        let version=checkpoint.hasPreviousSavedFingerprint ? 9 : (checkpoint.hasStickerMetadata ? 8 : (checkpoint.hasBatchDMetadata ? 7 : (checkpoint.hasBatchCMetadata ? 6 : (checkpoint.hasBatchBCoverMetadata ? 5 : (checkpoint.hasPaperCoverMetadata ? 4 : 3)))))
         let bytes=try JSONEncoder().encode(Document(version:version,checkpoint:checkpoint))
         guard try decode(bytes)==checkpoint else{throw NotesError.invalidDocument}
         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
@@ -958,31 +972,29 @@ struct EditorMediaCheckpointStore: Sendable {
 }
 
 
-/// One exact, read-only recovery lookup except for a checkpoint already
-/// represented by the current durable note. All access is serialized with
-/// store writes; a newer independently saved draft is never discarded.
+/// Read-only recovery lookup. Even an exact already-committed copy is
+/// retained until a deliberate explicit discard of its current owner.
 enum EditorRecoveryLookup:Sendable {
-    case none,saved(EditorDraft),media(EditorMediaCheckpoint)
+    case none,saved(EditorDraft),media(EditorMediaCheckpoint),committedSaved(EditorDraft),committedMedia(EditorMediaCheckpoint)
 }
 func recoverEditorMedia(notebook:FileNotesStore,media:EditorMediaCheckpointStore)throws->EditorMediaCheckpoint? {
     try NotesPersistence.transaction {
         guard let checkpoint=try media.read() else{return nil}
-        let current=try notebook.snapshot()
-        if let note=current.notes.first(where:{$0.id==checkpoint.draft.id}),checkpoint.draft.matchesCommitted(note) {
-            try media.discard(expected:checkpoint)
-            return nil
-        }
+        _=try notebook.snapshot()
         return checkpoint
     }
 }
 func lookupEditorRecovery(notebook:FileNotesStore,drafts:EditorDraftStore,media:EditorMediaCheckpointStore)throws->EditorRecoveryLookup {
     try NotesPersistence.transaction {
-        if let checkpoint=try recoverEditorMedia(notebook:notebook,media:media){return .media(checkpoint)}
-        guard let draft=try drafts.read() else{return .none}
         let current=try notebook.snapshot()
-        if let note=current.notes.first(where:{$0.id==draft.id}),draft.matchesCommitted(note) {
-            try drafts.discard(expected:draft);return .none
+        if let checkpoint=try media.read(){
+            if let note=current.notes.first(where:{$0.id==checkpoint.draft.id}),checkpoint.draft.matchesCommitted(note){
+                return .committedMedia(checkpoint)
+            }
+            return .media(checkpoint)
         }
+        guard let draft=try drafts.read() else{return .none}
+        if let note=current.notes.first(where:{$0.id==draft.id}),draft.matchesCommitted(note){return .committedSaved(draft)}
         return .saved(draft)
     }
 }
@@ -997,12 +1009,16 @@ struct PaperDraftDeskMetrics:Equatable,Sendable{
 struct PaperDraftDeskSnapshot:Equatable,Sendable{
     let saved:EditorDraft?
     let media:EditorMediaCheckpoint?
+    let activeRecovery:ActiveEditorRecoveryOffer?
     let savedNote:Note?
     let mediaNote:Note?
     let savedMetrics:PaperDraftDeskMetrics?
     let mediaMetrics:PaperDraftDeskMetrics?
+    let recoveryMetrics:PaperDraftDeskMetrics?
     fileprivate let savedBytes:Data?
+    let savedSHA256:String?
     fileprivate let mediaBytes:Data?
+    let mediaSHA256:String?
     var savedMatchesCommitted:Bool{
         guard let saved,let savedNote else{return false}
         return saved.matchesCommitted(savedNote)
@@ -1013,9 +1029,10 @@ struct PaperDraftDeskSnapshot:Equatable,Sendable{
     }
     var hasProtectedMedia:Bool{media != nil && !mediaMatchesCommitted}
     var mayResumeSaved:Bool{saved != nil && !savedMatchesCommitted && !hasProtectedMedia}
-    var mayStartNew:Bool{saved==nil && media==nil}
+    var mayStartNew:Bool{saved==nil && media==nil && activeRecovery==nil}
     var primaryAction:PaperDraftDeskAction?{
         if hasProtectedMedia{return .reviewMedia}
+        if activeRecovery != nil{return .reviewRecovery}
         if mayResumeSaved{return .resumeSaved}
         if savedMatchesCommitted{return .openCommittedSaved}
         if mediaMatchesCommitted{return .openCommittedMedia}
@@ -1080,12 +1097,13 @@ struct PaperDraftDeskLoadKey:Hashable,Sendable{
 }
 
 enum PaperDraftDeskAction:Equatable,Sendable{
-    case new,resumeSaved,reviewMedia,openCommittedSaved,openCommittedMedia
+    case new,resumeSaved,reviewMedia,reviewRecovery,openCommittedSaved,openCommittedMedia
 }
 enum PaperDraftDeskOpening:Sendable{
-    case new,saved(EditorDraft),media(EditorMediaCheckpoint),committed(UUID)
+    case new,saved(EditorDraft),media(EditorMediaCheckpoint),recovery(ActiveEditorRecoveryOffer),committed(UUID)
 }
-func readPaperDraftDesk(notebook:FileNotesStore,drafts:EditorDraftStore,media:EditorMediaCheckpointStore)throws->PaperDraftDeskSnapshot{
+func readPaperDraftDesk(notebook:FileNotesStore,drafts:EditorDraftStore,media:EditorMediaCheckpointStore,
+                        recovery:ActiveEditorRecoveryStore?=nil)throws->PaperDraftDeskSnapshot{
     try NotesPersistence.transaction {
         // Decode each actual regular file once. Retain the exact bytes used
         // for the display, so selection CAS also catches same-ID rewrites,
@@ -1095,16 +1113,20 @@ func readPaperDraftDesk(notebook:FileNotesStore,drafts:EditorDraftStore,media:Ed
         let actual=try notebook.snapshot()
         let savedNote=saved.flatMap{record in actual.notes.first{$0.id==record.0.id}}
         let mediaNote=interrupted.flatMap{record in actual.notes.first{$0.id==record.0.draft.id}}
-        return PaperDraftDeskSnapshot(saved:saved?.0,media:interrupted?.0,savedNote:savedNote,mediaNote:mediaNote,
+        let journal=try recovery?.observation()
+        let offer=journal.map{makeActiveEditorRecoveryOffer($0,explicit:saved,media:interrupted,book:actual)}
+        return PaperDraftDeskSnapshot(saved:saved?.0,media:interrupted?.0,activeRecovery:offer,savedNote:savedNote,mediaNote:mediaNote,
             savedMetrics:saved.map{PaperDraftDeskSnapshot.metrics($0.0)},
             mediaMetrics:interrupted.map{PaperDraftDeskSnapshot.metrics($0.0.draft)},
-            savedBytes:saved?.1,mediaBytes:interrupted?.1)
+            recoveryMetrics:journal.map{PaperDraftDeskSnapshot.metrics($0.record.draft)},
+            savedBytes:saved?.1,savedSHA256:saved.map{paperAssetSHA256($0.1)},mediaBytes:interrupted?.1,mediaSHA256:interrupted.map{paperAssetSHA256($0.1)})
     }
 }
 func verifyPaperDraftDeskAction(_ action:PaperDraftDeskAction,expected:PaperDraftDeskSnapshot,
-                                notebook:FileNotesStore,drafts:EditorDraftStore,media:EditorMediaCheckpointStore)throws->PaperDraftDeskOpening{
+                                notebook:FileNotesStore,drafts:EditorDraftStore,media:EditorMediaCheckpointStore,
+                                recovery:ActiveEditorRecoveryStore?=nil)throws->PaperDraftDeskOpening{
     try NotesPersistence.transaction {
-        let current=try readPaperDraftDesk(notebook:notebook,drafts:drafts,media:media)
+        let current=try readPaperDraftDesk(notebook:notebook,drafts:drafts,media:media,recovery:recovery)
         guard current==expected else{throw NotesError.changedOnDisk}
         switch action{
         case .new:
@@ -1116,6 +1138,9 @@ func verifyPaperDraftDeskAction(_ action:PaperDraftDeskAction,expected:PaperDraf
         case .reviewMedia:
             guard current.hasProtectedMedia,let checkpoint=current.media else{throw NotesError.changedOnDisk}
             return .media(checkpoint)
+        case .reviewRecovery:
+            guard let offer=current.activeRecovery else{throw NotesError.changedOnDisk}
+            return .recovery(offer)
         case .openCommittedSaved:
             guard current.savedMatchesCommitted,let note=current.savedNote else{throw NotesError.changedOnDisk}
             return .committed(note.id)

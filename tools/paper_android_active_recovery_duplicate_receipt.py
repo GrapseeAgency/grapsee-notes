@@ -2,7 +2,7 @@
 """Strict actual native committed-recovery-copy review and deliberate discard
 scope. Fixture writes use real storage; no process-death or canonical credit."""
 from pathlib import Path
-import argparse,json,re,hashlib
+import argparse,json,re,hashlib,math
 from paper_d_offline_smoke_receipt import strict_json,png_pixels
 import paper_android_active_journal_receipt as J
 D=J.D
@@ -41,7 +41,50 @@ def stage_proof(d,theme,_):
     require(touch==["editor-recovery-later","home-new-note","editor-resume-draft","editor-save",
         "editor-recovery-later","active-recovery-later","home-new-note","editor-recovery-later","tab-more","paper-more-draft-desk",
         "paper-draft-desk-active-review","active-recovery-discard","paper-draft-desk-review","editor-discard-draft"],"Actual genuine ordinary Save and deliberate exact recovery discard touch sequence differs")
-    return dict(process=int(logs[0].group(1)),actualMilestones=markers,stageCount=len(lines))
+    modal_proofs={}
+    for tag in ("active-recovery-later","active-recovery-discard"):
+        proofpath=d/(tag+"-target-proof.json")
+        expected="active modal full48 physical proof "+tag+" sha256="+digest(b(proofpath))
+        where=[i for i,x in enumerate(values) if x==expected]
+        require(len(where)==1 and where[0]+1<len(values) and values[where[0]+1]=="touch "+tag,"Actual exact modal geometry proof not immediately before single touch")
+        modal_proofs[tag]=prove_modal_geometry(obj(proofpath),tag,d)
+    require(sum(x.startswith("active modal full48 physical proof ") for x in values)==2,"Unexpected or repeated actual modal target proof")
+    return dict(process=int(logs[0].group(1)),actualMilestones=markers,stageCount=len(lines),actualModalTargets=modal_proofs)
+
+def prove_modal_geometry(x,selected,folder=None):
+    require(set(x)=={"dialogNodeId","scrollNodeId","actualRetainedOwner","actualRawUnchangedBeforeTouch","other","selected"} and x["actualRetainedOwner"] is True and x["actualRawUnchangedBeforeTouch"] is True,"Actual current dialog owner/raw unchanged proof absent")
+    labels={"active-recovery-later":"Later","active-recovery-discard":"Discard recovery copy"}
+    require(selected in labels,"Unexpected modal touch")
+    ids=[x["dialogNodeId"],x["scrollNodeId"]]
+    def rect(v,physical=False):
+        require(isinstance(v,list) and len(v)==4 and all(type(a) is int if physical else type(a) in (int,float) and math.isfinite(a) for a in v) and v[2]>v[0] and v[3]>v[1],"Actual invalid modal rectangle")
+        return v
+    def contains(a,z):return a[0]<=z[0] and a[1]<=z[1] and a[2]>=z[2] and a[3]>=z[3]
+    for which,tag in (("other",next(k for k in labels if k!=selected)),("selected",selected)):
+        y=x[which];require(set(y)=={"tag","label","nodeId","density","semanticSize","composeBounds","scrollBounds","nativeBounds","windowBounds","visibleEnabledUniqueNativeAction","nativeHierarchySHA256","nativeScreenshotSHA256"} and y["tag"]==tag and y["label"]==labels[tag] and y["visibleEnabledUniqueNativeAction"] is True,"Actual modal action identity/visibility differs")
+        ids.append(y["nodeId"]);density=y["density"]
+        require(type(density) in (int,float) and math.isfinite(density) and 1<=density<=5,"Actual density invalid")
+        c=rect(y["composeBounds"]);v=rect(y["scrollBounds"]);n=rect(y["nativeBounds"],True);w=rect(y["windowBounds"],True);size=y["semanticSize"]
+        require(isinstance(size,list) and len(size)==2 and all(type(a) is int and a>0 for a in size) and all(c[i+2]-c[i]>=size[i]-1 and (c[i+2]-c[i])/density>=47.98 and (n[i+2]-n[i])/density>=47.98 for i in (0,1)),"Actual modal action below full48")
+        require(contains(v,c) and contains(w,n) and contains([0,0,891,1980],w) and all(abs(n[i]-w[i%2]-c[i])<=.51 for i in range(4)),"Actual native modal action clipped/outside real window or mismatched geometry")
+        require(all(isinstance(y[k],str) and D.HEX.fullmatch(y[k]) for k in ("nativeHierarchySHA256","nativeScreenshotSHA256")),"Actual modal raw sidecar digest invalid")
+        if folder is not None:
+            name=selected+"-"+tag+"-target";hp=folder/(name+"-hierarchy.txt");pp=folder/(name+".png")
+            require(digest(b(hp))==y["nativeHierarchySHA256"] and digest(b(pp))==y["nativeScreenshotSHA256"],"Actual modal raw screenshot/hierarchy digest differs")
+            png_pixels(b(pp),891,1980,True)
+            lines=raw(hp).splitlines();require(lines and lines[0]=="actual foreground package=com.grapsee.notes","Actual modal foreground hierarchy package differs")
+            rect_text=f"bounds=[{n[0]},{n[1]}][{n[2]},{n[3]}]"
+            matching=[]
+            for i,line in enumerate(lines[1:],1):
+                if rect_text not in line or not line.endswith(" enabled=true visible=true clickable=true"):continue
+                depth=len(line)-len(line.lstrip());end=i+1
+                while end<len(lines) and len(lines[end])-len(lines[end].lstrip())>depth:end+=1
+                label_pattern=r"(?:text|contentDescription)="+re.escape(labels[tag])+r"(?= (?:contentDescription|enabled)=)"
+                if any(re.search(label_pattern,z) for z in lines[i:end]):matching.append(i)
+            require(len(matching)==1,"Actual independent foreground clickable action geometry/label missing or ambiguous")
+    require(all(type(i) is int and i>0 for i in ids) and len(set(ids))==4,"Actual modal and two distinct action identities not established")
+    require(x["other"]["density"]==x["selected"]["density"] and x["other"]["windowBounds"]==x["selected"]["windowBounds"],"Actual same foreground modal viewport differs")
+    return x
 
 def prove_rendered(x,committed=False):
     keys=("Discard","Later") if committed else ("Resume","Discard","Later")
