@@ -104,6 +104,13 @@ private fun writeNewAsset(path:Path,bytes:ByteArray) {
     }
 }
 
+/** Fixed diagnostic phases only; never record art identity or user content. */
+internal enum class PaperAssetPackInstallPhase {
+    MAGIC, MANIFEST_LENGTH, MANIFEST_BYTES, MANIFEST_VALIDATION, CURRENT_CATALOG,
+    STORAGE_PREPARATION, STAGING_DIRECTORY, PAYLOAD_READ, PAYLOAD_VALIDATION,
+    PAYLOAD_WRITE, TRAILING_BYTES, MANIFEST_WRITE, ATOMIC_COMMIT, COMMITTED, STAGING_CLEANUP
+}
+
 /** Actual local catalog, separate from user notes. Bundle bytes and exact
  * installed manifests describe the art. Optional packs never hold references
  * needed by saved notes: selections copy validated immutable PNG bytes. */
@@ -217,44 +224,64 @@ class PaperAssetCatalogStore(
     /** .gpaperpack wire format: fixed magic, u32 big-endian bounded manifest
      * size, exact UTF-8 manifest, ordered PNG payloads. No executable URLs,
      * archive member paths, extraction path names, or network. */
-    fun install(input:InputStream):PaperAssetPackStatus=synchronized(lock){
+    fun install(input:InputStream):PaperAssetPackStatus=installActual(input,null)
+    internal fun installWithNativeDiagnostic(input:InputStream,trace:(PaperAssetPackInstallPhase)->Unit):PaperAssetPackStatus=
+        installActual(input,trace)
+    private fun installActual(input:InputStream,trace:((PaperAssetPackInstallPhase)->Unit)?):PaperAssetPackStatus=synchronized(lock){
+        fun mark(phase:PaperAssetPackInstallPhase){if(trace!=null)runCatching{trace(phase)}}
         val source=DataInputStream(input)
+        mark(PaperAssetPackInstallPhase.MAGIC)
         if(!readAssetBytes(source,magic.size).contentEquals(magic))throw IOException("Not a Grapsee Paper asset pack.")
+        mark(PaperAssetPackInstallPhase.MANIFEST_LENGTH)
         val n=source.readInt()
         if(n !in 1..PaperAssetPackLimits.manifestBytes)throw IOException("Asset pack manifest exceeds its budget.")
-        val raw=readAssetBytes(source,n);val m=assetManifest(raw)
+        mark(PaperAssetPackInstallPhase.MANIFEST_BYTES)
+        val raw=readAssetBytes(source,n)
+        mark(PaperAssetPackInstallPhase.MANIFEST_VALIDATION)
+        val m=assetManifest(raw)
         if(m.id=="starter")throw IOException("The bundled collection cannot be replaced.")
+        mark(PaperAssetPackInstallPhase.CURRENT_CATALOG)
         val before=scan()
         if(before.snapshot.packs.any{it.installed&&it.problem!=null})throw IOException("An installed pack needs repair before another can be installed.")
         val prior=before.snapshot.packs.firstOrNull{it.id==m.id}
         if(prior?.installed==true)throw IOException("This asset pack is already installed.")
         if(prior!=null&&prior.manifestSha256!=m.digest)throw IOException("This pack does not match the known manifest.")
         for(e in m.entries)if(before.locations[e.id]?.firstOrNull()?.entry?.let{it!=e}==true)throw IOException("Conflicting asset identity: ${e.id}")
+        mark(PaperAssetPackInstallPhase.STORAGE_PREPARATION)
         ensureRoot()
         cleanupInterruptedWrites()
         if(usableBytes(root)<m.byteCount+raw.size+65536L)throw IOException("Not enough local storage for this asset pack.")
         val stage=root.resolve(".stage-"+UUID.randomUUID().toString())
         val destination=root.resolve("pack-"+m.id)
+        mark(PaperAssetPackInstallPhase.STAGING_DIRECTORY)
         Files.createDirectory(stage)
         try{
             val art=stage.resolve("art");Files.createDirectory(art)
             for(e in m.entries){
+                mark(PaperAssetPackInstallPhase.PAYLOAD_READ)
                 val exact=readAssetBytes(source,e.byteCount)
+                mark(PaperAssetPackInstallPhase.PAYLOAD_VALIDATION)
                 if(!exactAssetBytes(e,exact))throw IOException("Artwork bytes do not match the manifest.")
+                mark(PaperAssetPackInstallPhase.PAYLOAD_WRITE)
                 val path=art.resolve(e.sha256+".png")
                 if(Files.exists(path,NOFOLLOW_LINKS)){
                     val previous=readLocalRegularFile(path,e.byteCount)?:throw IOException("Missing staged image.")
                     if(!previous.contentEquals(exact))throw IOException("Conflicting asset content digest.")
                 }else writeNewAsset(path,exact)
             }
+            mark(PaperAssetPackInstallPhase.TRAILING_BYTES)
             if(source.read()!=-1)throw IOException("Unexpected trailing asset pack bytes.")
+            mark(PaperAssetPackInstallPhase.MANIFEST_WRITE)
             writeNewAsset(stage.resolve("manifest.json"),raw)
+            mark(PaperAssetPackInstallPhase.ATOMIC_COMMIT)
             if(Files.exists(destination,NOFOLLOW_LINKS))throw IOException("Asset pack appeared during installation.")
             Files.move(stage,destination,ATOMIC_MOVE)
             index=null
+            mark(PaperAssetPackInstallPhase.COMMITTED)
             return@synchronized m.status(false)
         }finally{
             if(Files.exists(stage,NOFOLLOW_LINKS)){
+                mark(PaperAssetPackInstallPhase.STAGING_CLEANUP)
                 try{deleteOwnedPackDirectory(stage)}catch(e:Exception){throw IOException("Pack was not installed; temporary local cleanup did not finish.",e)}
             }
         }

@@ -697,6 +697,12 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
         closePalette()
         if(redo)m.redoDraft()else m.undoDraft()
         val after=m.draft?:return
+        if(isStickerOnlyHistoryTransition(before,after)){
+            // The writing field did not change. Keep its actual current focus
+            // and caret; never request obsolete text focus for a sticker edit.
+            restore=null
+            return
+        }
         val structural=structuralEdits.lastOrNull{entry->
             if(redo)before.body==entry.beforeBody&&before.checklist==entry.beforeChecklist&&after.body==entry.afterBody&&after.checklist==entry.afterChecklist
             else before.body==entry.afterBody&&before.checklist==entry.afterChecklist&&after.body==entry.beforeBody&&after.checklist==entry.beforeChecklist

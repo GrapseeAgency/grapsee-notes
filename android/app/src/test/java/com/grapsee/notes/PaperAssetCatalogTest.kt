@@ -88,6 +88,22 @@ class PaperAssetCatalogTest {
         reject{low.install(ByteArrayInputStream(pack()))};assertEquals(before,low.snapshot());noPartial()
     }
 
+    @Test fun exactConsumedNativeTinyPackRejectsCorruptThenInstallsAndReopens(){
+        val path=listOf(Path.of("src/androidTest/assets/paper-qa-coastal-two.gpaperpack"),Path.of("android/app/src/androidTest/assets/paper-qa-coastal-two.gpaperpack")).first{Files.exists(it)}
+        val bytes=Files.readAllBytes(path);assertEquals(63463,bytes.size);assertEquals("ad27408070a03ebfe754109f64200c3236896c0d7d3339fee58d9ce6d86b3e90",paperAssetSha256(bytes))
+        val catalog=store();val before=catalog.snapshot()
+        val corrupt=bytes.copyOf().also{it[it.lastIndex]=(it.last().toInt() xor 1).toByte()}
+        reject{catalog.install(ByteArrayInputStream(corrupt))};assertEquals(before,catalog.snapshot());noPartial()
+        val installed=catalog.install(ByteArrayInputStream(bytes));assertEquals("qa-coastal-two-001",installed.id);assertTrue(installed.installed)
+        assertEquals(2,installed.entryCount);assertEquals(62394L,installed.byteCount);assertEquals("9601cfdd8127cfd30272c3bf434e819d2da34504f832b123ec1464e71301cb33",installed.manifestSha256)
+        val reopened=store();val after=reopened.snapshot();assertEquals(before.items.size+2,after.items.size);assertEquals(installed,after.packs.single{it.id==installed.id})
+        val sticker=after.items.single{it.id=="sheet:44a2217105031f06680fe9cccf60995621ebcf43d7c4fc31c19bb769dde97835:r01c01"}
+        val folder=after.items.single{it.id=="sheet:44a2217105031f06680fe9cccf60995621ebcf43d7c4fc31c19bb769dde97835:r01c02"}
+        assertEquals("3cb35766076d41aed378f93499eab6f183a4d190db65821d4b8febb9b844ea4e",paperAssetSha256(reopened.loadSticker(sticker).bytes()))
+        assertEquals("181d65d5ec80d6332a5dc4d23c95db6611202e5439aaabfc19cbeb0fe7d6002a",paperAssetSha256(reopened.loadCover(folder).bytes()))
+        assertTrue(reopened.remove(installed));assertEquals(before,store().snapshot());noPartial()
+    }
+
     @Test fun actualSuppliedOfflinePacksInstallReopenRemoveWithoutLosingSelectedNoteOrFolderArt(){
         val catalog=store();val before=catalog.snapshot()
         val fixtureBase=listOf(Path.of("src/androidTest/assets/paper_asset_fixture"),Path.of("android/app/src/androidTest/assets/paper_asset_fixture")).first{Files.exists(it)}

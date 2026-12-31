@@ -142,7 +142,7 @@ prepare_device() {
   readiness "$d" preflight || return 1
 }
 run_case() {
-  local label="$1" theme="$2" method="$3" d="$EVIDENCE/raw/$1" status=0 prep=0
+  local label="$1" theme="$2" method="$3" d="$EVIDENCE/raw/$1" status=0 prep=0 native_log_status=1
   mkdir -p "$d"
   if prepare_device "$label" "$theme" "$d"; then
     # Only exact fresh DEBUG package private notes path, read-only. Observe
@@ -152,13 +152,21 @@ run_case() {
     if [ "$prep" = 0 ]; then
       printf 'method=%s\ntheme=%s\n' "$method" "$theme" > "$d/instrument-request.txt"
       timeout 1200 adb shell am instrument -w -e class "$method" -e paperDisposableAvd true -e paperTheme "$theme" com.grapsee.notes.test/androidx.test.runner.AndroidJUnitRunner > "$d/test.log" 2>&1 || status=$?
+      # Preserve the real instrumentation transport status; a successful
+      # transport can still carry an actual XCTest/JUnit native failure.
       printf '%s\n' "$status" > "$d/instrument-status.txt"
+      if [ "$status" = 0 ] && [ "$(grep -Ec '^OK \(1 test\)[[:space:]]*$' "$d/test.log" || true)" = 1 ] &&
+        ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Tests run:' "$d/test.log" &&
+        grep -Eq '^com[.]grapsee[.]notes[.]PaperBatchCJourneyTest:[.][[:space:]]*$' "$d/test.log"; then native_log_status=0; fi
       timeout 45 adb pull /sdcard/Android/data/com.grapsee.notes/files/paper-batch-c/. "$d/" > "$d/pull-native.txt" 2>&1 || prep=1
       timeout 25 adb logcat -d -b main -v brief -s PaperAssetNative:I '*:S' > "$d/native-logcat.txt" 2>&1 || prep=1
       timeout 20 adb shell run-as com.grapsee.notes test -f files/notes-v1.json || prep=1
       timeout 20 adb shell run-as com.grapsee.notes test ! -L files/notes-v1.json || prep=1
       timeout 30 adb exec-out run-as com.grapsee.notes cat files/notes-v1.json > "$d/host-final-notebook.json" || prep=1
       if [[ "$label" == *-pack ]]; then
+        # Diagnostic-only fixed phase/reason trace from the exact same guest,
+        # separate from the actual success-proof PaperAssetNative stream.
+        timeout 25 adb logcat -d -b main -v brief -s PaperAssetPackDebug:I '*:S' > "$d/asset-pack-debug-logcat.txt" 2>&1 || prep=1
         local absent=0
         timeout 20 adb shell run-as com.grapsee.notes test ! -e files/paper-asset-packs/pack-qa-coastal-two-001 > "$d/host-pack-absent.txt" 2>&1 || absent=$?
         printf '%s\n' "$absent" > "$d/host-pack-absent-status.txt"
@@ -167,13 +175,14 @@ run_case() {
       readiness "$d" postflight || prep=1
     fi
   else prep=1;fi
-  if [ "$status" != 0 ] || [ "$prep" != 0 ] || ! grep -Eq '^OK \(1 test\)' "$d/test.log" 2>/dev/null; then
+  printf '%s\n' "$native_log_status" > "$d/native-log-status.txt"
+  if [ "$status" != 0 ] || [ "$prep" != 0 ] || [ "$native_log_status" != 0 ]; then
     timeout 15 adb shell dumpsys window > "$d/failure-windows.txt" 2>&1 || true
     timeout 15 adb exec-out screencap -p > "$d/failure-screen.png" 2>/dev/null || true
   fi
   stop_device || return 1
   printf '%s\n' "$prep" > "$d/runner-status.txt"
-  [ "$status" = 0 ] && [ "$prep" = 0 ]
+  [ "$status" = 0 ] && [ "$prep" = 0 ] && [ "$native_log_status" = 0 ]
 }
 failed=0
 for theme in Light Dark; do

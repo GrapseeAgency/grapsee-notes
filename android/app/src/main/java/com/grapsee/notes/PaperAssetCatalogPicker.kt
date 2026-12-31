@@ -98,6 +98,42 @@ private class CountedAssetPackInput(input:InputStream,private val count:AtomicLo
     override fun read(bytes:ByteArray,offset:Int,length:Int):Int=super.read(bytes,offset,length).also{if(it>0)count.addAndGet(it.toLong())}
 }
 
+/** Actual install diagnostics are explicitly opted into only by a disposable
+ * debug emulator native test. No persistent preference, file, identities,
+ * filename, URI, user text, artwork or exception message is ever logged. */
+internal object PaperAssetPackNativeDiagnostics {
+    private val active=java.util.concurrent.atomic.AtomicReference<Any?>(null)
+    private fun supported(context:android.content.Context)=
+        context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE!=0&&
+        android.os.Build.HARDWARE in setOf("ranchu","goldfish")
+    fun begin(context:android.content.Context):Any{
+        check(supported(context))
+        return Any().also{check(active.compareAndSet(null,it))}
+    }
+    fun end(token:Any){active.compareAndSet(token,null)}
+    internal fun session(context:android.content.Context):Session?=
+        active.get()?.takeIf{supported(context)}?.let{Session(it)}
+    internal class Session(private val token:Any){
+        private val order=java.util.concurrent.atomic.AtomicInteger(0)
+        private val requests=java.util.concurrent.atomic.AtomicInteger(0)
+        fun nextRequest()=requests.incrementAndGet()
+        fun record(request:Int,event:String){
+            if(active.get()===token){
+                val sequence=order.incrementAndGet()
+                if(sequence<=192)android.util.Log.i("PaperAssetPackDebug","request=$request step=$sequence $event")
+            }
+        }
+    }
+}
+private fun assetPackDiagnosticReason(error:Exception):String=when(error){
+    is SecurityException->"PERMISSION"
+    is java.io.FileNotFoundException->"UNAVAILABLE"
+    is java.io.EOFException->"INCOMPLETE"
+    is java.io.IOException->"IO"
+    is IllegalArgumentException->"INVALID"
+    else->"OTHER"
+}
+
 /** A genuine role-filtered local catalog. Opening/cancelling this page never
  * changes the note/folder; only the caller's exact current selected-action
  * commits. Pack install/remove are separately explicit catalog operations. */
@@ -107,6 +143,7 @@ private class CountedAssetPackInput(input:InputStream,private val count:AtomicLo
 ){
     require(role in setOf("sticker","folder","cover"))
     val context=LocalContext.current.applicationContext;val scope=rememberCoroutineScope()
+    val diagnostic=remember(context){PaperAssetPackNativeDiagnostics.session(context)}
     val currentOwner by rememberUpdatedState(ownerCurrent);val selectCurrent by rememberUpdatedState(onSelected);val backCurrent by rememberUpdatedState(onBack)
     var read by remember{mutableStateOf<PaperAssetCatalogRead>(PaperAssetCatalogRead.Loading)}
     var generation by remember{mutableIntStateOf(0)};var live by remember{mutableStateOf(true)}
@@ -131,27 +168,49 @@ private class CountedAssetPackInput(input:InputStream,private val count:AtomicLo
     val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         val owner=pickerOwner;pickerOwner=null
         val ready=read as? PaperAssetCatalogRead.Ready
+        val request=diagnostic?.nextRequest()?:0
         if(uri!=null&&owner!=null&&ready!=null&&isCurrent(ready)&&busy==null){
+            diagnostic?.record(request,"RESULT_ACCEPTED")
             busy="Validating and installing asset pack…";status=null;installRead.set(0L);installSize.set(-1L);installProgress=0L to null;installing=true
             scope.launch{
+                var phase="METADATA"
                 try{
                     val installed=withContext(Dispatchers.IO){
+                        diagnostic?.record(request,"METADATA_QUERY")
                         val file=actualAssetPackFileInfo(context,uri)
+                        phase="EXTENSION"
                         require(file?.name?.endsWith(".gpaperpack",ignoreCase=true)==true){"Choose a .gpaperpack file."}
+                        diagnostic?.record(request,"EXTENSION_ACCEPTED")
                         installSize.set(file?.size?:-1L)
+                        phase="STREAM_OPEN"
                         val input=context.contentResolver.openInputStream(uri)?:throw IllegalArgumentException("The selected file could not be opened.")
-                        CountedAssetPackInput(input,installRead).use{ready.store.install(it)}
+                        diagnostic?.record(request,"STREAM_OPENED")
+                        phase="PARSER"
+                        CountedAssetPackInput(input,installRead).use{stream->
+                            if(diagnostic==null)ready.store.install(stream)
+                            else ready.store.installWithNativeDiagnostic(stream){actual->
+                                if(actual!=PaperAssetPackInstallPhase.STAGING_CLEANUP)phase=actual.name
+                                diagnostic.record(request,"STORE_"+actual.name)
+                            }
+                        }
                     }
+                    phase="REFRESH"
+                    diagnostic?.record(request,"REFRESH_STARTED")
                     val next=try{withContext(Dispatchers.IO){PaperAssetCatalogRead.Ready(ready.store,ready.store.snapshot())}}
-                        catch(e:CancellationException){throw e}catch(_:Exception){null}
+                        catch(e:CancellationException){throw e}catch(e:Exception){diagnostic?.record(request,"REFRESH_FAILED "+assetPackDiagnosticReason(e));null}
                     if(isCurrent(ready)){
                         if(next==null){read=PaperAssetCatalogRead.Failed("Pack installation completed, but the catalog could not be refreshed. Retry.")}
-                        else{read=next;category=null;viewEpoch++;pageEpoch++;selectedEntry=null;status=if(next.snapshot.packs.any{it==installed&&it.installed&&it.problem==null})"Asset pack installed. Its actual artwork is now available."else"Pack installation returned, but its current catalog status could not be confirmed. Review packs."}
-                    }
-                }catch(e:CancellationException){throw e}catch(_:Exception){if(isCurrent(ready))status="Couldn't install this .gpaperpack. Choose a valid pack, check available storage, or refresh the catalog to see its current status."}
-                finally{if(live){busy=null;installing=false;installProgress=null}}
+                        else{read=next;category=null;viewEpoch++;pageEpoch++;selectedEntry=null;val confirmed=next.snapshot.packs.any{it==installed&&it.installed&&it.problem==null}
+                            status=if(confirmed)"Asset pack installed. Its actual artwork is now available."else"Pack installation returned, but its current catalog status could not be confirmed. Review packs."
+                            diagnostic?.record(request,if(confirmed)"CURRENT_RECEIPT_CONFIRMED"else"CURRENT_RECEIPT_UNCONFIRMED")
+                        }
+                    }else diagnostic?.record(request,"CURRENT_OWNER_CHANGED")
+                }catch(e:CancellationException){diagnostic?.record(request,"CANCELLED");throw e}catch(e:Exception){
+                    diagnostic?.record(request,"FAILED "+phase+" "+assetPackDiagnosticReason(e))
+                    if(isCurrent(ready))status="Couldn't install this .gpaperpack. Choose a valid pack, check available storage, or refresh the catalog to see its current status."
+                }finally{if(live){busy=null;installing=false;installProgress=null}}
             }
-        }
+        }else diagnostic?.record(request,if(uri==null)"RESULT_CANCELLED"else"RESULT_REJECTED_OWNER")
     }
     fun choose(ready:PaperAssetCatalogRead.Ready,entry:PaperAssetEntry,shownEpoch:Long){
         if(!canBrowse(ready,shownEpoch)||packsOpen||selectedEntry!=entry||selectedEpoch!=shownEpoch||entry !in ready.snapshot.items||role !in entry.roles||category?.let{it!=entry.category}==true||!entry.matches(query))return
@@ -180,7 +239,9 @@ private class CountedAssetPackInput(input:InputStream,private val count:AtomicLo
                     Spacer(Modifier.height(10.dp));PaperText("Artwork packs",p,18f,true)
                     PaperPrimary(p,"Add asset pack","paper-asset-install",canBrowse(state,shownEpoch)&&packsOpen,icon="Plus"){
                         if(!canBrowse(state,shownEpoch)||!packsOpen)return@PaperPrimary
-                        pickerOwner=Any();try{pick.launch(arrayOf("application/x-gpaperpack","application/zip","application/octet-stream"))}catch(_:Exception){pickerOwner=null;status="File picker unavailable."}
+                        // Providers can mislabel a genuine pack as an image or another MIME type.
+                        // Only a user-selected .gpaperpack name and the strict pack parser permit installation.
+                        pickerOwner=Any();try{pick.launch(arrayOf("*/*"))}catch(_:Exception){pickerOwner=null;status="File picker unavailable."}
                     }
                     PaperText("Choose a validated .gpaperpack from your files. Saved notes and covers keep their own artwork copies.",p,12.5f,color=p.secondary,maxLines=5)
                     PaperTextAction(p,"Refresh packs","paper-asset-packs-refresh",canBrowse(state,shownEpoch)&&packsOpen){if(canBrowse(state,shownEpoch)&&packsOpen){generation++;viewEpoch++;pageEpoch++;status=null}}

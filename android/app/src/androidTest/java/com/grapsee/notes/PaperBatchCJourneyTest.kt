@@ -1086,6 +1086,50 @@ class PaperBatchCJourneyTest {
         File(dir,"diagnostic-asset-native-stages.txt").appendText(line+"\n")
         android.util.Log.i("PaperAssetNative",line)
     }
+    /** Actual failed foreground before ActivityScenario disposal. Never
+     * synthesize a frame, retry an app action, or replace the original error. */
+    private fun assetFailure(s:ActivityScenario<NotesActivity>,label:String,failure:Throwable){
+        val safe=label.replace(Regex("[^A-Za-z0-9_-]"),"-")
+        runCatching{
+            liveStage("asset-failure-$safe",s,true)
+            File(dir,"diagnostic-asset-failure-$safe-windows.txt").writeText(shell("dumpsys window"))
+            File(dir,"diagnostic-asset-failure-$safe-ime.txt").writeText(shell("dumpsys input_method"))
+            val info=JSONObject().put("actualRootPackage",inst.uiAutomation.rootInActiveWindow?.packageName?.toString()?:JSONObject.NULL)
+                .put("actualNativeIme",nativeIme(s)).put("actualAppWindow",activeAppWindow())
+            s.onActivity{a->val m=ViewModelProvider(a)[NotesModel::class.java]
+                info.put("actualActivityFocus",a.hasWindowFocus()).put("actualRoute",m.expandedDestination.toString())
+                    .put("actualDraftId",m.draft?.draftId?:JSONObject.NULL).put("actualBusy",m.busy)
+            }
+            File(dir,"diagnostic-asset-failure-$safe-state.json").writeText(info.toString())
+        }.exceptionOrNull()?.let(failure::addSuppressed)
+        runCatching{File(dir,"diagnostic-asset-failure-$safe-compose.txt").writeText(screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60))}
+            .exceptionOrNull()?.let(failure::addSuppressed)
+    }
+    private fun openActualStickerCommand(s:ActivityScenario<NotesActivity>){
+        try{
+            action("editor-insert");if(shown("paper-format-all"))action("paper-format-all")
+            await("editor-command-menu")
+            val sticker="editor-command-insert-sticker"
+            if(!exists(sticker)){
+                // The actual Writer command LazyVerticalGrid owns scrolling.
+                // No broad descendant scroll selector or repeated command.
+                val owner=hasTestTag("editor-command-grid") and hasAnyAncestor(hasTestTag("editor-command-menu")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+                screen.waitUntil(25000){screen.onAllNodes(owner,useUnmergedTree=true).fetchSemanticsNodes().size==1}
+                screen.onNode(owner,useUnmergedTree=true).performScrollToNode(hasTestTag(sticker))
+            }
+            reveal(sticker);target(sticker);node(sticker).assertIsEnabled();tap(sticker)
+            await("paper-asset-catalog-sticker")
+        }catch(failure:Throwable){assetFailure(s,"actual-sticker-command",failure);throw failure}
+    }
+    private fun openActualIllustratedFolderCatalog(s:ActivityScenario<NotesActivity>){
+        try{
+            await("paper-folder-appearance");awaitModel(s){m->m.paperFolderAppearanceFor("work")!=null&&m.paperFolderAppearanceChoice!=null}
+            // A real old folder with automatic/no art initially shows
+            // Colours. Browse is genuinely part of Illustrated, not absent.
+            action("paper-folder-appearance-category-0");node("paper-folder-appearance-category-0").assertIsSelected()
+            action("paper-folder-appearance-catalog");await("paper-asset-catalog-folder")
+        }catch(failure:Throwable){assetFailure(s,"actual-illustrated-folder-catalog",failure);throw failure}
+    }
     private fun assetNativeReady(s:ActivityScenario<NotesActivity>,first:Boolean){
         ready(s)
         val theme=requireNotNull(InstrumentationRegistry.getArguments().getString("paperTheme"))
@@ -1119,21 +1163,35 @@ class PaperBatchCJourneyTest {
             awaitModel(s){it.draft?.stickers==want};val current=live(s);assertEquals(want,current.stickers);unchangedWriting(current)
         }
         fun shot(s:ActivityScenario<NotesActivity>,name:String){
-            screen.waitUntil(25000){activeAppWindow()&&!nativeIme(s)}
-            screen.waitForIdle()
-            val b=requireNotNull(inst.uiAutomation.takeScreenshot())
-            try{assertEquals(891,b.width);assertEquals(1980,b.height)
-                File(dir,"diagnostic-sticker-"+name+".png").outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}
-            }finally{b.recycle()}
-            File(dir,"diagnostic-sticker-"+name+"-hierarchy.txt").writeText(screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60))
-            liveStage("ordinary-sticker-"+name,s,true)
-        }
-        fun openCommand(){
-            action("editor-insert")
-            if(shown("paper-format-all"))action("paper-format-all")
-            await("editor-command-menu")
-            action("editor-command-insert-sticker","editor-command-grid")
-            await("paper-asset-catalog-sticker")
+            try{
+                screen.waitForIdle()
+                var actuallyVisibleIme=false;var beforeDraft:Draft?=null;var beforeRoute:ExpandedDestination?=null
+                s.onActivity{a->val m=ViewModelProvider(a)[NotesModel::class.java];beforeDraft=m.draft;beforeRoute=m.expandedDestination
+                    val insets=a.window.decorView.rootWindowInsets;val type=android.view.WindowInsets.Type.ime()
+                    actuallyVisibleIme=insets?.isVisible(type)==true||(insets?.getInsets(type)?.bottom?:0)>0
+                }
+                if(activeAppWindow()&&actuallyVisibleIme){
+                    // Genuine user-equivalent keyboard dismissal only for an
+                    // observed visible native IME; never Back on an app route.
+                    val diskBefore=java.nio.file.Files.readAllBytes(file)
+                    liveStage("ordinary-sticker-$name-observed-native-ime-before-dismiss",s,true)
+                    File(dir,"diagnostic-sticker-$name-before-ime-dismiss.txt").writeText(shell("dumpsys input_method"))
+                    shell("input keyevent 4")
+                    screen.waitUntil(25000){activeAppWindow()&&!nativeIme(s)}
+                    assertTrue(model(s){it.draft==beforeDraft&&it.expandedDestination==beforeRoute})
+                    assertArrayEquals(diskBefore,java.nio.file.Files.readAllBytes(file))
+                }
+                screen.waitUntil(25000){activeAppWindow()&&!nativeIme(s)&&ownsWindow(s)}
+                screen.waitForIdle()
+                assertTrue("Actual committed native app frames before sticker diagnostic",settleFrame(s,false))
+                assertTrue(activeAppWindow()&&!nativeIme(s)&&ownsWindow(s))
+                val b=requireNotNull(inst.uiAutomation.takeScreenshot())
+                try{assertEquals(891,b.width);assertEquals(1980,b.height)
+                    File(dir,"diagnostic-sticker-"+name+".png").outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}
+                }finally{b.recycle()}
+                File(dir,"diagnostic-sticker-"+name+"-hierarchy.txt").writeText(screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60))
+                liveStage("ordinary-sticker-"+name,s,true)
+            }catch(failure:Throwable){assetFailure(s,"ordinary-sticker-$name",failure);throw failure}
         }
         fun choose(s:ActivityScenario<NotesActivity>,id:String,title:String){
             imeText(s,"paper-asset-search",title)
@@ -1153,14 +1211,14 @@ class PaperBatchCJourneyTest {
             val untouched=live(s);original=requireNotNull(untouched.original);initial=snapshot()
             assertEquals(original,initial.notes.single{it.id==original.id});File(dir,"diagnostic-sticker-notebook-before.json").writeBytes(java.nio.file.Files.readAllBytes(file))
             assertTrue(untouched.stickers.isEmpty());unchangedWriting(untouched)
-            openCommand();choose(s,winterId,"Snowboarding kitten")
+            openActualStickerCommand(s);choose(s,winterId,"Snowboarding kitten")
             // Selection is not insertion; actually cancel a real selected tile.
             exact(s,emptyList());shot(s,"selected-before-cancel")
             action("paper-asset-cancel-selection");await("editor-title")
             exact(s,emptyList());assertEquals(untouched,live(s))
             assertEquals(initial,snapshot());shot(s,"cancel-unchanged");assetStage("selected original sticker canceled exact writing and notebook unchanged")
 
-            openCommand();choose(s,winterId,"Snowboarding kitten")
+            openActualStickerCommand(s);choose(s,winterId,"Snowboarding kitten")
             exact(s,emptyList());action("paper-asset-confirm-selection")
             awaitModel(s){it.draft?.stickers?.size==1}
             val winter=live(s).stickers.single();assertEquals(winterId,winter.art.catalogId)
@@ -1262,6 +1320,7 @@ class PaperBatchCJourneyTest {
         val folderSHA="181d65d5ec80d6332a5dc4d23c95db6611202e5439aaabfc19cbeb0fe7d6002a"
         val resolver=ctx.contentResolver
         val files=mutableListOf<Pair<String,Uri>>()
+        val inputProof=JSONArray()
         fun source(bytes:ByteArray):String{
             val name="GrapseePaperPack-"+java.util.UUID.randomUUID()+".gpaperpack"
             val vals=ContentValues().apply{
@@ -1274,17 +1333,16 @@ class PaperBatchCJourneyTest {
             requireNotNull(resolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME,android.provider.OpenableColumns.SIZE),null,null,null)).use{c->
                 assertTrue(c.moveToFirst());assertEquals(name,c.getString(0));assertEquals(bytes.size.toLong(),c.getLong(1));assertFalse(c.moveToNext())
             }
-            assertArrayEquals(bytes,requireNotNull(resolver.openInputStream(uri)).use{it.readBytes()})
+            val actual=requireNotNull(resolver.openInputStream(uri)).use{it.readBytes()};assertArrayEquals(bytes,actual)
+            inputProof.put(JSONObject().put("actualDisplayName",name).put("actualProviderMime",resolver.getType(uri)?:JSONObject.NULL)
+                .put("actualSourceUri",uri.toString()).put("actualBytes",actual.size).put("actualSHA256",sha(actual)))
+            File(dir,"diagnostic-asset-pack-actual-source-providers.json").writeText(inputProof.toString())
             liveStage("asset-pack-real-input-$name-"+sha(bytes))
             return name
         }
         fun catalog()=PaperAssetCatalogStore.open(ctx).snapshot()
         fun live(s:ActivityScenario<NotesActivity>):Draft{
             var value:Draft?=null;s.onActivity{a->value=ViewModelProvider(a)[NotesModel::class.java].draft};return requireNotNull(value)
-        }
-        fun openSticker(){
-            action("editor-insert");if(shown("paper-format-all"))action("paper-format-all")
-            await("editor-command-menu");action("editor-command-insert-sticker","editor-command-grid");await("paper-asset-catalog-sticker")
         }
         fun choose(s:ActivityScenario<NotesActivity>,id:String,title:String){
             imeText(s,"paper-asset-search",title)
@@ -1363,6 +1421,9 @@ class PaperBatchCJourneyTest {
             assertTrue(packStatus()?.installed!=true);assertTrue(catalog().items.none{it.id in setOf(sprite,folderArt)})
         }
         var primary:Throwable?=null
+        // Debug-only fixed phase tracing is explicitly restricted to this
+        // already verified disposable native instrumentation process.
+        val diagnostics=PaperAssetPackNativeDiagnostics.begin(ctx)
         try{
             val invalidName=source(bad);val validName=source(good)
             File(dir,"diagnostic-asset-pack-real-input.gpaperpack").writeBytes(good)
@@ -1371,13 +1432,24 @@ class PaperBatchCJourneyTest {
             ActivityScenario.launch(NotesActivity::class.java).use{s->
                 assetNativeReady(s,true);product(s);edit(s,2);val before=live(s);val diskBefore=java.nio.file.Files.readAllBytes(file)
                 File(dir,"diagnostic-asset-pack-notebook-before-install.json").writeBytes(diskBefore)
-                openSticker();action("paper-asset-packs-open")
+                openActualStickerCommand(s);action("paper-asset-packs-open")
                 nativePackPick(s,invalidName)
                 screen.waitUntil(40000){screen.onAllNodes(hasText("Couldn't install this .gpaperpack.",substring=true),useUnmergedTree=true).fetchSemanticsNodes().size==1}
                 noPack();assertEquals(before,live(s));assertArrayEquals(diskBefore,java.nio.file.Files.readAllBytes(file))
                 pickerDiagnostic("asset-pack-invalid-rejected");assetStage("actual corrupt pack selected native provider rejected with catalog notebook unchanged")
                 nativePackPick(s,validName)
-                screen.waitUntil(40000){packStatus()?.let{it.installed&&it.problem==null}==true&&shown("paper-asset-pack-$packId")}
+                try{screen.waitUntil(40000){packStatus()?.let{it.installed&&it.problem==null}==true&&shown("paper-asset-pack-$packId")}}
+                catch(failure:Throwable){
+                    runCatching{
+                        val current=catalog();val status=current.packs.singleOrNull{it.id==packId}
+                        val info=JSONObject().put("actualPackId",packId).put("actualStatusPresent",status!=null)
+                            .put("actualInstalled",status?.installed?:false).put("actualProblem",status?.problem?:JSONObject.NULL)
+                            .put("actualEntries",status?.entryCount?:JSONObject.NULL).put("actualBytes",status?.byteCount?:JSONObject.NULL)
+                            .put("actualItemCount",current.items.size).put("actualPackVisible",shown("paper-asset-pack-$packId"))
+                        File(dir,"diagnostic-asset-pack-valid-failure-catalog.json").writeText(info.toString())
+                    }.exceptionOrNull()?.let(failure::addSuppressed)
+                    assetFailure(s,"actual-valid-pack-install",failure);throw failure
+                }
                 val installed=requireNotNull(packStatus());assertEquals(2,installed.entryCount);assertEquals(62394L,installed.byteCount)
                 assertEquals("9601cfdd8127cfd30272c3bf434e819d2da34504f832b123ec1464e71301cb33",installed.manifestSha256)
                 assertEquals(setOf(sprite,folderArt),catalog().items.filter{it.id in setOf(sprite,folderArt)}.map{it.id}.toSet())
@@ -1392,13 +1464,13 @@ class PaperBatchCJourneyTest {
                 action("paper-sticker-done");save(s,2);assetStage("actual selected nonstarter sticker durable exact embedded source")
                 routeFolder();val beforeFolder=snapshot().folders.single{it.id=="work"}
                 val beforeAppearance=snapshot();val folderDisk=java.nio.file.Files.readAllBytes(file)
-                appearance();action("paper-folder-appearance-catalog");await("paper-asset-catalog-folder")
+                appearance();openActualIllustratedFolderCatalog(s)
                 choose(s,folderArt,"Crab tide pool")
                 await("paper-folder-appearance");awaitModel(s){it.paperFolderAppearanceChoice?.catalogID==folderArt}
                 reveal("paper-folder-appearance-preview");await("paper-folder-catalog-image-work")
                 assertArrayEquals(folderDisk,java.nio.file.Files.readAllBytes(file))
                 action("paper-page-back");await("paper-folder-detail");assertEquals(beforeAppearance,snapshot())
-                appearance();action("paper-folder-appearance-catalog");await("paper-asset-catalog-folder");choose(s,folderArt,"Crab tide pool")
+                appearance();openActualIllustratedFolderCatalog(s);choose(s,folderArt,"Crab tide pool")
                 await("paper-folder-appearance");awaitModel(s){it.paperFolderAppearanceChoice?.catalogID==folderArt}
                 action("paper-folder-appearance-apply");await("paper-folder-detail")
                 screen.waitUntil(30000){snapshot().folders.single{it.id=="work"}.catalogArtworkID==folderArt}
@@ -1410,7 +1482,7 @@ class PaperBatchCJourneyTest {
                 assetStage("actual selected nonstarter folder pending Cancel then Apply exact embedded source")
                 val portables=snapshot();val savedBytes=java.nio.file.Files.readAllBytes(file)
                 File(dir,"diagnostic-asset-pack-notebook-before-remove.json").writeBytes(savedBytes)
-                appearance();action("paper-folder-appearance-catalog");await("paper-asset-catalog-folder");action("paper-asset-packs-open")
+                appearance();openActualIllustratedFolderCatalog(s);action("paper-asset-packs-open")
                 action("paper-asset-pack-remove-$packId");action("paper-asset-remove-cancel")
                 assertEquals(installed,packStatus());assertArrayEquals(savedBytes,java.nio.file.Files.readAllBytes(file))
                 action("paper-asset-pack-remove-$packId");action("paper-asset-remove-confirm")
@@ -1439,13 +1511,15 @@ class PaperBatchCJourneyTest {
             proof("asset-pack-portability","Actual unique two-piece authorized .gpaperpack selected through native DocumentsUI: corrupt input failed and no mutation; exact valid pack installed, current genuine art selected in sticker and folder with Cancel then Apply, actual pack removal Cancel/Confirm, exact raw notebook unchanged by pack removal, real Activity relaunch and both actual portable artworks render. No external recipient, broad permission, or canonical credit.")
         }catch(t:Throwable){primary=t;throw t}
         finally{
-            var cleanup:Throwable?=null
-            for((name,uri) in files)try{
-                requireNotNull(resolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)).use{c->assertTrue(c.moveToFirst());assertEquals(name,c.getString(0));assertFalse(c.moveToNext())}
-                assertEquals(1,resolver.delete(uri,null,null));requireNotNull(resolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)).use{c->assertFalse(c.moveToFirst())}
-                liveStage("asset-pack-synthetic-input-deleted-$name")
-            }catch(t:Throwable){if(cleanup==null)cleanup=t else cleanup!!.addSuppressed(t)}
-            cleanup?.let{if(primary!=null)primary!!.addSuppressed(it)else throw it}
+            try{
+                var cleanup:Throwable?=null
+                for((name,uri) in files)try{
+                    requireNotNull(resolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)).use{c->assertTrue(c.moveToFirst());assertEquals(name,c.getString(0));assertFalse(c.moveToNext())}
+                    assertEquals(1,resolver.delete(uri,null,null));requireNotNull(resolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)).use{c->assertFalse(c.moveToFirst())}
+                    liveStage("asset-pack-synthetic-input-deleted-$name")
+                }catch(t:Throwable){if(cleanup==null)cleanup=t else cleanup!!.addSuppressed(t)}
+                cleanup?.let{if(primary!=null)primary!!.addSuppressed(it)else throw it}
+            }finally{PaperAssetPackNativeDiagnostics.end(diagnostics)}
         }
         assetStage("both exact synthetic Downloads input records cleaned successfully")
     }
@@ -1468,7 +1542,7 @@ class PaperBatchCJourneyTest {
             action("paper-asset-confirm-selection")
         }
         fun folderChoice(s:ActivityScenario<NotesActivity>,icon:Int){
-            action("paper-folder-appearance-catalog");await("paper-asset-catalog-folder")
+            openActualIllustratedFolderCatalog(s)
             choose(s,folderArt,"Paraglider over hills")
             await("paper-folder-appearance");awaitModel(s){it.paperFolderAppearanceChoice?.catalogID==folderArt}
             reveal("paper-folder-appearance-preview");await("paper-folder-catalog-image-work")
@@ -1492,7 +1566,7 @@ class PaperBatchCJourneyTest {
             val baseline=snapshot();folderBase=baseline.folders.single{it.id=="work"}
             chosenIcon=if(folderBase.icon==13)12 else 13
             val before=java.nio.file.Files.readAllBytes(file);File(dir,"diagnostic-catalog-folder-before.json").writeBytes(before)
-            appearance();action("paper-folder-appearance-catalog");await("paper-asset-catalog-folder")
+            appearance();openActualIllustratedFolderCatalog(s)
             imeText(s,"paper-asset-search","Paraglider over hills");action("paper-asset-item-$folderArt","paper-asset-grid")
             node("paper-asset-item-$folderArt").assertIsSelected()
             action("paper-asset-cancel-selection");await("paper-folder-appearance")

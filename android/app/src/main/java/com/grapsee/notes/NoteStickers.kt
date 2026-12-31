@@ -311,3 +311,10 @@ internal fun readNoteStickers(parent:JSONObject,allow:Boolean,assets:NotebookSti
     if(!validNoteStickers(result))throw InvalidNotebook()
     return result
 }
+
+
+/** A real sticker-only history entry changes no writer or other draft state.
+ * Inserting through an actual slash command may also change the body; such
+ * combined history must retain the existing text focus-restoration path. */
+internal fun isStickerOnlyHistoryTransition(before:Draft,after:Draft):Boolean=
+    before.stickers!=after.stickers&&before.copy(stickers=after.stickers,modified=after.modified)==after
