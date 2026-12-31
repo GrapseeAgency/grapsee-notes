@@ -434,14 +434,15 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     private val draftDeskPreferences=app.getSharedPreferences("paper-draft-desk",android.content.Context.MODE_PRIVATE)
     internal var paperDraftDeskShowPreview by mutableStateOf(draftDeskPreviewEnabled(draftDeskPreferences.all["show-body-preview"]));private set
     private val paperProfilePreferences=app.getSharedPreferences("paper-profile",android.content.Context.MODE_PRIVATE)
-    internal var paperDisplayName by mutableStateOf(paperProfilePreferences.getString("display-name","").orEmpty());private set
-    internal var paperTextSize by mutableIntStateOf(appearancePreferences.getInt("paper-text-size",1).coerceIn(0,2));private set
-    internal var paperDefaultGrid by mutableStateOf(appearancePreferences.getBoolean("paper-grid",false));private set
-    internal var paperShowCovers by mutableStateOf(appearancePreferences.getBoolean("paper-covers",true));private set
-    internal var paperShowIllustrations by mutableStateOf(appearancePreferences.getBoolean("paper-illustrations",true));private set
-    internal var paperEditorFormatting by mutableStateOf(appearancePreferences.getBoolean("paper-direct-formatting",true));private set
-    internal var paperOcrLanguage by mutableStateOf(appearancePreferences.getString("paper-ocr-language","eng+ben").takeIf{it in setOf("eng","ben","eng+ben")}?:"eng+ben");private set
-    internal fun setPaperDisplayName(name:String){paperDisplayName=name.trim().take(120);paperProfilePreferences.edit().putString("display-name",paperDisplayName).apply()}
+    private val initialPaperPreferences=PaperStoredPreferences.fromValues(appearancePreferences.all,paperProfilePreferences.all)
+    internal var paperDisplayName by mutableStateOf(initialPaperPreferences.displayName);private set
+    internal var paperTextSize by mutableIntStateOf(initialPaperPreferences.textSize);private set
+    internal var paperDefaultGrid by mutableStateOf(initialPaperPreferences.defaultGrid);private set
+    internal var paperShowCovers by mutableStateOf(initialPaperPreferences.showCovers);private set
+    internal var paperShowIllustrations by mutableStateOf(initialPaperPreferences.showIllustrations);private set
+    internal var paperEditorFormatting by mutableStateOf(initialPaperPreferences.editorFormatting);private set
+    internal var paperOcrLanguage by mutableStateOf(initialPaperPreferences.ocrLanguage);private set
+    internal fun setPaperDisplayName(name:String){paperDisplayName=name.trim().takeCompleteGraphemes(120);paperProfilePreferences.edit().putString("display-name",paperDisplayName).apply()}
     internal fun setPaperTextSize(value:Int){paperTextSize=value.coerceIn(0,2);appearancePreferences.edit().putInt("paper-text-size",paperTextSize).apply()}
     internal fun setPaperGrid(value:Boolean){paperDefaultGrid=value;appearancePreferences.edit().putBoolean("paper-grid",value).apply()}
     internal fun setPaperCovers(value:Boolean){paperShowCovers=value;appearancePreferences.edit().putBoolean("paper-covers",value).apply()}
@@ -585,7 +586,10 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                         activeEditorRecoveryStatus=ActiveEditorRecoveryStatus.Changed;return@withLock
                     }
                     val result=withContext(Dispatchers.IO){driver.checkpoint(shown,saved,media)}
-                    publishActiveRecoveryResult(driver,shown,result)
+                    // A genuine retained media checkpoint remains visible
+                    // after this ordinary debounce even when an earlier
+                    // journal still owns the independent recovery slot.
+                    publishActiveRecoveryResult(driver,shown,result,mediaKept=verifiedOccupiedMediaKept(result,shown,media))
                 }
             }
         }
@@ -2496,7 +2500,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     }
     fun recordSearch(query:String){
         if(!readable)return
-        val clean=query.trim().take(200)
+        val clean=query.trim().takeCompleteGraphemes(200)
         if(clean.isEmpty())return
         if(!busy&&pendingHistory.isEmpty()&&recentSearches.firstOrNull().equals(clean,true))return
         pendingHistory=enqueueSearchHistory(pendingHistory,SearchHistoryWrite.Record(clean))

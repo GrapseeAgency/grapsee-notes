@@ -25,6 +25,15 @@ internal sealed interface ActiveEditorRecoveryStatus {
     data object MediaKept:ActiveEditorRecoveryStatus
 }
 
+/** OCCUPIED specifically follows a verified exact shared explicit/media
+ * checkpoint read and the untouched foreign journal. A retained media copy
+ * for this editor is still real even if later live typing is newer. Never
+ * infer a safe media source from CHANGED, FAILED or an unrelated owner. */
+internal fun verifiedOccupiedMediaKept(result:ActiveRecoveryWrite,shown:Draft,media:MediaHandoffRecord?):Boolean=
+    result.state==ActiveRecoveryWriteState.OCCUPIED&&media?.let{record->
+        record.ticket.draftId==shown.draftId&&record.draft.draftId==shown.draftId&&record.draft.original==shown.original
+    }==true
+
 /** One transient rendered modal, never persisted across process recreation.
  * Reopening the same exact durable checkpoint after Later is a new request. */
 internal class SavedCheckpointReviewScope {

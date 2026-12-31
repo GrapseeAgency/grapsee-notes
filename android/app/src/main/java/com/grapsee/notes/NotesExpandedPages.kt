@@ -505,7 +505,7 @@ private fun ExpCreate(s:ExpandedStyle,m:NotesModel,onBack:()->Unit,modifier:Modi
     }
     Column(Modifier.padding(horizontal=s.d(20))) {
     ExpSection(s,"Folder Name *",ExpandedGlyph.Folder)
-    Box(Modifier.padding(start=s.d(55))){ExpField(s,name,{if(pending==null){name=it.take(120);validation=null}},"e.g. Reading, Projects, Ideas...",Modifier.onFocusChanged{folderNameFocused=it.isFocused}.focusRequester(nameFocus).testTag("create-folder-name"),enabled=pending==null,minimumEditorHit=48.dp)}
+    Box(Modifier.padding(start=s.d(55))){ExpField(s,name,{if(pending==null){name=it.takeCompleteGraphemes(120);validation=null}},"e.g. Reading, Projects, Ideas...",Modifier.onFocusChanged{folderNameFocused=it.isFocused}.focusRequester(nameFocus).testTag("create-folder-name"),enabled=pending==null,minimumEditorHit=48.dp)}
     Spacer(Modifier.height(s.d(18)))
     ExpSection(s,"Folder Colour",ExpandedGlyph.Palette)
     val colourColumns=if(s.compact)4 else 7
@@ -528,7 +528,7 @@ private fun ExpCreate(s:ExpandedStyle,m:NotesModel,onBack:()->Unit,modifier:Modi
     }
     Spacer(Modifier.height(s.d(22)))
     ExpSection(s,"Description (Optional)",ExpandedGlyph.Note)
-    Box(Modifier.padding(start=s.d(55))){ExpField(s,description,{if(pending==null)description=it.take(160)},"Add a short description for this folder...",Modifier.onFocusChanged{folderDescriptionFocused=it.isFocused}.testTag("create-folder-description"),single=false,counter="${description.length} / 160",sprig=true,enabled=pending==null,minimumEditorHit=48.dp)}
+    Box(Modifier.padding(start=s.d(55))){ExpField(s,description,{if(pending==null)description=it.takeCompleteGraphemes(160)},"Add a short description for this folder...",Modifier.onFocusChanged{folderDescriptionFocused=it.isFocused}.testTag("create-folder-description"),single=false,counter="${description.length} / 160",sprig=true,enabled=pending==null,minimumEditorHit=48.dp)}
     Spacer(Modifier.height(s.d(24)))
     ExpSection(s,"Cover Artwork (Optional)",ExpandedGlyph.ImageIcon)
     val coverColumns=if(s.compact)3 else 5
@@ -873,7 +873,7 @@ private fun ExpTagDialog(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,tag:
         }
     }
     AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(!submitted)close()},title={ExpOverlayHeading(s,if(tag==null)"Add Tag" else "Edit Tag",if(tag==null)ExpandedGlyph.Add else ExpandedGlyph.Tag)},text={Column{
-        ExpField(s,name,{if(pending==null){name=it.take(60);validation=null}},"Tag name",Modifier.testTag("tag-name"),enabled=!submitted)
+        ExpField(s,name,{if(pending==null){name=it.takeCompleteGraphemes(60);validation=null}},"Tag name",Modifier.testTag("tag-name"),enabled=!submitted)
         Spacer(Modifier.height(8.dp))
         ExpOverlayHeading(s,"Tag colour",ExpandedGlyph.Palette)
         expColors.indices.toList().chunked(4).forEach{choices->
@@ -928,9 +928,9 @@ private fun ExpCollectionDialog(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapsh
         }
     }
     AlertDialog(containerColor=s.bg,titleContentColor=s.ink,textContentColor=s.muted,shape=RoundedCornerShape(s.d(31)),onDismissRequest={if(editable)close()},title={ExpOverlayHeading(s,if(collection==null)"Add Collection" else "Edit Collection",ExpandedGlyph.Collection)},text={Column(Modifier.verticalScroll(rememberScrollState())){
-        ExpField(s,name,{if(pending==null&&!removePending){name=it.take(80);validation=null}},"Collection name",Modifier.testTag("collection-name"),enabled=editable)
+        ExpField(s,name,{if(pending==null&&!removePending){name=it.takeCompleteGraphemes(80);validation=null}},"Collection name",Modifier.testTag("collection-name"),enabled=editable)
         Spacer(Modifier.height(8.dp))
-        ExpField(s,description,{if(pending==null&&!removePending)description=it.take(160)},"Description",Modifier.testTag("collection-description"),single=false,enabled=editable)
+        ExpField(s,description,{if(pending==null&&!removePending)description=it.takeCompleteGraphemes(160)},"Description",Modifier.testTag("collection-description"),single=false,enabled=editable)
         Spacer(Modifier.height(8.dp))
         ExpOverlayHeading(s,"Matching tags",ExpandedGlyph.Tag)
         snap.tags.forEach{t->Row(Modifier.fillMaxWidth().heightIn(min=48.dp)

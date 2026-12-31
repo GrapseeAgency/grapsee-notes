@@ -11,6 +11,9 @@ import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
@@ -266,24 +269,31 @@ internal data class PaperAttachmentCopyTicket(val noteId:String,val attachment:N
         }
     }
 }
-internal fun paperAttachmentDigest(source:InputStream,expectedSize:Long,copy:OutputStream?=null):String{
+internal class PaperAttachmentCopyMismatch(message:String):IOException(message)
+internal fun paperAttachmentDigest(source:InputStream,expectedSize:Long,copy:OutputStream?=null):String=
+    paperAttachmentDigestInternal(source,expectedSize,copy,false)
+private fun paperAttachmentExactDigest(source:InputStream,expectedSize:Long,copy:OutputStream?=null):String=
+    paperAttachmentDigestInternal(source,expectedSize,copy,true)
+private fun paperAttachmentDigestInternal(source:InputStream,expectedSize:Long,copy:OutputStream?,exactSize:Boolean):String{
     require(expectedSize>=0L)
     val digest=MessageDigest.getInstance("SHA-256")
-    val limit=maxOf(10L*1024*1024,expectedSize) // existing metadata can describe larger saved originals
+    // Preserve the existing unknown-size budget and larger stored originals.
+    // A frozen working copy/readback instead has a known exact byte count.
+    val limit=if(exactSize)expectedSize else maxOf(10L*1024*1024,expectedSize)
     var total=0L
     source.use{input->val buffer=ByteArray(32768);while(true){val n=input.read(buffer);if(n<0)break
-        if(n==0)continue
-        if(n.toLong()>limit-total)throw IOException("The source size changed.")
+        if(n==0)throw PaperAttachmentCopyMismatch("Attachment stream made no progress.")
+        if(n.toLong()>limit-total)throw PaperAttachmentCopyMismatch("Attachment byte count changed.")
         total+=n;digest.update(buffer,0,n);copy?.write(buffer,0,n)
     }}
-    if(expectedSize>0L&&total!=expectedSize)throw IOException("The source size changed.")
+    if((exactSize||expectedSize>0L)&&total!=expectedSize)throw PaperAttachmentCopyMismatch("Attachment byte count changed.")
     return digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
 }
 private fun paperAttachmentSourceDigest(context:Context,a:NoteAttachment,copy:OutputStream?=null):String{
     val source=context.contentResolver.openInputStream(Uri.parse(a.uri))?:throw IOException("Original attachment unavailable.")
     return paperAttachmentDigest(source,a.size,copy)
 }
-private fun paperAttachmentCopyStage(context:Context,ticket:PaperAttachmentCopyTicket):File{
+internal fun paperAttachmentCopyStage(context:Context,ticket:PaperAttachmentCopyTicket):File{
     val file=File.createTempFile("paper-copy-",".part",context.cacheDir)
     try{
         val digest=FileOutputStream(file).use{out->paperAttachmentSourceDigest(context,ticket.attachment,out).also{out.fd.sync()}}
@@ -291,9 +301,72 @@ private fun paperAttachmentCopyStage(context:Context,ticket:PaperAttachmentCopyT
         return file
     }catch(e:Exception){file.delete();throw e}
 }
-private fun writePaperAttachmentCopy(context:Context,ticket:PaperAttachmentCopyTicket,staged:File,destination:Uri){
-    require(Uri.parse(ticket.attachment.uri)!=destination)
-    staged.inputStream().use{source->val out=context.contentResolver.openOutputStream(destination,"w")?:throw IOException("Destination unavailable.");out.use{source.copyTo(it)}}
+internal enum class PaperAttachmentCopyResult { VERIFIED, SAVED_UNVERIFIED }
+
+/** Real explicit Copy only. Validate the frozen source before the single
+ * destructive provider open, request truncation, and verify exact authorized
+ * destination bytes when the provider supports reading. Never retry with a
+ * looser write mode or delete a user-selected destination on failure. */
+internal fun writePaperAttachmentCopyExact(staged:File,expectedSourceSize:Long,expectedDigest:String,
+    openOutput:(String)->OutputStream?,openReadback:()->InputStream?):PaperAttachmentCopyResult{
+    require(expectedSourceSize>=0L&&expectedDigest.matches(Regex("[0-9a-f]{64}")))
+    val exactSize=staged.length()
+    if(exactSize>maxOf(10L*1024*1024,expectedSourceSize)||expectedSourceSize>0L&&exactSize!=expectedSourceSize)
+        throw PaperAttachmentCopyMismatch("Staged source size changed.")
+    if(paperAttachmentExactDigest(staged.inputStream(),exactSize)!=expectedDigest)
+        throw PaperAttachmentCopyMismatch("Staged source bytes changed.")
+    val destination=openOutput("wt")?:throw IOException("Destination unavailable.")
+    destination.use{output->
+        if(paperAttachmentExactDigest(staged.inputStream(),exactSize,output)!=expectedDigest)
+            throw PaperAttachmentCopyMismatch("Staged source bytes changed while writing.")
+    }
+    val readback=try{openReadback()}catch(_:SecurityException){null}catch(_:IOException){null}
+        catch(_:UnsupportedOperationException){null}catch(_:IllegalArgumentException){null}
+        ?:return PaperAttachmentCopyResult.SAVED_UNVERIFIED
+    return try{
+        if(paperAttachmentExactDigest(readback,exactSize)!=expectedDigest)
+            throw PaperAttachmentCopyMismatch("The selected destination bytes do not match the original.")
+        PaperAttachmentCopyResult.VERIFIED
+    }catch(e:PaperAttachmentCopyMismatch){throw e}
+    catch(_:SecurityException){PaperAttachmentCopyResult.SAVED_UNVERIFIED}
+    catch(_:IOException){PaperAttachmentCopyResult.SAVED_UNVERIFIED}
+    catch(_:UnsupportedOperationException){PaperAttachmentCopyResult.SAVED_UNVERIFIED}
+}
+
+/** Compare only actual URI/opaque document identities and documented Android
+ * MediaStore conversions. Never guess paths, request another grant, or assume
+ * two unknown providers refer to the same underlying file. */
+internal fun paperAttachmentSameDestination(context:Context,original:Uri,destination:Uri):Boolean{
+    if(original==destination)return true
+    fun documentIdentity(uri:Uri):Pair<String,String>?=runCatching{
+        if(uri.scheme=="content"&&DocumentsContract.isDocumentUri(context,uri))
+            uri.authority?.let{it to DocumentsContract.getDocumentId(uri)} else null
+    }.getOrNull()
+    fun document(uri:Uri):Pair<String,String>?=documentIdentity(uri)?:
+        if(uri.scheme=="content"&&uri.authority==MediaStore.AUTHORITY&&Build.VERSION.SDK_INT>=26)
+            runCatching{MediaStore.getDocumentUri(context,uri)?.let(::documentIdentity)}.getOrNull() else null
+    val originalDocument=document(original);val destinationDocument=document(destination)
+    if(originalDocument!=null&&originalDocument==destinationDocument)return true
+    if(Build.VERSION.SDK_INT>=29){
+        fun media(uri:Uri):Uri?=when{
+            uri.scheme!="content"->null
+            uri.authority==MediaStore.AUTHORITY->uri
+            uri.authority in setOf("com.android.externalstorage.documents","com.android.providers.media.documents")&&documentIdentity(uri)!=null->
+                runCatching{MediaStore.getMediaUri(context,uri)}.getOrNull()?.takeIf{it.authority==MediaStore.AUTHORITY}
+            else->null
+        }
+        val originalMedia=media(original);val destinationMedia=media(destination)
+        if(originalMedia!=null&&originalMedia==destinationMedia)return true
+    }
+    return false
+}
+internal fun writePaperAttachmentCopy(context:Context,ticket:PaperAttachmentCopyTicket,staged:File,destination:Uri):PaperAttachmentCopyResult{
+    require(destination.scheme=="content"){"Choose a document provider destination."}
+    require(destination.authority!=context.packageName+".editorfiles"){"Choose a destination outside private attachment storage."}
+    require(!paperAttachmentSameDestination(context,Uri.parse(ticket.attachment.uri),destination)){"Choose a different destination from the original attachment."}
+    val resolver=context.contentResolver
+    return writePaperAttachmentCopyExact(staged,ticket.attachment.size,ticket.digest,
+        {mode->resolver.openOutputStream(destination,mode)},{resolver.openInputStream(destination)})
 }
 private data class PaperAttachmentEditFrame(val source:NoteAttachment,val mode:String,val bitmap:Bitmap)
 @Composable private fun PaperAttachmentZoomPage(p:GrapseePaperPalette,a:NoteAttachment,preview:MediaBitmap,onBack:()->Unit){
@@ -354,9 +427,12 @@ private data class PaperAttachmentEditFrame(val source:NoteAttachment,val mode:S
                     withContext(Dispatchers.IO){staged=paperAttachmentCopyStage(context,selected)}
                     if(!stillLive(selected))throw IOException("The selected attachment changed.")
                     val exact=requireNotNull(staged)
-                    withContext(Dispatchers.IO){writePaperAttachmentCopy(context,selected,exact,destination)}
-                    message="Copy saved."
-                }catch(e:Exception){if(e is CancellationException)throw e;message="Couldn't save the exact selected copy. The original is kept."}
+                    val receipt=withContext(Dispatchers.IO){writePaperAttachmentCopy(context,selected,exact,destination)}
+                    message=when(receipt){
+                        PaperAttachmentCopyResult.VERIFIED->"Copy saved."
+                        PaperAttachmentCopyResult.SAVED_UNVERIFIED->"Copy saved, but the provider did not allow exact readback verification."
+                    }
+                }catch(e:Exception){if(e is CancellationException)throw e;message="Couldn't save or verify the exact selected copy. Your note is unchanged; check the selected destination before retrying."}
                 finally{staged?.delete();working=false}
             }
         }

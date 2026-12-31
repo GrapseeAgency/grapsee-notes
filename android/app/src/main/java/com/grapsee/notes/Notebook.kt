@@ -815,7 +815,7 @@ class Notebook(
         current.copy(notes=current.notes.map{n->if(n.id==noteId)n.copy(attachments=n.attachments.filterNot{it.id==attachmentId})else n})
     }
     fun recordSearch(expected:NotebookSnapshot,query:String):NotebookSnapshot=mutate(expected){current->
-        val clean=query.trim().take(200)
+        val clean=query.trim().takeCompleteGraphemes(200)
         if(clean.isBlank())current else current.copy(recentSearches=(listOf(clean)+current.recentSearches.filterNot{key(it)==key(clean)}).take(20))
     }
     fun clearSearches(expected:NotebookSnapshot):NotebookSnapshot=mutate(expected){it.copy(recentSearches=emptyList())}

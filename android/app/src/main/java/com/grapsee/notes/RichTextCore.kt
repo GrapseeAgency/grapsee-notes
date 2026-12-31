@@ -182,6 +182,18 @@ internal fun richExcerptWindowBounds(text:String,start:Int,end:Int):Pair<Int,Int
     return safeStart to text.length
 }
 
+/** Keep an existing durable field's UTF-16 limit without breaking the last
+ * grapheme. No ellipsis, normalization or new cap on written notes: the
+ * caller supplies its pre-existing field budget. Reuse the editor's actual
+ * streaming boundary rules, including complete Indic/ZWJ/RI context. */
+internal fun String.takeCompleteGraphemes(maximumUtf16:Int):String {
+    require(maximumUtf16>=0)
+    if(length<=maximumUtf16)return this
+    if(maximumUtf16==0)return ""
+    val (clusterStart,clusterEnd)=richExcerptWindowBounds(this,maximumUtf16-1,maximumUtf16)
+    return substring(0,if(clusterEnd<=maximumUtf16)maximumUtf16 else clusterStart)
+}
+
 /** Stream genuine editor graphemes for the in-app draft desk. No giant
  * boundary array or partial user-visible prefix is needed for a count. */
 internal fun richGraphemeDeskSummary(text:String,previewLimit:Int):Pair<Int,Int>{
