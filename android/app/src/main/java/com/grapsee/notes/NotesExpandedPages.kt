@@ -1139,6 +1139,9 @@ private fun ExpDetail(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:Stri
             } else if(trimmed.isNotEmpty()) ExpRichText(s,line,23,modifier=Modifier.padding(start=if(headingIndex>0)s.d(54)else 0.dp,bottom=s.d(7))) else Spacer(Modifier.height(s.d(14)))
         }
     }
+    if(note.stickers.isNotEmpty()){
+        Spacer(Modifier.height(12.dp));PaperNoteStickerSpace(note.stickers,GrapseePaperPalette(notesDarkTheme()),Modifier.fillMaxWidth())
+    }
     Spacer(Modifier.height(s.d(24)));Box(Modifier.fillMaxWidth().height(s.d(1)).background(s.edge))
     Row(Modifier.fillMaxWidth().padding(vertical=s.d(9)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(12))){
         ExpandedIcon(ExpandedGlyph.Paperclip,s.gold,Modifier.size(s.d(32)));ExpText(s,"Attachments",30,true,bold=true,modifier=Modifier.weight(1f));ExpText(s,"${note.attachments.size} files",23,color=s.muted)
@@ -1187,7 +1190,7 @@ private fun ExpMore(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()
 /** Original routes retain their established implementation; every real
  * new-only destination has a native fallback after style/restored route changes. */
 internal fun useNativePaperExpandedRoute(paper:Boolean,destination:ExpandedDestination):Boolean=paper||
-    destination is ExpandedDestination.CreateTag||destination is ExpandedDestination.CreateCollection||
+    destination is ExpandedDestination.FolderAppearance||destination is ExpandedDestination.CreateTag||destination is ExpandedDestination.CreateCollection||
     destination==ExpandedDestination.CollectionsLibrary||destination is ExpandedDestination.MoveNote||
     destination==ExpandedDestination.Attachments||destination is ExpandedDestination.AttachmentPreview||
     destination==ExpandedDestination.Templates||destination is ExpandedDestination.ShareNote||
@@ -1200,6 +1203,7 @@ fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Un
     if(useNativePaperExpandedRoute(LocalGrapseePaper.current,destination)){
         when(destination){
             ExpandedDestination.CreateFolder->{PaperCreateFolder(m,onBack);return}
+            is ExpandedDestination.FolderAppearance->{PaperFolderAppearance(m,destination.id,onBack);return}
             ExpandedDestination.Search->{PaperSearchPage(m,onBack,onNavigate,onRoot);return}
             ExpandedDestination.Tags->{PaperTagsPage(m,onNavigate);return}
             is ExpandedDestination.CreateTag->{PaperEditTag(m,destination.id,onBack);return}

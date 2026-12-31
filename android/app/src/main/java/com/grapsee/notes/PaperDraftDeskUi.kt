@@ -138,6 +138,8 @@ private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics
                                     if(choice.source in observed?.alreadyCommitted.orEmpty())PaperText("Already saved in the notebook. A recovery copy remains.",p,13f,color=p.secondary,maxLines=4)
                                     PaperText(if(metrics!=null)"${metrics.words} words"else"Counting words…",p,13f,modifier=Modifier.testTag("paper-draft-desk-words"),color=p.secondary)
                                     PaperText(if(metrics!=null)"${metrics.characters} characters"else"Counting characters…",p,13f,modifier=Modifier.testTag("paper-draft-desk-characters"),color=p.secondary)
+                                    val stickerCount=choice.draft.stickers.size
+                                    if(stickerCount>0)PaperText("$stickerCount ${if(stickerCount==1)"sticker"else"stickers"}",p,13f,modifier=Modifier.testTag("paper-draft-desk-stickers"),color=p.secondary)
                                     PaperText("Updated "+DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(choice.draft.modified)),p,12f,modifier=Modifier.testTag("paper-draft-desk-updated"),color=p.secondary,maxLines=3)
                                 }
                                 observed?.needsAttention==true->PaperText("A recovery file needs attention. Existing content is kept.",p,13f,color=p.destructive,maxLines=5)

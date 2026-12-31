@@ -318,6 +318,7 @@ class NotesActivity : ComponentActivity() {
 
 sealed interface ExpandedDestination {
     data object CreateFolder:ExpandedDestination
+    data class FolderAppearance(val id:String):ExpandedDestination
     data class CreateTag(val id:String?=null):ExpandedDestination
     data class CreateCollection(val id:String?=null):ExpandedDestination
     data object CollectionsLibrary:ExpandedDestination
@@ -345,6 +346,7 @@ sealed interface ExpandedDestination {
     data class Folder(val id:String):ExpandedDestination
     data class Detail(val id:String):ExpandedDestination
     fun saveValue():String=when(this){
+        is FolderAppearance->"folderAppearance:$id"
         CreateFolder->"createFolder";Search->"search";Tags->"tags";Favorites->"favorites";More->"more";DraftDesk->"draftDesk";FolderLibrary->"folderLibrary"
         is CreateTag->if(id==null)"createTag"else"createTag:$id"
         is CreateCollection->if(id==null)"createCollection"else"createCollection:$id"
@@ -359,6 +361,7 @@ sealed interface ExpandedDestination {
     companion object {
         fun restoreValue(value:String):ExpandedDestination?=when {
             value=="createFolder"->CreateFolder
+            value.startsWith("folderAppearance:")&&value.length>17->FolderAppearance(value.substringAfter(':'))
             value=="createTag"->CreateTag()
             value.startsWith("createTag:")&&value.length>10->CreateTag(value.substringAfter(':'))
             value=="createCollection"->CreateCollection()
@@ -704,6 +707,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         }
     }
     private fun beginDraft(value:Draft){
+        paperStickerInsertRequest=null;paperStickerEditRequest=null;paperCoverChooserOwner=null
         invalidateHomeDeleteRoute()
         if(customCoverCandidateDraftId!=null&&customCoverCandidateDraftId!=value.draftId ||
             previousCustomCoverDraftId!=null&&previousCustomCoverDraftId!=value.draftId ||
@@ -734,6 +738,53 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         // history is already protected by the staged union until close.
         if(attachmentsChanged)refreshLiveAttachmentReferences()
         return true
+    }
+    private var paperStickerInsertRequest by mutableStateOf<PaperStickerInsertRequest?>(null)
+    private var paperStickerEditRequest by mutableStateOf<PaperStickerEditRequest?>(null)
+    internal fun paperStickerInsertFor(draftId:String):PaperStickerInsertRequest?=paperStickerInsertRequest?.takeIf{it.owner===homeDeleteRouteOwner&&it.expected.draftId==draftId&&draft?.draftId==draftId}
+    internal fun currentPaperStickerInsert(request:PaperStickerInsertRequest):Boolean=request.matches(paperStickerInsertRequest,homeDeleteRouteOwner,draft,!busy&&!saveRequested&&!isRecordingVoice)
+    internal fun beginPaperStickerInsert(shown:Draft,owner:Any,start:Int?,end:Int?,literal:String?):PaperStickerInsertRequest?{
+        if(owner!==homeDeleteRouteOwner||draft!==shown||busy||saveRequested||isRecordingVoice||paperStickerInsertRequest?.owner===owner)return null
+        val request=PaperStickerInsertRequest(owner,shown,start,end,literal)
+        if(!request.validSlash)return null
+        paperStickerInsertRequest=request;return request
+    }
+    internal fun cancelPaperStickerInsert(request:PaperStickerInsertRequest):Boolean{
+        if(paperStickerInsertRequest!==request||request.owner!==homeDeleteRouteOwner)return false
+        paperStickerInsertRequest=null;return true
+    }
+    internal suspend fun commitPaperStickerInsert(request:PaperStickerInsertRequest,art:NoteStickerArt):PaperStickerInsertResult{
+        if(!currentPaperStickerInsert(request))return PaperStickerInsertResult.Failed("The draft changed. Reopen Stickers to insert artwork.")
+        // The actual bounded placement search and literal-rich slash operation
+        // run against the immutable captured draft off the main thread.
+        val prepared=withContext(Dispatchers.Default){request.prepare(art)}
+        if(!currentPaperStickerInsert(request))return PaperStickerInsertResult.Failed("The draft changed. No sticker or writing was modified.")
+        val ready=prepared as? PaperStickerInsertPrepared.Ready?:return PaperStickerInsertResult.Failed((prepared as PaperStickerInsertPrepared.Failed).message)
+        if(!editDraft{ready.next})return PaperStickerInsertResult.Failed("The artwork could not be inserted. Your draft is unchanged.")
+        paperStickerInsertRequest=null
+        if(ready.caret!=null){resetRichTyping();richSelectionStart=ready.caret;richSelectionEnd=ready.caret}
+        val edit=paperStickerEditFor(request.expected.draftId)?:PaperStickerEditRequest(request.owner,request.expected.draftId).also{paperStickerEditRequest=it}
+        return PaperStickerInsertResult.Inserted(ready.placement.id,ready.caret,edit)
+    }
+    internal fun paperStickerEditFor(draftId:String):PaperStickerEditRequest?=paperStickerEditRequest?.takeIf{it.owner===homeDeleteRouteOwner&&it.draftId==draftId&&draft?.draftId==draftId}
+    internal fun beginPaperStickerEdit(shown:Draft,owner:Any):PaperStickerEditRequest?{
+        if(owner!==homeDeleteRouteOwner||draft!==shown||busy||saveRequested||isRecordingVoice||paperStickerEditFor(shown.draftId)!=null)return null
+        return PaperStickerEditRequest(owner,shown.draftId).also{paperStickerEditRequest=it}
+    }
+    internal fun endPaperStickerEdit(request:PaperStickerEditRequest):Boolean{
+        if(paperStickerEditFor(request.draftId)!==request)return false
+        paperStickerEditRequest=null;return true
+    }
+    internal fun replacePaperSticker(request:PaperStickerEditRequest,shown:Draft,old:NoteStickerPlacement,next:NoteStickerPlacement):Boolean{
+        if(!request.matches(paperStickerEditFor(request.draftId),homeDeleteRouteOwner,draft,shown,!busy&&!saveRequested&&!isRecordingVoice))return false
+        val changed=shown.replaceSticker(old,next)?:return false
+        if(changed==shown)return false
+        return editDraft{changed}
+    }
+    internal fun removePaperSticker(request:PaperStickerEditRequest,shown:Draft,old:NoteStickerPlacement):Boolean{
+        if(!request.matches(paperStickerEditFor(request.draftId),homeDeleteRouteOwner,draft,shown,!busy&&!saveRequested&&!isRecordingVoice))return false
+        val changed=shown.removeSticker(old)?:return false
+        return editDraft{changed}
     }
     /** Only clear validation feedback made obsolete by the actual current
      * document. Never erase IO/CAS/conflict errors on a text/history edit. */
@@ -825,6 +876,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         }
     }
     private fun clearEditorHistory(){
+        paperStickerInsertRequest=null;paperStickerEditRequest=null;paperCoverChooserOwner=null
         clearPendingCustomCover()
         undoStack=emptyList();redoStack=emptyList();resetRichTyping()
         val uris=stagedGrantUris.toList();stagedGrantUris.clear()
@@ -1081,6 +1133,33 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     // chooser and override a manually selected preset.
     private var previousCustomCoverCandidate:CustomNoteCover?=null
     private var previousCustomCoverDraftId:String?=null
+    private var catalogCoverRequest by mutableStateOf<PaperCatalogCoverRequest?>(null)
+    private var paperCoverChooserOwner by mutableStateOf<PaperCoverChooserOwner?>(null)
+    internal fun registerPaperCoverChooser(owner:PaperCoverChooserOwner){
+        if(owner.owner===homeDeleteRouteOwner&&draft?.draftId==owner.draftId)paperCoverChooserOwner=owner
+    }
+    internal fun unregisterPaperCoverChooser(owner:PaperCoverChooserOwner){if(paperCoverChooserOwner===owner)paperCoverChooserOwner=null}
+    internal fun currentPaperCoverChooser(owner:PaperCoverChooserOwner,shown:Draft,revision:Long,candidate:CustomNoteCover?)=owner.matches(paperCoverChooserOwner,homeDeleteRouteOwner,draft,shown,revision,customCoverCandidateRevision,candidate,chooserCustomCover)
+    internal fun catalogCoverFor(draftId:String):PaperCatalogCoverRequest?=catalogCoverRequest?.takeIf{it.owner===homeDeleteRouteOwner&&it.draft.draftId==draftId&&draft?.draftId==draftId}
+    internal fun beginPaperCatalogCover(shown:Draft,owner:Any):PaperCatalogCoverRequest?{
+        if(owner!==homeDeleteRouteOwner||draft!==shown||busy||saveRequested||customCoverImportBusy||isRecordingVoice||catalogCoverFor(shown.draftId)!=null)return null
+        return PaperCatalogCoverRequest(owner,shown).also{catalogCoverRequest=it}
+    }
+    internal fun cancelPaperCatalogCover(request:PaperCatalogCoverRequest):Boolean{
+        if(catalogCoverFor(request.draft.draftId)!==request)return false
+        catalogCoverRequest=null;return true
+    }
+    internal suspend fun stagePaperCatalogCover(request:PaperCatalogCoverRequest,entry:PaperAssetEntry,cover:CustomNoteCover):Boolean{
+        fun current()=request.matches(catalogCoverFor(request.draft.draftId),homeDeleteRouteOwner,draft,!busy&&!saveRequested&&!customCoverImportBusy&&!isRecordingVoice)
+        if(!current()||"cover" !in entry.roles||cover.width!=entry.width||cover.height!=entry.height)return false
+        val authenticated=withContext(Dispatchers.Default){cover.isValid&&paperAssetSha256(cover.bytes())==entry.sha256}
+        if(!authenticated||!current())return false
+        // This is only a staged current editor candidate, never a note write.
+        pendingCustomCover=cover;customCoverCandidateDraftId=request.draft.draftId
+        previousCustomCoverCandidate=null;previousCustomCoverDraftId=null
+        customCoverCandidateRevision++;savedState["editor.coverCandidateRevision"]=customCoverCandidateRevision
+        customCoverImportError=null;catalogCoverRequest=null;return true
+    }
     private var customCoverGeneration=0L
     private var customCoverImportJob:Job?=null
     private var coverRequestDraftId:String?
@@ -1093,6 +1172,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         coverRequestDraftId=null;coverRequestToken=null
     }
     internal fun clearPendingCustomCover(){
+        catalogCoverRequest=null
         customCoverGeneration++
         customCoverImportJob?.cancel();customCoverImportJob=null
         val ticket=pendingMediaTicket?.takeIf{it.kind=="cover"}
@@ -1342,6 +1422,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     val livePageStateKeys get()=expandedStateKeys+if(destination!=NotesDestination.Home)
         listOf("folder-base:library",folderBaseStateKey).distinct() else emptyList()
     private fun setExpanded(stack:List<ExpandedDestination>){
+        if(expandedDestination is ExpandedDestination.FolderAppearance&&stack.lastOrNull()!=expandedDestination)clearPaperFolderAppearance()
         if(stack!=expandedStack)invalidateHomeDeleteRoute()
         if(stack.lastOrNull()!=ExpandedDestination.Settings)paperNotebookExport.cancelUnwritten()
         expandedStack=stack; savedState["notes.expanded"]=ArrayList(stack.map { it.saveValue() })
@@ -1995,13 +2076,13 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     internal var lastCreatedFolderReceipt by mutableStateOf(savedState.get<ArrayList<String>>("paper.lastCreatedFolder")?.takeIf{it.size==2}?.let{fields->fields[0].toLongOrNull()?.let{PaperFolderCreateReceipt(it,fields[1])}});private set
     private fun recordCreatedFolder(value:PaperFolderCreateReceipt?){lastCreatedFolderReceipt=value;savedState["paper.lastCreatedFolder"]=value?.let{arrayListOf(it.sequence.toString(),it.id)}}
     fun createFolder(name:String,color:Int=0,icon:Int=0,description:String="",cover:Int=-1,paperIllustration:Int?=null,
-        pinned:Boolean=false,parentId:String?=null,customCover:CustomNoteCover?=null) {
+        pinned:Boolean=false,parentId:String?=null,customCover:CustomNoteCover?=null,catalogArtworkID:String?=null,catalogArtworkSHA256:String?=null) {
         if(!readable||busy||name.trim().isEmpty()||name.trim().length>120||folders.any{it.name.equals(name.trim(),true)})return
         val expected=snapshot();val oldIds=expected.folders.map{it.id}.toSet()
         recordCreatedFolder(null)
         perform("create-folder",name.trim()){
             val sequence=lastMutation?.takeIf{it.operation=="create-folder"&&it.state==NotesMutationState.RUNNING}?.sequence
-            val next=withContext(Dispatchers.IO){book.createFolder(expected,name,color,icon,description,cover,paperIllustration,pinned,parentId,customCover)}
+            val next=withContext(Dispatchers.IO){book.createFolder(expected,name,color,icon,description,cover,paperIllustration,pinned,parentId,customCover,catalogArtworkID,catalogArtworkSHA256)}
             val actual=next.folders.singleOrNull{it.id !in oldIds}
             publish(next)
             if(sequence!=null&&actual!=null)recordCreatedFolder(PaperFolderCreateReceipt(sequence,actual.id))
@@ -2012,18 +2093,86 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(!readable||busy)return
         mutate("update-folder",id){book.updateFolder(it,id,f.name,f.color,f.icon,f.description,f.cover,f.paperIllustration,pinned,f.parentId,f.customCover)}
     }
+    private var paperFolderAppearanceSession by mutableStateOf<PaperFolderAppearanceRequest?>(null)
+    internal var paperFolderAppearanceChoice by mutableStateOf<PaperFolderAppearanceChoice?>(null);private set
+    private fun currentPaperFolderDetail(id:String)=when(val route=expandedDestination){
+        is ExpandedDestination.Folder->route.id==id
+        null->(destination as? NotesDestination.Folder)?.id==id
+        else->false
+    }
+    internal fun openPaperFolderAppearance(original:NoteFolder,owner:Any){
+        if(owner!==homeDeleteRouteOwner||!currentPaperFolderDetail(original.id)||!readable||busy||draft!=null||drawingSession!=null||drawingOpenPending||showRecoveryPrompt||folders.none{it==original})return
+        val expected=snapshot()
+        showExpanded(ExpandedDestination.FolderAppearance(original.id))
+        if(expandedDestination==ExpandedDestination.FolderAppearance(original.id))startPaperFolderAppearance(original,expected)
+    }
+    private fun startPaperFolderAppearance(original:NoteFolder,expected:NotebookSnapshot){
+        clearPaperFolderAppearance()
+        val session=PaperFolderAppearanceRequest(homeDeleteRouteOwner,original,expected)
+        paperFolderAppearanceSession=session
+        paperFolderAppearanceChoice=PaperFolderAppearanceChoice.from(original)
+        beginPaperFolderForm(session.formId)
+    }
+    internal fun paperFolderAppearanceFor(id:String):PaperFolderAppearanceRequest? = paperFolderAppearanceSession?.takeIf{
+        it.original.id==id&&it.owner===homeDeleteRouteOwner&&expandedDestination==ExpandedDestination.FolderAppearance(id)
+    }
+    // A process-restored route reads the current real record; an existing
+    // session retains its exact original snapshot and is never silently rebased.
+    internal fun restorePaperFolderAppearance(id:String,owner:Any){
+        if(owner!==homeDeleteRouteOwner||expandedDestination!=ExpandedDestination.FolderAppearance(id)||!readable||busy||draft!=null||drawingSession!=null||showRecoveryPrompt||paperFolderAppearanceFor(id)!=null)return
+        val original=folders.firstOrNull{it.id==id}?:return
+        startPaperFolderAppearance(original,snapshot())
+    }
+    private fun clearPaperFolderAppearance(){
+        paperFolderAppearanceSession?.let{endPaperFolderForm(it.formId)}
+        paperFolderAppearanceSession=null;paperFolderAppearanceChoice=null
+    }
+    internal fun canEditPaperFolderAppearance(request:PaperFolderAppearanceRequest):Boolean=request.canEdit(
+        paperFolderAppearanceFor(request.original.id),homeDeleteRouteOwner,expandedDestination,snapshot(),readable&&!busy&&draft==null&&drawingSession==null&&!showRecoveryPrompt)
+    internal fun changePaperFolderAppearance(request:PaperFolderAppearanceRequest,shown:PaperFolderAppearanceChoice,next:PaperFolderAppearanceChoice):Boolean{
+        if(!canEditPaperFolderAppearance(request)||paperFolderAppearanceChoice!=shown||!next.validFor(request.original))return false
+        paperFolderAppearanceChoice=next
+        return true
+    }
+    internal fun cancelPaperFolderAppearance(request:PaperFolderAppearanceRequest){
+        if(paperFolderAppearanceFor(request.original.id)!==request||busy)return
+        expandedBack()
+    }
+    internal fun applyPaperFolderAppearance(request:PaperFolderAppearanceRequest,shown:PaperFolderAppearanceChoice):Boolean{
+        if(!canEditPaperFolderAppearance(request)||paperFolderAppearanceChoice!=shown||paperFolderPhotoBusy||!shown.validFor(request.original)||shown==PaperFolderAppearanceChoice.from(request.original))return false
+        perform("folder-appearance",request.original.id){
+            val updated=withContext(Dispatchers.IO){book.updateFolderAppearance(request.expected,request.original,shown.color,shown.icon,shown.cover,shown.illustration,shown.custom,shown.catalogID,shown.catalogSHA)}
+            publish(updated)
+            val saved=updated.folders.singleOrNull{it.id==request.original.id}
+            if(saved==shown.applyTo(request.original)&&paperFolderAppearanceFor(request.original.id)===request)expandedBack()
+        }
+        return true
+    }
     private var paperFolderFormId:String?=null
     private var paperFolderPhoto by mutableStateOf<CustomNoteCover?>(null)
     private var paperFolderCandidate by mutableStateOf<CustomNoteCover?>(null)
+    private var paperFolderPhotoCatalog by mutableStateOf<Pair<String,String>?>(null)
+    private var paperFolderCandidateCatalog by mutableStateOf<Pair<String,String>?>(null)
     private var folderPhotoGeneration=0L
     internal var paperFolderPhotoBusy by mutableStateOf(false);private set
     internal var paperFolderPhotoError by mutableStateOf<String?>(null);private set
-    internal fun beginPaperFolderForm(id:String){if(paperFolderFormId!=id){folderPhotoGeneration++;paperFolderFormId=id;paperFolderPhoto=null;paperFolderCandidate=null;paperFolderPhotoBusy=false;paperFolderPhotoError=null}}
-    internal fun endPaperFolderForm(id:String){if(paperFolderFormId==id){folderPhotoGeneration++;paperFolderFormId=null;paperFolderPhoto=null;paperFolderCandidate=null;paperFolderPhotoBusy=false;paperFolderPhotoError=null}}
+    internal fun beginPaperFolderForm(id:String){if(paperFolderFormId!=id){folderPhotoGeneration++;paperFolderFormId=id;paperFolderPhoto=null;paperFolderCandidate=null;paperFolderPhotoCatalog=null;paperFolderCandidateCatalog=null;paperFolderPhotoBusy=false;paperFolderPhotoError=null}}
+    internal fun endPaperFolderForm(id:String){if(paperFolderFormId==id){folderPhotoGeneration++;paperFolderFormId=null;paperFolderPhoto=null;paperFolderCandidate=null;paperFolderPhotoCatalog=null;paperFolderCandidateCatalog=null;paperFolderPhotoBusy=false;paperFolderPhotoError=null}}
     internal fun paperFolderCurrentPhoto(id:String)=paperFolderPhoto.takeIf{paperFolderFormId==id}
     internal fun paperFolderCandidatePhoto(id:String)=paperFolderCandidate.takeIf{paperFolderFormId==id}
-    internal fun resetPaperFolderCandidate(id:String){if(paperFolderFormId==id){folderPhotoGeneration++;paperFolderCandidate=paperFolderPhoto;paperFolderPhotoBusy=false;paperFolderPhotoError=null}}
-    internal fun applyPaperFolderCandidate(id:String){if(paperFolderFormId==id&&!paperFolderPhotoBusy)paperFolderPhoto=paperFolderCandidate}
+    internal fun paperFolderCurrentCatalog(id:String)=paperFolderPhotoCatalog.takeIf{paperFolderFormId==id}
+    internal fun paperFolderCandidateCatalog(id:String)=paperFolderCandidateCatalog.takeIf{paperFolderFormId==id}
+    internal fun paperFolderFormGeneration(id:String)=folderPhotoGeneration.takeIf{paperFolderFormId==id}
+    internal suspend fun stagePaperFolderCatalog(id:String,owner:Any,generation:Long,entry:PaperAssetEntry,cover:CustomNoteCover):Boolean{
+        fun current()=paperFolderFormId==id&&folderPhotoGeneration==generation&&owner===homeDeleteRouteOwner&&expandedDestination==ExpandedDestination.CreateFolder&&readable&&!busy&&!paperFolderPhotoBusy
+        if(!current()||"folder" !in entry.roles||cover.width!=entry.width||cover.height!=entry.height)return false
+        val valid=withContext(Dispatchers.Default){cover.isValid&&paperAssetSha256(cover.bytes())==entry.sha256}
+        if(!valid||!current())return false
+        paperFolderCandidate=cover;paperFolderCandidateCatalog=entry.id to entry.sha256;folderPhotoGeneration++
+        paperFolderPhotoError=null;return true
+    }
+    internal fun resetPaperFolderCandidate(id:String){if(paperFolderFormId==id){folderPhotoGeneration++;paperFolderCandidate=paperFolderPhoto;paperFolderCandidateCatalog=paperFolderPhotoCatalog;paperFolderPhotoBusy=false;paperFolderPhotoError=null}}
+    internal fun applyPaperFolderCandidate(id:String){if(paperFolderFormId==id&&!paperFolderPhotoBusy){paperFolderPhoto=paperFolderCandidate;paperFolderPhotoCatalog=paperFolderCandidateCatalog}}
     internal fun paperFolderPhotoFailure(id:String){if(paperFolderFormId==id)paperFolderPhotoError="Photo picker unavailable."}
     internal fun pickPaperFolderPhoto(id:String,uri:Uri?){
         if(uri==null||paperFolderFormId!=id||paperFolderPhotoBusy)return
@@ -2031,7 +2180,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         viewModelScope.launch{
             try{
                 val image=withContext(Dispatchers.IO){normalizeCustomNoteCover(getApplication<Application>(),uri)}
-                if(paperFolderFormId==id&&generation==folderPhotoGeneration)paperFolderCandidate=image
+                if(paperFolderFormId==id&&generation==folderPhotoGeneration){paperFolderCandidate=image;paperFolderCandidateCatalog=null}
             }catch(e:CancellationException){throw e}catch(_:Exception){if(paperFolderFormId==id&&generation==folderPhotoGeneration)paperFolderPhotoError="Couldn't read this photo. Your previous choice is kept."}
             finally{if(paperFolderFormId==id&&generation==folderPhotoGeneration)paperFolderPhotoBusy=false}
         }
@@ -2092,7 +2241,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     fun shareNote(id:String) {
         val note=notes.firstOrNull{it.id==id}?:return
         val context=getApplication<Application>()
-        val shareBody=plainShareNoteBody(note)
+        val shareBody=listOf(plainShareNoteBody(note),paperStickerTextDisclosure(note)).filter{it.isNotBlank()}.joinToString("\n\n")
         val send=Intent(Intent.ACTION_SEND).setType("text/plain")
             .putExtra(Intent.EXTRA_SUBJECT,note.displayTitle)
             .putExtra(Intent.EXTRA_TEXT,listOf(note.title,shareBody).filter{it.isNotBlank()}.joinToString("\n\n"))

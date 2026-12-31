@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -459,7 +460,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                 EditorIcon(s,ExpandedGlyph.Callout,Modifier.size(18.dp),s.gold)
             }
             WriterPreview.File,WriterPreview.Image,WriterPreview.Scan,WriterPreview.Paragraph->EditorIcon(s,
-                when(preview){WriterPreview.File->ExpandedGlyph.Paperclip;WriterPreview.Image->ExpandedGlyph.ImageIcon;WriterPreview.Scan->ExpandedGlyph.Scan;else->ExpandedGlyph.Note},
+                when(preview){WriterPreview.File->ExpandedGlyph.Paperclip;WriterPreview.Image->if(item.id=="insert-sticker")ExpandedGlyph.Bloom else ExpandedGlyph.ImageIcon;WriterPreview.Scan->ExpandedGlyph.Scan;else->ExpandedGlyph.Note},
                 Modifier.size(23.dp),s.gold)
             WriterPreview.Voice->Canvas(Modifier.size(24.dp)){
                 val sw=1.7.dp.toPx();val w=size.width;val h=size.height
@@ -577,6 +578,8 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
     }
 }
 
+private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val field:String,val selection:TextRange)
+
 @Composable internal fun ReferenceNotesEditor(m:NotesModel,d:Draft,onCancel:()->Unit,onDelete:()->Unit,onPickAttachment:(Boolean)->Unit,onScan:()->Unit,onVoice:()->Unit,onOpenAttachment:(NoteAttachment)->Unit,onPickCover:()->Unit){
     val dark=notesDarkTheme()
     val paper=LocalGrapseePaper.current
@@ -605,6 +608,14 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
     var introOpen by rememberSaveable(d.draftId){mutableStateOf(false)}
     var directFormat by rememberSaveable(d.draftId){mutableStateOf(d.original!=null&&m.paperEditorFormatting)}
     var linkRequest by remember(d.draftId){mutableStateOf<LinkRequest?>(null)}
+    val stickerOwner=m.homeDeleteRouteOwner
+    var stickerPicker by remember(d.draftId){mutableStateOf<PaperStickerPickerUi?>(null)}
+    var selectedSticker by rememberSaveable(d.draftId){mutableStateOf<String?>(null)}
+    var stickerReveal by remember(d.draftId){mutableLongStateOf(0L)}
+    var coverCatalog by remember(d.draftId){mutableStateOf<Pair<PaperCatalogCoverRequest,String>?>(null)}
+    val coverPageState=rememberSaveableStateHolder()
+    var coverPageKey by rememberSaveable(d.draftId){mutableLongStateOf(0L)}
+    var coverActionEpoch by remember(d.draftId){mutableLongStateOf(0L)}
     var linkUrl by remember(d.draftId){mutableStateOf("")}
     var linkError by remember(d.draftId){mutableStateOf<String?>(null)}
     var bodyLayoutHeight by remember(d.draftId){mutableIntStateOf(0)}
@@ -744,6 +755,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
         }
         add(WriterItem("insert-template","Templates","Insert"))
         add(WriterItem("insert-attachment","Attach file","Insert"));add(WriterItem("insert-image","Image","Insert"))
+        add(WriterItem("insert-sticker","Stickers","Insert"))
         add(WriterItem("insert-scan","Scan with camera","Insert"));add(WriterItem("insert-voice",if(m.isRecordingVoice)"Stop recording" else "Record voice","Insert"))
     }}
     fun finishLink(request:LinkRequest,url:String?):Boolean{
@@ -780,6 +792,23 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
     fun rememberStructure(before:Draft,field:String,range:TextRange,after:Draft,newField:String,newRange:TextRange){
         if(structuralEdits.size>=30)structuralEdits.removeAt(0)
         structuralEdits+=StructuralWritingEdit(before.body,before.checklist,field,range,after.body,after.checklist,newField,newRange)
+    }
+    fun openCatalogCover(origin:String){
+        if(dialog!=origin)return
+        val request=m.beginPaperCatalogCover(d,stickerOwner)?:return
+        coverActionEpoch++;coverCatalog=request to origin;dismissIme();dialog="paper-cover-catalog"
+    }
+    fun openStickerPicker(shown:Draft,field:String,range:TextRange,start:Int?=null,end:Int?=null,literal:String?=null){
+        val request=m.beginPaperStickerInsert(shown,stickerOwner,start,end,literal)?:return
+        stickerPicker=PaperStickerPickerUi(request,field,range)
+        closePalette();dismissIme();dialog="paper-sticker-picker"
+    }
+    fun openStickerFromSpace(){
+        val live=m.draft?:return
+        if(live!==d)return
+        val target=selected?.let{fieldTarget(live,it.id)}?:fallbackTarget(live)
+        val range=selected?.takeIf{it.id==target.id}?.range?:TextRange(target.text.length)
+        openStickerPicker(live,target.id,range)
     }
     fun choose(item:WriterItem){
         if(m.busy||m.saveRequested)return
@@ -824,6 +853,12 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
             linkRequest=request
             linkUrl=draft.runs.firstOrNull{it.key=="link"&&(a in it.start until it.end||(a==b&&a==it.end))}?.value.orEmpty()
             linkError=null;dialog="link";return
+        }
+        if(item.id=="insert-sticker"){
+            // Opening or browsing artwork is not consent to consume a slash
+            // or change the note. The exact literal + placement is one Undo
+            // only after the real explicit Insert action succeeds.
+            openStickerPicker(draft,current.id,sel,sa,sb,expected);return
         }
         if(item.id=="insert-template"){
             // Opening a template preview is not consent to replace writing.
@@ -885,6 +920,50 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
     var highlighted by remember(slash?.query){mutableIntStateOf(0)}
     BackHandler(enabled=hasPalette){dismissPalette()}
     BackHandler(enabled=m.saveRequested){ /* an already accepted Save is finishing */ }
+    if(dialog=="paper-cover-catalog"){
+        val ui=coverCatalog
+        if(ui==null){LaunchedEffect(d.draftId){m.catalogCoverFor(d.draftId)?.let(m::cancelPaperCatalogCover);coverActionEpoch++;dialog="art"}}
+        else{
+            PaperAssetCatalogPicker("cover",paperPalette,onBack={
+                if(coverCatalog===ui&&m.homeDeleteRouteOwner===ui.first.owner&&m.draft?.draftId==d.draftId){m.cancelPaperCatalogCover(ui.first);coverCatalog=null;coverActionEpoch++;dialog=ui.second}
+            },ownerCurrent={m.catalogCoverFor(d.draftId)===ui.first&&coverCatalog===ui},onSelected={entry,asset->
+                val candidate=(asset as? PaperAssetSelection.Cover)?.cover
+                if(candidate==null||!m.stagePaperCatalogCover(ui.first,entry,candidate))"The draft changed or the cover is not valid. Your existing cover is unchanged."
+                else{coverCatalog=null;coverActionEpoch++;dialog="art";null}
+            })
+            return
+        }
+    }
+    if(dialog=="paper-sticker-picker"){
+        val ui=stickerPicker
+        if(ui==null){
+            // A restored transient picker cannot replay a selected asset. The
+            // exact note remains; abandon only this uncommitted picker.
+            LaunchedEffect(d.draftId){m.paperStickerInsertFor(d.draftId)?.let(m::cancelPaperStickerInsert);dialog=""}
+        }else{
+            PaperAssetCatalogPicker("sticker",paperPalette,onBack={
+                if(stickerPicker===ui&&m.homeDeleteRouteOwner===ui.request.owner&&m.draft?.draftId==d.draftId){
+                    m.cancelPaperStickerInsert(ui.request);stickerPicker=null;dialog=""
+                    m.draft?.let{live->fieldTarget(live,ui.field)?.let{t->restoreTarget(t.id,TextRange(ui.selection.start.coerceIn(0,t.text.length),ui.selection.end.coerceIn(0,t.text.length)),showIme=false,restoreFocus=false)}}
+                }
+            },ownerCurrent={m.paperStickerInsertFor(d.draftId)===ui.request&&stickerPicker===ui},onSelected={_,asset->
+                val art=(asset as? PaperAssetSelection.Sticker)?.art
+                if(art==null)"Choose a sticker."else when(val result=m.commitPaperStickerInsert(ui.request,art)){
+                    is PaperStickerInsertResult.Failed->result.message
+                    is PaperStickerInsertResult.Inserted->{
+                        selectedSticker=result.placementId;stickerReveal++
+                        stickerPicker=null;dialog=""
+                        m.draft?.let{live->fieldTarget(live,ui.field)?.let{t->
+                            val range=result.caret?.let{TextRange(t.visible(it))}?:TextRange(ui.selection.start.coerceIn(0,t.text.length),ui.selection.end.coerceIn(0,t.text.length))
+                            restoreTarget(t.id,range,showIme=false,restoreFocus=false)
+                        }}
+                        null
+                    }
+                }
+            })
+            return
+        }
+    }
     // The reminder is a genuine mutually exclusive Activity page. Keep
     // model-owned draft/undo, actual writing scroll and the selected field
     // above the route; never construct another zero-size native Dialog.
@@ -1111,6 +1190,12 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                             if(before.body!=after.body||before.checklist!=after.checklist)rememberStructure(before,field,range,after,nextField,nextRange)
                             selected=null;closePalette();restoreTarget(nextField,nextRange,showIme=true)
                         })
+                    if(d.stickers.isNotEmpty()||m.paperStickerEditFor(d.draftId)!=null){
+                        Spacer(Modifier.height(16.dp))
+                        Box(Modifier.fillMaxWidth().padding(horizontal=if(paper)6.dp else 0.dp)){
+                            PaperStickerEditorSection(m,d,paperPalette,stickerOwner,selectedSticker,stickerReveal,onSelect={id->selectedSticker=id;stickerReveal=0L},onAdd=::openStickerFromSpace)
+                        }
+                    }
                     if(d.attachments.isNotEmpty()){
                         Spacer(Modifier.height(16.dp));EditorText(s,"Attachments",30,bold=true)
                         d.attachments.forEach{a->Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -1262,6 +1347,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
             "more"->EditorDialog(s,"Note options",{dialog=""}){
                 EditorText(s,"Personalize",30,bold=true,color=s.gold)
                 EditorDialogAction(s,"Cover artwork","editor-art"){dialog="art"}
+                EditorDialogAction(s,"Browse notebook covers","editor-catalog-cover",!m.busy&&!m.saveRequested){openCatalogCover("more")}
                 EditorDialogAction(s,"Note theme and pen","editor-theme"){dialog="theme"}
                 EditorDialogAction(s,"Templates","editor-templates"){dialog="templates"}
                 Spacer(Modifier.height(4.dp));HorizontalDivider(color=s.edge.copy(alpha=.6f))
@@ -1276,20 +1362,32 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
                 EditorDialogAction(s,"Cancel editing","editor-cancel"){departEditor();onCancel()}
             }
             "art"->{
+                val actualKey=coverPageKey;val actualEpoch=coverActionEpoch
+                val actualChooser=remember(actualKey,actualEpoch,stickerOwner,d.draftId){PaperCoverChooserOwner(stickerOwner,d.draftId)}
+                DisposableEffect(actualChooser){m.registerPaperCoverChooser(actualChooser);onDispose{m.unregisterPaperCoverChooser(actualChooser)}}
+                val actualRevision=m.customCoverCandidateRevision;val actualCandidate=m.chooserCustomCover
+                fun coverOwnerCurrent()=dialog=="art"&&coverPageKey==actualKey&&coverActionEpoch==actualEpoch&&m.currentPaperCoverChooser(actualChooser,d,actualRevision,actualCandidate)
+                fun coverActionCurrent()=coverOwnerCurrent()&&!m.busy&&!m.saveRequested
+                fun closeCoverPage(){m.unregisterPaperCoverChooser(actualChooser);coverPageState.removeState(actualKey);coverPageKey++;coverActionEpoch++;dialog=""}
                 val catalog=m.noteCatalog
-                val cancelCover={m.clearPendingCustomCover();dialog=""}
+                val cancelCover:()->Unit={if(coverOwnerCurrent()){m.clearPendingCustomCover();closeCoverPage()}}
+                val pickCover:()->Unit={if(coverActionCurrent())onPickCover()}
+                coverPageState.SaveableStateProvider(actualKey){
                 if(catalog==null)NoteChoiceLoading("Cover illustration",appearance,m.noteCatalogError,cancelCover)
-                else if(paper||d.paperCoverIndex!=null)PaperNoteCoverPage(m,d,catalog,paperPalette,cancelCover,onPickCover){index,legacy,custom,hidden->val accepted=if(hidden)m.changeHiddenCover()else if(index!=null)m.changePaperCover(index)else m.changeCover(legacy,custom);if(accepted)dialog="";accepted}
+                else if(paper||d.paperCoverIndex!=null)PaperNoteCoverPage(m,d,catalog,paperPalette,cancelCover,pickCover,{if(coverActionCurrent())openCatalogCover("art")}){index,legacy,custom,hidden->
+                    val accepted=if(!coverActionCurrent())false else if(hidden)m.changeHiddenCover()else if(index!=null)m.changePaperCover(index)else m.changeCover(legacy,custom);if(accepted)closeCoverPage();accepted
+                }
                 else NoteCoverChooser(catalog,d,dark,appearance,onCancel=cancelCover,
                     currentCustom=d.customCover,importedCandidate=m.chooserCustomCover,candidateRevision=m.customCoverCandidateRevision,
                     importBusy=m.customCoverImportBusy||m.busy,importError=m.customCoverImportError,
-                    onPickCustom=onPickCover,onApply={index,custom->
-                        val accepted=m.changeCover(index,custom)
-                        if(accepted)dialog=""
+                    onPickCustom=pickCover,onApply={index,custom->
+                        val accepted=coverActionCurrent()&&m.changeCover(index,custom)
+                        if(accepted)closeCoverPage()
                         accepted
-                    },onHide={val accepted=m.changeHiddenCover();if(accepted)dialog="";accepted},customPreview={cover,modifier->
+                    },onHide={val accepted=coverActionCurrent()&&m.changeHiddenCover();if(accepted)closeCoverPage();accepted},customPreview={cover,modifier->
                         CustomNoteCoverImage(cover,dark,modifier,"Custom cover preview",actualTag="editor-custom-cover-image-loaded")
                     })
+                }
             }
             "theme"->{
                 val catalog=m.noteCatalog

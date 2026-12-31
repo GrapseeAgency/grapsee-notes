@@ -44,6 +44,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
+import kotlin.math.ceil
 
 internal enum class PaperShareFormat(val label:String,val detail:String,val icon:String,val extension:String,val mime:String){
     PDF("PDF document","Keep the page layout and images","FileText","pdf","application/pdf"),
@@ -76,6 +77,10 @@ private fun paperMarkdown(note:Note):String=buildString{
             append(value)
         };append('\n')
     }
+    if(note.stickers.isNotEmpty()){
+        append("\nStickers (artwork not embedded in Markdown; choose PDF or PNG for images):\n")
+        note.stickers.forEach{append("- ").append(literal(it.art.title)).append('\n')}
+    }
     if(note.attachments.isNotEmpty()){append("\nAttachments (file names only):\n");note.attachments.forEach{append("- ").append(literal(it.name)).append('\n')}}
 }
 private fun shareCover(context:Context,note:Note,dark:Boolean):Bitmap?{
@@ -84,7 +89,7 @@ private fun shareCover(context:Context,note:Note,dark:Boolean):Bitmap?{
     val resource=note.paperCoverIndex?.let{paperCoverResource(it,dark)}?:note.artIndex?.let{context.resources.getIdentifier((if(dark)"dark_"else"light_")+"expand_thumb_"+it,"drawable",context.packageName)}?:when(Math.floorMod(note.id.hashCode(),4)){0->R.drawable.paper_p2;1->R.drawable.paper_p3;2->if(dark)R.drawable.paper_book0d else R.drawable.paper_book0l;else->if(dark)R.drawable.paper_book1d else R.drawable.paper_book1l}
     return resource.takeIf{it!=0}?.let{BitmapFactory.decodeResource(context.resources,it,BitmapFactory.Options().apply{inSampleSize=if(note.artIndex!=null&&note.artIndex>=10)2 else 1;inScaled=false})}
 }
-private fun screenExportBody(note:Note):SpannableStringBuilder=SpannableStringBuilder().apply{
+private fun screenExportBody(note:Note,includeAttachmentList:Boolean=true):SpannableStringBuilder=SpannableStringBuilder().apply{
     if(note.title.isNotBlank()){val a=length;append(note.title+"\n\n");setSpan(StyleSpan(Typeface.BOLD),a,length,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);setSpan(RelativeSizeSpan(1.6f),a,length,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)}
     projectReadOnlyRichLines(note.body,note.runs).forEach{line->
         val task=if(note.checklist)checklistTask(line.text)else null;val visible=task?.text?:if(note.checklist)checklistProseText(line.text)else line.text
@@ -99,7 +104,26 @@ private fun screenExportBody(note:Note):SpannableStringBuilder=SpannableStringBu
             if(span!=null)setSpan(span,a,b,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         };append('\n')
     }
-    if(note.attachments.isNotEmpty()){append("\nAttachment list (supported images are included below):\n");note.attachments.forEach{append("• ").append(it.name).append('\n')}}
+    if(includeAttachmentList&&note.attachments.isNotEmpty()){append("\nAttachment list (supported images are included below):\n");note.attachments.forEach{append("• ").append(it.name).append('\n')}}
+}
+/** Same immutable normalized body-width geometry and z order as the native
+ * reader/editor. A PDF page clips only its portion of this real sticker space;
+ * a PNG renders the full region, without reflowing or flattening note text. */
+internal fun drawPaperStickerRegion(c:AndroidCanvas,items:List<NoteStickerPlacement>,bodyWidth:Float,left:Float,top:Float,visibleFrom:Float,visibleTo:Float){
+    if(bodyWidth<=0||visibleTo<=visibleFrom)return
+    val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+    items.forEach{placement->
+        if(placement.bottom*bodyWidth<=visibleFrom||(placement.centerY-placement.halfExtentY)*bodyWidth>=visibleTo)return@forEach
+        val bitmap=try{
+            val art=placement.art;val bytes=art.bytes();BitmapFactory.decodeByteArray(bytes,0,bytes.size)?.also{actual->
+                if(actual.width!=art.pixelWidth||actual.height!=art.pixelHeight){actual.recycle();throw IOException("Sticker dimensions changed.")}
+            }?:throw IOException("Sticker image could not be decoded.")
+        }catch(e:Exception){throw IOException("A sticker cannot be rendered. The original note is unchanged.",e)}
+        try{
+            val w=(placement.width*bodyWidth).toFloat();val h=(placement.height*bodyWidth).toFloat()
+            c.save();try{c.translate(left+(placement.centerX*bodyWidth).toFloat(),top+(placement.centerY*bodyWidth).toFloat());c.rotate(placement.rotationDegrees.toFloat());c.drawBitmap(bitmap,null,RectF(-w/2,-h/2,w/2,h/2),paint)}finally{c.restore()}
+        }finally{bitmap.recycle()}
+    }
 }
 internal fun exportPaperNote(context:Context,note:Note,format:PaperShareFormat,includeCover:Boolean,dark:Boolean):File{
     val dir=File(context.filesDir,"editor-media/paper-exports").apply{mkdirs()}
@@ -108,13 +132,21 @@ internal fun exportPaperNote(context:Context,note:Note,format:PaperShareFormat,i
     val file=File(dir,"paper-export-"+UUID.randomUUID()+"."+format.extension)
     try{
         if(format==PaperShareFormat.Text||format==PaperShareFormat.Markdown){
-            val body=if(format==PaperShareFormat.Markdown)paperMarkdown(note)else listOf(note.title,plainShareNoteBody(note),note.attachments.takeIf{it.isNotEmpty()}?.joinToString("\n",prefix="Attachments (file names only):\n"){it.name}.orEmpty()).filter{it.isNotBlank()}.joinToString("\n\n")
+            val body=if(format==PaperShareFormat.Markdown)paperMarkdown(note)else listOf(note.title,plainShareNoteBody(note),paperStickerTextDisclosure(note),note.attachments.takeIf{it.isNotEmpty()}?.joinToString("\n",prefix="Attachments (file names only):\n"){it.name}.orEmpty()).filter{it.isNotBlank()}.joinToString("\n\n")
             FileOutputStream(file).use{out->out.write(body.toByteArray(Charsets.UTF_8));out.fd.sync()};return file
         }
         val width=if(format==PaperShareFormat.PDF)595 else 1000;val margin=if(format==PaperShareFormat.PDF)38 else 58
         val cover=if(includeCover&&note.hideCover!=true)shareCover(context,note,dark)?:throw IOException("The chosen cover is unavailable.")else null
-        val text=screenExportBody(note);val paint=TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply{color=AndroidColor.rgb(28,25,35);textSize=if(format==PaperShareFormat.PDF)13f else 24f;typeface=Typeface.create("sans-serif",Typeface.NORMAL)}
+        try{
+        val hasStickers=note.stickers.isNotEmpty();val text=screenExportBody(note,includeAttachmentList=!hasStickers);val paint=TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply{color=AndroidColor.rgb(28,25,35);textSize=if(format==PaperShareFormat.PDF)13f else 24f;typeface=Typeface.create("sans-serif",Typeface.NORMAL)}
         val layout=StaticLayout.Builder.obtain(text,0,text.length,paint,width-margin*2).setAlignment(Layout.Alignment.ALIGN_NORMAL).setLineSpacing(4f,1f).setIncludePad(true).build()
+        val bodyWidth=width-margin*2
+        val stickerHeight=if(hasStickers)ceil(paperStickerRegionHeight(note.stickers)*bodyWidth).toInt()else 0
+        val stickerGap=if(hasStickers)if(format==PaperShareFormat.PDF)10 else 18 else 0
+        val attachmentList=if(hasStickers&&note.attachments.isNotEmpty())("Attachment list (supported images are included below):\n"+note.attachments.joinToString("\n"){"• "+it.name})else null
+        val attachmentLayout=attachmentList?.let{StaticLayout.Builder.obtain(it,0,it.length,paint,bodyWidth).setAlignment(Layout.Alignment.ALIGN_NORMAL).setLineSpacing(4f,1f).setIncludePad(true).build()}
+        val attachmentGap=if(attachmentLayout!=null)stickerGap else 0
+        val fullTextAndStickers=layout.height+stickerGap+stickerHeight+attachmentGap+(attachmentLayout?.height?:0)
         val coverHeight=if(cover!=null)if(format==PaperShareFormat.PDF)108 else 180 else 0
         val images=note.attachments.filter{it.mime.startsWith("image/")}
         fun imageFor(a:NoteAttachment):Bitmap=try{decodePaperLocalImage(context,Uri.parse(a.uri),if(format==PaperShareFormat.PDF)1800 else 1000,3_240_000)}catch(e:Exception){throw IOException("Could not read attached image "+a.name.take(80)+". Restore access or choose a text format.",e)}
@@ -125,7 +157,7 @@ internal fun exportPaperNote(context:Context,note:Note,format:PaperShareFormat,i
             val height=842;val document=PdfDocument()
             try{
                 var line=0;var pageNumber=1
-                while(line<layout.lineCount){
+                if(!hasStickers){while(line<layout.lineCount){
                     val start=layout.getLineTop(line);val firstExtra=if(pageNumber==1)coverHeight else 0;val available=height-margin*2-firstExtra
                     var until=line+1;while(until<layout.lineCount&&layout.getLineBottom(until)-start<=available)until++
                     val end=layout.getLineBottom(until-1);val page=document.startPage(PdfDocument.PageInfo.Builder(width,height,pageNumber).create())
@@ -133,6 +165,43 @@ internal fun exportPaperNote(context:Context,note:Note,format:PaperShareFormat,i
                     c.save();c.clipRect(margin,margin+firstExtra,width-margin,margin+firstExtra+(end-start));c.translate(margin.toFloat(),(margin+firstExtra-start).toFloat());layout.draw(c);c.restore()
                     document.finishPage(page);line=until;pageNumber++
                     if(pageNumber>500)throw IOException("This note is too long for a single PDF export.")
+                }}else{
+                    var active:PdfDocument.Page?=null;var y=margin
+                    fun openPage(){
+                        if(pageNumber>500)throw IOException("This note is too long for a single PDF export.")
+                        val page=document.startPage(PdfDocument.PageInfo.Builder(width,height,pageNumber).create());active=page
+                        page.canvas.drawColor(AndroidColor.WHITE);y=margin
+                        if(pageNumber==1){drawCover(page.canvas);y+=coverHeight}
+                        pageNumber++
+                    }
+                    fun finishPage(){active?.let(document::finishPage);active=null}
+                    fun ensurePage(){if(active==null)openPage()}
+                    fun nextPage(){finishPage();openPage()}
+                    fun writeLayout(segment:StaticLayout){
+                        var from=0
+                        while(from<segment.lineCount){
+                            ensurePage();val start=segment.getLineTop(from)
+                            if(y>=height-margin||segment.getLineBottom(from)-start>height-margin-y&&y>margin){nextPage()}
+                            var until=from+1
+                            while(until<segment.lineCount&&segment.getLineBottom(until)-start<=height-margin-y)until++
+                            val bottom=segment.getLineBottom(until-1);val used=(bottom-start).coerceAtMost(height-margin-y)
+                            val c=active!!.canvas;c.save();c.clipRect(margin,y,width-margin,y+used);c.translate(margin.toFloat(),(y-start).toFloat());segment.draw(c);c.restore();y+=used;from=until
+                            if(from<segment.lineCount)nextPage()
+                        }
+                    }
+                    try{
+                    writeLayout(layout);y+=stickerGap
+                    var offset=0
+                    while(offset<stickerHeight){
+                        ensurePage();if(y>=height-margin)nextPage()
+                        val amount=minOf(stickerHeight-offset,height-margin-y)
+                        val c=active!!.canvas;c.save();c.clipRect(margin,y,width-margin,y+amount)
+                        try{drawPaperStickerRegion(c,note.stickers,bodyWidth.toFloat(),margin.toFloat(),(y-offset).toFloat(),offset.toFloat(),(offset+amount).toFloat())}finally{c.restore()}
+                        y+=amount;offset+=amount
+                        if(offset<stickerHeight)nextPage()
+                    }
+                    attachmentLayout?.let{y+=attachmentGap;writeLayout(it)}
+                    }finally{finishPage()}
                 }
                 images.forEach{attachment->
                     if(pageNumber>500)throw IOException("This note has too many pages for one PDF.")
@@ -154,7 +223,7 @@ internal fun exportPaperNote(context:Context,note:Note,format:PaperShareFormat,i
             // before allocating. Larger notes belong in the paginated PDF.
             val loaded=mutableListOf<Pair<NoteAttachment,Bitmap>>()
             try{
-                var height=layout.height+margin*2+coverHeight
+                var height=fullTextAndStickers+margin*2+coverHeight
                 images.forEach{attachment->if(height>4096)throw IOException("This note is too tall for one PNG. Choose PDF instead.")
                     val image=imageFor(attachment);loaded+=attachment to image
                     val (_,h)=imageBounds(image,width-margin*2,1400);height+=h.toInt()+72
@@ -163,7 +232,13 @@ internal fun exportPaperNote(context:Context,note:Note,format:PaperShareFormat,i
                 val bm=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
                 try{
                     val c=AndroidCanvas(bm);c.drawColor(AndroidColor.WHITE);drawCover(c);c.save();c.translate(margin.toFloat(),(margin+coverHeight).toFloat());layout.draw(c);c.restore()
-                    var y=(margin+coverHeight+layout.height+18).toFloat()
+                    if(hasStickers){
+                        val top=(margin+coverHeight+layout.height+stickerGap).toFloat()
+                        c.save();c.clipRect(margin.toFloat(),top,(width-margin).toFloat(),top+stickerHeight)
+                        try{drawPaperStickerRegion(c,note.stickers,bodyWidth.toFloat(),margin.toFloat(),top,0f,stickerHeight.toFloat())}finally{c.restore()}
+                        attachmentLayout?.let{c.save();c.translate(margin.toFloat(),top+stickerHeight+attachmentGap);it.draw(c);c.restore()}
+                    }
+                    var y=(margin+coverHeight+fullTextAndStickers+18).toFloat()
                     loaded.forEach{(attachment,image)->val caption=StaticLayout.Builder.obtain(attachment.name,0,attachment.name.length,paint,width-margin*2).setMaxLines(2).build();c.save();c.translate(margin.toFloat(),y);caption.draw(c);c.restore();y+=56
                         val (w,h)=imageBounds(image,width-margin*2,1400);c.drawBitmap(image,null,RectF((width-w)/2,y,(width+w)/2,y+h),android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG));y+=h+16
                     }
@@ -171,7 +246,8 @@ internal fun exportPaperNote(context:Context,note:Note,format:PaperShareFormat,i
                 }finally{bm.recycle()}
             }finally{loaded.forEach{it.second.recycle()}}
         }
-        cover?.recycle();return file
+        return file
+        }finally{cover?.recycle()}
     }catch(e:Exception){file.delete();throw e}
 }
 private fun exportPaperCoverCopy(context:Context,note:Note,dark:Boolean):File{
@@ -198,6 +274,7 @@ private fun exportPaperCoverCopy(context:Context,note:Note,dark:Boolean):File{
             };PaperRule(p,Modifier.padding(start=58.dp))}
             Row(Modifier.fillMaxWidth().heightIn(min=62.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){GrapseePaperIcon("BookImage",null,Modifier.size(21.dp),tint=p.text);PaperText("Include cover",p,14.8f,modifier=Modifier.weight(1f));PaperFolderPinSwitch(p,cover&&note.hideCover!=true,!busy&&note.hideCover!=true,tag="paper-share-include-cover"){cover=it}}
             PaperText(if(note.hideCover==true)"This note has no cover. No automatic illustration will be exported."else if(graphical)"Cover artwork, supported text styles and attached images are rendered. Other file types are listed by name; unsupported media is not embedded."else"Text formats share the cover as a separate PNG when selected. Original attachments are listed by name.",p,12f,color=p.secondary)
+            if(note.stickers.isNotEmpty())PaperText(if(graphical)"Sticker artwork is rendered in its saved body-width position, size and rotation."else"Sticker names are listed, but their images are not embedded in this text format. Choose PDF or PNG for the artwork.",p,12f,color=p.secondary,maxLines=5)
             message?.let{PaperText(it,p,13f,color=p.destructive,maxLines=5)}
         }
         Column(Modifier.fillMaxWidth().padding(horizontal=22.dp).padding(bottom=12.dp)){PaperPrimary(p,if(busy)"Preparing…"else"Share ${selected.label}","paper-share-apply",!busy,"Share"){

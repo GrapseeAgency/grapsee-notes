@@ -42,7 +42,7 @@ import java.util.UUID
 
 internal val paperFolderIllustrations=listOf(R.drawable.paper_f0,R.drawable.paper_f1,R.drawable.paper_f2,R.drawable.paper_f3,R.drawable.paper_f4,R.drawable.paper_f5,R.drawable.paper_f6,R.drawable.paper_f7,R.drawable.paper_f8)
 private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonlit cabin","Books","Sailboat","Iris garden","Coffee and pastry","Sleeping kitten")
-@Composable private fun FolderIllustrationTile(p:GrapseePaperPalette,index:Int,chosen:Boolean,modifier:Modifier,tag:String,enabled:Boolean=true,onClick:()->Unit){
+@Composable internal fun FolderIllustrationTile(p:GrapseePaperPalette,index:Int,chosen:Boolean,modifier:Modifier,tag:String,enabled:Boolean=true,onClick:()->Unit){
     Box(modifier.heightIn(min=76.dp).testTag(tag).semantics{selected=chosen;contentDescription=illustrationNames[index]}
         .clip(RoundedCornerShape(14.dp)).then(if(chosen)Modifier.background(p.tint).border(1.7.dp,p.action,RoundedCornerShape(14.dp))else Modifier)
         .clickable(enabled=enabled,role=Role.Button,onClick=onClick).padding(6.dp),contentAlignment=Alignment.Center){
@@ -71,6 +71,8 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
     var pendingLegacy by rememberSaveable{mutableIntStateOf(-1)};var pendingDescription by rememberSaveable{mutableStateOf("")};var pendingPhoto by rememberSaveable{mutableStateOf(false)}
     var location by rememberSaveable{mutableStateOf(false)};var pendingSave by rememberSaveable{mutableStateOf<Long?>(null)}
     var validation by rememberSaveable{mutableStateOf<String?>(null)}
+    val catalogOwner=m.homeDeleteRouteOwner
+    var catalogRequest by remember(formId){mutableStateOf<PaperCreateFolderCatalogRequest?>(null)}
     val focus=LocalFocusManager.current;val keyboard=LocalSoftwareKeyboardController.current
     fun blur(){focus.clearFocus(force=true);keyboard?.hide()}
     var folderNameFocused by remember{mutableStateOf(false)}
@@ -78,18 +80,19 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
     val dismissFolderIme=folderFormImeBackAction({if(covers)folderDescriptionFocused else folderNameFocused},::blur)
     LaunchedEffect(formId){m.beginPaperFolderForm(formId)}
     val photo=m.paperFolderCurrentPhoto(formId);val candidate=m.paperFolderCandidatePhoto(formId)
+    val photoCatalog=m.paperFolderCurrentCatalog(formId);val candidateCatalog=m.paperFolderCandidateCatalog(formId)
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->m.pickPaperFolderPhoto(formId,uri)}
     fun leave(){if(pendingSave==null&&!m.busy){m.endPaperFolderForm(formId);onBack()}}
-    fun openCovers(){blur();pendingArt=illustration;pendingColor=color;pendingIcon=icon;pendingLegacy=legacyCover;pendingDescription=description;pendingPhoto=usePhoto;m.resetPaperFolderCandidate(formId);segment=if(usePhoto)2 else if(illustration==null)1 else 0;covers=true}
-    fun closeCovers(){m.resetPaperFolderCandidate(formId);covers=false}
-    fun applyCovers(){if(!m.paperFolderPhotoBusy){illustration=pendingArt;color=pendingColor;icon=pendingIcon;legacyCover=pendingLegacy;description=pendingDescription;usePhoto=pendingPhoto&&candidate!=null;m.applyPaperFolderCandidate(formId);covers=false}}
+    fun openCovers(){if(catalogRequest!=null)return;blur();pendingArt=illustration;pendingColor=color;pendingIcon=icon;pendingLegacy=legacyCover;pendingDescription=description;pendingPhoto=usePhoto;m.resetPaperFolderCandidate(formId);segment=if(usePhoto&&photoCatalog!=null)0 else if(usePhoto)2 else if(illustration==null)1 else 0;covers=true}
+    fun closeCovers(){if(catalogRequest!=null)return;m.resetPaperFolderCandidate(formId);covers=false}
+    fun applyCovers(){if(catalogRequest==null&&!m.paperFolderPhotoBusy){illustration=pendingArt;color=pendingColor;icon=pendingIcon;legacyCover=pendingLegacy;description=pendingDescription;usePhoto=pendingPhoto&&candidate!=null;m.applyPaperFolderCandidate(formId);covers=false}}
     BackHandler(enabled=true){if(!dismissFolderIme()){if(covers)closeCovers()else if(location)location=false else leave()}}
     LaunchedEffect(pendingSave,m.lastMutation,m.busy,m.readable,m.lastCreatedFolderReceipt,m.folders){
         val sequence=pendingSave?:return@LaunchedEffect
         if(!m.busy&&m.readable){
             val receipt=m.lastMutation
             val createdId=m.lastCreatedFolderReceipt?.takeIf{it.sequence==sequence}?.id
-            val saved=createdId!=null&&m.folders.any{f->f.id==createdId&&f.name==name.trim()&&f.color==color&&f.icon==icon&&f.description==description.trim()&&f.cover==legacyCover&&f.paperIllustration==illustration&&f.pinned==pinned&&f.parentId==parentId&&f.customCover==(if(usePhoto)photo else null)}
+            val saved=createdId!=null&&m.folders.any{f->f.id==createdId&&f.name==name.trim()&&f.color==color&&f.icon==icon&&f.description==description.trim()&&f.cover==legacyCover&&f.paperIllustration==illustration&&f.pinned==pinned&&f.parentId==parentId&&f.customCover==(if(usePhoto)photo else null)&&f.catalogArtworkID==(if(usePhoto)photoCatalog?.first else null)&&f.catalogArtworkSHA256==(if(usePhoto)photoCatalog?.second else null)}
             // A later queued history write may supersede the global receipt.
             // Only the actual stable ID from this create, with exact saved
             // metadata, closes the form. Any other receipt is not success.
@@ -97,9 +100,18 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
             else if(receipt==null||receipt.sequence>=sequence){pendingSave=null;validation=m.error?:"Folder save could not be confirmed. Review your folders before retrying."}
         }else if(!m.busy&&m.lastMutation?.let{it.sequence>=sequence&&it.state==NotesMutationState.FAILED}==true){pendingSave=null;validation=m.error?:"Folder was not saved. Your choices are kept."}
     }
+    val currentCatalog=catalogRequest
+    if(currentCatalog!=null){
+        PaperAssetCatalogPicker("folder",p,onBack={if(catalogRequest===currentCatalog)catalogRequest=null},ownerCurrent={catalogRequest===currentCatalog&&m.homeDeleteRouteOwner===currentCatalog.owner&&m.expandedDestination==ExpandedDestination.CreateFolder&&m.paperFolderFormGeneration(formId)==currentCatalog.generation},onSelected={entry,asset->
+            val image=(asset as? PaperAssetSelection.Cover)?.cover
+            if(image==null||catalogRequest!==currentCatalog||!m.stagePaperFolderCatalog(formId,currentCatalog.owner,currentCatalog.generation,entry,image))"The folder form changed or the artwork is not valid. Your previous choice is unchanged."
+            else{pendingArt=null;pendingLegacy=-1;pendingPhoto=true;catalogRequest=null;segment=0;null}
+        });return
+    }
+    val shownCatalog=if(covers&&pendingPhoto)candidateCatalog else if(!covers&&usePhoto)photoCatalog else null
     val preview=NoteFolder(formId,name.ifBlank{"New folder"},0,if(covers)pendingColor else color,if(covers)pendingIcon else icon,description,
         if(covers)pendingLegacy else legacyCover,paperIllustration=if(covers)pendingArt else illustration,pinned=pinned,parentId=parentId,
-        customCover=if(covers&&pendingPhoto)candidate else if(!covers&&usePhoto)photo else null)
+        customCover=if(covers&&pendingPhoto)candidate else if(!covers&&usePhoto)photo else null,catalogArtworkID=shownCatalog?.first,catalogArtworkSHA256=shownCatalog?.second)
     if(covers){
         PaperPortraitPage(p,"paper-folder-covers"){
             PaperPageHeader(p,"Folder covers",::closeCovers){PaperTextAction(p,"Apply","paper-folder-cover-apply",enabled=!m.paperFolderPhotoBusy){applyCovers()}}
@@ -113,7 +125,12 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
                         if(regular)Spacer(Modifier.height(7.dp))
                         paperFolderIllustrations.indices.chunked(3).forEach{row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                             row.forEach{i->FolderIllustrationTile(p,i,pendingArt==i&&!pendingPhoto,Modifier.weight(1f).aspectRatio(113f/102f),"paper-folder-illustration-$i"){pendingArt=i;pendingPhoto=false;pendingLegacy=-1}}
-                        };Spacer(Modifier.height(if(regular)12.dp else 9.dp))}}
+                        };Spacer(Modifier.height(if(regular)12.dp else 9.dp))}
+                        PaperTextAction(p,"Browse more illustrated folders","paper-folder-catalog-browse",!m.paperFolderPhotoBusy&&!m.busy&&m.readable){
+                            val generation=m.paperFolderFormGeneration(formId)
+                            if(catalogRequest==null&&covers&&generation!=null&&m.homeDeleteRouteOwner===catalogOwner)catalogRequest=PaperCreateFolderCatalogRequest(catalogOwner,generation)
+                        }
+                    }
                     1->{PaperText("Folder colour",p,18f,true,Modifier.fillMaxWidth());Spacer(Modifier.height(10.dp))
                         paperFolderChoiceColors.indices.chunked(4).forEach{row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                             row.forEach{i->Box(Modifier.weight(1f).heightIn(min=54.dp).clip(RoundedCornerShape(12.dp)).background(paperFolderChoiceColors[i]).testTag("folder-color-$i").semantics{selected=pendingArt==null&&!pendingPhoto&&i==pendingColor}.clickable{pendingColor=i;pendingArt=null;pendingPhoto=false},contentAlignment=Alignment.Center){if(pendingArt==null&&!pendingPhoto&&i==pendingColor)GrapseePaperIcon("Check",null,Modifier.size(22.dp),tint=Color.White)}};repeat(4-row.size){Spacer(Modifier.weight(1f))}
@@ -132,7 +149,7 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
                         PaperInputField(p,pendingDescription,{pendingDescription=it.take(160)},"Add a description","create-folder-description","FileText",onEditorFocusChanged={folderDescriptionFocused=it},onSubmit=::blur)
                     }
                     else->{PaperText("Your photos",p,18f,true,Modifier.fillMaxWidth());Spacer(Modifier.height(10.dp))
-                        candidate?.let{CustomNoteCoverImage(it,p.dark,Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(14.dp)),"Selected folder photo");Spacer(Modifier.height(10.dp));PaperPrimary(p,"Use this photo","paper-folder-use-photo",icon="Check"){pendingArt=null;pendingLegacy=-1;pendingPhoto=true}}
+                        candidate?.takeIf{candidateCatalog==null}?.let{CustomNoteCoverImage(it,p.dark,Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(14.dp)),"Selected folder photo");Spacer(Modifier.height(10.dp));PaperPrimary(p,"Use this photo","paper-folder-use-photo",icon="Check"){pendingArt=null;pendingLegacy=-1;pendingPhoto=true}}
                         Spacer(Modifier.height(8.dp));PaperPrimary(p,if(m.paperFolderPhotoBusy)"Opening photo…"else"Choose a photo","paper-folder-pick-photo",enabled=!m.paperFolderPhotoBusy,icon="ImagePlus"){try{picker.launch(arrayOf("image/*"))}catch(_:Exception){m.paperFolderPhotoFailure(formId)}}
                         m.paperFolderPhotoError?.let{PaperText(it,p,13f,color=p.destructive,maxLines=5)}
                         PaperText("The selected photo is copied privately into this folder cover.",p,12.5f,color=p.secondary,maxLines=3)
@@ -167,7 +184,7 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
         Column(Modifier.fillMaxWidth().padding(horizontal=22.dp).padding(bottom=12.dp)){
             PaperPrimary(p,if(pendingSave!=null)"Creating…"else"Create folder","save-folder",enabled=pendingSave==null&&!m.busy,icon="Plus"){
                 val clean=name.trim()
-                when{clean.isEmpty()->validation="Enter a folder name.";m.folders.any{it.name.equals(clean,true)}->validation="Choose a unique folder name.";!m.readable->validation="Notebook unavailable. Reload and retry.";usePhoto&&photo==null->validation="Choose the photo again.";else->{blur();val prior=m.lastMutation?.sequence;m.createFolder(clean,color,icon,description.trim(),legacyCover,illustration,pinned,parentId,if(usePhoto)photo else null)
+                when{clean.isEmpty()->validation="Enter a folder name.";m.folders.any{it.name.equals(clean,true)}->validation="Choose a unique folder name.";!m.readable->validation="Notebook unavailable. Reload and retry.";usePhoto&&photo==null->validation="Choose the photo again.";else->{blur();val prior=m.lastMutation?.sequence;m.createFolder(clean,color,icon,description.trim(),legacyCover,illustration,pinned,parentId,if(usePhoto)photo else null,if(usePhoto)photoCatalog?.first else null,if(usePhoto)photoCatalog?.second else null)
                     val receipt=m.lastMutation;if(receipt!=null&&receipt.sequence!=prior&&receipt.operation=="create-folder")pendingSave=receipt.sequence else validation=m.error?:"Folder could not be created. Retry."}}
             }
         }
@@ -208,6 +225,7 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
                 PaperDropdownMenu(p,options,{options=false}){
                     DropdownMenuItem(text={Text("New note")},modifier=Modifier.testTag("folder-create-note"),onClick={options=false;m.open(null,folder.id)})
                     DropdownMenuItem(text={Text("New subfolder")},onClick={options=false;m.showExpanded(ExpandedDestination.CreateFolder)})
+                    DropdownMenuItem(text={Text("Appearance")},modifier=Modifier.testTag("folder-appearance-open"),enabled=m.readable&&!m.busy,onClick={options=false;focus.clearFocus();keyboard?.hide();m.openPaperFolderAppearance(folder,destructiveOwner)})
                     DropdownMenuItem(text={Text(if(folder.pinned)"Unpin folder"else"Pin folder")},onClick={options=false;m.setPaperFolderPinned(folder.id,!folder.pinned)})
                 }}
         }
@@ -264,3 +282,5 @@ private val illustrationNames=listOf("Mountain river","Cherries","Daisy","Moonli
     PaperPopupTheme(p){AlertDialog(onDismissRequest={m.dismissPageNoteDelete(request)},containerColor=p.surface,title={PaperText("Delete this note?",p,20f,true)},text={Column{PaperText("Move ${note.displayTitle} to Recently deleted? You can restore the note and its attachments there.",p,14f,maxLines=5);if(!current&&!pending)PaperText("This note changed. Cancel and review it again.",p,13f,color=p.destructive,maxLines=4);if(!projectionCurrent&&!pending)PaperText("Search results changed. Cancel and review the current results.",p,13f,color=p.destructive,maxLines=4);m.error?.let{PaperText(it,p,13f,color=p.destructive,maxLines=4)}}},
         confirmButton={TextButton(onClick={m.confirmPageNoteDelete(request,searchProjectionCurrent())},enabled=m.canConfirmPageNoteDelete(request,searchProjectionCurrent()),modifier=Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("confirm-delete-note")){PaperText(if(pending)"Deleting…"else"Delete",p,14f,true,color=p.destructive)}},dismissButton={TextButton(onClick={m.dismissPageNoteDelete(request)},enabled=!pending,modifier=Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("cancel-delete-note")){Text("Cancel")}})}
 }
+
+private class PaperCreateFolderCatalogRequest(val owner:Any,val generation:Long)

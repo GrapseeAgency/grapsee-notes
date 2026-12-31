@@ -911,6 +911,7 @@ fun NotesFolders(m:NotesModel) {
         if(actual!=null){PaperFolderDetail(m,actual);return}
     }
     val p=homePalette(notesDarkTheme())
+    val appearanceOwner=m.homeDeleteRouteOwner
     var filter by rememberSaveable { mutableStateOf("all") }
     var search by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -985,6 +986,9 @@ fun NotesFolders(m:NotesModel) {
                                 NotesOverlayAction(if(noteAlphabetical)"Recently updated" else "Sort by title",if(noteAlphabetical)ExpandedGlyph.Clock else ExpandedGlyph.Sort,p.ink,p.gold,p.surface,Modifier.testTag("folder-sort-notes"),primary=false){noteAlphabetical=!noteAlphabetical;options=false}
                                 NotesOverlayAction("New note",ExpandedGlyph.Pencil,p.ink,p.gold,p.surface,Modifier.testTag("folder-create-note"),primary=false,enabled=m.readable&&!m.busy){options=false;m.open(null,detail.id)}
                             }
+                        }
+                        if(options&&detail!=null)Row(Modifier.fillMaxWidth().padding(horizontal=z.d(65)),verticalAlignment=Alignment.CenterVertically){
+                            NotesOverlayAction("Appearance",ExpandedGlyph.ImageIcon,p.ink,p.gold,p.surface,Modifier.testTag("folder-appearance-open"),primary=false,enabled=m.readable&&!m.busy){options=false;m.openPaperFolderAppearance(detail,appearanceOwner)}
                         }
                         if(search) OutlinedTextField(query,{query=it},singleLine=true,label={Text(if(detail==null)"Find a folder" else "Search notes")},
                             modifier=Modifier.fillMaxWidth().padding(horizontal=z.d(66)))

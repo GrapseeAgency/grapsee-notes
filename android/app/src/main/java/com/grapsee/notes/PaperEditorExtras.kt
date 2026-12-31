@@ -160,10 +160,10 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
     else if(legacy!=null)NoteCoverImage(legacy,p.dark,actualModifier,actualTag=tag)
     else Box(actualModifier.background(p.fill),contentAlignment=Alignment.Center){GrapseePaperIcon("FileText","Automatic cover",Modifier.size(40.dp),tint=p.action)}
 }
-@Composable internal fun PaperNoteCoverPage(m:NotesModel,d:Draft,catalog:NotePersonalizationCatalog,p:GrapseePaperPalette,onCancel:()->Unit,onPick:()->Unit,onApply:(Int?,Int?,CustomNoteCover?,Boolean)->Boolean){
-    var paper by rememberSaveable(d.draftId){mutableStateOf(d.paperCoverIndex)}
-    var legacy by rememberSaveable(d.draftId){mutableStateOf(d.artIndex)}
-    var mode by rememberSaveable(d.draftId){mutableIntStateOf(if(d.hideCover==true)3 else if(d.customCover!=null)1 else 0)}
+@Composable internal fun PaperNoteCoverPage(m:NotesModel,d:Draft,catalog:NotePersonalizationCatalog,p:GrapseePaperPalette,onCancel:()->Unit,onPick:()->Unit,onBrowseCatalog:()->Unit,onApply:(Int?,Int?,CustomNoteCover?,Boolean)->Boolean){
+    var paper by rememberSaveable(d.draftId){mutableStateOf(d.paperCoverIndex.takeIf{m.chooserCustomCover==null})}
+    var legacy by rememberSaveable(d.draftId){mutableStateOf(d.artIndex.takeIf{m.chooserCustomCover==null})}
+    var mode by rememberSaveable(d.draftId){mutableIntStateOf(if(m.chooserCustomCover!=null)2 else if(d.hideCover==true)3 else if(d.customCover!=null)1 else 0)}
     var revision by rememberSaveable(d.draftId){mutableStateOf(m.customCoverCandidateRevision)}
     var category by rememberSaveable{mutableStateOf("All")}
     var failed by rememberSaveable{mutableStateOf(false)}
@@ -255,6 +255,9 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
                 Box(Modifier.fillMaxWidth().aspectRatio(.90f).clip(RoundedCornerShape(14.dp)).background(if(mode==0&&legacy==cover.index)p.tint else Color.Transparent).padding(4.dp)){PaperCoverSample(p,null,cover.index,null,Modifier.fillMaxSize())};PaperText(cover.title,p,12f,maxLines=2);Spacer(Modifier.height(12.dp))
             }};repeat(3-row.size){Spacer(Modifier.weight(1f))}}}
             if(ids.isEmpty()&&classics.isEmpty())item("empty"){PaperText("No illustrations in this category yet.",p,13f,color=p.secondary)}
+            item("asset-catalog"){
+                PaperTextAction(p,"Browse more notebook covers","editor-catalog-cover-browse",actionsEnabled,onBrowseCatalog)
+            }
             item("tail"){Spacer(Modifier.height(12.dp))}
         }
     }}

@@ -166,6 +166,9 @@ internal data class PaperReaderAttachmentRemoval(val snapshot:NotebookSnapshot,v
             Spacer(Modifier.height(if(reader)21.dp else 18.dp))
             }
             PaperReadOnlyBody(p,m,n,ink,muted,if(colors.customBackground)colors.accent else p.action)
+            if(n.stickers.isNotEmpty()){
+                Spacer(Modifier.height(12.dp));PaperNoteStickerSpace(n.stickers,p,Modifier.padding(horizontal=22.dp))
+            }
             Column(Modifier.fillMaxWidth().padding(horizontal=22.dp)){
             Spacer(Modifier.height(if(reader)8.dp else 18.dp));PaperRule(p)
             n.attachments.forEach{a->

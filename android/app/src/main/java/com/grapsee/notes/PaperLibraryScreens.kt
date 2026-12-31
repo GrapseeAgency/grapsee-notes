@@ -572,8 +572,14 @@ internal val paperFolderChoiceColors=listOf(
  * their actual cover and selected glyph. Do not silently replace those
  * fields with one of the six built-in illustrations. */
 @Composable internal fun PaperFolderArtwork(folder:NoteFolder,p:GrapseePaperPalette,modifier:Modifier=Modifier){
+    // Catalog folder art is already a complete folder silhouette. Render
+    // the exact embedded PNG whole; ordinary user photos stay inset below.
+    if(folder.catalogArtworkID!=null&&folder.customCover!=null){
+        CustomNoteCoverImage(folder.customCover,p.dark,modifier,"Chosen folder artwork",actualTag="paper-folder-catalog-image-${folder.id}",contentScale=ContentScale.Fit)
+        return
+    }
     val supplied=folder.paperIllustration?.let{paperFolderIllustrations.getOrNull(it)}
-        ?:paperFolderArtwork[folder.id]?.takeIf{folder.customCover==null&&folder.color==0&&folder.icon==0&&folder.cover<0}
+        ?:paperFolderArtwork[folder.id]?.takeIf{folder.paperIllustration==null&&folder.customCover==null&&folder.color==0&&folder.icon==0&&folder.cover<0}
     if(supplied!=null){
         Image(painterResource(supplied),null,modifier,contentScale=ContentScale.Fit,alpha=if(p.dark).93f else 1f)
         return

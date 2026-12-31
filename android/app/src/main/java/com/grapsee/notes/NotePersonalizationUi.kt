@@ -262,7 +262,7 @@ private object CustomCoverBitmaps{
     }
 }
 @Composable internal fun CustomNoteCoverImage(
-    cover:CustomNoteCover,dark:Boolean,modifier:Modifier=Modifier,description:String?=null,actualTag:String?=null,
+    cover:CustomNoteCover,dark:Boolean,modifier:Modifier=Modifier,description:String?=null,actualTag:String?=null,contentScale:ContentScale=ContentScale.Crop,
 ){
     BoxWithConstraints(modifier){
         val density=LocalDensity.current
@@ -284,7 +284,7 @@ private object CustomCoverBitmaps{
         if(bitmap!=null){
             val image=remember(bitmap){bitmap.asImageBitmap()}
             Image(bitmap=image,contentDescription=description,
-                modifier=Modifier.fillMaxSize().then(if(actualTag==null)Modifier else Modifier.testTag(actualTag)),contentScale=ContentScale.Crop)
+                modifier=Modifier.fillMaxSize().then(if(actualTag==null)Modifier else Modifier.testTag(actualTag)),contentScale=contentScale)
         }else{
             val loading=current?.failed!=true
             val showLabel=maxWidth>=65.dp&&maxHeight>=30.dp

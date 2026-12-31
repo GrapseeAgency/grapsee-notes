@@ -1080,6 +1080,521 @@ class PaperBatchCJourneyTest {
         assertArrayEquals(actual.readBytes(),copied.readBytes());shell("input keyevent 4")
         screen.waitUntil(20000){activeAppWindow()&&shown("paper-share-note")};return copied
     }
+    // Extra noncanonical asset evidence uses only real actual postassertion stages.
+    private fun assetStage(detail:String){
+        val line="${SystemClock.uptimeMillis()} actual $detail"
+        File(dir,"diagnostic-asset-native-stages.txt").appendText(line+"\n")
+        android.util.Log.i("PaperAssetNative",line)
+    }
+    private fun assetNativeReady(s:ActivityScenario<NotesActivity>,first:Boolean){
+        ready(s)
+        val theme=requireNotNull(InstrumentationRegistry.getArguments().getString("paperTheme"))
+        assertTrue(theme in listOf("Light","Dark"))
+        s.onActivity{a->
+            assertEquals(theme=="Dark",(a.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES)
+            assertEquals(GrapseeAppearanceStyle.Paper,ViewModelProvider(a)[NotesModel::class.java].appearanceStyle)
+        }
+        if(first)assetStage("native asset theme $theme family paper")
+    }
+
+    /** Separate ordinary-note decoration proof. Uses genuine installed local
+     * art, actual picker, native transform gestures, saved Note and share. */
+    @Test fun testActualOrdinaryNoteStickerRoundtripAndExport(){
+        seed()
+        lateinit var original:Note;lateinit var initial:NotebookSnapshot
+        val winterId="sheet:a2a698409759f5014234ed2f2cb39a2193c9f8c300b8f02f735e7265c6f51f12:r01c01"
+        val marineId="sheet:4f46ffd77aff7d6e7139d3e991f4f76bdd6748b721e190a1fad425663b60527b:r01c01"
+        val winterHash="0809f7927318c12c1357b2d8224291ef38ed5e5eb3bbbbdab3a19fd541b51355"
+        val marineHash="6bb4d50b54dbb0543d0900aea55b86b82ac741009d4e1070fa52f6b9d6d43172"
+        fun live(s:ActivityScenario<NotesActivity>):Draft{
+            var value:Draft?=null;s.onActivity{a->value=ViewModelProvider(a)[NotesModel::class.java].draft};return requireNotNull(value)
+        }
+        fun unchangedWriting(d:Draft){
+            assertEquals(original.id,d.original?.id);assertEquals(original.title,d.title);assertEquals(original.body,d.body)
+            assertEquals(original.runs,d.runs);assertEquals(original.attachments,d.attachments)
+            assertEquals(original.tags,d.tags);assertEquals(original.folderId,d.folderId)
+            assertTrue(validNoteStickers(d.stickers))
+        }
+        fun exact(s:ActivityScenario<NotesActivity>,want:List<NoteStickerPlacement>){
+            awaitModel(s){it.draft?.stickers==want};val current=live(s);assertEquals(want,current.stickers);unchangedWriting(current)
+        }
+        fun shot(s:ActivityScenario<NotesActivity>,name:String){
+            screen.waitUntil(25000){activeAppWindow()&&!nativeIme(s)}
+            screen.waitForIdle()
+            val b=requireNotNull(inst.uiAutomation.takeScreenshot())
+            try{assertEquals(891,b.width);assertEquals(1980,b.height)
+                File(dir,"diagnostic-sticker-"+name+".png").outputStream().use{assertTrue(b.compress(Bitmap.CompressFormat.PNG,100,it))}
+            }finally{b.recycle()}
+            File(dir,"diagnostic-sticker-"+name+"-hierarchy.txt").writeText(screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60))
+            liveStage("ordinary-sticker-"+name,s,true)
+        }
+        fun openCommand(){
+            action("editor-insert")
+            if(shown("paper-format-all"))action("paper-format-all")
+            await("editor-command-menu")
+            action("editor-command-insert-sticker","editor-command-grid")
+            await("paper-asset-catalog-sticker")
+        }
+        fun choose(s:ActivityScenario<NotesActivity>,id:String,title:String){
+            imeText(s,"paper-asset-search",title)
+            action("paper-asset-item-$id","paper-asset-grid")
+            node("paper-asset-item-$id").assertIsSelected()
+            reveal("paper-asset-image-$id","paper-asset-grid")
+            assertTrue(fullyVisible("paper-asset-image-$id"))
+            reveal("paper-asset-confirm-selection");node("paper-asset-confirm-selection").assertIsEnabled()
+        }
+        fun select(id:String){
+            if(shown("paper-sticker-edit"))action("paper-sticker-edit")
+            action("paper-sticker-select-$id");node("paper-sticker-select-$id").assertIsSelected()
+        }
+        var final:List<NoteStickerPlacement> = emptyList()
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            assetNativeReady(s,true);product(s);edit(s,2)
+            val untouched=live(s);original=requireNotNull(untouched.original);initial=snapshot()
+            assertEquals(original,initial.notes.single{it.id==original.id});File(dir,"diagnostic-sticker-notebook-before.json").writeBytes(java.nio.file.Files.readAllBytes(file))
+            assertTrue(untouched.stickers.isEmpty());unchangedWriting(untouched)
+            openCommand();choose(s,winterId,"Snowboarding kitten")
+            // Selection is not insertion; actually cancel a real selected tile.
+            exact(s,emptyList());shot(s,"selected-before-cancel")
+            action("paper-asset-cancel-selection");await("editor-title")
+            exact(s,emptyList());assertEquals(untouched,live(s))
+            assertEquals(initial,snapshot());shot(s,"cancel-unchanged");assetStage("selected original sticker canceled exact writing and notebook unchanged")
+
+            openCommand();choose(s,winterId,"Snowboarding kitten")
+            exact(s,emptyList());action("paper-asset-confirm-selection")
+            awaitModel(s){it.draft?.stickers?.size==1}
+            val winter=live(s).stickers.single();assertEquals(winterId,winter.art.catalogId)
+            assertEquals(winterHash,winter.art.sha256);assertEquals(winterHash,sha(winter.art.bytes()))
+            assertEquals(220,winter.art.pixelWidth);assertEquals(216,winter.art.pixelHeight)
+            File(dir,"diagnostic-sticker-winter-source.png").writeBytes(winter.art.bytes())
+            reveal("paper-note-sticker-placement-${winter.id}");await("paper-note-sticker-image-${winter.id}")
+            shot(s,"winter-inserted")
+            action("paper-sticker-add");await("paper-asset-catalog-sticker")
+            choose(s,marineId,"Clownfish and anemone")
+            exact(s,listOf(winter));action("paper-asset-confirm-selection")
+            awaitModel(s){it.draft?.stickers?.size==2}
+            val marine=live(s).stickers.last();assertEquals(marineId,marine.art.catalogId)
+            assertEquals(marineHash,marine.art.sha256);assertEquals(marineHash,sha(marine.art.bytes()))
+            assertEquals(227,marine.art.pixelWidth);assertEquals(208,marine.art.pixelHeight)
+            assertNotEquals(winter.id,marine.id);assertTrue(marine.centerY-marine.halfExtentY>winter.bottom)
+            File(dir,"diagnostic-sticker-marine-source.png").writeBytes(marine.art.bytes())
+            val inserted=listOf(winter,marine);exact(s,inserted);assetStage("both original embedded sticker identities and exact source bytes")
+            File(dir,"diagnostic-sticker-placement-inserted.json").writeText(noteStickersJson(inserted).toString())
+            select(winter.id)
+            val placement="paper-note-sticker-placement-${winter.id}"
+            reveal(placement);await("paper-note-sticker-image-${winter.id}")
+            target(placement)
+            // Genuine two-pointer touch sequence on the selected actual art:
+            // translate, pinch and rotate together; exactly one history change.
+            node(placement).performTouchInput{
+                val r=minOf(width,height)*.20f;val origin=center
+                fun position(sign:Int,f:Float):androidx.compose.ui.geometry.Offset{
+                    val angle=f*.42f;val radius=r*(1+.28f*f)
+                    return origin+androidx.compose.ui.geometry.Offset(width*.09f*f+sign*radius*kotlin.math.cos(angle),sign*radius*kotlin.math.sin(angle))
+                }
+                down(0,position(-1,0f));down(1,position(1,0f))
+                for(i in 1..20){val f=i/20f;updatePointerTo(0,position(-1,f));updatePointerTo(1,position(1,f));move(24)}
+                up(1);up(0)
+            }
+            awaitModel(s){m->m.draft?.stickers?.firstOrNull()?.let{it.centerX>winter.centerX&&it.width>winter.width&&it.rotationDegrees>winter.rotationDegrees}==true}
+            val transformed=live(s).stickers;assertEquals(marine,transformed[1]);assertEquals(winter.id,transformed[0].id)
+            assertEquals(winter.art,transformed[0].art);unchangedWriting(live(s))
+            File(dir,"diagnostic-sticker-placement-transformed.json").writeText(noteStickersJson(transformed).toString())
+            reveal(placement);await("paper-note-sticker-image-${winter.id}");shot(s,"actual-transform")
+            action("editor-undo");exact(s,inserted)
+            action("editor-redo");exact(s,transformed);shot(s,"one-gesture-undo-redo");assetStage("actual one multi-touch translation pinch rotation and exact Undo Redo")
+            select(winter.id)
+            val old=transformed[0];val expectedStep=requireNotNull(old.moved(old.centerX,old.centerY,old.width,old.rotationDegrees+15.0))
+            action("paper-sticker-rotate-right");exact(s,listOf(expectedStep,marine))
+            val rotated=live(s).stickers;assertEquals(marine,rotated[1])
+            action("editor-undo");exact(s,transformed);action("editor-redo");exact(s,rotated)
+            select(marine.id);action("paper-sticker-remove");exact(s,listOf(rotated[0]))
+            shot(s,"actual-removed")
+            action("editor-undo");exact(s,rotated);action("editor-redo");exact(s,listOf(rotated[0]))
+            action("editor-undo");exact(s,rotated)
+            if(shown("paper-sticker-done"))action("paper-sticker-done")
+            final=rotated;assertEquals(initial,snapshot());assetStage("real accessible rotate remove and exact Undo Redo retained both identities")
+            save(s,2)
+        }
+        val saved=stored(2);assertEquals(original.body,saved.body);assertEquals(original.title,saved.title)
+        assertEquals(original.runs,saved.runs);assertEquals(original.attachments,saved.attachments);assertEquals(final,saved.stickers)
+        val book=snapshot()
+        assertEquals(initial.notes.filterNot{it.id==saved.id},book.notes.filterNot{it.id==saved.id})
+        assertTrue(book.revisions.any{it.note==original})
+        val originalBytes=java.nio.file.Files.readAllBytes(file)
+        File(dir,"diagnostic-sticker-notebook-saved.json").writeBytes(originalBytes)
+        File(dir,"diagnostic-sticker-placement-final.json").writeText(noteStickersJson(final).toString());assetStage("real Save durable exact ordinary note and prior version")
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            assetNativeReady(s,false);product(s)
+            for((index,item) in final.withIndex()){reveal("paper-note-sticker-placement-${item.id}");await("paper-note-sticker-image-${item.id}");shot(s,"actual-reader-relaunch-$index")}
+            assertEquals(final,stored(2).stickers)
+            // Open the same real editable Note, not a Drawing or screenshot.
+            edit(s,2);exact(s,final);assertEquals(original.body,live(s).body)
+            for((index,item) in final.withIndex()){reveal("paper-note-sticker-placement-${item.id}");await("paper-note-sticker-image-${item.id}");shot(s,"actual-editor-reopen-$index")}
+            assetStage("actual Activity relaunch same reader and ordinary editor render both source artworks")
+            action("editor-back");await("expanded-detail")
+            val beforeExport=snapshot();assertEquals(final,stored(2).stickers)
+            action("detail-share");await("paper-share-note")
+            if(runCatching{node("paper-share-include-cover").assertIsOn();true}.getOrDefault(false))action("paper-share-include-cover")
+            node("paper-share-include-cover").assertIsOff()
+            val outputs=listOf(shareExport(s,0,"Sticker QA"),shareExport(s,2,"Sticker QA"),shareExport(s,1,"Sticker QA"),shareExport(s,3,"Sticker QA"))
+            assertTrue(pdfPages(outputs[0],requireImage=true)>0);assertEquals(1000,bitmapBounds(outputs[1].readBytes()).first)
+            for((index,f) in outputs.drop(2).withIndex()){val text=f.readText();val format=if(index==0)"text"else"Markdown";assertTrue(text.contains("Snowboarding kitten")&&text.contains("Clownfish and anemone")&&text.contains("artwork not embedded in $format")&&text.contains("PDF or PNG"))}
+            File(dir,"diagnostic-sticker-export-manifest.json").writeText(JSONArray(outputs.map{f->JSONObject().put("name",f.name).put("sha256",sha(f.readBytes())).put("bytes",f.length())}).toString())
+            assertEquals(beforeExport,snapshot());assertEquals(final,stored(2).stickers);assetStage("genuine four system share exports and exact no notebook mutation")
+        }
+        File(dir,"diagnostic-sticker-notebook-final.json").writeBytes(java.nio.file.Files.readAllBytes(file))
+        proof("ordinary-sticker-functional","Actual two exact original installed artworks, explicit selection/cancel/insert, one genuine simultaneous native transform and exact Undo/Redo, accessible rotate and remove Undo/Redo, durable same real ordinary note/reader/editor relaunch, actual PDF/PNG with cover off and text/Markdown disclosure. Independent original source and export-pixel checks required.")
+    }
+
+    /** Two genuine nonstarter user-art records in a tiny DEBUG-only pack.
+     * Real DocumentsUI input, failed corrupt install, explicit valid install,
+     * actual sticker/folder selections and portable survival after removal. */
+    @Test fun testActualAssetPackPortableArtworkJourney(){
+        seed()
+        val packId="qa-coastal-two-001"
+        val good=inst.context.assets.open("paper-qa-coastal-two.gpaperpack").use{it.readBytes()}
+        assertEquals(63463,good.size);assertEquals("ad27408070a03ebfe754109f64200c3236896c0d7d3339fee58d9ce6d86b3e90",sha(good))
+        val bad=good.copyOf().also{it[it.lastIndex]=(it.last().toInt() xor 1).toByte()}
+        val sprite="sheet:44a2217105031f06680fe9cccf60995621ebcf43d7c4fc31c19bb769dde97835:r01c01"
+        val folderArt="sheet:44a2217105031f06680fe9cccf60995621ebcf43d7c4fc31c19bb769dde97835:r01c02"
+        val spriteSHA="3cb35766076d41aed378f93499eab6f183a4d190db65821d4b8febb9b844ea4e"
+        val folderSHA="181d65d5ec80d6332a5dc4d23c95db6611202e5439aaabfc19cbeb0fe7d6002a"
+        val resolver=ctx.contentResolver
+        val files=mutableListOf<Pair<String,Uri>>()
+        fun source(bytes:ByteArray):String{
+            val name="GrapseePaperPack-"+java.util.UUID.randomUUID()+".gpaperpack"
+            val vals=ContentValues().apply{
+                put(MediaStore.Downloads.DISPLAY_NAME,name);put(MediaStore.Downloads.MIME_TYPE,"application/octet-stream")
+                put(MediaStore.Downloads.RELATIVE_PATH,android.os.Environment.DIRECTORY_DOWNLOADS);put(MediaStore.Downloads.IS_PENDING,1)
+            }
+            val uri=requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,vals));files+=name to uri
+            requireNotNull(resolver.openOutputStream(uri,"w")).use{it.write(bytes)}
+            assertEquals(1,resolver.update(uri,ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)},null,null))
+            requireNotNull(resolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME,android.provider.OpenableColumns.SIZE),null,null,null)).use{c->
+                assertTrue(c.moveToFirst());assertEquals(name,c.getString(0));assertEquals(bytes.size.toLong(),c.getLong(1));assertFalse(c.moveToNext())
+            }
+            assertArrayEquals(bytes,requireNotNull(resolver.openInputStream(uri)).use{it.readBytes()})
+            liveStage("asset-pack-real-input-$name-"+sha(bytes))
+            return name
+        }
+        fun catalog()=PaperAssetCatalogStore.open(ctx).snapshot()
+        fun live(s:ActivityScenario<NotesActivity>):Draft{
+            var value:Draft?=null;s.onActivity{a->value=ViewModelProvider(a)[NotesModel::class.java].draft};return requireNotNull(value)
+        }
+        fun openSticker(){
+            action("editor-insert");if(shown("paper-format-all"))action("paper-format-all")
+            await("editor-command-menu");action("editor-command-insert-sticker","editor-command-grid");await("paper-asset-catalog-sticker")
+        }
+        fun choose(s:ActivityScenario<NotesActivity>,id:String,title:String){
+            imeText(s,"paper-asset-search",title)
+            action("paper-asset-item-$id","paper-asset-grid");node("paper-asset-item-$id").assertIsSelected()
+            reveal("paper-asset-image-$id","paper-asset-grid");assertTrue(fullyVisible("paper-asset-image-$id"))
+            action("paper-asset-confirm-selection")
+        }
+        fun routeFolder(){
+            for(i in 0..4){if(shown("tab-folders"))break;action("paper-page-back")}
+            action("tab-folders");action("paper-folder-work");await("paper-folder-detail")
+        }
+        fun appearance(){action("folder-options");action("folder-appearance-open");await("paper-folder-appearance")}
+        fun nativePackPick(s:ActivityScenario<NotesActivity>,name:String){
+            val original=live(s);var req:PaperStickerInsertRequest?=null
+            s.onActivity{a->req=ViewModelProvider(a)[NotesModel::class.java].paperStickerInsertFor(original.draftId)}
+            val request=requireNotNull(req)
+            fun same()=model(s){m->m.draft===original&&m.paperStickerInsertFor(original.draftId)===request}
+            val providers=setOf("com.google.android.documentsui","com.android.documentsui")
+            action("paper-asset-install")
+            screen.waitUntil(25000){inst.uiAutomation.rootInActiveWindow?.packageName?.toString() in providers}
+            val pkg=requireNotNull(inst.uiAutomation.rootInActiveWindow?.packageName?.toString())
+            systemClickExact({it.contentDescription?.toString() in setOf("Show roots","Open navigation drawer")},setOf(pkg))
+            physicalExact("Downloads",setOf(pkg),scopeSuffix="/drawer_roots")
+            data class RealRow(val node:AccessibilityNodeInfo,val bounds:android.graphics.Rect,val windowId:Int)
+            fun observed():RealRow?{
+                val root=inst.uiAutomation.rootInActiveWindow?:return null
+                assertEquals(pkg,root.packageName?.toString())
+                val q=java.util.ArrayDeque<AccessibilityNodeInfo>();q.add(root);val all=mutableListOf<AccessibilityNodeInfo>()
+                while(q.isNotEmpty()){val n=q.removeFirst();all+=n;for(i in 0 until n.childCount)n.getChild(i)?.let(q::addLast)}
+                if(all.any{it.viewIdResourceName=="$pkg:id/drawer_roots"&&it.isVisibleToUser})return null
+                val rows=linkedMapOf<String,RealRow>();val w=android.graphics.Rect();root.getBoundsInScreen(w)
+                val minimum=48f*ctx.resources.displayMetrics.density-.1f
+                for(n in all){
+                    val label=n.text?.toString();val desc=n.contentDescription?.toString().orEmpty()
+                    if(!n.isVisibleToUser||!n.isEnabled||n.isEditable||(label!=name&&desc!=name&&!desc.startsWith(name+",")))continue
+                    var row:AccessibilityNodeInfo?=n
+                    while(row!=null){val parent=row.parent?:break
+                        if(parent.viewIdResourceName=="$pkg:id/dir_list"){
+                            val b=android.graphics.Rect();row.getBoundsInScreen(b)
+                            if(row.viewIdResourceName=="$pkg:id/item_root"&&row.isVisibleToUser&&row.isEnabled&&row.isClickable&&row.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK}&&
+                                w.contains(b)&&b.width()>=minimum&&b.height()>=minimum)rows[b.toShortString()]=RealRow(row,b,root.windowId)
+                            break
+                        };row=parent
+                    }
+                }
+                assertTrue("Actual unique native exact input file row",rows.size<=1)
+                return rows.values.singleOrNull()
+            }
+            // A provider may initially use Grid; explicitly choose its real List
+            // view only once and settle on the actual current Downloads row.
+            var toggled=false;var last:String?=null;var settled:RealRow?=null
+            val end=SystemClock.uptimeMillis()+25000
+            while(SystemClock.uptimeMillis()<end&&settled==null){
+                assertTrue("Exact same real sticker picker request/draft before document selection",same())
+                val root=inst.uiAutomation.rootInActiveWindow
+                if(root==null){last=null;SystemClock.sleep(160);continue}
+                assertEquals(pkg,root.packageName?.toString())
+                if(!toggled&&clickSystemIf({it.viewIdResourceName=="$pkg:id/sub_menu_list"&&it.contentDescription?.toString()=="List view"},setOf(pkg),300)){
+                    toggled=true;last=null;SystemClock.sleep(250);continue
+                }
+                val row=observed();val key=row?.let{it.windowId.toString()+"|"+it.bounds.toShortString()}
+                if(key!=null&&key==last){settled=row;break}
+                last=key;SystemClock.sleep(160)
+            }
+            val wanted=requireNotNull(settled){"Actual exact pack file List row not established"}
+            pickerDiagnostic("asset-pack-input-"+name)
+            val actual=requireNotNull(observed())
+            assertEquals(wanted.windowId,actual.windowId);assertEquals(wanted.bounds,actual.bounds);assertTrue(same())
+            assertTrue(actual.node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            liveStage("asset-pack-exact-native-file-click-$name")
+            screen.waitUntil(30000){activeAppWindow()&&shown("paper-asset-catalog-sticker")}
+            assertTrue(same())
+        }
+        fun packStatus()=catalog().packs.singleOrNull{it.id==packId}
+        fun noPack(){
+            assertTrue(packStatus()?.installed!=true);assertTrue(catalog().items.none{it.id in setOf(sprite,folderArt)})
+        }
+        var primary:Throwable?=null
+        try{
+            val invalidName=source(bad);val validName=source(good)
+            File(dir,"diagnostic-asset-pack-real-input.gpaperpack").writeBytes(good)
+            File(dir,"diagnostic-asset-pack-invalid-input.sha256").writeText(sha(bad))
+            noPack()
+            ActivityScenario.launch(NotesActivity::class.java).use{s->
+                assetNativeReady(s,true);product(s);edit(s,2);val before=live(s);val diskBefore=java.nio.file.Files.readAllBytes(file)
+                File(dir,"diagnostic-asset-pack-notebook-before-install.json").writeBytes(diskBefore)
+                openSticker();action("paper-asset-packs-open")
+                nativePackPick(s,invalidName)
+                screen.waitUntil(40000){screen.onAllNodes(hasText("Couldn't install this .gpaperpack.",substring=true),useUnmergedTree=true).fetchSemanticsNodes().size==1}
+                noPack();assertEquals(before,live(s));assertArrayEquals(diskBefore,java.nio.file.Files.readAllBytes(file))
+                pickerDiagnostic("asset-pack-invalid-rejected");assetStage("actual corrupt pack selected native provider rejected with catalog notebook unchanged")
+                nativePackPick(s,validName)
+                screen.waitUntil(40000){packStatus()?.let{it.installed&&it.problem==null}==true&&shown("paper-asset-pack-$packId")}
+                val installed=requireNotNull(packStatus());assertEquals(2,installed.entryCount);assertEquals(62394L,installed.byteCount)
+                assertEquals("9601cfdd8127cfd30272c3bf434e819d2da34504f832b123ec1464e71301cb33",installed.manifestSha256)
+                assertEquals(setOf(sprite,folderArt),catalog().items.filter{it.id in setOf(sprite,folderArt)}.map{it.id}.toSet())
+                assertEquals(before,live(s));assertArrayEquals(diskBefore,java.nio.file.Files.readAllBytes(file))
+                pickerDiagnostic("asset-pack-installed");assetStage("actual exact valid pack selected native provider installed two verified art records")
+                action("paper-page-back");await("paper-asset-catalog-sticker")
+                choose(s,sprite,"Starfish tide pool")
+                awaitModel(s){it.draft?.stickers?.singleOrNull()?.art?.sha256==spriteSHA}
+                val placed=live(s).stickers.single();assertEquals(sprite,placed.art.catalogId);assertEquals(spriteSHA,sha(placed.art.bytes()))
+                assertEquals(before.body,live(s).body);assertEquals(before.runs,live(s).runs);assertEquals(before.attachments,live(s).attachments)
+                File(dir,"diagnostic-asset-pack-sticker-source.png").writeBytes(placed.art.bytes())
+                action("paper-sticker-done");save(s,2);assetStage("actual selected nonstarter sticker durable exact embedded source")
+                routeFolder();val beforeFolder=snapshot().folders.single{it.id=="work"}
+                val beforeAppearance=snapshot();val folderDisk=java.nio.file.Files.readAllBytes(file)
+                appearance();action("paper-folder-appearance-catalog");await("paper-asset-catalog-folder")
+                choose(s,folderArt,"Crab tide pool")
+                await("paper-folder-appearance");awaitModel(s){it.paperFolderAppearanceChoice?.catalogID==folderArt}
+                reveal("paper-folder-appearance-preview");await("paper-folder-catalog-image-work")
+                assertArrayEquals(folderDisk,java.nio.file.Files.readAllBytes(file))
+                action("paper-page-back");await("paper-folder-detail");assertEquals(beforeAppearance,snapshot())
+                appearance();action("paper-folder-appearance-catalog");await("paper-asset-catalog-folder");choose(s,folderArt,"Crab tide pool")
+                await("paper-folder-appearance");awaitModel(s){it.paperFolderAppearanceChoice?.catalogID==folderArt}
+                action("paper-folder-appearance-apply");await("paper-folder-detail")
+                screen.waitUntil(30000){snapshot().folders.single{it.id=="work"}.catalogArtworkID==folderArt}
+                val savedFolder=snapshot().folders.single{it.id=="work"}
+                assertEquals(folderSHA,savedFolder.catalogArtworkSHA256);assertEquals(folderSHA,sha(requireNotNull(savedFolder.customCover).bytes()))
+                assertEquals(beforeFolder.copy(cover=-1,paperIllustration=null,customCover=savedFolder.customCover,catalogArtworkID=folderArt,catalogArtworkSHA256=folderSHA),savedFolder)
+                assertEquals(beforeAppearance.notes,snapshot().notes);assertEquals(beforeAppearance.folders.filterNot{it.id=="work"},snapshot().folders.filterNot{it.id=="work"})
+                File(dir,"diagnostic-asset-pack-folder-source.png").writeBytes(requireNotNull(savedFolder.customCover).bytes())
+                assetStage("actual selected nonstarter folder pending Cancel then Apply exact embedded source")
+                val portables=snapshot();val savedBytes=java.nio.file.Files.readAllBytes(file)
+                File(dir,"diagnostic-asset-pack-notebook-before-remove.json").writeBytes(savedBytes)
+                appearance();action("paper-folder-appearance-catalog");await("paper-asset-catalog-folder");action("paper-asset-packs-open")
+                action("paper-asset-pack-remove-$packId");action("paper-asset-remove-cancel")
+                assertEquals(installed,packStatus());assertArrayEquals(savedBytes,java.nio.file.Files.readAllBytes(file))
+                action("paper-asset-pack-remove-$packId");action("paper-asset-remove-confirm")
+                screen.waitUntil(40000){packStatus()?.installed!=true&&!exists("paper-asset-pack-remove-$packId")}
+                noPack();assertEquals(portables,snapshot());assertArrayEquals(savedBytes,java.nio.file.Files.readAllBytes(file))
+                File(dir,"diagnostic-asset-pack-notebook-after-remove.json").writeBytes(java.nio.file.Files.readAllBytes(file))
+                pickerDiagnostic("asset-pack-removed");assetStage("actual pack removal Cancel and Confirm no change to portable notebook bytes")
+                action("paper-page-back");await("paper-asset-catalog-folder");action("paper-page-back");await("paper-folder-appearance")
+                action("paper-page-back");await("paper-folder-detail");await("paper-folder-catalog-image-work")
+                assertEquals(folderSHA,sha(requireNotNull(snapshot().folders.single{it.id=="work"}.customCover).bytes()))
+                File(dir,"diagnostic-asset-pack-portability.json").writeText(JSONObject().put("packId",packId).put("packSHA256",sha(good))
+                    .put("manifestSHA256",installed.manifestSha256).put("installedEntries",installed.entryCount).put("stickerId",placed.id)
+                    .put("stickerCatalogID",sprite).put("stickerSHA256",spriteSHA).put("folderId","work")
+                    .put("folderCatalogID",folderArt).put("folderSHA256",folderSHA).put("noteId",uuid(2)).put("removed",true).toString())
+            }
+            ActivityScenario.launch(NotesActivity::class.java).use{s->
+                assetNativeReady(s,false);noPack();product(s)
+                val sticker=stored(2).stickers.single();assertEquals(sprite,sticker.art.catalogId);assertEquals(spriteSHA,sha(sticker.art.bytes()))
+                reveal("paper-note-sticker-placement-${sticker.id}");await("paper-note-sticker-image-${sticker.id}")
+                pickerDiagnostic("asset-pack-portable-reader-relaunch")
+                routeFolder();val folder=snapshot().folders.single{it.id=="work"}
+                assertEquals(folderArt,folder.catalogArtworkID);assertEquals(folderSHA,sha(requireNotNull(folder.customCover).bytes()))
+                await("paper-folder-catalog-image-work");pickerDiagnostic("asset-pack-portable-folder-relaunch")
+                File(dir,"diagnostic-asset-pack-notebook-relaunch.json").writeBytes(java.nio.file.Files.readAllBytes(file));assetStage("actual re-created Activity both portable sticker and folder artwork still render")
+            }
+            proof("asset-pack-portability","Actual unique two-piece authorized .gpaperpack selected through native DocumentsUI: corrupt input failed and no mutation; exact valid pack installed, current genuine art selected in sticker and folder with Cancel then Apply, actual pack removal Cancel/Confirm, exact raw notebook unchanged by pack removal, real Activity relaunch and both actual portable artworks render. No external recipient, broad permission, or canonical credit.")
+        }catch(t:Throwable){primary=t;throw t}
+        finally{
+            var cleanup:Throwable?=null
+            for((name,uri) in files)try{
+                requireNotNull(resolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)).use{c->assertTrue(c.moveToFirst());assertEquals(name,c.getString(0));assertFalse(c.moveToNext())}
+                assertEquals(1,resolver.delete(uri,null,null));requireNotNull(resolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)).use{c->assertFalse(c.moveToFirst())}
+                liveStage("asset-pack-synthetic-input-deleted-$name")
+            }catch(t:Throwable){if(cleanup==null)cleanup=t else cleanup!!.addSuppressed(t)}
+            cleanup?.let{if(primary!=null)primary!!.addSuppressed(it)else throw it}
+        }
+        assetStage("both exact synthetic Downloads input records cleaned successfully")
+    }
+
+    /** Actual existing folder appearance and ordinary note cover: selected
+     * local original art stays pending until Apply; real persisted icon remains
+     * when illustration is explicitly removed, existing note content is exact. */
+    @Test fun testActualFolderArtIconAndNoteCoverJourney(){
+        seed()
+        val folderArt="sheet:903aec28b86ec79efd0be145578dad8611fe5f23582605ca964817aaf67148f1:r01c01"
+        val folderSHA="6aa78202b11482b3a0e729df253382d95c6b8b52b628c0c9ed7ea5b1c5719b54"
+        val coverArt="covers:cv-0168"
+        val coverSHA="86cbb6a24969fe3ef80c88427f714d5b2fc2119bd279ffef10f670b27cc49e85"
+        fun routeFolder(){for(i in 0..4){if(shown("tab-folders"))break;action("paper-page-back")};action("tab-folders");action("paper-folder-work");await("paper-folder-detail")}
+        fun appearance(){action("folder-options");action("folder-appearance-open");await("paper-folder-appearance")}
+        fun choose(s:ActivityScenario<NotesActivity>,id:String,title:String){
+            imeText(s,"paper-asset-search",title);action("paper-asset-item-$id","paper-asset-grid")
+            node("paper-asset-item-$id").assertIsSelected()
+            reveal("paper-asset-image-$id","paper-asset-grid");assertTrue(fullyVisible("paper-asset-image-$id"))
+            action("paper-asset-confirm-selection")
+        }
+        fun folderChoice(s:ActivityScenario<NotesActivity>,icon:Int){
+            action("paper-folder-appearance-catalog");await("paper-asset-catalog-folder")
+            choose(s,folderArt,"Paraglider over hills")
+            await("paper-folder-appearance");awaitModel(s){it.paperFolderAppearanceChoice?.catalogID==folderArt}
+            reveal("paper-folder-appearance-preview");await("paper-folder-catalog-image-work")
+            action("paper-folder-appearance-category-1");action("paper-folder-appearance-icon-$icon")
+            node("paper-folder-appearance-icon-$icon").assertIsSelected()
+            awaitModel(s){it.paperFolderAppearanceChoice?.icon==icon&&it.paperFolderAppearanceChoice?.catalogID==folderArt}
+        }
+        fun coverChoice(s:ActivityScenario<NotesActivity>){
+            action("editor-more");action("editor-catalog-cover");await("paper-asset-catalog-cover")
+            choose(s,coverArt,"Winter fir tree with snow")
+            await("note-cover-chooser");awaitModel(s){it.chooserCustomCover?.let{c->sha(c.bytes())==coverSHA}==true}
+            reveal("paper-cover-preview");await("paper-cover-preview")
+        }
+        fun live(s:ActivityScenario<NotesActivity>):Draft{
+            var value:Draft?=null;s.onActivity{a->value=ViewModelProvider(a)[NotesModel::class.java].draft};return requireNotNull(value)
+        }
+        lateinit var folderBase:NoteFolder;lateinit var folderSaved:NoteFolder;var chosenIcon=-1
+        lateinit var noteBase:Note;lateinit var cover:CustomNoteCover
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            assetNativeReady(s,true);routeFolder()
+            val baseline=snapshot();folderBase=baseline.folders.single{it.id=="work"}
+            chosenIcon=if(folderBase.icon==13)12 else 13
+            val before=java.nio.file.Files.readAllBytes(file);File(dir,"diagnostic-catalog-folder-before.json").writeBytes(before)
+            appearance();action("paper-folder-appearance-catalog");await("paper-asset-catalog-folder")
+            imeText(s,"paper-asset-search","Paraglider over hills");action("paper-asset-item-$folderArt","paper-asset-grid")
+            node("paper-asset-item-$folderArt").assertIsSelected()
+            action("paper-asset-cancel-selection");await("paper-folder-appearance")
+            awaitModel(s){it.paperFolderAppearanceChoice==PaperFolderAppearanceChoice.from(folderBase)}
+            assertEquals(baseline,snapshot());assertArrayEquals(before,java.nio.file.Files.readAllBytes(file))
+            assetStage("actual folder catalog selected artwork Cancel left pending appearance unchanged")
+            folderChoice(s,chosenIcon)
+            assertEquals(baseline,snapshot());assertArrayEquals(before,java.nio.file.Files.readAllBytes(file))
+            pickerDiagnostic("catalog-folder-pending")
+            action("paper-page-back");await("paper-folder-detail")
+            assertEquals(baseline,snapshot());assertArrayEquals(before,java.nio.file.Files.readAllBytes(file));assetStage("actual existing folder pending art and icon Cancel exact notebook unchanged")
+            appearance();folderChoice(s,chosenIcon);action("paper-folder-appearance-apply");await("paper-folder-detail")
+            screen.waitUntil(30000){snapshot().folders.single{it.id=="work"}.catalogArtworkID==folderArt}
+            folderSaved=snapshot().folders.single{it.id=="work"}
+            assertEquals(chosenIcon,folderSaved.icon);assertEquals(folderSHA,folderSaved.catalogArtworkSHA256)
+            assertEquals(folderSHA,sha(requireNotNull(folderSaved.customCover).bytes()))
+            assertEquals(folderBase.copy(icon=chosenIcon,cover=-1,paperIllustration=null,customCover=folderSaved.customCover,catalogArtworkID=folderArt,catalogArtworkSHA256=folderSHA),folderSaved)
+            val newBook=snapshot()
+            assertEquals(baseline.copy(folders=baseline.folders.map{if(it.id=="work")folderSaved else it}),newBook)
+            File(dir,"diagnostic-catalog-folder-source.png").writeBytes(requireNotNull(folderSaved.customCover).bytes())
+            File(dir,"diagnostic-catalog-folder-applied.json").writeBytes(java.nio.file.Files.readAllBytes(file))
+            await("paper-folder-catalog-image-work");pickerDiagnostic("catalog-folder-applied");assetStage("actual folder Apply embedded selected original and persistent icon exact")
+        }
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            assetNativeReady(s,false);routeFolder()
+            assertEquals(folderSaved,snapshot().folders.single{it.id=="work"});await("paper-folder-catalog-image-work")
+            appearance();action("paper-folder-appearance-category-1")
+            reveal("paper-folder-appearance-icon-$chosenIcon");node("paper-folder-appearance-icon-$chosenIcon").assertIsSelected()
+            val prior=snapshot();val raw=java.nio.file.Files.readAllBytes(file)
+            action("paper-folder-appearance-remove-art")
+            awaitModel(s){it.paperFolderAppearanceChoice?.let{c->c.catalogID==null&&c.illustration==-1&&c.icon==chosenIcon}==true}
+            assertEquals(prior,snapshot());assertArrayEquals(raw,java.nio.file.Files.readAllBytes(file))
+            action("paper-folder-appearance-apply");await("paper-folder-detail")
+            val removed=folderSaved.copy(cover=-1,paperIllustration=-1,customCover=null,catalogArtworkID=null,catalogArtworkSHA256=null)
+            screen.waitUntil(30000){snapshot().folders.single{it.id=="work"}==removed}
+            assertEquals(prior.copy(folders=prior.folders.map{if(it.id=="work")removed else it}),snapshot())
+            await("paper-folder-icon-work-$chosenIcon");pickerDiagnostic("catalog-folder-icon-after-remove")
+            File(dir,"diagnostic-catalog-folder-removed.json").writeBytes(java.nio.file.Files.readAllBytes(file));assetStage("actual re-open folder Remove artwork retains selected actual icon")
+            // Follow the actual ordinary note from its current folder or
+            // Home Pinned route. No model mutation/note lookup to open it.
+            action("paper-page-back");if(shown("tab-notes"))action("tab-notes")
+            await("home-new-note");product(s);edit(s,2)
+            val untouched=live(s);noteBase=requireNotNull(untouched.original);val originalBytes=java.nio.file.Files.readAllBytes(file);File(dir,"diagnostic-catalog-cover-before.json").writeBytes(originalBytes)
+            fun oldClick(tag:String):()->Boolean{
+                reveal(tag);target(tag);node(tag).assertIsEnabled()
+                return requireNotNull(node(tag).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+            }
+            action("editor-more");action("editor-art");await("note-cover-chooser")
+            val oldApply=oldClick("editor-art-apply");val oldBack=oldClick("paper-page-back")
+            action("editor-catalog-cover-browse");await("paper-asset-catalog-cover");choose(s,coverArt,"Winter fir tree with snow")
+            await("note-cover-chooser");awaitModel(s){it.chooserCustomCover?.let{c->sha(c.bytes())==coverSHA}==true}
+            assertEquals(untouched,live(s));assertArrayEquals(originalBytes,java.nio.file.Files.readAllBytes(file))
+            screen.runOnIdle{oldApply();oldBack()};screen.waitForIdle();await("note-cover-chooser")
+            assertEquals(untouched,live(s));awaitModel(s){it.chooserCustomCover?.let{c->sha(c.bytes())==coverSHA}==true}
+            assertArrayEquals(originalBytes,java.nio.file.Files.readAllBytes(file))
+            val recreatedApply=oldClick("editor-art-apply");val recreatedBack=oldClick("paper-page-back")
+            s.recreate();await("note-cover-chooser")
+            awaitModel(s){it.chooserCustomCover?.let{c->sha(c.bytes())==coverSHA}==true}
+            screen.runOnIdle{recreatedApply();recreatedBack()};screen.waitForIdle();await("note-cover-chooser")
+            assertEquals(untouched,live(s));awaitModel(s){it.chooserCustomCover?.let{c->sha(c.bytes())==coverSHA}==true}
+            assertArrayEquals(originalBytes,java.nio.file.Files.readAllBytes(file))
+            assetStage("actual obsolete cover chooser callbacks rejected after real catalogue return and Activity recreation")
+            pickerDiagnostic("catalog-cover-pending")
+            action("paper-page-back");await("editor-title");assertEquals(untouched,live(s))
+            assertArrayEquals(originalBytes,java.nio.file.Files.readAllBytes(file));assetStage("actual note cover pending selection Cancel exact note unchanged")
+            coverChoice(s);cover=requireNotNull(run{var c:CustomNoteCover?=null;s.onActivity{a->c=ViewModelProvider(a)[NotesModel::class.java].chooserCustomCover};c})
+            assertEquals(691,cover.width);assertEquals(768,cover.height);assertEquals(coverSHA,sha(cover.bytes()))
+            File(dir,"diagnostic-catalog-cover-source.png").writeBytes(cover.bytes())
+            action("editor-art-apply");await("editor-title")
+            awaitModel(s){it.draft?.customCover==cover};val decorated=live(s)
+            assertEquals(untouched.body,decorated.body);assertEquals(untouched.title,decorated.title)
+            assertEquals(untouched.runs,decorated.runs);assertEquals(untouched.attachments,decorated.attachments)
+            action("editor-undo");awaitModel(s){it.draft?.customCover==untouched.customCover&&it.draft?.paperCoverIndex==untouched.paperCoverIndex&&it.draft?.artIndex==untouched.artIndex}
+            action("editor-redo");awaitModel(s){it.draft?.customCover==cover};assertEquals(decorated.body,live(s).body)
+            assertArrayEquals(originalBytes,java.nio.file.Files.readAllBytes(file))
+            save(s,2);val saved=stored(2);assertEquals(cover,saved.customCover)
+            assertEquals(noteBase.body,saved.body);assertEquals(noteBase.runs,saved.runs);assertEquals(noteBase.attachments,saved.attachments)
+            File(dir,"diagnostic-catalog-cover-applied.json").writeBytes(java.nio.file.Files.readAllBytes(file));assetStage("actual note cover Apply Undo Redo Save exact embedded original")
+        }
+        ActivityScenario.launch(NotesActivity::class.java).use{s->
+            assetNativeReady(s,false);product(s);assertEquals(cover,stored(2).customCover)
+            reveal("detail-cover-custom");await("detail-cover-custom");pickerDiagnostic("catalog-cover-reader-relaunch")
+            edit(s,2);action("editor-more");action("editor-art");await("note-cover-chooser")
+            reveal("paper-cover-preview");await("paper-cover-preview")
+            assertEquals(cover,live(s).customCover)
+            action("editor-art-none");await("paper-cover-none-preview")
+            assertEquals(cover,live(s).customCover) // pending Remove not applied yet
+            action("editor-art-apply");awaitModel(s){it.draft?.hideCover==true&&it.draft?.customCover==null}
+            action("editor-undo");awaitModel(s){it.draft?.customCover==cover}
+            action("editor-redo");awaitModel(s){it.draft?.hideCover==true&&it.draft?.customCover==null}
+            save(s,2);val hidden=stored(2)
+            assertEquals(true,hidden.hideCover);assertNull(hidden.customCover)
+            assertEquals(noteBase.body,hidden.body);assertEquals(noteBase.runs,hidden.runs);assertEquals(noteBase.attachments,hidden.attachments)
+            val folder=snapshot().folders.single{it.id=="work"};assertEquals(chosenIcon,folder.icon);assertEquals(-1,folder.paperIllustration)
+            File(dir,"diagnostic-catalog-cover-removed.json").writeBytes(java.nio.file.Files.readAllBytes(file))
+            File(dir,"diagnostic-catalog-appearance-integrity.json").writeText(JSONObject().put("folderId","work").put("folderArtID",folderArt).put("folderSHA256",folderSHA).put("folderIcon",chosenIcon)
+                .put("noteId",uuid(2)).put("coverArtID",coverArt).put("coverSHA256",coverSHA).put("coverHidden",true).put("folderArtworkRemoved",true).toString())
+            assetStage("actual relaunch cover and explicit hide Remove Undo Redo durable")
+        }
+        proof("catalog-appearance","Real installed original illustrated folder and notebook cover selected through actual catalog, genuine pending Cancel/Apply and durable exact PNG source bytes, actual folder icon retained and visibly rendered after deliberate artwork removal, actual Activity relaunch, real cover Undo/Redo and deliberate hide/removal. Unrelated writing, attachments, note metadata, folder children and records preserved. Independent raw exact byte verification required.")
+    }
+
     @Test fun testNativePaperShareJourney(){
         seed()
         val outputs=mutableListOf<File>()

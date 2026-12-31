@@ -51,6 +51,7 @@ private fun writerAliases(item:WriterItem):String=when(item.key){
         "insert-paragraph"->"text paragraph after task"
         "insert-attachment"->"document file paperclip attachment"
         "insert-image"->"photo picture image"
+        "insert-sticker"->"sticker decorative stationery art illustration cat marine"
         "insert-scan"->"camera document scanner"
         "insert-voice"->"audio microphone sound voice recording"
         else->""
@@ -99,7 +100,7 @@ internal fun writerPreview(item:WriterItem):WriterPreview=when(item.key){
         "note-theme"->WriterPreview.Theme
         "insert-template"->WriterPreview.Template
         "insert-checklist"->WriterPreview.Checklist;"insert-paragraph"->WriterPreview.Paragraph
-        "insert-attachment"->WriterPreview.File;"insert-image"->WriterPreview.Image;"insert-scan"->WriterPreview.Scan
+        "insert-attachment"->WriterPreview.File;"insert-image","insert-sticker"->WriterPreview.Image;"insert-scan"->WriterPreview.Scan
         "insert-voice"->WriterPreview.Voice;else->error("No genuine preview mapping for ${item.id}")
     }
 }
